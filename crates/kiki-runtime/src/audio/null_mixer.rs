@@ -47,6 +47,14 @@ impl NullAudioMixer {
     pub fn device_sample_rate(&self) -> u32 {
         self.device_sample_rate
     }
+
+    pub fn has_mixer_error(&self) -> bool {
+        false
+    }
+
+    pub fn mixer_last_error(&self) -> Option<String> {
+        None
+    }
 }
 
 #[cfg(test)]

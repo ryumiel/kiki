@@ -25,4 +25,8 @@ pub struct AudioHealthSnapshot {
     pub error_flag: bool,
     /// Last error message, if any.
     pub last_error: Option<String>,
+    /// Whether a mixer/output error has been recorded.
+    pub mixer_error_flag: bool,
+    /// Last mixer error message, if any.
+    pub mixer_last_error: Option<String>,
 }

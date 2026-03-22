@@ -97,6 +97,7 @@ async fn watch_world_model(
 /// Extracted for testability — writes to broadcast::Sender instead of app.emit().
 async fn watch_audio_health(
     audio_capture: Arc<AudioCapture>,
+    audio_mixer: Arc<Mutex<AudioMixer>>,
     ptt_handler: Arc<PttHandler>,
     tx: broadcast::Sender<crate::audio::AudioHealthPayload>,
 ) {
@@ -111,6 +112,10 @@ async fn watch_audio_health(
 
         let health = audio_capture.health_snapshot();
         let ptt_state = ptt_handler.get_state();
+        let (mixer_err, mixer_err_msg) = {
+            let mixer = audio_mixer.lock();
+            (mixer.has_mixer_error(), mixer.mixer_last_error())
+        };
 
         let payload = crate::audio::AudioHealthPayload {
             is_running,
@@ -122,6 +127,8 @@ async fn watch_audio_health(
             dropped_drain_chunks_16k: health.dropped_drain_chunks_16k,
             error_flag: health.error_flag,
             last_error: health.last_error,
+            mixer_error_flag: mixer_err,
+            mixer_last_error: mixer_err_msg,
         };
 
         if last_payload.as_ref() != Some(&payload) {
@@ -944,6 +951,7 @@ impl RuntimeWiring {
                 broadcast::channel::<crate::audio::AudioHealthPayload>(16);
             self.rt.spawn(watch_audio_health(
                 self.audio_capture.clone(),
+                self.audio_mixer.clone(),
                 self.ptt_handler.clone(),
                 audio_health_tx,
             ));
@@ -1337,10 +1345,17 @@ mod tests {
     #[tokio::test]
     async fn watch_audio_health_emits_at_idle_rate() {
         let audio_capture = Arc::new(AudioCapture::new());
+        let (audio_mixer, _rio_write) = AudioMixer::new_test(48_000);
+        let audio_mixer = Arc::new(Mutex::new(audio_mixer));
         let ptt_handler = Arc::new(PttHandler::new());
         let (tx, mut rx) = broadcast::channel(16);
 
-        let handle = tokio::spawn(watch_audio_health(audio_capture, ptt_handler, tx));
+        let handle = tokio::spawn(watch_audio_health(
+            audio_capture,
+            audio_mixer,
+            ptt_handler,
+            tx,
+        ));
 
         // Should receive first payload quickly (within idle rate of 1s)
         let result = tokio::time::timeout(Duration::from_secs(2), rx.recv()).await;

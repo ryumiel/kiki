@@ -8,6 +8,7 @@ use rubato::{
     Resampler, SincFixedIn, SincInterpolationParameters, SincInterpolationType, WindowFunction,
 };
 use std::collections::VecDeque;
+use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::Arc;
 use std::thread;
@@ -211,6 +212,10 @@ pub struct AudioMixer {
     rio_drain_stop: Arc<AtomicBool>,
     /// Join handle for the Rio drain thread (None in test mode).
     rio_drain_thread: Option<thread::JoinHandle<()>>,
+    /// Set to `true` if the CPAL output callback panics or reports an error.
+    mixer_error_flag: Arc<AtomicBool>,
+    /// Last mixer error message (panic or CPAL error).
+    mixer_last_error: Arc<Mutex<Option<String>>>,
     /// Test-only: consumers that would normally live inside the CPAL callback.
     #[cfg(test)]
     test_consumers: Option<Vec<Mutex<HeapCons<f32>>>>,
@@ -330,34 +335,57 @@ impl AudioMixer {
         let cb_flush_flags: [Arc<AtomicBool>; 3] =
             std::array::from_fn(|idx| parts.flush_flags[idx].clone());
 
+        let mixer_error_flag = Arc::new(AtomicBool::new(false));
+        let mixer_last_error: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
+        let cb_mixer_error_flag = Arc::clone(&mixer_error_flag);
+        let cb_mixer_last_error = Arc::clone(&mixer_last_error);
+        let err_mixer_error_flag = Arc::clone(&mixer_error_flag);
+        let err_mixer_last_error = Arc::clone(&mixer_last_error);
+
         let output_stream = device
             .build_output_stream(
                 &config,
                 move |data: &mut [f32], _: &cpal::OutputCallbackInfo| {
-                    for frame in data.chunks_mut(channels) {
-                        let mut mixed = 0.0f32;
-                        for lane_idx in 0..3 {
-                            if cb_flush_flags[lane_idx].load(Ordering::Acquire) {
-                                // O(1) clear: advances the read pointer without
-                                // per-element pop — safe in real-time callback.
-                                consumers[lane_idx].clear();
-                                cb_flush_flags[lane_idx].store(false, Ordering::Release);
-                                continue;
+                    // Defense-in-depth: catch_unwind protects against future modifications.
+                    // AssertUnwindSafe is safe: captured state is sole-owner SPSC consumers
+                    // and atomics — no shared mutable state observed inconsistently.
+                    let result = catch_unwind(AssertUnwindSafe(|| {
+                        for frame in data.chunks_mut(channels) {
+                            let mut mixed = 0.0f32;
+                            for lane_idx in 0..3 {
+                                if cb_flush_flags[lane_idx].load(Ordering::Acquire) {
+                                    // O(1) clear: advances the read pointer without
+                                    // per-element pop — safe in real-time callback.
+                                    consumers[lane_idx].clear();
+                                    cb_flush_flags[lane_idx].store(false, Ordering::Release);
+                                    continue;
+                                }
+                                let sample = consumers[lane_idx].try_pop().unwrap_or(0.0);
+                                let volume =
+                                    f32::from_bits(lane_volumes[lane_idx].load(Ordering::Relaxed));
+                                mixed += sample * volume;
                             }
-                            let sample = consumers[lane_idx].try_pop().unwrap_or(0.0);
-                            let volume =
-                                f32::from_bits(lane_volumes[lane_idx].load(Ordering::Relaxed));
-                            mixed += sample * volume;
-                        }
 
-                        let mixed = mixed.clamp(-1.0, 1.0);
-                        for ch in frame.iter_mut() {
-                            *ch = mixed;
+                            let mixed = mixed.clamp(-1.0, 1.0);
+                            for ch in frame.iter_mut() {
+                                *ch = mixed;
+                            }
+                        }
+                    }));
+                    if let Err(panic_info) = result {
+                        cb_mixer_error_flag.store(true, Ordering::Release);
+                        let msg = format!("mixer callback panic: {:?}", panic_info);
+                        *cb_mixer_last_error.lock() = Some(msg);
+                        // Fill output with silence to avoid undefined audio
+                        for sample in data.iter_mut() {
+                            *sample = 0.0;
                         }
                     }
                 },
                 move |err| {
                     log::error!("[audio] output stream error: {err}");
+                    err_mixer_error_flag.store(true, Ordering::Release);
+                    *err_mixer_last_error.lock() = Some(err.to_string());
                 },
                 None,
             )
@@ -375,6 +403,8 @@ impl AudioMixer {
                 device_sample_rate,
                 rio_drain_stop,
                 rio_drain_thread: Some(drain_handle),
+                mixer_error_flag,
+                mixer_last_error,
                 #[cfg(test)]
                 test_consumers: None,
             },
@@ -407,6 +437,8 @@ impl AudioMixer {
                 device_sample_rate: device_rate,
                 rio_drain_stop: Arc::new(AtomicBool::new(false)),
                 rio_drain_thread: None,
+                mixer_error_flag: Arc::new(AtomicBool::new(false)),
+                mixer_last_error: Arc::new(Mutex::new(None)),
                 #[cfg(test)]
                 test_consumers: Some(parts.consumers.into_iter().map(Mutex::new).collect()),
             },
@@ -461,6 +493,16 @@ impl AudioMixer {
 
     pub fn device_sample_rate(&self) -> u32 {
         self.device_sample_rate
+    }
+
+    /// Whether a mixer error (panic or CPAL error) has been recorded.
+    pub fn has_mixer_error(&self) -> bool {
+        self.mixer_error_flag.load(Ordering::Acquire)
+    }
+
+    /// Last mixer error message, if any.
+    pub fn mixer_last_error(&self) -> Option<String> {
+        self.mixer_last_error.lock().clone()
     }
 
     fn lane(&self, lane: AudioLane) -> &Lane {

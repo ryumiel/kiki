@@ -7,6 +7,7 @@ use rubato::{
     Resampler, SincFixedIn, SincInterpolationParameters, SincInterpolationType, WindowFunction,
 };
 use serde::{Deserialize, Serialize};
+use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::Arc;
 use std::thread;
@@ -450,7 +451,7 @@ pub struct AudioCapture {
     ptt_active: Arc<AtomicBool>,
     rms_level: Arc<AtomicU32>,
     chunk_tx: mpsc::Sender<Vec<i16>>,
-    chunk_rx: std::sync::Mutex<Option<mpsc::Receiver<Vec<i16>>>>,
+    chunk_rx: Mutex<Option<mpsc::Receiver<Vec<i16>>>>,
     chunk_accumulator: Arc<Mutex<Vec<i16>>>,
     current_device: Mutex<Option<String>>,
     error_flag: Arc<AtomicBool>,
@@ -469,7 +470,7 @@ pub struct AudioCapture {
     chunk_tx_16k: mpsc::Sender<Vec<i16>>,
     /// Receiver for 16 kHz audio chunks (taken by the PTT event loop).
     #[allow(dead_code)]
-    chunk_rx_16k: std::sync::Mutex<Option<mpsc::Receiver<Vec<i16>>>>,
+    chunk_rx_16k: Mutex<Option<mpsc::Receiver<Vec<i16>>>>,
     /// Accumulator for building 16 kHz chunks from resampled output.
     chunk_accumulator_16k: Arc<Mutex<Vec<i16>>>,
     /// Chunks lost at the drain thread 16 kHz `try_send` boundary.
@@ -491,7 +492,7 @@ impl AudioCapture {
             ptt_active: Arc::new(AtomicBool::new(false)),
             rms_level: Arc::new(AtomicU32::new(0.0f32.to_bits())),
             chunk_tx,
-            chunk_rx: std::sync::Mutex::new(Some(chunk_rx)),
+            chunk_rx: Mutex::new(Some(chunk_rx)),
             chunk_accumulator: Arc::new(Mutex::new(Vec::with_capacity(CHUNK_SAMPLES))),
             current_device: Mutex::new(None),
             error_flag: Arc::new(AtomicBool::new(false)),
@@ -499,7 +500,7 @@ impl AudioCapture {
             dropped_spsc_samples: Arc::new(AtomicU32::new(0)),
             dropped_drain_chunks: Arc::new(AtomicU32::new(0)),
             chunk_tx_16k,
-            chunk_rx_16k: std::sync::Mutex::new(Some(chunk_rx_16k)),
+            chunk_rx_16k: Mutex::new(Some(chunk_rx_16k)),
             chunk_accumulator_16k: Arc::new(Mutex::new(Vec::with_capacity(CHUNK_SAMPLES_16K))),
             dropped_drain_chunks_16k: Arc::new(AtomicU32::new(0)),
             flush_accumulators: Arc::new(AtomicBool::new(false)),
@@ -546,6 +547,8 @@ impl AudioCapture {
         let rms_level = self.rms_level.clone();
         let error_flag = self.error_flag.clone();
         let last_error = self.last_error.clone();
+        let cb_error_flag = self.error_flag.clone();
+        let cb_last_error = self.last_error.clone();
         let spsc_drop_counter = self.dropped_spsc_samples.clone();
 
         // Lock-free SPSC ring buffer between the cpal callback and the drain thread.
@@ -703,20 +706,33 @@ impl AudioCapture {
             .build_input_stream(
                 &config,
                 move |data: &[f32], _: &cpal::InputCallbackInfo| {
-                    // Zero mutex acquisitions on the hot audio thread.
-                    let rms = compute_rms(data);
-                    rms_level.store(rms.to_bits(), Ordering::Relaxed);
+                    // Defense-in-depth: the current callback body cannot panic (pure
+                    // arithmetic, lock-free SPSC push, thread::unpark), but catch_unwind
+                    // protects against future modifications that might introduce panics.
+                    // AssertUnwindSafe is safe here: captured state is atomics and a
+                    // sole-owner SPSC producer — no shared mutable state can be observed
+                    // in an inconsistent state after partial unwind.
+                    let result = catch_unwind(AssertUnwindSafe(|| {
+                        // Zero mutex acquisitions on the hot audio thread.
+                        let rms = compute_rms(data);
+                        rms_level.store(rms.to_bits(), Ordering::Relaxed);
 
-                    for &sample in data {
-                        if raw_producer.try_push(sample).is_err() {
-                            spsc_drop_counter.fetch_add(1, Ordering::Relaxed);
+                        for &sample in data {
+                            if raw_producer.try_push(sample).is_err() {
+                                spsc_drop_counter.fetch_add(1, Ordering::Relaxed);
+                            }
                         }
-                    }
 
-                    // Wake the drain thread immediately so it processes the new
-                    // samples without waiting for the park_timeout to expire.
-                    // Thread::unpark() is lock-free and a no-op if not parked.
-                    drain_thread_handle.unpark();
+                        // Wake the drain thread immediately so it processes the new
+                        // samples without waiting for the park_timeout to expire.
+                        // Thread::unpark() is lock-free and a no-op if not parked.
+                        drain_thread_handle.unpark();
+                    }));
+                    if let Err(panic_info) = result {
+                        cb_error_flag.store(true, Ordering::Release);
+                        let msg = format!("capture callback panic: {:?}", panic_info);
+                        *cb_last_error.lock() = Some(msg);
+                    }
                 },
                 move |err| {
                     log::error!("[audio] input stream error: {}", err);
@@ -781,17 +797,17 @@ impl AudioCapture {
     /// Take ownership of the audio chunk receiver. Returns `None` if already taken.
     /// Caller must return it via `return_chunk_receiver` when done.
     pub fn take_chunk_receiver(&self) -> Option<mpsc::Receiver<Vec<i16>>> {
-        self.chunk_rx.lock().unwrap().take()
+        self.chunk_rx.lock().take()
     }
 
     /// Return the audio chunk receiver after use.
     pub fn return_chunk_receiver(&self, rx: mpsc::Receiver<Vec<i16>>) {
-        *self.chunk_rx.lock().unwrap() = Some(rx);
+        *self.chunk_rx.lock() = Some(rx);
     }
 
     /// Drain any pending audio chunks from the channel without processing.
     pub fn drain_pending_chunks(&self) {
-        if let Some(ref mut rx) = *self.chunk_rx.lock().unwrap() {
+        if let Some(ref mut rx) = *self.chunk_rx.lock() {
             while rx.try_recv().is_ok() {}
         }
     }
@@ -856,13 +872,13 @@ impl AudioCapture {
     /// Take ownership of the 16 kHz audio chunk receiver.
     /// Caller must return it via `return_chunk_receiver_16k` when done.
     pub fn take_chunk_receiver_16k(&self) -> Option<mpsc::Receiver<Vec<i16>>> {
-        self.chunk_rx_16k.lock().unwrap().take()
+        self.chunk_rx_16k.lock().take()
     }
 
     /// Return the 16 kHz audio chunk receiver after use.
     #[allow(dead_code)]
     pub fn return_chunk_receiver_16k(&self, rx: mpsc::Receiver<Vec<i16>>) {
-        *self.chunk_rx_16k.lock().unwrap() = Some(rx);
+        *self.chunk_rx_16k.lock() = Some(rx);
     }
 
     /// Returns the number of 16 kHz chunks lost at the drain thread `try_send`
@@ -895,6 +911,8 @@ impl AudioCapture {
             // Relaxed ordering: point-in-time diagnostic snapshot, no ordering dependency
             error_flag: self.error_flag.load(Ordering::Relaxed),
             last_error: self.last_error.lock().clone(),
+            mixer_error_flag: false, // populated at wiring layer, not here
+            mixer_last_error: None,
         }
     }
 }

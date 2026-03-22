@@ -183,6 +183,8 @@ impl AudioSource for MockAudioSource {
             dropped_drain_chunks_16k: 0,
             error_flag: false,
             last_error: None,
+            mixer_error_flag: false,
+            mixer_last_error: None,
         }
     }
 }
