@@ -67,6 +67,7 @@ async fn watch_world_model(
     world_model: Arc<RwLock<WorldModel>>,
     rio_connected: Arc<AtomicBool>,
     audio_capture: Arc<AudioCapture>,
+    audio_mixer: Arc<Mutex<AudioMixer>>,
     tx: broadcast::Sender<kiki_api::UnifiedStateResponse>,
 ) {
     let mut last_revision: u64 = 0;
@@ -83,7 +84,13 @@ async fn watch_world_model(
         }
         last_revision = current_revision;
         let connected = rio_connected.load(std::sync::atomic::Ordering::SeqCst);
-        let audio = Some(audio_capture.health_snapshot());
+        let audio = Some({
+            let mut snap = audio_capture.health_snapshot();
+            let mixer = audio_mixer.lock();
+            snap.mixer_error_flag = mixer.has_mixer_error();
+            snap.mixer_last_error = mixer.mixer_last_error();
+            snap
+        });
         let state = kiki_api::build_unified_state_typed(&wm, connected, audio);
         drop(wm);
         let _ = tx.send(state);
@@ -97,6 +104,7 @@ async fn watch_world_model(
 /// Extracted for testability — writes to broadcast::Sender instead of app.emit().
 async fn watch_audio_health(
     audio_capture: Arc<AudioCapture>,
+    audio_mixer: Arc<Mutex<AudioMixer>>,
     ptt_handler: Arc<PttHandler>,
     tx: broadcast::Sender<crate::audio::AudioHealthPayload>,
 ) {
@@ -111,6 +119,10 @@ async fn watch_audio_health(
 
         let health = audio_capture.health_snapshot();
         let ptt_state = ptt_handler.get_state();
+        let (mixer_err, mixer_err_msg) = {
+            let mixer = audio_mixer.lock();
+            (mixer.has_mixer_error(), mixer.mixer_last_error())
+        };
 
         let payload = crate::audio::AudioHealthPayload {
             is_running,
@@ -122,6 +134,8 @@ async fn watch_audio_health(
             dropped_drain_chunks_16k: health.dropped_drain_chunks_16k,
             error_flag: health.error_flag,
             last_error: health.last_error,
+            mixer_error_flag: mixer_err,
+            mixer_last_error: mixer_err_msg,
         };
 
         if last_payload.as_ref() != Some(&payload) {
@@ -912,6 +926,7 @@ impl RuntimeWiring {
                 self.world_model.clone(),
                 self.rio_connected.clone(),
                 self.audio_capture.clone(),
+                self.audio_mixer.clone(),
                 world_tx,
             ));
             let bus = event_bus.clone();
@@ -944,6 +959,7 @@ impl RuntimeWiring {
                 broadcast::channel::<crate::audio::AudioHealthPayload>(16);
             self.rt.spawn(watch_audio_health(
                 self.audio_capture.clone(),
+                self.audio_mixer.clone(),
                 self.ptt_handler.clone(),
                 audio_health_tx,
             ));
@@ -1310,6 +1326,11 @@ mod tests {
         let world_model = Arc::new(RwLock::new(WorldModel::default()));
         let rio_connected = Arc::new(AtomicBool::new(false));
         let audio_capture = Arc::new(AudioCapture::new());
+        #[cfg(feature = "audio-hardware")]
+        let (audio_mixer, _rio_write) = AudioMixer::new_test(48_000);
+        #[cfg(not(feature = "audio-hardware"))]
+        let audio_mixer = AudioMixer::new_test(48_000);
+        let audio_mixer = Arc::new(Mutex::new(audio_mixer));
         let (tx, mut rx) = broadcast::channel(16);
 
         let wm_clone = world_model.clone();
@@ -1317,6 +1338,7 @@ mod tests {
             wm_clone,
             rio_connected,
             audio_capture,
+            audio_mixer,
             tx,
         ));
 
@@ -1337,10 +1359,20 @@ mod tests {
     #[tokio::test]
     async fn watch_audio_health_emits_at_idle_rate() {
         let audio_capture = Arc::new(AudioCapture::new());
+        #[cfg(feature = "audio-hardware")]
+        let (audio_mixer, _rio_write) = AudioMixer::new_test(48_000);
+        #[cfg(not(feature = "audio-hardware"))]
+        let audio_mixer = AudioMixer::new_test(48_000);
+        let audio_mixer = Arc::new(Mutex::new(audio_mixer));
         let ptt_handler = Arc::new(PttHandler::new());
         let (tx, mut rx) = broadcast::channel(16);
 
-        let handle = tokio::spawn(watch_audio_health(audio_capture, ptt_handler, tx));
+        let handle = tokio::spawn(watch_audio_health(
+            audio_capture,
+            audio_mixer,
+            ptt_handler,
+            tx,
+        ));
 
         // Should receive first payload quickly (within idle rate of 1s)
         let result = tokio::time::timeout(Duration::from_secs(2), rx.recv()).await;

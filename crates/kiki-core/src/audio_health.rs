@@ -1,10 +1,15 @@
 use serde::{Deserialize, Serialize};
 
-/// Point-in-time snapshot of audio capture health for UI / debug surfaces.
+/// Point-in-time snapshot of audio health for UI / debug surfaces.
 ///
 /// Returned by `AudioCapture::health_snapshot()` and serialised into
-/// `UnifiedStateResponse.audio` so the frontend can display capture status
+/// `UnifiedStateResponse.audio` so the frontend can display audio status
 /// without polling separate endpoints.
+///
+/// Capture-side fields are populated directly by `AudioCapture`. Mixer-side
+/// fields (`mixer_error_flag`, `mixer_last_error`) default to healthy and
+/// are filled in by the wiring layer (e.g., `watch_audio_health`,
+/// `watch_world_model`, `get_core_state`) which has access to `AudioMixer`.
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct AudioHealthSnapshot {
     /// Whether the CPAL capture stream is currently open.
@@ -25,4 +30,10 @@ pub struct AudioHealthSnapshot {
     pub error_flag: bool,
     /// Last error message, if any.
     pub last_error: Option<String>,
+    /// Whether a mixer/output error has been recorded.
+    /// Defaults to `false`; populated by the wiring layer, not by capture.
+    pub mixer_error_flag: bool,
+    /// Last mixer error message, if any.
+    /// Defaults to `None`; populated by the wiring layer, not by capture.
+    pub mixer_last_error: Option<String>,
 }

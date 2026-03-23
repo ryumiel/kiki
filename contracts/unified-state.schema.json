@@ -171,7 +171,9 @@
         "dropped_drain_chunks": { "type": "integer", "minimum": 0 },
         "dropped_drain_chunks_16k": { "type": "integer", "minimum": 0 },
         "error_flag": { "type": "boolean" },
-        "last_error": { "type": ["string", "null"] }
+        "last_error": { "type": ["string", "null"] },
+        "mixer_error_flag": { "type": "boolean" },
+        "mixer_last_error": { "type": ["string", "null"] }
       },
       "required": [
         "capture_active",
@@ -180,7 +182,8 @@
         "dropped_spsc_samples",
         "dropped_drain_chunks",
         "dropped_drain_chunks_16k",
-        "error_flag"
+        "error_flag",
+        "mixer_error_flag"
       ]
     },
     "snapshotKinematics": {

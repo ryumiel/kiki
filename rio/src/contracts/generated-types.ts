@@ -391,6 +391,8 @@ export interface AudioHealthSnapshot {
   dropped_drain_chunks_16k: number;
   error_flag: boolean;
   last_error?: string | null;
+  mixer_error_flag: boolean;
+  mixer_last_error?: string | null;
 }
 /**
  * This interface was referenced by `UnifiedState`'s JSON-Schema

@@ -114,6 +114,8 @@ pub struct AudioHealthPayload {
     pub dropped_drain_chunks_16k: u64,
     pub error_flag: bool,
     pub last_error: Option<String>,
+    pub mixer_error_flag: bool,
+    pub mixer_last_error: Option<String>,
 }
 
 /// Resolves the path to the sound effects directory.

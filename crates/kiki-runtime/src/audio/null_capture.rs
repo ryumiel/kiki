@@ -78,6 +78,8 @@ impl AudioSource for NullAudioCapture {
             dropped_drain_chunks_16k: 0,
             error_flag: false,
             last_error: None,
+            mixer_error_flag: false,
+            mixer_last_error: None,
         }
     }
 }
@@ -145,6 +147,8 @@ mod tests {
         assert!(!snap.ptt_active);
         assert!(!snap.error_flag);
         assert!(snap.last_error.is_none());
+        assert!(!snap.mixer_error_flag);
+        assert!(snap.mixer_last_error.is_none());
         assert_eq!(snap.rms_level, 0.0);
     }
 

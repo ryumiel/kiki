@@ -97,6 +97,8 @@ function makeAudioHealth(
     dropped_drain_chunks_16k: 0,
     error_flag: false,
     last_error: null,
+    mixer_error_flag: false,
+    mixer_last_error: null,
     ...overrides,
   };
 }

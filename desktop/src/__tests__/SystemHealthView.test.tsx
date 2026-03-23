@@ -44,6 +44,8 @@ function defaultAudio(
     dropped_drain_chunks_16k: 0,
     error_flag: false,
     last_error: null,
+    mixer_error_flag: false,
+    mixer_last_error: null,
     ...overrides,
   };
 }
@@ -59,6 +61,8 @@ function audioHealthPayload(audio: AudioHealthSnapshot): AudioHealthPayload {
     dropped_drain_chunks_16k: audio.dropped_drain_chunks_16k,
     error_flag: audio.error_flag,
     last_error: audio.last_error ?? null,
+    mixer_error_flag: audio.mixer_error_flag,
+    mixer_last_error: audio.mixer_last_error ?? null,
   };
 }
 
