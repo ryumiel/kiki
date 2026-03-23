@@ -21,4 +21,4 @@ Use these docs for behavior, sequencing, and integration guidance.
 - Core HTTP/SSE endpoints and runtime behavior: [docs/arch/overview.md](../arch/overview.md)
 - VAICOM comms-state architecture: [docs/arch/vaicom-comms-model.md](../arch/vaicom-comms-model.md)
 - DCS Lua adapter implementation details: [crates/kiki-dcs/src/dcs_lua/](../../crates/kiki-dcs/src/dcs_lua/)
-- Rio/Core audio binary frame quick reference: [Core-Rio IPC → Audio Response Streaming](core-rio.md#audio-response-streaming)
+- Rio/Core audio binary frame quick reference: [Core-Rio IPC → Audio Streaming](core-rio.md#audio-streaming-dedicated-connection)

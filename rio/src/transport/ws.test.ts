@@ -33,13 +33,6 @@ type RioEnvelope =
   | { type: "tool_request"; payload: ToolRequest }
   | { type: "tool_response"; payload: ToolResponse }
   | { type: "transcript"; text: string; speaker?: string; is_final?: boolean }
-  | {
-      type: "audio_response";
-      audio: string;
-      sample_rate: number;
-      is_final: boolean;
-      trace_id?: string;
-    }
   | { type: "rio_status"; state: string }
   | { type: "health"; timestamp: string }
   | { type: "health_ack"; timestamp: string };
@@ -139,29 +132,6 @@ describe("IPC Protocol", () => {
         expect(parsed.text).toBe("Texaco, Viper 1, request refuel");
         expect(parsed.speaker).toBe("pilot");
         expect(parsed.is_final).toBe(true);
-      }
-    });
-
-    it("serializes audio_response envelope", () => {
-      const traceId = randomUUID();
-      const audioBase64 = "SGVsbG8gV29ybGQ=";
-      const envelope: RioEnvelope = {
-        type: "audio_response",
-        audio: audioBase64,
-        sample_rate: 24000,
-        is_final: false,
-        trace_id: traceId,
-      };
-
-      const json = serializeEnvelope(envelope);
-      const parsed = parseEnvelope(json);
-
-      expect(parsed.type).toBe("audio_response");
-      if (parsed.type === "audio_response") {
-        expect(parsed.audio).toBe(audioBase64);
-        expect(parsed.sample_rate).toBe(24000);
-        expect(parsed.is_final).toBe(false);
-        expect(parsed.trace_id).toBe(traceId);
       }
     });
 
@@ -483,7 +453,7 @@ describe("Rio WS handler malformed messages", () => {
   it("drops messages with null parsed value without crashing", async () => {
     const { startRioServer } = await import("./ws");
 
-    startRioServer({ port: 7202 });
+    startRioServer({ port: 7299 });
 
     const { socket, messageHandlers } = createMockSocket();
     mockServerState.connectionHandler?.(socket);

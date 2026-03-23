@@ -2,6 +2,7 @@ mod lua_task;
 mod monitor_tasks;
 mod udp_task;
 mod vaicom_task;
+mod ws_audio_task;
 mod ws_capability_stream;
 mod ws_connection;
 mod ws_inbound;
@@ -56,6 +57,7 @@ pub(crate) struct RadioMessage {
 const DCS_BIOS_MULTICAST: &str = "239.255.50.10";
 const DCS_BIOS_PORT: u16 = 5010;
 const WS_SERVER_PORT_DEFAULT: u16 = 7200;
+const WS_AUDIO_PORT_DEFAULT: u16 = 7202;
 
 fn ws_server_port() -> u16 {
     std::env::var("CORE_WS_PORT")
@@ -63,6 +65,14 @@ fn ws_server_port() -> u16 {
         .and_then(|v| v.parse().ok())
         .unwrap_or(WS_SERVER_PORT_DEFAULT)
 }
+
+fn ws_audio_port() -> u16 {
+    std::env::var("CORE_AUDIO_WS_PORT")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(WS_AUDIO_PORT_DEFAULT)
+}
+
 const RULE_EVAL_INTERVAL_MS: u64 = 100;
 const DCS_STALE_TIMEOUT_SECS: u64 = 2;
 
@@ -77,6 +87,7 @@ pub struct RuntimeHandles {
     pub world_model: Arc<RwLock<WorldModel>>,
     pub task_handles: Vec<JoinHandle<()>>,
     pub rio_connected: Arc<AtomicBool>,
+    pub rio_audio_connected: Arc<AtomicBool>,
     pub overlay_tx: broadcast::Sender<OverlayPayload>,
     pub transcript_tx: broadcast::Sender<TranscriptEvent>,
     pub rio_status_tx: broadcast::Sender<String>,
@@ -414,6 +425,8 @@ impl CoreRuntime {
         let (transcript_tx, _) = broadcast::channel::<TranscriptEvent>(64);
         let (rio_status_tx, _) = broadcast::channel::<String>(16);
         let rio_connected = Arc::new(AtomicBool::new(false));
+        let rio_audio_connected = Arc::new(AtomicBool::new(false));
+        let audio_ws_bound = Arc::new(AtomicBool::new(false));
         let mut handles = Vec::new();
 
         // Spawn radio message processing task
@@ -521,6 +534,17 @@ impl CoreRuntime {
             status_shutdown,
         )));
 
+        let audio_ws_runtime = runtime.clone();
+        let audio_ws_shutdown = shutdown_rx.resubscribe();
+        let audio_ws_rio_audio_connected = rio_audio_connected.clone();
+        handles.push(tokio::spawn(ws_audio_task::run_audio_ws_server(
+            audio_ws_runtime,
+            audio_ws_shutdown,
+            audio_ws_rio_audio_connected,
+            ipc_token.clone(),
+            audio_ws_bound.clone(),
+        )));
+
         let ws_runtime = runtime.clone();
         let ws_world_model = world_model.clone();
         let ws_shutdown = shutdown_rx.resubscribe();
@@ -537,6 +561,7 @@ impl CoreRuntime {
             ws_rio_status_tx,
             ws_rio_connected,
             ipc_token.clone(),
+            audio_ws_bound.clone(),
         )));
 
         let http_runtime: Arc<RwLock<dyn ApiRuntime>> = runtime.clone();
@@ -578,6 +603,7 @@ impl CoreRuntime {
             world_model,
             task_handles: handles,
             rio_connected,
+            rio_audio_connected,
             overlay_tx,
             transcript_tx,
             rio_status_tx,

@@ -26,6 +26,8 @@ pub enum RioEnvelope {
         capability_stream_v1: Option<bool>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         auth_token: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        audio_ws_port: Option<u16>,
     },
     ToolRequest {
         payload: ToolRequest,
@@ -40,13 +42,6 @@ pub enum RioEnvelope {
         speaker: Option<String>,
         #[serde(skip_serializing_if = "Option::is_none")]
         is_final: Option<bool>,
-    },
-    AudioResponse {
-        audio: String,
-        sample_rate: u32,
-        is_final: bool,
-        #[serde(skip_serializing_if = "Option::is_none")]
-        trace_id: Option<String>,
     },
     Health {
         timestamp: String,
@@ -168,6 +163,7 @@ impl RioClient {
                 role,
                 capability_stream_v1: _,
                 auth_token: _,
+                audio_ws_port: _,
             } => {
                 if version != CONTRACT_VERSION {
                     return Err(DcsError::HandshakeVersionMismatch);
@@ -188,6 +184,7 @@ impl RioClient {
             role: "core".to_string(),
             capability_stream_v1: Some(false),
             auth_token: None,
+            audio_ws_port: None,
         };
         write_envelope(&mut socket, &handshake)?;
 

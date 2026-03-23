@@ -31,6 +31,7 @@ pub(super) struct WsConnectionDeps {
     pub(super) rio_status_tx: broadcast::Sender<String>,
     pub(super) rio_connected: Arc<AtomicBool>,
     pub(super) expected_token: Option<Arc<str>>,
+    pub(super) audio_ws_bound: Arc<AtomicBool>,
 }
 
 fn log_invalid_inbound_text(classification: &InboundTextClassification, text: &str) {
@@ -68,7 +69,7 @@ fn invalid_branch_marker(classification: &InboundTextClassification) -> Option<&
     invalid_inbound_branch_label(classification)
 }
 
-async fn handle_inbound_binary(runtime: &Arc<RwLock<CoreRuntime>>, data: &[u8]) {
+pub(super) async fn handle_inbound_binary(runtime: &Arc<RwLock<CoreRuntime>>, data: &[u8]) {
     match decode(data) {
         Ok(frame) if frame.msg_type == MSG_TYPE_AUDIO_DATA => {
             let playback = {
@@ -106,6 +107,7 @@ pub(super) async fn handle_rio_connection(stream: TcpStream, deps: WsConnectionD
         rio_status_tx,
         rio_connected,
         expected_token,
+        audio_ws_bound,
     } = deps;
 
     let ws_stream = match tokio_tungstenite::accept_async(stream).await {
@@ -123,6 +125,11 @@ pub(super) async fn handle_rio_connection(stream: TcpStream, deps: WsConnectionD
         role: "core".to_string(),
         capability_stream_v1: Some(capability_stream_enabled()),
         auth_token: None, // Server MUST NOT include auth_token (client-to-server only)
+        audio_ws_port: if audio_ws_bound.load(Ordering::SeqCst) {
+            Some(super::ws_audio_port())
+        } else {
+            None
+        },
     };
     let handshake_json = serde_json::to_string(&handshake).unwrap();
     if write.send(Message::Text(handshake_json)).await.is_err() {
@@ -169,6 +176,7 @@ pub(super) async fn handle_rio_connection(stream: TcpStream, deps: WsConnectionD
 
     let mut inbound_counters = InboundCounters::default();
     let mut authenticated = expected_token.is_none(); // pre-authenticated if no token configured
+    let mut binary_warned = false;
     loop {
         tokio::select! {
             msg = read.next() => {
@@ -234,13 +242,19 @@ pub(super) async fn handle_rio_connection(stream: TcpStream, deps: WsConnectionD
                             }
                         }
                     }
-                    Some(Ok(Message::Binary(data))) => {
+                    Some(Ok(Message::Binary(_))) => {
                         if !authenticated {
                             warn!("Rejecting binary frame before handshake authentication");
                             rio_connected.store(false, Ordering::SeqCst);
                             break;
                         }
-                        handle_inbound_binary(&runtime, &data).await;
+                        if !binary_warned {
+                            warn!(
+                                "Binary frame on control port; use dedicated audio port :{}",
+                                super::ws_audio_port()
+                            );
+                            binary_warned = true;
+                        }
                     }
                     Some(Ok(Message::Close(_))) | None => {
                         info!("Client disconnected.");
@@ -324,6 +338,7 @@ mod tests {
                     rio_status_tx,
                     rio_connected,
                     expected_token: None,
+                    audio_ws_bound: Arc::new(AtomicBool::new(false)),
                 },
             )
             .await;
@@ -349,6 +364,7 @@ mod tests {
             role: "rio".to_string(),
             capability_stream_v1: Some(true),
             auth_token: None,
+            audio_ws_port: None,
         };
 
         let handshake_json = serde_json::to_string(&handshake).unwrap();
@@ -601,6 +617,63 @@ mod tests {
             .await
             .expect("connection task should terminate when client closes")
             .expect("connection task join failed");
+    }
+
+    #[tokio::test]
+    async fn handshake_includes_audio_ws_port_when_bound() {
+        let (runtime, world_model) = test_runtime_and_world_model();
+        let (shutdown_tx, shutdown_rx) = broadcast::channel(8);
+        let (_overlay_tx, overlay_rx) = broadcast::channel(8);
+        let (transcript_tx, _transcript_rx) = broadcast::channel(8);
+        let (rio_status_tx, _rio_status_rx) = broadcast::channel(8);
+        let rio_connected = Arc::new(AtomicBool::new(false));
+        let audio_ws_bound = Arc::new(AtomicBool::new(true));
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+
+        let server_task = tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.unwrap();
+            handle_rio_connection(
+                stream,
+                WsConnectionDeps {
+                    runtime,
+                    world_model,
+                    shutdown: shutdown_rx,
+                    overlay_rx,
+                    transcript_tx,
+                    rio_status_tx,
+                    rio_connected,
+                    expected_token: None,
+                    audio_ws_bound,
+                },
+            )
+            .await;
+        });
+
+        let (mut client, _) = connect_async(format!("ws://{}", addr)).await.unwrap();
+
+        let core_handshake = timeout(Duration::from_secs(2), client.next())
+            .await
+            .expect("timed out")
+            .expect("stream ended")
+            .expect("message error");
+
+        if let Message::Text(text) = core_handshake {
+            let parsed: serde_json::Value = serde_json::from_str(&text).unwrap();
+            assert_eq!(parsed["type"], "handshake");
+            assert!(
+                parsed.get("audio_ws_port").is_some(),
+                "handshake should include audio_ws_port when audio_ws_bound is true"
+            );
+            assert!(parsed["audio_ws_port"].is_number());
+        } else {
+            panic!("expected text handshake message");
+        }
+
+        drop(client);
+        let _ = shutdown_tx.send(());
+        let _ = timeout(Duration::from_secs(2), server_task).await;
     }
 
     #[test]
