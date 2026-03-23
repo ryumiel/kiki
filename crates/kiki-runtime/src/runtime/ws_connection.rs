@@ -176,6 +176,7 @@ pub(super) async fn handle_rio_connection(stream: TcpStream, deps: WsConnectionD
 
     let mut inbound_counters = InboundCounters::default();
     let mut authenticated = expected_token.is_none(); // pre-authenticated if no token configured
+    let mut binary_warned = false;
     loop {
         tokio::select! {
             msg = read.next() => {
@@ -247,10 +248,13 @@ pub(super) async fn handle_rio_connection(stream: TcpStream, deps: WsConnectionD
                             rio_connected.store(false, Ordering::SeqCst);
                             break;
                         }
-                        warn!(
-                            "Binary frame on control port; use dedicated audio port :{}",
-                            super::ws_audio_port()
-                        );
+                        if !binary_warned {
+                            warn!(
+                                "Binary frame on control port; use dedicated audio port :{}",
+                                super::ws_audio_port()
+                            );
+                            binary_warned = true;
+                        }
                     }
                     Some(Ok(Message::Close(_))) | None => {
                         info!("Client disconnected.");

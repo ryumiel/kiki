@@ -70,13 +70,20 @@ function createConnectedCoordinator(): {
 describe("RioCoordinator", () => {
   describe("sendAudioResponseBinary", () => {
     it("sends raw PCM buffer as binary frame", () => {
-      const { coordinator, mockSend } = createConnectedCoordinator();
+      const { coordinator } = createConnectedCoordinator();
+      const audioSend = vi.fn();
+      const audioWs = new WebSocket("ws://fake") as MockSocket;
+      audioWs.readyState = WebSocket.OPEN;
+      audioWs.send = audioSend;
+      asInternals(coordinator).audioSocket = audioWs;
+      asInternals(coordinator).audioWsPort = 7202;
+
       const pcmBuffer = Buffer.from([0x00, 0x80, 0xff, 0x7f]);
 
       coordinator.sendAudioResponseBinary(pcmBuffer, 24000, false);
 
-      expect(mockSend).toHaveBeenCalledTimes(1);
-      const sentData = mockSend.mock.calls[0][0];
+      expect(audioSend).toHaveBeenCalledTimes(1);
+      const sentData = audioSend.mock.calls[0][0];
       expect(Buffer.isBuffer(sentData)).toBe(true);
       expect(sentData[0]).toBe(MSG_TYPE_AUDIO_DATA);
       expect(sentData.readUInt32LE(1)).toBe(24000);
@@ -84,20 +91,30 @@ describe("RioCoordinator", () => {
       expect(sentData.length).toBe(6 + 4);
       expect(sentData[6]).toBe(0x00);
       expect(sentData[7]).toBe(0x80);
+      // Core socket should NOT have been called
+      expect(asInternals(coordinator).coreSocket?.send).not.toHaveBeenCalled();
     });
 
     it("sets isFinal flag in binary frame", () => {
-      const { coordinator, mockSend } = createConnectedCoordinator();
+      const { coordinator } = createConnectedCoordinator();
+      const audioSend = vi.fn();
+      const audioWs = new WebSocket("ws://fake") as MockSocket;
+      audioWs.readyState = WebSocket.OPEN;
+      audioWs.send = audioSend;
+      asInternals(coordinator).audioSocket = audioWs;
+      asInternals(coordinator).audioWsPort = 7202;
 
       coordinator.sendAudioResponseBinary(Buffer.alloc(0), 24000, true);
 
-      expect(mockSend).toHaveBeenCalledTimes(1);
-      const sentData = mockSend.mock.calls[0][0];
+      expect(audioSend).toHaveBeenCalledTimes(1);
+      const sentData = audioSend.mock.calls[0][0];
       expect(sentData[5]).toBe(0x01);
       expect(sentData.length).toBe(6); // header only
+      // Core socket should NOT have been called
+      expect(asInternals(coordinator).coreSocket?.send).not.toHaveBeenCalled();
     });
 
-    it("does nothing when Core WS is not connected", () => {
+    it("does nothing when audio socket is not connected", () => {
       const coordinator = new RioCoordinator("ws://127.0.0.1:7200");
       expect(() =>
         coordinator.sendAudioResponseBinary(Buffer.from([0x01]), 24000, false),
@@ -119,17 +136,6 @@ describe("RioCoordinator", () => {
       expect(audioSend).toHaveBeenCalledTimes(1);
       // Core socket should NOT have been called
       expect(internals.coreSocket?.send).not.toHaveBeenCalled();
-    });
-
-    it("falls back to control socket when audioWsPort is null", () => {
-      const { coordinator, mockSend } = createConnectedCoordinator();
-      const internals = asInternals(coordinator);
-      internals.audioWsPort = null;
-      internals.audioSocket = null;
-
-      coordinator.sendAudioResponseBinary(Buffer.from([0x01]), 24000, false);
-
-      expect(mockSend).toHaveBeenCalledTimes(1);
     });
 
     it("drops audio when audioWsPort is set but audio socket not open", () => {

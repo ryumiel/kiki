@@ -239,8 +239,8 @@ export class RioCoordinator {
           );
           this.connectAudioSocket();
         } else {
-          log.info(
-            "Core handshake did not include audio_ws_port; audio on control socket",
+          log.warn(
+            "Core handshake did not include audio_ws_port; audio disabled",
           );
         }
         return;
@@ -451,27 +451,16 @@ export class RioCoordinator {
     sampleRate: number,
     isFinal: boolean,
   ): void {
+    if (!this.audioSocket || this.audioSocket.readyState !== WebSocket.OPEN) {
+      return;
+    }
     const frame = encodeBinaryAudioFrame(
       MSG_TYPE_AUDIO_DATA,
       sampleRate,
       isFinal,
       pcmBuffer,
     );
-
-    // Prefer dedicated audio socket; fall back to control socket
-    if (this.audioSocket?.readyState === WebSocket.OPEN) {
-      this.audioSocket.send(frame);
-      return;
-    }
-    // Fall back to control socket only when Core didn't advertise an audio
-    // port (older Core that still accepts binary on :7200).
-    if (
-      this.audioWsPort === null &&
-      this.coreSocket?.readyState === WebSocket.OPEN
-    ) {
-      this.coreSocket.send(frame);
-      return;
-    }
+    this.audioSocket.send(frame);
   }
 
   sendTranscript(text: string, speaker: string, isFinal: boolean): void {

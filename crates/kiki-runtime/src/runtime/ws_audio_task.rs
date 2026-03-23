@@ -35,6 +35,13 @@ pub async fn run_audio_ws_server(
         }
     };
 
+    if !addr.ip().is_loopback() {
+        warn!(
+            "Binding audio WS to non-loopback address {}. The server will be accessible from the network.",
+            addr
+        );
+    }
+
     let listener = match TcpListener::bind(addr).await {
         Ok(l) => l,
         Err(e) => {
@@ -54,7 +61,9 @@ pub async fn run_audio_ws_server(
             result = listener.accept() => {
                 match result {
                     Ok((stream, peer)) => {
-                        if rio_audio_connected.load(Ordering::SeqCst) {
+                        if rio_audio_connected.compare_exchange(
+                            false, true, Ordering::SeqCst, Ordering::SeqCst
+                        ).is_err() {
                             warn!("Rejecting audio client from {}: another audio connection is active", peer);
                             drop(stream);
                             continue;
@@ -100,6 +109,7 @@ async fn handle_audio_connection(
 ) {
     if !rio_connected.load(Ordering::SeqCst) {
         warn!("Rejecting audio connection: control channel not connected");
+        rio_audio_connected.store(false, Ordering::SeqCst);
         return;
     }
 
@@ -107,6 +117,7 @@ async fn handle_audio_connection(
         Ok(ws) => ws,
         Err(e) => {
             error!("Audio WS handshake failed: {}", e);
+            rio_audio_connected.store(false, Ordering::SeqCst);
             return;
         }
     };
@@ -150,15 +161,16 @@ async fn handle_audio_connection(
         }
         _ = shutdown.recv() => {
             info!("Audio WS shutdown during handshake");
+            rio_audio_connected.store(false, Ordering::SeqCst);
             return;
         }
     };
 
     if !authenticated {
+        rio_audio_connected.store(false, Ordering::SeqCst);
         return;
     }
 
-    rio_audio_connected.store(true, Ordering::SeqCst);
     info!("Audio client authenticated (role: rio_audio)");
 
     // Audio-only read loop: only binary frames are accepted
