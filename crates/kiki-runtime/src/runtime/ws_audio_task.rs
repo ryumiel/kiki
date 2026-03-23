@@ -19,7 +19,6 @@ pub async fn run_audio_ws_server(
     runtime: Arc<RwLock<CoreRuntime>>,
     mut shutdown: broadcast::Receiver<()>,
     rio_audio_connected: Arc<AtomicBool>,
-    rio_connected: Arc<AtomicBool>,
     expected_token: Option<Arc<str>>,
     audio_ws_bound: Arc<AtomicBool>,
 ) {
@@ -71,7 +70,6 @@ pub async fn run_audio_ws_server(
                         info!("Audio client connected from {}", peer);
                         let rt = runtime.clone();
                         let audio_flag = rio_audio_connected.clone();
-                        let control_flag = rio_connected.clone();
                         let token = expected_token.clone();
                         let conn_shutdown = shutdown.resubscribe();
                         tokio::spawn(async move {
@@ -79,7 +77,6 @@ pub async fn run_audio_ws_server(
                                 stream,
                                 rt,
                                 audio_flag,
-                                control_flag,
                                 token,
                                 conn_shutdown,
                             )
@@ -103,16 +100,9 @@ async fn handle_audio_connection(
     stream: tokio::net::TcpStream,
     runtime: Arc<RwLock<CoreRuntime>>,
     rio_audio_connected: Arc<AtomicBool>,
-    rio_connected: Arc<AtomicBool>,
     expected_token: Option<Arc<str>>,
     mut shutdown: broadcast::Receiver<()>,
 ) {
-    if !rio_connected.load(Ordering::SeqCst) {
-        warn!("Rejecting audio connection: control channel not connected");
-        rio_audio_connected.store(false, Ordering::SeqCst);
-        return;
-    }
-
     let ws_stream = match tokio::time::timeout(
         std::time::Duration::from_secs(5),
         tokio_tungstenite::accept_async(stream),

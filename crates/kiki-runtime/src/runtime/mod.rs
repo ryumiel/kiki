@@ -537,12 +537,10 @@ impl CoreRuntime {
         let audio_ws_runtime = runtime.clone();
         let audio_ws_shutdown = shutdown_rx.resubscribe();
         let audio_ws_rio_audio_connected = rio_audio_connected.clone();
-        let audio_ws_rio_connected = rio_connected.clone();
         handles.push(tokio::spawn(ws_audio_task::run_audio_ws_server(
             audio_ws_runtime,
             audio_ws_shutdown,
             audio_ws_rio_audio_connected,
-            audio_ws_rio_connected,
             ipc_token.clone(),
             audio_ws_bound.clone(),
         )));

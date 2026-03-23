@@ -38,8 +38,8 @@ Examples in this document are illustrative and non-authoritative; schema files i
 1. Core and Rio exchange `handshake` envelopes on the control connection (:7200).
 2. Both sides validate supported version and role.
 3. `capability_stream_v1` is negotiated during the handshake. Capability snapshots only flow when both peers advertise support, `CORE_ENABLE_CAPABILITY_STREAM` enables runtime emission, and the `rio` side has `RIO_ENABLE_CAPABILITY_STREAM` enabled.
-4. Core's handshake response includes `audio_ws_port` (e.g., `7202`) for dynamic audio port discovery.
-5. Rio opens a second WebSocket to the advertised audio port and authenticates with `role: "rio_audio"`.
+4. Core's handshake response may include `audio_ws_port` (e.g., `7202`) when the audio endpoint is available. If the audio WS fails to bind, the field is omitted and Rio disables audio IPC.
+5. When `audio_ws_port` is present, Rio opens a second WebSocket to the advertised audio port and authenticates with `role: "rio_audio"`.
 6. On mismatch, connection is rejected.
 
 ### Tool Execution
