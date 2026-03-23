@@ -94,6 +94,8 @@ pub async fn run_audio_ws_server(
             }
         }
     }
+
+    audio_ws_bound.store(false, Ordering::SeqCst);
 }
 
 async fn handle_audio_connection(
@@ -103,9 +105,16 @@ async fn handle_audio_connection(
     expected_token: Option<Arc<str>>,
     mut shutdown: broadcast::Receiver<()>,
 ) {
+    // Limit frame size to prevent memory exhaustion from oversized frames.
+    // Audio frames are 6-byte header + PCM16 payload; 256 KiB covers ~5s at 24 kHz.
+    let ws_config = tokio_tungstenite::tungstenite::protocol::WebSocketConfig {
+        max_message_size: Some(256 * 1024),
+        max_frame_size: Some(256 * 1024),
+        ..Default::default()
+    };
     let ws_stream = match tokio::time::timeout(
         std::time::Duration::from_secs(5),
-        tokio_tungstenite::accept_async(stream),
+        tokio_tungstenite::accept_async_with_config(stream, Some(ws_config)),
     )
     .await
     {
