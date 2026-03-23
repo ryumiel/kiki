@@ -58,6 +58,10 @@ function extractPorts() {
       name: "WS_SERVER_PORT",
     },
     {
+      re: /const\s+WS_AUDIO_PORT_DEFAULT\s*:\s*u16\s*=\s*(\d+)/,
+      name: "WS_AUDIO_PORT_DEFAULT",
+    },
+    {
       re: /const\s+DCS_BIOS_PORT\s*:\s*u16\s*=\s*(\d+)/,
       name: "DCS_BIOS_PORT",
     },

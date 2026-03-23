@@ -20,7 +20,6 @@ const KNOWN_ENVELOPE_TYPES: &[&str] = &[
     "tool_request",
     "tool_response",
     "transcript",
-    "audio_response",
     "health",
     "health_ack",
     "overlay",
@@ -133,6 +132,7 @@ pub(super) async fn handle_inbound_envelope(
             role,
             capability_stream_v1,
             auth_token,
+            audio_ws_port: _,
         } => {
             if version != CONTRACT_VERSION {
                 warn!("Version mismatch: {} vs {}", version, CONTRACT_VERSION);
@@ -184,51 +184,6 @@ pub(super) async fn handle_inbound_envelope(
                 Err(error) => {
                     error!("Failed to serialize health_ack envelope: {}", error);
                 }
-            }
-        }
-        RioEnvelope::AudioResponse {
-            audio,
-            sample_rate,
-            is_final,
-            trace_id,
-        } => {
-            use base64::engine::general_purpose::STANDARD;
-            use base64::Engine;
-
-            let playback = {
-                let rt = ctx.runtime.read().await;
-                rt.audio_playback()
-            };
-
-            if let Some(playback) = playback {
-                match STANDARD.decode(&audio) {
-                    Ok(pcm_bytes) => {
-                        if let Err(error) = playback.write_samples(&pcm_bytes) {
-                            error!(
-                                "Audio playback failed: trace_id={}, error={}",
-                                trace_id.as_deref().unwrap_or("none"),
-                                error
-                            );
-                        }
-                    }
-                    Err(error) => {
-                        error!(
-                            "Base64 decode failed: trace_id={}, error={}",
-                            trace_id.as_deref().unwrap_or("none"),
-                            error
-                        );
-                    }
-                }
-                if is_final {
-                    playback.finish();
-                }
-            } else {
-                debug!(
-                    "Audio response received but no playback configured: {} bytes, {}Hz, final={}",
-                    audio.len(),
-                    sample_rate,
-                    is_final
-                );
             }
         }
         RioEnvelope::Transcript {
@@ -466,6 +421,7 @@ mod tests {
                 role: "rio".to_string(),
                 capability_stream_v1: Some(true),
                 auth_token: None,
+                audio_ws_port: None,
             },
             RioEnvelope::ToolRequest {
                 payload: tool_request,
@@ -477,12 +433,6 @@ mod tests {
                 text: Some("hello".to_string()),
                 speaker: Some("agent".to_string()),
                 is_final: Some(true),
-            },
-            RioEnvelope::AudioResponse {
-                audio: "".to_string(),
-                sample_rate: 16000,
-                is_final: true,
-                trace_id: None,
             },
             RioEnvelope::Health {
                 timestamp: "now".to_string(),
@@ -560,6 +510,7 @@ mod tests {
                 role: "rio".to_string(),
                 capability_stream_v1: Some(true),
                 auth_token: None,
+                audio_ws_port: None,
             },
         )
         .await;
@@ -814,6 +765,7 @@ mod tests {
                 role: "rio".to_string(),
                 capability_stream_v1: None,
                 auth_token: Some("correct-token".to_string()),
+                audio_ws_port: None,
             },
         )
         .await;
@@ -855,6 +807,7 @@ mod tests {
                 role: "rio".to_string(),
                 capability_stream_v1: None,
                 auth_token: Some("wrong-token".to_string()),
+                audio_ws_port: None,
             },
         )
         .await;
@@ -896,6 +849,7 @@ mod tests {
                 role: "rio".to_string(),
                 capability_stream_v1: None,
                 auth_token: None,
+                audio_ws_port: None,
             },
         )
         .await;
@@ -974,6 +928,7 @@ mod tests {
                 role: "rio".to_string(),
                 capability_stream_v1: None,
                 auth_token: None,
+                audio_ws_port: None,
             },
         )
         .await;

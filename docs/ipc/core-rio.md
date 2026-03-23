@@ -15,7 +15,6 @@ Message structures are governed by JSON schemas in `contracts/`. Do not restate 
 - [Transcripts Response](../../contracts/transcripts-response.schema.json)
 - [Unified State](../../contracts/unified-state.schema.json)
 - [Stream Frame](../../contracts/stream-frame.schema.json)
-- [Audio Response](../../contracts/audio-response.schema.json) — legacy JSON/base64 compatibility envelope
 - [Capability Snapshot](../../contracts/capability-snapshot.schema.json)
 - [Capability Delta](../../contracts/capability-delta.schema.json)
 - [Capability Request](../../contracts/capability-request.schema.json)
@@ -29,18 +28,19 @@ Message structures are governed by JSON schemas in `contracts/`. Do not restate 
 - `health` / `health_ack` — liveness and status signaling.
 - `capability_request` / `capability_snapshot` / `capability_delta` — optional WS capability mirror when both sides negotiate support.
 - `overlay` — Core-originated compatibility envelope; current `rio` coordinator does not actively consume it.
-- `audio_response` — legacy JSON/base64 audio envelope still accepted by Core.
-- `audio_data` — live Rio-to-Core binary audio frame type (`msg_type = 0x01`).
+- `audio_data` — Rio-to-Core binary audio frame type (`msg_type = 0x01`), sent on the dedicated audio WebSocket (port 7202).
 
 Examples in this document are illustrative and non-authoritative; schema files in `contracts/` define canonical fields.
 
 ## Sequences
 
 ### Handshake Sequence
-1. Core and Rio exchange `handshake` envelopes.
+1. Core and Rio exchange `handshake` envelopes on the control connection (:7200).
 2. Both sides validate supported version and role.
 3. `capability_stream_v1` is negotiated during the handshake. Capability snapshots only flow when both peers advertise support, `CORE_ENABLE_CAPABILITY_STREAM` enables runtime emission, and the `rio` side has `RIO_ENABLE_CAPABILITY_STREAM` enabled.
-4. On mismatch, connection is rejected.
+4. Core's handshake response includes `audio_ws_port` (e.g., `7202`) for dynamic audio port discovery.
+5. Rio opens a second WebSocket to the advertised audio port and authenticates with `role: "rio_audio"`.
+6. On mismatch, connection is rejected.
 
 ### Tool Execution
 1. Rio sends a `tool_request` with a unique `traceId`.
@@ -132,16 +132,21 @@ For canonical shape and downstream query payloads, use [transcripts-response.sch
 }
 ```
 
-### Audio Response Streaming
-The live `rio` path sends synthesized voice audio to the Core using **binary WebSocket frames**
-(`Message::Binary`). The Core also still accepts the legacy JSON `audio_response` envelope with a
-base64 payload for compatibility, but the current Rio coordinator emits binary frames.
+### Audio Streaming (Dedicated Connection)
+Rio sends synthesized voice audio to the Core on a **dedicated audio WebSocket** (port 7202)
+using binary frames. This eliminates head-of-line blocking between audio delivery and
+control message processing. The audio port is advertised in the Core's control handshake
+response via the `audio_ws_port` field for dynamic discovery (see [ADR-0013](../adr/adr-0013-dedicated-audio-websocket.md)).
+
+Rio connects to the audio port after receiving the control handshake, sends a minimal
+`{"type":"handshake","version":"...","role":"rio_audio","auth_token":"..."}`, and then
+transmits binary audio frames exclusively. Text frames on the audio port are rejected.
 
 #### Binary Frame Notes (non-authoritative)
 
 Audio frames use a fixed header followed by PCM16 payload. Implementation details are maintained in code and may evolve independently from prose docs:
-- Core binary receiver path: `crates/kiki-runtime/src/runtime/ws_connection.rs`
-- Core legacy JSON compatibility path: `crates/kiki-runtime/src/runtime/ws_inbound.rs`
+- Core audio receiver path: `crates/kiki-runtime/src/runtime/ws_audio_task.rs`
+- Binary frame decoder: `crates/kiki-runtime/src/runtime/ws_connection.rs` (`handle_inbound_binary`)
 - Rio sender path: `rio/src/coordinator/coordinator.ts`
 
 Quick reference (non-authoritative):
@@ -170,8 +175,9 @@ The Core provides a high-efficiency state and telemetry stream using Server-Sent
 
 | Channel | Protocol | Port | Purpose |
 |---------|----------|------|---------|
-| **Tool IPC** | WebSocket | 7200 | Bidirectional command execution, transcripts, status, and optional capability mirror |
+| **Control IPC** | WebSocket | 7200 | JSON-only: command execution, transcripts, status, capability mirror |
 | **State Stream**| SSE | 7201 | Unidirectional high-frequency state updates |
+| **Audio IPC** | WebSocket | 7202 | Binary-only: dedicated Rio-to-Core audio frames (independent read loop) |
 
 ### SSE Endpoint: `GET /v1/stream`
 
@@ -296,7 +302,7 @@ Connections without a valid token are closed with code `1008`.
 
 ## Invariants & Edge Cases
 
-- **Port**: The Rust Core listens on the canonical WebSocket port `7200`.
+- **Ports**: The Rust Core listens on port `7200` (control, JSON-only) and `7202` (audio, binary-only).
 - **Trace Correlation**: All request-response pairs MUST share the same `traceId`.
 - **Reconnect Behavior**: Rio should implement exponential backoff if the connection to the Core is dropped.
 - **Port Conflicts**: If port `7200` is occupied, the Core will log an error and exit; it does not automatically hunt for open ports to ensure predictability.

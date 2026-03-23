@@ -49,7 +49,7 @@ pub struct ConfigKey {
     pub default_value: Option<&'static str>,
 }
 
-/// Complete inventory of all configuration keys (38 total).
+/// Complete inventory of all configuration keys (39 total).
 /// - 7 environment variable keys (3 secrets, 1 config, 3 advanced)
 /// - 31 settings file keys (includes xAI model/voice preferences)
 pub const CONFIG_KEYS: &[ConfigKey] = &[
@@ -128,6 +128,14 @@ pub const CONFIG_KEYS: &[ConfigKey] = &[
         secret: false,
         description: "Core WS URL (CORE_WS_URL, default ws://127.0.0.1:7200)",
         default_value: Some("ws://127.0.0.1:7200"),
+    },
+    ConfigKey {
+        key: "core.audio-ws-port",
+        file: ConfigFile::Env,
+        value_type: ConfigType::Int,
+        secret: false,
+        description: "Core Audio WS port (CORE_AUDIO_WS_PORT, default 7202)",
+        default_value: Some("7202"),
     },
     // ===== SETTINGS AUDIO (4) =====
     ConfigKey {
@@ -383,6 +391,7 @@ pub fn dot_key_to_env_var(dot_key: &str) -> Option<&'static str> {
         "rio.ws-port" => Some("RIO_WS_PORT"),
         "rio.audio-port" => Some("AUDIO_WS_PORT"),
         "core.ws-url" => Some("CORE_WS_URL"),
+        "core.audio-ws-port" => Some("CORE_AUDIO_WS_PORT"),
         _ => None,
     }
 }
@@ -416,7 +425,7 @@ pub fn find_key(key: &str) -> Option<&'static ConfigKey> {
 /// ```
 /// use kiki_core::config_registry::all_keys;
 /// let all = all_keys();
-/// assert_eq!(all.len(), 38);
+/// assert_eq!(all.len(), 39);
 /// ```
 pub fn all_keys() -> &'static [ConfigKey] {
     CONFIG_KEYS
@@ -531,7 +540,7 @@ mod tests {
 
     #[test]
     fn test_config_keys_count() {
-        assert_eq!(CONFIG_KEYS.len(), 38, "Should have exactly 38 keys");
+        assert_eq!(CONFIG_KEYS.len(), 39, "Should have exactly 39 keys");
     }
 
     #[test]
@@ -551,7 +560,7 @@ mod tests {
     #[test]
     fn test_all_keys_returns_all() {
         let keys = all_keys();
-        assert_eq!(keys.len(), 38);
+        assert_eq!(keys.len(), 39);
         assert!(keys.iter().any(|k| k.key == "xai.api-key"));
         assert!(keys.iter().any(|k| k.key == "audio.input-volume"));
         assert!(keys.iter().any(|k| k.key == "audio.rio-volume"));
@@ -797,8 +806,8 @@ mod tests {
             .count();
 
         assert_eq!(
-            some_count, 20,
-            "Should have exactly 20 keys with Some default_value"
+            some_count, 21,
+            "Should have exactly 21 keys with Some default_value"
         );
         assert_eq!(
             none_count, 18,

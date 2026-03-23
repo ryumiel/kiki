@@ -78,7 +78,9 @@ Audio is transmitted as binary WebSocket frames with a 6-byte fixed header:
 - **Path A (uplink)**: first frame is JSON `{"type":"ptt_start","ptt_channel":...}`, subsequent
   frames are binary (`MSG_TYPE_AUDIO_CAPTURE = 0x02`). `ptt_channel` is sent once, not
   repeated.
-- **Path B (downlink)**: all Rio audio frames are binary (`MSG_TYPE_AUDIO_DATA = 0x01`).
+- **Path B (downlink)**: all Rio audio frames are binary (`MSG_TYPE_AUDIO_DATA = 0x01`),
+  sent on a dedicated audio WebSocket (port 7202) to eliminate head-of-line blocking
+  with control messages on :7200. See [ADR-0013](../adr/adr-0013-dedicated-audio-websocket.md).
 - xAI delivers audio as base64; conversion to raw bytes happens once at the rio
   coordinator boundary (`Buffer.from(audio, 'base64')`). Core receives raw binary.
 - The `ws` Node library auto-detects `Buffer` type and sends as a binary frame; no explicit
@@ -86,7 +88,8 @@ Audio is transmitted as binary WebSocket frames with a 6-byte fixed header:
 - `Message::Binary` handler in Rust must appear **before** the `_ => {}` catch-all in the
   match arms, or binary frames are silently dropped.
 - `isJsonBuffer()` heuristic: first byte `0x7b` (`{`) or `0x5b` (`[`) → JSON; otherwise
-  binary audio.
+  binary audio. This heuristic is only relevant for the Runtime-Rio audio path on :8080;
+  the Core-Rio audio path uses a dedicated :7202 connection (binary-only, no heuristic needed).
 - Code: `rio/src/transport/binary-audio.ts`, `rio/src/transport/audio-ws.ts`,
   `crates/kiki-runtime/src/bridge/stream.rs`
 - IPC doc: `../ipc/desktop-rio-audio.md`

@@ -24,13 +24,6 @@ export type RioEnvelope =
   | { type: "tool_request"; payload: ToolRequest }
   | { type: "tool_response"; payload: ToolResponse }
   | { type: "transcript"; text: string; speaker?: string; is_final?: boolean }
-  | {
-      type: "audio_response";
-      audio: string;
-      sample_rate: number;
-      is_final: boolean;
-      trace_id?: string;
-    }
   | { type: "health"; timestamp: string }
   | { type: "health_ack"; timestamp: string }
   | {

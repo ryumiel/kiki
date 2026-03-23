@@ -26,6 +26,8 @@ authentication.
   with unknown roles via `DispatchOutcome::Disconnect`.
 - Log a warning for unrecognised roles before disconnecting.
 - Update `kiki-dcs` test client to send a recognised role value.
+- Note: The :7202 audio endpoint already enforces `role: "rio_audio"` as of
+  ADR-0013. The :7200 control endpoint still accepts any role value.
 
 ## Cleanup Trigger
 

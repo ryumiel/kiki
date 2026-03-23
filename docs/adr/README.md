@@ -14,6 +14,7 @@ Accepted architecture and design decisions live here. Use ADRs for durable choic
 | [ADR-010](adr-010-workspace-logging-convention.md) | Accepted | Establish `log` as the workspace logging facade with `tracing` forwarding policy and documented exemptions. |
 | [ADR-011](adr-011-ipc-auth-token.md) | Accepted | Startup-generated auth token for all IPC endpoints with constant-time comparison and per-protocol distribution. |
 | [ADR-012](adr-012-cors-middleware.md) | Accepted | Deny-all CORS middleware as outermost HTTP layer to block browser-based confused deputy attacks. |
+| [ADR-0013](adr-0013-dedicated-audio-websocket.md) | Accepted | Separate audio frames to dedicated :7202 WebSocket to eliminate head-of-line blocking on the control connection. |
 
 ## Usage Rules
 

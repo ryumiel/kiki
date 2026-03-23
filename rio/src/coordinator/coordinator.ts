@@ -41,8 +41,13 @@ type PendingRequest = {
 
 export class RioCoordinator {
   private coreSocket: WebSocket | null = null;
+  private audioSocket: WebSocket | null = null;
+  private audioWsPort: number | null = null;
+  private audioReconnectTimer: ReturnType<typeof setTimeout> | null = null;
+  private audioReconnectDelay = 3000;
   private pendingRequests: Map<string, PendingRequest> = new Map();
   private coreUrl: string;
+  private audioUrl: string | null;
   private reconnectTimer: NodeJS.Timeout | null = null;
   private reconnectDelay = 3000;
   private shouldReconnect = false;
@@ -55,9 +60,10 @@ export class RioCoordinator {
 
   constructor(
     coreUrl: string = "ws://127.0.0.1:7200",
-    options?: { token?: string | null },
+    options?: { token?: string | null; audioUrl?: string | null },
   ) {
     this.coreUrl = coreUrl;
+    this.audioUrl = options?.audioUrl ?? null;
     this.token = options?.token ?? null;
     const flag = process.env.RIO_ENABLE_CAPABILITY_STREAM;
     this.capabilityStreamEnabled =
@@ -132,6 +138,67 @@ export class RioCoordinator {
     }, delay);
   }
 
+  private connectAudioSocket(): void {
+    let audioWsUrl: string;
+    if (this.audioUrl) {
+      audioWsUrl = this.audioUrl;
+    } else if (this.audioWsPort) {
+      const coreHost = new URL(this.coreUrl).hostname;
+      audioWsUrl = `ws://${coreHost}:${this.audioWsPort}`;
+    } else {
+      return;
+    }
+
+    try {
+      this.audioSocket = new WebSocket(audioWsUrl);
+    } catch (err) {
+      log.error({ err }, "Failed to create audio WebSocket");
+      return;
+    }
+
+    this.audioSocket.on("open", () => {
+      log.info("Audio socket connected");
+      const msg: Record<string, unknown> = {
+        type: "handshake",
+        version: CONTRACT_VERSION,
+        role: "rio_audio",
+      };
+      if (this.token) {
+        msg.auth_token = this.token;
+      }
+      this.audioSocket?.send(JSON.stringify(msg));
+      this.audioReconnectDelay = 3000;
+    });
+
+    this.audioSocket.on("error", (error) => {
+      log.error({ err: error }, "Audio socket error");
+    });
+
+    this.audioSocket.on("close", () => {
+      log.info("Audio socket closed");
+      this.audioSocket = null;
+      this.scheduleAudioReconnect();
+    });
+  }
+
+  private scheduleAudioReconnect(): void {
+    if (!this.shouldReconnect) return;
+    if (this.audioReconnectTimer) return;
+    // Do not attempt audio reconnect if control socket is disconnected
+    if (!this.coreSocket || this.coreSocket.readyState !== WebSocket.OPEN) {
+      return;
+    }
+
+    const delay = this.audioReconnectDelay;
+    this.audioReconnectDelay = Math.min(this.audioReconnectDelay * 1.5, 30000);
+
+    this.audioReconnectTimer = setTimeout(() => {
+      this.audioReconnectTimer = null;
+      log.info("Attempting audio socket reconnect...");
+      this.connectAudioSocket();
+    }, delay);
+  }
+
   private handleCoreMessage(data: string): void {
     try {
       const message = JSON.parse(data) as {
@@ -141,7 +208,25 @@ export class RioCoordinator {
         digest?: string;
         entries?: CallabilityEntry[];
         changed?: CallabilityEntry[];
+        audio_ws_port?: number;
+        role?: string;
       };
+
+      if (message.type === "handshake" && message.role === "core") {
+        if (typeof message.audio_ws_port === "number") {
+          this.audioWsPort = message.audio_ws_port;
+          log.info(
+            { audioWsPort: this.audioWsPort },
+            "Discovered audio WS port from handshake",
+          );
+          this.connectAudioSocket();
+        } else {
+          log.info(
+            "Core handshake did not include audio_ws_port; audio on control socket",
+          );
+        }
+        return;
+      }
 
       if (message.type === "tool_response" && message.payload) {
         const traceId = message.payload.traceId;
@@ -343,37 +428,27 @@ export class RioCoordinator {
     });
   }
 
-  sendAudioResponse(audio: string, sampleRate: number, isFinal: boolean): void {
-    if (!this.coreSocket || this.coreSocket.readyState !== WebSocket.OPEN) {
-      return;
-    }
-
-    const pcm16Bytes = audio ? Buffer.from(audio, "base64") : Buffer.alloc(0);
-    const frame = encodeBinaryAudioFrame(
-      MSG_TYPE_AUDIO_DATA,
-      sampleRate,
-      isFinal,
-      pcm16Bytes,
-    );
-    this.coreSocket.send(frame);
-  }
-
   sendAudioResponseBinary(
     pcmBuffer: Buffer,
     sampleRate: number,
     isFinal: boolean,
   ): void {
-    if (!this.coreSocket || this.coreSocket.readyState !== WebSocket.OPEN) {
-      return;
-    }
-
     const frame = encodeBinaryAudioFrame(
       MSG_TYPE_AUDIO_DATA,
       sampleRate,
       isFinal,
       pcmBuffer,
     );
-    this.coreSocket.send(frame);
+
+    // Prefer dedicated audio socket; fall back to control socket
+    if (this.audioSocket?.readyState === WebSocket.OPEN) {
+      this.audioSocket.send(frame);
+      return;
+    }
+    if (this.coreSocket?.readyState === WebSocket.OPEN) {
+      this.coreSocket.send(frame);
+      return;
+    }
   }
 
   sendTranscript(text: string, speaker: string, isFinal: boolean): void {
@@ -412,6 +487,14 @@ export class RioCoordinator {
       clearTimeout(this.reconnectTimer);
       this.reconnectTimer = null;
     }
+    if (this.audioReconnectTimer) {
+      clearTimeout(this.audioReconnectTimer);
+      this.audioReconnectTimer = null;
+    }
+    if (this.audioSocket) {
+      this.audioSocket.close();
+      this.audioSocket = null;
+    }
     if (this.coreSocket) {
       this.coreSocket.close();
       this.coreSocket = null;
@@ -424,6 +507,8 @@ export class RioCoordinator {
     this.capabilitySeq = 0;
     this.capabilityStale = true;
     this.reconnectDelay = 3000;
+    this.audioReconnectDelay = 3000;
+    this.audioWsPort = null;
     this.unknownInputFallbackWarned.clear();
   }
 }

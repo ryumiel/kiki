@@ -68,7 +68,7 @@ fn invalid_branch_marker(classification: &InboundTextClassification) -> Option<&
     invalid_inbound_branch_label(classification)
 }
 
-async fn handle_inbound_binary(runtime: &Arc<RwLock<CoreRuntime>>, data: &[u8]) {
+pub(super) async fn handle_inbound_binary(runtime: &Arc<RwLock<CoreRuntime>>, data: &[u8]) {
     match decode(data) {
         Ok(frame) if frame.msg_type == MSG_TYPE_AUDIO_DATA => {
             let playback = {
@@ -123,6 +123,7 @@ pub(super) async fn handle_rio_connection(stream: TcpStream, deps: WsConnectionD
         role: "core".to_string(),
         capability_stream_v1: Some(capability_stream_enabled()),
         auth_token: None, // Server MUST NOT include auth_token (client-to-server only)
+        audio_ws_port: Some(super::ws_audio_port()),
     };
     let handshake_json = serde_json::to_string(&handshake).unwrap();
     if write.send(Message::Text(handshake_json)).await.is_err() {
@@ -234,13 +235,13 @@ pub(super) async fn handle_rio_connection(stream: TcpStream, deps: WsConnectionD
                             }
                         }
                     }
-                    Some(Ok(Message::Binary(data))) => {
+                    Some(Ok(Message::Binary(_))) => {
                         if !authenticated {
                             warn!("Rejecting binary frame before handshake authentication");
                             rio_connected.store(false, Ordering::SeqCst);
                             break;
                         }
-                        handle_inbound_binary(&runtime, &data).await;
+                        warn!("Binary frame on control port; use dedicated audio port :7202");
                     }
                     Some(Ok(Message::Close(_))) | None => {
                         info!("Client disconnected.");
@@ -349,6 +350,7 @@ mod tests {
             role: "rio".to_string(),
             capability_stream_v1: Some(true),
             auth_token: None,
+            audio_ws_port: None,
         };
 
         let handshake_json = serde_json::to_string(&handshake).unwrap();
