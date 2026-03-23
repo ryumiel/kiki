@@ -21,11 +21,19 @@ pub async fn run_audio_ws_server(
     rio_audio_connected: Arc<AtomicBool>,
     rio_connected: Arc<AtomicBool>,
     expected_token: Option<Arc<str>>,
+    audio_ws_bound: Arc<AtomicBool>,
 ) {
     let bind_host = std::env::var("CORE_BIND_ADDR").unwrap_or_else(|_| "127.0.0.1".into());
-    let addr: SocketAddr = format!("{}:{}", bind_host, super::ws_audio_port())
-        .parse()
-        .unwrap();
+    let addr: SocketAddr = match format!("{}:{}", bind_host, super::ws_audio_port()).parse() {
+        Ok(a) => a,
+        Err(e) => {
+            error!(
+                "Invalid audio WS address: {}. Dedicated audio IPC disabled.",
+                e
+            );
+            return;
+        }
+    };
 
     let listener = match TcpListener::bind(addr).await {
         Ok(l) => l,
@@ -38,6 +46,7 @@ pub async fn run_audio_ws_server(
         }
     };
 
+    audio_ws_bound.store(true, Ordering::SeqCst);
     info!("Audio WS server listening on ws://{}", addr);
 
     loop {
@@ -45,6 +54,11 @@ pub async fn run_audio_ws_server(
             result = listener.accept() => {
                 match result {
                     Ok((stream, peer)) => {
+                        if rio_audio_connected.load(Ordering::SeqCst) {
+                            warn!("Rejecting audio client from {}: another audio connection is active", peer);
+                            drop(stream);
+                            continue;
+                        }
                         info!("Audio client connected from {}", peer);
                         let rt = runtime.clone();
                         let audio_flag = rio_audio_connected.clone();
@@ -99,9 +113,17 @@ async fn handle_audio_connection(
 
     let (_write, mut read) = ws_stream.split();
 
-    // Wait for the audio handshake message
+    // Wait for the audio handshake message (5s timeout)
+    let handshake_timeout = tokio::time::timeout(std::time::Duration::from_secs(5), read.next());
     let authenticated = tokio::select! {
-        msg = read.next() => {
+        result = handshake_timeout => {
+            let msg = match result {
+                Ok(m) => m,
+                Err(_) => {
+                    warn!("Audio handshake timed out");
+                    None
+                }
+            };
             match msg {
                 Some(Ok(Message::Text(text))) => {
                     match validate_audio_handshake(&text, &expected_token) {
@@ -148,7 +170,9 @@ async fn handle_audio_connection(
                         handle_inbound_binary(&runtime, &data).await;
                     }
                     Some(Ok(Message::Text(_))) => {
-                        warn!("Rejecting text frame on audio-only connection");
+                        warn!("Closing audio connection: text frame on binary-only port");
+                        rio_audio_connected.store(false, Ordering::SeqCst);
+                        break;
                     }
                     Some(Ok(Message::Close(_))) | None => {
                         info!("Audio client disconnected.");
@@ -216,4 +240,93 @@ fn validate_audio_handshake(
     }
 
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use kiki_core::contracts::CONTRACT_VERSION;
+
+    #[test]
+    fn valid_handshake_accepted() {
+        let handshake = format!(
+            r#"{{"type":"handshake","version":"{}","role":"rio_audio"}}"#,
+            CONTRACT_VERSION
+        );
+        assert!(validate_audio_handshake(&handshake, &None).is_ok());
+    }
+
+    #[test]
+    fn wrong_role_rejected() {
+        let handshake = format!(
+            r#"{{"type":"handshake","version":"{}","role":"rio"}}"#,
+            CONTRACT_VERSION
+        );
+        assert_eq!(
+            validate_audio_handshake(&handshake, &None).unwrap_err(),
+            "expected role rio_audio"
+        );
+    }
+
+    #[test]
+    fn version_mismatch_rejected() {
+        let handshake = r#"{"type":"handshake","version":"99.99.99","role":"rio_audio"}"#;
+        assert_eq!(
+            validate_audio_handshake(handshake, &None).unwrap_err(),
+            "version mismatch"
+        );
+    }
+
+    #[test]
+    fn missing_fields_rejected() {
+        // Missing version
+        let no_version = r#"{"type":"handshake","role":"rio_audio"}"#;
+        assert_eq!(
+            validate_audio_handshake(no_version, &None).unwrap_err(),
+            "missing version field"
+        );
+
+        // Missing role
+        let no_role = format!(r#"{{"type":"handshake","version":"{}"}}"#, CONTRACT_VERSION);
+        assert_eq!(
+            validate_audio_handshake(&no_role, &None).unwrap_err(),
+            "missing role field"
+        );
+
+        // Missing type
+        let no_type = format!(r#"{{"version":"{}","role":"rio_audio"}}"#, CONTRACT_VERSION);
+        assert_eq!(
+            validate_audio_handshake(&no_type, &None).unwrap_err(),
+            "missing type field"
+        );
+
+        // Invalid JSON
+        assert_eq!(
+            validate_audio_handshake("not json", &None).unwrap_err(),
+            "invalid JSON"
+        );
+    }
+
+    #[test]
+    fn invalid_token_rejected() {
+        let token: Arc<str> = Arc::from("correct-secret");
+        let handshake = format!(
+            r#"{{"type":"handshake","version":"{}","role":"rio_audio","auth_token":"wrong-secret"}}"#,
+            CONTRACT_VERSION
+        );
+        assert_eq!(
+            validate_audio_handshake(&handshake, &Some(token)).unwrap_err(),
+            "invalid auth token"
+        );
+    }
+
+    #[test]
+    fn correct_token_accepted() {
+        let token: Arc<str> = Arc::from("correct-secret");
+        let handshake = format!(
+            r#"{{"type":"handshake","version":"{}","role":"rio_audio","auth_token":"correct-secret"}}"#,
+            CONTRACT_VERSION
+        );
+        assert!(validate_audio_handshake(&handshake, &Some(token)).is_ok());
+    }
 }

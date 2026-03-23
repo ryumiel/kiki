@@ -24,6 +24,7 @@ pub async fn run_ws_server(
     rio_status_tx: broadcast::Sender<String>,
     rio_connected: Arc<AtomicBool>,
     expected_token: Option<Arc<str>>,
+    audio_ws_bound: Arc<AtomicBool>,
 ) {
     let bind_host = std::env::var("CORE_BIND_ADDR").unwrap_or_else(|_| "127.0.0.1".into());
     let addr: SocketAddr = format!("{}:{}", bind_host, ws_server_port())
@@ -62,6 +63,7 @@ pub async fn run_ws_server(
                             rio_status_tx: rio_status_tx.clone(),
                             rio_connected: rio_connected.clone(),
                             expected_token: expected_token.clone(),
+                            audio_ws_bound: audio_ws_bound.clone(),
                         }));
                     }
                     Err(e) => {

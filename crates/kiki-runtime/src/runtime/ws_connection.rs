@@ -31,6 +31,7 @@ pub(super) struct WsConnectionDeps {
     pub(super) rio_status_tx: broadcast::Sender<String>,
     pub(super) rio_connected: Arc<AtomicBool>,
     pub(super) expected_token: Option<Arc<str>>,
+    pub(super) audio_ws_bound: Arc<AtomicBool>,
 }
 
 fn log_invalid_inbound_text(classification: &InboundTextClassification, text: &str) {
@@ -106,6 +107,7 @@ pub(super) async fn handle_rio_connection(stream: TcpStream, deps: WsConnectionD
         rio_status_tx,
         rio_connected,
         expected_token,
+        audio_ws_bound,
     } = deps;
 
     let ws_stream = match tokio_tungstenite::accept_async(stream).await {
@@ -123,7 +125,11 @@ pub(super) async fn handle_rio_connection(stream: TcpStream, deps: WsConnectionD
         role: "core".to_string(),
         capability_stream_v1: Some(capability_stream_enabled()),
         auth_token: None, // Server MUST NOT include auth_token (client-to-server only)
-        audio_ws_port: Some(super::ws_audio_port()),
+        audio_ws_port: if audio_ws_bound.load(Ordering::SeqCst) {
+            Some(super::ws_audio_port())
+        } else {
+            None
+        },
     };
     let handshake_json = serde_json::to_string(&handshake).unwrap();
     if write.send(Message::Text(handshake_json)).await.is_err() {
@@ -241,7 +247,10 @@ pub(super) async fn handle_rio_connection(stream: TcpStream, deps: WsConnectionD
                             rio_connected.store(false, Ordering::SeqCst);
                             break;
                         }
-                        warn!("Binary frame on control port; use dedicated audio port :7202");
+                        warn!(
+                            "Binary frame on control port; use dedicated audio port :{}",
+                            super::ws_audio_port()
+                        );
                     }
                     Some(Ok(Message::Close(_))) | None => {
                         info!("Client disconnected.");
@@ -325,6 +334,7 @@ mod tests {
                     rio_status_tx,
                     rio_connected,
                     expected_token: None,
+                    audio_ws_bound: Arc::new(AtomicBool::new(false)),
                 },
             )
             .await;

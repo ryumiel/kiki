@@ -1,4 +1,4 @@
-# ADR-0013: Dedicated Audio WebSocket
+# ADR-013: Dedicated Audio WebSocket
 
 ## Status
 

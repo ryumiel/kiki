@@ -33,11 +33,16 @@ type MockSocket = WebSocket & {
 };
 type CoordinatorInternals = {
   coreSocket: MockSocket | null;
+  audioSocket: MockSocket | null;
+  audioWsPort: number | null;
+  audioReconnectTimer: ReturnType<typeof setTimeout> | null;
+  audioReconnectDelay: number;
   capabilityMirror: Map<string, CallabilityEntry>;
   shouldReconnect: boolean;
   reconnectDelay: number;
   reconnectTimer: ReturnType<typeof setTimeout> | null;
   scheduleReconnect(): void;
+  handleCoreMessage(data: string): void;
   resolveInputSource(intentId: string): string;
   sendToolRequest(intent: string, args: Record<string, unknown>): void;
 };
@@ -97,6 +102,99 @@ describe("RioCoordinator", () => {
       expect(() =>
         coordinator.sendAudioResponseBinary(Buffer.from([0x01]), 24000, false),
       ).not.toThrow();
+    });
+
+    it("prefers audio socket when open", () => {
+      const { coordinator } = createConnectedCoordinator();
+      const audioSend = vi.fn();
+      const audioWs = new WebSocket("ws://fake") as MockSocket;
+      audioWs.readyState = WebSocket.OPEN;
+      audioWs.send = audioSend;
+      const internals = asInternals(coordinator);
+      internals.audioSocket = audioWs;
+      internals.audioWsPort = 7202;
+
+      coordinator.sendAudioResponseBinary(Buffer.from([0x01]), 24000, false);
+
+      expect(audioSend).toHaveBeenCalledTimes(1);
+      // Core socket should NOT have been called
+      expect(internals.coreSocket?.send).not.toHaveBeenCalled();
+    });
+
+    it("falls back to control socket when audioWsPort is null", () => {
+      const { coordinator, mockSend } = createConnectedCoordinator();
+      const internals = asInternals(coordinator);
+      internals.audioWsPort = null;
+      internals.audioSocket = null;
+
+      coordinator.sendAudioResponseBinary(Buffer.from([0x01]), 24000, false);
+
+      expect(mockSend).toHaveBeenCalledTimes(1);
+    });
+
+    it("drops audio when audioWsPort is set but audio socket not open", () => {
+      const { coordinator, mockSend } = createConnectedCoordinator();
+      const internals = asInternals(coordinator);
+      internals.audioWsPort = 7202;
+      internals.audioSocket = null;
+
+      coordinator.sendAudioResponseBinary(Buffer.from([0x01]), 24000, false);
+
+      // Neither socket should be called
+      expect(mockSend).not.toHaveBeenCalled();
+    });
+  });
+
+  describe("audio socket lifecycle", () => {
+    it("handleCoreMessage extracts audio_ws_port from handshake", () => {
+      const coordinator = new RioCoordinator("ws://127.0.0.1:7200");
+      const internals = asInternals(coordinator);
+
+      internals.handleCoreMessage(
+        JSON.stringify({
+          type: "handshake",
+          role: "core",
+          version: "0.1.0",
+          audio_ws_port: 7202,
+        }),
+      );
+
+      expect(internals.audioWsPort).toBe(7202);
+    });
+
+    it("handleCoreMessage leaves audioWsPort null when not provided", () => {
+      const coordinator = new RioCoordinator("ws://127.0.0.1:7200");
+      const internals = asInternals(coordinator);
+
+      internals.handleCoreMessage(
+        JSON.stringify({
+          type: "handshake",
+          role: "core",
+          version: "0.1.0",
+        }),
+      );
+
+      expect(internals.audioWsPort).toBeNull();
+    });
+
+    it("disconnect cleans up audio socket and timers", () => {
+      const { coordinator } = createConnectedCoordinator();
+      const internals = asInternals(coordinator);
+
+      const audioWs = new WebSocket("ws://fake") as MockSocket;
+      audioWs.readyState = WebSocket.OPEN;
+      audioWs.close = vi.fn();
+      internals.audioSocket = audioWs;
+      internals.audioWsPort = 7202;
+      internals.audioReconnectDelay = 15000;
+
+      coordinator.disconnect();
+
+      expect(audioWs.close).toHaveBeenCalled();
+      expect(internals.audioSocket).toBeNull();
+      expect(internals.audioWsPort).toBeNull();
+      expect(internals.audioReconnectDelay).toBe(3000);
+      expect(internals.audioReconnectTimer).toBeNull();
     });
   });
 

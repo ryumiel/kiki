@@ -88,6 +88,17 @@ export class RioCoordinator {
 
       this.coreSocket.on("close", () => {
         log.info("Core connection closed");
+        // Audio is subordinate to control; tear it down
+        if (this.audioSocket) {
+          this.audioSocket.removeAllListeners();
+          this.audioSocket.close();
+          this.audioSocket = null;
+        }
+        if (this.audioReconnectTimer) {
+          clearTimeout(this.audioReconnectTimer);
+          this.audioReconnectTimer = null;
+        }
+        this.audioWsPort = null;
         this.scheduleReconnect();
       });
 
@@ -139,12 +150,19 @@ export class RioCoordinator {
   }
 
   private connectAudioSocket(): void {
+    if (this.audioSocket) {
+      this.audioSocket.removeAllListeners();
+      this.audioSocket.close();
+      this.audioSocket = null;
+    }
+
     let audioWsUrl: string;
     if (this.audioUrl) {
       audioWsUrl = this.audioUrl;
     } else if (this.audioWsPort) {
-      const coreHost = new URL(this.coreUrl).hostname;
-      audioWsUrl = `ws://${coreHost}:${this.audioWsPort}`;
+      const parsed = new URL(this.coreUrl);
+      parsed.port = String(this.audioWsPort);
+      audioWsUrl = parsed.toString();
     } else {
       return;
     }
@@ -445,7 +463,12 @@ export class RioCoordinator {
       this.audioSocket.send(frame);
       return;
     }
-    if (this.coreSocket?.readyState === WebSocket.OPEN) {
+    // Fall back to control socket only when Core didn't advertise an audio
+    // port (older Core that still accepts binary on :7200).
+    if (
+      this.audioWsPort === null &&
+      this.coreSocket?.readyState === WebSocket.OPEN
+    ) {
       this.coreSocket.send(frame);
       return;
     }

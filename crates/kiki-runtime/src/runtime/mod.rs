@@ -72,6 +72,7 @@ fn ws_audio_port() -> u16 {
         .and_then(|v| v.parse().ok())
         .unwrap_or(WS_AUDIO_PORT_DEFAULT)
 }
+
 const RULE_EVAL_INTERVAL_MS: u64 = 100;
 const DCS_STALE_TIMEOUT_SECS: u64 = 2;
 
@@ -425,6 +426,7 @@ impl CoreRuntime {
         let (rio_status_tx, _) = broadcast::channel::<String>(16);
         let rio_connected = Arc::new(AtomicBool::new(false));
         let rio_audio_connected = Arc::new(AtomicBool::new(false));
+        let audio_ws_bound = Arc::new(AtomicBool::new(false));
         let mut handles = Vec::new();
 
         // Spawn radio message processing task
@@ -548,6 +550,7 @@ impl CoreRuntime {
             ws_rio_status_tx,
             ws_rio_connected,
             ipc_token.clone(),
+            audio_ws_bound.clone(),
         )));
 
         let audio_ws_runtime = runtime.clone();
@@ -560,6 +563,7 @@ impl CoreRuntime {
             audio_ws_rio_audio_connected,
             audio_ws_rio_connected,
             ipc_token.clone(),
+            audio_ws_bound.clone(),
         )));
 
         let http_runtime: Arc<RwLock<dyn ApiRuntime>> = runtime.clone();

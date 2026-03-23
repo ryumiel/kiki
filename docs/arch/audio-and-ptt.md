@@ -80,7 +80,7 @@ Audio is transmitted as binary WebSocket frames with a 6-byte fixed header:
   repeated.
 - **Path B (downlink)**: all Rio audio frames are binary (`MSG_TYPE_AUDIO_DATA = 0x01`),
   sent on a dedicated audio WebSocket (port 7202) to eliminate head-of-line blocking
-  with control messages on :7200. See [ADR-0013](../adr/adr-0013-dedicated-audio-websocket.md).
+  with control messages on :7200. See [ADR-013](../adr/adr-013-dedicated-audio-websocket.md).
 - xAI delivers audio as base64; conversion to raw bytes happens once at the rio
   coordinator boundary (`Buffer.from(audio, 'base64')`). Core receives raw binary.
 - The `ws` Node library auto-detects `Buffer` type and sends as a binary frame; no explicit

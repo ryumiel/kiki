@@ -136,7 +136,7 @@ For canonical shape and downstream query payloads, use [transcripts-response.sch
 Rio sends synthesized voice audio to the Core on a **dedicated audio WebSocket** (port 7202)
 using binary frames. This eliminates head-of-line blocking between audio delivery and
 control message processing. The audio port is advertised in the Core's control handshake
-response via the `audio_ws_port` field for dynamic discovery (see [ADR-0013](../adr/adr-0013-dedicated-audio-websocket.md)).
+response via the `audio_ws_port` field for dynamic discovery (see [ADR-013](../adr/adr-013-dedicated-audio-websocket.md)).
 
 Rio connects to the audio port after receiving the control handshake, sends a minimal
 `{"type":"handshake","version":"...","role":"rio_audio","auth_token":"..."}`, and then

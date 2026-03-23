@@ -36,7 +36,7 @@
 - Where is the aircraft data architecture decision documented? → [docs/adr/adr-009-aircraft-data-architecture.md](docs/adr/adr-009-aircraft-data-architecture.md)
 - Where is the IPC auth token decision documented? → [docs/adr/adr-011-ipc-auth-token.md](docs/adr/adr-011-ipc-auth-token.md)
 - Where is external harness integration documented? → [docs/harness/external-harness-boundary.md](docs/harness/external-harness-boundary.md)
-- Where is the dedicated audio WebSocket decision documented? → [docs/adr/adr-0013-dedicated-audio-websocket.md](docs/adr/adr-0013-dedicated-audio-websocket.md)
+- Where is the dedicated audio WebSocket decision documented? → [docs/adr/adr-013-dedicated-audio-websocket.md](docs/adr/adr-013-dedicated-audio-websocket.md)
 - Where is known structural debt tracked? → [docs/tech-debt/README.md](docs/tech-debt/README.md)
 
 ## Contracts and IPC
