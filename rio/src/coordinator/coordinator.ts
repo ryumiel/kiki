@@ -160,9 +160,14 @@ export class RioCoordinator {
     if (this.audioUrl) {
       audioWsUrl = this.audioUrl;
     } else if (this.audioWsPort) {
-      const parsed = new URL(this.coreUrl);
-      parsed.port = String(this.audioWsPort);
-      audioWsUrl = parsed.toString();
+      try {
+        const parsed = new URL(this.coreUrl);
+        parsed.port = String(this.audioWsPort);
+        audioWsUrl = parsed.toString();
+      } catch (err) {
+        log.error({ err }, "Failed to parse core URL for audio socket");
+        return;
+      }
     } else {
       return;
     }

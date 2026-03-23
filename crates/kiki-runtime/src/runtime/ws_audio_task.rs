@@ -113,10 +113,20 @@ async fn handle_audio_connection(
         return;
     }
 
-    let ws_stream = match tokio_tungstenite::accept_async(stream).await {
-        Ok(ws) => ws,
-        Err(e) => {
+    let ws_stream = match tokio::time::timeout(
+        std::time::Duration::from_secs(5),
+        tokio_tungstenite::accept_async(stream),
+    )
+    .await
+    {
+        Ok(Ok(ws)) => ws,
+        Ok(Err(e)) => {
             error!("Audio WS handshake failed: {}", e);
+            rio_audio_connected.store(false, Ordering::SeqCst);
+            return;
+        }
+        Err(_) => {
+            warn!("Audio WS upgrade timed out");
             rio_audio_connected.store(false, Ordering::SeqCst);
             return;
         }
