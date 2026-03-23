@@ -1,10 +1,10 @@
 # Kiki Project Maturity Profile
 
-> **Status:** Fourth assessment
-> **Date:** 2026-03-22
-> **Commit:** `57b2c8d` (docs: tighten debt policy and refresh roadmap docs)
-> **Prior baseline:** `bbde7e3` (2026-03-21) — [diff: 9 commits](#commits-since-baseline)
-> **Method:** Targeted refresh of all 13 perspectives against the current repository state, grounded in current source code, documentation, workflows, configuration, and git-history evidence. Unchanged narratives were retained where no material repo change was found since the prior assessment. Ratings use simple unweighted average for the composite. See [Rating Scale](#rating-scale) for anchor definitions and the Confidence column for evidence basis.
+> **Status:** Fifth assessment
+> **Date:** 2026-03-23
+> **Commit:** `d928a0a` (fix(runtime): resolve audio callback panic safety tech debt (#47))
+> **Prior baseline:** `57b2c8d` (2026-03-22) — [diff: 4 commits](#commits-since-baseline)
+> **Method:** Full refresh of all 13 perspectives against the current repository state, grounded in current source code, documentation, workflows, configuration, and git-history evidence. This pass focused especially on the runtime audio, Rio, and desktop-status changes introduced by commits #44-#47. Ratings use simple unweighted average for the composite. See [Rating Scale](#rating-scale) for anchor definitions and the Confidence column for evidence basis.
 > **Scope:** Full repository — 11 Rust crates, Tauri desktop app, Rio (rio/), VR overlay, contracts, CI, docs
 > **Caveat:** Quantitative claims (line counts, test counts) reflect the codebase at the commit above and decay with each subsequent commit. Re-run to refresh.
 
@@ -14,25 +14,25 @@
 
 | Tier | Perspective | Rating | Δ | Confidence | Verdict |
 |------|------------|--------|---|------------|---------|
-| **1. Design Quality** | Architecture | 4.0 / 5 | +0.1 | HIGH | Desktop dependency surface narrowed and workspace deps centralized; API-WorldModel coupling unchanged |
+| **1. Design Quality** | Architecture | 4.0 / 5 | — | HIGH | Rio rename was mostly semantic; API-WorldModel coupling and hard F-14/xAI locks remain |
 | | Expandability | 3.0 / 5 | — | HIGH | Upper layers stay data-driven; telemetry and AI provider paths remain F-14/xAI-locked |
-| **2. Verification & Delivery** | Testability | 4.1 / 5 | +0.2 | HIGH | 1,604 Rust + ~1,337 TS assertions; desktop codegen, error-contract tests, and Playwright coverage closed key gaps |
-| | CI/CD & Release | 2.8 / 5 | +0.3 | HIGH | Validation CI is stronger with desktop E2E and wider codegen drift checks; release automation is still absent |
-| **3. Runtime Operations** | Resilience | 3.4 / 5 | +0.2 | MEDIUM | Desktop failure containment improved materially; core restart and recovery gaps remain |
-| | Observability | 3.8 / 5 | +0.3 | HIGH | Frontend crash logging and richer rio error logs landed; `/health` still omits speech and audio |
-| **4. Real-time & Performance** | Performance & Latency | 3.2 / 5 | +0.2 | MEDIUM | Audio capture pipeline solid; mixer callback now lock-free (SPSC ring buffers); VR render still untimed |
+| **2. Verification & Delivery** | Testability | 4.2 / 5 | +0.1 | HIGH | ~1,707 Rust tests, ~1,377 TS `expect()` assertions, and stronger runtime/Rio regression coverage |
+| | CI/CD & Release | 2.8 / 5 | — | HIGH | Validation CI is still solid, but Playwright remains advisory and release automation is still absent |
+| **3. Runtime Operations** | Resilience | 3.7 / 5 | +0.3 | MEDIUM | Audio callback failures are now contained and observable; restart and hot-unplug recovery gaps remain |
+| | Observability | 4.0 / 5 | +0.2 | HIGH | Mixer/output failures now flow into audio health; `/health` still omits speech and audio |
+| **4. Real-time & Performance** | Performance & Latency | 3.4 / 5 | +0.2 | MEDIUM | Lock-free mixer callback and Rio batching materially improved the hottest audio path; VR render is still untimed |
 | | Real-time Budget Compliance | 3.0 / 5 | — | MEDIUM | Speech finalization budget enforced; 4 of 5 paths still uninstrumented |
-| **5. Security** | Security | 3.9 / 5 | +0.9 | HIGH | Loopback + auth + CORS + restrictive CSP close all prior HIGH findings on the local IPC surface |
+| **5. Security** | Security | 3.9 / 5 | — | HIGH | IPC auth/CORS/CSP posture remains strong; recent token-handling fixes were defense-in-depth |
 | **6. Domain & Safety** | Voice Accuracy & Safety | 3.0 / 5 | — | MEDIUM | 205-intent grammar fully reachable; confidence score is still captured but never gated |
-| **7. Governance** | Traceability | 4.6 / 5 | — | HIGH | ADR, debt, and roadmap indices are aligned again after the docs refresh |
-| | Roles & Responsibilities | 4.1 / 5 | — | HIGH | Process guidance remains strong; 4 crates still lack crate-level READMEs |
-| **8. Experience** | Usability | 4.0 / 5 | +0.5 | HIGH | Root + per-view error boundaries remove the desktop white-screen failure mode |
+| **7. Governance** | Traceability | 4.6 / 5 | — | HIGH | ADR, debt, and roadmap indices remain aligned after the Rio/audio updates |
+| | Roles & Responsibilities | 4.2 / 5 | +0.1 | HIGH | Process guidance remains strong; crate entry docs now cover 9 of 11 crates |
+| **8. Experience** | Usability | 4.1 / 5 | +0.1 | HIGH | TX4/Rio voice-path failures were fixed; onboarding and operator-notification gaps remain |
 
-**Composite: 3.6 / 5** (unweighted average of 13 perspectives; was 3.4)
-- Median: 3.8 | Floor: 2.8 (CI/CD & Release)
+**Composite: 3.7 / 5** (unweighted average of 13 perspectives; was 3.6)
+- Median: 3.9 | Floor: 2.8 (CI/CD & Release)
 - Score distribution: 12 of 13 perspectives >= 3.0; 1 perspective below 3.0 (CI/CD)
 - Critical-risk perspectives: CI/CD (2.8 — zero release automation), Voice Safety (3.0 — confidence score not gated)
-- Largest single movement: Security +0.9 (CSP + CORS close the last HIGH findings); second-largest: Usability +0.5 (root + per-view error boundaries)
+- Largest single movement: Resilience +0.3 (audio callback panic/error handling is no longer silent); second-largest: Observability +0.2 and Performance +0.2
 
 ---
 
@@ -52,7 +52,7 @@
 - `kiki-desktop` depends on `kiki-runtime` instead of pulling `kiki-core`, `kiki-speech`, `kiki-api`, and `kiki-dcs` directly.
 
 **Key Risks:**
-- **API-WorldModel coupling** (highest-risk tech debt): `kiki-api` imports `kiki-dcs` internals (`F14Telemetry`, `VaicomState`, `Recipient` — 81 references across 8 files), blocking clean multi-aircraft support and independent API testing.
+- **API-WorldModel coupling** (highest-risk tech debt): `kiki-api` imports `kiki-dcs` internals (`F14Telemetry`, `VaicomState`, `Recipient` — 85 references across 8 files), blocking clean multi-aircraft support and independent API testing.
 - **Telemetry/provider hard locks remain outside the current cleanup wave:** `F14Telemetry`, the ingest coordinator, and the concrete `XaiRealtimeClient` still block clean multi-aircraft and multi-provider evolution.
 
 ### Expandability (3.0 / 5)
@@ -81,15 +81,16 @@ All 7 coupling points remain active constraints, and the roadmap still places th
 
 ## Tier 2: Verification & Delivery
 
-### Testability (4.1 / 5)
+### Testability (4.2 / 5)
 
 **Coverage:**
-- 1,604 Rust `#[test]` functions across workspace crates and test modules
-- ~1,337 TypeScript test assertions (`expect()` calls) across unit and e2e layers in `rio/` and `desktop/`
+- ~1,707 Rust `#[test]` / `#[tokio::test]` functions across workspace crates and test modules
+- ~1,377 TypeScript test assertions (`expect()` calls) across unit and e2e layers in `rio/` and `desktop/`
 - 9 desktop Playwright specs now exercise navigation, services, state viewer, settings, VR overlay, audio/PTT, and CSP smoke on a Windows self-hosted runner
 - Binary wire contract fixtures consumed by both Rust and TypeScript — exemplary cross-language pattern
 - Cross-language unified-state fixture test validates Rust → HTTP → TS serialization path
 - Contract codegen drift checks now cover `desktop/src/contracts/generated-types.ts` alongside the existing Rust and rio outputs
+- Recent commits added substantial coverage around the Rio/audio pipeline: lock-free mixer behavior, callback panic/error handling, WS tokenized reconnects, and Rio state transitions
 - Hardware isolation via feature flags (`audio-hardware`, `gamepad`, `vosk-recognition`), `HeadlessAtlasRenderer` for VR, `VaicomMockServer` for DCS
 
 **Remaining Gaps:**
@@ -130,7 +131,7 @@ All 7 coupling points remain active constraints, and the roadmap still places th
 
 ## Tier 3: Runtime Operations
 
-### Resilience (3.4 / 5)
+### Resilience (3.7 / 5)
 
 **Failure Mode Summary:**
 
@@ -141,16 +142,16 @@ All 7 coupling points remain active constraints, and the roadmap still places th
 | DCS Lua TCP | Reconnect loop with 2s retry | Automatic | 4/5 |
 | Rio (rio) | Local Lane continues independently | Manual restart only, no crash detection | 3.5/5 |
 | Desktop UI render | Root + per-view error boundaries contain render failures | Retry for view crashes, Reload for root crash | 4/5 |
-| Audio device | Error callback sets flag (capture only) | No hot-unplug recovery, no catch_unwind | 2/5 |
+| Audio device | Capture and mixer callbacks now record panic/CPAL errors; mixer panic degrades to silence | No hot-unplug recovery, no callback restart/supervisor | 3/5 |
 | VR headset | Bridge=None graceful degradation | Consumer disappearance detected but informational only | 4/5 |
 
 **Supervision model is flat**: Fire-and-forget `tokio::spawn` with no restart. Proper `Drop` cleanup and orphan prevention (Job Objects/process groups), but no health polling or auto-restart for any component.
 
 **Backpressure is consistently non-blocking**: All channels use `try_send` with drop policies. Audio drop counters are surfaced in `AudioHealthSnapshot` and `SessionMetrics`. Non-audio drop metrics are logged only, not machine-queryable.
 
-Desktop-side failure containment includes a root `<ErrorBoundary>`, 12 per-view boundaries, typed `CommandError` normalization on the frontend, and rio error-preserving logging. Core runtime recovery gaps remain: VAICOM listeners still have no restart path, audio device hot-unplug still lacks recovery, and `/health` still returns HTTP 200 even when `ready: false`.
+Desktop-side failure containment still includes a root `<ErrorBoundary>`, 12 per-view boundaries, typed `CommandError` normalization on the frontend, and rio error-preserving logging. The material change this round is that CPAL capture/output callback failures are no longer silent: both sides now set observable health flags, and the mixer fills silence on panic rather than leaving undefined output. Core runtime recovery gaps remain: VAICOM listeners still have no restart path, audio device hot-unplug still lacks recovery, and `/health` still returns HTTP 200 even when `ready: false`.
 
-### Observability (3.8 / 5)
+### Observability (4.0 / 5)
 
 **Logging posture (current):**
 
@@ -174,39 +175,41 @@ Desktop-side failure containment includes a root `<ErrorBoundary>`, 12 per-view 
     "dcsLua":       { "connected": false, "stale": true,  "epoch": 0 },
     "vaicomState":  { "connected": true,  "stale": false, "epoch": 15 },
     "vaicomEvents": { "connected": true,  "stale": false, "epoch": 8 },
-    "agent":        { "connected": true,  "stale": false, "epoch": 0 }
+    "rio":          { "connected": true,  "stale": false, "epoch": 0 }
   }
 }
 ```
 
-- **Readiness:** `ready = agent_connected && (dcsBios || dcsLua || vaicomState || vaicomEvents)` (`server.rs:212–216`)
+- **Readiness:** `ready = rio_connected && (dcsBios || dcsLua || vaicomState || vaicomEvents)` (`server.rs:217–221`)
 - **Staleness:** Computed per-request via `Instant::elapsed() > 2s` (`world_model_types.rs:40–44`) — not cached, not stale itself
 - **HTTP status:** Always 200, even when `ready: false` — cannot drive status-code-based health probes
 - **Auth:** `/health` is exempt from Bearer auth (public route, `server.rs:168`)
 - **CORS:** deny-all `CorsLayer::new()` wraps the router outermost, blocking browser cross-origin access to `/v1/*` while leaving non-browser callers unaffected
 - **Not covered:** Speech engine and audio subsystem health are not exposed in `/health` (available only through desktop Tauri events)
-- **Tests:** 6 dedicated tests with real `WorldModel` harness (`server.rs:1074–1227`): subsystem field presence, ready=true, ready=false (agent off), ready=false (no sources), stale detection, auth bypass
+- **Tests:** Dedicated server tests cover subsystem field presence, ready=true, ready=false (rio off), ready=false (no sources), stale detection, and auth bypass
 
 **What does work well:**
 - SSE streaming infrastructure (`/v1/stream`) with multi-lane, versioned frames, ring buffer replay, and `Last-Event-ID` resume — strongest observability surface
 - `SessionMetrics` captures per-session duration, outcome, drop counters, latency, grammar swap success
-- `AudioHealthSnapshot` tracks capture state, RMS, drop counters at 3 pipeline layers
+- `AudioHealthSnapshot` now carries capture state, RMS, drop counters, and mixer failure fields (`mixer_error_flag`, `mixer_last_error`) through unified state / desktop status transport
 - Frontend crash logging now reaches the Rust log stream instead of stopping at the browser console
 - CLI diagnostic tooling (`kiki-cli doctor/trace/replay/monitor/status`) is feature-rich
 
-**What's missing:** No aggregate metrics, no metric export (Prometheus/OTel), no span-based tracing, no cross-process correlation, no error aggregation, no session log retention policy. Speech and audio not in `/health`.
+**What's missing:** No aggregate metrics, no metric export (Prometheus/OTel), no span-based tracing, no cross-process correlation, no error aggregation, no session log retention policy. Speech and audio are still absent from `/health`, and the new mixer-error fields are transported but not yet rendered prominently in production desktop views.
 
 ---
 
 ## Tier 4: Real-time & Performance
 
-### Performance & Latency (3.0 / 5)
+### Performance & Latency (3.4 / 5)
 
 **Well-designed:**
 - Audio capture pipeline: lock-free SPSC ring, allocation-free CPAL callback, atomic RMS
+- Audio output pipeline: lock-free per-lane SPSC ring buffers plus a dedicated `rio-audio-drain` thread; zero mutex acquisitions on the CPAL mixer callback hot path
 - Speech session metrics with `LATENCY_BUDGET_MS=200` and `LATENCY_CRITICAL_MS=500` thresholds
 - Backpressure: consistent `try_send` + drop counters across all channels
 - Dual resampling (48kHz -> 24kHz for Vosk, 48kHz -> 16kHz for WS) with pre-allocated rubato buffers
+- Rio now batches PCM output frames before forwarding them to Core, reducing WS frame overhead and aligning better with resampler chunk boundaries
 
 **Critical concerns:**
 
@@ -236,7 +239,7 @@ Speech finalization is the only path with active timing and budget enforcement: 
 - 2/5 have drop counters (audio input/output channels)
 - 3/5 have no instrumentation at all
 
-**Mixer output callback:** 3 mutex locks per frame with no contention detection or `try_lock` fallback. Under contention, this blocks the OS audio thread and produces audible glitches.
+**Mixer output callback:** The hot path is now lock-free, which removes the prior mutex-contention glitch risk. The remaining gap is instrumentation: the callback is still not timed, so there is no proof yet that it consistently stays inside the <5 ms budget under load.
 
 **VR full_render():** 16MB memset + Direct2D rendering with no timing, no frame-skip, no degradation path. If rendering exceeds the 16ms frame budget, there is no mechanism to detect or adapt.
 
@@ -257,15 +260,13 @@ Speech finalization is the only path with active timing and budget enforcement: 
 | 7 | Token file permissions race | LOW | OPEN | `ipc_token.rs:63–69`; tracked in `docs/tech-debt/ipc-token-file-permissions-race.md` |
 | 8 | WS handshake role enforcement | LOW | OPEN | `ws_inbound.rs:155`; tracked in `docs/tech-debt/ws-handshake-role-enforcement.md` |
 
-**What changed (PRs #37, #38 on top of PRs #32, #35):**
+**Status since prior baseline:** No tier movement. The auth/CORS/CSP posture that closed the prior HIGH findings remains intact.
 
-*Loopback binding + IPC auth (PRs #32, #35):* WS servers and the HTTP API already defaulted to `127.0.0.1` and enforced startup-generated auth tokens on all IPC endpoints except `/health`.
+*IPC token handling cleanup (PR #45):* Token query construction and URL redaction are now centralized in `kiki_core::ipc_token`, reducing the risk of missing-token regressions and credential leakage in reconnect / audio-WS paths.
 
-*Restrictive CSP (PR #37):* The desktop Tauri app now ships a real policy instead of `csp: null`: `default-src 'self'`, explicit `connect-src 'self' ipc: http://ipc.localhost`, `object-src 'none'`, `base-uri 'self'`, and `frame-ancestors 'none'`, with `style-src 'unsafe-inline'` retained for the current frontend stack.
+*Restrictive CSP + deny-all CORS:* The desktop Tauri app still ships a real CSP, and the HTTP API is still wrapped with outermost deny-all CORS. Those protections remain the decisive controls on the local IPC surface.
 
-*Deny-all CORS (PR #38 / ADR-012):* `tower_http::cors::CorsLayer::new()` now wraps the merged router outermost. That blocks browser-based cross-origin access to the localhost API, including the dangerous development-mode case where auth is disabled because no token is configured. ADR-012 documents the layer ordering and preflight rationale.
-
-Together, these changes close the last HIGH findings from the prior assessment.
+Together, these measures still close the last HIGH findings from the earlier assessments; the remaining items are now low/medium-severity hardening work.
 
 **Auth coverage:**
 
@@ -273,7 +274,7 @@ Together, these changes close the last HIGH findings from the prior assessment.
 |----------|----------|----------------|
 | `/health` | HTTP | Exempt (readiness probe) |
 | `/v1/*` (state, stream, command, etc.) | HTTP | `Authorization: Bearer <token>` (`server.rs:238–268`) |
-| Core WS (agent) | WS | `auth_token` in handshake envelope (`ws_inbound.rs:125`) |
+| Core WS (Rio) | WS | `auth_token` in handshake envelope (`ws_inbound.rs:125`) |
 | rio WS | WS | `auth_token` in handshake (`ws.ts:113–139`) |
 | Audio WS | WS | `?token=<value>` query param (`audio-ws.ts:120–143`) |
 
@@ -293,19 +294,18 @@ Together, these changes close the last HIGH findings from the prior assessment.
 
 **Misrecognition risk:** ~30 single-word brevity phrases (`ball`, `clara`, `chaff`, `ecm`, etc.) can trigger from a single recognized word with no extra confirmation step. Combined with the absent confidence gating, ambient cockpit noise matching a brevity word could trigger an unintended command.
 
-**No undo/cancel mechanism** for dispatched commands, including irreversible ones (Jester eject).
+**No undo/cancel mechanism** exists for dispatched Jester or DCS commands. Once a voice-triggered command is accepted, there is no confirmation or cancellation path before execution.
 
 **Strong positives:**
 - Ambiguous recipient detection is well-implemented
 - Radio gating via ADR-007 prevents cross-frequency dispatch
 - Channel assignment per ADR-006 ensures correct routing
 - GroundCrew requires explicit addressing prefix, reducing false positives
-- Cooldown enforcement exists at `tool_bridge.rs:143–151` but scope is hardcoded, not catalog-driven
 
 **Gaps:**
 - Radio realism modes are specified in documentation but have zero implementation
 - No safety classification on intent definitions (info vs action vs destructive)
-- Cooldown scope is hardcoded for specific intents, not catalog-wide
+- No cooldown or cancellation feature exists for Jester or DCS command dispatch; the current hardcoded cooldown map only covers two `SYS.*` actions
 
 **Sub-ratings:**
 
@@ -331,12 +331,12 @@ Together, these changes close the last HIGH findings from the prior assessment.
 - **Contract chain: 4.7/5** — CI-enforced codegen drift now spans Rust, rio, and desktop outputs
 - **Specs: 4.0/5** — Good spec-to-contract links. No testable acceptance criteria (qualitative, not quantitative).
 
-### Roles & Responsibilities (4.1 / 5)
+### Roles & Responsibilities (4.2 / 5)
 
 - **Documentation governance is exceptional**: AFDS v2 standard (683 lines), 4 templates, PR triggers, review gates
 - **PR guideline remains a strong contributor asset:** `pr-guideline.md` is a 348-line document covering title format, description rules, template sections, writing guidance with good/bad examples, and a pre-merge checklist
 - **Boundary documentation is strong**: Core-Runtime invariant in 3 places, Rio has 4 strict rules with verification commands
-- **7/11 crates have documented purpose**. Gaps: `kiki-core`, `kiki-dcs`, `kiki-desktop`, and `kiki-elevated-helper` still lack crate-level READMEs
+- **9/11 crates now have a crate-level entry doc** (`README.md`, `src/README.md`, and/or `architecture.md`). Remaining gaps are `kiki-dcs` and `kiki-elevated-helper`
 - **No `contracts/README.md`** defining schema naming, versioning, or addition process
 - **No port allocation table** for active ports
 
@@ -344,7 +344,7 @@ Together, these changes close the last HIGH findings from the prior assessment.
 
 ## Tier 8: Experience
 
-### Usability (4.0 / 5)
+### Usability (4.1 / 5)
 
 **Strengths:**
 - VR overlay: 3x3 zone grid, DND flight-phase gating, 3 themes, 4 profiles, accessibility options, desktop zone visualizer
@@ -354,6 +354,7 @@ Together, these changes close the last HIGH findings from the prior assessment.
 - CLI tools have exemplary documentation with safety mechanisms
 - A root crash page plus 12 view-scoped error boundaries mean a render failure no longer white-screens the entire desktop app
 - Structured desktop command errors are normalized in `desktop/src/core/invoke.ts`, making frontend error handling consistent and testable
+- Recent runtime/Rio fixes restored the broken TX4/PTT voice path and made audio callback failures observable instead of silently muting output
 - The desktop has a Playwright harness with 9 specs covering navigation, services, state viewer, settings, VR overlay, audio/PTT, and CSP smoke
 
 **Remaining Critical Gaps:**
@@ -379,7 +380,7 @@ radar-beta
   axis perf["Performance"], rt["RT Budget"], security["Security"]
   axis voice["Voice Safety"], trace["Traceability"], rnr["Roles & Responsibilities"], usability["Usability"]
 
-  curve current["Current"]{4.0, 3.0, 4.1, 2.8, 3.4, 3.8, 3.0, 3.0, 3.9, 3.0, 4.6, 4.1, 4.0}
+  curve current["Current"]{4.0, 3.0, 4.2, 2.8, 3.7, 4.0, 3.4, 3.0, 3.9, 3.0, 4.6, 4.2, 4.1}
 
   min 0
   max 5
@@ -387,7 +388,7 @@ radar-beta
   ticks 5
 ```
 
-**Governance** remains the strongest zone, with Traceability at 4.6 and Roles & Responsibilities at 4.1. **CI/CD (2.8)** remains the sole perspective below 3.0 because release automation is still absent, while Security, Testability, and Usability form the next-strongest cluster.
+**Governance** remains the strongest zone, with Traceability at 4.6 and Roles & Responsibilities at 4.2. **CI/CD (2.8)** remains the sole perspective below 3.0 because release automation is still absent, while Security, Testability, Observability, and Usability form the next-strongest cluster.
 
 ---
 
@@ -413,12 +414,12 @@ radar-beta
 1. **Add timing instrumentation to VR full_render()** — 16MB memset + Direct2D with zero timing under hard real-time constraint
 2. **Add Dependabot / Renovate** — completes supply-chain security picture alongside cargo/npm audit
 3. **Add safety classification to intent definitions** — tag intents with `safety_level` (info/action/destructive) to enable tiered confirmation
-4. **Add cooldowns to Jester direct commands** — eject and countermeasure actions still lack a stronger confirmation/safety tier
+4. **Decide whether high-consequence Jester/DCS actions need confirmation or cooldowns** — today those command paths have neither, while `SYS.*` cooldowns remain intentionally minimal
 5. **Extract `kiki-world-model` from `kiki-api`** — unblocks multi-aircraft support and cleaner API testing
 6. **Generalize telemetry pipeline** — `AircraftTelemetry` trait replacing `F14Telemetry`
 7. **Create unified dev startup script** — reduce three-terminal friction
 8. **Create provider interface for AI voice** — reduce xAI vendor lock-in
-9. **Add agent process crash detection + auto-restart**
+9. **Add Rio process crash detection + auto-restart**
 
 ### Planned
 
@@ -478,46 +479,39 @@ radar-beta
 
 | Perspective | Prior | Current | Δ | Notes |
 |-------------|-------|---------|---|-------|
-| Architecture | 3.9 | 4.0 | +0.1 | Runtime re-exports and centralized workspace dependencies improved crate-boundary clarity |
-| Testability | 3.9 | 4.1 | +0.2 | Desktop contract codegen, error-payload tests, and Playwright coverage closed key verification gaps |
-| CI/CD & Release | 2.5 | 2.8 | +0.3 | Validation CI widened, but release automation remains absent |
-| Resilience | 3.2 | 3.4 | +0.2 | Desktop render-failure containment improved materially |
-| Observability | 3.5 | 3.8 | +0.3 | Frontend crash logging and richer rio error logging landed |
-| Security | 3.0 | 3.9 | +0.9 | Loopback binding, IPC auth, CSP, CORS, and CI auditing closed prior HIGH findings |
-| Traceability | 4.6 | 4.6 | — | Roadmap and tech-debt indices remain aligned after the latest docs refresh |
-| Usability | 3.5 | 4.0 | +0.5 | Root and per-view error boundaries removed the desktop white-screen failure mode |
+| Testability | 4.1 | 4.2 | +0.1 | Runtime/Rio audio work added regression coverage; raw test counts also increased |
+| Resilience | 3.4 | 3.7 | +0.3 | Capture/output callback failures are now contained and observable instead of silent |
+| Observability | 3.8 | 4.0 | +0.2 | Mixer failure state now flows into audio health / desktop status transport |
+| Performance & Latency | 3.2* | 3.4 | +0.2 | Lock-free mixer callback and Rio batching improved the audio hot path materially |
+| Roles & Responsibilities | 4.1 | 4.2 | +0.1 | Crate entry-doc coverage improved to 9/11 crates |
+| Usability | 4.0 | 4.1 | +0.1 | TX4/PTT voice-path failures were fixed, improving the main interaction loop |
 
 ### Stable Ratings Since Prior Baseline
 
+- Architecture: 4.0 / 5
 - Expandability: 3.0 / 5
+- CI/CD & Release: 2.8 / 5
 - Real-time Budget Compliance: 3.0 / 5
+- Security: 3.9 / 5
 - Voice Accuracy & Safety: 3.0 / 5
-- Roles & Responsibilities: 4.1 / 5
+- Traceability: 4.6 / 5
+
+\* The prior profile was internally inconsistent on Performance & Latency: the executive summary used `3.2`, while the section header and radar still showed `3.0`. This refresh normalizes the score to `3.4` based on current code evidence.
 
 ### Commits Since Baseline
 
-9 commits from `bbde7e3` to `57b2c8d`:
+4 commits from `57b2c8d` to `d928a0a`:
 
 | Commit | Summary | Tiers Affected |
 |--------|---------|----------------|
-| `57b2c8d` | docs: tighten debt policy and refresh roadmap docs | 7 |
-| `66546df` | fix(desktop,rio): resolve error-handling tech debt (#43) | 2, 3, 8 |
-| `a280e21` | refactor(build): narrow desktop dependency surface via runtime re-exports (#42) | 1, 7 |
-| `3f91f12` | feat(contracts): extend type codegen to desktop, strengthen unified-state schema (#41) | 1, 2, 7 |
-| `94b9721` | refactor(build): centralize workspace dependencies (#40) | 1, 7 |
-| `ff45c2b` | feat(logging): migrate remaining println/eprintln to log crate (#39) | 1, 3 |
-| `daafdea` | build(api): update Cargo.lock for tower-http direct dependency | 5 |
-| `9ac9381` | feat(api): add restrictive CORS middleware to HTTP API (#38) | 5, 7 |
-| `035d67e` | fix(desktop): restrictive CSP, e2e fixes, and CI e2e job (#37) | 2, 5, 8 |
+| `d928a0a` | fix(runtime): resolve audio callback panic safety tech debt (#47) | 3, 4, 8 |
+| `2a724a8` | feat(runtime,rio): lock-free audio pipeline with drain thread (#46) | 2, 3, 4 |
+| `93a9fa1` | fix(runtime,rio): resolve PTT audio pipeline failures (#45) | 3, 5, 8 |
+| `71934fb` | refactor!: consolidate "Agent Service" terminology to "Rio" (#44) | 1, 3, 7, 8 |
 
 ### Delivered Changes Since Prior Baseline
 
-- ~~**Refresh roadmap docs and tighten tech-debt register policy**~~ — Done (`57b2c8d`; roadmap and tech-debt indices now reflect current active items and closeout rules)
-- ~~**Set restrictive CSP in `tauri.conf.json`**~~ — Done (PR #37; restrictive CSP in `crates/kiki-desktop/tauri.conf.json`, plus `desktop/e2e/specs/csp-smoke.spec.ts`)
-- ~~**Add desktop Playwright CI coverage**~~ — Done (PR #37; Windows self-hosted E2E job in `.github/workflows/ci.yml`, 9 current specs)
-- ~~**Add CORS middleware to HTTP API**~~ — Done (PR #38, ADR-012; outermost `CorsLayer::new()` on the merged router)
-- ~~**Migrate remaining runtime println/eprintln calls**~~ — Done (PR #39; remaining stdout/stderr is now concentrated in build/test/CLI/preview paths rather than main runtime services)
-- ~~**Centralize workspace dependencies**~~ — Done (PR #40; 17 shared deps in root `[workspace.dependencies]`)
-- ~~**Extend contract codegen to desktop and strengthen unified-state schema**~~ — Done (PR #41; generated desktop types + CI drift checks)
-- ~~**Narrow desktop dependency surface**~~ — Done (PR #42; internal deps reduced from 7 to 3 via `kiki-runtime` re-exports)
-- ~~**Resolve desktop/rio error-handling tech debt**~~ — Done (PR #43; root + 12 view boundaries, structured command errors, frontend crash logging, and rio bare-catch fixes)
+- ~~**Consolidate “Agent Service” terminology to “Rio”**~~ — Done (PR #44; docs, wire terms, settings keys, status fields, and UI labels are now aligned on Rio)
+- ~~**Fix the broken TX4/PTT Rio audio path**~~ — Done (PR #45; tokenized audio-WS connect URLs, shared token helpers, xAI URL fix)
+- ~~**Eliminate mutexes from the CPAL mixer hot path**~~ — Done (PR #46; lock-free per-lane SPSC mixer plus dedicated `rio-audio-drain` thread)
+- ~~**Make audio callback failure observable**~~ — Done (PR #47; capture/mixer callback panic containment and mixer error fields added to audio health transport)
