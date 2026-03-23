@@ -208,10 +208,15 @@ async fn handle_audio_connection(
     }
 }
 
+const MAX_AUDIO_HANDSHAKE_BYTES: usize = 4096;
+
 fn validate_audio_handshake(
     text: &str,
     expected_token: &Option<Arc<str>>,
 ) -> Result<(), &'static str> {
+    if text.len() > MAX_AUDIO_HANDSHAKE_BYTES {
+        return Err("handshake too large");
+    }
     let value: serde_json::Value = serde_json::from_str(text).map_err(|_| "invalid JSON")?;
 
     let msg_type = value
