@@ -14,14 +14,18 @@ mod config;
 mod detection;
 mod lua_files;
 mod operations;
+mod plan;
 mod state;
+mod status;
 
 pub use config::{DcsInstallation, DcsVersion, PatcherConfig};
 pub use detection::{detect_dcs_installation, detect_vaicom_source};
 pub use lua_files::{LuaFile, LuaFileType, CORE_LUA_FILES};
-pub use operations::{is_dcs_running, PatchOperation, PatchResult, PatchStatus};
+pub use operations::{is_dcs_running, PatchOperation, PatchResult};
+pub use plan::{branch_key, PatchPlan, PlannedPatchFile};
 pub use state::{
     install_id, load_install_state, write_install_state_atomic, DcsPatcherPaths, InstallState,
     ManagedFileOperation, ManagedFileState, StateStoreError, TransactionState,
     PATCHER_STATE_SCHEMA_VERSION,
 };
+pub use status::{PatchFileDiagnostic, PatchFileState, PatchStatus, PatchStatusReport};

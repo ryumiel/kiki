@@ -1,14 +1,8 @@
 use super::config::PatcherConfig;
 use super::lua_files::{LuaFile, LuaFileType, CORE_LUA_FILES};
+use super::status::{build_status_report, PatchStatus, PatchStatusReport};
 use std::fs;
 use std::path::{Path, PathBuf};
-
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub enum PatchStatus {
-    Patched,
-    Vanilla,
-    Unknown,
-}
 
 #[derive(Debug)]
 pub struct PatchResult {
@@ -27,27 +21,11 @@ impl PatchOperation {
     }
 
     pub fn check_status(&self) -> PatchStatus {
-        let panel_file = CORE_LUA_FILES
-            .iter()
-            .find(|f| f.name == "RadioCommandDialogsPanel")
-            .expect("RadioCommandDialogsPanel must be in CORE_LUA_FILES");
+        self.status_report().status
+    }
 
-        let target = panel_file.target_path(&self.config.dcs.root, &self.config.dcs.saved_games);
-
-        if !target.exists() {
-            return PatchStatus::Unknown;
-        }
-
-        match fs::read_to_string(&target) {
-            Ok(content) => {
-                if content.contains("base.vaicom") {
-                    PatchStatus::Patched
-                } else {
-                    PatchStatus::Vanilla
-                }
-            }
-            Err(_) => PatchStatus::Unknown,
-        }
+    pub fn status_report(&self) -> PatchStatusReport {
+        build_status_report(&self.config)
     }
 
     pub fn apply(&self) -> Vec<PatchResult> {

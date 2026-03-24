@@ -89,8 +89,8 @@ fn main() -> ExitCode {
 
     match cli.command {
         Commands::Status => {
-            let status = op.check_status();
-            match status {
+            let report = op.status_report();
+            match report.status {
                 PatchStatus::Patched => {
                     println!("DCS is PATCHED with VAICOM Lua code.");
                     ExitCode::SUCCESS
@@ -99,8 +99,29 @@ fn main() -> ExitCode {
                     println!("DCS is VANILLA (not patched).");
                     ExitCode::SUCCESS
                 }
+                PatchStatus::Drifted => {
+                    println!("DCS patch status is DRIFTED.");
+                    print_status_details(&report);
+                    ExitCode::from(1)
+                }
+                PatchStatus::Partial => {
+                    println!("DCS patch status is PARTIAL.");
+                    print_status_details(&report);
+                    ExitCode::from(1)
+                }
+                PatchStatus::UnmanagedPatched => {
+                    println!("DCS patch status is UNMANAGED_PATCHED.");
+                    print_status_details(&report);
+                    ExitCode::from(1)
+                }
+                PatchStatus::Preparing => {
+                    println!("DCS patch status is PREPARING.");
+                    print_status_details(&report);
+                    ExitCode::from(1)
+                }
                 PatchStatus::Unknown => {
                     println!("DCS patch status is UNKNOWN.");
+                    print_status_details(&report);
                     ExitCode::from(1)
                 }
             }
@@ -159,5 +180,11 @@ fn main() -> ExitCode {
                 ExitCode::from(1)
             }
         }
+    }
+}
+
+fn print_status_details(report: &kiki_tools::patcher::PatchStatusReport) {
+    for file in &report.files {
+        println!("  [{:?}] {} - {}", file.state, file.file_id, file.detail);
     }
 }

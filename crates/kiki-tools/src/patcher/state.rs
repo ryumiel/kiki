@@ -359,6 +359,7 @@ mod tests {
         ManagedFileOperation, ManagedFileState, TransactionState, PATCHER_STATE_SCHEMA_VERSION,
     };
     use kiki_core::paths::AppPaths;
+    use serial_test::serial;
     use std::env;
     use std::path::{Path, PathBuf};
     use tempfile::TempDir;
@@ -387,6 +388,7 @@ mod tests {
     }
 
     #[test]
+    #[serial]
     fn install_id_is_stable_and_ascii() {
         let first = install_id(
             Path::new(r"\\?\C:\Program Files\Eagle Dynamics\DCS World OpenBeta\\"),
@@ -405,6 +407,7 @@ mod tests {
     }
 
     #[test]
+    #[serial]
     fn patcher_paths_resolve_install_scoped_locations() {
         let temp = TempDir::new().unwrap();
         let _custom = EnvGuard::set("KIKI_DATA_DIR", temp.path().to_string_lossy().as_ref());
@@ -439,6 +442,7 @@ mod tests {
     }
 
     #[test]
+    #[serial]
     fn install_state_atomic_roundtrip_and_overwrite() {
         let temp = TempDir::new().unwrap();
         let path = temp.path().join("state.json");

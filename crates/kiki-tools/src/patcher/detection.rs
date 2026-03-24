@@ -170,6 +170,7 @@ mod tests {
         saved_games_base_from_env, vaicom_source_candidates,
     };
     use crate::patcher::DcsVersion;
+    use serial_test::serial;
     use std::collections::HashSet;
     use std::env;
     use std::path::{Path, PathBuf};
@@ -206,6 +207,7 @@ mod tests {
     }
 
     #[test]
+    #[serial]
     fn saved_games_base_uses_userprofile() {
         let temp = TempDir::new().unwrap();
         let _user_profile = EnvGuard::set("USERPROFILE", temp.path().to_string_lossy().as_ref());
@@ -215,6 +217,7 @@ mod tests {
     }
 
     #[test]
+    #[serial]
     fn first_existing_installation_prefers_candidate_order() {
         let temp = TempDir::new().unwrap();
         let saved_games_base = temp.path().join("Saved Games");
@@ -246,6 +249,7 @@ mod tests {
     }
 
     #[test]
+    #[serial]
     fn default_install_candidates_prefer_openbeta_first() {
         let versions: Vec<DcsVersion> = default_install_candidates()
             .into_iter()
@@ -255,6 +259,7 @@ mod tests {
     }
 
     #[test]
+    #[serial]
     fn vaicom_source_candidates_include_repo_third_party_first() {
         let repo = TempDir::new().unwrap();
         let crate_dir = repo.path().join("crates").join("kiki-tools");
@@ -275,6 +280,7 @@ mod tests {
     }
 
     #[test]
+    #[serial]
     fn first_existing_vaicom_source_returns_first_matching_candidate() {
         let first = PathBuf::from(r"D:\workspace\kiki\third_party\VAICOM-Community");
         let second = PathBuf::from(r"C:\VAICOM-Community");

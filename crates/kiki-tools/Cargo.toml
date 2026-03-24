@@ -28,6 +28,7 @@ jsonschema = { workspace = true }
 winreg = "0.52"
 
 [dev-dependencies]
+serial_test = { workspace = true }
 tempfile = "3"
 
 [features]
