@@ -9,7 +9,7 @@ pub struct DcsInstallation {
     pub version: DcsVersion,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DcsVersion {
     Stable,
     OpenBeta,
@@ -72,56 +72,4 @@ impl PatcherConfig {
         }
         Ok(())
     }
-}
-
-pub fn detect_dcs_installation() -> Option<DcsInstallation> {
-    let openbeta_root = PathBuf::from(r"C:\Program Files\Eagle Dynamics\DCS World OpenBeta");
-    let stable_root = PathBuf::from(r"C:\Program Files\Eagle Dynamics\DCS World");
-
-    let user_profile = std::env::var("USERPROFILE").ok()?;
-    let saved_games_base = PathBuf::from(&user_profile).join("Saved Games");
-
-    if openbeta_root.exists() {
-        let saved_games = saved_games_base.join("DCS.openbeta");
-        if saved_games.exists() {
-            return Some(DcsInstallation {
-                root: openbeta_root,
-                saved_games,
-                version: DcsVersion::OpenBeta,
-            });
-        }
-    }
-
-    if stable_root.exists() {
-        let saved_games = saved_games_base.join("DCS");
-        if saved_games.exists() {
-            return Some(DcsInstallation {
-                root: stable_root,
-                saved_games,
-                version: DcsVersion::Stable,
-            });
-        }
-    }
-
-    None
-}
-
-pub fn detect_vaicom_source() -> Option<PathBuf> {
-    let candidates = [
-        PathBuf::from(r"D:\workspace\VAICOM-Community"),
-        PathBuf::from(r"C:\VAICOM-Community"),
-        std::env::current_dir()
-            .ok()?
-            .parent()?
-            .join("VAICOM-Community"),
-    ];
-
-    for path in candidates {
-        let files_path = path.join("VAICOM").join("Resources").join("Files");
-        if files_path.exists() {
-            return Some(path);
-        }
-    }
-
-    None
 }
