@@ -270,7 +270,7 @@ mod tests {
             .path()
             .join("target")
             .join("debug")
-            .join("vaicom-patcher.exe");
+            .join("dcs-patcher.exe");
         let candidates = vaicom_source_candidates(Some(&crate_dir), Some(&exe));
 
         assert_eq!(

@@ -37,7 +37,7 @@ default = ["scenario-yaml"]
 scenario-yaml = ["kiki-dcs/scenario-yaml"]
 
 [[bin]]
-name = "vaicom-patcher"
+name = "dcs-patcher"
 path = "src/bin/vaicom_patcher.rs"
 
 [[bin]]
