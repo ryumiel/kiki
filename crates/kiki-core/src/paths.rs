@@ -14,6 +14,7 @@ pub struct AppPaths {
     pub config: PathBuf,
     pub logs: PathBuf,
     pub dcs_backups: PathBuf,
+    pub dcs_patcher: PathBuf,
     pub runtime: PathBuf,
     pub sessions: PathBuf,
     pub mode: AppMode,
@@ -56,6 +57,7 @@ impl AppPaths {
         std::fs::create_dir_all(&self.config)?;
         std::fs::create_dir_all(&self.logs)?;
         std::fs::create_dir_all(&self.dcs_backups)?;
+        std::fs::create_dir_all(&self.dcs_patcher)?;
         std::fs::create_dir_all(&self.runtime)?;
         std::fs::create_dir_all(&self.sessions)?;
         std::fs::create_dir_all(self.root.join("aircraft"))?;
@@ -79,6 +81,7 @@ impl AppPaths {
             config: root.join("config"),
             logs: root.join("logs"),
             dcs_backups: root.join("dcs-backups"),
+            dcs_patcher: root.join("dcs-patcher"),
             runtime: root.join("runtime"),
             sessions: root.join("sessions"),
             root,
@@ -318,8 +321,20 @@ mod tests {
         assert!(resolved.config.exists());
         assert!(resolved.logs.exists());
         assert!(resolved.dcs_backups.exists());
+        assert!(resolved.dcs_patcher.exists());
         assert!(resolved.runtime.exists());
         assert!(resolved.sessions.exists());
+    }
+
+    #[test]
+    #[serial]
+    fn dcs_patcher_dir_is_under_root() {
+        let root = unique_temp_dir("patcher-dir");
+        let _custom = EnvGuard::set("KIKI_DATA_DIR", root.to_string_lossy().as_ref());
+        let _dev = EnvGuard::remove("KIKI_DEV");
+
+        let resolved = AppPaths::resolve().expect("resolve should work");
+        assert_eq!(resolved.dcs_patcher, resolved.root.join("dcs-patcher"));
     }
 
     #[test]
