@@ -10,6 +10,7 @@
 //! reverts them when it exits. This patcher applies those patches persistently,
 //! allowing kiki to be tested independently.
 
+mod backup;
 mod config;
 mod detection;
 mod lua_files;
@@ -18,6 +19,7 @@ mod plan;
 mod state;
 mod status;
 
+pub use backup::{capture_plan_backups, validate_captured_backups, BackupStoreError};
 pub use config::{DcsInstallation, DcsVersion, PatcherConfig};
 pub use detection::{detect_dcs_installation, detect_vaicom_source};
 pub use lua_files::{LuaFile, LuaFileType, CORE_LUA_FILES};

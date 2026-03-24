@@ -1,0 +1,487 @@
+use super::plan::{PatchPlan, PlannedPatchFile};
+use super::state::{ManagedFileOperation, ManagedFileState};
+use sha2::{Digest, Sha256};
+use std::fs;
+use std::fs::File;
+use std::io;
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use thiserror::Error;
+
+#[derive(Debug, Error)]
+pub enum BackupStoreError {
+    #[error("patch plan does not have a usable backups directory: {reason}")]
+    MissingBackupsDir { reason: String },
+    #[error("{action} at {path:?}")]
+    Io {
+        action: &'static str,
+        path: PathBuf,
+        #[source]
+        source: io::Error,
+    },
+}
+
+impl BackupStoreError {
+    fn io(action: &'static str, path: &Path, source: io::Error) -> Self {
+        Self::Io {
+            action,
+            path: path.to_path_buf(),
+            source,
+        }
+    }
+}
+
+pub fn capture_plan_backups(plan: &PatchPlan) -> Result<Vec<ManagedFileState>, BackupStoreError> {
+    let backups_dir =
+        plan.backups_dir
+            .as_ref()
+            .ok_or_else(|| BackupStoreError::MissingBackupsDir {
+                reason: plan
+                    .state_path_error
+                    .clone()
+                    .unwrap_or_else(|| "missing backup path in patch plan".to_string()),
+            })?;
+
+    fs::create_dir_all(backups_dir).map_err(|source| {
+        BackupStoreError::io("failed to create backups directory", backups_dir, source)
+    })?;
+
+    let mut entries = Vec::with_capacity(plan.files.len());
+    for (index, file) in plan.files.iter().enumerate() {
+        entries.push(capture_file_backup(backups_dir, index, file)?);
+    }
+
+    Ok(entries)
+}
+
+pub fn validate_captured_backups(
+    plan: &PatchPlan,
+    entries: &[ManagedFileState],
+) -> Result<(), BackupStoreError> {
+    let backups_dir =
+        plan.backups_dir
+            .as_ref()
+            .ok_or_else(|| BackupStoreError::MissingBackupsDir {
+                reason: plan
+                    .state_path_error
+                    .clone()
+                    .unwrap_or_else(|| "missing backup path in patch plan".to_string()),
+            })?;
+
+    for entry in entries {
+        match (
+            entry.existed_before,
+            &entry.backup_rel_path,
+            &entry.sha256_before,
+            &entry.sha256_after,
+        ) {
+            (true, Some(rel_path), Some(expected_before_hash), Some(expected_after_hash)) => {
+                let backup_path = backups_dir.join(rel_path);
+                let backup_bytes = fs::read(&backup_path).map_err(|source| {
+                    BackupStoreError::io("failed to read captured backup", &backup_path, source)
+                })?;
+                if sha256_hex(&backup_bytes) != *expected_before_hash {
+                    return Err(BackupStoreError::io(
+                        "captured backup hash did not match recorded sha256_before",
+                        &backup_path,
+                        io::Error::new(io::ErrorKind::InvalidData, "backup hash mismatch"),
+                    ));
+                }
+
+                let expected_after_bytes =
+                    expected_patched_bytes(file_from_entry(plan, entry), Some(&backup_bytes))?;
+                if sha256_hex(&expected_after_bytes) != *expected_after_hash {
+                    return Err(BackupStoreError::io(
+                        "expected patched output hash did not match recorded sha256_after",
+                        &entry.target_path,
+                        io::Error::new(io::ErrorKind::InvalidData, "after hash mismatch"),
+                    ));
+                }
+            }
+            (true, _, _, _) => {
+                return Err(BackupStoreError::MissingBackupsDir {
+                    reason: format!(
+                        "entry '{}' was marked as existing before patch but backup metadata was incomplete",
+                        entry.file_id
+                    ),
+                });
+            }
+            (false, None, None, Some(expected_after_hash)) => {
+                let expected_after_bytes =
+                    expected_patched_bytes(file_from_entry(plan, entry), None)?;
+                if sha256_hex(&expected_after_bytes) != *expected_after_hash {
+                    return Err(BackupStoreError::io(
+                        "expected patched output hash did not match recorded sha256_after",
+                        &entry.target_path,
+                        io::Error::new(io::ErrorKind::InvalidData, "after hash mismatch"),
+                    ));
+                }
+            }
+            (false, _, _, _) => {
+                return Err(BackupStoreError::MissingBackupsDir {
+                    reason: format!(
+                        "entry '{}' was marked as newly created but recorded backup metadata was inconsistent",
+                        entry.file_id
+                    ),
+                });
+            }
+        }
+    }
+
+    Ok(())
+}
+
+fn capture_file_backup(
+    backups_dir: &Path,
+    index: usize,
+    file: &PlannedPatchFile,
+) -> Result<ManagedFileState, BackupStoreError> {
+    let target_bytes = fs::read(&file.target_path).ok();
+    let expected_after_bytes = expected_patched_bytes(file, target_bytes.as_deref())?;
+
+    let (existed_before, backup_rel_path, sha256_before) = match target_bytes {
+        Some(ref bytes) => {
+            let rel_path = backup_rel_path(index, file.file_id);
+            let backup_path = backups_dir.join(&rel_path);
+            write_backup_file(&backup_path, bytes)?;
+            (true, Some(rel_path), Some(sha256_hex(bytes)))
+        }
+        None => (false, None, None),
+    };
+
+    Ok(ManagedFileState {
+        file_id: file.file_id.to_string(),
+        target_path: file.target_path.clone(),
+        operation: managed_operation(file),
+        existed_before,
+        backup_rel_path,
+        sha256_before,
+        sha256_after: Some(sha256_hex(&expected_after_bytes)),
+        backup_written: true,
+        patch_applied: false,
+    })
+}
+
+fn expected_patched_bytes(
+    file: &PlannedPatchFile,
+    target_before: Option<&[u8]>,
+) -> Result<Vec<u8>, BackupStoreError> {
+    let append = fs::read(&file.append_source_path).map_err(|source| {
+        BackupStoreError::io(
+            "failed to read append patch source",
+            &file.append_source_path,
+            source,
+        )
+    })?;
+
+    match file.operation {
+        super::lua_files::LuaFileType::Append => {
+            if let Some(target_before) = target_before {
+                let mut out = Vec::with_capacity(target_before.len() + 1 + append.len());
+                out.extend_from_slice(target_before);
+                out.push(b'\n');
+                out.extend_from_slice(&append);
+                return Ok(out);
+            }
+
+            let orig = fs::read(&file.orig_source_path).map_err(|source| {
+                BackupStoreError::io(
+                    "failed to read original patch source",
+                    &file.orig_source_path,
+                    source,
+                )
+            })?;
+            let mut out = Vec::with_capacity(orig.len() + 1 + append.len());
+            out.extend_from_slice(&orig);
+            out.push(b'\n');
+            out.extend_from_slice(&append);
+            Ok(out)
+        }
+        super::lua_files::LuaFileType::Replace => {
+            let orig = fs::read(&file.orig_source_path).map_err(|source| {
+                BackupStoreError::io(
+                    "failed to read original patch source",
+                    &file.orig_source_path,
+                    source,
+                )
+            })?;
+            let mut out = Vec::with_capacity(orig.len() + 1 + append.len());
+            out.extend_from_slice(&orig);
+            out.push(b'\n');
+            out.extend_from_slice(&append);
+            Ok(out)
+        }
+    }
+}
+
+fn write_backup_file(path: &Path, bytes: &[u8]) -> Result<(), BackupStoreError> {
+    let parent = path.parent().ok_or_else(|| {
+        BackupStoreError::io(
+            "backup file has no parent directory",
+            path,
+            io::Error::new(io::ErrorKind::InvalidInput, "missing parent directory"),
+        )
+    })?;
+    fs::create_dir_all(parent).map_err(|source| {
+        BackupStoreError::io("failed to create backup directory", parent, source)
+    })?;
+
+    let mut file = File::create(path)
+        .map_err(|source| BackupStoreError::io("failed to create captured backup", path, source))?;
+    file.write_all(bytes)
+        .map_err(|source| BackupStoreError::io("failed to write captured backup", path, source))?;
+    file.sync_all()
+        .map_err(|source| BackupStoreError::io("failed to flush captured backup", path, source))?;
+    persist_parent_directory(parent).map_err(|source| {
+        BackupStoreError::io("failed to flush backup directory", parent, source)
+    })?;
+    Ok(())
+}
+
+#[cfg(unix)]
+fn persist_parent_directory(parent: &Path) -> io::Result<()> {
+    File::open(parent)?.sync_all()
+}
+
+#[cfg(windows)]
+fn persist_parent_directory(_parent: &Path) -> io::Result<()> {
+    // Windows does not offer a straightforward std-only directory sync path.
+    // We still materially improve durability by syncing the backup file itself.
+    Ok(())
+}
+
+fn file_from_entry<'a>(plan: &'a PatchPlan, entry: &ManagedFileState) -> &'a PlannedPatchFile {
+    plan.files
+        .iter()
+        .find(|file| file.file_id == entry.file_id)
+        .expect("managed state entry should map to a planned patch file")
+}
+
+fn sha256_hex(bytes: &[u8]) -> String {
+    let mut hasher = Sha256::new();
+    hasher.update(bytes);
+    format!("{:x}", hasher.finalize())
+}
+
+fn backup_rel_path(index: usize, file_id: &str) -> PathBuf {
+    PathBuf::from(format!("{index:02}-{}.bak", sanitize_file_id(file_id)))
+}
+
+fn sanitize_file_id(file_id: &str) -> String {
+    let mut out = String::with_capacity(file_id.len());
+    for ch in file_id.chars() {
+        if ch.is_ascii_alphanumeric() {
+            out.push(ch.to_ascii_lowercase());
+        } else {
+            out.push('-');
+        }
+    }
+    out
+}
+
+fn managed_operation(file: &PlannedPatchFile) -> ManagedFileOperation {
+    match file.operation {
+        super::lua_files::LuaFileType::Append => ManagedFileOperation::Append,
+        super::lua_files::LuaFileType::Replace => ManagedFileOperation::Replace,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{capture_plan_backups, validate_captured_backups};
+    use crate::patcher::{DcsInstallation, DcsVersion, PatchPlan, PatcherConfig};
+    use serial_test::serial;
+    use std::env;
+    use std::fs;
+    use std::path::Path;
+    use tempfile::TempDir;
+
+    struct EnvGuard {
+        key: &'static str,
+        old: Option<String>,
+    }
+
+    impl EnvGuard {
+        fn set(key: &'static str, value: &str) -> Self {
+            let old = env::var(key).ok();
+            env::set_var(key, value);
+            Self { key, old }
+        }
+    }
+
+    impl Drop for EnvGuard {
+        fn drop(&mut self) {
+            if let Some(value) = &self.old {
+                env::set_var(self.key, value);
+            } else {
+                env::remove_var(self.key);
+            }
+        }
+    }
+
+    fn sample_config(root: &Path, saved_games: &Path, vaicom_source: &Path) -> PatcherConfig {
+        PatcherConfig {
+            dcs: DcsInstallation {
+                root: root.to_path_buf(),
+                saved_games: saved_games.to_path_buf(),
+                version: DcsVersion::OpenBeta,
+            },
+            vaicom_source: vaicom_source.to_path_buf(),
+            dry_run: false,
+            verbose: false,
+        }
+    }
+
+    fn write_patch_sources(base: &Path) {
+        let files = base.join("VAICOM").join("Resources").join("Files");
+        fs::create_dir_all(&files).unwrap();
+        let fixtures = [
+            ("Orig.Core.RadioCommandDialogsPanel.lua", "orig-panel"),
+            ("Append.Core.RadioCommandDialogsPanel.lua", "-- patch panel"),
+            ("Orig.Core.TabSheetBar.lua", "orig-tab"),
+            ("Append.Core.TabSheetBar.lua", "-- patch tab"),
+            ("Orig.Core.speech.lua", "orig-speech"),
+            ("Append.Core.speech.lua", "-- patch speech"),
+            ("Orig.Core.common.lua", "orig-common"),
+            ("Append.Core.common.lua", "-- patch common"),
+            ("Orig.Core.gameMessages.lua", "orig-game"),
+            ("Append.Core.gameMessages.lua", "-- patch game"),
+            ("Orig.Core.Export.lua", "orig-export"),
+            ("Append.Core.Export.lua", "-- patch export"),
+            ("Orig.Core.VAICOMPRO.export.lua", "orig-vaicom-export"),
+            ("Append.Core.VAICOMPRO.export.lua", "-- patch vaicom export"),
+        ];
+        for (name, content) in fixtures {
+            fs::write(files.join(name), content).unwrap();
+        }
+    }
+
+    fn write_target(path: &Path, content: &str) {
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent).unwrap();
+        }
+        fs::write(path, content).unwrap();
+    }
+
+    #[test]
+    #[serial]
+    fn capture_existing_files_writes_backups_and_hashes() {
+        let data_dir = TempDir::new().unwrap();
+        let _data_dir = EnvGuard::set("KIKI_DATA_DIR", data_dir.path().to_string_lossy().as_ref());
+        let dcs_root = TempDir::new().unwrap();
+        let saved_games = TempDir::new().unwrap();
+        let vaicom = TempDir::new().unwrap();
+        write_patch_sources(vaicom.path());
+
+        let config = sample_config(dcs_root.path(), saved_games.path(), vaicom.path());
+        let plan = PatchPlan::from_config(&config);
+        let panel = &plan.files[0];
+        write_target(&panel.target_path, "live panel bytes");
+
+        let entries = capture_plan_backups(&plan).unwrap();
+        let panel_entry = entries
+            .iter()
+            .find(|entry| entry.file_id == panel.file_id)
+            .unwrap();
+
+        assert!(panel_entry.existed_before);
+        assert!(panel_entry.backup_rel_path.is_some());
+        assert!(panel_entry.sha256_before.is_some());
+        assert!(panel_entry.sha256_after.is_some());
+        assert!(panel_entry.backup_written);
+        assert!(!panel_entry.patch_applied);
+        assert_eq!(
+            panel_entry.sha256_after.as_deref(),
+            Some(super::sha256_hex(b"live panel bytes\n-- patch panel").as_str())
+        );
+
+        validate_captured_backups(&plan, &entries).unwrap();
+    }
+
+    #[test]
+    #[serial]
+    fn capture_missing_files_records_no_before_hash_or_backup_path() {
+        let data_dir = TempDir::new().unwrap();
+        let _data_dir = EnvGuard::set("KIKI_DATA_DIR", data_dir.path().to_string_lossy().as_ref());
+        let dcs_root = TempDir::new().unwrap();
+        let saved_games = TempDir::new().unwrap();
+        let vaicom = TempDir::new().unwrap();
+        write_patch_sources(vaicom.path());
+
+        let config = sample_config(dcs_root.path(), saved_games.path(), vaicom.path());
+        let plan = PatchPlan::from_config(&config);
+
+        let entries = capture_plan_backups(&plan).unwrap();
+        let missing_entry = entries
+            .iter()
+            .find(|entry| !entry.existed_before)
+            .expect("at least one target should be absent in the tempdir setup");
+
+        assert!(missing_entry.backup_rel_path.is_none());
+        assert!(missing_entry.sha256_before.is_none());
+        assert!(missing_entry.sha256_after.is_some());
+
+        validate_captured_backups(&plan, &entries).unwrap();
+    }
+
+    #[test]
+    #[serial]
+    fn backup_validation_detects_corrupted_backup_bytes() {
+        let data_dir = TempDir::new().unwrap();
+        let _data_dir = EnvGuard::set("KIKI_DATA_DIR", data_dir.path().to_string_lossy().as_ref());
+        let dcs_root = TempDir::new().unwrap();
+        let saved_games = TempDir::new().unwrap();
+        let vaicom = TempDir::new().unwrap();
+        write_patch_sources(vaicom.path());
+
+        let config = sample_config(dcs_root.path(), saved_games.path(), vaicom.path());
+        let plan = PatchPlan::from_config(&config);
+        let panel = &plan.files[0];
+        write_target(&panel.target_path, "live panel bytes");
+
+        let entries = capture_plan_backups(&plan).unwrap();
+        let panel_entry = entries
+            .iter()
+            .find(|entry| entry.file_id == panel.file_id)
+            .unwrap();
+        let backup_path = plan
+            .backups_dir
+            .as_ref()
+            .unwrap()
+            .join(panel_entry.backup_rel_path.as_ref().unwrap());
+        fs::write(&backup_path, "corrupted").unwrap();
+
+        let error = validate_captured_backups(&plan, &entries).unwrap_err();
+        assert!(error
+            .to_string()
+            .contains("captured backup hash did not match recorded sha256_before"));
+    }
+
+    #[test]
+    #[serial]
+    fn backup_validation_detects_sha256_after_mismatch() {
+        let data_dir = TempDir::new().unwrap();
+        let _data_dir = EnvGuard::set("KIKI_DATA_DIR", data_dir.path().to_string_lossy().as_ref());
+        let dcs_root = TempDir::new().unwrap();
+        let saved_games = TempDir::new().unwrap();
+        let vaicom = TempDir::new().unwrap();
+        write_patch_sources(vaicom.path());
+
+        let config = sample_config(dcs_root.path(), saved_games.path(), vaicom.path());
+        let plan = PatchPlan::from_config(&config);
+        let panel = &plan.files[0];
+        write_target(&panel.target_path, "live panel bytes");
+
+        let mut entries = capture_plan_backups(&plan).unwrap();
+        let panel_entry = entries
+            .iter_mut()
+            .find(|entry| entry.file_id == panel.file_id)
+            .unwrap();
+        panel_entry.sha256_after = Some("bad-after-hash".to_string());
+
+        let error = validate_captured_backups(&plan, &entries).unwrap_err();
+        assert!(error
+            .to_string()
+            .contains("expected patched output hash did not match recorded sha256_after"));
+    }
+}
