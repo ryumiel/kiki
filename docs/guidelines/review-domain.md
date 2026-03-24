@@ -72,12 +72,13 @@ inherently breaking.
 
 ---
 
-## 6) Elevated helper — P1
+## 6) DCS patcher — P1
 
-`kiki-elevated-helper` runs as administrator. It writes to DCS installation
-directories and reads from the Windows registry.
+`dcs-patcher` can self-elevate on Windows for protected DCS installation writes.
+It also reads the Windows registry, stores rollback state under app data, and
+can overwrite files under the DCS installation root.
 
-Any change to the elevated helper deserves heightened scrutiny:
+Any change to the DCS patch flow deserves heightened scrutiny:
 
 - Verify input validation on all paths and registry keys.
 - Confirm the change does not expand the privilege surface unnecessarily.

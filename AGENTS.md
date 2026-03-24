@@ -18,7 +18,7 @@ Kiki is a Naval Aviation Voice Companion for DCS World (F-14 Tomcat). The worksp
 
 ## How to test
 - `cargo fmt --all --check`
-- `cargo test --workspace --exclude kiki-elevated-helper`
+- `cargo test --workspace`
 - `cargo clippy --workspace --all-targets -- -D warnings`
 - `npm run lint:markdown`
 - `npm run format:web:check`

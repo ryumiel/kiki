@@ -26,7 +26,7 @@ specific execution layer used by the CLI and the runtime tool bridge.
 | UDP ports 33491, 33492, 44111 | [../../../../docs/ipc/vaicom-dcs-udp.md](../../../../docs/ipc/vaicom-dcs-udp.md) |
 | Comms-state architecture and freshness rules | [../../../../docs/arch/vaicom-comms-model.md](../../../../docs/arch/vaicom-comms-model.md) |
 | Cross-source data-plane merge | [../../../../docs/arch/unified-dcs-data-plane.md](../../../../docs/arch/unified-dcs-data-plane.md) |
-| Patch DCS with VAICOM Lua | [../../../../docs/tools/vaicom-patcher-cli.md](../../../../docs/tools/vaicom-patcher-cli.md) |
+| Patch DCS with VAICOM Lua | [../../../../docs/tools/dcs-patcher-cli.md](../../../../docs/tools/dcs-patcher-cli.md) |
 | Validate against a live mission | [../../../../docs/tools/vaicom-live-test.md](../../../../docs/tools/vaicom-live-test.md) |
 | F-14 PROXY vs JESTER device IDs (1 vs 62) | [jester/architecture.md](jester/architecture.md) |
 
@@ -50,7 +50,7 @@ specific execution layer used by the CLI and the runtime tool bridge.
 
 | Document | Role |
 |----------|------|
-| [vaicom-patcher CLI](../../../../docs/tools/vaicom-patcher-cli.md) | Apply, inspect, and revert persistent VAICOM Lua patches |
+| [dcs-patcher CLI](../../../../docs/tools/dcs-patcher-cli.md) | Apply, inspect, and revert persistent DCS Lua patches |
 | [VAICOM Live Test](../../../../docs/tools/vaicom-live-test.md) | Validate the live VAICOM stack against a running DCS mission |
 
 ## Supporting Docs

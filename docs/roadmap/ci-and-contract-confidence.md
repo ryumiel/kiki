@@ -25,8 +25,8 @@ regressions can still accumulate as the system grows.
 ## Current Status
 
 The largest gap — workspace test coverage — is now closed. CI runs
-`cargo test --workspace --exclude kiki-elevated-helper` (10 of 11 crates) on every merge as of
-commit 4ae3ab4. What remains is contract validation and test infrastructure:
+`cargo test --workspace` on every merge. What remains is contract validation
+and test infrastructure:
 
 - TypeScript tests (~300) run in CI and the `validate-contracts.js` script runs against the
   `contracts/` directory on every push

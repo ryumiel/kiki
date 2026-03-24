@@ -1656,12 +1656,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "embed-manifest"
-version = "1.5.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "94cdc65b1cf9e871453ce2f86f5aaec24ff2eaa36a1fa3e02e441dddc3613b99"
-
-[[package]]
 name = "embed-resource"
 version = "3.0.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3295,17 +3289,6 @@ dependencies = [
  "tokio-tungstenite",
  "uuid",
  "windows 0.58.0",
-]
-
-[[package]]
-name = "kiki-elevated-helper"
-version = "0.1.0"
-dependencies = [
- "embed-manifest",
- "serde",
- "serde_json",
- "thiserror 2.0.18",
- "winreg 0.52.0",
 ]
 
 [[package]]

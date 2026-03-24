@@ -174,4 +174,4 @@ Select-String -Path "C:\Program Files\Eagle Dynamics\DCS World OpenBeta\Scripts\
 - [VAICOM Adapter](../../crates/kiki-dcs/src/vaicom/README.md)
 - [VAICOM Comms Model](../arch/vaicom-comms-model.md)
 - [VAICOM Live Test](../tools/vaicom-live-test.md)
-- [vaicom-patcher CLI](../tools/vaicom-patcher-cli.md)
+- [dcs-patcher CLI](../tools/dcs-patcher-cli.md)

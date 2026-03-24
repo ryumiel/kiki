@@ -15,7 +15,7 @@ if (-not $isAdmin) {
     exit 1
 }
 
-# Backup original file (use .debug-backup to avoid conflict with vaicom-patcher's .lua.bak)
+# Backup original file (use .debug-backup to avoid conflict with dcs-patcher's .lua.bak)
 $backupPath = "$luaPath.debug-backup"
 if (-not (Test-Path $backupPath)) {
     Write-Host "Creating backup at $backupPath"

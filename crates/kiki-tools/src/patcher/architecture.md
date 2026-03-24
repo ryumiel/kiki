@@ -1,26 +1,21 @@
 # DCS Patcher Architecture
 
 This module-local note is the owning architecture document for the
-`kiki-tools::patcher` support library and the planned `dcs-patcher` CLI. It
+`kiki-tools::patcher` support library and the `dcs-patcher` CLI. It
 describes the target v3.1 design for persistent DCS Lua patch management,
 including install detection, status, backup ownership, self-elevation, and
 transaction recovery.
 
 ## Current Status
 
-Today, the workspace still ships:
+Today, the workspace ships:
 
 - `kiki-tools::patcher`, which owns the real managed file set and current patch
   operations
-- `vaicom-patcher`, the current CLI binary name
-- `kiki-elevated-helper`, a separate elevated helper crate that remains hard to
-  test and is tracked as active tech debt
+- `dcs-patcher`, the user-facing CLI name
 
-This document describes the intended consolidation path rather than claiming it
-is already fully implemented. The CLI runbook at
-[docs/tools/vaicom-patcher-cli.md](../../../../docs/tools/vaicom-patcher-cli.md)
-tracks the same transition and keeps the older filename only for link
-stability. The intended user-facing CLI name is `dcs-patcher`.
+The CLI runbook lives at
+[docs/tools/dcs-patcher-cli.md](../../../../docs/tools/dcs-patcher-cli.md).
 
 ## Why This Module Exists
 
@@ -66,9 +61,7 @@ design, the intended patch set is:
 
 The internal Rust module remains `patcher/`.
 
-The intended user-facing CLI name is `dcs-patcher`. The current binary name and
-some paths still say `vaicom-patcher`; those are transitional and should be
-renamed as the implementation catches up.
+The user-facing CLI name is `dcs-patcher`.
 
 ## App-Data Ownership
 
@@ -100,9 +93,8 @@ branch, so multiple installs do not collide.
 
 ## Detection Model
 
-DCS install detection should migrate to a normal non-privileged patcher service
-that preserves the better registry-first behavior from
-`kiki-elevated-helper`, then falls back to default paths.
+DCS install detection uses a normal non-privileged patcher service with
+registry-first Windows detection and default-path fallback.
 
 Detection responsibilities:
 

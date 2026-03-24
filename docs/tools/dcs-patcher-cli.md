@@ -1,28 +1,12 @@
 # dcs-patcher CLI
 
-This document is the runbook for the planned `dcs-patcher` CLI. The file keeps
-the historical `vaicom-patcher-cli.md` path for link stability while the code
-and surrounding docs transition from the older name.
-
-`dcs-patcher` is the intended user-facing name for the DCS Lua patch manager
-backed by `kiki-tools::patcher`.
-
-> Transition note: `dcs-patcher` is the planned name. The currently invocable
-> binary in this workspace is still `vaicom-patcher`, so `cargo run` and direct
-> `--bin` examples must continue to use `vaicom-patcher` until the rename lands
-> in code.
+This document is the runbook for the `dcs-patcher` CLI backed by
+`kiki-tools::patcher`.
 
 ## Current Status
 
-This runbook mixes current and planned behavior on purpose:
-
-- **Current implementation:** the workspace still ships the `vaicom-patcher`
-  binary name and an older patcher implementation.
-- **Planned architecture:** the owning design in
-  [crates/kiki-tools/src/patcher/architecture.md](../../crates/kiki-tools/src/patcher/architecture.md)
-  defines the target `dcs-patcher` behavior.
-
-Where behavior is not yet implemented, this document says so explicitly.
+The owning architecture is documented in
+[crates/kiki-tools/src/patcher/architecture.md](../../crates/kiki-tools/src/patcher/architecture.md).
 
 ## Purpose
 
@@ -34,7 +18,7 @@ Where behavior is not yet implemented, this document says so explicitly.
 - revert using exact Kiki-owned backups of the live files
 - recover safely from interrupted patch transactions
 
-The intended CLI scope is broader than the old `vaicom-patcher` name while still
+The CLI scope is broader than the older VAICOM-specific name while still
 remaining specific to DCS patch management.
 
 ## Prerequisites
@@ -61,7 +45,7 @@ remaining specific to DCS patch management.
    are expected to self-elevate only when the computed operation plan touches
    protected paths under the DCS installation root.
 
-## Planned Command Model
+## Command Model
 
 The target command shape is:
 
@@ -74,22 +58,14 @@ Commands:
   revert    Revert using exact Kiki-owned backups
 ```
 
-The implementation still carries older naming today. This document describes
-the intended command surface rather than promising that every rename has already
-landed.
-
-## Planned Behavior
+## Behavior
 
 ### Status
-
-Planned behavior:
 
 - runs non-elevated
 - reports installation-level status plus per-file diagnostics
 
 ### Apply
-
-Planned behavior:
 
 - resolves install paths and patch inputs
 - computes whether elevation is required from the plan
@@ -98,16 +74,12 @@ Planned behavior:
 
 ### Revert
 
-Planned behavior:
-
 - uses Kiki-owned backups as the only rollback source
 - removes files that did not exist before patching
 - refuses unsafe rollback when the live install no longer matches recorded
   expectations
 
 ### Unmanaged Patched Installs
-
-Planned behavior:
 
 - `status` reports `UnmanagedPatched` when patch signatures exist without
   Kiki-owned state
@@ -134,19 +106,13 @@ The intended managed file set is owned by `kiki-tools::patcher`:
 
 See the owning architecture note for the canonical design and transaction model.
 
-## Current Transitional Commands
-
-Until the rename lands in code, the current implementation may still be invoked
-via the older binary name:
+## Commands
 
 ```powershell
-cargo run -p kiki-tools --bin vaicom-patcher -- status
-cargo run -p kiki-tools --bin vaicom-patcher -- apply
-cargo run -p kiki-tools --bin vaicom-patcher -- revert
+cargo run -p kiki-tools --bin dcs-patcher -- status
+cargo run -p kiki-tools --bin dcs-patcher -- apply
+cargo run -p kiki-tools --bin dcs-patcher -- revert
 ```
-
-These examples are transitional. The long-term user-facing name is
-`dcs-patcher`.
 
 ## Verification Guidance
 
@@ -158,7 +124,7 @@ Current practical verification still includes:
 4. Run `vaicom-live-test` to verify the Lua-side protocol path is available.
 5. Revert when done testing.
 
-When the design work lands, verification should also include:
+Verification should also include:
 
 - checking installation-level status before and after apply
 - confirming backup state exists under app data
@@ -169,4 +135,3 @@ When the design work lands, verification should also include:
 - [crates/kiki-tools/src/patcher/architecture.md](../../crates/kiki-tools/src/patcher/architecture.md)
 - [docs/tools/vaicom-live-test.md](vaicom-live-test.md)
 - [docs/tools/dcs-backup-cli.md](dcs-backup-cli.md)
-- [docs/tech-debt/elevated-helper-testability-gap.md](../tech-debt/elevated-helper-testability-gap.md)
