@@ -162,7 +162,7 @@ fn capture_file_backup(
     })
 }
 
-fn expected_patched_bytes(
+pub(crate) fn expected_patched_bytes(
     file: &PlannedPatchFile,
     target_before: Option<&[u8]>,
 ) -> Result<Vec<u8>, BackupStoreError> {
@@ -257,7 +257,7 @@ fn file_from_entry<'a>(plan: &'a PatchPlan, entry: &ManagedFileState) -> &'a Pla
         .expect("managed state entry should map to a planned patch file")
 }
 
-fn sha256_hex(bytes: &[u8]) -> String {
+pub(crate) fn sha256_hex(bytes: &[u8]) -> String {
     let mut hasher = Sha256::new();
     hasher.update(bytes);
     format!("{:x}", hasher.finalize())

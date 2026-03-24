@@ -1,7 +1,8 @@
+use super::backup::sha256_hex;
 use super::config::PatcherConfig;
 use super::lua_files::LuaFileType;
 use super::plan::{PatchPlan, PlannedPatchFile};
-use super::state::{load_install_state, InstallState, TransactionState};
+use super::state::{load_install_state, InstallState, ManagedFileState, TransactionState};
 use std::fs;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -44,8 +45,15 @@ pub fn build_status_report(config: &PatcherConfig) -> PatchStatusReport {
 }
 
 fn build_status_report_from_plan(plan: PatchPlan) -> PatchStatusReport {
-    let install_state = load_optional_install_state(&plan);
-    let mut files: Vec<PatchFileDiagnostic> = plan.files.iter().map(inspect_file).collect();
+    let (install_state, state_load_error) = load_optional_install_state(&plan);
+    let mut files: Vec<PatchFileDiagnostic> = match install_state.as_ref() {
+        Some(state) => plan
+            .files
+            .iter()
+            .map(|planned| inspect_managed_file(&plan, planned, state))
+            .collect(),
+        None => plan.files.iter().map(inspect_file).collect(),
+    };
     if let Some(error) = &plan.state_path_error {
         files.push(PatchFileDiagnostic {
             file_id: "_install_state".to_string(),
@@ -54,16 +62,33 @@ fn build_status_report_from_plan(plan: PatchPlan) -> PatchStatusReport {
             detail: format!("failed to resolve patcher app-data paths: {error}"),
         });
     }
+    if let Some(error) = state_load_error {
+        files.push(PatchFileDiagnostic {
+            file_id: "_install_state".to_string(),
+            target_path: plan
+                .state_file
+                .clone()
+                .unwrap_or_else(|| std::path::PathBuf::from("<state-file>")),
+            state: PatchFileState::Error,
+            detail: format!("failed to load patcher install state: {error}"),
+        });
+    }
     let status = summarize_install_status(&files, install_state.as_ref());
     PatchStatusReport { status, files }
 }
 
-fn load_optional_install_state(plan: &PatchPlan) -> Option<InstallState> {
-    let state_file = plan.state_file.as_ref()?;
+fn load_optional_install_state(plan: &PatchPlan) -> (Option<InstallState>, Option<String>) {
+    let state_file = match plan.state_file.as_ref() {
+        Some(path) => path,
+        None => return (None, None),
+    };
     if !state_file.exists() {
-        return None;
+        return (None, None);
     }
-    load_install_state(state_file).ok()
+    match load_install_state(state_file) {
+        Ok(state) => (Some(state), None),
+        Err(error) => (None, Some(error.to_string())),
+    }
 }
 
 fn inspect_file(planned: &PlannedPatchFile) -> PatchFileDiagnostic {
@@ -115,32 +140,17 @@ fn inspect_file(planned: &PlannedPatchFile) -> PatchFileDiagnostic {
 
     match planned.operation {
         LuaFileType::Append => {
-            if let Some(expected) = expected_patched {
-                if target_content == expected {
-                    return PatchFileDiagnostic {
-                        file_id: planned.file_id.to_string(),
-                        target_path: planned.target_path.clone(),
-                        state: PatchFileState::Patched,
-                        detail: "target matches expected patched append output".to_string(),
-                    };
-                }
-                if has_append_signature {
-                    return PatchFileDiagnostic {
-                        file_id: planned.file_id.to_string(),
-                        target_path: planned.target_path.clone(),
-                        state: PatchFileState::Drifted,
-                        detail:
-                            "target contains patch signature but differs from expected append output"
-                                .to_string(),
-                    };
-                }
-            }
             if has_append_signature {
                 PatchFileDiagnostic {
                     file_id: planned.file_id.to_string(),
                     target_path: planned.target_path.clone(),
                     state: PatchFileState::Patched,
-                    detail: "target contains the expected append signature".to_string(),
+                    detail: if expected_patched.is_some() {
+                        "target contains the expected append signature; unmanaged append-mode status uses signature-based classification"
+                            .to_string()
+                    } else {
+                        "target contains the expected append signature".to_string()
+                    },
                 }
             } else {
                 PatchFileDiagnostic {
@@ -185,10 +195,102 @@ fn inspect_file(planned: &PlannedPatchFile) -> PatchFileDiagnostic {
     }
 }
 
+fn inspect_managed_file(
+    plan: &PatchPlan,
+    planned: &PlannedPatchFile,
+    state: &InstallState,
+) -> PatchFileDiagnostic {
+    let entry = match state
+        .entries
+        .iter()
+        .find(|entry| entry.file_id == planned.file_id)
+    {
+        Some(entry) => entry,
+        None => {
+            return PatchFileDiagnostic {
+                file_id: planned.file_id.to_string(),
+                target_path: planned.target_path.clone(),
+                state: PatchFileState::Drifted,
+                detail: "managed install state did not include an entry for this file".to_string(),
+            }
+        }
+    };
+
+    let current_bytes = fs::read(&planned.target_path).ok();
+    let current_hash = current_bytes.as_deref().map(sha256_hex);
+    let before_hash = entry.sha256_before.clone();
+    let after_hash = entry.sha256_after.clone();
+
+    if current_hash == after_hash {
+        return PatchFileDiagnostic {
+            file_id: planned.file_id.to_string(),
+            target_path: planned.target_path.clone(),
+            state: PatchFileState::Patched,
+            detail: "target matches recorded patched hash".to_string(),
+        };
+    }
+
+    let looks_original = if entry.existed_before {
+        current_hash == before_hash
+    } else {
+        current_bytes.is_none()
+    };
+
+    if looks_original {
+        return PatchFileDiagnostic {
+            file_id: planned.file_id.to_string(),
+            target_path: planned.target_path.clone(),
+            state: if entry.existed_before {
+                PatchFileState::Vanilla
+            } else {
+                PatchFileState::Missing
+            },
+            detail: "target matches recorded pre-patch state".to_string(),
+        };
+    }
+
+    if state.transaction_state == TransactionState::Preparing && current_bytes.is_none() {
+        return PatchFileDiagnostic {
+            file_id: planned.file_id.to_string(),
+            target_path: planned.target_path.clone(),
+            state: PatchFileState::Missing,
+            detail: "target is absent while transaction is still preparing".to_string(),
+        };
+    }
+
+    PatchFileDiagnostic {
+        file_id: planned.file_id.to_string(),
+        target_path: planned.target_path.clone(),
+        state: PatchFileState::Drifted,
+        detail: managed_drift_detail(plan, planned, entry),
+    }
+}
+
 fn expected_patched_content(planned: &PlannedPatchFile) -> Option<String> {
     let orig = fs::read_to_string(&planned.orig_source_path).ok()?;
     let append = fs::read_to_string(&planned.append_source_path).ok()?;
     Some(format!("{orig}\n{append}"))
+}
+
+fn managed_drift_detail(
+    plan: &PatchPlan,
+    planned: &PlannedPatchFile,
+    entry: &ManagedFileState,
+) -> String {
+    let _ = plan;
+    match planned.operation {
+        LuaFileType::Append => {
+            if entry.existed_before {
+                "target does not match recorded before/after hashes for append-mode file"
+                    .to_string()
+            } else {
+                "created append-mode target does not match recorded patched hash".to_string()
+            }
+        }
+        LuaFileType::Replace => {
+            "target does not match recorded before/after hashes for replace-mode file".to_string()
+        }
+    }
 }
 
 fn summarize_install_status(
@@ -446,7 +548,7 @@ mod tests {
 
     #[test]
     #[serial_test::serial]
-    fn status_is_drifted_for_append_mismatch_when_expected_output_is_available() {
+    fn status_is_signature_based_for_unmanaged_append_mode_files() {
         let data_dir = TempDir::new().unwrap();
         let _data_dir = EnvGuard::set("KIKI_DATA_DIR", data_dir.path().to_string_lossy().as_ref());
         let dcs_root = TempDir::new().unwrap();
@@ -468,7 +570,8 @@ mod tests {
             .iter()
             .find(|file| file.file_id == "RadioCommandDialogsPanel")
             .unwrap();
-        assert_eq!(panel_diag.state, PatchFileState::Drifted);
+        assert_eq!(panel_diag.state, PatchFileState::Patched);
+        assert!(panel_diag.detail.contains("signature-based classification"));
     }
 
     #[test]
@@ -495,6 +598,38 @@ mod tests {
         plan.state_path_error = Some("simulated app-data resolution failure".to_string());
 
         let report = build_status_report_from_plan(plan);
+        assert_eq!(report.status, PatchStatus::Unknown);
+        assert!(report.files.iter().any(|file| {
+            file.file_id == "_install_state" && file.state == PatchFileState::Error
+        }));
+    }
+
+    #[test]
+    #[serial]
+    fn status_is_unknown_when_install_state_exists_but_is_invalid() {
+        let data_dir = TempDir::new().unwrap();
+        let _data_dir = EnvGuard::set("KIKI_DATA_DIR", data_dir.path().to_string_lossy().as_ref());
+        let dcs_root = TempDir::new().unwrap();
+        let saved_games = TempDir::new().unwrap();
+        let vaicom = TempDir::new().unwrap();
+        write_patch_sources(vaicom.path());
+
+        let config = sample_config(dcs_root.path(), saved_games.path(), vaicom.path());
+        for file in crate::patcher::CORE_LUA_FILES {
+            write_target(
+                &file.target_path(&config.dcs.root, &config.dcs.saved_games),
+                "vanilla",
+            );
+        }
+
+        let plan = crate::patcher::PatchPlan::from_config(&config);
+        let state_file = plan.state_file.as_ref().unwrap();
+        if let Some(parent) = state_file.parent() {
+            fs::create_dir_all(parent).unwrap();
+        }
+        fs::write(state_file, "{invalid").unwrap();
+
+        let report = build_status_report(&config);
         assert_eq!(report.status, PatchStatus::Unknown);
         assert!(report.files.iter().any(|file| {
             file.file_id == "_install_state" && file.state == PatchFileState::Error

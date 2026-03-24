@@ -1,8 +1,16 @@
+use super::backup::{
+    capture_plan_backups, expected_patched_bytes, sha256_hex, validate_captured_backups,
+    BackupStoreError,
+};
 use super::config::PatcherConfig;
-use super::lua_files::{LuaFile, LuaFileType, CORE_LUA_FILES};
+use super::plan::{branch_key, PatchPlan, PlannedPatchFile};
+use super::state::{
+    load_install_state, write_install_state_atomic, InstallState, ManagedFileState,
+    TransactionState,
+};
 use super::status::{build_status_report, PatchStatus, PatchStatusReport};
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 #[derive(Debug)]
 pub struct PatchResult {
@@ -29,177 +37,367 @@ impl PatchOperation {
     }
 
     pub fn apply(&self) -> Vec<PatchResult> {
-        let vaicom_files = self.config.vaicom_files_path();
-        let mut results = Vec::new();
+        let plan = PatchPlan::from_config(&self.config);
 
-        for lua_file in CORE_LUA_FILES {
-            let result = self.apply_single(lua_file, &vaicom_files);
-            results.push(result);
+        if self.config.dry_run {
+            return plan
+                .files
+                .iter()
+                .map(|file| PatchResult {
+                    file_name: file.file_id.to_string(),
+                    success: true,
+                    message: format!("[DRY RUN] Would patch {:?}", file.target_path),
+                })
+                .collect();
+        }
+
+        let state_file = match plan.state_file.as_ref() {
+            Some(path) => path,
+            None => {
+                return vec![transaction_failure(
+                    "apply",
+                    plan.state_path_error
+                        .as_deref()
+                        .unwrap_or("patch plan did not resolve a usable state path"),
+                )];
+            }
+        };
+        let install_dir = state_file
+            .parent()
+            .expect("state files should have an install directory");
+        if install_dir.exists() {
+            if state_file.exists() {
+                return match load_install_state(state_file) {
+                    Ok(_) => vec![transaction_failure(
+                        "apply",
+                        "managed patcher state already exists for this installation; refusing to overwrite the rollback baseline",
+                    )],
+                    Err(error) => vec![transaction_failure(
+                        "apply",
+                        &format!(
+                            "existing install state is unreadable; refusing to overwrite the rollback baseline: {error}"
+                        ),
+                    )],
+                };
+            }
+            return vec![transaction_failure(
+                "apply",
+                "install-scoped patcher state directory already exists; refusing to overwrite the rollback baseline",
+            )];
+        }
+
+        let entries = match capture_plan_backups(&plan) {
+            Ok(entries) => entries,
+            Err(error) => return vec![backup_failure("apply", error)],
+        };
+        if let Err(error) = validate_captured_backups(&plan, &entries) {
+            return vec![backup_failure("apply", error)];
+        }
+
+        let mut state = InstallState::new(
+            self.config.dcs.root.clone(),
+            self.config.dcs.saved_games.clone(),
+            branch_key(self.config.dcs.version),
+        );
+        state.tool_version = Some(env!("CARGO_PKG_VERSION").to_string());
+        state.entries = entries;
+
+        if let Err(error) = write_install_state_atomic(state_file, &state) {
+            return vec![transaction_failure(
+                "apply",
+                &format!("failed to persist preparing state: {error}"),
+            )];
+        }
+
+        let backups_dir = plan
+            .backups_dir
+            .as_ref()
+            .expect("state path and backups path should align");
+        let mut results = Vec::with_capacity(plan.files.len());
+        for (index, file) in plan.files.iter().enumerate() {
+            match apply_planned_file(file, &state.entries[index], backups_dir) {
+                Ok(message) => {
+                    state.entries[index].patch_applied = true;
+                    if let Err(error) = write_install_state_atomic(state_file, &state) {
+                        results.push(PatchResult {
+                            file_name: file.file_id.to_string(),
+                            success: false,
+                            message: format!(
+                                "patched target but failed to persist patch state: {error}"
+                            ),
+                        });
+                        return results;
+                    }
+                    results.push(PatchResult {
+                        file_name: file.file_id.to_string(),
+                        success: true,
+                        message,
+                    });
+                }
+                Err(error) => {
+                    results.push(PatchResult {
+                        file_name: file.file_id.to_string(),
+                        success: false,
+                        message: error,
+                    });
+                    return results;
+                }
+            }
+        }
+
+        state.transaction_state = TransactionState::Committed;
+        if let Err(error) = write_install_state_atomic(state_file, &state) {
+            results.push(transaction_failure(
+                "apply",
+                &format!("patches were written but commit state could not be finalized: {error}"),
+            ));
+            return results;
         }
 
         results
     }
 
     pub fn revert(&self) -> Vec<PatchResult> {
-        let vaicom_files = self.config.vaicom_files_path();
-        let mut results = Vec::new();
+        let plan = PatchPlan::from_config(&self.config);
 
-        for lua_file in CORE_LUA_FILES {
-            let result = self.revert_single(lua_file, &vaicom_files);
-            results.push(result);
+        if self.config.dry_run {
+            return plan
+                .files
+                .iter()
+                .map(|file| PatchResult {
+                    file_name: file.file_id.to_string(),
+                    success: true,
+                    message: format!("[DRY RUN] Would revert {:?}", file.target_path),
+                })
+                .collect();
+        }
+
+        let state_file = match plan.state_file.as_ref() {
+            Some(path) => path,
+            None => {
+                return vec![transaction_failure(
+                    "revert",
+                    plan.state_path_error
+                        .as_deref()
+                        .unwrap_or("patch plan did not resolve a usable state path"),
+                )];
+            }
+        };
+
+        let mut state = match load_install_state(state_file) {
+            Ok(state) => state,
+            Err(error) => {
+                return vec![transaction_failure(
+                    "revert",
+                    &format!("failed to load install state: {error}"),
+                )];
+            }
+        };
+
+        if let Err(message) = verify_state_matches_plan(&state, &plan) {
+            return vec![transaction_failure("revert", &message)];
+        }
+        if let Err(error) = validate_captured_backups(&plan, &state.entries) {
+            return vec![backup_failure("revert", error)];
+        }
+
+        if state.transaction_state == TransactionState::Committed {
+            state.transaction_state = TransactionState::Preparing;
+            if let Err(error) = write_install_state_atomic(state_file, &state) {
+                return vec![transaction_failure(
+                    "revert",
+                    &format!("failed to persist preparing revert state: {error}"),
+                )];
+            }
+        }
+
+        let backups_dir = plan
+            .backups_dir
+            .as_ref()
+            .expect("state path and backups path should align");
+        let mut results = Vec::with_capacity(state.entries.len());
+        for index in 0..state.entries.len() {
+            let planned = match find_planned_file(&plan, &state.entries[index].file_id) {
+                Some(planned) => planned,
+                None => {
+                    results.push(PatchResult {
+                        file_name: state.entries[index].file_id.clone(),
+                        success: false,
+                        message: "managed state entry did not match any planned file".to_string(),
+                    });
+                    return results;
+                }
+            };
+
+            match revert_planned_file(planned, &state.entries[index], backups_dir) {
+                Ok(message) => {
+                    state.entries[index].patch_applied = false;
+                    if let Err(error) = write_install_state_atomic(state_file, &state) {
+                        results.push(PatchResult {
+                            file_name: planned.file_id.to_string(),
+                            success: false,
+                            message: format!(
+                                "reverted target but failed to persist patch state: {error}"
+                            ),
+                        });
+                        return results;
+                    }
+                    results.push(PatchResult {
+                        file_name: planned.file_id.to_string(),
+                        success: true,
+                        message,
+                    });
+                }
+                Err(error) => {
+                    results.push(PatchResult {
+                        file_name: planned.file_id.to_string(),
+                        success: false,
+                        message: error,
+                    });
+                    return results;
+                }
+            }
+        }
+
+        if let Some(install_dir) = state_file.parent() {
+            if let Err(error) = fs::remove_dir_all(install_dir) {
+                results.push(transaction_failure(
+                    "revert",
+                    &format!("revert succeeded but failed to clean patcher state: {error}"),
+                ));
+            }
         }
 
         results
     }
+}
 
-    fn apply_single(&self, lua_file: &LuaFile, vaicom_files: &Path) -> PatchResult {
-        let target = lua_file.target_path(&self.config.dcs.root, &self.config.dcs.saved_games);
-        let orig_source = lua_file.orig_source_path(vaicom_files);
-        let append_source = lua_file.append_source_path(vaicom_files);
+fn apply_planned_file(
+    file: &PlannedPatchFile,
+    entry: &ManagedFileState,
+    backups_dir: &Path,
+) -> Result<String, String> {
+    let backup_bytes = read_backup_bytes(backups_dir, entry).map_err(|error| error.to_string())?;
+    let patched_bytes =
+        expected_patched_bytes(file, backup_bytes.as_deref()).map_err(|error| error.to_string())?;
 
-        if !orig_source.exists() {
-            return PatchResult {
-                file_name: lua_file.name.to_string(),
-                success: false,
-                message: format!("Original source not found: {:?}", orig_source),
-            };
-        }
-
-        if !append_source.exists() {
-            return PatchResult {
-                file_name: lua_file.name.to_string(),
-                success: false,
-                message: format!("Append source not found: {:?}", append_source),
-            };
-        }
-
-        let orig_content = match fs::read_to_string(&orig_source) {
-            Ok(c) => c,
-            Err(e) => {
-                return PatchResult {
-                    file_name: lua_file.name.to_string(),
-                    success: false,
-                    message: format!("Failed to read original: {}", e),
-                }
-            }
-        };
-
-        let append_content = match fs::read_to_string(&append_source) {
-            Ok(c) => c,
-            Err(e) => {
-                return PatchResult {
-                    file_name: lua_file.name.to_string(),
-                    success: false,
-                    message: format!("Failed to read append source: {}", e),
-                }
-            }
-        };
-
-        let patched_content = match lua_file.file_type {
-            LuaFileType::Append => format!("{}\n{}", orig_content, append_content),
-            LuaFileType::Replace => format!("{}\n{}", orig_content, append_content),
-        };
-
-        if self.config.dry_run {
-            return PatchResult {
-                file_name: lua_file.name.to_string(),
-                success: true,
-                message: format!("[DRY RUN] Would patch {:?}", target),
-            };
-        }
-
-        if let Some(parent) = target.parent() {
-            if !parent.exists() {
-                if let Err(e) = fs::create_dir_all(parent) {
-                    return PatchResult {
-                        file_name: lua_file.name.to_string(),
-                        success: false,
-                        message: format!("Failed to create directory: {}", e),
-                    };
-                }
-            }
-        }
-
-        self.backup_if_exists(&target);
-
-        match fs::write(&target, patched_content) {
-            Ok(_) => PatchResult {
-                file_name: lua_file.name.to_string(),
-                success: true,
-                message: format!("Patched: {:?}", target),
-            },
-            Err(e) => PatchResult {
-                file_name: lua_file.name.to_string(),
-                success: false,
-                message: format!("Failed to write: {}", e),
-            },
-        }
+    if let Some(parent) = file.target_path.parent() {
+        fs::create_dir_all(parent)
+            .map_err(|error| format!("failed to create target directory: {error}"))?;
     }
 
-    fn revert_single(&self, lua_file: &LuaFile, vaicom_files: &Path) -> PatchResult {
-        let target = lua_file.target_path(&self.config.dcs.root, &self.config.dcs.saved_games);
-        let orig_source = lua_file.orig_source_path(vaicom_files);
+    fs::write(&file.target_path, &patched_bytes)
+        .map_err(|error| format!("failed to write patched target: {error}"))?;
 
-        if !orig_source.exists() {
-            return PatchResult {
-                file_name: lua_file.name.to_string(),
-                success: false,
-                message: format!("Original source not found: {:?}", orig_source),
-            };
-        }
+    Ok(format!("Patched {:?}", file.target_path))
+}
 
-        let orig_content = match fs::read_to_string(&orig_source) {
-            Ok(c) => c,
-            Err(e) => {
-                return PatchResult {
-                    file_name: lua_file.name.to_string(),
-                    success: false,
-                    message: format!("Failed to read original: {}", e),
-                }
-            }
-        };
+fn revert_planned_file(
+    file: &PlannedPatchFile,
+    entry: &ManagedFileState,
+    backups_dir: &Path,
+) -> Result<String, String> {
+    let current_bytes = fs::read(&file.target_path).ok();
+    let current_hash = current_bytes.as_deref().map(sha256_hex);
+    let before_hash = entry.sha256_before.clone();
+    let after_hash = entry.sha256_after.clone();
 
-        if self.config.dry_run {
-            return PatchResult {
-                file_name: lua_file.name.to_string(),
-                success: true,
-                message: format!("[DRY RUN] Would revert {:?}", target),
-            };
-        }
+    let looks_original = if entry.existed_before {
+        current_hash == before_hash
+    } else {
+        current_bytes.is_none()
+    };
+    let looks_patched = current_hash == after_hash;
 
-        if lua_file.name == "VAICOMPRO.export" {
-            if let Some(parent) = target.parent() {
-                if parent.exists() {
-                    let _ = fs::remove_dir_all(parent);
-                }
-            }
-            return PatchResult {
-                file_name: lua_file.name.to_string(),
-                success: true,
-                message: "Removed VAICOMPRO directory".to_string(),
-            };
-        }
-
-        match fs::write(&target, orig_content) {
-            Ok(_) => PatchResult {
-                file_name: lua_file.name.to_string(),
-                success: true,
-                message: format!("Reverted: {:?}", target),
-            },
-            Err(e) => PatchResult {
-                file_name: lua_file.name.to_string(),
-                success: false,
-                message: format!("Failed to write: {}", e),
-            },
-        }
+    if looks_original {
+        return Ok(format!("Already reverted {:?}", file.target_path));
     }
 
-    fn backup_if_exists(&self, path: &PathBuf) {
-        if path.exists() {
-            let backup_path = path.with_extension("lua.bak");
-            let _ = fs::copy(path, backup_path);
+    if !looks_patched {
+        return Err(format!(
+            "current target no longer matches recorded patched state for {:?}",
+            file.target_path
+        ));
+    }
+
+    if entry.existed_before {
+        let backup_bytes = read_backup_bytes(backups_dir, entry)
+            .map_err(|error| format!("failed to read backup bytes: {error}"))?
+            .ok_or_else(|| "existing file was missing its captured backup".to_string())?;
+        if let Some(parent) = file.target_path.parent() {
+            fs::create_dir_all(parent)
+                .map_err(|error| format!("failed to create target directory: {error}"))?;
+        }
+        fs::write(&file.target_path, &backup_bytes)
+            .map_err(|error| format!("failed to restore backup: {error}"))?;
+        return Ok(format!("Reverted {:?}", file.target_path));
+    }
+
+    if file.target_path.exists() {
+        fs::remove_file(&file.target_path)
+            .map_err(|error| format!("failed to remove created target: {error}"))?;
+        cleanup_empty_parent(file.target_path.parent());
+    }
+    Ok(format!("Removed {:?}", file.target_path))
+}
+
+fn read_backup_bytes(
+    backups_dir: &Path,
+    entry: &ManagedFileState,
+) -> Result<Option<Vec<u8>>, std::io::Error> {
+    match &entry.backup_rel_path {
+        Some(rel_path) => fs::read(backups_dir.join(rel_path)).map(Some),
+        None => Ok(None),
+    }
+}
+
+fn verify_state_matches_plan(state: &InstallState, plan: &PatchPlan) -> Result<(), String> {
+    if state.install_id != plan.install_id {
+        return Err("install state did not match the current patch plan".to_string());
+    }
+    if state.dcs_root != plan.dcs_root {
+        return Err("install state was recorded for a different DCS root".to_string());
+    }
+    if state.saved_games != plan.saved_games {
+        return Err("install state was recorded for a different Saved Games path".to_string());
+    }
+    if state.branch != plan.branch {
+        return Err("install state was recorded for a different DCS branch".to_string());
+    }
+    if state.entries.len() != plan.files.len() {
+        return Err("install state did not contain the expected managed file count".to_string());
+    }
+    Ok(())
+}
+
+fn find_planned_file<'a>(plan: &'a PatchPlan, file_id: &str) -> Option<&'a PlannedPatchFile> {
+    plan.files.iter().find(|file| file.file_id == file_id)
+}
+
+fn cleanup_empty_parent(parent: Option<&Path>) {
+    if let Some(parent) = parent {
+        let is_empty = parent
+            .read_dir()
+            .ok()
+            .and_then(|mut entries| entries.next().transpose().ok())
+            .flatten()
+            .is_none();
+        if is_empty {
+            let _ = fs::remove_dir(parent);
         }
     }
+}
+
+fn transaction_failure(action: &str, message: &str) -> PatchResult {
+    PatchResult {
+        file_name: format!("__{action}__"),
+        success: false,
+        message: message.to_string(),
+    }
+}
+
+fn backup_failure(action: &str, error: BackupStoreError) -> PatchResult {
+    transaction_failure(action, &error.to_string())
 }
 
 pub fn is_dcs_running() -> bool {
@@ -229,5 +427,251 @@ pub fn is_dcs_running() -> bool {
     #[cfg(not(windows))]
     {
         false
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::PatchOperation;
+    use crate::patcher::{
+        load_install_state, write_install_state_atomic, DcsInstallation, DcsVersion, PatchPlan,
+        PatcherConfig, TransactionState,
+    };
+    use serial_test::serial;
+    use std::env;
+    use std::fs;
+    use std::path::Path;
+    use tempfile::TempDir;
+
+    struct EnvGuard {
+        key: &'static str,
+        old: Option<String>,
+    }
+
+    impl EnvGuard {
+        fn set(key: &'static str, value: &str) -> Self {
+            let old = env::var(key).ok();
+            env::set_var(key, value);
+            Self { key, old }
+        }
+    }
+
+    impl Drop for EnvGuard {
+        fn drop(&mut self) {
+            if let Some(value) = &self.old {
+                env::set_var(self.key, value);
+            } else {
+                env::remove_var(self.key);
+            }
+        }
+    }
+
+    fn sample_config(root: &Path, saved_games: &Path, vaicom_source: &Path) -> PatcherConfig {
+        PatcherConfig {
+            dcs: DcsInstallation {
+                root: root.to_path_buf(),
+                saved_games: saved_games.to_path_buf(),
+                version: DcsVersion::OpenBeta,
+            },
+            vaicom_source: vaicom_source.to_path_buf(),
+            dry_run: false,
+            verbose: false,
+        }
+    }
+
+    fn write_patch_sources(base: &Path) {
+        let files = base.join("VAICOM").join("Resources").join("Files");
+        fs::create_dir_all(&files).unwrap();
+        let fixtures = [
+            ("Orig.Core.RadioCommandDialogsPanel.lua", "orig-panel"),
+            (
+                "Append.Core.RadioCommandDialogsPanel.lua",
+                "-- patch panel\nbase.vaicom = {}",
+            ),
+            ("Orig.Core.TabSheetBar.lua", "orig-tab"),
+            ("Append.Core.TabSheetBar.lua", "-- patch tab"),
+            ("Orig.Core.speech.lua", "orig-speech"),
+            ("Append.Core.speech.lua", "-- patch speech"),
+            ("Orig.Core.common.lua", "orig-common"),
+            ("Append.Core.common.lua", "-- patch common"),
+            ("Orig.Core.gameMessages.lua", "orig-game"),
+            ("Append.Core.gameMessages.lua", "-- patch game"),
+            ("Orig.Core.Export.lua", "orig-export"),
+            ("Append.Core.Export.lua", "-- patch export"),
+            ("Orig.Core.VAICOMPRO.export.lua", "orig-vaicom-export"),
+            ("Append.Core.VAICOMPRO.export.lua", "-- patch vaicom export"),
+        ];
+        for (name, content) in fixtures {
+            fs::write(files.join(name), content).unwrap();
+        }
+    }
+
+    fn write_target(path: &Path, content: &str) {
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent).unwrap();
+        }
+        fs::write(path, content).unwrap();
+    }
+
+    #[test]
+    #[serial]
+    fn apply_writes_committed_state() {
+        let data_dir = TempDir::new().unwrap();
+        let _data_dir = EnvGuard::set("KIKI_DATA_DIR", data_dir.path().to_string_lossy().as_ref());
+        let dcs_root = TempDir::new().unwrap();
+        let saved_games = TempDir::new().unwrap();
+        let vaicom = TempDir::new().unwrap();
+        write_patch_sources(vaicom.path());
+
+        let config = sample_config(dcs_root.path(), saved_games.path(), vaicom.path());
+        let plan = PatchPlan::from_config(&config);
+        let panel = &plan.files[0];
+        write_target(&panel.target_path, "live panel");
+
+        let op = PatchOperation::new(config.clone());
+        let results = op.apply();
+        assert!(results.iter().all(|result| result.success));
+
+        let state = load_install_state(plan.state_file.as_ref().unwrap()).unwrap();
+        assert_eq!(state.transaction_state, TransactionState::Committed);
+        assert!(state.entries.iter().all(|entry| entry.patch_applied));
+
+        let panel_after = fs::read_to_string(&panel.target_path).unwrap();
+        assert_eq!(panel_after, "live panel\n-- patch panel\nbase.vaicom = {}");
+    }
+
+    #[test]
+    #[serial]
+    fn revert_restores_backups_and_removes_state() {
+        let data_dir = TempDir::new().unwrap();
+        let _data_dir = EnvGuard::set("KIKI_DATA_DIR", data_dir.path().to_string_lossy().as_ref());
+        let dcs_root = TempDir::new().unwrap();
+        let saved_games = TempDir::new().unwrap();
+        let vaicom = TempDir::new().unwrap();
+        write_patch_sources(vaicom.path());
+
+        let config = sample_config(dcs_root.path(), saved_games.path(), vaicom.path());
+        let plan = PatchPlan::from_config(&config);
+        let panel = &plan.files[0];
+        write_target(&panel.target_path, "live panel");
+
+        let op = PatchOperation::new(config.clone());
+        assert!(op.apply().iter().all(|result| result.success));
+        assert!(op.revert().iter().all(|result| result.success));
+
+        let panel_after = fs::read_to_string(&panel.target_path).unwrap();
+        assert_eq!(panel_after, "live panel");
+        assert!(!plan.state_file.as_ref().unwrap().exists());
+    }
+
+    #[test]
+    #[serial]
+    fn revert_from_preparing_recovers_patched_files() {
+        let data_dir = TempDir::new().unwrap();
+        let _data_dir = EnvGuard::set("KIKI_DATA_DIR", data_dir.path().to_string_lossy().as_ref());
+        let dcs_root = TempDir::new().unwrap();
+        let saved_games = TempDir::new().unwrap();
+        let vaicom = TempDir::new().unwrap();
+        write_patch_sources(vaicom.path());
+
+        let config = sample_config(dcs_root.path(), saved_games.path(), vaicom.path());
+        let plan = PatchPlan::from_config(&config);
+        let panel = &plan.files[0];
+        write_target(&panel.target_path, "live panel");
+
+        let op = PatchOperation::new(config.clone());
+        assert!(op.apply().iter().all(|result| result.success));
+
+        let mut state = load_install_state(plan.state_file.as_ref().unwrap()).unwrap();
+        state.transaction_state = TransactionState::Preparing;
+        write_install_state_atomic(plan.state_file.as_ref().unwrap(), &state).unwrap();
+
+        assert!(op.revert().iter().all(|result| result.success));
+        let panel_after = fs::read_to_string(&panel.target_path).unwrap();
+        assert_eq!(panel_after, "live panel");
+    }
+
+    #[test]
+    #[serial]
+    fn revert_reports_drift_when_target_no_longer_matches_expected_hash() {
+        let data_dir = TempDir::new().unwrap();
+        let _data_dir = EnvGuard::set("KIKI_DATA_DIR", data_dir.path().to_string_lossy().as_ref());
+        let dcs_root = TempDir::new().unwrap();
+        let saved_games = TempDir::new().unwrap();
+        let vaicom = TempDir::new().unwrap();
+        write_patch_sources(vaicom.path());
+
+        let config = sample_config(dcs_root.path(), saved_games.path(), vaicom.path());
+        let plan = PatchPlan::from_config(&config);
+        let panel = &plan.files[0];
+        write_target(&panel.target_path, "live panel");
+
+        let op = PatchOperation::new(config.clone());
+        assert!(op.apply().iter().all(|result| result.success));
+        write_target(&panel.target_path, "edited after patch");
+
+        let results = op.revert();
+        assert!(results.iter().any(|result| !result.success));
+        assert!(results[0]
+            .message
+            .contains("current target no longer matches recorded patched state"));
+        assert!(plan.state_file.as_ref().unwrap().exists());
+    }
+
+    #[test]
+    #[serial]
+    fn second_apply_refuses_when_managed_state_already_exists() {
+        let data_dir = TempDir::new().unwrap();
+        let _data_dir = EnvGuard::set("KIKI_DATA_DIR", data_dir.path().to_string_lossy().as_ref());
+        let dcs_root = TempDir::new().unwrap();
+        let saved_games = TempDir::new().unwrap();
+        let vaicom = TempDir::new().unwrap();
+        write_patch_sources(vaicom.path());
+
+        let config = sample_config(dcs_root.path(), saved_games.path(), vaicom.path());
+        let plan = PatchPlan::from_config(&config);
+        let panel = &plan.files[0];
+        write_target(&panel.target_path, "live panel");
+
+        let op = PatchOperation::new(config.clone());
+        assert!(op.apply().iter().all(|result| result.success));
+
+        let second = op.apply();
+        assert_eq!(second.len(), 1);
+        assert!(!second[0].success);
+        assert!(second[0]
+            .message
+            .contains("refusing to overwrite the rollback baseline"));
+        assert!(plan.state_file.as_ref().unwrap().exists());
+    }
+
+    #[test]
+    #[serial]
+    fn apply_refuses_when_existing_state_file_is_invalid() {
+        let data_dir = TempDir::new().unwrap();
+        let _data_dir = EnvGuard::set("KIKI_DATA_DIR", data_dir.path().to_string_lossy().as_ref());
+        let dcs_root = TempDir::new().unwrap();
+        let saved_games = TempDir::new().unwrap();
+        let vaicom = TempDir::new().unwrap();
+        write_patch_sources(vaicom.path());
+
+        let config = sample_config(dcs_root.path(), saved_games.path(), vaicom.path());
+        let plan = PatchPlan::from_config(&config);
+        let panel = &plan.files[0];
+        write_target(&panel.target_path, "live panel");
+
+        let state_file = plan.state_file.as_ref().unwrap();
+        if let Some(parent) = state_file.parent() {
+            fs::create_dir_all(parent).unwrap();
+        }
+        fs::write(state_file, "{bad-json").unwrap();
+
+        let op = PatchOperation::new(config);
+        let results = op.apply();
+        assert_eq!(results.len(), 1);
+        assert!(!results[0].success);
+        assert!(results[0]
+            .message
+            .contains("existing install state is unreadable"));
     }
 }
