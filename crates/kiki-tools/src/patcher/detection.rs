@@ -16,10 +16,14 @@ pub fn detect_dcs_installation() -> Option<DcsInstallation> {
 }
 
 pub fn detect_vaicom_source() -> Option<PathBuf> {
+    let candidates = vaicom_source_search_candidates();
+    first_existing_vaicom_source(&candidates, |path| vaicom_files_path(path).exists())
+}
+
+pub fn vaicom_source_search_candidates() -> Vec<PathBuf> {
     let current_dir = std::env::current_dir().ok();
     let current_exe = std::env::current_exe().ok();
-    let candidates = vaicom_source_candidates(current_dir.as_deref(), current_exe.as_deref());
-    first_existing_vaicom_source(&candidates, |path| vaicom_files_path(path).exists())
+    vaicom_source_candidates(current_dir.as_deref(), current_exe.as_deref())
 }
 
 fn saved_games_base_from_env() -> Option<PathBuf> {
@@ -157,10 +161,7 @@ fn first_existing_vaicom_source<F>(candidates: &[PathBuf], exists: F) -> Option<
 where
     F: Fn(&Path) -> bool,
 {
-    candidates
-        .iter()
-        .find(|path| exists(&vaicom_files_path(path)))
-        .cloned()
+    candidates.iter().find(|path| exists(path)).cloned()
 }
 
 #[cfg(test)]
@@ -286,10 +287,8 @@ mod tests {
         let second = PathBuf::from(r"C:\VAICOM-Community");
         let candidates = vec![first.clone(), second];
 
-        let detected = first_existing_vaicom_source(&candidates, |path| {
-            path == first.join("VAICOM").join("Resources").join("Files")
-        })
-        .expect("a matching source should be found");
+        let detected = first_existing_vaicom_source(&candidates, |path| path == first)
+            .expect("a matching source should be found");
 
         assert_eq!(detected, first);
     }

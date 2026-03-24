@@ -21,7 +21,9 @@ mod status;
 
 pub use backup::{capture_plan_backups, validate_captured_backups, BackupStoreError};
 pub use config::{DcsInstallation, DcsVersion, PatcherConfig};
-pub use detection::{detect_dcs_installation, detect_vaicom_source};
+pub use detection::{
+    detect_dcs_installation, detect_vaicom_source, vaicom_source_search_candidates,
+};
 pub use lua_files::{LuaFile, LuaFileType, CORE_LUA_FILES};
 pub use operations::{is_dcs_running, PatchOperation, PatchResult};
 pub use plan::{branch_key, PatchPlan, PlannedPatchFile};

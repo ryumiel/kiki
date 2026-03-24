@@ -5,6 +5,7 @@ use std::fs;
 use std::fs::File;
 use std::io;
 use std::io::Write;
+use std::path::Component;
 use std::path::{Path, PathBuf};
 use thiserror::Error;
 
@@ -12,6 +13,8 @@ use thiserror::Error;
 pub enum BackupStoreError {
     #[error("patch plan does not have a usable backups directory: {reason}")]
     MissingBackupsDir { reason: String },
+    #[error("invalid backup path {path:?}: {reason}")]
+    InvalidBackupPath { path: PathBuf, reason: String },
     #[error("{action} at {path:?}")]
     Io {
         action: &'static str,
@@ -22,7 +25,7 @@ pub enum BackupStoreError {
 }
 
 impl BackupStoreError {
-    fn io(action: &'static str, path: &Path, source: io::Error) -> Self {
+    pub(crate) fn io(action: &'static str, path: &Path, source: io::Error) -> Self {
         Self::Io {
             action,
             path: path.to_path_buf(),
@@ -76,7 +79,7 @@ pub fn validate_captured_backups(
             &entry.sha256_after,
         ) {
             (true, Some(rel_path), Some(expected_before_hash), Some(expected_after_hash)) => {
-                let backup_path = backups_dir.join(rel_path);
+                let backup_path = resolve_existing_backup_path(backups_dir, rel_path)?;
                 let backup_bytes = fs::read(&backup_path).map_err(|source| {
                     BackupStoreError::io("failed to read captured backup", &backup_path, source)
                 })?;
@@ -142,6 +145,7 @@ fn capture_file_backup(
     let (existed_before, backup_rel_path, sha256_before) = match target_bytes {
         Some(ref bytes) => {
             let rel_path = backup_rel_path(index, file.file_id);
+            validate_backup_rel_path(&rel_path)?;
             let backup_path = backups_dir.join(&rel_path);
             write_backup_file(&backup_path, bytes)?;
             (true, Some(rel_path), Some(sha256_hex(bytes)))
@@ -214,6 +218,34 @@ pub(crate) fn expected_patched_bytes(
     }
 }
 
+pub(crate) fn resolve_existing_backup_path(
+    backups_dir: &Path,
+    rel_path: &Path,
+) -> Result<PathBuf, BackupStoreError> {
+    validate_backup_rel_path(rel_path)?;
+
+    let backup_root = fs::canonicalize(backups_dir).map_err(|source| {
+        BackupStoreError::io(
+            "failed to canonicalize backups directory",
+            backups_dir,
+            source,
+        )
+    })?;
+    let joined = backups_dir.join(rel_path);
+    let canonical = fs::canonicalize(&joined).map_err(|source| {
+        BackupStoreError::io("failed to canonicalize backup path", &joined, source)
+    })?;
+
+    if !canonical.starts_with(&backup_root) {
+        return Err(BackupStoreError::InvalidBackupPath {
+            path: rel_path.to_path_buf(),
+            reason: "resolved backup path escaped the install-scoped backups directory".to_string(),
+        });
+    }
+
+    Ok(canonical)
+}
+
 fn write_backup_file(path: &Path, bytes: &[u8]) -> Result<(), BackupStoreError> {
     let parent = path.parent().ok_or_else(|| {
         BackupStoreError::io(
@@ -235,6 +267,42 @@ fn write_backup_file(path: &Path, bytes: &[u8]) -> Result<(), BackupStoreError> 
     persist_parent_directory(parent).map_err(|source| {
         BackupStoreError::io("failed to flush backup directory", parent, source)
     })?;
+    Ok(())
+}
+
+fn validate_backup_rel_path(rel_path: &Path) -> Result<(), BackupStoreError> {
+    if !rel_path.is_relative() {
+        return Err(BackupStoreError::InvalidBackupPath {
+            path: rel_path.to_path_buf(),
+            reason: "backup path must be relative to the install-scoped backups directory"
+                .to_string(),
+        });
+    }
+
+    let mut has_normal_component = false;
+    for component in rel_path.components() {
+        match component {
+            Component::Normal(_) => {
+                has_normal_component = true;
+            }
+            Component::CurDir => {}
+            Component::ParentDir | Component::RootDir | Component::Prefix(_) => {
+                return Err(BackupStoreError::InvalidBackupPath {
+                    path: rel_path.to_path_buf(),
+                    reason: "backup path may not contain traversal or absolute path components"
+                        .to_string(),
+                });
+            }
+        }
+    }
+
+    if !has_normal_component {
+        return Err(BackupStoreError::InvalidBackupPath {
+            path: rel_path.to_path_buf(),
+            reason: "backup path must contain at least one normal path component".to_string(),
+        });
+    }
+
     Ok(())
 }
 
@@ -288,7 +356,7 @@ fn managed_operation(file: &PlannedPatchFile) -> ManagedFileOperation {
 
 #[cfg(test)]
 mod tests {
-    use super::{capture_plan_backups, validate_captured_backups};
+    use super::{capture_plan_backups, resolve_existing_backup_path, validate_captured_backups};
     use crate::patcher::{DcsInstallation, DcsVersion, PatchPlan, PatcherConfig};
     use serial_test::serial;
     use std::env;
@@ -483,5 +551,27 @@ mod tests {
         assert!(error
             .to_string()
             .contains("expected patched output hash did not match recorded sha256_after"));
+    }
+
+    #[test]
+    #[serial]
+    fn backup_validation_rejects_escape_paths_from_state() {
+        let data_dir = TempDir::new().unwrap();
+        let _data_dir = EnvGuard::set("KIKI_DATA_DIR", data_dir.path().to_string_lossy().as_ref());
+        let dcs_root = TempDir::new().unwrap();
+        let saved_games = TempDir::new().unwrap();
+        let vaicom = TempDir::new().unwrap();
+        write_patch_sources(vaicom.path());
+
+        let config = sample_config(dcs_root.path(), saved_games.path(), vaicom.path());
+        let plan = PatchPlan::from_config(&config);
+
+        let error = resolve_existing_backup_path(
+            plan.backups_dir.as_ref().unwrap(),
+            Path::new("..\\outside.bak"),
+        )
+        .unwrap_err();
+
+        assert!(error.to_string().contains("invalid backup path"));
     }
 }

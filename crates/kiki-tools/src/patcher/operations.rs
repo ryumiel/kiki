@@ -1,14 +1,16 @@
 use super::backup::{
-    capture_plan_backups, expected_patched_bytes, sha256_hex, validate_captured_backups,
-    BackupStoreError,
+    capture_plan_backups, expected_patched_bytes, resolve_existing_backup_path, sha256_hex,
+    validate_captured_backups, BackupStoreError,
 };
 use super::config::PatcherConfig;
 use super::plan::{branch_key, PatchPlan, PlannedPatchFile};
 use super::state::{
-    load_install_state, write_install_state_atomic, InstallState, ManagedFileState,
-    TransactionState,
+    acquire_install_lock, load_install_state, write_file_atomic, write_install_state_atomic,
+    InstallState, ManagedFileOperation, ManagedFileState, TransactionState,
 };
-use super::status::{build_status_report, PatchStatus, PatchStatusReport};
+use super::status::{
+    build_status_report, build_status_report_from_plan, PatchStatus, PatchStatusReport,
+};
 use std::fs;
 use std::path::Path;
 
@@ -62,6 +64,38 @@ impl PatchOperation {
                 )];
             }
         };
+        let lock_file = match plan.lock_file.as_ref() {
+            Some(path) => path,
+            None => {
+                return vec![transaction_failure(
+                    "apply",
+                    plan.state_path_error
+                        .as_deref()
+                        .unwrap_or("patch plan did not resolve a usable install lock path"),
+                )];
+            }
+        };
+        let _install_lock = match acquire_install_lock(lock_file) {
+            Ok(lock) => lock,
+            Err(error) => {
+                return vec![transaction_failure(
+                    "apply",
+                    &format!("failed to acquire install-scoped lock: {error}"),
+                )];
+            }
+        };
+
+        let status_report = build_status_report_from_plan(plan.clone());
+        if matches!(
+            status_report.status,
+            PatchStatus::UnmanagedPatched | PatchStatus::Partial
+        ) {
+            return vec![transaction_failure(
+                "apply",
+                "install already contains unmanaged patch signatures; refusing to adopt a modified install without an explicit migration flow",
+            )];
+        }
+
         let install_dir = state_file
             .parent()
             .expect("state files should have an install directory");
@@ -80,18 +114,30 @@ impl PatchOperation {
                     )],
                 };
             }
-            return vec![transaction_failure(
-                "apply",
-                "install-scoped patcher state directory already exists; refusing to overwrite the rollback baseline",
-            )];
+            if let Err(error) = fs::remove_dir_all(install_dir) {
+                return vec![transaction_failure(
+                    "apply",
+                    &format!(
+                        "install-scoped patcher state directory exists without a state file, but cleanup failed: {error}"
+                    ),
+                )];
+            }
         }
 
         let entries = match capture_plan_backups(&plan) {
             Ok(entries) => entries,
-            Err(error) => return vec![backup_failure("apply", error)],
+            Err(error) => {
+                return vec![cleanup_apply_install_dir_on_failure(
+                    install_dir,
+                    backup_failure("apply", error),
+                )]
+            }
         };
         if let Err(error) = validate_captured_backups(&plan, &entries) {
-            return vec![backup_failure("apply", error)];
+            return vec![cleanup_apply_install_dir_on_failure(
+                install_dir,
+                backup_failure("apply", error),
+            )];
         }
 
         let mut state = InstallState::new(
@@ -103,9 +149,12 @@ impl PatchOperation {
         state.entries = entries;
 
         if let Err(error) = write_install_state_atomic(state_file, &state) {
-            return vec![transaction_failure(
-                "apply",
-                &format!("failed to persist preparing state: {error}"),
+            return vec![cleanup_apply_install_dir_on_failure(
+                install_dir,
+                transaction_failure(
+                    "apply",
+                    &format!("failed to persist preparing state: {error}"),
+                ),
             )];
         }
 
@@ -180,6 +229,26 @@ impl PatchOperation {
                     plan.state_path_error
                         .as_deref()
                         .unwrap_or("patch plan did not resolve a usable state path"),
+                )];
+            }
+        };
+        let lock_file = match plan.lock_file.as_ref() {
+            Some(path) => path,
+            None => {
+                return vec![transaction_failure(
+                    "revert",
+                    plan.state_path_error
+                        .as_deref()
+                        .unwrap_or("patch plan did not resolve a usable install lock path"),
+                )];
+            }
+        };
+        let _install_lock = match acquire_install_lock(lock_file) {
+            Ok(lock) => lock,
+            Err(error) => {
+                return vec![transaction_failure(
+                    "revert",
+                    &format!("failed to acquire install-scoped lock: {error}"),
                 )];
             }
         };
@@ -286,8 +355,8 @@ fn apply_planned_file(
             .map_err(|error| format!("failed to create target directory: {error}"))?;
     }
 
-    fs::write(&file.target_path, &patched_bytes)
-        .map_err(|error| format!("failed to write patched target: {error}"))?;
+    write_file_atomic(&file.target_path, &patched_bytes)
+        .map_err(|error| format!("failed to write patched target atomically: {error}"))?;
 
     Ok(format!("Patched {:?}", file.target_path))
 }
@@ -328,8 +397,8 @@ fn revert_planned_file(
             fs::create_dir_all(parent)
                 .map_err(|error| format!("failed to create target directory: {error}"))?;
         }
-        fs::write(&file.target_path, &backup_bytes)
-            .map_err(|error| format!("failed to restore backup: {error}"))?;
+        write_file_atomic(&file.target_path, &backup_bytes)
+            .map_err(|error| format!("failed to restore backup atomically: {error}"))?;
         return Ok(format!("Reverted {:?}", file.target_path));
     }
 
@@ -344,9 +413,14 @@ fn revert_planned_file(
 fn read_backup_bytes(
     backups_dir: &Path,
     entry: &ManagedFileState,
-) -> Result<Option<Vec<u8>>, std::io::Error> {
+) -> Result<Option<Vec<u8>>, BackupStoreError> {
     match &entry.backup_rel_path {
-        Some(rel_path) => fs::read(backups_dir.join(rel_path)).map(Some),
+        Some(rel_path) => {
+            let backup_path = resolve_existing_backup_path(backups_dir, rel_path)?;
+            fs::read(&backup_path).map(Some).map_err(|source| {
+                BackupStoreError::io("failed to read captured backup", &backup_path, source)
+            })
+        }
         None => Ok(None),
     }
 }
@@ -367,11 +441,42 @@ fn verify_state_matches_plan(state: &InstallState, plan: &PatchPlan) -> Result<(
     if state.entries.len() != plan.files.len() {
         return Err("install state did not contain the expected managed file count".to_string());
     }
+
+    for entry in &state.entries {
+        let planned = find_planned_file(plan, &entry.file_id).ok_or_else(|| {
+            format!(
+                "install state contained an unexpected managed entry '{}'",
+                entry.file_id
+            )
+        })?;
+
+        if entry.target_path != planned.target_path {
+            return Err(format!(
+                "install state entry '{}' targeted a different path than the current patch plan",
+                entry.file_id
+            ));
+        }
+
+        if entry.operation != managed_operation(planned) {
+            return Err(format!(
+                "install state entry '{}' recorded a different operation than the current patch plan",
+                entry.file_id
+            ));
+        }
+    }
+
     Ok(())
 }
 
 fn find_planned_file<'a>(plan: &'a PatchPlan, file_id: &str) -> Option<&'a PlannedPatchFile> {
     plan.files.iter().find(|file| file.file_id == file_id)
+}
+
+fn managed_operation(file: &PlannedPatchFile) -> ManagedFileOperation {
+    match file.operation {
+        super::lua_files::LuaFileType::Append => ManagedFileOperation::Append,
+        super::lua_files::LuaFileType::Replace => ManagedFileOperation::Replace,
+    }
 }
 
 fn cleanup_empty_parent(parent: Option<&Path>) {
@@ -398,6 +503,23 @@ fn transaction_failure(action: &str, message: &str) -> PatchResult {
 
 fn backup_failure(action: &str, error: BackupStoreError) -> PatchResult {
     transaction_failure(action, &error.to_string())
+}
+
+fn cleanup_apply_install_dir_on_failure(install_dir: &Path, failure: PatchResult) -> PatchResult {
+    if !install_dir.exists() {
+        return failure;
+    }
+
+    match fs::remove_dir_all(install_dir) {
+        Ok(()) => failure,
+        Err(error) => PatchResult {
+            message: format!(
+                "{} Cleanup of incomplete install-scoped patcher state also failed: {}",
+                failure.message, error
+            ),
+            ..failure
+        },
+    }
 }
 
 pub fn is_dcs_running() -> bool {
@@ -673,5 +795,129 @@ mod tests {
         assert!(results[0]
             .message
             .contains("existing install state is unreadable"));
+    }
+
+    #[test]
+    #[serial]
+    fn apply_recovers_from_orphaned_install_directory_without_state_file() {
+        let data_dir = TempDir::new().unwrap();
+        let _data_dir = EnvGuard::set("KIKI_DATA_DIR", data_dir.path().to_string_lossy().as_ref());
+        let dcs_root = TempDir::new().unwrap();
+        let saved_games = TempDir::new().unwrap();
+        let vaicom = TempDir::new().unwrap();
+        write_patch_sources(vaicom.path());
+
+        let config = sample_config(dcs_root.path(), saved_games.path(), vaicom.path());
+        let plan = PatchPlan::from_config(&config);
+        let panel = &plan.files[0];
+        write_target(&panel.target_path, "live panel");
+
+        let install_dir = plan.state_file.as_ref().unwrap().parent().unwrap();
+        fs::create_dir_all(install_dir.join("backups")).unwrap();
+        fs::write(install_dir.join("backups").join("stale.bak"), "stale").unwrap();
+        assert!(!plan.state_file.as_ref().unwrap().exists());
+
+        let op = PatchOperation::new(config.clone());
+        let results = op.apply();
+
+        assert!(results.iter().all(|result| result.success));
+        assert!(plan.state_file.as_ref().unwrap().exists());
+        let panel_after = fs::read_to_string(&panel.target_path).unwrap();
+        assert_eq!(panel_after, "live panel\n-- patch panel\nbase.vaicom = {}");
+    }
+
+    #[test]
+    #[serial]
+    fn apply_refuses_unmanaged_patched_install() {
+        let data_dir = TempDir::new().unwrap();
+        let _data_dir = EnvGuard::set("KIKI_DATA_DIR", data_dir.path().to_string_lossy().as_ref());
+        let dcs_root = TempDir::new().unwrap();
+        let saved_games = TempDir::new().unwrap();
+        let vaicom = TempDir::new().unwrap();
+        write_patch_sources(vaicom.path());
+
+        let config = sample_config(dcs_root.path(), saved_games.path(), vaicom.path());
+        for file in crate::patcher::CORE_LUA_FILES {
+            let target = file.target_path(&config.dcs.root, &config.dcs.saved_games);
+            let orig =
+                fs::read_to_string(file.orig_source_path(&config.vaicom_files_path())).unwrap();
+            let append =
+                fs::read_to_string(file.append_source_path(&config.vaicom_files_path())).unwrap();
+            write_target(&target, &format!("{orig}\n{append}"));
+        }
+
+        let op = PatchOperation::new(config.clone());
+        let results = op.apply();
+
+        assert_eq!(results.len(), 1);
+        assert!(!results[0].success);
+        assert!(results[0]
+            .message
+            .contains("refusing to adopt a modified install"));
+        let plan = PatchPlan::from_config(&config);
+        assert!(!plan.state_file.as_ref().unwrap().exists());
+    }
+
+    #[test]
+    #[serial]
+    fn revert_refuses_state_entry_with_mismatched_target_path() {
+        let data_dir = TempDir::new().unwrap();
+        let _data_dir = EnvGuard::set("KIKI_DATA_DIR", data_dir.path().to_string_lossy().as_ref());
+        let dcs_root = TempDir::new().unwrap();
+        let saved_games = TempDir::new().unwrap();
+        let vaicom = TempDir::new().unwrap();
+        write_patch_sources(vaicom.path());
+
+        let config = sample_config(dcs_root.path(), saved_games.path(), vaicom.path());
+        let plan = PatchPlan::from_config(&config);
+        let panel = &plan.files[0];
+        write_target(&panel.target_path, "live panel");
+
+        let op = PatchOperation::new(config.clone());
+        assert!(op.apply().iter().all(|result| result.success));
+
+        let mut state = load_install_state(plan.state_file.as_ref().unwrap()).unwrap();
+        state.entries[0].target_path = dcs_root.path().join("tampered.lua");
+        write_install_state_atomic(plan.state_file.as_ref().unwrap(), &state).unwrap();
+
+        let results = op.revert();
+        assert_eq!(results.len(), 1);
+        assert!(!results[0].success);
+        assert!(results[0]
+            .message
+            .contains("targeted a different path than the current patch plan"));
+    }
+
+    #[test]
+    #[serial]
+    fn revert_refuses_state_entry_with_escape_backup_path() {
+        let data_dir = TempDir::new().unwrap();
+        let _data_dir = EnvGuard::set("KIKI_DATA_DIR", data_dir.path().to_string_lossy().as_ref());
+        let dcs_root = TempDir::new().unwrap();
+        let saved_games = TempDir::new().unwrap();
+        let vaicom = TempDir::new().unwrap();
+        write_patch_sources(vaicom.path());
+
+        let config = sample_config(dcs_root.path(), saved_games.path(), vaicom.path());
+        let plan = PatchPlan::from_config(&config);
+        let panel = &plan.files[0];
+        write_target(&panel.target_path, "live panel");
+
+        let op = PatchOperation::new(config.clone());
+        assert!(op.apply().iter().all(|result| result.success));
+
+        let mut state = load_install_state(plan.state_file.as_ref().unwrap()).unwrap();
+        let entry = state
+            .entries
+            .iter_mut()
+            .find(|entry| entry.existed_before)
+            .unwrap();
+        entry.backup_rel_path = Some(std::path::PathBuf::from("..\\escape.bak"));
+        write_install_state_atomic(plan.state_file.as_ref().unwrap(), &state).unwrap();
+
+        let results = op.revert();
+        assert_eq!(results.len(), 1);
+        assert!(!results[0].success);
+        assert!(results[0].message.contains("invalid backup path"));
     }
 }

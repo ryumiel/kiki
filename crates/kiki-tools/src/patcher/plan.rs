@@ -23,6 +23,7 @@ pub struct PatchPlan {
     pub saved_games: PathBuf,
     pub state_file: Option<PathBuf>,
     pub backups_dir: Option<PathBuf>,
+    pub lock_file: Option<PathBuf>,
     pub state_path_error: Option<String>,
     pub files: Vec<PlannedPatchFile>,
     pub requires_elevation: bool,
@@ -48,11 +49,14 @@ impl PatchPlan {
             (
                 paths.state_file(&config.dcs.root, branch),
                 paths.backups_dir(&config.dcs.root, branch),
+                paths.lock_file(&config.dcs.root, branch),
             )
         });
-        let (state_file, backups_dir, state_path_error) = match state_paths {
-            Ok((state_file, backups_dir)) => (Some(state_file), Some(backups_dir), None),
-            Err(error) => (None, None, Some(error.to_string())),
+        let (state_file, backups_dir, lock_file, state_path_error) = match state_paths {
+            Ok((state_file, backups_dir, lock_file)) => {
+                (Some(state_file), Some(backups_dir), Some(lock_file), None)
+            }
+            Err(error) => (None, None, None, Some(error.to_string())),
         };
 
         Self {
@@ -62,6 +66,7 @@ impl PatchPlan {
             saved_games: config.dcs.saved_games.clone(),
             state_file,
             backups_dir,
+            lock_file,
             state_path_error,
             requires_elevation: files.iter().any(|file| file.writes_protected_path),
             files,
@@ -146,5 +151,6 @@ mod tests {
         assert!(plan.files.iter().any(|file| file.writes_protected_path));
         assert!(plan.state_file.is_some());
         assert!(plan.backups_dir.is_some());
+        assert!(plan.lock_file.is_some());
     }
 }

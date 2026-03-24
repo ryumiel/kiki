@@ -44,7 +44,7 @@ pub fn build_status_report(config: &PatcherConfig) -> PatchStatusReport {
     build_status_report_from_plan(plan)
 }
 
-fn build_status_report_from_plan(plan: PatchPlan) -> PatchStatusReport {
+pub(crate) fn build_status_report_from_plan(plan: PatchPlan) -> PatchStatusReport {
     let (install_state, state_load_error) = load_optional_install_state(&plan);
     let mut files: Vec<PatchFileDiagnostic> = match install_state.as_ref() {
         Some(state) => plan

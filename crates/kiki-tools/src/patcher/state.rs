@@ -1,7 +1,9 @@
+use fs2::FileExt;
 use kiki_core::paths::AppPaths;
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::fs::File;
+use std::fs::OpenOptions;
 use std::io;
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -53,6 +55,21 @@ impl DcsPatcherPaths {
     pub fn lock_file(&self, dcs_root: &Path, branch: &str) -> PathBuf {
         self.locks
             .join(format!("{}.lock", self.install_id(dcs_root, branch)))
+    }
+}
+
+pub struct InstallLockGuard {
+    file: Option<File>,
+    path: PathBuf,
+}
+
+impl Drop for InstallLockGuard {
+    fn drop(&mut self) {
+        if let Some(file) = self.file.take() {
+            let _ = file.unlock();
+            drop(file);
+        }
+        let _ = fs::remove_file(&self.path);
     }
 }
 
@@ -184,41 +201,55 @@ pub fn load_install_state(path: &Path) -> Result<InstallState, StateStoreError> 
     Ok(state)
 }
 
+pub fn acquire_install_lock(path: &Path) -> io::Result<InstallLockGuard> {
+    let parent = path.parent().ok_or_else(|| {
+        io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "install lock path has no parent directory",
+        )
+    })?;
+    fs::create_dir_all(parent)?;
+
+    let file = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(path)?;
+    file.lock_exclusive()?;
+
+    Ok(InstallLockGuard {
+        file: Some(file),
+        path: path.to_path_buf(),
+    })
+}
+
 pub fn write_install_state_atomic(
     path: &Path,
     state: &InstallState,
 ) -> Result<(), StateStoreError> {
-    let parent = path.parent().ok_or_else(|| {
-        StateStoreError::io(
-            "state file has no parent directory",
-            path,
-            io::Error::new(io::ErrorKind::InvalidInput, "missing parent directory"),
-        )
-    })?;
-    fs::create_dir_all(parent).map_err(|source| {
-        StateStoreError::io("failed to create state directory", parent, source)
-    })?;
-
     let json = serde_json::to_string_pretty(state)
         .map_err(|source| StateStoreError::json("failed to serialize state", path, source))?;
-    let temp_path = temp_state_path(path);
+    write_file_atomic(path, json.as_bytes()).map_err(|source| {
+        StateStoreError::io("failed to write state file atomically", path, source)
+    })
+}
 
-    write_temp_state_file(&temp_path, json.as_bytes()).map_err(|source| {
-        StateStoreError::io("failed to write temp state file", &temp_path, source)
-    })?;
+pub(crate) fn write_file_atomic(path: &Path, contents: &[u8]) -> io::Result<()> {
+    let parent = path
+        .parent()
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "missing parent directory"))?;
+    fs::create_dir_all(parent)?;
+
+    let temp_path = temp_state_path(path);
+    write_temp_state_file(&temp_path, contents)?;
 
     if let Err(source) = replace_file_atomic(&temp_path, path) {
         let _ = fs::remove_file(&temp_path);
-        return Err(StateStoreError::io(
-            "failed to replace state file atomically",
-            path,
-            source,
-        ));
+        return Err(source);
     }
 
-    persist_parent_directory(parent)
-        .map_err(|source| StateStoreError::io("failed to flush state directory", parent, source))?;
-
+    persist_parent_directory(parent)?;
     Ok(())
 }
 
@@ -333,6 +364,9 @@ fn replace_file_atomic(source: &Path, target: &Path) -> io::Result<()> {
 
     let source_wide = wide(source.as_os_str());
     let target_wide = wide(target.as_os_str());
+    // SAFETY: both UTF-16 buffers are NUL-terminated, remain alive for the
+    // duration of the call, and point to immutable memory. `MoveFileExW` does
+    // not retain those pointers after returning.
     let result = unsafe {
         MoveFileExW(
             source_wide.as_ptr(),
@@ -355,12 +389,15 @@ fn replace_file_atomic(source: &Path, target: &Path) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::{
-        install_id, load_install_state, write_install_state_atomic, DcsPatcherPaths, InstallState,
-        ManagedFileOperation, ManagedFileState, TransactionState, PATCHER_STATE_SCHEMA_VERSION,
+        acquire_install_lock, install_id, load_install_state, write_install_state_atomic,
+        DcsPatcherPaths, InstallState, ManagedFileOperation, ManagedFileState, TransactionState,
+        PATCHER_STATE_SCHEMA_VERSION,
     };
+    use fs2::FileExt;
     use kiki_core::paths::AppPaths;
     use serial_test::serial;
     use std::env;
+    use std::fs::OpenOptions;
     use std::path::{Path, PathBuf};
     use tempfile::TempDir;
 
@@ -495,5 +532,26 @@ mod tests {
         assert_eq!(updated.transaction_state, TransactionState::Committed);
         assert!(updated.entries[0].patch_applied);
         assert_eq!(updated, state);
+    }
+
+    #[test]
+    #[serial]
+    fn install_lock_is_exclusive() {
+        let temp = TempDir::new().unwrap();
+        let lock_path = temp.path().join("patch.lock");
+
+        let guard = acquire_install_lock(&lock_path).unwrap();
+        let second = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(&lock_path)
+            .unwrap();
+
+        assert!(second.try_lock_exclusive().is_err());
+
+        drop(guard);
+        second.unlock().ok();
     }
 }
