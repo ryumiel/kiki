@@ -1,38 +1,44 @@
-# VAICOM Patcher Architecture
+# DCS Patcher Architecture
 
-This module-local note explains how the `patcher` support library persists the
-VAICOM Lua changes Kiki needs without requiring the VAICOM Pro application to
-own the runtime ports.
+This module-local note is the owning architecture document for the
+`kiki-tools::patcher` support library and the planned `dcs-patcher` CLI. It
+describes the target v3.1 design for persistent DCS Lua patch management,
+including install detection, status, backup ownership, self-elevation, and
+transaction recovery.
 
-## Discovery Summary
+## Current Status
 
-VAICOM Pro uses a **dynamic patching system** that modifies DCS core scripts at runtime.
+Today, the workspace still ships:
 
-## How It Works
+- `kiki-tools::patcher`, which owns the real managed file set and current patch
+  operations
+- `vaicom-patcher`, the current CLI binary name
+- `kiki-elevated-helper`, a separate elevated helper crate that remains hard to
+  test and is tracked as active tech debt
 
-### 1. When VAICOM Pro App (VoiceAttack plugin) launches
+This document describes the intended consolidation path rather than claiming it
+is already fully implemented. The CLI runbook at
+[docs/tools/vaicom-patcher-cli.md](../../../../docs/tools/vaicom-patcher-cli.md)
+tracks the same transition and keeps the older filename only for link
+stability. The intended user-facing CLI name is `dcs-patcher`.
 
-- Patches DCS scripts by appending ~1500 lines of VAICOM Lua code to:
-  - `C:\Program Files\Eagle Dynamics\DCS World OpenBeta\Scripts\UI\RadioCommandDialogPanel\RadioCommandDialogsPanel.lua`
-  - Other core scripts (TabSheetBar.lua, speech.lua, etc.)
-- Binds UDP ports 33491, 33492, 44111
-- The patched Lua code adds `base.vaicom.*` namespace with state management, `sendupdateall()`, and protocol handling
+## Why This Module Exists
 
-### 2. When VAICOM Pro App terminates
-
-- Reverts all patched scripts to vanilla DCS versions
-- Releases UDP ports
-
-### 3. The patched code enables
+VAICOM Pro uses a dynamic patching system that modifies DCS scripts at runtime.
+Those patches enable:
 
 - `RequestUpdate` command handling (`mission.player.requestupdate`)
-- State broadcasting via `sendupdateall()` (chunks 1-11 on port 33492)
-- Radio message interception and relay (port 44111)
+- state broadcasting via `sendupdateall()` on port 33492
+- radio message interception and relay on port 44111
 - AI comm menu automation
 
-**Note**: Chunk 12 is defined but never sent—the loop is `for i=1,11 do`.
+Kiki must be able to apply the same patch set without requiring the VAICOM Pro
+App to hold the runtime ports Kiki needs.
 
-## Files Patched
+## Files Managed
+
+The canonical managed file list lives in `lua_files.rs`. At the time of this
+design, the intended patch set is:
 
 | File | Location | Operation |
 |------|----------|-----------|
@@ -44,24 +50,229 @@ VAICOM Pro uses a **dynamic patching system** that modifies DCS core scripts at 
 | Export.lua | Saved Games/Scripts/ | Append |
 | VAICOMPRO.export.lua | Saved Games/Scripts/ | Replace |
 
-## Implications for Kiki
+## Design Goals
 
-### Problem
+- Make `kiki-tools::patcher` the only implementation of DCS patch install,
+  status, and revert behavior.
+- Keep detection and status non-elevated.
+- Elevate only when the computed operation plan requires protected writes.
+- Revert from Kiki-owned exact backups of live files, never from
+  `Orig.Core.*`.
+- Keep patching testable through pure planning logic, narrow IO seams, and
+  tempdir-backed integration tests.
+- Support more than one DCS installation safely.
 
-Kiki is designed to **replace** the VAICOM Pro App, but:
-- VAICOM Pro App must be running to patch DCS scripts
-- VAICOM Pro App holds ports 33492/44111 that Kiki needs
+## Naming
 
-### Solution: vaicom-patcher
+The internal Rust module remains `patcher/`.
 
-The `vaicom-patcher` binary solves this by applying VAICOM Lua patches **persistently** to DCS without requiring the VAICOM Pro App to be running.
+The intended user-facing CLI name is `dcs-patcher`. The current binary name and
+some paths still say `vaicom-patcher`; those are transitional and should be
+renamed as the implementation catches up.
 
-See [docs/tools/vaicom-patcher-cli.md](../../../../docs/tools/vaicom-patcher-cli.md) for usage.
+## App-Data Ownership
 
-## Key Source Files (VAICOM-Community repo)
+The canonical app-data root comes from `kiki_core::paths::AppPaths::resolve()`.
+The patcher must use a dedicated durable subtree under that root rather than
+reusing:
+
+- the developer or maintenance backup area (`dcs_backups`)
+- the runtime scratch area (`runtime`)
+
+The intended durable layout is:
+
+```text
+<app-data>/
+  dcs-patcher/
+    installations/
+      <install-id>/
+        state.json
+        backups/
+          00-RadioCommandDialogsPanel.lua
+          01-TabSheetBar.lua
+          ...
+    locks/
+      <install-id>.lock
+```
+
+`<install-id>` is installation-scoped, derived from normalized DCS root plus
+branch, so multiple installs do not collide.
+
+## Detection Model
+
+DCS install detection should migrate to a normal non-privileged patcher service
+that preserves the better registry-first behavior from
+`kiki-elevated-helper`, then falls back to default paths.
+
+Detection responsibilities:
+
+- explicit CLI overrides win
+- registry-based Windows detection comes next
+- default-path fallback follows
+- missing installs fail clearly
+
+VAICOM source detection should also support the documented
+`third_party/VAICOM-Community` layout.
+
+## State Model
+
+Durable state belongs to the patcher, not to the elevated launcher. The state
+file should record:
+
+- schema version
+- transaction state: `preparing` or `committed`
+- install metadata
+- branch and detected DCS generation markers
+- tool version and timestamps
+- one entry per managed file
+
+Each managed-file entry should include at least:
+
+- `file_id`
+- `target_path`
+- `operation`
+- `existed_before`
+- `backup_rel_path`
+- `sha256_before`
+- optional `sha256_after`
+- `backup_written`
+- `patch_applied`
+
+Per-file hashes are baseline requirements. State updates should always use
+temp-file-plus-rename semantics so interrupted writes do not corrupt recovery
+metadata.
+
+## Backup and Revert Model
+
+The patcher owns its exact rollback data.
+
+Rules:
+
+- backups are exact copies of current live target bytes
+- backups are written before any target is modified
+- files that did not exist before patching are tracked explicitly and removed on
+  revert
+- apply must fail before touching targets if any required backup cannot be
+  written durably
+
+This design intentionally does not rely on `Orig.Core.*` as the truth for
+revert. Those files may still be useful as patch input references, but not as
+the canonical rollback source.
+
+## Transaction Model
+
+Apply and revert are explicit transactions, not best-effort loops.
+
+### Apply
+
+1. Resolve install, Saved Games, and VAICOM source.
+2. Build a pure patch plan.
+3. Validate all inputs and targets.
+4. Determine whether elevation is required from the plan.
+5. If needed, self-elevate and re-enter.
+6. Acquire an install-scoped lock.
+7. Write all backups.
+8. Persist `state.json` as `preparing`.
+9. Apply writes while updating per-entry durable progress.
+10. Atomically mark the transaction `committed`.
+
+No target file should be modified until all required backups exist and the
+transaction state is durably recorded.
+
+### Revert
+
+1. Resolve install or locate install-scoped state.
+2. Load `state.json`.
+3. Verify the live install still satisfies revert safety checks.
+4. Determine whether elevation is required from the revert plan.
+5. If needed, self-elevate and re-enter.
+6. Acquire an install-scoped lock.
+7. If state is `committed`, restore exact backups or remove files that did not
+   exist before patching.
+8. If state is `preparing` and backups are complete, recover or revert using the
+   per-entry progress markers.
+9. If state is `preparing` and backups are incomplete, refuse and surface
+   manual repair guidance.
+10. Remove install-scoped state after successful full revert.
+
+## Status Semantics
+
+Status remains non-elevated. The intended installation-level states are:
+
+- `Vanilla`
+- `Patched`
+- `Drifted`
+- `Partial`
+- `UnmanagedPatched`
+- `Preparing`
+
+The CLI should also return per-file diagnostics so an operator can see:
+
+- which file drifted
+- which backup is missing
+- which file is mid-transaction
+- whether revert is currently safe
+
+`adopt` is intentionally not part of this design. If Kiki finds a foreign or
+previously unmanaged patched installation, the safe default is to refuse
+blind adoption and require an explicit force path that first captures the exact
+current bytes as the rollback baseline.
+
+## Self-Elevation
+
+`dcs-patcher` should remain non-manifest-elevated. Detection and status must
+not trigger UAC.
+
+When a computed apply or revert plan touches protected paths, the CLI should
+self-elevate on Windows and re-enter the write phase. Because `runas` makes
+stdout, stderr, and exit-code propagation awkward, the design uses a small
+internal result contract for parent or child coordination.
+
+This result contract is:
+
+- unique per invocation
+- private implementation detail of `dcs-patcher`
+- structured enough to report success, failure, and file-level results
+
+It is not an external installer API.
+
+## Recovery and Safety
+
+Revert safety should not rely on branch or version strings alone. The patcher
+must compare recorded metadata and per-file hashes so it does not blindly roll
+newer or externally modified DCS files back to stale bytes.
+
+The design therefore treats the following as first-class recovery concerns:
+
+- interrupted apply
+- interrupted revert
+- drift after a committed patch
+- unmanaged patched installs
+- missing or incomplete backup state
+
+## Testability
+
+The design is intentionally testability-driven.
+
+Expected test layers:
+
+- pure unit tests for detection fallback order
+- pure unit tests for install ID generation and plan creation
+- tempdir-backed tests for backup creation, apply, and revert
+- interrupted transaction recovery tests
+- multi-install isolation tests
+- unmanaged patched refusal tests
+- self-elevation decision tests at the CLI boundary
+
+The library layer should not know about UAC. Elevation decisions stay at the
+CLI boundary so patch planning and backup logic remain unit-testable.
+
+## Key Reference Inputs
+
+These VAICOM source files remain important references for patch composition:
 
 | File | Purpose |
 |------|---------|
 | `VAICOM/Resources/Files/Append.Core.RadioCommandDialogsPanel.lua` | Main protocol handler, `sendupdateall()`, state management |
 | `VAICOM/Resources/Files/Append.Core.VAICOMPRO.export.lua` | Export environment hooks |
-| `VAICOM/Resources/Files/Orig.Core.RadioCommandDialogsPanel.lua` | Vanilla backup for revert |
+| `VAICOM/Resources/Files/Orig.Core.RadioCommandDialogsPanel.lua` | Historical vendor baseline reference only, not the planned revert source |
