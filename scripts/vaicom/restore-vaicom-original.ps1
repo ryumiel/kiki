@@ -9,7 +9,7 @@
 #   .\restore-vaicom-original.ps1
 
 $luaPath = "C:\Program Files\Eagle Dynamics\DCS World OpenBeta\Scripts\UI\RadioCommandDialogPanel\RadioCommandDialogsPanel.lua"
-# Use .debug-backup to avoid conflict with dcs-patcher's .lua.bak
+# Use .debug-backup so this debug workflow keeps its own adjacent backup file
 $backupPath = "$luaPath.debug-backup"
 
 # Check if running as admin

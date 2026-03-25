@@ -115,11 +115,27 @@ impl PatchPlan {
 }
 
 fn has_non_elevated_write_access(target_path: &std::path::Path) -> bool {
-    if target_path.exists() && can_open_existing_target_for_write(target_path) {
+    has_non_elevated_write_access_with_checks(
+        target_path.exists(),
+        can_open_existing_target_for_write(target_path),
+        can_create_temp_file_in_parent(target_path),
+    )
+}
+
+fn has_non_elevated_write_access_with_checks(
+    target_exists: bool,
+    can_open_existing_target: bool,
+    can_create_temp_in_parent: bool,
+) -> bool {
+    if !can_create_temp_in_parent {
+        return false;
+    }
+
+    if !target_exists {
         return true;
     }
 
-    can_create_temp_file_in_parent(target_path)
+    can_open_existing_target
 }
 
 fn can_open_existing_target_for_write(target_path: &std::path::Path) -> bool {
@@ -184,7 +200,7 @@ pub(crate) fn resolve_patcher_paths() -> io::Result<DcsPatcherPaths> {
 
 #[cfg(test)]
 mod tests {
-    use super::{branch_key, PatchPlan, PatchScope};
+    use super::{branch_key, has_non_elevated_write_access_with_checks, PatchPlan, PatchScope};
     use crate::patcher::{DcsInstallation, DcsVersion, PatcherConfig};
     use serial_test::serial;
     use std::env;
@@ -288,5 +304,19 @@ mod tests {
             .iter()
             .filter(|file| file.scope == PatchScope::SavedGames)
             .all(|file| !file.writes_protected_path));
+    }
+
+    #[test]
+    fn write_access_probe_requires_atomic_directory_permissions_for_existing_files() {
+        assert!(!has_non_elevated_write_access_with_checks(
+            true, true, false
+        ));
+        assert!(!has_non_elevated_write_access_with_checks(
+            true, false, true
+        ));
+        assert!(has_non_elevated_write_access_with_checks(true, true, true));
+        assert!(has_non_elevated_write_access_with_checks(
+            false, false, true
+        ));
     }
 }

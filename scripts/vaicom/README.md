@@ -72,7 +72,7 @@ Patches `RadioCommandDialogsPanel.lua` to add debug logging:
 
 Creates a backup at `RadioCommandDialogsPanel.lua.debug-backup` before patching.
 
-> **Note**: Uses `.debug-backup` extension to avoid conflicts with `dcs-patcher` which uses `.lua.bak`.
+> **Note**: Uses a `.debug-backup` suffix so this debug workflow keeps its own adjacent backup file.
 
 ### restore-vaicom-original.ps1
 
