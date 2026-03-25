@@ -709,7 +709,7 @@ mod tests {
         write_patch_sources(vaicom.path());
 
         let config = sample_config(dcs_root.path(), saved_games.path(), vaicom.path());
-        let plan = PatchPlan::from_config(&config);
+        let plan = PatchPlan::from_config(&config, crate::patcher::plan::resolve_patcher_paths());
         let panel = &plan.files[0];
         write_target(&panel.target_path, "live panel bytes");
 
@@ -744,7 +744,7 @@ mod tests {
         write_patch_sources(vaicom.path());
 
         let config = sample_config(dcs_root.path(), saved_games.path(), vaicom.path());
-        let plan = PatchPlan::from_config(&config);
+        let plan = PatchPlan::from_config(&config, crate::patcher::plan::resolve_patcher_paths());
 
         let entries = capture_plan_backups(&plan).unwrap();
         let missing_entry = entries
@@ -770,7 +770,7 @@ mod tests {
         write_patch_sources(vaicom.path());
 
         let config = sample_config(dcs_root.path(), saved_games.path(), vaicom.path());
-        let plan = PatchPlan::from_config(&config);
+        let plan = PatchPlan::from_config(&config, crate::patcher::plan::resolve_patcher_paths());
         let panel = &plan.files[0];
         write_target(&panel.target_path, "live panel bytes");
 
@@ -803,7 +803,7 @@ mod tests {
         write_patch_sources(vaicom.path());
 
         let config = sample_config(dcs_root.path(), saved_games.path(), vaicom.path());
-        let plan = PatchPlan::from_config(&config);
+        let plan = PatchPlan::from_config(&config, crate::patcher::plan::resolve_patcher_paths());
         let panel = &plan.files[0];
         write_target(&panel.target_path, "live panel bytes");
 
@@ -831,7 +831,7 @@ mod tests {
         write_patch_sources(vaicom.path());
 
         let config = sample_config(dcs_root.path(), saved_games.path(), vaicom.path());
-        let plan = PatchPlan::from_config(&config);
+        let plan = PatchPlan::from_config(&config, crate::patcher::plan::resolve_patcher_paths());
         let export = plan
             .files
             .iter()
@@ -864,7 +864,7 @@ mod tests {
         write_patch_sources(vaicom.path());
 
         let config = sample_config(dcs_root.path(), saved_games.path(), vaicom.path());
-        let plan = PatchPlan::from_config(&config);
+        let plan = PatchPlan::from_config(&config, crate::patcher::plan::resolve_patcher_paths());
 
         let error = resolve_existing_backup_path(
             plan.backups_dir.as_ref().unwrap(),

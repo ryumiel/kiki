@@ -37,7 +37,7 @@ pub struct PatchPlan {
 }
 
 impl PatchPlan {
-    pub fn from_config(config: &PatcherConfig) -> Self {
+    pub fn from_config(config: &PatcherConfig, state_paths: io::Result<DcsPatcherPaths>) -> Self {
         let vaicom_files = config.vaicom_files_path();
         let files: Vec<PlannedPatchFile> = CORE_LUA_FILES
             .iter()
@@ -57,7 +57,7 @@ impl PatchPlan {
             .collect();
         let branch = branch_key(config.dcs.version);
         let install_id = install_id(&config.dcs.root, branch);
-        let state_paths = patcher_state_paths().map(|paths| {
+        let state_paths = state_paths.map(|paths| {
             (
                 paths.state_file(&config.dcs.root, branch),
                 paths.backups_dir(&config.dcs.root, branch),
@@ -106,7 +106,7 @@ pub fn branch_key(version: DcsVersion) -> &'static str {
     }
 }
 
-fn patcher_state_paths() -> io::Result<DcsPatcherPaths> {
+pub(crate) fn resolve_patcher_paths() -> io::Result<DcsPatcherPaths> {
     let app_paths = AppPaths::resolve()?;
     Ok(DcsPatcherPaths::from_app_paths(&app_paths))
 }
@@ -168,7 +168,7 @@ mod tests {
     fn patch_plan_marks_root_files_as_requiring_elevation() {
         let _data_dir = EnvGuard::set("KIKI_DATA_DIR", r"D:\tmp\kiki-data");
         let config = sample_config(r"C:\Program Files\Eagle Dynamics\DCS World OpenBeta");
-        let plan = PatchPlan::from_config(&config);
+        let plan = PatchPlan::from_config(&config, super::resolve_patcher_paths());
 
         assert!(plan.requires_elevation);
         assert_eq!(plan.files.len(), 7);

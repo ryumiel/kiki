@@ -4,7 +4,7 @@ use super::backup::{
 };
 use super::config::PatcherConfig;
 use super::lua_files::LuaFileType;
-use super::plan::{PatchPlan, PatchScope, PlannedPatchFile};
+use super::plan::{resolve_patcher_paths, PatchPlan, PatchScope, PlannedPatchFile};
 use super::state::{load_install_state, InstallState, ManagedFileState, TransactionState};
 use std::fs;
 
@@ -56,7 +56,7 @@ pub struct PatchStatusReport {
 }
 
 pub fn build_status_report(config: &PatcherConfig) -> PatchStatusReport {
-    let plan = PatchPlan::from_config(config);
+    let plan = PatchPlan::from_config(config, resolve_patcher_paths());
     build_status_report_from_plan(plan)
 }
 
@@ -856,7 +856,10 @@ mod tests {
             write_target(&target, &format!("{orig}\n{append}"));
         }
 
-        let plan = crate::patcher::PatchPlan::from_config(&config);
+        let plan = crate::patcher::PatchPlan::from_config(
+            &config,
+            crate::patcher::plan::resolve_patcher_paths(),
+        );
         let mut state = InstallState::new(
             config.dcs.root.clone(),
             config.dcs.saved_games.clone(),
@@ -887,7 +890,10 @@ mod tests {
             );
         }
 
-        let plan = crate::patcher::PatchPlan::from_config(&config);
+        let plan = crate::patcher::PatchPlan::from_config(
+            &config,
+            crate::patcher::plan::resolve_patcher_paths(),
+        );
         let mut state = InstallState::new(
             config.dcs.root.clone(),
             config.dcs.saved_games.clone(),
@@ -947,7 +953,10 @@ mod tests {
             );
         }
 
-        let mut plan = crate::patcher::PatchPlan::from_config(&config);
+        let mut plan = crate::patcher::PatchPlan::from_config(
+            &config,
+            crate::patcher::plan::resolve_patcher_paths(),
+        );
         plan.state_file = None;
         plan.backups_dir = None;
         plan.state_path_error = Some("simulated app-data resolution failure".to_string());
@@ -977,7 +986,10 @@ mod tests {
             );
         }
 
-        let plan = crate::patcher::PatchPlan::from_config(&config);
+        let plan = crate::patcher::PatchPlan::from_config(
+            &config,
+            crate::patcher::plan::resolve_patcher_paths(),
+        );
         let state_file = plan.state_file.as_ref().unwrap();
         if let Some(parent) = state_file.parent() {
             fs::create_dir_all(parent).unwrap();

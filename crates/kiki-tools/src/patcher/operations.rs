@@ -4,7 +4,7 @@ use super::backup::{
     sha256_hex, strip_append_signature_bytes, validate_captured_backups, BackupStoreError,
 };
 use super::config::PatcherConfig;
-use super::plan::{branch_key, PatchPlan, PatchScope, PlannedPatchFile};
+use super::plan::{branch_key, resolve_patcher_paths, PatchPlan, PatchScope, PlannedPatchFile};
 use super::state::{
     acquire_install_lock, load_install_state, write_file_atomic, write_install_state_atomic,
     InstallState, ManagedFileOperation, ManagedFileState, TransactionState,
@@ -31,6 +31,7 @@ pub enum ApplyMode {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PendingFileAction {
+    pub plan_index: usize,
     pub file_id: String,
     pub scope: PatchScope,
     pub target_path: PathBuf,
@@ -76,38 +77,6 @@ pub enum RevertPreflight {
     },
 }
 
-enum ApplySelection {
-    Ready {
-        report: PatchStatusReport,
-        indices: Vec<usize>,
-        mode: ApplyMode,
-    },
-    Noop {
-        report: PatchStatusReport,
-        message: String,
-    },
-    Blocked {
-        report: PatchStatusReport,
-        message: String,
-    },
-}
-
-enum RevertSelection {
-    Ready {
-        report: PatchStatusReport,
-        indices: Vec<usize>,
-        cleanup_state_only: bool,
-    },
-    Noop {
-        report: PatchStatusReport,
-        message: String,
-    },
-    Blocked {
-        report: PatchStatusReport,
-        message: String,
-    },
-}
-
 pub struct PatchOperation {
     config: PatcherConfig,
 }
@@ -126,23 +95,21 @@ impl PatchOperation {
     }
 
     pub fn preview_apply(&self) -> ApplyPreflight {
-        let plan = PatchPlan::from_config(&self.config);
-        map_apply_selection(&plan, self.preview_apply_selection(&plan))
+        let plan = build_patch_plan(&self.config);
+        self.preview_apply_selection(&plan)
     }
 
     pub fn preview_revert(&self) -> RevertPreflight {
-        let plan = PatchPlan::from_config(&self.config);
-        map_revert_selection(&plan, self.preview_revert_selection(&plan))
+        let plan = build_patch_plan(&self.config);
+        self.preview_revert_selection(&plan)
     }
 
     pub fn apply(&self) -> Vec<PatchResult> {
-        let plan = PatchPlan::from_config(&self.config);
+        let plan = build_patch_plan(&self.config);
+        let preflight = self.preview_apply_selection(&plan);
 
         if self.config.dry_run {
-            return dry_run_apply_results(map_apply_selection(
-                &plan,
-                self.preview_apply_selection(&plan),
-            ));
+            return dry_run_apply_results(preflight);
         }
 
         let state_file = match plan.state_file.as_ref() {
@@ -177,28 +144,36 @@ impl PatchOperation {
             }
         };
 
-        match self.preview_apply_selection(&plan) {
-            ApplySelection::Blocked { message, .. } => vec![transaction_failure("apply", &message)],
-            ApplySelection::Noop { message, .. } => vec![PatchResult {
+        match preflight {
+            ApplyPreflight::Blocked { message, .. } => vec![transaction_failure("apply", &message)],
+            ApplyPreflight::Noop { message, .. } => vec![PatchResult {
                 file_name: "__apply__".to_string(),
                 success: true,
                 message,
             }],
-            ApplySelection::Ready { indices, mode, .. } => match mode {
-                ApplyMode::FreshInstall => self.apply_fresh_install(&plan, state_file, &indices),
-                ApplyMode::ManagedRepair => self.apply_managed_repair(&plan, state_file, &indices),
-            },
+            ApplyPreflight::Ready { pending, mode, .. } => {
+                let indices = match pending_file_indices(&plan, &pending) {
+                    Ok(indices) => indices,
+                    Err(message) => return vec![transaction_failure("apply", &message)],
+                };
+                match mode {
+                    ApplyMode::FreshInstall => {
+                        self.apply_fresh_install(&plan, state_file, &indices)
+                    }
+                    ApplyMode::ManagedRepair => {
+                        self.apply_managed_repair(&plan, state_file, &indices)
+                    }
+                }
+            }
         }
     }
 
     pub fn revert(&self) -> Vec<PatchResult> {
-        let plan = PatchPlan::from_config(&self.config);
+        let plan = build_patch_plan(&self.config);
+        let preflight = self.preview_revert_selection(&plan);
 
         if self.config.dry_run {
-            return dry_run_revert_results(map_revert_selection(
-                &plan,
-                self.preview_revert_selection(&plan),
-            ));
+            return dry_run_revert_results(preflight);
         }
 
         let state_file = match plan.state_file.as_ref() {
@@ -233,39 +208,45 @@ impl PatchOperation {
             }
         };
 
-        match self.preview_revert_selection(&plan) {
-            RevertSelection::Blocked { message, .. } => {
+        match preflight {
+            RevertPreflight::Blocked { message, .. } => {
                 vec![transaction_failure("revert", &message)]
             }
-            RevertSelection::Noop { message, .. } => vec![PatchResult {
+            RevertPreflight::Noop { message, .. } => vec![PatchResult {
                 file_name: "__revert__".to_string(),
                 success: true,
                 message,
             }],
-            RevertSelection::Ready {
-                indices,
+            RevertPreflight::Ready {
+                pending,
                 cleanup_state_only,
                 ..
-            } => self.revert_managed_install(&plan, state_file, &indices, cleanup_state_only),
+            } => {
+                let indices = match pending_file_indices(&plan, &pending) {
+                    Ok(indices) => indices,
+                    Err(message) => return vec![transaction_failure("revert", &message)],
+                };
+                self.revert_managed_install(&plan, state_file, &indices, cleanup_state_only)
+            }
         }
     }
 
-    fn preview_apply_selection(&self, plan: &PatchPlan) -> ApplySelection {
+    fn preview_apply_selection(&self, plan: &PatchPlan) -> ApplyPreflight {
         let report = build_status_report_from_plan(plan.clone());
 
         match report.transaction_state {
             None => preview_unmanaged_apply_selection(plan, report),
-            Some(TransactionState::Preparing) => ApplySelection::Blocked {
+            Some(TransactionState::Preparing) => ApplyPreflight::Blocked {
                 report,
                 message: "apply refused: an interrupted managed patch transaction is still recorded. Inspect status and recover or revert before applying again.".to_string(),
             },
             Some(TransactionState::Committed) => {
                 let state = match load_expected_install_state(plan) {
                     Ok(state) => state,
-                    Err(message) => return ApplySelection::Blocked { report, message },
+                    Err(message) => return ApplyPreflight::Blocked { report, message },
                 };
                 if let Err(message) = verify_state_matches_plan(&state, plan) {
-                    return ApplySelection::Blocked { report, message };
+                    return ApplyPreflight::Blocked { report, message };
                 }
 
                 let mut indices = Vec::new();
@@ -278,13 +259,13 @@ impl PatchOperation {
                         super::status::PatchFileState::Vanilla
                         | super::status::PatchFileState::Missing => indices.push(index),
                         super::status::PatchFileState::Drifted => {
-                            return ApplySelection::Blocked {
+                            return ApplyPreflight::Blocked {
                                 report,
                                 message: "apply refused: managed patch state exists but one or more files drifted from the recorded before/after hashes. Revert or repair the drift explicitly before applying again.".to_string(),
                             };
                         }
                         super::status::PatchFileState::Error => {
-                            return ApplySelection::Blocked {
+                            return ApplyPreflight::Blocked {
                                 report,
                                 message: "apply refused: dcs-patcher could not validate the managed rollback baseline.".to_string(),
                             };
@@ -293,7 +274,7 @@ impl PatchOperation {
                 }
 
                 if indices.is_empty() {
-                    return ApplySelection::Noop {
+                    return ApplyPreflight::Noop {
                         report,
                         message: "apply skipped: this installation is already managed and patched.".to_string(),
                     };
@@ -301,7 +282,7 @@ impl PatchOperation {
 
                 if let Err(error) = validate_selected_root_entries(plan, &state.entries, &indices)
                 {
-                    return ApplySelection::Blocked {
+                    return ApplyPreflight::Blocked {
                         report,
                         message: format!(
                             "apply refused: managed Root repair requires intact rollback data for the files that need repair: {error}"
@@ -309,32 +290,32 @@ impl PatchOperation {
                     };
                 }
 
-                ApplySelection::Ready {
+                ApplyPreflight::Ready {
                     report,
-                    indices,
+                    pending: pending_write_plan(plan, &indices),
                     mode: ApplyMode::ManagedRepair,
                 }
             }
         }
     }
 
-    fn preview_revert_selection(&self, plan: &PatchPlan) -> RevertSelection {
+    fn preview_revert_selection(&self, plan: &PatchPlan) -> RevertPreflight {
         let report = build_status_report_from_plan(plan.clone());
 
         match report.transaction_state {
             None => match report.status {
-                PatchStatus::Vanilla => RevertSelection::Noop {
+                PatchStatus::Vanilla => RevertPreflight::Noop {
                     report,
                     message: "revert skipped: this installation is already vanilla and has no managed patch state.".to_string(),
                 },
                 PatchStatus::Partial | PatchStatus::UnmanagedPatched | PatchStatus::Patched => {
-                    RevertSelection::Blocked {
+                    RevertPreflight::Blocked {
                         report,
                         message: "revert refused: no Kiki-managed rollback baseline exists for the current installation state.".to_string(),
                     }
                 }
                 PatchStatus::Preparing | PatchStatus::Drifted | PatchStatus::Unknown => {
-                    RevertSelection::Blocked {
+                    RevertPreflight::Blocked {
                         report,
                         message: "revert refused: dcs-patcher could not establish a safe managed rollback plan.".to_string(),
                     }
@@ -343,10 +324,10 @@ impl PatchOperation {
             Some(_) => {
                 let state = match load_expected_install_state(plan) {
                     Ok(state) => state,
-                    Err(message) => return RevertSelection::Blocked { report, message },
+                    Err(message) => return RevertPreflight::Blocked { report, message },
                 };
                 if let Err(message) = verify_state_matches_plan(&state, plan) {
-                    return RevertSelection::Blocked { report, message };
+                    return RevertPreflight::Blocked { report, message };
                 }
 
                 let mut indices = Vec::new();
@@ -359,13 +340,13 @@ impl PatchOperation {
                         super::status::PatchFileState::Vanilla
                         | super::status::PatchFileState::Missing => {}
                         super::status::PatchFileState::Drifted => {
-                            return RevertSelection::Blocked {
+                            return RevertPreflight::Blocked {
                                 report,
                                 message: "revert refused: one or more managed files no longer match the recorded patched bytes or original baseline.".to_string(),
                             };
                         }
                         super::status::PatchFileState::Error => {
-                            return RevertSelection::Blocked {
+                            return RevertPreflight::Blocked {
                                 report,
                                 message: "revert refused: dcs-patcher could not validate the current managed install state.".to_string(),
                             };
@@ -374,16 +355,16 @@ impl PatchOperation {
                 }
 
                 if indices.is_empty() {
-                    return RevertSelection::Ready {
+                    return RevertPreflight::Ready {
                         report,
-                        indices,
+                        pending: pending_write_plan(plan, &indices),
                         cleanup_state_only: true,
                     };
                 }
 
                 if let Err(error) = validate_selected_root_entries(plan, &state.entries, &indices)
                 {
-                    return RevertSelection::Blocked {
+                    return RevertPreflight::Blocked {
                         report,
                         message: format!(
                             "revert refused: managed Root rollback data for the files that still need revert is incomplete or invalid: {error}"
@@ -391,9 +372,9 @@ impl PatchOperation {
                     };
                 }
 
-                RevertSelection::Ready {
+                RevertPreflight::Ready {
                     report,
-                    indices,
+                    pending: pending_write_plan(plan, &indices),
                     cleanup_state_only: false,
                 }
             }
@@ -682,40 +663,6 @@ impl PatchOperation {
     }
 }
 
-fn map_apply_selection(plan: &PatchPlan, selection: ApplySelection) -> ApplyPreflight {
-    match selection {
-        ApplySelection::Ready {
-            report,
-            indices,
-            mode,
-        } => ApplyPreflight::Ready {
-            report,
-            pending: pending_write_plan(plan, &indices),
-            mode,
-        },
-        ApplySelection::Noop { report, message } => ApplyPreflight::Noop { report, message },
-        ApplySelection::Blocked { report, message } => ApplyPreflight::Blocked { report, message },
-    }
-}
-
-fn map_revert_selection(plan: &PatchPlan, selection: RevertSelection) -> RevertPreflight {
-    match selection {
-        RevertSelection::Ready {
-            report,
-            indices,
-            cleanup_state_only,
-        } => RevertPreflight::Ready {
-            report,
-            pending: pending_write_plan(plan, &indices),
-            cleanup_state_only,
-        },
-        RevertSelection::Noop { report, message } => RevertPreflight::Noop { report, message },
-        RevertSelection::Blocked { report, message } => {
-            RevertPreflight::Blocked { report, message }
-        }
-    }
-}
-
 fn pending_write_plan(plan: &PatchPlan, indices: &[usize]) -> PendingWritePlan {
     PendingWritePlan {
         requires_elevation: plan.requires_elevation_for_indices(indices),
@@ -723,12 +670,45 @@ fn pending_write_plan(plan: &PatchPlan, indices: &[usize]) -> PendingWritePlan {
             .iter()
             .copied()
             .map(|index| PendingFileAction {
+                plan_index: index,
                 file_id: plan.files[index].file_id.to_string(),
                 scope: plan.files[index].scope,
                 target_path: plan.files[index].target_path.clone(),
             })
             .collect(),
     }
+}
+
+fn pending_file_indices(
+    plan: &PatchPlan,
+    pending: &PendingWritePlan,
+) -> Result<Vec<usize>, String> {
+    pending
+        .files
+        .iter()
+        .map(|file| {
+            let planned = plan.files.get(file.plan_index).ok_or_else(|| {
+                format!(
+                    "patch plan did not contain pending index {} for '{}'",
+                    file.plan_index, file.file_id
+                )
+            })?;
+            if planned.file_id != file.file_id
+                || planned.scope != file.scope
+                || planned.target_path != file.target_path
+            {
+                return Err(format!(
+                    "pending file action for '{}' no longer matches the current patch plan",
+                    file.file_id
+                ));
+            }
+            Ok(file.plan_index)
+        })
+        .collect()
+}
+
+fn build_patch_plan(config: &PatcherConfig) -> PatchPlan {
+    PatchPlan::from_config(config, resolve_patcher_paths())
 }
 
 fn dry_run_apply_results(preflight: ApplyPreflight) -> Vec<PatchResult> {
@@ -797,7 +777,7 @@ fn load_expected_install_state(plan: &PatchPlan) -> Result<InstallState, String>
 fn preview_unmanaged_apply_selection(
     plan: &PatchPlan,
     report: PatchStatusReport,
-) -> ApplySelection {
+) -> ApplyPreflight {
     let mut indices = Vec::new();
 
     for (index, diagnostic) in report.files.iter().enumerate() {
@@ -812,19 +792,19 @@ fn preview_unmanaged_apply_selection(
                     indices.push(index)
                 }
                 super::status::PatchFileState::Patched => {
-                    return ApplySelection::Blocked {
+                    return ApplyPreflight::Blocked {
                         report,
                         message: "apply refused: DCS Root files already contain unmanaged patch signatures. Restore a vanilla root baseline before running dcs-patcher apply.".to_string(),
                     }
                 }
                 super::status::PatchFileState::Drifted => {
-                    return ApplySelection::Blocked {
+                    return ApplyPreflight::Blocked {
                         report,
                         message: "apply refused: DCS Root files contain drifted unmanaged patch content without a safe rollback baseline.".to_string(),
                     }
                 }
                 super::status::PatchFileState::Error => {
-                    return ApplySelection::Blocked {
+                    return ApplyPreflight::Blocked {
                         report,
                         message: "apply refused: dcs-patcher could not inspect the DCS Root files safely.".to_string(),
                     }
@@ -836,13 +816,13 @@ fn preview_unmanaged_apply_selection(
                 }
                 super::status::PatchFileState::Patched => {}
                 super::status::PatchFileState::Drifted => {
-                    return ApplySelection::Blocked {
+                    return ApplyPreflight::Blocked {
                         report,
                         message: "apply refused: Saved Games files contain partial or drifted VAICOM content. Clean up the Saved Games scripts before applying.".to_string(),
                     }
                 }
                 super::status::PatchFileState::Error => {
-                    return ApplySelection::Blocked {
+                    return ApplyPreflight::Blocked {
                         report,
                         message: "apply refused: dcs-patcher could not inspect the Saved Games scripts safely.".to_string(),
                     }
@@ -851,9 +831,9 @@ fn preview_unmanaged_apply_selection(
         }
     }
 
-    ApplySelection::Ready {
+    ApplyPreflight::Ready {
         report,
-        indices,
+        pending: pending_write_plan(plan, &indices),
         mode: ApplyMode::FreshInstall,
     }
 }
@@ -1400,7 +1380,7 @@ mod tests {
         write_patch_sources(vaicom.path());
 
         let config = sample_config(dcs_root.path(), saved_games.path(), vaicom.path());
-        let plan = PatchPlan::from_config(&config);
+        let plan = PatchPlan::from_config(&config, super::resolve_patcher_paths());
         let panel = &plan.files[0];
         write_target(&panel.target_path, "live panel");
 
@@ -1427,7 +1407,7 @@ mod tests {
         write_patch_sources(vaicom.path());
 
         let config = sample_config(dcs_root.path(), saved_games.path(), vaicom.path());
-        let plan = PatchPlan::from_config(&config);
+        let plan = PatchPlan::from_config(&config, super::resolve_patcher_paths());
         let panel = &plan.files[0];
         write_target(&panel.target_path, "live panel");
 
@@ -1451,7 +1431,7 @@ mod tests {
         write_patch_sources(vaicom.path());
 
         let config = sample_config(dcs_root.path(), saved_games.path(), vaicom.path());
-        let plan = PatchPlan::from_config(&config);
+        let plan = PatchPlan::from_config(&config, super::resolve_patcher_paths());
         let panel = &plan.files[0];
         write_target(&panel.target_path, "live panel");
 
@@ -1478,7 +1458,7 @@ mod tests {
         write_patch_sources(vaicom.path());
 
         let config = sample_config(dcs_root.path(), saved_games.path(), vaicom.path());
-        let plan = PatchPlan::from_config(&config);
+        let plan = PatchPlan::from_config(&config, super::resolve_patcher_paths());
         let panel = &plan.files[0];
         write_target(&panel.target_path, "live panel");
 
@@ -1503,7 +1483,7 @@ mod tests {
         write_patch_sources(vaicom.path());
 
         let config = sample_config(dcs_root.path(), saved_games.path(), vaicom.path());
-        let plan = PatchPlan::from_config(&config);
+        let plan = PatchPlan::from_config(&config, super::resolve_patcher_paths());
         let panel = &plan.files[0];
         write_target(&panel.target_path, "live panel");
 
@@ -1670,11 +1650,13 @@ mod tests {
                 fs::read_to_string(file.orig_source_path(&config.vaicom_files_path())).unwrap();
             assert_eq!(fs::read_to_string(&target).unwrap(), orig);
         }
-        assert!(!PatchPlan::from_config(&config)
-            .state_file
-            .as_ref()
-            .unwrap()
-            .exists());
+        assert!(
+            !PatchPlan::from_config(&config, super::resolve_patcher_paths())
+                .state_file
+                .as_ref()
+                .unwrap()
+                .exists()
+        );
     }
 
     #[test]
@@ -1722,7 +1704,7 @@ mod tests {
         write_patch_sources(vaicom.path());
 
         let config = sample_config(dcs_root.path(), saved_games.path(), vaicom.path());
-        let plan = PatchPlan::from_config(&config);
+        let plan = PatchPlan::from_config(&config, super::resolve_patcher_paths());
         let panel = &plan.files[0];
         write_target(&panel.target_path, "live panel");
 
@@ -1752,7 +1734,7 @@ mod tests {
         write_patch_sources(vaicom.path());
 
         let config = sample_config(dcs_root.path(), saved_games.path(), vaicom.path());
-        let plan = PatchPlan::from_config(&config);
+        let plan = PatchPlan::from_config(&config, super::resolve_patcher_paths());
         let panel = &plan.files[0];
         write_target(&panel.target_path, "live panel");
 
@@ -1798,7 +1780,7 @@ mod tests {
         assert!(results[0]
             .message
             .contains("DCS Root files already contain unmanaged patch signatures"));
-        let plan = PatchPlan::from_config(&config);
+        let plan = PatchPlan::from_config(&config, super::resolve_patcher_paths());
         assert!(!plan.state_file.as_ref().unwrap().exists());
     }
 
@@ -1813,7 +1795,7 @@ mod tests {
         write_patch_sources(vaicom.path());
 
         let config = sample_config(dcs_root.path(), saved_games.path(), vaicom.path());
-        let plan = PatchPlan::from_config(&config);
+        let plan = PatchPlan::from_config(&config, super::resolve_patcher_paths());
         let panel = &plan.files[0];
         write_target(&panel.target_path, "live panel");
 
@@ -1843,7 +1825,7 @@ mod tests {
         write_patch_sources(vaicom.path());
 
         let config = sample_config(dcs_root.path(), saved_games.path(), vaicom.path());
-        let plan = PatchPlan::from_config(&config);
+        let plan = PatchPlan::from_config(&config, super::resolve_patcher_paths());
         let panel = &plan.files[0];
         write_target(&panel.target_path, "live panel");
 
