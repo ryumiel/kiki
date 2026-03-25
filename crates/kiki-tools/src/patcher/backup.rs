@@ -73,99 +73,138 @@ pub fn validate_captured_backups(
 
     for entry in entries {
         let planned = file_from_entry(plan, entry);
-        match (
-            entry.existed_before,
-            &entry.backup_rel_path,
-            &entry.sha256_before,
-            &entry.sha256_after,
-        ) {
-            (true, Some(rel_path), Some(expected_before_hash), Some(expected_after_hash)) => {
-                let backup_path = resolve_existing_backup_path(backups_dir, rel_path)?;
-                let backup_bytes = fs::read(&backup_path).map_err(|source| {
-                    BackupStoreError::io("failed to read captured backup", &backup_path, source)
-                })?;
-                if sha256_hex(&backup_bytes) != *expected_before_hash {
-                    return Err(BackupStoreError::io(
-                        "captured backup hash did not match recorded sha256_before",
-                        &backup_path,
-                        io::Error::new(io::ErrorKind::InvalidData, "backup hash mismatch"),
-                    ));
-                }
-
-                if planned.scope == PatchScope::SavedGames
-                    && planned.operation == super::lua_files::LuaFileType::Append
-                    && entry.patch_applied
-                {
-                    let current_bytes = fs::read(&entry.target_path).map_err(|source| {
-                        BackupStoreError::io(
-                            "failed to read adopted Saved Games append target",
-                            &entry.target_path,
-                            source,
-                        )
-                    })?;
-                    if sha256_hex(&current_bytes) != *expected_after_hash {
-                        return Err(BackupStoreError::io(
-                            "recorded Saved Games append hash did not match the current target",
-                            &entry.target_path,
-                            io::Error::new(io::ErrorKind::InvalidData, "after hash mismatch"),
-                        ));
-                    }
-
-                    let append_occurrences =
-                        count_append_signature_occurrences(planned, &current_bytes)?;
-                    if append_occurrences != 1 {
-                        return Err(BackupStoreError::io(
-                            "adopted Saved Games append target did not contain exactly one managed block",
-                            &entry.target_path,
-                            io::Error::new(
-                                io::ErrorKind::InvalidData,
-                                "invalid append occurrence count",
-                            ),
-                        ));
-                    }
-                } else {
-                    let expected_after_bytes =
-                        expected_patched_bytes(planned, Some(&backup_bytes))?;
-                    if sha256_hex(&expected_after_bytes) != *expected_after_hash {
-                        return Err(BackupStoreError::io(
-                            "expected patched output hash did not match recorded sha256_after",
-                            &entry.target_path,
-                            io::Error::new(io::ErrorKind::InvalidData, "after hash mismatch"),
-                        ));
-                    }
-                }
-            }
-            (true, _, _, _) => {
-                return Err(BackupStoreError::MissingBackupsDir {
-                    reason: format!(
-                        "entry '{}' was marked as existing before patch but backup metadata was incomplete",
-                        entry.file_id
-                    ),
-                });
-            }
-            (false, None, None, Some(expected_after_hash)) => {
-                let expected_after_bytes =
-                    expected_patched_bytes(file_from_entry(plan, entry), None)?;
-                if sha256_hex(&expected_after_bytes) != *expected_after_hash {
-                    return Err(BackupStoreError::io(
-                        "expected patched output hash did not match recorded sha256_after",
-                        &entry.target_path,
-                        io::Error::new(io::ErrorKind::InvalidData, "after hash mismatch"),
-                    ));
-                }
-            }
-            (false, _, _, _) => {
-                return Err(BackupStoreError::MissingBackupsDir {
-                    reason: format!(
-                        "entry '{}' was marked as newly created but recorded backup metadata was inconsistent",
-                        entry.file_id
-                    ),
-                });
-            }
+        if entry.existed_before {
+            validate_existing_entry_backup(backups_dir, planned, entry)?;
+        } else {
+            validate_new_entry_backup(planned, entry)?;
         }
     }
 
     Ok(())
+}
+
+fn validate_existing_entry_backup(
+    backups_dir: &Path,
+    planned: &PlannedPatchFile,
+    entry: &ManagedFileState,
+) -> Result<(), BackupStoreError> {
+    let (rel_path, expected_before_hash, expected_after_hash) = match (
+        &entry.backup_rel_path,
+        &entry.sha256_before,
+        &entry.sha256_after,
+    ) {
+        (Some(rel_path), Some(expected_before_hash), Some(expected_after_hash)) => {
+            (rel_path, expected_before_hash, expected_after_hash)
+        }
+        _ => {
+            return Err(BackupStoreError::MissingBackupsDir {
+                reason: format!(
+                    "entry '{}' was marked as existing before patch but backup metadata was incomplete",
+                    entry.file_id
+                ),
+            });
+        }
+    };
+
+    let backup_path = resolve_existing_backup_path(backups_dir, rel_path)?;
+    let backup_bytes = fs::read(&backup_path).map_err(|source| {
+        BackupStoreError::io("failed to read captured backup", &backup_path, source)
+    })?;
+
+    if sha256_hex(&backup_bytes) != *expected_before_hash {
+        return Err(BackupStoreError::io(
+            "captured backup hash did not match recorded sha256_before",
+            &backup_path,
+            io::Error::new(io::ErrorKind::InvalidData, "backup hash mismatch"),
+        ));
+    }
+
+    if is_adopted_saved_games_append(planned, entry) {
+        return validate_adopted_saved_games_append(planned, entry, expected_after_hash);
+    }
+
+    validate_expected_after_hash(
+        planned,
+        Some(&backup_bytes),
+        expected_after_hash,
+        &entry.target_path,
+    )
+}
+
+fn validate_new_entry_backup(
+    planned: &PlannedPatchFile,
+    entry: &ManagedFileState,
+) -> Result<(), BackupStoreError> {
+    match (&entry.backup_rel_path, &entry.sha256_before, &entry.sha256_after) {
+        (None, None, Some(expected_after_hash)) => {
+            validate_expected_after_hash(planned, None, expected_after_hash, &entry.target_path)
+        }
+        _ => Err(BackupStoreError::MissingBackupsDir {
+            reason: format!(
+                "entry '{}' was marked as newly created but recorded backup metadata was inconsistent",
+                entry.file_id
+            ),
+        }),
+    }
+}
+
+fn validate_expected_after_hash(
+    planned: &PlannedPatchFile,
+    target_before: Option<&[u8]>,
+    expected_after_hash: &str,
+    target_path: &Path,
+) -> Result<(), BackupStoreError> {
+    let expected_after_bytes = expected_patched_bytes(planned, target_before)?;
+    if sha256_hex(&expected_after_bytes) == expected_after_hash {
+        return Ok(());
+    }
+
+    Err(BackupStoreError::io(
+        "expected patched output hash did not match recorded sha256_after",
+        target_path,
+        io::Error::new(io::ErrorKind::InvalidData, "after hash mismatch"),
+    ))
+}
+
+fn validate_adopted_saved_games_append(
+    planned: &PlannedPatchFile,
+    entry: &ManagedFileState,
+    expected_after_hash: &str,
+) -> Result<(), BackupStoreError> {
+    let current_bytes = fs::read(&entry.target_path).map_err(|source| {
+        BackupStoreError::io(
+            "failed to read adopted Saved Games append target",
+            &entry.target_path,
+            source,
+        )
+    })?;
+    if sha256_hex(&current_bytes) != expected_after_hash {
+        return Err(BackupStoreError::io(
+            "recorded Saved Games append hash did not match the current target",
+            &entry.target_path,
+            io::Error::new(io::ErrorKind::InvalidData, "after hash mismatch"),
+        ));
+    }
+
+    let append_occurrences = count_append_signature_occurrences(planned, &current_bytes)?;
+    if append_occurrences == 1 {
+        return Ok(());
+    }
+
+    Err(BackupStoreError::io(
+        "adopted Saved Games append target did not contain exactly one managed block",
+        &entry.target_path,
+        io::Error::new(
+            io::ErrorKind::InvalidData,
+            "invalid append occurrence count",
+        ),
+    ))
+}
+
+fn is_adopted_saved_games_append(planned: &PlannedPatchFile, entry: &ManagedFileState) -> bool {
+    planned.scope == PatchScope::SavedGames
+        && planned.operation == super::lua_files::LuaFileType::Append
+        && entry.patch_applied
 }
 
 fn capture_file_backup(
@@ -177,6 +216,14 @@ fn capture_file_backup(
         return capture_saved_games_file_state(backups_dir, index, file);
     }
 
+    capture_root_file_state(backups_dir, index, file)
+}
+
+fn capture_root_file_state(
+    backups_dir: &Path,
+    index: usize,
+    file: &PlannedPatchFile,
+) -> Result<ManagedFileState, BackupStoreError> {
     let target_bytes = fs::read(&file.target_path).ok();
     let expected_after_bytes = expected_patched_bytes(file, target_bytes.as_deref())?;
 
@@ -213,100 +260,114 @@ fn capture_saved_games_file_state(
 
     match file.operation {
         super::lua_files::LuaFileType::Append => {
-            if let Some(bytes) = target_bytes.as_deref() {
-                let append_occurrences = count_append_signature_occurrences(file, bytes)?;
-                if append_occurrences > 1 {
-                    return Err(saved_games_append_error(
-                        file,
-                        "managed Saved Games append block appeared multiple times in the current file",
-                    ));
-                }
-
-                if append_occurrences == 1 {
-                    let stripped = strip_append_signature_bytes(file, bytes)?.ok_or_else(|| {
-                        BackupStoreError::io(
-                            "failed to derive saved-games append removal baseline",
-                            &file.target_path,
-                            io::Error::new(
-                                io::ErrorKind::InvalidData,
-                                "append signature could not be removed from current file",
-                            ),
-                        )
-                    })?;
-                    let rel_path = backup_rel_path(index, file.file_id);
-                    validate_backup_rel_path(&rel_path)?;
-                    let backup_path = backups_dir.join(&rel_path);
-                    write_backup_file(&backup_path, &stripped)?;
-
-                    return Ok(ManagedFileState {
-                        file_id: file.file_id.to_string(),
-                        target_path: file.target_path.clone(),
-                        operation: managed_operation(file),
-                        existed_before: true,
-                        backup_rel_path: Some(rel_path),
-                        sha256_before: Some(sha256_hex(&stripped)),
-                        sha256_after: Some(sha256_hex(bytes)),
-                        backup_written: true,
-                        patch_applied: true,
-                    });
-                }
-            }
-
-            let expected_after_bytes = expected_patched_bytes(file, target_bytes.as_deref())?;
-            let (existed_before, backup_rel_path, sha256_before) = match target_bytes {
-                Some(ref bytes) => {
-                    let rel_path = backup_rel_path(index, file.file_id);
-                    validate_backup_rel_path(&rel_path)?;
-                    let backup_path = backups_dir.join(&rel_path);
-                    write_backup_file(&backup_path, bytes)?;
-                    (true, Some(rel_path), Some(sha256_hex(bytes)))
-                }
-                None => (false, None, None),
-            };
-
-            Ok(ManagedFileState {
-                file_id: file.file_id.to_string(),
-                target_path: file.target_path.clone(),
-                operation: managed_operation(file),
-                existed_before,
-                backup_rel_path,
-                sha256_before,
-                sha256_after: Some(sha256_hex(&expected_after_bytes)),
-                backup_written: true,
-                patch_applied: false,
-            })
+            capture_saved_games_append_state(backups_dir, index, file, target_bytes.as_deref())
         }
         super::lua_files::LuaFileType::Replace => {
-            let expected_after_bytes = expected_patched_bytes(file, None)?;
-            if let Some(bytes) = target_bytes.as_deref() {
-                if bytes == expected_after_bytes.as_slice() {
-                    return Ok(ManagedFileState {
-                        file_id: file.file_id.to_string(),
-                        target_path: file.target_path.clone(),
-                        operation: managed_operation(file),
-                        existed_before: false,
-                        backup_rel_path: None,
-                        sha256_before: None,
-                        sha256_after: Some(sha256_hex(bytes)),
-                        backup_written: true,
-                        patch_applied: true,
-                    });
-                }
-            }
+            capture_saved_games_replace_state(file, target_bytes.as_deref())
+        }
+    }
+}
 
-            Ok(ManagedFileState {
+fn capture_saved_games_append_state(
+    backups_dir: &Path,
+    index: usize,
+    file: &PlannedPatchFile,
+    target_bytes: Option<&[u8]>,
+) -> Result<ManagedFileState, BackupStoreError> {
+    if let Some(bytes) = target_bytes {
+        let append_occurrences = count_append_signature_occurrences(file, bytes)?;
+        if append_occurrences > 1 {
+            return Err(saved_games_append_error(
+                file,
+                "managed Saved Games append block appeared multiple times in the current file",
+            ));
+        }
+
+        if append_occurrences == 1 {
+            let stripped = strip_append_signature_bytes(file, bytes)?.ok_or_else(|| {
+                BackupStoreError::io(
+                    "failed to derive saved-games append removal baseline",
+                    &file.target_path,
+                    io::Error::new(
+                        io::ErrorKind::InvalidData,
+                        "append signature could not be removed from current file",
+                    ),
+                )
+            })?;
+            let (backup_rel_path, sha256_before) =
+                write_saved_games_backup(backups_dir, index, file, &stripped)?;
+
+            return Ok(ManagedFileState {
                 file_id: file.file_id.to_string(),
                 target_path: file.target_path.clone(),
                 operation: managed_operation(file),
-                existed_before: false,
-                backup_rel_path: None,
-                sha256_before: None,
-                sha256_after: Some(sha256_hex(&expected_after_bytes)),
+                existed_before: true,
+                backup_rel_path: Some(backup_rel_path),
+                sha256_before: Some(sha256_before),
+                sha256_after: Some(sha256_hex(bytes)),
                 backup_written: true,
-                patch_applied: false,
-            })
+                patch_applied: true,
+            });
         }
     }
+
+    let expected_after_bytes = expected_patched_bytes(file, target_bytes)?;
+    let (existed_before, backup_rel_path, sha256_before) = match target_bytes {
+        Some(bytes) => {
+            let (backup_rel_path, sha256_before) =
+                write_saved_games_backup(backups_dir, index, file, bytes)?;
+            (true, Some(backup_rel_path), Some(sha256_before))
+        }
+        None => (false, None, None),
+    };
+
+    Ok(ManagedFileState {
+        file_id: file.file_id.to_string(),
+        target_path: file.target_path.clone(),
+        operation: managed_operation(file),
+        existed_before,
+        backup_rel_path,
+        sha256_before,
+        sha256_after: Some(sha256_hex(&expected_after_bytes)),
+        backup_written: true,
+        patch_applied: false,
+    })
+}
+
+fn capture_saved_games_replace_state(
+    file: &PlannedPatchFile,
+    target_bytes: Option<&[u8]>,
+) -> Result<ManagedFileState, BackupStoreError> {
+    let expected_after_bytes = expected_patched_bytes(file, None)?;
+    let (sha256_after, patch_applied) = match target_bytes {
+        Some(bytes) if bytes == expected_after_bytes.as_slice() => (sha256_hex(bytes), true),
+        _ => (sha256_hex(&expected_after_bytes), false),
+    };
+
+    Ok(ManagedFileState {
+        file_id: file.file_id.to_string(),
+        target_path: file.target_path.clone(),
+        operation: managed_operation(file),
+        existed_before: false,
+        backup_rel_path: None,
+        sha256_before: None,
+        sha256_after: Some(sha256_after),
+        backup_written: true,
+        patch_applied,
+    })
+}
+
+fn write_saved_games_backup(
+    backups_dir: &Path,
+    index: usize,
+    file: &PlannedPatchFile,
+    bytes: &[u8],
+) -> Result<(PathBuf, String), BackupStoreError> {
+    let rel_path = backup_rel_path(index, file.file_id);
+    validate_backup_rel_path(&rel_path)?;
+    let backup_path = backups_dir.join(&rel_path);
+    write_backup_file(&backup_path, bytes)?;
+    Ok((rel_path, sha256_hex(bytes)))
 }
 
 pub(crate) fn expected_patched_bytes(

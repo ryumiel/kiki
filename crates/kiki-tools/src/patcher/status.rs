@@ -182,70 +182,73 @@ fn inspect_file(planned: &PlannedPatchFile) -> PatchFileDiagnostic {
 
     match planned.operation {
         LuaFileType::Append => {
-            if has_append_signature {
-                PatchFileDiagnostic {
-                    file_id: planned.file_id.to_string(),
-                    scope: planned.scope,
-                    is_internal: false,
-                    target_path: planned.target_path.clone(),
-                    state: PatchFileState::Patched,
-                    detail: if expected_patched.is_some() {
-                        "target contains the expected append signature; unmanaged append-mode status uses signature-based classification"
-                            .to_string()
-                    } else {
-                        "target contains the expected append signature".to_string()
-                    },
-                }
-            } else {
-                PatchFileDiagnostic {
-                    file_id: planned.file_id.to_string(),
-                    scope: planned.scope,
-                    is_internal: false,
-                    target_path: planned.target_path.clone(),
-                    state: PatchFileState::Vanilla,
-                    detail: "target does not contain the expected append signature".to_string(),
-                }
-            }
+            inspect_unmanaged_append_file(planned, has_append_signature, expected_patched.is_some())
         }
-        LuaFileType::Replace => match expected_patched {
-            Some(expected) if target_content == expected => PatchFileDiagnostic {
-                file_id: planned.file_id.to_string(),
-                scope: planned.scope,
-                is_internal: false,
-                target_path: planned.target_path.clone(),
-                state: PatchFileState::Patched,
-                detail: "target matches expected replace output".to_string(),
+        LuaFileType::Replace => inspect_unmanaged_replace_file(
+            planned,
+            &target_content,
+            expected_patched,
+            has_append_signature,
+        ),
+    }
+}
+
+fn inspect_unmanaged_append_file(
+    planned: &PlannedPatchFile,
+    has_append_signature: bool,
+    has_expected_output: bool,
+) -> PatchFileDiagnostic {
+    if has_append_signature {
+        return diagnostic(
+            planned,
+            PatchFileState::Patched,
+            if has_expected_output {
+                "target contains the expected append signature; unmanaged append-mode status uses signature-based classification"
+            } else {
+                "target contains the expected append signature"
             },
-            Some(_) if has_append_signature => PatchFileDiagnostic {
-                file_id: planned.file_id.to_string(),
-                scope: planned.scope,
-                is_internal: false,
-                target_path: planned.target_path.clone(),
-                state: PatchFileState::Drifted,
-                detail: "target contains patch signature but differs from expected replace output"
-                    .to_string(),
-            },
-            Some(_) => PatchFileDiagnostic {
-                file_id: planned.file_id.to_string(),
-                scope: planned.scope,
-                is_internal: false,
-                target_path: planned.target_path.clone(),
-                state: PatchFileState::Vanilla,
-                detail: "target does not match expected replace output".to_string(),
-            },
-            None => PatchFileDiagnostic {
-                file_id: planned.file_id.to_string(),
-                scope: planned.scope,
-                is_internal: false,
-                target_path: planned.target_path.clone(),
-                state: if has_append_signature {
-                    PatchFileState::Drifted
-                } else {
-                    PatchFileState::Error
-                },
-                detail: "could not build expected replace output from patch sources".to_string(),
-            },
-        },
+        );
+    }
+
+    diagnostic(
+        planned,
+        PatchFileState::Vanilla,
+        "target does not contain the expected append signature",
+    )
+}
+
+fn inspect_unmanaged_replace_file(
+    planned: &PlannedPatchFile,
+    target_content: &str,
+    expected_patched: Option<String>,
+    has_append_signature: bool,
+) -> PatchFileDiagnostic {
+    match expected_patched {
+        Some(expected) if target_content == expected => diagnostic(
+            planned,
+            PatchFileState::Patched,
+            "target matches expected replace output",
+        ),
+        Some(_) if has_append_signature => diagnostic(
+            planned,
+            PatchFileState::Drifted,
+            "target contains patch signature but differs from expected replace output",
+        ),
+        Some(_) => diagnostic(
+            planned,
+            PatchFileState::Vanilla,
+            "target does not match expected replace output",
+        ),
+        None if has_append_signature => diagnostic(
+            planned,
+            PatchFileState::Drifted,
+            "could not build expected replace output from patch sources",
+        ),
+        None => diagnostic(
+            planned,
+            PatchFileState::Error,
+            "could not build expected replace output from patch sources",
+        ),
     }
 }
 
@@ -276,6 +279,15 @@ fn inspect_managed_file(
         return inspect_managed_saved_games_file(planned, entry);
     }
 
+    inspect_managed_root_file(plan, planned, state, entry)
+}
+
+fn inspect_managed_root_file(
+    plan: &PatchPlan,
+    planned: &PlannedPatchFile,
+    state: &InstallState,
+    entry: &ManagedFileState,
+) -> PatchFileDiagnostic {
     let current_bytes = fs::read(&planned.target_path).ok();
     let current_hash = current_bytes.as_deref().map(sha256_hex);
     let before_hash = entry.sha256_before.clone();
@@ -341,130 +353,124 @@ fn inspect_managed_saved_games_file(
     let current_bytes = fs::read(&planned.target_path).ok();
 
     match planned.operation {
-        LuaFileType::Append => {
-            let Some(bytes) = current_bytes.as_deref() else {
-                return PatchFileDiagnostic {
-                    file_id: planned.file_id.to_string(),
-                    scope: planned.scope,
-                    is_internal: false,
-                    target_path: planned.target_path.clone(),
-                    state: PatchFileState::Missing,
-                    detail: "managed Saved Games append block is absent".to_string(),
-                };
-            };
-
-            match count_append_signature_occurrences(planned, bytes) {
-                Ok(occurrences) if occurrences > 1 => {
-                    return PatchFileDiagnostic {
-                        file_id: planned.file_id.to_string(),
-                        scope: planned.scope,
-                        is_internal: false,
-                        target_path: planned.target_path.clone(),
-                        state: PatchFileState::Drifted,
-                        detail: format!(
-                            "Saved Games append block appears {occurrences} times and cannot be managed safely"
-                        ),
-                    };
-                }
-                Err(error) => {
-                    return PatchFileDiagnostic {
-                        file_id: planned.file_id.to_string(),
-                        scope: planned.scope,
-                        is_internal: false,
-                        target_path: planned.target_path.clone(),
-                        state: PatchFileState::Error,
-                        detail: format!("failed to inspect Saved Games append block: {error}"),
-                    };
-                }
-                _ => {}
-            }
-
-            match has_append_signature_bytes(planned, bytes) {
-                Ok(true) => PatchFileDiagnostic {
-                    file_id: planned.file_id.to_string(),
-                    scope: planned.scope,
-                    is_internal: false,
-                    target_path: planned.target_path.clone(),
-                    state: PatchFileState::Patched,
-                    detail: "Saved Games append block is present".to_string(),
-                },
-                Ok(false) => {
-                    if matches!(has_append_partial_markers(planned, bytes), Ok(true)) {
-                        PatchFileDiagnostic {
-                            file_id: planned.file_id.to_string(),
-                            scope: planned.scope,
-                            is_internal: false,
-                            target_path: planned.target_path.clone(),
-                            state: PatchFileState::Drifted,
-                            detail:
-                                "Saved Games append block is partially present or malformed; one or more marker lines were found without the full managed block"
-                                    .to_string(),
-                        }
-                    } else {
-                        PatchFileDiagnostic {
-                            file_id: planned.file_id.to_string(),
-                            scope: planned.scope,
-                            is_internal: false,
-                            target_path: planned.target_path.clone(),
-                            state: PatchFileState::Vanilla,
-                            detail: "managed Saved Games append block is absent".to_string(),
-                        }
-                    }
-                }
-                Err(error) => PatchFileDiagnostic {
-                    file_id: planned.file_id.to_string(),
-                    scope: planned.scope,
-                    is_internal: false,
-                    target_path: planned.target_path.clone(),
-                    state: PatchFileState::Error,
-                    detail: format!("failed to inspect Saved Games append block: {error}"),
-                },
-            }
-        }
+        LuaFileType::Append => inspect_managed_saved_games_append_file(planned, current_bytes),
         LuaFileType::Replace => {
-            let Some(bytes) = current_bytes.as_deref() else {
-                return PatchFileDiagnostic {
-                    file_id: planned.file_id.to_string(),
-                    scope: planned.scope,
-                    is_internal: false,
-                    target_path: planned.target_path.clone(),
-                    state: PatchFileState::Missing,
-                    detail: "managed Saved Games replace file is absent".to_string(),
-                };
-            };
-
-            let current_hash = sha256_hex(bytes);
-            let after_hash = entry.sha256_after.clone();
-
-            match after_hash {
-                Some(after_hash) if current_hash == after_hash => PatchFileDiagnostic {
-                    file_id: planned.file_id.to_string(),
-                    scope: planned.scope,
-                    is_internal: false,
-                    target_path: planned.target_path.clone(),
-                    state: PatchFileState::Patched,
-                    detail: "Saved Games managed file matches expected content".to_string(),
-                },
-                Some(_) => PatchFileDiagnostic {
-                    file_id: planned.file_id.to_string(),
-                    scope: planned.scope,
-                    is_internal: false,
-                    target_path: planned.target_path.clone(),
-                    state: PatchFileState::Drifted,
-                    detail: "Saved Games managed file exists but differs from expected content"
-                        .to_string(),
-                },
-                None => PatchFileDiagnostic {
-                    file_id: planned.file_id.to_string(),
-                    scope: planned.scope,
-                    is_internal: false,
-                    target_path: planned.target_path.clone(),
-                    state: PatchFileState::Error,
-                    detail: "managed Saved Games replace file had no recorded expected content"
-                        .to_string(),
-                },
-            }
+            inspect_managed_saved_games_replace_file(planned, entry, current_bytes)
         }
+    }
+}
+
+fn inspect_managed_saved_games_append_file(
+    planned: &PlannedPatchFile,
+    current_bytes: Option<Vec<u8>>,
+) -> PatchFileDiagnostic {
+    let Some(bytes) = current_bytes.as_deref() else {
+        return diagnostic(
+            planned,
+            PatchFileState::Missing,
+            "managed Saved Games append block is absent",
+        );
+    };
+
+    match count_append_signature_occurrences(planned, bytes) {
+        Ok(occurrences) if occurrences > 1 => {
+            return diagnostic(
+                planned,
+                PatchFileState::Drifted,
+                &format!(
+                    "Saved Games append block appears {occurrences} times and cannot be managed safely"
+                ),
+            );
+        }
+        Err(error) => {
+            return diagnostic(
+                planned,
+                PatchFileState::Error,
+                &format!("failed to inspect Saved Games append block: {error}"),
+            );
+        }
+        _ => {}
+    }
+
+    match has_append_signature_bytes(planned, bytes) {
+        Ok(true) => diagnostic(
+            planned,
+            PatchFileState::Patched,
+            "Saved Games append block is present",
+        ),
+        Ok(false) => inspect_missing_saved_games_append_block(planned, bytes),
+        Err(error) => diagnostic(
+            planned,
+            PatchFileState::Error,
+            &format!("failed to inspect Saved Games append block: {error}"),
+        ),
+    }
+}
+
+fn inspect_managed_saved_games_replace_file(
+    planned: &PlannedPatchFile,
+    entry: &ManagedFileState,
+    current_bytes: Option<Vec<u8>>,
+) -> PatchFileDiagnostic {
+    let Some(bytes) = current_bytes.as_deref() else {
+        return diagnostic(
+            planned,
+            PatchFileState::Missing,
+            "managed Saved Games replace file is absent",
+        );
+    };
+
+    let current_hash = sha256_hex(bytes);
+    match entry.sha256_after.as_deref() {
+        Some(after_hash) if current_hash == after_hash => diagnostic(
+            planned,
+            PatchFileState::Patched,
+            "Saved Games managed file matches expected content",
+        ),
+        Some(_) => diagnostic(
+            planned,
+            PatchFileState::Drifted,
+            "Saved Games managed file exists but differs from expected content",
+        ),
+        None => diagnostic(
+            planned,
+            PatchFileState::Error,
+            "managed Saved Games replace file had no recorded expected content",
+        ),
+    }
+}
+
+fn inspect_missing_saved_games_append_block(
+    planned: &PlannedPatchFile,
+    bytes: &[u8],
+) -> PatchFileDiagnostic {
+    if matches!(has_append_partial_markers(planned, bytes), Ok(true)) {
+        return diagnostic(
+            planned,
+            PatchFileState::Drifted,
+            "Saved Games append block is partially present or malformed; one or more marker lines were found without the full managed block",
+        );
+    }
+
+    diagnostic(
+        planned,
+        PatchFileState::Vanilla,
+        "managed Saved Games append block is absent",
+    )
+}
+
+fn diagnostic(
+    planned: &PlannedPatchFile,
+    state: PatchFileState,
+    detail: &str,
+) -> PatchFileDiagnostic {
+    PatchFileDiagnostic {
+        file_id: planned.file_id.to_string(),
+        scope: planned.scope,
+        is_internal: false,
+        target_path: planned.target_path.clone(),
+        state,
+        detail: detail.to_string(),
     }
 }
 
