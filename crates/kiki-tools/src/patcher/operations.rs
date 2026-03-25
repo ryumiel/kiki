@@ -116,7 +116,7 @@ impl PatchOperation {
             Some(path) => path,
             None => {
                 return vec![transaction_failure(
-                    "apply",
+                    "revert",
                     plan.state_path_error
                         .as_deref()
                         .unwrap_or("patch plan did not resolve a usable state path"),
@@ -127,7 +127,7 @@ impl PatchOperation {
             Some(path) => path,
             None => {
                 return vec![transaction_failure(
-                    "apply",
+                    "revert",
                     plan.state_path_error
                         .as_deref()
                         .unwrap_or("patch plan did not resolve a usable install lock path"),
@@ -138,7 +138,7 @@ impl PatchOperation {
             Ok(lock) => lock,
             Err(error) => {
                 return vec![transaction_failure(
-                    "apply",
+                    "revert",
                     &format!("failed to acquire install-scoped lock: {error}"),
                 )];
             }

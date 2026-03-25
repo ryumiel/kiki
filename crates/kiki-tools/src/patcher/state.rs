@@ -60,7 +60,6 @@ impl DcsPatcherPaths {
 
 pub struct InstallLockGuard {
     file: Option<File>,
-    path: PathBuf,
 }
 
 impl Drop for InstallLockGuard {
@@ -69,7 +68,6 @@ impl Drop for InstallLockGuard {
             let _ = file.unlock();
             drop(file);
         }
-        let _ = fs::remove_file(&self.path);
     }
 }
 
@@ -218,10 +216,7 @@ pub fn acquire_install_lock(path: &Path) -> io::Result<InstallLockGuard> {
         .open(path)?;
     file.lock_exclusive()?;
 
-    Ok(InstallLockGuard {
-        file: Some(file),
-        path: path.to_path_buf(),
-    })
+    Ok(InstallLockGuard { file: Some(file) })
 }
 
 pub fn write_install_state_atomic(
@@ -552,6 +547,7 @@ mod tests {
         assert!(second.try_lock_exclusive().is_err());
 
         drop(guard);
+        assert!(lock_path.exists());
         second.unlock().ok();
     }
 }

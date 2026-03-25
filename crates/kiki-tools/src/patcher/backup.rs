@@ -17,6 +17,8 @@ const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
 pub enum BackupStoreError {
     #[error("patch plan does not have a usable backups directory: {reason}")]
     MissingBackupsDir { reason: String },
+    #[error("invalid backup metadata for {path:?}: {reason}")]
+    InvalidBackupMetadata { path: PathBuf, reason: String },
     #[error("invalid backup path {path:?}: {reason}")]
     InvalidBackupPath { path: PathBuf, reason: String },
     #[error("{action} at {path:?}")]
@@ -34,6 +36,13 @@ impl BackupStoreError {
             action,
             path: path.to_path_buf(),
             source,
+        }
+    }
+
+    fn invalid_metadata(path: &Path, reason: impl Into<String>) -> Self {
+        Self::InvalidBackupMetadata {
+            path: path.to_path_buf(),
+            reason: reason.into(),
         }
     }
 }
@@ -101,12 +110,13 @@ fn validate_existing_entry_backup(
             (rel_path, expected_before_hash, expected_after_hash)
         }
         _ => {
-            return Err(BackupStoreError::MissingBackupsDir {
-                reason: format!(
+            return Err(BackupStoreError::invalid_metadata(
+                &entry.target_path,
+                format!(
                     "entry '{}' was marked as existing before patch but backup metadata was incomplete",
                     entry.file_id
                 ),
-            });
+            ));
         }
     };
 
@@ -141,12 +151,13 @@ fn validate_new_entry_backup(
         (None, None, Some(expected_after_hash)) => {
             validate_expected_after_hash(planned, None, expected_after_hash, &entry.target_path)
         }
-        _ => Err(BackupStoreError::MissingBackupsDir {
-            reason: format!(
+        _ => Err(BackupStoreError::invalid_metadata(
+            &entry.target_path,
+            format!(
                 "entry '{}' was marked as newly created but recorded backup metadata was inconsistent",
                 entry.file_id
             ),
-        }),
+        )),
     }
 }
 
