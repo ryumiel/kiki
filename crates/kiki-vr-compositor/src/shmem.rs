@@ -850,6 +850,92 @@ mod tests {
     }
 
     #[test]
+    fn shmem_epoch_republish_same_frame_ref_refreshes_snapshot() {
+        let name = unique_name();
+        let producer = ShmProducer::new(&name).expect("producer create");
+        let mut consumer = ShmConsumer::open_preview(&name).expect("consumer open");
+
+        producer.write_atlas(&sample_pixels(8, 8, 7), &sample_header(8, 8));
+        producer.write_layout(&sample_layout(1, 101));
+
+        let first_frame = consumer
+            .acquire_latest_frame()
+            .expect("first frame available");
+        let first_snapshot = first_frame.snapshot().expect("first snapshot validates");
+        let first_frame_ref = first_frame.frame_ref();
+        let first_session_id = first_frame.frame_session_id();
+        assert_eq!(first_frame.frame_sequence(), 1);
+        assert_eq!(first_snapshot.layout.widgets[0].source, 101);
+        drop(first_frame);
+
+        let remapped_producer = ShmProducer::new(&name).expect("remapped producer create");
+        assert!(remapped_producer.producer_session_id() > first_session_id);
+        assert!(consumer.acquire_latest_frame().is_none());
+
+        remapped_producer.write_atlas(&sample_pixels(8, 8, 9), &sample_header(8, 8));
+        remapped_producer.write_layout(&sample_layout(1, 202));
+
+        let second_frame = consumer
+            .acquire_latest_frame()
+            .expect("second frame available");
+        let second_snapshot = second_frame.snapshot().expect("second snapshot validates");
+        assert_eq!(second_frame.frame_sequence(), 1);
+        assert_eq!(second_frame.frame_ref(), first_frame_ref);
+        assert!(second_frame.frame_session_id() > first_session_id);
+        assert_eq!(second_snapshot.layout.widgets[0].source, 202);
+        assert_eq!(second_snapshot.pixels[0], 9);
+    }
+
+    #[test]
+    fn shmem_dual_role_reservations_still_allow_progress() {
+        let name = unique_name();
+        let producer = ShmProducer::new(&name).expect("producer create");
+        let mut preview = ShmConsumer::open_preview(&name).expect("preview consumer open");
+        let mut openxr = ShmConsumer::open_openxr(&name).expect("openxr consumer open");
+
+        producer.write_atlas(&sample_pixels(16, 16, 3), &sample_header(16, 16));
+        producer.write_layout(&sample_layout(1, 11));
+        let preview_frame = preview
+            .acquire_latest_frame()
+            .expect("preview frame available");
+        let preview_snapshot = preview_frame
+            .snapshot()
+            .expect("preview snapshot validates");
+        let held_preview_ref = preview_frame.frame_ref();
+        let held_preview_slot = preview_frame.slot_index();
+        assert_eq!(preview_snapshot.layout.widgets[0].source, 11);
+
+        producer.write_layout(&sample_layout(1, 22));
+        let openxr_frame = openxr
+            .acquire_latest_frame()
+            .expect("openxr frame available");
+        let openxr_snapshot = openxr_frame.snapshot().expect("openxr snapshot validates");
+        let held_openxr_ref = openxr_frame.frame_ref();
+        let held_openxr_slot = openxr_frame.slot_index();
+        assert_eq!(openxr_snapshot.layout.widgets[0].source, 22);
+
+        producer.write_layout(&sample_layout(1, 44));
+        let latest_ref = producer.latest_published_ref();
+        assert_ne!(latest_ref, held_openxr_ref);
+        assert_ne!(latest_ref, held_preview_ref);
+
+        let latest_slot = frame_slot_index(latest_ref);
+        assert_ne!(latest_slot, held_openxr_slot);
+        assert_ne!(latest_slot, held_preview_slot);
+
+        drop(openxr_frame);
+        drop(preview_frame);
+
+        let latest_preview = preview
+            .acquire_latest_frame()
+            .expect("preview latest frame available");
+        let latest_snapshot = latest_preview
+            .snapshot()
+            .expect("latest snapshot validates");
+        assert_eq!(latest_snapshot.layout.widgets[0].source, 44);
+    }
+
+    #[test]
     fn shmem_drop_cleans_up_handles() {
         let name = unique_name();
 
