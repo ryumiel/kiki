@@ -18,6 +18,11 @@ Schema/header definitions are authoritative. Prose in this document is behaviora
 
 This document describes **Protocol Version 3** (active from Phase 2).
 
+An approved replacement design now exists in
+[../adr/adr-014-vr-overlay-shm-multi-reader-protocol.md](../adr/adr-014-vr-overlay-shm-multi-reader-protocol.md).
+Until that work is implemented, this document remains the source of truth for the current shipped
+Protocol v3 behavior.
+
 ### Key Changes from v2
 
 - **Version bump**: protocol version is `3`.

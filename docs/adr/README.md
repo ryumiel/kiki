@@ -15,6 +15,7 @@ Accepted architecture and design decisions live here. Use ADRs for durable choic
 | [ADR-011](adr-011-ipc-auth-token.md) | Accepted | Startup-generated auth token for all IPC endpoints with constant-time comparison and per-protocol distribution. |
 | [ADR-012](adr-012-cors-middleware.md) | Accepted | Deny-all CORS middleware as outermost HTTP layer to block browser-based confused deputy attacks. |
 | [ADR-013](adr-013-dedicated-audio-websocket.md) | Accepted | Separate audio frames to dedicated :7202 WebSocket to eliminate head-of-line blocking on the control connection. |
+| [ADR-014](adr-014-vr-overlay-shm-multi-reader-protocol.md) | Accepted | Replace the VR overlay SPSC SHM transport with a coherent multi-reader frame publication protocol for OpenXR and preview. |
 
 ## Usage Rules
 
