@@ -387,9 +387,10 @@ impl PatchOperation {
         state_file: &Path,
         indices: &[usize],
     ) -> Vec<PatchResult> {
-        let install_dir = state_file
-            .parent()
-            .expect("state files should have an install directory");
+        let install_dir = match install_dir_from_state_file(state_file) {
+            Ok(path) => path,
+            Err(message) => return vec![transaction_failure("apply", &message)],
+        };
         if install_dir.exists() {
             if state_file.exists() {
                 return match load_install_state(state_file) {
@@ -449,10 +450,10 @@ impl PatchOperation {
             )];
         }
 
-        let backups_dir = plan
-            .backups_dir
-            .as_ref()
-            .expect("state path and backups path should align");
+        let backups_dir = match plan_backups_dir(plan, "apply") {
+            Ok(path) => path,
+            Err(result) => return vec![result],
+        };
         let mut results = Vec::with_capacity(indices.len());
         for &index in indices {
             let file = &plan.files[index];
@@ -524,10 +525,10 @@ impl PatchOperation {
             return vec![transaction_failure("apply", &error)];
         }
 
-        let backups_dir = plan
-            .backups_dir
-            .as_ref()
-            .expect("state path and backups path should align");
+        let backups_dir = match plan_backups_dir(plan, "apply") {
+            Ok(path) => path,
+            Err(result) => return vec![result],
+        };
         let mut results = Vec::with_capacity(indices.len());
         for &index in indices {
             let file = &plan.files[index];
@@ -604,10 +605,10 @@ impl PatchOperation {
             }
         }
 
-        let backups_dir = plan
-            .backups_dir
-            .as_ref()
-            .expect("state path and backups path should align");
+        let backups_dir = match plan_backups_dir(plan, "revert") {
+            Ok(path) => path,
+            Err(result) => return vec![result],
+        };
         let mut results = Vec::with_capacity(indices.len());
         for &index in indices {
             let planned = &plan.files[index];
@@ -709,6 +710,23 @@ fn pending_file_indices(
 
 fn build_patch_plan(config: &PatcherConfig) -> PatchPlan {
     PatchPlan::from_config(config, resolve_patcher_paths())
+}
+
+fn install_dir_from_state_file(state_file: &Path) -> Result<&Path, String> {
+    state_file
+        .parent()
+        .ok_or_else(|| "patcher state file had no install directory".to_string())
+}
+
+fn plan_backups_dir<'a>(plan: &'a PatchPlan, operation: &str) -> Result<&'a Path, PatchResult> {
+    plan.backups_dir.as_deref().ok_or_else(|| {
+        transaction_failure(
+            operation,
+            plan.state_path_error
+                .as_deref()
+                .unwrap_or("patch plan did not resolve a usable backups path"),
+        )
+    })
 }
 
 fn dry_run_apply_results(preflight: ApplyPreflight) -> Vec<PatchResult> {

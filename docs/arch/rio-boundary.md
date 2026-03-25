@@ -19,6 +19,7 @@ Rio **MUST NOT** have any direct dependency on:
 - **DCS-BIOS**: Low-level cockpit telemetry protocol.
 - **VAICOM PRO**: Comm automation and patching logic.
 - **DCS Lua**: Game-side script integration.
+- **DCS patcher internals**: install mutation, elevation flow, backup recovery, or patch-state management from `crates/kiki-tools`.
 
 *Reasoning: simulation-specific logic is the sole responsibility of the Core. Rio should remain simulation-agnostic where possible.*
 
@@ -55,6 +56,14 @@ When the stream emits `resync_required`, Rio must reload `GET /v1/state` and reb
 In accordance with the repo's architecture dependency rules:
 - **Rule**: "The AI Orchestrator (Rio) shall not invoke simulation APIs directly."
 - **Enforcement**: Any addition of DCS-BIOS or VAICOM-related libraries to `rio/package.json` is strictly forbidden.
+
+### 5. No Patcher Dependencies
+Rio must not depend on the patcher implementation, patcher state files, or any Windows elevation helpers.
+
+- Rio may surface patch status that Core already publishes through the contract-defined surfaces.
+- Rio may not import patcher modules, call patcher binaries directly, or reconstruct patch planning logic locally.
+
+*Reasoning: patch application mutates the host installation and requires platform-specific recovery guarantees. That behavior belongs outside the orchestration layer.*
 
 ## Verification
 The integrity of these boundaries can be verified by:

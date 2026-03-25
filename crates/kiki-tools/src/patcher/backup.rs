@@ -4,10 +4,14 @@ use sha2::{Digest, Sha256};
 use std::fs;
 use std::fs::File;
 use std::io;
+use std::io::Read;
 use std::io::Write;
 use std::path::Component;
 use std::path::{Path, PathBuf};
 use thiserror::Error;
+
+#[cfg(windows)]
+const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
 
 #[derive(Debug, Error)]
 pub enum BackupStoreError {
@@ -72,7 +76,7 @@ pub fn validate_captured_backups(
             })?;
 
     for entry in entries {
-        let planned = file_from_entry(plan, entry);
+        let planned = file_from_entry(plan, entry)?;
         if entry.existed_before {
             validate_existing_entry_backup(backups_dir, planned, entry)?;
         } else {
@@ -107,9 +111,7 @@ fn validate_existing_entry_backup(
     };
 
     let backup_path = resolve_existing_backup_path(backups_dir, rel_path)?;
-    let backup_bytes = fs::read(&backup_path).map_err(|source| {
-        BackupStoreError::io("failed to read captured backup", &backup_path, source)
-    })?;
+    let backup_bytes = read_existing_backup_bytes(&backup_path)?;
 
     if sha256_hex(&backup_bytes) != *expected_before_hash {
         return Err(BackupStoreError::io(
@@ -560,6 +562,7 @@ pub(crate) fn resolve_existing_backup_path(
         )
     })?;
     let joined = backups_dir.join(rel_path);
+    ensure_no_symlink_components(backups_dir, &joined, rel_path)?;
     let canonical = fs::canonicalize(&joined).map_err(|source| {
         BackupStoreError::io("failed to canonicalize backup path", &joined, source)
     })?;
@@ -572,6 +575,58 @@ pub(crate) fn resolve_existing_backup_path(
     }
 
     Ok(canonical)
+}
+
+fn ensure_no_symlink_components(
+    backups_dir: &Path,
+    joined: &Path,
+    rel_path: &Path,
+) -> Result<(), BackupStoreError> {
+    let mut current = joined;
+    while current.starts_with(backups_dir) && current != backups_dir {
+        let metadata = fs::symlink_metadata(current).map_err(|source| {
+            BackupStoreError::io("failed to inspect backup path metadata", current, source)
+        })?;
+        if metadata.file_type().is_symlink() {
+            return Err(BackupStoreError::InvalidBackupPath {
+                path: rel_path.to_path_buf(),
+                reason: "backup path may not traverse symbolic links".to_string(),
+            });
+        }
+        let Some(parent) = current.parent() else {
+            break;
+        };
+        current = parent;
+    }
+
+    Ok(())
+}
+
+fn read_existing_backup_bytes(path: &Path) -> Result<Vec<u8>, BackupStoreError> {
+    let mut file = open_existing_backup_file(path)?;
+    let mut bytes = Vec::new();
+    file.read_to_end(&mut bytes)
+        .map_err(|source| BackupStoreError::io("failed to read captured backup", path, source))?;
+    Ok(bytes)
+}
+
+#[cfg(windows)]
+fn open_existing_backup_file(path: &Path) -> Result<File, BackupStoreError> {
+    use std::os::windows::fs::OpenOptionsExt;
+
+    std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+        .open(path)
+        .map_err(|source| BackupStoreError::io("failed to open captured backup", path, source))
+}
+
+#[cfg(not(windows))]
+fn open_existing_backup_file(path: &Path) -> Result<File, BackupStoreError> {
+    std::fs::OpenOptions::new()
+        .read(true)
+        .open(path)
+        .map_err(|source| BackupStoreError::io("failed to open captured backup", path, source))
 }
 
 fn write_backup_file(path: &Path, bytes: &[u8]) -> Result<(), BackupStoreError> {
@@ -646,11 +701,20 @@ fn persist_parent_directory(_parent: &Path) -> io::Result<()> {
     Ok(())
 }
 
-fn file_from_entry<'a>(plan: &'a PatchPlan, entry: &ManagedFileState) -> &'a PlannedPatchFile {
+fn file_from_entry<'a>(
+    plan: &'a PatchPlan,
+    entry: &ManagedFileState,
+) -> Result<&'a PlannedPatchFile, BackupStoreError> {
     plan.files
         .iter()
         .find(|file| file.file_id == entry.file_id)
-        .expect("managed state entry should map to a planned patch file")
+        .ok_or_else(|| BackupStoreError::InvalidBackupPath {
+            path: entry.target_path.clone(),
+            reason: format!(
+                "managed state entry '{}' did not map to a planned patch file",
+                entry.file_id
+            ),
+        })
 }
 
 pub(crate) fn sha256_hex(bytes: &[u8]) -> String {
@@ -689,7 +753,8 @@ mod tests {
     use serial_test::serial;
     use std::env;
     use std::fs;
-    use std::path::Path;
+    use std::io;
+    use std::path::{Path, PathBuf};
     use tempfile::TempDir;
 
     struct EnvGuard {
@@ -934,5 +999,47 @@ mod tests {
         .unwrap_err();
 
         assert!(error.to_string().contains("invalid backup path"));
+    }
+
+    #[test]
+    #[serial]
+    fn backup_validation_rejects_symlink_paths_from_state() {
+        let data_dir = TempDir::new().unwrap();
+        let _data_dir = EnvGuard::set("KIKI_DATA_DIR", data_dir.path().to_string_lossy().as_ref());
+        let dcs_root = TempDir::new().unwrap();
+        let saved_games = TempDir::new().unwrap();
+        let vaicom = TempDir::new().unwrap();
+        write_patch_sources(vaicom.path());
+
+        let config = sample_config(dcs_root.path(), saved_games.path(), vaicom.path());
+        let plan = PatchPlan::from_config(&config, crate::patcher::plan::resolve_patcher_paths());
+        let backups_dir = plan.backups_dir.as_ref().unwrap();
+        std::fs::create_dir_all(backups_dir).unwrap();
+        let real_backup = backups_dir.join("real.bak");
+        std::fs::write(&real_backup, b"backup bytes").unwrap();
+        let symlink_rel = PathBuf::from("link.bak");
+        let symlink_path = backups_dir.join(&symlink_rel);
+        if create_test_file_symlink(&real_backup, &symlink_path).is_err() {
+            let _ = std::fs::remove_file(&real_backup);
+            return;
+        }
+
+        let error = resolve_existing_backup_path(backups_dir, &symlink_rel).unwrap_err();
+        assert!(error
+            .to_string()
+            .contains("backup path may not traverse symbolic links"));
+
+        let _ = std::fs::remove_file(&symlink_path);
+        let _ = std::fs::remove_file(&real_backup);
+    }
+
+    #[cfg(unix)]
+    fn create_test_file_symlink(target: &Path, link: &Path) -> io::Result<()> {
+        std::os::unix::fs::symlink(target, link)
+    }
+
+    #[cfg(windows)]
+    fn create_test_file_symlink(target: &Path, link: &Path) -> io::Result<()> {
+        std::os::windows::fs::symlink_file(target, link)
     }
 }

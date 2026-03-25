@@ -6,10 +6,15 @@ use kiki_tools::patcher::{
 };
 use serde::{Deserialize, Serialize};
 use std::ffi::OsString;
+use std::fs::File;
+use std::io::Read;
 use std::path::Path;
 use std::path::PathBuf;
 use std::process::ExitCode;
 use std::time::{SystemTime, UNIX_EPOCH};
+
+#[cfg(windows)]
+const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
 
 #[derive(Parser, Debug)]
 #[command(name = "dcs-patcher")]
@@ -647,6 +652,9 @@ fn relaunch_elevated_and_wait(result_file: &Path) -> Result<bool, String> {
     if launched == 0 {
         return Err(std::io::Error::last_os_error().to_string());
     }
+    if info.hProcess.is_null() {
+        return Err("ShellExecuteExW returned without a process handle".to_string());
+    }
 
     // SAFETY: `info.hProcess` is a live process handle returned by
     // `ShellExecuteExW` when the call succeeds with `SEE_MASK_NOCLOSEPROCESS`.
@@ -674,8 +682,14 @@ fn create_elevated_result_path(command: Commands) -> Result<PathBuf, String> {
     let handoff_dir = root.join(format!("{}-{}", std::process::id(), timestamp));
     std::fs::create_dir_all(&handoff_dir).map_err(|error| error.to_string())?;
     let file_name = format!("{}.json", command_label(command).replace(' ', "-"));
+    let result_path = handoff_dir.join(file_name);
+    std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&result_path)
+        .map_err(|error| error.to_string())?;
 
-    Ok(handoff_dir.join(file_name))
+    Ok(result_path)
 }
 
 fn elevated_result_root() -> PathBuf {
@@ -685,18 +699,25 @@ fn elevated_result_root() -> PathBuf {
 }
 
 fn validate_elevated_result_path(path: &Path) -> Result<PathBuf, String> {
+    if !path.is_absolute() {
+        return Err("elevated result file path must be absolute".to_string());
+    }
+
     let root = elevated_result_root();
     let parent = path
         .parent()
         .ok_or_else(|| "elevated result file path had no parent directory".to_string())?;
-    let grandparent = parent
+    let canonical_root = std::fs::canonicalize(&root).map_err(|error| error.to_string())?;
+    let canonical_parent = std::fs::canonicalize(parent).map_err(|error| error.to_string())?;
+    let grandparent = canonical_parent
         .parent()
         .ok_or_else(|| "elevated result file path had no handoff root directory".to_string())?;
-    if grandparent != root {
+    if grandparent != canonical_root {
         return Err(
             "elevated result file must live under the patcher temp result directory".to_string(),
         );
     }
+    ensure_no_symlink_components(path, &root)?;
     let handoff_dir = parent
         .file_name()
         .and_then(|name| name.to_str())
@@ -721,15 +742,81 @@ fn validate_elevated_result_path(path: &Path) -> Result<PathBuf, String> {
     Ok(path.to_path_buf())
 }
 
+fn ensure_no_symlink_components(path: &Path, root: &Path) -> Result<(), String> {
+    let mut current = Some(path);
+    while let Some(candidate) = current {
+        let metadata = std::fs::symlink_metadata(candidate).map_err(|error| error.to_string())?;
+        if metadata.file_type().is_symlink() {
+            return Err(format!(
+                "elevated result path may not traverse symbolic links: {}",
+                candidate.display()
+            ));
+        }
+        if candidate == root {
+            break;
+        }
+        current = candidate.parent();
+    }
+
+    Ok(())
+}
+
+#[cfg(windows)]
+fn open_elevated_result_for_read(path: &Path) -> Result<File, String> {
+    use std::os::windows::fs::OpenOptionsExt;
+
+    std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+        .open(path)
+        .map_err(|error| error.to_string())
+}
+
+#[cfg(not(windows))]
+fn open_elevated_result_for_read(path: &Path) -> Result<File, String> {
+    std::fs::OpenOptions::new()
+        .read(true)
+        .open(path)
+        .map_err(|error| error.to_string())
+}
+
+#[cfg(windows)]
+fn open_elevated_result_for_write(path: &Path) -> Result<File, String> {
+    use std::os::windows::fs::OpenOptionsExt;
+
+    std::fs::OpenOptions::new()
+        .write(true)
+        .truncate(true)
+        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+        .open(path)
+        .map_err(|error| error.to_string())
+}
+
+#[cfg(not(windows))]
+fn open_elevated_result_for_write(path: &Path) -> Result<File, String> {
+    std::fs::OpenOptions::new()
+        .write(true)
+        .truncate(true)
+        .open(path)
+        .map_err(|error| error.to_string())
+}
+
 fn write_elevated_result(path: &Path, result: &ElevatedCommandResult) -> Result<(), String> {
     let path = validate_elevated_result_path(path)?;
     let payload = serde_json::to_vec(result).map_err(|error| error.to_string())?;
-    std::fs::write(path, payload).map_err(|error| error.to_string())
+    let mut file = open_elevated_result_for_write(&path)?;
+    use std::io::Write;
+    file.write_all(&payload)
+        .map_err(|error| error.to_string())?;
+    file.sync_all().map_err(|error| error.to_string())
 }
 
 fn read_elevated_result(path: &Path) -> Result<ElevatedCommandResult, String> {
     let path = validate_elevated_result_path(path)?;
-    let payload = std::fs::read(path).map_err(|error| error.to_string())?;
+    let mut payload = Vec::new();
+    let mut file = open_elevated_result_for_read(&path)?;
+    file.read_to_end(&mut payload)
+        .map_err(|error| error.to_string())?;
     serde_json::from_slice(&payload).map_err(|error| error.to_string())
 }
 
@@ -747,6 +834,10 @@ fn cleanup_elevated_result(path: &Path) {
 fn child_exit_code(handle: *mut std::ffi::c_void) -> Result<u32, String> {
     unsafe extern "system" {
         fn GetExitCodeProcess(handle: *mut std::ffi::c_void, exit_code: *mut u32) -> i32;
+    }
+
+    if handle.is_null() {
+        return Err("process handle was null".to_string());
     }
 
     let mut exit_code = 1u32;
@@ -939,6 +1030,11 @@ mod tests {
         std::fs::create_dir_all(&handoff_dir).expect("create result dir");
 
         let good_path = handoff_dir.join("handoff-roundtrip.json");
+        std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&good_path)
+            .expect("reserve result file");
         let bad_path = std::env::temp_dir().join("handoff-roundtrip.json");
         let result = ElevatedCommandResult {
             success: false,
@@ -956,5 +1052,45 @@ mod tests {
         assert_eq!(loaded, result);
 
         cleanup_elevated_result(&good_path);
+    }
+
+    #[test]
+    fn elevated_result_handoff_rejects_symlinked_file() {
+        let root = std::env::temp_dir()
+            .join("kiki-dcs-patcher")
+            .join("elevated-results");
+        let handoff_dir = root.join("symlink-file-test");
+        std::fs::create_dir_all(&handoff_dir).expect("create result dir");
+
+        let target_path = handoff_dir.join("real.json");
+        std::fs::write(&target_path, b"{}").expect("create target file");
+        let symlink_path = handoff_dir.join("link.json");
+        if create_test_file_symlink(&target_path, &symlink_path).is_err() {
+            let _ = std::fs::remove_file(&target_path);
+            let _ = std::fs::remove_dir(&handoff_dir);
+            return;
+        }
+
+        assert!(validate_elevated_result_path(&symlink_path).is_err());
+
+        let _ = std::fs::remove_file(&symlink_path);
+        let _ = std::fs::remove_file(&target_path);
+        let _ = std::fs::remove_dir(&handoff_dir);
+    }
+
+    #[cfg(unix)]
+    fn create_test_file_symlink(
+        target: &std::path::Path,
+        link: &std::path::Path,
+    ) -> std::io::Result<()> {
+        std::os::unix::fs::symlink(target, link)
+    }
+
+    #[cfg(windows)]
+    fn create_test_file_symlink(
+        target: &std::path::Path,
+        link: &std::path::Path,
+    ) -> std::io::Result<()> {
+        std::os::windows::fs::symlink_file(target, link)
     }
 }
