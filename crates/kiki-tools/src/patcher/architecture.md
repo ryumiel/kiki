@@ -160,13 +160,20 @@ Apply and revert are explicit transactions, not best-effort loops.
 1. Resolve install, Saved Games, and VAICOM source.
 2. Build a pure patch plan.
 3. Validate all inputs and targets.
-4. Determine whether elevation is required from the plan.
-5. If needed, self-elevate and re-enter.
-6. Acquire an install-scoped lock.
-7. Write all backups.
-8. Persist `state.json` as `preparing`.
-9. Apply writes while updating per-entry durable progress.
-10. Atomically mark the transaction `committed`.
+4. Build a write subset from the current scoped status.
+5. Determine whether elevation is required from the pending protected writes.
+6. If needed, self-elevate and re-enter.
+7. Acquire an install-scoped lock.
+8. For a fresh unmanaged install, write all backups and persist `state.json` as
+    `preparing` before modifying targets.
+9. For a managed repair, reuse the recorded rollback baseline and rewrite only
+    the `Root` files that currently match the recorded pre-patch bytes.
+10. For `Saved Games`, treat managed content as present-or-absent: already-present
+    managed content is left alone, absent managed content is applied again, and
+    partial or malformed managed content blocks automation.
+11. Apply writes while updating durable progress when a new baseline is being
+    created.
+12. Atomically mark the transaction `committed`.
 
 No target file should be modified until all required backups exist and the
 transaction state is durably recorded.
@@ -176,16 +183,22 @@ transaction state is durably recorded.
 1. Resolve install or locate install-scoped state.
 2. Load `state.json`.
 3. Verify the live install still satisfies revert safety checks.
-4. Determine whether elevation is required from the revert plan.
-5. If needed, self-elevate and re-enter.
-6. Acquire an install-scoped lock.
-7. If state is `committed`, restore exact backups or remove files that did not
-   exist before patching.
-8. If state is `preparing` and backups are complete, recover or revert using the
-   per-entry progress markers.
-9. If state is `preparing` and backups are incomplete, refuse and surface
-   manual repair guidance.
-10. Remove install-scoped state after successful full revert.
+4. Build a revert subset from the files that still match the recorded patched
+    bytes.
+5. Determine whether elevation is required from the pending protected writes.
+6. If needed, self-elevate and re-enter.
+7. Acquire an install-scoped lock.
+8. If state is `committed`, restore exact backups or remove files that did not
+    exist before patching for the pending subset only.
+9. If state is `preparing` and backups are complete, recover or revert using the
+    per-entry progress markers.
+10. For `Saved Games` append scripts, remove the managed content block while
+    preserving unrelated user content.
+11. If every file is already back at the recorded baseline, clean stale managed
+    state without touching live files.
+12. If required rollback data for a still-patched `Root` file is missing, refuse and
+    surface manual repair guidance.
+13. Remove install-scoped state after successful full revert.
 
 ## Status Semantics
 
@@ -204,6 +217,32 @@ The CLI should also return per-file diagnostics so an operator can see:
 - which backup is missing
 - which file is mid-transaction
 - whether revert is currently safe
+
+The installation-level status is backed by two scope-level summaries:
+
+- `Root`
+- `Saved Games`
+
+Those scope summaries are the planning boundary for `apply` and `revert`.
+
+Rules:
+
+- unmanaged installs still refuse blind adoption when any scope contains
+  foreign patch signatures
+- managed installs may be `Partial` without being unsafe if every unpatched file
+  still matches the correct safety model for its scope:
+  - `Root`: recorded pre-patch hash
+  - `Saved Games`: managed content absent or present without partial corruption
+- `Drifted` means at least one managed file no longer matches either recorded
+  safety rule for its scope and therefore blocks managed repair or revert
+- self-elevation decisions are derived from the pending write subset, so a
+  Saved Games-only repair or revert can remain non-elevated even when the full
+  patch set includes Root files
+
+`Saved Games` intentionally does not have the same notion of a repair point as
+the DCS installation root. It is user-owned script space. The patcher therefore
+treats Saved Games as apply/remove managed content rather than as a product
+baseline that should be restored byte-for-byte during repair.
 
 `adopt` is intentionally not part of this design. If Kiki finds a foreign or
 previously unmanaged patched installation, the safe default is to refuse

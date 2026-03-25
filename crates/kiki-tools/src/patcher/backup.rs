@@ -1,4 +1,4 @@
-use super::plan::{PatchPlan, PlannedPatchFile};
+use super::plan::{PatchPlan, PatchScope, PlannedPatchFile};
 use super::state::{ManagedFileOperation, ManagedFileState};
 use sha2::{Digest, Sha256};
 use std::fs;
@@ -72,6 +72,7 @@ pub fn validate_captured_backups(
             })?;
 
     for entry in entries {
+        let planned = file_from_entry(plan, entry);
         match (
             entry.existed_before,
             &entry.backup_rel_path,
@@ -91,14 +92,47 @@ pub fn validate_captured_backups(
                     ));
                 }
 
-                let expected_after_bytes =
-                    expected_patched_bytes(file_from_entry(plan, entry), Some(&backup_bytes))?;
-                if sha256_hex(&expected_after_bytes) != *expected_after_hash {
-                    return Err(BackupStoreError::io(
-                        "expected patched output hash did not match recorded sha256_after",
-                        &entry.target_path,
-                        io::Error::new(io::ErrorKind::InvalidData, "after hash mismatch"),
-                    ));
+                if planned.scope == PatchScope::SavedGames
+                    && planned.operation == super::lua_files::LuaFileType::Append
+                    && entry.patch_applied
+                {
+                    let current_bytes = fs::read(&entry.target_path).map_err(|source| {
+                        BackupStoreError::io(
+                            "failed to read adopted Saved Games append target",
+                            &entry.target_path,
+                            source,
+                        )
+                    })?;
+                    if sha256_hex(&current_bytes) != *expected_after_hash {
+                        return Err(BackupStoreError::io(
+                            "recorded Saved Games append hash did not match the current target",
+                            &entry.target_path,
+                            io::Error::new(io::ErrorKind::InvalidData, "after hash mismatch"),
+                        ));
+                    }
+
+                    let append_occurrences =
+                        count_append_signature_occurrences(planned, &current_bytes)?;
+                    if append_occurrences != 1 {
+                        return Err(BackupStoreError::io(
+                            "adopted Saved Games append target did not contain exactly one managed block",
+                            &entry.target_path,
+                            io::Error::new(
+                                io::ErrorKind::InvalidData,
+                                "invalid append occurrence count",
+                            ),
+                        ));
+                    }
+                } else {
+                    let expected_after_bytes =
+                        expected_patched_bytes(planned, Some(&backup_bytes))?;
+                    if sha256_hex(&expected_after_bytes) != *expected_after_hash {
+                        return Err(BackupStoreError::io(
+                            "expected patched output hash did not match recorded sha256_after",
+                            &entry.target_path,
+                            io::Error::new(io::ErrorKind::InvalidData, "after hash mismatch"),
+                        ));
+                    }
                 }
             }
             (true, _, _, _) => {
@@ -139,6 +173,10 @@ fn capture_file_backup(
     index: usize,
     file: &PlannedPatchFile,
 ) -> Result<ManagedFileState, BackupStoreError> {
+    if file.scope == super::plan::PatchScope::SavedGames {
+        return capture_saved_games_file_state(backups_dir, index, file);
+    }
+
     let target_bytes = fs::read(&file.target_path).ok();
     let expected_after_bytes = expected_patched_bytes(file, target_bytes.as_deref())?;
 
@@ -164,6 +202,111 @@ fn capture_file_backup(
         backup_written: true,
         patch_applied: false,
     })
+}
+
+fn capture_saved_games_file_state(
+    backups_dir: &Path,
+    index: usize,
+    file: &PlannedPatchFile,
+) -> Result<ManagedFileState, BackupStoreError> {
+    let target_bytes = fs::read(&file.target_path).ok();
+
+    match file.operation {
+        super::lua_files::LuaFileType::Append => {
+            if let Some(bytes) = target_bytes.as_deref() {
+                let append_occurrences = count_append_signature_occurrences(file, bytes)?;
+                if append_occurrences > 1 {
+                    return Err(saved_games_append_error(
+                        file,
+                        "managed Saved Games append block appeared multiple times in the current file",
+                    ));
+                }
+
+                if append_occurrences == 1 {
+                    let stripped = strip_append_signature_bytes(file, bytes)?.ok_or_else(|| {
+                        BackupStoreError::io(
+                            "failed to derive saved-games append removal baseline",
+                            &file.target_path,
+                            io::Error::new(
+                                io::ErrorKind::InvalidData,
+                                "append signature could not be removed from current file",
+                            ),
+                        )
+                    })?;
+                    let rel_path = backup_rel_path(index, file.file_id);
+                    validate_backup_rel_path(&rel_path)?;
+                    let backup_path = backups_dir.join(&rel_path);
+                    write_backup_file(&backup_path, &stripped)?;
+
+                    return Ok(ManagedFileState {
+                        file_id: file.file_id.to_string(),
+                        target_path: file.target_path.clone(),
+                        operation: managed_operation(file),
+                        existed_before: true,
+                        backup_rel_path: Some(rel_path),
+                        sha256_before: Some(sha256_hex(&stripped)),
+                        sha256_after: Some(sha256_hex(bytes)),
+                        backup_written: true,
+                        patch_applied: true,
+                    });
+                }
+            }
+
+            let expected_after_bytes = expected_patched_bytes(file, target_bytes.as_deref())?;
+            let (existed_before, backup_rel_path, sha256_before) = match target_bytes {
+                Some(ref bytes) => {
+                    let rel_path = backup_rel_path(index, file.file_id);
+                    validate_backup_rel_path(&rel_path)?;
+                    let backup_path = backups_dir.join(&rel_path);
+                    write_backup_file(&backup_path, bytes)?;
+                    (true, Some(rel_path), Some(sha256_hex(bytes)))
+                }
+                None => (false, None, None),
+            };
+
+            Ok(ManagedFileState {
+                file_id: file.file_id.to_string(),
+                target_path: file.target_path.clone(),
+                operation: managed_operation(file),
+                existed_before,
+                backup_rel_path,
+                sha256_before,
+                sha256_after: Some(sha256_hex(&expected_after_bytes)),
+                backup_written: true,
+                patch_applied: false,
+            })
+        }
+        super::lua_files::LuaFileType::Replace => {
+            let expected_after_bytes = expected_patched_bytes(file, None)?;
+            if let Some(bytes) = target_bytes.as_deref() {
+                if bytes == expected_after_bytes.as_slice() {
+                    return Ok(ManagedFileState {
+                        file_id: file.file_id.to_string(),
+                        target_path: file.target_path.clone(),
+                        operation: managed_operation(file),
+                        existed_before: false,
+                        backup_rel_path: None,
+                        sha256_before: None,
+                        sha256_after: Some(sha256_hex(bytes)),
+                        backup_written: true,
+                        patch_applied: true,
+                    });
+                }
+            }
+
+            Ok(ManagedFileState {
+                file_id: file.file_id.to_string(),
+                target_path: file.target_path.clone(),
+                operation: managed_operation(file),
+                existed_before: false,
+                backup_rel_path: None,
+                sha256_before: None,
+                sha256_after: Some(sha256_hex(&expected_after_bytes)),
+                backup_written: true,
+                patch_applied: false,
+            })
+        }
+    }
 }
 
 pub(crate) fn expected_patched_bytes(
@@ -216,6 +359,130 @@ pub(crate) fn expected_patched_bytes(
             Ok(out)
         }
     }
+}
+
+pub(crate) fn read_append_signature_bytes(
+    file: &PlannedPatchFile,
+) -> Result<Vec<u8>, BackupStoreError> {
+    fs::read(&file.append_source_path).map_err(|source| {
+        BackupStoreError::io(
+            "failed to read append patch source",
+            &file.append_source_path,
+            source,
+        )
+    })
+}
+
+pub(crate) fn has_append_signature_bytes(
+    file: &PlannedPatchFile,
+    target: &[u8],
+) -> Result<bool, BackupStoreError> {
+    Ok(count_append_signature_occurrences(file, target)? > 0)
+}
+
+pub(crate) fn count_append_signature_occurrences(
+    file: &PlannedPatchFile,
+    target: &[u8],
+) -> Result<usize, BackupStoreError> {
+    let append = read_append_signature_bytes(file)?;
+    if append.is_empty() {
+        return Ok(0);
+    }
+
+    Ok(count_bytes(target, &append))
+}
+
+pub(crate) fn has_append_partial_markers(
+    file: &PlannedPatchFile,
+    target: &[u8],
+) -> Result<bool, BackupStoreError> {
+    let append = read_append_signature_bytes(file)?;
+    let append_text = String::from_utf8_lossy(&append);
+    let target_text = String::from_utf8_lossy(target);
+    let mut non_empty_lines = append_text
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty());
+    let first = non_empty_lines.next();
+    let last = append_text
+        .lines()
+        .map(str::trim)
+        .rfind(|line| !line.is_empty())
+        .map(str::trim);
+
+    Ok(match (first, last) {
+        (Some(first), Some(last)) => {
+            (target_text.contains(first) || target_text.contains(last))
+                && !target_text.contains(append_text.as_ref())
+        }
+        _ => false,
+    })
+}
+
+pub(crate) fn strip_append_signature_bytes(
+    file: &PlannedPatchFile,
+    target: &[u8],
+) -> Result<Option<Vec<u8>>, BackupStoreError> {
+    let append = read_append_signature_bytes(file)?;
+    if append.is_empty() {
+        return Ok(None);
+    }
+
+    if count_bytes(target, &append) > 1 {
+        return Err(saved_games_append_error(
+            file,
+            "managed Saved Games append block appeared multiple times in the current file",
+        ));
+    }
+
+    if let Some(index) = find_bytes(target, &append) {
+        let mut stripped = Vec::with_capacity(target.len().saturating_sub(append.len() + 1));
+        let remove_start = if index > 0 && target[index - 1] == b'\n' {
+            if index > 1 && target[index - 2] == b'\r' {
+                index - 2
+            } else {
+                index - 1
+            }
+        } else {
+            index
+        };
+        stripped.extend_from_slice(&target[..remove_start]);
+        stripped.extend_from_slice(&target[index + append.len()..]);
+        while stripped.last() == Some(&b'\n') {
+            stripped.pop();
+        }
+        return Ok(Some(stripped));
+    }
+
+    Ok(None)
+}
+
+fn saved_games_append_error(file: &PlannedPatchFile, message: &'static str) -> BackupStoreError {
+    BackupStoreError::io(
+        message,
+        &file.target_path,
+        io::Error::new(io::ErrorKind::InvalidData, message),
+    )
+}
+
+fn find_bytes(haystack: &[u8], needle: &[u8]) -> Option<usize> {
+    if needle.is_empty() || haystack.len() < needle.len() {
+        return None;
+    }
+    haystack
+        .windows(needle.len())
+        .position(|window| window == needle)
+}
+
+fn count_bytes(haystack: &[u8], needle: &[u8]) -> usize {
+    if needle.is_empty() || haystack.len() < needle.len() {
+        return 0;
+    }
+
+    haystack
+        .windows(needle.len())
+        .filter(|window| *window == needle)
+        .count()
 }
 
 pub(crate) fn resolve_existing_backup_path(
@@ -551,6 +818,39 @@ mod tests {
         assert!(error
             .to_string()
             .contains("expected patched output hash did not match recorded sha256_after"));
+    }
+
+    #[test]
+    #[serial]
+    fn backup_validation_accepts_adopted_saved_games_append_with_surrounding_user_content() {
+        let data_dir = TempDir::new().unwrap();
+        let _data_dir = EnvGuard::set("KIKI_DATA_DIR", data_dir.path().to_string_lossy().as_ref());
+        let dcs_root = TempDir::new().unwrap();
+        let saved_games = TempDir::new().unwrap();
+        let vaicom = TempDir::new().unwrap();
+        write_patch_sources(vaicom.path());
+
+        let config = sample_config(dcs_root.path(), saved_games.path(), vaicom.path());
+        let plan = PatchPlan::from_config(&config);
+        let export = plan
+            .files
+            .iter()
+            .find(|file| file.file_id == "Export")
+            .unwrap();
+
+        write_target(
+            &export.target_path,
+            "user-before\n-- patch export\nuser-after",
+        );
+
+        let entries = capture_plan_backups(&plan).unwrap();
+        let export_entry = entries
+            .iter()
+            .find(|entry| entry.file_id == "Export")
+            .unwrap();
+
+        assert!(export_entry.patch_applied);
+        validate_captured_backups(&plan, &entries).unwrap();
     }
 
     #[test]

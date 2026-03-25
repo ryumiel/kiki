@@ -5,9 +5,16 @@ use kiki_core::paths::AppPaths;
 use std::io;
 use std::path::PathBuf;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PatchScope {
+    Root,
+    SavedGames,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PlannedPatchFile {
     pub file_id: &'static str,
+    pub scope: PatchScope,
     pub target_path: PathBuf,
     pub orig_source_path: PathBuf,
     pub append_source_path: PathBuf,
@@ -36,6 +43,11 @@ impl PatchPlan {
             .iter()
             .map(|lua_file| PlannedPatchFile {
                 file_id: lua_file.name,
+                scope: if lua_file.is_root {
+                    PatchScope::Root
+                } else {
+                    PatchScope::SavedGames
+                },
                 target_path: lua_file.target_path(&config.dcs.root, &config.dcs.saved_games),
                 orig_source_path: lua_file.orig_source_path(&vaicom_files),
                 append_source_path: lua_file.append_source_path(&vaicom_files),
@@ -72,6 +84,18 @@ impl PatchPlan {
             files,
         }
     }
+
+    pub fn file(&self, file_id: &str) -> Option<&PlannedPatchFile> {
+        self.files.iter().find(|file| file.file_id == file_id)
+    }
+
+    pub fn requires_elevation_for_indices(&self, indices: &[usize]) -> bool {
+        indices
+            .iter()
+            .copied()
+            .filter_map(|index| self.files.get(index))
+            .any(|file| file.writes_protected_path)
+    }
 }
 
 pub fn branch_key(version: DcsVersion) -> &'static str {
@@ -89,7 +113,7 @@ fn patcher_state_paths() -> io::Result<DcsPatcherPaths> {
 
 #[cfg(test)]
 mod tests {
-    use super::{branch_key, PatchPlan};
+    use super::{branch_key, PatchPlan, PatchScope};
     use crate::patcher::{DcsInstallation, DcsVersion, PatcherConfig};
     use serial_test::serial;
     use std::env;
@@ -149,6 +173,11 @@ mod tests {
         assert!(plan.requires_elevation);
         assert_eq!(plan.files.len(), 7);
         assert!(plan.files.iter().any(|file| file.writes_protected_path));
+        assert!(plan.files.iter().any(|file| file.scope == PatchScope::Root));
+        assert!(plan
+            .files
+            .iter()
+            .any(|file| file.scope == PatchScope::SavedGames));
         assert!(plan.state_file.is_some());
         assert!(plan.backups_dir.is_some());
         assert!(plan.lock_file.is_some());

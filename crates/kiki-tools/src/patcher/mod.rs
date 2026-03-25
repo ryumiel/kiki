@@ -25,11 +25,16 @@ pub use detection::{
     detect_dcs_installation, detect_vaicom_source, vaicom_source_search_candidates,
 };
 pub use lua_files::{LuaFile, LuaFileType, CORE_LUA_FILES};
-pub use operations::{is_dcs_running, PatchOperation, PatchResult};
-pub use plan::{branch_key, PatchPlan, PlannedPatchFile};
+pub use operations::{
+    is_dcs_running, ApplyMode, ApplyPreflight, PatchOperation, PatchResult, PendingFileAction,
+    PendingWritePlan, RevertPreflight,
+};
+pub use plan::{branch_key, PatchPlan, PatchScope, PlannedPatchFile};
 pub use state::{
     install_id, load_install_state, write_install_state_atomic, DcsPatcherPaths, InstallState,
     ManagedFileOperation, ManagedFileState, StateStoreError, TransactionState,
     PATCHER_STATE_SCHEMA_VERSION,
 };
-pub use status::{PatchFileDiagnostic, PatchFileState, PatchStatus, PatchStatusReport};
+pub use status::{
+    PatchFileDiagnostic, PatchFileState, PatchScopeReport, PatchStatus, PatchStatusReport,
+};

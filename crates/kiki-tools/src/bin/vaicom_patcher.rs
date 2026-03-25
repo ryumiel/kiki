@@ -1,12 +1,15 @@
 use clap::{ArgAction, Parser, Subcommand};
 use kiki_tools::patcher::{
     detect_dcs_installation, detect_vaicom_source, is_dcs_running, vaicom_source_search_candidates,
-    PatchFileDiagnostic, PatchFileState, PatchOperation, PatchPlan, PatchResult, PatchStatus,
-    PatchStatusReport, PatcherConfig,
+    ApplyPreflight, PatchFileDiagnostic, PatchFileState, PatchOperation, PatchResult, PatchStatus,
+    PatchStatusReport, PatcherConfig, PendingWritePlan, RevertPreflight,
 };
+use serde::{Deserialize, Serialize};
 use std::ffi::OsString;
+use std::path::Path;
 use std::path::PathBuf;
 use std::process::ExitCode;
+use std::time::{SystemTime, UNIX_EPOCH};
 
 #[derive(Parser, Debug)]
 #[command(name = "dcs-patcher")]
@@ -33,6 +36,9 @@ struct Cli {
 
     #[arg(long, global = true, hide = true, action = ArgAction::SetTrue)]
     elevated_child: bool,
+
+    #[arg(long, global = true, hide = true)]
+    elevated_result_file: Option<PathBuf>,
 }
 
 #[derive(Subcommand, Debug, Clone, Copy, PartialEq, Eq)]
@@ -42,14 +48,14 @@ enum Commands {
     Revert,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 struct ElevatedFileResult {
     file_name: String,
     success: bool,
     message: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 struct ElevatedCommandResult {
     success: bool,
     message: String,
@@ -115,7 +121,6 @@ fn main() -> ExitCode {
         println!("VAICOM Source: {:?}", config.vaicom_source);
     }
 
-    let plan = PatchPlan::from_config(&config);
     let op = PatchOperation::new(config);
 
     match cli.command {
@@ -125,7 +130,6 @@ fn main() -> ExitCode {
         }
         Commands::Apply => run_write_command(
             &cli,
-            &plan,
             &op,
             Commands::Apply,
             PatchOperation::apply,
@@ -134,7 +138,6 @@ fn main() -> ExitCode {
         ),
         Commands::Revert => run_write_command(
             &cli,
-            &plan,
             &op,
             Commands::Revert,
             PatchOperation::revert,
@@ -156,26 +159,31 @@ fn emit_status_result(report: &PatchStatusReport) -> ExitCode {
         }
         PatchStatus::Drifted => {
             println!("DCS patch status is DRIFTED.");
+            print_scope_summary(report);
             print_status_details(report);
             ExitCode::from(1)
         }
         PatchStatus::Partial => {
             println!("DCS patch status is PARTIAL.");
+            print_scope_summary(report);
             print_status_details(report);
             ExitCode::from(1)
         }
         PatchStatus::UnmanagedPatched => {
             println!("DCS patch status is UNMANAGED_PATCHED.");
+            print_scope_summary(report);
             print_status_details(report);
             ExitCode::from(1)
         }
         PatchStatus::Preparing => {
             println!("DCS patch status is PREPARING.");
+            print_scope_summary(report);
             print_status_details(report);
             ExitCode::from(1)
         }
         PatchStatus::Unknown => {
             println!("DCS patch status is UNKNOWN.");
+            print_scope_summary(report);
             print_status_details(report);
             ExitCode::from(1)
         }
@@ -184,7 +192,6 @@ fn emit_status_result(report: &PatchStatusReport) -> ExitCode {
 
 fn run_write_command(
     cli: &Cli,
-    plan: &PatchPlan,
     op: &PatchOperation,
     command: Commands,
     executor: fn(&PatchOperation) -> Vec<PatchResult>,
@@ -203,31 +210,59 @@ fn run_write_command(
         return ExitCode::from(1);
     }
 
-    if let Some(result) = preflight_write_command(op, command, cli.dry_run) {
-        emit_write_result(&result, success_message);
-        return exit_code(result.success);
-    }
+    let write_plan = preflight_write_command(op, command, cli.dry_run);
+    let (requires_elevation, targeted_files) = match write_plan {
+        WriteCommandPlan::Complete(result) => {
+            emit_write_result(&result, success_message);
+            return exit_code(result.success);
+        }
+        WriteCommandPlan::Proceed {
+            requires_elevation,
+            targeted_files,
+        } => (requires_elevation, targeted_files),
+    };
 
     let should_relaunch = should_relaunch_elevated(
         command,
         cli.dry_run,
-        plan.requires_elevation,
+        requires_elevation,
         cfg!(windows),
         cli.elevated_child,
         is_current_process_elevated(),
     );
 
     if should_relaunch {
+        let result_file = match create_elevated_result_path(command) {
+            Ok(path) => path,
+            Err(error) => {
+                eprintln!(
+                    "ERROR: Failed to prepare elevated result handoff: {}",
+                    error
+                );
+                return ExitCode::from(1);
+            }
+        };
         if !cli.elevated_child {
             println!("{}", banner);
         }
-        match relaunch_elevated_and_wait() {
+        match relaunch_elevated_and_wait(&result_file) {
             Ok(child_success) => {
-                let result = summarize_post_elevation(op, command, child_success, success_message);
+                let result = match read_elevated_result(&result_file) {
+                    Ok(result) => result,
+                    Err(_) => summarize_post_elevation(
+                        op,
+                        command,
+                        child_success,
+                        success_message,
+                        &targeted_files,
+                    ),
+                };
+                cleanup_elevated_result(&result_file);
                 emit_write_result(&result, success_message);
                 return exit_code(result.success);
             }
             Err(error) => {
+                cleanup_elevated_result(&result_file);
                 eprintln!("ERROR: Failed to relaunch elevated command: {}", error);
                 return ExitCode::from(1);
             }
@@ -240,6 +275,15 @@ fn run_write_command(
 
     let result = execute_write_command(op, executor, success_message);
     if cli.elevated_child {
+        if let Some(result_file) = cli.elevated_result_file.as_deref() {
+            if let Err(error) = write_elevated_result(result_file, &result) {
+                eprintln!(
+                    "ERROR: Failed to persist elevated command result: {}",
+                    error
+                );
+                return ExitCode::from(1);
+            }
+        }
         return exit_code(result.success);
     }
 
@@ -247,50 +291,74 @@ fn run_write_command(
     exit_code(result.success)
 }
 
+enum WriteCommandPlan {
+    Proceed {
+        requires_elevation: bool,
+        targeted_files: Vec<String>,
+    },
+    Complete(ElevatedCommandResult),
+}
+
 fn preflight_write_command(
     op: &PatchOperation,
     command: Commands,
     dry_run: bool,
-) -> Option<ElevatedCommandResult> {
+) -> WriteCommandPlan {
     match command {
-        Commands::Apply => preflight_apply(op.status_report(), dry_run),
-        Commands::Revert | Commands::Status => None,
+        Commands::Apply => match op.preview_apply() {
+            ApplyPreflight::Ready { pending, .. } => ready_write_plan(pending, dry_run, "patch"),
+            ApplyPreflight::Noop { message, .. } => {
+                WriteCommandPlan::Complete(simple_success_result(message))
+            }
+            ApplyPreflight::Blocked { report, message } => {
+                WriteCommandPlan::Complete(command_blocked_result(report, message))
+            }
+        },
+        Commands::Revert => match op.preview_revert() {
+            RevertPreflight::Ready {
+                pending,
+                cleanup_state_only,
+                ..
+            } => {
+                if cleanup_state_only {
+                    let message = if dry_run {
+                        "[DRY RUN] Would remove stale managed patch state without modifying live files"
+                            .to_string()
+                    } else {
+                        "managed patch state is already reconciled; reverting will only clean stale rollback metadata"
+                            .to_string()
+                    };
+                    if dry_run {
+                        WriteCommandPlan::Complete(simple_success_result(message))
+                    } else {
+                        WriteCommandPlan::Proceed {
+                            requires_elevation: false,
+                            targeted_files: Vec::new(),
+                        }
+                    }
+                } else {
+                    ready_write_plan(pending, dry_run, "revert")
+                }
+            }
+            RevertPreflight::Noop { message, .. } => {
+                WriteCommandPlan::Complete(simple_success_result(message))
+            }
+            RevertPreflight::Blocked { report, message } => {
+                WriteCommandPlan::Complete(command_blocked_result(report, message))
+            }
+        },
+        Commands::Status => WriteCommandPlan::Proceed {
+            requires_elevation: false,
+            targeted_files: Vec::new(),
+        },
     }
-}
-
-fn preflight_apply(report: PatchStatusReport, dry_run: bool) -> Option<ElevatedCommandResult> {
-    if report.status == PatchStatus::Vanilla {
-        return None;
-    }
-
-    let action = if dry_run { "Dry run" } else { "Apply" };
-    let message = match report.status {
-        PatchStatus::Patched => {
-            format!("{action} skipped: this installation is already managed and patched.")
-        }
-        PatchStatus::Partial | PatchStatus::UnmanagedPatched => format!(
-            "{action} refused: the installation contains unmanaged patch signatures. Restore a vanilla baseline or use the original patch owner to revert before running dcs-patcher apply."
-        ),
-        PatchStatus::Preparing => format!(
-            "{action} refused: an interrupted managed patch transaction is still recorded. Inspect status and recover or revert before applying again."
-        ),
-        PatchStatus::Drifted => format!(
-            "{action} refused: managed patch state exists but the live files drifted from the recorded baseline. Inspect status and recover or revert before applying again."
-        ),
-        PatchStatus::Unknown => format!(
-            "{action} refused: dcs-patcher could not determine a safe patch baseline from the current installation state."
-        ),
-        PatchStatus::Vanilla => return None,
-    };
-
-    Some(command_blocked_result(report, message))
 }
 
 fn command_blocked_result(report: PatchStatusReport, message: String) -> ElevatedCommandResult {
     let files = report
         .files
         .into_iter()
-        .filter(|file| !file.file_id.starts_with('_'))
+        .filter(|file| !file.is_internal)
         .map(|file| ElevatedFileResult {
             file_name: file.file_id,
             success: false,
@@ -305,10 +373,49 @@ fn command_blocked_result(report: PatchStatusReport, message: String) -> Elevate
     }
 }
 
+fn ready_write_plan(pending: PendingWritePlan, dry_run: bool, verb: &str) -> WriteCommandPlan {
+    if dry_run {
+        let files = pending
+            .files
+            .into_iter()
+            .map(|file| ElevatedFileResult {
+                file_name: file.file_id,
+                success: true,
+                message: format!("[DRY RUN] Would {} {:?}", verb, file.target_path),
+            })
+            .collect();
+        return WriteCommandPlan::Complete(ElevatedCommandResult {
+            success: true,
+            message: format!("Dry run completed for {} operation.", verb),
+            files,
+        });
+    }
+
+    WriteCommandPlan::Proceed {
+        requires_elevation: pending.requires_elevation,
+        targeted_files: pending.files.into_iter().map(|file| file.file_id).collect(),
+    }
+}
+
+fn simple_success_result(message: String) -> ElevatedCommandResult {
+    ElevatedCommandResult {
+        success: true,
+        message,
+        files: Vec::new(),
+    }
+}
+
 fn print_status_details(report: &kiki_tools::patcher::PatchStatusReport) {
     for file in &report.files {
         println!("  [{:?}] {} - {}", file.state, file.file_id, file.detail);
     }
+}
+
+fn print_scope_summary(report: &PatchStatusReport) {
+    println!(
+        "  Root: {:?} | Saved Games: {:?}",
+        report.root_scope.status, report.saved_games_scope.status
+    );
 }
 
 fn emit_write_result(result: &ElevatedCommandResult, success_message: &str) {
@@ -357,18 +464,35 @@ fn summarize_post_elevation(
     command: Commands,
     child_success: bool,
     success_message: &str,
+    targeted_files: &[String],
 ) -> ElevatedCommandResult {
     let report = op.status_report();
-    let files = report
+    let targeted = targeted_files
+        .iter()
+        .cloned()
+        .collect::<std::collections::BTreeSet<_>>();
+    let mut matched = std::collections::BTreeSet::new();
+    let mut files = report
         .files
         .iter()
-        .filter(|file| !file.file_id.starts_with('_'))
+        .filter(|file| targeted.is_empty() || targeted.contains(&file.file_id))
+        .filter(|file| !file.is_internal)
         .map(|file| ElevatedFileResult {
-            file_name: file.file_id.clone(),
+            file_name: {
+                matched.insert(file.file_id.clone());
+                file.file_id.clone()
+            },
             success: child_success && file_matches_command_success(file, command),
             message: file.detail.clone(),
         })
         .collect::<Vec<_>>();
+    for missing in targeted.difference(&matched) {
+        files.push(ElevatedFileResult {
+            file_name: missing.clone(),
+            success: false,
+            message: "targeted file was missing from the post-operation status report".to_string(),
+        });
+    }
     let success = child_success && files.iter().all(|file| file.success);
 
     ElevatedCommandResult {
@@ -425,20 +549,31 @@ fn should_relaunch_elevated(
     }
     matches!(command, Commands::Apply | Commands::Revert)
 }
-fn forwarded_args_for_elevation() -> Vec<OsString> {
+fn forwarded_args_for_elevation(result_file: &Path) -> Vec<OsString> {
     let mut args = Vec::new();
+    let mut skip_next_result_path = false;
     for arg in std::env::args_os().skip(1) {
+        if skip_next_result_path {
+            skip_next_result_path = false;
+            continue;
+        }
         if arg == "--elevated-child" {
+            continue;
+        }
+        if arg == "--elevated-result-file" {
+            skip_next_result_path = true;
             continue;
         }
         args.push(arg);
     }
     args.push("--elevated-child".into());
+    args.push("--elevated-result-file".into());
+    args.push(result_file.as_os_str().to_os_string());
     args
 }
 
 #[cfg(windows)]
-fn relaunch_elevated_and_wait() -> Result<bool, String> {
+fn relaunch_elevated_and_wait(result_file: &Path) -> Result<bool, String> {
     use std::ffi::OsStr;
     use std::os::windows::ffi::OsStrExt;
 
@@ -479,7 +614,7 @@ fn relaunch_elevated_and_wait() -> Result<bool, String> {
     }
 
     let exe = std::env::current_exe().map_err(|error| error.to_string())?;
-    let args = forwarded_args_for_elevation();
+    let args = forwarded_args_for_elevation(result_file);
     let parameters = quote_windows_command_line(&args);
 
     let verb = wide(OsStr::new("runas"));
@@ -526,8 +661,86 @@ fn relaunch_elevated_and_wait() -> Result<bool, String> {
 }
 
 #[cfg(not(windows))]
-fn relaunch_elevated_and_wait() -> Result<bool, String> {
+fn relaunch_elevated_and_wait(_result_file: &Path) -> Result<bool, String> {
     Err("elevated relaunch is only supported on Windows".to_string())
+}
+
+fn create_elevated_result_path(command: Commands) -> Result<PathBuf, String> {
+    let root = elevated_result_root();
+    let timestamp = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_err(|error| error.to_string())?
+        .as_nanos();
+    let handoff_dir = root.join(format!("{}-{}", std::process::id(), timestamp));
+    std::fs::create_dir_all(&handoff_dir).map_err(|error| error.to_string())?;
+    let file_name = format!("{}.json", command_label(command).replace(' ', "-"));
+
+    Ok(handoff_dir.join(file_name))
+}
+
+fn elevated_result_root() -> PathBuf {
+    std::env::temp_dir()
+        .join("kiki-dcs-patcher")
+        .join("elevated-results")
+}
+
+fn validate_elevated_result_path(path: &Path) -> Result<PathBuf, String> {
+    let root = elevated_result_root();
+    let parent = path
+        .parent()
+        .ok_or_else(|| "elevated result file path had no parent directory".to_string())?;
+    let grandparent = parent
+        .parent()
+        .ok_or_else(|| "elevated result file path had no handoff root directory".to_string())?;
+    if grandparent != root {
+        return Err(
+            "elevated result file must live under the patcher temp result directory".to_string(),
+        );
+    }
+    let handoff_dir = parent
+        .file_name()
+        .and_then(|name| name.to_str())
+        .ok_or_else(|| "elevated result file path had an invalid handoff directory".to_string())?;
+    if handoff_dir.is_empty() {
+        return Err("elevated result file path had an empty handoff directory".to_string());
+    }
+
+    match path.extension().and_then(|ext| ext.to_str()) {
+        Some("json") => {}
+        _ => return Err("elevated result file must use a .json extension".to_string()),
+    }
+
+    let file_name = path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .ok_or_else(|| "elevated result file path had an invalid file name".to_string())?;
+    if file_name.is_empty() {
+        return Err("elevated result file path had an empty file name".to_string());
+    }
+
+    Ok(path.to_path_buf())
+}
+
+fn write_elevated_result(path: &Path, result: &ElevatedCommandResult) -> Result<(), String> {
+    let path = validate_elevated_result_path(path)?;
+    let payload = serde_json::to_vec(result).map_err(|error| error.to_string())?;
+    std::fs::write(path, payload).map_err(|error| error.to_string())
+}
+
+fn read_elevated_result(path: &Path) -> Result<ElevatedCommandResult, String> {
+    let path = validate_elevated_result_path(path)?;
+    let payload = std::fs::read(path).map_err(|error| error.to_string())?;
+    serde_json::from_slice(&payload).map_err(|error| error.to_string())
+}
+
+fn cleanup_elevated_result(path: &Path) {
+    let Ok(path) = validate_elevated_result_path(path) else {
+        return;
+    };
+    let _ = std::fs::remove_file(&path);
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::remove_dir(parent);
+    }
 }
 
 #[cfg(windows)]
@@ -602,10 +815,13 @@ fn quote_windows_arg(arg: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::{
-        file_matches_command_success, preflight_apply, should_relaunch_elevated, Commands,
+        cleanup_elevated_result, command_blocked_result, file_matches_command_success,
+        read_elevated_result, should_relaunch_elevated, validate_elevated_result_path,
+        write_elevated_result, Commands, ElevatedCommandResult, ElevatedFileResult,
     };
     use kiki_tools::patcher::{
-        PatchFileDiagnostic, PatchFileState, PatchStatus, PatchStatusReport,
+        PatchFileDiagnostic, PatchFileState, PatchScope, PatchScopeReport, PatchStatus,
+        PatchStatusReport, TransactionState,
     };
 
     #[test]
@@ -656,12 +872,16 @@ mod tests {
     fn command_success_matches_expected_file_states() {
         let patched = PatchFileDiagnostic {
             file_id: "RadioCommandDialogsPanel".to_string(),
+            scope: PatchScope::Root,
+            is_internal: false,
             target_path: std::path::PathBuf::from("RadioCommandDialogsPanel.lua"),
             state: PatchFileState::Patched,
             detail: "patched".to_string(),
         };
         let vanilla = PatchFileDiagnostic {
             file_id: "RadioCommandDialogsPanel".to_string(),
+            scope: PatchScope::Root,
+            is_internal: false,
             target_path: std::path::PathBuf::from("RadioCommandDialogsPanel.lua"),
             state: PatchFileState::Vanilla,
             detail: "vanilla".to_string(),
@@ -674,11 +894,26 @@ mod tests {
     }
 
     #[test]
-    fn apply_preflight_refuses_partial_install_before_write_phase() {
+    fn command_blocked_result_formats_file_states() {
         let report = PatchStatusReport {
             status: PatchStatus::Partial,
+            transaction_state: Some(TransactionState::Committed),
+            root_scope: PatchScopeReport {
+                scope: PatchScope::Root,
+                status: PatchStatus::Vanilla,
+                requires_elevation: true,
+                files: Vec::new(),
+            },
+            saved_games_scope: PatchScopeReport {
+                scope: PatchScope::SavedGames,
+                status: PatchStatus::Partial,
+                requires_elevation: false,
+                files: Vec::new(),
+            },
             files: vec![PatchFileDiagnostic {
                 file_id: "Export".to_string(),
+                scope: PatchScope::SavedGames,
+                is_internal: false,
                 target_path: std::path::PathBuf::from("Export.lua"),
                 state: PatchFileState::Patched,
                 detail:
@@ -687,11 +922,39 @@ mod tests {
             }],
         };
 
-        let result = preflight_apply(report, false).expect("partial installs should be refused");
+        let result = command_blocked_result(report, "Apply refused".to_string());
 
         assert!(!result.success);
         assert!(result.message.contains("Apply refused"));
         assert_eq!(result.files.len(), 1);
         assert!(result.files[0].message.contains("[Patched]"));
+    }
+
+    #[test]
+    fn elevated_result_handoff_roundtrips() {
+        let root = std::env::temp_dir()
+            .join("kiki-dcs-patcher")
+            .join("elevated-results");
+        let handoff_dir = root.join("roundtrip-test");
+        std::fs::create_dir_all(&handoff_dir).expect("create result dir");
+
+        let good_path = handoff_dir.join("handoff-roundtrip.json");
+        let bad_path = std::env::temp_dir().join("handoff-roundtrip.json");
+        let result = ElevatedCommandResult {
+            success: false,
+            message: "Command completed with errors.".to_string(),
+            files: vec![ElevatedFileResult {
+                file_name: "common".to_string(),
+                success: false,
+                message: "write failed".to_string(),
+            }],
+        };
+
+        assert!(validate_elevated_result_path(&bad_path).is_err());
+        write_elevated_result(&good_path, &result).expect("write elevated result");
+        let loaded = read_elevated_result(&good_path).expect("read elevated result");
+        assert_eq!(loaded, result);
+
+        cleanup_elevated_result(&good_path);
     }
 }

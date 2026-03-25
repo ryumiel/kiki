@@ -72,6 +72,7 @@ dcs-patcher status --vaicom-source .\third_party\VAICOM-Community -v
 
 - runs non-elevated
 - reports installation-level status plus per-file diagnostics
+- also reports separate scope summaries for `Root` and `Saved Games`
 
 Status exit codes are intentional:
 
@@ -86,7 +87,7 @@ should fail the calling workflow.
 
 - resolves install paths and patch inputs
 - performs a non-elevated safety preflight before any UAC prompt or write phase
-- computes whether elevation is required from the plan
+- computes whether elevation is required from the pending protected writes only
 - captures exact backups before modifying any file
 - uses transaction state so interrupted operations can be recovered safely
 
@@ -94,12 +95,38 @@ If the current installation is already partially patched, unmanaged, drifted,
 or otherwise not safe to adopt, `apply` refuses before elevation instead of
 prompting for UAC and failing later.
 
+If Kiki-managed state already exists, `apply` no longer treats every mixed state
+as a hard failure. Instead it evaluates the DCS Root and Saved Games scopes
+independently:
+
+- `Root` files that still match the recorded patched bytes are left alone
+- `Root` files that match the recorded pre-patch baseline are repaired in place
+- `Saved Games` append blocks are treated as present-or-absent managed content,
+  not as a baseline repair target
+- `Saved Games` managed files that are already present are left alone
+- `Saved Games` managed files that are absent are applied again
+- files with partial or drifted managed content still block safe automation
+
+This allows a common DCS update or repair flow where Root scripts are reset to
+vanilla while Saved Games remains correctly patched.
+
 ### Revert
 
 - uses Kiki-owned backups as the only rollback source
 - removes files that did not exist before patching
 - refuses unsafe rollback when the live install no longer matches recorded
   expectations
+- reverts only the files that still match the recorded patched bytes
+- cleans stale managed state without touching live files when everything is
+  already back at the recorded baseline
+
+`Root` and `Saved Games` do not revert the same way:
+
+- `Root` reverts to the Kiki-captured rollback baseline
+- `Saved Games` append scripts remove the managed VAICOM block while preserving
+  unrelated user content
+- `Saved Games` managed files under `Scripts\VAICOMPRO` are removed when they are
+  Kiki-owned created files
 
 ### Unmanaged Patched Installs
 
@@ -107,6 +134,32 @@ prompting for UAC and failing later.
   Kiki-owned state
 - `apply` refuses blind adoption by default
 - `revert` refuses because no Kiki-managed restore baseline exists
+
+## Scope-Aware Repair Model
+
+`dcs-patcher` treats DCS Root and Saved Games as separate operational scopes.
+
+- `Root` is the protected install tree that DCS update and repair commonly
+  resets
+- `Saved Games` is the user-writable companion tree that often survives those
+  operations
+
+Status still returns one installation-level summary, but that summary is now
+backed by two scope summaries:
+
+- `Root`
+- `Saved Games`
+
+Examples:
+
+- `Root = Vanilla`, `Saved Games = Patched` means Kiki can repair only the Root
+  scope
+- `Root = Patched`, `Saved Games = Vanilla` means Kiki can apply only the Saved
+  Games scope and should not need elevation
+- any scope in `Drifted` blocks managed repair or revert for that installation
+
+The scope summaries are the source of truth for write planning, dry-run output,
+and self-elevation decisions.
 
 ## Detection Notes
 
