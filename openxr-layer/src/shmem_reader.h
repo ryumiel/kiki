@@ -54,6 +54,7 @@ public:
   bool atlas_changed();
 
 private:
+  void ensure_snapshot_storage();
   bool refresh_snapshot();
   bool copy_latest_frame();
   bool validate_slot_snapshot(const FrameSlot& slot,

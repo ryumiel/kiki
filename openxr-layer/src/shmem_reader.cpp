@@ -1,5 +1,6 @@
 #include "shmem_reader.h"
 
+#include <chrono>
 #include <cstring>
 #include <thread>
 
@@ -31,6 +32,7 @@ ShmReader::ShmReader(ShmReader&& other) noexcept
       m_atlasChangedPending(other.m_atlasChangedPending) {
   other.m_hMapFile = nullptr;
   other.m_shmBlock = nullptr;
+  other.ensure_snapshot_storage();
   other.m_cachedSessionId = 0;
   other.m_cachedFrameRef = INVALID_FRAME_REF;
   other.m_lastObservedFrameRef = INVALID_FRAME_REF;
@@ -53,6 +55,7 @@ ShmReader& ShmReader::operator=(ShmReader&& other) noexcept {
     m_atlasChangedPending = other.m_atlasChangedPending;
     other.m_hMapFile = nullptr;
     other.m_shmBlock = nullptr;
+    other.ensure_snapshot_storage();
     other.m_cachedSessionId = 0;
     other.m_cachedFrameRef = INVALID_FRAME_REF;
     other.m_lastObservedFrameRef = INVALID_FRAME_REF;
@@ -66,6 +69,8 @@ bool ShmReader::open(const char* name) {
   if (m_shmBlock != nullptr) {
     return true;
   }
+
+  ensure_snapshot_storage();
 
   const int wideLen = MultiByteToWideChar(CP_UTF8, 0, name, -1, nullptr, 0);
   if (wideLen <= 0) {
@@ -104,6 +109,12 @@ bool ShmReader::open(const char* name) {
   m_layoutChangedPending = false;
   m_atlasChangedPending = false;
   return true;
+}
+
+void ShmReader::ensure_snapshot_storage() {
+  if (m_atlasPixelsSnapshot.size() != ATLAS_PIXEL_BYTES) {
+    m_atlasPixelsSnapshot.assign(ATLAS_PIXEL_BYTES, 0);
+  }
 }
 
 void ShmReader::close() {

@@ -7,7 +7,7 @@
 use std::io;
 use std::mem;
 use std::sync::atomic::Ordering;
-use std::sync::Mutex;
+use std::sync::{Mutex, MutexGuard};
 use std::time::Duration;
 
 use log::{debug, warn};
@@ -55,6 +55,18 @@ pub struct ShmProducer {
 unsafe impl Send for ShmProducer {}
 
 impl ShmProducer {
+    fn lock_state(&self) -> MutexGuard<'_, ProducerState> {
+        match self.state.lock() {
+            Ok(state) => state,
+            Err(poisoned) => {
+                warn!(
+                    "vr shmem producer state mutex was poisoned; recovering staged atlas/layout state"
+                );
+                poisoned.into_inner()
+            }
+        }
+    }
+
     pub fn new(name: &str) -> io::Result<Self> {
         let size = mem::size_of::<ShmBlock>();
         let wide_name = HSTRING::from(name);
@@ -107,7 +119,7 @@ impl ShmProducer {
     }
 
     pub fn write_atlas(&self, pixels: &[u8], header: &AtlasHeader) {
-        let mut state = self.state.lock().expect("producer mutex poisoned");
+        let mut state = self.lock_state();
         state.staged_header = *header;
         let len = pixels.len().min(state.staged_pixels.len());
         state.staged_pixels[..len].copy_from_slice(&pixels[..len]);
@@ -123,7 +135,7 @@ impl ShmProducer {
     /// the producer drops this update and expects the caller to try again on a
     /// later frame instead of blocking or overwriting protected data.
     pub fn write_layout(&self, layout: &LayoutDescriptor) {
-        let mut state = self.state.lock().expect("producer mutex poisoned");
+        let mut state = self.lock_state();
         let ProducerState {
             staged_header,
             staged_pixels,

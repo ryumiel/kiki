@@ -44,10 +44,10 @@ The shared memory protocol is strictly versioned and does not support backward c
 
 Protocol v4 is the approved successor defined by
 [../adr/adr-014-vr-overlay-shm-multi-reader-protocol.md](../adr/adr-014-vr-overlay-shm-multi-reader-protocol.md).
-The Rust producer/shared-memory implementation now uses this wire layout, but the overall
-interop rollout is not complete until the generated C header, desktop preview path, and OpenXR
-consumer are updated together. Until that lockstep rollout finishes, **Protocol v3 remains the
- current shipped interoperability contract**.
+Protocol v4 is now the active lockstep interoperability contract across the Rust
+producer/shared-memory implementation, the checked-in generated C header, the desktop preview
+path, and the OpenXR consumer. Protocol v3 remains below as historical reference for the earlier
+triple-buffer design.
 
 The concrete v4 wire layout is:
 
@@ -93,14 +93,14 @@ compatibility with existing callers, but only `write_layout()` publishes a consu
 Protocol v3 exposes separate shared-memory streams. Protocol v4 replaces them with coherent frame
 slots.
 
-### Protocol v3 (current shipped contract)
+### Protocol v3 (historical reference)
 
 - `heartbeat`: monotonically increasing counter written by the producer
 - `consumer_heartbeat`: monotonically increasing counter written by the consumer (OpenXR layer), used by the producer for liveness detection
 - `layout`: `LayoutDescriptor` published via a triple-buffer
 - `atlas`: `AtlasSlot` published via a triple-buffer
 
-### Protocol v4 (approved wire layout)
+### Protocol v4 (current shipped wire layout)
 
 - `producer_session_id`: epoch marker for producer restarts and remaps
 - `latest_published_ref`: latest committed frame token
