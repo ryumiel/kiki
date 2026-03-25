@@ -9,13 +9,19 @@ use crate::protocol::{AtlasHeader, LayoutDescriptor};
 /// Output sink for atlas pixels and layout descriptors.
 ///
 /// Methods use `&self` (not `&mut self`) to match `ShmProducer`'s
-/// interior-mutability pattern (raw pointer ops + atomic triple-buffer).
+/// interior-mutability pattern over the shared-memory mapping.
+///
+/// The v4 SHM implementation stages atlas writes and publishes a coherent
+/// consumer-visible frame when `write_layout()` is called.
 pub trait OverlayPublisher: Send {
     fn write_atlas(&self, pixels: &[u8], header: &AtlasHeader);
     fn write_layout(&self, layout: &LayoutDescriptor);
     fn update_heartbeat(&self);
-    /// Read the consumer heartbeat counter (written by C++ renderer).
-    /// Returns 0 if the consumer has never written.
+    /// Compatibility hook for older health-reporting call sites.
+    ///
+    /// Protocol v4 does not expose consumer liveness in shared memory. The
+    /// default implementation therefore returns `0`/`INVALID_FRAME_REF`, and
+    /// callers must not treat this as a heartbeat signal.
     fn consumer_heartbeat(&self) -> u64 {
         0
     }

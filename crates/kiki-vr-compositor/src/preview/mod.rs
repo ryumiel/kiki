@@ -1,4 +1,5 @@
 use eframe::egui;
+use log::debug;
 
 use crate::layout::{compute_layout, CylinderConfig, LayoutWidget, WidgetPlacement};
 use crate::protocol::{AtlasHeader, LayoutDescriptor, WidgetEntry, ATLAS_HEIGHT, ATLAS_WIDTH};
@@ -200,13 +201,27 @@ impl PreviewApp {
 impl eframe::App for PreviewApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         let mut shm_snapshot: Option<(PreviewData, Vec<WidgetPlacement>)> = None;
-        if let Some(consumer) = self.shm_consumer.as_ref() {
+        if let Some(consumer) = self.shm_consumer.as_mut() {
             let heartbeat = consumer.heartbeat();
             if heartbeat != self.last_heartbeat {
-                self.last_heartbeat = heartbeat;
-                let layout = *consumer.read_layout();
-                let (atlas_header, pixels) = consumer.read_atlas();
-                shm_snapshot = Some(Self::snapshot_from_shm(&layout, *atlas_header, pixels));
+                if let Some(frame) = consumer.acquire_latest_frame() {
+                    if let Some(snapshot) = frame.snapshot() {
+                        self.last_heartbeat = heartbeat;
+                        shm_snapshot = Some(Self::snapshot_from_shm(
+                            &snapshot.layout,
+                            snapshot.atlas_header,
+                            &snapshot.pixels,
+                        ));
+                    } else {
+                        debug!(
+                            "preview skipped a newly published frame because snapshot validation failed"
+                        );
+                    }
+                } else {
+                    debug!(
+                        "preview observed a new published frame ref but could not acquire it yet"
+                    );
+                }
             }
             ctx.request_repaint();
         }

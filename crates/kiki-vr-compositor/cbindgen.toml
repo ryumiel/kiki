@@ -1,90 +1,74 @@
-# cbindgen configuration for vr-compositor protocol.h generation
-# Generates C header from repr(C) types in protocol.rs
+# cbindgen configuration for VR compositor protocol.h generation
 
 language = "C"
 pragma_once = true
 include_guard = "VR_COMPOSITOR_PROTOCOL_H"
 
-# Header comment with license and description
-header = """/* 
+header = """/*
  * VR Compositor Shared Memory Protocol
- * 
- * This header is auto-generated from vr-compositor/src/protocol.rs
+ *
+ * This header is auto-generated from crates/kiki-vr-compositor/src/protocol.rs
  * using cbindgen. DO NOT EDIT MANUALLY.
- * 
- * Defines the repr(C) shared memory layout for VR overlay content:
- * - ShmHeader: metadata (magic, version, heartbeat, triple-buffer indices)
- * - TripleBuffer<T>: lock-free producer-consumer buffer with 3 slots
- * - WidgetEntry: per-widget layout descriptor (UV rect, cylinder placement)
- * - LayoutDescriptor: array of widgets with count
- * - AtlasHeader: bitmap metadata (width, height, stride, format)
- * - AtlasSlot: atlas header + inline pixel data
- * - ShmBlock: complete shared memory layout (header + layout buffer + atlas buffer)
- * 
- * Triple-buffer semantics:
- * - Producer: begin_write() -> modify slot -> publish() (atomic swap)
- * - Consumer: acquire() -> read slot (atomic swap)
- * - No locks, no mutexes -- lock-free SPSC (single producer, single consumer)
- * - Producer never blocks; consumer always gets most recent published data
+ *
+ * Protocol v4 layout:
+ * - ShmHeader carries producer_session_id, latest_published_ref, and two
+ *   fixed-role reservation fields.
+ * - Four FrameSlot entries hold coherent atlas + layout snapshots.
+ * - Slot-local seqlock markers guard snapshot validation.
+ * - latest_published_ref packs frame_sequence and slot_index into one u64.
  */
 """
 
-# Trailer with usage notes
 trailer = """
-/* 
+/*
  * Usage Notes:
- * 
- * 1. Struct Sizes:
- *    - ShmHeader: 32 bytes
- *    - WidgetEntry: 40 bytes
- *    - LayoutDescriptor: 4 + 4 + (40 * 32) = 1288 bytes
- *    - AtlasHeader: 16 bytes
- *    - AtlasSlot: 16 + (2048 * 2048 * 4) = 16777232 bytes
- *    - ShmBlock: header + 3*layout + 3*atlas (total ~50MB)
- * 
- * 2. Alignment:
- *    - All structs are repr(C) with natural alignment
- *    - Field offsets are guaranteed by Rust compiler
- *    - Use static_assert(sizeof(ShmBlock) == EXPECTED_SIZE) to verify
- * 
- * 3. Memory Access:
- *    - Open shared memory: OpenFileMappingW(FILE_MAP_ALL_ACCESS, ...)
- *    - Map view: MapViewOfFile(..., FILE_MAP_ALL_ACCESS, ...)
- *    - Use volatile reads/writes for heartbeat counter
- * 
- * 4. Triple-Buffer Indices:
- *    - read_index: consumer's current read slot (0-2)
- *    - ready_index: producer's most recent published slot (0-2)
- *    - write_index: producer's current write slot (0-2)
- *    - Invariant: all three are distinct (0, 1, 2 in some order)
+ *
+ * 1. Atomic fields:
+ *    - producer_session_id, latest_published_ref, both reservation fields,
+ *      and both slot seqlock markers must use sequentially consistent loads
+ *      and stores in both Rust and C++.
+ *
+ * 2. Frame references:
+ *    - frame_ref = (frame_sequence << FRAME_REF_SLOT_BITS) | slot_index
+ *    - 0 is invalid; valid frame sequences start at 1 for each producer epoch.
+ *
+ * 3. Slot reuse:
+ *    - The producer must not reuse the latest published slot or any slot named
+ *      by a nonzero reservation field.
+ *
+ * 4. Epoch changes:
+ *    - producer_session_id scopes frame sequence reuse and remap recovery.
  */
 """
 
-# Only generate struct/constant definitions, not function bindings
-export = {
-    # Explicitly include only the types we want
-    "include" = [
-        "ShmHeader",
-        "TripleBufferMetadata",
-        "WidgetEntry",
-        "LayoutDescriptor",
-        "AtlasHeader",
-        "AtlasSlot",
-        "ShmBlock",
-        "SHM_MAGIC",
-        "SHM_VERSION",
-        "MAX_WIDGETS",
-        "ATLAS_WIDTH",
-        "ATLAS_HEIGHT",
-        "ATLAS_BYTES_PER_PIXEL",
-        "ATLAS_PIXEL_BYTES",
-    ]
-}
+export = { include = [
+  "ShmHeader",
+  "WidgetEntry",
+  "LayoutDescriptor",
+  "AtlasHeader",
+  "AtlasSlot",
+  "FrameSlot",
+  "ShmBlock",
+  "SHM_MAGIC",
+  "SHM_VERSION",
+  "MAX_WIDGETS",
+  "ATLAS_WIDTH",
+  "ATLAS_HEIGHT",
+  "ATLAS_BYTES_PER_PIXEL",
+  "ATLAS_PIXEL_BYTES",
+  "FRAME_SLOT_COUNT",
+  "INVALID_FRAME_REF",
+  "FRAME_REF_SLOT_BITS",
+  "FRAME_REF_SLOT_MASK",
+] }
 
-# Rename constants to match C conventions (uppercase)
 [defines]
 MAX_WIDGETS = "MAX_WIDGETS"
 ATLAS_WIDTH = "ATLAS_WIDTH"
 ATLAS_HEIGHT = "ATLAS_HEIGHT"
 ATLAS_BYTES_PER_PIXEL = "ATLAS_BYTES_PER_PIXEL"
 ATLAS_PIXEL_BYTES = "ATLAS_PIXEL_BYTES"
+FRAME_SLOT_COUNT = "FRAME_SLOT_COUNT"
+INVALID_FRAME_REF = "INVALID_FRAME_REF"
+FRAME_REF_SLOT_BITS = "FRAME_REF_SLOT_BITS"
+FRAME_REF_SLOT_MASK = "FRAME_REF_SLOT_MASK"

@@ -106,6 +106,7 @@ export async function applyVrProfile(
 
 export interface VrHealthStatus {
   producer_alive: boolean;
+  consumer_liveness_known: boolean;
   consumer_alive: boolean;
 }
 

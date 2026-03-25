@@ -1,3 +1,3 @@
 #pragma once
 
-#include "../../vr-compositor/include/protocol.h"
+#include "../../crates/kiki-vr-compositor/include/protocol.h"
