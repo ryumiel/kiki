@@ -2,8 +2,10 @@ use super::config::{DcsVersion, PatcherConfig};
 use super::lua_files::{LuaFileType, CORE_LUA_FILES};
 use super::state::{install_id, DcsPatcherPaths};
 use kiki_core::paths::AppPaths;
+use std::fs::OpenOptions;
 use std::io;
 use std::path::PathBuf;
+use std::time::{SystemTime, UNIX_EPOCH};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PatchScope {
@@ -38,21 +40,35 @@ pub struct PatchPlan {
 
 impl PatchPlan {
     pub fn from_config(config: &PatcherConfig, state_paths: io::Result<DcsPatcherPaths>) -> Self {
+        Self::from_config_with_probe(config, state_paths, has_non_elevated_write_access)
+    }
+
+    pub(crate) fn from_config_with_probe<F>(
+        config: &PatcherConfig,
+        state_paths: io::Result<DcsPatcherPaths>,
+        has_non_elevated_write_access: F,
+    ) -> Self
+    where
+        F: Fn(&std::path::Path) -> bool,
+    {
         let vaicom_files = config.vaicom_files_path();
         let files: Vec<PlannedPatchFile> = CORE_LUA_FILES
             .iter()
-            .map(|lua_file| PlannedPatchFile {
-                file_id: lua_file.name,
-                scope: if lua_file.is_root {
-                    PatchScope::Root
-                } else {
-                    PatchScope::SavedGames
-                },
-                target_path: lua_file.target_path(&config.dcs.root, &config.dcs.saved_games),
-                orig_source_path: lua_file.orig_source_path(&vaicom_files),
-                append_source_path: lua_file.append_source_path(&vaicom_files),
-                operation: lua_file.file_type,
-                writes_protected_path: lua_file.is_root,
+            .map(|lua_file| {
+                let target_path = lua_file.target_path(&config.dcs.root, &config.dcs.saved_games);
+                PlannedPatchFile {
+                    file_id: lua_file.name,
+                    scope: if lua_file.is_root {
+                        PatchScope::Root
+                    } else {
+                        PatchScope::SavedGames
+                    },
+                    target_path: target_path.clone(),
+                    orig_source_path: lua_file.orig_source_path(&vaicom_files),
+                    append_source_path: lua_file.append_source_path(&vaicom_files),
+                    operation: lua_file.file_type,
+                    writes_protected_path: !has_non_elevated_write_access(&target_path),
+                }
             })
             .collect();
         let branch = branch_key(config.dcs.version);
@@ -98,6 +114,61 @@ impl PatchPlan {
     }
 }
 
+fn has_non_elevated_write_access(target_path: &std::path::Path) -> bool {
+    if target_path.exists() && can_open_existing_target_for_write(target_path) {
+        return true;
+    }
+
+    can_create_temp_file_in_parent(target_path)
+}
+
+fn can_open_existing_target_for_write(target_path: &std::path::Path) -> bool {
+    OpenOptions::new().write(true).open(target_path).is_ok()
+}
+
+fn can_create_temp_file_in_parent(target_path: &std::path::Path) -> bool {
+    let Some(parent) = existing_ancestor_directory(target_path) else {
+        return false;
+    };
+
+    for attempt in 0..4 {
+        let temp_path = parent.join(format!(
+            ".kiki-write-probe-{}-{}-{attempt}.tmp",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_nanos()
+        ));
+        match OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&temp_path)
+        {
+            Ok(file) => {
+                drop(file);
+                let _ = std::fs::remove_file(&temp_path);
+                return true;
+            }
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
+            Err(_) => return false,
+        }
+    }
+
+    false
+}
+
+fn existing_ancestor_directory(path: &std::path::Path) -> Option<&std::path::Path> {
+    let mut current = path.parent();
+    while let Some(candidate) = current {
+        if candidate.is_dir() {
+            return Some(candidate);
+        }
+        current = candidate.parent();
+    }
+    None
+}
+
 pub fn branch_key(version: DcsVersion) -> &'static str {
     match version {
         DcsVersion::Stable => "stable",
@@ -117,6 +188,7 @@ mod tests {
     use crate::patcher::{DcsInstallation, DcsVersion, PatcherConfig};
     use serial_test::serial;
     use std::env;
+    use std::path::Path;
     use std::path::PathBuf;
 
     struct EnvGuard {
@@ -142,11 +214,11 @@ mod tests {
         }
     }
 
-    fn sample_config(root: &str) -> PatcherConfig {
+    fn sample_config(root: &str, saved_games: &str) -> PatcherConfig {
         PatcherConfig {
             dcs: DcsInstallation {
                 root: PathBuf::from(root),
-                saved_games: PathBuf::from(r"C:\Users\Test\Saved Games\DCS.openbeta"),
+                saved_games: PathBuf::from(saved_games),
                 version: DcsVersion::OpenBeta,
             },
             vaicom_source: PathBuf::from(r"D:\workspace\kiki\third_party\VAICOM-Community"),
@@ -165,14 +237,19 @@ mod tests {
 
     #[test]
     #[serial]
-    fn patch_plan_marks_root_files_as_requiring_elevation() {
+    fn patch_plan_uses_actual_writability_for_elevation() {
         let _data_dir = EnvGuard::set("KIKI_DATA_DIR", r"D:\tmp\kiki-data");
-        let config = sample_config(r"C:\Program Files\Eagle Dynamics\DCS World OpenBeta");
+        let dcs_root = tempfile::TempDir::new().unwrap();
+        let saved_games = tempfile::TempDir::new().unwrap();
+        let config = sample_config(
+            dcs_root.path().to_string_lossy().as_ref(),
+            saved_games.path().to_string_lossy().as_ref(),
+        );
         let plan = PatchPlan::from_config(&config, super::resolve_patcher_paths());
 
-        assert!(plan.requires_elevation);
+        assert!(!plan.requires_elevation);
         assert_eq!(plan.files.len(), 7);
-        assert!(plan.files.iter().any(|file| file.writes_protected_path));
+        assert!(plan.files.iter().all(|file| !file.writes_protected_path));
         assert!(plan.files.iter().any(|file| file.scope == PatchScope::Root));
         assert!(plan
             .files
@@ -181,5 +258,35 @@ mod tests {
         assert!(plan.state_file.is_some());
         assert!(plan.backups_dir.is_some());
         assert!(plan.lock_file.is_some());
+    }
+
+    #[test]
+    #[serial]
+    fn patch_plan_marks_root_scope_as_protected_when_probe_denies_root_writes() {
+        let _data_dir = EnvGuard::set("KIKI_DATA_DIR", r"D:\tmp\kiki-data");
+        let dcs_root = tempfile::TempDir::new().unwrap();
+        let saved_games = tempfile::TempDir::new().unwrap();
+        let dcs_root_path = dcs_root.path().to_path_buf();
+        let config = sample_config(
+            dcs_root.path().to_string_lossy().as_ref(),
+            saved_games.path().to_string_lossy().as_ref(),
+        );
+        let plan = PatchPlan::from_config_with_probe(
+            &config,
+            super::resolve_patcher_paths(),
+            |path: &Path| !path.starts_with(&dcs_root_path),
+        );
+
+        assert!(plan.requires_elevation);
+        assert!(plan
+            .files
+            .iter()
+            .filter(|file| file.scope == PatchScope::Root)
+            .all(|file| file.writes_protected_path));
+        assert!(plan
+            .files
+            .iter()
+            .filter(|file| file.scope == PatchScope::SavedGames)
+            .all(|file| !file.writes_protected_path));
     }
 }

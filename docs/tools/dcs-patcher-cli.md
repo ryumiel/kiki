@@ -42,8 +42,8 @@ remaining specific to DCS patch management.
 3. **Write operations may require elevation**
 
    Status and detection are intended to remain non-elevated. Apply and revert
-   are expected to self-elevate only when the computed operation plan touches
-   protected paths under the DCS installation root.
+  are expected to self-elevate only when the computed operation plan includes
+  files the current user cannot modify without elevation.
 
 ## Command Model
 
@@ -87,7 +87,8 @@ should fail the calling workflow.
 
 - resolves install paths and patch inputs
 - performs a non-elevated safety preflight before any UAC prompt or write phase
-- computes whether elevation is required from the pending protected writes only
+- computes whether elevation is required from the pending writes the current user
+  cannot modify without elevation
 - captures exact backups before modifying any file
 - uses transaction state so interrupted operations can be recovered safely
 
@@ -160,6 +161,10 @@ Examples:
 
 The scope summaries are the source of truth for write planning, dry-run output,
 and self-elevation decisions.
+
+Elevation is not derived from scope alone. `Root` files often require elevation,
+but `dcs-patcher` decides from the actual writability of the pending target
+files on the current machine.
 
 ## Detection Notes
 

@@ -116,7 +116,7 @@ impl PatchOperation {
             Some(path) => path,
             None => {
                 return vec![transaction_failure(
-                    "revert",
+                    "apply",
                     plan.state_path_error
                         .as_deref()
                         .unwrap_or("patch plan did not resolve a usable state path"),
@@ -127,7 +127,7 @@ impl PatchOperation {
             Some(path) => path,
             None => {
                 return vec![transaction_failure(
-                    "revert",
+                    "apply",
                     plan.state_path_error
                         .as_deref()
                         .unwrap_or("patch plan did not resolve a usable install lock path"),
@@ -138,7 +138,7 @@ impl PatchOperation {
             Ok(lock) => lock,
             Err(error) => {
                 return vec![transaction_failure(
-                    "revert",
+                    "apply",
                     &format!("failed to acquire install-scoped lock: {error}"),
                 )];
             }
@@ -180,7 +180,7 @@ impl PatchOperation {
             Some(path) => path,
             None => {
                 return vec![transaction_failure(
-                    "apply",
+                    "revert",
                     plan.state_path_error
                         .as_deref()
                         .unwrap_or("patch plan did not resolve a usable state path"),
@@ -191,7 +191,7 @@ impl PatchOperation {
             Some(path) => path,
             None => {
                 return vec![transaction_failure(
-                    "apply",
+                    "revert",
                     plan.state_path_error
                         .as_deref()
                         .unwrap_or("patch plan did not resolve a usable install lock path"),
@@ -202,7 +202,7 @@ impl PatchOperation {
             Ok(lock) => lock,
             Err(error) => {
                 return vec![transaction_failure(
-                    "apply",
+                    "revert",
                     &format!("failed to acquire install-scoped lock: {error}"),
                 )];
             }
@@ -1548,7 +1548,7 @@ mod tests {
         match preview {
             ApplyPreflight::Ready { pending, mode, .. } => {
                 assert_eq!(mode, ApplyMode::FreshInstall);
-                assert!(pending.requires_elevation);
+                assert!(!pending.requires_elevation);
                 assert!(pending
                     .files
                     .iter()
@@ -1597,7 +1597,7 @@ mod tests {
         match preview {
             ApplyPreflight::Ready { pending, mode, .. } => {
                 assert_eq!(mode, ApplyMode::ManagedRepair);
-                assert!(pending.requires_elevation);
+                assert!(!pending.requires_elevation);
                 assert!(pending
                     .files
                     .iter()

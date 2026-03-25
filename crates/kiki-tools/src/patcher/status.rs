@@ -502,7 +502,7 @@ fn managed_drift_detail(
 }
 
 fn build_scope_report(
-    _plan: &PatchPlan,
+    plan: &PatchPlan,
     files: &[PatchFileDiagnostic],
     scope: PatchScope,
     transaction_state: Option<TransactionState>,
@@ -518,7 +518,11 @@ fn build_scope_report(
     PatchScopeReport {
         scope,
         status,
-        requires_elevation: matches!(scope, PatchScope::Root),
+        requires_elevation: plan
+            .files
+            .iter()
+            .filter(|file| file.scope == scope)
+            .any(|file| file.writes_protected_path),
         files: if scope == PatchScope::Root {
             scope_files
         } else {
@@ -634,7 +638,8 @@ fn summarize_install_status(
 mod tests {
     use super::{build_status_report, build_status_report_from_plan, PatchFileState, PatchStatus};
     use crate::patcher::{
-        write_install_state_atomic, DcsInstallation, DcsVersion, InstallState, PatcherConfig,
+        write_install_state_atomic, DcsInstallation, DcsVersion, InstallState, PatchPlan,
+        PatcherConfig,
     };
     use serial_test::serial;
     use std::env;
@@ -840,6 +845,31 @@ mod tests {
             report.transaction_state,
             Some(crate::patcher::TransactionState::Committed)
         );
+    }
+
+    #[test]
+    #[serial]
+    fn status_reports_scope_elevation_from_probe_results() {
+        let data_dir = TempDir::new().unwrap();
+        let _data_dir = EnvGuard::set("KIKI_DATA_DIR", data_dir.path().to_string_lossy().as_ref());
+        let dcs_root = TempDir::new().unwrap();
+        let saved_games = TempDir::new().unwrap();
+        let vaicom = TempDir::new().unwrap();
+        let dcs_root_path = dcs_root.path().to_path_buf();
+        write_patch_sources(vaicom.path());
+
+        let config = sample_config(dcs_root.path(), saved_games.path(), vaicom.path());
+        write_live_install_from_orig(&config);
+
+        let plan = PatchPlan::from_config_with_probe(
+            &config,
+            crate::patcher::plan::resolve_patcher_paths(),
+            |path| !path.starts_with(&dcs_root_path),
+        );
+        let report = build_status_report_from_plan(plan);
+
+        assert!(report.root_scope.requires_elevation);
+        assert!(!report.saved_games_scope.requires_elevation);
     }
 
     #[test]
