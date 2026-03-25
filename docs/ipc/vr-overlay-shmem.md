@@ -16,12 +16,13 @@ Schema/header definitions are authoritative. Prose in this document is behaviora
 
 ## Protocol Version 3
 
-This document describes **Protocol Version 3** (active from Phase 2).
+This section documents **Protocol Version 3**, which was active from Phase 2 and has since been
+superseded by Protocol v4.
 
-An approved replacement design now exists in
-[../adr/adr-014-vr-overlay-shm-multi-reader-protocol.md](../adr/adr-014-vr-overlay-shm-multi-reader-protocol.md).
-Until that work is implemented, this document remains the source of truth for the current shipped
-Protocol v3 behavior.
+The approved successor design is defined in
+[../adr/adr-014-vr-overlay-shm-multi-reader-protocol.md](../adr/adr-014-vr-overlay-shm-multi-reader-protocol.md)
+and reflected in the current schema/header artifacts. Protocol v3 is retained here solely as a
+historical reference for the earlier triple-buffer design.
 
 ### Key Changes from v2
 

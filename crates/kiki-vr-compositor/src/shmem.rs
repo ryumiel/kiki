@@ -472,6 +472,26 @@ pub struct OwnedFrameSnapshot {
     pub layout: LayoutDescriptor,
 }
 
+impl Default for OwnedFrameSnapshot {
+    fn default() -> Self {
+        Self {
+            frame_ref: INVALID_FRAME_REF,
+            frame_session_id: 0,
+            atlas_header: AtlasHeader::default(),
+            pixels: Vec::new(),
+            layout: LayoutDescriptor::default(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct FrameSnapshotMetadata {
+    pub frame_ref: u64,
+    pub frame_session_id: u64,
+    pub atlas_header: AtlasHeader,
+    pub layout: LayoutDescriptor,
+}
+
 impl AcquiredFrame<'_> {
     /// The reservation is released when this value is dropped.
     ///
@@ -497,11 +517,21 @@ impl AcquiredFrame<'_> {
         frame_slot_index(self.reserved_frame_ref)
     }
 
-    pub fn snapshot(&self) -> Option<OwnedFrameSnapshot> {
+    /// Copies the visible atlas region for this frame into `pixels`.
+    ///
+    /// The buffer is resized to the exact byte length described by the frame's
+    /// atlas header, which lets hot paths reuse allocation capacity without
+    /// carrying stale bytes beyond the current image bounds.
+    pub fn snapshot_into(&self, pixels: &mut Vec<u8>) -> Option<FrameSnapshotMetadata> {
         let slot = self.validated_slot()?;
         let atlas_header = slot.atlas.header;
-        let pixels = slot.atlas.pixels.to_vec();
         let layout = slot.layout;
+        let pixel_len = visible_atlas_bytes(atlas_header).min(slot.atlas.pixels.len());
+
+        if pixels.len() != pixel_len {
+            pixels.resize(pixel_len, 0);
+        }
+        pixels.copy_from_slice(&slot.atlas.pixels[..pixel_len]);
 
         // Revalidate after copying so a concurrent overwrite cannot surface a
         // torn or cross-epoch snapshot to callers.
@@ -512,13 +542,22 @@ impl AcquiredFrame<'_> {
             return None;
         }
 
-        Some(OwnedFrameSnapshot {
+        Some(FrameSnapshotMetadata {
             frame_ref: self.reserved_frame_ref,
             frame_session_id: self.reserved_session_id,
             atlas_header,
-            pixels,
             layout,
         })
+    }
+
+    pub fn snapshot(&self) -> Option<OwnedFrameSnapshot> {
+        let mut snapshot = OwnedFrameSnapshot::default();
+        let metadata = self.snapshot_into(&mut snapshot.pixels)?;
+        snapshot.frame_ref = metadata.frame_ref;
+        snapshot.frame_session_id = metadata.frame_session_id;
+        snapshot.atlas_header = metadata.atlas_header;
+        snapshot.layout = metadata.layout;
+        Some(snapshot)
     }
 
     fn validated_slot(&self) -> Option<&FrameSlot> {
@@ -563,6 +602,15 @@ unsafe fn initialize_new_mapping(ptr: *mut ShmBlock, size: usize) {
     header
         .preview_reservation_ref
         .store(INVALID_FRAME_REF, Ordering::SeqCst);
+}
+
+fn visible_atlas_bytes(header: AtlasHeader) -> usize {
+    let width = (header.width as usize).clamp(1, crate::protocol::ATLAS_WIDTH);
+    let height = (header.height as usize).clamp(1, crate::protocol::ATLAS_HEIGHT);
+    width
+        .saturating_mul(height)
+        .saturating_mul(crate::protocol::ATLAS_BYTES_PER_PIXEL)
+        .min(ATLAS_PIXEL_BYTES)
 }
 
 unsafe fn remap_existing_mapping(ptr: *mut ShmBlock) -> u64 {

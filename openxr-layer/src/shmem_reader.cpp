@@ -78,7 +78,12 @@ bool ShmReader::open(const char* name) {
   }
 
   auto* wideName = new wchar_t[static_cast<size_t>(wideLen)];
-  MultiByteToWideChar(CP_UTF8, 0, name, -1, wideName, wideLen);
+  const int convertedLen =
+      MultiByteToWideChar(CP_UTF8, 0, name, -1, wideName, wideLen);
+  if (convertedLen <= 0) {
+    delete[] wideName;
+    return false;
+  }
 
   m_hMapFile = OpenFileMappingW(FILE_MAP_ALL_ACCESS, FALSE, wideName);
   delete[] wideName;

@@ -2,7 +2,7 @@ use eframe::egui;
 use log::debug;
 
 use crate::layout::{compute_layout, CylinderConfig, LayoutWidget, WidgetPlacement};
-use crate::protocol::{AtlasHeader, LayoutDescriptor, WidgetEntry, ATLAS_HEIGHT, ATLAS_WIDTH};
+use crate::protocol::{LayoutDescriptor, WidgetEntry, ATLAS_HEIGHT, ATLAS_WIDTH};
 use crate::shmem::ShmConsumer;
 
 pub mod editor_2d;
@@ -54,6 +54,7 @@ pub struct PreviewApp {
     slice_count: u8,
     fov_horizontal_rad: f32,
     shm_consumer: Option<ShmConsumer>,
+    shm_atlas_scratch: Vec<u8>,
     last_heartbeat: u64,
 }
 
@@ -68,6 +69,7 @@ impl PreviewApp {
             slice_count: 12,
             fov_horizontal_rad: std::f32::consts::FRAC_PI_2,
             shm_consumer: None,
+            shm_atlas_scratch: Vec::new(),
             last_heartbeat: 0,
         };
         app.recompute_layout();
@@ -89,6 +91,7 @@ impl PreviewApp {
             slice_count: 12,
             fov_horizontal_rad: std::f32::consts::FRAC_PI_2,
             shm_consumer: Some(consumer),
+            shm_atlas_scratch: Vec::new(),
             last_heartbeat: 0,
         }
     }
@@ -147,11 +150,7 @@ impl PreviewApp {
         }
     }
 
-    fn snapshot_from_shm(
-        layout: &LayoutDescriptor,
-        atlas_header: AtlasHeader,
-        pixels: &[u8],
-    ) -> (PreviewData, Vec<WidgetPlacement>) {
+    fn layout_from_shm(layout: &LayoutDescriptor) -> (Vec<PreviewWidget>, Vec<WidgetPlacement>) {
         let radius = if layout.cylinder_radius_m > 0.0 {
             layout.cylinder_radius_m
         } else {
@@ -176,43 +175,35 @@ impl PreviewApp {
             });
         }
 
-        let atlas_width = (atlas_header.width as usize).clamp(1, ATLAS_WIDTH);
-        let atlas_height = (atlas_header.height as usize).clamp(1, ATLAS_HEIGHT);
-        let atlas_rgba_capacity = atlas_width
-            .saturating_mul(atlas_height)
-            .saturating_mul(4)
-            .min(ATLAS_WIDTH * ATLAS_HEIGHT * 4);
-        let copy_len = atlas_rgba_capacity.min(pixels.len());
-        let mut atlas_rgba = vec![0; atlas_rgba_capacity];
-        atlas_rgba[..copy_len].copy_from_slice(&pixels[..copy_len]);
-
-        (
-            PreviewData {
-                atlas_width,
-                atlas_height,
-                atlas_rgba,
-                widgets,
-            },
-            placements,
-        )
+        (widgets, placements)
     }
 }
 
 impl eframe::App for PreviewApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
-        let mut shm_snapshot: Option<(PreviewData, Vec<WidgetPlacement>)> = None;
         if let Some(consumer) = self.shm_consumer.as_mut() {
             let heartbeat = consumer.heartbeat();
             if heartbeat != self.last_heartbeat {
                 if let Some(frame) = consumer.acquire_latest_frame() {
-                    if let Some(snapshot) = frame.snapshot() {
+                    let mut atlas_rgba = std::mem::take(&mut self.shm_atlas_scratch);
+                    if let Some(snapshot) = frame.snapshot_into(&mut atlas_rgba) {
+                        let (widgets, placements) = Self::layout_from_shm(&snapshot.layout);
+                        let atlas_width =
+                            (snapshot.atlas_header.width as usize).clamp(1, ATLAS_WIDTH);
+                        let atlas_height =
+                            (snapshot.atlas_header.height as usize).clamp(1, ATLAS_HEIGHT);
+                        // Keep the last displayed atlas separate from the SHM
+                        // scratch buffer so failed validations never taint UI state.
+                        self.shm_atlas_scratch =
+                            std::mem::replace(&mut self.data.atlas_rgba, atlas_rgba);
+                        self.data.atlas_width = atlas_width;
+                        self.data.atlas_height = atlas_height;
+                        self.data.widgets = widgets;
+                        self.placements = placements;
                         self.last_heartbeat = heartbeat;
-                        shm_snapshot = Some(Self::snapshot_from_shm(
-                            &snapshot.layout,
-                            snapshot.atlas_header,
-                            &snapshot.pixels,
-                        ));
+                        self.atlas_texture = None;
                     } else {
+                        self.shm_atlas_scratch = atlas_rgba;
                         debug!(
                             "preview skipped a newly published frame because snapshot validation failed"
                         );
@@ -224,12 +215,6 @@ impl eframe::App for PreviewApp {
                 }
             }
             ctx.request_repaint();
-        }
-
-        if let Some((data, placements)) = shm_snapshot {
-            self.data = data;
-            self.placements = placements;
-            self.atlas_texture = None;
         }
 
         if let Some(consumer) = self.shm_consumer.as_ref() {
@@ -278,7 +263,7 @@ impl eframe::App for PreviewApp {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::protocol::{AtlasHeader, WidgetEntry};
+    use crate::protocol::WidgetEntry;
 
     #[test]
     fn widget_entry_to_placement_conversion_uses_cylinder_radius() {
@@ -306,17 +291,9 @@ mod tests {
             reserved: 0,
         };
 
-        let atlas_header = AtlasHeader {
-            width: 64,
-            height: 64,
-            stride: 64 * 4,
-            format: 1,
-        };
-        let pixels = vec![128u8; 64 * 64 * 4];
+        let (widgets, placements) = PreviewApp::layout_from_shm(&layout);
 
-        let (data, placements) = PreviewApp::snapshot_from_shm(&layout, atlas_header, &pixels);
-
-        assert_eq!(data.widgets.len(), 2);
+        assert_eq!(widgets.len(), 2);
         assert_eq!(placements.len(), 2);
 
         assert!(
@@ -352,15 +329,7 @@ mod tests {
             reserved: 0,
         };
 
-        let atlas_header = AtlasHeader {
-            width: 1,
-            height: 1,
-            stride: 4,
-            format: 1,
-        };
-        let pixels = vec![0u8; 4];
-
-        let (_data, placements) = PreviewApp::snapshot_from_shm(&layout, atlas_header, &pixels);
+        let (_widgets, placements) = PreviewApp::layout_from_shm(&layout);
 
         assert_eq!(placements.len(), 1);
         assert!(
