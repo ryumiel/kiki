@@ -11,6 +11,9 @@ use std::path::{Path, PathBuf};
 use thiserror::Error;
 
 #[cfg(windows)]
+const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0000_0400;
+
+#[cfg(windows)]
 const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
 
 #[derive(Debug, Error)]
@@ -57,6 +60,8 @@ pub fn capture_plan_backups(plan: &PatchPlan) -> Result<Vec<ManagedFileState>, B
                     .clone()
                     .unwrap_or_else(|| "missing backup path in patch plan".to_string()),
             })?;
+
+    ensure_plain_backup_directory(backups_dir)?;
 
     fs::create_dir_all(backups_dir).map_err(|source| {
         BackupStoreError::io("failed to create backups directory", backups_dir, source)
@@ -245,7 +250,7 @@ fn capture_root_file_state(
             let rel_path = backup_rel_path(index, file.file_id);
             validate_backup_rel_path(&rel_path)?;
             let backup_path = backups_dir.join(&rel_path);
-            write_backup_file(&backup_path, bytes)?;
+            write_backup_file(backups_dir, &rel_path, &backup_path, bytes)?;
             (true, Some(rel_path), Some(sha256_hex(bytes)))
         }
         None => (false, None, None),
@@ -418,7 +423,7 @@ fn write_saved_games_backup(
     let rel_path = backup_rel_path(index, file.file_id);
     validate_backup_rel_path(&rel_path)?;
     let backup_path = backups_dir.join(&rel_path);
-    write_backup_file(&backup_path, bytes)?;
+    write_backup_file(backups_dir, &rel_path, &backup_path, bytes)?;
     Ok((rel_path, sha256_hex(bytes)))
 }
 
@@ -612,7 +617,7 @@ pub(crate) fn resolve_existing_backup_path(
         )
     })?;
     let joined = backups_dir.join(rel_path);
-    ensure_no_symlink_components(backups_dir, &joined, rel_path)?;
+    ensure_no_redirect_components(backups_dir, &joined, rel_path)?;
     let canonical = fs::canonicalize(&joined).map_err(|source| {
         BackupStoreError::io("failed to canonicalize backup path", &joined, source)
     })?;
@@ -627,21 +632,64 @@ pub(crate) fn resolve_existing_backup_path(
     Ok(canonical)
 }
 
-fn ensure_no_symlink_components(
+fn ensure_plain_backup_directory(backups_dir: &Path) -> Result<(), BackupStoreError> {
+    for candidate in [backups_dir.parent(), Some(backups_dir)] {
+        let Some(candidate) = candidate else {
+            continue;
+        };
+
+        match fs::symlink_metadata(candidate) {
+            Ok(metadata) => {
+                if is_redirect_path_metadata(&metadata) {
+                    return Err(BackupStoreError::InvalidBackupPath {
+                        path: backups_dir.to_path_buf(),
+                        reason: "backup directory may not be a symbolic link or reparse point"
+                            .to_string(),
+                    });
+                }
+            }
+            Err(source) if source.kind() == io::ErrorKind::NotFound => {}
+            Err(source) => {
+                return Err(BackupStoreError::io(
+                    "failed to inspect backup directory metadata",
+                    candidate,
+                    source,
+                ));
+            }
+        }
+    }
+
+    Ok(())
+}
+
+fn ensure_no_redirect_components(
     backups_dir: &Path,
     joined: &Path,
     rel_path: &Path,
 ) -> Result<(), BackupStoreError> {
     let mut current = joined;
-    while current.starts_with(backups_dir) && current != backups_dir {
-        let metadata = fs::symlink_metadata(current).map_err(|source| {
-            BackupStoreError::io("failed to inspect backup path metadata", current, source)
-        })?;
-        if metadata.file_type().is_symlink() {
-            return Err(BackupStoreError::InvalidBackupPath {
-                path: rel_path.to_path_buf(),
-                reason: "backup path may not traverse symbolic links".to_string(),
-            });
+    while current.starts_with(backups_dir) {
+        match fs::symlink_metadata(current) {
+            Ok(metadata) => {
+                if is_redirect_path_metadata(&metadata) {
+                    return Err(BackupStoreError::InvalidBackupPath {
+                        path: rel_path.to_path_buf(),
+                        reason: "backup path may not traverse symbolic links or reparse points"
+                            .to_string(),
+                    });
+                }
+            }
+            Err(source) if source.kind() == io::ErrorKind::NotFound => {}
+            Err(source) => {
+                return Err(BackupStoreError::io(
+                    "failed to inspect backup path metadata",
+                    current,
+                    source,
+                ));
+            }
+        }
+        if current == backups_dir {
+            break;
         }
         let Some(parent) = current.parent() else {
             break;
@@ -650,6 +698,19 @@ fn ensure_no_symlink_components(
     }
 
     Ok(())
+}
+
+#[cfg(windows)]
+fn is_redirect_path_metadata(metadata: &fs::Metadata) -> bool {
+    use std::os::windows::fs::MetadataExt;
+
+    metadata.file_type().is_symlink()
+        || metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0
+}
+
+#[cfg(not(windows))]
+fn is_redirect_path_metadata(metadata: &fs::Metadata) -> bool {
+    metadata.file_type().is_symlink()
 }
 
 pub(crate) fn read_existing_backup_bytes(path: &Path) -> Result<Vec<u8>, BackupStoreError> {
@@ -679,7 +740,12 @@ fn open_existing_backup_file(path: &Path) -> Result<File, BackupStoreError> {
         .map_err(|source| BackupStoreError::io("failed to open captured backup", path, source))
 }
 
-fn write_backup_file(path: &Path, bytes: &[u8]) -> Result<(), BackupStoreError> {
+fn write_backup_file(
+    backups_dir: &Path,
+    rel_path: &Path,
+    path: &Path,
+    bytes: &[u8],
+) -> Result<(), BackupStoreError> {
     let parent = path.parent().ok_or_else(|| {
         BackupStoreError::io(
             "backup file has no parent directory",
@@ -687,11 +753,13 @@ fn write_backup_file(path: &Path, bytes: &[u8]) -> Result<(), BackupStoreError> 
             io::Error::new(io::ErrorKind::InvalidInput, "missing parent directory"),
         )
     })?;
+    ensure_no_redirect_components(backups_dir, path, rel_path)?;
     fs::create_dir_all(parent).map_err(|source| {
         BackupStoreError::io("failed to create backup directory", parent, source)
     })?;
+    ensure_no_redirect_components(backups_dir, path, rel_path)?;
 
-    let mut file = File::create(path)
+    let mut file = create_new_backup_file(path)
         .map_err(|source| BackupStoreError::io("failed to create captured backup", path, source))?;
     file.write_all(bytes)
         .map_err(|source| BackupStoreError::io("failed to write captured backup", path, source))?;
@@ -701,6 +769,25 @@ fn write_backup_file(path: &Path, bytes: &[u8]) -> Result<(), BackupStoreError> 
         BackupStoreError::io("failed to flush backup directory", parent, source)
     })?;
     Ok(())
+}
+
+#[cfg(windows)]
+fn create_new_backup_file(path: &Path) -> io::Result<File> {
+    use std::os::windows::fs::OpenOptionsExt;
+
+    std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+        .open(path)
+}
+
+#[cfg(not(windows))]
+fn create_new_backup_file(path: &Path) -> io::Result<File> {
+    std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(path)
 }
 
 fn validate_backup_rel_path(rel_path: &Path) -> Result<(), BackupStoreError> {
@@ -1163,10 +1250,49 @@ mod tests {
         let error = resolve_existing_backup_path(backups_dir, &symlink_rel).unwrap_err();
         assert!(error
             .to_string()
-            .contains("backup path may not traverse symbolic links"));
+            .contains("backup path may not traverse symbolic links or reparse points"));
 
         let _ = std::fs::remove_file(&symlink_path);
         let _ = std::fs::remove_file(&real_backup);
+    }
+
+    #[test]
+    #[serial]
+    fn backup_capture_rejects_preexisting_symlink_destination() {
+        let data_dir = TempDir::new().unwrap();
+        let _data_dir = EnvGuard::set("KIKI_DATA_DIR", data_dir.path().to_string_lossy().as_ref());
+        let dcs_root = TempDir::new().unwrap();
+        let saved_games = TempDir::new().unwrap();
+        let vaicom = TempDir::new().unwrap();
+        write_patch_sources(vaicom.path());
+
+        let config = sample_config(dcs_root.path(), saved_games.path(), vaicom.path());
+        let plan = PatchPlan::from_config(&config, crate::patcher::plan::resolve_patcher_paths());
+        let backups_dir = plan.backups_dir.as_ref().unwrap();
+        std::fs::create_dir_all(backups_dir).unwrap();
+
+        let rel_path = PathBuf::from("link.bak");
+        let backup_path = backups_dir.join(&rel_path);
+        let target_path = backups_dir.join("real-target.bak");
+        std::fs::write(&target_path, b"existing backup bytes").unwrap();
+
+        if create_test_file_symlink(&target_path, &backup_path).is_err() {
+            let _ = std::fs::remove_file(&target_path);
+            return;
+        }
+
+        let error = super::write_backup_file(backups_dir, &rel_path, &backup_path, b"new bytes")
+            .unwrap_err();
+        assert!(error
+            .to_string()
+            .contains("backup path may not traverse symbolic links or reparse points"));
+        assert_eq!(
+            std::fs::read(&target_path).unwrap(),
+            b"existing backup bytes"
+        );
+
+        let _ = std::fs::remove_file(&backup_path);
+        let _ = std::fs::remove_file(&target_path);
     }
 
     #[cfg(unix)]

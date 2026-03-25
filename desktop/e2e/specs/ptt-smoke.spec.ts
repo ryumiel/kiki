@@ -21,7 +21,7 @@ async function invokeRunPttSmoke(
 
     return await win.__TAURI_INTERNALS__.invoke("run_ptt_smoke", {
       channel: "TX3",
-      hold_ms: hold,
+      holdMs: hold,
     });
   }, holdMs) as Promise<PttSmokeResult>;
 }
