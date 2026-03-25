@@ -1,0 +1,1184 @@
+use super::backup::{
+    count_append_signature_occurrences, has_append_partial_markers, has_append_signature_bytes,
+    read_append_signature_bytes, sha256_hex,
+};
+use super::config::PatcherConfig;
+use super::lua_files::LuaFileType;
+use super::plan::{resolve_patcher_paths, PatchPlan, PatchScope, PlannedPatchFile};
+use super::state::{load_install_state, InstallState, ManagedFileState, TransactionState};
+use std::fs;
+use std::io;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PatchStatus {
+    Vanilla,
+    Patched,
+    Drifted,
+    Partial,
+    UnmanagedPatched,
+    Preparing,
+    Unknown,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PatchFileState {
+    Vanilla,
+    Patched,
+    Drifted,
+    Missing,
+    Error,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PatchFileDiagnostic {
+    pub file_id: String,
+    pub scope: PatchScope,
+    pub is_internal: bool,
+    pub target_path: std::path::PathBuf,
+    pub state: PatchFileState,
+    pub detail: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PatchScopeReport {
+    pub scope: PatchScope,
+    pub status: PatchStatus,
+    pub files: Vec<PatchFileDiagnostic>,
+    pub requires_elevation: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PatchStatusReport {
+    pub status: PatchStatus,
+    pub transaction_state: Option<TransactionState>,
+    pub root_scope: PatchScopeReport,
+    pub saved_games_scope: PatchScopeReport,
+    pub files: Vec<PatchFileDiagnostic>,
+}
+
+pub fn build_status_report(config: &PatcherConfig) -> PatchStatusReport {
+    let plan = PatchPlan::from_config(config, resolve_patcher_paths());
+    build_status_report_from_plan(plan)
+}
+
+pub(crate) fn build_status_report_from_plan(plan: PatchPlan) -> PatchStatusReport {
+    let (install_state, state_load_error) = load_optional_install_state(&plan);
+    let mut files: Vec<PatchFileDiagnostic> = match install_state.as_ref() {
+        Some(state) => plan
+            .files
+            .iter()
+            .map(|planned| inspect_managed_file(&plan, planned, state))
+            .collect(),
+        None => plan.files.iter().map(inspect_file).collect(),
+    };
+    if let Some(error) = &plan.state_path_error {
+        files.push(PatchFileDiagnostic {
+            file_id: "_install_state".to_string(),
+            scope: PatchScope::Root,
+            is_internal: true,
+            target_path: std::path::PathBuf::from("<app-data>"),
+            state: PatchFileState::Error,
+            detail: format!("failed to resolve patcher app-data paths: {error}"),
+        });
+    }
+    if let Some(error) = state_load_error {
+        files.push(PatchFileDiagnostic {
+            file_id: "_install_state".to_string(),
+            scope: PatchScope::Root,
+            is_internal: true,
+            target_path: plan
+                .state_file
+                .clone()
+                .unwrap_or_else(|| std::path::PathBuf::from("<state-file>")),
+            state: PatchFileState::Error,
+            detail: format!("failed to load patcher install state: {error}"),
+        });
+    }
+    let transaction_state = install_state.as_ref().map(|state| state.transaction_state);
+    let root_scope = build_scope_report(&plan, &files, PatchScope::Root, transaction_state);
+    let saved_games_scope =
+        build_scope_report(&plan, &files, PatchScope::SavedGames, transaction_state);
+    let status = summarize_install_status(
+        root_scope.status,
+        saved_games_scope.status,
+        transaction_state,
+    );
+    PatchStatusReport {
+        status,
+        transaction_state,
+        root_scope,
+        saved_games_scope,
+        files,
+    }
+}
+
+fn load_optional_install_state(plan: &PatchPlan) -> (Option<InstallState>, Option<String>) {
+    let state_file = match plan.state_file.as_ref() {
+        Some(path) => path,
+        None => return (None, None),
+    };
+    if !state_file.exists() {
+        return (None, None);
+    }
+    match load_install_state(state_file) {
+        Ok(state) => (Some(state), None),
+        Err(error) => (None, Some(error.to_string())),
+    }
+}
+
+fn inspect_file(planned: &PlannedPatchFile) -> PatchFileDiagnostic {
+    if !planned.target_path.exists() {
+        return PatchFileDiagnostic {
+            file_id: planned.file_id.to_string(),
+            scope: planned.scope,
+            is_internal: false,
+            target_path: planned.target_path.clone(),
+            state: PatchFileState::Missing,
+            detail: "target file does not exist".to_string(),
+        };
+    }
+
+    let target_content = match fs::read_to_string(&planned.target_path) {
+        Ok(content) => content,
+        Err(error) => {
+            return PatchFileDiagnostic {
+                file_id: planned.file_id.to_string(),
+                scope: planned.scope,
+                is_internal: false,
+                target_path: planned.target_path.clone(),
+                state: PatchFileState::Error,
+                detail: format!("failed to read target: {error}"),
+            };
+        }
+    };
+
+    let append_content = match fs::read_to_string(&planned.append_source_path) {
+        Ok(content) => content,
+        Err(error) => {
+            return PatchFileDiagnostic {
+                file_id: planned.file_id.to_string(),
+                scope: planned.scope,
+                is_internal: false,
+                target_path: planned.target_path.clone(),
+                state: PatchFileState::Error,
+                detail: format!("failed to read append source: {error}"),
+            };
+        }
+    };
+
+    let append_signature = append_content.trim();
+    if append_signature.is_empty() {
+        return PatchFileDiagnostic {
+            file_id: planned.file_id.to_string(),
+            scope: planned.scope,
+            is_internal: false,
+            target_path: planned.target_path.clone(),
+            state: PatchFileState::Error,
+            detail: "append source was empty".to_string(),
+        };
+    }
+
+    let has_append_signature = target_content.contains(append_signature);
+    let expected_patched = expected_patched_content(planned);
+
+    match planned.operation {
+        LuaFileType::Append => {
+            inspect_unmanaged_append_file(planned, has_append_signature, expected_patched.is_some())
+        }
+        LuaFileType::Replace => inspect_unmanaged_replace_file(
+            planned,
+            &target_content,
+            expected_patched,
+            has_append_signature,
+        ),
+    }
+}
+
+fn inspect_unmanaged_append_file(
+    planned: &PlannedPatchFile,
+    has_append_signature: bool,
+    has_expected_output: bool,
+) -> PatchFileDiagnostic {
+    if has_append_signature {
+        return diagnostic(
+            planned,
+            PatchFileState::Patched,
+            if has_expected_output {
+                "target contains the expected append signature; unmanaged append-mode status uses signature-based classification"
+            } else {
+                "target contains the expected append signature"
+            },
+        );
+    }
+
+    diagnostic(
+        planned,
+        PatchFileState::Vanilla,
+        "target does not contain the expected append signature",
+    )
+}
+
+fn inspect_unmanaged_replace_file(
+    planned: &PlannedPatchFile,
+    target_content: &str,
+    expected_patched: Option<String>,
+    has_append_signature: bool,
+) -> PatchFileDiagnostic {
+    match expected_patched {
+        Some(expected) if target_content == expected => diagnostic(
+            planned,
+            PatchFileState::Patched,
+            "target matches expected replace output",
+        ),
+        Some(_) if has_append_signature => diagnostic(
+            planned,
+            PatchFileState::Drifted,
+            "target contains patch signature but differs from expected replace output",
+        ),
+        Some(_) => diagnostic(
+            planned,
+            PatchFileState::Vanilla,
+            "target does not match expected replace output",
+        ),
+        None if has_append_signature => diagnostic(
+            planned,
+            PatchFileState::Drifted,
+            "could not build expected replace output from patch sources",
+        ),
+        None => diagnostic(
+            planned,
+            PatchFileState::Error,
+            "could not build expected replace output from patch sources",
+        ),
+    }
+}
+
+fn inspect_managed_file(
+    plan: &PatchPlan,
+    planned: &PlannedPatchFile,
+    state: &InstallState,
+) -> PatchFileDiagnostic {
+    let entry = match state
+        .entries
+        .iter()
+        .find(|entry| entry.file_id == planned.file_id)
+    {
+        Some(entry) => entry,
+        None => {
+            return PatchFileDiagnostic {
+                file_id: planned.file_id.to_string(),
+                scope: planned.scope,
+                is_internal: false,
+                target_path: planned.target_path.clone(),
+                state: PatchFileState::Drifted,
+                detail: "managed install state did not include an entry for this file".to_string(),
+            }
+        }
+    };
+
+    if planned.scope == PatchScope::SavedGames {
+        return inspect_managed_saved_games_file(planned, entry);
+    }
+
+    inspect_managed_root_file(plan, planned, state, entry)
+}
+
+fn inspect_managed_root_file(
+    plan: &PatchPlan,
+    planned: &PlannedPatchFile,
+    state: &InstallState,
+    entry: &ManagedFileState,
+) -> PatchFileDiagnostic {
+    let current_bytes = match read_managed_target_bytes(planned) {
+        Ok(bytes) => bytes,
+        Err(error) => {
+            return diagnostic(
+                planned,
+                PatchFileState::Error,
+                &format!("failed to read managed target file: {error}"),
+            );
+        }
+    };
+    let current_hash = current_bytes.as_deref().map(sha256_hex);
+    let before_hash = entry.sha256_before.clone();
+    let after_hash = entry.sha256_after.clone();
+
+    if matches!((&current_hash, &after_hash), (Some(current_hash), Some(after_hash)) if current_hash == after_hash)
+    {
+        return PatchFileDiagnostic {
+            file_id: planned.file_id.to_string(),
+            scope: planned.scope,
+            is_internal: false,
+            target_path: planned.target_path.clone(),
+            state: PatchFileState::Patched,
+            detail: "target matches recorded patched hash".to_string(),
+        };
+    }
+
+    if entry.existed_before && before_hash.is_none() {
+        return diagnostic(
+            planned,
+            PatchFileState::Error,
+            "managed root file had no recorded pre-patch hash",
+        );
+    }
+
+    let looks_original = if entry.existed_before {
+        matches!((&current_hash, &before_hash), (Some(current_hash), Some(before_hash)) if current_hash == before_hash)
+    } else {
+        current_bytes.is_none()
+    };
+
+    if looks_original {
+        return PatchFileDiagnostic {
+            file_id: planned.file_id.to_string(),
+            scope: planned.scope,
+            is_internal: false,
+            target_path: planned.target_path.clone(),
+            state: if entry.existed_before {
+                PatchFileState::Vanilla
+            } else {
+                PatchFileState::Missing
+            },
+            detail: "target matches recorded pre-patch state".to_string(),
+        };
+    }
+
+    if state.transaction_state == TransactionState::Preparing && current_bytes.is_none() {
+        return PatchFileDiagnostic {
+            file_id: planned.file_id.to_string(),
+            scope: planned.scope,
+            is_internal: false,
+            target_path: planned.target_path.clone(),
+            state: PatchFileState::Missing,
+            detail: "target is absent while transaction is still preparing".to_string(),
+        };
+    }
+
+    PatchFileDiagnostic {
+        file_id: planned.file_id.to_string(),
+        scope: planned.scope,
+        is_internal: false,
+        target_path: planned.target_path.clone(),
+        state: PatchFileState::Drifted,
+        detail: managed_drift_detail(plan, planned, entry),
+    }
+}
+
+fn inspect_managed_saved_games_file(
+    planned: &PlannedPatchFile,
+    entry: &ManagedFileState,
+) -> PatchFileDiagnostic {
+    let current_bytes = match read_managed_target_bytes(planned) {
+        Ok(bytes) => bytes,
+        Err(error) => {
+            return diagnostic(
+                planned,
+                PatchFileState::Error,
+                &format!("failed to read managed target file: {error}"),
+            );
+        }
+    };
+
+    match planned.operation {
+        LuaFileType::Append => inspect_managed_saved_games_append_file(planned, current_bytes),
+        LuaFileType::Replace => {
+            inspect_managed_saved_games_replace_file(planned, entry, current_bytes)
+        }
+    }
+}
+
+fn inspect_managed_saved_games_append_file(
+    planned: &PlannedPatchFile,
+    current_bytes: Option<Vec<u8>>,
+) -> PatchFileDiagnostic {
+    let Some(bytes) = current_bytes.as_deref() else {
+        return diagnostic(
+            planned,
+            PatchFileState::Missing,
+            "managed Saved Games append block is absent",
+        );
+    };
+
+    match count_append_signature_occurrences(planned, bytes) {
+        Ok(occurrences) if occurrences > 1 => {
+            return diagnostic(
+                planned,
+                PatchFileState::Drifted,
+                &format!(
+                    "Saved Games append block appears {occurrences} times and cannot be managed safely"
+                ),
+            );
+        }
+        Err(error) => {
+            return diagnostic(
+                planned,
+                PatchFileState::Error,
+                &format!("failed to inspect Saved Games append block: {error}"),
+            );
+        }
+        _ => {}
+    }
+
+    match has_append_signature_bytes(planned, bytes) {
+        Ok(true) => diagnostic(
+            planned,
+            PatchFileState::Patched,
+            "Saved Games append block is present",
+        ),
+        Ok(false) => inspect_missing_saved_games_append_block(planned, bytes),
+        Err(error) => diagnostic(
+            planned,
+            PatchFileState::Error,
+            &format!("failed to inspect Saved Games append block: {error}"),
+        ),
+    }
+}
+
+fn inspect_managed_saved_games_replace_file(
+    planned: &PlannedPatchFile,
+    entry: &ManagedFileState,
+    current_bytes: Option<Vec<u8>>,
+) -> PatchFileDiagnostic {
+    let Some(bytes) = current_bytes.as_deref() else {
+        return diagnostic(
+            planned,
+            PatchFileState::Missing,
+            "managed Saved Games replace file is absent",
+        );
+    };
+
+    let current_hash = sha256_hex(bytes);
+    match entry.sha256_after.as_deref() {
+        Some(after_hash) if current_hash == after_hash => diagnostic(
+            planned,
+            PatchFileState::Patched,
+            "Saved Games managed file matches expected content",
+        ),
+        Some(_) => diagnostic(
+            planned,
+            PatchFileState::Drifted,
+            "Saved Games managed file exists but differs from expected content",
+        ),
+        None => diagnostic(
+            planned,
+            PatchFileState::Error,
+            "managed Saved Games replace file had no recorded expected content",
+        ),
+    }
+}
+
+fn inspect_missing_saved_games_append_block(
+    planned: &PlannedPatchFile,
+    bytes: &[u8],
+) -> PatchFileDiagnostic {
+    if matches!(has_append_partial_markers(planned, bytes), Ok(true)) {
+        return diagnostic(
+            planned,
+            PatchFileState::Drifted,
+            "Saved Games append block is partially present or malformed; one or more marker lines were found without the full managed block",
+        );
+    }
+
+    diagnostic(
+        planned,
+        PatchFileState::Vanilla,
+        "managed Saved Games append block is absent",
+    )
+}
+
+fn diagnostic(
+    planned: &PlannedPatchFile,
+    state: PatchFileState,
+    detail: &str,
+) -> PatchFileDiagnostic {
+    PatchFileDiagnostic {
+        file_id: planned.file_id.to_string(),
+        scope: planned.scope,
+        is_internal: false,
+        target_path: planned.target_path.clone(),
+        state,
+        detail: detail.to_string(),
+    }
+}
+
+fn read_managed_target_bytes(planned: &PlannedPatchFile) -> io::Result<Option<Vec<u8>>> {
+    match fs::read(&planned.target_path) {
+        Ok(bytes) => Ok(Some(bytes)),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(error),
+    }
+}
+
+fn expected_patched_content(planned: &PlannedPatchFile) -> Option<String> {
+    let orig = fs::read_to_string(&planned.orig_source_path).ok()?;
+    let append = String::from_utf8(read_append_signature_bytes(planned).ok()?).ok()?;
+    Some(format!("{orig}\n{append}"))
+}
+
+fn managed_drift_detail(
+    plan: &PatchPlan,
+    planned: &PlannedPatchFile,
+    entry: &ManagedFileState,
+) -> String {
+    let _ = plan;
+    match planned.operation {
+        LuaFileType::Append => {
+            if entry.existed_before {
+                "target does not match recorded before/after hashes for append-mode file"
+                    .to_string()
+            } else {
+                "created append-mode target does not match recorded patched hash".to_string()
+            }
+        }
+        LuaFileType::Replace => {
+            "target does not match recorded before/after hashes for replace-mode file".to_string()
+        }
+    }
+}
+
+fn build_scope_report(
+    plan: &PatchPlan,
+    files: &[PatchFileDiagnostic],
+    scope: PatchScope,
+    transaction_state: Option<TransactionState>,
+) -> PatchScopeReport {
+    let scope_files = files
+        .iter()
+        .filter(|file| file.scope == scope || file.is_internal)
+        .filter(|file| !file.is_internal || scope == PatchScope::Root)
+        .cloned()
+        .collect::<Vec<_>>();
+    let status = summarize_scope_status(&scope_files, transaction_state);
+
+    PatchScopeReport {
+        scope,
+        status,
+        requires_elevation: plan
+            .files
+            .iter()
+            .filter(|file| file.scope == scope)
+            .any(|file| file.writes_protected_path),
+        files: if scope == PatchScope::Root {
+            scope_files
+        } else {
+            scope_files
+                .into_iter()
+                .filter(|file| !file.is_internal)
+                .collect()
+        },
+    }
+}
+
+fn summarize_scope_status(
+    files: &[PatchFileDiagnostic],
+    transaction_state: Option<TransactionState>,
+) -> PatchStatus {
+    if files.iter().any(|file| file.state == PatchFileState::Error) {
+        return PatchStatus::Unknown;
+    }
+
+    if transaction_state == Some(TransactionState::Preparing) {
+        return PatchStatus::Preparing;
+    }
+
+    let patched_count = files
+        .iter()
+        .filter(|file| file.state == PatchFileState::Patched)
+        .count();
+    let drifted_count = files
+        .iter()
+        .filter(|file| file.state == PatchFileState::Drifted)
+        .count();
+    let vanilla_like_count = files
+        .iter()
+        .filter(|file| {
+            matches!(
+                file.state,
+                PatchFileState::Vanilla | PatchFileState::Missing
+            )
+        })
+        .count();
+
+    match transaction_state {
+        Some(TransactionState::Committed) => {
+            if patched_count == files.len() {
+                PatchStatus::Patched
+            } else if vanilla_like_count == files.len() {
+                PatchStatus::Vanilla
+            } else if drifted_count > 0 {
+                PatchStatus::Drifted
+            } else {
+                PatchStatus::Partial
+            }
+        }
+        None => {
+            if patched_count == 0 && drifted_count == 0 {
+                PatchStatus::Vanilla
+            } else if vanilla_like_count == 0 && drifted_count == 0 {
+                PatchStatus::UnmanagedPatched
+            } else {
+                PatchStatus::Partial
+            }
+        }
+        Some(TransactionState::Preparing) => PatchStatus::Preparing,
+    }
+}
+
+fn summarize_install_status(
+    root_status: PatchStatus,
+    saved_games_status: PatchStatus,
+    transaction_state: Option<TransactionState>,
+) -> PatchStatus {
+    if transaction_state == Some(TransactionState::Preparing) {
+        return PatchStatus::Preparing;
+    }
+
+    if matches!(root_status, PatchStatus::Unknown)
+        || matches!(saved_games_status, PatchStatus::Unknown)
+    {
+        return PatchStatus::Unknown;
+    }
+
+    if matches!(root_status, PatchStatus::Drifted)
+        || matches!(saved_games_status, PatchStatus::Drifted)
+    {
+        return PatchStatus::Drifted;
+    }
+
+    if root_status == PatchStatus::Patched && saved_games_status == PatchStatus::Patched {
+        return PatchStatus::Patched;
+    }
+
+    if transaction_state == Some(TransactionState::Committed) {
+        if root_status == PatchStatus::Vanilla && saved_games_status == PatchStatus::Vanilla {
+            return PatchStatus::Vanilla;
+        }
+        return PatchStatus::Partial;
+    }
+
+    if root_status == PatchStatus::Vanilla && saved_games_status == PatchStatus::Vanilla {
+        return PatchStatus::Vanilla;
+    }
+
+    if root_status == PatchStatus::UnmanagedPatched
+        && saved_games_status == PatchStatus::UnmanagedPatched
+    {
+        return PatchStatus::UnmanagedPatched;
+    }
+
+    PatchStatus::Partial
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{build_status_report, build_status_report_from_plan, PatchFileState, PatchStatus};
+    use crate::patcher::{
+        write_install_state_atomic, DcsInstallation, DcsVersion, InstallState, PatchPlan,
+        PatcherConfig,
+    };
+    use serial_test::serial;
+    use std::env;
+    use std::fs;
+    use std::path::{Path, PathBuf};
+    use tempfile::TempDir;
+
+    struct EnvGuard {
+        key: &'static str,
+        old: Option<String>,
+    }
+
+    impl EnvGuard {
+        fn set(key: &'static str, value: &str) -> Self {
+            let old = env::var(key).ok();
+            env::set_var(key, value);
+            Self { key, old }
+        }
+    }
+
+    impl Drop for EnvGuard {
+        fn drop(&mut self) {
+            if let Some(value) = &self.old {
+                env::set_var(self.key, value);
+            } else {
+                env::remove_var(self.key);
+            }
+        }
+    }
+
+    fn sample_config(root: &Path, saved_games: &Path, vaicom_source: &Path) -> PatcherConfig {
+        PatcherConfig {
+            dcs: DcsInstallation {
+                root: root.to_path_buf(),
+                saved_games: saved_games.to_path_buf(),
+                version: DcsVersion::OpenBeta,
+            },
+            vaicom_source: vaicom_source.to_path_buf(),
+            dry_run: false,
+            verbose: false,
+        }
+    }
+
+    fn write_patch_sources(base: &Path) {
+        let files = base.join("VAICOM").join("Resources").join("Files");
+        fs::create_dir_all(&files).unwrap();
+        let fixtures = [
+            ("Orig.Core.RadioCommandDialogsPanel.lua", "orig-panel"),
+            (
+                "Append.Core.RadioCommandDialogsPanel.lua",
+                "-- patch panel\nbase.vaicom = {}",
+            ),
+            ("Orig.Core.TabSheetBar.lua", "orig-tab"),
+            ("Append.Core.TabSheetBar.lua", "-- patch tab"),
+            ("Orig.Core.speech.lua", "orig-speech"),
+            ("Append.Core.speech.lua", "-- patch speech"),
+            ("Orig.Core.common.lua", "orig-common"),
+            ("Append.Core.common.lua", "-- patch common"),
+            ("Orig.Core.gameMessages.lua", "orig-game"),
+            ("Append.Core.gameMessages.lua", "-- patch game"),
+            ("Orig.Core.Export.lua", "orig-export"),
+            ("Append.Core.Export.lua", "-- patch export"),
+            ("Orig.Core.VAICOMPRO.export.lua", "orig-vaicom-export"),
+            ("Append.Core.VAICOMPRO.export.lua", "-- patch vaicom export"),
+        ];
+        for (name, content) in fixtures {
+            fs::write(files.join(name), content).unwrap();
+        }
+    }
+
+    fn write_target(path: &Path, content: &str) {
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent).unwrap();
+        }
+        fs::write(path, content).unwrap();
+    }
+
+    fn write_live_install_from_orig(config: &PatcherConfig) {
+        for file in crate::patcher::CORE_LUA_FILES {
+            if !file.is_root && matches!(file.file_type, crate::patcher::LuaFileType::Replace) {
+                continue;
+            }
+            let target = file.target_path(&config.dcs.root, &config.dcs.saved_games);
+            let orig =
+                fs::read_to_string(file.orig_source_path(&config.vaicom_files_path())).unwrap();
+            write_target(&target, &orig);
+        }
+    }
+
+    #[test]
+    #[serial]
+    fn status_is_vanilla_without_state_or_signatures() {
+        let data_dir = TempDir::new().unwrap();
+        let _data_dir = EnvGuard::set("KIKI_DATA_DIR", data_dir.path().to_string_lossy().as_ref());
+        let dcs_root = TempDir::new().unwrap();
+        let saved_games = TempDir::new().unwrap();
+        let vaicom = TempDir::new().unwrap();
+        write_patch_sources(vaicom.path());
+
+        let config = sample_config(dcs_root.path(), saved_games.path(), vaicom.path());
+        for file in crate::patcher::CORE_LUA_FILES {
+            write_target(
+                &file.target_path(&config.dcs.root, &config.dcs.saved_games),
+                "vanilla",
+            );
+        }
+
+        let report = build_status_report(&config);
+        assert_eq!(report.status, PatchStatus::Vanilla);
+    }
+
+    #[test]
+    #[serial]
+    fn status_is_unmanaged_patched_when_files_are_patched_without_state() {
+        let data_dir = TempDir::new().unwrap();
+        let _data_dir = EnvGuard::set("KIKI_DATA_DIR", data_dir.path().to_string_lossy().as_ref());
+        let dcs_root = TempDir::new().unwrap();
+        let saved_games = TempDir::new().unwrap();
+        let vaicom = TempDir::new().unwrap();
+        write_patch_sources(vaicom.path());
+
+        let config = sample_config(dcs_root.path(), saved_games.path(), vaicom.path());
+        for file in crate::patcher::CORE_LUA_FILES {
+            let target = file.target_path(&config.dcs.root, &config.dcs.saved_games);
+            let orig =
+                fs::read_to_string(file.orig_source_path(&config.vaicom_files_path())).unwrap();
+            let append =
+                fs::read_to_string(file.append_source_path(&config.vaicom_files_path())).unwrap();
+            write_target(&target, &format!("{orig}\n{append}"));
+        }
+
+        let report = build_status_report(&config);
+        assert_eq!(report.status, PatchStatus::UnmanagedPatched);
+        assert!(report
+            .files
+            .iter()
+            .all(|file| file.state == PatchFileState::Patched));
+    }
+
+    #[test]
+    #[serial]
+    fn status_reports_scope_split_for_unmanaged_partial_install() {
+        let data_dir = TempDir::new().unwrap();
+        let _data_dir = EnvGuard::set("KIKI_DATA_DIR", data_dir.path().to_string_lossy().as_ref());
+        let dcs_root = TempDir::new().unwrap();
+        let saved_games = TempDir::new().unwrap();
+        let vaicom = TempDir::new().unwrap();
+        write_patch_sources(vaicom.path());
+
+        let config = sample_config(dcs_root.path(), saved_games.path(), vaicom.path());
+        for file in crate::patcher::CORE_LUA_FILES {
+            let target = file.target_path(&config.dcs.root, &config.dcs.saved_games);
+            let orig =
+                fs::read_to_string(file.orig_source_path(&config.vaicom_files_path())).unwrap();
+            let append =
+                fs::read_to_string(file.append_source_path(&config.vaicom_files_path())).unwrap();
+            if file.is_root {
+                write_target(&target, "vanilla");
+            } else {
+                write_target(&target, &format!("{orig}\n{append}"));
+            }
+        }
+
+        let report = build_status_report(&config);
+        assert_eq!(report.status, PatchStatus::Partial);
+        assert_eq!(report.root_scope.status, PatchStatus::Vanilla);
+        assert_eq!(
+            report.saved_games_scope.status,
+            PatchStatus::UnmanagedPatched
+        );
+    }
+
+    #[test]
+    #[serial]
+    fn status_reports_scope_split_for_managed_root_only_repair() {
+        let data_dir = TempDir::new().unwrap();
+        let _data_dir = EnvGuard::set("KIKI_DATA_DIR", data_dir.path().to_string_lossy().as_ref());
+        let dcs_root = TempDir::new().unwrap();
+        let saved_games = TempDir::new().unwrap();
+        let vaicom = TempDir::new().unwrap();
+        write_patch_sources(vaicom.path());
+
+        let config = sample_config(dcs_root.path(), saved_games.path(), vaicom.path());
+        write_live_install_from_orig(&config);
+        let op = crate::patcher::PatchOperation::new(config.clone());
+        assert!(op.apply().iter().all(|result| result.success));
+
+        for file in crate::patcher::CORE_LUA_FILES
+            .iter()
+            .filter(|file| file.is_root)
+        {
+            let target = file.target_path(&config.dcs.root, &config.dcs.saved_games);
+            let orig =
+                fs::read_to_string(file.orig_source_path(&config.vaicom_files_path())).unwrap();
+            write_target(&target, &orig);
+        }
+
+        let report = build_status_report(&config);
+        assert_eq!(report.status, PatchStatus::Partial);
+        assert_eq!(report.root_scope.status, PatchStatus::Vanilla);
+        assert_eq!(report.saved_games_scope.status, PatchStatus::Patched);
+        assert_eq!(
+            report.transaction_state,
+            Some(crate::patcher::TransactionState::Committed)
+        );
+    }
+
+    #[test]
+    #[serial]
+    fn status_reports_scope_elevation_from_probe_results() {
+        let data_dir = TempDir::new().unwrap();
+        let _data_dir = EnvGuard::set("KIKI_DATA_DIR", data_dir.path().to_string_lossy().as_ref());
+        let dcs_root = TempDir::new().unwrap();
+        let saved_games = TempDir::new().unwrap();
+        let vaicom = TempDir::new().unwrap();
+        let dcs_root_path = dcs_root.path().to_path_buf();
+        write_patch_sources(vaicom.path());
+
+        let config = sample_config(dcs_root.path(), saved_games.path(), vaicom.path());
+        write_live_install_from_orig(&config);
+
+        let plan = PatchPlan::from_config_with_probe(
+            &config,
+            crate::patcher::plan::resolve_patcher_paths(),
+            |path| !path.starts_with(&dcs_root_path),
+        );
+        let report = build_status_report_from_plan(plan);
+
+        assert!(report.root_scope.requires_elevation);
+        assert!(!report.saved_games_scope.requires_elevation);
+    }
+
+    #[test]
+    #[serial]
+    fn status_reports_error_when_managed_target_cannot_be_read() {
+        let data_dir = TempDir::new().unwrap();
+        let _data_dir = EnvGuard::set("KIKI_DATA_DIR", data_dir.path().to_string_lossy().as_ref());
+        let dcs_root = TempDir::new().unwrap();
+        let saved_games = TempDir::new().unwrap();
+        let vaicom = TempDir::new().unwrap();
+        write_patch_sources(vaicom.path());
+
+        let config = sample_config(dcs_root.path(), saved_games.path(), vaicom.path());
+        write_live_install_from_orig(&config);
+        let op = crate::patcher::PatchOperation::new(config.clone());
+        assert!(op.apply().iter().all(|result| result.success));
+
+        let panel = crate::patcher::CORE_LUA_FILES
+            .iter()
+            .find(|file| file.name == "RadioCommandDialogsPanel")
+            .unwrap();
+        let panel_target = panel.target_path(&config.dcs.root, &config.dcs.saved_games);
+        fs::remove_file(&panel_target).unwrap();
+        fs::create_dir_all(&panel_target).unwrap();
+
+        let report = build_status_report(&config);
+        let panel_diag = report
+            .files
+            .iter()
+            .find(|file| file.file_id == "RadioCommandDialogsPanel")
+            .unwrap();
+
+        assert_eq!(panel_diag.state, PatchFileState::Error);
+        assert!(panel_diag
+            .detail
+            .contains("failed to read managed target file"));
+    }
+
+    #[test]
+    #[serial]
+    fn status_reports_error_when_managed_root_hash_metadata_is_missing() {
+        let data_dir = TempDir::new().unwrap();
+        let _data_dir = EnvGuard::set("KIKI_DATA_DIR", data_dir.path().to_string_lossy().as_ref());
+        let dcs_root = TempDir::new().unwrap();
+        let saved_games = TempDir::new().unwrap();
+        let vaicom = TempDir::new().unwrap();
+        write_patch_sources(vaicom.path());
+
+        let config = sample_config(dcs_root.path(), saved_games.path(), vaicom.path());
+        write_live_install_from_orig(&config);
+        let op = crate::patcher::PatchOperation::new(config.clone());
+        assert!(op.apply().iter().all(|result| result.success));
+
+        let panel = crate::patcher::CORE_LUA_FILES
+            .iter()
+            .find(|file| file.name == "RadioCommandDialogsPanel")
+            .unwrap();
+        let panel_target = panel.target_path(&config.dcs.root, &config.dcs.saved_games);
+        let panel_orig =
+            fs::read_to_string(panel.orig_source_path(&config.vaicom_files_path())).unwrap();
+        write_target(&panel_target, &panel_orig);
+
+        let plan = PatchPlan::from_config(&config, crate::patcher::plan::resolve_patcher_paths());
+        let state_file = plan.state_file.as_ref().unwrap();
+        let mut state = crate::patcher::load_install_state(state_file).unwrap();
+        let panel_entry = state
+            .entries
+            .iter_mut()
+            .find(|entry| entry.file_id == "RadioCommandDialogsPanel")
+            .unwrap();
+        panel_entry.sha256_before = None;
+        crate::patcher::write_install_state_atomic(state_file, &state).unwrap();
+
+        let report = build_status_report(&config);
+        let panel_diag = report
+            .files
+            .iter()
+            .find(|file| file.file_id == "RadioCommandDialogsPanel")
+            .unwrap();
+
+        assert_eq!(panel_diag.state, PatchFileState::Error);
+        assert!(panel_diag.detail.contains("had no recorded pre-patch hash"));
+    }
+
+    #[test]
+    #[serial]
+    fn status_is_preparing_when_install_state_is_preparing() {
+        let data_dir = TempDir::new().unwrap();
+        let _data_dir = EnvGuard::set("KIKI_DATA_DIR", data_dir.path().to_string_lossy().as_ref());
+        let dcs_root = TempDir::new().unwrap();
+        let saved_games = TempDir::new().unwrap();
+        let vaicom = TempDir::new().unwrap();
+        write_patch_sources(vaicom.path());
+
+        let config = sample_config(dcs_root.path(), saved_games.path(), vaicom.path());
+        for file in crate::patcher::CORE_LUA_FILES {
+            let target = file.target_path(&config.dcs.root, &config.dcs.saved_games);
+            let orig =
+                fs::read_to_string(file.orig_source_path(&config.vaicom_files_path())).unwrap();
+            let append =
+                fs::read_to_string(file.append_source_path(&config.vaicom_files_path())).unwrap();
+            write_target(&target, &format!("{orig}\n{append}"));
+        }
+
+        let plan = crate::patcher::PatchPlan::from_config(
+            &config,
+            crate::patcher::plan::resolve_patcher_paths(),
+        );
+        let mut state = InstallState::new(
+            config.dcs.root.clone(),
+            config.dcs.saved_games.clone(),
+            "openbeta",
+        );
+        state.entries = report_like_entries(&report_entries_target_paths(&config));
+        write_install_state_atomic(plan.state_file.as_ref().unwrap(), &state).unwrap();
+
+        let report = build_status_report(&config);
+        assert_eq!(report.status, PatchStatus::Preparing);
+    }
+
+    #[test]
+    #[serial]
+    fn status_is_drifted_when_committed_state_exists_but_files_do_not_match() {
+        let data_dir = TempDir::new().unwrap();
+        let _data_dir = EnvGuard::set("KIKI_DATA_DIR", data_dir.path().to_string_lossy().as_ref());
+        let dcs_root = TempDir::new().unwrap();
+        let saved_games = TempDir::new().unwrap();
+        let vaicom = TempDir::new().unwrap();
+        write_patch_sources(vaicom.path());
+
+        let config = sample_config(dcs_root.path(), saved_games.path(), vaicom.path());
+        for file in crate::patcher::CORE_LUA_FILES {
+            write_target(
+                &file.target_path(&config.dcs.root, &config.dcs.saved_games),
+                "vanilla",
+            );
+        }
+
+        let plan = crate::patcher::PatchPlan::from_config(
+            &config,
+            crate::patcher::plan::resolve_patcher_paths(),
+        );
+        let mut state = InstallState::new(
+            config.dcs.root.clone(),
+            config.dcs.saved_games.clone(),
+            "openbeta",
+        );
+        state.transaction_state = crate::patcher::TransactionState::Committed;
+        state.entries = report_like_entries(&report_entries_target_paths(&config));
+        write_install_state_atomic(plan.state_file.as_ref().unwrap(), &state).unwrap();
+
+        let report = build_status_report(&config);
+        assert_eq!(report.status, PatchStatus::Drifted);
+    }
+
+    #[test]
+    #[serial_test::serial]
+    fn status_is_signature_based_for_unmanaged_append_mode_files() {
+        let data_dir = TempDir::new().unwrap();
+        let _data_dir = EnvGuard::set("KIKI_DATA_DIR", data_dir.path().to_string_lossy().as_ref());
+        let dcs_root = TempDir::new().unwrap();
+        let saved_games = TempDir::new().unwrap();
+        let vaicom = TempDir::new().unwrap();
+        write_patch_sources(vaicom.path());
+
+        let config = sample_config(dcs_root.path(), saved_games.path(), vaicom.path());
+        let panel = crate::patcher::CORE_LUA_FILES
+            .iter()
+            .find(|file| file.name == "RadioCommandDialogsPanel")
+            .unwrap();
+        let target = panel.target_path(&config.dcs.root, &config.dcs.saved_games);
+        write_target(&target, "-- patch panel\nbase.vaicom = {}\ncustom drift");
+
+        let report = build_status_report(&config);
+        let panel_diag = report
+            .files
+            .iter()
+            .find(|file| file.file_id == "RadioCommandDialogsPanel")
+            .unwrap();
+        assert_eq!(panel_diag.state, PatchFileState::Patched);
+        assert!(panel_diag.detail.contains("signature-based classification"));
+    }
+
+    #[test]
+    #[serial_test::serial]
+    fn status_is_unknown_when_app_paths_cannot_be_resolved() {
+        let data_dir = TempDir::new().unwrap();
+        let _data_dir = EnvGuard::set("KIKI_DATA_DIR", data_dir.path().to_string_lossy().as_ref());
+        let dcs_root = TempDir::new().unwrap();
+        let saved_games = TempDir::new().unwrap();
+        let vaicom = TempDir::new().unwrap();
+        write_patch_sources(vaicom.path());
+
+        let config = sample_config(dcs_root.path(), saved_games.path(), vaicom.path());
+        for file in crate::patcher::CORE_LUA_FILES {
+            write_target(
+                &file.target_path(&config.dcs.root, &config.dcs.saved_games),
+                "vanilla",
+            );
+        }
+
+        let mut plan = crate::patcher::PatchPlan::from_config(
+            &config,
+            crate::patcher::plan::resolve_patcher_paths(),
+        );
+        plan.state_file = None;
+        plan.backups_dir = None;
+        plan.state_path_error = Some("simulated app-data resolution failure".to_string());
+
+        let report = build_status_report_from_plan(plan);
+        assert_eq!(report.status, PatchStatus::Unknown);
+        assert!(report.files.iter().any(|file| {
+            file.file_id == "_install_state" && file.state == PatchFileState::Error
+        }));
+    }
+
+    #[test]
+    #[serial]
+    fn status_is_unknown_when_install_state_exists_but_is_invalid() {
+        let data_dir = TempDir::new().unwrap();
+        let _data_dir = EnvGuard::set("KIKI_DATA_DIR", data_dir.path().to_string_lossy().as_ref());
+        let dcs_root = TempDir::new().unwrap();
+        let saved_games = TempDir::new().unwrap();
+        let vaicom = TempDir::new().unwrap();
+        write_patch_sources(vaicom.path());
+
+        let config = sample_config(dcs_root.path(), saved_games.path(), vaicom.path());
+        for file in crate::patcher::CORE_LUA_FILES {
+            write_target(
+                &file.target_path(&config.dcs.root, &config.dcs.saved_games),
+                "vanilla",
+            );
+        }
+
+        let plan = crate::patcher::PatchPlan::from_config(
+            &config,
+            crate::patcher::plan::resolve_patcher_paths(),
+        );
+        let state_file = plan.state_file.as_ref().unwrap();
+        if let Some(parent) = state_file.parent() {
+            fs::create_dir_all(parent).unwrap();
+        }
+        fs::write(state_file, "{invalid").unwrap();
+
+        let report = build_status_report(&config);
+        assert_eq!(report.status, PatchStatus::Unknown);
+        assert!(report.files.iter().any(|file| {
+            file.file_id == "_install_state" && file.state == PatchFileState::Error
+        }));
+    }
+
+    fn report_entries_target_paths(config: &PatcherConfig) -> Vec<PathBuf> {
+        crate::patcher::CORE_LUA_FILES
+            .iter()
+            .map(|file| file.target_path(&config.dcs.root, &config.dcs.saved_games))
+            .collect()
+    }
+
+    fn report_like_entries(targets: &[PathBuf]) -> Vec<crate::patcher::ManagedFileState> {
+        targets
+            .iter()
+            .enumerate()
+            .map(|(idx, target)| crate::patcher::ManagedFileState {
+                file_id: format!("file-{idx}"),
+                target_path: target.clone(),
+                operation: crate::patcher::ManagedFileOperation::Append,
+                existed_before: true,
+                backup_rel_path: Some(PathBuf::from(format!("backups/{idx}.lua"))),
+                sha256_before: Some(format!("before-{idx}")),
+                sha256_after: Some(format!("after-{idx}")),
+                backup_written: true,
+                patch_applied: true,
+            })
+            .collect()
+    }
+}

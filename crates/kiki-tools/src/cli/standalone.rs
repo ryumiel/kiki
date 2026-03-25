@@ -436,7 +436,7 @@ fn check_udp_port(port: u16) -> String {
 }
 
 fn check_vaicom_patch_status() -> String {
-    "Use vaicom-patcher CLI (kiki-tools) to check patch status".to_string()
+    "Use dcs-patcher CLI (kiki-tools) to check patch status".to_string()
 }
 
 fn probe_dcs_bios() -> String {

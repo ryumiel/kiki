@@ -50,6 +50,13 @@ export interface AircraftTxSlotDef {
   label: string;
 }
 
+export interface PttSmokeResult {
+  channel: PttTxSlot;
+  hold_ms: number;
+  elapsed_ms: number;
+  session_active_after_release: boolean;
+}
+
 // ── Commands ───────────────────────────────────────────────────────────────
 
 export async function getAvailableAircraft(): Promise<AircraftSummary[]> {
@@ -107,4 +114,15 @@ export async function simulatePtt(
   pressed: boolean,
 ): Promise<void> {
   await invoke("simulate_ptt", { channel, pressed });
+}
+
+export async function runPttSmoke(
+  channel: PttTxSlot,
+  holdMs?: number,
+): Promise<PttSmokeResult> {
+  const args: { channel: PttTxSlot; holdMs?: number } = { channel };
+  if (holdMs !== undefined) {
+    args.holdMs = holdMs;
+  }
+  return invoke<PttSmokeResult>("run_ptt_smoke", args);
 }

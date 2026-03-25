@@ -422,7 +422,7 @@ dcs-backup status
 dcs-backup backup --state original
 
 # 3. Apply VAICOM patches
-vaicom-patcher apply
+dcs-patcher apply
 
 # 4. Create patched backup
 dcs-backup backup --state patched
@@ -455,7 +455,7 @@ dcs-backup backup --state patched
 dcs-backup backup --state original
 
 # Re-apply VAICOM patches
-vaicom-patcher apply
+dcs-patcher apply
 
 # Backup new patched version
 dcs-backup backup --state patched
@@ -534,7 +534,7 @@ fi
 ```bash
 # Safe patching workflow
 dcs-backup backup --state original
-vaicom-patcher apply --force
+dcs-patcher apply
 dcs-backup backup --state patched
 ```
 
@@ -554,4 +554,4 @@ Currently, `dcs-backup` does not use environment variables. All configuration is
 
 - Module API: [kiki-tools/src/backup/README.md](../../crates/kiki-tools/src/backup/README.md)
 - Architecture: [kiki-tools/src/backup/architecture.md](../../crates/kiki-tools/src/backup/architecture.md)
-- VAICOM Patcher: [vaicom-patcher-cli.md](vaicom-patcher-cli.md)
+- DCS Patcher: [dcs-patcher-cli.md](dcs-patcher-cli.md)

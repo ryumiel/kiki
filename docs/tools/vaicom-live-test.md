@@ -348,6 +348,6 @@ Exit code: `0`
 
 - [VAICOM Adapter](../../crates/kiki-dcs/src/vaicom/README.md)
 - [VAICOM <-> DCS UDP](../ipc/vaicom-dcs-udp.md)
-- [vaicom-patcher CLI](vaicom-patcher-cli.md)
+- [dcs-patcher CLI](dcs-patcher-cli.md)
 - [Comms Intent Specifications](../specs/comms-intents.md)
 - [Architecture Overview](../arch/overview.md)

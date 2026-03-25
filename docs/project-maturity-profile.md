@@ -97,7 +97,6 @@ All 7 coupling points remain active constraints, and the roadmap still places th
 
 | Gap | Severity |
 |-----|----------|
-| `kiki-elevated-helper` — zero tests, excluded from CI | MEDIUM |
 | `kiki-headless` — zero tests | MEDIUM |
 | Desktop Playwright coverage is advisory, not merge-blocking | MEDIUM |
 
@@ -336,7 +335,7 @@ Together, these measures still close the last HIGH findings from the earlier ass
 - **Documentation governance is exceptional**: AFDS v2 standard (683 lines), 4 templates, PR triggers, review gates
 - **PR guideline remains a strong contributor asset:** `pr-guideline.md` is a 348-line document covering title format, description rules, template sections, writing guidance with good/bad examples, and a pre-merge checklist
 - **Boundary documentation is strong**: Core-Runtime invariant in 3 places, Rio has 4 strict rules with verification commands
-- **9/11 crates now have a crate-level entry doc** (`README.md`, `src/README.md`, and/or `architecture.md`). Remaining gaps are `kiki-dcs` and `kiki-elevated-helper`
+- **9/10 crates now have a crate-level entry doc** (`README.md`, `src/README.md`, and/or `architecture.md`). Remaining gap is `kiki-dcs`
 - **No `contracts/README.md`** defining schema naming, versioning, or addition process
 - **No port allocation table** for active ports
 

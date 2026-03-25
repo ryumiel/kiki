@@ -1656,12 +1656,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "embed-manifest"
-version = "1.5.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "94cdc65b1cf9e871453ce2f86f5aaec24ff2eaa36a1fa3e02e441dddc3613b99"
-
-[[package]]
 name = "embed-resource"
 version = "3.0.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1951,6 +1945,16 @@ checksum = "3027ae1df8d41b4bed2241c8fdad4acc1e7af60c8e17743534b545e77182d678"
 dependencies = [
  "lazy_static",
  "num",
+]
+
+[[package]]
+name = "fs2"
+version = "0.4.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9564fc758e15025b46aa6643b1b77d047d1a56a1aea6e01002ac0c7026876213"
+dependencies = [
+ "libc",
+ "winapi",
 ]
 
 [[package]]
@@ -3298,17 +3302,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "kiki-elevated-helper"
-version = "0.1.0"
-dependencies = [
- "embed-manifest",
- "serde",
- "serde_json",
- "thiserror 2.0.18",
- "winreg 0.52.0",
-]
-
-[[package]]
 name = "kiki-headless"
 version = "0.1.0"
 dependencies = [
@@ -3375,6 +3368,7 @@ version = "0.1.0"
 dependencies = [
  "clap",
  "ctrlc",
+ "fs2",
  "hex",
  "jsonschema",
  "kiki-core",
@@ -3384,11 +3378,14 @@ dependencies = [
  "serde",
  "serde_json",
  "serde_yaml",
+ "serial_test",
+ "sha2",
  "tempfile",
  "thiserror 2.0.18",
  "tokio",
  "ureq",
  "walkdir",
+ "winreg 0.52.0",
 ]
 
 [[package]]

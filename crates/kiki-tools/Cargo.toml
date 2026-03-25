@@ -13,18 +13,24 @@ kiki-dcs = { path = "../kiki-dcs" }
 kiki-runtime = { path = "../kiki-runtime" }
 clap = { version = "4.5", features = ["derive"] }
 ctrlc = "3"
+fs2 = "0.4"
 hex = { workspace = true }
 regex = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 serde_yaml = { workspace = true }
+sha2 = "0.10"
 thiserror = { workspace = true }
 tokio = { workspace = true, features = ["full"] }
 ureq = { version = "3", features = ["json"] }
 walkdir = "2"
 jsonschema = { workspace = true }
 
+[target.'cfg(windows)'.dependencies]
+winreg = "0.52"
+
 [dev-dependencies]
+serial_test = { workspace = true }
 tempfile = "3"
 
 [features]
@@ -32,7 +38,7 @@ default = ["scenario-yaml"]
 scenario-yaml = ["kiki-dcs/scenario-yaml"]
 
 [[bin]]
-name = "vaicom-patcher"
+name = "dcs-patcher"
 path = "src/bin/vaicom_patcher.rs"
 
 [[bin]]

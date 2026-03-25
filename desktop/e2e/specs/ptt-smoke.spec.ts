@@ -1,11 +1,5 @@
+import type { PttSmokeResult } from "../../src/core/pttApi";
 import { expect, test } from "../fixtures";
-
-type PttSmokeResult = {
-  channel: "TX1" | "TX2" | "TX3" | "TX4";
-  hold_ms: number;
-  elapsed_ms: number;
-  session_active_after_release: boolean;
-};
 
 async function invokeRunPttSmoke(
   tauriPage: import("@playwright/test").Page,

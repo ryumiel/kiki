@@ -71,7 +71,7 @@
 - Where are comm intent specs? → [docs/specs/comms-intents.md](docs/specs/comms-intents.md)
 - Where is the system actions behavior spec? → [docs/specs/system-actions.md](docs/specs/system-actions.md)
 - Where is the VAICOM adapter documented? → [crates/kiki-dcs/src/vaicom/README.md](crates/kiki-dcs/src/vaicom/README.md)
-- Where is the VAICOM patcher runbook? → [docs/tools/vaicom-patcher-cli.md](docs/tools/vaicom-patcher-cli.md)
+- Where is the DCS patcher runbook? → [docs/tools/dcs-patcher-cli.md](docs/tools/dcs-patcher-cli.md)
 - Where is the VAICOM live-test guide? → [docs/tools/vaicom-live-test.md](docs/tools/vaicom-live-test.md)
 - Where is the roadmap for major target outcomes? → [docs/roadmap/README.md](docs/roadmap/README.md)
 - Where is the project management model? → [docs/guidelines/project-management-model.md](docs/guidelines/project-management-model.md)
@@ -145,5 +145,3 @@
 - Where are system actions implementation notes? → [docs/arch/system-actions-flow.md](docs/arch/system-actions-flow.md)
 - Where are VAICOM debugging case studies? → [docs/knowledge/vaicom-debugging-case-studies.md](docs/knowledge/vaicom-debugging-case-studies.md)
 - Where are external reference materials collected? → [docs/references/README.md](docs/references/README.md)
-
-
