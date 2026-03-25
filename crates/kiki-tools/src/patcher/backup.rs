@@ -237,7 +237,7 @@ fn capture_root_file_state(
     index: usize,
     file: &PlannedPatchFile,
 ) -> Result<ManagedFileState, BackupStoreError> {
-    let target_bytes = fs::read(&file.target_path).ok();
+    let target_bytes = read_target_bytes_for_backup(file)?;
     let expected_after_bytes = expected_patched_bytes(file, target_bytes.as_deref())?;
 
     let (existed_before, backup_rel_path, sha256_before) = match target_bytes {
@@ -269,15 +269,29 @@ fn capture_saved_games_file_state(
     index: usize,
     file: &PlannedPatchFile,
 ) -> Result<ManagedFileState, BackupStoreError> {
-    let target_bytes = fs::read(&file.target_path).ok();
+    let target_bytes = read_target_bytes_for_backup(file)?;
 
     match file.operation {
         super::lua_files::LuaFileType::Append => {
             capture_saved_games_append_state(backups_dir, index, file, target_bytes.as_deref())
         }
         super::lua_files::LuaFileType::Replace => {
-            capture_saved_games_replace_state(file, target_bytes.as_deref())
+            capture_saved_games_replace_state(backups_dir, index, file, target_bytes.as_deref())
         }
+    }
+}
+
+fn read_target_bytes_for_backup(
+    file: &PlannedPatchFile,
+) -> Result<Option<Vec<u8>>, BackupStoreError> {
+    match fs::read(&file.target_path) {
+        Ok(bytes) => Ok(Some(bytes)),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(source) => Err(BackupStoreError::io(
+            "failed to read target file for backup",
+            &file.target_path,
+            source,
+        )),
     }
 }
 
@@ -348,23 +362,48 @@ fn capture_saved_games_append_state(
 }
 
 fn capture_saved_games_replace_state(
+    backups_dir: &Path,
+    index: usize,
     file: &PlannedPatchFile,
     target_bytes: Option<&[u8]>,
 ) -> Result<ManagedFileState, BackupStoreError> {
     let expected_after_bytes = expected_patched_bytes(file, None)?;
-    let (sha256_after, patch_applied) = match target_bytes {
-        Some(bytes) if bytes == expected_after_bytes.as_slice() => (sha256_hex(bytes), true),
-        _ => (sha256_hex(&expected_after_bytes), false),
-    };
+    let (existed_before, backup_rel_path, sha256_before, sha256_after, patch_applied) =
+        match target_bytes {
+            Some(bytes) => {
+                let (backup_rel_path, sha256_before) =
+                    write_saved_games_backup(backups_dir, index, file, bytes)?;
+                let patch_applied = bytes == expected_after_bytes.as_slice();
+                let sha256_after = if patch_applied {
+                    sha256_hex(bytes)
+                } else {
+                    sha256_hex(&expected_after_bytes)
+                };
+                (
+                    true,
+                    Some(backup_rel_path),
+                    Some(sha256_before),
+                    Some(sha256_after),
+                    patch_applied,
+                )
+            }
+            None => (
+                false,
+                None,
+                None,
+                Some(sha256_hex(&expected_after_bytes)),
+                false,
+            ),
+        };
 
     Ok(ManagedFileState {
         file_id: file.file_id.to_string(),
         target_path: file.target_path.clone(),
         operation: managed_operation(file),
-        existed_before: false,
-        backup_rel_path: None,
-        sha256_before: None,
-        sha256_after: Some(sha256_after),
+        existed_before,
+        backup_rel_path,
+        sha256_before,
+        sha256_after,
         backup_written: true,
         patch_applied,
     })
@@ -613,7 +652,7 @@ fn ensure_no_symlink_components(
     Ok(())
 }
 
-fn read_existing_backup_bytes(path: &Path) -> Result<Vec<u8>, BackupStoreError> {
+pub(crate) fn read_existing_backup_bytes(path: &Path) -> Result<Vec<u8>, BackupStoreError> {
     let mut file = open_existing_backup_file(path)?;
     let mut bytes = Vec::new();
     file.read_to_end(&mut bytes)
@@ -898,6 +937,58 @@ mod tests {
 
     #[test]
     #[serial]
+    fn capture_plan_backups_fails_when_root_target_cannot_be_read() {
+        let data_dir = TempDir::new().unwrap();
+        let _data_dir = EnvGuard::set("KIKI_DATA_DIR", data_dir.path().to_string_lossy().as_ref());
+        let dcs_root = TempDir::new().unwrap();
+        let saved_games = TempDir::new().unwrap();
+        let vaicom = TempDir::new().unwrap();
+        write_patch_sources(vaicom.path());
+
+        let config = sample_config(dcs_root.path(), saved_games.path(), vaicom.path());
+        let plan = PatchPlan::from_config(&config, crate::patcher::plan::resolve_patcher_paths());
+        let panel = plan
+            .files
+            .iter()
+            .find(|file| file.file_id == "RadioCommandDialogsPanel")
+            .unwrap();
+
+        fs::create_dir_all(&panel.target_path).unwrap();
+
+        let error = capture_plan_backups(&plan).unwrap_err();
+        assert!(error
+            .to_string()
+            .contains("failed to read target file for backup"));
+    }
+
+    #[test]
+    #[serial]
+    fn capture_plan_backups_fails_when_saved_games_target_cannot_be_read() {
+        let data_dir = TempDir::new().unwrap();
+        let _data_dir = EnvGuard::set("KIKI_DATA_DIR", data_dir.path().to_string_lossy().as_ref());
+        let dcs_root = TempDir::new().unwrap();
+        let saved_games = TempDir::new().unwrap();
+        let vaicom = TempDir::new().unwrap();
+        write_patch_sources(vaicom.path());
+
+        let config = sample_config(dcs_root.path(), saved_games.path(), vaicom.path());
+        let plan = PatchPlan::from_config(&config, crate::patcher::plan::resolve_patcher_paths());
+        let export = plan
+            .files
+            .iter()
+            .find(|file| file.file_id == "Export")
+            .unwrap();
+
+        fs::create_dir_all(&export.target_path).unwrap();
+
+        let error = capture_plan_backups(&plan).unwrap_err();
+        assert!(error
+            .to_string()
+            .contains("failed to read target file for backup"));
+    }
+
+    #[test]
+    #[serial]
     fn backup_validation_detects_corrupted_backup_bytes() {
         let data_dir = TempDir::new().unwrap();
         let _data_dir = EnvGuard::set("KIKI_DATA_DIR", data_dir.path().to_string_lossy().as_ref());
@@ -988,6 +1079,40 @@ mod tests {
 
         assert!(export_entry.patch_applied);
         validate_captured_backups(&plan, &entries).unwrap();
+    }
+
+    #[test]
+    #[serial]
+    fn capture_saved_games_replace_state_preserves_existing_file_backup() {
+        let data_dir = TempDir::new().unwrap();
+        let _data_dir = EnvGuard::set("KIKI_DATA_DIR", data_dir.path().to_string_lossy().as_ref());
+        let dcs_root = TempDir::new().unwrap();
+        let saved_games = TempDir::new().unwrap();
+        let vaicom = TempDir::new().unwrap();
+        write_patch_sources(vaicom.path());
+
+        let config = sample_config(dcs_root.path(), saved_games.path(), vaicom.path());
+        let plan = PatchPlan::from_config(&config, crate::patcher::plan::resolve_patcher_paths());
+        let export = plan
+            .files
+            .iter()
+            .find(|file| file.file_id == "VAICOMPRO.export")
+            .unwrap();
+        write_target(&export.target_path, "existing export hook");
+
+        let entries = capture_plan_backups(&plan).unwrap();
+        let export_entry = entries
+            .iter()
+            .find(|entry| entry.file_id == "VAICOMPRO.export")
+            .unwrap();
+
+        assert!(export_entry.existed_before);
+        assert!(export_entry.backup_rel_path.is_some());
+        assert_eq!(
+            export_entry.sha256_before.as_deref(),
+            Some(super::sha256_hex(b"existing export hook").as_str())
+        );
+        assert!(!export_entry.patch_applied);
     }
 
     #[test]

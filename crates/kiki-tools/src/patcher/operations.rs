@@ -1,7 +1,8 @@
 use super::backup::{
     capture_plan_backups, count_append_signature_occurrences, expected_patched_bytes,
-    has_append_partial_markers, has_append_signature_bytes, resolve_existing_backup_path,
-    sha256_hex, strip_append_signature_bytes, validate_captured_backups, BackupStoreError,
+    has_append_partial_markers, has_append_signature_bytes, read_existing_backup_bytes,
+    resolve_existing_backup_path, sha256_hex, strip_append_signature_bytes,
+    validate_captured_backups, BackupStoreError,
 };
 use super::config::PatcherConfig;
 use super::plan::{branch_key, resolve_patcher_paths, PatchPlan, PatchScope, PlannedPatchFile};
@@ -952,7 +953,8 @@ fn revert_planned_file(
         return revert_saved_games_file(file, entry, backups_dir);
     }
 
-    let current_bytes = fs::read(&file.target_path).ok();
+    let current_bytes = read_target_bytes(&file.target_path)
+        .map_err(|error| format!("failed to read current target: {error}"))?;
     let current_hash = current_bytes.as_deref().map(sha256_hex);
     let before_hash = entry.sha256_before.clone();
     let after_hash = entry.sha256_after.clone();
@@ -997,7 +999,8 @@ fn revert_planned_file(
 }
 
 fn apply_saved_games_file(file: &PlannedPatchFile) -> Result<String, String> {
-    let current_bytes = fs::read(&file.target_path).ok();
+    let current_bytes = read_target_bytes(&file.target_path)
+        .map_err(|error| format!("failed to read current target: {error}"))?;
 
     match file.operation {
         super::lua_files::LuaFileType::Append => {
@@ -1062,7 +1065,8 @@ fn revert_saved_games_file(
     entry: &ManagedFileState,
     backups_dir: &Path,
 ) -> Result<String, String> {
-    let current_bytes = fs::read(&file.target_path).ok();
+    let current_bytes = read_target_bytes(&file.target_path)
+        .map_err(|error| format!("failed to read current target: {error}"))?;
 
     match file.operation {
         super::lua_files::LuaFileType::Append => {
@@ -1157,11 +1161,17 @@ fn read_backup_bytes(
     match &entry.backup_rel_path {
         Some(rel_path) => {
             let backup_path = resolve_existing_backup_path(backups_dir, rel_path)?;
-            fs::read(&backup_path).map(Some).map_err(|source| {
-                BackupStoreError::io("failed to read captured backup", &backup_path, source)
-            })
+            read_existing_backup_bytes(&backup_path).map(Some)
         }
         None => Ok(None),
+    }
+}
+
+fn read_target_bytes(path: &Path) -> std::io::Result<Option<Vec<u8>>> {
+    match fs::read(path) {
+        Ok(bytes) => Ok(Some(bytes)),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(error),
     }
 }
 
@@ -1709,6 +1719,72 @@ mod tests {
 
         let export_after_revert = fs::read_to_string(&export_target).unwrap();
         assert_eq!(export_after_revert, "orig-export\n-- user custom hook");
+    }
+
+    #[test]
+    #[serial]
+    fn revert_saved_games_replace_restores_preexisting_file() {
+        let data_dir = TempDir::new().unwrap();
+        let _data_dir = EnvGuard::set("KIKI_DATA_DIR", data_dir.path().to_string_lossy().as_ref());
+        let dcs_root = TempDir::new().unwrap();
+        let saved_games = TempDir::new().unwrap();
+        let vaicom = TempDir::new().unwrap();
+        write_patch_sources(vaicom.path());
+
+        let config = sample_config(dcs_root.path(), saved_games.path(), vaicom.path());
+        write_live_install_from_orig(&config);
+        let replace_target = crate::patcher::CORE_LUA_FILES
+            .iter()
+            .find(|file| file.name == "VAICOMPRO.export")
+            .unwrap()
+            .target_path(&config.dcs.root, &config.dcs.saved_games);
+        let expected_replace = "orig-vaicom-export\n-- patch vaicom export";
+        write_target(&replace_target, expected_replace);
+
+        let op = PatchOperation::new(config.clone());
+        assert!(op.apply().iter().all(|result| result.success));
+        assert!(op.revert().iter().all(|result| result.success));
+
+        let replace_after_revert = fs::read_to_string(&replace_target).unwrap();
+        assert_eq!(replace_after_revert, expected_replace);
+    }
+
+    #[test]
+    #[serial]
+    fn revert_fails_when_managed_target_cannot_be_read() {
+        let data_dir = TempDir::new().unwrap();
+        let _data_dir = EnvGuard::set("KIKI_DATA_DIR", data_dir.path().to_string_lossy().as_ref());
+        let dcs_root = TempDir::new().unwrap();
+        let saved_games = TempDir::new().unwrap();
+        let vaicom = TempDir::new().unwrap();
+        write_patch_sources(vaicom.path());
+
+        let config = sample_config(dcs_root.path(), saved_games.path(), vaicom.path());
+        let plan = PatchPlan::from_config(&config, super::resolve_patcher_paths());
+        let panel = plan
+            .files
+            .iter()
+            .find(|file| file.file_id == "RadioCommandDialogsPanel")
+            .unwrap();
+        write_target(&panel.target_path, "live panel");
+
+        let op = PatchOperation::new(config.clone());
+        assert!(op.apply().iter().all(|result| result.success));
+
+        let state = load_install_state(plan.state_file.as_ref().unwrap()).unwrap();
+        let panel_entry = state
+            .entries
+            .iter()
+            .find(|entry| entry.file_id == "RadioCommandDialogsPanel")
+            .unwrap();
+        let backups_dir = plan.backups_dir.as_ref().unwrap();
+
+        fs::remove_file(&panel.target_path).unwrap();
+        fs::create_dir_all(&panel.target_path).unwrap();
+
+        let error = super::revert_planned_file(panel, panel_entry, backups_dir).unwrap_err();
+        assert!(error.contains("failed to read current target"));
+        assert!(plan.state_file.as_ref().unwrap().exists());
     }
 
     #[test]

@@ -7,6 +7,7 @@ use super::lua_files::LuaFileType;
 use super::plan::{resolve_patcher_paths, PatchPlan, PatchScope, PlannedPatchFile};
 use super::state::{load_install_state, InstallState, ManagedFileState, TransactionState};
 use std::fs;
+use std::io;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PatchStatus {
@@ -288,12 +289,22 @@ fn inspect_managed_root_file(
     state: &InstallState,
     entry: &ManagedFileState,
 ) -> PatchFileDiagnostic {
-    let current_bytes = fs::read(&planned.target_path).ok();
+    let current_bytes = match read_managed_target_bytes(planned) {
+        Ok(bytes) => bytes,
+        Err(error) => {
+            return diagnostic(
+                planned,
+                PatchFileState::Error,
+                &format!("failed to read managed target file: {error}"),
+            );
+        }
+    };
     let current_hash = current_bytes.as_deref().map(sha256_hex);
     let before_hash = entry.sha256_before.clone();
     let after_hash = entry.sha256_after.clone();
 
-    if current_hash == after_hash {
+    if matches!((&current_hash, &after_hash), (Some(current_hash), Some(after_hash)) if current_hash == after_hash)
+    {
         return PatchFileDiagnostic {
             file_id: planned.file_id.to_string(),
             scope: planned.scope,
@@ -304,8 +315,16 @@ fn inspect_managed_root_file(
         };
     }
 
+    if entry.existed_before && before_hash.is_none() {
+        return diagnostic(
+            planned,
+            PatchFileState::Error,
+            "managed root file had no recorded pre-patch hash",
+        );
+    }
+
     let looks_original = if entry.existed_before {
-        current_hash == before_hash
+        matches!((&current_hash, &before_hash), (Some(current_hash), Some(before_hash)) if current_hash == before_hash)
     } else {
         current_bytes.is_none()
     };
@@ -350,7 +369,16 @@ fn inspect_managed_saved_games_file(
     planned: &PlannedPatchFile,
     entry: &ManagedFileState,
 ) -> PatchFileDiagnostic {
-    let current_bytes = fs::read(&planned.target_path).ok();
+    let current_bytes = match read_managed_target_bytes(planned) {
+        Ok(bytes) => bytes,
+        Err(error) => {
+            return diagnostic(
+                planned,
+                PatchFileState::Error,
+                &format!("failed to read managed target file: {error}"),
+            );
+        }
+    };
 
     match planned.operation {
         LuaFileType::Append => inspect_managed_saved_games_append_file(planned, current_bytes),
@@ -471,6 +499,14 @@ fn diagnostic(
         target_path: planned.target_path.clone(),
         state,
         detail: detail.to_string(),
+    }
+}
+
+fn read_managed_target_bytes(planned: &PlannedPatchFile) -> io::Result<Option<Vec<u8>>> {
+    match fs::read(&planned.target_path) {
+        Ok(bytes) => Ok(Some(bytes)),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(error),
     }
 }
 
@@ -870,6 +906,88 @@ mod tests {
 
         assert!(report.root_scope.requires_elevation);
         assert!(!report.saved_games_scope.requires_elevation);
+    }
+
+    #[test]
+    #[serial]
+    fn status_reports_error_when_managed_target_cannot_be_read() {
+        let data_dir = TempDir::new().unwrap();
+        let _data_dir = EnvGuard::set("KIKI_DATA_DIR", data_dir.path().to_string_lossy().as_ref());
+        let dcs_root = TempDir::new().unwrap();
+        let saved_games = TempDir::new().unwrap();
+        let vaicom = TempDir::new().unwrap();
+        write_patch_sources(vaicom.path());
+
+        let config = sample_config(dcs_root.path(), saved_games.path(), vaicom.path());
+        write_live_install_from_orig(&config);
+        let op = crate::patcher::PatchOperation::new(config.clone());
+        assert!(op.apply().iter().all(|result| result.success));
+
+        let panel = crate::patcher::CORE_LUA_FILES
+            .iter()
+            .find(|file| file.name == "RadioCommandDialogsPanel")
+            .unwrap();
+        let panel_target = panel.target_path(&config.dcs.root, &config.dcs.saved_games);
+        fs::remove_file(&panel_target).unwrap();
+        fs::create_dir_all(&panel_target).unwrap();
+
+        let report = build_status_report(&config);
+        let panel_diag = report
+            .files
+            .iter()
+            .find(|file| file.file_id == "RadioCommandDialogsPanel")
+            .unwrap();
+
+        assert_eq!(panel_diag.state, PatchFileState::Error);
+        assert!(panel_diag
+            .detail
+            .contains("failed to read managed target file"));
+    }
+
+    #[test]
+    #[serial]
+    fn status_reports_error_when_managed_root_hash_metadata_is_missing() {
+        let data_dir = TempDir::new().unwrap();
+        let _data_dir = EnvGuard::set("KIKI_DATA_DIR", data_dir.path().to_string_lossy().as_ref());
+        let dcs_root = TempDir::new().unwrap();
+        let saved_games = TempDir::new().unwrap();
+        let vaicom = TempDir::new().unwrap();
+        write_patch_sources(vaicom.path());
+
+        let config = sample_config(dcs_root.path(), saved_games.path(), vaicom.path());
+        write_live_install_from_orig(&config);
+        let op = crate::patcher::PatchOperation::new(config.clone());
+        assert!(op.apply().iter().all(|result| result.success));
+
+        let panel = crate::patcher::CORE_LUA_FILES
+            .iter()
+            .find(|file| file.name == "RadioCommandDialogsPanel")
+            .unwrap();
+        let panel_target = panel.target_path(&config.dcs.root, &config.dcs.saved_games);
+        let panel_orig =
+            fs::read_to_string(panel.orig_source_path(&config.vaicom_files_path())).unwrap();
+        write_target(&panel_target, &panel_orig);
+
+        let plan = PatchPlan::from_config(&config, crate::patcher::plan::resolve_patcher_paths());
+        let state_file = plan.state_file.as_ref().unwrap();
+        let mut state = crate::patcher::load_install_state(state_file).unwrap();
+        let panel_entry = state
+            .entries
+            .iter_mut()
+            .find(|entry| entry.file_id == "RadioCommandDialogsPanel")
+            .unwrap();
+        panel_entry.sha256_before = None;
+        crate::patcher::write_install_state_atomic(state_file, &state).unwrap();
+
+        let report = build_status_report(&config);
+        let panel_diag = report
+            .files
+            .iter()
+            .find(|file| file.file_id == "RadioCommandDialogsPanel")
+            .unwrap();
+
+        assert_eq!(panel_diag.state, PatchFileState::Error);
+        assert!(panel_diag.detail.contains("had no recorded pre-patch hash"));
     }
 
     #[test]

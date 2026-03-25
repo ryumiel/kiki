@@ -534,7 +534,7 @@ fi
 ```bash
 # Safe patching workflow
 dcs-backup backup --state original
-dcs-patcher apply --force
+dcs-patcher apply
 dcs-backup backup --state patched
 ```
 
