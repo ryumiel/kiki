@@ -120,8 +120,9 @@ export async function runPttSmoke(
   channel: PttTxSlot,
   holdMs?: number,
 ): Promise<PttSmokeResult> {
-  return invoke<PttSmokeResult>("run_ptt_smoke", {
-    channel,
-    hold_ms: holdMs,
-  });
+  const args: { channel: PttTxSlot; holdMs?: number } = { channel };
+  if (holdMs !== undefined) {
+    args.holdMs = holdMs;
+  }
+  return invoke<PttSmokeResult>("run_ptt_smoke", args);
 }

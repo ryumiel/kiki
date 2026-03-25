@@ -81,8 +81,8 @@ The intended durable layout is:
       <install-id>/
         state.json
         backups/
-          00-RadioCommandDialogsPanel.lua
-          01-TabSheetBar.lua
+          00-radiocommanddialogspanel.bak
+          01-tabsheetbar.bak
           ...
     locks/
       <install-id>.lock

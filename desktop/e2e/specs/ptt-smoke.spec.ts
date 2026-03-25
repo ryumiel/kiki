@@ -1,11 +1,29 @@
-import { type PttSmokeResult, runPttSmoke } from "../../src/core/pttApi";
+import type { PttSmokeResult } from "../../src/core/pttApi";
 import { expect, test } from "../fixtures";
 
 async function invokeRunPttSmoke(
-  _tauriPage: import("@playwright/test").Page,
+  tauriPage: import("@playwright/test").Page,
   holdMs: number,
 ): Promise<PttSmokeResult> {
-  return runPttSmoke("TX3", holdMs);
+  return tauriPage.evaluate(async (hold) => {
+    const win = window as unknown as {
+      __TAURI_INTERNALS__?: {
+        invoke?: (
+          cmd: string,
+          args?: Record<string, unknown>,
+        ) => Promise<unknown>;
+      };
+    };
+
+    if (!win.__TAURI_INTERNALS__?.invoke) {
+      throw new Error("Tauri invoke bridge is unavailable");
+    }
+
+    return await win.__TAURI_INTERNALS__.invoke("run_ptt_smoke", {
+      channel: "TX3",
+      hold_ms: hold,
+    });
+  }, holdMs) as Promise<PttSmokeResult>;
 }
 
 test.describe("Kiki Launcher - Non-interactive PTT smoke", () => {
