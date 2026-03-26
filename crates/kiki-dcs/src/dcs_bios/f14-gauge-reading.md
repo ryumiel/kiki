@@ -2,6 +2,8 @@
 
 How Kiki extracts real-world instrument values from DCS-BIOS's normalized gauge data.
 
+For labeled instrument photos, indicator callouts, and dial-face reference images used by this note, see [f14-cockpit-instrument-reference.md](f14-cockpit-instrument-reference.md).
+
 ## The Problem
 
 DCS-BIOS exports most F-14 gauge values as **needle positions**, not engineering units. The export pipeline is:

@@ -95,6 +95,7 @@
 - Where is the desktop frontend documented? → [desktop/README.md](desktop/README.md)
 - Where is the DCS-BIOS adapter documented? → [crates/kiki-dcs/src/dcs_bios/README.md](crates/kiki-dcs/src/dcs_bios/README.md)
 - Where is F-14 gauge denormalization guidance for DCS-BIOS telemetry? → [crates/kiki-dcs/src/dcs_bios/f14-gauge-reading.md](crates/kiki-dcs/src/dcs_bios/f14-gauge-reading.md)
+- Where is the F-14 cockpit instrument image reference for DCS-BIOS gauge calibration? → [crates/kiki-dcs/src/dcs_bios/f14-cockpit-instrument-reference.md](crates/kiki-dcs/src/dcs_bios/f14-cockpit-instrument-reference.md)
 - Where is DCS-BIOS mock exporter and testing guidance? → [crates/kiki-dcs/src/dcs_bios/testing-infrastructure.md](crates/kiki-dcs/src/dcs_bios/testing-infrastructure.md)
 - Where is the DCS Lua adapter documented? → [crates/kiki-dcs/src/dcs_lua/README.md](crates/kiki-dcs/src/dcs_lua/README.md)
 - Where is F-14 Jester device routing documented? → [crates/kiki-dcs/src/vaicom/jester/architecture.md](crates/kiki-dcs/src/vaicom/jester/architecture.md)
