@@ -9,11 +9,9 @@ architectural gaps that still matter after the current change is done.
 | Item | Priority | Affected areas | Summary |
 |------|----------|----------------|---------|
 | [Roadmap docs drifting into issue tracking](roadmap-doc-drift-into-issue-tracking.md) | Medium | `docs/roadmap/`, guidelines | Roadmap docs can slowly pick up task-level progress and start competing with the external issue tracker. |
-| [VR SHM multi-consumer gap](vr-shm-multi-consumer.md) | Medium | `kiki-vr`, `kiki-vr-compositor`, `openxr-layer`, desktop preview | VR Preview and the OpenXR layer cannot reliably consume the same shared-memory stream at the same time. |
 | [API layer WorldModel coupling](api-worldmodel-coupling.md) | Medium | `kiki-api`, `kiki-dcs` | `kiki-api` still imports DCS adapter internals for world-model reconciliation instead of consuming a trait-based interface. |
 | [Code-driven rule engine](code-driven-rule-engine.md) | Medium | `kiki-core` | `RuleEngine` still uses hard-coded if statements; adding rules requires a code change and recompile. |
 | [Exact-match-only IPC version checking](no-ipc-version-negotiation.md) | Low | `contracts/`, `kiki-runtime`, `kiki-dcs`, `rio/` | WebSocket handshake still checks exact version match with no semantic-version range or graceful degradation. |
-| [Desktop CSS minify warning](desktop-css-minify-warning.md) | Low | `desktop/`, frontend build pipeline | `npm run build` still succeeds with an esbuild CSS minify warning, reducing confidence in clean frontend validation output. |
 | [No Cargo release profiles](no-cargo-release-profiles.md) | Medium | Root `Cargo.toml`, all crates | No LTO, no `codegen-units = 1`, and no symbol stripping are configured in Cargo release profiles. |
 | [IPC token file permissions race](ipc-token-file-permissions-race.md) | Low | `kiki-core` | Token files are still briefly world-readable on Unix between write and chmod; atomic restricted-mode creation needs platform-specific APIs. |
 | [Stream Comms Schema Loose Typing](stream-comms-schema-loose-typing.md) | Low | `contracts/schemas/state-comms-payload.schema.json`, `crates/kiki-api/src/stream.rs`, `rio/src/contracts/generated-types.ts` | The stream comms schema remains looser than the unified-state schema, producing `{ [k: string]: unknown }` types and allowing `comms: null`. |
