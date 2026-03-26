@@ -39,12 +39,10 @@ export type {
   StatusFrame,
   StatusKind,
   StreamFrame,
-  SystemsState,
   TelemetryFrame,
   TelemetryPayload,
   TelemetryPhase,
   UnifiedState,
-  WarningsState,
   WeaponStation,
 } from "../contracts/generated-types";
 
@@ -169,7 +167,8 @@ export function buildStateContextPrompt(state: Readonly<UnifiedState>): string {
     if (state.fuel.total_lbs != null) {
       fuelParts.push(`${state.fuel.total_lbs.toFixed(0)} lbs`);
     }
-    if (state.fuel.warn_bingo) {
+    const ip = state.instrument_panel;
+    if (ip && "aircraft" in ip && ip.aircraft === "F-14" && ip.warn_bingo) {
       fuelParts.push("BINGO");
     }
     if (fuelParts.length > 0) {
@@ -419,13 +418,12 @@ export class CoreStateClient {
     this.state.snapshot.kinematics = p.kinematics;
     this.state.controls = p.controls;
     this.state.armament = p.armament;
-    this.state.warnings = p.warnings;
+    this.state.instrument_panel = p.instrument_panel;
     this.state.snapshot.phase = p.phase.name;
     // Use phase.confidence over the redundant top-level phase_confidence
     this.state.snapshot.phase_confidence = p.phase.confidence;
     this.state.engine = p.engine;
     this.state.fuel = p.fuel;
-    this.state.systems = p.systems;
     this.state.identity = p.identity;
     this.state.power_state = p.power_state;
 

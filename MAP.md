@@ -48,6 +48,7 @@
 - Where is the F-14 aircraft definition? → [contracts/aircraft/f-14/definition.json](contracts/aircraft/f-14/definition.json)
 - Where is the F-14 DCS-BIOS catalog? → [contracts/aircraft/f-14/dcs-bios-catalog.json](contracts/aircraft/f-14/dcs-bios-catalog.json)
 - Where is the F-14 Jester commands contract? → [contracts/aircraft/f-14/commands.json](contracts/aircraft/f-14/commands.json)
+- Where are F-14 gauge denormalization LUTs? → [contracts/aircraft/f-14/gauge-luts.json](contracts/aircraft/f-14/gauge-luts.json)
 - Where is the aircraft definition schema? → [contracts/schemas/aircraft-definition.schema.json](contracts/schemas/aircraft-definition.schema.json)
 - Where is the aircraft commands schema? → [contracts/schemas/aircraft-commands.schema.json](contracts/schemas/aircraft-commands.schema.json)
 - How do the Core and Rio communicate? → [docs/ipc/core-rio.md](docs/ipc/core-rio.md)

@@ -1,0 +1,132 @@
+{
+  "version": 1,
+  "aircraft": "F-14B",
+  "gauges": {
+    "PLT_AIRSPEED_NEEDLE": {
+      "type": "piecewise",
+      "domain": "normalized_0_1",
+      "units": "kts",
+      "points": [
+        [0.0, 0],
+        [0.055, 60],
+        [0.11, 100],
+        [0.165, 150],
+        [0.25, 200],
+        [0.345, 250],
+        [0.44, 300],
+        [0.505, 350],
+        [0.555, 400],
+        [0.605, 450],
+        [0.65, 500],
+        [0.71, 550],
+        [0.755, 600],
+        [0.81, 650],
+        [0.86, 700],
+        [0.905, 750],
+        [0.94, 800],
+        [0.97, 850]
+      ]
+    },
+    "PLT_RADARALTI_NEEDLE": {
+      "type": "piecewise",
+      "domain": "normalized_0_1",
+      "units": "ft",
+      "points": [
+        [0.0, 0],
+        [0.1, 50],
+        [0.2, 100],
+        [0.3, 200],
+        [0.4, 350],
+        [0.5, 500],
+        [0.6, 800],
+        [0.7, 1200],
+        [0.8, 2000],
+        [0.9, 3500],
+        [1.0, 5000]
+      ]
+    },
+    "PLT_ENGINE_TIT_L": {
+      "type": "piecewise",
+      "domain": "normalized_0_1",
+      "units": "degC",
+      "points": [
+        [0.0, 200],
+        [0.1, 350],
+        [0.2, 450],
+        [0.35, 550],
+        [0.5, 650],
+        [0.65, 750],
+        [0.75, 830],
+        [0.85, 920],
+        [0.95, 1050],
+        [1.0, 1200]
+      ]
+    },
+    "PLT_ENGINE_TIT_R": {
+      "type": "piecewise",
+      "domain": "normalized_0_1",
+      "units": "degC",
+      "points": [
+        [0.0, 200],
+        [0.1, 350],
+        [0.2, 450],
+        [0.35, 550],
+        [0.5, 650],
+        [0.65, 750],
+        [0.75, 830],
+        [0.85, 920],
+        [0.95, 1050],
+        [1.0, 1200]
+      ]
+    },
+    "PLT_AOA_UNITS": {
+      "type": "linear",
+      "domain": "normalized_0_1",
+      "units": "units",
+      "scale": 30.0,
+      "offset": 0.0
+    },
+    "PLT_ENGINE_RPM_L": {
+      "type": "linear",
+      "domain": "normalized_0_1",
+      "units": "pct",
+      "scale": 110.0,
+      "offset": 0.0
+    },
+    "PLT_ENGINE_RPM_R": {
+      "type": "linear",
+      "domain": "normalized_0_1",
+      "units": "pct",
+      "scale": 110.0,
+      "offset": 0.0
+    },
+    "PLT_ENGINE_NOZZLE_L": {
+      "type": "linear",
+      "domain": "normalized_0_1",
+      "units": "pct",
+      "scale": 100.0,
+      "offset": 0.0
+    },
+    "PLT_ENGINE_NOZZLE_R": {
+      "type": "linear",
+      "domain": "normalized_0_1",
+      "units": "pct",
+      "scale": 100.0,
+      "offset": 0.0
+    },
+    "PLT_HYD_PRESS_COMB": {
+      "type": "linear",
+      "domain": "normalized_0_1",
+      "units": "psi",
+      "scale": 4000.0,
+      "offset": 0.0
+    },
+    "PLT_HYD_PRESS_FLY": {
+      "type": "linear",
+      "domain": "normalized_0_1",
+      "units": "psi",
+      "scale": 4000.0,
+      "offset": 0.0
+    }
+  }
+}

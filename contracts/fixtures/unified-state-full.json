@@ -60,10 +60,7 @@
     "gear": null,
     "hook_down": null,
     "speedbrake_normalized": 0.25,
-    "spoiler_il": null,
-    "spoiler_ir": null,
-    "weight_on_wheels": false,
-    "wing_sweep_emergency": null
+    "weight_on_wheels": false
   },
   "engine": {
     "left": {
@@ -71,37 +68,80 @@
       "afterburner_r": null,
       "afterburner_zone": null,
       "ff_kgs": null,
-      "nozzle_pos": null,
-      "rpm_indicated": null,
       "rpm_pct": 88.0,
-      "tit_c": null,
-      "tit_indicated": null
+      "tit_c": null
     },
     "right": {
       "afterburner_l": null,
       "afterburner_r": null,
       "afterburner_zone": null,
       "ff_kgs": null,
-      "nozzle_pos": null,
-      "rpm_indicated": null,
       "rpm_pct": 87.0,
-      "tit_c": null,
-      "tit_indicated": null
+      "tit_c": null
     }
   },
   "fuel": {
-    "bingo_lbs": null,
     "external_kg": null,
     "internal_kg": null,
-    "total_lbs": 12500.0,
-    "warn_bingo": null,
-    "warn_fuel_low_l": null,
-    "warn_fuel_low_r": null
+    "total_lbs": 12500.0
   },
   "identity": {
     "aircraft_type": "F-14B",
     "mission_start_s": null,
     "pilot_name": null
+  },
+  "instrument_panel": {
+    "afcs_pitch": null,
+    "afcs_roll": null,
+    "aircraft": "F-14",
+    "altitude_ft": null,
+    "aoa_fast": false,
+    "aoa_on_speed": false,
+    "aoa_slow": false,
+    "aoa_units": null,
+    "emerg_gen": null,
+    "engine_l": {
+      "egt_c": null,
+      "ff_pph": null,
+      "nozzle_pct": null,
+      "oil_press_psi": null,
+      "rpm_pct": null
+    },
+    "engine_r": {
+      "egt_c": null,
+      "ff_pph": null,
+      "nozzle_pct": null,
+      "oil_press_psi": null,
+      "rpm_pct": null
+    },
+    "flaps_pos": null,
+    "fuel_bingo_lbs": null,
+    "fuel_left_lbs": null,
+    "fuel_right_lbs": null,
+    "fuel_total_lbs": null,
+    "g_load": null,
+    "gen_l": null,
+    "gen_r": null,
+    "gun_rate_high": null,
+    "gun_rate_low": null,
+    "heading_deg": null,
+    "hyd_press_comb_psi": null,
+    "hyd_press_fly_psi": null,
+    "ias_kts": 350.0,
+    "mach_number": null,
+    "master_arm": true,
+    "master_caution": true,
+    "radar_alt_ft": null,
+    "speedbrake_pos": null,
+    "spoiler_il": null,
+    "spoiler_ir": null,
+    "vs_fpm": null,
+    "warn_bingo": null,
+    "warn_fuel_low_l": null,
+    "warn_fuel_low_r": null,
+    "warn_lgen": null,
+    "warn_rgen": null,
+    "wing_sweep_deg": null
   },
   "power_state": "running",
   "revision": 42,
@@ -150,23 +190,5 @@
       "stale": true
     }
   },
-  "systems": {
-    "afcs_pitch": null,
-    "afcs_roll": null,
-    "emerg_gen_sw": null,
-    "gen_l_sw": null,
-    "gen_r_sw": null,
-    "gun_rate_high": null,
-    "gun_rate_low": null,
-    "hyd_press_comb": null,
-    "hyd_press_fly": null,
-    "master_arm": true,
-    "master_caution": null
-  },
-  "version": "0.1.0",
-  "warnings": {
-    "warnings": {
-      "master_caution": true
-    }
-  }
+  "version": "0.1.0"
 }

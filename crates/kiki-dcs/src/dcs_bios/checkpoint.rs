@@ -3,7 +3,7 @@ use crate::dcs_bios::F14Telemetry;
 use crate::error::DcsError;
 use crate::ingest::IngestCoordinator;
 use kiki_core::context::FlightPhase;
-use kiki_core::context_v2::{update_phase_v2, ContextSnapshotV2};
+use kiki_core::context_v2::ContextSnapshotV2;
 use std::path::Path;
 
 pub struct FlightCheckpoint {
@@ -104,15 +104,23 @@ fn phase_matches(checkpoint: &FlightCheckpoint, snapshot: &ContextSnapshotV2) ->
                     .map(|ias| ias >= checkpoint.min_ias_kts && ias <= checkpoint.max_ias_kts)
                     .unwrap_or(true))
         }
+        "Enroute" => {
+            // BIOS-only: IAS is in instrument_panel, not shared kinematics.
+            // Accept airborne + altitude as sufficient evidence.
+            snapshot.controls.weight_on_wheels == Some(false)
+                && snapshot
+                    .kinematics
+                    .altitude_ft
+                    .map(|alt| alt > 500.0)
+                    .unwrap_or(false)
+        }
         "Approach" => {
             let gear_down = snapshot
                 .controls
                 .gear
                 .map(|gear| gear.nose_down && gear.left_down && gear.right_down)
                 .unwrap_or(false);
-            snapshot.phase == FlightPhase::Enroute
-                && snapshot.controls.weight_on_wheels == Some(false)
-                && gear_down
+            snapshot.controls.weight_on_wheels == Some(false) && gear_down
         }
         _ => false,
     }
@@ -198,14 +206,7 @@ fn checkpoint_snapshot_v2(
     ingest: &IngestCoordinator,
     telemetry: &F14Telemetry,
 ) -> ContextSnapshotV2 {
-    let mut snapshot = ingest.ingest_snapshot_v2(telemetry);
-    snapshot.controls.weight_on_wheels = telemetry.weight_on_wheels;
-    snapshot.kinematics.ias_kts = telemetry.airspeed_normalized.map(|ias| ias * 850.0);
-
-    let (phase, confidence) = update_phase_v2(&snapshot);
-    snapshot.phase = phase;
-    snapshot.phase_confidence = confidence;
-    snapshot
+    ingest.ingest_snapshot_v2(telemetry)
 }
 
 pub fn run_checkpoint_test<P: AsRef<Path>>(path: P) -> Result<Vec<CheckpointResult>, DcsError> {

@@ -1,153 +1,12 @@
-use kiki_core::context_v2::{update_phase_v2, GearState as SnapshotGearState, PowerState};
+use kiki_core::context_v2::update_phase_v2;
 use kiki_dcs::dcs_bios::F14Telemetry;
 use kiki_dcs::dcs_lua::TelemetryPayload;
 
-use super::{WorldModel, SOURCE_DCS_BIOS, SOURCE_DCS_LUA};
+use super::{WorldModel, SOURCE_DCS_LUA};
 
 impl WorldModel {
     pub(super) fn update_bios_sections(&mut self, telemetry: &F14Telemetry) {
-        if let Some(v) = telemetry.hyd_press_comb {
-            self.snapshot_v2.systems.hyd_press_comb = Some(v);
-        }
-        if let Some(v) = telemetry.hyd_press_fly {
-            self.snapshot_v2.systems.hyd_press_fly = Some(v);
-        }
-        if let Some(v) = telemetry.gen_l_sw {
-            self.snapshot_v2.systems.gen_l_sw = Some(v);
-        }
-        if let Some(v) = telemetry.gen_r_sw {
-            self.snapshot_v2.systems.gen_r_sw = Some(v);
-        }
-        if let Some(v) = telemetry.emerg_gen_sw {
-            self.snapshot_v2.systems.emerg_gen_sw = Some(v);
-        }
-        if let Some(v) = telemetry.afcs_pitch {
-            self.snapshot_v2.systems.afcs_pitch = Some(v);
-        }
-        if let Some(v) = telemetry.afcs_roll {
-            self.snapshot_v2.systems.afcs_roll = Some(v);
-        }
-        if let Some(v) = telemetry.master_caution {
-            self.snapshot_v2.systems.master_caution = Some(v);
-        }
-        if let Some(v) = telemetry.master_arm {
-            self.snapshot_v2.systems.master_arm = Some(v);
-        }
-        if let Some(v) = telemetry.gun_rate_high {
-            self.snapshot_v2.systems.gun_rate_high = Some(v);
-        }
-        if let Some(v) = telemetry.gun_rate_low {
-            self.snapshot_v2.systems.gun_rate_low = Some(v);
-        }
-
-        self.snapshot_v2.power_state =
-            determine_power_state(telemetry.gun_rate_high, telemetry.gun_rate_low);
-
-        if let Some(v) = telemetry.speedbrake_ind {
-            self.snapshot_v2.controls.speedbrake_normalized = Some(v);
-        }
-        if let Some(v) = telemetry.spoiler_ind_il {
-            self.snapshot_v2.controls.spoiler_il = Some(v);
-        }
-        if let Some(v) = telemetry.spoiler_ind_ir {
-            self.snapshot_v2.controls.spoiler_ir = Some(v);
-        }
-
-        self.snapshot_v2.controls.gear = Some(SnapshotGearState {
-            lever_down: telemetry.gear.lever_down,
-            nose_down: telemetry.gear.nose_down,
-            left_down: telemetry.gear.left_down,
-            right_down: telemetry.gear.right_down,
-        });
-
-        if let Some(v) = telemetry.weight_on_wheels {
-            self.snapshot_v2.controls.weight_on_wheels = Some(v);
-        }
-
-        if let Some(v) = telemetry.warn_bingo {
-            self.snapshot_v2
-                .warnings
-                .warnings
-                .insert("warn_bingo".to_string(), v);
-        }
-        if let Some(v) = telemetry.warn_lgen {
-            self.snapshot_v2
-                .warnings
-                .warnings
-                .insert("warn_lgen".to_string(), v);
-        }
-        if let Some(v) = telemetry.warn_rgen {
-            self.snapshot_v2
-                .warnings
-                .warnings
-                .insert("warn_rgen".to_string(), v);
-        }
-        if let Some(v) = telemetry.warn_fuel_low_l {
-            self.snapshot_v2
-                .warnings
-                .warnings
-                .insert("warn_fuel_low_l".to_string(), v);
-        }
-        if let Some(v) = telemetry.warn_fuel_low_r {
-            self.snapshot_v2
-                .warnings
-                .warnings
-                .insert("warn_fuel_low_r".to_string(), v);
-        }
-
-        if let Some(v) = telemetry.engine_rpm_l {
-            self.snapshot_v2.engine.left.rpm_indicated = Some(v);
-        }
-        if let Some(v) = telemetry.engine_rpm_r {
-            self.snapshot_v2.engine.right.rpm_indicated = Some(v);
-        }
-        if let Some(v) = telemetry.engine_tit_l {
-            self.snapshot_v2.engine.left.tit_indicated = Some(v);
-        }
-        if let Some(v) = telemetry.engine_tit_r {
-            self.snapshot_v2.engine.right.tit_indicated = Some(v);
-        }
-        if let Some(v) = telemetry.engine_nozzle_l {
-            self.snapshot_v2.engine.left.nozzle_pos = Some(v);
-        }
-        if let Some(v) = telemetry.engine_nozzle_r {
-            self.snapshot_v2.engine.right.nozzle_pos = Some(v);
-        }
-        if let Some(v) = telemetry.afterburner_zone_l {
-            self.snapshot_v2.engine.left.afterburner_zone = Some(v);
-        }
-        if let Some(v) = telemetry.afterburner_zone_r {
-            self.snapshot_v2.engine.right.afterburner_zone = Some(v);
-        }
-
-        if let Some(v) = telemetry.airspeed_normalized {
-            self.snapshot_v2.kinematics.ias_kts = Some(v * 850.0);
-        }
-        if let Some(v) = telemetry.altitude_ft {
-            self.snapshot_v2.kinematics.altitude_ft = Some(v);
-        }
-        if let Some(v) = telemetry.aoa_units {
-            self.snapshot_v2.kinematics.aoa_deg = Some(v * 30.0);
-        }
-        if let Some(v) = telemetry.radar_alt_normalized {
-            self.snapshot_v2.kinematics.radar_alt_ft = Some(v * 5000.0);
-        }
-
-        let now = std::time::Instant::now();
-        self.snapshot_v2.systems_meta.source = Some(SOURCE_DCS_BIOS.to_string());
-        self.snapshot_v2.systems_meta.updated_at = Some(now);
-        self.snapshot_v2.controls_meta.source = Some(SOURCE_DCS_BIOS.to_string());
-        self.snapshot_v2.controls_meta.updated_at = Some(now);
-        self.snapshot_v2.warnings_meta.source = Some(SOURCE_DCS_BIOS.to_string());
-        self.snapshot_v2.warnings_meta.updated_at = Some(now);
-        self.snapshot_v2.engine_meta.source = Some(SOURCE_DCS_BIOS.to_string());
-        self.snapshot_v2.engine_meta.updated_at = Some(now);
-        self.snapshot_v2.kinematics_meta.source = Some(SOURCE_DCS_BIOS.to_string());
-        self.snapshot_v2.kinematics_meta.updated_at = Some(now);
-
-        let (phase, confidence) = update_phase_v2(&self.snapshot_v2);
-        self.snapshot_v2.phase = phase;
-        self.snapshot_v2.phase_confidence = confidence;
+        telemetry.apply_to_shared(&mut self.snapshot_v2);
     }
 
     pub(super) fn update_lua_sections(&mut self, payload: &TelemetryPayload) {
@@ -261,34 +120,12 @@ impl WorldModel {
     }
 }
 
-pub(super) fn determine_power_state(
-    gun_rate_high: Option<bool>,
-    gun_rate_low: Option<bool>,
-) -> PowerState {
-    match (gun_rate_high, gun_rate_low) {
-        (None, None) => PowerState::Unknown,
-        (Some(high), Some(low)) => {
-            if high || low {
-                PowerState::Running
-            } else {
-                PowerState::Unpowered
-            }
-        }
-        (Some(v), None) | (None, Some(v)) => {
-            if v {
-                PowerState::Running
-            } else {
-                PowerState::Unknown
-            }
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use kiki_core::context::FlightPhase;
     use kiki_core::context_v2::PowerState;
+    use kiki_core::instrument_panel::InstrumentPanel;
     use kiki_dcs::dcs_bios::F14Telemetry;
     use kiki_dcs::dcs_lua::protocol::WeaponStationPayload;
     use kiki_dcs::dcs_lua::TelemetryPayload;
@@ -307,8 +144,11 @@ mod tests {
         let telemetry = bios_telemetry_for_snapshot();
         model.update_from_telemetry(&telemetry);
 
-        assert_eq!(model.snapshot_v2.kinematics.ias_kts, Some(320.0));
+        // BIOS writes altitude (drum composition) to shared kinematics
         assert_eq!(model.snapshot_v2.kinematics.altitude_ft, Some(15_000.0));
+        // BIOS IAS goes to instrument panel, NOT shared kinematics
+        assert!(model.snapshot_v2.kinematics.ias_kts.is_none());
+        assert!(model.snapshot_v2.instrument_panel.is_some());
     }
 
     #[test]
@@ -317,8 +157,8 @@ mod tests {
         model.update_from_telemetry(&bios_telemetry_for_snapshot());
 
         let snapshot_v2 = model.get_snapshot_v2();
-        assert_eq!(snapshot_v2.kinematics.ias_kts, Some(320.0));
         assert_eq!(snapshot_v2.kinematics.altitude_ft, Some(15_000.0));
+        assert!(snapshot_v2.instrument_panel.is_some());
     }
 
     #[test]
@@ -346,9 +186,6 @@ mod tests {
         let mut model = WorldModel::default();
         let payload = TelemetryPayload {
             mach_number: Some(0.85),
-            indicated_airspeed_kt: None,
-            vertical_speed_fpm: None,
-            model_time_s: None,
             ..Default::default()
         };
 
@@ -367,7 +204,6 @@ mod tests {
         let mut model = WorldModel::default();
 
         let bios_telemetry = F14Telemetry {
-            airspeed_normalized: Some(320.0 / 850.0),
             altitude_ft: Some(15_000.0),
             gear: BiosGearState {
                 lever_down: true,
@@ -380,15 +216,11 @@ mod tests {
 
         model.update_from_telemetry(&bios_telemetry);
         model.update_from_lua_telemetry(&TelemetryPayload {
-            indicated_airspeed_kt: None,
-            vertical_speed_fpm: None,
             mach_number: Some(0.78),
-            model_time_s: None,
             ..Default::default()
         });
 
         let snapshot_v2 = model.get_snapshot_v2();
-        assert_eq!(snapshot_v2.kinematics.ias_kts, Some(320.0));
         assert_eq!(snapshot_v2.kinematics.altitude_ft, Some(15_000.0));
         assert_eq!(snapshot_v2.controls.gear.map(|g| g.lever_down), Some(true));
     }
@@ -399,15 +231,12 @@ mod tests {
 
         model.update_from_telemetry(&F14Telemetry::default());
         assert_eq!(
-            model.get_snapshot_v2().systems_meta.source,
+            model.get_snapshot_v2().instrument_panel_meta.source,
             Some("dcs_bios".to_string())
         );
 
         model.update_from_lua_telemetry(&TelemetryPayload {
-            indicated_airspeed_kt: None,
-            vertical_speed_fpm: None,
             mach_number: Some(0.79),
-            model_time_s: None,
             ..Default::default()
         });
         assert_eq!(
@@ -471,7 +300,7 @@ mod tests {
     }
 
     #[test]
-    fn test_bios_v2_systems_populated_at_runtime() {
+    fn test_bios_v2_instrument_panel_populated_at_runtime() {
         let mut model = WorldModel::default();
         let telemetry = F14Telemetry {
             gen_l_sw: Some(true),
@@ -480,7 +309,12 @@ mod tests {
 
         model.update_from_telemetry(&telemetry);
 
-        assert_eq!(model.snapshot_v2.systems.gen_l_sw, Some(true));
+        match &model.snapshot_v2.instrument_panel {
+            Some(InstrumentPanel::F14(panel)) => {
+                assert_eq!(panel.gen_l, Some(true));
+            }
+            None => panic!("instrument_panel should be Some after BIOS update"),
+        }
     }
 
     #[test]
@@ -497,16 +331,22 @@ mod tests {
     }
 
     #[test]
-    fn test_bios_v2_engine_indicated_populated() {
+    fn test_bios_v2_engine_denormalized_in_instrument_panel() {
         let mut model = WorldModel::default();
         let telemetry = F14Telemetry {
-            engine_rpm_l: Some(0.81),
+            engine_rpm_l: Some(0.5),
             ..Default::default()
         };
 
         model.update_from_telemetry(&telemetry);
 
-        assert!(model.snapshot_v2.engine.left.rpm_indicated.is_some());
+        match &model.snapshot_v2.instrument_panel {
+            Some(InstrumentPanel::F14(panel)) => {
+                // 0.5 * 110 = 55% RPM
+                assert!((panel.engine_l.rpm_pct.unwrap() - 55.0).abs() < 0.1);
+            }
+            None => panic!("instrument_panel should be Some"),
+        }
     }
 
     #[test]
@@ -535,7 +375,6 @@ mod tests {
         };
 
         model.update_from_telemetry(&telemetry);
-        model.update_bios_sections(&telemetry);
 
         assert_eq!(model.snapshot_v2.power_state, PowerState::Unpowered);
     }
@@ -550,7 +389,6 @@ mod tests {
         };
 
         model.update_from_telemetry(&telemetry);
-        model.update_bios_sections(&telemetry);
 
         assert_eq!(model.snapshot_v2.power_state, PowerState::Running);
     }
@@ -565,7 +403,6 @@ mod tests {
         };
 
         model.update_from_telemetry(&telemetry);
-        model.update_bios_sections(&telemetry);
 
         assert_eq!(model.snapshot_v2.power_state, PowerState::Running);
     }
@@ -580,7 +417,6 @@ mod tests {
         };
 
         model.update_from_telemetry(&telemetry);
-        model.update_bios_sections(&telemetry);
 
         assert_eq!(model.snapshot_v2.power_state, PowerState::Unknown);
     }
@@ -623,21 +459,21 @@ mod tests {
     }
 
     #[test]
-    fn test_v2_approach_phase_detected() {
+    fn test_v2_approach_phase_detected_via_lua() {
         let mut model = WorldModel::default();
+        // BIOS provides power state + gear + altitude
         let bios_telemetry = F14Telemetry {
             gun_rate_high: Some(true),
             gun_rate_low: Some(false),
-            airspeed_normalized: Some(180.0 / 850.0),
             altitude_ft: Some(12_000.0),
             ..Default::default()
         };
-
         model.update_from_telemetry(&bios_telemetry);
-        model.snapshot_v2.phase = FlightPhase::Startup;
-        model.snapshot_v2.phase_confidence = 0.0;
 
+        // Lua provides IAS and mach to shared kinematics
+        // (BIOS IAS goes to instrument panel, not shared kinematics)
         model.update_from_lua_telemetry(&TelemetryPayload {
+            indicated_airspeed_kt: Some(350.0),
             mach_number: Some(0.65),
             ..Default::default()
         });
@@ -663,9 +499,6 @@ mod tests {
             bank_rad: Some(-0.1),
             true_airspeed_ms: Some(280.0),
             slip_ball: Some(0.01),
-            indicated_airspeed_kt: None,
-            vertical_speed_fpm: None,
-            model_time_s: None,
             ..Default::default()
         };
         model.update_from_lua_telemetry(&lua_payload);
@@ -679,16 +512,10 @@ mod tests {
         assert_eq!(v2.kinematics.tas_ms, Some(280.0f32));
         assert_eq!(v2.kinematics.slip_ball, Some(0.01f32));
 
-        assert_eq!(
-            v2.kinematics.ias_kts,
-            Some(320.0),
-            "v2 should carry forward BIOS IAS via update_bios_sections"
-        );
-        assert_eq!(
-            v2.kinematics.altitude_ft,
-            Some(15_000.0),
-            "v2 should carry forward BIOS altitude via update_bios_sections"
-        );
+        // Altitude comes from BIOS drums (inherently correct)
+        assert_eq!(v2.kinematics.altitude_ft, Some(15_000.0));
+        // IAS from BIOS is in instrument_panel, not shared kinematics
+        assert!(v2.instrument_panel.is_some());
     }
 
     #[test]
@@ -697,22 +524,17 @@ mod tests {
 
         let v2_ref = model.get_snapshot_v2();
         assert!(
-            v2_ref.kinematics.ias_kts.is_none(),
-            "default v2 should have no IAS"
+            v2_ref.instrument_panel.is_none(),
+            "default v2 should have no instrument panel"
         );
 
         model.update_from_telemetry(&bios_telemetry_for_snapshot());
         let v2_ref = model.get_snapshot_v2();
-        assert_eq!(
-            v2_ref.kinematics.ias_kts,
-            Some(320.0),
-            "v2 accessor should reflect BIOS-sourced IAS"
+        assert!(
+            v2_ref.instrument_panel.is_some(),
+            "v2 should have instrument panel after BIOS update"
         );
-        assert_eq!(
-            v2_ref.kinematics.altitude_ft,
-            Some(15_000.0),
-            "v2 accessor should reflect BIOS-sourced altitude"
-        );
+        assert_eq!(v2_ref.kinematics.altitude_ft, Some(15_000.0));
 
         assert!(
             std::ptr::eq(model.get_snapshot_v2(), &model.snapshot_v2),
@@ -721,7 +543,7 @@ mod tests {
     }
 
     #[test]
-    fn test_warnings_use_canonical_keys() {
+    fn test_warnings_flow_to_instrument_panel() {
         let mut model = WorldModel::default();
         let telemetry = F14Telemetry {
             warn_bingo: Some(true),
@@ -734,34 +556,16 @@ mod tests {
 
         model.update_from_telemetry(&telemetry);
 
-        let warnings = &model.snapshot_v2.warnings.warnings;
-
-        assert!(
-            warnings.get("bingo").is_none(),
-            "bare bingo key should not exist"
-        );
-        assert!(
-            warnings.get("lgen").is_none(),
-            "bare lgen key should not exist"
-        );
-        assert!(
-            warnings.get("rgen").is_none(),
-            "bare rgen key should not exist"
-        );
-        assert!(
-            warnings.get("fuel_low_l").is_none(),
-            "bare fuel_low_l key should not exist"
-        );
-        assert!(
-            warnings.get("fuel_low_r").is_none(),
-            "bare fuel_low_r key should not exist"
-        );
-
-        assert_eq!(warnings.get("warn_bingo"), Some(&true));
-        assert_eq!(warnings.get("warn_lgen"), Some(&false));
-        assert_eq!(warnings.get("warn_rgen"), Some(&true));
-        assert_eq!(warnings.get("warn_fuel_low_l"), Some(&false));
-        assert_eq!(warnings.get("warn_fuel_low_r"), Some(&true));
+        match &model.snapshot_v2.instrument_panel {
+            Some(InstrumentPanel::F14(panel)) => {
+                assert_eq!(panel.warn_bingo, Some(true));
+                assert_eq!(panel.warn_lgen, Some(false));
+                assert_eq!(panel.warn_rgen, Some(true));
+                assert_eq!(panel.warn_fuel_low_l, Some(false));
+                assert_eq!(panel.warn_fuel_low_r, Some(true));
+            }
+            None => panic!("instrument_panel should be Some"),
+        }
     }
 
     #[test]

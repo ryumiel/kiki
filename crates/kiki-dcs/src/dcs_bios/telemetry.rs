@@ -389,6 +389,152 @@ impl F14Telemetry {
         Some(nose || left || right)
     }
 
+    /// Build the F-14 instrument panel with denormalized gauge readings.
+    pub fn to_instrument_panel(&self) -> kiki_core::instrument_panel::InstrumentPanel {
+        use kiki_core::instrument_panel::{
+            F14EngineInstruments, F14InstrumentPanel, InstrumentPanel,
+        };
+
+        InstrumentPanel::F14(F14InstrumentPanel {
+            ias_kts: self
+                .airspeed_normalized
+                .map(|n| super::gauge_lut::denormalize("PLT_AIRSPEED_NEEDLE", n)),
+            altitude_ft: self.altitude_ft,
+            radar_alt_ft: self
+                .radar_alt_normalized
+                .map(|n| super::gauge_lut::denormalize("PLT_RADARALTI_NEEDLE", n)),
+            aoa_units: self
+                .aoa_units
+                .map(|n| super::gauge_lut::denormalize("PLT_AOA_UNITS", n)),
+            engine_l: F14EngineInstruments {
+                rpm_pct: self
+                    .engine_rpm_l
+                    .map(|n| super::gauge_lut::denormalize("PLT_ENGINE_RPM_L", n)),
+                egt_c: self
+                    .engine_tit_l
+                    .map(|n| super::gauge_lut::denormalize("PLT_ENGINE_TIT_L", n)),
+                nozzle_pct: self
+                    .engine_nozzle_l
+                    .map(|n| super::gauge_lut::denormalize("PLT_ENGINE_NOZZLE_L", n)),
+                ..Default::default()
+            },
+            engine_r: F14EngineInstruments {
+                rpm_pct: self
+                    .engine_rpm_r
+                    .map(|n| super::gauge_lut::denormalize("PLT_ENGINE_RPM_R", n)),
+                egt_c: self
+                    .engine_tit_r
+                    .map(|n| super::gauge_lut::denormalize("PLT_ENGINE_TIT_R", n)),
+                nozzle_pct: self
+                    .engine_nozzle_r
+                    .map(|n| super::gauge_lut::denormalize("PLT_ENGINE_NOZZLE_R", n)),
+                ..Default::default()
+            },
+            hyd_press_comb_psi: self
+                .hyd_press_comb
+                .map(|n| super::gauge_lut::denormalize("PLT_HYD_PRESS_COMB", n)),
+            hyd_press_fly_psi: self
+                .hyd_press_fly
+                .map(|n| super::gauge_lut::denormalize("PLT_HYD_PRESS_FLY", n)),
+            fuel_total_lbs: self.fuel_lbs,
+            flaps_pos: self.flaps_position,
+            speedbrake_pos: self.speedbrake_ind,
+            spoiler_il: self.spoiler_ind_il,
+            spoiler_ir: self.spoiler_ind_ir,
+            aoa_fast: self.aoa_indexer.fast,
+            aoa_on_speed: self.aoa_indexer.on_speed,
+            aoa_slow: self.aoa_indexer.slow,
+            warn_bingo: self.warn_bingo,
+            warn_lgen: self.warn_lgen,
+            warn_rgen: self.warn_rgen,
+            warn_fuel_low_l: self.warn_fuel_low_l,
+            warn_fuel_low_r: self.warn_fuel_low_r,
+            gen_l: self.gen_l_sw,
+            gen_r: self.gen_r_sw,
+            emerg_gen: self.emerg_gen_sw,
+            afcs_pitch: self.afcs_pitch,
+            afcs_roll: self.afcs_roll,
+            master_caution: self.master_caution,
+            master_arm: self.master_arm,
+            gun_rate_high: self.gun_rate_high,
+            gun_rate_low: self.gun_rate_low,
+            ..Default::default()
+        })
+    }
+
+    /// Apply BIOS telemetry to the shared snapshot.
+    /// Only writes inherently-correct values (not gauge approximations)
+    /// plus the instrument panel.
+    pub fn apply_to_shared(&self, snapshot: &mut kiki_core::context_v2::ContextSnapshotV2) {
+        use kiki_core::context_v2::{update_phase_v2, GearState as SnapshotGearState, SectionMeta};
+
+        // Altitude from drum composition -- inherently correct
+        if let Some(v) = self.altitude_ft {
+            snapshot.kinematics.altitude_ft = Some(v);
+        }
+
+        // Fuel from integer display -- inherently correct
+        if let Some(v) = self.fuel_lbs {
+            snapshot.fuel.total_lbs = Some(v as f32);
+        }
+
+        // Flight controls -- discrete state
+        snapshot.controls.gear = Some(SnapshotGearState {
+            lever_down: self.gear.lever_down,
+            nose_down: self.gear.nose_down,
+            left_down: self.gear.left_down,
+            right_down: self.gear.right_down,
+        });
+        if let Some(v) = self.weight_on_wheels {
+            snapshot.controls.weight_on_wheels = Some(v);
+        }
+        if let Some(v) = self.hook_down {
+            snapshot.controls.hook_down = Some(v);
+        }
+        if let Some(v) = self.flaps_position {
+            snapshot.controls.flaps_normalized = Some(v);
+        }
+        if let Some(v) = self.speedbrake_ind {
+            snapshot.controls.speedbrake_normalized = Some(v);
+        }
+
+        // Afterburner zone from integer controls -- inherently correct
+        if let Some(v) = self.afterburner_zone_l {
+            snapshot.engine.left.afterburner_zone = Some(v);
+        }
+        if let Some(v) = self.afterburner_zone_r {
+            snapshot.engine.right.afterburner_zone = Some(v);
+        }
+
+        // Power state from panel switches
+        snapshot.power_state = determine_power_state(self.gun_rate_high, self.gun_rate_low);
+
+        // Instrument panel
+        snapshot.instrument_panel = Some(self.to_instrument_panel());
+        let now = std::time::Instant::now();
+        snapshot.instrument_panel_meta = SectionMeta {
+            source: Some("dcs_bios".to_string()),
+            updated_at: Some(now),
+        };
+        snapshot.controls_meta = SectionMeta {
+            source: Some("dcs_bios".to_string()),
+            updated_at: Some(now),
+        };
+        snapshot.kinematics_meta = SectionMeta {
+            source: Some("dcs_bios".to_string()),
+            updated_at: Some(now),
+        };
+        snapshot.engine_meta = SectionMeta {
+            source: Some("dcs_bios".to_string()),
+            updated_at: Some(now),
+        };
+
+        // Phase
+        let (phase, confidence) = update_phase_v2(snapshot);
+        snapshot.phase = phase;
+        snapshot.phase_confidence = confidence;
+    }
+
     pub fn describe_aoa_status(&self) -> &'static str {
         if self.aoa_indexer.on_speed {
             "ON_SPEED"
@@ -398,6 +544,30 @@ impl F14Telemetry {
             "FAST"
         } else {
             "UNKNOWN"
+        }
+    }
+}
+
+pub(crate) fn determine_power_state(
+    gun_rate_high: Option<bool>,
+    gun_rate_low: Option<bool>,
+) -> kiki_core::context_v2::PowerState {
+    use kiki_core::context_v2::PowerState;
+    match (gun_rate_high, gun_rate_low) {
+        (None, None) => PowerState::Unknown,
+        (Some(high), Some(low)) => {
+            if high || low {
+                PowerState::Running
+            } else {
+                PowerState::Unpowered
+            }
+        }
+        (Some(v), None) | (None, Some(v)) => {
+            if v {
+                PowerState::Running
+            } else {
+                PowerState::Unknown
+            }
         }
     }
 }
