@@ -62,6 +62,7 @@ See [architecture.md](architecture.md) for design decisions, address validation 
 ## Supporting Docs
 
 - [f14-gauge-reading.md](f14-gauge-reading.md) — F-14 gauge denormalization notes, calibration guidance, and the proposed LUT model
+- [f14-cockpit-instrument-reference.md](f14-cockpit-instrument-reference.md) — visual cockpit instrument reference used to calibrate and validate F-14 gauge denormalization
 - [testing-infrastructure.md](testing-infrastructure.md) — upstream DCS-BIOS test harness notes and mock exporter guidance
 
 ## Testing

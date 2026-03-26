@@ -65,9 +65,6 @@ fn print_engine_side(label: &str, data: &serde_json::Value, ab_key: &str) {
     if let Some(tit) = data["tit_c"].as_f64() {
         parts.push(format!("TIT {:.0}\u{00B0}C", tit));
     }
-    if let Some(noz) = data["nozzle_pos"].as_f64() {
-        parts.push(format!("Nozzle {:.2}", noz));
-    }
     if data[ab_key].as_bool() == Some(true) {
         parts.push("A/B".to_string());
     }
@@ -164,6 +161,7 @@ fn print_unified_state(state: &serde_json::Value) {
 
     // Fuel
     let fuel = &state["fuel"];
+    let ip = &state["instrument_panel"];
     if has_any_value(fuel, &["internal_kg", "total_lbs"]) {
         println!("\nFuel:");
         let mut line1 = Vec::new();
@@ -180,20 +178,20 @@ fn print_unified_state(state: &serde_json::Value) {
         if let Some(v) = fuel["total_lbs"].as_f64() {
             line2.push(format!("Total: {:.0} lbs", v));
         }
-        if let Some(v) = fuel["bingo_lbs"].as_f64() {
-            line2.push(format!("Bingo: {:.0} lbs", v));
+        if let Some(v) = ip["fuel_bingo_lbs"].as_u64() {
+            line2.push(format!("Bingo: {} lbs", v));
         }
         if !line2.is_empty() {
             println!("  {}", line2.join(" | "));
         }
         let mut warns = Vec::new();
-        if fuel["warn_bingo"].as_bool() == Some(true) {
+        if ip["warn_bingo"].as_bool() == Some(true) {
             warns.push("BINGO");
         }
-        if fuel["warn_fuel_low_l"].as_bool() == Some(true) {
+        if ip["warn_fuel_low_l"].as_bool() == Some(true) {
             warns.push("FUEL LOW L");
         }
-        if fuel["warn_fuel_low_r"].as_bool() == Some(true) {
+        if ip["warn_fuel_low_r"].as_bool() == Some(true) {
             warns.push("FUEL LOW R");
         }
         if !warns.is_empty() {
@@ -201,34 +199,38 @@ fn print_unified_state(state: &serde_json::Value) {
         }
     }
 
-    // Systems
-    let sys = &state["systems"];
+    // Systems (from instrument panel)
     if has_any_value(
-        sys,
-        &["hyd_press_comb", "gen_l_sw", "afcs_pitch", "master_caution"],
+        ip,
+        &[
+            "hyd_press_comb_psi",
+            "gen_l",
+            "afcs_pitch",
+            "master_caution",
+        ],
     ) {
         println!("\nSystems:");
-        if let Some(v) = sys["hyd_press_comb"].as_f64() {
+        if let Some(v) = ip["hyd_press_comb_psi"].as_f64() {
             println!("  Hyd Combined: {:.0} psi", v);
         }
-        let gen_l = sys["gen_l_sw"].as_bool();
-        let gen_r = sys["gen_r_sw"].as_bool();
+        let gen_l = ip["gen_l"].as_bool();
+        let gen_r = ip["gen_r"].as_bool();
         if gen_l.is_some() || gen_r.is_some() {
             let l = if gen_l == Some(true) { "ON" } else { "OFF" };
             let r = if gen_r == Some(true) { "ON" } else { "OFF" };
             println!("  Generators: L {} | R {}", l, r);
         }
-        let afcs_p = sys["afcs_pitch"].as_bool();
-        let afcs_r = sys["afcs_roll"].as_bool();
+        let afcs_p = ip["afcs_pitch"].as_bool();
+        let afcs_r = ip["afcs_roll"].as_bool();
         if afcs_p.is_some() || afcs_r.is_some() {
             let p = if afcs_p == Some(true) { "ON" } else { "OFF" };
             let r = if afcs_r == Some(true) { "ON" } else { "OFF" };
             println!("  AFCS: Pitch {} | Roll {}", p, r);
         }
-        if sys["master_caution"].as_bool() == Some(true) {
+        if ip["master_caution"].as_bool() == Some(true) {
             println!("  MASTER CAUTION");
         }
-        if sys["master_arm"].as_bool() == Some(true) {
+        if ip["master_arm"].as_bool() == Some(true) {
             println!("  Master Arm: ON");
         }
     }

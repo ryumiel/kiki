@@ -38,11 +38,7 @@
       "properties": {
         "total_lbs": { "type": ["number", "null"] },
         "internal_kg": { "type": ["number", "null"] },
-        "external_kg": { "type": ["number", "null"] },
-        "bingo_lbs": { "type": ["number", "null"] },
-        "warn_bingo": { "type": ["boolean", "null"] },
-        "warn_fuel_low_l": { "type": ["boolean", "null"] },
-        "warn_fuel_low_r": { "type": ["boolean", "null"] }
+        "external_kg": { "type": ["number", "null"] }
       }
     },
     "controls": {
@@ -55,38 +51,11 @@
         "flaps_normalized": { "type": ["number", "null"] },
         "hook_down": { "type": ["boolean", "null"] },
         "speedbrake_normalized": { "type": ["number", "null"] },
-        "spoiler_il": { "type": ["number", "null"] },
-        "spoiler_ir": { "type": ["number", "null"] },
-        "wing_sweep_emergency": { "type": ["integer", "null"] },
         "weight_on_wheels": { "type": ["boolean", "null"] }
       }
     },
-    "systems": {
-      "type": "object",
-      "additionalProperties": false,
-      "properties": {
-        "hyd_press_comb": { "type": ["number", "null"] },
-        "hyd_press_fly": { "type": ["number", "null"] },
-        "gen_l_sw": { "type": ["boolean", "null"] },
-        "gen_r_sw": { "type": ["boolean", "null"] },
-        "emerg_gen_sw": { "type": ["boolean", "null"] },
-        "afcs_pitch": { "type": ["boolean", "null"] },
-        "afcs_roll": { "type": ["boolean", "null"] },
-        "master_caution": { "type": ["boolean", "null"] },
-        "master_arm": { "type": ["boolean", "null"] },
-        "gun_rate_high": { "type": ["boolean", "null"] },
-        "gun_rate_low": { "type": ["boolean", "null"] }
-      }
-    },
-    "warnings": {
-      "type": "object",
-      "additionalProperties": false,
-      "properties": {
-        "warnings": {
-          "type": "object",
-          "additionalProperties": { "type": "boolean" }
-        }
-      }
+    "instrument_panel": {
+      "oneOf": [{ "$ref": "#/$defs/instrumentPanel" }, { "type": "null" }]
     },
     "armament": {
       "type": "object",
@@ -131,8 +100,7 @@
     "engine",
     "fuel",
     "controls",
-    "systems",
-    "warnings",
+    "instrument_panel",
     "armament",
     "identity",
     "power_state",
@@ -147,9 +115,6 @@
         "rpm_pct": { "type": ["number", "null"] },
         "tit_c": { "type": ["number", "null"] },
         "ff_kgs": { "type": ["number", "null"] },
-        "rpm_indicated": { "type": ["number", "null"] },
-        "tit_indicated": { "type": ["number", "null"] },
-        "nozzle_pos": { "type": ["number", "null"] },
         "afterburner_zone": { "type": ["integer", "null"] },
         "afterburner_l": { "type": ["boolean", "null"] },
         "afterburner_r": { "type": ["boolean", "null"] }
@@ -165,6 +130,121 @@
         "right_down": { "type": "boolean" }
       },
       "required": ["lever_down", "nose_down", "left_down", "right_down"]
+    },
+    "f14EngineInstruments": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "rpm_pct": { "type": ["number", "null"] },
+        "egt_c": { "type": ["number", "null"] },
+        "ff_pph": { "type": ["number", "null"] },
+        "nozzle_pct": { "type": ["number", "null"] },
+        "oil_press_psi": { "type": ["number", "null"] }
+      }
+    },
+    "f14InstrumentPanel": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "ias_kts": { "type": ["number", "null"] },
+        "altitude_ft": { "type": ["number", "null"] },
+        "radar_alt_ft": { "type": ["number", "null"] },
+        "aoa_units": { "type": ["number", "null"] },
+        "vs_fpm": { "type": ["number", "null"] },
+        "g_load": { "type": ["number", "null"] },
+        "heading_deg": { "type": ["number", "null"] },
+        "mach_number": { "type": ["number", "null"] },
+        "engine_l": { "$ref": "#/$defs/f14EngineInstruments" },
+        "engine_r": { "$ref": "#/$defs/f14EngineInstruments" },
+        "hyd_press_comb_psi": { "type": ["number", "null"] },
+        "hyd_press_fly_psi": { "type": ["number", "null"] },
+        "fuel_total_lbs": { "type": ["integer", "null"] },
+        "fuel_left_lbs": { "type": ["integer", "null"] },
+        "fuel_right_lbs": { "type": ["integer", "null"] },
+        "fuel_bingo_lbs": { "type": ["integer", "null"] },
+        "flaps_pos": { "type": ["number", "null"] },
+        "speedbrake_pos": { "type": ["number", "null"] },
+        "wing_sweep_deg": { "type": ["number", "null"] },
+        "spoiler_il": { "type": ["number", "null"] },
+        "spoiler_ir": { "type": ["number", "null"] },
+        "aoa_fast": { "type": "boolean" },
+        "aoa_on_speed": { "type": "boolean" },
+        "aoa_slow": { "type": "boolean" },
+        "warn_bingo": { "type": ["boolean", "null"] },
+        "warn_lgen": { "type": ["boolean", "null"] },
+        "warn_rgen": { "type": ["boolean", "null"] },
+        "warn_fuel_low_l": { "type": ["boolean", "null"] },
+        "warn_fuel_low_r": { "type": ["boolean", "null"] },
+        "gen_l": { "type": ["boolean", "null"] },
+        "gen_r": { "type": ["boolean", "null"] },
+        "emerg_gen": { "type": ["boolean", "null"] },
+        "afcs_pitch": { "type": ["boolean", "null"] },
+        "afcs_roll": { "type": ["boolean", "null"] },
+        "master_caution": { "type": ["boolean", "null"] },
+        "master_arm": { "type": ["boolean", "null"] },
+        "gun_rate_high": { "type": ["boolean", "null"] },
+        "gun_rate_low": { "type": ["boolean", "null"] }
+      },
+      "required": [
+        "aoa_fast",
+        "aoa_on_speed",
+        "aoa_slow",
+        "engine_l",
+        "engine_r"
+      ]
+    },
+    "instrumentPanel": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "aircraft": { "const": "F-14" },
+        "ias_kts": { "type": ["number", "null"] },
+        "altitude_ft": { "type": ["number", "null"] },
+        "radar_alt_ft": { "type": ["number", "null"] },
+        "aoa_units": { "type": ["number", "null"] },
+        "vs_fpm": { "type": ["number", "null"] },
+        "g_load": { "type": ["number", "null"] },
+        "heading_deg": { "type": ["number", "null"] },
+        "mach_number": { "type": ["number", "null"] },
+        "engine_l": { "$ref": "#/$defs/f14EngineInstruments" },
+        "engine_r": { "$ref": "#/$defs/f14EngineInstruments" },
+        "hyd_press_comb_psi": { "type": ["number", "null"] },
+        "hyd_press_fly_psi": { "type": ["number", "null"] },
+        "fuel_total_lbs": { "type": ["integer", "null"] },
+        "fuel_left_lbs": { "type": ["integer", "null"] },
+        "fuel_right_lbs": { "type": ["integer", "null"] },
+        "fuel_bingo_lbs": { "type": ["integer", "null"] },
+        "flaps_pos": { "type": ["number", "null"] },
+        "speedbrake_pos": { "type": ["number", "null"] },
+        "wing_sweep_deg": { "type": ["number", "null"] },
+        "spoiler_il": { "type": ["number", "null"] },
+        "spoiler_ir": { "type": ["number", "null"] },
+        "aoa_fast": { "type": "boolean" },
+        "aoa_on_speed": { "type": "boolean" },
+        "aoa_slow": { "type": "boolean" },
+        "warn_bingo": { "type": ["boolean", "null"] },
+        "warn_lgen": { "type": ["boolean", "null"] },
+        "warn_rgen": { "type": ["boolean", "null"] },
+        "warn_fuel_low_l": { "type": ["boolean", "null"] },
+        "warn_fuel_low_r": { "type": ["boolean", "null"] },
+        "gen_l": { "type": ["boolean", "null"] },
+        "gen_r": { "type": ["boolean", "null"] },
+        "emerg_gen": { "type": ["boolean", "null"] },
+        "afcs_pitch": { "type": ["boolean", "null"] },
+        "afcs_roll": { "type": ["boolean", "null"] },
+        "master_caution": { "type": ["boolean", "null"] },
+        "master_arm": { "type": ["boolean", "null"] },
+        "gun_rate_high": { "type": ["boolean", "null"] },
+        "gun_rate_low": { "type": ["boolean", "null"] }
+      },
+      "required": [
+        "aircraft",
+        "aoa_fast",
+        "aoa_on_speed",
+        "aoa_slow",
+        "engine_l",
+        "engine_r"
+      ]
     },
     "flightPhaseName": {
       "type": "string",

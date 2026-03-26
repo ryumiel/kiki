@@ -1,6 +1,5 @@
 use kiki_api::world_model::WorldModel;
 use kiki_api::{ReplayPlan, StreamBroadcaster, StreamFrame};
-use kiki_core::context::FlightPhase;
 use kiki_dcs::dcs_bios::F14Telemetry;
 use kiki_dcs::vaicom::chunks::{Chunk1Payload, Chunk2Payload, RadioInfo};
 use kiki_dcs::vaicom::VaicomState;
@@ -11,14 +10,15 @@ async fn test_world_model_revision_increments_on_telemetry() {
     assert_eq!(model.revision, 0);
 
     let telemetry = F14Telemetry {
-        airspeed_normalized: Some(300.0 / 850.0),
         altitude_ft: Some(12_000.0),
+        gun_rate_high: Some(true),
         ..Default::default()
     };
 
     model.update_from_telemetry(&telemetry);
     assert_eq!(model.revision, 1);
-    assert_eq!(model.snapshot_v2.phase, FlightPhase::Enroute);
+    // Phase is computed from shared kinematics; without Lua IAS it won't be Enroute
+    assert!(model.snapshot_v2.instrument_panel.is_some());
 
     model.update_from_telemetry(&F14Telemetry::default());
     assert_eq!(model.revision, 2);

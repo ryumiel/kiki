@@ -1,10 +1,10 @@
-use std::collections::HashMap;
 use std::time::Instant;
 
 use serde::{Deserialize, Serialize};
 
 #[allow(deprecated)]
 use crate::context::{AircraftConfig, ContextSnapshot, FlightPhase, Kinematics};
+use crate::instrument_panel::InstrumentPanel;
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Default)]
 pub struct GearState {
@@ -35,9 +35,6 @@ pub struct EngineData {
     pub rpm_pct: Option<f32>,
     pub tit_c: Option<f32>,
     pub ff_kgs: Option<f32>,
-    pub rpm_indicated: Option<f32>,
-    pub tit_indicated: Option<f32>,
-    pub nozzle_pos: Option<f32>,
     pub afterburner_zone: Option<u16>,
     pub afterburner_l: Option<bool>,
     pub afterburner_r: Option<bool>,
@@ -54,10 +51,6 @@ pub struct SnapshotFuel {
     pub total_lbs: Option<f32>,
     pub internal_kg: Option<f32>,
     pub external_kg: Option<f32>,
-    pub bingo_lbs: Option<f32>,
-    pub warn_bingo: Option<bool>,
-    pub warn_fuel_low_l: Option<bool>,
-    pub warn_fuel_low_r: Option<bool>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
@@ -66,31 +59,7 @@ pub struct SnapshotFlightControls {
     pub flaps_normalized: Option<f32>,
     pub hook_down: Option<bool>,
     pub speedbrake_normalized: Option<f32>,
-    pub spoiler_il: Option<f32>,
-    pub spoiler_ir: Option<f32>,
-    pub wing_sweep_emergency: Option<u16>,
     pub weight_on_wheels: Option<bool>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
-pub struct SnapshotSystems {
-    pub hyd_press_comb: Option<f32>,
-    pub hyd_press_fly: Option<f32>,
-    pub gen_l_sw: Option<bool>,
-    pub gen_r_sw: Option<bool>,
-    pub emerg_gen_sw: Option<bool>,
-    pub afcs_pitch: Option<bool>,
-    pub afcs_roll: Option<bool>,
-    pub master_caution: Option<bool>,
-    pub master_arm: Option<bool>,
-    pub gun_rate_high: Option<bool>,
-    pub gun_rate_low: Option<bool>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
-pub struct SnapshotWarnings {
-    #[serde(default)]
-    pub warnings: HashMap<String, bool>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
@@ -143,12 +112,9 @@ pub struct ContextSnapshotV2 {
     pub controls: SnapshotFlightControls,
     #[serde(skip_serializing, default)]
     pub controls_meta: SectionMeta,
-    pub systems: SnapshotSystems,
+    pub instrument_panel: Option<InstrumentPanel>,
     #[serde(skip_serializing, default)]
-    pub systems_meta: SectionMeta,
-    pub warnings: SnapshotWarnings,
-    #[serde(skip_serializing, default)]
-    pub warnings_meta: SectionMeta,
+    pub instrument_panel_meta: SectionMeta,
     pub armament: SnapshotArmament,
     #[serde(skip_serializing, default)]
     pub armament_meta: SectionMeta,
@@ -271,8 +237,6 @@ fn calculate_phase_heuristic(snapshot: &ContextSnapshotV2) -> FlightPhase {
 
 #[cfg(test)]
 mod tests {
-    use std::collections::HashMap;
-
     use super::*;
     use crate::context::FlightPhase;
 
@@ -287,8 +251,7 @@ mod tests {
         assert_eq!(snapshot.engine.right.afterburner_r, None);
         assert_eq!(snapshot.fuel.total_lbs, None);
         assert_eq!(snapshot.controls.gear, None);
-        assert_eq!(snapshot.systems.hyd_press_comb, None);
-        assert!(snapshot.warnings.warnings.is_empty());
+        assert!(snapshot.instrument_panel.is_none());
         assert!(snapshot.armament.weapon_stations.is_empty());
         assert_eq!(snapshot.armament.cannon_shells, None);
         assert_eq!(snapshot.identity.aircraft_type, None);
@@ -296,17 +259,13 @@ mod tests {
         assert_eq!(snapshot.engine_meta.source, None);
         assert_eq!(snapshot.fuel_meta.source, None);
         assert_eq!(snapshot.controls_meta.source, None);
-        assert_eq!(snapshot.systems_meta.source, None);
-        assert_eq!(snapshot.warnings_meta.source, None);
+        assert_eq!(snapshot.instrument_panel_meta.source, None);
         assert_eq!(snapshot.armament_meta.source, None);
         assert_eq!(snapshot.identity_meta.source, None);
     }
 
     #[test]
     fn test_v2_serde_roundtrip() {
-        let mut warning_map = HashMap::new();
-        warning_map.insert("PLT_WARN_FUEL".to_string(), true);
-
         let snapshot = ContextSnapshotV2 {
             kinematics: SnapshotKinematics {
                 ias_kts: Some(300.0),
@@ -333,13 +292,6 @@ mod tests {
                 hook_down: Some(false),
                 ..Default::default()
             },
-            systems: SnapshotSystems {
-                master_caution: Some(false),
-                ..Default::default()
-            },
-            warnings: SnapshotWarnings {
-                warnings: warning_map,
-            },
             armament: SnapshotArmament {
                 weapon_stations: vec![],
                 ..Default::default()
@@ -357,8 +309,6 @@ mod tests {
         assert!(json.get("engine").is_some());
         assert!(json.get("fuel").is_some());
         assert!(json.get("controls").is_some());
-        assert!(json.get("systems").is_some());
-        assert!(json.get("warnings").is_some());
         assert!(json.get("armament").is_some());
         assert!(json.get("identity").is_some());
 
@@ -483,7 +433,7 @@ mod tests {
     fn test_armament_no_master_arm_duplicate() {
         let armament = SnapshotArmament::default();
         // Verify that SnapshotArmament does not have a master_arm field
-        // (it should only exist in SnapshotSystems)
+        // (master_arm lives in the instrument panel)
         assert_eq!(armament.cannon_shells, None);
         assert!(armament.weapon_stations.is_empty());
     }

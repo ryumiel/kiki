@@ -90,8 +90,7 @@ pub struct UnifiedStateResponse {
     pub engine: serde_json::Value,
     pub fuel: serde_json::Value,
     pub controls: serde_json::Value,
-    pub systems: serde_json::Value,
-    pub warnings: serde_json::Value,
+    pub instrument_panel: serde_json::Value,
     pub armament: serde_json::Value,
     pub identity: serde_json::Value,
     pub power_state: serde_json::Value,
@@ -321,8 +320,7 @@ pub fn build_unified_state_typed(
         engine: serde_json::to_value(&snapshot.engine).unwrap_or_default(),
         fuel: serde_json::to_value(&snapshot.fuel).unwrap_or_default(),
         controls: serde_json::to_value(&snapshot.controls).unwrap_or_default(),
-        systems: serde_json::to_value(&snapshot.systems).unwrap_or_default(),
-        warnings: serde_json::to_value(&snapshot.warnings).unwrap_or_default(),
+        instrument_panel: serde_json::to_value(&snapshot.instrument_panel).unwrap_or_default(),
         armament: serde_json::to_value(&snapshot.armament).unwrap_or_default(),
         identity: serde_json::to_value(&snapshot.identity).unwrap_or_default(),
         power_state: serde_json::to_value(&snapshot.power_state).unwrap_or_default(),
@@ -772,7 +770,6 @@ mod tests {
         world_model.snapshot_v2.kinematics.ias_kts = Some(350.0);
         world_model.snapshot_v2.controls.weight_on_wheels = Some(false);
         world_model.snapshot_v2.controls.speedbrake_normalized = Some(0.25);
-        world_model.snapshot_v2.systems.master_arm = Some(true);
         world_model.snapshot_v2.fuel.total_lbs = Some(12_500.0);
         world_model.snapshot_v2.engine.left.rpm_pct = Some(88.0);
         world_model.snapshot_v2.engine.right.rpm_pct = Some(87.0);
@@ -784,11 +781,15 @@ mod tests {
                 count: 2,
                 weapon_name: Some("AIM-9L".to_string()),
             }];
-        world_model
-            .snapshot_v2
-            .warnings
-            .warnings
-            .insert("master_caution".to_string(), true);
+        world_model.snapshot_v2.instrument_panel =
+            Some(kiki_core::instrument_panel::InstrumentPanel::F14(
+                kiki_core::instrument_panel::F14InstrumentPanel {
+                    master_arm: Some(true),
+                    master_caution: Some(true),
+                    ias_kts: Some(350.0),
+                    ..Default::default()
+                },
+            ));
         world_model.comms = Some(crate::world_model::CommsState {
             mission: crate::world_model::MissionContext {
                 theatre: Some("Caucasus".to_string()),
@@ -836,8 +837,8 @@ mod tests {
         assert!(value["engine"].is_object());
         assert!(value["fuel"].is_object());
         assert!(value["controls"].is_object());
-        assert!(value["systems"].is_object());
-        assert!(value["warnings"].is_object());
+        // instrument_panel is null when no BIOS data has been received
+        assert!(value.get("instrument_panel").is_some());
         assert!(value["armament"].is_object());
         assert!(value["identity"].is_object());
         assert!(!value["power_state"].is_null());

@@ -198,7 +198,6 @@ export async function generateTypes(rootDir) {
     ["SnapshotKinematics", "KinematicsState"],
     ["SnapshotFlightControls", "FlightControlsState"],
     ["SnapshotArmament", "ArmamentState"],
-    ["SnapshotWarnings", "WarningsState"],
     ["Op", "DcsBiosDeltaOp"],
   ];
 

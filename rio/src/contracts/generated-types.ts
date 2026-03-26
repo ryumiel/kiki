@@ -54,9 +54,6 @@ export interface TelemetryPayload {
       rpm_pct?: number | null;
       tit_c?: number | null;
       ff_kgs?: number | null;
-      rpm_indicated?: number | null;
-      tit_indicated?: number | null;
-      nozzle_pos?: number | null;
       afterburner_zone?: number | null;
       afterburner_l?: boolean | null;
       afterburner_r?: boolean | null;
@@ -65,9 +62,6 @@ export interface TelemetryPayload {
       rpm_pct?: number | null;
       tit_c?: number | null;
       ff_kgs?: number | null;
-      rpm_indicated?: number | null;
-      tit_indicated?: number | null;
-      nozzle_pos?: number | null;
       afterburner_zone?: number | null;
       afterburner_l?: boolean | null;
       afterburner_r?: boolean | null;
@@ -77,10 +71,6 @@ export interface TelemetryPayload {
     total_lbs?: number | null;
     internal_kg?: number | null;
     external_kg?: number | null;
-    bingo_lbs?: number | null;
-    warn_bingo?: boolean | null;
-    warn_fuel_low_l?: boolean | null;
-    warn_fuel_low_r?: boolean | null;
   };
   controls: {
     gear?: {
@@ -92,29 +82,61 @@ export interface TelemetryPayload {
     flaps_normalized?: number | null;
     hook_down?: boolean | null;
     speedbrake_normalized?: number | null;
-    spoiler_il?: number | null;
-    spoiler_ir?: number | null;
-    wing_sweep_emergency?: number | null;
     weight_on_wheels?: boolean | null;
   };
-  systems: {
-    hyd_press_comb?: number | null;
-    hyd_press_fly?: number | null;
-    gen_l_sw?: boolean | null;
-    gen_r_sw?: boolean | null;
-    emerg_gen_sw?: boolean | null;
+  instrument_panel: {
+    aircraft: "F-14";
+    ias_kts?: number | null;
+    altitude_ft?: number | null;
+    radar_alt_ft?: number | null;
+    aoa_units?: number | null;
+    vs_fpm?: number | null;
+    g_load?: number | null;
+    heading_deg?: number | null;
+    mach_number?: number | null;
+    engine_l: {
+      rpm_pct?: number | null;
+      egt_c?: number | null;
+      ff_pph?: number | null;
+      nozzle_pct?: number | null;
+      oil_press_psi?: number | null;
+    };
+    engine_r: {
+      rpm_pct?: number | null;
+      egt_c?: number | null;
+      ff_pph?: number | null;
+      nozzle_pct?: number | null;
+      oil_press_psi?: number | null;
+    };
+    hyd_press_comb_psi?: number | null;
+    hyd_press_fly_psi?: number | null;
+    fuel_total_lbs?: number | null;
+    fuel_left_lbs?: number | null;
+    fuel_right_lbs?: number | null;
+    fuel_bingo_lbs?: number | null;
+    flaps_pos?: number | null;
+    speedbrake_pos?: number | null;
+    wing_sweep_deg?: number | null;
+    spoiler_il?: number | null;
+    spoiler_ir?: number | null;
+    aoa_fast: boolean;
+    aoa_on_speed: boolean;
+    aoa_slow: boolean;
+    warn_bingo?: boolean | null;
+    warn_lgen?: boolean | null;
+    warn_rgen?: boolean | null;
+    warn_fuel_low_l?: boolean | null;
+    warn_fuel_low_r?: boolean | null;
+    gen_l?: boolean | null;
+    gen_r?: boolean | null;
+    emerg_gen?: boolean | null;
     afcs_pitch?: boolean | null;
     afcs_roll?: boolean | null;
     master_caution?: boolean | null;
     master_arm?: boolean | null;
     gun_rate_high?: boolean | null;
     gun_rate_low?: boolean | null;
-  };
-  warnings: {
-    warnings?: {
-      [k: string]: boolean | undefined;
-    };
-  };
+  } | null;
   armament: {
     weapon_stations?: {
       index: number;
@@ -240,7 +262,7 @@ export interface StatusFrame {
 export type NonNullPowerState = "unknown" | "unpowered" | "running";
 
 /**
- * Unified state snapshot with v2 sections: engine, fuel, controls, systems, warnings, armament, identity, power_state. All v2 sections are optional for backward compatibility.
+ * Unified state snapshot with v2 sections: engine, fuel, controls, instrument_panel, armament, identity, power_state. All v2 sections are optional for backward compatibility.
  */
 export interface UnifiedState {
   version: string;
@@ -269,17 +291,9 @@ export interface UnifiedState {
     flaps_normalized?: number | null;
     hook_down?: boolean | null;
     speedbrake_normalized?: number | null;
-    spoiler_il?: number | null;
-    spoiler_ir?: number | null;
-    wing_sweep_emergency?: number | null;
     weight_on_wheels?: boolean | null;
   };
-  systems?: SystemsState;
-  warnings?: {
-    warnings?: {
-      [k: string]: boolean | undefined;
-    };
-  };
+  instrument_panel?: InstrumentPanel | null;
   armament?: {
     weapon_stations?: WeaponStation[];
     cannon_shells?: number | null;
@@ -410,9 +424,6 @@ export interface EngineData {
   rpm_pct?: number | null;
   tit_c?: number | null;
   ff_kgs?: number | null;
-  rpm_indicated?: number | null;
-  tit_indicated?: number | null;
-  nozzle_pos?: number | null;
   afterburner_zone?: number | null;
   afterburner_l?: boolean | null;
   afterburner_r?: boolean | null;
@@ -425,10 +436,6 @@ export interface FuelState {
   total_lbs?: number | null;
   internal_kg?: number | null;
   external_kg?: number | null;
-  bingo_lbs?: number | null;
-  warn_bingo?: boolean | null;
-  warn_fuel_low_l?: boolean | null;
-  warn_fuel_low_r?: boolean | null;
 }
 /**
  * This interface was referenced by `UnifiedState`'s JSON-Schema
@@ -442,20 +449,59 @@ export interface GearState {
 }
 /**
  * This interface was referenced by `UnifiedState`'s JSON-Schema
- * via the `definition` "systemsState".
+ * via the `definition` "instrumentPanel".
  */
-export interface SystemsState {
-  hyd_press_comb?: number | null;
-  hyd_press_fly?: number | null;
-  gen_l_sw?: boolean | null;
-  gen_r_sw?: boolean | null;
-  emerg_gen_sw?: boolean | null;
+export interface InstrumentPanel {
+  aircraft: "F-14";
+  ias_kts?: number | null;
+  altitude_ft?: number | null;
+  radar_alt_ft?: number | null;
+  aoa_units?: number | null;
+  vs_fpm?: number | null;
+  g_load?: number | null;
+  heading_deg?: number | null;
+  mach_number?: number | null;
+  engine_l: F14EngineInstruments;
+  engine_r: F14EngineInstruments;
+  hyd_press_comb_psi?: number | null;
+  hyd_press_fly_psi?: number | null;
+  fuel_total_lbs?: number | null;
+  fuel_left_lbs?: number | null;
+  fuel_right_lbs?: number | null;
+  fuel_bingo_lbs?: number | null;
+  flaps_pos?: number | null;
+  speedbrake_pos?: number | null;
+  wing_sweep_deg?: number | null;
+  spoiler_il?: number | null;
+  spoiler_ir?: number | null;
+  aoa_fast: boolean;
+  aoa_on_speed: boolean;
+  aoa_slow: boolean;
+  warn_bingo?: boolean | null;
+  warn_lgen?: boolean | null;
+  warn_rgen?: boolean | null;
+  warn_fuel_low_l?: boolean | null;
+  warn_fuel_low_r?: boolean | null;
+  gen_l?: boolean | null;
+  gen_r?: boolean | null;
+  emerg_gen?: boolean | null;
   afcs_pitch?: boolean | null;
   afcs_roll?: boolean | null;
   master_caution?: boolean | null;
   master_arm?: boolean | null;
   gun_rate_high?: boolean | null;
   gun_rate_low?: boolean | null;
+}
+/**
+ * This interface was referenced by `UnifiedState`'s JSON-Schema
+ * via the `definition` "f14EngineInstruments".
+ */
+export interface F14EngineInstruments {
+  rpm_pct?: number | null;
+  egt_c?: number | null;
+  ff_pph?: number | null;
+  nozzle_pct?: number | null;
+  oil_press_psi?: number | null;
 }
 /**
  * This interface was referenced by `UnifiedState`'s JSON-Schema
@@ -484,9 +530,6 @@ export interface FlightControlsState {
   flaps_normalized?: number | null;
   hook_down?: boolean | null;
   speedbrake_normalized?: number | null;
-  spoiler_il?: number | null;
-  spoiler_ir?: number | null;
-  wing_sweep_emergency?: number | null;
   weight_on_wheels?: boolean | null;
 }
 /**
@@ -499,12 +542,47 @@ export interface ArmamentState {
 }
 /**
  * This interface was referenced by `UnifiedState`'s JSON-Schema
- * via the `definition` "snapshotWarnings".
+ * via the `definition` "f14InstrumentPanel".
  */
-export interface WarningsState {
-  warnings?: {
-    [k: string]: boolean | undefined;
-  };
+export interface F14InstrumentPanel {
+  ias_kts?: number | null;
+  altitude_ft?: number | null;
+  radar_alt_ft?: number | null;
+  aoa_units?: number | null;
+  vs_fpm?: number | null;
+  g_load?: number | null;
+  heading_deg?: number | null;
+  mach_number?: number | null;
+  engine_l: F14EngineInstruments;
+  engine_r: F14EngineInstruments;
+  hyd_press_comb_psi?: number | null;
+  hyd_press_fly_psi?: number | null;
+  fuel_total_lbs?: number | null;
+  fuel_left_lbs?: number | null;
+  fuel_right_lbs?: number | null;
+  fuel_bingo_lbs?: number | null;
+  flaps_pos?: number | null;
+  speedbrake_pos?: number | null;
+  wing_sweep_deg?: number | null;
+  spoiler_il?: number | null;
+  spoiler_ir?: number | null;
+  aoa_fast: boolean;
+  aoa_on_speed: boolean;
+  aoa_slow: boolean;
+  warn_bingo?: boolean | null;
+  warn_lgen?: boolean | null;
+  warn_rgen?: boolean | null;
+  warn_fuel_low_l?: boolean | null;
+  warn_fuel_low_r?: boolean | null;
+  gen_l?: boolean | null;
+  gen_r?: boolean | null;
+  emerg_gen?: boolean | null;
+  afcs_pitch?: boolean | null;
+  afcs_roll?: boolean | null;
+  master_caution?: boolean | null;
+  master_arm?: boolean | null;
+  gun_rate_high?: boolean | null;
+  gun_rate_low?: boolean | null;
 }
 
 /**
