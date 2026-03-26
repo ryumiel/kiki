@@ -13,6 +13,8 @@ For system architecture, see [../arch/overview.md](../arch/overview.md). For con
 - [persona-boundaries.md](persona-boundaries.md) — persona goals, allowed style variation, and non-negotiable safety boundaries
 - [comms-intents.md](comms-intents.md) — comm intent and checklist spec entry point
 - [system-actions.md](system-actions.md) — system actions behavior spec
+- [ui/README.md](ui/README.md) — UI spec entry point for desktop UI, VR UI, data models, example payloads, and state behavior
+- [ui/designer-handoff.md](ui/designer-handoff.md) — external designer handoff for the UI spec package
 
 ## Notes
 
