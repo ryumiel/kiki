@@ -98,6 +98,10 @@ fn load_gauge_luts() -> HashMap<String, ResolvedGauge> {
 /// Panics if `control_id` is not found in the gauge LUT. This is a programmer
 /// error — all expected control IDs are validated at LazyLock init time.
 pub fn denormalize(control_id: &str, normalized: f32) -> f32 {
+    if !normalized.is_finite() {
+        return 0.0;
+    }
+
     let gauge = GAUGE_LUTS
         .get(control_id)
         .unwrap_or_else(|| panic!("gauge LUT: unknown control_id: {control_id}"));
@@ -210,5 +214,17 @@ mod tests {
         // 0.6 * 100 = 60%
         let result = denormalize("PLT_ENGINE_NOZZLE_L", 0.6);
         assert!((result - 60.0).abs() < 0.01, "got {result}");
+    }
+
+    #[test]
+    fn test_nan_returns_zero() {
+        assert_eq!(denormalize("PLT_ENGINE_RPM_L", f32::NAN), 0.0);
+        assert_eq!(denormalize("PLT_AIRSPEED_NEEDLE", f32::NAN), 0.0);
+    }
+
+    #[test]
+    fn test_infinity_returns_zero() {
+        assert_eq!(denormalize("PLT_ENGINE_RPM_L", f32::INFINITY), 0.0);
+        assert_eq!(denormalize("PLT_ENGINE_RPM_L", f32::NEG_INFINITY), 0.0);
     }
 }

@@ -528,6 +528,12 @@ impl F14Telemetry {
             source: Some("dcs_bios".to_string()),
             updated_at: Some(now),
         };
+        if self.fuel_lbs.is_some() {
+            snapshot.fuel_meta = SectionMeta {
+                source: Some("dcs_bios".to_string()),
+                updated_at: Some(now),
+            };
+        }
 
         // Phase
         let (phase, confidence) = update_phase_v2(snapshot);
