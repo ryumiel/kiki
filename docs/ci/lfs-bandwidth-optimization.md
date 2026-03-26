@@ -84,13 +84,22 @@ git lfs checkout    git lfs pull
 ```
 
 The restore-or-pull logic lives in the reusable composite action at
-`.github/actions/restore-lfs-cache/action.yml`. The workflow itself performs the
-cache save on `main` when the restored key was a miss.
+`.github/actions/restore-lfs-cache/action.yml`. A dedicated `hydrate-lfs` job
+runs the composite action and saves the cache on miss; all LFS-consuming jobs
+depend on it and only restore.
 
 ### Workflow topology
 
 ```
-           rust (clippy+test+build+ipc-smoke)   typescript-tests  contract-validation  desktop-ipc-boundary
+hydrate-lfs (ubuntu, save-on-miss)
+  ├── rust (self-hosted Windows, restore only)
+  ├── typescript-tests (ubuntu, restore only)
+  ├── desktop-tests (ubuntu, restore only)
+  ├── contract-validation (ubuntu, restore only, also needs rust)
+  └── e2e (self-hosted Windows, restore only, also needs rust)
+
+style (no LFS)
+desktop-ipc-boundary (no LFS)
 ```
 
 ### Cache key design
@@ -108,11 +117,11 @@ lfs-v1-<hash of .lfs-assets-id>
 
 ### Cache save policy
 
-The cache is saved in the `rust` job on `main` cache miss:
+The cache is saved in the `hydrate-lfs` job on any cache miss:
 
 ```yaml
 - name: Save LFS cache
-  if: github.ref == 'refs/heads/main' && steps.lfs.outputs.cache-hit != 'true'
+  if: steps.lfs.outputs.cache-hit != 'true'
   uses: actions/cache/save@v5
   with:
     path: .git/lfs
@@ -126,6 +135,9 @@ The cache is saved in the `rust` job on `main` cache miss:
   caches are immutable; saving with an existing key is a no-op.
 - **Shared key**: every run restores the same content-addressed cache key, so one
   save serves subsequent runs across branches and runners.
+- **Any branch**: the save is not restricted to `main`. Since cache keys are
+  content-addressed and immutable, saving on feature branches is harmless and gives
+  faster cold-cache recovery without waiting for `main` to warm the cache.
 - **Branch scoping**: GitHub cache lookup searches the current branch first, then
   falls back to the default branch (`main`). Caches saved on `main` are available to
   all feature branches. Caches saved on feature branches are scoped to that branch.
@@ -135,9 +147,11 @@ The cache is saved in the `rust` job on `main` cache miss:
 | Job | Before | After |
 |-----|--------|-------|
 | `rust` (clippy+test+build+ipc-smoke) | repeated Windows LFS pulls across build and smoke jobs | `restore-lfs-cache` + save-on-miss |
+| `typescript-tests` | no LFS needed | `restore-lfs-cache` (needs `rio/test-data/*.wav`) |
+| `desktop-tests` | no LFS needed | `restore-lfs-cache` (needs `desktop/src/assets/voices/*.opus`) |
+| `contract-validation` | no LFS needed | `restore-lfs-cache` (needs `contracts/fixtures/*.bin`) |
 
-Jobs that do not use LFS (`typescript-tests`, `contract-validation`,
-`desktop-ipc-boundary`) are unchanged.
+The `style` and `desktop-ipc-boundary` jobs do not use LFS files.
 
 ## Bandwidth impact
 

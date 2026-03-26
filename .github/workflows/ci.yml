@@ -23,6 +23,25 @@ env:
   CARGO_INCREMENTAL: 0
 
 jobs:
+  hydrate-lfs:
+    name: Hydrate LFS Cache
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v6
+
+      - name: Restore LFS cache
+        id: lfs
+        uses: ./.github/actions/restore-lfs-cache
+
+      - name: Save LFS cache
+        if: steps.lfs.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v5
+        with:
+          path: .git/lfs
+          key: lfs-v1-${{ hashFiles('.lfs-assets-id') }}
+          enableCrossOsArchive: true
+
   style:
     name: Style (Rustfmt + Biome)
     runs-on: ubuntu-latest
@@ -54,6 +73,7 @@ jobs:
 
   rust:
     name: Rust (Audit + Clippy + Test + VR Smoke + Build + IPC Smoke)
+    needs: [hydrate-lfs]
     runs-on: [self-hosted, Windows, X64]
     timeout-minutes: 50
     env:
@@ -189,16 +209,9 @@ jobs:
           Get-ChildItem -Path target -Recurse -Filter *.pdb -ErrorAction SilentlyContinue |
             Remove-Item -Force -ErrorAction SilentlyContinue
 
-      - name: Save LFS cache
-        if: github.ref == 'refs/heads/main' && steps.lfs.outputs.cache-hit != 'true'
-        uses: actions/cache/save@v5
-        with:
-          path: .git/lfs
-          key: lfs-v1-${{ hashFiles('.lfs-assets-id') }}
-          enableCrossOsArchive: true
-
   typescript-tests:
     name: TypeScript Tests
+    needs: [hydrate-lfs]
     runs-on: ubuntu-latest
     timeout-minutes: 10
     defaults:
@@ -206,6 +219,9 @@ jobs:
         working-directory: rio
     steps:
       - uses: actions/checkout@v6
+
+      - name: Restore LFS cache
+        uses: ./.github/actions/restore-lfs-cache
 
       - uses: actions/setup-node@v6
         with:
@@ -227,6 +243,7 @@ jobs:
 
   desktop-tests:
     name: Desktop Tests
+    needs: [hydrate-lfs]
     runs-on: ubuntu-latest
     timeout-minutes: 10
     defaults:
@@ -234,6 +251,9 @@ jobs:
         working-directory: desktop
     steps:
       - uses: actions/checkout@v6
+
+      - name: Restore LFS cache
+        uses: ./.github/actions/restore-lfs-cache
 
       - uses: actions/setup-node@v6
         with:
@@ -255,7 +275,7 @@ jobs:
 
   contract-validation:
     name: Contract Validation
-    needs: [rust]
+    needs: [hydrate-lfs, rust]
     runs-on: ubuntu-latest
     timeout-minutes: 10
     defaults:
@@ -263,6 +283,9 @@ jobs:
         working-directory: rio
     steps:
       - uses: actions/checkout@v6
+
+      - name: Restore LFS cache
+        uses: ./.github/actions/restore-lfs-cache
 
       - name: Download unified-state fixture
         uses: actions/download-artifact@v4
@@ -306,7 +329,7 @@ jobs:
 
   e2e:
     name: Desktop E2E (Playwright)
-    needs: [rust]
+    needs: [hydrate-lfs, rust]
     runs-on: [self-hosted, Windows, X64]
     timeout-minutes: 30
     continue-on-error: true
