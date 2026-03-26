@@ -14,11 +14,10 @@ runs:
   using: composite
   steps:
     - name: Generate LFS file list for cache key
-      shell: pwsh
+      shell: bash
       run: |
-          $hashes = git lfs ls-files -l | ForEach-Object { ($_ -split '\s+')[0] } | Sort-Object
-          # Write with LF line endings to keep hashFiles() stable across OS
-          [IO.File]::WriteAllText('.lfs-assets-id', ($hashes -join "`n") + "`n")
+        # Sorted LFS OIDs with LF line endings — keeps hashFiles() stable across OS
+        git lfs ls-files -l | awk '{print $1}' | sort > .lfs-assets-id
 
     - name: Restore LFS cache
       id: lfs-cache
@@ -31,10 +30,10 @@ runs:
 
     - name: Download LFS objects
       if: steps.lfs-cache.outputs.cache-hit != 'true'
-      shell: pwsh
+      shell: bash
       run: git lfs pull
 
     - name: Checkout LFS files from cache
       if: steps.lfs-cache.outputs.cache-hit == 'true'
-      shell: pwsh
+      shell: bash
       run: git lfs checkout
