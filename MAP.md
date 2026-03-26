@@ -39,6 +39,7 @@
 - Where is the dedicated audio WebSocket decision documented? → [docs/adr/adr-013-dedicated-audio-websocket.md](docs/adr/adr-013-dedicated-audio-websocket.md)
 - Where is the approved VR overlay SHM multi-reader decision documented? → [docs/adr/adr-014-vr-overlay-shm-multi-reader-protocol.md](docs/adr/adr-014-vr-overlay-shm-multi-reader-protocol.md)
 - Where is known structural debt tracked? → [docs/tech-debt/README.md](docs/tech-debt/README.md)
+- Where is the plugin architecture RFC? → [docs/arch/plugin-architecture-rfc.md](docs/arch/plugin-architecture-rfc.md)
 
 ## Contracts and IPC
 
@@ -125,6 +126,7 @@
 - Where is the telemetry completeness and source quality roadmap doc? → [docs/roadmap/telemetry-completeness-and-source-quality.md](docs/roadmap/telemetry-completeness-and-source-quality.md)
 - Where is the provider-backed realtime voice path roadmap doc? → [docs/roadmap/provider-backed-realtime-voice-path.md](docs/roadmap/provider-backed-realtime-voice-path.md)
 - Where is the VR-native operator experience roadmap doc? → [docs/roadmap/vr-native-operator-experience.md](docs/roadmap/vr-native-operator-experience.md)
+- Where is the pluggable platform architecture roadmap doc? → [docs/roadmap/pluggable-platform-architecture.md](docs/roadmap/pluggable-platform-architecture.md)
 - Where is the Jester execution architecture documented? → [crates/kiki-dcs/src/vaicom/jester/architecture.md](crates/kiki-dcs/src/vaicom/jester/architecture.md)
 - Where is Kiki-authored external integration knowledge collected? → [docs/knowledge/README.md](docs/knowledge/README.md)
 - Where is the owned DCS Lua API reference? → [docs/knowledge/dcs-lua-api.md](docs/knowledge/dcs-lua-api.md)

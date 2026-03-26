@@ -182,6 +182,21 @@ risk; fixing the substrate first reduces that risk for everything that follows.
   [ADR-008 multi-aircraft concept](../adr/adr-008-dcs-source-selection.md#multi-aircraft-architecture-concept),
   [contracts/aircraft/](../../contracts/aircraft/), and [contracts/intents/](../../contracts/intents/).
 
+### Pluggable Platform Architecture
+
+- **Status:** `Exploratory`
+- **Outcome:** Transform Kiki from a DCS-specific voice companion into a pluggable platform where
+  applications (DCS, music, racing sims) and renderers (VR overlay, 3D avatar) are composable
+  plugins that can run locally or on remote machines. The strongest concrete driver is cross-platform
+  split deployment: brain on macOS, DCS/VR on Windows.
+- **Roadmap doc:**
+  [pluggable-platform-architecture.md](pluggable-platform-architecture.md)
+- **Architecture RFC:**
+  [../arch/plugin-architecture-rfc.md](../arch/plugin-architecture-rfc.md)
+- **Key prerequisite:** resolve
+  [api-worldmodel-coupling](../tech-debt/api-worldmodel-coupling.md) tech debt before
+  Phase 1.
+
 ## Future Direction
 
 These matter for long-term direction but are not yet committed as active roadmap items.
