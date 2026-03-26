@@ -55,7 +55,7 @@ pub struct PreviewApp {
     fov_horizontal_rad: f32,
     shm_consumer: Option<ShmConsumer>,
     shm_atlas_scratch: Vec<u8>,
-    last_heartbeat: u64,
+    last_applied_frame_ref: u64,
 }
 
 impl PreviewApp {
@@ -70,7 +70,7 @@ impl PreviewApp {
             fov_horizontal_rad: std::f32::consts::FRAC_PI_2,
             shm_consumer: None,
             shm_atlas_scratch: Vec::new(),
-            last_heartbeat: 0,
+            last_applied_frame_ref: 0,
         };
         app.recompute_layout();
         app
@@ -92,7 +92,7 @@ impl PreviewApp {
             fov_horizontal_rad: std::f32::consts::FRAC_PI_2,
             shm_consumer: Some(consumer),
             shm_atlas_scratch: Vec::new(),
-            last_heartbeat: 0,
+            last_applied_frame_ref: 0,
         }
     }
 
@@ -183,7 +183,7 @@ impl eframe::App for PreviewApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         if let Some(consumer) = self.shm_consumer.as_mut() {
             let heartbeat = consumer.heartbeat();
-            if heartbeat != self.last_heartbeat {
+            if heartbeat != self.last_applied_frame_ref {
                 if let Some(frame) = consumer.acquire_latest_frame() {
                     let mut atlas_rgba = std::mem::take(&mut self.shm_atlas_scratch);
                     if let Some(snapshot) = frame.snapshot_into(&mut atlas_rgba) {
@@ -200,7 +200,10 @@ impl eframe::App for PreviewApp {
                         self.data.atlas_height = atlas_height;
                         self.data.widgets = widgets;
                         self.placements = placements;
-                        self.last_heartbeat = heartbeat;
+                        // snapshot_into only succeeds for a validated reserved
+                        // frame, so the stored frame ref is the exact frame
+                        // currently rendered into UI state.
+                        self.last_applied_frame_ref = snapshot.frame_ref;
                         self.atlas_texture = None;
                     } else {
                         self.shm_atlas_scratch = atlas_rgba;

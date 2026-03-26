@@ -12,8 +12,18 @@ pub const FRAME_SLOT_COUNT: usize = 4;
 pub const INVALID_FRAME_REF: u64 = 0;
 pub const FRAME_REF_SLOT_BITS: u32 = 8;
 pub const FRAME_REF_SLOT_MASK: u64 = (1u64 << FRAME_REF_SLOT_BITS) - 1;
+pub const MAX_FRAME_SEQUENCE: u64 = u64::MAX >> FRAME_REF_SLOT_BITS;
+pub const MAX_ENCODED_SLOT_INDEX: usize = FRAME_REF_SLOT_MASK as usize;
 
 pub const fn pack_frame_ref(frame_sequence: u64, slot_index: usize) -> u64 {
+    if frame_sequence == 0
+        || frame_sequence > MAX_FRAME_SEQUENCE
+        || slot_index >= FRAME_SLOT_COUNT
+        || slot_index > MAX_ENCODED_SLOT_INDEX
+    {
+        return INVALID_FRAME_REF;
+    }
+
     (frame_sequence << FRAME_REF_SLOT_BITS) | (slot_index as u64)
 }
 
@@ -191,6 +201,9 @@ mod tests {
         assert_eq!(frame_sequence(frame_ref), 7);
         assert_eq!(frame_slot_index(frame_ref), 3);
         assert_eq!(pack_frame_ref(0, 0), INVALID_FRAME_REF);
+        assert_eq!(pack_frame_ref(0, 1), INVALID_FRAME_REF);
+        assert_eq!(pack_frame_ref(1, FRAME_SLOT_COUNT), INVALID_FRAME_REF);
+        assert_eq!(pack_frame_ref(MAX_FRAME_SEQUENCE + 1, 0), INVALID_FRAME_REF);
     }
 
     #[test]

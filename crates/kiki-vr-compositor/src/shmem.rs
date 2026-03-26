@@ -152,6 +152,13 @@ impl ShmProducer {
             let header = &block.header;
             let producer_session_id = header.producer_session_id.load(Ordering::SeqCst);
             let frame_ref = pack_frame_ref(*next_frame_sequence, slot_index);
+            if frame_ref == INVALID_FRAME_REF {
+                warn!(
+                    "vr shmem publish dropped: invalid v4 frame ref inputs sequence={} slot={}",
+                    *next_frame_sequence, slot_index
+                );
+                return;
+            }
             publish_frame_to_slot(
                 &mut block.slots[slot_index],
                 *staged_header,

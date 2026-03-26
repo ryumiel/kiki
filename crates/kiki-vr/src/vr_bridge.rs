@@ -496,7 +496,8 @@ impl VrBridge {
 
     /// Returns the current health status of the VR overlay system.
     ///
-    /// - `producer_alive`: true if the Rust producer has sent at least one heartbeat.
+    /// - `producer_alive`: true if the Rust producer has processed at least one
+    ///   payload in this process lifetime.
     /// - `consumer_liveness_known`: whether shared memory currently exposes a
     ///   trustworthy consumer liveness signal.
     /// - `consumer_alive`: valid only when `consumer_liveness_known` is true.
