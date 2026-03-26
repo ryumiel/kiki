@@ -399,6 +399,7 @@ impl F14Telemetry {
             ias_kts: self
                 .airspeed_normalized
                 .map(|n| super::gauge_lut::denormalize("PLT_AIRSPEED_NEEDLE", n)),
+            // Drum-composed altitude is already in feet; no LUT needed
             altitude_ft: self.altitude_ft,
             radar_alt_ft: self
                 .radar_alt_normalized
