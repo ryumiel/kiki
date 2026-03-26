@@ -225,6 +225,34 @@ jobs:
       - name: npm audit
         run: npm audit --audit-level=moderate
 
+  desktop-tests:
+    name: Desktop Tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: desktop
+    steps:
+      - uses: actions/checkout@v6
+
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 20
+          cache: 'npm'
+          cache-dependency-path: desktop/package-lock.json
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Type check
+        run: npx tsc --noEmit
+
+      - name: Run tests
+        run: npm test
+
+      - name: npm audit
+        run: npm audit --audit-level=moderate
+
   contract-validation:
     name: Contract Validation
     needs: [rust]
