@@ -76,7 +76,7 @@ fn main() -> eframe::Result<()> {
     } else {
         info!("mode: shm-consumer");
         use kiki_vr_compositor::shmem::{ShmConsumer, DEFAULT_SHM_NAME};
-        match ShmConsumer::open(DEFAULT_SHM_NAME) {
+        match ShmConsumer::open_preview(DEFAULT_SHM_NAME) {
             Ok(consumer) => eframe::run_native(
                 "VR Compositor Preview",
                 options,

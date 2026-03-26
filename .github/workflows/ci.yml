@@ -53,7 +53,7 @@ jobs:
         run: npm run lint:web
 
   rust:
-    name: Rust (Audit + Clippy + Test + Build + IPC Smoke)
+    name: Rust (Audit + Clippy + Test + VR Smoke + Build + IPC Smoke)
     runs-on: [self-hosted, Windows, X64]
     timeout-minutes: 50
     env:
@@ -115,6 +115,32 @@ jobs:
         env:
           CARGO_TARGET_DIR: target/dev
         run: cargo test --workspace --verbose
+
+      - name: OpenXR shared-memory smoke test
+        id: openxr-smoke
+        continue-on-error: true
+        shell: pwsh
+        run: |
+          Push-Location openxr-layer
+          cmake --preset default
+          cmake --build --preset release --target shmem_smoke
+          ctest --preset release -R shmem_smoke --output-on-failure --output-log build/shmem_smoke.log
+          Pop-Location
+
+      - name: Upload OpenXR smoke logs
+        if: always() && steps.openxr-smoke.outcome == 'failure'
+        uses: actions/upload-artifact@v4
+        with:
+          name: openxr-shmem-smoke-logs
+          path: |
+            openxr-layer/build/shmem_smoke.log
+            openxr-layer/build/Testing/Temporary/
+          retention-days: 7
+          if-no-files-found: warn
+
+      - name: Fail if OpenXR smoke test failed
+        if: always() && steps.openxr-smoke.outcome == 'failure'
+        run: exit 1
 
       - name: Upload unified-state fixture
         uses: actions/upload-artifact@v4

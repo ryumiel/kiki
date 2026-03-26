@@ -456,6 +456,35 @@ cd rio
 npm run validate:contracts
 ```
 
+### Contributing: VR Shared-Memory Protocol Verification
+
+When your branch touches the VR compositor, OpenXR reader, checked-in protocol header, or desktop
+VR health contract, run this focused verification set from the repo root.
+
+```powershell
+# Rust producer and consumer behavior
+cargo test -p kiki-vr-compositor --lib --tests
+cargo test -p kiki-vr --lib --tests
+
+# Rust lint for the touched VR crates
+cargo clippy -p kiki-vr-compositor -p kiki-vr --all-targets -- -D warnings
+
+# Desktop and contract surfaces touched by VR health reporting
+npm run lint:desktop
+npm run typecheck:desktop
+npm --prefix rio run validate:contracts
+
+# OpenXR consumer smoke test for the checked-in C ABI and snapshot reader
+Push-Location openxr-layer
+cmake --preset default
+cmake --build --preset release --target shmem_smoke
+ctest --preset release -R shmem_smoke --output-on-failure
+Pop-Location
+```
+
+CI follow-through for the Protocol v4 rollout should mirror this same set rather than introduce a
+separate VR-only checklist.
+
 ### Project Structure
 
 ```

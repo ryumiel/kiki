@@ -156,6 +156,7 @@ impl VrOverlay {
             Some(bridge) => bridge.health_status(),
             None => VrHealthStatus {
                 producer_alive: false,
+                consumer_liveness_known: false,
                 consumer_alive: false,
             },
         }

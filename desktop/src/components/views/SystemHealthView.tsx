@@ -147,8 +147,12 @@ export const SystemHealthView: React.FC = () => {
       // VR overlay consumer (C++ OpenXR layer)
       items.push({
         label: "VR Overlay Renderer",
-        ok: vrHealth.consumer_alive,
-        detail: vrHealth.consumer_alive ? "Connected" : "Not connected",
+        ok: vrHealth.consumer_liveness_known ? vrHealth.consumer_alive : true,
+        detail: vrHealth.consumer_liveness_known
+          ? vrHealth.consumer_alive
+            ? "Connected"
+            : "Not connected"
+          : "Liveness telemetry unavailable in Protocol v4",
       });
     }
 

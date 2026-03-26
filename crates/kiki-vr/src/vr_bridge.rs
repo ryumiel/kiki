@@ -271,10 +271,6 @@ pub struct VrBridge {
     last_payload_time: Option<Instant>,
     /// Last full layout — used by `update_layout_only()` to patch visibility.
     last_layout: LayoutDescriptor,
-    /// Tracks the last-seen consumer heartbeat for change-detection liveness.
-    last_consumer_hb: u64,
-    /// When the consumer heartbeat was last observed to change.
-    consumer_hb_changed_at: Option<Instant>,
 
     subtitle_zone: ZoneState,
     comms_zone: ZoneState,
@@ -322,8 +318,6 @@ impl VrBridge {
             safe_zone_deg: settings.safe_zone_deg,
             last_payload_time: None,
             last_layout: LayoutDescriptor::default(),
-            last_consumer_hb: 0,
-            consumer_hb_changed_at: None,
             subtitle_zone: ZoneState::new(settings.subtitle.clone()),
             comms_zone: ZoneState::new(settings.comms_card.clone()),
             checklist_zone: ZoneState::new(settings.checklist.clone()),
@@ -502,27 +496,18 @@ impl VrBridge {
 
     /// Returns the current health status of the VR overlay system.
     ///
-    /// - `producer_alive`: true if the Rust producer has sent at least one heartbeat.
-    /// - `consumer_alive`: true if the C++ overlay renderer heartbeat has changed
-    ///   within the last 5 seconds (change-detection, not just `> 0`).
+    /// - `producer_alive`: true if the Rust producer has processed at least one
+    ///   payload in this process lifetime.
+    /// - `consumer_liveness_known`: whether shared memory currently exposes a
+    ///   trustworthy consumer liveness signal.
+    /// - `consumer_alive`: valid only when `consumer_liveness_known` is true.
+    ///   Protocol v4 intentionally leaves this false because ADR-014 forbids
+    ///   treating reservation activity as a liveness heartbeat.
     pub fn health_status(&mut self) -> VrHealthStatus {
-        let consumer_hb = self.publisher.consumer_heartbeat();
-        let now = Instant::now();
-
-        // Track when the consumer heartbeat last changed
-        if consumer_hb != self.last_consumer_hb {
-            self.last_consumer_hb = consumer_hb;
-            self.consumer_hb_changed_at = Some(now);
-        }
-
-        let consumer_alive = self
-            .consumer_hb_changed_at
-            .map(|t| t.elapsed() < Duration::from_secs(5))
-            .unwrap_or(false);
-
         VrHealthStatus {
             producer_alive: self.last_payload_time.is_some(),
-            consumer_alive,
+            consumer_liveness_known: false,
+            consumer_alive: false,
         }
     }
 
@@ -708,7 +693,12 @@ impl std::error::Error for VrBridgeError {}
 pub struct VrHealthStatus {
     /// Whether the shared memory producer (Rust side) is active.
     pub producer_alive: bool,
+    /// Whether the shared-memory protocol currently exposes a trustworthy
+    /// consumer liveness signal.
+    pub consumer_liveness_known: bool,
     /// Whether the shared memory consumer (C++ overlay renderer) is alive.
+    ///
+    /// Only meaningful when `consumer_liveness_known` is true.
     pub consumer_alive: bool,
 }
 

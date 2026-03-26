@@ -17,9 +17,13 @@ The current transport was optimized around a single-producer, single-consumer tr
 
 ## Suggested Cleanup Direction
 
-- Redesign the transport for one producer and multiple consumers.
-- Give each consumer its own read cursor or acknowledgement state.
-- Preserve the current single writer model so overlay publication stays simple and deterministic.
+- Follow [ADR-014](../adr/adr-014-vr-overlay-shm-multi-reader-protocol.md): replace the current
+  SPSC triple-buffer with a Protocol v4 coherent frame publication model.
+- Keep one producer and two fixed consumer roles (OpenXR and Preview) with explicit per-role slot
+  reservations so the producer can reclaim slots safely without overwriting an in-flight read.
+- Publish atlas and layout as one frame unit rather than as separate consumer-visible buffers.
+- Preserve latest-frame semantics by dropping or coalescing updates under slot pressure instead of
+  blocking the producer.
 - Update [docs/ipc/vr-overlay-shmem.md](../ipc/vr-overlay-shmem.md) in the same change if the wire format or consumer semantics change.
 
 ## Cleanup Trigger
@@ -34,4 +38,5 @@ Medium
 
 - [docs/roadmap/README.md](../roadmap/README.md)
 - [docs/ipc/vr-overlay-shmem.md](../ipc/vr-overlay-shmem.md)
+- [docs/adr/adr-014-vr-overlay-shm-multi-reader-protocol.md](../adr/adr-014-vr-overlay-shm-multi-reader-protocol.md)
 - [docs/adr/adr-005-headless-core-mode.md](../adr/adr-005-headless-core-mode.md)

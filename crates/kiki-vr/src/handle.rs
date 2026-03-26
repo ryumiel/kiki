@@ -98,6 +98,7 @@ mod send_full_tests {
             thread: None,
             health: Arc::new(Mutex::new(VrHealthStatus {
                 producer_alive: false,
+                consumer_liveness_known: false,
                 consumer_alive: false,
             })),
         };
@@ -170,6 +171,7 @@ impl VrOverlayHandle {
 
         let health = Arc::new(Mutex::new(VrHealthStatus {
             producer_alive: false,
+            consumer_liveness_known: false,
             consumer_alive: false,
         }));
         let health_writer = Arc::clone(&health);
@@ -240,6 +242,7 @@ impl VrOverlayHandle {
             .map(|g| g.clone())
             .unwrap_or(VrHealthStatus {
                 producer_alive: false,
+                consumer_liveness_known: false,
                 consumer_alive: false,
             })
     }

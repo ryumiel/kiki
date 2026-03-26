@@ -4,7 +4,9 @@ mod producer_consumer_roundtrip {
 
     use kiki_vr_compositor::atlas::Atlas;
     use kiki_vr_compositor::layout::{compute_layout, CylinderConfig, LayoutWidget};
-    use kiki_vr_compositor::protocol::{LayoutDescriptor, WidgetEntry, ATLAS_HEIGHT, ATLAS_WIDTH};
+    use kiki_vr_compositor::protocol::{
+        AtlasHeader, LayoutDescriptor, WidgetEntry, ATLAS_HEIGHT, ATLAS_WIDTH,
+    };
     use kiki_vr_compositor::shmem::{ShmConsumer, ShmProducer};
     use kiki_vr_compositor::widgets::{
         ChecklistStatus, CommsStatus, Severity, WIDGET_KIND_CHECKLIST, WIDGET_KIND_COMMS_CARD,
@@ -148,22 +150,21 @@ mod producer_consumer_roundtrip {
         producer.write_atlas(atlas.pixels(), &atlas_header);
         producer.write_layout(&layout);
 
-        let consumer = ShmConsumer::open(&shm_name).expect("consumer should open shared memory");
+        let mut consumer =
+            ShmConsumer::open_preview(&shm_name).expect("consumer should open shared memory");
         assert!(
-            !consumer.is_alive(),
-            "heartbeat should be 0 before any update"
+            consumer.is_alive(),
+            "published frame should be visible on open"
         );
-
-        producer.update_heartbeat();
-        assert!(consumer.is_alive(), "heartbeat should be > 0 after update");
-
-        producer.update_heartbeat();
-        producer.update_heartbeat();
-        assert!(consumer.is_alive(), "heartbeat should remain alive");
 
         // ── Consumer side ──────────────────────────────────────────────
 
-        let (read_header, read_pixels) = consumer.read_atlas();
+        let frame = consumer
+            .acquire_latest_frame()
+            .expect("frame should publish");
+        let snapshot = frame.snapshot().expect("snapshot should validate");
+        let read_header = &snapshot.atlas_header;
+        let read_pixels = &snapshot.pixels;
         assert_eq!(
             read_header.width, atlas_header.width,
             "atlas width mismatch"
@@ -208,7 +209,7 @@ mod producer_consumer_roundtrip {
             "checklist",
         );
 
-        let read_layout = consumer.read_layout();
+        let read_layout = &snapshot.layout;
         assert_eq!(read_layout.widget_count, 3, "layout should have 3 widgets");
 
         assert_eq!(read_layout.widgets[0].source, 0);
@@ -241,6 +242,7 @@ mod producer_consumer_roundtrip {
             layout.widgets[2].cylinder_placement
         );
 
+        drop(frame);
         drop(consumer);
         drop(producer);
     }
@@ -264,9 +266,12 @@ mod producer_consumer_roundtrip {
 
         let header = atlas.header();
         producer.write_atlas(atlas.pixels(), &header);
+        producer.write_layout(&LayoutDescriptor::default());
 
-        let consumer = ShmConsumer::open(&shm_name).expect("consumer open");
-        let (_read_header, read_pixels) = consumer.read_atlas();
+        let mut consumer = ShmConsumer::open_preview(&shm_name).expect("consumer open");
+        let frame = consumer.acquire_latest_frame().expect("frame available");
+        let snapshot = frame.snapshot().expect("snapshot should validate");
+        let read_pixels = &snapshot.pixels;
 
         let produced_pixels = atlas.pixels();
         let produced_sum: u64 = produced_pixels.iter().map(|&b| b as u64).sum();
@@ -282,31 +287,57 @@ mod producer_consumer_roundtrip {
     }
 
     #[test]
-    fn integration_heartbeat_lifecycle() {
+    fn integration_frame_publication_lifecycle() {
         let shm_name = unique_shm_name();
         let producer = ShmProducer::new(&shm_name).expect("producer create");
-        let consumer = ShmConsumer::open(&shm_name).expect("consumer open");
+        let consumer = ShmConsumer::open_preview(&shm_name).expect("consumer open");
 
         assert!(!consumer.is_alive(), "should start not alive");
 
-        producer.update_heartbeat();
-        assert!(consumer.is_alive(), "should be alive after first update");
+        producer.write_atlas(
+            &[1, 2, 3, 4],
+            &AtlasHeader {
+                width: 1,
+                height: 1,
+                stride: 4,
+                format: 1,
+            },
+        );
+        producer.write_layout(&LayoutDescriptor {
+            widget_count: 0,
+            ..Default::default()
+        });
+        assert!(consumer.is_alive(), "should be alive after first publish");
+        let first_ref = consumer.heartbeat();
 
-        for _ in 0..10 {
-            producer.update_heartbeat();
+        for count in 1..=3 {
+            producer.write_layout(&LayoutDescriptor {
+                widget_count: count,
+                ..Default::default()
+            });
         }
         assert!(
             consumer.is_alive(),
-            "should remain alive after many updates"
+            "should remain alive after later frame publications"
         );
+        assert!(consumer.heartbeat() > first_ref, "frame ref should advance");
     }
 
     #[test]
     fn integration_layout_latest_write_wins() {
         let shm_name = unique_shm_name();
         let producer = ShmProducer::new(&shm_name).expect("producer create");
-        let consumer = ShmConsumer::open(&shm_name).expect("consumer open");
+        let mut consumer = ShmConsumer::open_preview(&shm_name).expect("consumer open");
 
+        producer.write_atlas(
+            &[1, 2, 3, 4],
+            &AtlasHeader {
+                width: 1,
+                height: 1,
+                stride: 4,
+                format: 1,
+            },
+        );
         for count in 1..=3u32 {
             let mut layout = LayoutDescriptor {
                 widget_count: count,
@@ -320,7 +351,9 @@ mod producer_consumer_roundtrip {
             producer.write_layout(&layout);
         }
 
-        let read = consumer.read_layout();
+        let frame = consumer.acquire_latest_frame().expect("frame available");
+        let snapshot = frame.snapshot().expect("snapshot should validate");
+        let read = &snapshot.layout;
         assert_eq!(read.widget_count, 3, "should see latest layout");
         assert_eq!(read.widgets[0].source, 0);
         assert_eq!(read.widgets[1].source, 10);
@@ -333,7 +366,7 @@ mod producer_consumer_roundtrip {
         {
             let _producer = ShmProducer::new(&shm_name).expect("producer create");
         }
-        let result = ShmConsumer::open(&shm_name);
+        let result = ShmConsumer::open_preview(&shm_name);
         assert!(
             result.is_err(),
             "consumer should fail after producer is dropped"

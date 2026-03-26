@@ -19,8 +19,13 @@
         },
         "shmVersion": {
           "type": "integer",
-          "const": 3,
+          "const": 4,
           "description": "Shared memory protocol version written into ShmHeader.version."
+        },
+        "publicationModel": {
+          "type": "string",
+          "const": "coherent_frame_slots",
+          "description": "Protocol v4 publishes coherent atlas+layout snapshots into four frame slots rather than separate triple-buffered streams."
         },
         "defaultShmName": {
           "type": "string",
@@ -56,6 +61,133 @@
           },
           "required": ["width", "height", "bytesPerPixel", "format"]
         },
+        "frameRef": {
+          "type": "object",
+          "additionalProperties": false,
+          "description": "Packed publication token written into latest_published_ref and the per-role reservation fields.",
+          "properties": {
+            "invalidValue": {
+              "type": "integer",
+              "const": 0,
+              "description": "0 is reserved as the invalid frame reference."
+            },
+            "slotBits": {
+              "type": "integer",
+              "const": 8,
+              "description": "Low-order bits reserved for the slot index."
+            },
+            "slotMask": {
+              "type": "integer",
+              "const": 255,
+              "description": "Bitmask for extracting the slot index from a frame reference."
+            },
+            "sequenceStartsAt": {
+              "type": "integer",
+              "const": 1,
+              "description": "Frame sequences start at 1 within each producer session."
+            },
+            "packing": {
+              "type": "string",
+              "const": "frame_ref = (frame_sequence << 8) | slot_index",
+              "description": "Canonical frame reference packing used by both Rust and C++ implementations."
+            }
+          },
+          "required": [
+            "invalidValue",
+            "slotBits",
+            "slotMask",
+            "sequenceStartsAt",
+            "packing"
+          ]
+        },
+        "header": {
+          "type": "object",
+          "additionalProperties": false,
+          "description": "Shared-memory header fields for protocol v4.",
+          "properties": {
+            "producerSessionId": {
+              "type": "string",
+              "const": "u64 seq_cst",
+              "description": "Epoch identifier published by the producer. Consumers must discard in-flight reads when this changes."
+            },
+            "latestPublishedRef": {
+              "type": "string",
+              "const": "u64 seq_cst",
+              "description": "Latest committed frame reference visible to consumers."
+            },
+            "openxrReservationRef": {
+              "type": "string",
+              "const": "u64 seq_cst",
+              "description": "Current OpenXR consumer reservation. Nonzero reservations protect the slot from reuse."
+            },
+            "previewReservationRef": {
+              "type": "string",
+              "const": "u64 seq_cst",
+              "description": "Current desktop preview reservation. Nonzero reservations protect the slot from reuse."
+            }
+          },
+          "required": [
+            "producerSessionId",
+            "latestPublishedRef",
+            "openxrReservationRef",
+            "previewReservationRef"
+          ]
+        },
+        "frameSlots": {
+          "type": "object",
+          "additionalProperties": false,
+          "description": "Protocol v4 frame-slot layout. Each slot contains one coherent atlas+layout snapshot.",
+          "properties": {
+            "count": {
+              "type": "integer",
+              "const": 4
+            },
+            "writeSeqBegin": {
+              "type": "string",
+              "const": "u64 seq_cst",
+              "description": "Odd while the producer is mutating the slot, even when the slot is committed."
+            },
+            "writeSeqEnd": {
+              "type": "string",
+              "const": "u64 seq_cst",
+              "description": "Must match writeSeqBegin for a consumer to accept the slot snapshot."
+            },
+            "frameRef": {
+              "type": "string",
+              "const": "u64",
+              "description": "Committed frame reference for the slot contents."
+            },
+            "frameSessionId": {
+              "type": "string",
+              "const": "u64",
+              "description": "Producer session that committed the slot contents."
+            },
+            "payload": {
+              "type": "string",
+              "const": "AtlasSlot + LayoutDescriptor",
+              "description": "One coherent frame unit. Atlas and layout are never published independently in v4."
+            }
+          },
+          "required": [
+            "count",
+            "writeSeqBegin",
+            "writeSeqEnd",
+            "frameRef",
+            "frameSessionId",
+            "payload"
+          ]
+        },
+        "consumerRoles": {
+          "type": "array",
+          "description": "Fixed protocol v4 consumer roles.",
+          "items": {
+            "type": "string",
+            "enum": ["openxr", "preview"]
+          },
+          "minItems": 2,
+          "maxItems": 2,
+          "uniqueItems": true
+        },
         "layout": {
           "type": "object",
           "additionalProperties": false,
@@ -67,7 +199,7 @@
             },
             "layoutDescriptor": {
               "type": "object",
-              "description": "LayoutDescriptor structure published in shared memory (triple-buffered).",
+              "description": "LayoutDescriptor structure published inside each coherent frame slot.",
               "properties": {
                 "widget_count": {
                   "type": "integer",
@@ -105,12 +237,12 @@
           "properties": {
             "rust": {
               "type": "string",
-              "const": "vr-compositor/src/protocol.rs",
+              "const": "crates/kiki-vr-compositor/src/protocol.rs",
               "description": "repr(C) definitions for the shared memory layout."
             },
             "cHeader": {
               "type": "string",
-              "const": "vr-compositor/include/protocol.h",
+              "const": "crates/kiki-vr-compositor/include/protocol.h",
               "description": "C header for consumers (generated via cbindgen; do not edit manually)."
             }
           },
@@ -120,11 +252,16 @@
       "required": [
         "name",
         "shmVersion",
+        "publicationModel",
         "defaultShmName",
         "magicTag",
         "magicU32Le",
         "maxWidgets",
         "atlas",
+        "frameRef",
+        "header",
+        "frameSlots",
+        "consumerRoles",
         "layout",
         "artifacts"
       ]

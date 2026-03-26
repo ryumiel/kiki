@@ -199,6 +199,38 @@ The retry pattern uses three steps:
 Without `continue-on-error: true` on the first step, GitHub Actions would skip
 the retry step entirely (the default `if:` has an implicit `success()` wrapper).
 
+## VR Verification Expansion
+
+The Protocol v4 VR shared-memory rollout adds one cross-language boundary that the current CI job
+graph does not exercise directly: the checked-in C ABI plus the OpenXR reader's snapshot-copy
+logic.
+
+The implemented follow-through is:
+
+1. Keep Rust-side VR SHM tests in the existing `rust` job. Those tests already belong beside the
+  producer implementation and should continue to run as part of the workspace `cargo test`
+  surface.
+2. A targeted OpenXR smoke phase now runs in the same Windows `rust` job after Rust tests pass.
+  The phase configures `openxr-layer/`, builds `shmem_smoke`, and runs `ctest -R shmem_smoke`.
+  Keeping this in the existing Windows job avoids provisioning a second Windows runner only to
+  validate the consumer-side protocol seam.
+3. Preserve the current `contract-validation` and desktop checks as the enforcement point for
+  schema drift and the desktop health contract. The VR rollout's frontend surface is small enough
+  that a dedicated VR-only TypeScript job would add complexity without better signal.
+4. If the OpenXR smoke build proves too expensive for every PR, keep the compile-and-smoke path on
+  normal PR CI and move any heavier contention or soak variants into either a nightly workflow or
+  a manually triggered workflow. The merge gate should still cover the fast smoke path.
+5. Treat the local verification guide as part of CI design. Any command added to CI for the VR
+  rollout should also be listed in [../getting-started.md](../getting-started.md) so failures are
+  reproducible without reconstructing the workflow from YAML.
+
+This keeps the verification model modular:
+
+- Rust correctness and conformance stay with the producer crate
+- C or C++ ABI and consumer smoke stay with the OpenXR layer
+- schema and desktop contract checks stay with the existing contract and frontend lanes
+- docs remain the operator-facing source for reproducing the same verification locally
+
 ---
 
 ## Cost Profile

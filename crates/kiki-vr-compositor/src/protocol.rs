@@ -1,34 +1,50 @@
-use crate::triple_buffer::TripleBuffer;
+use std::sync::atomic::AtomicU64;
 
 pub const SHM_MAGIC: u32 = 0x4F52_564A;
-pub const SHM_VERSION: u32 = 3;
+pub const SHM_VERSION: u32 = 4;
 
 pub const MAX_WIDGETS: usize = 32;
 pub const ATLAS_WIDTH: usize = 2048;
 pub const ATLAS_HEIGHT: usize = 2048;
 pub const ATLAS_BYTES_PER_PIXEL: usize = 4;
 pub const ATLAS_PIXEL_BYTES: usize = ATLAS_WIDTH * ATLAS_HEIGHT * ATLAS_BYTES_PER_PIXEL;
+pub const FRAME_SLOT_COUNT: usize = 4;
+pub const INVALID_FRAME_REF: u64 = 0;
+pub const FRAME_REF_SLOT_BITS: u32 = 8;
+pub const FRAME_REF_SLOT_MASK: u64 = (1u64 << FRAME_REF_SLOT_BITS) - 1;
+pub const MAX_FRAME_SEQUENCE: u64 = u64::MAX >> FRAME_REF_SLOT_BITS;
+pub const MAX_ENCODED_SLOT_INDEX: usize = FRAME_REF_SLOT_MASK as usize;
 
-#[repr(C)]
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub struct TripleBufferMetadata {
-    pub read_index: u8,
-    pub ready_index: u8,
-    pub write_index: u8,
-    pub reserved: u8,
+pub const fn pack_frame_ref(frame_sequence: u64, slot_index: usize) -> u64 {
+    if frame_sequence == 0
+        || frame_sequence > MAX_FRAME_SEQUENCE
+        || slot_index >= FRAME_SLOT_COUNT
+        || slot_index > MAX_ENCODED_SLOT_INDEX
+    {
+        return INVALID_FRAME_REF;
+    }
+
+    (frame_sequence << FRAME_REF_SLOT_BITS) | (slot_index as u64)
+}
+
+pub const fn frame_sequence(frame_ref: u64) -> u64 {
+    frame_ref >> FRAME_REF_SLOT_BITS
+}
+
+pub const fn frame_slot_index(frame_ref: u64) -> usize {
+    (frame_ref & FRAME_REF_SLOT_MASK) as usize
 }
 
 #[repr(C)]
-#[derive(Debug, Clone, Copy, Default)]
 pub struct ShmHeader {
     pub magic: u32,
     pub version: u32,
     pub flags: u32,
-    pub heartbeat: u64,
-    pub layout_indices: TripleBufferMetadata,
-    pub atlas_indices: TripleBufferMetadata,
-    pub consumer_heartbeat: u64,
-    pub _pad: u64,
+    pub _reserved0: u32,
+    pub producer_session_id: AtomicU64,
+    pub latest_published_ref: AtomicU64,
+    pub openxr_reservation_ref: AtomicU64,
+    pub preview_reservation_ref: AtomicU64,
 }
 
 #[repr(C)]
@@ -87,10 +103,32 @@ impl Default for AtlasSlot {
 }
 
 #[repr(C)]
+pub struct FrameSlot {
+    pub write_seq_begin: AtomicU64,
+    pub write_seq_end: AtomicU64,
+    pub frame_ref: u64,
+    pub frame_session_id: u64,
+    pub atlas: AtlasSlot,
+    pub layout: LayoutDescriptor,
+}
+
+impl Default for FrameSlot {
+    fn default() -> Self {
+        Self {
+            write_seq_begin: AtomicU64::new(0),
+            write_seq_end: AtomicU64::new(0),
+            frame_ref: INVALID_FRAME_REF,
+            frame_session_id: 0,
+            atlas: AtlasSlot::default(),
+            layout: LayoutDescriptor::default(),
+        }
+    }
+}
+
+#[repr(C)]
 pub struct ShmBlock {
     pub header: ShmHeader,
-    pub layout_buffer: TripleBuffer<LayoutDescriptor>,
-    pub atlas_buffer: TripleBuffer<AtlasSlot>,
+    pub slots: [FrameSlot; FRAME_SLOT_COUNT],
 }
 
 #[cfg(test)]
@@ -102,10 +140,6 @@ mod tests {
 
     const fn align_up(value: usize, alignment: usize) -> usize {
         (value + (alignment - 1)) & !(alignment - 1)
-    }
-
-    const fn triple_buffer_size(value_size: usize, value_align: usize) -> usize {
-        align_up((value_size * 3) + 4, value_align)
     }
 
     #[test]
@@ -123,10 +157,11 @@ mod tests {
         assert_eq!(std::mem::offset_of!(ShmHeader, magic), 0);
         assert_eq!(std::mem::offset_of!(ShmHeader, version), 4);
         assert_eq!(std::mem::offset_of!(ShmHeader, flags), 8);
-        assert_eq!(std::mem::offset_of!(ShmHeader, heartbeat), 16);
-        assert_eq!(std::mem::offset_of!(ShmHeader, layout_indices), 24);
-        assert_eq!(std::mem::offset_of!(ShmHeader, atlas_indices), 28);
-        assert_eq!(std::mem::offset_of!(ShmHeader, consumer_heartbeat), 32);
+        assert_eq!(std::mem::offset_of!(ShmHeader, _reserved0), 12);
+        assert_eq!(std::mem::offset_of!(ShmHeader, producer_session_id), 16);
+        assert_eq!(std::mem::offset_of!(ShmHeader, latest_published_ref), 24);
+        assert_eq!(std::mem::offset_of!(ShmHeader, openxr_reservation_ref), 32);
+        assert_eq!(std::mem::offset_of!(ShmHeader, preview_reservation_ref), 40);
     }
 
     #[test]
@@ -161,18 +196,39 @@ mod tests {
     }
 
     #[test]
+    fn protocol_frame_ref_helpers_round_trip() {
+        let frame_ref = pack_frame_ref(7, 3);
+        assert_eq!(frame_sequence(frame_ref), 7);
+        assert_eq!(frame_slot_index(frame_ref), 3);
+        assert_eq!(pack_frame_ref(0, 0), INVALID_FRAME_REF);
+        assert_eq!(pack_frame_ref(0, 1), INVALID_FRAME_REF);
+        assert_eq!(pack_frame_ref(1, FRAME_SLOT_COUNT), INVALID_FRAME_REF);
+        assert_eq!(pack_frame_ref(MAX_FRAME_SEQUENCE + 1, 0), INVALID_FRAME_REF);
+    }
+
+    #[test]
+    fn protocol_frame_slot_layout_matches_expected() {
+        assert_eq!(align_of::<FrameSlot>(), 8);
+        assert_eq!(std::mem::offset_of!(FrameSlot, write_seq_begin), 0);
+        assert_eq!(std::mem::offset_of!(FrameSlot, write_seq_end), 8);
+        assert_eq!(std::mem::offset_of!(FrameSlot, frame_ref), 16);
+        assert_eq!(std::mem::offset_of!(FrameSlot, frame_session_id), 24);
+        assert_eq!(std::mem::offset_of!(FrameSlot, atlas), 32);
+        assert_eq!(
+            std::mem::offset_of!(FrameSlot, layout),
+            16 + 16 + size_of::<AtlasSlot>()
+        );
+        assert_eq!(
+            size_of::<FrameSlot>(),
+            32 + size_of::<AtlasSlot>() + size_of::<LayoutDescriptor>()
+        );
+    }
+
+    #[test]
     fn protocol_shm_block_size_matches_expected() {
         let header = 48;
-        let layout_buffer = triple_buffer_size(
-            size_of::<LayoutDescriptor>(),
-            align_of::<LayoutDescriptor>(),
-        );
-        let atlas_buffer =
-            triple_buffer_size(16 + EXPECTED_ATLAS_PIXEL_BYTES, align_of::<AtlasSlot>());
-        let expected = align_up(
-            header + layout_buffer + atlas_buffer,
-            align_of::<ShmHeader>(),
-        );
+        let frame_slots = size_of::<FrameSlot>() * FRAME_SLOT_COUNT;
+        let expected = align_up(header + frame_slots, align_of::<ShmHeader>());
         assert_eq!(size_of::<ShmBlock>(), expected);
     }
 }
