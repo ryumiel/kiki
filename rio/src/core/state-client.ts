@@ -101,7 +101,12 @@ export function buildStateContextPrompt(state: Readonly<UnifiedState>): string {
   }
 
   const alt = kinematics.altitude_ft;
-  const speed = kinematics.ias_kts;
+  const ip = state.instrument_panel;
+  const panelIas =
+    ip && "aircraft" in ip && ip.aircraft === "F-14"
+      ? (ip.ias_kts ?? undefined)
+      : undefined;
+  const speed = kinematics.ias_kts ?? panelIas;
   const heading = kinematics.heading_rad;
   if (alt !== undefined || speed !== undefined || heading !== undefined) {
     const kinParts: string[] = [];
