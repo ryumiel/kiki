@@ -104,12 +104,13 @@ risk; fixing the substrate first reduces that risk for everything that follows.
 - **Roadmap doc:** [vr-native-operator-experience.md](vr-native-operator-experience.md)
 - **Current baseline:** the desktop launcher, VR overlay runtime, UI observability model, and
   headless runtime split are already in place.
-- **Remaining follow-through:** shared-memory multi-consumer support and a first-run onboarding
-  path still remain open. See [vr-native-operator-experience.md](vr-native-operator-experience.md),
+- **Remaining follow-through:** Protocol v4 is implemented and tested in CI, closing the
+  shared-memory multi-consumer gap. The remaining open item is the first-run onboarding flow,
+  which still needs implementation. See
+  [vr-native-operator-experience.md](vr-native-operator-experience.md),
   [../../desktop/README.md](../../desktop/README.md),
-  [../arch/ui-observability.md](../arch/ui-observability.md),
-  [../arch/vr-system.md](../arch/vr-system.md), and
-  [../tech-debt/vr-shm-multi-consumer.md](../tech-debt/vr-shm-multi-consumer.md).
+  [../arch/ui-observability.md](../arch/ui-observability.md), and
+  [../arch/vr-system.md](../arch/vr-system.md).
 
 ### Provider-Backed Realtime Voice Path
 
@@ -140,11 +141,9 @@ risk; fixing the substrate first reduces that risk for everything that follows.
 - **Outcome:** Expand the world-model baseline beyond the current telemetry coverage so slow
   systems and other still-missing fields become reliable inputs for voice, rules, and UX.
 - **Roadmap doc:** [telemetry-completeness-and-source-quality.md](telemetry-completeness-and-source-quality.md)
-- **Current boundary:** Group A telemetry is complete; the next major expansion is Group B slow
-  systems such as electrical, hydraulics, caution lights, and similar gaps. One Group A
-  publication gap still needs cleanup: DCS-BIOS `fuel_lbs` is ingested for internal runtime use
-  but not mapped into the published `WorldModel`, so `fuel.total_lbs` remains absent from
-  `/v1/state` and SSE output.
+- **Current boundary:** Group A telemetry publication is now complete, including `fuel.total_lbs`
+  flowing through the V2 snapshot to the published API. The next major expansion is Group B slow
+  systems such as electrical, hydraulics, caution lights, and similar gaps.
 - **Primary references:** [ADR-008](../adr/adr-008-dcs-source-selection.md),
   [../arch/dcs-data-source-implementation.md](../arch/dcs-data-source-implementation.md), and
   [../arch/vaicom-comms-model.md](../arch/vaicom-comms-model.md).

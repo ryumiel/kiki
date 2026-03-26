@@ -16,13 +16,13 @@ kiki-vr VrBridge (kiki-vr/src/vr_bridge.rs)
   │  - render widget -> atlas
   ▼
 Windows named shared memory (Local\KikiVROverlay)
-  │  - triple-buffered atlas slot
-  │  - triple-buffered layout slot
+  │  - 4 coherent frame slots (atlas + layout published as one unit)
+  │  - seqlock-based slot commit markers
   ▼
 Consumers
-  ├─ Preview binary (default SHM mode)
+  ├─ Preview binary (default SHM mode, Preview reservation)
   │    - reads pre-computed layout + atlas from ShmConsumer
-  └─ VR renderer (`openxr-layer/`)
+  └─ VR renderer (`openxr-layer/`, OpenXR reservation)
        - reads latest published atlas + layout
        - submits quads to the VR runtime
 ```
@@ -40,8 +40,8 @@ The shared memory block is defined by `src/protocol.rs` (`#[repr(C)]`), with a c
 Contract-first reference lives in `contracts/vr-overlay-shmem.schema.json`.
 
 Key elements:
-- `ShmHeader`: magic/version + heartbeat + triple-buffer index metadata
-- `TripleBuffer<T>`: 3-slot lock-free SPSC buffer (producer publishes; consumer acquires)
+- `ShmHeader`: magic/version + `producer_session_id` + `latest_published_ref` + two fixed consumer reservation refs (`openxr_reservation_ref`, `preview_reservation_ref`)
+- `FrameSlot`: seqlock pair (`write_seq_begin`/`write_seq_end`) + `frame_ref` + `frame_session_id` + inline `AtlasSlot` + `LayoutDescriptor` (atlas and layout published as one coherent unit)
 - `LayoutDescriptor`: up to `MAX_WIDGETS` widget entries (UV rect + cylinder placement)
 - `AtlasSlot`: atlas metadata + inline pixel buffer
 
@@ -52,13 +52,13 @@ Key elements:
 - Atlas size is fixed (`2048x2048`, RGBA8) to avoid allocation churn.
 - Widgets are rendered via DirectWrite/Direct2D into an in-memory bitmap, then copied into the atlas.
 
-### 2) Triple-buffering (lock-free SPSC)
+### 2) Four-slot frame buffer with per-role reservations (Protocol v4)
 
-- Producer never blocks.
-- Consumer always gets the most recently published slot.
-- The protocol assumes **single producer** and **single consumer**.
+- Producer never blocks: acquires a free slot, writes atlas + layout atomically under a seqlock, then publishes `latest_published_ref`.
+- Two fixed consumer roles — **OpenXR** and **Preview** — each hold an independent reservation ref, preventing the producer from overwriting a slot that is actively being read.
+- `producer_session_id` allows consumers to detect producer restarts (epoch tracking) and discard stale reservations.
 
-### 3) Cylindrical layout representation (Protocol v3 / `SHM_VERSION = 3`)
+### 3) Cylindrical layout representation (Protocol v4 / `SHM_VERSION = 4`)
 
 - Layout output is expressed as a virtual cylinder placement: `[yaw_rad, height_m, width_m, depth_m]`.
 - Layout descriptor includes `cylinder_radius_m` (meters) with a `0.0` sentinel for a 1.5m fallback.
@@ -66,7 +66,7 @@ Key elements:
 
 ### 4) Atomic Upgrade Policy
 
-- The SHM protocol (now Version 2) requires all components to be synchronized.
+- The SHM protocol (now Version 4) requires all components to be synchronized.
 - No backward compatibility is provided between major protocol versions.
 - If a consumer detects a version mismatch in `ShmHeader`, it must fail closed and treat the data as invalid.
 

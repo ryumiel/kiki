@@ -32,7 +32,7 @@ What remains open:
   the validation context does not carry `FlightPhase`, and no `PHASE_BLOCKED` reason code exists.
   The intent schema uses `additionalProperties: false`, so a schema change is required before
   any intent can be annotated. Phase filtering would be post-recognition validation only —
-  grammar selection is unaffected. 222 intents across 8 files need potential annotation; tier-1
+  grammar selection is unaffected. 247 intents across 8 files need potential annotation; tier-1
   scope is approximately 47 ground-crew and carrier intents.
 - recipient unit-type discrimination still needs refinement so carrier-only intents do not resolve
   against shore ATC just because they share a broader category. Root cause: both carrier and ATC

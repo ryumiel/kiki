@@ -25,18 +25,16 @@ The source-quality baseline is already implemented:
 
 What remains open:
 
-- **Group A publication gap (fix immediately):** `fuel_lbs` from DCS-BIOS is extracted into
-  `F14Telemetry` and used by `ingest.rs` only for the internal `CoreRuntime.snapshot` path that
-  supports rule evaluation. The published `WorldModel` path in `bios_mapping.rs` does not map
-  `fuel_lbs` at all, so `fuel.total_lbs` stays `None` in the `/v1/state` API and SSE stream. The
-  same split affects `warn_bingo`, `warn_fuel_low_l`, and `warn_fuel_low_r`: `ingest.rs` places
-  them in `SnapshotFuel`, while `bios_mapping.rs` currently publishes them only through
-  `SnapshotWarnings`, not `SnapshotFuel`.
+- **Group A publication gap (resolved):** fuel totals and fuel warnings now flow through the V2
+  snapshot to the published API. `fuel_lbs` maps to `snapshot.fuel.total_lbs` and is present in
+  the `/v1/state` response. `warn_bingo`, `warn_fuel_low_l`, and `warn_fuel_low_r` flow through
+  `InstrumentPanel` to published state.
 - the DCS-BIOS catalog has 1,041 controls; only 53 are mapped today. Approximately 45
   `PLT_WARN_*` warning controls are available but unmapped — these cover engine fire, oil,
   hydraulic, oxygen, and canopy warnings, all of which are safety-critical.
-- several Group A fields are mapped but consumed by nothing: `hyd_press_comb`, `afcs_pitch`, and
-  `master_caution` are ingested but referenced by zero rules, prompts, or UX surfaces.
+- several Group A fields are mapped but consumed only by CLI diagnostic tooling: `hyd_press_comb`,
+  `afcs_pitch`, and `master_caution` are ingested and visible in `kiki-tools` display output but
+  referenced by zero rules, prompts, or voice/AI surfaces.
 - Group B slow systems such as electrical, hydraulics, caution lights, and related gaps still
   need reliable source coverage. Group B needs a concrete field manifest with tiers before work
   begins. Suggested breakdown: Tier 1 — approximately 10 safety-critical warnings (engine fire,

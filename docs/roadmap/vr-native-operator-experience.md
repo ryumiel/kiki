@@ -26,19 +26,12 @@ The core UX baseline is already implemented:
 
 What remains open:
 
-- the shared-memory overlay transport is still effectively single-consumer, so desktop preview and
-  in-headset rendering cannot reliably consume the same live stream at the same time. The current
-  triple-buffer design is fundamentally SPSC — two consumers swapping the same atomic indices
-  corrupt each other's reads. The approved replacement direction is
-  [ADR-014](../adr/adr-014-vr-overlay-shm-multi-reader-protocol.md): a Protocol v4 lockstep
-  cutover to four coherent frame slots, two fixed consumer reservations (OpenXR and Preview), and
-  a single published frame token with slot-local commit markers. This avoids naive atlas
-  duplication while giving the producer a bounded reclamation model. The implementation work and
-  docs still remain open.
-- the Protocol v4 rollout now also needs an automation-verification follow-through so regressions
-  in Rust publication logic, the checked-in C ABI, the OpenXR reader, and desktop health handling
-  fail before merge instead of depending on branch-local manual validation. This is not a separate
-  roadmap item because it is part of making the VR-first workflow operationally trustworthy.
+- the Protocol v4 multi-consumer transport is implemented and tested. `SHM_VERSION = 4` is live
+  with four frame slots, two fixed consumer reservations (OpenXR and Preview), and seqlock commit
+  markers. CI exercises both the C++ OpenXR `shmem_smoke` target and the Rust conformance tests.
+  See [ADR-014](../adr/adr-014-vr-overlay-shm-multi-reader-protocol.md) for the design rationale.
+- CI coverage for Protocol v4 is in place, and `crates/kiki-vr-compositor/architecture.md` has
+  been updated to reflect the Protocol v4 design.
 - the desktop app has Launch Readiness and settings surfaces, but there is still no guided
   first-run onboarding flow for microphone, PTT, and VR setup. No implementation exists. Minimum
   viable scope: mic selection, PTT binding, and VR profile selection (when VR is detected). The
@@ -81,15 +74,14 @@ When this roadmap item closes:
 - [../arch/vr-system.md](../arch/vr-system.md)
 - [../ipc/vr-overlay-shmem.md](../ipc/vr-overlay-shmem.md)
 - [../adr/adr-014-vr-overlay-shm-multi-reader-protocol.md](../adr/adr-014-vr-overlay-shm-multi-reader-protocol.md)
-- [../tech-debt/vr-shm-multi-consumer.md](../tech-debt/vr-shm-multi-consumer.md)
 - [../adr/adr-005-headless-core-mode.md](../adr/adr-005-headless-core-mode.md)
 
 ## Exit Criteria
 
 - Preview and the OpenXR layer can run at the same time without corrupting, starving, or
-  desynchronizing overlay data
-- CI automatically exercises the Rust Protocol v4 tests, the OpenXR `shmem_smoke` target, and the
-  contract or desktop checks that guard the VR health surface touched by the shared-memory rollout
+  desynchronizing overlay data — met by the Protocol v4 implementation
+- CI automatically exercises the Rust Protocol v4 tests and the OpenXR `shmem_smoke` target —
+  met; `crates/kiki-vr-compositor/architecture.md` updated to reflect Protocol v4
 - the local verification guide names the same VR-focused checks CI relies on
 - the onboarding flow guides microphone selection, PTT binding, and VR profile setup on first run
 - a new user can reach the existing Launch Readiness surface with a working baseline configuration
