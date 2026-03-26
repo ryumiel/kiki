@@ -6,7 +6,7 @@
 //! - Converting raw values to meaningful units
 
 mod checkpoint;
-pub mod gauge_lut;
+pub(crate) mod gauge_lut;
 mod parser;
 pub mod replay;
 #[cfg(test)]
