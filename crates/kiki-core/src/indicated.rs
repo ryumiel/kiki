@@ -48,6 +48,8 @@ impl<T: PartialEq> PartialEq for Indicated<T> {
     }
 }
 
+impl<T: Eq> Eq for Indicated<T> {}
+
 const _: () = assert!(std::mem::size_of::<Indicated<f32>>() == std::mem::size_of::<f32>());
 const _: () = assert!(std::mem::size_of::<Indicated<bool>>() == std::mem::size_of::<bool>());
 const _: () = assert!(std::mem::size_of::<Indicated<u16>>() == std::mem::size_of::<u16>());
@@ -127,6 +129,27 @@ mod tests {
         let a = Indicated::new(1.0f32);
         let b = Indicated::new(2.0f32);
         assert_ne!(a, b);
+    }
+
+    #[test]
+    fn test_deserialize_json_number_into_option_indicated() {
+        let json = serde_json::json!(350.0);
+        let v: Option<Indicated<f32>> = serde_json::from_value(json).unwrap();
+        assert_eq!(v, Some(Indicated::new(350.0f32)));
+    }
+
+    #[test]
+    fn test_deserialize_json_null_into_option_indicated() {
+        let json = serde_json::json!(null);
+        let v: Option<Indicated<f32>> = serde_json::from_value(json).unwrap();
+        assert_eq!(v, None);
+    }
+
+    #[test]
+    fn test_deserialize_json_bool_into_option_indicated() {
+        let json = serde_json::json!(true);
+        let v: Option<Indicated<bool>> = serde_json::from_value(json).unwrap();
+        assert_eq!(v, Some(Indicated::new(true)));
     }
 
     // The following should NOT compile (verified manually):
