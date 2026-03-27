@@ -85,11 +85,10 @@ These examples are representative rather than exhaustive. The schemas in `contra
 
 Primary desktop consumers:
 
-- Launch Readiness
-- System Health
-- Dashboard
-- Radio Panel
-- Telemetry
+- Preflight Check
+- Mission Feed
+- Telemetry panel
+- Radio panel
 
 ## Recognition Partial Example
 
@@ -104,7 +103,7 @@ Primary desktop consumers:
 
 Primary consumers:
 
-- Voice HUD
+- Mission Feed
 - test-recognition tooling
 
 ## PTT Session Begin Example
@@ -138,8 +137,7 @@ Primary consumers:
 
 Primary consumers:
 
-- Voice HUD
-- Session Timeline
+- Mission Feed
 - debug/performance interpretation
 
 ## UX Event Examples
@@ -232,9 +230,7 @@ Primary consumers:
 
 Primary consumers:
 
-- Voice HUD
-- Action Feed
-- Session Timeline
+- Mission Feed
 
 ## Overlay Payload Examples
 
@@ -354,6 +350,73 @@ Primary consumers:
   "accessibility": { "shape_coding": false, "font_size_preset": "readable" }
 }
 ```
+
+## Radio Message Event Example
+
+```json
+{
+  "kind": "radio_message_received",
+  "observedAt": "2026-03-26T16:12:14Z",
+  "text": "Ghost 201, Marshal, expected platform heading 180, report angels",
+  "sender": { "id": 41, "callsign": "Marshal" },
+  "receiver": { "id": 16777472, "callsign": "Ghost 201" },
+  "eventId": "msg_41_16777472_0012",
+  "eventKey": "atc.platform"
+}
+```
+
+Primary consumers: Mission Feed
+
+## Mission Feed Exchange Example
+
+Sequence of events in a typical Mission Feed exchange:
+
+1. PTT Session Begin:
+   ```json
+   {"kind": "ptt_session_begin", "sessionId": "vosk-8fb13d6f", "channel": "TX1", "pttStartMs": 9823314}
+   ```
+
+2. Recognition Partial:
+   ```json
+   {"kind": "recognition_partial", "sessionId": "vosk-8fb13d6f", "text": "marshal ghost two zero one"}
+   ```
+
+3. PTT Session End:
+   ```json
+   {"kind": "ptt_session_end", "sessionId": "vosk-8fb13d6f", "channel": "TX1", "pttEndMs": 9826220}
+   ```
+
+4. Pilot transcript:
+   ```json
+   {"speaker": "Pilot", "text": "Marshal, Ghost 201, commencing", "isFinal": true}
+   ```
+
+5. Recognition Final:
+   ```json
+   {"kind": "recognition_final", "sessionId": "vosk-8fb13d6f", "rawTranscript": "marshal ghost two zero one commencing", "recipientClass": "atc", "intentId": "atc.commence"}
+   ```
+
+6. Tool Dispatched:
+   ```json
+   {"kind": "tool_dispatched", "traceId": "trace-2ec0a1a3", "intentId": "atc.commence"}
+   ```
+
+7. Tool Completed:
+   ```json
+   {"kind": "tool_completed", "traceId": "trace-2ec0a1a3", "intentId": "atc.commence"}
+   ```
+
+8. Kiki transcript:
+   ```json
+   {"speaker": "Kiki", "text": "Marshal, Ghost 201, commencing approach", "isFinal": true}
+   ```
+
+9. Radio message (DCS response):
+   ```json
+   {"kind": "radio_message_received", "text": "Ghost 201, Marshal, expected platform heading 180, report angels", "sender": {"callsign": "Marshal"}, "receiver": {"callsign": "Ghost 201"}}
+   ```
+
+Note: In the Mission Feed conversation zone, entries 4, 8, and 9 are visible as the primary conversation. Entries 5, 6, 7 appear in the event gutter. Entry 2 appears as live partial text during PTT. Entries 1 and 3 are PTT lifecycle events visible in the gutter.
 
 ## Canonical References
 

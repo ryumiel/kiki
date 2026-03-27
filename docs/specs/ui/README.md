@@ -23,6 +23,7 @@ Use this folder when you need product-facing UI behavior. For current system arc
 - `ui-data-models.md` — UI-relevant state and event models, ownership, transports, and consumers
 - `ui-example-payloads.md` — concrete example payloads and snapshots for designers, engineers, and tests
 - `ui-state-matrix.md` — key user-visible states and the expected UI response across desktop and VR surfaces
+- `desktop-ui-reorg-plan.md` — implementation plan for the Operations Console reorganization
 
 If this package is being sent outside the engineering team, start with `designer-handoff.md` and send the entire `docs/specs/ui/` folder as one set.
 
@@ -41,6 +42,11 @@ Desktop UI is responsible for:
 - live operational monitoring
 - settings and device configuration
 - detailed debug and test workflows
+
+The desktop UI uses an Operations Console shell model:
+- 3 primary views navigated via a top tab bar (Preflight, Mission Feed, Settings)
+- 4 auxiliary panels toggled as a right-side split pane (Radio, Callability, Telemetry, Intent Lab)
+- The Mission Feed is the central session monitoring surface, combining pilot speech, AI responses, radio traffic, and system events in a two-zone "AWACS Console" layout
 
 VR UI is responsible for:
 
@@ -71,7 +77,6 @@ These documents are grounded in the current desktop and VR implementation plus t
 Primary source files include:
 
 - `desktop/src/App.tsx`
-- `desktop/src/components/views/`
 - `desktop/src/components/layout/`
 - `desktop/src/components/settings/`
 - `desktop/src/components/audio/`
@@ -81,6 +86,8 @@ Primary source files include:
 - `contracts/overlay-payload.schema.json`
 - `contracts/unified-state.schema.json`
 - `contracts/vr-overlay-shmem.schema.json`
+
+Note: The desktop UI is being reorganized per `desktop-ui-reorg-plan.md`. Component paths may shift as views are consolidated into the Operations Console shell model.
 
 Complementary architecture docs:
 

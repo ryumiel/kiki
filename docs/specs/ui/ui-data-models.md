@@ -23,11 +23,10 @@ The UI consumes five broad families of models:
 - Ownership: runtime/Core authoritative snapshot
 - Canonical schema: `../../../contracts/unified-state.schema.json`
 - Primary desktop consumers:
-  - Launch Readiness
-  - System Health
-  - Dashboard
-  - Radio Panel
-  - Telemetry
+  - Preflight Check
+  - Mission Feed
+  - Telemetry panel
+  - Radio panel
 - Primary contents used by UI:
   - `version`
   - `revision`
@@ -109,8 +108,7 @@ The UI consumes five broad families of models:
 - Ownership: runtime session event stream
 - Canonical schema: `../../../contracts/ui-event-recognition-partial.schema.json`
 - Primary consumers:
-  - Voice HUD
-  - Session Timeline through derived display behavior
+  - Mission Feed (live partial text and derived display behavior)
   - test-recognition flows in developer tooling
 
 ### Key Fields
@@ -132,8 +130,7 @@ The UI consumes five broad families of models:
 - Ownership: runtime session event stream
 - Canonical schema: `../../../contracts/ui-event-ptt-session.schema.json`
 - Primary consumers:
-  - Voice HUD
-  - Session Timeline
+  - Mission Feed
   - shared footer status behavior
 
 ### Key Fields
@@ -156,7 +153,7 @@ End event:
 
 ### UI Interpretation Notes
 
-- begin/end events define the active session for the Voice HUD
+- begin/end events define the active session for the Mission Feed
 - latency and dropped-audio fields are important for debug and performance surfaces
 - not every screen needs to render every field
 
@@ -166,9 +163,7 @@ End event:
 - Ownership: runtime session event stream
 - Canonical schema: `../../../contracts/ui-event-ux.schema.json`
 - Primary consumers:
-  - Voice HUD
-  - Action Feed
-  - Session Timeline
+  - Mission Feed
 
 ### Event Kinds
 
@@ -225,8 +220,7 @@ Audio backpressure:
 - Ownership: desktop session store
 - Canonical implementation source: `../../../desktop/src/lib/transcript-dedup.ts` and `../../../desktop/src/stores/sessionStore.ts`
 - Primary consumers:
-  - Comms & Transcript
-  - Session Timeline
+  - Mission Feed
   - some failure/status feedback paths
 
 ### Typical Fields
@@ -249,9 +243,7 @@ Audio backpressure:
 - Ownership: desktop backend/runtime integration
 - Canonical implementation source: `processApi` and `worldStore`
 - Primary consumers:
-  - Launch Readiness
-  - System Health
-  - Dashboard
+  - Preflight Check
 
 ### UI Interpretation Notes
 
@@ -263,8 +255,7 @@ Audio backpressure:
 - Model name: audio health payload
 - Ownership: runtime audio subsystem
 - Primary consumers:
-  - Launch Readiness
-  - System Health
+  - Preflight Check
   - Audio settings UI
   - performance/debug surfaces
 
@@ -295,7 +286,8 @@ Audio backpressure:
 
 ### Important Fields
 
-- `activeTab`
+- `primaryView` — the active top-level view (Preflight, Mission Feed, Settings)
+- `activeAuxPanel` — the currently open auxiliary panel, if any (Radio, Callability, Telemetry, Intent Lab); null when no panel is open
 - `loading`
 - `appVersion`
 - `appMode`
@@ -309,6 +301,7 @@ Audio backpressure:
 
 - this state is not authoritative product data
 - it still matters to the user experience and must be documented so shell and modals behave consistently
+- auxiliary panel state is independent of primary view navigation; toggling a panel does not change the primary view
 
 ## 9. VR Settings Model
 
@@ -356,17 +349,46 @@ Audio backpressure:
 - overlay payloads are runtime-facing, not shell-facing
 - VR consumers should treat these as visual widget instructions, not generic message logs
 
+## 11. Radio Message Event
+
+- Model name: `RadioMessageReceived`
+- Ownership: runtime event stream (VAICOM integration)
+- Transport: `radio-message-received` Tauri IPC channel (NEW)
+- Primary consumers:
+  - Mission Feed (radio traffic stream)
+
+### Key Fields
+
+- `text` — the spoken radio message content
+- `sender` — sender entity (callsign or unit ID)
+- `receiver` — receiver entity (callsign or unit ID)
+- `eventId` — VAICOM event identifier
+- `eventKey` — VAICOM event key
+- `timestamp` — when the message was received
+
+### Source Path
+
+VAICOM PRO sends radio events via UDP. The runtime `vaicom_task` processes these and forwards structured `RadioEvent` data through the `RuntimeEventBus` to the Tauri IPC layer.
+
+### UI Interpretation Notes
+
+- Radio messages are DCS simulation traffic, not user-generated
+- Sender IDs may be numeric unit IDs that need resolution to callsigns via the `comms.recipients` map
+- Volume can be bursty during active comms (approach, landing, combat)
+- These events are distinct from the pilot's own voice commands
+
 ## Consumption Summary
 
 | Model | Main consumers |
 | --- | --- |
-| UnifiedState | Launch Readiness, System Health, Dashboard, Radio Panel, Telemetry |
-| Recognition partial | Voice HUD, test tools |
-| PTT session event | Voice HUD, Session Timeline, status surfaces |
-| UX event stream | Voice HUD, Action Feed, Session Timeline |
-| Transcript/log messages | Transcript view, Session Timeline |
-| Process status | Launch Readiness, System Health, Dashboard |
-| Audio health | Launch Readiness, System Health, Audio settings |
+| UnifiedState | Preflight Check, Mission Feed, Telemetry panel, Radio panel |
+| Recognition partial | Mission Feed, test tools |
+| PTT session event | Mission Feed, status surfaces |
+| UX event stream | Mission Feed |
+| Transcript/log messages | Mission Feed |
+| Radio message event | Mission Feed |
+| Process status | Preflight Check |
+| Audio health | Preflight Check, Audio settings |
 | Local UI state | shell, modal, dev controls |
 | VrSettings | VR settings editor, preview, runtime |
 | OverlayPayload | VR widgets and preview |

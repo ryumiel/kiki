@@ -6,6 +6,8 @@
 
 This document is the entry point to use when sending the UI spec package to an external designer.
 
+Note: the specs in this package describe the **target** desktop UI design (Operations Console with tab bar navigation and Mission Feed). The current shipped implementation uses an older sidebar layout. The migration is tracked in `desktop-ui-reorg-plan.md`. Designers should design to the target spec, not the current implementation.
+
 If you send the UI docs outside the engineering team, send this file together with:
 
 - `README.md`
@@ -32,12 +34,13 @@ The VR UI is where the pilot receives concise, low-latency feedback while alread
 
 The current design task is mockup design, not implementation. The expected deliverables are static or lightly annotated UI mockups for:
 
-1. shared desktop shell
-2. desktop operational views
-3. desktop configuration views
-4. desktop debug and developer views
-5. VR in-headset widget compositions
-6. key loading, empty, degraded, and error states
+1. shared desktop shell (tab bar, header, footer, split pane)
+2. Mission Feed view (primary — AWACS Console two-zone layout)
+3. Preflight Check view (primary)
+4. Settings view with sub-tabs (primary)
+5. Auxiliary panels: Radio, Callability, Telemetry, Intent Lab
+6. VR in-headset widget compositions
+7. key loading, empty, degraded, and error states
 
 Do not design new product flows that are not described in this spec set unless clearly marked as a proposal.
 
@@ -50,9 +53,11 @@ Do not design new product flows that are not described in this spec set unless c
 - do not produce mobile or tablet variants unless explicitly requested
 - current layout model is a fixed app shell with:
   - header row: 60 px
-  - left sidebar: 250 px
+  - tab bar: 40 px (replaces left sidebar)
   - footer row: 40 px
-  - center content area: remaining width and height
+  - primary content area: remaining width and height
+  - optional auxiliary panel: resizable right split pane (~35-40% of content width when open)
+- there is no left sidebar; top-level navigation uses the tab bar
 - many content views intentionally use a centered reading column with `max-width: 800px`
 
 ### VR
@@ -120,6 +125,10 @@ Current color tokens:
 - success: `#4cd964`
 - warning: `#ffcc00`
 - error: `#ff3b30`
+- pilot speech accent: `#4dabf7`
+- kiki speech accent: `#4cd964`
+- radio traffic accent: `#e8a838`
+- system event accent: `#8b8ba0`
 
 Current typography baseline:
 
@@ -138,7 +147,7 @@ Current spacing baseline:
 Current shell baseline:
 
 - top header uses tertiary background
-- left nav uses tertiary background and accent-colored active state
+- tab bar uses tertiary background and accent-colored active state
 - centered content panels use secondary background and card-style padding
 
 ### VR Baseline Tokens
@@ -167,7 +176,7 @@ These constraints come from product behavior and runtime realities. Mockups shou
 ### Desktop Constraints
 
 1. The desktop product is desktop-first and operationally dense. Avoid mobile-web patterns.
-2. Shared shell is always visible: header, sidebar, and footer are persistent.
+2. Shared shell is always visible: header, tab bar, and footer are persistent. The auxiliary panel is optional and togglable; it is not always visible.
 3. Pre-flight views should feel actionable and high-confidence, not exploratory.
 4. Debug and testing surfaces may be denser and more utilitarian than the polished operational views.
 5. The UI must clearly distinguish:
@@ -296,16 +305,30 @@ These are open for design exploration as long as product behavior remains intact
 
 ### Desktop Shell
 
-- app shell is a grid with persistent header, left navigation, content, and footer
-- sidebar width baseline: 250 px
-- content area scrolls vertically
+- app shell is a grid with persistent header row (60 px), top tab bar (40 px), primary content area, and footer row (40 px)
+- there is no left sidebar; top-level navigation uses the tab bar
+- the primary content area fills all remaining width and height and scrolls vertically
+- an optional auxiliary panel opens as a resizable right split pane (~35-40% of content width)
 - design sub-desktop responsive variants only if explicitly requested later
 
-### Panels
+### Primary Views And Auxiliary Panels
 
+- the desktop surface has 3 primary views: Mission Feed, Preflight Check, and Settings
+- primary views fill the entire content area below the tab bar
+- 4 auxiliary panels (Radio, Callability, Telemetry, Intent Lab) open beside the active primary view in the right split pane
+- auxiliary panels are togglable and do not replace the primary view
 - most views are composed of stacked cards or panels
 - panel baseline uses card treatment with medium-to-large padding
 - status grids commonly use cards or rows with 200 px minimum column widths
+
+### Mission Feed Layout
+
+- uses a two-zone AWACS Console layout: conversation feed (left ~65%) + event gutter (right ~35%)
+- conversation feed shows: pilot speech (blue, `#4dabf7`), Kiki responses (green, `#4cd964`), DCS radio traffic (amber gold, `#e8a838`)
+- event gutter shows: tool dispatches, system events, warnings in compact monospace format
+- gutter auto-collapses when the auxiliary panel opens
+- conversation exchanges auto-group by traceId
+- filter chips for category and severity
 
 ### Toasts
 
@@ -364,23 +387,18 @@ Treat blocked reasons as short technical-to-human explanations. Layouts should a
 
 If time is limited, design these first:
 
-1. shared desktop shell
-2. Launch Readiness
-3. Voice HUD
-4. Comms & Transcript
-5. Action Feed or Session Timeline
-6. Audio and PTT settings
-7. VR Overlay Settings editor
-8. in-headset VR overlay composition
+1. shared desktop shell (new tab bar + split pane model)
+2. Mission Feed (two-zone: conversation feed + event gutter)
+3. Preflight Check
+4. Settings (3 sub-tabs: General, Audio & PTT, VR Overlay)
+5. Radio auxiliary panel
+6. in-headset VR overlay composition
 
 Then expand to:
 
-1. System Health
-2. Dashboard
-3. Radio Panel
-4. Callability
-5. Telemetry
-6. Intent Testing
+1. Callability auxiliary panel
+2. Telemetry auxiliary panel (with service controls)
+3. Intent Lab auxiliary panel
 
 ## 12. Required Mockup State Coverage
 
@@ -397,6 +415,10 @@ At minimum, include examples of:
 9. binding capture or listening state
 10. VR warning override state
 11. VR DND suppression concept
+12. Mission Feed with active conversation exchange (pilot → Kiki → tool execution)
+13. Mission Feed with event gutter visible
+14. Mission Feed with auxiliary panel open (gutter collapsed)
+15. Mission Feed with radio traffic entries
 
 ## 13. Questions The Designer Does Not Need To Ask Before Starting
 

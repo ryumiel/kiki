@@ -15,26 +15,32 @@ This document summarizes how the UI should respond to important runtime, transpo
 | Global Status Bar | no active PTT and not listening | show idle footer state | steady-state baseline |
 | Global Status Bar | listening channel active | show listening channel | lower salience than TX |
 | Global Status Bar | TX active | show active TX channel | strongest footer emphasis |
-| Launch Readiness | no data yet | show waiting summary | do not display false failures before initial data |
-| Launch Readiness | all checks pass | show all systems go | positive go/no-go state |
-| Launch Readiness | one or more checks fail | show issue count | individual failures stay visible |
-| Launch Readiness | capture active and RMS is zero | flag audio level failure | distinct from capture inactive |
-| Launch Readiness | no PTT bindings | show failed readiness item and route to settings/PTT | actionable issue |
-| System Health | subsystem disconnected | show failing row with detail string | non-interactive audit-style behavior |
-| Dashboard | snapshot field missing | show partial dashboard without inventing values | null should not imply crash |
-| Voice HUD | no active session | show idle or no active recognition text | baseline state |
-| Voice HUD | PTT begin event | show transmitting state and timer | timer derived from start time |
-| Voice HUD | recognition partials arriving | show latest partial text | partial text is volatile |
-| Voice HUD | recognition final with null intent | show no match state | not a crash or malformed data condition |
-| Voice HUD | fallback engaged | show fallback panel | reason is important user-facing context |
-| Voice HUD | ambiguous recipient | show candidate list and guidance | high-value clarity state |
-| Transcript view | no messages | show empty log state | neutral empty state |
-| Transcript view | Rio disconnected | show disconnected status strip | should remain readable even with old messages present |
-| Action Feed | tool dispatched | add in-progress item | trace ID is visible context |
-| Action Feed | tool blocked | transition item to blocked and show reason | blocked reason is primary detail |
-| Session Timeline | historical fetch fails | show inline load error | should not remove already available live events |
-| Session Timeline | filters hide all entries | show no matching events state | distinct from no events ever |
-| Session Timeline | user scrolls away from bottom | disable auto-scroll and show jump-to-latest affordance | preserves reading position |
+| Preflight Check | no data yet | show waiting summary | do not display false failures before initial data |
+| Preflight Check | all checks pass | show all systems go | positive go/no-go state |
+| Preflight Check | one or more checks fail | show issue count | individual failures stay visible |
+| Preflight Check | capture active and RMS is zero | flag audio level failure | distinct from capture inactive |
+| Preflight Check | no PTT bindings | show failed readiness item and route to settings/PTT | actionable issue |
+| Preflight Check | subsystem disconnected | show failing row with detail string | non-interactive audit-style behavior |
+| Mission Feed | no active session | show idle or no active recognition text | baseline state |
+| Mission Feed | PTT begin event | show transmitting state and timer | timer derived from start time |
+| Mission Feed | recognition partials arriving | show latest partial text | partial text is volatile |
+| Mission Feed | recognition final with null intent | show no match state | not a crash or malformed data condition |
+| Mission Feed | fallback engaged | show fallback panel | reason is important user-facing context |
+| Mission Feed | ambiguous recipient | show candidate list and guidance | high-value clarity state |
+| Mission Feed | no messages | show empty log state | neutral empty state |
+| Mission Feed | Rio disconnected | show disconnected status strip | should remain readable even with old messages present |
+| Mission Feed | tool dispatched | add in-progress item in event gutter | trace ID is visible context |
+| Mission Feed | tool blocked | transition item to blocked and show reason in event gutter | blocked reason is primary detail |
+| Mission Feed | historical fetch fails | show inline load error | should not remove already available live events |
+| Mission Feed | filters hide all entries | show no matching events state | distinct from no events ever |
+| Mission Feed | user scrolls away from bottom | disable auto-scroll and show jump-to-latest affordance | preserves reading position |
+| Mission Feed | conversation exchange complete | auto-group exchange with collapse affordance | traceId links pilot → kiki → tool events |
+| Mission Feed | radio traffic received | show amber-bordered radio entry in conversation feed | DCS radio messages from VAICOM |
+| Mission Feed | VAICOM disconnected | suppress radio filter chip or show degraded radio indicator | radio stream depends on VAICOM; do not show false empty state |
+| Mission Feed | event gutter visible | show compact event log in right zone | cross-highlights with conversation on hover |
+| Mission Feed | auxiliary panel open | auto-collapse event gutter | one companion column at a time |
+| Auxiliary panel | panel toggled on | show split pane with panel content | resizable split |
+| Auxiliary panel | panel toggled off | collapse split, restore event gutter if on Mission Feed | clean transition |
 | Callability | backend unavailable | show disconnected/no data guidance | avoid implying empty capabilities is normal |
 | Callability | cooldown remaining | show live countdown | cooldown should disappear at zero |
 | Telemetry | Core disconnected | show disconnected placeholder | no modal action without data |
@@ -86,10 +92,14 @@ When building mocks, screenshots, or tests, cover at least these states:
 6. ambiguous recipient state
 7. blocked action state
 8. audio no-signal state
-9. timeline historical load error state
+9. Mission Feed historical load error state
 10. VR DND suppression state
 11. VR warning override state
 12. binding capture/listening state
+13. Mission Feed with threaded conversation exchange
+14. Mission Feed with radio traffic entries
+15. Mission Feed with event gutter + auxiliary panel transition
+16. Auxiliary panel open alongside primary view
 
 ## Canonical References
 
