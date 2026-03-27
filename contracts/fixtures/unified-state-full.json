@@ -95,9 +95,9 @@
     "afcs_roll": null,
     "aircraft": "F-14",
     "altitude_ft": null,
-    "aoa_fast": false,
-    "aoa_on_speed": false,
-    "aoa_slow": false,
+    "aoa_fast": null,
+    "aoa_on_speed": null,
+    "aoa_slow": null,
     "aoa_units": null,
     "emerg_gen": null,
     "engine_l": {

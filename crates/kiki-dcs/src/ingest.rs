@@ -52,7 +52,7 @@ mod tests {
 
         ingest.process_dcs_bios_packet(&packet);
         let telemetry = ingest.current_telemetry();
-        assert!(telemetry.gear.lever_down);
+        assert!(telemetry.gear.unwrap().lever_down.into_inner());
     }
 
     #[test]
@@ -95,10 +95,10 @@ mod tests {
 
         match &v2.instrument_panel {
             Some(InstrumentPanel::F14(panel)) => {
-                assert_eq!(panel.gen_l, Some(true));
+                assert_eq!(panel.gen_l.map(|v| v.into_inner()), Some(true));
                 // 0.7 * 4000 = 2800 PSI
-                assert!((panel.hyd_press_comb_psi.unwrap() - 2800.0).abs() < 1.0);
-                assert_eq!(panel.warn_bingo, Some(true));
+                assert!((panel.hyd_press_comb_psi.unwrap().into_inner() - 2800.0).abs() < 1.0);
+                assert_eq!(panel.warn_bingo.map(|v| v.into_inner()), Some(true));
             }
             None => panic!("instrument_panel should be Some"),
         }

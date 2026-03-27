@@ -784,9 +784,9 @@ mod tests {
         world_model.snapshot_v2.instrument_panel =
             Some(kiki_core::instrument_panel::InstrumentPanel::F14(
                 kiki_core::instrument_panel::F14InstrumentPanel {
-                    master_arm: Some(true),
-                    master_caution: Some(true),
-                    ias_kts: Some(350.0),
+                    master_arm: Some(kiki_core::indicated::Indicated::new(true)),
+                    master_caution: Some(kiki_core::indicated::Indicated::new(true)),
+                    ias_kts: Some(kiki_core::indicated::Indicated::new(350.0)),
                     ..Default::default()
                 },
             ));

@@ -200,17 +200,18 @@ mod tests {
 
     #[test]
     fn test_lua_update_preserves_bios_fields_in_v2() {
+        use kiki_core::indicated::Indicated;
         use kiki_dcs::dcs_bios::GearState as BiosGearState;
         let mut model = WorldModel::default();
 
         let bios_telemetry = F14Telemetry {
             altitude_ft: Some(15_000.0),
-            gear: BiosGearState {
-                lever_down: true,
-                nose_down: true,
-                left_down: true,
-                right_down: true,
-            },
+            gear: Some(BiosGearState {
+                lever_down: Indicated::new(true),
+                nose_down: Indicated::new(true),
+                left_down: Indicated::new(true),
+                right_down: Indicated::new(true),
+            }),
             ..Default::default()
         };
 
@@ -311,7 +312,7 @@ mod tests {
 
         match &model.snapshot_v2.instrument_panel {
             Some(InstrumentPanel::F14(panel)) => {
-                assert_eq!(panel.gen_l, Some(true));
+                assert_eq!(panel.gen_l.map(|v| v.into_inner()), Some(true));
             }
             None => panic!("instrument_panel should be Some after BIOS update"),
         }
@@ -343,7 +344,7 @@ mod tests {
         match &model.snapshot_v2.instrument_panel {
             Some(InstrumentPanel::F14(panel)) => {
                 // 0.5 * 110 = 55% RPM
-                assert!((panel.engine_l.rpm_pct.unwrap() - 55.0).abs() < 0.1);
+                assert!((panel.engine_l.rpm_pct.unwrap().into_inner() - 55.0).abs() < 0.1);
             }
             None => panic!("instrument_panel should be Some"),
         }
@@ -558,11 +559,11 @@ mod tests {
 
         match &model.snapshot_v2.instrument_panel {
             Some(InstrumentPanel::F14(panel)) => {
-                assert_eq!(panel.warn_bingo, Some(true));
-                assert_eq!(panel.warn_lgen, Some(false));
-                assert_eq!(panel.warn_rgen, Some(true));
-                assert_eq!(panel.warn_fuel_low_l, Some(false));
-                assert_eq!(panel.warn_fuel_low_r, Some(true));
+                assert_eq!(panel.warn_bingo.map(|v| v.into_inner()), Some(true));
+                assert_eq!(panel.warn_lgen.map(|v| v.into_inner()), Some(false));
+                assert_eq!(panel.warn_rgen.map(|v| v.into_inner()), Some(true));
+                assert_eq!(panel.warn_fuel_low_l.map(|v| v.into_inner()), Some(false));
+                assert_eq!(panel.warn_fuel_low_r.map(|v| v.into_inner()), Some(true));
             }
             None => panic!("instrument_panel should be Some"),
         }

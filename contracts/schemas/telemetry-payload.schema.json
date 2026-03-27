@@ -167,9 +167,9 @@
         "wing_sweep_deg": { "type": ["number", "null"] },
         "spoiler_il": { "type": ["number", "null"] },
         "spoiler_ir": { "type": ["number", "null"] },
-        "aoa_fast": { "type": "boolean" },
-        "aoa_on_speed": { "type": "boolean" },
-        "aoa_slow": { "type": "boolean" },
+        "aoa_fast": { "type": ["boolean", "null"] },
+        "aoa_on_speed": { "type": ["boolean", "null"] },
+        "aoa_slow": { "type": ["boolean", "null"] },
         "warn_bingo": { "type": ["boolean", "null"] },
         "warn_lgen": { "type": ["boolean", "null"] },
         "warn_rgen": { "type": ["boolean", "null"] },
@@ -185,13 +185,7 @@
         "gun_rate_high": { "type": ["boolean", "null"] },
         "gun_rate_low": { "type": ["boolean", "null"] }
       },
-      "required": [
-        "aoa_fast",
-        "aoa_on_speed",
-        "aoa_slow",
-        "engine_l",
-        "engine_r"
-      ]
+      "required": ["engine_l", "engine_r"]
     },
     "instrumentPanel": {
       "type": "object",
@@ -219,9 +213,9 @@
         "wing_sweep_deg": { "type": ["number", "null"] },
         "spoiler_il": { "type": ["number", "null"] },
         "spoiler_ir": { "type": ["number", "null"] },
-        "aoa_fast": { "type": "boolean" },
-        "aoa_on_speed": { "type": "boolean" },
-        "aoa_slow": { "type": "boolean" },
+        "aoa_fast": { "type": ["boolean", "null"] },
+        "aoa_on_speed": { "type": ["boolean", "null"] },
+        "aoa_slow": { "type": ["boolean", "null"] },
         "warn_bingo": { "type": ["boolean", "null"] },
         "warn_lgen": { "type": ["boolean", "null"] },
         "warn_rgen": { "type": ["boolean", "null"] },
@@ -237,14 +231,7 @@
         "gun_rate_high": { "type": ["boolean", "null"] },
         "gun_rate_low": { "type": ["boolean", "null"] }
       },
-      "required": [
-        "aircraft",
-        "aoa_fast",
-        "aoa_on_speed",
-        "aoa_slow",
-        "engine_l",
-        "engine_r"
-      ]
+      "required": ["aircraft", "engine_l", "engine_r"]
     },
     "flightPhaseName": {
       "type": "string",
