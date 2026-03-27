@@ -1,6 +1,7 @@
 use std::collections::HashMap;
 use std::sync::LazyLock;
 
+use kiki_core::indicated::Indicated;
 use serde::Deserialize;
 
 const F14_CATALOG_JSON: &str =
@@ -183,8 +184,8 @@ pub struct F14Telemetry {
     pub airspeed_normalized: Option<f32>,
     pub altitude_ft: Option<f32>,
     pub aoa_units: Option<f32>,
-    pub aoa_indexer: AoaIndexer,
-    pub gear: GearState,
+    pub aoa_indexer: Option<AoaIndexer>,
+    pub gear: Option<GearState>,
     pub hook_down: Option<bool>,
     pub flaps_position: Option<f32>,
     pub weight_on_wheels: Option<bool>,
@@ -219,28 +220,30 @@ pub struct F14Telemetry {
     pub gun_rate_low: Option<bool>,
 }
 
-#[derive(Debug, Clone, Copy, Default)]
+#[derive(Debug, Clone, Copy)]
 pub struct AoaIndexer {
-    pub fast: bool,
-    pub on_speed: bool,
-    pub slow: bool,
+    pub fast: Indicated<bool>,
+    pub on_speed: Indicated<bool>,
+    pub slow: Indicated<bool>,
 }
 
-#[derive(Debug, Clone, Copy, Default)]
+#[derive(Debug, Clone, Copy)]
 pub struct GearState {
-    pub lever_down: bool,
-    pub nose_down: bool,
-    pub left_down: bool,
-    pub right_down: bool,
+    pub lever_down: Indicated<bool>,
+    pub nose_down: Indicated<bool>,
+    pub left_down: Indicated<bool>,
+    pub right_down: Indicated<bool>,
 }
 
 impl GearState {
     pub fn all_down(&self) -> bool {
-        self.nose_down && self.left_down && self.right_down
+        self.nose_down.into_inner() && self.left_down.into_inner() && self.right_down.into_inner()
     }
 
     pub fn all_up(&self) -> bool {
-        !self.nose_down && !self.left_down && !self.right_down
+        !self.nose_down.into_inner()
+            && !self.left_down.into_inner()
+            && !self.right_down.into_inner()
     }
 }
 
@@ -253,8 +256,8 @@ impl F14Telemetry {
             airspeed_normalized: catalog_address("PLT_AIRSPEED_NEEDLE").extract_normalized(memory),
             altitude_ft: Self::extract_altitude(memory),
             aoa_units: catalog_address("PLT_AOA_UNITS").extract_normalized(memory),
-            aoa_indexer: Self::extract_aoa_indexer(memory),
-            gear: Self::extract_gear_state(memory, gear_threshold),
+            aoa_indexer: Some(Self::extract_aoa_indexer(memory)),
+            gear: Some(Self::extract_gear_state(memory, gear_threshold)),
             hook_down: Self::extract_bool_threshold(
                 catalog_address("PLT_HOOK_LEVER"),
                 memory,
@@ -345,27 +348,35 @@ impl F14Telemetry {
 
     fn extract_aoa_indexer(memory: &[u8]) -> AoaIndexer {
         AoaIndexer {
-            fast: catalog_address("PLT_AOA_FAST").extract(memory) == Some(1),
-            on_speed: catalog_address("PLT_AOA_OPT").extract(memory) == Some(1),
-            slow: catalog_address("PLT_AOA_SLOW").extract(memory) == Some(1),
+            fast: Indicated::new(catalog_address("PLT_AOA_FAST").extract(memory) == Some(1)),
+            on_speed: Indicated::new(catalog_address("PLT_AOA_OPT").extract(memory) == Some(1)),
+            slow: Indicated::new(catalog_address("PLT_AOA_SLOW").extract(memory) == Some(1)),
         }
     }
 
     fn extract_gear_state(memory: &[u8], threshold: f32) -> GearState {
         GearState {
-            lever_down: catalog_address("PLT_GEAR_LEVER").extract(memory) == Some(1),
-            nose_down: catalog_address("PLT_GEAR_NOSE_IND")
-                .extract_normalized(memory)
-                .map(|v| v > threshold)
-                .unwrap_or(false),
-            left_down: catalog_address("PLT_GEAR_L_IND")
-                .extract_normalized(memory)
-                .map(|v| v > threshold)
-                .unwrap_or(false),
-            right_down: catalog_address("PLT_GEAR_R_IND")
-                .extract_normalized(memory)
-                .map(|v| v > threshold)
-                .unwrap_or(false),
+            lever_down: Indicated::new(
+                catalog_address("PLT_GEAR_LEVER").extract(memory) == Some(1),
+            ),
+            nose_down: Indicated::new(
+                catalog_address("PLT_GEAR_NOSE_IND")
+                    .extract_normalized(memory)
+                    .map(|v| v > threshold)
+                    .unwrap_or(false),
+            ),
+            left_down: Indicated::new(
+                catalog_address("PLT_GEAR_L_IND")
+                    .extract_normalized(memory)
+                    .map(|v| v > threshold)
+                    .unwrap_or(false),
+            ),
+            right_down: Indicated::new(
+                catalog_address("PLT_GEAR_R_IND")
+                    .extract_normalized(memory)
+                    .map(|v| v > threshold)
+                    .unwrap_or(false),
+            ),
         }
     }
 
@@ -398,67 +409,66 @@ impl F14Telemetry {
         InstrumentPanel::F14(F14InstrumentPanel {
             ias_kts: self
                 .airspeed_normalized
-                .map(|n| super::gauge_lut::denormalize("PLT_AIRSPEED_NEEDLE", n)),
-            // Drum-composed altitude is already in feet; no LUT needed
-            altitude_ft: self.altitude_ft,
+                .map(|n| Indicated::new(super::gauge_lut::denormalize("PLT_AIRSPEED_NEEDLE", n))),
+            altitude_ft: self.altitude_ft.map(Indicated::new),
             radar_alt_ft: self
                 .radar_alt_normalized
-                .map(|n| super::gauge_lut::denormalize("PLT_RADARALTI_NEEDLE", n)),
+                .map(|n| Indicated::new(super::gauge_lut::denormalize("PLT_RADARALTI_NEEDLE", n))),
             aoa_units: self
                 .aoa_units
-                .map(|n| super::gauge_lut::denormalize("PLT_AOA_UNITS", n)),
+                .map(|n| Indicated::new(super::gauge_lut::denormalize("PLT_AOA_UNITS", n))),
             engine_l: F14EngineInstruments {
                 rpm_pct: self
                     .engine_rpm_l
-                    .map(|n| super::gauge_lut::denormalize("PLT_ENGINE_RPM_L", n)),
+                    .map(|n| Indicated::new(super::gauge_lut::denormalize("PLT_ENGINE_RPM_L", n))),
                 egt_c: self
                     .engine_tit_l
-                    .map(|n| super::gauge_lut::denormalize("PLT_ENGINE_TIT_L", n)),
-                nozzle_pct: self
-                    .engine_nozzle_l
-                    .map(|n| super::gauge_lut::denormalize("PLT_ENGINE_NOZZLE_L", n)),
+                    .map(|n| Indicated::new(super::gauge_lut::denormalize("PLT_ENGINE_TIT_L", n))),
+                nozzle_pct: self.engine_nozzle_l.map(|n| {
+                    Indicated::new(super::gauge_lut::denormalize("PLT_ENGINE_NOZZLE_L", n))
+                }),
                 ..Default::default()
             },
             engine_r: F14EngineInstruments {
                 rpm_pct: self
                     .engine_rpm_r
-                    .map(|n| super::gauge_lut::denormalize("PLT_ENGINE_RPM_R", n)),
+                    .map(|n| Indicated::new(super::gauge_lut::denormalize("PLT_ENGINE_RPM_R", n))),
                 egt_c: self
                     .engine_tit_r
-                    .map(|n| super::gauge_lut::denormalize("PLT_ENGINE_TIT_R", n)),
-                nozzle_pct: self
-                    .engine_nozzle_r
-                    .map(|n| super::gauge_lut::denormalize("PLT_ENGINE_NOZZLE_R", n)),
+                    .map(|n| Indicated::new(super::gauge_lut::denormalize("PLT_ENGINE_TIT_R", n))),
+                nozzle_pct: self.engine_nozzle_r.map(|n| {
+                    Indicated::new(super::gauge_lut::denormalize("PLT_ENGINE_NOZZLE_R", n))
+                }),
                 ..Default::default()
             },
             hyd_press_comb_psi: self
                 .hyd_press_comb
-                .map(|n| super::gauge_lut::denormalize("PLT_HYD_PRESS_COMB", n)),
+                .map(|n| Indicated::new(super::gauge_lut::denormalize("PLT_HYD_PRESS_COMB", n))),
             hyd_press_fly_psi: self
                 .hyd_press_fly
-                .map(|n| super::gauge_lut::denormalize("PLT_HYD_PRESS_FLY", n)),
-            fuel_total_lbs: self.fuel_lbs,
-            flaps_pos: self.flaps_position,
-            speedbrake_pos: self.speedbrake_ind,
-            spoiler_il: self.spoiler_ind_il,
-            spoiler_ir: self.spoiler_ind_ir,
-            aoa_fast: self.aoa_indexer.fast,
-            aoa_on_speed: self.aoa_indexer.on_speed,
-            aoa_slow: self.aoa_indexer.slow,
-            warn_bingo: self.warn_bingo,
-            warn_lgen: self.warn_lgen,
-            warn_rgen: self.warn_rgen,
-            warn_fuel_low_l: self.warn_fuel_low_l,
-            warn_fuel_low_r: self.warn_fuel_low_r,
-            gen_l: self.gen_l_sw,
-            gen_r: self.gen_r_sw,
-            emerg_gen: self.emerg_gen_sw,
-            afcs_pitch: self.afcs_pitch,
-            afcs_roll: self.afcs_roll,
-            master_caution: self.master_caution,
-            master_arm: self.master_arm,
-            gun_rate_high: self.gun_rate_high,
-            gun_rate_low: self.gun_rate_low,
+                .map(|n| Indicated::new(super::gauge_lut::denormalize("PLT_HYD_PRESS_FLY", n))),
+            fuel_total_lbs: self.fuel_lbs.map(Indicated::new),
+            flaps_pos: self.flaps_position.map(Indicated::new),
+            speedbrake_pos: self.speedbrake_ind.map(Indicated::new),
+            spoiler_il: self.spoiler_ind_il.map(Indicated::new),
+            spoiler_ir: self.spoiler_ind_ir.map(Indicated::new),
+            aoa_fast: self.aoa_indexer.as_ref().map(|a| a.fast),
+            aoa_on_speed: self.aoa_indexer.as_ref().map(|a| a.on_speed),
+            aoa_slow: self.aoa_indexer.as_ref().map(|a| a.slow),
+            warn_bingo: self.warn_bingo.map(Indicated::new),
+            warn_lgen: self.warn_lgen.map(Indicated::new),
+            warn_rgen: self.warn_rgen.map(Indicated::new),
+            warn_fuel_low_l: self.warn_fuel_low_l.map(Indicated::new),
+            warn_fuel_low_r: self.warn_fuel_low_r.map(Indicated::new),
+            gen_l: self.gen_l_sw.map(Indicated::new),
+            gen_r: self.gen_r_sw.map(Indicated::new),
+            emerg_gen: self.emerg_gen_sw.map(Indicated::new),
+            afcs_pitch: self.afcs_pitch.map(Indicated::new),
+            afcs_roll: self.afcs_roll.map(Indicated::new),
+            master_caution: self.master_caution.map(Indicated::new),
+            master_arm: self.master_arm.map(Indicated::new),
+            gun_rate_high: self.gun_rate_high.map(Indicated::new),
+            gun_rate_low: self.gun_rate_low.map(Indicated::new),
             ..Default::default()
         })
     }
@@ -479,13 +489,15 @@ impl F14Telemetry {
             snapshot.fuel.total_lbs = Some(v as f32);
         }
 
-        // Flight controls -- discrete state
-        snapshot.controls.gear = Some(SnapshotGearState {
-            lever_down: self.gear.lever_down,
-            nose_down: self.gear.nose_down,
-            left_down: self.gear.left_down,
-            right_down: self.gear.right_down,
-        });
+        // Flight controls -- discrete state (strip Indicated at boundary)
+        if let Some(ref gear) = self.gear {
+            snapshot.controls.gear = Some(SnapshotGearState {
+                lever_down: gear.lever_down.into_inner(),
+                nose_down: gear.nose_down.into_inner(),
+                left_down: gear.left_down.into_inner(),
+                right_down: gear.right_down.into_inner(),
+            });
+        }
         if let Some(v) = self.weight_on_wheels {
             snapshot.controls.weight_on_wheels = Some(v);
         }
@@ -543,14 +555,11 @@ impl F14Telemetry {
     }
 
     pub fn describe_aoa_status(&self) -> &'static str {
-        if self.aoa_indexer.on_speed {
-            "ON_SPEED"
-        } else if self.aoa_indexer.slow {
-            "SLOW"
-        } else if self.aoa_indexer.fast {
-            "FAST"
-        } else {
-            "UNKNOWN"
+        match &self.aoa_indexer {
+            Some(aoa) if aoa.on_speed.into_inner() => "ON_SPEED",
+            Some(aoa) if aoa.slow.into_inner() => "SLOW",
+            Some(aoa) if aoa.fast.into_inner() => "FAST",
+            _ => "UNKNOWN",
         }
     }
 }
@@ -635,7 +644,7 @@ mod tests {
         set_control_raw(&mut memory, "PLT_GEAR_LEVER", 1);
 
         let telemetry = F14Telemetry::extract_from_memory(&memory);
-        assert!(telemetry.gear.lever_down);
+        assert!(telemetry.gear.unwrap().lever_down.into_inner());
     }
 
     #[test]
@@ -653,9 +662,9 @@ mod tests {
         set_control_raw(&mut memory, "PLT_AOA_OPT", 1);
 
         let telemetry = F14Telemetry::extract_from_memory(&memory);
-        assert!(telemetry.aoa_indexer.on_speed);
-        assert!(!telemetry.aoa_indexer.fast);
-        assert!(!telemetry.aoa_indexer.slow);
+        assert!(telemetry.aoa_indexer.unwrap().on_speed.into_inner());
+        assert!(!telemetry.aoa_indexer.unwrap().fast.into_inner());
+        assert!(!telemetry.aoa_indexer.unwrap().slow.into_inner());
     }
 
     #[test]

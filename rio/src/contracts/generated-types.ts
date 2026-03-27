@@ -119,9 +119,9 @@ export interface TelemetryPayload {
     wing_sweep_deg?: number | null;
     spoiler_il?: number | null;
     spoiler_ir?: number | null;
-    aoa_fast: boolean;
-    aoa_on_speed: boolean;
-    aoa_slow: boolean;
+    aoa_fast?: boolean | null;
+    aoa_on_speed?: boolean | null;
+    aoa_slow?: boolean | null;
     warn_bingo?: boolean | null;
     warn_lgen?: boolean | null;
     warn_rgen?: boolean | null;
@@ -474,9 +474,9 @@ export interface InstrumentPanel {
   wing_sweep_deg?: number | null;
   spoiler_il?: number | null;
   spoiler_ir?: number | null;
-  aoa_fast: boolean;
-  aoa_on_speed: boolean;
-  aoa_slow: boolean;
+  aoa_fast?: boolean | null;
+  aoa_on_speed?: boolean | null;
+  aoa_slow?: boolean | null;
   warn_bingo?: boolean | null;
   warn_lgen?: boolean | null;
   warn_rgen?: boolean | null;
@@ -566,9 +566,9 @@ export interface F14InstrumentPanel {
   wing_sweep_deg?: number | null;
   spoiler_il?: number | null;
   spoiler_ir?: number | null;
-  aoa_fast: boolean;
-  aoa_on_speed: boolean;
-  aoa_slow: boolean;
+  aoa_fast?: boolean | null;
+  aoa_on_speed?: boolean | null;
+  aoa_slow?: boolean | null;
   warn_bingo?: boolean | null;
   warn_lgen?: boolean | null;
   warn_rgen?: boolean | null;
