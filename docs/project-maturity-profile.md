@@ -459,10 +459,10 @@ radar-beta
 
 ### This Sprint (major rework — needs design brief first)
 
-8. **Extract `kiki-world-model` from `kiki-api`** — unblocks multi-aircraft support and cleaner API testing (30 kiki-dcs imports to decouple). *Requires:* target crate boundary definition, migration plan for world_model/ modules, test strategy.
-9. **Generalize telemetry pipeline** — `AircraftTelemetry` trait replacing `F14Telemetry`. *Requires:* trait surface design, migration path for 40+ F14Telemetry references.
-10. **Create provider interface for AI voice** — reduce xAI vendor lock-in. *Requires:* trait definition, abstraction boundary for xAI-specific behavior.
-11. **Add Rio process crash detection + auto-restart**
+1. **Extract `kiki-world-model` from `kiki-api`** — unblocks multi-aircraft support and cleaner API testing (30 kiki-dcs imports to decouple). *Requires:* target crate boundary definition, migration plan for world_model/ modules, test strategy.
+2. **Generalize telemetry pipeline** — `AircraftTelemetry` trait replacing `F14Telemetry`. *Requires:* trait surface design, migration path for 40+ F14Telemetry references.
+3. **Create provider interface for AI voice** — reduce xAI vendor lock-in. *Requires:* trait definition, abstraction boundary for xAI-specific behavior.
+4. **Add Rio process crash detection + auto-restart**
 
 ### Planned
 
