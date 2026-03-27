@@ -23,16 +23,16 @@
 | **4. Real-time & Performance** | Performance & Latency | 3.4 / 5 | — | MEDIUM | Lock-free mixer callback intact; dedicated audio WS reduces tool-execution latency; VR full_render() still untimed |
 | | Real-time Budget Compliance | 3.0 / 5 | — | MEDIUM | Speech finalization budget enforced; 4 of 5 paths still uninstrumented |
 | **5. Security** | Security | 4.0 / 5 | +0.1 | HIGH | Transactional patcher eliminates kiki-elevated-helper, adds symlink rejection and privilege minimization; audio WS role enforcement ("rio_audio"); main WS does not reject non-rio roles; VAICOM event listener binds 0.0.0.0 (undocumented) |
-| **6. Domain & Safety** | Voice Accuracy & Safety | 2.5 / 5 | -0.5 | MEDIUM | 247-intent grammar reachable; Indicated<T> improves data correctness; **confidence score captured but NEVER gated — safety-critical sub-rating 1/5 demands higher weight than grammar coverage; single-word commands trigger irreversible actions with no undo** |
+| **6. Domain & Safety** | Voice Accuracy & Safety | 2.6 / 5 | -0.4 | MEDIUM | 247-intent grammar reachable; Indicated<T> improves data correctness; **confidence score captured but NEVER gated — safety-critical sub-rating 1/5 demands higher weight than grammar coverage; single-word commands trigger irreversible actions with no undo** |
 | **7. Governance** | Traceability | 4.7 / 5 | +0.1 | HIGH | 10 ADRs (+2: ADR-013, ADR-014), 4 tech debt items retired, roadmap/debt validated against codebase (#53) |
 | | Roles & Responsibilities | 4.2 / 5 | — | HIGH | Process guidance strong; 9 of 10 crates documented; kiki-dcs and contracts/README.md still missing |
 | **8. Experience** | Usability | 4.0 / 5 | -0.1 | HIGH | Transactional patcher with rich diagnostics (7 file states), VR overlay, error boundaries; offset by broken getting-started clone URL, three-terminal dev startup, and no passive degradation notifications for VR pilots |
 
 **Composite: 3.7 / 5** (unweighted average of 13 perspectives, unchanged from prior; individual movements cancel out)
-- Median: 3.9 | Floor: 2.5 (Voice Safety)
-- Score distribution: 12 of 13 perspectives >= 3.0; 1 below (Voice Safety 2.5)
-- Critical-risk perspectives: **Voice Safety (2.5 — confidence never gated, irreversible single-word commands)**, CI/CD (2.8 — zero release automation), RT Budget (3.0 — 4/5 paths uninstrumented)
-- Largest single movements: Voice Safety -0.5 (re-weighted for safety-critical sub-dimensions); Expandability +0.2; Resilience -0.2 (critic-corrected)
+- Median: 3.9 | Floor: 2.6 (Voice Safety)
+- Score distribution: 11 of 13 perspectives >= 3.0; 2 below (Voice Safety 2.6, CI/CD 2.8)
+- Critical-risk perspectives: **Voice Safety (2.6 — confidence never gated, irreversible single-word commands)**, CI/CD (2.8 — zero release automation), RT Budget (3.0 — 4/5 paths uninstrumented)
+- Largest single movements: Voice Safety -0.4 (re-weighted for safety-critical sub-dimensions); Expandability +0.2; Resilience -0.2 (critic-corrected)
 - **Critic review applied:** 4 independent critic agents challenged ratings, verified facts, and identified missing risks. 8 of 13 ratings were adjusted downward to correct optimistic bias. See [Critic Review Notes](#critic-review-notes).
 
 ---
@@ -44,7 +44,7 @@
 **Strengths:**
 - Compile-enforced crate layering: `kiki-core` has zero workspace dependencies (verified by Cargo.toml grep). The invariant "core never depends on runtime" is documented in 3 places and enforced by the dependency graph. Zero invariant violations found in zero-base analysis.
 - Clean unidirectional dependency DAG across 10 crates: Leaves (core) → Domain (dcs, speech) → API → Runtime → Entry Points (desktop, headless), acyclic, with `cfg(windows)` gating for VR.
-- Contract-first design with 28 JSON schemas plus 36 data definition files in `contracts/`, runtime schema validation on both sides, and generated outputs for Rust plus both TypeScript consumers (`rio/` and `desktop/`). Codegen drift detection spans all three targets.
+- Contract-first design with 28 JSON schemas plus 41 data definition files in `contracts/`, runtime schema validation on both sides, and generated outputs for Rust plus both TypeScript consumers (`rio/` and `desktop/`). Codegen drift detection spans all three targets.
 - Two-lane model (Local Lane deterministic/offline vs AI Lane cloud/best-effort) cleanly separates safety-critical and best-effort paths. No cross-lane type coupling; `kiki-core` does not import Rio types; speech/orchestrator.rs owns the fallback decision boundary.
 - **NEW: Dedicated audio WebSocket on :7202** (ADR-013) separates binary PCM frames from tool-execution JSON, eliminating head-of-line blocking. Single-connection atomic guard, `rio_audio` role enforcement, and handshake-based port discovery.
 - **NEW: Transactional dcs-patcher** replaces the old `kiki-elevated-helper` crate with install-scoped patcher state, atomic persistence, `Preparing`/`Committed` transaction phases, pure patch planning, and privilege minimization (status stays non-elevated, apply/revert self-elevate only when required).
@@ -297,7 +297,7 @@ Speech finalization remains the only path with active timing and budget enforcem
 |----------|----------|----------------|
 | `/health` | HTTP | Exempt (readiness probe) |
 | `/v1/*` (state, stream, command, etc.) | HTTP | `Authorization: Bearer <token>` (constant-time verification) |
-| Core WS (Rio) :7200 | WS | `auth_token` in handshake envelope; role="rio" enforced |
+| Core WS (Rio) :7200 | WS | `auth_token` in handshake envelope; DCS transport rejects non-"rio" roles; runtime WS tracks role but does not reject (see Issue #8) |
 | Audio WS :7202 | WS | `auth_token` in handshake; role="rio_audio" enforced; single-connection guard |
 | Rio WS | WS | `auth_token` in handshake |
 | Rio Audio WS | WS | `?token=<value>` query param (WS upgrade limitation) |
@@ -314,7 +314,7 @@ Speech finalization remains the only path with active timing and budget enforcem
 
 ## Tier 6: Domain & Safety
 
-### Voice Accuracy & Safety (2.5 / 5)
+### Voice Accuracy & Safety (2.6 / 5)
 
 **CRITICAL finding (unchanged):** Vosk confidence score is captured in `RecognitionOutcome::Intent.confidence` but **NEVER used for dispatch gating** — dispatch accepts no confidence parameter. Any recognized word, regardless of confidence, proceeds to dispatch.
 
@@ -348,7 +348,7 @@ Speech finalization remains the only path with active timing and budget enforcem
 | Ambiguity Handling | 4 / 5 | MEDIUM | Well-implemented multi-recipient detection |
 | Callsign Safety | 4 / 5 | MEDIUM | Explicit addressing for GroundCrew, ADR-governed |
 
-**Weighting note (critic-corrected):** The prior assessment used unweighted averaging of these sub-ratings, producing 3.0. This masked that the two most safety-critical dimensions (confidence handling and misrecognition consequences) scored 1/5 and 2/5 respectively. A voice companion that dispatches irreversible cockpit commands from single misrecognized words with no confidence gating is below "functional for current stage" on the safety axis. The revised 2.5 rating applies consequence-weighted scoring where safety-critical sub-dimensions receive 2x weight: (1×2 + 2×2 + 3×1.5 + 4×1 + 4×1 + 4×1) / 9.5 ≈ 2.5.
+**Weighting note (critic-corrected):** The prior assessment used unweighted averaging of these sub-ratings, producing 3.0. This masked that the two most safety-critical dimensions (confidence handling and misrecognition consequences) scored 1/5 and 2/5 respectively. A voice companion that dispatches irreversible cockpit commands from single misrecognized words with no confidence gating is below "functional for current stage" on the safety axis. The revised 2.6 rating applies consequence-weighted scoring where safety-critical sub-dimensions receive 2x weight: (1×2 + 2×2 + 3×1.5 + 4×1 + 4×1 + 4×1) / 8.5 ≈ 2.6.
 
 ---
 
@@ -411,7 +411,7 @@ radar-beta
   axis perf["Performance"], rt["RT Budget"], security["Security"]
   axis voice["Voice Safety"], trace["Traceability"], rnr["Roles & Responsibilities"], usability["Usability"]
 
-  curve current["Current"]{4.1, 3.2, 4.2, 2.8, 3.5, 3.9, 3.4, 3.0, 4.0, 2.5, 4.7, 4.2, 4.0}
+  curve current["Current"]{4.1, 3.2, 4.2, 2.8, 3.5, 3.9, 3.4, 3.0, 4.0, 2.6, 4.7, 4.2, 4.0}
   curve prior["Prior (d928a0a)"]{4.0, 3.0, 4.2, 2.8, 3.7, 4.0, 3.4, 3.0, 3.9, 3.0, 4.6, 4.2, 4.1}
 
   min 0
@@ -420,7 +420,7 @@ radar-beta
   ticks 5
 ```
 
-**Governance** remains the strongest zone (Traceability 4.7, Roles 4.2). **Voice Safety dropped to 2.5** after critic review applied consequence-weighted scoring to sub-dimensions — confidence gating (1/5) and misrecognition consequences (2/5) are safety-critical and can no longer be masked by grammar coverage (4/5). CI/CD remains at 2.8. The prior assessment's narrative of "all perspectives >= 3.0" was corrected: voice safety is now honestly below the 3.0 "functional" threshold.
+**Governance** remains the strongest zone (Traceability 4.7, Roles 4.2). **Voice Safety dropped to 2.6** after critic review applied consequence-weighted scoring to sub-dimensions — confidence gating (1/5) and misrecognition consequences (2/5) are safety-critical and can no longer be masked by grammar coverage (4/5). CI/CD remains at 2.8. The prior assessment's narrative of "all perspectives >= 3.0" was corrected: voice safety is now honestly below the 3.0 "functional" threshold.
 
 ---
 
@@ -445,7 +445,7 @@ radar-beta
 7. **Unify version numbers** — `workspace.package.version` + sync check; all crates still independently declare `0.1.0`
 8. **Create release CI workflow** — `cargo tauri build` + packaged artifact verification + GitHub Releases
 9. **Add `kiki-dcs` entry documentation** — only crate without README.md or src/README.md
-10. **Create `contracts/README.md`** — 28 schemas and 36 data files with no navigation document
+10. **Create `contracts/README.md`** — 28 schemas and 41 data files with no navigation document
 
 ### This Sprint (small items)
 
@@ -494,7 +494,7 @@ This assessment was subjected to a 4-agent adversarial review after the initial 
 | Resilience | 3.8 | 3.5 | Flat supervision is a systemic gap, not a localized one; VAICOM permanent death is critical |
 | Observability | 4.0 | 3.9 | 42 ad-hoc console.error/warn, no structured tracing (log crate only) |
 | Security | 4.1 | 4.0 | Main WS does not reject non-rio roles; VAICOM event listener binds 0.0.0.0 undocumented |
-| Voice Safety | 3.0 | 2.5 | Equal-weighted sub-rating average masked that safety-critical dimensions scored 1/5 and 2/5 |
+| Voice Safety | 3.0 | 2.6 | Equal-weighted sub-rating average masked that safety-critical dimensions scored 1/5 and 2/5 |
 | Usability | 4.2 | 4.0 | Broken getting-started URL and 3-terminal dev startup contradict "exceeds expectations" |
 
 ### Risks Identified by Critics (not in original analysis)
@@ -513,7 +513,7 @@ This assessment was subjected to a 4-agent adversarial review after the initial 
 
 - **Optimistic framing:** The initial draft consistently led with wins and followed with gaps. The critic team observed 14 "NEW" tags creating celebratory tone that can overshadow persistent structural problems.
 - **"Accepted" normalization:** Security issue #6 labeled "ACCEPTED DESIGN" without documenting who accepted it, what threat model was evaluated, or what boundary conditions apply.
-- **Consequence masking:** Voice Safety's equal-weighted sub-rating average (3.0) masked that the two most safety-critical dimensions scored 1/5 and 2/5. The corrected consequence-weighted score (2.5) better reflects the actual risk posture.
+- **Consequence masking:** Voice Safety's equal-weighted sub-rating average (3.0) masked that the two most safety-critical dimensions scored 1/5 and 2/5. The corrected consequence-weighted score (2.6) better reflects the actual risk posture.
 
 ### Perspectives Not Covered
 
@@ -531,7 +531,7 @@ The 13-perspective framework does not assess: accessibility (a11y), internationa
 | 4 | Strong; exceeds typical expectations for project maturity stage |
 | 5 | Exemplary; could serve as a reference implementation |
 
-**Note:** The composite score does not weight by consequence severity — interpret individual perspective scores in context. A 3.0 in Voice Safety (missing confidence gating) carries different risk than a 4.2 in Usability (remaining UX polish).
+**Note:** The composite score does not weight by consequence severity — interpret individual perspective scores in context. For example, a moderate score in Voice Safety (e.g., missing confidence gating) carries different risk than a higher score in Usability (e.g., remaining UX polish).
 
 **Confidence levels** indicate the evidence basis for each rating:
 - **HIGH** — verified directly from source code, configuration, or tooling output
@@ -565,7 +565,7 @@ The 13-perspective framework does not assess: accessibility (a11y), internationa
 - [IPC Auth Token (ADR-011)](adr/adr-011-ipc-auth-token.md)
 - [CORS Middleware (ADR-012)](adr/adr-012-cors-middleware.md)
 - [Dedicated Audio WebSocket (ADR-013)](adr/adr-013-dedicated-audio-websocket.md)
-- [VR SHM Multi-Reader Protocol (ADR-014)](adr/adr-014-vr-shm-multi-reader-protocol.md)
+- [VR SHM Multi-Reader Protocol (ADR-014)](adr/adr-014-vr-overlay-shm-multi-reader-protocol.md)
 
 ---
 
@@ -580,7 +580,7 @@ The 13-perspective framework does not assess: accessibility (a11y), internationa
 | Resilience | 3.7 | 3.5 | **-0.2** | Critic-corrected: flat supervision model is systemic, not localized; VAICOM permanent-death previously underweighted |
 | Observability | 4.0 | 3.9 | -0.1 | Critic-corrected: 42 ad-hoc console.error/warn, no structured tracing |
 | Security | 3.9 | 4.0 | +0.1 | Patcher privilege minimization; offset by main WS role enforcement gap |
-| Voice Safety | 3.0 | 2.5 | **-0.5** | Critic-corrected: consequence-weighted sub-ratings; 1/5 confidence gating demands higher weight |
+| Voice Safety | 3.0 | 2.6 | **-0.4** | Critic-corrected: consequence-weighted sub-ratings; 1/5 confidence gating demands higher weight |
 | Traceability | 4.6 | 4.7 | +0.1 | +2 ADRs (013, 014), 4 tech debt items retired, roadmap/debt codebase validation |
 | Usability | 4.1 | 4.0 | -0.1 | Critic-corrected: broken getting-started, 3-terminal dev, passive degradation gap |
 
