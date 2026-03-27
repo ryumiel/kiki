@@ -106,14 +106,26 @@ pub struct ReplayFrame {
 impl ReplayFrame {
     pub fn describe(&self) -> String {
         let t = &self.telemetry;
+        let gear_ch = |down: bool| if down { "D" } else { "U" };
+        let (nose, left, right) = t
+            .gear
+            .as_ref()
+            .map(|g| {
+                (
+                    gear_ch(g.nose_down.into_inner()),
+                    gear_ch(g.left_down.into_inner()),
+                    gear_ch(g.right_down.into_inner()),
+                )
+            })
+            .unwrap_or(("?", "?", "?"));
         format!(
             "Frame {} (t={:.3}s): WoW={:?}, Gear={}/{}/{}, AoA={}, IAS=N/A, Alt={:.0}ft, Fuel={}lbs",
             self.frame_index,
             self.timing,
             t.weight_on_wheels,
-            if t.gear.as_ref().map(|g| g.nose_down.into_inner()).unwrap_or(false) { "D" } else { "U" },
-            if t.gear.as_ref().map(|g| g.left_down.into_inner()).unwrap_or(false) { "D" } else { "U" },
-            if t.gear.as_ref().map(|g| g.right_down.into_inner()).unwrap_or(false) { "D" } else { "U" },
+            nose,
+            left,
+            right,
             t.describe_aoa_status(),
             t.altitude_ft.unwrap_or(0.0),
             t.fuel_lbs.unwrap_or(0),
