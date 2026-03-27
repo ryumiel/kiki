@@ -185,10 +185,7 @@
         "gun_rate_high": { "type": ["boolean", "null"] },
         "gun_rate_low": { "type": ["boolean", "null"] }
       },
-      "required": [
-        "engine_l",
-        "engine_r"
-      ]
+      "required": ["engine_l", "engine_r"]
     },
     "instrumentPanel": {
       "type": "object",
@@ -234,11 +231,7 @@
         "gun_rate_high": { "type": ["boolean", "null"] },
         "gun_rate_low": { "type": ["boolean", "null"] }
       },
-      "required": [
-        "aircraft",
-        "engine_l",
-        "engine_r"
-      ]
+      "required": ["aircraft", "engine_l", "engine_r"]
     },
     "flightPhaseName": {
       "type": "string",

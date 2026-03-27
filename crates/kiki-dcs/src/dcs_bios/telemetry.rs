@@ -662,9 +662,10 @@ mod tests {
         set_control_raw(&mut memory, "PLT_AOA_OPT", 1);
 
         let telemetry = F14Telemetry::extract_from_memory(&memory);
-        assert!(telemetry.aoa_indexer.unwrap().on_speed.into_inner());
-        assert!(!telemetry.aoa_indexer.unwrap().fast.into_inner());
-        assert!(!telemetry.aoa_indexer.unwrap().slow.into_inner());
+        let aoa = telemetry.aoa_indexer.unwrap();
+        assert!(aoa.on_speed.into_inner());
+        assert!(!aoa.fast.into_inner());
+        assert!(!aoa.slow.into_inner());
     }
 
     #[test]
