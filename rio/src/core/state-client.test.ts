@@ -561,7 +561,7 @@ describe("buildStateContextPrompt", () => {
     state.lua = {
       altitude_ft: 15000,
       ias_kts: 350,
-      heading_rad: 270,
+      heading_rad: (270 * Math.PI) / 180, // 270° west
     };
 
     const prompt = buildStateContextPrompt(state);

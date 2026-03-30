@@ -99,8 +99,15 @@ export const DashboardView: React.FC = () => {
     );
   };
 
-  const biosWow = coreState?.bios?.EXT_WOW_NOSE;
-  const weightOnWheels = typeof biosWow === "boolean" ? biosWow : undefined;
+  const wowNose = coreState?.bios?.EXT_WOW_NOSE;
+  const wowLeft = coreState?.bios?.EXT_WOW_LEFT;
+  const wowRight = coreState?.bios?.EXT_WOW_RIGHT;
+  const weightOnWheels =
+    typeof wowNose === "boolean" ||
+    typeof wowLeft === "boolean" ||
+    typeof wowRight === "boolean"
+      ? Boolean(wowNose) || Boolean(wowLeft) || Boolean(wowRight)
+      : undefined;
 
   return (
     <div className="tab-content status-tab">

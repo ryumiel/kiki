@@ -76,11 +76,14 @@ mod tests {
         ingest.process_dcs_bios_packet(&packet);
         let bios_map = ingest.extract_bios_map();
 
-        // PLT_GEAR_LEVER should be present in the map
-        if let Some(ControlValue::Bool(v)) = bios_map.get("PLT_GEAR_LEVER") {
-            // The value depends on actual address mapping; just verify extraction works
-            assert!(bios_map.contains_key("PLT_GEAR_LEVER"));
-            let _ = v; // suppress unused warning
+        // PLT_GEAR_LEVER must be present and extracted as Bool
+        assert!(
+            bios_map.contains_key("PLT_GEAR_LEVER"),
+            "PLT_GEAR_LEVER should be in extracted bios_map"
+        );
+        match bios_map.get("PLT_GEAR_LEVER") {
+            Some(ControlValue::Bool(_)) => {} // correct variant
+            other => panic!("expected Bool for PLT_GEAR_LEVER, got {other:?}"),
         }
     }
 

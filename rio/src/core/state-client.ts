@@ -101,7 +101,11 @@ export function buildStateContextPrompt(state: Readonly<UnifiedState>): string {
   const biosIas = state.bios?.PLT_AIRSPEED_NEEDLE;
   const speed =
     state.lua?.ias_kts ?? (typeof biosIas === "number" ? biosIas : undefined);
-  const heading = state.lua?.heading_rad;
+  const headingRad = state.lua?.heading_rad;
+  const heading =
+    headingRad != null
+      ? Math.round(((headingRad * 180) / Math.PI + 360) % 360)
+      : undefined;
   if (alt != null || speed != null || heading != null) {
     const kinParts: string[] = [];
     if (alt != null) kinParts.push(`alt ${alt}ft`);
