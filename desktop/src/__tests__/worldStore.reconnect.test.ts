@@ -33,6 +33,7 @@ vi.mock("../stores/toastStore", () => ({
   showToast: vi.fn(),
 }));
 
+import type { UnifiedState } from "../core/coreApi";
 import * as coreApi from "../core/coreApi";
 import { showToast } from "../stores/toastStore";
 import { useWorldStore } from "../stores/worldStore";
@@ -52,7 +53,7 @@ function clearHandlers() {
   }
 }
 
-function makeUnifiedState(revision = 1) {
+function makeUnifiedState(revision = 1): UnifiedState {
   return {
     version: "1.0",
     revision,
