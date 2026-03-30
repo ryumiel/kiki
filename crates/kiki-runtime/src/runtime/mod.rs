@@ -196,32 +196,8 @@ impl CoreRuntime {
         let bios_map = self.ingest.extract_bios_map();
         self.snapshot.bios = bios_map;
 
-        // Derive power state from gun rate indicator LEDs
-        let gun_high = match self.snapshot.bios.get("PLT_GUN_RATE_HIGH") {
-            Some(kiki_core::context_v2::ControlValue::Bool(b)) => Some(*b),
-            _ => None,
-        };
-        let gun_low = match self.snapshot.bios.get("PLT_GUN_RATE_LOW") {
-            Some(kiki_core::context_v2::ControlValue::Bool(b)) => Some(*b),
-            _ => None,
-        };
-        self.snapshot.derived.power_state = match (gun_high, gun_low) {
-            (None, None) => kiki_core::context_v2::PowerState::Unknown,
-            (Some(h), Some(l)) => {
-                if h || l {
-                    kiki_core::context_v2::PowerState::Running
-                } else {
-                    kiki_core::context_v2::PowerState::Unpowered
-                }
-            }
-            (Some(v), None) | (None, Some(v)) => {
-                if v {
-                    kiki_core::context_v2::PowerState::Running
-                } else {
-                    kiki_core::context_v2::PowerState::Unknown
-                }
-            }
-        };
+        self.snapshot.derived.power_state =
+            kiki_core::context_v2::derive_power_state(&self.snapshot.bios);
 
         let (phase, confidence) = update_phase_v2(&self.snapshot);
         self.snapshot.derived.phase = phase;

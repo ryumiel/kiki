@@ -103,10 +103,10 @@ export const DashboardView: React.FC = () => {
   const wowLeft = coreState?.bios?.EXT_WOW_LEFT;
   const wowRight = coreState?.bios?.EXT_WOW_RIGHT;
   const weightOnWheels =
-    typeof wowNose === "boolean" ||
-    typeof wowLeft === "boolean" ||
+    typeof wowNose === "boolean" &&
+    typeof wowLeft === "boolean" &&
     typeof wowRight === "boolean"
-      ? Boolean(wowNose) || Boolean(wowLeft) || Boolean(wowRight)
+      ? wowNose || wowLeft || wowRight
       : undefined;
 
   return (

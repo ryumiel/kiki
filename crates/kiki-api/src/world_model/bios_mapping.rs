@@ -1,37 +1,9 @@
 use std::collections::HashMap;
 
-use kiki_core::context_v2::{update_phase_v2, ControlValue, PowerState, WeaponStation};
+use kiki_core::context_v2::{derive_power_state, update_phase_v2, ControlValue, WeaponStation};
 use kiki_dcs::dcs_lua::TelemetryPayload;
 
 use super::WorldModel;
-
-fn derive_power_state(bios: &HashMap<String, ControlValue>) -> PowerState {
-    let gun_high = match bios.get("PLT_GUN_RATE_HIGH") {
-        Some(ControlValue::Bool(b)) => Some(*b),
-        _ => None,
-    };
-    let gun_low = match bios.get("PLT_GUN_RATE_LOW") {
-        Some(ControlValue::Bool(b)) => Some(*b),
-        _ => None,
-    };
-    match (gun_high, gun_low) {
-        (None, None) => PowerState::Unknown,
-        (Some(h), Some(l)) => {
-            if h || l {
-                PowerState::Running
-            } else {
-                PowerState::Unpowered
-            }
-        }
-        (Some(v), None) | (None, Some(v)) => {
-            if v {
-                PowerState::Running
-            } else {
-                PowerState::Unknown
-            }
-        }
-    }
-}
 
 impl WorldModel {
     pub(super) fn update_bios_sections(&mut self, bios_map: &HashMap<String, ControlValue>) {

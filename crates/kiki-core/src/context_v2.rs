@@ -106,16 +106,16 @@ pub struct ContextSnapshotV2 {
     pub derived: DerivedState,
 }
 
-// --- BIOS map access helpers ---
+// --- BIOS map access helpers (public for use by checkpoint, runtime, etc.) ---
 
-fn bios_bool(bios: &HashMap<String, ControlValue>, key: &str) -> Option<bool> {
+pub fn bios_bool(bios: &HashMap<String, ControlValue>, key: &str) -> Option<bool> {
     match bios.get(key) {
         Some(ControlValue::Bool(b)) => Some(*b),
         _ => None,
     }
 }
 
-fn bios_float(bios: &HashMap<String, ControlValue>, key: &str) -> Option<f32> {
+pub fn bios_float(bios: &HashMap<String, ControlValue>, key: &str) -> Option<f32> {
     match bios.get(key) {
         Some(ControlValue::Float(f)) => Some(*f),
         Some(ControlValue::Integer(n)) => Some(*n as f32),
@@ -124,7 +124,7 @@ fn bios_float(bios: &HashMap<String, ControlValue>, key: &str) -> Option<f32> {
 }
 
 /// Gear-down from BIOS indicator lights (boolean controls).
-fn gear_down_from_bios(bios: &HashMap<String, ControlValue>) -> bool {
+pub fn gear_down_from_bios(bios: &HashMap<String, ControlValue>) -> bool {
     let lever = bios_bool(bios, "PLT_GEAR_LEVER").unwrap_or(false);
     let nose = bios_bool(bios, "PLT_GEAR_NOSE_IND_L").unwrap_or(false);
     let left = bios_bool(bios, "PLT_GEAR_L_IND_L").unwrap_or(false);
@@ -133,13 +133,36 @@ fn gear_down_from_bios(bios: &HashMap<String, ControlValue>) -> bool {
 }
 
 /// Weight-on-wheels from BIOS WoW sensors.
-fn wow_from_bios(bios: &HashMap<String, ControlValue>) -> Option<bool> {
+pub fn wow_from_bios(bios: &HashMap<String, ControlValue>) -> Option<bool> {
     let nose = bios_bool(bios, "EXT_WOW_NOSE");
     let left = bios_bool(bios, "EXT_WOW_LEFT");
     let right = bios_bool(bios, "EXT_WOW_RIGHT");
     match (nose, left, right) {
         (Some(n), Some(l), Some(r)) => Some(n || l || r),
         _ => None,
+    }
+}
+
+/// Derive power state from gun rate indicator LEDs in the BIOS map.
+pub fn derive_power_state(bios: &HashMap<String, ControlValue>) -> PowerState {
+    let gun_high = bios_bool(bios, "PLT_GUN_RATE_HIGH");
+    let gun_low = bios_bool(bios, "PLT_GUN_RATE_LOW");
+    match (gun_high, gun_low) {
+        (None, None) => PowerState::Unknown,
+        (Some(h), Some(l)) => {
+            if h || l {
+                PowerState::Running
+            } else {
+                PowerState::Unpowered
+            }
+        }
+        (Some(v), None) | (None, Some(v)) => {
+            if v {
+                PowerState::Running
+            } else {
+                PowerState::Unknown
+            }
+        }
     }
 }
 
@@ -388,7 +411,12 @@ mod tests {
     fn test_control_value_serde_roundtrip() {
         let values = vec![
             ControlValue::Bool(true),
+            ControlValue::Bool(false),
+            ControlValue::Integer(0),
+            ControlValue::Integer(1),
             ControlValue::Integer(6400),
+            ControlValue::Float(0.0),
+            ControlValue::Float(1.0),
             ControlValue::Float(350.5),
             ControlValue::Str("F-14B".to_string()),
         ];

@@ -85,30 +85,7 @@ pub struct CheckpointResult {
 
 const CHECKPOINT_SEARCH_WINDOW_SECONDS: f64 = 400.0;
 
-fn bios_bool(bios: &HashMap<String, ControlValue>, key: &str) -> Option<bool> {
-    match bios.get(key) {
-        Some(ControlValue::Bool(b)) => Some(*b),
-        _ => None,
-    }
-}
-
-fn wow_from_bios(bios: &HashMap<String, ControlValue>) -> Option<bool> {
-    let nose = bios_bool(bios, "EXT_WOW_NOSE");
-    let left = bios_bool(bios, "EXT_WOW_LEFT");
-    let right = bios_bool(bios, "EXT_WOW_RIGHT");
-    match (nose, left, right) {
-        (Some(n), Some(l), Some(r)) => Some(n || l || r),
-        _ => None,
-    }
-}
-
-fn gear_all_down_from_bios(bios: &HashMap<String, ControlValue>) -> bool {
-    let lever = bios_bool(bios, "PLT_GEAR_LEVER").unwrap_or(false);
-    let nose = bios_bool(bios, "PLT_GEAR_NOSE_IND_L").unwrap_or(false);
-    let left = bios_bool(bios, "PLT_GEAR_L_IND_L").unwrap_or(false);
-    let right = bios_bool(bios, "PLT_GEAR_R_IND_L").unwrap_or(false);
-    lever || (nose && left && right)
-}
+use kiki_core::context_v2::{gear_down_from_bios as gear_all_down_from_bios, wow_from_bios};
 
 fn phase_matches(checkpoint: &FlightCheckpoint, snapshot: &ContextSnapshotV2) -> bool {
     if snapshot.derived.phase == checkpoint.expected_phase {
@@ -223,31 +200,7 @@ fn checkpoint_offset(name: &str) -> f64 {
 }
 
 fn derive_power_state(bios: &HashMap<String, ControlValue>) -> PowerState {
-    let gun_high = match bios.get("PLT_GUN_RATE_HIGH") {
-        Some(ControlValue::Bool(b)) => Some(*b),
-        _ => None,
-    };
-    let gun_low = match bios.get("PLT_GUN_RATE_LOW") {
-        Some(ControlValue::Bool(b)) => Some(*b),
-        _ => None,
-    };
-    match (gun_high, gun_low) {
-        (None, None) => PowerState::Unknown,
-        (Some(h), Some(l)) => {
-            if h || l {
-                PowerState::Running
-            } else {
-                PowerState::Unpowered
-            }
-        }
-        (Some(v), None) | (None, Some(v)) => {
-            if v {
-                PowerState::Running
-            } else {
-                PowerState::Unknown
-            }
-        }
-    }
+    kiki_core::context_v2::derive_power_state(bios)
 }
 
 fn snapshot_from_bios_map(bios_map: HashMap<String, ControlValue>) -> ContextSnapshotV2 {
