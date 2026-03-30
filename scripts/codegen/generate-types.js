@@ -194,15 +194,10 @@ export async function generateTypes(rootDir) {
   let combined = generatedBlocks.join("\n\n");
 
   // Rename map: JSTS-generated name -> desired name
-  const renameMap = [
-    ["SnapshotKinematics", "KinematicsState"],
-    ["SnapshotFlightControls", "FlightControlsState"],
-    ["SnapshotArmament", "ArmamentState"],
-    ["Op", "DcsBiosDeltaOp"],
-  ];
+  const renameMap = [["Op", "DcsBiosDeltaOp"]];
 
   // Types to remove entirely (JSTS artifacts from unreachableDefinitions)
-  const typesToRemove = new Set(["CallabilityEntry1", "GearState1"]);
+  const typesToRemove = new Set(["CallabilityEntry1"]);
 
   for (const [from, to] of renameMap) {
     if (from !== to) {

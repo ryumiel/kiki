@@ -15,14 +15,10 @@ function makeCoreState(version: string): UnifiedState {
       dcsLua: { connected: false, stale: false, epoch: 0 },
       rio: { connected: false, stale: false, epoch: 0 },
     },
-    snapshot: { kinematics: {}, phase: "startup", phase_confidence: 0 },
-    engine: {},
-    fuel: {},
-    controls: {},
-    instrument_panel: null,
-    armament: {},
-    identity: {},
-    power_state: null,
+    snapshot: { phase: "startup", phase_confidence: 0 },
+    bios: {},
+    lua: {},
+    derived: { power_state: "unknown", phase: "unknown", phase_confidence: 0 },
   };
 }
 

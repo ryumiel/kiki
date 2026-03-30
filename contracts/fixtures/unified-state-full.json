@@ -1,13 +1,15 @@
 {
-  "armament": {
-    "cannon_shells": null,
-    "weapon_stations": [
-      {
-        "count": 2,
-        "index": 1,
-        "weapon_name": "AIM-9L"
-      }
-    ]
+  "bios": {
+    "EXT_WOW_LEFT": false,
+    "EXT_WOW_NOSE": false,
+    "EXT_WOW_RIGHT": false,
+    "PLT_AIRSPEED_NEEDLE": 350.0,
+    "PLT_ENGINE_RPM_L": 88.0,
+    "PLT_ENGINE_RPM_R": 87.0,
+    "PLT_FUEL_TOTAL_DISP": 12500,
+    "PLT_MASTER_ARM_SW": true,
+    "PLT_MASTER_CAUTION": true,
+    "PLT_SPDBRK_IND": 0.25
   },
   "comms": {
     "mission": {
@@ -55,111 +57,48 @@
       ]
     }
   },
-  "controls": {
-    "flaps_normalized": null,
-    "gear": null,
-    "hook_down": null,
-    "speedbrake_normalized": 0.25,
-    "weight_on_wheels": false
+  "derived": {
+    "phase": "Enroute",
+    "phase_confidence": 0.949999988079071,
+    "power_state": "running"
   },
-  "engine": {
-    "left": {
-      "afterburner_l": null,
-      "afterburner_r": null,
-      "afterburner_zone": null,
-      "ff_kgs": null,
-      "rpm_pct": 88.0,
-      "tit_c": null
-    },
-    "right": {
-      "afterburner_l": null,
-      "afterburner_r": null,
-      "afterburner_zone": null,
-      "ff_kgs": null,
-      "rpm_pct": 87.0,
-      "tit_c": null
-    }
-  },
-  "fuel": {
-    "external_kg": null,
-    "internal_kg": null,
-    "total_lbs": 12500.0
-  },
-  "identity": {
+  "lua": {
+    "afterburner_l": null,
+    "afterburner_r": null,
     "aircraft_type": "F-14B",
-    "mission_start_s": null,
-    "pilot_name": null
-  },
-  "instrument_panel": {
-    "afcs_pitch": null,
-    "afcs_roll": null,
-    "aircraft": "F-14",
-    "altitude_ft": null,
-    "aoa_fast": null,
-    "aoa_on_speed": null,
-    "aoa_slow": null,
-    "aoa_units": null,
-    "emerg_gen": null,
-    "engine_l": {
-      "egt_c": null,
-      "ff_pph": null,
-      "nozzle_pct": null,
-      "oil_press_psi": null,
-      "rpm_pct": null
-    },
-    "engine_r": {
-      "egt_c": null,
-      "ff_pph": null,
-      "nozzle_pct": null,
-      "oil_press_psi": null,
-      "rpm_pct": null
-    },
-    "flaps_pos": null,
-    "fuel_bingo_lbs": null,
-    "fuel_left_lbs": null,
-    "fuel_right_lbs": null,
-    "fuel_total_lbs": null,
-    "g_load": null,
-    "gen_l": null,
-    "gen_r": null,
-    "gun_rate_high": null,
-    "gun_rate_low": null,
-    "heading_deg": null,
-    "hyd_press_comb_psi": null,
-    "hyd_press_fly_psi": null,
+    "altitude_ft": 15000.0,
+    "aoa_deg": null,
+    "bank_rad": null,
+    "cannon_shells": null,
+    "engine_ff_kgs_l": null,
+    "engine_ff_kgs_r": null,
+    "engine_rpm_pct_l": null,
+    "engine_rpm_pct_r": null,
+    "engine_tit_c_l": null,
+    "engine_tit_c_r": null,
+    "fuel_external_kg": null,
+    "fuel_internal_kg": null,
+    "g_force": null,
+    "heading_rad": null,
     "ias_kts": 350.0,
     "mach_number": null,
-    "master_arm": true,
-    "master_caution": true,
+    "mission_start_s": null,
+    "pilot_name": null,
+    "pitch_rad": null,
     "radar_alt_ft": null,
-    "speedbrake_pos": null,
-    "spoiler_il": null,
-    "spoiler_ir": null,
+    "slip_ball": null,
+    "tas_ms": null,
     "vs_fpm": null,
-    "warn_bingo": null,
-    "warn_fuel_low_l": null,
-    "warn_fuel_low_r": null,
-    "warn_lgen": null,
-    "warn_rgen": null,
-    "wing_sweep_deg": null
+    "weapon_stations": [
+      {
+        "count": 2,
+        "index": 1,
+        "weapon_name": "AIM-9L"
+      }
+    ]
   },
-  "power_state": "running",
   "revision": 42,
   "snapshot": {
-    "kinematics": {
-      "altitude_ft": 15000.0,
-      "aoa_deg": null,
-      "bank_rad": null,
-      "g_force": null,
-      "heading_rad": null,
-      "ias_kts": 350.0,
-      "mach_number": null,
-      "pitch_rad": null,
-      "radar_alt_ft": null,
-      "slip_ball": null,
-      "tas_ms": null,
-      "vs_fpm": null
-    },
     "phase": "enroute",
     "phase_confidence": 0.949999988079071
   },

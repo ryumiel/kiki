@@ -18,15 +18,11 @@ function makeUnifiedState(audio?: AudioHealthSnapshot): UnifiedState {
       dcsLua: { connected: false, stale: false, epoch: 0 },
       rio: { connected: false, stale: false, epoch: 0 },
     },
-    snapshot: { kinematics: {}, phase: "startup", phase_confidence: 0 },
+    snapshot: { phase: "startup", phase_confidence: 0 },
     audio,
-    engine: {},
-    fuel: {},
-    controls: {},
-    instrument_panel: null,
-    armament: {},
-    identity: {},
-    power_state: null,
+    bios: {},
+    lua: {},
+    derived: { power_state: "unknown", phase: "unknown", phase_confidence: 0 },
   };
 }
 

@@ -57,6 +57,3 @@ path = "src/bin/terrain_preset_export.rs"
 name = "kiki-cli"
 path = "src/cli/main.rs"
 
-[[bin]]
-name = "generate-catalog"
-path = "src/bin/generate_catalog/main.rs"

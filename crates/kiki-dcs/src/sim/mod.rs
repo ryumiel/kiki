@@ -5,7 +5,10 @@ use kiki_core::rules::{RuleEngine, RuleOutcome};
 pub fn run_snapshot_harness() -> Vec<String> {
     let mut engine = RuleEngine::new();
     let snapshot = ContextSnapshotV2 {
-        phase: FlightPhase::Approach,
+        derived: kiki_core::context_v2::DerivedState {
+            phase: FlightPhase::Approach,
+            ..Default::default()
+        },
         ..Default::default()
     };
 

@@ -59,7 +59,6 @@ pub struct SourceStatusResponse {
 
 #[derive(Debug, Clone, Serialize)]
 pub struct SnapshotResponse {
-    pub kinematics: serde_json::Value,
     pub phase: String,
     pub phase_confidence: f64,
 }
@@ -87,13 +86,9 @@ pub struct UnifiedStateResponse {
     pub comms: Option<CommsResponseData>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub audio: Option<AudioHealthSnapshot>,
-    pub engine: serde_json::Value,
-    pub fuel: serde_json::Value,
-    pub controls: serde_json::Value,
-    pub instrument_panel: serde_json::Value,
-    pub armament: serde_json::Value,
-    pub identity: serde_json::Value,
-    pub power_state: serde_json::Value,
+    pub bios: serde_json::Value,
+    pub lua: serde_json::Value,
+    pub derived: serde_json::Value,
 }
 
 #[derive(Debug, Deserialize, Default)]
@@ -303,9 +298,8 @@ pub fn build_unified_state_typed(
     };
 
     let snapshot_response = SnapshotResponse {
-        kinematics: serde_json::to_value(&snapshot.kinematics).unwrap_or_default(),
-        phase: phase_label(snapshot.phase).to_string(),
-        phase_confidence: snapshot.phase_confidence as f64,
+        phase: phase_label(snapshot.derived.phase).to_string(),
+        phase_confidence: snapshot.derived.phase_confidence as f64,
     };
 
     let comms = world_model.comms.as_ref().map(comms_response_data);
@@ -317,13 +311,9 @@ pub fn build_unified_state_typed(
         snapshot: snapshot_response,
         comms,
         audio,
-        engine: serde_json::to_value(&snapshot.engine).unwrap_or_default(),
-        fuel: serde_json::to_value(&snapshot.fuel).unwrap_or_default(),
-        controls: serde_json::to_value(&snapshot.controls).unwrap_or_default(),
-        instrument_panel: serde_json::to_value(&snapshot.instrument_panel).unwrap_or_default(),
-        armament: serde_json::to_value(&snapshot.armament).unwrap_or_default(),
-        identity: serde_json::to_value(&snapshot.identity).unwrap_or_default(),
-        power_state: serde_json::to_value(&snapshot.power_state).unwrap_or_default(),
+        bios: serde_json::to_value(&snapshot.bios).unwrap_or_default(),
+        lua: serde_json::to_value(&snapshot.lua).unwrap_or_default(),
+        derived: serde_json::to_value(&snapshot.derived).unwrap_or_default(),
     }
 }
 
@@ -764,32 +754,38 @@ mod tests {
             revision: 42,
             ..WorldModel::default()
         };
-        world_model.snapshot_v2.phase = FlightPhase::Enroute;
-        world_model.snapshot_v2.phase_confidence = 0.95;
-        world_model.snapshot_v2.kinematics.altitude_ft = Some(15_000.0);
-        world_model.snapshot_v2.kinematics.ias_kts = Some(350.0);
-        world_model.snapshot_v2.controls.weight_on_wheels = Some(false);
-        world_model.snapshot_v2.controls.speedbrake_normalized = Some(0.25);
-        world_model.snapshot_v2.fuel.total_lbs = Some(12_500.0);
-        world_model.snapshot_v2.engine.left.rpm_pct = Some(88.0);
-        world_model.snapshot_v2.engine.right.rpm_pct = Some(87.0);
-        world_model.snapshot_v2.identity.aircraft_type = Some("F-14B".to_string());
-        world_model.snapshot_v2.power_state = kiki_core::context_v2::PowerState::Running;
-        world_model.snapshot_v2.armament.weapon_stations =
-            vec![kiki_core::context_v2::WeaponStation {
-                index: 1,
-                count: 2,
-                weapon_name: Some("AIM-9L".to_string()),
-            }];
-        world_model.snapshot_v2.instrument_panel =
-            Some(kiki_core::instrument_panel::InstrumentPanel::F14(
-                kiki_core::instrument_panel::F14InstrumentPanel {
-                    master_arm: Some(kiki_core::indicated::Indicated::new(true)),
-                    master_caution: Some(kiki_core::indicated::Indicated::new(true)),
-                    ias_kts: Some(kiki_core::indicated::Indicated::new(350.0)),
-                    ..Default::default()
-                },
-            ));
+        world_model.snapshot_v2.derived.phase = FlightPhase::Enroute;
+        world_model.snapshot_v2.derived.phase_confidence = 0.95;
+        world_model.snapshot_v2.lua.altitude_ft = Some(15_000.0);
+        world_model.snapshot_v2.lua.ias_kts = Some(350.0);
+        world_model.snapshot_v2.lua.aircraft_type = Some("F-14B".to_string());
+        world_model.snapshot_v2.derived.power_state = kiki_core::context_v2::PowerState::Running;
+        world_model.snapshot_v2.lua.weapon_stations = vec![kiki_core::context_v2::WeaponStation {
+            index: 1,
+            count: 2,
+            weapon_name: Some("AIM-9L".to_string()),
+        }];
+        // Populate representative BIOS values
+        {
+            use kiki_core::context_v2::ControlValue;
+            let bios = &mut world_model.snapshot_v2.bios;
+            bios.insert("EXT_WOW_NOSE".to_string(), ControlValue::Bool(false));
+            bios.insert("EXT_WOW_LEFT".to_string(), ControlValue::Bool(false));
+            bios.insert("EXT_WOW_RIGHT".to_string(), ControlValue::Bool(false));
+            bios.insert("PLT_SPDBRK_IND".to_string(), ControlValue::Float(0.25));
+            bios.insert(
+                "PLT_FUEL_TOTAL_DISP".to_string(),
+                ControlValue::Integer(12500),
+            );
+            bios.insert("PLT_ENGINE_RPM_L".to_string(), ControlValue::Float(88.0));
+            bios.insert("PLT_ENGINE_RPM_R".to_string(), ControlValue::Float(87.0));
+            bios.insert("PLT_MASTER_ARM_SW".to_string(), ControlValue::Bool(true));
+            bios.insert("PLT_MASTER_CAUTION".to_string(), ControlValue::Bool(true));
+            bios.insert(
+                "PLT_AIRSPEED_NEEDLE".to_string(),
+                ControlValue::Float(350.0),
+            );
+        }
         world_model.comms = Some(crate::world_model::CommsState {
             mission: crate::world_model::MissionContext {
                 theatre: Some("Caucasus".to_string()),
@@ -834,14 +830,9 @@ mod tests {
         assert!(value["revision"].is_number());
         assert!(value["status"].is_object());
         assert!(value["snapshot"].is_object());
-        assert!(value["engine"].is_object());
-        assert!(value["fuel"].is_object());
-        assert!(value["controls"].is_object());
-        // instrument_panel is null when no BIOS data has been received
-        assert!(value.get("instrument_panel").is_some());
-        assert!(value["armament"].is_object());
-        assert!(value["identity"].is_object());
-        assert!(!value["power_state"].is_null());
+        assert!(value["bios"].is_object());
+        assert!(value["lua"].is_object());
+        assert!(value["derived"].is_object());
     }
 
     #[test]
@@ -940,8 +931,9 @@ mod tests {
         }
 
         assert!(value.get("audio").is_none());
-        assert!(value["controls"]["weight_on_wheels"].is_boolean());
-        assert!(value["armament"]["weapon_stations"].is_array());
+        assert!(value["bios"].is_object());
+        assert!(value["lua"].is_object());
+        assert!(value["derived"]["power_state"].is_string());
         assert!(value["comms"]["recipients"]["ATC"].is_array());
         assert!(value["comms"]["radios"][0]["frequencyMhz"].is_number());
     }

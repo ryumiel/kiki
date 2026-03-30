@@ -23,13 +23,13 @@ impl RuleEngine {
     pub fn evaluate(&mut self, snapshot: &ContextSnapshotV2) -> Vec<RuleOutcome> {
         let mut outcomes = Vec::new();
 
-        if snapshot.phase == FlightPhase::Approach
+        if snapshot.derived.phase == FlightPhase::Approach
             && self.should_trigger("CHK.LANDING", Duration::from_secs(30))
         {
             outcomes.push(RuleOutcome::ChecklistSuggested("CHK.LANDING".to_string()));
         }
 
-        if snapshot.phase == FlightPhase::Refuel
+        if snapshot.derived.phase == FlightPhase::Refuel
             && self.should_trigger("COACH.REFUEL", Duration::from_secs(15))
         {
             outcomes.push(RuleOutcome::Callout(
@@ -75,8 +75,11 @@ mod tests {
 
     fn make_snapshot(phase: FlightPhase) -> ContextSnapshotV2 {
         ContextSnapshotV2 {
-            phase,
-            phase_confidence: 0.8,
+            derived: super::super::context_v2::DerivedState {
+                phase,
+                phase_confidence: 0.8,
+                ..Default::default()
+            },
             ..Default::default()
         }
     }

@@ -12,19 +12,14 @@ import { createLogger } from "../logging";
 import { reloadIpcToken } from "../transport/token";
 
 export type {
-  ArmamentState,
+  BiosMap,
   CommsRadio,
   DcsBiosDeltaOp,
   DeltaChecksum,
-  EngineData,
-  EngineState,
+  DerivedState,
   EventFrame,
-  FlightControlsState,
   FlightPhaseName,
-  FuelState,
-  GearState,
-  IdentityState,
-  KinematicsState,
+  LuaSnapshot,
   MissionContext,
   NonNullPowerState,
   PlayerInfo,
@@ -93,26 +88,25 @@ export function parseSseEvent(eventText: string): ParsedSseEvent {
 export function buildStateContextPrompt(state: Readonly<UnifiedState>): string {
   const parts: string[] = [];
 
-  const { phase, phase_confidence, kinematics } = state.snapshot;
+  const phase = state.derived?.phase ?? state.snapshot.phase;
+  const phaseConfidence =
+    state.derived?.phase_confidence ?? state.snapshot.phase_confidence;
   if (phase !== "unknown") {
     parts.push(
-      `Flight phase: ${phase} (confidence: ${(phase_confidence * 100).toFixed(0)}%)`,
+      `Flight phase: ${phase} (confidence: ${(phaseConfidence * 100).toFixed(0)}%)`,
     );
   }
 
-  const alt = kinematics.altitude_ft;
-  const ip = state.instrument_panel;
-  const panelIas =
-    ip && "aircraft" in ip && ip.aircraft === "F-14"
-      ? (ip.ias_kts ?? undefined)
-      : undefined;
-  const speed = kinematics.ias_kts ?? panelIas;
-  const heading = kinematics.heading_rad;
-  if (alt !== undefined || speed !== undefined || heading !== undefined) {
+  const alt = state.lua?.altitude_ft;
+  const biosIas = state.bios?.PLT_AIRSPEED_NEEDLE;
+  const speed =
+    state.lua?.ias_kts ?? (typeof biosIas === "number" ? biosIas : undefined);
+  const heading = state.lua?.heading_rad;
+  if (alt != null || speed != null || heading != null) {
     const kinParts: string[] = [];
-    if (alt !== undefined) kinParts.push(`alt ${alt}ft`);
-    if (speed !== undefined) kinParts.push(`${speed}kts`);
-    if (heading !== undefined) kinParts.push(`hdg ${heading}°`);
+    if (alt != null) kinParts.push(`alt ${alt}ft`);
+    if (speed != null) kinParts.push(`${speed}kts`);
+    if (heading != null) kinParts.push(`hdg ${heading}°`);
     parts.push(`Aircraft state: ${kinParts.join(", ")}`);
   }
 
@@ -136,44 +130,47 @@ export function buildStateContextPrompt(state: Readonly<UnifiedState>): string {
     }
   }
 
-  if (state.identity?.aircraft_type) {
-    parts.push(`Aircraft type: ${state.identity.aircraft_type}`);
+  if (state.lua?.aircraft_type) {
+    parts.push(`Aircraft type: ${state.lua.aircraft_type}`);
   }
 
-  if (state.power_state && state.power_state !== "unknown") {
+  const powerState = state.derived?.power_state;
+  if (powerState && powerState !== "unknown") {
     parts.push(
-      state.power_state === "unpowered"
+      powerState === "unpowered"
         ? "Power state: COLD & DARK (aircraft unpowered)"
         : "Power state: running",
     );
   }
 
-  if (state.engine) {
+  const lua = state.lua;
+  if (lua) {
     const engParts: string[] = [];
-    if (state.engine.left?.rpm_pct != null) {
-      engParts.push(`L-RPM ${state.engine.left.rpm_pct.toFixed(0)}%`);
+    if (lua.engine_rpm_pct_l != null) {
+      engParts.push(`L-RPM ${lua.engine_rpm_pct_l.toFixed(0)}%`);
     }
-    if (state.engine.right?.rpm_pct != null) {
-      engParts.push(`R-RPM ${state.engine.right.rpm_pct.toFixed(0)}%`);
+    if (lua.engine_rpm_pct_r != null) {
+      engParts.push(`R-RPM ${lua.engine_rpm_pct_r.toFixed(0)}%`);
     }
-    if (state.engine.left?.tit_c != null) {
-      engParts.push(`L-TIT ${state.engine.left.tit_c.toFixed(0)}°C`);
+    if (lua.engine_tit_c_l != null) {
+      engParts.push(`L-TIT ${lua.engine_tit_c_l.toFixed(0)}°C`);
     }
-    if (state.engine.right?.tit_c != null) {
-      engParts.push(`R-TIT ${state.engine.right.tit_c.toFixed(0)}°C`);
+    if (lua.engine_tit_c_r != null) {
+      engParts.push(`R-TIT ${lua.engine_tit_c_r.toFixed(0)}°C`);
     }
     if (engParts.length > 0) {
       parts.push(`Engines: ${engParts.join(", ")}`);
     }
   }
 
-  if (state.fuel) {
+  {
     const fuelParts: string[] = [];
-    if (state.fuel.total_lbs != null) {
-      fuelParts.push(`${state.fuel.total_lbs.toFixed(0)} lbs`);
+    const biosFuel = state.bios?.PLT_FUEL_TOTAL_DISP;
+    if (typeof biosFuel === "number") {
+      fuelParts.push(`${biosFuel.toFixed(0)} lbs`);
     }
-    const ip = state.instrument_panel;
-    if (ip && "aircraft" in ip && ip.aircraft === "F-14" && ip.warn_bingo) {
+    const warnBingo = state.bios?.PLT_WARN_BINGO;
+    if (warnBingo === true) {
       fuelParts.push("BINGO");
     }
     if (fuelParts.length > 0) {
@@ -245,7 +242,13 @@ export class CoreStateClient {
         rio: source(),
       },
       snapshot: {
-        kinematics: {},
+        phase: "unknown",
+        phase_confidence: 0,
+      },
+      bios: {},
+      lua: {},
+      derived: {
+        power_state: "unknown",
         phase: "unknown",
         phase_confidence: 0,
       },
@@ -420,17 +423,11 @@ export class CoreStateClient {
   private handleTelemetry(frame: TelemetryFrame): void {
     const p = frame.payload;
 
-    this.state.snapshot.kinematics = p.kinematics;
-    this.state.controls = p.controls;
-    this.state.armament = p.armament;
-    this.state.instrument_panel = p.instrument_panel;
+    this.state.bios = p.bios;
+    this.state.lua = p.lua;
+    this.state.derived = p.derived;
     this.state.snapshot.phase = p.phase.name;
-    // Use phase.confidence over the redundant top-level phase_confidence
     this.state.snapshot.phase_confidence = p.phase.confidence;
-    this.state.engine = p.engine;
-    this.state.fuel = p.fuel;
-    this.state.identity = p.identity;
-    this.state.power_state = p.power_state;
 
     this.state.revision++;
     this.notifyStateChange();

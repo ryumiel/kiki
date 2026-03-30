@@ -1,65 +1,25 @@
+use std::collections::HashMap;
 use std::time::Instant;
 
 use serde::{Deserialize, Serialize};
 
 #[allow(deprecated)]
 use crate::context::{AircraftConfig, ContextSnapshot, FlightPhase, Kinematics};
-use crate::instrument_panel::InstrumentPanel;
 
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Default)]
-pub struct GearState {
-    pub lever_down: bool,
-    pub nose_down: bool,
-    pub left_down: bool,
-    pub right_down: bool,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
-pub struct SnapshotKinematics {
-    pub ias_kts: Option<f32>,
-    pub altitude_ft: Option<f32>,
-    pub vs_fpm: Option<f32>,
-    pub aoa_deg: Option<f32>,
-    pub mach_number: Option<f32>,
-    pub tas_ms: Option<f32>,
-    pub g_force: Option<f32>,
-    pub heading_rad: Option<f32>,
-    pub pitch_rad: Option<f32>,
-    pub bank_rad: Option<f32>,
-    pub slip_ball: Option<f32>,
-    pub radar_alt_ft: Option<f32>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
-pub struct EngineData {
-    pub rpm_pct: Option<f32>,
-    pub tit_c: Option<f32>,
-    pub ff_kgs: Option<f32>,
-    pub afterburner_zone: Option<u16>,
-    pub afterburner_l: Option<bool>,
-    pub afterburner_r: Option<bool>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
-pub struct SnapshotEngine {
-    pub left: EngineData,
-    pub right: EngineData,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
-pub struct SnapshotFuel {
-    pub total_lbs: Option<f32>,
-    pub internal_kg: Option<f32>,
-    pub external_kg: Option<f32>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
-pub struct SnapshotFlightControls {
-    pub gear: Option<GearState>,
-    pub flaps_normalized: Option<f32>,
-    pub hook_down: Option<bool>,
-    pub speedbrake_normalized: Option<f32>,
-    pub weight_on_wheels: Option<bool>,
+/// Extracted value from a DCS-BIOS control.
+///
+/// Variant is determined by the control's output definition:
+/// - `max_value == 1` → `Bool`
+/// - Has gauge LUT entry → denormalized `Float` (real-world units)
+/// - Integer with no LUT → `Integer` (raw u16)
+/// - String output → `Str`
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum ControlValue {
+    Bool(bool),
+    Integer(u16),
+    Float(f32),
+    Str(String),
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
@@ -69,20 +29,7 @@ pub struct WeaponStation {
     pub weapon_name: Option<String>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
-pub struct SnapshotArmament {
-    pub weapon_stations: Vec<WeaponStation>,
-    pub cannon_shells: Option<u16>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
-pub struct SnapshotIdentity {
-    pub aircraft_type: Option<String>,
-    pub pilot_name: Option<String>,
-    pub mission_start_s: Option<f64>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Default)]
 #[serde(rename_all = "snake_case")]
 pub enum PowerState {
     #[default]
@@ -91,36 +38,56 @@ pub enum PowerState {
     Running,
 }
 
+/// Snapshot of values from the DCS Lua Export API.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
-pub struct SectionMeta {
-    pub source: Option<String>,
+pub struct LuaSnapshot {
+    // Attitude/position (only Lua provides these)
+    pub pitch_rad: Option<f32>,
+    pub bank_rad: Option<f32>,
+    pub heading_rad: Option<f32>,
+
+    // Engine actuals (truth values, not gauge indications)
+    pub engine_rpm_pct_l: Option<f32>,
+    pub engine_rpm_pct_r: Option<f32>,
+    pub engine_tit_c_l: Option<f32>,
+    pub engine_tit_c_r: Option<f32>,
+    pub engine_ff_kgs_l: Option<f32>,
+    pub engine_ff_kgs_r: Option<f32>,
+    pub afterburner_l: Option<bool>,
+    pub afterburner_r: Option<bool>,
+
+    // Kinematics (truth values)
+    pub ias_kts: Option<f32>,
+    pub altitude_ft: Option<f32>,
+    pub vs_fpm: Option<f32>,
+    pub mach_number: Option<f32>,
+    pub tas_ms: Option<f32>,
+    pub g_force: Option<f32>,
+    pub radar_alt_ft: Option<f32>,
+    pub slip_ball: Option<f32>,
+    pub aoa_deg: Option<f32>,
+
+    // Fuel
+    pub fuel_internal_kg: Option<f32>,
+    pub fuel_external_kg: Option<f32>,
+
+    // Identity
+    pub aircraft_type: Option<String>,
+    pub pilot_name: Option<String>,
+    pub mission_start_s: Option<f64>,
+
+    // Armament
+    pub weapon_stations: Vec<WeaponStation>,
+    pub cannon_shells: Option<u16>,
+
+    // Provenance
     #[serde(skip)]
     pub updated_at: Option<Instant>,
 }
 
+/// Computed state derived from BIOS + Lua after merge.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
-pub struct ContextSnapshotV2 {
-    pub kinematics: SnapshotKinematics,
-    #[serde(skip_serializing, default)]
-    pub kinematics_meta: SectionMeta,
-    pub engine: SnapshotEngine,
-    #[serde(skip_serializing, default)]
-    pub engine_meta: SectionMeta,
-    pub fuel: SnapshotFuel,
-    #[serde(skip_serializing, default)]
-    pub fuel_meta: SectionMeta,
-    pub controls: SnapshotFlightControls,
-    #[serde(skip_serializing, default)]
-    pub controls_meta: SectionMeta,
-    pub instrument_panel: Option<InstrumentPanel>,
-    #[serde(skip_serializing, default)]
-    pub instrument_panel_meta: SectionMeta,
-    pub armament: SnapshotArmament,
-    #[serde(skip_serializing, default)]
-    pub armament_meta: SectionMeta,
-    pub identity: SnapshotIdentity,
-    #[serde(skip_serializing, default)]
-    pub identity_meta: SectionMeta,
+pub struct DerivedState {
     pub power_state: PowerState,
     #[serde(default)]
     pub phase: FlightPhase,
@@ -128,51 +95,110 @@ pub struct ContextSnapshotV2 {
     pub phase_confidence: f32,
 }
 
+/// V2 context snapshot: flat BIOS map + Lua snapshot + derived state.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
+pub struct ContextSnapshotV2 {
+    /// Flat map of all DCS-BIOS values, denormalized via gauge LUT.
+    pub bios: HashMap<String, ControlValue>,
+    /// Values from DCS Lua Export API.
+    pub lua: LuaSnapshot,
+    /// Computed state derived after merging BIOS + Lua.
+    pub derived: DerivedState,
+}
+
+// --- BIOS map access helpers ---
+
+fn bios_bool(bios: &HashMap<String, ControlValue>, key: &str) -> Option<bool> {
+    match bios.get(key) {
+        Some(ControlValue::Bool(b)) => Some(*b),
+        _ => None,
+    }
+}
+
+fn bios_float(bios: &HashMap<String, ControlValue>, key: &str) -> Option<f32> {
+    match bios.get(key) {
+        Some(ControlValue::Float(f)) => Some(*f),
+        Some(ControlValue::Integer(n)) => Some(*n as f32),
+        _ => None,
+    }
+}
+
+/// Gear-down from BIOS indicator lights (boolean controls).
+fn gear_down_from_bios(bios: &HashMap<String, ControlValue>) -> bool {
+    let lever = bios_bool(bios, "PLT_GEAR_LEVER").unwrap_or(false);
+    let nose = bios_bool(bios, "PLT_GEAR_NOSE_IND_L").unwrap_or(false);
+    let left = bios_bool(bios, "PLT_GEAR_L_IND_L").unwrap_or(false);
+    let right = bios_bool(bios, "PLT_GEAR_R_IND_L").unwrap_or(false);
+    lever || (nose && left && right)
+}
+
+/// Weight-on-wheels from BIOS WoW sensors.
+fn wow_from_bios(bios: &HashMap<String, ControlValue>) -> Option<bool> {
+    let nose = bios_bool(bios, "EXT_WOW_NOSE");
+    let left = bios_bool(bios, "EXT_WOW_LEFT");
+    let right = bios_bool(bios, "EXT_WOW_RIGHT");
+    match (nose, left, right) {
+        (Some(n), Some(l), Some(r)) => Some(n || l || r),
+        _ => None,
+    }
+}
+
+/// Extract altitude from BIOS drum dials (PLT_ALT_METER_10000/1000/100).
+/// Falls back to None if drums are not in the bios map.
+fn altitude_from_bios_drums(bios: &HashMap<String, ControlValue>) -> Option<f32> {
+    let ten_k = drum_digit(bios, "PLT_ALT_METER_10000")?;
+    let one_k = drum_digit(bios, "PLT_ALT_METER_1000")?;
+    let hund = drum_digit(bios, "PLT_ALT_METER_100")?;
+    Some(ten_k * 10000.0 + one_k * 1000.0 + hund * 100.0)
+}
+
+/// Read a single drum digit from a raw u16 BIOS value.
+/// DCS-BIOS drum dials use the full u16 range (max_value = 65535).
+fn drum_digit(bios: &HashMap<String, ControlValue>, key: &str) -> Option<f32> {
+    match bios.get(key) {
+        Some(ControlValue::Integer(raw)) => {
+            let normalized = *raw as f32 / 65535.0 * 10.0;
+            Some(normalized.round() % 10.0)
+        }
+        _ => None,
+    }
+}
+
+// --- Phase computation ---
+
 fn calculate_confidence_v2(snapshot: &ContextSnapshotV2) -> f32 {
     let mut confidence: f32 = 0.5;
-
-    if snapshot.power_state != PowerState::Unknown {
+    if snapshot.derived.power_state != PowerState::Unknown {
         confidence += 0.2;
     }
-
-    if snapshot.controls.gear.is_some() {
+    if snapshot.bios.contains_key("PLT_GEAR_LEVER") {
         confidence += 0.15;
     }
-
-    if snapshot.kinematics.ias_kts.is_some() {
+    if snapshot.lua.ias_kts.is_some() {
         confidence += 0.15;
     }
-
     confidence.min(1.0)
 }
 
 pub fn update_phase_v2(snapshot: &ContextSnapshotV2) -> (FlightPhase, f32) {
-    if snapshot.power_state == PowerState::Unpowered {
+    if snapshot.derived.power_state == PowerState::Unpowered {
         return (FlightPhase::Startup, 1.0);
     }
 
-    if snapshot.power_state == PowerState::Unknown {
+    if snapshot.derived.power_state == PowerState::Unknown {
         let phase = calculate_phase_heuristic(snapshot);
         return (phase, 0.3);
     }
 
-    let gear_down = snapshot
-        .controls
-        .gear
-        .map(|gear| gear.lever_down || (gear.nose_down && gear.left_down && gear.right_down))
-        .unwrap_or(false);
-
-    if snapshot
-        .kinematics
+    let gear_down = gear_down_from_bios(&snapshot.bios);
+    let radar_alt = snapshot
+        .lua
         .radar_alt_ft
-        .map(|radar_alt| radar_alt < 1500.0)
-        .unwrap_or(false)
+        .or_else(|| bios_float(&snapshot.bios, "PLT_RADARALTI_NEEDLE"));
+
+    if radar_alt.map(|r| r < 1500.0).unwrap_or(false)
         && gear_down
-        && snapshot
-            .kinematics
-            .ias_kts
-            .map(|ias| ias < 200.0)
-            .unwrap_or(false)
+        && snapshot.lua.ias_kts.map(|i| i < 200.0).unwrap_or(false)
     {
         let confidence = calculate_confidence_v2(snapshot);
         return (FlightPhase::Approach, confidence);
@@ -185,45 +211,50 @@ pub fn update_phase_v2(snapshot: &ContextSnapshotV2) -> (FlightPhase, f32) {
 
 #[allow(deprecated)]
 fn calculate_phase_heuristic(snapshot: &ContextSnapshotV2) -> FlightPhase {
-    let flaps_position = snapshot.controls.flaps_normalized.map(|flaps| {
-        if flaps < 0.1 {
-            "UP".to_string()
-        } else if flaps < 0.5 {
-            "HALF".to_string()
-        } else {
-            "FULL".to_string()
-        }
-    });
+    let ias = snapshot.lua.ias_kts;
+    let radar_alt_ft = snapshot
+        .lua
+        .radar_alt_ft
+        .or_else(|| bios_float(&snapshot.bios, "PLT_RADARALTI_NEEDLE"));
 
-    let ias = snapshot.kinematics.ias_kts;
-    let radar_alt_ft = snapshot.kinematics.radar_alt_ft;
-    let weight_on_wheels = match (ias, radar_alt_ft) {
+    let weight_on_wheels = wow_from_bios(&snapshot.bios).or(match (ias, radar_alt_ft) {
         (Some(ias), _) if ias < 5.0 => Some(true),
         (Some(ias), _) if ias >= 40.0 => Some(false),
         (_, Some(radar_alt)) if radar_alt > 50.0 => Some(false),
         _ => None,
+    });
+
+    let gear_down = gear_down_from_bios(&snapshot.bios);
+    let hook_down = bios_bool(&snapshot.bios, "PLT_HOOK_LEVER");
+
+    let flaps_position = match snapshot.bios.get("PLT_FLAPS_IND") {
+        Some(ControlValue::Integer(v)) if *v == 0 => Some("UP".to_string()),
+        Some(ControlValue::Integer(_)) => Some("FULL".to_string()),
+        Some(ControlValue::Float(v)) if *v < 0.1 => Some("UP".to_string()),
+        Some(ControlValue::Float(_)) => Some("FULL".to_string()),
+        _ => None,
     };
+
+    let altitude_ft = snapshot
+        .lua
+        .altitude_ft
+        .or_else(|| altitude_from_bios_drums(&snapshot.bios));
 
     let mut fallback = ContextSnapshot {
         timestamp: None,
         kinematics: Kinematics {
             indicated_airspeed_kt: ias,
-            altitude_ft: snapshot
-                .kinematics
-                .altitude_ft
-                .or(snapshot.kinematics.radar_alt_ft),
-            vertical_speed_fpm: snapshot.kinematics.vs_fpm,
-            aoa_units: snapshot.kinematics.aoa_deg,
-            mach_number: snapshot.kinematics.mach_number,
+            altitude_ft: altitude_ft.or(radar_alt_ft),
+            vertical_speed_fpm: snapshot.lua.vs_fpm,
+            aoa_units: snapshot.lua.aoa_deg,
+            mach_number: snapshot.lua.mach_number,
             radar_alt_ft,
         },
         config: AircraftConfig {
             weight_on_wheels,
-            gear_down: snapshot.controls.gear.map(|gear| {
-                gear.lever_down || (gear.nose_down && gear.left_down && gear.right_down)
-            }),
+            gear_down: Some(gear_down),
             flaps_position,
-            hook_down: snapshot.controls.hook_down,
+            hook_down,
             dlc_armed: None,
         },
         radio: None,
@@ -243,80 +274,47 @@ mod tests {
     #[test]
     fn test_v2_default_is_safe() {
         let snapshot = ContextSnapshotV2::default();
-
-        assert_eq!(snapshot.power_state, PowerState::Unknown);
-        assert_eq!(snapshot.kinematics.ias_kts, None);
-        assert_eq!(snapshot.engine.left.rpm_pct, None);
-        assert_eq!(snapshot.engine.left.afterburner_l, None);
-        assert_eq!(snapshot.engine.right.afterburner_r, None);
-        assert_eq!(snapshot.fuel.total_lbs, None);
-        assert_eq!(snapshot.controls.gear, None);
-        assert!(snapshot.instrument_panel.is_none());
-        assert!(snapshot.armament.weapon_stations.is_empty());
-        assert_eq!(snapshot.armament.cannon_shells, None);
-        assert_eq!(snapshot.identity.aircraft_type, None);
-        assert_eq!(snapshot.kinematics_meta.source, None);
-        assert_eq!(snapshot.engine_meta.source, None);
-        assert_eq!(snapshot.fuel_meta.source, None);
-        assert_eq!(snapshot.controls_meta.source, None);
-        assert_eq!(snapshot.instrument_panel_meta.source, None);
-        assert_eq!(snapshot.armament_meta.source, None);
-        assert_eq!(snapshot.identity_meta.source, None);
+        assert!(snapshot.bios.is_empty());
+        assert_eq!(snapshot.derived.power_state, PowerState::Unknown);
+        assert_eq!(snapshot.derived.phase, FlightPhase::Startup);
+        assert_eq!(snapshot.derived.phase_confidence, 0.0);
+        assert_eq!(snapshot.lua.ias_kts, None);
+        assert_eq!(snapshot.lua.altitude_ft, None);
+        assert!(snapshot.lua.weapon_stations.is_empty());
     }
 
     #[test]
     fn test_v2_serde_roundtrip() {
+        let mut bios = HashMap::new();
+        bios.insert(
+            "PLT_AIRSPEED_NEEDLE".to_string(),
+            ControlValue::Float(350.0),
+        );
+        bios.insert("PLT_GEAR_LEVER".to_string(), ControlValue::Bool(true));
+        bios.insert(
+            "PLT_FUEL_TOTAL_DISP".to_string(),
+            ControlValue::Integer(6400),
+        );
+
         let snapshot = ContextSnapshotV2 {
-            kinematics: SnapshotKinematics {
+            bios,
+            lua: LuaSnapshot {
                 ias_kts: Some(300.0),
                 altitude_ft: Some(15000.0),
-                ..Default::default()
-            },
-            engine: SnapshotEngine {
-                left: EngineData {
-                    rpm_pct: Some(92.0),
-                    afterburner_l: Some(true),
-                    ..Default::default()
-                },
-                right: EngineData {
-                    rpm_pct: Some(91.0),
-                    afterburner_r: Some(false),
-                    ..Default::default()
-                },
-            },
-            fuel: SnapshotFuel {
-                total_lbs: Some(6400.0),
-                ..Default::default()
-            },
-            controls: SnapshotFlightControls {
-                hook_down: Some(false),
-                ..Default::default()
-            },
-            armament: SnapshotArmament {
-                weapon_stations: vec![],
-                ..Default::default()
-            },
-            identity: SnapshotIdentity {
                 aircraft_type: Some("F-14B".to_string()),
                 ..Default::default()
             },
-            power_state: PowerState::Running,
-            ..Default::default()
+            derived: DerivedState {
+                power_state: PowerState::Running,
+                phase: FlightPhase::Enroute,
+                phase_confidence: 0.85,
+            },
         };
 
         let json = serde_json::to_value(&snapshot).unwrap();
-        assert!(json.get("kinematics").is_some());
-        assert!(json.get("engine").is_some());
-        assert!(json.get("fuel").is_some());
-        assert!(json.get("controls").is_some());
-        assert!(json.get("armament").is_some());
-        assert!(json.get("identity").is_some());
-
-        // Verify _meta fields are not serialized (skip_serializing)
-        let obj = json.as_object().unwrap();
-        for key in obj.keys() {
-            assert!(!key.ends_with("_meta"), "Found _meta key in JSON: {}", key);
-        }
+        assert!(json.get("bios").is_some());
+        assert!(json.get("lua").is_some());
+        assert!(json.get("derived").is_some());
 
         let roundtrip: ContextSnapshotV2 = serde_json::from_value(json).unwrap();
         assert_eq!(roundtrip, snapshot);
@@ -324,16 +322,13 @@ mod tests {
 
     #[test]
     fn test_phase_v2_cold_dark_is_startup() {
-        let mut snapshot = ContextSnapshotV2 {
-            power_state: PowerState::Unpowered,
+        let snapshot = ContextSnapshotV2 {
+            derived: DerivedState {
+                power_state: PowerState::Unpowered,
+                ..Default::default()
+            },
             ..Default::default()
         };
-        snapshot.controls.gear = Some(GearState {
-            lever_down: true,
-            nose_down: true,
-            left_down: true,
-            right_down: true,
-        });
 
         let (phase, confidence) = update_phase_v2(&snapshot);
         assert_eq!(phase, FlightPhase::Startup);
@@ -342,18 +337,21 @@ mod tests {
 
     #[test]
     fn test_phase_v2_approach_with_radar_alt() {
-        let mut snapshot = ContextSnapshotV2 {
-            power_state: PowerState::Running,
-            ..Default::default()
+        let mut bios = HashMap::new();
+        bios.insert("PLT_GEAR_LEVER".to_string(), ControlValue::Bool(true));
+
+        let snapshot = ContextSnapshotV2 {
+            bios,
+            lua: LuaSnapshot {
+                radar_alt_ft: Some(800.0),
+                ias_kts: Some(150.0),
+                ..Default::default()
+            },
+            derived: DerivedState {
+                power_state: PowerState::Running,
+                ..Default::default()
+            },
         };
-        snapshot.kinematics.radar_alt_ft = Some(800.0);
-        snapshot.kinematics.ias_kts = Some(150.0);
-        snapshot.controls.gear = Some(GearState {
-            lever_down: true,
-            nose_down: true,
-            left_down: true,
-            right_down: true,
-        });
 
         let (phase, confidence) = update_phase_v2(&snapshot);
         assert_eq!(phase, FlightPhase::Approach);
@@ -361,80 +359,104 @@ mod tests {
     }
 
     #[test]
-    fn test_v2_section_meta_tracks_provenance() {
-        let meta = SectionMeta {
-            source: Some("dcs_bios".to_string()),
-            ..Default::default()
-        };
-
-        let json = serde_json::to_value(&meta).unwrap();
-        assert_eq!(json["source"], "dcs_bios");
+    fn test_v2_derived_defaults() {
+        let derived = DerivedState::default();
+        assert_eq!(derived.power_state, PowerState::Unknown);
+        assert_eq!(derived.phase, FlightPhase::Startup);
+        assert_eq!(derived.phase_confidence, 0.0);
     }
 
     #[test]
-    fn test_v2_phase_fields_exist() {
-        let snapshot = ContextSnapshotV2::default();
-        // Test that phase field exists and defaults to Startup
-        assert_eq!(snapshot.phase, FlightPhase::Startup);
-        // Test that phase_confidence field exists and defaults to 0.0
-        assert_eq!(snapshot.phase_confidence, 0.0);
-    }
-
-    #[test]
-    fn test_v2_serde_includes_phase() {
+    fn test_v2_serde_includes_derived() {
         let snapshot = ContextSnapshotV2 {
-            phase: FlightPhase::Approach,
-            phase_confidence: 0.75,
+            derived: DerivedState {
+                phase: FlightPhase::Approach,
+                phase_confidence: 0.75,
+                power_state: PowerState::Running,
+            },
             ..Default::default()
         };
 
         let json = serde_json::to_value(&snapshot).unwrap();
-        assert!(json.get("phase").is_some());
-        assert!(json.get("phase_confidence").is_some());
-        assert_eq!(json["phase"], "Approach");
-        assert_eq!(json["phase_confidence"], 0.75);
+        let derived = json.get("derived").unwrap();
+        assert!(derived.get("phase").is_some());
+        assert!(derived.get("phase_confidence").is_some());
+        assert!(derived.get("power_state").is_some());
     }
 
     #[test]
-    fn test_update_phase_v2_returns_confidence() {
-        let mut snapshot = ContextSnapshotV2 {
-            power_state: PowerState::Running,
-            ..Default::default()
-        };
-        snapshot.kinematics.ias_kts = Some(150.0);
-        snapshot.kinematics.radar_alt_ft = Some(800.0);
-        snapshot.controls.gear = Some(GearState {
-            lever_down: true,
-            nose_down: true,
-            left_down: true,
-            right_down: true,
-        });
-
-        let (phase, confidence) = update_phase_v2(&snapshot);
-        assert_eq!(phase, FlightPhase::Approach);
-        // Confidence should be between 0.0 and 1.0
-        assert!((0.0..=1.0).contains(&confidence));
+    fn test_control_value_serde_roundtrip() {
+        let values = vec![
+            ControlValue::Bool(true),
+            ControlValue::Integer(6400),
+            ControlValue::Float(350.5),
+            ControlValue::Str("F-14B".to_string()),
+        ];
+        for v in &values {
+            let json = serde_json::to_value(v).unwrap();
+            let roundtrip: ControlValue = serde_json::from_value(json).unwrap();
+            assert_eq!(&roundtrip, v, "round-trip failed for {v:?}");
+        }
     }
 
     #[test]
     fn test_weapon_station_serde_roundtrip() {
-        let weapon_station = WeaponStation {
+        let ws = WeaponStation {
             index: 1,
             count: 2,
             weapon_name: Some("AIM-54C".to_string()),
         };
-
-        let json = serde_json::to_value(&weapon_station).unwrap();
+        let json = serde_json::to_value(&ws).unwrap();
         let roundtrip: WeaponStation = serde_json::from_value(json).unwrap();
-        assert_eq!(roundtrip, weapon_station);
+        assert_eq!(roundtrip, ws);
     }
 
     #[test]
-    fn test_armament_no_master_arm_duplicate() {
-        let armament = SnapshotArmament::default();
-        // Verify that SnapshotArmament does not have a master_arm field
-        // (master_arm lives in the instrument panel)
-        assert_eq!(armament.cannon_shells, None);
-        assert!(armament.weapon_stations.is_empty());
+    fn test_update_phase_v2_returns_confidence() {
+        let mut bios = HashMap::new();
+        bios.insert("PLT_GEAR_LEVER".to_string(), ControlValue::Bool(true));
+
+        let snapshot = ContextSnapshotV2 {
+            bios,
+            lua: LuaSnapshot {
+                ias_kts: Some(150.0),
+                radar_alt_ft: Some(800.0),
+                ..Default::default()
+            },
+            derived: DerivedState {
+                power_state: PowerState::Running,
+                ..Default::default()
+            },
+        };
+
+        let (phase, confidence) = update_phase_v2(&snapshot);
+        assert_eq!(phase, FlightPhase::Approach);
+        assert!((0.0..=1.0).contains(&confidence));
+    }
+
+    #[test]
+    fn test_gear_down_from_indicator_lights() {
+        let mut bios = HashMap::new();
+        bios.insert("PLT_GEAR_LEVER".to_string(), ControlValue::Bool(false));
+        bios.insert("PLT_GEAR_NOSE_IND_L".to_string(), ControlValue::Bool(true));
+        bios.insert("PLT_GEAR_L_IND_L".to_string(), ControlValue::Bool(true));
+        bios.insert("PLT_GEAR_R_IND_L".to_string(), ControlValue::Bool(true));
+        assert!(gear_down_from_bios(&bios));
+
+        // One light off → not down
+        bios.insert("PLT_GEAR_R_IND_L".to_string(), ControlValue::Bool(false));
+        assert!(!gear_down_from_bios(&bios));
+    }
+
+    #[test]
+    fn test_wow_from_bios() {
+        let mut bios = HashMap::new();
+        bios.insert("EXT_WOW_NOSE".to_string(), ControlValue::Bool(false));
+        bios.insert("EXT_WOW_LEFT".to_string(), ControlValue::Bool(false));
+        bios.insert("EXT_WOW_RIGHT".to_string(), ControlValue::Bool(false));
+        assert_eq!(wow_from_bios(&bios), Some(false));
+
+        bios.insert("EXT_WOW_LEFT".to_string(), ControlValue::Bool(true));
+        assert_eq!(wow_from_bios(&bios), Some(true));
     }
 }

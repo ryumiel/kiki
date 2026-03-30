@@ -25,14 +25,14 @@ impl ChecklistEngine {
 
         if let Some(definition) = crate::checklists::find_definition(checklist_id) {
             self.runtime.start(definition);
-            if snapshot.phase_confidence < 0.4 {
+            if snapshot.derived.phase_confidence < 0.4 {
                 self.runtime.abort();
             }
         }
     }
 
     pub fn advance_if_confident(&mut self, snapshot: &ContextSnapshotV2) {
-        if snapshot.phase_confidence < 0.6 {
+        if snapshot.derived.phase_confidence < 0.6 {
             return;
         }
 

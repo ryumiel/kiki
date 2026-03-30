@@ -126,12 +126,12 @@ impl CoreRuntime {
         overlay_tx: broadcast::Sender<OverlayPayload>,
         session_dir: Option<std::path::PathBuf>,
     ) -> Self {
-        let ingest = IngestCoordinator::new();
-        let telemetry = ingest.current_telemetry();
-        let mut snapshot = ingest.ingest_snapshot_v2(&telemetry);
-        let (phase, confidence) = update_phase_v2(&snapshot);
-        snapshot.phase = phase;
-        snapshot.phase_confidence = confidence;
+        let dcs_bios_dir = std::path::Path::new("third_party/dcs-bios/Scripts/DCS-BIOS/doc/json");
+        let ingest = IngestCoordinator::for_aircraft("F-14B", dcs_bios_dir).unwrap_or_else(|e| {
+            warn!("Failed to load DCS-BIOS controls: {e}, using empty controls");
+            IngestCoordinator::new(std::collections::HashMap::new())
+        });
+        let snapshot = ContextSnapshotV2::default();
 
         let overlay = Overlay::with_sender(overlay_tx);
 
@@ -193,11 +193,40 @@ impl CoreRuntime {
 
     pub fn process_telemetry(&mut self, data: &[u8]) {
         self.ingest.process_dcs_bios_packet(data);
-        let telemetry = self.ingest.current_telemetry();
-        self.snapshot = self.ingest.ingest_snapshot_v2(&telemetry);
+        let bios_map = self.ingest.extract_bios_map();
+        self.snapshot.bios = bios_map;
+
+        // Derive power state from gun rate indicator LEDs
+        let gun_high = match self.snapshot.bios.get("PLT_GUN_RATE_HIGH") {
+            Some(kiki_core::context_v2::ControlValue::Bool(b)) => Some(*b),
+            _ => None,
+        };
+        let gun_low = match self.snapshot.bios.get("PLT_GUN_RATE_LOW") {
+            Some(kiki_core::context_v2::ControlValue::Bool(b)) => Some(*b),
+            _ => None,
+        };
+        self.snapshot.derived.power_state = match (gun_high, gun_low) {
+            (None, None) => kiki_core::context_v2::PowerState::Unknown,
+            (Some(h), Some(l)) => {
+                if h || l {
+                    kiki_core::context_v2::PowerState::Running
+                } else {
+                    kiki_core::context_v2::PowerState::Unpowered
+                }
+            }
+            (Some(v), None) | (None, Some(v)) => {
+                if v {
+                    kiki_core::context_v2::PowerState::Running
+                } else {
+                    kiki_core::context_v2::PowerState::Unknown
+                }
+            }
+        };
+
         let (phase, confidence) = update_phase_v2(&self.snapshot);
-        self.snapshot.phase = phase;
-        self.snapshot.phase_confidence = confidence;
+        self.snapshot.derived.phase = phase;
+        self.snapshot.derived.phase_confidence = confidence;
+
         self.last_telemetry_at = Some(Instant::now());
         self.revision = self.revision.saturating_add(1);
 
@@ -733,7 +762,7 @@ mod tests {
         let runtime = CoreRuntime::new(command_tx, false, overlay_tx, None);
 
         let snapshot: &ContextSnapshotV2 = runtime.get_snapshot();
-        assert_eq!(snapshot.phase, FlightPhase::Startup);
+        assert_eq!(snapshot.derived.phase, FlightPhase::Startup);
     }
 
     #[test]

@@ -310,11 +310,7 @@ impl StreamBroadcaster {
             snapshot_seq: Some(world_model.revision),
             observed_at: None,
             source_epoch: source_epoch_from_sources(&world_model.sources),
-            payload: telemetry_payload(
-                &world_model.snapshot_v2,
-                world_model.snapshot_v2.phase,
-                world_model.snapshot_v2.phase_confidence,
-            ),
+            payload: telemetry_payload(&world_model.snapshot_v2),
         };
         if let Ok(mut slot) = self.pending_telemetry.lock() {
             *slot = Some(pending);
@@ -770,19 +766,15 @@ fn frame_to_event(frame: StreamFrame) -> Event {
         .data(data)
 }
 
-fn telemetry_payload(
-    snapshot_v2: &ContextSnapshotV2,
-    phase: FlightPhase,
-    phase_confidence: f32,
-) -> Value {
+fn telemetry_payload(snapshot_v2: &ContextSnapshotV2) -> Value {
     let mut payload = serde_json::to_value(snapshot_v2).unwrap_or_default();
-    // Inject v1 phase data for backward compatibility (not yet in v2 snapshot)
+    // Inject v1-compatible phase block at top level for backward compatibility
     if let Value::Object(ref mut map) = payload {
         map.insert(
             "phase".to_string(),
             json!({
-                "name": phase_label(phase),
-                "confidence": phase_confidence,
+                "name": phase_label(snapshot_v2.derived.phase),
+                "confidence": snapshot_v2.derived.phase_confidence,
             }),
         );
     }
@@ -1118,11 +1110,7 @@ mod tests {
     fn test_telemetry_frame_matches_stream_frame_schema() {
         let compiled = compile_stream_frame_schema();
         let world_model = WorldModel::default();
-        let payload = telemetry_payload(
-            &world_model.snapshot_v2,
-            world_model.snapshot_v2.phase,
-            world_model.snapshot_v2.phase_confidence,
-        );
+        let payload = telemetry_payload(&world_model.snapshot_v2);
         let frame = make_envelope("telemetry", payload);
         assert_schema_valid(&compiled, &frame);
     }
@@ -1277,11 +1265,7 @@ mod tests {
     fn test_telemetry_frame_rejects_extra_top_level_field() {
         let compiled = compile_stream_frame_schema();
         let world_model = WorldModel::default();
-        let mut payload = telemetry_payload(
-            &world_model.snapshot_v2,
-            world_model.snapshot_v2.phase,
-            world_model.snapshot_v2.phase_confidence,
-        );
+        let mut payload = telemetry_payload(&world_model.snapshot_v2);
         payload["bogus_extra_field"] = Value::String("should fail".to_string());
         let frame = make_envelope("telemetry", payload);
         assert_schema_invalid(&compiled, &frame);

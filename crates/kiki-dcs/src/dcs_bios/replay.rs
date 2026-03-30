@@ -1,5 +1,9 @@
+use std::collections::HashMap;
+
+use super::generic_extract;
+use super::json_loader::{self, ControlDef};
 use super::parser::DcsBiosParser;
-use super::telemetry::F14Telemetry;
+use crate::dcs_bios::ControlValue;
 use crate::error::DcsError;
 use serde::{Deserialize, Serialize};
 use std::fs;
@@ -15,8 +19,18 @@ pub struct CapturedMessage {
 
 pub struct ReplayHarness {
     parser: DcsBiosParser,
+    controls: HashMap<String, ControlDef>,
     messages: Vec<CapturedMessage>,
     current_index: usize,
+}
+
+fn dcs_bios_json_dir() -> std::path::PathBuf {
+    std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../third_party/dcs-bios/Scripts/DCS-BIOS/doc/json")
+}
+
+fn load_default_controls() -> HashMap<String, ControlDef> {
+    json_loader::load_aircraft_controls("F-14B", &dcs_bios_json_dir()).unwrap_or_default()
 }
 
 impl ReplayHarness {
@@ -34,6 +48,30 @@ impl ReplayHarness {
 
         Ok(Self {
             parser: DcsBiosParser::new(),
+            controls: load_default_controls(),
+            messages,
+            current_index: 0,
+        })
+    }
+
+    pub fn from_json_file_with_controls<P: AsRef<Path>>(
+        path: P,
+        controls: HashMap<String, ControlDef>,
+    ) -> Result<Self, DcsError> {
+        let path = path.as_ref();
+        let content = fs::read_to_string(path).map_err(|source| DcsError::ReplayIo {
+            path: path.to_path_buf(),
+            source,
+        })?;
+        let messages: Vec<CapturedMessage> =
+            serde_json::from_str(&content).map_err(|source| DcsError::ReplayParse {
+                path: path.to_path_buf(),
+                source,
+            })?;
+
+        Ok(Self {
+            parser: DcsBiosParser::new(),
+            controls,
             messages,
             current_index: 0,
         })
@@ -42,6 +80,7 @@ impl ReplayHarness {
     pub fn from_messages(messages: Vec<CapturedMessage>) -> Self {
         Self {
             parser: DcsBiosParser::new(),
+            controls: load_default_controls(),
             messages,
             current_index: 0,
         }
@@ -64,7 +103,7 @@ impl ReplayHarness {
         let bytes = hex::decode(&msg.data).ok()?;
 
         let updates = self.parser.parse_packet(&bytes);
-        let telemetry = F14Telemetry::extract_from_memory(self.parser.memory());
+        let bios_map = generic_extract::extract_all(&self.controls, self.parser.memory());
 
         self.current_index += 1;
 
@@ -72,7 +111,8 @@ impl ReplayHarness {
             frame_index: self.current_index - 1,
             timing: msg.timing,
             update_count: updates.len(),
-            telemetry,
+            bios_map,
+            raw_data: bytes,
         })
     }
 
@@ -90,8 +130,8 @@ impl ReplayHarness {
         self.current_index = 0;
     }
 
-    pub fn current_telemetry(&self) -> F14Telemetry {
-        F14Telemetry::extract_from_memory(self.parser.memory())
+    pub fn current_bios_map(&self) -> HashMap<String, ControlValue> {
+        generic_extract::extract_all(&self.controls, self.parser.memory())
     }
 }
 
@@ -100,35 +140,44 @@ pub struct ReplayFrame {
     pub frame_index: usize,
     pub timing: f64,
     pub update_count: usize,
-    pub telemetry: F14Telemetry,
+    pub bios_map: HashMap<String, ControlValue>,
+    pub raw_data: Vec<u8>,
 }
 
 impl ReplayFrame {
     pub fn describe(&self) -> String {
-        let t = &self.telemetry;
-        let gear_ch = |down: bool| if down { "D" } else { "U" };
-        let (nose, left, right) = t
-            .gear
-            .as_ref()
-            .map(|g| {
-                (
-                    gear_ch(g.nose_down.into_inner()),
-                    gear_ch(g.left_down.into_inner()),
-                    gear_ch(g.right_down.into_inner()),
-                )
-            })
-            .unwrap_or(("?", "?", "?"));
+        let bios = &self.bios_map;
+
+        let gear_ch = |key: &str| match bios.get(key) {
+            Some(ControlValue::Bool(true)) => "D",
+            Some(ControlValue::Bool(false)) => "U",
+            _ => "?",
+        };
+        let nose = gear_ch("PLT_GEAR_NOSE_IND_L");
+        let left = gear_ch("PLT_GEAR_L_IND_L");
+        let right = gear_ch("PLT_GEAR_R_IND_L");
+
+        let wow = match (
+            bios.get("EXT_WOW_NOSE"),
+            bios.get("EXT_WOW_LEFT"),
+            bios.get("EXT_WOW_RIGHT"),
+        ) {
+            (
+                Some(ControlValue::Bool(n)),
+                Some(ControlValue::Bool(l)),
+                Some(ControlValue::Bool(r)),
+            ) => Some(*n || *l || *r),
+            _ => None,
+        };
+
+        let fuel = match bios.get("PLT_FUEL_TOTAL_DISP") {
+            Some(ControlValue::Integer(v)) => *v,
+            _ => 0,
+        };
+
         format!(
-            "Frame {} (t={:.3}s): WoW={:?}, Gear={}/{}/{}, AoA={}, IAS=N/A, Alt={:.0}ft, Fuel={}lbs",
-            self.frame_index,
-            self.timing,
-            t.weight_on_wheels,
-            nose,
-            left,
-            right,
-            t.describe_aoa_status(),
-            t.altitude_ft.unwrap_or(0.0),
-            t.fuel_lbs.unwrap_or(0),
+            "Frame {} (t={:.3}s): WoW={:?}, Gear={}/{}/{}, Fuel={}lbs",
+            self.frame_index, self.timing, wow, nose, left, right, fuel,
         )
     }
 }
@@ -173,7 +222,7 @@ mod tests {
         let frame = harness.step().unwrap();
         assert!(frame.update_count > 0);
 
-        let telemetry = harness.current_telemetry();
-        println!("Telemetry after first frame: {:?}", telemetry);
+        let bios_map = harness.current_bios_map();
+        println!("BIOS map after first frame: {} entries", bios_map.len());
     }
 }

@@ -5,21 +5,6 @@ use serde::Deserialize;
 
 const GAUGE_LUT_JSON: &str = include_str!("../../../../contracts/aircraft/f-14/gauge-luts.json");
 
-/// All control IDs that must have a LUT entry.
-const EXPECTED_CONTROL_IDS: [&str; 11] = [
-    "PLT_AIRSPEED_NEEDLE",
-    "PLT_RADARALTI_NEEDLE",
-    "PLT_ENGINE_TIT_L",
-    "PLT_ENGINE_TIT_R",
-    "PLT_AOA_UNITS",
-    "PLT_ENGINE_RPM_L",
-    "PLT_ENGINE_RPM_R",
-    "PLT_ENGINE_NOZZLE_L",
-    "PLT_ENGINE_NOZZLE_R",
-    "PLT_HYD_PRESS_COMB",
-    "PLT_HYD_PRESS_FLY",
-];
-
 // --- JSON deserialization types ---
 
 #[derive(Debug, Deserialize)]
@@ -76,19 +61,12 @@ fn load_gauge_luts() -> HashMap<String, ResolvedGauge> {
         map.insert(control_id, resolved);
     }
 
-    let mut missing = Vec::new();
-    for id in EXPECTED_CONTROL_IDS {
-        if !map.contains_key(id) {
-            missing.push(id);
-        }
-    }
-    assert!(
-        missing.is_empty(),
-        "gauge LUT missing required controls: {}",
-        missing.join(", ")
-    );
-
     map
+}
+
+/// Check if a control has a gauge LUT entry.
+pub fn has_lut(control_id: &str) -> bool {
+    GAUGE_LUTS.contains_key(control_id)
 }
 
 /// Denormalize a 0.0-1.0 normalized gauge reading to real-world units.
@@ -142,8 +120,8 @@ mod tests {
 
     #[test]
     fn test_lut_loads_successfully() {
-        // Force LazyLock init
-        assert!(GAUGE_LUTS.len() >= EXPECTED_CONTROL_IDS.len());
+        // Force LazyLock init — at least one entry must exist
+        assert!(!GAUGE_LUTS.is_empty());
     }
 
     #[test]

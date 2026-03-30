@@ -71,7 +71,26 @@ impl WorldModel {
             radio_freqs_khz,
             recipients_on_active_freq: self.resolve_recipients_on_active_freq_for(active_tx),
             all_recipients,
-            weight_on_wheels: self.snapshot_v2.controls.weight_on_wheels,
+            weight_on_wheels: {
+                use kiki_core::context_v2::ControlValue;
+                let bios = &self.snapshot_v2.bios;
+                let nose = match bios.get("EXT_WOW_NOSE") {
+                    Some(ControlValue::Bool(b)) => Some(*b),
+                    _ => None,
+                };
+                let left = match bios.get("EXT_WOW_LEFT") {
+                    Some(ControlValue::Bool(b)) => Some(*b),
+                    _ => None,
+                };
+                let right = match bios.get("EXT_WOW_RIGHT") {
+                    Some(ControlValue::Bool(b)) => Some(*b),
+                    _ => None,
+                };
+                match (nose, left, right) {
+                    (Some(n), Some(l), Some(r)) => Some(n || l || r),
+                    _ => None,
+                }
+            },
             active_radio_is_intercom,
         }
     }
@@ -144,12 +163,19 @@ mod tests {
     use std::collections::HashMap;
 
     use super::*;
-    use kiki_dcs::dcs_bios::F14Telemetry;
+    use kiki_core::context_v2::ControlValue;
     use kiki_dcs::vaicom::chunks::{
         Chunk1Payload, Chunk2Payload, Chunk4Payload, RadioInfo, Recipient,
     };
     use kiki_dcs::vaicom::VaicomState;
     use tokio::sync::RwLock;
+
+    fn make_bios_map(entries: &[(&str, ControlValue)]) -> HashMap<String, ControlValue> {
+        entries
+            .iter()
+            .map(|(k, v)| (k.to_string(), v.clone()))
+            .collect()
+    }
 
     fn sample_vaicom_state_for_frequency_resolution() -> VaicomState {
         let mut recipients = HashMap::new();
@@ -245,10 +271,11 @@ mod tests {
     #[test]
     fn validation_context_builds_complete_snapshot() {
         let (mut model, tx) = WorldModel::new_with_active_tx_sender();
-        model.update_from_telemetry(&F14Telemetry {
-            weight_on_wheels: Some(false),
-            ..Default::default()
-        });
+        model.update_from_telemetry(&make_bios_map(&[
+            ("EXT_WOW_NOSE", ControlValue::Bool(false)),
+            ("EXT_WOW_LEFT", ControlValue::Bool(false)),
+            ("EXT_WOW_RIGHT", ControlValue::Bool(false)),
+        ]));
         model.update_from_vaicom_state(&sample_vaicom_state_for_frequency_resolution());
         tx.send(ActiveTx::Radio(0)).unwrap();
 
@@ -317,7 +344,7 @@ mod tests {
     #[tokio::test]
     async fn test_validation_context_reads_from_watch() {
         let (mut model, tx) = WorldModel::new_with_active_tx_sender();
-        model.update_from_telemetry(&F14Telemetry::default());
+        model.update_from_telemetry(&HashMap::new());
         model.update_from_vaicom_state(&sample_vaicom_state_for_frequency_resolution());
 
         model.active_tx = ActiveTx::Radio(99);
@@ -364,32 +391,34 @@ mod tests {
     fn test_validation_context_uses_v2() {
         let mut model = WorldModel::default();
 
-        let telemetry = F14Telemetry {
-            weight_on_wheels: Some(true),
-            ..Default::default()
-        };
+        let bios_wow_on = make_bios_map(&[
+            ("EXT_WOW_NOSE", ControlValue::Bool(true)),
+            ("EXT_WOW_LEFT", ControlValue::Bool(true)),
+            ("EXT_WOW_RIGHT", ControlValue::Bool(true)),
+        ]);
 
-        model.update_from_telemetry(&telemetry);
+        model.update_from_telemetry(&bios_wow_on);
 
         let ctx = model.validation_context();
         assert_eq!(
             ctx.weight_on_wheels,
             Some(true),
-            "validation_context should read weight_on_wheels from v2 snapshot"
+            "validation_context should read weight_on_wheels from v2 bios map"
         );
 
-        let telemetry_gear_up = F14Telemetry {
-            weight_on_wheels: Some(false),
-            ..Default::default()
-        };
+        let bios_wow_off = make_bios_map(&[
+            ("EXT_WOW_NOSE", ControlValue::Bool(false)),
+            ("EXT_WOW_LEFT", ControlValue::Bool(false)),
+            ("EXT_WOW_RIGHT", ControlValue::Bool(false)),
+        ]);
 
-        model.update_from_telemetry(&telemetry_gear_up);
+        model.update_from_telemetry(&bios_wow_off);
 
         let ctx = model.validation_context();
         assert_eq!(
             ctx.weight_on_wheels,
             Some(false),
-            "validation_context should reflect updated v2 value"
+            "validation_context should reflect updated v2 bios values"
         );
     }
 

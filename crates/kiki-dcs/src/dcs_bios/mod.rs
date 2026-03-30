@@ -2,22 +2,22 @@
 //!
 //! This module handles:
 //! - Parsing the DCS-BIOS binary protocol (sync detection, frame parsing)
-//! - Extracting F-14B telemetry values from the memory map
-//! - Converting raw values to meaningful units
+//! - Generic telemetry extraction from the memory map using DCS-BIOS JSON definitions
+//! - Gauge denormalization via per-aircraft lookup tables
 
 mod checkpoint;
 pub(crate) mod gauge_lut;
+pub mod generic_extract;
+pub mod json_loader;
 mod parser;
 pub mod replay;
-#[cfg(test)]
-mod runtime_json_tests;
-mod telemetry;
 mod udp;
 
 pub use checkpoint::{run_checkpoint_test, CheckpointResult, FlightCheckpoint, CHECKPOINTS};
+pub use generic_extract::ControlValue;
+pub use json_loader::{load_aircraft_controls, ControlDef, JsonLoaderError, OutputDef};
 pub use parser::DcsBiosParser;
 pub use replay::{run_replay_test, ReplayHarness};
-pub use telemetry::{AoaIndexer, F14Telemetry, GearState};
 pub use udp::UdpListener;
 
 /// DCS-BIOS protocol constants

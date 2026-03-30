@@ -672,7 +672,7 @@ impl RuntimeWiring {
         // The receiver is polled lock-free by the VrOverlay thread.
         let initial_phase = {
             let wm = self.rt.block_on(self.world_model.read());
-            wm.snapshot_v2.phase
+            wm.snapshot_v2.derived.phase
         };
         let (phase_tx, phase_rx) = watch::channel(initial_phase);
 
@@ -686,7 +686,7 @@ impl RuntimeWiring {
                 tokio::time::sleep(Duration::from_millis(200)).await;
                 let phase = {
                     let wm = world_model_for_phase.read().await;
-                    wm.snapshot_v2.phase
+                    wm.snapshot_v2.derived.phase
                 };
                 if phase != last_phase {
                     last_phase = phase;
