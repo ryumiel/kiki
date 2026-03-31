@@ -106,10 +106,10 @@ struct SubscriptionRuntime {
 }
 
 impl SubscriptionRuntime {
-    fn new() -> Result<Self, SubscriptionError> {
+    fn new(source: Box<dyn kiki_core::comms::BiosMemorySource>) -> Result<Self, SubscriptionError> {
         Ok(Self {
             manager: SubscriptionManager::new()?,
-            engine: DeltaEngine::new(),
+            engine: DeltaEngine::new(source),
         })
     }
 }
@@ -143,10 +143,10 @@ pub struct StreamBroadcaster {
 }
 
 impl StreamBroadcaster {
-    pub fn new() -> Arc<Self> {
+    pub fn new(source: Box<dyn kiki_core::comms::BiosMemorySource>) -> Arc<Self> {
         let (tx, _) = broadcast::channel::<StreamFrame>(64);
         let subscriptions = Arc::new(Mutex::new(
-            SubscriptionRuntime::new().expect("F-14 catalog should parse"),
+            SubscriptionRuntime::new(source).expect("F-14 catalog should parse"),
         ));
 
         let broadcaster = Arc::new(Self {
@@ -901,11 +901,12 @@ mod tests {
     use super::*;
     use crate::world_model::{CommsRadio, CommsState, MissionContext, PlayerInfo};
     use kiki_core::comms::CommsRecipient;
+    use kiki_dcs::dcs_bios::DcsBiosParser;
     use serde_json::Value;
 
     #[tokio::test]
     async fn ninth_client_is_rejected_after_max_sse_clients() {
-        let broadcaster = StreamBroadcaster::new();
+        let broadcaster = StreamBroadcaster::new(Box::new(DcsBiosParser::new()));
         let mut registrations = Vec::new();
 
         for _ in 0..MAX_SSE_CLIENTS {
@@ -925,7 +926,7 @@ mod tests {
 
     #[tokio::test]
     async fn dropping_client_guard_frees_capacity_for_new_client() {
-        let broadcaster = StreamBroadcaster::new();
+        let broadcaster = StreamBroadcaster::new(Box::new(DcsBiosParser::new()));
         let mut registrations = Vec::new();
 
         for _ in 0..MAX_SSE_CLIENTS {
@@ -948,7 +949,7 @@ mod tests {
 
     #[tokio::test]
     async fn emit_event_injects_kind_into_payload() {
-        let broadcaster = StreamBroadcaster::new();
+        let broadcaster = StreamBroadcaster::new(Box::new(DcsBiosParser::new()));
         let world_model = WorldModel::default();
         let mut rx = broadcaster.subscribe();
 
@@ -973,7 +974,7 @@ mod tests {
 
     #[tokio::test]
     async fn emit_state_wraps_normalized_comms_payload() {
-        let broadcaster = StreamBroadcaster::new();
+        let broadcaster = StreamBroadcaster::new(Box::new(DcsBiosParser::new()));
         let mut world_model = WorldModel::default();
         let mut rx = broadcaster.subscribe();
 
@@ -1029,7 +1030,7 @@ mod tests {
 
     #[tokio::test]
     async fn duplicate_requested_client_id_returns_typed_registration_error() {
-        let broadcaster = StreamBroadcaster::new();
+        let broadcaster = StreamBroadcaster::new(Box::new(DcsBiosParser::new()));
 
         let _first = broadcaster
             .try_register_client(Some("client-1".to_string()), Vec::new())

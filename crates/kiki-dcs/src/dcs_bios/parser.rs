@@ -150,6 +150,17 @@ impl Default for DcsBiosParser {
     }
 }
 
+impl kiki_core::comms::BiosMemorySource for DcsBiosParser {
+    fn memory(&self) -> &[u8] {
+        &self.memory
+    }
+
+    fn parse_packet(&mut self, data: &[u8]) {
+        // Use fully-qualified call to disambiguate from the trait method
+        let _ = DcsBiosParser::parse_packet(self, data);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

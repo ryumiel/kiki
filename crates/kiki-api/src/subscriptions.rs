@@ -5,7 +5,7 @@ use serde_json::{Number, Value};
 use thiserror::Error;
 use tokio::sync::mpsc;
 
-use kiki_dcs::dcs_bios::DcsBiosParser;
+use kiki_core::comms::BiosMemorySource;
 
 pub const MAX_SUBSCRIBED_IDS: usize = 256;
 pub const MAX_DELTA_BYTES: usize = 16_384;
@@ -340,18 +340,16 @@ impl SubscriptionManager {
 }
 
 pub struct DeltaEngine {
-    parser: DcsBiosParser,
+    source: Box<dyn BiosMemorySource>,
 }
 
 impl DeltaEngine {
-    pub fn new() -> Self {
-        Self {
-            parser: DcsBiosParser::new(),
-        }
+    pub fn new(source: Box<dyn BiosMemorySource>) -> Self {
+        Self { source }
     }
 
     pub fn process_packet(&mut self, packet: &[u8]) {
-        self.parser.parse_packet(packet);
+        self.source.parse_packet(packet);
     }
 
     pub fn collect_deltas(
@@ -359,13 +357,7 @@ impl DeltaEngine {
         manager: &mut SubscriptionManager,
         meta: DeltaMeta,
     ) -> Vec<ClientDelta> {
-        manager.build_deltas(self.parser.memory(), meta)
-    }
-}
-
-impl Default for DeltaEngine {
-    fn default() -> Self {
-        Self::new()
+        manager.build_deltas(self.source.memory(), meta)
     }
 }
 
@@ -511,6 +503,7 @@ fn truncate_payload_to_max_bytes(payload: &mut DcsBiosDeltaPayload) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use kiki_dcs::dcs_bios::DcsBiosParser;
 
     fn bool_control(id: &str, address: u16, mask: u16, shift: u8) -> CatalogControl {
         CatalogControl {
@@ -681,7 +674,7 @@ mod tests {
             .register_client("client-1".to_string(), tx, &["CTRL_A".to_string()])
             .expect("client registration should succeed");
 
-        let mut engine = DeltaEngine::new();
+        let mut engine = DeltaEngine::new(Box::new(DcsBiosParser::new()));
         engine.process_packet(&packet(0x1200, 1));
         engine.process_packet(&packet(0x1202, 1));
 
@@ -707,7 +700,7 @@ mod tests {
             .register_client("client-1".to_string(), tx, &["CTRL_A".to_string()])
             .expect("client registration should succeed");
 
-        let mut engine = DeltaEngine::new();
+        let mut engine = DeltaEngine::new(Box::new(DcsBiosParser::new()));
         engine.process_packet(&packet(0x1200, 1));
         let deltas = engine.collect_deltas(&mut manager, delta_meta());
         assert_eq!(deltas.len(), 1);
@@ -744,7 +737,7 @@ mod tests {
             .register_client("client-1".to_string(), tx, &["CTRL_A".to_string()])
             .expect("client registration should succeed");
 
-        let mut engine = DeltaEngine::new();
+        let mut engine = DeltaEngine::new(Box::new(DcsBiosParser::new()));
         let mut burst = packet(0x1200, 10);
         burst.extend(frame(0x1200, 20));
         burst.extend(frame(0x1200, 30));

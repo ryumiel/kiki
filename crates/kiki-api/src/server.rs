@@ -742,6 +742,7 @@ mod tests {
     use jsonschema::JSONSchema;
     use kiki_core::context::FlightPhase;
     use kiki_core::context_v2::ContextSnapshotV2;
+    use kiki_dcs::dcs_bios::DcsBiosParser;
 
     fn load_contract_schema(file: &str) -> serde_json::Value {
         let path = format!("{}/../../contracts/{}", env!("CARGO_MANIFEST_DIR"), file);
@@ -1035,7 +1036,7 @@ mod tests {
             runtime: Arc::new(RwLock::new(StubRuntime))
                 as Arc<RwLock<dyn crate::runtime_trait::ApiRuntime>>,
             world_model: Arc::new(RwLock::new(world_model)),
-            stream_broadcaster: crate::stream::StreamBroadcaster::new(),
+            stream_broadcaster: crate::stream::StreamBroadcaster::new(Box::new(DcsBiosParser::new())),
             rio_connected: Arc::new(AtomicBool::new(false)),
             started_at: Arc::new(std::time::Instant::now()),
             token,
@@ -1144,7 +1145,7 @@ mod tests {
             runtime: Arc::new(RwLock::new(StubRuntime))
                 as Arc<RwLock<dyn crate::runtime_trait::ApiRuntime>>,
             world_model: world_model.clone(),
-            stream_broadcaster: crate::stream::StreamBroadcaster::new(),
+            stream_broadcaster: crate::stream::StreamBroadcaster::new(Box::new(DcsBiosParser::new())),
             rio_connected: rio_connected.clone(),
             started_at: Arc::new(std::time::Instant::now()),
             token: None,
