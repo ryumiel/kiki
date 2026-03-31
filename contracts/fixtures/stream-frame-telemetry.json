@@ -6,7 +6,15 @@
   "observedAt": "2026-02-15T12:00:00Z",
   "sourceEpoch": { "dcsBios": 7, "vaicom": 3, "dcsLua": 0 },
   "payload": {
-    "kinematics": {
+    "bios": {
+      "PLT_AIRSPEED_NEEDLE": 350.5,
+      "PLT_ENGINE_RPM_L": 92.0,
+      "PLT_ENGINE_RPM_R": 91.0,
+      "PLT_FUEL_TOTAL_DISP": 6400,
+      "PLT_MASTER_CAUTION": false,
+      "PLT_WARN_BINGO": false
+    },
+    "lua": {
       "ias_kts": 350.5,
       "altitude_ft": 15000.0,
       "vs_fpm": 200.0,
@@ -18,99 +26,28 @@
       "pitch_rad": 0.05,
       "bank_rad": 0.1,
       "slip_ball": null,
-      "radar_alt_ft": null
-    },
-    "engine": {
-      "left": {
-        "rpm_pct": 92.0,
-        "tit_c": 650.0,
-        "ff_kgs": null,
-        "afterburner_zone": null,
-        "afterburner_l": false,
-        "afterburner_r": null
-      },
-      "right": {
-        "rpm_pct": 91.0,
-        "tit_c": 645.0,
-        "ff_kgs": null,
-        "afterburner_zone": null,
-        "afterburner_l": null,
-        "afterburner_r": false
-      }
-    },
-    "fuel": {
-      "total_lbs": 6400.0,
-      "internal_kg": null,
-      "external_kg": null
-    },
-    "controls": {
-      "gear": null,
-      "flaps_normalized": 0.0,
-      "hook_down": false,
-      "speedbrake_normalized": null,
-      "weight_on_wheels": null
-    },
-    "instrument_panel": {
-      "aircraft": "F-14",
-      "ias_kts": 350.5,
-      "altitude_ft": 15000.0,
       "radar_alt_ft": null,
-      "aoa_units": 8.5,
-      "vs_fpm": 200.0,
-      "g_load": 1.2,
-      "heading_deg": 90.0,
-      "mach_number": 0.85,
-      "engine_l": {
-        "rpm_pct": 92.0,
-        "egt_c": 650.0,
-        "ff_pph": 4200.0,
-        "nozzle_pct": 50.0,
-        "oil_press_psi": 45.0
-      },
-      "engine_r": {
-        "rpm_pct": 91.0,
-        "egt_c": 645.0,
-        "ff_pph": 4100.0,
-        "nozzle_pct": 52.0,
-        "oil_press_psi": 44.0
-      },
-      "hyd_press_comb_psi": 3000.0,
-      "hyd_press_fly_psi": 3000.0,
-      "fuel_total_lbs": 6400,
-      "fuel_left_lbs": 3200,
-      "fuel_right_lbs": 3200,
-      "fuel_bingo_lbs": 2000,
-      "flaps_pos": 0.0,
-      "speedbrake_pos": 0.0,
-      "wing_sweep_deg": 20.0,
-      "spoiler_il": null,
-      "spoiler_ir": null,
-      "aoa_fast": null,
-      "aoa_on_speed": null,
-      "aoa_slow": null,
-      "warn_bingo": false,
-      "warn_lgen": null,
-      "warn_rgen": null,
-      "warn_fuel_low_l": false,
-      "warn_fuel_low_r": false,
-      "gen_l": true,
-      "gen_r": true,
-      "emerg_gen": null,
-      "afcs_pitch": null,
-      "afcs_roll": null,
-      "master_caution": false,
-      "master_arm": null,
-      "gun_rate_high": null,
-      "gun_rate_low": null
-    },
-    "armament": { "weapon_stations": [], "cannon_shells": null },
-    "identity": {
+      "engine_rpm_pct_l": 92.0,
+      "engine_rpm_pct_r": 91.0,
+      "engine_tit_c_l": 650.0,
+      "engine_tit_c_r": 645.0,
+      "engine_ff_kgs_l": null,
+      "engine_ff_kgs_r": null,
+      "afterburner_l": false,
+      "afterburner_r": false,
+      "fuel_internal_kg": null,
+      "fuel_external_kg": null,
       "aircraft_type": "F-14B",
       "pilot_name": null,
-      "mission_start_s": null
+      "mission_start_s": null,
+      "weapon_stations": [],
+      "cannon_shells": null
     },
-    "power_state": "running",
-    "phase": { "name": "enroute", "confidence": 0.85 },
-    "phase_confidence": 0.85
+    "derived": {
+      "power_state": "running",
+      "phase": "Enroute",
+      "phase_confidence": 0.85
+    },
+    "phase": { "name": "enroute", "confidence": 0.85 }
   }
 }

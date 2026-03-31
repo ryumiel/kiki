@@ -1,6 +1,5 @@
 import type React from "react";
 import * as processApi from "../../core/processApi";
-import { asRecord } from "../../lib/state-viewer-utils";
 import { getNextMsgId } from "../../lib/transcript-dedup";
 import { useSessionStore } from "../../stores/sessionStore";
 import { useWorldStore } from "../../stores/worldStore";
@@ -100,8 +99,15 @@ export const DashboardView: React.FC = () => {
     );
   };
 
-  const controls = asRecord(coreState?.controls);
-  const weightOnWheels = controls?.weight_on_wheels;
+  const wowNose = coreState?.bios?.EXT_WOW_NOSE;
+  const wowLeft = coreState?.bios?.EXT_WOW_LEFT;
+  const wowRight = coreState?.bios?.EXT_WOW_RIGHT;
+  const weightOnWheels =
+    typeof wowNose === "boolean" &&
+    typeof wowLeft === "boolean" &&
+    typeof wowRight === "boolean"
+      ? wowNose || wowLeft || wowRight
+      : undefined;
 
   return (
     <div className="tab-content status-tab">
@@ -124,42 +130,41 @@ export const DashboardView: React.FC = () => {
               {vaicomStatusLabel}
             </span>
           </div>
-          {coreState?.snapshot?.phase && (
+          {coreState?.derived?.phase && (
             <div className="status-item">
               <span className="label">Flight Phase</span>
               <span className="value">
-                {coreState.snapshot.phase}
-                {coreState.snapshot.phase_confidence !== undefined &&
-                coreState.snapshot.phase_confidence !== null
-                  ? ` (${(coreState.snapshot.phase_confidence * 100).toFixed(0)}%)`
+                {coreState.derived.phase}
+                {coreState.derived.phase_confidence !== undefined &&
+                coreState.derived.phase_confidence !== null
+                  ? ` (${(coreState.derived.phase_confidence * 100).toFixed(0)}%)`
                   : ""}
               </span>
             </div>
           )}
-          {coreState?.snapshot?.kinematics &&
-            coreState.snapshot.kinematics.ias_kts != null && (
-              <div className="status-item">
-                <span className="label">Airspeed</span>
-                <span className="value">
-                  {coreState.snapshot.kinematics.ias_kts?.toFixed(1)} kts
-                </span>
-              </div>
-            )}
-          {coreState?.snapshot?.kinematics &&
-            coreState.snapshot.kinematics.altitude_ft != null && (
-              <div className="status-item">
-                <span className="label">Altitude</span>
-                <span className="value">
-                  {coreState.snapshot.kinematics.altitude_ft?.toFixed(0)} ft
-                </span>
-              </div>
-            )}
-          {coreState && typeof coreState.power_state === "string" && (
+          {coreState?.lua?.ias_kts != null && (
             <div className="status-item">
-              <span className="label">Power State</span>
-              <span className="value">{coreState.power_state}</span>
+              <span className="label">Airspeed</span>
+              <span className="value">
+                {coreState.lua.ias_kts?.toFixed(1)} kts
+              </span>
             </div>
           )}
+          {coreState?.lua?.altitude_ft != null && (
+            <div className="status-item">
+              <span className="label">Altitude</span>
+              <span className="value">
+                {coreState.lua.altitude_ft?.toFixed(0)} ft
+              </span>
+            </div>
+          )}
+          {coreState?.derived?.power_state &&
+            typeof coreState.derived.power_state === "string" && (
+              <div className="status-item">
+                <span className="label">Power State</span>
+                <span className="value">{coreState.derived.power_state}</span>
+              </div>
+            )}
           {weightOnWheels != null && (
             <div className="status-item">
               <span className="label">Weight on Wheels</span>

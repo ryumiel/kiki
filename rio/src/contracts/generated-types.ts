@@ -32,112 +32,44 @@ export interface SourceEpoch {
   dcsLua: number;
 }
 /**
- * Flat serialization of ContextSnapshotV2 with injected v1-compat phase object. Not a $ref to unified-state.schema.json — the shapes overlap at field level but differ structurally.
+ * Flat serialization of ContextSnapshotV2 (bios + lua + derived) with injected v1-compat phase object.
  */
 export interface TelemetryPayload {
-  kinematics: {
+  /**
+   * Flat map of all DCS-BIOS values, denormalized via gauge LUT. Keys are control IDs, values are bool/number/string.
+   */
+  bios: {
+    [k: string]: (boolean | number | string) | undefined;
+  };
+  /**
+   * Values from DCS Lua Export API.
+   */
+  lua: {
+    pitch_rad?: number | null;
+    bank_rad?: number | null;
+    heading_rad?: number | null;
+    engine_rpm_pct_l?: number | null;
+    engine_rpm_pct_r?: number | null;
+    engine_tit_c_l?: number | null;
+    engine_tit_c_r?: number | null;
+    engine_ff_kgs_l?: number | null;
+    engine_ff_kgs_r?: number | null;
+    afterburner_l?: boolean | null;
+    afterburner_r?: boolean | null;
     ias_kts?: number | null;
     altitude_ft?: number | null;
     vs_fpm?: number | null;
-    aoa_deg?: number | null;
     mach_number?: number | null;
     tas_ms?: number | null;
     g_force?: number | null;
-    heading_rad?: number | null;
-    pitch_rad?: number | null;
-    bank_rad?: number | null;
+    radar_alt_ft?: number | null;
     slip_ball?: number | null;
-    radar_alt_ft?: number | null;
-  };
-  engine: {
-    left?: {
-      rpm_pct?: number | null;
-      tit_c?: number | null;
-      ff_kgs?: number | null;
-      afterburner_zone?: number | null;
-      afterburner_l?: boolean | null;
-      afterburner_r?: boolean | null;
-    };
-    right?: {
-      rpm_pct?: number | null;
-      tit_c?: number | null;
-      ff_kgs?: number | null;
-      afterburner_zone?: number | null;
-      afterburner_l?: boolean | null;
-      afterburner_r?: boolean | null;
-    };
-  };
-  fuel: {
-    total_lbs?: number | null;
-    internal_kg?: number | null;
-    external_kg?: number | null;
-  };
-  controls: {
-    gear?: {
-      lever_down: boolean;
-      nose_down: boolean;
-      left_down: boolean;
-      right_down: boolean;
-    } | null;
-    flaps_normalized?: number | null;
-    hook_down?: boolean | null;
-    speedbrake_normalized?: number | null;
-    weight_on_wheels?: boolean | null;
-  };
-  instrument_panel: {
-    aircraft: "F-14";
-    ias_kts?: number | null;
-    altitude_ft?: number | null;
-    radar_alt_ft?: number | null;
-    aoa_units?: number | null;
-    vs_fpm?: number | null;
-    g_load?: number | null;
-    heading_deg?: number | null;
-    mach_number?: number | null;
-    engine_l: {
-      rpm_pct?: number | null;
-      egt_c?: number | null;
-      ff_pph?: number | null;
-      nozzle_pct?: number | null;
-      oil_press_psi?: number | null;
-    };
-    engine_r: {
-      rpm_pct?: number | null;
-      egt_c?: number | null;
-      ff_pph?: number | null;
-      nozzle_pct?: number | null;
-      oil_press_psi?: number | null;
-    };
-    hyd_press_comb_psi?: number | null;
-    hyd_press_fly_psi?: number | null;
-    fuel_total_lbs?: number | null;
-    fuel_left_lbs?: number | null;
-    fuel_right_lbs?: number | null;
-    fuel_bingo_lbs?: number | null;
-    flaps_pos?: number | null;
-    speedbrake_pos?: number | null;
-    wing_sweep_deg?: number | null;
-    spoiler_il?: number | null;
-    spoiler_ir?: number | null;
-    aoa_fast?: boolean | null;
-    aoa_on_speed?: boolean | null;
-    aoa_slow?: boolean | null;
-    warn_bingo?: boolean | null;
-    warn_lgen?: boolean | null;
-    warn_rgen?: boolean | null;
-    warn_fuel_low_l?: boolean | null;
-    warn_fuel_low_r?: boolean | null;
-    gen_l?: boolean | null;
-    gen_r?: boolean | null;
-    emerg_gen?: boolean | null;
-    afcs_pitch?: boolean | null;
-    afcs_roll?: boolean | null;
-    master_caution?: boolean | null;
-    master_arm?: boolean | null;
-    gun_rate_high?: boolean | null;
-    gun_rate_low?: boolean | null;
-  } | null;
-  armament: {
+    aoa_deg?: number | null;
+    fuel_internal_kg?: number | null;
+    fuel_external_kg?: number | null;
+    aircraft_type?: string | null;
+    pilot_name?: string | null;
+    mission_start_s?: number | null;
     weapon_stations?: {
       index: number;
       count: number;
@@ -145,14 +77,28 @@ export interface TelemetryPayload {
     }[];
     cannon_shells?: number | null;
   };
-  identity: {
-    aircraft_type?: string | null;
-    pilot_name?: string | null;
-    mission_start_s?: number | null;
-  };
-  power_state: "unknown" | "unpowered" | "running";
   /**
-   * V1-compat injected phase object (overwrites serde-serialized FlightPhase string).
+   * Computed state derived from BIOS + Lua after merge.
+   */
+  derived: {
+    power_state: "unknown" | "unpowered" | "running";
+    /**
+     * FlightPhase as serialized by serde (PascalCase).
+     */
+    phase:
+      | "Startup"
+      | "Taxi"
+      | "Takeoff"
+      | "Enroute"
+      | "Bfm"
+      | "Refuel"
+      | "Approach"
+      | "Landing"
+      | "Shutdown";
+    phase_confidence: number;
+  };
+  /**
+   * V1-compat injected phase object at top level for backward compatibility.
    */
   phase: {
     name:
@@ -167,10 +113,6 @@ export interface TelemetryPayload {
       | "shutdown";
     confidence: number;
   };
-  /**
-   * Redundant top-level phase confidence (retained for backward compat). Future cleanup candidate.
-   */
-  phase_confidence: number;
 }
 export interface StateFrame {
   type: "state";
@@ -262,7 +204,7 @@ export interface StatusFrame {
 export type NonNullPowerState = "unknown" | "unpowered" | "running";
 
 /**
- * Unified state snapshot with v2 sections: engine, fuel, controls, instrument_panel, armament, identity, power_state. All v2 sections are optional for backward compatibility.
+ * Unified state snapshot with flat BIOS map, Lua snapshot, and derived state.
  */
 export interface UnifiedState {
   version: string;
@@ -284,22 +226,11 @@ export interface UnifiedState {
     };
   };
   audio?: AudioHealthSnapshot;
-  engine?: EngineState;
-  fuel?: FuelState;
-  controls?: {
-    gear?: GearState | null;
-    flaps_normalized?: number | null;
-    hook_down?: boolean | null;
-    speedbrake_normalized?: number | null;
-    weight_on_wheels?: boolean | null;
+  bios: {
+    [k: string]: (boolean | number | string) | undefined;
   };
-  instrument_panel?: InstrumentPanel | null;
-  armament?: {
-    weapon_stations?: WeaponStation[];
-    cannon_shells?: number | null;
-  };
-  identity?: IdentityState;
-  power_state?: NonNullPowerState | null;
+  lua: LuaSnapshot;
+  derived: DerivedState;
 }
 /**
  * This interface was referenced by `UnifiedState`'s JSON-Schema
@@ -315,27 +246,8 @@ export interface SourceStatus {
  * via the `definition` "snapshotState".
  */
 export interface SnapshotState {
-  kinematics: KinematicsState;
   phase: string;
   phase_confidence: number;
-}
-/**
- * This interface was referenced by `UnifiedState`'s JSON-Schema
- * via the `definition` "snapshotKinematics".
- */
-export interface KinematicsState {
-  ias_kts?: number | null;
-  altitude_ft?: number | null;
-  vs_fpm?: number | null;
-  aoa_deg?: number | null;
-  mach_number?: number | null;
-  tas_ms?: number | null;
-  g_force?: number | null;
-  heading_rad?: number | null;
-  pitch_rad?: number | null;
-  bank_rad?: number | null;
-  slip_ball?: number | null;
-  radar_alt_ft?: number | null;
 }
 /**
  * This interface was referenced by `UnifiedState`'s JSON-Schema
@@ -410,98 +322,36 @@ export interface AudioHealthSnapshot {
 }
 /**
  * This interface was referenced by `UnifiedState`'s JSON-Schema
- * via the `definition` "engineState".
+ * via the `definition` "luaSnapshot".
  */
-export interface EngineState {
-  left?: EngineData;
-  right?: EngineData;
-}
-/**
- * This interface was referenced by `UnifiedState`'s JSON-Schema
- * via the `definition` "engineData".
- */
-export interface EngineData {
-  rpm_pct?: number | null;
-  tit_c?: number | null;
-  ff_kgs?: number | null;
-  afterburner_zone?: number | null;
+export interface LuaSnapshot {
+  pitch_rad?: number | null;
+  bank_rad?: number | null;
+  heading_rad?: number | null;
+  engine_rpm_pct_l?: number | null;
+  engine_rpm_pct_r?: number | null;
+  engine_tit_c_l?: number | null;
+  engine_tit_c_r?: number | null;
+  engine_ff_kgs_l?: number | null;
+  engine_ff_kgs_r?: number | null;
   afterburner_l?: boolean | null;
   afterburner_r?: boolean | null;
-}
-/**
- * This interface was referenced by `UnifiedState`'s JSON-Schema
- * via the `definition` "fuelState".
- */
-export interface FuelState {
-  total_lbs?: number | null;
-  internal_kg?: number | null;
-  external_kg?: number | null;
-}
-/**
- * This interface was referenced by `UnifiedState`'s JSON-Schema
- * via the `definition` "gearState".
- */
-export interface GearState {
-  lever_down: boolean;
-  nose_down: boolean;
-  left_down: boolean;
-  right_down: boolean;
-}
-/**
- * This interface was referenced by `UnifiedState`'s JSON-Schema
- * via the `definition` "instrumentPanel".
- */
-export interface InstrumentPanel {
-  aircraft: "F-14";
   ias_kts?: number | null;
   altitude_ft?: number | null;
-  radar_alt_ft?: number | null;
-  aoa_units?: number | null;
   vs_fpm?: number | null;
-  g_load?: number | null;
-  heading_deg?: number | null;
   mach_number?: number | null;
-  engine_l: F14EngineInstruments;
-  engine_r: F14EngineInstruments;
-  hyd_press_comb_psi?: number | null;
-  hyd_press_fly_psi?: number | null;
-  fuel_total_lbs?: number | null;
-  fuel_left_lbs?: number | null;
-  fuel_right_lbs?: number | null;
-  fuel_bingo_lbs?: number | null;
-  flaps_pos?: number | null;
-  speedbrake_pos?: number | null;
-  wing_sweep_deg?: number | null;
-  spoiler_il?: number | null;
-  spoiler_ir?: number | null;
-  aoa_fast?: boolean | null;
-  aoa_on_speed?: boolean | null;
-  aoa_slow?: boolean | null;
-  warn_bingo?: boolean | null;
-  warn_lgen?: boolean | null;
-  warn_rgen?: boolean | null;
-  warn_fuel_low_l?: boolean | null;
-  warn_fuel_low_r?: boolean | null;
-  gen_l?: boolean | null;
-  gen_r?: boolean | null;
-  emerg_gen?: boolean | null;
-  afcs_pitch?: boolean | null;
-  afcs_roll?: boolean | null;
-  master_caution?: boolean | null;
-  master_arm?: boolean | null;
-  gun_rate_high?: boolean | null;
-  gun_rate_low?: boolean | null;
-}
-/**
- * This interface was referenced by `UnifiedState`'s JSON-Schema
- * via the `definition` "f14EngineInstruments".
- */
-export interface F14EngineInstruments {
-  rpm_pct?: number | null;
-  egt_c?: number | null;
-  ff_pph?: number | null;
-  nozzle_pct?: number | null;
-  oil_press_psi?: number | null;
+  tas_ms?: number | null;
+  g_force?: number | null;
+  radar_alt_ft?: number | null;
+  slip_ball?: number | null;
+  aoa_deg?: number | null;
+  fuel_internal_kg?: number | null;
+  fuel_external_kg?: number | null;
+  aircraft_type?: string | null;
+  pilot_name?: string | null;
+  mission_start_s?: number | null;
+  weapon_stations?: WeaponStation[];
+  cannon_shells?: number | null;
 }
 /**
  * This interface was referenced by `UnifiedState`'s JSON-Schema
@@ -514,77 +364,35 @@ export interface WeaponStation {
 }
 /**
  * This interface was referenced by `UnifiedState`'s JSON-Schema
- * via the `definition` "identityState".
+ * via the `definition` "derivedState".
  */
-export interface IdentityState {
-  aircraft_type?: string | null;
-  pilot_name?: string | null;
-  mission_start_s?: number | null;
-}
-/**
- * This interface was referenced by `UnifiedState`'s JSON-Schema
- * via the `definition` "snapshotFlightControls".
- */
-export interface FlightControlsState {
-  gear?: GearState | null;
-  flaps_normalized?: number | null;
-  hook_down?: boolean | null;
-  speedbrake_normalized?: number | null;
-  weight_on_wheels?: boolean | null;
-}
-/**
- * This interface was referenced by `UnifiedState`'s JSON-Schema
- * via the `definition` "snapshotArmament".
- */
-export interface ArmamentState {
-  weapon_stations: WeaponStation[];
-  cannon_shells?: number | null;
-}
-/**
- * This interface was referenced by `UnifiedState`'s JSON-Schema
- * via the `definition` "f14InstrumentPanel".
- */
-export interface F14InstrumentPanel {
-  ias_kts?: number | null;
-  altitude_ft?: number | null;
-  radar_alt_ft?: number | null;
-  aoa_units?: number | null;
-  vs_fpm?: number | null;
-  g_load?: number | null;
-  heading_deg?: number | null;
-  mach_number?: number | null;
-  engine_l: F14EngineInstruments;
-  engine_r: F14EngineInstruments;
-  hyd_press_comb_psi?: number | null;
-  hyd_press_fly_psi?: number | null;
-  fuel_total_lbs?: number | null;
-  fuel_left_lbs?: number | null;
-  fuel_right_lbs?: number | null;
-  fuel_bingo_lbs?: number | null;
-  flaps_pos?: number | null;
-  speedbrake_pos?: number | null;
-  wing_sweep_deg?: number | null;
-  spoiler_il?: number | null;
-  spoiler_ir?: number | null;
-  aoa_fast?: boolean | null;
-  aoa_on_speed?: boolean | null;
-  aoa_slow?: boolean | null;
-  warn_bingo?: boolean | null;
-  warn_lgen?: boolean | null;
-  warn_rgen?: boolean | null;
-  warn_fuel_low_l?: boolean | null;
-  warn_fuel_low_r?: boolean | null;
-  gen_l?: boolean | null;
-  gen_r?: boolean | null;
-  emerg_gen?: boolean | null;
-  afcs_pitch?: boolean | null;
-  afcs_roll?: boolean | null;
-  master_caution?: boolean | null;
-  master_arm?: boolean | null;
-  gun_rate_high?: boolean | null;
-  gun_rate_low?: boolean | null;
+export interface DerivedState {
+  power_state: NonNullPowerState;
+  phase: string;
+  phase_confidence: number;
 }
 
+/**
+ * This interface was referenced by `TelemetryPayload`'s JSON-Schema
+ * via the `definition` "powerState".
+ */
+export type PowerState = "unknown" | "unpowered" | "running";
+/**
+ * FlightPhase as serialized by serde (PascalCase).
+ *
+ * This interface was referenced by `TelemetryPayload`'s JSON-Schema
+ * via the `definition` "flightPhaseNameSerde".
+ */
+export type FlightPhaseNameSerde =
+  | "Startup"
+  | "Taxi"
+  | "Takeoff"
+  | "Enroute"
+  | "Bfm"
+  | "Refuel"
+  | "Approach"
+  | "Landing"
+  | "Shutdown";
 /**
  * This interface was referenced by `TelemetryPayload`'s JSON-Schema
  * via the `definition` "flightPhaseName".
@@ -601,7 +409,7 @@ export type FlightPhaseName =
   | "shutdown";
 
 /**
- * V1-compat injected phase object (overwrites serde-serialized FlightPhase string).
+ * V1-compat injected phase object at top level for backward compatibility.
  *
  * This interface was referenced by `TelemetryPayload`'s JSON-Schema
  * via the `definition` "telemetryPhase".
@@ -726,8 +534,6 @@ export interface CapabilityRequest {
   type: "capability_request";
   reason: string;
 }
-
-export type PowerState = NonNullPowerState | null;
 
 export type StateCommsFrame = StateFrame & {
   payload: StateCommsPayload;

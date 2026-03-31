@@ -33,6 +33,7 @@ vi.mock("../stores/toastStore", () => ({
   showToast: vi.fn(),
 }));
 
+import type { UnifiedState } from "../core/coreApi";
 import * as coreApi from "../core/coreApi";
 import { showToast } from "../stores/toastStore";
 import { useWorldStore } from "../stores/worldStore";
@@ -52,7 +53,7 @@ function clearHandlers() {
   }
 }
 
-function makeUnifiedState(revision = 1) {
+function makeUnifiedState(revision = 1): UnifiedState {
   return {
     version: "1.0",
     revision,
@@ -63,14 +64,10 @@ function makeUnifiedState(revision = 1) {
       dcsLua: { connected: false, stale: false, epoch: 0 },
       rio: { connected: false, stale: false, epoch: 0 },
     },
-    snapshot: { kinematics: {}, phase: "startup", phase_confidence: 0 },
-    engine: {},
-    fuel: {},
-    controls: {},
-    instrument_panel: null,
-    armament: {},
-    identity: {},
-    power_state: null,
+    snapshot: { phase: "startup", phase_confidence: 0 },
+    bios: {},
+    lua: {},
+    derived: { power_state: "unknown", phase: "unknown", phase_confidence: 0 },
   };
 }
 

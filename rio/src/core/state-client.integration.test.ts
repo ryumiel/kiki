@@ -37,7 +37,7 @@ describe.skipIf(!fixtureExists)(
     it("buildStateContextPrompt produces meaningful output", () => {
       const prompt = buildStateContextPrompt(state);
       expect(prompt).not.toBe("");
-      expect(prompt).toContain("enroute");
+      expect(prompt).toContain("Enroute");
       expect(prompt).toContain("15000");
       expect(prompt).toContain("F-14B");
       expect(prompt).toContain("Sniper 1-1");

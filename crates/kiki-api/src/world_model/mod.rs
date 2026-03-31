@@ -8,10 +8,9 @@ use std::collections::HashMap;
 use std::time::Instant;
 use tokio::sync::watch;
 
-use kiki_core::context_v2::ContextSnapshotV2;
+use kiki_core::context_v2::{ContextSnapshotV2, ControlValue};
 use kiki_core::frequency::normalize_freq_to_mhz;
 use kiki_core::transcript::TranscriptBuffer;
-use kiki_dcs::dcs_bios::F14Telemetry;
 use kiki_dcs::dcs_lua::TelemetryPayload;
 use kiki_dcs::vaicom::chunks::Recipient;
 use kiki_dcs::vaicom::presets::{load_presets_for_theatre, ChannelPreset};
@@ -126,8 +125,8 @@ impl WorldModel {
         (model, tx)
     }
 
-    pub fn update_from_telemetry(&mut self, telemetry: &F14Telemetry) {
-        self.update_bios_sections(telemetry);
+    pub fn update_from_telemetry(&mut self, bios_map: &HashMap<String, ControlValue>) {
+        self.update_bios_sections(bios_map);
         self.touch_source(SOURCE_DCS_BIOS);
         self.bump_revision();
     }
@@ -349,7 +348,7 @@ mod tests {
         assert!(model.comms.is_none());
         assert_eq!(model.active_tx, ActiveTx::None);
         assert_eq!(model.revision, 0);
-        assert_eq!(model.snapshot_v2.phase, FlightPhase::Startup);
+        assert_eq!(model.snapshot_v2.derived.phase, FlightPhase::Startup);
 
         let dcs = model.sources.get(SOURCE_DCS_BIOS).unwrap();
         let vaicom_state = model.sources.get(SOURCE_VAICOM_STATE).unwrap();
@@ -391,7 +390,7 @@ mod tests {
     fn per_source_freshness_updates_on_telemetry_state_and_events() {
         let mut model = WorldModel::default();
 
-        model.update_from_telemetry(&F14Telemetry::default());
+        model.update_from_telemetry(&HashMap::new());
         model.update_from_vaicom_state(&sample_vaicom_state());
         model.update_from_vaicom_event(&sample_event());
 
@@ -425,7 +424,7 @@ mod tests {
         let mut model = WorldModel::default();
         assert_eq!(model.revision, 0);
 
-        model.update_from_telemetry(&F14Telemetry::default());
+        model.update_from_telemetry(&HashMap::new());
         assert_eq!(model.revision, 1);
 
         model.update_from_vaicom_state(&sample_vaicom_state());

@@ -28,16 +28,10 @@ import {
 } from "./state-client";
 
 const defaultPayload = (): TelemetryPayload => ({
-  kinematics: {},
-  engine: {},
-  fuel: {},
-  controls: {},
-  instrument_panel: null,
-  armament: { weapon_stations: [], cannon_shells: null },
-  identity: {},
-  power_state: "unknown",
+  bios: {},
+  lua: {},
+  derived: { power_state: "unknown", phase: "Startup", phase_confidence: 0 },
   phase: { name: "startup", confidence: 0 },
-  phase_confidence: 0,
 });
 
 type TestableCoreStateClient = {
@@ -96,6 +90,7 @@ describe("CoreStateClient", () => {
       expect(state.version).toBe("1.0.0");
       expect(state.revision).toBe(0);
       expect(state.snapshot.phase).toBe("unknown");
+      expect(state.derived.power_state).toBe("unknown");
       expect(state.comms).toBeUndefined();
       expect(state.status.dcsBios.connected).toBe(false);
       expect(state.status.vaicomState.stale).toBe(true);
@@ -129,7 +124,7 @@ describe("CoreStateClient", () => {
   });
 
   describe("telemetry frame handling", () => {
-    it("updates kinematics and phase from payload", () => {
+    it("updates lua, bios, derived, and phase from payload", () => {
       const stateChanges: UnifiedState[] = [];
       client.onStateChanged((s) => stateChanges.push(structuredClone(s)));
 
@@ -142,19 +137,21 @@ describe("CoreStateClient", () => {
         sourceEpoch: { dcsBios: 1, vaicom: 0, dcsLua: 0 },
         payload: {
           ...defaultPayload(),
-          kinematics: { altitude_ft: 15000, ias_kts: 350 },
+          lua: { altitude_ft: 15000, ias_kts: 350 },
+          derived: {
+            power_state: "running",
+            phase: "Enroute",
+            phase_confidence: 0.95,
+          },
           phase: { name: "enroute", confidence: 0.95 },
-          phase_confidence: 0.95,
         },
       };
 
       asTestClient().handleFrame(frame);
 
       const state = client.getState();
-      expect(state.snapshot.kinematics).toEqual({
-        altitude_ft: 15000,
-        ias_kts: 350,
-      });
+      expect(state.lua).toEqual({ altitude_ft: 15000, ias_kts: 350 });
+      expect(state.derived.phase).toBe("Enroute");
       expect(state.snapshot.phase).toBe("enroute");
       expect(state.snapshot.phase_confidence).toBe(0.95);
       expect(state.revision).toBe(1);
@@ -172,7 +169,7 @@ describe("CoreStateClient", () => {
         payload: {
           ...defaultPayload(),
           phase: { name: "taxi", confidence: 0.9 },
-          kinematics: { altitude_ft: 0 },
+          lua: { altitude_ft: 0 },
         },
       });
 
@@ -186,12 +183,12 @@ describe("CoreStateClient", () => {
         payload: {
           ...defaultPayload(),
           phase: { name: "takeoff", confidence: 0.85 },
-          kinematics: { ias_kts: 120 },
+          lua: { ias_kts: 120 },
         },
       });
 
       expect(client.getState().snapshot.phase).toBe("takeoff");
-      expect(client.getState().snapshot.kinematics).toEqual({ ias_kts: 120 });
+      expect(client.getState().lua).toEqual({ ias_kts: 120 });
     });
   });
 
@@ -528,7 +525,13 @@ describe("normalizeUnifiedState", () => {
         agent: { connected: false, stale: true, epoch: 0 },
       },
       snapshot: {
-        kinematics: {},
+        phase: "unknown",
+        phase_confidence: 0,
+      },
+      bios: {},
+      lua: {},
+      derived: {
+        power_state: "unknown",
         phase: "unknown",
         phase_confidence: 0,
       },
@@ -545,20 +548,20 @@ describe("buildStateContextPrompt", () => {
 
   it("includes flight phase when known", () => {
     const state = CoreStateClient.defaultState();
-    state.snapshot.phase = "cruise";
-    state.snapshot.phase_confidence = 0.9;
+    state.derived.phase = "cruise";
+    state.derived.phase_confidence = 0.9;
 
     const prompt = buildStateContextPrompt(state);
     expect(prompt).toContain("cruise");
     expect(prompt).toContain("90%");
   });
 
-  it("includes kinematics when present", () => {
+  it("includes lua flight data when present", () => {
     const state = CoreStateClient.defaultState();
-    state.snapshot.kinematics = {
+    state.lua = {
       altitude_ft: 15000,
       ias_kts: 350,
-      heading_rad: 270,
+      heading_rad: (270 * Math.PI) / 180, // 270° west
     };
 
     const prompt = buildStateContextPrompt(state);
@@ -592,8 +595,8 @@ describe("buildStateContextPrompt", () => {
 
   it("starts with 'Current DCS state:' header when non-empty", () => {
     const state = CoreStateClient.defaultState();
-    state.snapshot.phase = "startup";
-    state.snapshot.phase_confidence = 0.8;
+    state.derived.phase = "startup";
+    state.derived.phase_confidence = 0.8;
 
     const prompt = buildStateContextPrompt(state);
     expect(prompt.startsWith("Current DCS state:")).toBe(true);

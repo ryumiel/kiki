@@ -1,46 +1,69 @@
-use crate::dcs_bios::{DcsBiosParser, F14Telemetry};
-use kiki_core::context_v2::ContextSnapshotV2;
+use std::collections::HashMap;
+use std::path::Path;
+
+use crate::dcs_bios::generic_extract;
+use crate::dcs_bios::json_loader;
+use crate::dcs_bios::{ControlDef, ControlValue, DcsBiosParser};
 
 pub struct IngestCoordinator {
     parser: DcsBiosParser,
+    controls: HashMap<String, ControlDef>,
 }
 
 impl IngestCoordinator {
-    pub fn new() -> Self {
+    pub fn new(controls: HashMap<String, ControlDef>) -> Self {
         Self {
             parser: DcsBiosParser::new(),
+            controls,
         }
+    }
+
+    /// Load controls for a specific aircraft from DCS-BIOS JSON files.
+    pub fn for_aircraft(
+        aircraft_name: &str,
+        base_dir: &Path,
+    ) -> Result<Self, json_loader::JsonLoaderError> {
+        let controls = json_loader::load_aircraft_controls(aircraft_name, base_dir)?;
+        Ok(Self::new(controls))
     }
 
     pub fn process_dcs_bios_packet(&mut self, data: &[u8]) {
         self.parser.parse_packet(data);
     }
 
-    pub fn ingest_snapshot_v2(&self, telemetry: &F14Telemetry) -> ContextSnapshotV2 {
-        let mut snapshot = ContextSnapshotV2::default();
-        telemetry.apply_to_shared(&mut snapshot);
-        snapshot
+    /// Extract all BIOS values as a flat map with denormalization applied.
+    pub fn extract_bios_map(&self) -> HashMap<String, ControlValue> {
+        generic_extract::extract_all(&self.controls, self.parser.memory())
     }
 
-    pub fn current_telemetry(&self) -> F14Telemetry {
-        F14Telemetry::extract_from_memory(self.parser.memory())
+    /// Access parser memory directly (for subscriptions delta engine).
+    pub fn parser_memory(&self) -> &[u8] {
+        self.parser.memory()
     }
-}
 
-impl Default for IngestCoordinator {
-    fn default() -> Self {
-        Self::new()
+    /// Access loaded control definitions.
+    pub fn controls(&self) -> &HashMap<String, ControlDef> {
+        &self.controls
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use kiki_core::instrument_panel::InstrumentPanel;
+
+    fn dcs_bios_json_dir() -> std::path::PathBuf {
+        std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../third_party/dcs-bios/Scripts/DCS-BIOS/doc/json")
+    }
+
+    fn test_controls() -> HashMap<String, ControlDef> {
+        json_loader::load_aircraft_controls("F-14B", &dcs_bios_json_dir()).unwrap()
+    }
 
     #[test]
     fn test_process_packet_updates_state() {
-        let mut ingest = IngestCoordinator::new();
+        let controls = test_controls();
+        let mut ingest = IngestCoordinator::new(controls);
 
         // Simulate a DCS-BIOS packet with gear lever down (bit 15 at 0x1200)
         let packet = [
@@ -51,70 +74,43 @@ mod tests {
         ];
 
         ingest.process_dcs_bios_packet(&packet);
-        let telemetry = ingest.current_telemetry();
-        assert!(telemetry.gear.unwrap().lever_down.into_inner());
-    }
+        let bios_map = ingest.extract_bios_map();
 
-    #[test]
-    fn test_ingest_v2_engine_in_instrument_panel() {
-        let telemetry = F14Telemetry {
-            engine_rpm_l: Some(0.85),
-            engine_tit_l: Some(0.6),
-            engine_nozzle_l: Some(0.4),
-            afterburner_zone_l: Some(0),
-            ..Default::default()
-        };
-
-        let ingest = IngestCoordinator::new();
-        let v2 = ingest.ingest_snapshot_v2(&telemetry);
-
-        // Engine gauges are denormalized into the instrument panel
-        match &v2.instrument_panel {
-            Some(InstrumentPanel::F14(panel)) => {
-                assert!(panel.engine_l.rpm_pct.is_some());
-                assert!(panel.engine_l.egt_c.is_some());
-                assert!(panel.engine_l.nozzle_pct.is_some());
-            }
-            None => panic!("instrument_panel should be Some"),
-        }
-        // Afterburner zone is inherently correct → shared engine
-        assert_eq!(v2.engine.left.afterburner_zone, Some(0));
-    }
-
-    #[test]
-    fn test_ingest_v2_instrument_panel_populated() {
-        let telemetry = F14Telemetry {
-            gen_l_sw: Some(true),
-            hyd_press_comb: Some(0.7),
-            warn_bingo: Some(true),
-            ..Default::default()
-        };
-
-        let ingest = IngestCoordinator::new();
-        let v2 = ingest.ingest_snapshot_v2(&telemetry);
-
-        match &v2.instrument_panel {
-            Some(InstrumentPanel::F14(panel)) => {
-                assert_eq!(panel.gen_l.map(|v| v.into_inner()), Some(true));
-                // 0.7 * 4000 = 2800 PSI
-                assert!((panel.hyd_press_comb_psi.unwrap().into_inner() - 2800.0).abs() < 1.0);
-                assert_eq!(panel.warn_bingo.map(|v| v.into_inner()), Some(true));
-            }
-            None => panic!("instrument_panel should be Some"),
-        }
-    }
-
-    #[test]
-    fn test_ingest_v2_section_meta_is_bios() {
-        let telemetry = F14Telemetry::default();
-
-        let ingest = IngestCoordinator::new();
-        let v2 = ingest.ingest_snapshot_v2(&telemetry);
-
-        assert_eq!(v2.engine_meta.source, Some("dcs_bios".to_string()));
-        assert_eq!(
-            v2.instrument_panel_meta.source,
-            Some("dcs_bios".to_string())
+        // PLT_GEAR_LEVER must be present and extracted as Bool
+        assert!(
+            bios_map.contains_key("PLT_GEAR_LEVER"),
+            "PLT_GEAR_LEVER should be in extracted bios_map"
         );
+        match bios_map.get("PLT_GEAR_LEVER") {
+            Some(ControlValue::Bool(_)) => {} // correct variant
+            other => panic!("expected Bool for PLT_GEAR_LEVER, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn test_extract_bios_map_returns_values() {
+        let controls = test_controls();
+        let ingest = IngestCoordinator::new(controls);
+
+        let bios_map = ingest.extract_bios_map();
+        // With zeroed memory, we should still get entries (bools default to false, etc.)
+        assert!(!bios_map.is_empty(), "bios map should not be empty");
+    }
+
+    #[test]
+    fn test_for_aircraft_loads_controls() {
+        let ingest = IngestCoordinator::for_aircraft("F-14B", &dcs_bios_json_dir()).unwrap();
+        assert!(
+            !ingest.controls().is_empty(),
+            "controls should be loaded for F-14B"
+        );
+    }
+
+    #[test]
+    fn test_parser_memory_accessible() {
+        let controls = test_controls();
+        let ingest = IngestCoordinator::new(controls);
+        let memory = ingest.parser_memory();
+        assert!(!memory.is_empty(), "parser memory should be accessible");
     }
 }

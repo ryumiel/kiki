@@ -1,6 +1,6 @@
 [submodule "third_party/dcs-bios"]
 	path = third_party/dcs-bios
-	url = https://github.com/DCS-Skunkworks/dcs-bios.git
+	url = https://github.com/ryumiel/dcs-bios.git
 [submodule "third_party/VAICOM-Community"]
 	path = third_party/VAICOM-Community
 	url = https://github.com/ryumiel/VAICOM-Community.git

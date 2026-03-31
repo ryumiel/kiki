@@ -1,6 +1,8 @@
+use std::collections::HashMap;
+
 use kiki_api::world_model::WorldModel;
 use kiki_api::{ReplayPlan, StreamBroadcaster, StreamFrame};
-use kiki_dcs::dcs_bios::F14Telemetry;
+use kiki_core::context_v2::ControlValue;
 use kiki_dcs::vaicom::chunks::{Chunk1Payload, Chunk2Payload, RadioInfo};
 use kiki_dcs::vaicom::VaicomState;
 
@@ -9,18 +11,15 @@ async fn test_world_model_revision_increments_on_telemetry() {
     let mut model = WorldModel::default();
     assert_eq!(model.revision, 0);
 
-    let telemetry = F14Telemetry {
-        altitude_ft: Some(12_000.0),
-        gun_rate_high: Some(true),
-        ..Default::default()
-    };
+    let mut bios = HashMap::new();
+    bios.insert("PLT_GUN_RATE_HIGH".to_string(), ControlValue::Bool(true));
 
-    model.update_from_telemetry(&telemetry);
+    model.update_from_telemetry(&bios);
     assert_eq!(model.revision, 1);
-    // Phase is computed from shared kinematics; without Lua IAS it won't be Enroute
-    assert!(model.snapshot_v2.instrument_panel.is_some());
+    // BIOS map should be populated
+    assert!(!model.snapshot_v2.bios.is_empty());
 
-    model.update_from_telemetry(&F14Telemetry::default());
+    model.update_from_telemetry(&HashMap::new());
     assert_eq!(model.revision, 2);
 }
 

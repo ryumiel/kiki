@@ -85,6 +85,9 @@ jobs:
           fetch-depth: 0
           clean: false          # keep target/ between runs on self-hosted runner
 
+      - name: Fetch DCS-BIOS submodule
+        run: git submodule update --init third_party/dcs-bios
+
       # Remove stale untracked files from previous runs, but preserve target/.
       - name: Clean workspace except target
         shell: pwsh

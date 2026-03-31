@@ -1,9 +1,10 @@
+use std::collections::HashMap;
+
 use super::replay::ReplayHarness;
-use crate::dcs_bios::F14Telemetry;
+use crate::dcs_bios::ControlValue;
 use crate::error::DcsError;
-use crate::ingest::IngestCoordinator;
 use kiki_core::context::FlightPhase;
-use kiki_core::context_v2::ContextSnapshotV2;
+use kiki_core::context_v2::{ContextSnapshotV2, PowerState};
 use std::path::Path;
 
 pub struct FlightCheckpoint {
@@ -84,43 +85,40 @@ pub struct CheckpointResult {
 
 const CHECKPOINT_SEARCH_WINDOW_SECONDS: f64 = 400.0;
 
+use kiki_core::context_v2::{gear_down_from_bios as gear_all_down_from_bios, wow_from_bios};
+
 fn phase_matches(checkpoint: &FlightCheckpoint, snapshot: &ContextSnapshotV2) -> bool {
-    if snapshot.phase == checkpoint.expected_phase {
+    if snapshot.derived.phase == checkpoint.expected_phase {
         return true;
     }
 
-    let ias_available = snapshot.kinematics.ias_kts;
+    let ias_available = snapshot.lua.ias_kts;
+    let wow = wow_from_bios(&snapshot.bios);
 
     match checkpoint.name {
         "Taxi" => {
-            snapshot.controls.weight_on_wheels == Some(true)
+            wow == Some(true)
                 && (ias_available
                     .map(|ias| ias >= checkpoint.min_ias_kts && ias <= checkpoint.max_ias_kts)
                     .unwrap_or(true))
         }
         "Takeoff" => {
-            snapshot.controls.weight_on_wheels == Some(false)
+            wow == Some(false)
                 && (ias_available
                     .map(|ias| ias >= checkpoint.min_ias_kts && ias <= checkpoint.max_ias_kts)
                     .unwrap_or(true))
         }
         "Enroute" => {
-            // BIOS-only: IAS is in instrument_panel, not shared kinematics.
-            // Accept airborne + altitude as sufficient evidence.
-            snapshot.controls.weight_on_wheels == Some(false)
+            wow == Some(false)
                 && snapshot
-                    .kinematics
+                    .lua
                     .altitude_ft
                     .map(|alt| alt > 500.0)
                     .unwrap_or(false)
         }
         "Approach" => {
-            let gear_down = snapshot
-                .controls
-                .gear
-                .map(|gear| gear.nose_down && gear.left_down && gear.right_down)
-                .unwrap_or(false);
-            snapshot.controls.weight_on_wheels == Some(false) && gear_down
+            let gear_down = gear_all_down_from_bios(&snapshot.bios);
+            wow == Some(false) && gear_down
         }
         _ => false,
     }
@@ -137,35 +135,34 @@ fn evaluate_checkpoint(
     if !phase_matches(checkpoint, &snapshot) {
         failures.push(format!(
             "Phase: expected {:?}, got {:?}",
-            checkpoint.expected_phase, snapshot.phase
+            checkpoint.expected_phase, snapshot.derived.phase
         ));
     }
 
     if let Some(expected_wow) = checkpoint.expected_wow {
-        if snapshot.controls.weight_on_wheels != Some(expected_wow) {
+        let actual_wow = wow_from_bios(&snapshot.bios);
+        if actual_wow != Some(expected_wow) {
             failures.push(format!(
                 "WoW: expected {:?}, got {:?}",
-                expected_wow, snapshot.controls.weight_on_wheels
+                expected_wow, actual_wow
             ));
         }
     }
 
-    if let Some(gear) = snapshot.controls.gear {
-        let gear_down = gear.nose_down && gear.left_down && gear.right_down;
-        if gear_down != checkpoint.expected_gear_down {
-            failures.push(format!(
-                "Gear: expected {}, got {}",
-                if checkpoint.expected_gear_down {
-                    "down"
-                } else {
-                    "up"
-                },
-                if gear_down { "down" } else { "up" }
-            ));
-        }
+    let gear_down = gear_all_down_from_bios(&snapshot.bios);
+    if gear_down != checkpoint.expected_gear_down {
+        failures.push(format!(
+            "Gear: expected {}, got {}",
+            if checkpoint.expected_gear_down {
+                "down"
+            } else {
+                "up"
+            },
+            if gear_down { "down" } else { "up" }
+        ));
     }
 
-    if let Some(ias) = snapshot.kinematics.ias_kts {
+    if let Some(ias) = snapshot.lua.ias_kts {
         if ias < checkpoint.min_ias_kts || ias > checkpoint.max_ias_kts {
             failures.push(format!(
                 "IAS: expected {:.0}-{:.0}kt, got {:.0}kt",
@@ -202,16 +199,25 @@ fn checkpoint_offset(name: &str) -> f64 {
         .unwrap_or(0.0)
 }
 
-fn checkpoint_snapshot_v2(
-    ingest: &IngestCoordinator,
-    telemetry: &F14Telemetry,
-) -> ContextSnapshotV2 {
-    ingest.ingest_snapshot_v2(telemetry)
+fn derive_power_state(bios: &HashMap<String, ControlValue>) -> PowerState {
+    kiki_core::context_v2::derive_power_state(bios)
+}
+
+fn snapshot_from_bios_map(bios_map: HashMap<String, ControlValue>) -> ContextSnapshotV2 {
+    let power_state = derive_power_state(&bios_map);
+    let mut snapshot = ContextSnapshotV2 {
+        bios: bios_map,
+        ..Default::default()
+    };
+    snapshot.derived.power_state = power_state;
+    let (phase, confidence) = kiki_core::context_v2::update_phase_v2(&snapshot);
+    snapshot.derived.phase = phase;
+    snapshot.derived.phase_confidence = confidence;
+    snapshot
 }
 
 pub fn run_checkpoint_test<P: AsRef<Path>>(path: P) -> Result<Vec<CheckpointResult>, DcsError> {
     let mut harness = ReplayHarness::from_json_file(&path)?;
-    let ingest = IngestCoordinator::new();
     let mut results = Vec::new();
     let mut checkpoint_idx = 0;
     let mut cumulative_time = 0.0;
@@ -227,7 +233,7 @@ pub fn run_checkpoint_test<P: AsRef<Path>>(path: P) -> Result<Vec<CheckpointResu
 
         if cumulative_time >= checkpoint.offset_seconds {
             let window_end = checkpoint.offset_seconds + CHECKPOINT_SEARCH_WINDOW_SECONDS;
-            let snapshot = checkpoint_snapshot_v2(&ingest, &frame.telemetry);
+            let snapshot = snapshot_from_bios_map(frame.bios_map);
             let mut best =
                 evaluate_checkpoint(checkpoint, frame.frame_index, cumulative_time, snapshot);
 
@@ -243,7 +249,7 @@ pub fn run_checkpoint_test<P: AsRef<Path>>(path: P) -> Result<Vec<CheckpointResu
                 };
 
                 cumulative_time += next_frame.timing;
-                let next_snapshot = checkpoint_snapshot_v2(&ingest, &next_frame.telemetry);
+                let next_snapshot = snapshot_from_bios_map(next_frame.bios_map);
                 let candidate = evaluate_checkpoint(
                     checkpoint,
                     next_frame.frame_index,
@@ -318,7 +324,7 @@ mod tests {
         if let Some(result) = cold_start {
             println!(
                 "Cold Start @ frame {}: {:?}",
-                result.frame_index, result.snapshot.phase
+                result.frame_index, result.snapshot.derived.phase
             );
             for failure in &result.failures {
                 println!("  FAIL: {}", failure);
@@ -344,7 +350,7 @@ mod tests {
         if let Some(result) = taxi {
             println!(
                 "Taxi @ frame {}: {:?}",
-                result.frame_index, result.snapshot.phase
+                result.frame_index, result.snapshot.derived.phase
             );
             for failure in &result.failures {
                 println!("  FAIL: {}", failure);
@@ -370,7 +376,7 @@ mod tests {
         if let Some(result) = takeoff {
             println!(
                 "Takeoff @ frame {}: {:?}",
-                result.frame_index, result.snapshot.phase
+                result.frame_index, result.snapshot.derived.phase
             );
             for failure in &result.failures {
                 println!("  FAIL: {}", failure);
@@ -396,7 +402,7 @@ mod tests {
         if let Some(result) = enroute {
             println!(
                 "Enroute @ frame {}: {:?}",
-                result.frame_index, result.snapshot.phase
+                result.frame_index, result.snapshot.derived.phase
             );
             for failure in &result.failures {
                 println!("  FAIL: {}", failure);
@@ -422,7 +428,7 @@ mod tests {
         if let Some(result) = approach {
             println!(
                 "Approach @ frame {}: {:?}",
-                result.frame_index, result.snapshot.phase
+                result.frame_index, result.snapshot.derived.phase
             );
             for failure in &result.failures {
                 println!("  FAIL: {}", failure);
@@ -448,7 +454,7 @@ mod tests {
         if let Some(result) = landing {
             println!(
                 "Landing @ frame {}: {:?}",
-                result.frame_index, result.snapshot.phase
+                result.frame_index, result.snapshot.derived.phase
             );
             for failure in &result.failures {
                 println!("  FAIL: {}", failure);
@@ -475,7 +481,7 @@ mod tests {
             let status = if result.passed { "PASS" } else { "FAIL" };
             println!(
                 "[{}] {} @ t={:.1}s, phase={:?}",
-                status, result.checkpoint, result.timing, result.snapshot.phase
+                status, result.checkpoint, result.timing, result.snapshot.derived.phase
             );
             for failure in &result.failures {
                 println!("       {}", failure);
@@ -486,7 +492,6 @@ mod tests {
         let total = results.len();
         println!("\nResult: {}/{} checkpoints passed", passed, total);
 
-        // Assert that ALL checkpoints passed
         for result in &results {
             assert!(
                 result.passed,
@@ -510,7 +515,7 @@ mod tests {
             let status = if result.passed { "PASS" } else { "FAIL" };
             println!(
                 "[{}] {} @ t={:.1}s, phase={:?}",
-                status, result.checkpoint, result.timing, result.snapshot.phase
+                status, result.checkpoint, result.timing, result.snapshot.derived.phase
             );
             for failure in &result.failures {
                 println!("       {}", failure);

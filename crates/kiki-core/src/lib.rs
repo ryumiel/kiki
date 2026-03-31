@@ -9,8 +9,6 @@ pub mod contracts;
 pub mod dotenv;
 pub mod error;
 pub mod frequency;
-pub mod indicated;
-pub mod instrument_panel;
 pub mod intents;
 pub mod ipc_token;
 pub mod logging;

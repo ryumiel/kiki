@@ -12,8 +12,6 @@ pub const MAX_DELTA_BYTES: usize = 16_384;
 pub const DELTA_COALESCE_MS: u64 = 100;
 
 const DELTA_SCHEMA_VERSION: &str = "1.0.0";
-const F14_CATALOG_JSON: &str =
-    include_str!("../../../contracts/aircraft/f-14/dcs-bios-catalog.json");
 
 #[derive(Debug, Error)]
 #[non_exhaustive]
@@ -127,8 +125,16 @@ pub struct SubscriptionManager {
 }
 
 impl SubscriptionManager {
+    /// Create a manager with no controls.
+    ///
+    /// The legacy hardcoded F-14 catalog has been removed. Callers that need
+    /// controls should use `from_catalog_json()` with an appropriate catalog.
     pub fn new() -> Result<Self, SubscriptionError> {
-        Self::from_catalog_json(F14_CATALOG_JSON)
+        Ok(Self {
+            aircraft: String::new(),
+            catalog: HashMap::new(),
+            clients: HashMap::new(),
+        })
     }
 
     pub fn from_catalog_json(catalog_json: &str) -> Result<Self, SubscriptionError> {
