@@ -3,25 +3,9 @@
 //! Airfield channel data (callsign, frequency, role, modulation)
 //! for DCS terrain maps, pre-extracted from VAICOM Lua radio files.
 
-use serde::{Deserialize, Serialize};
-use std::sync::OnceLock;
+pub use kiki_core::comms::ChannelPreset;
 
-/// A single airfield channel preset extracted from a terrain `radio.lua` file.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct ChannelPreset {
-    /// Radio identifier (e.g., `"airfield26_0"`)
-    pub radio_id: String,
-    /// Airfield callsign extracted from `_("name")` wrapper (e.g., `"ABR"`).
-    /// Empty string when the entry has `callsign = {}`.
-    pub callsign: String,
-    /// ATC roles (e.g., `["ground", "tower", "approach"]`)
-    pub roles: Vec<String>,
-    /// Primary frequency in Hz, if assigned (e.g., `118_500_000.0`).
-    /// `None` when the entry has `frequency = {}`.
-    pub frequency_hz: Option<f64>,
-    /// Modulation type (`"AM"` or `"FM"`), present when `frequency_hz` is `Some`.
-    pub modulation: Option<String>,
-}
+use std::sync::OnceLock;
 
 static SINAI_PRESETS: OnceLock<Vec<ChannelPreset>> = OnceLock::new();
 static KOLA_PRESETS: OnceLock<Vec<ChannelPreset>> = OnceLock::new();

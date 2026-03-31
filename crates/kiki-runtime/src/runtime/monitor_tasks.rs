@@ -19,8 +19,9 @@ pub async fn run_lua_telemetry_consumer(
     loop {
         tokio::select! {
             Some(payload) = telemetry_rx.recv() => {
+                let lua_snap = kiki_dcs::dcs_lua::lua_payload_to_snapshot(&payload);
                 let mut model = world_model.write().await;
-                model.update_from_lua_telemetry(&payload);
+                model.update_from_lua(&lua_snap);
                 stream_broadcaster.emit_telemetry(&model);
                 stream_broadcaster.emit_status(&model);
             }

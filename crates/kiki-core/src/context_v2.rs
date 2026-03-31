@@ -83,6 +83,10 @@ pub struct LuaSnapshot {
     // Provenance
     #[serde(skip)]
     pub updated_at: Option<Instant>,
+
+    /// Fallback altitude from Lua — only merged when primary altitude is absent.
+    #[serde(skip)]
+    pub altitude_ft_fallback: Option<f32>,
 }
 
 /// Computed state derived from BIOS + Lua after merge.

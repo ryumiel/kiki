@@ -8,10 +8,9 @@ use std::collections::HashMap;
 use std::time::Instant;
 use tokio::sync::watch;
 
-use kiki_core::context_v2::{ContextSnapshotV2, ControlValue};
+use kiki_core::context_v2::{ContextSnapshotV2, ControlValue, LuaSnapshot};
 use kiki_core::frequency::normalize_freq_to_mhz;
 use kiki_core::transcript::TranscriptBuffer;
-use kiki_dcs::dcs_lua::TelemetryPayload;
 use kiki_dcs::vaicom::chunks::Recipient;
 use kiki_dcs::vaicom::presets::{load_presets_for_theatre, ChannelPreset};
 use kiki_dcs::vaicom::protocol::RadioEvent;
@@ -132,8 +131,8 @@ impl WorldModel {
     }
 
     /// Merge DCS Lua telemetry into the current snapshot.
-    pub fn update_from_lua_telemetry(&mut self, payload: &TelemetryPayload) {
-        self.update_lua_sections(payload);
+    pub fn update_from_lua(&mut self, lua: &LuaSnapshot) {
+        self.merge_lua(lua);
         self.touch_source(SOURCE_DCS_LUA);
         self.bump_revision();
     }
