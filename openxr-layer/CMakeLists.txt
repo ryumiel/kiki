@@ -47,6 +47,14 @@ set_target_properties(KikiVROverlay PROPERTIES
   OUTPUT_NAME "KikiVROverlay"
 )
 
+# Copy manifest JSON next to the DLL so the relative library_path resolves
+add_custom_command(TARGET KikiVROverlay POST_BUILD
+  COMMAND ${CMAKE_COMMAND} -E copy_if_different
+    "${CMAKE_CURRENT_SOURCE_DIR}/manifest/KikiVROverlay.json"
+    "$<TARGET_FILE_DIR:KikiVROverlay>/KikiVROverlay.json"
+  COMMENT "Copying OpenXR layer manifest to output directory"
+)
+
 # --- Tests ---
 enable_testing()
 

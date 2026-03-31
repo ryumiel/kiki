@@ -36,15 +36,15 @@ cmake --build --preset release --target shmem_smoke
 ctest --preset release --output-on-failure
 ```
 
-## Install / Toggle / Uninstall (Windows, admin)
+## Install / Toggle / Uninstall (Windows)
 
-Run these commands from the `openxr-layer` directory.
+Run these commands from the `openxr-layer` directory. No admin privileges required.
 
 PowerShell scripts are provided in [scripts/](scripts/):
 
 - Install and register layer: `./scripts/install.ps1`
 - Enable/disable registration: `./scripts/toggle.ps1 -Enable` or `-Disable`
-- Unregister (and optionally remove files): `./scripts/uninstall.ps1 [-RemoveFiles]`
+- Unregister (and optionally remove manifest): `./scripts/uninstall.ps1 [-RemoveFiles]`
 
 ```powershell
 ./scripts/install.ps1
@@ -54,9 +54,12 @@ PowerShell scripts are provided in [scripts/](scripts/):
 ./scripts/uninstall.ps1 -RemoveFiles
 ```
 
+The scripts register the layer from the local build tree (`build/Release/`).
+The manifest is copied next to the DLL so the relative `library_path` resolves correctly.
+
 Registry location used by the scripts:
 
-- `HKLM:\SOFTWARE\Khronos\OpenXR\1\ApiLayers\Implicit`
+- `HKCU:\SOFTWARE\Khronos\OpenXR\1\ApiLayers\Implicit`
 
 ## Related docs
 

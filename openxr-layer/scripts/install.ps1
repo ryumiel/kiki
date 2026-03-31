@@ -1,13 +1,13 @@
-#Requires -RunAsAdministrator
 <#
 .SYNOPSIS
-    Installs the Kiki VR Overlay OpenXR layer to Program Files and registers it in HKLM.
+    Registers the Kiki VR Overlay OpenXR layer from the local build tree in HKCU.
 
 .DESCRIPTION
     This script:
-    1. Copies the DLL and manifest to Program Files\KikiVROverlay
-    2. Creates the OpenXR API layer registry key if it doesn't exist
-    3. Registers the layer as enabled (DWORD 0) in HKLM
+    1. Creates the OpenXR API layer registry key if it doesn't exist
+    2. Registers the layer as enabled (DWORD 0) in HKCU
+
+    The manifest JSON is copied to the build directory by CMake (post-build step).
 
 .EXAMPLE
     .\install.ps1
@@ -15,64 +15,23 @@
 
 param()
 
-# Configuration
-$installPath = "$env:ProgramFiles\KikiVROverlay"
-$dllSource = ".\build\Release\KikiVROverlay.dll"
-$manifestSource = ".\manifest\KikiVROverlay.json"
-$registryPath = "HKLM:\SOFTWARE\Khronos\OpenXR\1\ApiLayers\Implicit"
+# Configuration — resolve to absolute path so the registry value is stable
+$scriptDir = Split-Path -Parent $PSScriptRoot          # openxr-layer/
+$installPath = Join-Path $scriptDir 'build\Release'
+$dllPath = Join-Path $installPath 'KikiVROverlay.dll'
+$manifestDest = Join-Path $installPath 'KikiVROverlay.json'
+$registryPath = 'HKCU:\SOFTWARE\Khronos\OpenXR\1\ApiLayers\Implicit'
 
-# Verify admin privileges
-$isAdmin = ([Security.Principal.WindowsPrincipal] [Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
-if (!$isAdmin) {
-    Write-Error "This script requires administrator privileges. Please run as Administrator."
+Write-Host "Installing Kiki VR Overlay OpenXR Layer (HKCU, dev build)..." -ForegroundColor Cyan
+
+# Verify build output exists (DLL + manifest copied by CMake post-build)
+if (!(Test-Path $dllPath)) {
+    Write-Error "DLL not found at: $dllPath — run cmake --build --preset release first."
     exit 1
 }
 
-Write-Host "Installing Kiki VR Overlay OpenXR Layer..." -ForegroundColor Cyan
-
-# Verify source files exist
-if (!(Test-Path $dllSource)) {
-    Write-Error "DLL not found at: $dllSource"
-    exit 1
-}
-
-if (!(Test-Path $manifestSource)) {
-    Write-Error "Manifest not found at: $manifestSource"
-    exit 1
-}
-
-# Create installation directory
-try {
-    if (!(Test-Path $installPath)) {
-        New-Item -ItemType Directory -Path $installPath -Force | Out-Null
-        Write-Host "Created installation directory: $installPath" -ForegroundColor Green
-    }
-    else {
-        Write-Host "Installation directory already exists: $installPath" -ForegroundColor Yellow
-    }
-}
-catch {
-    Write-Error "Failed to create installation directory: $_"
-    exit 1
-}
-
-# Copy DLL
-try {
-    Copy-Item -Path $dllSource -Destination "$installPath\KikiVROverlay.dll" -Force
-    Write-Host "Copied DLL to: $installPath\KikiVROverlay.dll" -ForegroundColor Green
-}
-catch {
-    Write-Error "Failed to copy DLL: $_"
-    exit 1
-}
-
-# Copy manifest
-try {
-    Copy-Item -Path $manifestSource -Destination "$installPath\KikiVROverlay.json" -Force
-    Write-Host "Copied manifest to: $installPath\KikiVROverlay.json" -ForegroundColor Green
-}
-catch {
-    Write-Error "Failed to copy manifest: $_"
+if (!(Test-Path $manifestDest)) {
+    Write-Error "Manifest not found at: $manifestDest — run cmake --build --preset release first."
     exit 1
 }
 
@@ -91,18 +50,17 @@ catch {
     exit 1
 }
 
-# Register the layer in HKLM
-$manifestPath = "$installPath\KikiVROverlay.json"
+# Register the layer in HKCU
 try {
     New-ItemProperty -Path $registryPath `
-                     -Name $manifestPath `
+                     -Name $manifestDest `
                      -Value 0 `
                      -PropertyType DWord `
                      -Force | Out-Null
-    Write-Host "Registered layer in HKLM (enabled)" -ForegroundColor Green
+    Write-Host "Registered layer in HKCU (enabled)" -ForegroundColor Green
 }
 catch {
-    Write-Error "Failed to register layer in HKLM: $_"
+    Write-Error "Failed to register layer in HKCU: $_"
     exit 1
 }
 
@@ -110,8 +68,8 @@ catch {
 try {
     $dllExists = Test-Path "$installPath\KikiVROverlay.dll"
     $manifestExists = Test-Path "$installPath\KikiVROverlay.json"
-    $registryValue = Get-ItemProperty -Path $registryPath -Name $manifestPath -ErrorAction SilentlyContinue
-    
+    $registryValue = Get-ItemProperty -Path $registryPath -Name $manifestDest -ErrorAction SilentlyContinue
+
     if ($dllExists -and $manifestExists -and $registryValue) {
         Write-Host "`nInstallation successful!" -ForegroundColor Green
         Write-Host "  DLL: $installPath\KikiVROverlay.dll" -ForegroundColor Green

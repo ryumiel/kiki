@@ -1,11 +1,10 @@
-#Requires -RunAsAdministrator
 <#
 .SYNOPSIS
     Toggles the Kiki VR Overlay OpenXR layer between enabled and disabled states.
 
 .DESCRIPTION
     This script:
-    1. Reads the current DWORD value from HKLM
+    1. Reads the current DWORD value from HKCU
     2. Sets it to 0 (enabled) or 1 (disabled) based on the parameter
     3. If no parameter is provided, toggles the current state
 
@@ -27,16 +26,10 @@ param(
 )
 
 # Configuration
-$installPath = "$env:ProgramFiles\KikiVROverlay"
-$registryPath = "HKLM:\SOFTWARE\Khronos\OpenXR\1\ApiLayers\Implicit"
-$manifestPath = "$installPath\KikiVROverlay.json"
-
-# Verify admin privileges
-$isAdmin = ([Security.Principal.WindowsPrincipal] [Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
-if (!$isAdmin) {
-    Write-Error "This script requires administrator privileges. Please run as Administrator."
-    exit 1
-}
+$scriptDir = Split-Path -Parent $PSScriptRoot
+$installPath = Join-Path $scriptDir 'build\Release'
+$registryPath = 'HKCU:\SOFTWARE\Khronos\OpenXR\1\ApiLayers\Implicit'
+$manifestPath = Join-Path $installPath 'KikiVROverlay.json'
 
 # Verify layer is installed
 try {

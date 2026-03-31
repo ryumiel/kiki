@@ -1,15 +1,14 @@
-#Requires -RunAsAdministrator
 <#
 .SYNOPSIS
     Uninstalls the Kiki VR Overlay OpenXR layer from the system.
 
 .DESCRIPTION
     This script:
-    1. Removes the layer registration from HKLM
-    2. Optionally removes the installation directory from Program Files
+    1. Removes the layer registration from HKCU
+    2. Optionally removes the copied manifest from the build directory
 
 .PARAMETER RemoveFiles
-    If specified, also removes the installation directory and files.
+    If specified, also removes the copied manifest from the build directory.
 
 .EXAMPLE
     .\uninstall.ps1
@@ -21,16 +20,10 @@ param(
 )
 
 # Configuration
-$installPath = "$env:ProgramFiles\KikiVROverlay"
-$registryPath = "HKLM:\SOFTWARE\Khronos\OpenXR\1\ApiLayers\Implicit"
-$manifestPath = "$installPath\KikiVROverlay.json"
-
-# Verify admin privileges
-$isAdmin = ([Security.Principal.WindowsPrincipal] [Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
-if (!$isAdmin) {
-    Write-Error "This script requires administrator privileges. Please run as Administrator."
-    exit 1
-}
+$scriptDir = Split-Path -Parent $PSScriptRoot
+$installPath = Join-Path $scriptDir 'build\Release'
+$registryPath = 'HKCU:\SOFTWARE\Khronos\OpenXR\1\ApiLayers\Implicit'
+$manifestPath = Join-Path $installPath 'KikiVROverlay.json'
 
 Write-Host "Uninstalling Kiki VR Overlay OpenXR Layer..." -ForegroundColor Cyan
 
@@ -50,30 +43,24 @@ catch {
     exit 1
 }
 
-# Optionally remove installation directory
+# Optionally remove copied manifest from build directory
 if ($RemoveFiles) {
-    if (Test-Path $installPath) {
-        $confirm = Read-Host "Remove installation directory '$installPath'? (y/n)"
-        if ($confirm -eq 'y' -or $confirm -eq 'Y') {
-            try {
-                Remove-Item -Path $installPath -Recurse -Force
-                Write-Host "Removed installation directory: $installPath" -ForegroundColor Green
-            }
-            catch {
-                Write-Error "Failed to remove installation directory: $_"
-                exit 1
-            }
+    if (Test-Path $manifestPath) {
+        try {
+            Remove-Item -Path $manifestPath -Force
+            Write-Host "Removed manifest: $manifestPath" -ForegroundColor Green
         }
-        else {
-            Write-Host "Installation directory retained: $installPath" -ForegroundColor Yellow
+        catch {
+            Write-Error "Failed to remove manifest: $_"
+            exit 1
         }
     }
     else {
-        Write-Host "Installation directory not found: $installPath" -ForegroundColor Yellow
+        Write-Host "Manifest not found: $manifestPath" -ForegroundColor Yellow
     }
 }
 else {
-    Write-Host "Installation directory retained: $installPath (use -RemoveFiles to delete)" -ForegroundColor Yellow
+    Write-Host "Manifest retained: $manifestPath (use -RemoveFiles to delete)" -ForegroundColor Yellow
 }
 
 Write-Host "`nUninstallation complete!" -ForegroundColor Green
