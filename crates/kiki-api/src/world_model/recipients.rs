@@ -65,7 +65,9 @@ mod tests {
     use std::collections::HashMap;
 
     use super::*;
-    use kiki_core::comms::{CommsRadio, CommsRecipient, MissionContext, PlayerInfo, VaicomSnapshot};
+    use kiki_core::comms::{
+        CommsRadio, CommsRecipient, MissionContext, PlayerInfo, VaicomSnapshot,
+    };
 
     fn sample_snapshot() -> VaicomSnapshot {
         VaicomSnapshot {

@@ -95,10 +95,7 @@ pub fn vaicom_state_to_snapshot(state: &VaicomState) -> VaicomSnapshot {
 
     let presets = state.theatre().and_then(presets::load_presets_for_theatre);
 
-    let aircraft_id = state
-        .chunk2
-        .as_ref()
-        .and_then(|c| c.id.clone());
+    let aircraft_id = state.chunk2.as_ref().and_then(|c| c.id.clone());
 
     VaicomSnapshot {
         mission,

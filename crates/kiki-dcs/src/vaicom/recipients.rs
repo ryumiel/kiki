@@ -167,8 +167,7 @@ impl RecipientRegistry {
         for (category, recs) in &self.recipients {
             let category_map = result.entry(category.clone()).or_default();
             for rec in recs {
-                let callsign =
-                    normalize_recipient_callsign(&rec.callsign, rec.fullname.as_deref());
+                let callsign = normalize_recipient_callsign(&rec.callsign, rec.fullname.as_deref());
                 category_map.insert(
                     rec.id,
                     CommsRecipient {

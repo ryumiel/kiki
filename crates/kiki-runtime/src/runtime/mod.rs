@@ -426,7 +426,8 @@ impl CoreRuntime {
             config.session_dir,
         )));
         let world_model = Arc::new(RwLock::new(WorldModel::default()));
-        let stream_broadcaster = StreamBroadcaster::new(Box::new(kiki_dcs::dcs_bios::DcsBiosParser::new()));
+        let stream_broadcaster =
+            StreamBroadcaster::new(Box::new(kiki_dcs::dcs_bios::DcsBiosParser::new()));
         let (transcript_tx, _) = broadcast::channel::<TranscriptEvent>(64);
         let (rio_status_tx, _) = broadcast::channel::<String>(16);
         let rio_connected = Arc::new(AtomicBool::new(false));

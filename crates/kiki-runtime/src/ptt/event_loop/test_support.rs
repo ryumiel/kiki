@@ -497,14 +497,14 @@ pub(crate) fn make_dispatcher(ctx: &PttEventLoopContext) -> PttDispatcher {
 
 pub(crate) async fn setup_comms_for_jester(ctx: &PttEventLoopContext) {
     use kiki_api::world_model::{CommsRadio, CommsState};
-    use kiki_dcs::vaicom::chunks::Recipient;
+    use kiki_core::comms::CommsRecipient;
     use std::collections::HashMap;
 
-    let mut recipients_map: HashMap<String, HashMap<u64, Recipient>> = HashMap::new();
+    let mut recipients_map: HashMap<String, HashMap<u64, CommsRecipient>> = HashMap::new();
     let mut jester_map = HashMap::new();
     jester_map.insert(
         1u64,
-        Recipient {
+        CommsRecipient {
             id: 1,
             callsign: "Jester".to_string(),
             freq: Some(251.0),
