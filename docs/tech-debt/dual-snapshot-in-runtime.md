@@ -43,4 +43,4 @@ Low
 
 ## Related Docs
 
-- [API layer WorldModel coupling](api-worldmodel-coupling.md)
+- [docs/arch/overview.md](../arch/overview.md)

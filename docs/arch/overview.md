@@ -1,7 +1,7 @@
 # System Architecture Overview
 
 > **Status:** Living document reflecting current implementation state.
-> **Last Updated:** March 8, 2026 (implementation verification + Mermaid refresh)
+> **Last Updated:** March 31, 2026 (kiki-api production dependency on kiki-dcs removed)
 
 This document describes the high-level architecture of the Naval Aviation Voice Companion for DCS (VR), codename "Kiki".
 
@@ -28,7 +28,7 @@ Selected crates with cross-module architectural significance:
 
 | Crate | Role | Key Dependencies |
 |-------|------|-----------------|
-| `kiki-api` | HTTP/SSE API layer, unified state shaping, `WorldModel` | `kiki-core`, `kiki-dcs` |
+| `kiki-api` | HTTP/SSE API layer, unified state shaping, `WorldModel` | `kiki-core` |
 | `kiki-core` | Domain logic, rules, contracts, intent catalog, overlay abstractions | None from platform layer |
 | `kiki-dcs` | DCS-BIOS, DCS Lua, and VAICOM domain adapters and protocol types | `kiki-core` |
 | `kiki-speech` | Speech actor, grammars, recipient resolution, recognizer orchestration | `kiki-core` |
@@ -62,7 +62,6 @@ flowchart TD
     KD --> KC
     KS --> KC
     KA --> KC
-    KA --> KD
 
     KR --> KC
     KR --> KD

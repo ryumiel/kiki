@@ -17,6 +17,18 @@ It does **not** own network listeners, HTTP/SSE, world-model aggregation,
 process supervision, audio capture/mixing, or desktop integration. Those live
 in `kiki-api`, `kiki-runtime`, `kiki-desktop`, and `kiki-dcs`.
 
+### The `comms` Module
+
+The `comms` module (`comms/types.rs`) provides the domain types and traits that
+decouple `kiki-api` from protocol-specific crates:
+
+- **Comms types**: `CommsRecipient`, `TransmissionEvent`, `VaicomSnapshot`,
+  `MissionContext`, `PlayerInfo`, `CommsRadio`, and `ChannelPreset` model
+  the VAICOM domain without protocol coupling.
+- **`BiosMemorySource` trait**: Abstracts DCS-BIOS memory access for
+  delta-streaming in `kiki-api`. `DcsBiosParser` in `kiki-dcs` implements
+  this trait; the API layer depends only on the trait.
+
 ## Data Flow
 
 ```text

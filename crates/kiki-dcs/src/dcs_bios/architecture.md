@@ -64,6 +64,18 @@ These values are verified against the reference runtime export in
 - Ensures the binary always has a compatible version of the catalog.
 - Simplifies deployment as a single headless executable.
 
+### 5. BiosMemorySource Trait and BiosSnapshot Production
+
+**Decision:** `DcsBiosParser` implements the `BiosMemorySource` trait from
+`kiki-core`, and `IngestCoordinator` produces `HashMap<String, ControlValue>`
+via the generic extraction pipeline.
+**Rationale:**
+- Lets `kiki-api` depend on the trait rather than on `DcsBiosParser` directly,
+  removing the production `kiki-dcs` dependency from the API layer.
+- `DcsBiosParser::parse_packet` (inherent method returning `Vec<ParsedUpdate>`)
+  is delegated from the trait's `parse_packet(&mut self, &[u8])` method, which
+  discards the return value since `DeltaEngine` only reads memory snapshots.
+
 ## Non-Obvious Constraints
 
 - **End-of-Cycle Logic**: The parser detects address 0x0000 with length 0 as the signal that a full cockpit update has been sent. This triggers the `TelemetryUpdated` event.

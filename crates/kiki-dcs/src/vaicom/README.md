@@ -61,6 +61,16 @@ specific execution layer used by the CLI and the runtime tool bridge.
 | [Jester RIO Knowledge](../../../../docs/knowledge/jester-rio.md) | Jester execution details, menu behavior, and matching heuristics |
 | [VAICOM Debugging Case Studies](../../../../docs/knowledge/vaicom-debugging-case-studies.md) | Debugging investigations and protocol failure patterns |
 
+### Domain Conversion
+
+- `vaicom_state_to_snapshot()` in `mod.rs` converts `VaicomState` into a
+  `VaicomSnapshot` (kiki-core domain type). This consolidates mission/player
+  extraction, radio normalization, recipient reconciliation (including callsign
+  and carrier normalization previously in `kiki-api`), and terrain preset
+  loading into a single conversion boundary.
+- `RecipientRegistry::to_domain_map()` converts protocol `Recipient` entries
+  into `CommsRecipient` (kiki-core) with normalized callsigns and frequencies.
+
 ## Key Constraints
 
 - The VAICOM Pro application must not run at the same time as Kiki.

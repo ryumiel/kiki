@@ -9,7 +9,6 @@ architectural gaps that still matter after the current change is done.
 | Item | Priority | Affected areas | Summary |
 |------|----------|----------------|---------|
 | [Roadmap docs drifting into issue tracking](roadmap-doc-drift-into-issue-tracking.md) | Medium | `docs/roadmap/`, guidelines | Roadmap docs can slowly pick up task-level progress and start competing with the external issue tracker. |
-| [API layer WorldModel coupling](api-worldmodel-coupling.md) | Medium | `kiki-api`, `kiki-dcs` | `kiki-api` still imports DCS adapter internals for world-model reconciliation instead of consuming a trait-based interface. |
 | [Code-driven rule engine](code-driven-rule-engine.md) | Medium | `kiki-core` | `RuleEngine` still uses hard-coded if statements; adding rules requires a code change and recompile. |
 | [Exact-match-only IPC version checking](no-ipc-version-negotiation.md) | Low | `contracts/`, `kiki-runtime`, `kiki-dcs`, `rio/` | WebSocket handshake still checks exact version match with no semantic-version range or graceful degradation. |
 | [No Cargo release profiles](no-cargo-release-profiles.md) | Medium | Root `Cargo.toml`, all crates | No LTO, no `codegen-units = 1`, and no symbol stripping are configured in Cargo release profiles. |
