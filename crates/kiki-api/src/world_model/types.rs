@@ -71,26 +71,7 @@ impl WorldModel {
             radio_freqs_khz,
             recipients_on_active_freq: self.resolve_recipients_on_active_freq_for(active_tx),
             all_recipients,
-            weight_on_wheels: {
-                use kiki_core::context_v2::ControlValue;
-                let bios = &self.snapshot_v2.bios;
-                let nose = match bios.get("EXT_WOW_NOSE") {
-                    Some(ControlValue::Bool(b)) => Some(*b),
-                    _ => None,
-                };
-                let left = match bios.get("EXT_WOW_LEFT") {
-                    Some(ControlValue::Bool(b)) => Some(*b),
-                    _ => None,
-                };
-                let right = match bios.get("EXT_WOW_RIGHT") {
-                    Some(ControlValue::Bool(b)) => Some(*b),
-                    _ => None,
-                };
-                match (nose, left, right) {
-                    (Some(n), Some(l), Some(r)) => Some(n || l || r),
-                    _ => None,
-                }
-            },
+            weight_on_wheels: kiki_core::context_v2::wow_from_bios(&self.snapshot_v2.bios),
             active_radio_is_intercom,
         }
     }

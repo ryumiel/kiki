@@ -11,8 +11,10 @@ import type {
 import { createLogger } from "../logging";
 import { reloadIpcToken } from "../transport/token";
 
+/** Flat map of DCS-BIOS control values (matches UnifiedState["bios"]). */
+export type BiosMap = { [k: string]: (boolean | number | string) | undefined };
+
 export type {
-  BiosMap,
   CommsRadio,
   DcsBiosDeltaOp,
   DeltaChecksum,
