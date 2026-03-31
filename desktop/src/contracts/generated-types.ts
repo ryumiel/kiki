@@ -35,13 +35,84 @@ export interface SourceEpoch {
  * Flat serialization of ContextSnapshotV2 (bios + lua + derived) with injected v1-compat phase object.
  */
 export interface TelemetryPayload {
-  bios: BiosMap;
-  lua: LuaSnapshot;
-  derived: DerivedState;
   /**
-   * V1-compat injected phase object for backward compatibility.
+   * Flat map of all DCS-BIOS values, denormalized via gauge LUT. Keys are control IDs, values are bool/number/string.
    */
-  phase: TelemetryPhase;
+  bios: {
+    [k: string]: (boolean | number | string) | undefined;
+  };
+  /**
+   * Values from DCS Lua Export API.
+   */
+  lua: {
+    pitch_rad?: number | null;
+    bank_rad?: number | null;
+    heading_rad?: number | null;
+    engine_rpm_pct_l?: number | null;
+    engine_rpm_pct_r?: number | null;
+    engine_tit_c_l?: number | null;
+    engine_tit_c_r?: number | null;
+    engine_ff_kgs_l?: number | null;
+    engine_ff_kgs_r?: number | null;
+    afterburner_l?: boolean | null;
+    afterburner_r?: boolean | null;
+    ias_kts?: number | null;
+    altitude_ft?: number | null;
+    vs_fpm?: number | null;
+    mach_number?: number | null;
+    tas_ms?: number | null;
+    g_force?: number | null;
+    radar_alt_ft?: number | null;
+    slip_ball?: number | null;
+    aoa_deg?: number | null;
+    fuel_internal_kg?: number | null;
+    fuel_external_kg?: number | null;
+    aircraft_type?: string | null;
+    pilot_name?: string | null;
+    mission_start_s?: number | null;
+    weapon_stations?: {
+      index: number;
+      count: number;
+      weapon_name?: string | null;
+    }[];
+    cannon_shells?: number | null;
+  };
+  /**
+   * Computed state derived from BIOS + Lua after merge.
+   */
+  derived: {
+    power_state: "unknown" | "unpowered" | "running";
+    /**
+     * FlightPhase as serialized by serde (PascalCase).
+     */
+    phase:
+      | "Startup"
+      | "Taxi"
+      | "Takeoff"
+      | "Enroute"
+      | "Bfm"
+      | "Refuel"
+      | "Approach"
+      | "Landing"
+      | "Shutdown";
+    phase_confidence: number;
+  };
+  /**
+   * V1-compat injected phase object at top level for backward compatibility.
+   */
+  phase: {
+    name:
+      | "startup"
+      | "taxi"
+      | "takeoff"
+      | "enroute"
+      | "bfm"
+      | "refuel"
+      | "approach"
+      | "landing"
+      | "shutdown";
+    confidence: number;
+  };
 }
 export interface StateFrame {
   type: "state";
@@ -155,7 +226,9 @@ export interface UnifiedState {
     };
   };
   audio?: AudioHealthSnapshot;
-  bios: BiosMap;
+  bios: {
+    [k: string]: (boolean | number | string) | undefined;
+  };
   lua: LuaSnapshot;
   derived: DerivedState;
 }
@@ -248,13 +321,8 @@ export interface AudioHealthSnapshot {
   mixer_last_error?: string | null;
 }
 /**
- * Flat map of all DCS-BIOS values. Keys are control IDs, values are bool/integer/float/string.
- */
-export interface BiosMap {
-  [key: string]: number | boolean | string;
-}
-/**
- * Values from DCS Lua Export API.
+ * This interface was referenced by `UnifiedState`'s JSON-Schema
+ * via the `definition` "luaSnapshot".
  */
 export interface LuaSnapshot {
   pitch_rad?: number | null;
@@ -286,14 +354,6 @@ export interface LuaSnapshot {
   cannon_shells?: number | null;
 }
 /**
- * Computed state derived from BIOS + Lua after merge.
- */
-export interface DerivedState {
-  power_state: NonNullPowerState;
-  phase: string;
-  phase_confidence: number;
-}
-/**
  * This interface was referenced by `UnifiedState`'s JSON-Schema
  * via the `definition` "weaponStation".
  */
@@ -302,7 +362,37 @@ export interface WeaponStation {
   count: number;
   weapon_name?: string | null;
 }
+/**
+ * This interface was referenced by `UnifiedState`'s JSON-Schema
+ * via the `definition` "derivedState".
+ */
+export interface DerivedState {
+  power_state: NonNullPowerState;
+  phase: string;
+  phase_confidence: number;
+}
 
+/**
+ * This interface was referenced by `TelemetryPayload`'s JSON-Schema
+ * via the `definition` "powerState".
+ */
+export type PowerState = "unknown" | "unpowered" | "running";
+/**
+ * FlightPhase as serialized by serde (PascalCase).
+ *
+ * This interface was referenced by `TelemetryPayload`'s JSON-Schema
+ * via the `definition` "flightPhaseNameSerde".
+ */
+export type FlightPhaseNameSerde =
+  | "Startup"
+  | "Taxi"
+  | "Takeoff"
+  | "Enroute"
+  | "Bfm"
+  | "Refuel"
+  | "Approach"
+  | "Landing"
+  | "Shutdown";
 /**
  * This interface was referenced by `TelemetryPayload`'s JSON-Schema
  * via the `definition` "flightPhaseName".
@@ -319,7 +409,7 @@ export type FlightPhaseName =
   | "shutdown";
 
 /**
- * V1-compat injected phase object (overwrites serde-serialized FlightPhase string).
+ * V1-compat injected phase object at top level for backward compatibility.
  *
  * This interface was referenced by `TelemetryPayload`'s JSON-Schema
  * via the `definition` "telemetryPhase".
@@ -444,8 +534,6 @@ export interface CapabilityRequest {
   type: "capability_request";
   reason: string;
 }
-
-export type PowerState = NonNullPowerState | null;
 
 export type StateCommsFrame = StateFrame & {
   payload: StateCommsPayload;
