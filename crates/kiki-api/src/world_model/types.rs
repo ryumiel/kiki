@@ -144,11 +144,8 @@ mod tests {
     use std::collections::HashMap;
 
     use super::*;
+    use kiki_core::comms::{CommsRadio, CommsRecipient, MissionContext, PlayerInfo, VaicomSnapshot};
     use kiki_core::context_v2::ControlValue;
-    use kiki_dcs::vaicom::chunks::{
-        Chunk1Payload, Chunk2Payload, Chunk4Payload, RadioInfo, Recipient,
-    };
-    use kiki_dcs::vaicom::VaicomState;
     use tokio::sync::RwLock;
 
     fn make_bios_map(entries: &[(&str, ControlValue)]) -> HashMap<String, ControlValue> {
@@ -158,83 +155,80 @@ mod tests {
             .collect()
     }
 
-    fn sample_vaicom_state_for_frequency_resolution() -> VaicomState {
-        let mut recipients = HashMap::new();
-        recipients.insert(
-            "ATC".to_string(),
-            vec![
-                Recipient {
-                    id: 2001,
-                    callsign: "Batumi Tower".to_string(),
-                    freq: Some(132_550_000.0),
-                    ..Default::default()
-                },
-                Recipient {
-                    id: 2002,
-                    callsign: "Kutaisi Tower".to_string(),
-                    freq: Some(251_000_000.0),
-                    ..Default::default()
-                },
-            ],
-        );
-        recipients.insert(
-            "AWACS".to_string(),
-            vec![Recipient {
-                id: 3001,
-                callsign: "Overlord".to_string(),
-                freq: Some(251_000_000.0),
-                altfreq: Some(vec![243_000_000.0, 121_500_000.0]),
-                ..Default::default()
-            }],
-        );
-
-        VaicomState {
-            chunk1: Some(Chunk1Payload {
+    fn sample_snapshot_for_frequency_resolution() -> VaicomSnapshot {
+        VaicomSnapshot {
+            mission: MissionContext {
                 theatre: Some("Caucasus".to_string()),
                 ..Default::default()
-            }),
-            chunk2: Some(Chunk2Payload {
-                radios: Some(vec![
-                    RadioInfo {
-                        name: "VHF".to_string(),
-                        freq: 132_550_000.0,
-                        modulation: Some("AM".to_string()),
-                        volume: Some(1.0),
-                        guard: Some(false),
-                        on: None,
-                        intercom: None,
-                        deviceid: None,
-                        isavailable: None,
-                        am: None,
-                        fm: None,
-                    },
-                    RadioInfo {
-                        name: "UHF".to_string(),
-                        freq: 251_000_000.0,
-                        modulation: Some("AM".to_string()),
-                        volume: Some(1.0),
-                        guard: Some(false),
-                        on: None,
-                        intercom: None,
-                        deviceid: None,
-                        isavailable: None,
-                        am: None,
-                        fm: None,
-                    },
-                ]),
-                ..Default::default()
-            }),
-            chunk4: Some(Chunk4Payload {
-                availablerecipients: Some(recipients),
-            }),
-            ..Default::default()
+            },
+            player: PlayerInfo::default(),
+            radios: vec![
+                CommsRadio {
+                    name: "VHF".to_string(),
+                    frequency_mhz: 132.55,
+                    modulation: Some("AM".to_string()),
+                    volume: Some(1.0),
+                    guard: Some(false),
+                    intercom: None,
+                    device_id: None,
+                },
+                CommsRadio {
+                    name: "UHF".to_string(),
+                    frequency_mhz: 251.0,
+                    modulation: Some("AM".to_string()),
+                    volume: Some(1.0),
+                    guard: Some(false),
+                    intercom: None,
+                    device_id: None,
+                },
+            ],
+            recipients: HashMap::from([
+                (
+                    "ATC".to_string(),
+                    HashMap::from([
+                        (
+                            2001,
+                            CommsRecipient {
+                                id: 2001,
+                                callsign: "Batumi Tower".to_string(),
+                                freq: Some(132.55),
+                                ..Default::default()
+                            },
+                        ),
+                        (
+                            2002,
+                            CommsRecipient {
+                                id: 2002,
+                                callsign: "Kutaisi Tower".to_string(),
+                                freq: Some(251.0),
+                                ..Default::default()
+                            },
+                        ),
+                    ]),
+                ),
+                (
+                    "AWACS".to_string(),
+                    HashMap::from([(
+                        3001,
+                        CommsRecipient {
+                            id: 3001,
+                            callsign: "Overlord".to_string(),
+                            freq: Some(251.0),
+                            altfreq: Some(vec![243.0, 121.5]),
+                            ..Default::default()
+                        },
+                    )]),
+                ),
+            ]),
+            presets: None,
+            aircraft_id: None,
         }
     }
 
     #[test]
     fn resolve_radio_context_ambiguous_does_not_pick_first() {
         let mut model = WorldModel::default();
-        model.update_from_vaicom_state(&sample_vaicom_state_for_frequency_resolution());
+        model.update_from_vaicom(&sample_snapshot_for_frequency_resolution());
 
         let context = model.resolve_radio_context(1);
 
@@ -257,7 +251,7 @@ mod tests {
             ("EXT_WOW_LEFT", ControlValue::Bool(false)),
             ("EXT_WOW_RIGHT", ControlValue::Bool(false)),
         ]));
-        model.update_from_vaicom_state(&sample_vaicom_state_for_frequency_resolution());
+        model.update_from_vaicom(&sample_snapshot_for_frequency_resolution());
         tx.send(ActiveTx::Radio(0)).unwrap();
 
         let context = model.validation_context();
@@ -326,7 +320,7 @@ mod tests {
     async fn test_validation_context_reads_from_watch() {
         let (mut model, tx) = WorldModel::new_with_active_tx_sender();
         model.update_from_telemetry(&HashMap::new());
-        model.update_from_vaicom_state(&sample_vaicom_state_for_frequency_resolution());
+        model.update_from_vaicom(&sample_snapshot_for_frequency_resolution());
 
         model.active_tx = ActiveTx::Radio(99);
         tx.send(ActiveTx::Radio(0)).unwrap();
@@ -403,54 +397,38 @@ mod tests {
         );
     }
 
-    fn vaicom_state_with_device_ids() -> VaicomState {
-        use kiki_dcs::vaicom::chunks::{Chunk2Payload, RadioInfo};
-        VaicomState {
-            chunk2: Some(Chunk2Payload {
-                id: Some("F-14B".to_string()),
-                radios: Some(vec![
-                    RadioInfo {
-                        name: "ICS".to_string(),
-                        freq: 0.0,
-                        modulation: None,
-                        volume: None,
-                        guard: None,
-                        on: None,
-                        intercom: Some(true),
-                        deviceid: Some(2),
-                        isavailable: None,
-                        am: None,
-                        fm: None,
-                    },
-                    RadioInfo {
-                        name: "AN/ARC-159".to_string(),
-                        freq: 251_000_000.0,
-                        modulation: Some("AM".to_string()),
-                        volume: Some(1.0),
-                        guard: Some(false),
-                        on: None,
-                        intercom: None,
-                        deviceid: Some(3),
-                        isavailable: None,
-                        am: None,
-                        fm: None,
-                    },
-                    RadioInfo {
-                        name: "VHF/UHF ARC-182".to_string(),
-                        freq: 132_550_000.0,
-                        modulation: Some("AM".to_string()),
-                        volume: Some(1.0),
-                        guard: Some(false),
-                        on: None,
-                        intercom: None,
-                        deviceid: Some(4),
-                        isavailable: None,
-                        am: None,
-                        fm: None,
-                    },
-                ]),
-                ..Default::default()
-            }),
+    fn snapshot_with_device_ids() -> VaicomSnapshot {
+        VaicomSnapshot {
+            radios: vec![
+                CommsRadio {
+                    name: "ICS".to_string(),
+                    frequency_mhz: 0.0,
+                    modulation: None,
+                    volume: None,
+                    guard: None,
+                    intercom: Some(true),
+                    device_id: Some(2),
+                },
+                CommsRadio {
+                    name: "AN/ARC-159".to_string(),
+                    frequency_mhz: 251.0,
+                    modulation: Some("AM".to_string()),
+                    volume: Some(1.0),
+                    guard: Some(false),
+                    intercom: None,
+                    device_id: Some(3),
+                },
+                CommsRadio {
+                    name: "VHF/UHF ARC-182".to_string(),
+                    frequency_mhz: 132.55,
+                    modulation: Some("AM".to_string()),
+                    volume: Some(1.0),
+                    guard: Some(false),
+                    intercom: None,
+                    device_id: Some(4),
+                },
+            ],
+            aircraft_id: Some("F-14B".to_string()),
             ..Default::default()
         }
     }
@@ -458,7 +436,7 @@ mod tests {
     #[test]
     fn resolve_radio_context_by_device_id_finds_uhf_radio() {
         let mut model = WorldModel::default();
-        model.update_from_vaicom_state(&vaicom_state_with_device_ids());
+        model.update_from_vaicom(&snapshot_with_device_ids());
 
         let ctx = model.resolve_radio_context_by_device_id(3).unwrap();
         assert_eq!(ctx.radio_name.as_deref(), Some("AN/ARC-159"));
@@ -469,7 +447,7 @@ mod tests {
     #[test]
     fn resolve_radio_context_by_device_id_finds_vhf_radio() {
         let mut model = WorldModel::default();
-        model.update_from_vaicom_state(&vaicom_state_with_device_ids());
+        model.update_from_vaicom(&snapshot_with_device_ids());
 
         let ctx = model.resolve_radio_context_by_device_id(4).unwrap();
         assert_eq!(ctx.radio_name.as_deref(), Some("VHF/UHF ARC-182"));
@@ -480,7 +458,7 @@ mod tests {
     #[test]
     fn resolve_radio_context_by_device_id_finds_ics() {
         let mut model = WorldModel::default();
-        model.update_from_vaicom_state(&vaicom_state_with_device_ids());
+        model.update_from_vaicom(&snapshot_with_device_ids());
 
         let ctx = model.resolve_radio_context_by_device_id(2).unwrap();
         assert_eq!(ctx.radio_name.as_deref(), Some("ICS"));
@@ -490,7 +468,7 @@ mod tests {
     #[test]
     fn resolve_radio_context_by_device_id_returns_none_for_unknown_device() {
         let mut model = WorldModel::default();
-        model.update_from_vaicom_state(&vaicom_state_with_device_ids());
+        model.update_from_vaicom(&snapshot_with_device_ids());
 
         assert!(model.resolve_radio_context_by_device_id(99).is_none());
     }

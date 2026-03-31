@@ -8,6 +8,7 @@ use strsim::normalized_levenshtein;
 
 use crate::vaicom::chunks::Recipient;
 use crate::vaicom::state::VaicomState;
+use kiki_core::comms::CommsRecipient;
 use kiki_core::frequency::normalize_freq_to_mhz;
 
 /// Registry for looking up recipients by callsign with exact and fuzzy matching.
@@ -155,6 +156,87 @@ impl RecipientRegistry {
     pub fn is_empty(&self) -> bool {
         self.recipients.values().all(|v| v.is_empty())
     }
+
+    /// Convert the registry into domain-level `CommsRecipient` maps grouped by category.
+    ///
+    /// Recipients are deduplicated by ID (last-writer-wins within each category)
+    /// and callsigns are normalized (carrier name synthesis for "unknown" entries).
+    pub fn to_domain_map(&self) -> HashMap<String, HashMap<u64, CommsRecipient>> {
+        let mut result: HashMap<String, HashMap<u64, CommsRecipient>> = HashMap::new();
+
+        for (category, recs) in &self.recipients {
+            let category_map = result.entry(category.clone()).or_default();
+            for rec in recs {
+                let callsign =
+                    normalize_recipient_callsign(&rec.callsign, rec.fullname.as_deref());
+                category_map.insert(
+                    rec.id,
+                    CommsRecipient {
+                        id: rec.id,
+                        callsign,
+                        fullname: rec.fullname.clone(),
+                        unit_type: rec.unit_type.clone(),
+                        freq: rec.freq,
+                        coalition: rec.coalition.clone(),
+                        ishuman: rec.ishuman,
+                        modulation: rec.modulation.clone(),
+                        index: rec.index,
+                        range: rec.range,
+                        pos: rec.pos.clone(),
+                        altfreq: rec.altfreq.clone(),
+                        playerid: rec.playerid.clone(),
+                    },
+                );
+            }
+        }
+
+        result
+    }
+}
+
+/// Normalize a recipient callsign, synthesizing a carrier name from `fullname`
+/// when the raw callsign is empty or "unknown".
+fn normalize_recipient_callsign(callsign: &str, fullname: Option<&str>) -> String {
+    let trimmed = callsign.trim();
+    if !trimmed.is_empty() && !trimmed.eq_ignore_ascii_case("unknown") {
+        return callsign.to_string();
+    }
+
+    if let Some(fullname) = fullname {
+        if let Some(alias) = carrier_callsign_from_fullname(fullname) {
+            return alias.to_string();
+        }
+    }
+
+    callsign.to_string()
+}
+
+/// Map carrier full names to short radio callsigns.
+fn carrier_callsign_from_fullname(fullname: &str) -> Option<&'static str> {
+    let lowered = fullname.to_ascii_lowercase();
+    if lowered.contains("theodore roosevelt") || lowered.contains("cvn-71") {
+        return Some("Roosevelt");
+    }
+    if lowered.contains("abraham lincoln") || lowered.contains("cvn-72") {
+        return Some("Lincoln");
+    }
+    if lowered.contains("george washington") || lowered.contains("cvn-73") {
+        return Some("Washington");
+    }
+    if lowered.contains("john c. stennis")
+        || lowered.contains("john c stennis")
+        || lowered.contains("cvn-74")
+    {
+        return Some("Stennis");
+    }
+    if lowered.contains("harry s. truman")
+        || lowered.contains("harry s truman")
+        || lowered.contains("cvn-75")
+    {
+        return Some("Truman");
+    }
+
+    None
 }
 
 #[cfg(test)]

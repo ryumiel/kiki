@@ -8,15 +8,12 @@ use std::collections::HashMap;
 use std::time::Instant;
 use tokio::sync::watch;
 
+pub use kiki_core::comms::{
+    ChannelPreset, CommsRadio, CommsRecipient, MissionContext, PlayerInfo, TransmissionEvent,
+    VaicomSnapshot,
+};
 use kiki_core::context_v2::{ContextSnapshotV2, ControlValue, LuaSnapshot};
-use kiki_core::frequency::normalize_freq_to_mhz;
 use kiki_core::transcript::TranscriptBuffer;
-use kiki_dcs::vaicom::chunks::Recipient;
-use kiki_dcs::vaicom::presets::{load_presets_for_theatre, ChannelPreset};
-use kiki_dcs::vaicom::protocol::RadioEvent;
-use kiki_dcs::vaicom::VaicomState;
-
-use recipients::recipients_by_category;
 
 pub use kiki_core::world_model_types::{
     ActiveTx, SourceStatus, SourceStatusMap, SOURCE_DCS_BIOS, SOURCE_DCS_LUA, SOURCE_VAICOM_EVENTS,
@@ -41,45 +38,11 @@ pub struct CommsState {
     pub mission: MissionContext,
     pub player: PlayerInfo,
     pub radios: Vec<CommsRadio>,
-    pub recipients: HashMap<String, HashMap<u64, Recipient>>,
+    pub recipients: HashMap<String, HashMap<u64, CommsRecipient>>,
     pub presets: Option<Vec<ChannelPreset>>,
     #[serde(skip_serializing)]
-    pub last_event: Option<RadioEvent>,
+    pub last_event: Option<TransmissionEvent>,
     pub transcripts: TranscriptBuffer,
-}
-
-#[derive(Debug, Clone, Default, serde::Serialize)]
-pub struct MissionContext {
-    pub theatre: Option<String>,
-    pub title: Option<String>,
-    pub briefing: Option<String>,
-    pub details: Option<String>,
-    pub multiplayer: Option<bool>,
-}
-
-#[derive(Debug, Clone, Default, serde::Serialize)]
-pub struct PlayerInfo {
-    pub callsign: Option<String>,
-    pub username: Option<String>,
-    pub coalition: Option<String>,
-    pub unit_id: Option<u64>,
-    pub airborne: Option<bool>,
-}
-
-#[derive(Debug, Clone, serde::Serialize)]
-pub struct CommsRadio {
-    pub name: String,
-    #[serde(rename = "frequencyMhz")]
-    pub frequency_mhz: f64,
-    pub modulation: Option<String>,
-    pub volume: Option<f64>,
-    pub guard: Option<bool>,
-    /// True when this entry is an intercom (ICS), not an actual radio.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub intercom: Option<bool>,
-    /// DCS device ID for this radio entry, propagated from VAICOM RadioInfo.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub device_id: Option<u32>,
 }
 
 impl Default for WorldModel {
@@ -137,61 +100,20 @@ impl WorldModel {
         self.bump_revision();
     }
 
-    pub fn update_from_vaicom_state(&mut self, state: &VaicomState) {
-        let radios = state
-            .chunk2
-            .as_ref()
-            .and_then(|chunk| chunk.radios.as_ref())
-            .map(|radios| {
-                radios
-                    .iter()
-                    .map(|radio| CommsRadio {
-                        name: radio.name.clone(),
-                        frequency_mhz: normalize_freq_to_mhz(radio.freq),
-                        modulation: radio.modulation.clone(),
-                        volume: radio.volume,
-                        guard: radio.guard,
-                        intercom: radio.intercom,
-                        device_id: radio.deviceid,
-                    })
-                    .collect()
-            })
-            .unwrap_or_default();
-
-        // Load aircraft definition when chunk2 has an id that matches a known aircraft.
-        let aircraft_definition = state
-            .chunk2
-            .as_ref()
-            .and_then(|c| c.id.as_deref())
+    pub fn update_from_vaicom(&mut self, snapshot: &VaicomSnapshot) {
+        // Load aircraft definition when snapshot has an id that matches a known aircraft.
+        let aircraft_definition = snapshot
+            .aircraft_id
+            .as_deref()
             .and_then(kiki_core::aircraft::AircraftDefinition::load)
             .or_else(|| self.aircraft_definition.clone());
 
-        let presets = state.theatre().and_then(load_presets_for_theatre);
-
         let comms = CommsState {
-            mission: MissionContext {
-                theatre: state.chunk1.as_ref().and_then(|c| c.theatre.clone()),
-                title: state.chunk3.as_ref().and_then(|c| c.missiontitle.clone()),
-                briefing: state
-                    .chunk3
-                    .as_ref()
-                    .and_then(|c| c.missionbriefing.clone()),
-                details: state.chunk3.as_ref().and_then(|c| c.missiondetails.clone()),
-                multiplayer: state.chunk1.as_ref().and_then(|c| c.multiplayer),
-            },
-            player: PlayerInfo {
-                callsign: state.chunk2.as_ref().and_then(|c| c.playercallsign.clone()),
-                username: state.chunk2.as_ref().and_then(|c| c.playerusername.clone()),
-                coalition: state
-                    .chunk2
-                    .as_ref()
-                    .and_then(|c| c.playercoalition.clone()),
-                unit_id: state.chunk2.as_ref().and_then(|c| c.playerunitid),
-                airborne: state.chunk2.as_ref().and_then(|c| c.airborne),
-            },
-            radios,
-            recipients: recipients_by_category(state),
-            presets,
+            mission: snapshot.mission.clone(),
+            player: snapshot.player.clone(),
+            radios: snapshot.radios.clone(),
+            recipients: snapshot.recipients.clone(),
+            presets: snapshot.presets.clone(),
             last_event: self.comms.as_ref().and_then(|c| c.last_event.clone()),
             transcripts: self
                 .comms
@@ -206,7 +128,7 @@ impl WorldModel {
         self.bump_revision();
     }
 
-    pub fn update_from_vaicom_event(&mut self, event: &RadioEvent) {
+    pub fn update_from_transmission(&mut self, event: &TransmissionEvent) {
         if let Some(comms) = &mut self.comms {
             comms.last_event = Some(event.clone());
         }
@@ -261,83 +183,60 @@ impl WorldModel {
 mod tests {
     use super::*;
     use kiki_core::context::FlightPhase;
-    use kiki_dcs::vaicom::chunks::{
-        Chunk1Payload, Chunk2Payload, Chunk3Payload, Chunk4Payload, RadioInfo,
-    };
-    use kiki_dcs::vaicom::protocol::RadioEvent;
     use tokio::sync::mpsc;
 
-    fn sample_vaicom_state() -> VaicomState {
+    fn sample_snapshot() -> VaicomSnapshot {
         let mut recipients = HashMap::new();
         recipients.insert(
             "AWACS".to_string(),
-            vec![
-                Recipient {
-                    id: 1001,
-                    callsign: "Overlord".to_string(),
-                    freq: Some(242_000_000.0),
-                    ..Default::default()
-                },
-                Recipient {
+            HashMap::from([(
+                1001,
+                CommsRecipient {
                     id: 1001,
                     callsign: "Overlord Duplicate".to_string(),
-                    freq: Some(251_000_000.0),
-                    altfreq: Some(vec![243_000_000.0, 121_500_000.0]),
+                    freq: Some(251.0),
+                    altfreq: Some(vec![243.0, 121.5]),
                     ..Default::default()
                 },
-            ],
+            )]),
         );
 
-        VaicomState {
-            chunk1: Some(Chunk1Payload {
+        VaicomSnapshot {
+            mission: MissionContext {
                 theatre: Some("Caucasus".to_string()),
+                title: Some("Operation Test".to_string()),
+                briefing: Some("Briefing".to_string()),
+                details: Some("Details".to_string()),
                 multiplayer: Some(false),
-                ..Default::default()
-            }),
-            chunk2: Some(Chunk2Payload {
-                playercallsign: Some("Viper 1-1".to_string()),
-                playerusername: Some("Pilot123".to_string()),
-                playercoalition: Some("blue".to_string()),
-                playerunitid: Some(42),
+            },
+            player: PlayerInfo {
+                callsign: Some("Viper 1-1".to_string()),
+                username: Some("Pilot123".to_string()),
+                coalition: Some("blue".to_string()),
+                unit_id: Some(42),
                 airborne: Some(true),
-                radios: Some(vec![RadioInfo {
-                    name: "UHF".to_string(),
-                    freq: 242_000_000.0,
-                    modulation: Some("AM".to_string()),
-                    volume: Some(1.0),
-                    guard: Some(false),
-                    on: None,
-                    intercom: None,
-                    deviceid: None,
-                    isavailable: None,
-                    am: None,
-                    fm: None,
-                }]),
-                ..Default::default()
-            }),
-            chunk3: Some(Chunk3Payload {
-                missiontitle: Some("Operation Test".to_string()),
-                missionbriefing: Some("Briefing".to_string()),
-                missiondetails: Some("Details".to_string()),
-            }),
-            chunk4: Some(Chunk4Payload {
-                availablerecipients: Some(recipients),
-            }),
-            ..Default::default()
+            },
+            radios: vec![CommsRadio {
+                name: "UHF".to_string(),
+                frequency_mhz: 242.0,
+                modulation: Some("AM".to_string()),
+                volume: Some(1.0),
+                guard: Some(false),
+                intercom: None,
+                device_id: None,
+            }],
+            recipients,
+            presets: None,
+            aircraft_id: None,
         }
     }
 
-    fn sample_event() -> RadioEvent {
-        RadioEvent {
-            domsg: true,
-            eventid: 4162,
+    fn sample_event() -> TransmissionEvent {
+        TransmissionEvent {
+            sender_id: 111,
+            receiver_id: 222,
             text: "Check in".to_string(),
-            sender: kiki_dcs::vaicom::protocol::MsgEntity { id: 111 },
-            receiver: kiki_dcs::vaicom::protocol::MsgEntity { id: 222 },
-            eventkey: None,
-            parameters: None,
-            speech: None,
-            fsm: None,
+            event_id: 4162,
         }
     }
 
@@ -371,9 +270,9 @@ mod tests {
     #[test]
     fn update_from_vaicom_populates_comms_fields() {
         let mut model = WorldModel::default();
-        let state = sample_vaicom_state();
+        let snapshot = sample_snapshot();
 
-        model.update_from_vaicom_state(&state);
+        model.update_from_vaicom(&snapshot);
 
         let comms = model.comms.as_ref().unwrap();
         assert_eq!(comms.mission.theatre.as_deref(), Some("Caucasus"));
@@ -390,8 +289,8 @@ mod tests {
         let mut model = WorldModel::default();
 
         model.update_from_telemetry(&HashMap::new());
-        model.update_from_vaicom_state(&sample_vaicom_state());
-        model.update_from_vaicom_event(&sample_event());
+        model.update_from_vaicom(&sample_snapshot());
+        model.update_from_transmission(&sample_event());
 
         let dcs = model.sources.get(SOURCE_DCS_BIOS).unwrap();
         let vaicom_state = model.sources.get(SOURCE_VAICOM_STATE).unwrap();
@@ -426,10 +325,10 @@ mod tests {
         model.update_from_telemetry(&HashMap::new());
         assert_eq!(model.revision, 1);
 
-        model.update_from_vaicom_state(&sample_vaicom_state());
+        model.update_from_vaicom(&sample_snapshot());
         assert_eq!(model.revision, 2);
 
-        model.update_from_vaicom_event(&sample_event());
+        model.update_from_transmission(&sample_event());
         assert_eq!(model.revision, 3);
     }
 
@@ -472,53 +371,38 @@ mod tests {
         );
     }
 
-    fn f14_vaicom_state_with_device_ids() -> VaicomState {
-        VaicomState {
-            chunk2: Some(Chunk2Payload {
-                id: Some("F-14B".to_string()),
-                radios: Some(vec![
-                    RadioInfo {
-                        name: "ICS".to_string(),
-                        freq: 0.0,
-                        modulation: None,
-                        volume: None,
-                        guard: None,
-                        on: None,
-                        intercom: Some(true),
-                        deviceid: Some(2),
-                        isavailable: None,
-                        am: None,
-                        fm: None,
-                    },
-                    RadioInfo {
-                        name: "AN/ARC-159".to_string(),
-                        freq: 251_000_000.0,
-                        modulation: Some("AM".to_string()),
-                        volume: Some(1.0),
-                        guard: Some(false),
-                        on: None,
-                        intercom: None,
-                        deviceid: Some(3),
-                        isavailable: None,
-                        am: None,
-                        fm: None,
-                    },
-                    RadioInfo {
-                        name: "VHF/UHF ARC-182".to_string(),
-                        freq: 132_550_000.0,
-                        modulation: Some("AM".to_string()),
-                        volume: Some(1.0),
-                        guard: Some(false),
-                        on: None,
-                        intercom: None,
-                        deviceid: Some(4),
-                        isavailable: None,
-                        am: None,
-                        fm: None,
-                    },
-                ]),
-                ..Default::default()
-            }),
+    fn f14_snapshot_with_device_ids() -> VaicomSnapshot {
+        VaicomSnapshot {
+            radios: vec![
+                CommsRadio {
+                    name: "ICS".to_string(),
+                    frequency_mhz: 0.0,
+                    modulation: None,
+                    volume: None,
+                    guard: None,
+                    intercom: Some(true),
+                    device_id: Some(2),
+                },
+                CommsRadio {
+                    name: "AN/ARC-159".to_string(),
+                    frequency_mhz: 251.0,
+                    modulation: Some("AM".to_string()),
+                    volume: Some(1.0),
+                    guard: Some(false),
+                    intercom: None,
+                    device_id: Some(3),
+                },
+                CommsRadio {
+                    name: "VHF/UHF ARC-182".to_string(),
+                    frequency_mhz: 132.55,
+                    modulation: Some("AM".to_string()),
+                    volume: Some(1.0),
+                    guard: Some(false),
+                    intercom: None,
+                    device_id: Some(4),
+                },
+            ],
+            aircraft_id: Some("F-14B".to_string()),
             ..Default::default()
         }
     }
@@ -526,7 +410,7 @@ mod tests {
     #[test]
     fn device_id_propagated_from_radio_info_to_comms_radio() {
         let mut model = WorldModel::default();
-        model.update_from_vaicom_state(&f14_vaicom_state_with_device_ids());
+        model.update_from_vaicom(&f14_snapshot_with_device_ids());
 
         let comms = model.comms.as_ref().unwrap();
         assert_eq!(comms.radios[0].device_id, Some(2));
@@ -537,7 +421,7 @@ mod tests {
     #[test]
     fn aircraft_definition_loaded_when_f14b_variant_in_chunk2() {
         let mut model = WorldModel::default();
-        model.update_from_vaicom_state(&f14_vaicom_state_with_device_ids());
+        model.update_from_vaicom(&f14_snapshot_with_device_ids());
 
         assert!(model.aircraft_definition.is_some());
         assert_eq!(model.aircraft_definition.as_ref().unwrap().id, "F-14");
@@ -546,14 +430,11 @@ mod tests {
     #[test]
     fn aircraft_definition_not_loaded_for_unknown_aircraft() {
         let mut model = WorldModel::default();
-        let state = VaicomState {
-            chunk2: Some(Chunk2Payload {
-                id: Some("FA-18C".to_string()),
-                ..Default::default()
-            }),
+        let snapshot = VaicomSnapshot {
+            aircraft_id: Some("FA-18C".to_string()),
             ..Default::default()
         };
-        model.update_from_vaicom_state(&state);
+        model.update_from_vaicom(&snapshot);
 
         assert!(model.aircraft_definition.is_none());
     }
@@ -562,11 +443,11 @@ mod tests {
     fn aircraft_definition_retained_when_chunk2_id_absent() {
         let mut model = WorldModel::default();
         // First update loads the definition
-        model.update_from_vaicom_state(&f14_vaicom_state_with_device_ids());
+        model.update_from_vaicom(&f14_snapshot_with_device_ids());
         assert!(model.aircraft_definition.is_some());
 
         // Second update without id — definition should be retained
-        model.update_from_vaicom_state(&sample_vaicom_state());
+        model.update_from_vaicom(&sample_snapshot());
         assert!(model.aircraft_definition.is_some());
     }
 }

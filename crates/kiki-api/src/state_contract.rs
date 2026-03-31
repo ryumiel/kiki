@@ -72,8 +72,7 @@ mod tests {
     use std::collections::HashMap;
 
     use super::*;
-    use crate::world_model::{CommsRadio, MissionContext, PlayerInfo};
-    use kiki_dcs::vaicom::chunks::Recipient;
+    use kiki_core::comms::{CommsRadio, CommsRecipient, MissionContext, PlayerInfo};
 
     #[test]
     fn comms_response_preserves_existing_radio_field_names() {
@@ -146,7 +145,7 @@ mod tests {
                 HashMap::from([
                     (
                         1001,
-                        Recipient {
+                        CommsRecipient {
                             id: 1001,
                             callsign: "Batumi Tower".to_string(),
                             ..Default::default()
@@ -154,7 +153,7 @@ mod tests {
                     ),
                     (
                         1002,
-                        Recipient {
+                        CommsRecipient {
                             id: 1002,
                             callsign: "Kutaisi Tower".to_string(),
                             freq: Some(251_000_000.0),

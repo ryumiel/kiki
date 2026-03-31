@@ -2,9 +2,8 @@ use std::collections::HashMap;
 
 use kiki_api::world_model::WorldModel;
 use kiki_api::{ReplayPlan, StreamBroadcaster, StreamFrame};
+use kiki_core::comms::{CommsRadio, MissionContext, VaicomSnapshot};
 use kiki_core::context_v2::ControlValue;
-use kiki_dcs::vaicom::chunks::{Chunk1Payload, Chunk2Payload, RadioInfo};
-use kiki_dcs::vaicom::VaicomState;
 
 #[tokio::test]
 async fn test_world_model_revision_increments_on_telemetry() {
@@ -27,31 +26,24 @@ async fn test_world_model_revision_increments_on_telemetry() {
 async fn test_world_model_vaicom_integration() {
     let mut model = WorldModel::default();
 
-    let state = VaicomState {
-        chunk1: Some(Chunk1Payload {
+    let snapshot = VaicomSnapshot {
+        mission: MissionContext {
             theatre: Some("Caucasus".to_string()),
             ..Default::default()
-        }),
-        chunk2: Some(Chunk2Payload {
-            radios: Some(vec![RadioInfo {
-                name: "UHF".to_string(),
-                freq: 251_000_000.0,
-                modulation: Some("AM".to_string()),
-                volume: Some(1.0),
-                guard: Some(false),
-                on: Some(true),
-                intercom: Some(false),
-                deviceid: Some(1),
-                isavailable: Some(true),
-                am: Some(true),
-                fm: Some(false),
-            }]),
-            ..Default::default()
-        }),
+        },
+        radios: vec![CommsRadio {
+            name: "UHF".to_string(),
+            frequency_mhz: 251.0,
+            modulation: Some("AM".to_string()),
+            volume: Some(1.0),
+            guard: Some(false),
+            intercom: Some(false),
+            device_id: Some(1),
+        }],
         ..Default::default()
     };
 
-    model.update_from_vaicom_state(&state);
+    model.update_from_vaicom(&snapshot);
 
     assert!(model.comms.is_some());
     let comms = model.comms.as_ref().unwrap();

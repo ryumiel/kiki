@@ -158,15 +158,23 @@ pub async fn run_vaicom_manager(ctx: VaicomManagerContext) {
                     in_ready_room_mode = false;
                 }
 
+                let snapshot = kiki_dcs::vaicom::vaicom_state_to_snapshot(&state);
                 let mut model = world_model.write().await;
-                model.update_from_vaicom_state(&state);
+                model.update_from_vaicom(&snapshot);
                 stream_broadcaster.emit_status(&model);
                 stream_broadcaster.emit_state(&model);
                 current_state = Some(state);
             }
             Some(event) = event_rx.recv() => {
+                 let transmission = kiki_core::comms::TransmissionEvent {
+                     sender_id: event.sender.id,
+                     receiver_id: event.receiver.id,
+                     text: event.text.clone(),
+                     event_id: event.eventid,
+                 };
+
                  let mut model = world_model.write().await;
-                 model.update_from_vaicom_event(&event);
+                 model.update_from_transmission(&transmission);
 
                  if let Some(comms) = &mut model.comms {
                      use kiki_core::transcript::{TranscriptCategory, TranscriptEntry};

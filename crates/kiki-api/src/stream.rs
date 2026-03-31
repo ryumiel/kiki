@@ -900,7 +900,7 @@ mod tests {
 
     use super::*;
     use crate::world_model::{CommsRadio, CommsState, MissionContext, PlayerInfo};
-    use kiki_dcs::vaicom::chunks::Recipient;
+    use kiki_core::comms::CommsRecipient;
     use serde_json::Value;
 
     #[tokio::test]
@@ -999,7 +999,7 @@ mod tests {
                 "ATC".to_string(),
                 HashMap::from([(
                     1001,
-                    Recipient {
+                    CommsRecipient {
                         id: 1001,
                         callsign: "Batumi Tower".to_string(),
                         freq: Some(251_000_000.0),
@@ -1140,7 +1140,7 @@ mod tests {
                 "ATC".to_string(),
                 HashMap::from([(
                     1001,
-                    Recipient {
+                    CommsRecipient {
                         id: 1001,
                         callsign: "Batumi Tower".to_string(),
                         freq: Some(251_000_000.0),

@@ -808,10 +808,10 @@ mod tests {
                 "ATC".to_string(),
                 std::collections::HashMap::from([(
                     1001,
-                    kiki_dcs::vaicom::chunks::Recipient {
+                    kiki_core::comms::CommsRecipient {
                         id: 1001,
                         callsign: "Batumi Tower".to_string(),
-                        freq: Some(251_000_000.0),
+                        freq: Some(251.0),
                         ..Default::default()
                     },
                 )]),
