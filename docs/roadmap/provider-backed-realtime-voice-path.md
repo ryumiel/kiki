@@ -46,6 +46,11 @@ What is still incomplete or misleading:
   reconnection with exponential backoff — the same pattern should be applied here.
 - the stale checklist enum includes `"taxi"` and `"shutdown"` which do not exist in the
   `CHECKLIST_INTENTS` contract (only `startup`, `takeoff`, `landing`, and `refuel` are defined).
+  The enum uses unprefixed IDs (e.g., `"startup"`) while the contract uses the `CHK.` prefix
+  (e.g., `CHK.STARTUP`). The handler converts via `CHK.${id.toUpperCase()}`, which works for
+  the four valid types. However, `"taxi"` and `"shutdown"` convert to `CHK.TAXI` and
+  `CHK.SHUTDOWN` — neither of which exist in the contract — causing those invocations to fail
+  at runtime.
 
 ## Pilot-Visible Outcomes
 

@@ -51,11 +51,11 @@ The project currently has no release automation, no changelog, no binary distrib
 
 ## Exit Criteria
 
-- [ ] A tagged push to `main` triggers a CI workflow that produces a signed (or at least reproducible) Windows installer
-- [ ] The installer includes all required native DLLs (Vosk, etc.)
-- [ ] A `CHANGELOG.md` is generated from conventional commit history
-- [x] Dependency auditing (`cargo audit` and `npm audit`) runs in CI (currently advisory)
-- [ ] Version numbers are derived from a single source
+- A tagged push to `main` triggers a CI workflow that produces a signed (or at least reproducible) Windows installer
+- The installer includes all required native DLLs (Vosk, etc.)
+- A `CHANGELOG.md` is generated from conventional commit history
+- Dependency auditing (`cargo audit` and `npm audit`) runs in CI (currently advisory)
+- Version numbers are derived from a single source
 
 ## Non-Goals
 

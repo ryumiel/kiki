@@ -14,13 +14,17 @@ wired to the generic DCS-BIOS JSON loader.
 
 ## Why It Exists
 
-The DCS-BIOS native telemetry rearchitecture (PR #56) deleted the
-hand-maintained `dcs-bios-catalog.json` that `SubscriptionManager`
-previously loaded via `include_str!`. The subscription system retains
-its own internal `CatalogControl` / `CatalogReadSpec` types, which
-differ from the new `ControlDef` / `OutputDef` types in `json_loader`.
-Bridging the two was deferred to keep the PR focused on the core
-telemetry pipeline.
+The DCS-BIOS native telemetry rearchitecture (PR #56) removed the
+`include_str!` embedding of the hand-maintained `dcs-bios-catalog.json`
+that `SubscriptionManager` previously consumed. The file itself was
+deleted, but the subscription system still retains its own internal
+`CatalogControl` / `CatalogReadSpec` types, which differ from the new
+`ControlDef` / `OutputDef` types in `json_loader`. The generic loader
+now maps over 1,100 controls for F-14B from native DCS-BIOS JSON files
+(F-14.json alone contains 1,091 controls plus CommonData, MetadataStart,
+and NS430 modules), making the subscription system's separate type
+hierarchy even more redundant. Bridging the two was deferred to keep
+PR #56 focused on the core telemetry pipeline.
 
 ## Suggested Cleanup Direction
 

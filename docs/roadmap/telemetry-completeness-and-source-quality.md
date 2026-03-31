@@ -29,9 +29,11 @@ What remains open:
   snapshot to the published API. `fuel_lbs` maps to `snapshot.fuel.total_lbs` and is present in
   the `/v1/state` response. `warn_bingo`, `warn_fuel_low_l`, and `warn_fuel_low_r` flow through
   `InstrumentPanel` to published state.
-- the DCS-BIOS catalog has 1,041 controls; only 53 are mapped today. Approximately 45
-  `PLT_WARN_*` warning controls are available but unmapped — these cover engine fire, oil,
-  hydraulic, oxygen, and canopy warnings, all of which are safety-critical.
+- the DCS-BIOS catalog has 1,041 controls; 53 are in the verified required set today. Five
+  `PLT_WARN_*` controls are already mapped and published (`PLT_WARN_BINGO`, `PLT_WARN_LGEN`,
+  `PLT_WARN_RGEN`, `PLT_WARN_LFUELLOW`, `PLT_WARN_RFUELLOW`). Approximately 40 additional
+  warning controls remain unmapped — these cover engine fire, oil, hydraulic, oxygen, and canopy
+  warnings, many of which are safety-critical.
 - several Group A fields are mapped but consumed only by CLI diagnostic tooling: `hyd_press_comb`,
   `afcs_pitch`, and `master_caution` are ingested and visible in `kiki-tools` display output but
   referenced by zero rules, prompts, or voice/AI surfaces.
