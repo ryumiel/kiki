@@ -43,7 +43,11 @@ struct Cli {
     #[arg(long, global = true, value_enum, default_value_t = ScopeArg::All, help = "Limit apply/revert to one patch scope")]
     scope: ScopeArg,
 
-    #[arg(long, global = true, help = "Force Root revert when a verified Kiki backup exists")]
+    #[arg(
+        long,
+        global = true,
+        help = "Force Root revert when a verified Kiki backup exists"
+    )]
     force_root_revert: bool,
 
     #[arg(long, global = true, hide = true, action = ArgAction::SetTrue)]
@@ -169,12 +173,7 @@ fn main() -> ExitCode {
             &cli,
             &op,
             Commands::Revert,
-            |op| {
-                op.revert_for_selection(
-                    cli.scope.into_selection(),
-                    revert_safety_for_cli(&cli),
-                )
-            },
+            |op| op.revert_for_selection(cli.scope.into_selection(), revert_safety_for_cli(&cli)),
             "Reverting to vanilla DCS...",
             "DCS is now vanilla.",
         ),
@@ -333,14 +332,12 @@ enum WriteCommandPlan {
     Complete(ElevatedCommandResult),
 }
 
-fn preflight_write_command(
-    op: &PatchOperation,
-    command: Commands,
-    cli: &Cli,
-) -> WriteCommandPlan {
+fn preflight_write_command(op: &PatchOperation, command: Commands, cli: &Cli) -> WriteCommandPlan {
     match command {
         Commands::Apply => match op.preview_apply_for_selection(cli.scope.into_selection()) {
-            ApplyPreflight::Ready { pending, .. } => ready_write_plan(pending, cli.dry_run, "patch"),
+            ApplyPreflight::Ready { pending, .. } => {
+                ready_write_plan(pending, cli.dry_run, "patch")
+            }
             ApplyPreflight::Noop { message, .. } => {
                 WriteCommandPlan::Complete(simple_success_result(message))
             }
@@ -348,10 +345,9 @@ fn preflight_write_command(
                 WriteCommandPlan::Complete(command_blocked_result(report, message))
             }
         },
-        Commands::Revert => match op.preview_revert_for_selection(
-            cli.scope.into_selection(),
-            revert_safety_for_cli(cli),
-        ) {
+        Commands::Revert => match op
+            .preview_revert_for_selection(cli.scope.into_selection(), revert_safety_for_cli(cli))
+        {
             RevertPreflight::Ready {
                 pending,
                 cleanup_state_only,
@@ -960,9 +956,9 @@ fn quote_windows_arg(arg: &str) -> String {
 mod tests {
     use super::{
         cleanup_elevated_result, command_blocked_result, file_matches_command_success,
-        format_scope_summary,
-        read_elevated_result, should_relaunch_elevated, validate_elevated_result_path,
-        write_elevated_result, Commands, ElevatedCommandResult, ElevatedFileResult,
+        format_scope_summary, read_elevated_result, should_relaunch_elevated,
+        validate_elevated_result_path, write_elevated_result, Commands, ElevatedCommandResult,
+        ElevatedFileResult,
     };
     use kiki_tools::patcher::{
         PatchFileDiagnostic, PatchFileState, PatchScope, PatchScopeReport, PatchStatus,

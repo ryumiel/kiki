@@ -14,6 +14,7 @@ mod backup;
 mod config;
 mod detection;
 mod lua_files;
+mod markers;
 mod operations;
 mod plan;
 mod state;
