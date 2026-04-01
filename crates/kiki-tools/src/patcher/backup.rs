@@ -17,9 +17,8 @@ use thiserror::Error;
 // Re-export content analysis functions from markers module for backward
 // compatibility with existing call sites in status.rs and operations.rs.
 pub(crate) use markers::{
-    append_blocks_present_once, has_append_duplicate_blocks,
-    read_append_managed_block_bytes, saved_games_append_error, sha256_hex,
-    strip_append_signature_bytes,
+    append_blocks_present_once, has_append_duplicate_blocks, read_append_managed_block_bytes,
+    saved_games_append_error, sha256_hex, strip_append_signature_bytes,
 };
 
 #[cfg(windows)]

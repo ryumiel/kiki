@@ -496,6 +496,14 @@ pub(crate) fn strip_append_signature_bytes(
             let id_refs: Vec<&str> = expected_ids.to_vec();
             return Ok(strip_marker_blocks(target, &id_refs));
         }
+        // Detect unmatched BEGIN markers (BEGIN without END) — these indicate
+        // malformed marker content that should not fall through to legacy.
+        if has_unmatched_begin_markers(target, &expected_ids, &parsed) {
+            return Err(saved_games_append_error(
+                file,
+                "malformed managed marker content: BEGIN without matching END marker",
+            ));
+        }
     }
 
     // Legacy fallback: byte-matching strip
