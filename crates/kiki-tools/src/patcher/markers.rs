@@ -532,6 +532,29 @@ pub(crate) fn strip_append_signature_bytes(
 // Helpers
 // ========================
 
+/// Check if there are BEGIN markers for any expected block IDs that were not
+/// matched by the parser (i.e., BEGIN without a corresponding END).
+fn has_unmatched_begin_markers(
+    content: &[u8],
+    expected_ids: &[&str],
+    parsed: &[ParsedMarkerBlock],
+) -> bool {
+    let text = String::from_utf8_lossy(content);
+    for line in text.lines() {
+        let trimmed = line.trim();
+        if let Some(rest) = trimmed.strip_prefix(MARKER_BEGIN_PREFIX) {
+            if let Some((block_id, _, _)) = parse_begin_attributes(rest) {
+                if expected_ids.contains(&block_id.as_str())
+                    && !parsed.iter().any(|b| b.block_id == block_id)
+                {
+                    return true;
+                }
+            }
+        }
+    }
+    false
+}
+
 /// Extract managed block IDs from a planned append-mode file.
 pub(crate) fn managed_block_ids(file: &PlannedPatchFile) -> Vec<&'static str> {
     match file.definition.content {
@@ -562,6 +585,7 @@ pub(crate) enum AppendBlockStatus {
     MarkerDetected {
         blocks: Vec<ParsedMarkerBlock>,
         all_valid: bool,
+        has_duplicates: bool,
         missing_ids: Vec<String>,
         present_ids: Vec<String>,
     },
@@ -603,12 +627,31 @@ pub(crate) fn classify_append_content(
             .map(|id| id.to_string())
             .collect();
         let all_valid = matched.iter().all(|b| verify_marker_hash(target, b));
+        // Detect duplicate block IDs (same ID appearing more than once)
+        let has_duplicates = {
+            let mut seen = std::collections::HashSet::new();
+            matched.iter().any(|b| !seen.insert(&b.block_id))
+        };
         let blocks = matched.into_iter().cloned().collect();
         return Ok(AppendBlockStatus::MarkerDetected {
             blocks,
             all_valid,
+            has_duplicates,
             missing_ids,
             present_ids,
+        });
+    }
+
+    // Check for unmatched BEGIN markers (BEGIN without matching END) for
+    // expected block IDs. These indicate partial/corrupt marker content
+    // and should not fall through to legacy detection.
+    if has_unmatched_begin_markers(target, &expected_ids, &parsed) {
+        return Ok(AppendBlockStatus::MarkerDetected {
+            blocks: vec![],
+            all_valid: false,
+            has_duplicates: false,
+            missing_ids: expected_ids.iter().map(|s| s.to_string()).collect(),
+            present_ids: vec![],
         });
     }
 

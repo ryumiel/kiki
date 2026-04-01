@@ -885,6 +885,10 @@ impl PatchOperation {
         results
     }
 
+    // This operation coordinates plan, state file, pending writes, indices,
+    // cleanup mode, scope selection, and safety flags at a single transaction
+    // boundary; grouping them here avoids introducing an intermediate struct
+    // that would only be used at one call site.
     #[allow(clippy::too_many_arguments)]
     fn revert_managed_install(
         &self,
@@ -1435,9 +1439,16 @@ fn apply_saved_games_file(file: &PlannedPatchFile) -> Result<String, String> {
                 match classify_append_content(file, bytes) {
                     Ok(AppendBlockStatus::MarkerDetected {
                         all_valid,
+                        has_duplicates,
                         missing_ids,
                         ..
                     }) => {
+                        if has_duplicates {
+                            return Err(format!(
+                                "Saved Games append target contains duplicate marker-wrapped blocks for {:?}; remove the duplicate manually before applying",
+                                file.target_path,
+                            ));
+                        }
                         if all_valid && missing_ids.is_empty() {
                             return Ok(format!("Already applied {:?}", file.target_path));
                         }
@@ -1525,6 +1536,10 @@ fn revert_saved_games_file(
             };
 
             let has_content = match classify_append_content(file, bytes) {
+                // Intentionally permissive: revert proceeds even with
+                // duplicate marker blocks so the user can recover from
+                // corrupt state. strip_marker_blocks handles duplicates
+                // safely via span-based removal.
                 Ok(AppendBlockStatus::MarkerDetected { .. }) => true,
                 Ok(AppendBlockStatus::LegacyDetected {
                     has_duplicates,

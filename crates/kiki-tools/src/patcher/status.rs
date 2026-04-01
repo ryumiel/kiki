@@ -203,9 +203,17 @@ fn inspect_unmanaged_append_file(
     match classify_append_content(planned, target_bytes) {
         Ok(AppendBlockStatus::MarkerDetected {
             all_valid,
+            has_duplicates,
             missing_ids,
             ..
         }) => {
+            if has_duplicates {
+                return diagnostic(
+                    planned,
+                    PatchFileState::Drifted,
+                    "marker-wrapped block appears more than once and cannot be managed safely",
+                );
+            }
             if !all_valid {
                 return diagnostic(
                     planned,
@@ -459,10 +467,18 @@ fn inspect_managed_saved_games_append_file(
     match classify_append_content(planned, bytes) {
         Ok(AppendBlockStatus::MarkerDetected {
             all_valid,
+            has_duplicates,
             missing_ids,
             present_ids,
             ..
         }) => {
+            if has_duplicates {
+                return diagnostic(
+                    planned,
+                    PatchFileState::Drifted,
+                    "marker-wrapped block appears more than once and cannot be managed safely",
+                );
+            }
             if !all_valid {
                 return diagnostic(
                     planned,

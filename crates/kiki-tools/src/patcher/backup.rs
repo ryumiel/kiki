@@ -17,7 +17,7 @@ use thiserror::Error;
 // Re-export content analysis functions from markers module for backward
 // compatibility with existing call sites in status.rs and operations.rs.
 pub(crate) use markers::{
-    append_blocks_present_once, count_bytes, has_append_duplicate_blocks,
+    append_blocks_present_once, has_append_duplicate_blocks,
     read_append_managed_block_bytes, saved_games_append_error, sha256_hex,
     strip_append_signature_bytes,
 };
@@ -558,8 +558,12 @@ pub(crate) fn expected_patched_bytes(
                     out = stripped;
                 }
 
-                // Skip if the marker-wrapped version is already present
-                if count_bytes(&out, &wrapped) > 0 {
+                // Skip if a marker block with this ID already exists (uses
+                // the parser so detection is CRLF-resilient).
+                if markers::parse_marker_blocks(&out)
+                    .iter()
+                    .any(|b| b.block_id == *block_id)
+                {
                     continue;
                 }
 
