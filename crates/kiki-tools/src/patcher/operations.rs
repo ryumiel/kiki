@@ -13,7 +13,7 @@ use super::state::{
 use super::status::{
     build_status_report, build_status_report_from_plan, PatchStatus, PatchStatusReport,
 };
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -408,8 +408,16 @@ impl PatchOperation {
                     };
                 }
 
+                // Only validate root entries that already have state records
+                // (repair candidates). Extension candidates (new files not yet
+                // in state) will have backups captured during apply_managed_extend.
+                let repair_indices: Vec<usize> = indices
+                    .iter()
+                    .copied()
+                    .filter(|&i| state_index.contains_key(plan.files[i].file_id))
+                    .collect();
                 if let Err(error) =
-                    validate_selected_root_entries(plan, &state.entries, &indices, RevertSafety::Strict)
+                    validate_selected_root_entries(plan, &state.entries, &repair_indices, RevertSafety::Strict)
                 {
                     return ApplyPreflight::Blocked {
                         report,
@@ -792,13 +800,27 @@ impl PatchOperation {
             .map(|file| file.plan_index)
             .collect::<Vec<_>>();
 
+        // Only validate files that already have state entries (repair).
+        // Adoption candidates will have backups captured below.
+        let adoption_set: BTreeSet<usize> = adoption_indices.iter().copied().collect();
+        let repair_indices: Vec<usize> = pending_indices
+            .iter()
+            .copied()
+            .filter(|i| !adoption_set.contains(i))
+            .collect();
         if let Err(error) = validate_selected_root_entries(
             plan,
             &state.entries,
-            &pending_indices,
+            &repair_indices,
             RevertSafety::Strict,
         ) {
             return vec![transaction_failure("apply", &error)];
+        }
+
+        // Remove orphaned backup files left by a prior scope-limited revert
+        // so that create_new in capture will not fail on pre-existing files.
+        if let Err(error) = super::backup::remove_orphaned_backups(plan, &adoption_indices) {
+            return vec![backup_failure("apply", error)];
         }
 
         let new_entries = match capture_selected_backups(plan, &adoption_indices) {
