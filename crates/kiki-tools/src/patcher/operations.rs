@@ -2726,4 +2726,89 @@ mod tests {
         assert!(!results[0].success);
         assert!(results[0].message.contains("invalid backup path"));
     }
+
+    #[test]
+    #[serial]
+    fn apply_extends_after_scope_limited_revert_with_orphaned_backups() {
+        let data_dir = TempDir::new().unwrap();
+        let _data_dir = EnvGuard::set("KIKI_DATA_DIR", data_dir.path().to_string_lossy().as_ref());
+        let dcs_root = TempDir::new().unwrap();
+        let saved_games = TempDir::new().unwrap();
+        let vaicom = TempDir::new().unwrap();
+        write_patch_sources(vaicom.path());
+
+        let config = sample_config(dcs_root.path(), saved_games.path(), vaicom.path());
+        write_live_install_from_orig(&config);
+        let op = PatchOperation::new(config.clone());
+
+        // Step 1: full apply (both scopes)
+        assert!(op.apply().iter().all(|result| result.success));
+        let report = op.status_report();
+        assert_eq!(report.status, crate::patcher::PatchStatus::Patched);
+
+        // Step 2: revert root scope only — leaves saved-games entries in state
+        // and orphaned .bak files for root files on disk
+        let revert_results = op.revert_for_selection(
+            super::ScopeSelection::root_only(),
+            super::RevertSafety::Strict,
+        );
+        assert!(revert_results.iter().all(|result| result.success));
+
+        let report = op.status_report();
+        assert_eq!(report.status, crate::patcher::PatchStatus::Partial);
+        assert_eq!(
+            report.root_scope.status,
+            crate::patcher::PatchStatus::Vanilla
+        );
+        assert_eq!(
+            report.saved_games_scope.status,
+            crate::patcher::PatchStatus::Patched
+        );
+
+        // Verify orphaned backup files still exist on disk.
+        // Backup files are named `{index:02}-{sanitized_file_id}.bak`.
+        let plan = PatchPlan::from_config(&config, super::resolve_patcher_paths());
+        let backups_dir = plan.backups_dir.as_ref().unwrap();
+        let backup_entries: Vec<std::fs::DirEntry> = std::fs::read_dir(backups_dir)
+            .expect("failed to read backups_dir when checking for orphaned backup files")
+            .filter_map(Result::ok)
+            .collect();
+        let has_orphaned_backups = crate::patcher::CORE_LUA_FILES
+            .iter()
+            .enumerate()
+            .filter(|(_, file)| file.is_root)
+            .any(|(index, _)| {
+                let prefix = format!("{index:02}-");
+                backup_entries.iter().any(|entry| {
+                    entry
+                        .file_name()
+                        .to_str()
+                        .map(|name| name.starts_with(&prefix) && name.ends_with(".bak"))
+                        .unwrap_or(false)
+                })
+            });
+        assert!(
+            has_orphaned_backups,
+            "expected orphaned backup files after root revert"
+        );
+
+        // Step 3: re-apply should succeed via ManagedExtend, cleaning up
+        // orphaned backups and capturing fresh ones
+        let preview = op.preview_apply();
+        match preview {
+            ApplyPreflight::Ready { mode, .. } => {
+                assert_eq!(mode, ApplyMode::ManagedExtend);
+            }
+            other => panic!("expected ManagedExtend preflight, got {other:?}"),
+        }
+
+        let results = op.apply();
+        assert!(
+            results.iter().all(|result| result.success),
+            "re-apply after root revert failed: {results:?}"
+        );
+
+        let report = op.status_report();
+        assert_eq!(report.status, crate::patcher::PatchStatus::Patched);
+    }
 }
