@@ -852,6 +852,45 @@ fn backup_rel_path(index: usize, file_id: &str) -> PathBuf {
     PathBuf::from(format!("{index:02}-{}.bak", sanitize_file_id(file_id)))
 }
 
+/// Remove orphaned backup files for the given plan indices.
+///
+/// When a scope-limited revert removes state entries but leaves backup files
+/// on disk, a subsequent extend-apply would fail because `create_new` refuses
+/// to overwrite existing files. This function deletes those orphaned backups
+/// so fresh captures can proceed.
+pub(crate) fn remove_orphaned_backups(
+    plan: &super::plan::PatchPlan,
+    indices: &[usize],
+) -> Result<(), BackupStoreError> {
+    let backups_dir =
+        plan.backups_dir
+            .as_ref()
+            .ok_or_else(|| BackupStoreError::MissingBackupsDir {
+                reason: plan
+                    .state_path_error
+                    .clone()
+                    .unwrap_or_else(|| "missing backup path in patch plan".to_string()),
+            })?;
+    ensure_plain_backup_directory(backups_dir)?;
+    for &index in indices {
+        let file = &plan.files[index];
+        let rel = backup_rel_path(index, file.file_id);
+        let path = backups_dir.join(&rel);
+        match fs::remove_file(&path) {
+            Ok(()) => {}
+            Err(ref e) if e.kind() == io::ErrorKind::NotFound => {}
+            Err(source) => {
+                return Err(BackupStoreError::io(
+                    "failed to remove orphaned backup file",
+                    &path,
+                    source,
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
 fn sanitize_file_id(file_id: &str) -> String {
     let mut out = String::with_capacity(file_id.len());
     for ch in file_id.chars() {
