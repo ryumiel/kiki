@@ -530,6 +530,9 @@ pub(crate) fn strip_append_signature_bytes(
         while stripped.last() == Some(&b'\n') {
             stripped.pop();
         }
+        while stripped.last() == Some(&b'\r') {
+            stripped.pop();
+        }
         return Ok(Some(stripped));
     }
 
