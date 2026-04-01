@@ -1,8 +1,9 @@
-use clap::{ArgAction, Parser, Subcommand};
+use clap::{ArgAction, Parser, Subcommand, ValueEnum};
 use kiki_tools::patcher::{
     detect_dcs_installation, detect_vaicom_source, is_dcs_running, vaicom_source_search_candidates,
     ApplyPreflight, PatchFileDiagnostic, PatchFileState, PatchOperation, PatchResult, PatchStatus,
-    PatchStatusReport, PatcherConfig, PendingWritePlan, RevertPreflight,
+    PatchStatusReport, PatcherConfig, PendingWritePlan, RevertPreflight, RevertSafety,
+    ScopeSelection,
 };
 use serde::{Deserialize, Serialize};
 use std::ffi::OsString;
@@ -39,6 +40,12 @@ struct Cli {
     #[arg(long, global = true, help = "Dry run (don't modify files)")]
     dry_run: bool,
 
+    #[arg(long, global = true, value_enum, default_value_t = ScopeArg::All, help = "Limit apply/revert to one patch scope")]
+    scope: ScopeArg,
+
+    #[arg(long, global = true, help = "Force Root revert when a verified Kiki backup exists")]
+    force_root_revert: bool,
+
     #[arg(long, global = true, hide = true, action = ArgAction::SetTrue)]
     elevated_child: bool,
 
@@ -51,6 +58,23 @@ enum Commands {
     Status,
     Apply,
     Revert,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+enum ScopeArg {
+    All,
+    Root,
+    SavedGames,
+}
+
+impl ScopeArg {
+    fn into_selection(self) -> ScopeSelection {
+        match self {
+            ScopeArg::All => ScopeSelection::all(),
+            ScopeArg::Root => ScopeSelection::root_only(),
+            ScopeArg::SavedGames => ScopeSelection::saved_games_only(),
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -137,7 +161,7 @@ fn main() -> ExitCode {
             &cli,
             &op,
             Commands::Apply,
-            PatchOperation::apply,
+            |op| op.apply_for_selection(cli.scope.into_selection()),
             "Applying DCS patches...",
             "DCS is now patched.",
         ),
@@ -145,7 +169,12 @@ fn main() -> ExitCode {
             &cli,
             &op,
             Commands::Revert,
-            PatchOperation::revert,
+            |op| {
+                op.revert_for_selection(
+                    cli.scope.into_selection(),
+                    revert_safety_for_cli(&cli),
+                )
+            },
             "Reverting to vanilla DCS...",
             "DCS is now vanilla.",
         ),
@@ -199,7 +228,7 @@ fn run_write_command(
     cli: &Cli,
     op: &PatchOperation,
     command: Commands,
-    executor: fn(&PatchOperation) -> Vec<PatchResult>,
+    executor: impl Fn(&PatchOperation) -> Vec<PatchResult>,
     banner: &str,
     success_message: &str,
 ) -> ExitCode {
@@ -215,7 +244,7 @@ fn run_write_command(
         return ExitCode::from(1);
     }
 
-    let write_plan = preflight_write_command(op, command, cli.dry_run);
+    let write_plan = preflight_write_command(op, command, cli);
     let (requires_elevation, targeted_files) = match write_plan {
         WriteCommandPlan::Complete(result) => {
             emit_write_result(&result, success_message);
@@ -307,11 +336,11 @@ enum WriteCommandPlan {
 fn preflight_write_command(
     op: &PatchOperation,
     command: Commands,
-    dry_run: bool,
+    cli: &Cli,
 ) -> WriteCommandPlan {
     match command {
-        Commands::Apply => match op.preview_apply() {
-            ApplyPreflight::Ready { pending, .. } => ready_write_plan(pending, dry_run, "patch"),
+        Commands::Apply => match op.preview_apply_for_selection(cli.scope.into_selection()) {
+            ApplyPreflight::Ready { pending, .. } => ready_write_plan(pending, cli.dry_run, "patch"),
             ApplyPreflight::Noop { message, .. } => {
                 WriteCommandPlan::Complete(simple_success_result(message))
             }
@@ -319,21 +348,24 @@ fn preflight_write_command(
                 WriteCommandPlan::Complete(command_blocked_result(report, message))
             }
         },
-        Commands::Revert => match op.preview_revert() {
+        Commands::Revert => match op.preview_revert_for_selection(
+            cli.scope.into_selection(),
+            revert_safety_for_cli(cli),
+        ) {
             RevertPreflight::Ready {
                 pending,
                 cleanup_state_only,
                 ..
             } => {
                 if cleanup_state_only {
-                    let message = if dry_run {
+                    let message = if cli.dry_run {
                         "[DRY RUN] Would remove stale managed patch state without modifying live files"
                             .to_string()
                     } else {
                         "managed patch state is already reconciled; reverting will only clean stale rollback metadata"
                             .to_string()
                     };
-                    if dry_run {
+                    if cli.dry_run {
                         WriteCommandPlan::Complete(simple_success_result(message))
                     } else {
                         WriteCommandPlan::Proceed {
@@ -342,7 +374,7 @@ fn preflight_write_command(
                         }
                     }
                 } else {
-                    ready_write_plan(pending, dry_run, "revert")
+                    ready_write_plan(pending, cli.dry_run, "revert")
                 }
             }
             RevertPreflight::Noop { message, .. } => {
@@ -417,10 +449,23 @@ fn print_status_details(report: &kiki_tools::patcher::PatchStatusReport) {
 }
 
 fn print_scope_summary(report: &PatchStatusReport) {
-    println!(
-        "  Root: {:?} | Saved Games: {:?}",
-        report.root_scope.status, report.saved_games_scope.status
-    );
+    println!("  {}", format_scope_summary(report));
+}
+
+fn format_scope_summary(report: &PatchStatusReport) -> String {
+    format!(
+        "Root: {} | Saved Games: {}",
+        format_scope_status(&report.root_scope),
+        format_scope_status(&report.saved_games_scope)
+    )
+}
+
+fn format_scope_status(scope: &kiki_tools::patcher::PatchScopeReport) -> String {
+    if scope.detail.is_empty() {
+        format!("{:?}", scope.status)
+    } else {
+        format!("{:?} ({})", scope.status, scope.detail)
+    }
 }
 
 fn emit_write_result(result: &ElevatedCommandResult, success_message: &str) {
@@ -441,7 +486,7 @@ fn emit_write_result(result: &ElevatedCommandResult, success_message: &str) {
 
 fn execute_write_command(
     op: &PatchOperation,
-    executor: fn(&PatchOperation) -> Vec<PatchResult>,
+    executor: impl Fn(&PatchOperation) -> Vec<PatchResult>,
     success_message: &str,
 ) -> ElevatedCommandResult {
     let files = executor(op)
@@ -461,6 +506,14 @@ fn execute_write_command(
             "Command completed with errors.".to_string()
         },
         files,
+    }
+}
+
+fn revert_safety_for_cli(cli: &Cli) -> RevertSafety {
+    if cli.force_root_revert {
+        RevertSafety::ForceRootWithBackup
+    } else {
+        RevertSafety::Strict
     }
 }
 
@@ -907,6 +960,7 @@ fn quote_windows_arg(arg: &str) -> String {
 mod tests {
     use super::{
         cleanup_elevated_result, command_blocked_result, file_matches_command_success,
+        format_scope_summary,
         read_elevated_result, should_relaunch_elevated, validate_elevated_result_path,
         write_elevated_result, Commands, ElevatedCommandResult, ElevatedFileResult,
     };
@@ -992,12 +1046,14 @@ mod tests {
             root_scope: PatchScopeReport {
                 scope: PatchScope::Root,
                 status: PatchStatus::Vanilla,
+                detail: String::new(),
                 requires_elevation: true,
                 files: Vec::new(),
             },
             saved_games_scope: PatchScopeReport {
                 scope: PatchScope::SavedGames,
                 status: PatchStatus::Partial,
+                detail: "present: VAICOMPRO.export; absent: Export, KikiExport".to_string(),
                 requires_elevation: false,
                 files: Vec::new(),
             },
@@ -1019,6 +1075,34 @@ mod tests {
         assert!(result.message.contains("Apply refused"));
         assert_eq!(result.files.len(), 1);
         assert!(result.files[0].message.contains("[Patched]"));
+    }
+
+    #[test]
+    fn scope_summary_includes_scope_detail_when_present() {
+        let report = PatchStatusReport {
+            status: PatchStatus::Partial,
+            transaction_state: Some(TransactionState::Committed),
+            root_scope: PatchScopeReport {
+                scope: PatchScope::Root,
+                status: PatchStatus::Vanilla,
+                detail: String::new(),
+                requires_elevation: false,
+                files: Vec::new(),
+            },
+            saved_games_scope: PatchScopeReport {
+                scope: PatchScope::SavedGames,
+                status: PatchStatus::Partial,
+                detail: "present: VAICOMPRO.export; absent: Export, KikiExport".to_string(),
+                requires_elevation: false,
+                files: Vec::new(),
+            },
+            files: Vec::new(),
+        };
+
+        assert_eq!(
+            format_scope_summary(&report),
+            "Root: Vanilla | Saved Games: Partial (present: VAICOMPRO.export; absent: Export, KikiExport)"
+        );
     }
 
     #[test]

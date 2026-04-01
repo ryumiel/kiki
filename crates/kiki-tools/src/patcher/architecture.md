@@ -44,6 +44,7 @@ design, the intended patch set is:
 | gameMessages.lua | DCS Root/Scripts/ | Replace |
 | Export.lua | Saved Games/Scripts/ | Append |
 | VAICOMPRO.export.lua | Saved Games/Scripts/ | Replace |
+| KikiExport.lua | Saved Games/Scripts/ | Replace |
 
 ## Design Goals
 
@@ -53,6 +54,8 @@ design, the intended patch set is:
 - Elevate only when the computed operation plan requires protected writes.
 - Revert from Kiki-owned exact backups of live files, never from
   `Orig.Core.*`.
+- Normalize managed Lua outputs to UTF-8 without BOM so DCS does not fail
+  while parsing patched files.
 - Keep patching testable through pure planning logic, narrow IO seams, and
   tempdir-backed integration tests.
 - Support more than one DCS installation safely.
@@ -118,6 +121,12 @@ file should record:
 - tool version and timestamps
 - one entry per managed file
 
+The important ownership rule is that `state.json` records only the files Kiki
+currently owns for that installation. It is not an all-files snapshot. A
+Root-only apply records only Root entries. A later Saved Games apply extends
+the same install-scoped state with Saved Games entries, and a scope-limited
+revert removes only the entries for the selected scope.
+
 Each managed-file entry should include at least:
 
 - `file_id`
@@ -168,12 +177,17 @@ Apply and revert are explicit transactions, not best-effort loops.
     `preparing` before modifying targets.
 9. For a managed repair, reuse the recorded rollback baseline and rewrite only
     the `Root` files that currently match the recorded pre-patch bytes.
-10. For `Saved Games`, treat managed content as present-or-absent: already-present
+10. If the selected scope includes files that are not yet managed, capture
+  backups only for those newly adopted files and extend the install-scoped
+  state.
+11. For `Saved Games`, treat managed content as present-or-absent: already-present
     managed content is left alone, absent managed content is applied again, and
     partial or malformed managed content blocks automation.
-11. Apply writes while updating durable progress when a new baseline is being
+12. Manage `Export.lua` as a block set so VAICOM and Kiki export hooks can be
+  inspected and repaired independently while still sharing one target file.
+13. Apply writes while updating durable progress when a new baseline is being
     created.
-12. Atomically mark the transaction `committed`.
+14. Atomically mark the transaction `committed`.
 
 No target file should be modified until all required backups exist and the
 transaction state is durably recorded.
@@ -194,11 +208,28 @@ transaction state is durably recorded.
     per-entry progress markers.
 10. For `Saved Games` append scripts, remove the managed content block while
     preserving unrelated user content.
-11. If every file is already back at the recorded baseline, clean stale managed
-    state without touching live files.
+11. If every selected file is already back at the recorded baseline, clean stale
+  managed state for the selected scope without touching live files.
 12. If required rollback data for a still-patched `Root` file is missing, refuse and
     surface manual repair guidance.
-13. Remove install-scoped state after successful full revert.
+13. Remove install-scoped state after successful full revert, or prune only the
+  selected managed entries after a scope-limited revert.
+
+### Force Root Revert
+
+`revert --force-root-revert` is a deliberate escape hatch for Root only.
+
+Rules:
+
+- it applies only to files already managed by Kiki
+- it still requires a valid Kiki-owned backup for every selected Root file
+- it does not bypass path or metadata validation
+- it may restore the recorded backup even when the live Root file no longer
+  matches the recorded patched hash
+
+This is appropriate when an operator explicitly wants to restore the captured
+Root baseline after drift, but it is intentionally not a general unmanaged-file
+adoption or recovery path.
 
 ## Status Semantics
 
@@ -233,6 +264,8 @@ Rules:
   still matches the correct safety model for its scope:
   - `Root`: recorded pre-patch hash
   - `Saved Games`: managed content absent or present without partial corruption
+- a committed install may own only one scope; files in the other scope are
+  inspected as unmanaged files until that scope is explicitly applied
 - `Drifted` means at least one managed file no longer matches either recorded
   safety rule for its scope and therefore blocks managed repair or revert
 - self-elevation decisions are derived from the pending write subset, so a

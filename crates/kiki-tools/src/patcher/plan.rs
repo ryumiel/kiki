@@ -1,5 +1,5 @@
 use super::config::{DcsVersion, PatcherConfig};
-use super::lua_files::{LuaFileType, CORE_LUA_FILES};
+use super::lua_files::{LuaFile, LuaFileType, CORE_LUA_FILES};
 use super::state::{install_id, DcsPatcherPaths};
 use kiki_core::paths::AppPaths;
 use std::fs::OpenOptions;
@@ -15,11 +15,11 @@ pub enum PatchScope {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PlannedPatchFile {
+    pub definition: &'static LuaFile,
     pub file_id: &'static str,
     pub scope: PatchScope,
     pub target_path: PathBuf,
-    pub orig_source_path: PathBuf,
-    pub append_source_path: PathBuf,
+    pub source_root: PathBuf,
     pub operation: LuaFileType,
     pub writes_protected_path: bool,
 }
@@ -57,6 +57,7 @@ impl PatchPlan {
             .map(|lua_file| {
                 let target_path = lua_file.target_path(&config.dcs.root, &config.dcs.saved_games);
                 PlannedPatchFile {
+                    definition: lua_file,
                     file_id: lua_file.name,
                     scope: if lua_file.is_root {
                         PatchScope::Root
@@ -64,8 +65,7 @@ impl PatchPlan {
                         PatchScope::SavedGames
                     },
                     target_path: target_path.clone(),
-                    orig_source_path: lua_file.orig_source_path(&vaicom_files),
-                    append_source_path: lua_file.append_source_path(&vaicom_files),
+                    source_root: vaicom_files.clone(),
                     operation: lua_file.file_type,
                     writes_protected_path: !has_non_elevated_write_access(&target_path),
                 }
@@ -264,7 +264,7 @@ mod tests {
         let plan = PatchPlan::from_config(&config, super::resolve_patcher_paths());
 
         assert!(!plan.requires_elevation);
-        assert_eq!(plan.files.len(), 7);
+        assert_eq!(plan.files.len(), 8);
         assert!(plan.files.iter().all(|file| !file.writes_protected_path));
         assert!(plan.files.iter().any(|file| file.scope == PatchScope::Root));
         assert!(plan

@@ -58,6 +58,16 @@ Commands:
   revert    Revert using exact Kiki-owned backups
 ```
 
+Scope-aware write operations are available through global options:
+
+```text
+dcs-patcher [OPTIONS] <COMMAND>
+
+Options:
+  --scope <all|root|saved-games>   Limit apply/revert to one patch scope
+  --force-root-revert              Allow Root revert when live Root files drifted but a verified Kiki backup still exists
+```
+
 Top-level options are global. They may appear either before or after the
 subcommand. For example, these forms are equivalent:
 
@@ -111,6 +121,17 @@ independently:
 This allows a common DCS update or repair flow where Root scripts are reset to
 vanilla while Saved Games remains correctly patched.
 
+`apply` now accepts scope selection:
+
+- `--scope root` applies or repairs only DCS Root files
+- `--scope saved-games` applies or repairs only Saved Games files
+- `--scope all` remains the default full install behavior
+
+The patcher state is now a managed subset, not an all-files snapshot. If only
+one scope is patched, the state records only that owned scope. A later apply on
+the other scope extends the same install-scoped state with new managed entries
+instead of rebuilding the rollback baseline from scratch.
+
 ### Revert
 
 - uses Kiki-owned backups as the only rollback source
@@ -128,6 +149,28 @@ vanilla while Saved Games remains correctly patched.
   unrelated user content
 - `Saved Games` managed files under `Scripts\VAICOMPRO` are removed when they are
   Kiki-owned created files
+
+`revert` also accepts scope selection:
+
+- `--scope root` drops only Root ownership and restores the Root rollback baseline
+- `--scope saved-games` removes only Saved Games managed content and leaves Root alone
+- `--scope all` fully returns the install to vanilla and removes all managed state
+
+Revert now drops ownership for the entire selected scope, not only for the
+files that still needed live writes. If some selected files were already back at
+their recorded baseline, the revert still prunes their managed state entries so
+the selected scope is fully disowned.
+
+`--force-root-revert` is intentionally narrow:
+
+- it applies only to DCS Root files
+- it does not bypass backup validation
+- it does not adopt or repair unmanaged files
+- it allows restore when the live Root file drifted away from the recorded
+  patched hash but the Kiki-owned backup is still present and valid
+
+This is the intended recovery path after manual edits or partial DCS repair
+when you still want to restore the exact Kiki-captured Root baseline.
 
 ### Unmanaged Patched Installs
 
@@ -209,6 +252,7 @@ The intended managed file set is owned by `kiki-tools::patcher`:
 | gameMessages.lua | DCS Root | Replace |
 | Export.lua | Saved Games | Append |
 | VAICOMPRO.export.lua | Saved Games | Replace |
+| KikiExport.lua | Saved Games | Replace |
 
 See the owning architecture note for the canonical design and transaction model.
 
@@ -219,7 +263,11 @@ cargo run -p kiki-tools --bin dcs-patcher -- status
 cargo run -p kiki-tools --bin dcs-patcher -- status -v
 cargo run -p kiki-tools --bin dcs-patcher -- status --vaicom-source .\third_party\VAICOM-Community -v
 cargo run -p kiki-tools --bin dcs-patcher -- apply
+cargo run -p kiki-tools --bin dcs-patcher -- apply --scope root
+cargo run -p kiki-tools --bin dcs-patcher -- apply --scope saved-games
 cargo run -p kiki-tools --bin dcs-patcher -- revert
+cargo run -p kiki-tools --bin dcs-patcher -- revert --scope root --force-root-revert
+cargo run -p kiki-tools --bin dcs-patcher -- revert --scope saved-games
 ```
 
 ## Verification Guidance
@@ -236,6 +284,9 @@ Verification should also include:
 
 - checking installation-level status before and after apply
 - confirming backup state exists under app data
+- confirming patched Lua files are written as UTF-8 without BOM
+- confirming `Saved Games\...\Scripts\KikiExport.lua` is installed and `Export.lua`
+  contains the Kiki managed export block
 - validating recovery behavior after interrupted patch attempts
 
 ## Related Docs

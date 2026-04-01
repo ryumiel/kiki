@@ -27,7 +27,7 @@ pub use detection::{
 pub use lua_files::{LuaFile, LuaFileType, CORE_LUA_FILES};
 pub use operations::{
     is_dcs_running, ApplyMode, ApplyPreflight, PatchOperation, PatchResult, PendingFileAction,
-    PendingWritePlan, RevertPreflight,
+    PendingWritePlan, RevertPreflight, RevertSafety, ScopeSelection,
 };
 pub use plan::{branch_key, PatchPlan, PatchScope, PlannedPatchFile};
 pub use state::{
