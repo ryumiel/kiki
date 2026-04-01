@@ -282,6 +282,68 @@ previously unmanaged patched installation, the safe default is to refuse
 blind adoption and require an explicit force path that first captures the exact
 current bytes as the rollback baseline.
 
+## Marker-Based Append Management
+
+Append-mode files use structured markers as the primary block detection
+mechanism, with legacy byte-matching as a read-only fallback.
+
+### Envelope Format
+
+Each managed append block is wrapped with Kiki markers during apply:
+
+```
+-- KIKI:PATCH:BEGIN block=<id> v=1 sha256=<hash>
+<payload>
+-- KIKI:PATCH:END block=<id>
+```
+
+- `block=<id>`: identifies the managed block (e.g., `vaicom-export`,
+  `kiki-export`). Block IDs are defined in `lua_files.rs` via `ManagedBlock`.
+- `v=1`: marker format version.
+- `sha256=<hash>`: SHA-256 of the payload after CRLF-to-LF normalization.
+
+### Hash Domain
+
+The hash covers only the payload content between the marker lines (exclusive
+of marker lines and their surrounding newlines), after normalizing all CRLF
+sequences to LF. Both the writer and verifier normalize before hashing, so
+the hash is stable across line-ending conventions.
+
+### Dual-Read Dispatch
+
+Status detection uses a marker-first, legacy-fallback strategy implemented
+in `classify_append_content` (`markers.rs`):
+
+1. Parse the target file for `-- KIKI:PATCH:BEGIN` / `-- KIKI:PATCH:END`
+   lines matching the file's expected block IDs.
+2. If any Kiki markers are found: classify via marker parse (hash
+   verification, present/missing block analysis). Do NOT fall through to
+   legacy.
+3. If no Kiki markers are found: fall through to legacy byte-matching
+   (`append_blocks_present_once`, `has_append_partial_markers`, etc.).
+4. If neither method finds content: classify as `Absent`.
+
+This ensures that marker parse and legacy detection are never both run on
+the same file.
+
+### Migration Strategy
+
+Migration from legacy to marker format is implicit on apply:
+
+- `expected_patched_bytes` strips any legacy (non-marker-wrapped) copies of
+  each block and appends the marker-wrapped version.
+- A file classified as `Patched` via legacy detection gets re-wrapped with
+  markers during repair. Content is semantically identical.
+- Legacy files without markers remain readable indefinitely via the fallback
+  path. No forced migration.
+
+### State Recording
+
+`ManagedFileState.marker_format` records whether a file was written with
+markers (`Some(MarkerFormat::KikiV1)`) or predates marker support (`None`).
+The field uses `#[serde(default)]` so existing `state.json` files
+deserialize without error.
+
 ## Self-Elevation
 
 `dcs-patcher` should remain non-manifest-elevated. Detection and status must

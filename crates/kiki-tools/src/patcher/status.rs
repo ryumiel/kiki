@@ -1,9 +1,7 @@
-use super::backup::{
-    append_blocks_present_once, has_any_append_blocks, has_append_duplicate_blocks,
-    has_append_partial_markers, read_signature_bytes, sha256_hex,
-};
+use super::backup::{read_signature_bytes, sha256_hex};
 use super::config::PatcherConfig;
 use super::lua_files::{render_file_replace_content, LuaFileType};
+use super::markers::{classify_append_content, AppendBlockStatus};
 use super::plan::{resolve_patcher_paths, PatchPlan, PatchScope, PlannedPatchFile};
 use super::state::{load_install_state, InstallState, ManagedFileState, TransactionState};
 use std::fs;
@@ -169,24 +167,25 @@ fn inspect_file(planned: &PlannedPatchFile) -> PatchFileDiagnostic {
     };
 
     let append_signature = signature_content.as_deref().unwrap_or("").trim();
-    if append_signature.is_empty() {
-        if planned.operation == LuaFileType::Append {
-            return PatchFileDiagnostic {
-                file_id: planned.file_id.to_string(),
-                scope: planned.scope,
-                is_internal: false,
-                target_path: planned.target_path.clone(),
-                state: PatchFileState::Error,
-                detail: "managed append signature content was empty".to_string(),
-            };
-        }
+    if append_signature.is_empty() && planned.operation == LuaFileType::Append {
+        return PatchFileDiagnostic {
+            file_id: planned.file_id.to_string(),
+            scope: planned.scope,
+            is_internal: false,
+            target_path: planned.target_path.clone(),
+            state: PatchFileState::Error,
+            detail: "managed append signature content was empty".to_string(),
+        };
     }
 
-    let has_append_signature = !append_signature.is_empty() && target_content.contains(append_signature);
+    let has_append_signature =
+        !append_signature.is_empty() && target_content.contains(append_signature);
     let expected_patched = expected_patched_content(planned);
 
     match planned.operation {
-        LuaFileType::Append => inspect_unmanaged_append_file(planned, &target_bytes, expected_patched.is_some()),
+        LuaFileType::Append => {
+            inspect_unmanaged_append_file(planned, &target_bytes, expected_patched.is_some())
+        }
         LuaFileType::Replace => inspect_unmanaged_replace_file(
             planned,
             &target_content,
@@ -201,57 +200,97 @@ fn inspect_unmanaged_append_file(
     target_bytes: &[u8],
     has_expected_output: bool,
 ) -> PatchFileDiagnostic {
-    match has_append_duplicate_blocks(planned, target_bytes) {
-        Ok(true) => {
-            return diagnostic(
+    match classify_append_content(planned, target_bytes) {
+        Ok(AppendBlockStatus::MarkerDetected {
+            blocks,
+            all_valid,
+            has_duplicates,
+            missing_ids,
+            ..
+        }) => {
+            if has_duplicates {
+                return diagnostic(
+                    planned,
+                    PatchFileState::Drifted,
+                    "marker-wrapped block appears more than once and cannot be managed safely",
+                );
+            }
+            if !all_valid {
+                let message = if blocks.is_empty() {
+                    "malformed marker content: BEGIN without matching END marker"
+                } else {
+                    "marker-wrapped block has invalid hash (content may have been modified)"
+                };
+                return diagnostic(planned, PatchFileState::Drifted, message);
+            }
+            if missing_ids.is_empty() {
+                return diagnostic(
+                    planned,
+                    PatchFileState::Patched,
+                    "marker-verified: all managed append blocks present",
+                );
+            }
+            diagnostic(
                 planned,
                 PatchFileState::Drifted,
-                "target contains duplicate managed append blocks",
-            );
+                "target contains only a subset of the managed append block set",
+            )
         }
-        Err(error) => {
-            return diagnostic(
+        Ok(AppendBlockStatus::LegacyDetected {
+            present_once,
+            has_duplicates,
+            has_any,
+            has_partial,
+        }) => {
+            if has_duplicates {
+                return diagnostic(
+                    planned,
+                    PatchFileState::Drifted,
+                    "target contains duplicate managed append blocks",
+                );
+            }
+            if present_once {
+                return diagnostic(
+                    planned,
+                    PatchFileState::Patched,
+                    if has_expected_output {
+                        "target contains the full managed append block set; unmanaged append-mode status uses block-based classification"
+                    } else {
+                        "target contains the full managed append block set"
+                    },
+                );
+            }
+            if has_any {
+                return diagnostic(
+                    planned,
+                    PatchFileState::Drifted,
+                    "target contains only a subset of the managed append block set",
+                );
+            }
+            if has_partial {
+                return diagnostic(
+                    planned,
+                    PatchFileState::Drifted,
+                    "target contains a partial or malformed managed append block",
+                );
+            }
+            diagnostic(
                 planned,
-                PatchFileState::Error,
-                &format!("failed to inspect managed append blocks: {error}"),
-            );
+                PatchFileState::Vanilla,
+                "target does not contain the expected append signature",
+            )
         }
-        _ => {}
-    }
-
-    if matches!(append_blocks_present_once(planned, target_bytes), Ok(true)) {
-        return diagnostic(
+        Ok(AppendBlockStatus::Absent) => diagnostic(
             planned,
-            PatchFileState::Patched,
-            if has_expected_output {
-                "target contains the full managed append block set; unmanaged append-mode status uses block-based classification"
-            } else {
-                "target contains the full managed append block set"
-            },
-        );
-    }
-
-    if matches!(has_any_append_blocks(planned, target_bytes), Ok(true)) {
-        return diagnostic(
+            PatchFileState::Vanilla,
+            "target does not contain the expected append signature",
+        ),
+        Err(error) => diagnostic(
             planned,
-            PatchFileState::Drifted,
-            "target contains only a subset of the managed append block set",
-        );
+            PatchFileState::Error,
+            &format!("failed to inspect managed append blocks: {error}"),
+        ),
     }
-
-    if matches!(has_append_partial_markers(planned, target_bytes), Ok(true)) {
-        return diagnostic(
-            planned,
-            PatchFileState::Drifted,
-            "target contains a partial or malformed managed append block",
-        );
-    }
-
-    diagnostic(
-        planned,
-        PatchFileState::Vanilla,
-        "target does not contain the expected append signature",
-    )
 }
 
 fn inspect_unmanaged_replace_file(
@@ -427,31 +466,95 @@ fn inspect_managed_saved_games_append_file(
         );
     };
 
-    match has_append_duplicate_blocks(planned, bytes) {
-        Ok(true) => {
-            return diagnostic(
+    match classify_append_content(planned, bytes) {
+        Ok(AppendBlockStatus::MarkerDetected {
+            blocks,
+            all_valid,
+            has_duplicates,
+            missing_ids,
+            present_ids,
+            ..
+        }) => {
+            if has_duplicates {
+                return diagnostic(
+                    planned,
+                    PatchFileState::Drifted,
+                    "marker-wrapped block appears more than once and cannot be managed safely",
+                );
+            }
+            if !all_valid {
+                let message = if blocks.is_empty() {
+                    "malformed marker content: BEGIN without matching END marker"
+                } else {
+                    "marker-wrapped block has invalid hash (content may have been modified)"
+                };
+                return diagnostic(planned, PatchFileState::Drifted, message);
+            }
+            if missing_ids.is_empty() {
+                return diagnostic(
+                    planned,
+                    PatchFileState::Patched,
+                    "marker-verified: Saved Games append block set is present",
+                );
+            }
+            if !present_ids.is_empty() {
+                return diagnostic(
+                    planned,
+                    PatchFileState::Vanilla,
+                    "one or more managed Saved Games append blocks are missing and can be repaired",
+                );
+            }
+            diagnostic(
                 planned,
-                PatchFileState::Drifted,
-                "Saved Games append block appears more than once and cannot be managed safely",
-            );
+                PatchFileState::Vanilla,
+                "managed Saved Games append block is absent",
+            )
         }
-        Err(error) => {
-            return diagnostic(
+        Ok(AppendBlockStatus::LegacyDetected {
+            present_once,
+            has_duplicates,
+            has_any,
+            has_partial,
+        }) => {
+            if has_duplicates {
+                return diagnostic(
+                    planned,
+                    PatchFileState::Drifted,
+                    "Saved Games append block appears more than once and cannot be managed safely",
+                );
+            }
+            if present_once {
+                return diagnostic(
+                    planned,
+                    PatchFileState::Patched,
+                    "Saved Games append block set is present",
+                );
+            }
+            if has_any {
+                return diagnostic(
+                    planned,
+                    PatchFileState::Vanilla,
+                    "one or more managed Saved Games append blocks are missing and can be repaired",
+                );
+            }
+            if has_partial {
+                return diagnostic(
+                    planned,
+                    PatchFileState::Drifted,
+                    "Saved Games append block is partially present or malformed; one or more marker lines were found without the full managed block",
+                );
+            }
+            diagnostic(
                 planned,
-                PatchFileState::Error,
-                &format!("failed to inspect Saved Games append block: {error}"),
-            );
+                PatchFileState::Vanilla,
+                "managed Saved Games append block is absent",
+            )
         }
-        _ => {}
-    }
-
-    match append_blocks_present_once(planned, bytes) {
-        Ok(true) => diagnostic(
+        Ok(AppendBlockStatus::Absent) => diagnostic(
             planned,
-            PatchFileState::Patched,
-            "Saved Games append block set is present",
+            PatchFileState::Vanilla,
+            "managed Saved Games append block is absent",
         ),
-        Ok(false) => inspect_missing_saved_games_append_block(planned, bytes),
         Err(error) => diagnostic(
             planned,
             PatchFileState::Error,
@@ -493,33 +596,6 @@ fn inspect_managed_saved_games_replace_file(
     }
 }
 
-fn inspect_missing_saved_games_append_block(
-    planned: &PlannedPatchFile,
-    bytes: &[u8],
-) -> PatchFileDiagnostic {
-    if matches!(has_any_append_blocks(planned, bytes), Ok(true)) {
-        return diagnostic(
-            planned,
-            PatchFileState::Vanilla,
-            "one or more managed Saved Games append blocks are missing and can be repaired",
-        );
-    }
-
-    if matches!(has_append_partial_markers(planned, bytes), Ok(true)) {
-        return diagnostic(
-            planned,
-            PatchFileState::Drifted,
-            "Saved Games append block is partially present or malformed; one or more marker lines were found without the full managed block",
-        );
-    }
-
-    diagnostic(
-        planned,
-        PatchFileState::Vanilla,
-        "managed Saved Games append block is absent",
-    )
-}
-
 fn diagnostic(
     planned: &PlannedPatchFile,
     state: PatchFileState,
@@ -544,7 +620,8 @@ fn read_managed_target_bytes(planned: &PlannedPatchFile) -> io::Result<Option<Ve
 }
 
 fn expected_patched_content(planned: &PlannedPatchFile) -> Option<String> {
-    String::from_utf8(render_file_replace_content(planned.definition, &planned.source_root).ok()?).ok()
+    String::from_utf8(render_file_replace_content(planned.definition, &planned.source_root).ok()?)
+        .ok()
 }
 
 fn managed_drift_detail(
@@ -623,7 +700,10 @@ fn summarize_scope_detail(status: PatchStatus, files: &[PatchFileDiagnostic]) ->
 fn summarize_scope_presence_detail(files: &[PatchFileDiagnostic]) -> String {
     let present = collect_file_ids(files, |file| file.state == PatchFileState::Patched);
     let absent = collect_file_ids(files, |file| {
-        matches!(file.state, PatchFileState::Vanilla | PatchFileState::Missing)
+        matches!(
+            file.state,
+            PatchFileState::Vanilla | PatchFileState::Missing
+        )
     });
     let drifted = collect_file_ids(files, |file| file.state == PatchFileState::Drifted);
     let errors = collect_file_ids(files, |file| file.state == PatchFileState::Error);
@@ -641,7 +721,10 @@ fn summarize_scope_problem_detail(files: &[PatchFileDiagnostic]) -> String {
     let errors = collect_file_ids(files, |file| file.state == PatchFileState::Error);
     let patched = collect_file_ids(files, |file| file.state == PatchFileState::Patched);
     let absent = collect_file_ids(files, |file| {
-        matches!(file.state, PatchFileState::Vanilla | PatchFileState::Missing)
+        matches!(
+            file.state,
+            PatchFileState::Vanilla | PatchFileState::Missing
+        )
     });
 
     let mut parts = Vec::new();
@@ -1017,7 +1100,11 @@ mod tests {
             .all(|result| result.success));
 
         let plan = PatchPlan::from_config(&config, crate::patcher::plan::resolve_patcher_paths());
-        let export = plan.files.iter().find(|file| file.file_id == "Export").unwrap();
+        let export = plan
+            .files
+            .iter()
+            .find(|file| file.file_id == "Export")
+            .unwrap();
         let vaicom_only_export = ["orig-export", "-- patch export"].join("\n");
         write_target(&export.target_path, &vaicom_only_export);
 
@@ -1314,8 +1401,12 @@ mod tests {
                 file_id: file.name.to_string(),
                 target_path: file.target_path(&config.dcs.root, &config.dcs.saved_games),
                 operation: match file.file_type {
-                    crate::patcher::LuaFileType::Append => crate::patcher::ManagedFileOperation::Append,
-                    crate::patcher::LuaFileType::Replace => crate::patcher::ManagedFileOperation::Replace,
+                    crate::patcher::LuaFileType::Append => {
+                        crate::patcher::ManagedFileOperation::Append
+                    }
+                    crate::patcher::LuaFileType::Replace => {
+                        crate::patcher::ManagedFileOperation::Replace
+                    }
                 },
                 existed_before: true,
                 backup_rel_path: Some(PathBuf::from(format!("backups/{idx}.lua"))),
@@ -1323,6 +1414,7 @@ mod tests {
                 sha256_after: Some(format!("after-{idx}")),
                 backup_written: true,
                 patch_applied: true,
+                marker_format: None,
             })
             .collect()
     }

@@ -1,11 +1,10 @@
 use super::backup::{
-    append_blocks_present_once, expected_patched_bytes,
-    has_any_append_blocks, has_append_duplicate_blocks, has_append_partial_markers,
-    read_existing_backup_bytes, resolve_existing_backup_path, sha256_hex,
-    strip_append_signature_bytes,
-    validate_captured_backups, validate_root_revert_backups, BackupStoreError,
+    expected_patched_bytes, read_existing_backup_bytes, resolve_existing_backup_path, sha256_hex,
+    strip_append_signature_bytes, validate_captured_backups, validate_root_revert_backups,
+    BackupStoreError,
 };
 use super::config::PatcherConfig;
+use super::markers::{classify_append_content, AppendBlockStatus, MarkerFormat};
 use super::plan::{branch_key, resolve_patcher_paths, PatchPlan, PatchScope, PlannedPatchFile};
 use super::state::{
     acquire_install_lock, load_install_state, write_file_atomic, write_install_state_atomic,
@@ -320,7 +319,11 @@ impl PatchOperation {
         }
     }
 
-    fn preview_apply_selection(&self, plan: &PatchPlan, selection: ScopeSelection) -> ApplyPreflight {
+    fn preview_apply_selection(
+        &self,
+        plan: &PatchPlan,
+        selection: ScopeSelection,
+    ) -> ApplyPreflight {
         if selection.is_empty() {
             let report = build_status_report_from_plan(plan.clone());
             return ApplyPreflight::Blocked {
@@ -628,7 +631,12 @@ impl PatchOperation {
         };
         let state_index = match build_state_entry_index(&state) {
             Ok(index) => index,
-            Err(message) => return vec![cleanup_apply_install_dir_on_failure(install_dir, transaction_failure("apply", &message))],
+            Err(message) => {
+                return vec![cleanup_apply_install_dir_on_failure(
+                    install_dir,
+                    transaction_failure("apply", &message),
+                )]
+            }
         };
         let mut results = Vec::with_capacity(indices.len());
         for &index in indices {
@@ -648,6 +656,9 @@ impl PatchOperation {
             match apply_planned_file(file, &state.entries[state_entry_index], backups_dir) {
                 Ok(message) => {
                     state.entries[state_entry_index].patch_applied = true;
+                    if file.operation == super::lua_files::LuaFileType::Append {
+                        state.entries[state_entry_index].marker_format = Some(MarkerFormat::KikiV1);
+                    }
                     if let Err(error) = write_install_state_atomic(state_file, &state) {
                         results.push(PatchResult {
                             file_name: file.file_id.to_string(),
@@ -832,6 +843,9 @@ impl PatchOperation {
             match apply_planned_file(planned, &state.entries[state_entry_index], backups_dir) {
                 Ok(message) => {
                     state.entries[state_entry_index].patch_applied = true;
+                    if planned.operation == super::lua_files::LuaFileType::Append {
+                        state.entries[state_entry_index].marker_format = Some(MarkerFormat::KikiV1);
+                    }
                     if let Err(error) = write_install_state_atomic(state_file, &state) {
                         results.push(PatchResult {
                             file_name: planned.file_id.to_string(),
@@ -871,6 +885,11 @@ impl PatchOperation {
         results
     }
 
+    // This operation coordinates plan, state file, pending writes, indices,
+    // cleanup mode, scope selection, and safety flags at a single transaction
+    // boundary; grouping them here avoids introducing an intermediate struct
+    // that would only be used at one call site.
+    #[allow(clippy::too_many_arguments)]
     fn revert_managed_install(
         &self,
         plan: &PatchPlan,
@@ -986,7 +1005,9 @@ impl PatchOperation {
             if let Err(error) = write_install_state_atomic(state_file, &state) {
                 results.push(transaction_failure(
                     "revert",
-                    &format!("revert succeeded but failed to persist remaining managed state: {error}"),
+                    &format!(
+                        "revert succeeded but failed to persist remaining managed state: {error}"
+                    ),
                 ));
             }
         }
@@ -1288,7 +1309,9 @@ fn finalize_revert_cleanup(
         }),
         Err(error) => results.push(transaction_failure(
             "revert",
-            &format!("revert succeeded logically but failed to update remaining managed state: {error}"),
+            &format!(
+                "revert succeeded logically but failed to update remaining managed state: {error}"
+            ),
         )),
     }
     results
@@ -1413,25 +1436,63 @@ fn apply_saved_games_file(file: &PlannedPatchFile) -> Result<String, String> {
     match file.operation {
         super::lua_files::LuaFileType::Append => {
             if let Some(bytes) = current_bytes.as_deref() {
-                match has_append_duplicate_blocks(file, bytes) {
-                    Ok(true) => {
-                        return Err(format!(
-                            "Saved Games append target contains duplicate managed append blocks for {:?}; remove the duplicate managed block manually before applying",
-                            file.target_path,
-                        ));
+                match classify_append_content(file, bytes) {
+                    Ok(AppendBlockStatus::MarkerDetected {
+                        blocks,
+                        all_valid,
+                        has_duplicates,
+                        missing_ids,
+                        ..
+                    }) => {
+                        if has_duplicates {
+                            return Err(format!(
+                                "Saved Games append target contains duplicate marker-wrapped blocks for {:?}; remove the duplicate manually before applying",
+                                file.target_path,
+                            ));
+                        }
+                        if all_valid && missing_ids.is_empty() {
+                            return Ok(format!("Already applied {:?}", file.target_path));
+                        }
+                        if !all_valid {
+                            return Err(if blocks.is_empty() {
+                                format!(
+                                    "Saved Games append target contains malformed marker content (BEGIN without matching END) for {:?}; remove or repair the managed block manually before applying",
+                                    file.target_path,
+                                )
+                            } else {
+                                format!(
+                                    "Saved Games append target contains a marker-wrapped block with invalid hash for {:?}; remove or repair the managed block manually before applying",
+                                    file.target_path,
+                                )
+                            });
+                        }
+                        // Missing blocks → fall through to expected_patched_bytes
                     }
-                    Ok(_) => {}
+                    Ok(AppendBlockStatus::LegacyDetected {
+                        has_duplicates,
+                        present_once,
+                        has_partial,
+                        ..
+                    }) => {
+                        if has_duplicates {
+                            return Err(format!(
+                                "Saved Games append target contains duplicate managed append blocks for {:?}; remove the duplicate managed block manually before applying",
+                                file.target_path,
+                            ));
+                        }
+                        if present_once {
+                            // Legacy content present — fall through to
+                            // expected_patched_bytes which migrates to markers.
+                        } else if has_partial {
+                            return Err(format!(
+                                "Saved Games append target contains a partial or malformed managed append block for {:?}; remove or repair the managed append block manually before applying",
+                                file.target_path
+                            ));
+                        }
+                        // Partial or absent legacy → fall through
+                    }
+                    Ok(AppendBlockStatus::Absent) => {}
                     Err(error) => return Err(error.to_string()),
-                }
-
-                if matches!(append_blocks_present_once(file, bytes), Ok(true)) {
-                    return Ok(format!("Already applied {:?}", file.target_path));
-                }
-                if matches!(has_append_partial_markers(file, bytes), Ok(true)) {
-                    return Err(format!(
-                        "Saved Games append target contains a partial or malformed managed append block for {:?}; remove or repair the managed append block manually before applying",
-                        file.target_path
-                    ));
                 }
             }
 
@@ -1482,21 +1543,42 @@ fn revert_saved_games_file(
                 return Ok(format!("Already removed {:?}", file.target_path));
             };
 
-            match has_append_duplicate_blocks(file, bytes) {
-                Ok(true) => {
-                    return Err(format!(
-                        "Saved Games append target contains duplicate managed append blocks for {:?}; remove the duplicate managed block manually before reverting",
-                        file.target_path,
-                    ));
+            let has_content = match classify_append_content(file, bytes) {
+                // Intentionally permissive: revert proceeds even with
+                // duplicate marker blocks so the user can recover from
+                // corrupt state. strip_marker_blocks handles duplicates
+                // safely via span-based removal.
+                Ok(AppendBlockStatus::MarkerDetected { .. }) => true,
+                Ok(AppendBlockStatus::LegacyDetected {
+                    has_duplicates,
+                    has_any,
+                    present_once,
+                    has_partial,
+                }) => {
+                    if has_duplicates {
+                        return Err(format!(
+                            "Saved Games append target contains duplicate managed append blocks for {:?}; remove the duplicate managed block manually before reverting",
+                            file.target_path,
+                        ));
+                    }
+                    if present_once || has_any {
+                        true
+                    } else if has_partial {
+                        return Err(format!(
+                            "Saved Games append target contains a partial or malformed managed append block for {:?}; remove or repair the managed append block manually before reverting",
+                            file.target_path,
+                        ));
+                    } else {
+                        false
+                    }
                 }
-                Ok(_) => {}
+                Ok(AppendBlockStatus::Absent) => false,
                 Err(error) => return Err(error.to_string()),
-            }
+            };
 
-            if matches!(append_blocks_present_once(file, bytes), Ok(true))
-                || matches!(has_any_append_blocks(file, bytes), Ok(true))
-            {
+            if has_content {
                 if entry.existed_before {
+                    // strip_append_signature_bytes handles both marker and legacy formats
                     let stripped = strip_append_signature_bytes(file, bytes)
                         .map_err(|error| error.to_string())?
                         .ok_or_else(|| {
@@ -1520,13 +1602,6 @@ fn revert_saved_games_file(
                     .map_err(|error| format!("failed to remove created target: {error}"))?;
                 cleanup_empty_parent(file.target_path.parent());
                 return Ok(format!("Removed {:?}", file.target_path));
-            }
-
-            if matches!(has_append_partial_markers(file, bytes), Ok(true)) {
-                return Err(format!(
-                    "Saved Games append target contains a partial or malformed managed append block for {:?}; remove or repair the managed append block manually before reverting",
-                    file.target_path
-                ));
             }
 
             Ok(format!("Already removed {:?}", file.target_path))
@@ -1667,7 +1742,9 @@ fn upsert_state_entry(state: &mut InstallState, entry: ManagedFileState) {
         state.entries[existing_index] = entry;
     } else {
         state.entries.push(entry);
-        state.entries.sort_by(|left, right| left.file_id.cmp(&right.file_id));
+        state
+            .entries
+            .sort_by(|left, right| left.file_id.cmp(&right.file_id));
     }
 }
 
@@ -1902,7 +1979,12 @@ mod tests {
         assert!(state.entries.iter().all(|entry| entry.patch_applied));
 
         let panel_after = fs::read_to_string(&panel.target_path).unwrap();
-        assert_eq!(panel_after, "live panel\n-- patch panel\nbase.vaicom = {}");
+        let wrapped_panel = String::from_utf8(crate::patcher::markers::wrap_block_with_markers(
+            "vaicom-rcdp",
+            b"-- patch panel\nbase.vaicom = {}",
+        ))
+        .unwrap();
+        assert_eq!(panel_after, format!("live panel\n{wrapped_panel}"));
     }
 
     #[test]
@@ -1945,13 +2027,15 @@ mod tests {
             .iter()
             .find(|file| file.file_id == "KikiExport")
             .unwrap();
-        let expected_kiki_export =
-            crate::patcher::lua_files::render_file_replace_content(
-                kiki_export.definition,
-                &config.vaicom_files_path(),
-            )
-            .unwrap();
-        assert_eq!(fs::read(&kiki_export.target_path).unwrap(), expected_kiki_export);
+        let expected_kiki_export = crate::patcher::lua_files::render_file_replace_content(
+            kiki_export.definition,
+            &config.vaicom_files_path(),
+        )
+        .unwrap();
+        assert_eq!(
+            fs::read(&kiki_export.target_path).unwrap(),
+            expected_kiki_export
+        );
 
         let export = plan
             .files
@@ -2082,7 +2166,10 @@ mod tests {
         {
             let target = file.target_path(&config.dcs.root, &config.dcs.saved_games);
             if file.name == "Export" {
-                write_target(&target, &(render_patched_text(file, &config) + "\nuser-after"));
+                write_target(
+                    &target,
+                    &(render_patched_text(file, &config) + "\nuser-after"),
+                );
             } else {
                 write_target(&target, &render_patched_text(file, &config));
             }
@@ -2186,12 +2273,25 @@ mod tests {
                 .unwrap_or(false)
         }));
 
-        let export = plan.files.iter().find(|file| file.file_id == "Export").unwrap();
-        assert_eq!(fs::read_to_string(&export.target_path).unwrap(), "orig-export");
+        let export = plan
+            .files
+            .iter()
+            .find(|file| file.file_id == "Export")
+            .unwrap();
+        assert_eq!(
+            fs::read_to_string(&export.target_path).unwrap(),
+            "orig-export"
+        );
 
         let report = op.status_report();
-        assert_eq!(report.root_scope.status, crate::patcher::PatchStatus::Patched);
-        assert_eq!(report.saved_games_scope.status, crate::patcher::PatchStatus::Vanilla);
+        assert_eq!(
+            report.root_scope.status,
+            crate::patcher::PatchStatus::Patched
+        );
+        assert_eq!(
+            report.saved_games_scope.status,
+            crate::patcher::PatchStatus::Vanilla
+        );
         assert_eq!(report.status, crate::patcher::PatchStatus::Partial);
     }
 
@@ -2275,7 +2375,11 @@ mod tests {
             .all(|result| result.success));
 
         let plan = PatchPlan::from_config(&config, super::resolve_patcher_paths());
-        let panel = plan.files.iter().find(|file| file.file_id == "RadioCommandDialogsPanel").unwrap();
+        let panel = plan
+            .files
+            .iter()
+            .find(|file| file.file_id == "RadioCommandDialogsPanel")
+            .unwrap();
         write_target(&panel.target_path, "operator drift");
 
         let strict = op.revert_for_selection(
@@ -2289,7 +2393,10 @@ mod tests {
             super::RevertSafety::ForceRootWithBackup,
         );
         assert!(forced.iter().all(|result| result.success));
-        assert_eq!(fs::read_to_string(&panel.target_path).unwrap(), "orig-panel");
+        assert_eq!(
+            fs::read_to_string(&panel.target_path).unwrap(),
+            "orig-panel"
+        );
         assert!(!plan.state_file.as_ref().unwrap().exists());
     }
 
@@ -2499,7 +2606,12 @@ mod tests {
         assert!(results.iter().all(|result| result.success));
         assert!(plan.state_file.as_ref().unwrap().exists());
         let panel_after = fs::read_to_string(&panel.target_path).unwrap();
-        assert_eq!(panel_after, "live panel\n-- patch panel\nbase.vaicom = {}");
+        let wrapped_panel = String::from_utf8(crate::patcher::markers::wrap_block_with_markers(
+            "vaicom-rcdp",
+            b"-- patch panel\nbase.vaicom = {}",
+        ))
+        .unwrap();
+        assert_eq!(panel_after, format!("live panel\n{wrapped_panel}"));
     }
 
     #[test]

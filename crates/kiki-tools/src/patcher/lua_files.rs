@@ -4,8 +4,10 @@ use std::path::{Path, PathBuf};
 
 const KIKI_EXPORT_BLOCK: &str = "--[[ KIKI BEGIN EXPORT BLOCK ]]\nlocal lfs_status, lfs = pcall(require, 'lfs')\nif lfs_status and lfs and type(lfs.writedir) == \"function\" then\n    local exportPath = lfs.writedir() .. [[Scripts\\KikiExport.lua]]\n    local export_status, err = pcall(dofile, exportPath)\n    if not export_status then\n        log.write(\"KIKI\", log.ERROR, \"Failed to execute KikiExport.lua: \" .. tostring(err))\n    end\nelse\n    log.write(\"KIKI\", log.ERROR, \"Failed to load LuaFileSystem or invalid lfs.writedir()\")\nend\n--[[ KIKI END EXPORT BLOCK ]]";
 
-const KIKI_EXPORT_FILE_BYTES: &[u8] =
-    include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../scripts/dcs/KikiExport.lua"));
+const KIKI_EXPORT_FILE_BYTES: &[u8] = include_bytes!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../scripts/dcs/KikiExport.lua"
+));
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LuaSource {
@@ -25,9 +27,15 @@ impl LuaSourceSet {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ManagedBlock {
+    pub id: &'static str,
+    pub content: LuaSourceSet,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct LuaAppendSpec {
     pub base_when_missing: LuaSourceSet,
-    pub managed_blocks: &'static [LuaSourceSet],
+    pub managed_blocks: &'static [ManagedBlock],
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -64,7 +72,6 @@ impl LuaFile {
         let base = if self.is_root { dcs_root } else { saved_games };
         base.join(self.install_folder).join(self.filename)
     }
-
 }
 
 const PANEL_ORIG: [LuaSource; 1] = [LuaSource::VaicomResource(
@@ -88,13 +95,13 @@ const GAME_MESSAGES_CONTENT: [LuaSource; 2] = [
     LuaSource::VaicomResource("Append.Core.gameMessages.lua"),
 ];
 const EXPORT_ORIG: [LuaSource; 1] = [LuaSource::VaicomResource("Orig.Core.Export.lua")];
-const EXPORT_VAICOM_BLOCK: [LuaSource; 1] =
-    [LuaSource::VaicomResource("Append.Core.Export.lua")];
+const EXPORT_VAICOM_BLOCK: [LuaSource; 1] = [LuaSource::VaicomResource("Append.Core.Export.lua")];
 const EXPORT_KIKI_BLOCK: [LuaSource; 1] = [LuaSource::Embedded(KIKI_EXPORT_BLOCK.as_bytes())];
 const VAICOM_EXPORT_ORIG: [LuaSource; 1] =
     [LuaSource::VaicomResource("Orig.Core.VAICOMPRO.export.lua")];
-const VAICOM_EXPORT_PATCH: [LuaSource; 1] =
-    [LuaSource::VaicomResource("Append.Core.VAICOMPRO.export.lua")];
+const VAICOM_EXPORT_PATCH: [LuaSource; 1] = [LuaSource::VaicomResource(
+    "Append.Core.VAICOMPRO.export.lua",
+)];
 const VAICOM_EXPORT_CONTENT: [LuaSource; 2] = [
     LuaSource::VaicomResource("Orig.Core.VAICOMPRO.export.lua"),
     LuaSource::VaicomResource("Append.Core.VAICOMPRO.export.lua"),
@@ -102,13 +109,31 @@ const VAICOM_EXPORT_CONTENT: [LuaSource; 2] = [
 const KIKI_EXPORT_FILE: [LuaSource; 1] = [LuaSource::Embedded(KIKI_EXPORT_FILE_BYTES)];
 const EMPTY_SOURCES: [LuaSource; 0] = [];
 
-const PANEL_APPEND_BLOCKS: [LuaSourceSet; 1] = [LuaSourceSet::new(&PANEL_PATCH)];
-const TAB_APPEND_BLOCKS: [LuaSourceSet; 1] = [LuaSourceSet::new(&TAB_PATCH)];
-const SPEECH_APPEND_BLOCKS: [LuaSourceSet; 1] = [LuaSourceSet::new(&SPEECH_PATCH)];
-const COMMON_APPEND_BLOCKS: [LuaSourceSet; 1] = [LuaSourceSet::new(&COMMON_PATCH)];
-const EXPORT_APPEND_BLOCKS: [LuaSourceSet; 2] = [
-    LuaSourceSet::new(&EXPORT_VAICOM_BLOCK),
-    LuaSourceSet::new(&EXPORT_KIKI_BLOCK),
+const PANEL_APPEND_BLOCKS: [ManagedBlock; 1] = [ManagedBlock {
+    id: "vaicom-rcdp",
+    content: LuaSourceSet::new(&PANEL_PATCH),
+}];
+const TAB_APPEND_BLOCKS: [ManagedBlock; 1] = [ManagedBlock {
+    id: "vaicom-tabsheet",
+    content: LuaSourceSet::new(&TAB_PATCH),
+}];
+const SPEECH_APPEND_BLOCKS: [ManagedBlock; 1] = [ManagedBlock {
+    id: "vaicom-speech",
+    content: LuaSourceSet::new(&SPEECH_PATCH),
+}];
+const COMMON_APPEND_BLOCKS: [ManagedBlock; 1] = [ManagedBlock {
+    id: "vaicom-common",
+    content: LuaSourceSet::new(&COMMON_PATCH),
+}];
+const EXPORT_APPEND_BLOCKS: [ManagedBlock; 2] = [
+    ManagedBlock {
+        id: "vaicom-export",
+        content: LuaSourceSet::new(&EXPORT_VAICOM_BLOCK),
+    },
+    ManagedBlock {
+        id: "kiki-export",
+        content: LuaSourceSet::new(&EXPORT_KIKI_BLOCK),
+    },
 ];
 
 pub(crate) fn strip_utf8_bom(bytes: &[u8]) -> &[u8] {
@@ -169,7 +194,7 @@ pub(crate) fn render_file_replace_content(
         LuaContentSpec::Append(spec) => {
             let mut parts = vec![render_source_set(spec.base_when_missing, vaicom_files)?];
             for block in spec.managed_blocks {
-                parts.push(render_source_set(*block, vaicom_files)?);
+                parts.push(render_source_set(block.content, vaicom_files)?);
             }
             Ok(join_rendered_parts(&parts))
         }
@@ -184,7 +209,7 @@ pub(crate) fn render_file_signature_content(
         LuaContentSpec::Append(spec) => {
             let mut parts = Vec::with_capacity(spec.managed_blocks.len());
             for block in spec.managed_blocks {
-                parts.push(render_source_set(*block, vaicom_files)?);
+                parts.push(render_source_set(block.content, vaicom_files)?);
             }
             Ok(join_rendered_parts(&parts))
         }
@@ -200,7 +225,7 @@ pub(crate) fn render_append_managed_blocks(
         LuaContentSpec::Append(spec) => spec
             .managed_blocks
             .iter()
-            .map(|block| render_source_set(*block, vaicom_files))
+            .map(|block| render_source_set(block.content, vaicom_files))
             .collect(),
         LuaContentSpec::Replace(_) => Ok(Vec::new()),
     }

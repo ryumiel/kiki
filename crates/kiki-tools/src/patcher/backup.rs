@@ -1,10 +1,10 @@
 use super::lua_files::{
-    render_append_managed_blocks, render_file_base_content, render_file_replace_content,
-    render_file_signature_content, strip_utf8_bom,
+    render_file_base_content, render_file_replace_content, render_file_signature_content,
+    strip_utf8_bom,
 };
+use super::markers;
 use super::plan::{PatchPlan, PatchScope, PlannedPatchFile};
 use super::state::{ManagedFileOperation, ManagedFileState};
-use sha2::{Digest, Sha256};
 use std::fs;
 use std::fs::File;
 use std::io;
@@ -13,6 +13,13 @@ use std::io::Write;
 use std::path::Component;
 use std::path::{Path, PathBuf};
 use thiserror::Error;
+
+// Re-export content analysis functions from markers module for backward
+// compatibility with existing call sites in status.rs and operations.rs.
+pub(crate) use markers::{
+    append_blocks_present_once, has_append_duplicate_blocks, read_append_managed_block_bytes,
+    saved_games_append_error, sha256_hex, strip_append_signature_bytes,
+};
 
 #[cfg(windows)]
 const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0000_0400;
@@ -303,14 +310,15 @@ pub(crate) fn capture_file_backup_at_index(
     index: usize,
     file: &PlannedPatchFile,
 ) -> Result<ManagedFileState, BackupStoreError> {
-    let backups_dir = plan.backups_dir.as_ref().ok_or_else(|| {
-        BackupStoreError::MissingBackupsDir {
-            reason: plan
-                .state_path_error
-                .clone()
-                .unwrap_or_else(|| "missing backup path in patch plan".to_string()),
-        }
-    })?;
+    let backups_dir =
+        plan.backups_dir
+            .as_ref()
+            .ok_or_else(|| BackupStoreError::MissingBackupsDir {
+                reason: plan
+                    .state_path_error
+                    .clone()
+                    .unwrap_or_else(|| "missing backup path in patch plan".to_string()),
+            })?;
 
     ensure_plain_backup_directory(backups_dir)?;
     fs::create_dir_all(backups_dir).map_err(|source| {
@@ -348,6 +356,7 @@ fn capture_root_file_state(
         sha256_after: Some(sha256_hex(&expected_after_bytes)),
         backup_written: true,
         patch_applied: false,
+        marker_format: None,
     })
 }
 
@@ -420,6 +429,7 @@ fn capture_saved_games_append_state(
                 sha256_after: Some(sha256_hex(bytes)),
                 backup_written: true,
                 patch_applied: true,
+                marker_format: None,
             });
         }
     }
@@ -444,6 +454,7 @@ fn capture_saved_games_append_state(
         sha256_after: Some(sha256_hex(&expected_after_bytes)),
         backup_written: true,
         patch_applied: false,
+        marker_format: None,
     })
 }
 
@@ -492,6 +503,7 @@ fn capture_saved_games_replace_state(
         sha256_after,
         backup_written: true,
         patch_applied,
+        marker_format: None,
     })
 }
 
@@ -526,28 +538,52 @@ pub(crate) fn expected_patched_bytes(
                     },
                 )?,
             };
-            for block in read_append_managed_block_bytes(file)? {
-                if block.is_empty() || count_bytes(&out, &block) > 0 {
+            let block_ids = markers::managed_block_ids(file);
+            let block_bytes = read_append_managed_block_bytes(file)?;
+            debug_assert_eq!(
+                block_ids.len(),
+                block_bytes.len(),
+                "managed_block_ids and rendered block bytes must be length-synchronized"
+            );
+            for (block_id, block) in block_ids.iter().zip(block_bytes.iter()) {
+                if block.is_empty() {
                     continue;
                 }
+
+                // Check marker existence BEFORE legacy strip — legacy byte
+                // search would match the payload inside an existing marker
+                // envelope and corrupt it.
+                if markers::parse_marker_blocks(&out)
+                    .iter()
+                    .any(|b| b.block_id == *block_id)
+                {
+                    continue;
+                }
+
+                // Strip any legacy (non-marker-wrapped) copy of this block
+                // so migration from legacy → marker format is atomic.
+                if let Some(stripped) = markers::strip_single_block_bytes(&out, block) {
+                    out = stripped;
+                }
+
+                let wrapped = markers::wrap_block_with_markers(block_id, block);
+
                 if !out.is_empty() {
                     out.push(b'\n');
                 }
-                out.extend_from_slice(&block);
+                out.extend_from_slice(&wrapped);
             }
             Ok(out)
         }
-        super::lua_files::LuaFileType::Replace => render_file_replace_content(
-            file.definition,
-            &file.source_root,
-        )
-        .map_err(|source| {
-            BackupStoreError::io(
-                "failed to render replace-mode managed content",
-                &file.target_path,
-                source,
-            )
-        }),
+        super::lua_files::LuaFileType::Replace => {
+            render_file_replace_content(file.definition, &file.source_root).map_err(|source| {
+                BackupStoreError::io(
+                    "failed to render replace-mode managed content",
+                    &file.target_path,
+                    source,
+                )
+            })
+        }
     }
 }
 
@@ -559,224 +595,6 @@ pub(crate) fn read_signature_bytes(file: &PlannedPatchFile) -> Result<Vec<u8>, B
             source,
         )
     })
-}
-
-pub(crate) fn read_append_managed_block_bytes(
-    file: &PlannedPatchFile,
-) -> Result<Vec<Vec<u8>>, BackupStoreError> {
-    let blocks = render_append_managed_blocks(file.definition, &file.source_root).map_err(|source| {
-        BackupStoreError::io(
-            "failed to render managed append blocks",
-            &file.target_path,
-            source,
-        )
-    })?;
-    validate_append_block_definitions(file, &blocks)?;
-    Ok(blocks)
-}
-
-pub(crate) fn append_block_occurrences(
-    file: &PlannedPatchFile,
-    target: &[u8],
-) -> Result<Vec<usize>, BackupStoreError> {
-    read_append_managed_block_bytes(file).map(|blocks| {
-        blocks
-            .iter()
-            .map(|block| {
-                if block.is_empty() {
-                    0
-                } else {
-                    count_bytes(target, block)
-                }
-            })
-            .collect()
-    })
-}
-
-pub(crate) fn append_blocks_present_once(
-    file: &PlannedPatchFile,
-    target: &[u8],
-) -> Result<bool, BackupStoreError> {
-    let occurrences = append_block_occurrences(file, target)?;
-    Ok(!occurrences.is_empty() && occurrences.iter().all(|count| *count == 1))
-}
-
-pub(crate) fn has_any_append_blocks(
-    file: &PlannedPatchFile,
-    target: &[u8],
-) -> Result<bool, BackupStoreError> {
-    Ok(append_block_occurrences(file, target)?
-        .into_iter()
-        .any(|count| count > 0))
-}
-
-pub(crate) fn has_append_duplicate_blocks(
-    file: &PlannedPatchFile,
-    target: &[u8],
-) -> Result<bool, BackupStoreError> {
-    Ok(append_block_occurrences(file, target)?
-        .into_iter()
-        .any(|count| count > 1))
-}
-
-pub(crate) fn has_append_partial_markers(
-    file: &PlannedPatchFile,
-    target: &[u8],
-) -> Result<bool, BackupStoreError> {
-    let target_text = normalize_lua_text(target);
-    for block in read_append_managed_block_bytes(file)? {
-        let block_text = normalize_lua_text(&block);
-        if target_text.contains(&block_text) {
-            continue;
-        }
-
-        for marker in append_explicit_marker_lines(&block_text) {
-            if target_text.contains(&marker) {
-                return Ok(true);
-            }
-        }
-
-        for snippet in append_partial_edge_snippets(&block_text) {
-            if target_text.contains(&snippet) {
-                return Ok(true);
-            }
-        }
-    }
-
-    Ok(false)
-}
-
-fn normalize_lua_text(bytes: &[u8]) -> String {
-    String::from_utf8_lossy(bytes).replace("\r\n", "\n").replace('\r', "\n")
-}
-
-fn append_partial_edge_snippets(block_text: &str) -> Vec<String> {
-    const EDGE_LINE_COUNT: usize = 3;
-
-    let non_empty_lines: Vec<&str> = block_text
-        .lines()
-        .filter(|line| !line.trim().is_empty())
-        .collect();
-    if non_empty_lines.len() < EDGE_LINE_COUNT {
-        return Vec::new();
-    }
-
-    vec![non_empty_lines[..EDGE_LINE_COUNT].join("\n")]
-}
-
-fn append_explicit_marker_lines(block_text: &str) -> Vec<String> {
-    block_text
-        .lines()
-        .filter_map(|line| {
-            let trimmed = line.trim();
-            if trimmed.starts_with("--") && (trimmed.contains(" BEGIN ") || trimmed.contains(" END ")) {
-                Some(trimmed.to_string())
-            } else {
-                None
-            }
-        })
-        .collect()
-}
-
-pub(crate) fn strip_append_signature_bytes(
-    file: &PlannedPatchFile,
-    target: &[u8],
-) -> Result<Option<Vec<u8>>, BackupStoreError> {
-    if has_append_duplicate_blocks(file, target)? {
-        return Err(saved_games_append_error(
-            file,
-            "managed Saved Games append block appeared multiple times in the current file",
-        ));
-    }
-
-    let mut stripped = strip_utf8_bom(target).to_vec();
-    let mut removed_any = false;
-    for block in read_append_managed_block_bytes(file)? {
-        if block.is_empty() {
-            continue;
-        }
-        if let Some(next) = strip_single_block_bytes(&stripped, &block) {
-            stripped = next;
-            removed_any = true;
-        }
-    }
-
-    if removed_any {
-        while stripped.last() == Some(&b'\n') {
-            stripped.pop();
-        }
-        return Ok(Some(stripped));
-    }
-
-    Ok(None)
-}
-
-fn strip_single_block_bytes(target: &[u8], block: &[u8]) -> Option<Vec<u8>> {
-    let index = find_bytes(target, block)?;
-    let mut stripped = Vec::with_capacity(target.len().saturating_sub(block.len() + 1));
-    let remove_start = if index > 0 && target[index - 1] == b'\n' {
-        if index > 1 && target[index - 2] == b'\r' {
-            index - 2
-        } else {
-            index - 1
-        }
-    } else {
-        index
-    };
-    stripped.extend_from_slice(&target[..remove_start]);
-    stripped.extend_from_slice(&target[index + block.len()..]);
-    Some(stripped)
-}
-
-fn validate_append_block_definitions(
-    file: &PlannedPatchFile,
-    blocks: &[Vec<u8>],
-) -> Result<(), BackupStoreError> {
-    for (index, block) in blocks.iter().enumerate() {
-        if block.is_empty() {
-            return Err(saved_games_append_error(
-                file,
-                "managed Saved Games append block was empty",
-            ));
-        }
-        for other in blocks.iter().skip(index + 1) {
-            if find_bytes(block, other).is_some() || find_bytes(other, block).is_some() {
-                return Err(saved_games_append_error(
-                    file,
-                    "managed Saved Games append blocks overlap and cannot be inspected safely",
-                ));
-            }
-        }
-    }
-    Ok(())
-}
-
-fn saved_games_append_error(file: &PlannedPatchFile, message: &'static str) -> BackupStoreError {
-    BackupStoreError::io(
-        message,
-        &file.target_path,
-        io::Error::new(io::ErrorKind::InvalidData, message),
-    )
-}
-
-fn find_bytes(haystack: &[u8], needle: &[u8]) -> Option<usize> {
-    if needle.is_empty() || haystack.len() < needle.len() {
-        return None;
-    }
-    haystack
-        .windows(needle.len())
-        .position(|window| window == needle)
-}
-
-fn count_bytes(haystack: &[u8], needle: &[u8]) -> usize {
-    if needle.is_empty() || haystack.len() < needle.len() {
-        return 0;
-    }
-
-    haystack
-        .windows(needle.len())
-        .filter(|window| *window == needle)
-        .count()
 }
 
 pub(crate) fn resolve_existing_backup_path(
@@ -1030,12 +848,6 @@ fn file_from_entry<'a>(
         })
 }
 
-pub(crate) fn sha256_hex(bytes: &[u8]) -> String {
-    let mut hasher = Sha256::new();
-    hasher.update(bytes);
-    format!("{:x}", hasher.finalize())
-}
-
 fn backup_rel_path(index: usize, file_id: &str) -> PathBuf {
     PathBuf::from(format!("{index:02}-{}.bak", sanitize_file_id(file_id)))
 }
@@ -1061,10 +873,8 @@ fn managed_operation(file: &PlannedPatchFile) -> ManagedFileOperation {
 
 #[cfg(test)]
 mod tests {
-    use super::{
-        capture_plan_backups, has_append_partial_markers, resolve_existing_backup_path,
-        validate_captured_backups,
-    };
+    use super::{capture_plan_backups, resolve_existing_backup_path, validate_captured_backups};
+    use crate::patcher::markers::has_append_partial_markers;
     use crate::patcher::{DcsInstallation, DcsVersion, PatchPlan, PatcherConfig};
     use serial_test::serial;
     use std::env;
@@ -1178,9 +988,12 @@ mod tests {
         assert!(panel_entry.sha256_after.is_some());
         assert!(panel_entry.backup_written);
         assert!(!panel_entry.patch_applied);
+        let wrapped =
+            crate::patcher::markers::wrap_block_with_markers("vaicom-rcdp", b"-- patch panel");
+        let expected_after = [b"live panel bytes\n".as_slice(), &wrapped].concat();
         assert_eq!(
             panel_entry.sha256_after.as_deref(),
-            Some(super::sha256_hex(b"live panel bytes\n-- patch panel").as_str())
+            Some(super::sha256_hex(&expected_after).as_str())
         );
 
         validate_captured_backups(&plan, &entries).unwrap();
@@ -1412,7 +1225,8 @@ mod tests {
             .find(|file| file.file_id == "Export")
             .unwrap();
 
-        let partial_prefix = b"--[[ KIKI BEGIN EXPORT BLOCK ]]\nlocal lfs_status, lfs = pcall(require, 'lfs')";
+        let partial_prefix =
+            b"--[[ KIKI BEGIN EXPORT BLOCK ]]\nlocal lfs_status, lfs = pcall(require, 'lfs')";
         assert!(has_append_partial_markers(export, partial_prefix).unwrap());
     }
 

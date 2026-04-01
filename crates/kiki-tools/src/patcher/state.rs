@@ -1,3 +1,4 @@
+use super::markers::MarkerFormat;
 use fs2::FileExt;
 use kiki_core::paths::AppPaths;
 use serde::{Deserialize, Serialize};
@@ -96,6 +97,8 @@ pub struct ManagedFileState {
     pub sha256_after: Option<String>,
     pub backup_written: bool,
     pub patch_applied: bool,
+    #[serde(default)]
+    pub marker_format: Option<MarkerFormat>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -499,6 +502,7 @@ mod tests {
             sha256_after: Some("after".to_string()),
             backup_written: true,
             patch_applied: false,
+            marker_format: None,
         });
         state.entries.push(ManagedFileState {
             file_id: "VAICOMPRO.export".to_string(),
@@ -512,6 +516,7 @@ mod tests {
             sha256_after: Some("after-export".to_string()),
             backup_written: false,
             patch_applied: false,
+            marker_format: None,
         });
 
         write_install_state_atomic(&path, &state).unwrap();
