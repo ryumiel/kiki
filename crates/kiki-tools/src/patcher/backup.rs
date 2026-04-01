@@ -549,7 +549,16 @@ pub(crate) fn expected_patched_bytes(
                 if block.is_empty() {
                     continue;
                 }
-                let wrapped = markers::wrap_block_with_markers(block_id, block);
+
+                // Check marker existence BEFORE legacy strip — legacy byte
+                // search would match the payload inside an existing marker
+                // envelope and corrupt it.
+                if markers::parse_marker_blocks(&out)
+                    .iter()
+                    .any(|b| b.block_id == *block_id)
+                {
+                    continue;
+                }
 
                 // Strip any legacy (non-marker-wrapped) copy of this block
                 // so migration from legacy → marker format is atomic.
@@ -557,14 +566,7 @@ pub(crate) fn expected_patched_bytes(
                     out = stripped;
                 }
 
-                // Skip if a marker block with this ID already exists (uses
-                // the parser so detection is CRLF-resilient).
-                if markers::parse_marker_blocks(&out)
-                    .iter()
-                    .any(|b| b.block_id == *block_id)
-                {
-                    continue;
-                }
+                let wrapped = markers::wrap_block_with_markers(block_id, block);
 
                 if !out.is_empty() {
                     out.push(b'\n');

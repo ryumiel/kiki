@@ -943,4 +943,194 @@ mod tests {
         assert!(stripped.is_some());
         assert_eq!(stripped.unwrap(), b"before\nmiddle\nafter");
     }
+
+    // =========================================================
+    // Integration tests: classify_append_content, strip, and
+    // expected_patched_bytes with in-memory Embedded fixtures
+    // =========================================================
+
+    use super::super::backup::expected_patched_bytes;
+    use super::super::lua_files::{
+        LuaAppendSpec, LuaContentSpec, LuaFile, LuaFileType, LuaSource, LuaSourceSet, ManagedBlock,
+    };
+    use super::super::plan::{PatchScope, PlannedPatchFile};
+    use std::path::PathBuf;
+
+    static TEST_BLOCK_A_BYTES: &[u8] = b"-- test block A content\nlocal a = 1";
+    static TEST_BLOCK_B_BYTES: &[u8] = b"-- test block B content\nlocal b = 2";
+    static TEST_BLOCK_A_SOURCE: [LuaSource; 1] = [LuaSource::Embedded(TEST_BLOCK_A_BYTES)];
+    static TEST_BLOCK_B_SOURCE: [LuaSource; 1] = [LuaSource::Embedded(TEST_BLOCK_B_BYTES)];
+    static TEST_MANAGED_BLOCKS: [ManagedBlock; 2] = [
+        ManagedBlock {
+            id: "test-a",
+            content: LuaSourceSet::new(&TEST_BLOCK_A_SOURCE),
+        },
+        ManagedBlock {
+            id: "test-b",
+            content: LuaSourceSet::new(&TEST_BLOCK_B_SOURCE),
+        },
+    ];
+    static TEST_BASE_SOURCE: [LuaSource; 1] = [LuaSource::Embedded(b"-- base file")];
+    static TEST_APPEND_FILE: LuaFile = LuaFile {
+        name: "test-append",
+        filename: "test.lua",
+        install_folder: "Scripts",
+        is_root: false,
+        file_type: LuaFileType::Append,
+        content: LuaContentSpec::Append(LuaAppendSpec {
+            base_when_missing: LuaSourceSet::new(&TEST_BASE_SOURCE),
+            managed_blocks: &TEST_MANAGED_BLOCKS,
+        }),
+    };
+
+    fn test_planned_file() -> PlannedPatchFile {
+        PlannedPatchFile {
+            definition: &TEST_APPEND_FILE,
+            file_id: "test-append",
+            scope: PatchScope::SavedGames,
+            target_path: PathBuf::from("dummy/test.lua"),
+            source_root: PathBuf::from("dummy"),
+            operation: LuaFileType::Append,
+            writes_protected_path: false,
+        }
+    }
+
+    // --- classify_append_content tests ---
+
+    #[test]
+    fn classify_absent_when_no_managed_content() {
+        let file = test_planned_file();
+        let target = b"-- some unrelated lua content\nlocal x = 1";
+        let result = classify_append_content(&file, target).unwrap();
+        assert_eq!(result, AppendBlockStatus::Absent);
+    }
+
+    #[test]
+    fn classify_marker_detected_when_all_blocks_valid() {
+        let file = test_planned_file();
+        let block_a = wrap_block_with_markers("test-a", TEST_BLOCK_A_BYTES);
+        let block_b = wrap_block_with_markers("test-b", TEST_BLOCK_B_BYTES);
+        let target = [b"-- header\n" as &[u8], &block_a, b"\n", &block_b].concat();
+        match classify_append_content(&file, &target).unwrap() {
+            AppendBlockStatus::MarkerDetected {
+                all_valid,
+                has_duplicates,
+                missing_ids,
+                ..
+            } => {
+                assert!(all_valid);
+                assert!(!has_duplicates);
+                assert!(missing_ids.is_empty());
+            }
+            other => panic!("expected MarkerDetected, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn classify_marker_detected_invalid_hash() {
+        let file = test_planned_file();
+        let block_a = wrap_block_with_markers("test-a", TEST_BLOCK_A_BYTES);
+        let block_b = wrap_block_with_markers("test-b", TEST_BLOCK_B_BYTES);
+        let tampered = String::from_utf8(block_a)
+            .unwrap()
+            .replace("local a = 1", "local a = 999");
+        let target = [tampered.as_bytes(), b"\n", &block_b[..]].concat();
+        match classify_append_content(&file, &target).unwrap() {
+            AppendBlockStatus::MarkerDetected {
+                blocks, all_valid, ..
+            } => {
+                assert!(!blocks.is_empty());
+                assert!(!all_valid);
+            }
+            other => panic!("expected MarkerDetected, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn classify_marker_detected_unmatched_begin() {
+        let file = test_planned_file();
+        let target = b"-- KIKI:PATCH:BEGIN block=test-a v=1 sha256=abc\npayload\n";
+        match classify_append_content(&file, target).unwrap() {
+            AppendBlockStatus::MarkerDetected {
+                blocks, all_valid, ..
+            } => {
+                assert!(blocks.is_empty());
+                assert!(!all_valid);
+            }
+            other => panic!("expected MarkerDetected, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn classify_marker_detected_duplicates() {
+        let file = test_planned_file();
+        let block_a = wrap_block_with_markers("test-a", TEST_BLOCK_A_BYTES);
+        let block_b = wrap_block_with_markers("test-b", TEST_BLOCK_B_BYTES);
+        let target = [&block_a[..], b"\n", &block_a[..], b"\n", &block_b[..]].concat();
+        match classify_append_content(&file, &target).unwrap() {
+            AppendBlockStatus::MarkerDetected { has_duplicates, .. } => {
+                assert!(has_duplicates);
+            }
+            other => panic!("expected MarkerDetected, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn classify_legacy_detected_when_raw_blocks_present() {
+        let file = test_planned_file();
+        let target = [
+            b"-- header\n" as &[u8],
+            TEST_BLOCK_A_BYTES,
+            b"\n",
+            TEST_BLOCK_B_BYTES,
+        ]
+        .concat();
+        match classify_append_content(&file, &target).unwrap() {
+            AppendBlockStatus::LegacyDetected { present_once, .. } => {
+                assert!(present_once);
+            }
+            other => panic!("expected LegacyDetected, got {other:?}"),
+        }
+    }
+
+    // --- strip_append_signature_bytes tests ---
+
+    #[test]
+    fn strip_marker_content_via_signature_bytes() {
+        let file = test_planned_file();
+        let block_a = wrap_block_with_markers("test-a", TEST_BLOCK_A_BYTES);
+        let block_b = wrap_block_with_markers("test-b", TEST_BLOCK_B_BYTES);
+        let target = [b"-- header\n" as &[u8], &block_a, b"\n", &block_b].concat();
+        let stripped = strip_append_signature_bytes(&file, &target).unwrap();
+        assert!(stripped.is_some());
+        assert_eq!(stripped.unwrap(), b"-- header");
+    }
+
+    #[test]
+    fn strip_unmatched_begin_returns_error() {
+        let file = test_planned_file();
+        let target = b"-- KIKI:PATCH:BEGIN block=test-a v=1 sha256=abc\npayload\n";
+        let result = strip_append_signature_bytes(&file, target);
+        assert!(result.is_err());
+    }
+
+    // --- expected_patched_bytes regression test (P0 fix) ---
+
+    #[test]
+    fn expected_patched_bytes_preserves_existing_marker_blocks() {
+        let file = test_planned_file();
+        let block_a = wrap_block_with_markers("test-a", TEST_BLOCK_A_BYTES);
+        let block_b = wrap_block_with_markers("test-b", TEST_BLOCK_B_BYTES);
+        let target = [b"-- header\n" as &[u8], &block_a, b"\n", &block_b].concat();
+        let result = expected_patched_bytes(&file, Some(&target)).unwrap();
+        let parsed = parse_marker_blocks(&result);
+        let ids: Vec<&str> = parsed.iter().map(|b| b.block_id.as_str()).collect();
+        assert!(ids.contains(&"test-a"), "test-a marker block missing");
+        assert!(ids.contains(&"test-b"), "test-b marker block missing");
+        assert_eq!(parsed.len(), 2, "expected exactly 2 marker blocks");
+        assert!(
+            parsed.iter().all(|b| verify_marker_hash(&result, b)),
+            "marker block hash verification failed"
+        );
+    }
 }

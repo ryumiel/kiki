@@ -202,6 +202,7 @@ fn inspect_unmanaged_append_file(
 ) -> PatchFileDiagnostic {
     match classify_append_content(planned, target_bytes) {
         Ok(AppendBlockStatus::MarkerDetected {
+            blocks,
             all_valid,
             has_duplicates,
             missing_ids,
@@ -215,11 +216,12 @@ fn inspect_unmanaged_append_file(
                 );
             }
             if !all_valid {
-                return diagnostic(
-                    planned,
-                    PatchFileState::Drifted,
-                    "marker-wrapped block has invalid hash (content may have been modified)",
-                );
+                let message = if blocks.is_empty() {
+                    "malformed marker content: BEGIN without matching END marker"
+                } else {
+                    "marker-wrapped block has invalid hash (content may have been modified)"
+                };
+                return diagnostic(planned, PatchFileState::Drifted, message);
             }
             if missing_ids.is_empty() {
                 return diagnostic(
@@ -466,6 +468,7 @@ fn inspect_managed_saved_games_append_file(
 
     match classify_append_content(planned, bytes) {
         Ok(AppendBlockStatus::MarkerDetected {
+            blocks,
             all_valid,
             has_duplicates,
             missing_ids,
@@ -480,11 +483,12 @@ fn inspect_managed_saved_games_append_file(
                 );
             }
             if !all_valid {
-                return diagnostic(
-                    planned,
-                    PatchFileState::Drifted,
-                    "marker-wrapped block has invalid hash (content may have been modified)",
-                );
+                let message = if blocks.is_empty() {
+                    "malformed marker content: BEGIN without matching END marker"
+                } else {
+                    "marker-wrapped block has invalid hash (content may have been modified)"
+                };
+                return diagnostic(planned, PatchFileState::Drifted, message);
             }
             if missing_ids.is_empty() {
                 return diagnostic(

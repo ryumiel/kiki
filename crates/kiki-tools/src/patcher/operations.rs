@@ -1438,6 +1438,7 @@ fn apply_saved_games_file(file: &PlannedPatchFile) -> Result<String, String> {
             if let Some(bytes) = current_bytes.as_deref() {
                 match classify_append_content(file, bytes) {
                     Ok(AppendBlockStatus::MarkerDetected {
+                        blocks,
                         all_valid,
                         has_duplicates,
                         missing_ids,
@@ -1453,10 +1454,17 @@ fn apply_saved_games_file(file: &PlannedPatchFile) -> Result<String, String> {
                             return Ok(format!("Already applied {:?}", file.target_path));
                         }
                         if !all_valid {
-                            return Err(format!(
-                                "Saved Games append target contains a marker-wrapped block with invalid hash for {:?}; remove or repair the managed block manually before applying",
-                                file.target_path,
-                            ));
+                            return Err(if blocks.is_empty() {
+                                format!(
+                                    "Saved Games append target contains malformed marker content (BEGIN without matching END) for {:?}; remove or repair the managed block manually before applying",
+                                    file.target_path,
+                                )
+                            } else {
+                                format!(
+                                    "Saved Games append target contains a marker-wrapped block with invalid hash for {:?}; remove or repair the managed block manually before applying",
+                                    file.target_path,
+                                )
+                            });
                         }
                         // Missing blocks → fall through to expected_patched_bytes
                     }
