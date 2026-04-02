@@ -1,7 +1,7 @@
 use std::net::SocketAddr;
 use std::sync::Arc;
 
-use log::{debug, error, info, warn};
+use log::{debug, error, info};
 
 use tokio::net::UdpSocket;
 use tokio::sync::{broadcast, RwLock};
@@ -28,8 +28,9 @@ pub async fn run_udp_listener(
     };
 
     let multicast_addr: std::net::Ipv4Addr = DCS_BIOS_MULTICAST.parse().unwrap();
-    if let Err(e) = socket.join_multicast_v4(multicast_addr, std::net::Ipv4Addr::UNSPECIFIED) {
-        warn!("Failed to join multicast: {}. Continuing anyway.", e);
+    if let Err(e) = kiki_dcs::dcs_bios::join_multicast_on_all_tokio(&socket, multicast_addr) {
+        error!("Failed to join multicast on any interface: {e}. DCS-BIOS telemetry disabled.");
+        return;
     }
 
     info!(

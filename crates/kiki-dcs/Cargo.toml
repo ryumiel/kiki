@@ -18,6 +18,7 @@ hex = { workspace = true }
 log = { workspace = true }
 regex = { workspace = true }
 tracing = { workspace = true }
+if-addrs = { workspace = true }
 serde_yaml = { workspace = true, optional = true }
 
 [dev-dependencies]

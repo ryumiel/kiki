@@ -19,7 +19,7 @@ pub use generic_extract::ControlValue;
 pub use json_loader::{load_aircraft_controls, ControlDef, JsonLoaderError, OutputDef};
 pub use parser::DcsBiosParser;
 pub use replay::{run_replay_test, ReplayHarness};
-pub use udp::UdpListener;
+pub use udp::{join_multicast_on_all, join_multicast_on_all_tokio, UdpListener};
 
 /// DCS-BIOS protocol constants
 pub mod protocol {
