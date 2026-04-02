@@ -867,6 +867,7 @@ mod tests {
                 stale: false,
                 epoch: 1,
                 last_seen_at: Some(std::time::Instant::now()),
+                stale_threshold: None,
             },
         );
         let value = build_unified_state(&world_model, false, None);
@@ -1220,6 +1221,7 @@ mod tests {
                     stale: false,
                     epoch: 1,
                     last_seen_at: Some(std::time::Instant::now()),
+                    stale_threshold: None,
                 },
             );
         }
@@ -1240,6 +1242,7 @@ mod tests {
                     stale: false,
                     epoch: 1,
                     last_seen_at: Some(std::time::Instant::now()),
+                    stale_threshold: None,
                 },
             );
         }
@@ -1267,10 +1270,11 @@ mod tests {
                     connected: true,
                     stale: false,
                     epoch: 5,
-                    // last_seen_at is far in the past — well beyond the 2s threshold
+                    // last_seen_at is far in the past — well beyond the default 2s threshold
                     last_seen_at: Some(
                         std::time::Instant::now() - std::time::Duration::from_secs(10),
                     ),
+                    stale_threshold: None,
                 },
             );
         }

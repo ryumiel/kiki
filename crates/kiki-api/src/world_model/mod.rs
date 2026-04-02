@@ -5,7 +5,7 @@ mod types;
 pub use types::{RadioContext, ToolValidationContext};
 
 use std::collections::HashMap;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 use tokio::sync::watch;
 
 pub use kiki_core::comms::{
@@ -17,7 +17,7 @@ use kiki_core::transcript::TranscriptBuffer;
 
 pub use kiki_core::world_model_types::{
     ActiveTx, SourceStatus, SourceStatusMap, SOURCE_DCS_BIOS, SOURCE_DCS_LUA, SOURCE_VAICOM_EVENTS,
-    SOURCE_VAICOM_STATE,
+    SOURCE_VAICOM_STATE, VAICOM_STALE_AFTER_SECS,
 };
 
 #[derive(Debug, Clone)]
@@ -125,6 +125,7 @@ impl WorldModel {
         self.comms = Some(comms);
         self.aircraft_definition = aircraft_definition;
         self.touch_source(SOURCE_VAICOM_STATE);
+        self.set_stale_threshold(SOURCE_VAICOM_STATE, VAICOM_STALE_AFTER_SECS);
         self.bump_revision();
     }
 
@@ -133,6 +134,7 @@ impl WorldModel {
             comms.last_event = Some(event.clone());
         }
         self.touch_source(SOURCE_VAICOM_EVENTS);
+        self.set_stale_threshold(SOURCE_VAICOM_EVENTS, VAICOM_STALE_AFTER_SECS);
         self.bump_revision();
     }
 
@@ -171,6 +173,12 @@ impl WorldModel {
         entry.stale = false;
         entry.epoch = entry.epoch.saturating_add(1);
         entry.last_seen_at = Some(now);
+    }
+
+    fn set_stale_threshold(&mut self, source: &str, secs: u64) {
+        if let Some(entry) = self.sources.get_mut(source) {
+            entry.stale_threshold = Some(Duration::from_secs(secs));
+        }
     }
 
     fn bump_revision(&mut self) {
@@ -309,6 +317,34 @@ mod tests {
                 && vaicom_events.epoch == 1
                 && vaicom_events.last_seen_at.is_some()
         );
+    }
+
+    #[test]
+    fn vaicom_sources_get_extended_stale_threshold() {
+        let mut model = WorldModel::default();
+
+        model.update_from_vaicom(&sample_snapshot());
+        model.update_from_transmission(&sample_event());
+        model.update_from_telemetry(&HashMap::new());
+
+        let vaicom_state = model.sources.get(SOURCE_VAICOM_STATE).unwrap();
+        assert_eq!(
+            vaicom_state.stale_threshold,
+            Some(Duration::from_secs(VAICOM_STALE_AFTER_SECS)),
+        );
+
+        let vaicom_events = model.sources.get(SOURCE_VAICOM_EVENTS).unwrap();
+        assert_eq!(
+            vaicom_events.stale_threshold,
+            Some(Duration::from_secs(VAICOM_STALE_AFTER_SECS)),
+        );
+
+        // Streaming sources must keep the default (None => 2 s).
+        let dcs_bios = model.sources.get(SOURCE_DCS_BIOS).unwrap();
+        assert_eq!(dcs_bios.stale_threshold, None);
+
+        let dcs_lua = model.sources.get(SOURCE_DCS_LUA).unwrap();
+        assert_eq!(dcs_lua.stale_threshold, None);
     }
 
     #[test]

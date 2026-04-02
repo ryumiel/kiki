@@ -1281,6 +1281,7 @@ mod tests {
             stale: false,
             epoch: 42,
             last_seen_at: Some(Instant::now()),
+            stale_threshold: None,
         };
         world_model
             .sources

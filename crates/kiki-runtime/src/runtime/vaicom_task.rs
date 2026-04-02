@@ -55,10 +55,13 @@ pub async fn run_vaicom_manager(ctx: VaicomManagerContext) {
     loop {
         tokio::select! {
             _ = poll_interval.tick() => {
-                if current_state.as_ref().is_none_or(|s| s.is_stale()) {
-                    if let Err(e) = vaicom_client.send_request_update().await {
-                        warn!("Periodic RequestUpdate failed: {}", e);
-                    }
+                // Always request an update unconditionally.  The previous
+                // `is_stale()` guard skipped requests when data was fresh,
+                // but because the stale threshold equalled the poll interval
+                // (both 2 s) data always went stale before the next poll,
+                // causing status oscillation.  See GitHub issue #63.
+                if let Err(e) = vaicom_client.send_request_update().await {
+                    warn!("Periodic RequestUpdate failed: {}", e);
                 }
             }
             Some(cmd) = command_rx.recv() => {
