@@ -130,7 +130,10 @@ impl CoreRuntime {
     ) -> Self {
         let ingest = if let Some(dir) = dcs_bios_dir {
             IngestCoordinator::for_aircraft("F-14B", dir).unwrap_or_else(|e| {
-                warn!("Failed to load DCS-BIOS controls: {e}, using empty controls");
+                warn!(
+                    "Failed to load DCS-BIOS controls from {}: {e}, using empty controls",
+                    dir.display()
+                );
                 IngestCoordinator::new(std::collections::HashMap::new())
             })
         } else {

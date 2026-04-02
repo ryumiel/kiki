@@ -58,7 +58,7 @@ pub fn resolve_dcs_bios_dir(
     }
 
     // 3. USERPROFILE-based probing (Windows-only in practice).
-    if let Ok(user_profile) = std::env::var("USERPROFILE") {
+    if let Some(user_profile) = std::env::var_os("USERPROFILE") {
         let saved_games_root = PathBuf::from(&user_profile).join("Saved Games");
         for variant in DCS_SAVED_GAMES_VARIANTS {
             let candidate = saved_games_root.join(variant).join(DCS_BIOS_JSON_SUFFIX);
@@ -80,6 +80,33 @@ pub fn resolve_dcs_bios_dir(
 mod tests {
     use super::*;
     use std::fs;
+
+    /// RAII guard that saves and restores an environment variable on drop.
+    /// Ensures the variable is restored even if the test panics.
+    struct EnvGuard {
+        key: &'static str,
+        original: Option<std::ffi::OsString>,
+    }
+
+    impl EnvGuard {
+        fn new(key: &'static str) -> Self {
+            let original = std::env::var_os(key);
+            Self { key, original }
+        }
+
+        fn set(&self, value: impl AsRef<std::ffi::OsStr>) {
+            std::env::set_var(self.key, value.as_ref());
+        }
+    }
+
+    impl Drop for EnvGuard {
+        fn drop(&mut self) {
+            match &self.original {
+                Some(val) => std::env::set_var(self.key, val),
+                None => std::env::remove_var(self.key),
+            }
+        }
+    }
 
     /// Helper: create a temp dir tree that looks like a DCS Saved Games with BIOS JSON.
     fn create_fake_bios_dir(base: &std::path::Path) -> PathBuf {
@@ -129,21 +156,37 @@ mod tests {
     #[serial_test::serial]
     fn auto_detect_returns_none_when_no_dcs_installed() {
         let tmp = tempfile::tempdir().unwrap();
-        let original = std::env::var("USERPROFILE").ok();
+        let guard = EnvGuard::new("USERPROFILE");
+        guard.set(tmp.path());
 
-        // Point USERPROFILE to a temp dir with no DCS structure
-        std::env::set_var("USERPROFILE", tmp.path());
         let result = resolve_dcs_bios_dir(None, true);
 
-        // Restore original USERPROFILE
-        match original {
-            Some(val) => std::env::set_var("USERPROFILE", val),
-            None => std::env::remove_var("USERPROFILE"),
-        }
-
+        drop(guard);
         assert!(
             result.is_none(),
             "should return None when USERPROFILE has no DCS structure"
+        );
+    }
+
+    /// Verify that auto-detect succeeds when USERPROFILE points to a directory
+    /// with a valid DCS Saved Games structure containing DCS-BIOS JSON.
+    #[test]
+    #[serial_test::serial]
+    fn auto_detect_finds_dcs_bios_when_structure_exists() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dcs_saved = tmp.path().join("Saved Games").join("DCS.openbeta");
+        let expected = create_fake_bios_dir(&dcs_saved);
+
+        let guard = EnvGuard::new("USERPROFILE");
+        guard.set(tmp.path());
+
+        let result = resolve_dcs_bios_dir(None, true);
+
+        drop(guard);
+        assert_eq!(
+            result,
+            Some(expected),
+            "should find DCS-BIOS JSON via USERPROFILE auto-detection"
         );
     }
 }

@@ -381,7 +381,13 @@ impl RuntimeWiring {
     ) -> BootstrapStageOutputs {
         let (shutdown_tx, shutdown_rx) = broadcast::channel(1);
         let dcs_bios_dir = {
-            let settings = crate::settings::get_settings().ok();
+            let settings = match crate::settings::get_settings() {
+                Ok(s) => Some(s),
+                Err(e) => {
+                    log::warn!("Failed to load settings for DCS-BIOS resolution: {e}");
+                    None
+                }
+            };
             let (saved_games_path, auto_detect) = settings
                 .as_ref()
                 .map(|s| (s.dcs.saved_games_path.clone(), s.dcs.auto_detect))
