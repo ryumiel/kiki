@@ -1,7 +1,7 @@
 //! Resolves the DCS-BIOS JSON control-definition directory at runtime.
 //!
 //! Resolution cascade:
-//! 1. Explicit `settings_saved_games_path` override (always honored).
+//! 1. Explicit `settings_saved_games_path` override (if the resulting directory exists).
 //! 2. `USERPROFILE`-based auto-detection (Windows only, when `auto_detect` is `true`).
 //! 3. `None` with a `warn!()` when no valid path is found.
 //!
@@ -23,7 +23,7 @@ const DCS_SAVED_GAMES_VARIANTS: &[&str] = &["DCS.openbeta", "DCS"];
 ///
 /// # Arguments
 /// * `settings_saved_games_path` — explicit override from user config (`DcsSettings.saved_games_path`).
-///   When `Some` and the resulting directory exists, this always wins.
+///   When `Some` and the resulting directory exists, this takes priority.
 /// * `auto_detect` — when `true` and no explicit path is given, probe `USERPROFILE`-based
 ///   candidates. When `false`, skip probing entirely.
 ///
