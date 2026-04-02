@@ -299,12 +299,7 @@ pub async fn run_trace(
         })?;
 
     let multicast = Ipv4Addr::new(239, 255, 50, 10);
-    socket
-        .join_multicast_v4(multicast, Ipv4Addr::UNSPECIFIED)
-        .map_err(|source| CliError::MulticastJoin {
-            address: "239.255.50.10:5010".to_string(),
-            source,
-        })?;
+    kiki_dcs::dcs_bios::join_multicast_on_all_tokio(&socket, multicast);
 
     println!("[Trace] Listening on 239.255.50.10:5010");
 
@@ -446,8 +441,8 @@ fn probe_dcs_bios() -> String {
     };
 
     let multicast = Ipv4Addr::new(239, 255, 50, 10);
-    if let Err(err) = socket.join_multicast_v4(&multicast, &Ipv4Addr::UNSPECIFIED) {
-        return format!("probe not available (join failed: {})", err);
+    if !kiki_dcs::dcs_bios::join_multicast_on_all(&socket, multicast) {
+        return "probe not available (join failed on all interfaces)".to_string();
     }
 
     if let Err(err) = socket.set_read_timeout(Some(Duration::from_millis(200))) {

@@ -350,6 +350,10 @@ function kiki.sendTelemetry()
     return kiki.send({ type = "telemetry", payload = payload })
 end
 
+-- Chain with any previously-registered export hooks (e.g. DCS-BIOS, Tacview)
+local _prevLuaExportAfterNextFrame = LuaExportAfterNextFrame
+local _prevLuaExportStop = LuaExportStop
+
 function LuaExportAfterNextFrame()
     -- Always try accept — handles initial connect AND reconnect after Core restart
     if kiki.server then
@@ -373,17 +377,26 @@ function LuaExportAfterNextFrame()
         end
     end
 
-    if not kiki.connected then return end
+    if kiki.connected then
+        local now = socket.gettime()
+        if now - last_send_time >= SEND_INTERVAL_S then
+            last_send_time = now
 
-    local now = socket.gettime()
-    if now - last_send_time < SEND_INTERVAL_S then return end
-    last_send_time = now
+            if mp_caps.ownship == nil then checkCapabilities() end
 
-    if mp_caps.ownship == nil then checkCapabilities() end
+            local ok, err = kiki.sendTelemetry()
+            if not ok then
+                kikiLog(log.WARNING, "Telemetry send failed: " .. tostring(err))
+            end
+        end
+    end
 
-    local ok, err = kiki.sendTelemetry()
-    if not ok then
-        kikiLog(log.WARNING, "Telemetry send failed: " .. tostring(err))
+    -- Chain to previous hook (DCS-BIOS, etc.)
+    if _prevLuaExportAfterNextFrame then
+        local status, result = pcall(_prevLuaExportAfterNextFrame)
+        if not status then
+            kikiLog(log.ERROR, "Error in chained LuaExportAfterNextFrame: " .. tostring(result))
+        end
     end
 end
 
@@ -398,6 +411,14 @@ function LuaExportStop()
     end
     kiki.connected = false
     kikiLog(log.INFO, "KikiExport stopped")
+
+    -- Chain to previous hook (DCS-BIOS, etc.)
+    if _prevLuaExportStop then
+        local status, result = pcall(_prevLuaExportStop)
+        if not status then
+            kikiLog(log.ERROR, "Error in chained LuaExportStop: " .. tostring(result))
+        end
+    end
 end
 
 -- Start server on load
