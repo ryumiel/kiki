@@ -33,7 +33,8 @@ pub fn resolve_dcs_bios_dir(
     settings_saved_games_path: Option<&str>,
     auto_detect: bool,
 ) -> Option<PathBuf> {
-    // 1. Explicit settings override — always honored regardless of auto_detect.
+    // 1. Explicit settings override — checked first regardless of auto_detect;
+    //    returned only if the resulting directory exists.
     if let Some(saved_games) = settings_saved_games_path {
         let candidate = PathBuf::from(saved_games).join(DCS_BIOS_JSON_SUFFIX);
         if candidate.is_dir() {
@@ -140,14 +141,22 @@ mod tests {
     }
 
     #[test]
+    #[serial_test::serial]
     fn returns_none_when_explicit_path_dir_does_not_exist() {
-        let result = resolve_dcs_bios_dir(Some("C:\\nonexistent\\path"), true);
-        // Falls through to auto-detect; on CI without USERPROFILE set to a DCS install,
-        // this will return None.
-        // The key assertion: it did NOT return Some("C:\\nonexistent\\path\\Scripts\\...").
-        if let Some(ref p) = result {
-            assert!(p.is_dir(), "should only return existing dirs");
-        }
+        let tmp = tempfile::tempdir().unwrap();
+        let explicit_missing = tmp.path().join("nonexistent_saved_games_root");
+
+        // Use a temporary USERPROFILE with no DCS structure so auto-detect cannot succeed.
+        let guard = EnvGuard::new("USERPROFILE");
+        guard.set(tmp.path());
+
+        let result = resolve_dcs_bios_dir(explicit_missing.to_str(), true);
+
+        drop(guard);
+        assert!(
+            result.is_none(),
+            "should return None when explicit path dir does not exist and auto-detect has no DCS structure"
+        );
     }
 
     /// Verify that auto-detect returns None when USERPROFILE points to a directory
