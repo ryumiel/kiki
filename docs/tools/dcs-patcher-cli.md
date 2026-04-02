@@ -23,23 +23,9 @@ remaining specific to DCS patch management.
 
 ## Prerequisites
 
-1. **VAICOM-Community source is available locally**
+1. **DCS World is not running during apply or revert**
 
-   Expected layouts include the documented repo submodule:
-
-   ```text
-   third_party/VAICOM-Community/
-   ```
-
-   If the submodule is missing, initialize it with:
-
-   ```powershell
-   git submodule update --init --recursive
-   ```
-
-2. **DCS World is not running during apply or revert**
-
-3. **Write operations may require elevation**
+2. **Write operations may require elevation**
 
    Status and detection are intended to remain non-elevated. Apply and revert
   are expected to self-elevate only when the computed operation plan includes
@@ -69,12 +55,7 @@ Options:
 ```
 
 Top-level options are global. They may appear either before or after the
-subcommand. For example, these forms are equivalent:
-
-```powershell
-dcs-patcher --vaicom-source .\third_party\VAICOM-Community -v status
-dcs-patcher status --vaicom-source .\third_party\VAICOM-Community -v
-```
+subcommand.
 
 ## Behavior
 
@@ -211,29 +192,17 @@ files on the current machine.
 
 ## Detection Notes
 
-### VAICOM source autodetection
+### VAICOM Lua sources
 
-If `--vaicom-source` is omitted, `dcs-patcher` looks for a VAICOM-Community
-repo root that contains `VAICOM/Resources/Files`.
+VAICOM Lua files are embedded into the `dcs-patcher` binary at compile time
+from `scripts/vaicom-lua/`. No external VAICOM source checkout is required
+at runtime.
 
-Current candidate roots include:
-
-- the repo submodule location under `third_party/VAICOM-Community`
-- a sibling `VAICOM-Community` directory near the current working directory
-- `D:\workspace\VAICOM-Community`
-- `C:\VAICOM-Community`
-
-Use `status -v` to print the resolved DCS paths, the resolved VAICOM source,
-or the candidate roots searched when autodetection fails.
-
-If autodetection still fails, pass the repo root explicitly:
-
-```powershell
-dcs-patcher status --vaicom-source .\third_party\VAICOM-Community -v
-```
-
-The `--vaicom-source` value must point at the VAICOM-Community repo root, not
-directly at `VAICOM/Resources/Files`.
+The `--vaicom-source` option is an optional developer override. When provided,
+it points at a local VAICOM-Community repo root containing
+`VAICOM/Resources/Files` and causes the patcher to read Lua sources from disk
+instead of the embedded copies. This is useful for iterating on Lua patch
+content without rebuilding the binary.
 
 For the full transaction, backup, recovery, and status model, see the owning
 architecture note:
@@ -261,7 +230,6 @@ See the owning architecture note for the canonical design and transaction model.
 ```powershell
 cargo run -p kiki-tools --bin dcs-patcher -- status
 cargo run -p kiki-tools --bin dcs-patcher -- status -v
-cargo run -p kiki-tools --bin dcs-patcher -- status --vaicom-source .\third_party\VAICOM-Community -v
 cargo run -p kiki-tools --bin dcs-patcher -- apply
 cargo run -p kiki-tools --bin dcs-patcher -- apply --scope root
 cargo run -p kiki-tools --bin dcs-patcher -- apply --scope saved-games

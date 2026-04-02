@@ -661,7 +661,12 @@ impl PatchOperation {
                     ),
                 )];
             };
-            match apply_planned_file(file, &state.entries[state_entry_index], backups_dir) {
+            match apply_planned_file(
+                file,
+                &state.entries[state_entry_index],
+                backups_dir,
+                plan.override_dir.as_deref(),
+            ) {
                 Ok(message) => {
                     state.entries[state_entry_index].patch_applied = true;
                     if file.operation == super::lua_files::LuaFileType::Append {
@@ -750,7 +755,12 @@ impl PatchOperation {
                     ),
                 )];
             };
-            match apply_planned_file(file, &state.entries[state_entry_index], backups_dir) {
+            match apply_planned_file(
+                file,
+                &state.entries[state_entry_index],
+                backups_dir,
+                plan.override_dir.as_deref(),
+            ) {
                 Ok(message) => results.push(PatchResult {
                     file_name: file.file_id.to_string(),
                     success: true,
@@ -862,7 +872,12 @@ impl PatchOperation {
                     ),
                 )];
             };
-            match apply_planned_file(planned, &state.entries[state_entry_index], backups_dir) {
+            match apply_planned_file(
+                planned,
+                &state.entries[state_entry_index],
+                backups_dir,
+                plan.override_dir.as_deref(),
+            ) {
                 Ok(message) => {
                     state.entries[state_entry_index].patch_applied = true;
                     if planned.operation == super::lua_files::LuaFileType::Append {
@@ -982,6 +997,7 @@ impl PatchOperation {
                 &state.entries[state_entry_index],
                 backups_dir,
                 safety,
+                plan.override_dir.as_deref(),
             ) {
                 Ok(message) => {
                     if let Err(error) = write_install_state_atomic(state_file, &state) {
@@ -1343,15 +1359,16 @@ fn apply_planned_file(
     file: &PlannedPatchFile,
     entry: &ManagedFileState,
     backups_dir: &Path,
+    override_dir: Option<&Path>,
 ) -> Result<String, String> {
     if file.scope == PatchScope::SavedGames {
         let _ = (entry, backups_dir);
-        return apply_saved_games_file(file);
+        return apply_saved_games_file(file, override_dir);
     }
 
     let backup_bytes = read_backup_bytes(backups_dir, entry).map_err(|error| error.to_string())?;
-    let patched_bytes =
-        expected_patched_bytes(file, backup_bytes.as_deref()).map_err(|error| error.to_string())?;
+    let patched_bytes = expected_patched_bytes(file, backup_bytes.as_deref(), override_dir)
+        .map_err(|error| error.to_string())?;
 
     if let Some(parent) = file.target_path.parent() {
         fs::create_dir_all(parent)
@@ -1369,9 +1386,10 @@ fn revert_planned_file(
     entry: &ManagedFileState,
     backups_dir: &Path,
     safety: RevertSafety,
+    override_dir: Option<&Path>,
 ) -> Result<String, String> {
     if file.scope == PatchScope::SavedGames {
-        return revert_saved_games_file(file, entry, backups_dir);
+        return revert_saved_games_file(file, entry, backups_dir, override_dir);
     }
 
     let current_bytes = read_target_bytes(&file.target_path)
@@ -1451,14 +1469,17 @@ fn revert_planned_file(
     })
 }
 
-fn apply_saved_games_file(file: &PlannedPatchFile) -> Result<String, String> {
+fn apply_saved_games_file(
+    file: &PlannedPatchFile,
+    override_dir: Option<&Path>,
+) -> Result<String, String> {
     let current_bytes = read_target_bytes(&file.target_path)
         .map_err(|error| format!("failed to read current target: {error}"))?;
 
     match file.operation {
         super::lua_files::LuaFileType::Append => {
             if let Some(bytes) = current_bytes.as_deref() {
-                match classify_append_content(file, bytes) {
+                match classify_append_content(file, bytes, override_dir) {
                     Ok(AppendBlockStatus::MarkerDetected {
                         blocks,
                         all_valid,
@@ -1518,8 +1539,9 @@ fn apply_saved_games_file(file: &PlannedPatchFile) -> Result<String, String> {
                 }
             }
 
-            let patched_bytes = expected_patched_bytes(file, current_bytes.as_deref())
-                .map_err(|error| error.to_string())?;
+            let patched_bytes =
+                expected_patched_bytes(file, current_bytes.as_deref(), override_dir)
+                    .map_err(|error| error.to_string())?;
             if let Some(parent) = file.target_path.parent() {
                 fs::create_dir_all(parent)
                     .map_err(|error| format!("failed to create target directory: {error}"))?;
@@ -1529,7 +1551,8 @@ fn apply_saved_games_file(file: &PlannedPatchFile) -> Result<String, String> {
             Ok(format!("Patched {:?}", file.target_path))
         }
         super::lua_files::LuaFileType::Replace => {
-            let expected = expected_patched_bytes(file, None).map_err(|error| error.to_string())?;
+            let expected = expected_patched_bytes(file, None, override_dir)
+                .map_err(|error| error.to_string())?;
             if let Some(bytes) = current_bytes.as_deref() {
                 if bytes == expected.as_slice() {
                     return Ok(format!("Already applied {:?}", file.target_path));
@@ -1555,6 +1578,7 @@ fn revert_saved_games_file(
     file: &PlannedPatchFile,
     entry: &ManagedFileState,
     backups_dir: &Path,
+    override_dir: Option<&Path>,
 ) -> Result<String, String> {
     let current_bytes = read_target_bytes(&file.target_path)
         .map_err(|error| format!("failed to read current target: {error}"))?;
@@ -1565,7 +1589,7 @@ fn revert_saved_games_file(
                 return Ok(format!("Already removed {:?}", file.target_path));
             };
 
-            let has_content = match classify_append_content(file, bytes) {
+            let has_content = match classify_append_content(file, bytes, override_dir) {
                 // Intentionally permissive: revert proceeds even with
                 // duplicate marker blocks so the user can recover from
                 // corrupt state. strip_marker_blocks handles duplicates
@@ -1601,7 +1625,7 @@ fn revert_saved_games_file(
             if has_content {
                 if entry.existed_before {
                     // strip_append_signature_bytes handles both marker and legacy formats
-                    let stripped = strip_append_signature_bytes(file, bytes)
+                    let stripped = strip_append_signature_bytes(file, bytes, override_dir)
                         .map_err(|error| error.to_string())?
                         .ok_or_else(|| {
                             format!(
@@ -1629,7 +1653,8 @@ fn revert_saved_games_file(
             Ok(format!("Already removed {:?}", file.target_path))
         }
         super::lua_files::LuaFileType::Replace => {
-            let expected = expected_patched_bytes(file, None).map_err(|error| error.to_string())?;
+            let expected = expected_patched_bytes(file, None, override_dir)
+                .map_err(|error| error.to_string())?;
             let Some(bytes) = current_bytes.as_deref() else {
                 return Ok(format!("Already removed {:?}", file.target_path));
             };
@@ -1904,7 +1929,7 @@ mod tests {
                 saved_games: saved_games.to_path_buf(),
                 version: DcsVersion::OpenBeta,
             },
-            vaicom_source: vaicom_source.to_path_buf(),
+            vaicom_source: Some(vaicom_source.to_path_buf()),
             dry_run: false,
             verbose: false,
         }
@@ -1913,23 +1938,20 @@ mod tests {
     fn write_patch_sources(base: &Path) {
         let files = base.join("VAICOM").join("Resources").join("Files");
         fs::create_dir_all(&files).unwrap();
+        // Only files with a matching resource_name in LuaSource are read
+        // by the override mechanism. Orig.Core.* baselines (except
+        // gameMessages) are no longer referenced — DCS install is truth.
         let fixtures = [
-            ("Orig.Core.RadioCommandDialogsPanel.lua", "orig-panel"),
             (
                 "Append.Core.RadioCommandDialogsPanel.lua",
                 "-- patch panel\nbase.vaicom = {}",
             ),
-            ("Orig.Core.TabSheetBar.lua", "orig-tab"),
             ("Append.Core.TabSheetBar.lua", "-- patch tab"),
-            ("Orig.Core.speech.lua", "orig-speech"),
             ("Append.Core.speech.lua", "-- patch speech"),
-            ("Orig.Core.common.lua", "orig-common"),
             ("Append.Core.common.lua", "-- patch common"),
             ("Orig.Core.gameMessages.lua", "orig-game"),
             ("Append.Core.gameMessages.lua", "-- patch game"),
-            ("Orig.Core.Export.lua", "orig-export"),
             ("Append.Core.Export.lua", "-- patch export"),
-            ("Orig.Core.VAICOMPRO.export.lua", "orig-vaicom-export"),
             ("Append.Core.VAICOMPRO.export.lua", "-- patch vaicom export"),
         ];
         for (name, content) in fixtures {
@@ -1948,7 +1970,7 @@ mod tests {
         String::from_utf8(
             crate::patcher::lua_files::render_file_vanilla_content(
                 file,
-                &config.vaicom_files_path(),
+                config.vaicom_files_path().as_deref(),
             )
             .unwrap(),
         )
@@ -1959,11 +1981,21 @@ mod tests {
         String::from_utf8(
             crate::patcher::lua_files::render_file_replace_content(
                 file,
-                &config.vaicom_files_path(),
+                config.vaicom_files_path().as_deref(),
             )
             .unwrap(),
         )
         .unwrap()
+    }
+
+    /// Write a placeholder target for every root-scoped file so that
+    /// `capture_plan_backups` does not fail with "DCS root file missing".
+    fn write_root_targets(plan: &PatchPlan) {
+        for file in &plan.files {
+            if file.scope == super::PatchScope::Root {
+                write_target(&file.target_path, "root-placeholder");
+            }
+        }
     }
 
     fn write_live_install_from_orig(config: &PatcherConfig) {
@@ -1989,6 +2021,7 @@ mod tests {
 
         let config = sample_config(dcs_root.path(), saved_games.path(), vaicom.path());
         let plan = PatchPlan::from_config(&config, super::resolve_patcher_paths());
+        write_root_targets(&plan);
         let panel = &plan.files[0];
         write_target(&panel.target_path, "live panel");
 
@@ -2028,6 +2061,7 @@ mod tests {
 
         let config = sample_config(dcs_root.path(), saved_games.path(), vaicom.path());
         let plan = PatchPlan::from_config(&config, super::resolve_patcher_paths());
+        write_root_targets(&plan);
         let op = PatchOperation::new(config.clone());
 
         assert!(op.apply().iter().all(|result| result.success));
@@ -2038,11 +2072,15 @@ mod tests {
             .find(|file| file.file_id == "gameMessages")
             .unwrap();
         let game_messages_bytes = fs::read(&game_messages.target_path).unwrap();
+        // gameMessages is a Replace file — the expected output is the embedded content,
+        // which no longer uses synthetic "orig-game\n-- patch game" strings.
+        let expected_game_messages = crate::patcher::lua_files::render_file_replace_content(
+            game_messages.definition,
+            config.vaicom_files_path().as_deref(),
+        )
+        .unwrap();
         assert!(!game_messages_bytes.starts_with(&[0xEF, 0xBB, 0xBF]));
-        assert_eq!(
-            String::from_utf8(game_messages_bytes).unwrap(),
-            "orig-game\n-- patch game"
-        );
+        assert_eq!(game_messages_bytes, expected_game_messages);
 
         let kiki_export = plan
             .files
@@ -2051,7 +2089,7 @@ mod tests {
             .unwrap();
         let expected_kiki_export = crate::patcher::lua_files::render_file_replace_content(
             kiki_export.definition,
-            &config.vaicom_files_path(),
+            config.vaicom_files_path().as_deref(),
         )
         .unwrap();
         assert_eq!(
@@ -2081,6 +2119,7 @@ mod tests {
 
         let config = sample_config(dcs_root.path(), saved_games.path(), vaicom.path());
         let plan = PatchPlan::from_config(&config, super::resolve_patcher_paths());
+        write_root_targets(&plan);
         let panel = &plan.files[0];
         write_target(&panel.target_path, "live panel");
 
@@ -2105,6 +2144,7 @@ mod tests {
 
         let config = sample_config(dcs_root.path(), saved_games.path(), vaicom.path());
         let plan = PatchPlan::from_config(&config, super::resolve_patcher_paths());
+        write_root_targets(&plan);
         let panel = &plan.files[0];
         write_target(&panel.target_path, "live panel");
 
@@ -2132,6 +2172,7 @@ mod tests {
 
         let config = sample_config(dcs_root.path(), saved_games.path(), vaicom.path());
         let plan = PatchPlan::from_config(&config, super::resolve_patcher_paths());
+        write_root_targets(&plan);
         let panel = &plan.files[0];
         write_target(&panel.target_path, "live panel");
 
@@ -2157,6 +2198,7 @@ mod tests {
 
         let config = sample_config(dcs_root.path(), saved_games.path(), vaicom.path());
         let plan = PatchPlan::from_config(&config, super::resolve_patcher_paths());
+        write_root_targets(&plan);
         let panel = &plan.files[0];
         write_target(&panel.target_path, "live panel");
 
@@ -2300,9 +2342,13 @@ mod tests {
             .iter()
             .find(|file| file.file_id == "Export")
             .unwrap();
+        // Export is SavedGames-scoped and was not touched by root-only apply.
+        // Its content should still be the vanilla base written by
+        // write_live_install_from_orig (empty for EMPTY_SOURCES).
+        let export_vanilla = render_base_text(export.definition, &config);
         assert_eq!(
             fs::read_to_string(&export.target_path).unwrap(),
-            "orig-export"
+            export_vanilla
         );
 
         let report = op.status_report();
@@ -2415,10 +2461,17 @@ mod tests {
             super::RevertSafety::ForceRootWithBackup,
         );
         assert!(forced.iter().all(|result| result.success));
-        assert_eq!(
-            fs::read_to_string(&panel.target_path).unwrap(),
-            "orig-panel"
+        // The backup contains the vanilla content written by write_live_install_from_orig,
+        // which is the empty base_when_missing for root Append files.
+        let vanilla = render_base_text(
+            plan.files
+                .iter()
+                .find(|f| f.file_id == "RadioCommandDialogsPanel")
+                .unwrap()
+                .definition,
+            &config,
         );
+        assert_eq!(fs::read_to_string(&panel.target_path).unwrap(), vanilla);
         assert!(!plan.state_file.as_ref().unwrap().exists());
     }
 
@@ -2497,7 +2550,12 @@ mod tests {
         assert!(results.iter().all(|result| result.success));
 
         let export_after_revert = fs::read_to_string(&export_target).unwrap();
-        assert_eq!(export_after_revert, "orig-export\n-- user custom hook");
+        // After revert, managed blocks are stripped, leaving the user-added hook.
+        // The original base was empty (EMPTY_SOURCES for SavedGames Append),
+        // so the revert result is the user hook with a preceding newline.
+        assert!(export_after_revert.contains("-- user custom hook"));
+        assert!(!export_after_revert.contains("KIKI"));
+        assert!(!export_after_revert.contains("VAICOM"));
     }
 
     #[test]
@@ -2512,20 +2570,24 @@ mod tests {
 
         let config = sample_config(dcs_root.path(), saved_games.path(), vaicom.path());
         write_live_install_from_orig(&config);
-        let replace_target = crate::patcher::CORE_LUA_FILES
+        let vaicom_export_def = crate::patcher::CORE_LUA_FILES
             .iter()
             .find(|file| file.name == "VAICOMPRO.export")
-            .unwrap()
-            .target_path(&config.dcs.root, &config.dcs.saved_games);
-        let expected_replace = "orig-vaicom-export\n-- patch vaicom export";
-        write_target(&replace_target, expected_replace);
+            .unwrap();
+        let replace_target =
+            vaicom_export_def.target_path(&config.dcs.root, &config.dcs.saved_games);
+        // Write the expected managed content so apply treats it as pre-existing
+        // (it will capture a backup and mark it as already-applied).
+        let expected_content = render_patched_text(vaicom_export_def, &config);
+        write_target(&replace_target, &expected_content);
 
         let op = PatchOperation::new(config.clone());
         assert!(op.apply().iter().all(|result| result.success));
         assert!(op.revert().iter().all(|result| result.success));
 
+        // After revert, the pre-existing backup is restored.
         let replace_after_revert = fs::read_to_string(&replace_target).unwrap();
-        assert_eq!(replace_after_revert, expected_replace);
+        assert_eq!(replace_after_revert, expected_content);
     }
 
     #[test]
@@ -2540,6 +2602,7 @@ mod tests {
 
         let config = sample_config(dcs_root.path(), saved_games.path(), vaicom.path());
         let plan = PatchPlan::from_config(&config, super::resolve_patcher_paths());
+        write_root_targets(&plan);
         let panel = plan
             .files
             .iter()
@@ -2566,6 +2629,7 @@ mod tests {
             panel_entry,
             backups_dir,
             super::RevertSafety::Strict,
+            plan.override_dir.as_deref(),
         )
         .unwrap_err();
         assert!(error.contains("failed to read current target"));
@@ -2584,6 +2648,7 @@ mod tests {
 
         let config = sample_config(dcs_root.path(), saved_games.path(), vaicom.path());
         let plan = PatchPlan::from_config(&config, super::resolve_patcher_paths());
+        write_root_targets(&plan);
         let panel = &plan.files[0];
         write_target(&panel.target_path, "live panel");
 
@@ -2614,6 +2679,7 @@ mod tests {
 
         let config = sample_config(dcs_root.path(), saved_games.path(), vaicom.path());
         let plan = PatchPlan::from_config(&config, super::resolve_patcher_paths());
+        write_root_targets(&plan);
         let panel = &plan.files[0];
         write_target(&panel.target_path, "live panel");
 
@@ -2676,6 +2742,7 @@ mod tests {
 
         let config = sample_config(dcs_root.path(), saved_games.path(), vaicom.path());
         let plan = PatchPlan::from_config(&config, super::resolve_patcher_paths());
+        write_root_targets(&plan);
         let panel = &plan.files[0];
         write_target(&panel.target_path, "live panel");
 
@@ -2706,6 +2773,7 @@ mod tests {
 
         let config = sample_config(dcs_root.path(), saved_games.path(), vaicom.path());
         let plan = PatchPlan::from_config(&config, super::resolve_patcher_paths());
+        write_root_targets(&plan);
         let panel = &plan.files[0];
         write_target(&panel.target_path, "live panel");
 

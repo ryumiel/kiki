@@ -445,8 +445,8 @@ pub enum PatcherError {
     MissingDcsRoot { path: PathBuf },
     #[error("Saved Games not found: {path:?}")]
     MissingSavedGames { path: PathBuf },
-    #[error("VAICOM source files not found: {path:?}. Clone VAICOM-Community repo first.")]
-    MissingVaicomFiles { path: PathBuf },
+    #[error("VAICOM override path not found: {path:?}. Check --vaicom-source value.")]
+    InvalidVaicomOverride { path: PathBuf },
 }
 
 impl PatcherError {
@@ -458,12 +458,6 @@ impl PatcherError {
 
     pub fn missing_saved_games(path: &Path) -> Self {
         Self::MissingSavedGames {
-            path: path.to_path_buf(),
-        }
-    }
-
-    pub fn missing_vaicom_files(path: &Path) -> Self {
-        Self::MissingVaicomFiles {
             path: path.to_path_buf(),
         }
     }

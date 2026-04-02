@@ -4,6 +4,7 @@ use super::plan::PlannedPatchFile;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::io;
+use std::path::Path;
 
 // ========================
 // Marker Format Types
@@ -388,15 +389,15 @@ pub(crate) fn validate_append_block_definitions(
 
 pub(crate) fn read_append_managed_block_bytes(
     file: &PlannedPatchFile,
+    override_dir: Option<&Path>,
 ) -> Result<Vec<Vec<u8>>, BackupStoreError> {
-    let blocks =
-        render_append_managed_blocks(file.definition, &file.source_root).map_err(|source| {
-            BackupStoreError::io(
-                "failed to render managed append blocks",
-                &file.target_path,
-                source,
-            )
-        })?;
+    let blocks = render_append_managed_blocks(file.definition, override_dir).map_err(|source| {
+        BackupStoreError::io(
+            "failed to render managed append blocks",
+            &file.target_path,
+            source,
+        )
+    })?;
     validate_append_block_definitions(file, &blocks)?;
     Ok(blocks)
 }
@@ -408,8 +409,9 @@ pub(crate) fn read_append_managed_block_bytes(
 pub(crate) fn append_block_occurrences(
     file: &PlannedPatchFile,
     target: &[u8],
+    override_dir: Option<&Path>,
 ) -> Result<Vec<usize>, BackupStoreError> {
-    read_append_managed_block_bytes(file).map(|blocks| {
+    read_append_managed_block_bytes(file, override_dir).map(|blocks| {
         blocks
             .iter()
             .map(|block| {
@@ -426,16 +428,18 @@ pub(crate) fn append_block_occurrences(
 pub(crate) fn append_blocks_present_once(
     file: &PlannedPatchFile,
     target: &[u8],
+    override_dir: Option<&Path>,
 ) -> Result<bool, BackupStoreError> {
-    let occurrences = append_block_occurrences(file, target)?;
+    let occurrences = append_block_occurrences(file, target, override_dir)?;
     Ok(!occurrences.is_empty() && occurrences.iter().all(|count| *count == 1))
 }
 
 pub(crate) fn has_any_append_blocks(
     file: &PlannedPatchFile,
     target: &[u8],
+    override_dir: Option<&Path>,
 ) -> Result<bool, BackupStoreError> {
-    Ok(append_block_occurrences(file, target)?
+    Ok(append_block_occurrences(file, target, override_dir)?
         .into_iter()
         .any(|count| count > 0))
 }
@@ -443,8 +447,9 @@ pub(crate) fn has_any_append_blocks(
 pub(crate) fn has_append_duplicate_blocks(
     file: &PlannedPatchFile,
     target: &[u8],
+    override_dir: Option<&Path>,
 ) -> Result<bool, BackupStoreError> {
-    Ok(append_block_occurrences(file, target)?
+    Ok(append_block_occurrences(file, target, override_dir)?
         .into_iter()
         .any(|count| count > 1))
 }
@@ -452,9 +457,10 @@ pub(crate) fn has_append_duplicate_blocks(
 pub(crate) fn has_append_partial_markers(
     file: &PlannedPatchFile,
     target: &[u8],
+    override_dir: Option<&Path>,
 ) -> Result<bool, BackupStoreError> {
     let target_text = normalize_lua_text(target);
-    for block in read_append_managed_block_bytes(file)? {
+    for block in read_append_managed_block_bytes(file, override_dir)? {
         let block_text = normalize_lua_text(&block);
         if target_text.contains(&block_text) {
             continue;
@@ -483,6 +489,7 @@ pub(crate) fn has_append_partial_markers(
 pub(crate) fn strip_append_signature_bytes(
     file: &PlannedPatchFile,
     target: &[u8],
+    override_dir: Option<&Path>,
 ) -> Result<Option<Vec<u8>>, BackupStoreError> {
     // Marker-first: if Kiki structured markers are present, use span-based
     // removal and do NOT fall through to legacy strip.
@@ -507,7 +514,7 @@ pub(crate) fn strip_append_signature_bytes(
     }
 
     // Legacy fallback: byte-matching strip
-    if has_append_duplicate_blocks(file, target)? {
+    if has_append_duplicate_blocks(file, target, override_dir)? {
         return Err(saved_games_append_error(
             file,
             "managed Saved Games append block appeared multiple times in the current file",
@@ -516,7 +523,7 @@ pub(crate) fn strip_append_signature_bytes(
 
     let mut stripped = strip_utf8_bom(target).to_vec();
     let mut removed_any = false;
-    for block in read_append_managed_block_bytes(file)? {
+    for block in read_append_managed_block_bytes(file, override_dir)? {
         if block.is_empty() {
             continue;
         }
@@ -617,6 +624,7 @@ pub(crate) enum AppendBlockStatus {
 pub(crate) fn classify_append_content(
     file: &PlannedPatchFile,
     target: &[u8],
+    override_dir: Option<&Path>,
 ) -> Result<AppendBlockStatus, BackupStoreError> {
     let expected_ids = managed_block_ids(file);
     if expected_ids.is_empty() {
@@ -667,7 +675,7 @@ pub(crate) fn classify_append_content(
     }
 
     // Legacy fallback: byte-matching detection
-    let has_dup = has_append_duplicate_blocks(file, target)?;
+    let has_dup = has_append_duplicate_blocks(file, target, override_dir)?;
     if has_dup {
         return Ok(AppendBlockStatus::LegacyDetected {
             present_once: false,
@@ -677,7 +685,7 @@ pub(crate) fn classify_append_content(
         });
     }
 
-    let present_once = append_blocks_present_once(file, target)?;
+    let present_once = append_blocks_present_once(file, target, override_dir)?;
     if present_once {
         return Ok(AppendBlockStatus::LegacyDetected {
             present_once: true,
@@ -687,7 +695,7 @@ pub(crate) fn classify_append_content(
         });
     }
 
-    let has_any = has_any_append_blocks(file, target)?;
+    let has_any = has_any_append_blocks(file, target, override_dir)?;
     if has_any {
         return Ok(AppendBlockStatus::LegacyDetected {
             present_once: false,
@@ -697,7 +705,7 @@ pub(crate) fn classify_append_content(
         });
     }
 
-    let has_partial = has_append_partial_markers(file, target)?;
+    let has_partial = has_append_partial_markers(file, target, override_dir)?;
     if has_partial {
         return Ok(AppendBlockStatus::LegacyDetected {
             present_once: false,
@@ -961,8 +969,14 @@ mod tests {
 
     static TEST_BLOCK_A_BYTES: &[u8] = b"-- test block A content\nlocal a = 1";
     static TEST_BLOCK_B_BYTES: &[u8] = b"-- test block B content\nlocal b = 2";
-    static TEST_BLOCK_A_SOURCE: [LuaSource; 1] = [LuaSource::Embedded(TEST_BLOCK_A_BYTES)];
-    static TEST_BLOCK_B_SOURCE: [LuaSource; 1] = [LuaSource::Embedded(TEST_BLOCK_B_BYTES)];
+    static TEST_BLOCK_A_SOURCE: [LuaSource; 1] = [LuaSource {
+        bytes: TEST_BLOCK_A_BYTES,
+        resource_name: None,
+    }];
+    static TEST_BLOCK_B_SOURCE: [LuaSource; 1] = [LuaSource {
+        bytes: TEST_BLOCK_B_BYTES,
+        resource_name: None,
+    }];
     static TEST_MANAGED_BLOCKS: [ManagedBlock; 2] = [
         ManagedBlock {
             id: "test-a",
@@ -973,7 +987,10 @@ mod tests {
             content: LuaSourceSet::new(&TEST_BLOCK_B_SOURCE),
         },
     ];
-    static TEST_BASE_SOURCE: [LuaSource; 1] = [LuaSource::Embedded(b"-- base file")];
+    static TEST_BASE_SOURCE: [LuaSource; 1] = [LuaSource {
+        bytes: b"-- base file",
+        resource_name: None,
+    }];
     static TEST_APPEND_FILE: LuaFile = LuaFile {
         name: "test-append",
         filename: "test.lua",
@@ -992,7 +1009,6 @@ mod tests {
             file_id: "test-append",
             scope: PatchScope::SavedGames,
             target_path: PathBuf::from("dummy/test.lua"),
-            source_root: PathBuf::from("dummy"),
             operation: LuaFileType::Append,
             writes_protected_path: false,
         }
@@ -1004,7 +1020,7 @@ mod tests {
     fn classify_absent_when_no_managed_content() {
         let file = test_planned_file();
         let target = b"-- some unrelated lua content\nlocal x = 1";
-        let result = classify_append_content(&file, target).unwrap();
+        let result = classify_append_content(&file, target, None).unwrap();
         assert_eq!(result, AppendBlockStatus::Absent);
     }
 
@@ -1014,7 +1030,7 @@ mod tests {
         let block_a = wrap_block_with_markers("test-a", TEST_BLOCK_A_BYTES);
         let block_b = wrap_block_with_markers("test-b", TEST_BLOCK_B_BYTES);
         let target = [b"-- header\n" as &[u8], &block_a, b"\n", &block_b].concat();
-        match classify_append_content(&file, &target).unwrap() {
+        match classify_append_content(&file, &target, None).unwrap() {
             AppendBlockStatus::MarkerDetected {
                 all_valid,
                 has_duplicates,
@@ -1038,7 +1054,7 @@ mod tests {
             .unwrap()
             .replace("local a = 1", "local a = 999");
         let target = [tampered.as_bytes(), b"\n", &block_b[..]].concat();
-        match classify_append_content(&file, &target).unwrap() {
+        match classify_append_content(&file, &target, None).unwrap() {
             AppendBlockStatus::MarkerDetected {
                 blocks, all_valid, ..
             } => {
@@ -1053,7 +1069,7 @@ mod tests {
     fn classify_marker_detected_unmatched_begin() {
         let file = test_planned_file();
         let target = b"-- KIKI:PATCH:BEGIN block=test-a v=1 sha256=abc\npayload\n";
-        match classify_append_content(&file, target).unwrap() {
+        match classify_append_content(&file, target, None).unwrap() {
             AppendBlockStatus::MarkerDetected {
                 blocks, all_valid, ..
             } => {
@@ -1070,7 +1086,7 @@ mod tests {
         let block_a = wrap_block_with_markers("test-a", TEST_BLOCK_A_BYTES);
         let block_b = wrap_block_with_markers("test-b", TEST_BLOCK_B_BYTES);
         let target = [&block_a[..], b"\n", &block_a[..], b"\n", &block_b[..]].concat();
-        match classify_append_content(&file, &target).unwrap() {
+        match classify_append_content(&file, &target, None).unwrap() {
             AppendBlockStatus::MarkerDetected { has_duplicates, .. } => {
                 assert!(has_duplicates);
             }
@@ -1088,7 +1104,7 @@ mod tests {
             TEST_BLOCK_B_BYTES,
         ]
         .concat();
-        match classify_append_content(&file, &target).unwrap() {
+        match classify_append_content(&file, &target, None).unwrap() {
             AppendBlockStatus::LegacyDetected { present_once, .. } => {
                 assert!(present_once);
             }
@@ -1104,7 +1120,7 @@ mod tests {
         let block_a = wrap_block_with_markers("test-a", TEST_BLOCK_A_BYTES);
         let block_b = wrap_block_with_markers("test-b", TEST_BLOCK_B_BYTES);
         let target = [b"-- header\n" as &[u8], &block_a, b"\n", &block_b].concat();
-        let stripped = strip_append_signature_bytes(&file, &target).unwrap();
+        let stripped = strip_append_signature_bytes(&file, &target, None).unwrap();
         assert!(stripped.is_some());
         assert_eq!(stripped.unwrap(), b"-- header");
     }
@@ -1113,7 +1129,7 @@ mod tests {
     fn strip_unmatched_begin_returns_error() {
         let file = test_planned_file();
         let target = b"-- KIKI:PATCH:BEGIN block=test-a v=1 sha256=abc\npayload\n";
-        let result = strip_append_signature_bytes(&file, target);
+        let result = strip_append_signature_bytes(&file, target, None);
         assert!(result.is_err());
     }
 
@@ -1125,7 +1141,7 @@ mod tests {
         let block_a = wrap_block_with_markers("test-a", TEST_BLOCK_A_BYTES);
         let block_b = wrap_block_with_markers("test-b", TEST_BLOCK_B_BYTES);
         let target = [b"-- header\n" as &[u8], &block_a, b"\n", &block_b].concat();
-        let result = expected_patched_bytes(&file, Some(&target)).unwrap();
+        let result = expected_patched_bytes(&file, Some(&target), None).unwrap();
         let parsed = parse_marker_blocks(&result);
         let ids: Vec<&str> = parsed.iter().map(|b| b.block_id.as_str()).collect();
         assert!(ids.contains(&"test-a"), "test-a marker block missing");

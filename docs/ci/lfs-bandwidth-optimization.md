@@ -225,7 +225,6 @@ error.
    for vosk-api + alphacephei.com for model) and requires pinned checksums for
    reproducibility.
 
-4. **VAICOM-Community submodule**: Currently registered in `.gitmodules` but never
-   initialized in CI (no workflow uses `submodules: true`). It does not contribute to
-   CI LFS bandwidth. Consider removing the submodule entry separately if it is no
-   longer needed as a development convenience.
+4. ~~**VAICOM-Community submodule**~~: Removed. VAICOM Lua files are now embedded
+   at compile time from `scripts/vaicom-lua/`. No submodule checkout is needed in
+   CI or locally.

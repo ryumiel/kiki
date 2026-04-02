@@ -29,7 +29,7 @@ config side effects. The VAICOM Pro app always includes this field.
 
 - Protocol variant: `crates/kiki-dcs/src/vaicom/protocol.rs` — `VaicomCommand::RequestUpdate { debug: bool }`
 - All construction sites must supply `debug: false` (client, mock, live-test helpers)
-- Reference: `third_party/VAICOM-Community/VAICOM/Resources/Files/` for Lua source
+- Reference: `scripts/vaicom-lua/` for Lua source (embedded at compile time)
 
 ### 2. ConnectionCheck Must Bind to 0.0.0.0, Not 127.0.0.1
 
@@ -216,7 +216,7 @@ were current.
 - **Silent Lua failures**: VAICOM Lua errors produce no visible output in DCS. If state chunks
   never arrive on port 33492, the most likely cause is a malformed `RequestUpdate` payload
   (wrong `type` string is the most common — see Case Study above). Consult
-  `third_party/VAICOM-Community/` source.
+  the VAICOM Lua sources in `scripts/vaicom-lua/`.
 
 - **Wrong protocol string constants**: A single character difference in a message type string
   causes complete protocol mismatch. If the official VAICOM app works but Kiki does not, the

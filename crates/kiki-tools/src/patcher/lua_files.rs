@@ -9,10 +9,21 @@ const KIKI_EXPORT_FILE_BYTES: &[u8] = include_bytes!(concat!(
     "/../../scripts/dcs/KikiExport.lua"
 ));
 
+macro_rules! vaicom_lua {
+    ($file:literal) => {
+        include_bytes!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../scripts/vaicom-lua/",
+            $file
+        ))
+    };
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum LuaSource {
-    VaicomResource(&'static str),
-    Embedded(&'static [u8]),
+pub struct LuaSource {
+    pub bytes: &'static [u8],
+    /// Filename for dev-override disk lookup. `None` for inline / kiki-owned content.
+    pub resource_name: Option<&'static str>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -74,39 +85,66 @@ impl LuaFile {
     }
 }
 
-const PANEL_ORIG: [LuaSource; 1] = [LuaSource::VaicomResource(
-    "Orig.Core.RadioCommandDialogsPanel.lua",
-)];
-const PANEL_PATCH: [LuaSource; 1] = [LuaSource::VaicomResource(
-    "Append.Core.RadioCommandDialogsPanel.lua",
-)];
-const TAB_ORIG: [LuaSource; 1] = [LuaSource::VaicomResource("Orig.Core.TabSheetBar.lua")];
-const TAB_PATCH: [LuaSource; 1] = [LuaSource::VaicomResource("Append.Core.TabSheetBar.lua")];
-const SPEECH_ORIG: [LuaSource; 1] = [LuaSource::VaicomResource("Orig.Core.speech.lua")];
-const SPEECH_PATCH: [LuaSource; 1] = [LuaSource::VaicomResource("Append.Core.speech.lua")];
-const COMMON_ORIG: [LuaSource; 1] = [LuaSource::VaicomResource("Orig.Core.common.lua")];
-const COMMON_PATCH: [LuaSource; 1] = [LuaSource::VaicomResource("Append.Core.common.lua")];
-const GAME_MESSAGES_ORIG: [LuaSource; 1] =
-    [LuaSource::VaicomResource("Orig.Core.gameMessages.lua")];
-const GAME_MESSAGES_PATCH: [LuaSource; 1] =
-    [LuaSource::VaicomResource("Append.Core.gameMessages.lua")];
+const PANEL_PATCH: [LuaSource; 1] = [LuaSource {
+    bytes: vaicom_lua!("Append.Core.RadioCommandDialogsPanel.lua"),
+    resource_name: Some("Append.Core.RadioCommandDialogsPanel.lua"),
+}];
+const TAB_PATCH: [LuaSource; 1] = [LuaSource {
+    bytes: vaicom_lua!("Append.Core.TabSheetBar.lua"),
+    resource_name: Some("Append.Core.TabSheetBar.lua"),
+}];
+const SPEECH_PATCH: [LuaSource; 1] = [LuaSource {
+    bytes: vaicom_lua!("Append.Core.speech.lua"),
+    resource_name: Some("Append.Core.speech.lua"),
+}];
+const COMMON_PATCH: [LuaSource; 1] = [LuaSource {
+    bytes: vaicom_lua!("Append.Core.common.lua"),
+    resource_name: Some("Append.Core.common.lua"),
+}];
+const GAME_MESSAGES_ORIG: [LuaSource; 1] = [LuaSource {
+    bytes: vaicom_lua!("Orig.Core.gameMessages.lua"),
+    resource_name: Some("Orig.Core.gameMessages.lua"),
+}];
+const GAME_MESSAGES_PATCH: [LuaSource; 1] = [LuaSource {
+    bytes: vaicom_lua!("Append.Core.gameMessages.lua"),
+    resource_name: Some("Append.Core.gameMessages.lua"),
+}];
 const GAME_MESSAGES_CONTENT: [LuaSource; 2] = [
-    LuaSource::VaicomResource("Orig.Core.gameMessages.lua"),
-    LuaSource::VaicomResource("Append.Core.gameMessages.lua"),
+    LuaSource {
+        bytes: vaicom_lua!("Orig.Core.gameMessages.lua"),
+        resource_name: Some("Orig.Core.gameMessages.lua"),
+    },
+    LuaSource {
+        bytes: vaicom_lua!("Append.Core.gameMessages.lua"),
+        resource_name: Some("Append.Core.gameMessages.lua"),
+    },
 ];
-const EXPORT_ORIG: [LuaSource; 1] = [LuaSource::VaicomResource("Orig.Core.Export.lua")];
-const EXPORT_VAICOM_BLOCK: [LuaSource; 1] = [LuaSource::VaicomResource("Append.Core.Export.lua")];
-const EXPORT_KIKI_BLOCK: [LuaSource; 1] = [LuaSource::Embedded(KIKI_EXPORT_BLOCK.as_bytes())];
-const VAICOM_EXPORT_ORIG: [LuaSource; 1] =
-    [LuaSource::VaicomResource("Orig.Core.VAICOMPRO.export.lua")];
-const VAICOM_EXPORT_PATCH: [LuaSource; 1] = [LuaSource::VaicomResource(
-    "Append.Core.VAICOMPRO.export.lua",
-)];
+const EXPORT_VAICOM_BLOCK: [LuaSource; 1] = [LuaSource {
+    bytes: vaicom_lua!("Append.Core.Export.lua"),
+    resource_name: Some("Append.Core.Export.lua"),
+}];
+const EXPORT_KIKI_BLOCK: [LuaSource; 1] = [LuaSource {
+    bytes: KIKI_EXPORT_BLOCK.as_bytes(),
+    resource_name: None,
+}];
+const VAICOM_EXPORT_PATCH: [LuaSource; 1] = [LuaSource {
+    bytes: vaicom_lua!("Append.Core.VAICOMPRO.export.lua"),
+    resource_name: Some("Append.Core.VAICOMPRO.export.lua"),
+}];
 const VAICOM_EXPORT_CONTENT: [LuaSource; 2] = [
-    LuaSource::VaicomResource("Orig.Core.VAICOMPRO.export.lua"),
-    LuaSource::VaicomResource("Append.Core.VAICOMPRO.export.lua"),
+    LuaSource {
+        bytes: b"",
+        resource_name: None,
+    },
+    LuaSource {
+        bytes: vaicom_lua!("Append.Core.VAICOMPRO.export.lua"),
+        resource_name: Some("Append.Core.VAICOMPRO.export.lua"),
+    },
 ];
-const KIKI_EXPORT_FILE: [LuaSource; 1] = [LuaSource::Embedded(KIKI_EXPORT_FILE_BYTES)];
+const KIKI_EXPORT_FILE: [LuaSource; 1] = [LuaSource {
+    bytes: KIKI_EXPORT_FILE_BYTES,
+    resource_name: None,
+}];
 const EMPTY_SOURCES: [LuaSource; 0] = [];
 
 const PANEL_APPEND_BLOCKS: [ManagedBlock; 1] = [ManagedBlock {
@@ -140,10 +178,14 @@ pub(crate) fn strip_utf8_bom(bytes: &[u8]) -> &[u8] {
     bytes.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(bytes)
 }
 
-fn render_source(source: LuaSource, vaicom_files: &Path) -> io::Result<Vec<u8>> {
-    let bytes = match source {
-        LuaSource::VaicomResource(resource) => fs::read(vaicom_files.join(resource))?,
-        LuaSource::Embedded(bytes) => bytes.to_vec(),
+fn render_source(source: LuaSource, override_dir: Option<&Path>) -> io::Result<Vec<u8>> {
+    let bytes = match (override_dir, source.resource_name) {
+        (Some(dir), Some(name)) => match fs::read(dir.join(name)) {
+            Ok(bytes) => bytes,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => source.bytes.to_vec(),
+            Err(e) => return Err(e),
+        },
+        _ => source.bytes.to_vec(),
     };
     Ok(strip_utf8_bom(&bytes).to_vec())
 }
@@ -159,42 +201,48 @@ fn join_rendered_parts(parts: &[Vec<u8>]) -> Vec<u8> {
     out
 }
 
-pub(crate) fn render_source_set(set: LuaSourceSet, vaicom_files: &Path) -> io::Result<Vec<u8>> {
+pub(crate) fn render_source_set(
+    set: LuaSourceSet,
+    override_dir: Option<&Path>,
+) -> io::Result<Vec<u8>> {
     let mut parts = Vec::with_capacity(set.parts.len());
     for source in set.parts {
-        parts.push(render_source(*source, vaicom_files)?);
+        parts.push(render_source(*source, override_dir)?);
     }
     Ok(join_rendered_parts(&parts))
 }
 
-pub(crate) fn render_file_base_content(file: &LuaFile, vaicom_files: &Path) -> io::Result<Vec<u8>> {
+pub(crate) fn render_file_base_content(
+    file: &LuaFile,
+    override_dir: Option<&Path>,
+) -> io::Result<Vec<u8>> {
     match file.content {
-        LuaContentSpec::Append(spec) => render_source_set(spec.base_when_missing, vaicom_files),
-        LuaContentSpec::Replace(spec) => render_source_set(spec.content, vaicom_files),
+        LuaContentSpec::Append(spec) => render_source_set(spec.base_when_missing, override_dir),
+        LuaContentSpec::Replace(spec) => render_source_set(spec.content, override_dir),
     }
 }
 
 #[cfg(test)]
 pub(crate) fn render_file_vanilla_content(
     file: &LuaFile,
-    vaicom_files: &Path,
+    override_dir: Option<&Path>,
 ) -> io::Result<Vec<u8>> {
     match file.content {
-        LuaContentSpec::Append(spec) => render_source_set(spec.base_when_missing, vaicom_files),
-        LuaContentSpec::Replace(spec) => render_source_set(spec.vanilla, vaicom_files),
+        LuaContentSpec::Append(spec) => render_source_set(spec.base_when_missing, override_dir),
+        LuaContentSpec::Replace(spec) => render_source_set(spec.vanilla, override_dir),
     }
 }
 
 pub(crate) fn render_file_replace_content(
     file: &LuaFile,
-    vaicom_files: &Path,
+    override_dir: Option<&Path>,
 ) -> io::Result<Vec<u8>> {
     match file.content {
-        LuaContentSpec::Replace(spec) => render_source_set(spec.content, vaicom_files),
+        LuaContentSpec::Replace(spec) => render_source_set(spec.content, override_dir),
         LuaContentSpec::Append(spec) => {
-            let mut parts = vec![render_source_set(spec.base_when_missing, vaicom_files)?];
+            let mut parts = vec![render_source_set(spec.base_when_missing, override_dir)?];
             for block in spec.managed_blocks {
-                parts.push(render_source_set(block.content, vaicom_files)?);
+                parts.push(render_source_set(block.content, override_dir)?);
             }
             Ok(join_rendered_parts(&parts))
         }
@@ -203,29 +251,29 @@ pub(crate) fn render_file_replace_content(
 
 pub(crate) fn render_file_signature_content(
     file: &LuaFile,
-    vaicom_files: &Path,
+    override_dir: Option<&Path>,
 ) -> io::Result<Vec<u8>> {
     match file.content {
         LuaContentSpec::Append(spec) => {
             let mut parts = Vec::with_capacity(spec.managed_blocks.len());
             for block in spec.managed_blocks {
-                parts.push(render_source_set(block.content, vaicom_files)?);
+                parts.push(render_source_set(block.content, override_dir)?);
             }
             Ok(join_rendered_parts(&parts))
         }
-        LuaContentSpec::Replace(spec) => render_source_set(spec.signature, vaicom_files),
+        LuaContentSpec::Replace(spec) => render_source_set(spec.signature, override_dir),
     }
 }
 
 pub(crate) fn render_append_managed_blocks(
     file: &LuaFile,
-    vaicom_files: &Path,
+    override_dir: Option<&Path>,
 ) -> io::Result<Vec<Vec<u8>>> {
     match file.content {
         LuaContentSpec::Append(spec) => spec
             .managed_blocks
             .iter()
-            .map(|block| render_source_set(block.content, vaicom_files))
+            .map(|block| render_source_set(block.content, override_dir))
             .collect(),
         LuaContentSpec::Replace(_) => Ok(Vec::new()),
     }
@@ -239,7 +287,7 @@ pub static CORE_LUA_FILES: &[LuaFile] = &[
         is_root: true,
         file_type: LuaFileType::Append,
         content: LuaContentSpec::Append(LuaAppendSpec {
-            base_when_missing: LuaSourceSet::new(&PANEL_ORIG),
+            base_when_missing: LuaSourceSet::new(&EMPTY_SOURCES),
             managed_blocks: &PANEL_APPEND_BLOCKS,
         }),
     },
@@ -250,7 +298,7 @@ pub static CORE_LUA_FILES: &[LuaFile] = &[
         is_root: true,
         file_type: LuaFileType::Append,
         content: LuaContentSpec::Append(LuaAppendSpec {
-            base_when_missing: LuaSourceSet::new(&TAB_ORIG),
+            base_when_missing: LuaSourceSet::new(&EMPTY_SOURCES),
             managed_blocks: &TAB_APPEND_BLOCKS,
         }),
     },
@@ -261,7 +309,7 @@ pub static CORE_LUA_FILES: &[LuaFile] = &[
         is_root: true,
         file_type: LuaFileType::Append,
         content: LuaContentSpec::Append(LuaAppendSpec {
-            base_when_missing: LuaSourceSet::new(&SPEECH_ORIG),
+            base_when_missing: LuaSourceSet::new(&EMPTY_SOURCES),
             managed_blocks: &SPEECH_APPEND_BLOCKS,
         }),
     },
@@ -272,7 +320,7 @@ pub static CORE_LUA_FILES: &[LuaFile] = &[
         is_root: true,
         file_type: LuaFileType::Append,
         content: LuaContentSpec::Append(LuaAppendSpec {
-            base_when_missing: LuaSourceSet::new(&COMMON_ORIG),
+            base_when_missing: LuaSourceSet::new(&EMPTY_SOURCES),
             managed_blocks: &COMMON_APPEND_BLOCKS,
         }),
     },
@@ -295,7 +343,7 @@ pub static CORE_LUA_FILES: &[LuaFile] = &[
         is_root: false,
         file_type: LuaFileType::Append,
         content: LuaContentSpec::Append(LuaAppendSpec {
-            base_when_missing: LuaSourceSet::new(&EXPORT_ORIG),
+            base_when_missing: LuaSourceSet::new(&EMPTY_SOURCES),
             managed_blocks: &EXPORT_APPEND_BLOCKS,
         }),
     },
@@ -306,7 +354,7 @@ pub static CORE_LUA_FILES: &[LuaFile] = &[
         is_root: false,
         file_type: LuaFileType::Replace,
         content: LuaContentSpec::Replace(LuaReplaceSpec {
-            vanilla: LuaSourceSet::new(&VAICOM_EXPORT_ORIG),
+            vanilla: LuaSourceSet::new(&EMPTY_SOURCES),
             content: LuaSourceSet::new(&VAICOM_EXPORT_CONTENT),
             signature: LuaSourceSet::new(&VAICOM_EXPORT_PATCH),
         }),

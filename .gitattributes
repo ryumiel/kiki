@@ -12,6 +12,7 @@
 *.ts text eol=lf
 *.tsx text eol=lf
 *.css text eol=lf
+*.lua text eol=crlf
 *.ps1 text eol=crlf
 *.bat text eol=crlf
 scripts/hooks/* text eol=lf

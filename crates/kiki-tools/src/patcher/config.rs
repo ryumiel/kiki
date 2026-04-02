@@ -29,13 +29,13 @@ impl DcsVersion {
 #[derive(Debug, Clone)]
 pub struct PatcherConfig {
     pub dcs: DcsInstallation,
-    pub vaicom_source: PathBuf,
+    pub vaicom_source: Option<PathBuf>,
     pub dry_run: bool,
     pub verbose: bool,
 }
 
 impl PatcherConfig {
-    pub fn new(dcs_root: PathBuf, saved_games: PathBuf, vaicom_source: PathBuf) -> Self {
+    pub fn new(dcs_root: PathBuf, saved_games: PathBuf, vaicom_source: Option<PathBuf>) -> Self {
         Self {
             dcs: DcsInstallation {
                 root: dcs_root,
@@ -48,11 +48,10 @@ impl PatcherConfig {
         }
     }
 
-    pub fn vaicom_files_path(&self) -> PathBuf {
+    pub fn vaicom_files_path(&self) -> Option<PathBuf> {
         self.vaicom_source
-            .join("VAICOM")
-            .join("Resources")
-            .join("Files")
+            .as_ref()
+            .map(|source| source.join("VAICOM").join("Resources").join("Files"))
     }
 
     pub fn validate(&self) -> Result<(), PatcherError> {
@@ -66,9 +65,12 @@ impl PatcherConfig {
                 path: self.dcs.saved_games.clone(),
             });
         }
-        let vaicom_files = self.vaicom_files_path();
-        if !vaicom_files.exists() {
-            return Err(PatcherError::MissingVaicomFiles { path: vaicom_files });
+        if let Some(ref vaicom_files) = self.vaicom_files_path() {
+            if !vaicom_files.exists() {
+                return Err(PatcherError::InvalidVaicomOverride {
+                    path: vaicom_files.clone(),
+                });
+            }
         }
         Ok(())
     }

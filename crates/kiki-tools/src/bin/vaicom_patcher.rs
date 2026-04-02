@@ -1,9 +1,8 @@
 use clap::{ArgAction, Parser, Subcommand, ValueEnum};
 use kiki_tools::patcher::{
-    detect_dcs_installation, detect_vaicom_source, is_dcs_running, vaicom_source_search_candidates,
-    ApplyPreflight, PatchFileDiagnostic, PatchFileState, PatchOperation, PatchResult, PatchStatus,
-    PatchStatusReport, PatcherConfig, PendingWritePlan, RevertPreflight, RevertSafety,
-    ScopeSelection,
+    detect_dcs_installation, is_dcs_running, ApplyPreflight, PatchFileDiagnostic, PatchFileState,
+    PatchOperation, PatchResult, PatchStatus, PatchStatusReport, PatcherConfig, PendingWritePlan,
+    RevertPreflight, RevertSafety, ScopeSelection,
 };
 use serde::{Deserialize, Serialize};
 use std::ffi::OsString;
@@ -31,7 +30,11 @@ struct Cli {
     #[arg(long, global = true, help = "Saved Games DCS folder")]
     saved_games: Option<PathBuf>,
 
-    #[arg(long, global = true, help = "VAICOM-Community repo path")]
+    #[arg(
+        long,
+        global = true,
+        help = "Override embedded VAICOM Lua files with a local directory"
+    )]
     vaicom_source: Option<PathBuf>,
 
     #[arg(long, short, global = true, help = "Verbose output")]
@@ -114,31 +117,9 @@ fn main() -> ExitCode {
         },
     };
 
-    let searched_vaicom_roots = vaicom_source_search_candidates();
-    let vaicom_source = cli.vaicom_source.clone().or_else(detect_vaicom_source);
-    let vaicom_source = match vaicom_source {
-        Some(p) => p,
-        None => {
-            eprintln!(
-                "ERROR: Could not find a VAICOM-Community repo containing VAICOM\\Resources\\Files."
-            );
-            if cli.verbose {
-                eprintln!("Searched VAICOM repo roots:");
-                for candidate in &searched_vaicom_roots {
-                    eprintln!("  - {}", candidate.display());
-                }
-            } else {
-                eprintln!("Re-run with -v to show searched locations.");
-            }
-            eprintln!("Clone it from: https://github.com/VAICOM/VAICOM-Community");
-            eprintln!("Or use --vaicom-source to specify the VAICOM-Community repo root.");
-            return ExitCode::from(1);
-        }
-    };
-
     let config = PatcherConfig {
         dcs,
-        vaicom_source,
+        vaicom_source: cli.vaicom_source.clone(),
         dry_run: cli.dry_run,
         verbose: cli.verbose,
     };
@@ -151,7 +132,9 @@ fn main() -> ExitCode {
     if cli.verbose {
         println!("DCS Root: {:?}", config.dcs.root);
         println!("Saved Games: {:?}", config.dcs.saved_games);
-        println!("VAICOM Source: {:?}", config.vaicom_source);
+        if let Some(ref src) = config.vaicom_source {
+            println!("VAICOM Override: {:?}", src);
+        }
     }
 
     let op = PatchOperation::new(config);

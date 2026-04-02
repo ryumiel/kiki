@@ -1,5 +1,4 @@
 use super::config::{DcsInstallation, DcsVersion};
-use kiki_core::paths::find_repo_root_from;
 use std::path::{Path, PathBuf};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -13,17 +12,6 @@ pub fn detect_dcs_installation() -> Option<DcsInstallation> {
     let mut candidates = registry_install_candidates();
     candidates.extend(default_install_candidates());
     first_existing_installation(&saved_games_base, &candidates, |path| path.exists())
-}
-
-pub fn detect_vaicom_source() -> Option<PathBuf> {
-    let candidates = vaicom_source_search_candidates();
-    first_existing_vaicom_source(&candidates, |path| vaicom_files_path(path).exists())
-}
-
-pub fn vaicom_source_search_candidates() -> Vec<PathBuf> {
-    let current_dir = std::env::current_dir().ok();
-    let current_exe = std::env::current_exe().ok();
-    vaicom_source_candidates(current_dir.as_deref(), current_exe.as_deref())
 }
 
 fn saved_games_base_from_env() -> Option<PathBuf> {
@@ -111,64 +99,10 @@ where
     None
 }
 
-fn vaicom_source_candidates(
-    current_dir: Option<&Path>,
-    current_exe: Option<&Path>,
-) -> Vec<PathBuf> {
-    let mut candidates = Vec::new();
-
-    if let Some(dir) = current_dir {
-        if let Some(repo_root) = find_repo_root_from(dir) {
-            push_unique(
-                &mut candidates,
-                repo_root.join("third_party").join("VAICOM-Community"),
-            );
-        }
-        if let Some(parent) = dir.parent() {
-            push_unique(&mut candidates, parent.join("VAICOM-Community"));
-        }
-    }
-
-    if let Some(exe) = current_exe {
-        if let Some(repo_root) = find_repo_root_from(exe) {
-            push_unique(
-                &mut candidates,
-                repo_root.join("third_party").join("VAICOM-Community"),
-            );
-        }
-    }
-
-    push_unique(
-        &mut candidates,
-        PathBuf::from(r"D:\workspace\VAICOM-Community"),
-    );
-    push_unique(&mut candidates, PathBuf::from(r"C:\VAICOM-Community"));
-
-    candidates
-}
-
-fn push_unique(candidates: &mut Vec<PathBuf>, candidate: PathBuf) {
-    if !candidates.contains(&candidate) {
-        candidates.push(candidate);
-    }
-}
-
-fn vaicom_files_path(source_root: &Path) -> PathBuf {
-    source_root.join("VAICOM").join("Resources").join("Files")
-}
-
-fn first_existing_vaicom_source<F>(candidates: &[PathBuf], exists: F) -> Option<PathBuf>
-where
-    F: Fn(&Path) -> bool,
-{
-    candidates.iter().find(|path| exists(path)).cloned()
-}
-
 #[cfg(test)]
 mod tests {
     use super::{
-        default_install_candidates, first_existing_installation, first_existing_vaicom_source,
-        saved_games_base_from_env, vaicom_source_candidates,
+        default_install_candidates, first_existing_installation, saved_games_base_from_env,
     };
     use crate::patcher::DcsVersion;
     use serial_test::serial;
@@ -257,39 +191,5 @@ mod tests {
             .map(|candidate| candidate.version)
             .collect();
         assert_eq!(versions, vec![DcsVersion::OpenBeta, DcsVersion::Stable]);
-    }
-
-    #[test]
-    #[serial]
-    fn vaicom_source_candidates_include_repo_third_party_first() {
-        let repo = TempDir::new().unwrap();
-        let crate_dir = repo.path().join("crates").join("kiki-tools");
-        std::fs::create_dir_all(&crate_dir).unwrap();
-        std::fs::write(repo.path().join("Cargo.toml"), "[workspace]\n").unwrap();
-
-        let exe = repo
-            .path()
-            .join("target")
-            .join("debug")
-            .join("dcs-patcher.exe");
-        let candidates = vaicom_source_candidates(Some(&crate_dir), Some(&exe));
-
-        assert_eq!(
-            candidates.first(),
-            Some(&repo.path().join("third_party").join("VAICOM-Community"))
-        );
-    }
-
-    #[test]
-    #[serial]
-    fn first_existing_vaicom_source_returns_first_matching_candidate() {
-        let first = PathBuf::from(r"D:\workspace\kiki\third_party\VAICOM-Community");
-        let second = PathBuf::from(r"C:\VAICOM-Community");
-        let candidates = vec![first.clone(), second];
-
-        let detected = first_existing_vaicom_source(&candidates, |path| path == first)
-            .expect("a matching source should be found");
-
-        assert_eq!(detected, first);
     }
 }
