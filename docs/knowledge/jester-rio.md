@@ -127,7 +127,7 @@ Related decision: [../adr/adr-007-intent-routing-radio-gating.md](../adr/adr-007
 ### 8. ATC Intent wMsg IDs
 
 ATC comm intents map to VAICOM `wmsg_id` values sourced from `DcsMessageTable.cs` in
-`third_party/VAICOM-Community/`. Key ranges:
+the VAICOM-Community repository. Key ranges:
 
 - Airfield ATC: wmsg_id 4099–4114 (engine start, taxi, takeoff, inbound, approach variants)
 - Carrier ATC: wmsg_id 4188–4204 (launch, inbound, marshall, ball call, waveoff, bolter)

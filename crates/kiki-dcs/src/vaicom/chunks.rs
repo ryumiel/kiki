@@ -1,7 +1,7 @@
 //! Typed payload structs for all 12 VAICOM state chunks.
 //!
 //! Based on the DCS Integration Guide specification.
-//! See: VAICOM-Community/docs/DCS-Integration-Guide.md lines 448-700
+//! See: VAICOM-Community docs/DCS-Integration-Guide.md for the original specification
 
 use serde::{Deserialize, Deserializer, Serialize};
 use std::collections::HashMap;

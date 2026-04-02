@@ -106,8 +106,9 @@ Detection responsibilities:
 - default-path fallback follows
 - missing installs fail clearly
 
-VAICOM source detection should also support the documented
-`third_party/VAICOM-Community` layout.
+VAICOM Lua sources are embedded at compile time from `scripts/vaicom-lua/`.
+The `--vaicom-source` CLI option is an optional developer override that reads
+Lua files from a local VAICOM-Community checkout instead of the embedded copies.
 
 ## State Model
 
@@ -395,10 +396,11 @@ CLI boundary so patch planning and backup logic remain unit-testable.
 
 ## Key Reference Inputs
 
-These VAICOM source files remain important references for patch composition:
+These VAICOM Lua source files, embedded from `scripts/vaicom-lua/`, remain
+important references for patch composition:
 
 | File | Purpose |
 |------|---------|
-| `VAICOM/Resources/Files/Append.Core.RadioCommandDialogsPanel.lua` | Main protocol handler, `sendupdateall()`, state management |
-| `VAICOM/Resources/Files/Append.Core.VAICOMPRO.export.lua` | Export environment hooks |
-| `VAICOM/Resources/Files/Orig.Core.RadioCommandDialogsPanel.lua` | Historical vendor baseline reference only, not the planned revert source |
+| `Append.Core.RadioCommandDialogsPanel.lua` | Main protocol handler, `sendupdateall()`, state management |
+| `Append.Core.VAICOMPRO.export.lua` | Export environment hooks |
+| `Orig.Core.RadioCommandDialogsPanel.lua` | Historical vendor baseline reference only, not the planned revert source |
