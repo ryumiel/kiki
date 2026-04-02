@@ -19,7 +19,6 @@ pub struct PlannedPatchFile {
     pub file_id: &'static str,
     pub scope: PatchScope,
     pub target_path: PathBuf,
-    pub source_root: PathBuf,
     pub operation: LuaFileType,
     pub writes_protected_path: bool,
 }
@@ -34,6 +33,7 @@ pub struct PatchPlan {
     pub backups_dir: Option<PathBuf>,
     pub lock_file: Option<PathBuf>,
     pub state_path_error: Option<String>,
+    pub override_dir: Option<PathBuf>,
     pub files: Vec<PlannedPatchFile>,
     pub requires_elevation: bool,
 }
@@ -51,7 +51,7 @@ impl PatchPlan {
     where
         F: Fn(&std::path::Path) -> bool,
     {
-        let vaicom_files = config.vaicom_files_path();
+        let override_dir = config.vaicom_files_path();
         let files: Vec<PlannedPatchFile> = CORE_LUA_FILES
             .iter()
             .map(|lua_file| {
@@ -65,7 +65,6 @@ impl PatchPlan {
                         PatchScope::SavedGames
                     },
                     target_path: target_path.clone(),
-                    source_root: vaicom_files.clone(),
                     operation: lua_file.file_type,
                     writes_protected_path: !has_non_elevated_write_access(&target_path),
                 }
@@ -96,6 +95,7 @@ impl PatchPlan {
             backups_dir,
             lock_file,
             state_path_error,
+            override_dir,
             requires_elevation: files.iter().any(|file| file.writes_protected_path),
             files,
         }
@@ -237,7 +237,7 @@ mod tests {
                 saved_games: PathBuf::from(saved_games),
                 version: DcsVersion::OpenBeta,
             },
-            vaicom_source: PathBuf::from(r"D:\workspace\kiki\third_party\VAICOM-Community"),
+            vaicom_source: None,
             dry_run: false,
             verbose: false,
         }

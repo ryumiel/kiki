@@ -62,13 +62,18 @@ pub fn build_status_report(config: &PatcherConfig) -> PatchStatusReport {
 
 pub(crate) fn build_status_report_from_plan(plan: PatchPlan) -> PatchStatusReport {
     let (install_state, state_load_error) = load_optional_install_state(&plan);
+    let override_dir = plan.override_dir.as_deref();
     let mut files: Vec<PatchFileDiagnostic> = match install_state.as_ref() {
         Some(state) => plan
             .files
             .iter()
-            .map(|planned| inspect_managed_file(&plan, planned, state))
+            .map(|planned| inspect_managed_file(&plan, planned, state, override_dir))
             .collect(),
-        None => plan.files.iter().map(inspect_file).collect(),
+        None => plan
+            .files
+            .iter()
+            .map(|planned| inspect_file(planned, override_dir))
+            .collect(),
     };
     if let Some(error) = &plan.state_path_error {
         files.push(PatchFileDiagnostic {
@@ -125,7 +130,10 @@ fn load_optional_install_state(plan: &PatchPlan) -> (Option<InstallState>, Optio
     }
 }
 
-fn inspect_file(planned: &PlannedPatchFile) -> PatchFileDiagnostic {
+fn inspect_file(
+    planned: &PlannedPatchFile,
+    override_dir: Option<&std::path::Path>,
+) -> PatchFileDiagnostic {
     if !planned.target_path.exists() {
         return PatchFileDiagnostic {
             file_id: planned.file_id.to_string(),
@@ -152,7 +160,7 @@ fn inspect_file(planned: &PlannedPatchFile) -> PatchFileDiagnostic {
     };
     let target_content = String::from_utf8_lossy(&target_bytes);
 
-    let signature_content = match read_signature_bytes(planned) {
+    let signature_content = match read_signature_bytes(planned, override_dir) {
         Ok(content) => String::from_utf8(content).ok(),
         Err(error) => {
             return PatchFileDiagnostic {
@@ -180,12 +188,15 @@ fn inspect_file(planned: &PlannedPatchFile) -> PatchFileDiagnostic {
 
     let has_append_signature =
         !append_signature.is_empty() && target_content.contains(append_signature);
-    let expected_patched = expected_patched_content(planned);
+    let expected_patched = expected_patched_content(planned, override_dir);
 
     match planned.operation {
-        LuaFileType::Append => {
-            inspect_unmanaged_append_file(planned, &target_bytes, expected_patched.is_some())
-        }
+        LuaFileType::Append => inspect_unmanaged_append_file(
+            planned,
+            &target_bytes,
+            expected_patched.is_some(),
+            override_dir,
+        ),
         LuaFileType::Replace => inspect_unmanaged_replace_file(
             planned,
             &target_content,
@@ -199,8 +210,9 @@ fn inspect_unmanaged_append_file(
     planned: &PlannedPatchFile,
     target_bytes: &[u8],
     has_expected_output: bool,
+    override_dir: Option<&std::path::Path>,
 ) -> PatchFileDiagnostic {
-    match classify_append_content(planned, target_bytes) {
+    match classify_append_content(planned, target_bytes, override_dir) {
         Ok(AppendBlockStatus::MarkerDetected {
             blocks,
             all_valid,
@@ -332,6 +344,7 @@ fn inspect_managed_file(
     plan: &PatchPlan,
     planned: &PlannedPatchFile,
     state: &InstallState,
+    override_dir: Option<&std::path::Path>,
 ) -> PatchFileDiagnostic {
     let entry = match state
         .entries
@@ -339,11 +352,11 @@ fn inspect_managed_file(
         .find(|entry| entry.file_id == planned.file_id)
     {
         Some(entry) => entry,
-        None => return inspect_file(planned),
+        None => return inspect_file(planned, override_dir),
     };
 
     if planned.scope == PatchScope::SavedGames {
-        return inspect_managed_saved_games_file(planned, entry);
+        return inspect_managed_saved_games_file(planned, entry, override_dir);
     }
 
     inspect_managed_root_file(plan, planned, state, entry)
@@ -434,6 +447,7 @@ fn inspect_managed_root_file(
 fn inspect_managed_saved_games_file(
     planned: &PlannedPatchFile,
     entry: &ManagedFileState,
+    override_dir: Option<&std::path::Path>,
 ) -> PatchFileDiagnostic {
     let current_bytes = match read_managed_target_bytes(planned) {
         Ok(bytes) => bytes,
@@ -447,9 +461,11 @@ fn inspect_managed_saved_games_file(
     };
 
     match planned.operation {
-        LuaFileType::Append => inspect_managed_saved_games_append_file(planned, current_bytes),
+        LuaFileType::Append => {
+            inspect_managed_saved_games_append_file(planned, current_bytes, override_dir)
+        }
         LuaFileType::Replace => {
-            inspect_managed_saved_games_replace_file(planned, entry, current_bytes)
+            inspect_managed_saved_games_replace_file(planned, entry, current_bytes, override_dir)
         }
     }
 }
@@ -457,6 +473,7 @@ fn inspect_managed_saved_games_file(
 fn inspect_managed_saved_games_append_file(
     planned: &PlannedPatchFile,
     current_bytes: Option<Vec<u8>>,
+    override_dir: Option<&std::path::Path>,
 ) -> PatchFileDiagnostic {
     let Some(bytes) = current_bytes.as_deref() else {
         return diagnostic(
@@ -466,7 +483,7 @@ fn inspect_managed_saved_games_append_file(
         );
     };
 
-    match classify_append_content(planned, bytes) {
+    match classify_append_content(planned, bytes, override_dir) {
         Ok(AppendBlockStatus::MarkerDetected {
             blocks,
             all_valid,
@@ -567,6 +584,7 @@ fn inspect_managed_saved_games_replace_file(
     planned: &PlannedPatchFile,
     entry: &ManagedFileState,
     current_bytes: Option<Vec<u8>>,
+    _override_dir: Option<&std::path::Path>,
 ) -> PatchFileDiagnostic {
     let Some(bytes) = current_bytes.as_deref() else {
         return diagnostic(
@@ -619,9 +637,11 @@ fn read_managed_target_bytes(planned: &PlannedPatchFile) -> io::Result<Option<Ve
     }
 }
 
-fn expected_patched_content(planned: &PlannedPatchFile) -> Option<String> {
-    String::from_utf8(render_file_replace_content(planned.definition, &planned.source_root).ok()?)
-        .ok()
+fn expected_patched_content(
+    planned: &PlannedPatchFile,
+    override_dir: Option<&std::path::Path>,
+) -> Option<String> {
+    String::from_utf8(render_file_replace_content(planned.definition, override_dir).ok()?).ok()
 }
 
 fn managed_drift_detail(
@@ -897,7 +917,7 @@ mod tests {
                 saved_games: saved_games.to_path_buf(),
                 version: DcsVersion::OpenBeta,
             },
-            vaicom_source: vaicom_source.to_path_buf(),
+            vaicom_source: Some(vaicom_source.to_path_buf()),
             dry_run: false,
             verbose: false,
         }
@@ -941,7 +961,7 @@ mod tests {
         String::from_utf8(
             crate::patcher::lua_files::render_file_vanilla_content(
                 file,
-                &config.vaicom_files_path(),
+                config.vaicom_files_path().as_deref(),
             )
             .unwrap(),
         )
@@ -952,7 +972,7 @@ mod tests {
         String::from_utf8(
             crate::patcher::lua_files::render_file_replace_content(
                 file,
-                &config.vaicom_files_path(),
+                config.vaicom_files_path().as_deref(),
             )
             .unwrap(),
         )

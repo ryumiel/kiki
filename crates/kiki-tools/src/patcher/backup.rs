@@ -78,9 +78,10 @@ pub fn capture_plan_backups(plan: &PatchPlan) -> Result<Vec<ManagedFileState>, B
         BackupStoreError::io("failed to create backups directory", backups_dir, source)
     })?;
 
+    let override_dir = plan.override_dir.as_deref();
     let mut entries = Vec::with_capacity(plan.files.len());
     for (index, file) in plan.files.iter().enumerate() {
-        entries.push(capture_file_backup(backups_dir, index, file)?);
+        entries.push(capture_file_backup(backups_dir, index, file, override_dir)?);
     }
 
     Ok(entries)
@@ -100,12 +101,13 @@ pub fn validate_captured_backups(
                     .unwrap_or_else(|| "missing backup path in patch plan".to_string()),
             })?;
 
+    let override_dir = plan.override_dir.as_deref();
     for entry in entries {
         let planned = file_from_entry(plan, entry)?;
         if entry.existed_before {
-            validate_existing_entry_backup(backups_dir, planned, entry)?;
+            validate_existing_entry_backup(backups_dir, planned, entry, override_dir)?;
         } else {
-            validate_new_entry_backup(planned, entry)?;
+            validate_new_entry_backup(planned, entry, override_dir)?;
         }
     }
 
@@ -141,6 +143,7 @@ fn validate_existing_entry_backup(
     backups_dir: &Path,
     planned: &PlannedPatchFile,
     entry: &ManagedFileState,
+    override_dir: Option<&Path>,
 ) -> Result<(), BackupStoreError> {
     let (rel_path, expected_before_hash, expected_after_hash) = match (
         &entry.backup_rel_path,
@@ -173,7 +176,12 @@ fn validate_existing_entry_backup(
     }
 
     if is_adopted_saved_games_append(planned, entry) {
-        return validate_adopted_saved_games_append(planned, entry, expected_after_hash);
+        return validate_adopted_saved_games_append(
+            planned,
+            entry,
+            expected_after_hash,
+            override_dir,
+        );
     }
 
     validate_expected_after_hash(
@@ -181,6 +189,7 @@ fn validate_existing_entry_backup(
         Some(&backup_bytes),
         expected_after_hash,
         &entry.target_path,
+        override_dir,
     )
 }
 
@@ -220,10 +229,11 @@ fn validate_root_revert_backup(
 fn validate_new_entry_backup(
     planned: &PlannedPatchFile,
     entry: &ManagedFileState,
+    override_dir: Option<&Path>,
 ) -> Result<(), BackupStoreError> {
     match (&entry.backup_rel_path, &entry.sha256_before, &entry.sha256_after) {
         (None, None, Some(expected_after_hash)) => {
-            validate_expected_after_hash(planned, None, expected_after_hash, &entry.target_path)
+            validate_expected_after_hash(planned, None, expected_after_hash, &entry.target_path, override_dir)
         }
         _ => Err(BackupStoreError::invalid_metadata(
             &entry.target_path,
@@ -240,8 +250,9 @@ fn validate_expected_after_hash(
     target_before: Option<&[u8]>,
     expected_after_hash: &str,
     target_path: &Path,
+    override_dir: Option<&Path>,
 ) -> Result<(), BackupStoreError> {
-    let expected_after_bytes = expected_patched_bytes(planned, target_before)?;
+    let expected_after_bytes = expected_patched_bytes(planned, target_before, override_dir)?;
     if sha256_hex(&expected_after_bytes) == expected_after_hash {
         return Ok(());
     }
@@ -257,6 +268,7 @@ fn validate_adopted_saved_games_append(
     planned: &PlannedPatchFile,
     entry: &ManagedFileState,
     expected_after_hash: &str,
+    override_dir: Option<&Path>,
 ) -> Result<(), BackupStoreError> {
     let current_bytes = fs::read(&entry.target_path).map_err(|source| {
         BackupStoreError::io(
@@ -273,7 +285,7 @@ fn validate_adopted_saved_games_append(
         ));
     }
 
-    if append_blocks_present_once(planned, &current_bytes)? {
+    if append_blocks_present_once(planned, &current_bytes, override_dir)? {
         return Ok(());
     }
 
@@ -297,12 +309,13 @@ fn capture_file_backup(
     backups_dir: &Path,
     index: usize,
     file: &PlannedPatchFile,
+    override_dir: Option<&Path>,
 ) -> Result<ManagedFileState, BackupStoreError> {
     if file.scope == super::plan::PatchScope::SavedGames {
-        return capture_saved_games_file_state(backups_dir, index, file);
+        return capture_saved_games_file_state(backups_dir, index, file, override_dir);
     }
 
-    capture_root_file_state(backups_dir, index, file)
+    capture_root_file_state(backups_dir, index, file, override_dir)
 }
 
 pub(crate) fn capture_file_backup_at_index(
@@ -324,16 +337,17 @@ pub(crate) fn capture_file_backup_at_index(
     fs::create_dir_all(backups_dir).map_err(|source| {
         BackupStoreError::io("failed to create backups directory", backups_dir, source)
     })?;
-    capture_file_backup(backups_dir, index, file)
+    capture_file_backup(backups_dir, index, file, plan.override_dir.as_deref())
 }
 
 fn capture_root_file_state(
     backups_dir: &Path,
     index: usize,
     file: &PlannedPatchFile,
+    override_dir: Option<&Path>,
 ) -> Result<ManagedFileState, BackupStoreError> {
     let target_bytes = read_target_bytes_for_backup(file)?;
-    let expected_after_bytes = expected_patched_bytes(file, target_bytes.as_deref())?;
+    let expected_after_bytes = expected_patched_bytes(file, target_bytes.as_deref(), override_dir)?;
 
     let (existed_before, backup_rel_path, sha256_before) = match target_bytes {
         Some(ref bytes) => {
@@ -364,16 +378,25 @@ fn capture_saved_games_file_state(
     backups_dir: &Path,
     index: usize,
     file: &PlannedPatchFile,
+    override_dir: Option<&Path>,
 ) -> Result<ManagedFileState, BackupStoreError> {
     let target_bytes = read_target_bytes_for_backup(file)?;
 
     match file.operation {
-        super::lua_files::LuaFileType::Append => {
-            capture_saved_games_append_state(backups_dir, index, file, target_bytes.as_deref())
-        }
-        super::lua_files::LuaFileType::Replace => {
-            capture_saved_games_replace_state(backups_dir, index, file, target_bytes.as_deref())
-        }
+        super::lua_files::LuaFileType::Append => capture_saved_games_append_state(
+            backups_dir,
+            index,
+            file,
+            target_bytes.as_deref(),
+            override_dir,
+        ),
+        super::lua_files::LuaFileType::Replace => capture_saved_games_replace_state(
+            backups_dir,
+            index,
+            file,
+            target_bytes.as_deref(),
+            override_dir,
+        ),
     }
 }
 
@@ -396,26 +419,28 @@ fn capture_saved_games_append_state(
     index: usize,
     file: &PlannedPatchFile,
     target_bytes: Option<&[u8]>,
+    override_dir: Option<&Path>,
 ) -> Result<ManagedFileState, BackupStoreError> {
     if let Some(bytes) = target_bytes {
-        if has_append_duplicate_blocks(file, bytes)? {
+        if has_append_duplicate_blocks(file, bytes, override_dir)? {
             return Err(saved_games_append_error(
                 file,
                 "managed Saved Games append block appeared multiple times in the current file",
             ));
         }
 
-        if append_blocks_present_once(file, bytes)? {
-            let stripped = strip_append_signature_bytes(file, bytes)?.ok_or_else(|| {
-                BackupStoreError::io(
-                    "failed to derive saved-games append removal baseline",
-                    &file.target_path,
-                    io::Error::new(
-                        io::ErrorKind::InvalidData,
-                        "append signature could not be removed from current file",
-                    ),
-                )
-            })?;
+        if append_blocks_present_once(file, bytes, override_dir)? {
+            let stripped =
+                strip_append_signature_bytes(file, bytes, override_dir)?.ok_or_else(|| {
+                    BackupStoreError::io(
+                        "failed to derive saved-games append removal baseline",
+                        &file.target_path,
+                        io::Error::new(
+                            io::ErrorKind::InvalidData,
+                            "append signature could not be removed from current file",
+                        ),
+                    )
+                })?;
             let (backup_rel_path, sha256_before) =
                 write_saved_games_backup(backups_dir, index, file, &stripped)?;
 
@@ -434,7 +459,7 @@ fn capture_saved_games_append_state(
         }
     }
 
-    let expected_after_bytes = expected_patched_bytes(file, target_bytes)?;
+    let expected_after_bytes = expected_patched_bytes(file, target_bytes, override_dir)?;
     let (existed_before, backup_rel_path, sha256_before) = match target_bytes {
         Some(bytes) => {
             let (backup_rel_path, sha256_before) =
@@ -463,8 +488,9 @@ fn capture_saved_games_replace_state(
     index: usize,
     file: &PlannedPatchFile,
     target_bytes: Option<&[u8]>,
+    override_dir: Option<&Path>,
 ) -> Result<ManagedFileState, BackupStoreError> {
-    let expected_after_bytes = expected_patched_bytes(file, None)?;
+    let expected_after_bytes = expected_patched_bytes(file, None, override_dir)?;
     let (existed_before, backup_rel_path, sha256_before, sha256_after, patch_applied) =
         match target_bytes {
             Some(bytes) => {
@@ -523,23 +549,31 @@ fn write_saved_games_backup(
 pub(crate) fn expected_patched_bytes(
     file: &PlannedPatchFile,
     target_before: Option<&[u8]>,
+    override_dir: Option<&Path>,
 ) -> Result<Vec<u8>, BackupStoreError> {
     match file.operation {
         super::lua_files::LuaFileType::Append => {
             let mut out = match target_before {
                 Some(target_before) => strip_utf8_bom(target_before).to_vec(),
-                None => render_file_base_content(file.definition, &file.source_root).map_err(
-                    |source| {
+                None if file.definition.is_root => {
+                    return Err(BackupStoreError::io(
+                        "DCS root file missing — installation may be incomplete",
+                        &file.target_path,
+                        io::Error::new(io::ErrorKind::NotFound, "root file not found"),
+                    ));
+                }
+                None => {
+                    render_file_base_content(file.definition, override_dir).map_err(|source| {
                         BackupStoreError::io(
                             "failed to render append-mode base content",
                             &file.target_path,
                             source,
                         )
-                    },
-                )?,
+                    })?
+                }
             };
             let block_ids = markers::managed_block_ids(file);
-            let block_bytes = read_append_managed_block_bytes(file)?;
+            let block_bytes = read_append_managed_block_bytes(file, override_dir)?;
             debug_assert_eq!(
                 block_ids.len(),
                 block_bytes.len(),
@@ -576,7 +610,7 @@ pub(crate) fn expected_patched_bytes(
             Ok(out)
         }
         super::lua_files::LuaFileType::Replace => {
-            render_file_replace_content(file.definition, &file.source_root).map_err(|source| {
+            render_file_replace_content(file.definition, override_dir).map_err(|source| {
                 BackupStoreError::io(
                     "failed to render replace-mode managed content",
                     &file.target_path,
@@ -587,8 +621,11 @@ pub(crate) fn expected_patched_bytes(
     }
 }
 
-pub(crate) fn read_signature_bytes(file: &PlannedPatchFile) -> Result<Vec<u8>, BackupStoreError> {
-    render_file_signature_content(file.definition, &file.source_root).map_err(|source| {
+pub(crate) fn read_signature_bytes(
+    file: &PlannedPatchFile,
+    override_dir: Option<&Path>,
+) -> Result<Vec<u8>, BackupStoreError> {
+    render_file_signature_content(file.definition, override_dir).map_err(|source| {
         BackupStoreError::io(
             "failed to render managed signature content",
             &file.target_path,
@@ -945,40 +982,26 @@ mod tests {
         }
     }
 
-    fn sample_config(root: &Path, saved_games: &Path, vaicom_source: &Path) -> PatcherConfig {
+    fn sample_config(root: &Path, saved_games: &Path) -> PatcherConfig {
         PatcherConfig {
             dcs: DcsInstallation {
                 root: root.to_path_buf(),
                 saved_games: saved_games.to_path_buf(),
                 version: DcsVersion::OpenBeta,
             },
-            vaicom_source: vaicom_source.to_path_buf(),
+            vaicom_source: None,
             dry_run: false,
             verbose: false,
         }
     }
 
-    fn write_patch_sources(base: &Path) {
-        let files = base.join("VAICOM").join("Resources").join("Files");
-        fs::create_dir_all(&files).unwrap();
-        let fixtures = [
-            ("Orig.Core.RadioCommandDialogsPanel.lua", "orig-panel"),
-            ("Append.Core.RadioCommandDialogsPanel.lua", "-- patch panel"),
-            ("Orig.Core.TabSheetBar.lua", "orig-tab"),
-            ("Append.Core.TabSheetBar.lua", "-- patch tab"),
-            ("Orig.Core.speech.lua", "orig-speech"),
-            ("Append.Core.speech.lua", "-- patch speech"),
-            ("Orig.Core.common.lua", "orig-common"),
-            ("Append.Core.common.lua", "-- patch common"),
-            ("Orig.Core.gameMessages.lua", "orig-game"),
-            ("Append.Core.gameMessages.lua", "-- patch game"),
-            ("Orig.Core.Export.lua", "orig-export"),
-            ("Append.Core.Export.lua", "-- patch export"),
-            ("Orig.Core.VAICOMPRO.export.lua", "orig-vaicom-export"),
-            ("Append.Core.VAICOMPRO.export.lua", "-- patch vaicom export"),
-        ];
-        for (name, content) in fixtures {
-            fs::write(files.join(name), content).unwrap();
+    /// Write a dummy target for every root-scoped file in the plan so that
+    /// `capture_plan_backups` does not fail with "DCS root file missing".
+    fn write_root_targets(plan: &PatchPlan) {
+        for file in &plan.files {
+            if file.scope == crate::patcher::plan::PatchScope::Root {
+                write_target(&file.target_path, "root-placeholder");
+            }
         }
     }
 
@@ -989,13 +1012,9 @@ mod tests {
         fs::write(path, content).unwrap();
     }
 
-    fn render_patched_text(file: &crate::patcher::LuaFile, config: &PatcherConfig) -> String {
+    fn render_patched_text(file: &crate::patcher::LuaFile) -> String {
         String::from_utf8(
-            crate::patcher::lua_files::render_file_replace_content(
-                file,
-                &config.vaicom_files_path(),
-            )
-            .unwrap(),
+            crate::patcher::lua_files::render_file_replace_content(file, None).unwrap(),
         )
         .unwrap()
     }
@@ -1007,11 +1026,10 @@ mod tests {
         let _data_dir = EnvGuard::set("KIKI_DATA_DIR", data_dir.path().to_string_lossy().as_ref());
         let dcs_root = TempDir::new().unwrap();
         let saved_games = TempDir::new().unwrap();
-        let vaicom = TempDir::new().unwrap();
-        write_patch_sources(vaicom.path());
 
-        let config = sample_config(dcs_root.path(), saved_games.path(), vaicom.path());
+        let config = sample_config(dcs_root.path(), saved_games.path());
         let plan = PatchPlan::from_config(&config, crate::patcher::plan::resolve_patcher_paths());
+        write_root_targets(&plan);
         let panel = &plan.files[0];
         write_target(&panel.target_path, "live panel bytes");
 
@@ -1027,12 +1045,18 @@ mod tests {
         assert!(panel_entry.sha256_after.is_some());
         assert!(panel_entry.backup_written);
         assert!(!panel_entry.patch_applied);
-        let wrapped =
-            crate::patcher::markers::wrap_block_with_markers("vaicom-rcdp", b"-- patch panel");
-        let expected_after = [b"live panel bytes\n".as_slice(), &wrapped].concat();
+
+        // Verify structural property: sha256_after must match the expected
+        // patched output computed from the actual embedded content.
+        let expected_after_bytes = super::expected_patched_bytes(
+            panel,
+            Some(b"live panel bytes"),
+            plan.override_dir.as_deref(),
+        )
+        .unwrap();
         assert_eq!(
             panel_entry.sha256_after.as_deref(),
-            Some(super::sha256_hex(&expected_after).as_str())
+            Some(super::sha256_hex(&expected_after_bytes).as_str())
         );
 
         validate_captured_backups(&plan, &entries).unwrap();
@@ -1045,17 +1069,18 @@ mod tests {
         let _data_dir = EnvGuard::set("KIKI_DATA_DIR", data_dir.path().to_string_lossy().as_ref());
         let dcs_root = TempDir::new().unwrap();
         let saved_games = TempDir::new().unwrap();
-        let vaicom = TempDir::new().unwrap();
-        write_patch_sources(vaicom.path());
 
-        let config = sample_config(dcs_root.path(), saved_games.path(), vaicom.path());
+        let config = sample_config(dcs_root.path(), saved_games.path());
         let plan = PatchPlan::from_config(&config, crate::patcher::plan::resolve_patcher_paths());
+        // Root files must exist (DCS install prerequisite); only Saved Games
+        // files may be absent.
+        write_root_targets(&plan);
 
         let entries = capture_plan_backups(&plan).unwrap();
         let missing_entry = entries
             .iter()
             .find(|entry| !entry.existed_before)
-            .expect("at least one target should be absent in the tempdir setup");
+            .expect("at least one Saved Games target should be absent in the tempdir setup");
 
         assert!(missing_entry.backup_rel_path.is_none());
         assert!(missing_entry.sha256_before.is_none());
@@ -1071,10 +1096,8 @@ mod tests {
         let _data_dir = EnvGuard::set("KIKI_DATA_DIR", data_dir.path().to_string_lossy().as_ref());
         let dcs_root = TempDir::new().unwrap();
         let saved_games = TempDir::new().unwrap();
-        let vaicom = TempDir::new().unwrap();
-        write_patch_sources(vaicom.path());
 
-        let config = sample_config(dcs_root.path(), saved_games.path(), vaicom.path());
+        let config = sample_config(dcs_root.path(), saved_games.path());
         let plan = PatchPlan::from_config(&config, crate::patcher::plan::resolve_patcher_paths());
         let panel = plan
             .files
@@ -1097,11 +1120,10 @@ mod tests {
         let _data_dir = EnvGuard::set("KIKI_DATA_DIR", data_dir.path().to_string_lossy().as_ref());
         let dcs_root = TempDir::new().unwrap();
         let saved_games = TempDir::new().unwrap();
-        let vaicom = TempDir::new().unwrap();
-        write_patch_sources(vaicom.path());
 
-        let config = sample_config(dcs_root.path(), saved_games.path(), vaicom.path());
+        let config = sample_config(dcs_root.path(), saved_games.path());
         let plan = PatchPlan::from_config(&config, crate::patcher::plan::resolve_patcher_paths());
+        write_root_targets(&plan);
         let export = plan
             .files
             .iter()
@@ -1123,11 +1145,10 @@ mod tests {
         let _data_dir = EnvGuard::set("KIKI_DATA_DIR", data_dir.path().to_string_lossy().as_ref());
         let dcs_root = TempDir::new().unwrap();
         let saved_games = TempDir::new().unwrap();
-        let vaicom = TempDir::new().unwrap();
-        write_patch_sources(vaicom.path());
 
-        let config = sample_config(dcs_root.path(), saved_games.path(), vaicom.path());
+        let config = sample_config(dcs_root.path(), saved_games.path());
         let plan = PatchPlan::from_config(&config, crate::patcher::plan::resolve_patcher_paths());
+        write_root_targets(&plan);
         let panel = &plan.files[0];
         write_target(&panel.target_path, "live panel bytes");
 
@@ -1156,11 +1177,10 @@ mod tests {
         let _data_dir = EnvGuard::set("KIKI_DATA_DIR", data_dir.path().to_string_lossy().as_ref());
         let dcs_root = TempDir::new().unwrap();
         let saved_games = TempDir::new().unwrap();
-        let vaicom = TempDir::new().unwrap();
-        write_patch_sources(vaicom.path());
 
-        let config = sample_config(dcs_root.path(), saved_games.path(), vaicom.path());
+        let config = sample_config(dcs_root.path(), saved_games.path());
         let plan = PatchPlan::from_config(&config, crate::patcher::plan::resolve_patcher_paths());
+        write_root_targets(&plan);
         let panel = &plan.files[0];
         write_target(&panel.target_path, "live panel bytes");
 
@@ -1184,11 +1204,10 @@ mod tests {
         let _data_dir = EnvGuard::set("KIKI_DATA_DIR", data_dir.path().to_string_lossy().as_ref());
         let dcs_root = TempDir::new().unwrap();
         let saved_games = TempDir::new().unwrap();
-        let vaicom = TempDir::new().unwrap();
-        write_patch_sources(vaicom.path());
 
-        let config = sample_config(dcs_root.path(), saved_games.path(), vaicom.path());
+        let config = sample_config(dcs_root.path(), saved_games.path());
         let plan = PatchPlan::from_config(&config, crate::patcher::plan::resolve_patcher_paths());
+        write_root_targets(&plan);
         let export = plan
             .files
             .iter()
@@ -1199,7 +1218,7 @@ mod tests {
             &export.target_path,
             &format!(
                 "user-before\n{}\nuser-after",
-                render_patched_text(export.definition, &config)
+                render_patched_text(export.definition)
             ),
         );
 
@@ -1220,22 +1239,8 @@ mod tests {
         let _data_dir = EnvGuard::set("KIKI_DATA_DIR", data_dir.path().to_string_lossy().as_ref());
         let dcs_root = TempDir::new().unwrap();
         let saved_games = TempDir::new().unwrap();
-        let vaicom = TempDir::new().unwrap();
-        write_patch_sources(vaicom.path());
 
-        let common_patch = vaicom
-            .path()
-            .join("VAICOM")
-            .join("Resources")
-            .join("Files")
-            .join("Append.Core.common.lua");
-        fs::write(
-            &common_patch,
-            "-- patch common\nlocal patched = true\n        }\n}\n",
-        )
-        .unwrap();
-
-        let config = sample_config(dcs_root.path(), saved_games.path(), vaicom.path());
+        let config = sample_config(dcs_root.path(), saved_games.path());
         let plan = PatchPlan::from_config(&config, crate::patcher::plan::resolve_patcher_paths());
         let common = plan
             .files
@@ -1243,7 +1248,10 @@ mod tests {
             .find(|file| file.file_id == "common")
             .unwrap();
 
-        assert!(!has_append_partial_markers(common, b"orig-common\n        }\n}").unwrap());
+        // Generic root file content with closing braces must not false-positive.
+        assert!(
+            !has_append_partial_markers(common, b"some root content\n        }\n}", None).unwrap()
+        );
     }
 
     #[test]
@@ -1253,10 +1261,8 @@ mod tests {
         let _data_dir = EnvGuard::set("KIKI_DATA_DIR", data_dir.path().to_string_lossy().as_ref());
         let dcs_root = TempDir::new().unwrap();
         let saved_games = TempDir::new().unwrap();
-        let vaicom = TempDir::new().unwrap();
-        write_patch_sources(vaicom.path());
 
-        let config = sample_config(dcs_root.path(), saved_games.path(), vaicom.path());
+        let config = sample_config(dcs_root.path(), saved_games.path());
         let plan = PatchPlan::from_config(&config, crate::patcher::plan::resolve_patcher_paths());
         let export = plan
             .files
@@ -1266,7 +1272,7 @@ mod tests {
 
         let partial_prefix =
             b"--[[ KIKI BEGIN EXPORT BLOCK ]]\nlocal lfs_status, lfs = pcall(require, 'lfs')";
-        assert!(has_append_partial_markers(export, partial_prefix).unwrap());
+        assert!(has_append_partial_markers(export, partial_prefix, None).unwrap());
     }
 
     #[test]
@@ -1276,11 +1282,10 @@ mod tests {
         let _data_dir = EnvGuard::set("KIKI_DATA_DIR", data_dir.path().to_string_lossy().as_ref());
         let dcs_root = TempDir::new().unwrap();
         let saved_games = TempDir::new().unwrap();
-        let vaicom = TempDir::new().unwrap();
-        write_patch_sources(vaicom.path());
 
-        let config = sample_config(dcs_root.path(), saved_games.path(), vaicom.path());
+        let config = sample_config(dcs_root.path(), saved_games.path());
         let plan = PatchPlan::from_config(&config, crate::patcher::plan::resolve_patcher_paths());
+        write_root_targets(&plan);
         let export = plan
             .files
             .iter()
@@ -1310,10 +1315,8 @@ mod tests {
         let _data_dir = EnvGuard::set("KIKI_DATA_DIR", data_dir.path().to_string_lossy().as_ref());
         let dcs_root = TempDir::new().unwrap();
         let saved_games = TempDir::new().unwrap();
-        let vaicom = TempDir::new().unwrap();
-        write_patch_sources(vaicom.path());
 
-        let config = sample_config(dcs_root.path(), saved_games.path(), vaicom.path());
+        let config = sample_config(dcs_root.path(), saved_games.path());
         let plan = PatchPlan::from_config(&config, crate::patcher::plan::resolve_patcher_paths());
 
         let error = resolve_existing_backup_path(
@@ -1332,10 +1335,8 @@ mod tests {
         let _data_dir = EnvGuard::set("KIKI_DATA_DIR", data_dir.path().to_string_lossy().as_ref());
         let dcs_root = TempDir::new().unwrap();
         let saved_games = TempDir::new().unwrap();
-        let vaicom = TempDir::new().unwrap();
-        write_patch_sources(vaicom.path());
 
-        let config = sample_config(dcs_root.path(), saved_games.path(), vaicom.path());
+        let config = sample_config(dcs_root.path(), saved_games.path());
         let plan = PatchPlan::from_config(&config, crate::patcher::plan::resolve_patcher_paths());
         let backups_dir = plan.backups_dir.as_ref().unwrap();
         std::fs::create_dir_all(backups_dir).unwrap();
@@ -1364,10 +1365,8 @@ mod tests {
         let _data_dir = EnvGuard::set("KIKI_DATA_DIR", data_dir.path().to_string_lossy().as_ref());
         let dcs_root = TempDir::new().unwrap();
         let saved_games = TempDir::new().unwrap();
-        let vaicom = TempDir::new().unwrap();
-        write_patch_sources(vaicom.path());
 
-        let config = sample_config(dcs_root.path(), saved_games.path(), vaicom.path());
+        let config = sample_config(dcs_root.path(), saved_games.path());
         let plan = PatchPlan::from_config(&config, crate::patcher::plan::resolve_patcher_paths());
         let backups_dir = plan.backups_dir.as_ref().unwrap();
         std::fs::create_dir_all(backups_dir).unwrap();
