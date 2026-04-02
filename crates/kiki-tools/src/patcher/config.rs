@@ -65,6 +65,13 @@ impl PatcherConfig {
                 path: self.dcs.saved_games.clone(),
             });
         }
+        if let Some(ref vaicom_files) = self.vaicom_files_path() {
+            if !vaicom_files.exists() {
+                return Err(PatcherError::InvalidVaicomOverride {
+                    path: vaicom_files.clone(),
+                });
+            }
+        }
         Ok(())
     }
 }

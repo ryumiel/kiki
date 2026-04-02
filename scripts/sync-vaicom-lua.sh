@@ -11,7 +11,7 @@ SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 LOCAL_DIR="$REPO_ROOT/scripts/vaicom-lua"
 UPSTREAM_REV="$(cat "$LOCAL_DIR/UPSTREAM_REV" | tr -d '[:space:]')"
-UPSTREAM_URL="https://github.com/VAICOM/VAICOM-Community.git"
+UPSTREAM_URL="https://github.com/Penecruz/VAICOM-Community.git"
 
 FILES=(
   Append.Core.Export.lua

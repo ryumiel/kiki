@@ -1,10 +1,10 @@
 # VAICOM Lua Sources
 
-Lua patch files extracted from [VAICOM-Community](https://github.com/VAICOM/VAICOM-Community) and embedded at compile time into the kiki patcher binary.
+Lua patch files extracted from [VAICOM-Community](https://github.com/Penecruz/VAICOM-Community) and embedded at compile time into the kiki patcher binary.
 
 ## Provenance
 
-- **Upstream**: <https://github.com/VAICOM/VAICOM-Community>
+- **Upstream**: <https://github.com/Penecruz/VAICOM-Community>
 - **License**: MIT (see [EULA.txt](EULA.txt))
 - **Upstream revision**: recorded in [UPSTREAM_REV](UPSTREAM_REV)
 
