@@ -16,9 +16,17 @@ pub const SOURCE_VAICOM_STATE: &str = "vaicom_state";
 pub const SOURCE_VAICOM_EVENTS: &str = "vaicom_events";
 
 /// A source is considered stale if no data has arrived within this window.
-/// Used as the canonical staleness threshold by [`SourceStatus::realtime_stale`]
-/// and its callers.
+/// Used as the default staleness threshold by [`SourceStatus::realtime_stale`]
+/// when no per-source override is set.  Correct for high-frequency streaming
+/// sources like DCS-BIOS.
 pub const SOURCE_STALE_AFTER_SECS: u64 = 2;
+
+/// Extended staleness threshold for demand-driven sources (VAICOM).
+///
+/// VAICOM is polled every 2 s and replies with 11 chunks.  A 5 s window
+/// gives comfortable margin over one poll cycle plus network RTT, preventing
+/// the status pill from oscillating between polls.  See GitHub issue #63.
+pub const VAICOM_STALE_AFTER_SECS: u64 = 5;
 
 pub type SourceStatusMap = HashMap<String, SourceStatus>;
 
@@ -28,18 +36,27 @@ pub struct SourceStatus {
     pub stale: bool,
     pub epoch: u64,
     pub last_seen_at: Option<Instant>,
+    /// Per-source staleness override.  When `Some`, [`realtime_stale`] uses
+    /// this duration instead of the global [`SOURCE_STALE_AFTER_SECS`].
+    /// Demand-driven sources (VAICOM) set this to [`VAICOM_STALE_AFTER_SECS`].
+    pub stale_threshold: Option<Duration>,
 }
 
 impl SourceStatus {
     /// Compute staleness at read time from `last_seen_at`.
     ///
     /// Returns `true` if no data has ever arrived or the last update is
-    /// older than [`SOURCE_STALE_AFTER_SECS`].  This is the single source
-    /// of truth for real-time staleness — prefer it over the stored
-    /// `stale` field, which is only updated on data arrival.
+    /// older than the per-source threshold ([`stale_threshold`]), falling
+    /// back to [`SOURCE_STALE_AFTER_SECS`] when no override is set.
+    /// This is the single source of truth for real-time staleness —
+    /// prefer it over the stored `stale` field, which is only updated
+    /// on data arrival.
     pub fn realtime_stale(&self) -> bool {
+        let threshold = self
+            .stale_threshold
+            .unwrap_or_else(|| Duration::from_secs(SOURCE_STALE_AFTER_SECS));
         self.last_seen_at
-            .map(|at| at.elapsed() > Duration::from_secs(SOURCE_STALE_AFTER_SECS))
+            .map(|at| at.elapsed() > threshold)
             .unwrap_or(true)
     }
 }
@@ -51,6 +68,7 @@ impl Default for SourceStatus {
             stale: true,
             epoch: 0,
             last_seen_at: None,
+            stale_threshold: None,
         }
     }
 }
@@ -114,5 +132,55 @@ pub struct ToolValidationContext {
 impl ToolValidationContext {
     pub fn any_radio_tuned_to_khz(&self, freq_khz: u32) -> bool {
         self.radio_freqs_khz.contains(&freq_khz)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn realtime_stale_uses_per_source_threshold() {
+        let status = SourceStatus {
+            connected: true,
+            stale: false,
+            epoch: 1,
+            last_seen_at: Some(Instant::now() - Duration::from_secs(3)),
+            stale_threshold: Some(Duration::from_secs(VAICOM_STALE_AFTER_SECS)),
+        };
+        // 3 s elapsed < 5 s threshold => not stale
+        assert!(!status.realtime_stale());
+    }
+
+    #[test]
+    fn realtime_stale_falls_back_to_default() {
+        let status = SourceStatus {
+            connected: true,
+            stale: false,
+            epoch: 1,
+            last_seen_at: Some(Instant::now() - Duration::from_secs(3)),
+            stale_threshold: None,
+        };
+        // 3 s elapsed > 2 s default threshold => stale
+        assert!(status.realtime_stale());
+    }
+
+    #[test]
+    fn realtime_stale_per_source_threshold_exceeded() {
+        let status = SourceStatus {
+            connected: true,
+            stale: false,
+            epoch: 1,
+            last_seen_at: Some(Instant::now() - Duration::from_secs(6)),
+            stale_threshold: Some(Duration::from_secs(VAICOM_STALE_AFTER_SECS)),
+        };
+        // 6 s elapsed > 5 s threshold => stale
+        assert!(status.realtime_stale());
+    }
+
+    #[test]
+    fn realtime_stale_no_data_yet() {
+        let status = SourceStatus::default();
+        assert!(status.realtime_stale());
     }
 }
