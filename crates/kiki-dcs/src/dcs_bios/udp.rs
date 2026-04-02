@@ -11,7 +11,7 @@ use super::protocol::{MULTICAST_GROUP, UDP_PORT};
 /// Used to join multicast groups on every interface so that DCS-BIOS
 /// packets arrive regardless of which adapter the OS routing table
 /// prefers (e.g. when a VPN adapter has the lowest metric).
-pub fn local_ipv4_addresses() -> Vec<Ipv4Addr> {
+pub(crate) fn local_ipv4_addresses() -> Vec<Ipv4Addr> {
     match if_addrs::get_if_addrs() {
         Ok(ifaces) => ifaces
             .into_iter()
@@ -29,14 +29,16 @@ pub fn local_ipv4_addresses() -> Vec<Ipv4Addr> {
 
 /// Join a multicast group on every available IPv4 interface.
 ///
-/// Returns `true` if at least one join succeeded. Falls back to
-/// `UNSPECIFIED` when no per-interface join worked.
+/// Returns `Ok` if at least one join succeeded. Falls back to
+/// `UNSPECIFIED` when no per-interface join worked. Returns the last
+/// OS error when every attempt fails.
 pub fn join_multicast_on_all(
     socket: &UdpSocket,
     multicast_addr: Ipv4Addr,
-) -> bool {
+) -> io::Result<()> {
     let interfaces = local_ipv4_addresses();
     let mut joined = false;
+    let mut last_err = None;
     for iface in &interfaces {
         match socket.join_multicast_v4(&multicast_addr, iface) {
             Ok(()) => {
@@ -45,6 +47,7 @@ pub fn join_multicast_on_all(
             }
             Err(e) => {
                 log::debug!("Multicast join on {} failed: {}", iface, e);
+                last_err = Some(e);
             }
         }
     }
@@ -53,13 +56,18 @@ pub fn join_multicast_on_all(
             "No per-interface multicast join succeeded (tried {} interfaces), falling back to UNSPECIFIED",
             interfaces.len()
         );
-        if let Err(e) = socket.join_multicast_v4(&multicast_addr, &Ipv4Addr::UNSPECIFIED) {
-            log::warn!("Fallback multicast join also failed: {e}");
-        } else {
-            joined = true;
+        match socket.join_multicast_v4(&multicast_addr, &Ipv4Addr::UNSPECIFIED) {
+            Ok(()) => joined = true,
+            Err(e) => last_err = Some(e),
         }
     }
-    joined
+    if joined {
+        Ok(())
+    } else {
+        Err(last_err.unwrap_or_else(|| {
+            io::Error::new(io::ErrorKind::AddrNotAvailable, "no network interfaces found")
+        }))
+    }
 }
 
 /// Join a multicast group on every available IPv4 interface (async/tokio).
@@ -68,9 +76,10 @@ pub fn join_multicast_on_all(
 pub fn join_multicast_on_all_tokio(
     socket: &tokio::net::UdpSocket,
     multicast_addr: Ipv4Addr,
-) -> bool {
+) -> io::Result<()> {
     let interfaces = local_ipv4_addresses();
     let mut joined = false;
+    let mut last_err = None;
     for iface in &interfaces {
         match socket.join_multicast_v4(multicast_addr, *iface) {
             Ok(()) => {
@@ -79,6 +88,7 @@ pub fn join_multicast_on_all_tokio(
             }
             Err(e) => {
                 log::debug!("Multicast join on {} failed: {}", iface, e);
+                last_err = Some(e);
             }
         }
     }
@@ -87,13 +97,18 @@ pub fn join_multicast_on_all_tokio(
             "No per-interface multicast join succeeded (tried {} interfaces), falling back to UNSPECIFIED",
             interfaces.len()
         );
-        if let Err(e) = socket.join_multicast_v4(multicast_addr, Ipv4Addr::UNSPECIFIED) {
-            log::warn!("Fallback multicast join also failed: {e}");
-        } else {
-            joined = true;
+        match socket.join_multicast_v4(multicast_addr, Ipv4Addr::UNSPECIFIED) {
+            Ok(()) => joined = true,
+            Err(e) => last_err = Some(e),
         }
     }
-    joined
+    if joined {
+        Ok(())
+    } else {
+        Err(last_err.unwrap_or_else(|| {
+            io::Error::new(io::ErrorKind::AddrNotAvailable, "no network interfaces found")
+        }))
+    }
 }
 
 pub struct UdpListener {
@@ -115,7 +130,7 @@ impl UdpListener {
         let bind_addr = SocketAddrV4::new(Ipv4Addr::UNSPECIFIED, port);
         let socket = UdpSocket::bind(bind_addr)?;
 
-        join_multicast_on_all(&socket, multicast_addr);
+        join_multicast_on_all(&socket, multicast_addr)?;
         socket.set_read_timeout(Some(Duration::from_millis(100)))?;
 
         let (data_sender, data_receiver) = mpsc::channel();
