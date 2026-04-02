@@ -29,7 +29,8 @@ pub async fn run_udp_listener(
 
     let multicast_addr: std::net::Ipv4Addr = DCS_BIOS_MULTICAST.parse().unwrap();
     if let Err(e) = kiki_dcs::dcs_bios::join_multicast_on_all_tokio(&socket, multicast_addr) {
-        error!("Failed to join multicast on any interface: {e}. DCS-BIOS telemetry may not work.");
+        error!("Failed to join multicast on any interface: {e}. DCS-BIOS telemetry disabled.");
+        return;
     }
 
     info!(

@@ -32,10 +32,7 @@ pub(crate) fn local_ipv4_addresses() -> Vec<Ipv4Addr> {
 /// Returns `Ok` if at least one join succeeded. Falls back to
 /// `UNSPECIFIED` when no per-interface join worked. Returns the last
 /// OS error when every attempt fails.
-pub fn join_multicast_on_all(
-    socket: &UdpSocket,
-    multicast_addr: Ipv4Addr,
-) -> io::Result<()> {
+pub fn join_multicast_on_all(socket: &UdpSocket, multicast_addr: Ipv4Addr) -> io::Result<()> {
     let interfaces = local_ipv4_addresses();
     let mut joined = false;
     let mut last_err = None;
@@ -65,7 +62,10 @@ pub fn join_multicast_on_all(
         Ok(())
     } else {
         Err(last_err.unwrap_or_else(|| {
-            io::Error::new(io::ErrorKind::AddrNotAvailable, "no network interfaces found")
+            io::Error::new(
+                io::ErrorKind::AddrNotAvailable,
+                "no network interfaces found",
+            )
         }))
     }
 }
@@ -106,7 +106,10 @@ pub fn join_multicast_on_all_tokio(
         Ok(())
     } else {
         Err(last_err.unwrap_or_else(|| {
-            io::Error::new(io::ErrorKind::AddrNotAvailable, "no network interfaces found")
+            io::Error::new(
+                io::ErrorKind::AddrNotAvailable,
+                "no network interfaces found",
+            )
         }))
     }
 }
