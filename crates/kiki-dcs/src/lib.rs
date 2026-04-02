@@ -7,4 +7,5 @@ pub mod sim;
 pub mod transport;
 pub mod vaicom;
 
+pub use dcs_bios::resolve::resolve_dcs_bios_dir;
 pub use error::DcsError;

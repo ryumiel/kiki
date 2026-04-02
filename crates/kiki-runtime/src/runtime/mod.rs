@@ -117,6 +117,7 @@ pub struct CoreRuntimeConfig {
     pub vaicom_mode: bool,
     pub session_dir: Option<std::path::PathBuf>,
     pub data_dir: Option<std::path::PathBuf>,
+    pub dcs_bios_dir: Option<std::path::PathBuf>,
 }
 
 impl CoreRuntime {
@@ -125,12 +126,20 @@ impl CoreRuntime {
         vaicom_mode: bool,
         overlay_tx: broadcast::Sender<OverlayPayload>,
         session_dir: Option<std::path::PathBuf>,
+        dcs_bios_dir: Option<&std::path::Path>,
     ) -> Self {
-        let dcs_bios_dir = std::path::Path::new("third_party/dcs-bios/Scripts/DCS-BIOS/doc/json");
-        let ingest = IngestCoordinator::for_aircraft("F-14B", dcs_bios_dir).unwrap_or_else(|e| {
-            warn!("Failed to load DCS-BIOS controls: {e}, using empty controls");
+        let ingest = if let Some(dir) = dcs_bios_dir {
+            IngestCoordinator::for_aircraft("F-14B", dir).unwrap_or_else(|e| {
+                warn!(
+                    "Failed to load DCS-BIOS controls from {}: {e}, using empty controls",
+                    dir.display()
+                );
+                IngestCoordinator::new(std::collections::HashMap::new())
+            })
+        } else {
+            warn!("DCS-BIOS JSON directory not configured; BIOS controls will be empty");
             IngestCoordinator::new(std::collections::HashMap::new())
-        });
+        };
         let snapshot = ContextSnapshotV2::default();
 
         let overlay = Overlay::with_sender(overlay_tx);
@@ -424,6 +433,7 @@ impl CoreRuntime {
             config.vaicom_mode,
             overlay_tx.clone(),
             config.session_dir,
+            config.dcs_bios_dir.as_deref(),
         )));
         let world_model = Arc::new(RwLock::new(WorldModel::default()));
         let stream_broadcaster =
@@ -637,11 +647,13 @@ impl CoreRuntime {
 pub async fn run() -> Result<(), Box<dyn std::error::Error>> {
     info!("Starting Naval Aviation Core...");
     let (shutdown_tx, shutdown_rx) = broadcast::channel::<()>(1);
+    let dcs_bios_dir = kiki_dcs::resolve_dcs_bios_dir(None, true);
     let handles = CoreRuntime::start(
         CoreRuntimeConfig {
             vaicom_mode: true,
             session_dir: None,
             data_dir: None,
+            dcs_bios_dir,
         },
         shutdown_rx,
     )
@@ -736,7 +748,7 @@ mod tests {
     fn runtime_snapshot_accessor_is_v2() {
         let (command_tx, _command_rx) = mpsc::channel(1);
         let (overlay_tx, _overlay_rx) = broadcast::channel(1);
-        let runtime = CoreRuntime::new(command_tx, false, overlay_tx, None);
+        let runtime = CoreRuntime::new(command_tx, false, overlay_tx, None, None);
 
         let snapshot: &ContextSnapshotV2 = runtime.get_snapshot();
         assert_eq!(snapshot.derived.phase, FlightPhase::Startup);
@@ -758,8 +770,13 @@ mod tests {
 
         let (command_tx, _command_rx) = mpsc::channel(1);
         let (overlay_tx, _overlay_rx) = broadcast::channel(1);
-        let mut runtime =
-            CoreRuntime::new(command_tx, false, overlay_tx, Some(session_dir.clone()));
+        let mut runtime = CoreRuntime::new(
+            command_tx,
+            false,
+            overlay_tx,
+            Some(session_dir.clone()),
+            None,
+        );
 
         // Build a minimal ToolValidationContext from a default WorldModel
         let world_model = WorldModel::default();

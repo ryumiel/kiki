@@ -24,6 +24,7 @@ serde_yaml = { workspace = true, optional = true }
 serial_test = { workspace = true }
 serde_yaml = { workspace = true }
 jsonschema = { workspace = true }
+tempfile = "3"
 
 [features]
 default = ["scenario-yaml"]
