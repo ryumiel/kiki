@@ -31,14 +31,14 @@ if [[ $# -ge 1 ]]; then
   UPSTREAM_DIR="$1/VAICOM/Resources/Files"
   echo "Comparing against local clone: $1"
 else
-  TMPDIR="$(mktemp -d)"
-  trap 'rm -rf "$TMPDIR"' EXIT
+  SYNC_TMP="$(mktemp -d)"
+  trap 'rm -rf "$SYNC_TMP"' EXIT
   echo "Sparse-cloning upstream (blobless)..."
-  git clone --filter=blob:none --no-checkout --depth=1 "$UPSTREAM_URL" "$TMPDIR/repo" 2>/dev/null
-  cd "$TMPDIR/repo"
+  git clone --filter=blob:none --no-checkout --depth=1 "$UPSTREAM_URL" "$SYNC_TMP/repo" 2>/dev/null
+  cd "$SYNC_TMP/repo"
   git sparse-checkout set VAICOM/Resources/Files
   git checkout --quiet
-  UPSTREAM_DIR="$TMPDIR/repo/VAICOM/Resources/Files"
+  UPSTREAM_DIR="$SYNC_TMP/repo/VAICOM/Resources/Files"
   CURRENT_REV="$(git rev-parse HEAD)"
   echo "Upstream HEAD: $CURRENT_REV"
   echo "Local rev:     $UPSTREAM_REV"

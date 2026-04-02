@@ -926,23 +926,20 @@ mod tests {
     fn write_patch_sources(base: &Path) {
         let files = base.join("VAICOM").join("Resources").join("Files");
         fs::create_dir_all(&files).unwrap();
+        // Only files with a matching resource_name in LuaSource are read
+        // by the override mechanism. Orig.Core.* baselines (except
+        // gameMessages) are no longer referenced — DCS install is truth.
         let fixtures = [
-            ("Orig.Core.RadioCommandDialogsPanel.lua", "orig-panel"),
             (
                 "Append.Core.RadioCommandDialogsPanel.lua",
                 "-- patch panel\nbase.vaicom = {}",
             ),
-            ("Orig.Core.TabSheetBar.lua", "orig-tab"),
             ("Append.Core.TabSheetBar.lua", "-- patch tab"),
-            ("Orig.Core.speech.lua", "orig-speech"),
             ("Append.Core.speech.lua", "-- patch speech"),
-            ("Orig.Core.common.lua", "orig-common"),
             ("Append.Core.common.lua", "-- patch common"),
             ("Orig.Core.gameMessages.lua", "orig-game"),
             ("Append.Core.gameMessages.lua", "-- patch game"),
-            ("Orig.Core.Export.lua", "orig-export"),
             ("Append.Core.Export.lua", "-- patch export"),
-            ("Orig.Core.VAICOMPRO.export.lua", "orig-vaicom-export"),
             ("Append.Core.VAICOMPRO.export.lua", "-- patch vaicom export"),
         ];
         for (name, content) in fixtures {

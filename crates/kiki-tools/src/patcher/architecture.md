@@ -403,4 +403,3 @@ important references for patch composition:
 |------|---------|
 | `Append.Core.RadioCommandDialogsPanel.lua` | Main protocol handler, `sendupdateall()`, state management |
 | `Append.Core.VAICOMPRO.export.lua` | Export environment hooks |
-| `Orig.Core.RadioCommandDialogsPanel.lua` | Historical vendor baseline reference only, not the planned revert source |
