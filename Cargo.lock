@@ -3262,6 +3262,7 @@ dependencies = [
  "serde_yaml",
  "serial_test",
  "strsim",
+ "tempfile",
  "thiserror 2.0.18",
  "tokio",
  "tracing",

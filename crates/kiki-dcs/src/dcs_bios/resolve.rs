@@ -1,0 +1,149 @@
+//! Resolves the DCS-BIOS JSON control-definition directory at runtime.
+//!
+//! Resolution cascade:
+//! 1. Explicit `settings_saved_games_path` override (always honored).
+//! 2. `USERPROFILE`-based auto-detection (Windows only, when `auto_detect` is `true`).
+//! 3. `None` with a `warn!()` when no valid path is found.
+//!
+//! NOTE: The `USERPROFILE`-based probing (~15 lines) is intentionally parallel to
+//! `kiki_tools::patcher::detection::saved_games_base_from_env`. They serve different
+//! purposes: this function finds DCS-BIOS JSON definitions for telemetry ingestion,
+//! while the patcher function finds the full DCS installation for patching.
+
+use std::path::PathBuf;
+
+use log::warn;
+
+const DCS_BIOS_JSON_SUFFIX: &str = "Scripts/DCS-BIOS/doc/json";
+
+/// Known DCS Saved Games folder names, checked in order.
+const DCS_SAVED_GAMES_VARIANTS: &[&str] = &["DCS.openbeta", "DCS"];
+
+/// Resolve the DCS-BIOS JSON directory from user settings or environment.
+///
+/// # Arguments
+/// * `settings_saved_games_path` — explicit override from user config (`DcsSettings.saved_games_path`).
+///   When `Some` and the resulting directory exists, this always wins.
+/// * `auto_detect` — when `true` and no explicit path is given, probe `USERPROFILE`-based
+///   candidates. When `false`, skip probing entirely.
+///
+/// # Returns
+/// `Some(path)` to a directory containing DCS-BIOS JSON files, or `None` if unresolvable.
+pub fn resolve_dcs_bios_dir(
+    settings_saved_games_path: Option<&str>,
+    auto_detect: bool,
+) -> Option<PathBuf> {
+    // 1. Explicit settings override — always honored regardless of auto_detect.
+    if let Some(saved_games) = settings_saved_games_path {
+        let candidate = PathBuf::from(saved_games).join(DCS_BIOS_JSON_SUFFIX);
+        if candidate.is_dir() {
+            log::info!(
+                "DCS-BIOS JSON dir resolved from settings: {}",
+                candidate.display()
+            );
+            return Some(candidate);
+        }
+        warn!(
+            "DCS-BIOS JSON dir from settings does not exist: {}",
+            candidate.display()
+        );
+    }
+
+    // 2. Auto-detection gate.
+    if !auto_detect {
+        if settings_saved_games_path.is_none() {
+            warn!("DCS-BIOS auto-detection disabled and no explicit saved-games path configured");
+        }
+        return None;
+    }
+
+    // 3. USERPROFILE-based probing (Windows-only in practice).
+    if let Ok(user_profile) = std::env::var("USERPROFILE") {
+        let saved_games_root = PathBuf::from(&user_profile).join("Saved Games");
+        for variant in DCS_SAVED_GAMES_VARIANTS {
+            let candidate = saved_games_root.join(variant).join(DCS_BIOS_JSON_SUFFIX);
+            if candidate.is_dir() {
+                log::info!("DCS-BIOS JSON dir auto-detected: {}", candidate.display());
+                return Some(candidate);
+            }
+        }
+    }
+
+    warn!(
+        "Could not resolve DCS-BIOS JSON directory: \
+         no explicit path configured and auto-detection found no candidates"
+    );
+    None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+
+    /// Helper: create a temp dir tree that looks like a DCS Saved Games with BIOS JSON.
+    fn create_fake_bios_dir(base: &std::path::Path) -> PathBuf {
+        let json_dir = base.join(DCS_BIOS_JSON_SUFFIX);
+        fs::create_dir_all(&json_dir).unwrap();
+        json_dir
+    }
+
+    #[test]
+    fn explicit_path_wins_when_dir_exists() {
+        let tmp = tempfile::tempdir().unwrap();
+        let expected = create_fake_bios_dir(tmp.path());
+
+        let result = resolve_dcs_bios_dir(Some(tmp.path().to_str().unwrap()), true);
+        assert_eq!(result, Some(expected));
+    }
+
+    #[test]
+    fn explicit_path_wins_even_when_auto_detect_false() {
+        let tmp = tempfile::tempdir().unwrap();
+        let expected = create_fake_bios_dir(tmp.path());
+
+        let result = resolve_dcs_bios_dir(Some(tmp.path().to_str().unwrap()), false);
+        assert_eq!(result, Some(expected));
+    }
+
+    #[test]
+    fn returns_none_when_explicit_path_missing_and_auto_detect_false() {
+        let result = resolve_dcs_bios_dir(None, false);
+        assert!(result.is_none());
+    }
+
+    #[test]
+    fn returns_none_when_explicit_path_dir_does_not_exist() {
+        let result = resolve_dcs_bios_dir(Some("C:\\nonexistent\\path"), true);
+        // Falls through to auto-detect; on CI without USERPROFILE set to a DCS install,
+        // this will return None.
+        // The key assertion: it did NOT return Some("C:\\nonexistent\\path\\Scripts\\...").
+        if let Some(ref p) = result {
+            assert!(p.is_dir(), "should only return existing dirs");
+        }
+    }
+
+    /// Verify that auto-detect returns None when USERPROFILE points to a directory
+    /// with no DCS installation structure.
+    #[test]
+    #[serial_test::serial]
+    fn auto_detect_returns_none_when_no_dcs_installed() {
+        let tmp = tempfile::tempdir().unwrap();
+        let original = std::env::var("USERPROFILE").ok();
+
+        // Point USERPROFILE to a temp dir with no DCS structure
+        std::env::set_var("USERPROFILE", tmp.path());
+        let result = resolve_dcs_bios_dir(None, true);
+
+        // Restore original USERPROFILE
+        match original {
+            Some(val) => std::env::set_var("USERPROFILE", val),
+            None => std::env::remove_var("USERPROFILE"),
+        }
+
+        assert!(
+            result.is_none(),
+            "should return None when USERPROFILE has no DCS structure"
+        );
+    }
+}

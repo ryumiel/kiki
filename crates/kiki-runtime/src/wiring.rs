@@ -380,12 +380,21 @@ impl RuntimeWiring {
         data_dir: Option<PathBuf>,
     ) -> BootstrapStageOutputs {
         let (shutdown_tx, shutdown_rx) = broadcast::channel(1);
+        let dcs_bios_dir = {
+            let settings = crate::settings::get_settings().ok();
+            let (saved_games_path, auto_detect) = settings
+                .as_ref()
+                .map(|s| (s.dcs.saved_games_path.clone(), s.dcs.auto_detect))
+                .unwrap_or((None, true));
+            kiki_dcs::resolve_dcs_bios_dir(saved_games_path.as_deref(), auto_detect)
+        };
         let runtime_handles = rt.block_on(async {
             CoreRuntime::start_with_runtime(
                 CoreRuntimeConfig {
                     vaicom_mode: true,
                     session_dir,
                     data_dir,
+                    dcs_bios_dir,
                 },
                 shutdown_rx,
             )
@@ -1225,6 +1234,7 @@ mod tests {
                     vaicom_mode: true,
                     session_dir: None,
                     data_dir: None,
+                    dcs_bios_dir: None,
                 },
                 shutdown_rx,
             )

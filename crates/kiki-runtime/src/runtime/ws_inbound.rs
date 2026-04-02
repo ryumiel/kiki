@@ -284,7 +284,7 @@ mod tests {
         let (command_tx, _command_rx) = mpsc::channel(8);
         let (overlay_tx, _overlay_rx) = broadcast::channel(8);
         let runtime = Arc::new(RwLock::new(CoreRuntime::new(
-            command_tx, false, overlay_tx, None,
+            command_tx, false, overlay_tx, None, None,
         )));
         let world_model = Arc::new(RwLock::new(WorldModel::default()));
         (runtime, world_model)

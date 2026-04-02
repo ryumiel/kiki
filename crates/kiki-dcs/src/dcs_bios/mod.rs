@@ -11,6 +11,7 @@ pub mod generic_extract;
 pub mod json_loader;
 mod parser;
 pub mod replay;
+pub mod resolve;
 mod udp;
 
 pub use checkpoint::{run_checkpoint_test, CheckpointResult, FlightCheckpoint, CHECKPOINTS};
