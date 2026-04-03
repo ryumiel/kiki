@@ -19,7 +19,7 @@ index 0000000..41216d4
 @@ -0,0 +1,264 @@
 +# Desktop UI and API Surface Reorganization
 +
-+> **Status:** Exploratory
++> **Status:** Planned
 +> **Affected areas:** `desktop/`, `crates/kiki-desktop/`, `crates/kiki-api/`, `crates/kiki-runtime/`, `contracts/`
 +
 +## Goal
@@ -124,6 +124,13 @@ index 0000000..41216d4
 +| `flight-context-changed` | `{phase, phase_confidence, power_state, altitude_ft, ias_kts, aircraft_type}` | Coalesced ~2 Hz from derived state | `derived` + select `lua` fields of `world-model-changed` |
 +| `audio-health` | (unchanged) | ~2 Hz | Already exists |
 +
++The `flight-context-changed` payload carries engineering-truth values from the Lua Export
++API, not cockpit instrument indications from DCS-BIOS gauge denormalization. Fields like
++`altitude_ft` and `ias_kts` reflect simulation engine state. Instrument-indicated values
++(e.g., cockpit airspeed needle readings via `Indicated<T>`) are a separate data tier
++available through the gauge tooling described in
++[ADR-015](../adr/adr-015-gauge-denormalization-tuning.md), not through domain events.
++
 +Each new event carries only its domain. Existing `world-model-changed` continues alongside new
 +events during migration, then is deprecated once all consumers have moved.
 +
@@ -158,6 +165,13 @@ index 0000000..41216d4
 +
 +`sessionStore` and `uiStore` remain, with `sessionStore` updated to consume the unified
 +`voice-session` and `action-outcome` channels instead of four separate channels.
++
++The store split requires extracting the reconnection state machine (heartbeat watchdog,
++exponential backoff, revision gating, abort-controller-based retry) from the current
++monolithic `worldStore` into a dedicated `connectionStore` that gates all domain stores.
++An atomic hydration protocol must be defined so that reconnection hydrates all domain
++stores before setting the connected state. This design prerequisite should be resolved
++before the split implementation begins.
 +
 +### Command tier gating
 +
@@ -210,6 +224,12 @@ index 0000000..41216d4
 +- **Store split overhead.** Moving from one `worldStore` to two stores (`connectivityStore` +
 +  `flightStore`) adds subscription coordination. The benefit must outweigh the complexity for the
 +  component set we actually have.
++- **Plugin namespace evolution.** Domain event payloads are designed aware of the plugin
++  architecture's `plugins.dcs.*` namespace (see
++  [plugin-architecture-rfc.md § 11](../arch/plugin-architecture-rfc.md#11-unifiedstate-schema-evolution)).
++  Event payload field naming should use structures compatible with the future namespace
++  so that reconciliation at Plugin Phase 1 is a mapping exercise, not a redesign.
++  Implementation proceeds independently without plugin dependencies.
 +
 +## Dependencies
 +
@@ -227,6 +247,8 @@ index 0000000..41216d4
 +  overlay payload schema
 +- [vr-native-operator-experience.md](vr-native-operator-experience.md) — the first-run onboarding
 +  work overlaps with the Setup mode proposal here
++- [README.md](README.md) — delivery sequencing and wave ordering for this item relative
++  to other roadmap items
 +
 +## Exit Criteria
 +
