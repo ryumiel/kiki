@@ -242,10 +242,13 @@ control messages and continuous audio frames.
 | `audio_frame` | PluginHost --> Platform | PCM from remote mic | Continuous during PTT (~48 KB/s at 24kHz PCM16) |
 | `audio_playback` | Platform --> PluginHost | PCM for TTS/SFX | Sporadic |
 
-The control connection shares the transport pattern (JSON over WebSocket) with the
-existing [Core-Rio WebSocket protocol](../ipc/core-rio.md), but the message types are
-largely novel: `context_update` coalescing at 4 Hz, `hello` registration with intent
-catalogs, and `ptt_event` with plugin scoping have no Core-Rio equivalents. The audio
+The north-star control connection uses JSON over WebSocket, similar to the existing
+[Core-Rio WebSocket protocol](../ipc/core-rio.md). Phase 0.5 refines this to binary
+WebSocket frames with a `msg_type` prefix (see section 9.1.1); the generic protocol
+may adopt the same binary framing or evolve differently based on Phase 0.5 learnings.
+The message types are largely novel: `context_update` coalescing at 4 Hz, `hello`
+registration with intent catalogs, and `ptt_event` with plugin scoping have no
+Core-Rio equivalents. The audio
 connection follows the existing
 [Core-Rio dedicated audio connection](../ipc/core-rio.md#audio-streaming-dedicated-connection)
 pattern directly, using ADR-013 framing with the concrete audio port supplied by the
@@ -744,7 +747,7 @@ Phase 0.5, section 9.1.1 is the canonical source.** The mapping:
 [0x08] {"code": "EXEC_FAILED", "message": "VAICOM client not connected"}
 
 // platform → relay: Welcome (msg_type 0x81 + JSON payload)
-[0x81] {"protocol_version": 1, "auth_ok": true, "audio_ws_port": 7221}
+[0x81] {"protocol_version": 1, "auth_ok": true, "audio_ws_port": 7221}  // port is dynamic, not a fixed default
 
 // platform → relay: DcsCommand (msg_type 0x82 + JSON payload)
 [0x82] {"command_type": "comm_send", "intent": "COMMS.ATC_REQUEST_TAKEOFF", "payload": {...}}
@@ -836,10 +839,12 @@ hostname.
 #### 9.1.3 What Phase 0.5 adds to contracts
 
 Phase 0.5 introduces the `kiki-transport` crate with wire types. These are internal
-Rust types, not published JSON schemas. The wire format is JSON over WebSocket (text
-frames for control, binary frames for audio), self-documenting via the Rust enum
-definitions. Formal JSON Schema contracts in `contracts/` are deferred to Phase 1 when
-the protocol stabilizes and needs cross-language documentation for Rio integration.
+Rust types, not published JSON schemas. Both control and audio connections use binary
+WebSocket frames (control: 1-byte `msg_type` prefix + JSON or raw payload per
+section 9.1.1; audio: 6-byte header per ADR-013 framing). The wire format is
+self-documenting via the Rust enum definitions and the `msg_type` table. Formal JSON
+Schema contracts in `contracts/` are deferred to Phase 1 when the protocol stabilizes
+and needs cross-language documentation for Rio integration.
 
 **Phase 1 (plugin traits -- when a second use case arrives):** Define `AppPlugin`,
 `RenderPlugin`, `PluginRegistry` traits. Wrap DCS as the first `AppPlugin` using the
