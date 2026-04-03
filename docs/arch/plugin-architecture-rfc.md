@@ -682,15 +682,41 @@ Phase 0.5, section 9.1.1 is the canonical source.** The mapping:
 
 **Serialization and framing:**
 
-- **Control connection:** JSON over WebSocket text frames. JSON is chosen for
-  debuggability and consistency with the existing Core-Rio protocol. At 4 Hz
-  `DcsBiosFrame` messages (~4 KB each), JSON overhead is negligible relative to
-  the binary payload. Note: serde serializes `Vec<u8>` as a JSON array of integers
-  by default (e.g., `[1,2,3,4]`), not base64. For `DcsBiosFrame`, use
-  `#[serde(with = "base64")]` or send DCS-BIOS frames as binary WebSocket frames
-  with a 1-byte message type prefix to avoid JSON bloat. `DcsBiosFrame` is the
-  one exception to the "JSON text frames" rule on the control connection; all other
-  control messages remain JSON text frames.
+- **Control connection:** All messages use **binary WebSocket frames** with a
+  uniform 1-byte message type prefix followed by the payload:
+
+  ```
+  [ msg_type: u8 ] [ payload: remaining bytes ]
+  ```
+
+  For most message types the payload is JSON (UTF-8 encoded). For `DcsBiosFrame`
+  the payload is `8-byte seq (LE u64) + raw DCS-BIOS bytes` (no JSON, no base64).
+  This avoids the serde `Vec<u8>` serialization pitfall (default = JSON array of
+  integers) and eliminates the need for special-case framing: every message on the
+  control connection uses the same binary-prefix envelope.
+
+  | `msg_type` | Direction | Payload format |
+  |---|---|---|
+  | `0x01` | relay→platform | `Hello` — JSON |
+  | `0x02` | relay→platform | `DcsBiosFrame` — 8-byte seq LE u64 + raw bytes |
+  | `0x03` | relay→platform | `VaicomState` — JSON |
+  | `0x04` | relay→platform | `VaicomRadioEvent` — JSON |
+  | `0x05` | relay→platform | `MissionLifecycle` — JSON |
+  | `0x06` | relay→platform | `PttEvent` — JSON |
+  | `0x07` | relay→platform | `Health` — JSON |
+  | `0x08` | relay→platform | `Error` — JSON |
+  | `0x81` | platform→relay | `Welcome` — JSON |
+  | `0x82` | platform→relay | `DcsCommand` — JSON |
+  | `0x83` | platform→relay | `Deactivate` — empty payload |
+
+  Unknown `msg_type` values are logged and dropped (forward compatible per
+  section 10.6). The `0x01`–`0x7F` range is reserved for relay→platform; `0x80`–
+  `0xFF` for platform→relay.
+
+  **Debuggability:** JSON payloads remain human-readable when the binary frame is
+  decoded (e.g., `wscat --binary`, Wireshark WebSocket dissector). The 1-byte prefix
+  adds negligible overhead compared to JSON text frames with a `"type"` string field.
+
 - **Audio connection:** Reuses the existing Core-Rio binary audio framing: 6-byte
   header (`msg_type`, `sample_rate` LE u32, `flags`) followed by PCM16 payload. See
   `crates/kiki-dcs/src/transport/binary_audio.rs` for the canonical format. This
@@ -698,35 +724,34 @@ Phase 0.5, section 9.1.1 is the canonical source.** The mapping:
 
 **Wire format examples:**
 
-```json
-// relay → platform: Hello
-{"type": "Hello", "relay_version": 1, "protocol_version": 1, "auth_token": "kiki_abc123", "hostname": "GAMING-PC"}
-
-// relay → platform: DcsBiosFrame (sent as binary WebSocket frame, not JSON)
-// 1-byte type prefix (0x01) + 8-byte seq (LE u64) + raw DCS-BIOS bytes
-
-// relay → platform: VaicomState
-{"type": "VaicomState", "recipients": [...], "radios": [...], "player": {...}}
-
-// relay → platform: PttEvent
-{"type": "PttEvent", "pressed": true, "tx_slot": 1, "timestamp_ms": 1775260800000}
-
-// relay → platform: Health
-{"type": "Health", "sources": {"dcs_bios": {"connected": true}, "vaicom_state": {"connected": true}}}
-
-// relay → platform: Error
-{"type": "Error", "code": "EXEC_FAILED", "message": "VAICOM client not connected"}
-
-// platform → relay: Welcome
-{"type": "Welcome", "protocol_version": 1, "auth_ok": true, "audio_ws_port": 7221}
-
-// platform → relay: DcsCommand
-{"type": "DcsCommand", "command_type": "comm_send", "intent": "COMMS.ATC_REQUEST_TAKEOFF", "payload": {...}}
 ```
+// relay → platform: Hello (msg_type 0x01 + JSON payload)
+[0x01] {"relay_version": 1, "protocol_version": 1, "auth_token": "kiki_abc123", "hostname": "GAMING-PC"}
 
-All control messages use `{"type": "...", ...}` envelope with serde's externally
-tagged representation. Unknown `type` values are logged and dropped (forward
-compatible per section 10.6).
+// relay → platform: DcsBiosFrame (msg_type 0x02 + seq + raw bytes)
+[0x02] [seq: 8 bytes LE u64] [raw DCS-BIOS packet bytes...]
+
+// relay → platform: VaicomState (msg_type 0x03 + JSON payload)
+[0x03] {"recipients": [...], "radios": [...], "player": {...}}
+
+// relay → platform: PttEvent (msg_type 0x06 + JSON payload)
+[0x06] {"pressed": true, "tx_slot": 1, "timestamp_ms": 1775260800000}
+
+// relay → platform: Health (msg_type 0x07 + JSON payload)
+[0x07] {"sources": {"dcs_bios": {"connected": true}, "vaicom_state": {"connected": true}}}
+
+// relay → platform: Error (msg_type 0x08 + JSON payload)
+[0x08] {"code": "EXEC_FAILED", "message": "VAICOM client not connected"}
+
+// platform → relay: Welcome (msg_type 0x81 + JSON payload)
+[0x81] {"protocol_version": 1, "auth_ok": true, "audio_ws_port": 7221}
+
+// platform → relay: DcsCommand (msg_type 0x82 + JSON payload)
+[0x82] {"command_type": "comm_send", "intent": "COMMS.ATC_REQUEST_TAKEOFF", "payload": {...}}
+
+// platform → relay: Deactivate (msg_type 0x83 + empty)
+[0x83]
+```
 
 **Connection direction and lifecycle:**
 
@@ -787,11 +812,12 @@ compatible per section 10.6).
 | `PttEvent` | `mpsc::channel(8)` | Blocking `send`; PTT press/release must not be lost |
 | `DcsCommand` (outbound) | `mpsc::channel(16)` | Blocking `send`; commands are safety-sensitive and must not be dropped implicitly |
 
-**Malformed messages:** If a control frame contains invalid JSON, the platform logs
-at `warn` with structural/parse error details and drops the message. It **must not**
-log the raw frame payload directly — if a payload excerpt is needed for diagnostics,
-sensitive fields (at minimum `auth_token`) must be redacted before logging. The
-connection is **not** closed — a single malformed frame should not kill a session.
+**Malformed messages:** If a control frame has an unknown `msg_type`, or a JSON-typed
+message contains invalid JSON, the platform logs at `warn` with the `msg_type` byte
+and structural/parse error details and drops the message. It **must not** log the raw
+frame payload directly — if a payload excerpt is needed for diagnostics, sensitive
+fields (at minimum `auth_token`) must be redacted before logging. The connection is
+**not** closed — a single malformed frame should not kill a session.
 
 **Reconnection protocol:** On disconnect, the relay reconnects (exponential backoff:
 1s, 2s, 4s, max 30s) and re-sends `Hello` with full current state (latest
