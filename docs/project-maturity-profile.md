@@ -190,7 +190,7 @@
 | **NEW: DCS-BIOS multicast** | Joins multicast on all non-loopback IPv4 interfaces with UNSPECIFIED fallback | Automatic resilience to VPN/multi-adapter routing | 4/5 |
 | **NEW: DCS-BIOS JSON path** | Three-level resolution cascade: settings override → USERPROFILE auto-detect → warn | No silent failure; clear warn!() when path unresolvable | 4/5 |
 
-**Supervision model remains flat**: Fire-and-forget `tokio::spawn` (12 tasks in `runtime/mod.rs` lines 451–615) with no restart for any task. Proper `Drop` cleanup (Vosk worker joins thread, AudioCapture stops streams) and orphan prevention (Job Objects/process groups), but no health polling or auto-restart.
+**Supervision model remains flat**: Fire-and-forget `tokio::spawn` tasks in `runtime/mod.rs` with no restart for any task. Proper `Drop` cleanup (Vosk worker joins thread, AudioCapture stops streams) and orphan prevention (Job Objects/process groups), but no health polling or auto-restart.
 
 **Backpressure is consistently non-blocking**: All channels use `try_send` with drop policies. Audio drop counters (`dropped_spsc_samples`, `dropped_drain_chunks`, `dropped_drain_chunks_16k`) surfaced in `AudioHealthSnapshot` and `SessionMetrics`. Non-audio drop metrics are logged only, not machine-queryable.
 
@@ -451,7 +451,7 @@ radar-beta
 
 ### Immediate (hours — high impact, low effort)
 
-1. **Implement confidence-threshold gating for voice dispatch** — Vosk confidence is captured but discarded; 47 single-word commands can still trigger irreversible actions. *Design decision required:* determine threshold value (suggested: 0.6 default, configurable per-intent), decide if single-word phrases need a higher bar, define the fallback behavior when confidence is below threshold (reject silently, ask for repeat, or route to AI lane). *Carried forward from prior assessment — still unaddressed.*
+1. **Implement confidence-threshold gating for voice dispatch** — Vosk confidence is captured but discarded; 71 distinct single-word phrases across 47 intents can still trigger irreversible actions. *Design decision required:* determine threshold value (suggested: 0.6 default, configurable per-intent), decide if single-word phrases need a higher bar, define the fallback behavior when confidence is below threshold (reject silently, ask for repeat, or route to AI lane). *Carried forward from prior assessment — still unaddressed.*
 2. **Return HTTP 503 from `/health` when `ready: false`** — enables health-check-based orchestration instead of status-body parsing. *Carried forward.*
 3. **Enforce role rejection on main WebSocket** — `ws_inbound.rs:155` sets `rio_connected` flag for "rio" role but does not reject connections with other roles; audio WS properly enforces this. *Carried forward.*
 4. **Add speech and audio subsystems to `/health`** — health data exists in `/v1/state` but is not wired into the main readiness surface. *Carried forward.*
@@ -460,7 +460,7 @@ radar-beta
 ### Urgent (days)
 
 1. **Add retry/restart to VAICOM listeners** — single socket error on `recv_from()` kills VAICOM permanently for the entire session; implement exponential backoff + respawn. *Carried forward.*
-2. **Add task supervision for critical tokio::spawn tasks** — 12 tasks in `runtime/mod.rs` all use fire-and-forget spawn with no restart; a single panic silently kills monitoring. *Carried forward.*
+2. **Add task supervision for critical tokio::spawn tasks** — multiple tasks in `runtime/mod.rs` use fire-and-forget spawn with no restart; a single panic silently kills monitoring. *Carried forward.*
 3. **Document or fix VAICOM event listener 0.0.0.0 binding** — `events.rs:19` binds to all interfaces while state listener uses 127.0.0.1; this asymmetry needs an ADR justification or a fix. *Carried forward.*
 4. **Add passive degradation notifications for VR pilots** — rated HIGH severity in Usability; VR pilot won't see desktop status when services fail. *Carried forward.*
 5. **Make desktop Playwright failures merge-blocking** — current `continue-on-error: true` limits the value of the E2E job. *Carried forward.*
@@ -505,7 +505,7 @@ This assessment was subjected to a 3-agent adversarial review (fact-checker, str
 |-------|---------|-----------|--------|
 | Single-word brevity phrases | Prior: ~30, Initial draft: 47 intents | 71 distinct single-word phrases across 47 intents | Automated recount: 47 counts intents, 71 counts phrases (the risk metric) |
 | Total commits | Prior: 1,007 | 1,023 | `git log --oneline \| wc -l` |
-| kiki-dcs imports in kiki-api | Prior: 30 production | 0 production, 3 dev-only (test fixtures in `#[cfg(test)]` modules) | Grep verification at lines 745, 904, 506 |
+| kiki-dcs imports in kiki-api | Prior: 30 production | 0 production, 3 dev-only (test fixtures in `#[cfg(test)]` modules) | Grep verification across `server.rs`, `stream.rs`, `subscriptions.rs` |
 
 ### Rating Corrections (2 of 13 adjusted)
 
