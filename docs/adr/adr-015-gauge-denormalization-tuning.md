@@ -39,7 +39,7 @@ Implement gauge tuning infrastructure as CLI tooling built on a runtime-loadable
 ```
 gauge_lut.rs (current)                    gauge_lut.rs (proposed)
 ─────────────────────────                 ─────────────────────────
-const JSON: &str = include_str!(...);     // No include_str!
+const JSON: &str = include_str!(...);     // Runtime-loaded; include_str! kept as fallback
 static LUTS: LazyLock<HashMap<...>>;      static LUTS: OnceLock<ArcSwap<GaugeLutStore>>;
                                           
 fn denormalize(id, norm) -> f32           fn denormalize(id, norm) -> f32

@@ -23,8 +23,8 @@ treatment rather than a single PR.
 ### What exists today
 
 The desktop frontend has 11 views organized into three sidebar sections (Pre-Flight, In-Flight,
-Monitor & Debug), three Zustand stores (`worldStore`, `sessionStore`, `uiStore`), and 54 Tauri
-commands registered in the backend. The backend pushes state through 13 Tauri event channels plus a
+Monitor & Debug), four Zustand stores (`worldStore`, `sessionStore`, `uiStore`, `toastStore`),
+and 53 Tauri commands registered in the backend. The backend pushes state through 13 Tauri event channels plus a
 separate HTTP/SSE surface on port 7201 for external consumers.
 
 ### What the investigation found
@@ -67,12 +67,12 @@ callability, and transcript in one glance — instead they are spread across fiv
 
 | Surface | Count | Notes |
 |---------|-------|-------|
-| Tauri commands | 54 | ~12 are dev/test only |
+| Tauri commands | 53 | ~12 are dev/test only |
 | Tauri event channels | 13 | 1 monolithic state + 12 domain events |
 | HTTP endpoints | 9 | External consumers (Rio, tooling) |
 | Contract schemas | 27 | Well-structured, no changes needed |
 | Frontend views | 11 | + 4 settings/overlay panels |
-| Zustand stores | 3 | worldStore, sessionStore, uiStore |
+| Zustand stores | 4 | worldStore, sessionStore, uiStore, toastStore |
 
 ## Pilot-Visible Outcomes
 
@@ -108,8 +108,8 @@ Replace the monolithic `world-model-changed` with focused event channels:
 The `flight-context-changed` payload carries engineering-truth values from the Lua Export
 API, not cockpit instrument indications from DCS-BIOS gauge denormalization. Fields like
 `altitude_ft` and `ias_kts` reflect simulation engine state. Instrument-indicated values
-(e.g., cockpit airspeed needle readings via `Indicated<T>`) are a separate data tier
-available through the gauge tooling described in
+(e.g., cockpit airspeed needle readings from gauge LUT denormalization) are a separate data
+tier available through the gauge tooling described in
 [ADR-015](../adr/adr-015-gauge-denormalization-tuning.md), not through domain events.
 
 Each new event carries only its domain. Existing `world-model-changed` continues alongside new
@@ -144,7 +144,8 @@ Split `worldStore` into two stores that match the event separation:
 - `connectivityStore` — source health and process status (changes infrequently)
 - `flightStore` — comms, flight context, PTT, audio health (changes frequently during flight)
 
-`sessionStore` and `uiStore` remain, with `sessionStore` updated to consume the unified
+`sessionStore`, `uiStore`, and `toastStore` remain unchanged, with `sessionStore` updated
+to consume the unified
 `voice-session` and `action-outcome` channels instead of four separate channels.
 
 The store split requires extracting the reconnection state machine (heartbeat watchdog,

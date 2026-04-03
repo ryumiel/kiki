@@ -191,8 +191,8 @@ See [Delivery Sequencing](#delivery-sequencing) for the current wave ordering.
   event channels so each UI surface subscribes only to the data it needs.
 - **Roadmap doc:**
   [desktop-ui-and-api-surface-reorganization.md](desktop-ui-and-api-surface-reorganization.md)
-- **Current investigation:** complete — 54 Tauri commands, 13 event channels, 11 views,
-  and 3 stores inventoried with structural issues documented.
+- **Current investigation:** complete — 53 Tauri commands, 13 event channels, 11 views,
+  and 4 stores inventoried with structural issues documented.
 - **Primary references:** [../arch/ui-observability.md](../arch/ui-observability.md),
   [../../desktop/README.md](../../desktop/README.md), and
   [ADR-015](../adr/adr-015-gauge-denormalization-tuning.md) (gauge tooling).
@@ -210,8 +210,10 @@ See [Delivery Sequencing](#delivery-sequencing) for the current wave ordering.
   [../arch/plugin-architecture-rfc.md](../arch/plugin-architecture-rfc.md)
 - **Key prerequisite:** ~~api-worldmodel-coupling tech debt~~ **RESOLVED**
   (2026-03-31). Phase 0 gate is clear.
-- **Next step:** Phase 0.5 typed relay (`kiki-relay` + `kiki-transport`) for
-  macOS/Windows split. Full plugin traits deferred until second use case arrives.
+- **Next step:** Foundation work (Waves 0–1) is sequenced before Phase 0.5
+  typed relay (`kiki-relay` + `kiki-transport`) for macOS/Windows split. Full
+  plugin traits deferred until second use case arrives. See
+  [Delivery Sequencing](#delivery-sequencing).
 
 ## Delivery Sequencing
 
