@@ -224,15 +224,18 @@ defects: xAI Realtime reconnection, voice confidence gating, carrier-vs-ATC reci
 fix, and provider voice cleanup. These are prerequisites that de-risk everything after.
 
 **Wave 1 — Backend foundations (linearized: tech debt → gauge DX → event model).**
-First, resolve data pipeline tech debt (dual snapshot elimination, subscription catalog
-reconnection). Then, deliver gauge denormalization tuning infrastructure
-([ADR-015](../adr/adr-015-gauge-denormalization-tuning.md) — runtime-loadable LUTs and
-standalone CLI tooling). Finally, build the domain-scoped event model: contract schemas,
-backend event emission alongside the existing `world-model-changed`, unified voice-session
-envelope, hydration commands, and frontend store extraction with connectionStore. Domain
-event payloads are designed aware of the plugin architecture's `plugins.dcs.*` namespace
-([RFC § 11](../arch/plugin-architecture-rfc.md#11-unifiedstate-schema-evolution)) but
-implemented independently.
+Three sequential phases, each clearing the path for the next. First, resolve data pipeline
+tech debt (dual snapshot elimination, subscription catalog reconnection) so the event model
+builds on a single authoritative write path. Then, deliver gauge denormalization tuning
+infrastructure ([ADR-015](../adr/adr-015-gauge-denormalization-tuning.md) — runtime-loadable
+LUTs and standalone CLI tooling), which is self-contained in `kiki-dcs` and does not depend
+on the event model. Finally, build the domain-scoped event model: contract schemas, backend
+event emission alongside the existing `world-model-changed`, unified voice-session envelope,
+hydration commands, and frontend store restructuring (including extraction of the
+reconnection state machine into a dedicated connection store that gates all domain stores).
+Domain event payloads are designed aware of the plugin architecture's `plugins.dcs.*`
+namespace ([RFC § 11](../arch/plugin-architecture-rfc.md#11-unifiedstate-schema-evolution))
+but implemented independently.
 
 **Wave 2 — Cross-platform deployment.** Plugin Phase 0.5 typed relay (`kiki-transport` +
 `kiki-relay`) for macOS/Windows split. The relay transports raw source data at the ingest

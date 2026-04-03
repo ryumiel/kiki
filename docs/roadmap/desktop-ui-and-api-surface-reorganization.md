@@ -226,8 +226,8 @@ IntentTestingTab, DashboardView, and dev PTT controls from TranscriptView.
   frame schema
 - [../../contracts/overlay-payload.schema.json](../../contracts/overlay-payload.schema.json) —
   overlay payload schema
-- [vr-native-operator-experience.md](vr-native-operator-experience.md) — the first-run onboarding
-  work overlaps with the Setup mode proposal here
+- [vr-native-operator-experience.md](vr-native-operator-experience.md) — completed; first-run
+  onboarding scope absorbed by the Setup mode in this item
 - [README.md](README.md) — delivery sequencing and wave ordering for this item relative
   to other roadmap items
 
@@ -255,8 +255,8 @@ IntentTestingTab, DashboardView, and dev PTT controls from TranscriptView.
 - changing the VR overlay shared-memory pipeline or overlay payload schema
 - redesigning the contract schema layer — the current schemas are sound
 - adding new telemetry fields or expanding DCS data coverage
-- implementing the first-run onboarding wizard (tracked separately under the VR-native operator
-  experience roadmap item)
+- designing the full first-run onboarding wizard beyond what the Setup mode's integrated
+  readiness-and-settings screen provides
 - changing the WebSocket IPC between Core and Rio
 
 ## Phased Delivery

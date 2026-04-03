@@ -33,7 +33,7 @@ Durable results live in [../../desktop/README.md](../../desktop/README.md),
 [../arch/vr-system.md](../arch/vr-system.md), and
 [../ipc/vr-overlay-shmem.md](../ipc/vr-overlay-shmem.md).
 
-## Dependencies
+## Related Docs
 
 - [../../desktop/README.md](../../desktop/README.md)
 - [../arch/ui-observability.md](../arch/ui-observability.md)
