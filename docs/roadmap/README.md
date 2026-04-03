@@ -195,6 +195,8 @@ risk; fixing the substrate first reduces that risk for everything that follows.
   [../arch/plugin-architecture-rfc.md](../arch/plugin-architecture-rfc.md)
 - **Key prerequisite:** ~~api-worldmodel-coupling tech debt~~ **RESOLVED**
   (2026-03-31). Phase 0 gate is clear.
+- **Next step:** Phase 0.5 typed relay (`kiki-relay` + `kiki-transport`) for
+  macOS/Windows split. Full plugin traits deferred until second use case arrives.
 
 ## Future Direction
 

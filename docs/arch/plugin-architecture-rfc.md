@@ -634,7 +634,7 @@ You refactor *with* concrete examples rather than *without* them.
 ```rust
 /// Control connection messages (relay → platform)
 enum RelayToCore {
-    Hello { relay_version: u32, protocol_version: u32, hostname: String },
+    Hello { relay_version: u32, protocol_version: u32, auth_token: String, hostname: String },
     DcsBiosFrame { seq: u64, data: Vec<u8> },           // raw DCS-BIOS packet
     VaicomState(VaicomSnapshot),                          // coalesced VAICOM state
     VaicomRadioEvent(RadioEvent),                         // individual radio events
@@ -646,15 +646,17 @@ enum RelayToCore {
 
 /// Control connection messages (platform → relay)
 enum CoreToRelay {
-    Welcome { protocol_version: u32, auth_ok: bool },
+    Welcome { protocol_version: u32, auth_ok: bool, audio_ws_port: Option<u16> },
     DcsCommand(DcsCommand),                               // command execution
     Deactivate,                                           // graceful shutdown
 }
 
 /// Audio connection (binary, bidirectional)
-// relay → platform: raw PCM16 24kHz mono frames (VR mic capture)
-// platform → relay: raw PCM16 24kHz mono frames (TTS playback)
-// No envelope — audio connection carries only audio bytes, per ADR-013.
+// Reuses the existing Core-Rio binary audio framing (6-byte header:
+// 1 byte msg_type, 4 bytes sample_rate LE u32, 1 byte flags, then PCM16 payload).
+// See crates/kiki-dcs/src/transport/binary_audio.rs for the canonical format.
+// relay → platform: framed PCM16 24kHz mono audio (VR mic capture)
+// platform → relay: framed PCM16 24kHz mono audio (TTS playback)
 ```
 
 **Relationship to section 4.3 generic protocol:** Section 4.3 defines the north-star
@@ -663,7 +665,7 @@ Phase 0.5, section 9.1.1 is the canonical source.** The mapping:
 
 | Section 4.3 (generic, future) | Section 9.1.1 (Phase 0.5) | Notes |
 |------|------|-------|
-| `hello` | `Hello` | Same role |
+| `hello` | `Hello` | Same handshake role; Phase 0.5 carries only connection metadata — intent catalog and context schema are implicit (hardcoded DCS) |
 | `context_update` | `DcsBiosFrame`, `VaicomState`, `VaicomRadioEvent`, `MissionLifecycle` | DCS-specific; generalized in Phase 2 |
 | `execute_result` | (not needed) | Relay does not report execution results; commands are fire-and-forget via VAICOM |
 | `health` | `Health` | Same role |
@@ -680,26 +682,30 @@ Phase 0.5, section 9.1.1 is the canonical source.** The mapping:
 - **Control connection:** JSON over WebSocket text frames. JSON is chosen for
   debuggability and consistency with the existing Core-Rio protocol. At 4 Hz
   `DcsBiosFrame` messages (~4 KB each), JSON overhead is negligible relative to
-  the binary payload (which is base64-encoded within the JSON). If profiling shows
-  JSON overhead is significant, `DcsBiosFrame` can switch to binary WebSocket frames
-  with a 1-byte message type prefix while other messages remain JSON text frames.
-- **Audio connection:** Raw PCM16 bytes over WebSocket binary frames, no envelope.
-  This follows ADR-013's dedicated audio WebSocket pattern exactly.
+  the binary payload. Note: serde serializes `Vec<u8>` as a JSON array of integers
+  by default (e.g., `[1,2,3,4]`), not base64. For `DcsBiosFrame`, use
+  `#[serde(with = "base64")]` or send DCS-BIOS frames as binary WebSocket frames
+  with a 1-byte message type prefix to avoid JSON bloat. Other control messages
+  remain JSON text frames.
+- **Audio connection:** Reuses the existing Core-Rio binary audio framing: 6-byte
+  header (`msg_type`, `sample_rate` LE u32, `flags`) followed by PCM16 payload. See
+  `crates/kiki-dcs/src/transport/binary_audio.rs` for the canonical format. This
+  follows ADR-013's dedicated audio WebSocket pattern.
 
 **Wire format examples:**
 
 ```json
 // relay → platform: Hello
-{"type": "Hello", "relay_version": 1, "protocol_version": 1, "hostname": "GAMING-PC"}
+{"type": "Hello", "relay_version": 1, "protocol_version": 1, "auth_token": "kiki_abc123", "hostname": "GAMING-PC"}
 
-// relay → platform: DcsBiosFrame (binary payload base64-encoded)
-{"type": "DcsBiosFrame", "seq": 42, "data": "AQIDBA=="}
+// relay → platform: DcsBiosFrame (sent as binary WebSocket frame, not JSON)
+// 1-byte type prefix (0x01) + 8-byte seq (LE u64) + raw DCS-BIOS bytes
 
 // relay → platform: VaicomState
 {"type": "VaicomState", "recipients": [...], "radios": [...], "player": {...}}
 
 // relay → platform: PttEvent
-{"type": "PttEvent", "pressed": true, "tx_slot": 1, "timestamp_ms": 1712150400000}
+{"type": "PttEvent", "pressed": true, "tx_slot": 1, "timestamp_ms": 1775260800000}
 
 // relay → platform: Health
 {"type": "Health", "sources": {"dcs_bios": {"connected": true}, "vaicom_state": {"connected": true}}}
@@ -708,7 +714,7 @@ Phase 0.5, section 9.1.1 is the canonical source.** The mapping:
 {"type": "Error", "code": "EXEC_FAILED", "message": "VAICOM client not connected"}
 
 // platform → relay: Welcome
-{"type": "Welcome", "protocol_version": 1, "auth_ok": true, "audio_ws_port": 7211}
+{"type": "Welcome", "protocol_version": 1, "auth_ok": true, "audio_ws_port": 7221}
 
 // platform → relay: DcsCommand
 {"type": "DcsCommand", "command_type": "comm_send", "intent": "COMMS.ATC_REQUEST_TAKEOFF", "payload": {...}}
@@ -722,17 +728,21 @@ compatible per section 10.6).
 
 - The **relay connects to the platform** (relay is the WebSocket client, platform is
   the server). This matches the existing pattern where Rio connects to Core on port
-  7200. The platform listens on a configurable port (default 7210 is available).
-- **Connection URL:** `ws://{platform_host}:{port}/relay?token={auth_token}` for
-  the control connection. Audio connection:
+  7200. The platform listens on a dedicated relay control WebSocket port configured
+  via `relay_control_ws_port` (default `7220`, chosen to avoid Rio's existing
+  `:7210` default).
+- **Connection URL:** `ws://{platform_host}:{port}/relay` for the control
+  connection. Audio connection:
   `ws://{platform_host}:{audio_port}/relay/audio?token={auth_token}` where
   `audio_port` is provided in the `Welcome` message's `audio_ws_port` field.
-- At connect, the relay sends `Hello` with `protocol_version: 1`. The platform
-  validates the protocol version and auth token (from the `token` query parameter,
-  matching ADR-011), then responds with `Welcome`. If version mismatch: platform
-  closes with WebSocket close code 4001 and reason string. If auth fails: close code
-  4003. The relay does **not** retry auth failures (token is static; retrying would
-  loop forever). Protocol version mismatch is also non-retriable.
+- At connect, the relay sends `Hello` with `protocol_version: 1` and includes
+  `auth_token` in the `Hello` payload. The platform validates the protocol version
+  and auth token from the JSON handshake (matching ADR-011's pattern for WebSocket
+  control endpoints — query-param `?token=` is reserved for the audio connection
+  only), then responds with `Welcome`. If version mismatch: platform closes with
+  WebSocket close code 4001 and reason string. If auth fails: close code 4003. The
+  relay does **not** retry auth failures (token is static; retrying would loop
+  forever). Protocol version mismatch is also non-retriable.
 - The relay opens the audio connection after receiving `Welcome`, using the
   `audio_ws_port` from `Welcome`, following ADR-013's dynamic port discovery pattern.
 - **Duplicate connections:** If a relay sends `Hello` on a connection that already
@@ -756,19 +766,19 @@ compatible per section 10.6).
 |---------|-----------------|
 | Relay WebSocket disconnects | `RemoteDcsSource` marks all remote sources as disconnected. Stale threshold (existing `SOURCE_STALE_AFTER_SECS`) triggers health warnings. Reconnect loop with exponential backoff (1s, 2s, 4s, max 30s). |
 | Relay sends unknown message type | Log at `warn`, drop message. Forward-compatible per section 10.6. |
-| `DcsBiosFrame` arrives faster than processing | Bounded channel (`mpsc::channel(64)`) with drop-oldest semantics for `DcsBiosFrame`. VAICOM state updates coalesce (last-writer-wins). Matches existing `RuntimeWiring` backpressure patterns. |
+| `DcsBiosFrame` arrives faster than processing | Bounded channel (`mpsc::channel(64)`) with `try_send` (drop-newest on full). VAICOM state updates coalesce (last-writer-wins). Matches existing `RuntimeWiring` backpressure patterns. |
 | Audio frames arrive during no active session | Audio frames are dropped. The audio connection is always-on but the speech actor only consumes during PTT sessions. |
 
 **Backpressure per message type:**
 
 | Message type | Channel | Backpressure strategy |
 |---|---|---|
-| `DcsBiosFrame` | `mpsc::channel(64)` | Drop-oldest when full (stale telemetry is useless) |
-| `VaicomState` | `mpsc::channel(1)` | Last-writer-wins (state is a complete snapshot, not a delta; only the latest matters) |
-| `VaicomRadioEvent` | `mpsc::channel(32)` | Block sender briefly; events are discrete and should not be dropped |
-| `MissionLifecycle` | `mpsc::channel(8)` | Block sender; rare events that must not be lost |
-| `PttEvent` | `mpsc::channel(8)` | Block sender; PTT press/release must not be lost |
-| `DcsCommand` (outbound) | `mpsc::channel(16)` | Drop-oldest; stale commands are dangerous |
+| `DcsBiosFrame` | `mpsc::channel(64)` | `try_send`; drop newest on full (stale telemetry is useless — skipping the latest sample under burst is acceptable) |
+| `VaicomState` | `mpsc::channel(1)` | Last-writer-wins via `try_send` + overwrite (state is a complete snapshot, not a delta; only the latest matters) |
+| `VaicomRadioEvent` | `mpsc::channel(32)` | Blocking `send`; events are discrete and should not be dropped |
+| `MissionLifecycle` | `mpsc::channel(8)` | Blocking `send`; rare events that must not be lost |
+| `PttEvent` | `mpsc::channel(8)` | Blocking `send`; PTT press/release must not be lost |
+| `DcsCommand` (outbound) | `mpsc::channel(16)` | Blocking `send`; commands are safety-sensitive and must not be dropped implicitly |
 
 **Malformed messages:** If a control frame contains invalid JSON, the platform logs
 at `warn` with the raw frame (truncated to 256 bytes) and drops the message. The
@@ -1142,7 +1152,7 @@ at 4 Hz, music at 1 Hz). Only the changed plugin's data is sent per frame.
 
 `RecipientClass` is a closed 8-variant enum used across 34 files in 6 crates
 (`kiki-core`, `kiki-speech`, `kiki-runtime`, `kiki-api`, `kiki-desktop`,
-`kiki-tools`). It is the highest-leverage coupling point for plugin extraction. This
+`kiki-dcs`). It is the highest-leverage coupling point for plugin extraction. This
 section defines the migration path to an open, plugin-contributed identifier system.
 
 **Precedent:** Kubernetes (hardcoded resource types → CRD-extensible `GroupVersionResource`

@@ -29,11 +29,17 @@ Kiki is a working DCS World voice companion for the F-14 Tomcat. The domain logi
 `kiki-core` is conceptually generic in places (checklists, overlays, transcripts, rule
 engine) but practically DCS-bound in others (aircraft definitions, intent catalog with
 VAICOM execution metadata, closed `RecipientClass` enum, F-14-specific
-`ContextSnapshotV2`). The `kiki-api` crate's `WorldModel` directly imports `kiki-dcs`
-types. The `ToolBridge` uses hardcoded intent-prefix dispatching.
+`ContextSnapshotV2`). The `ToolBridge` uses hardcoded intent-prefix dispatching.
+
+The `kiki-api::WorldModel` coupling to `kiki-dcs` was **resolved on 2026-03-31** —
+`WorldModel` now accepts `kiki-core` abstract types (`LuaSnapshot`, `VaicomSnapshot`,
+`BiosMemorySource` trait) and `kiki-dcs` is dev-dependency only in `kiki-api`.
 
 No non-DCS integration exists today. No second aircraft has been added despite the
 multi-aircraft data architecture being declared complete.
+
+**Next step:** Phase 0.5 typed relay for macOS/Windows split deployment. See
+[RFC section 9](../arch/plugin-architecture-rfc.md#9-delivery-strategy).
 
 ## Pilot-Visible Outcomes
 
