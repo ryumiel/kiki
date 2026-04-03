@@ -738,7 +738,10 @@ compatible per section 10.6).
 - **Connection URL:** `ws://{platform_host}:{port}/relay` for the control
   connection. Audio connection:
   `ws://{platform_host}:{audio_port}/relay/audio?token={auth_token}` where
-  `audio_port` is provided in the `Welcome` message's `audio_ws_port` field.
+  `audio_port` is provided in the `Welcome` message's `audio_ws_port` field. Because
+  the audio URL carries credentials in the query string, implementations **must not**
+  log, trace, or surface that URL verbatim in errors; redact query params first
+  (e.g., with `kiki_core::ipc_token::redact_url_query`).
 - At connect, the relay sends `Hello` with `protocol_version: 1` and includes
   `auth_token` in the `Hello` payload. The platform validates the protocol version
   and auth token from the JSON handshake (matching ADR-011's pattern for WebSocket
