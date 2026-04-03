@@ -78,9 +78,9 @@ full architectural exploration. The major capabilities that must exist:
   `RecipientClass`. Multi-plugin grammar composition introduces collision and
   disambiguation challenges. The Vosk recognizer requires all phrases at session start;
   dynamic grammar changes require recognizer re-initialization.
-- **`kiki-api::WorldModel` coupling**: the `WorldModel` directly imports `kiki-dcs`
-  types (`F14Telemetry`, `VaicomState`, `RadioEvent`). This is already flagged as tech
-  debt (`api-worldmodel-coupling`). It must be resolved before or as part of this work.
+- ~~**`kiki-api::WorldModel` coupling**~~ **RESOLVED (2026-03-31)**: the `WorldModel`
+  now accepts `kiki_core` abstract types (`LuaSnapshot`, `VaicomSnapshot`,
+  `BiosMemorySource` trait). `kiki-dcs` is dev-dependency only in `kiki-api`.
 - **Complexity cost**: plugin indirection adds dynamic dispatch, serialization
   boundaries, and debugging difficulty. The current codebase benefits from typed,
   direct access patterns.

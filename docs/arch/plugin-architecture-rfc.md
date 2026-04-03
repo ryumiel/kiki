@@ -247,7 +247,8 @@ existing [Core-Rio WebSocket protocol](../ipc/core-rio.md), but the message type
 largely novel: `context_update` coalescing at 4 Hz, `hello` registration with intent
 catalogs, and `ptt_event` with plugin scoping have no Core-Rio equivalents. The audio
 connection follows the existing [dedicated audio WebSocket](../ipc/desktop-rio-audio.md)
-pattern (port 7202) directly. The Phase 0.5 typed relay (section 9.1.1) defines the
+pattern directly, with the concrete audio port supplied by the platform handshake
+rather than fixed. The Phase 0.5 typed relay (section 9.1.1) defines the
 concrete DCS-specific wire types; generalization to plugin-generic schemas is deferred
 to Phase 2.
 
@@ -477,7 +478,7 @@ The following coupling surfaces must be addressed, roughly in order of difficult
 
 1. ~~**`kiki-api::WorldModel`** directly imports `kiki-dcs` types.~~ **RESOLVED
    (2026-03-31).** The production dependency was eliminated through three refactors:
-   `update_from_lua_telemetry()` now accepts `kiki_core::context_v2::LuaSnapshot`,
+   `update_from_lua()` now accepts `kiki_core::context_v2::LuaSnapshot`,
    `update_from_vaicom()` accepts `kiki_core::comms::VaicomSnapshot`, and DCS-BIOS
    parsing uses the `kiki_core::comms::BiosMemorySource` trait. `kiki-dcs` remains only
    in `[dev-dependencies]` for test fixtures.
@@ -900,7 +901,8 @@ consume data from the bus, never call each other's methods.
 **Concrete design -- 4 elements:**
 
 1. **Presence metadata** in `UnifiedState`: each plugin section carries
-   `connected_since: Option<Instant>` and `last_update: Option<Instant>` --
+   `connected_since: Option<String>` and `last_update: Option<String>` as RFC 3339
+   UTC timestamps --
    distinguishes "not connected" from "connected but quiet."
 2. **`ContextAvailable { plugin_id, sections }` event** on the existing broadcast bus
    -- reactive trigger for one-time initialization (e.g., TacView reading DCS theatre
