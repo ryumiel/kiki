@@ -246,11 +246,12 @@ The control connection shares the transport pattern (JSON over WebSocket) with t
 existing [Core-Rio WebSocket protocol](../ipc/core-rio.md), but the message types are
 largely novel: `context_update` coalescing at 4 Hz, `hello` registration with intent
 catalogs, and `ptt_event` with plugin scoping have no Core-Rio equivalents. The audio
-connection follows the existing [dedicated audio WebSocket](../ipc/desktop-rio-audio.md)
-pattern directly, with the concrete audio port supplied by the platform handshake
-rather than fixed. The Phase 0.5 typed relay (section 9.1.1) defines the
-concrete DCS-specific wire types; generalization to plugin-generic schemas is deferred
-to Phase 2.
+connection follows the existing
+[Core-Rio dedicated audio connection](../ipc/core-rio.md#audio-streaming-dedicated-connection)
+pattern directly, using ADR-013 framing with the concrete audio port supplied by the
+platform handshake rather than fixed. The Phase 0.5 typed relay (section 9.1.1)
+defines the concrete DCS-specific wire types; generalization to plugin-generic schemas
+is deferred to Phase 2.
 
 **Reconnection:** On disconnect, the plugin host reconnects and re-sends `hello` with
 full state (complete intent catalog + full context snapshot). The platform treats this
@@ -607,7 +608,8 @@ removed direct `kiki-dcs` imports. `kiki-dcs` is now dev-dependency only.
 **Phase 0.5 (typed relay -- next):** Ship the macOS/Windows split without the full
 plugin system. This is the primary concrete driver and can be delivered independently.
 
-1. Define a `KikiWireMessage` enum in a new `kiki-transport` crate.
+1. Define `RelayToCore` and `CoreToRelay` wire types in a new `kiki-transport`
+   crate (see section 9.1.1 for the concrete design).
 2. Build `kiki-relay` -- a Windows binary that reuses `kiki-dcs` (DCS-BIOS ingest,
    VAICOM listeners) and `kiki-runtime` audio capture as library dependencies. The
    relay is glue code (~800-1200 lines of new code) that wires existing ingest and
@@ -616,13 +618,14 @@ plugin system. This is the primary concrete driver and can be delivered independ
 3. Add `RemoteDcsSource` in `kiki-runtime` that connects to the relay's WebSocket and
    feeds received messages into the same typed channels that local `udp_task`,
    `vaicom_task`, and `lua_task` currently produce. The integration point is the
-   existing channel types: `mpsc::Sender<VaicomState>`,
-   `mpsc::Sender<VaicomRadioEvent>`, `mpsc::Sender<MissionLifecycleEvent>`, and
+   existing channel types: `mpsc::Sender<kiki_dcs::vaicom::VaicomState>`,
+   `mpsc::Sender<kiki_dcs::vaicom::protocol::RadioEvent>`,
+   `mpsc::Sender<MissionLifecycleEvent>`, and
    the `WorldModel::update_from_*` methods that accept `kiki-core` abstract types.
    The runtime selects local or remote source at startup based on configuration.
 4. No plugin traits, no PluginRegistry, no RemoteAppPlugin proxies.
 
-**Rationale:** the `KikiWireMessage` enum becomes one concrete wire protocol to
+**Rationale:** the `RelayToCore`/`CoreToRelay` enums become one concrete wire protocol to
 generalize from when a second plugin arrives. The relay binary becomes the
 `PluginHost`. The `RemoteDcsSource` becomes one `RemotePluginSource` implementation.
 You refactor *with* concrete examples rather than *without* them.
@@ -781,7 +784,9 @@ compatible per section 10.6).
 | `DcsCommand` (outbound) | `mpsc::channel(16)` | Blocking `send`; commands are safety-sensitive and must not be dropped implicitly |
 
 **Malformed messages:** If a control frame contains invalid JSON, the platform logs
-at `warn` with the raw frame (truncated to 256 bytes) and drops the message. The
+at `warn` with structural/parse error details and drops the message. It **must not**
+log the raw frame payload directly — if a payload excerpt is needed for diagnostics,
+sensitive fields (at minimum `auth_token`) must be redacted before logging. The
 connection is **not** closed — a single malformed frame should not kill a session.
 
 **Reconnection protocol:** On disconnect, the relay reconnects (exponential backoff:
