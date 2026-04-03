@@ -1,10 +1,10 @@
 # Kiki Project Maturity Profile
 
-> **Status:** Sixth assessment
-> **Date:** 2026-03-27
-> **Commit:** `494f8c6` (feat(core): add Indicated<T> newtype for cockpit instrument provenance (#54))
-> **Prior baseline:** `d928a0a` (2026-03-23) — [diff: 11 commits](#commits-since-baseline)
-> **Method:** Full zero-base refresh of all 13 perspectives using parallel analysis agents against the current repository state, grounded in source code, documentation, workflows, configuration, and git-history evidence. This pass incorporated the dedicated audio WebSocket (#48), transactional dcs-patcher (#49), VR SHM v4 consumer rollout (#50), F-14 instrument panel extraction with gauge LUTs (#51), LFS migration (#52), doc validation (#53), and Indicated<T> newtype (#54). Ratings use simple unweighted average for the composite. See [Rating Scale](#rating-scale) for anchor definitions and the Confidence column for evidence basis.
+> **Status:** Seventh assessment
+> **Date:** 2026-04-03
+> **Commit:** `be1bc49` (fix(runtime): add per-source stale threshold to stop VAICOM status oscillation (#65))
+> **Prior baseline:** `494f8c6` (2026-03-27) — [diff: 16 commits](#commits-since-baseline)
+> **Method:** Full zero-base refresh of all 13 perspectives using parallel analysis agents against the current repository state, grounded in source code, documentation, workflows, configuration, and git-history evidence. This pass incorporated the API-WorldModel decoupling (3 refactor commits), generic DCS-BIOS loader (#56), marker-based patcher append management (#57), VAICOM Lua internalization (#64), DCS hook chaining and multicast fixes (#60), DCS-BIOS path resolution (#59), and per-source stale thresholds (#65). Ratings use simple unweighted average for the composite. See [Rating Scale](#rating-scale) for anchor definitions and the Confidence column for evidence basis.
 > **Scope:** Full repository — 10 Rust crates, Tauri desktop app, Rio (rio/), VR overlay, contracts, CI, docs
 > **Caveat:** Quantitative claims (line counts, test counts) reflect the codebase at the commit above and decay with each subsequent commit. Re-run to refresh.
 
@@ -14,74 +14,85 @@
 
 | Tier | Perspective | Rating | Δ | Confidence | Verdict |
 |------|------------|--------|---|------------|---------|
-| **1. Design Quality** | Architecture | 4.1 / 5 | +0.1 | HIGH | Dedicated audio WS, transactional patcher, SHM v4, instrument panel extraction, and Indicated<T> are real advances; API-WorldModel coupling (30 imports, "highest-risk tech debt") and F14Telemetry hard-lock constrain the score |
-| | Expandability | 3.2 / 5 | +0.2 | HIGH | Instrument panel tagged enum and gauge LUTs move toward multi-aircraft; xAI tool catalog and system prompt coupling resolved; F14Telemetry and IngestCoordinator still locked |
-| **2. Verification & Delivery** | Testability | 4.2 / 5 | — | HIGH | ~1,807 Rust tests, ~1,365 TS assertions (unit + E2E), strong cross-language fixtures; offset by ~50 `unwrap()` calls in runtime paths, advisory-only E2E, zero kiki-headless tests |
-| | CI/CD & Release | 2.8 / 5 | — | HIGH | Validation CI is strong (6 merge-blocking jobs, contract drift, dependency auditing); LFS migration improves hygiene; but release automation is completely absent — zero CD |
-| **3. Runtime Operations** | Resilience | 3.5 / 5 | -0.2 | MEDIUM | Dedicated audio WS eliminates head-of-line blocking; transactional patcher has atomic persistence; but flat supervision model is systemic — VAICOM permanent-death, no task restart, no audio hot-unplug recovery (critic-corrected: prior 3.7 was generous) |
-| | Observability | 3.9 / 5 | -0.1 | HIGH | AudioHealthSnapshot in unified state, SSE ring-buffer replay, CLI diagnostics; /health still omits speech and audio; no structured tracing (log crate only), no OTEL/Prometheus; 42 ad-hoc console.error/warn in desktop |
-| **4. Real-time & Performance** | Performance & Latency | 3.4 / 5 | — | MEDIUM | Lock-free mixer callback intact; dedicated audio WS reduces tool-execution latency; VR full_render() still untimed |
-| | Real-time Budget Compliance | 3.0 / 5 | — | MEDIUM | Speech finalization budget enforced; 4 of 5 paths still uninstrumented |
-| **5. Security** | Security | 4.0 / 5 | +0.1 | HIGH | Transactional patcher eliminates kiki-elevated-helper, adds symlink rejection and privilege minimization; audio WS role enforcement ("rio_audio"); main WS does not reject non-rio roles; VAICOM event listener binds 0.0.0.0 (undocumented) |
-| **6. Domain & Safety** | Voice Accuracy & Safety | 2.6 / 5 | -0.4 | MEDIUM | 247-intent grammar reachable; Indicated<T> improves data correctness; **confidence score captured but NEVER gated — safety-critical sub-rating 1/5 demands higher weight than grammar coverage; single-word commands trigger irreversible actions with no undo** |
-| **7. Governance** | Traceability | 4.7 / 5 | +0.1 | HIGH | 10 ADRs (+2: ADR-013, ADR-014), 4 tech debt items retired, roadmap/debt validated against codebase (#53) |
-| | Roles & Responsibilities | 4.2 / 5 | — | HIGH | Process guidance strong; 9 of 10 crates documented; kiki-dcs and contracts/README.md still missing |
-| **8. Experience** | Usability | 4.0 / 5 | -0.1 | HIGH | Transactional patcher with rich diagnostics (7 file states), VR overlay, error boundaries; offset by broken getting-started clone URL, three-terminal dev startup, and no passive degradation notifications for VR pilots |
+| **1. Design Quality** | Architecture | 4.4 / 5 | **+0.3** | HIGH | API-WorldModel coupling fully resolved (0 production kiki-dcs imports); F14Telemetry eliminated; BiosMemorySource trait injection; dependency DAG cleaner than ever |
+| | Expandability | 3.8 / 5 | **+0.6** | HIGH | Both prior active constraints resolved: generic DCS-BIOS loader replaces F14Telemetry, IngestCoordinator parameterized by aircraft_id; all major extension points data-driven; constrained by hardcoded "F-14B" in CoreRuntime and untested beyond F-14B |
+| **2. Verification & Delivery** | Testability | 4.2 / 5 | — | HIGH | 1,819 Rust tests, 1,121 TS unit assertions + 125 E2E; 50 new patcher/loader tests offset TS fixture removal; headless still zero, E2E still advisory |
+| | CI/CD & Release | 2.8 / 5 | — | HIGH | Validation CI unchanged (6 merge-blocking jobs); release automation still completely absent — zero CD |
+| **3. Runtime Operations** | Resilience | 3.6 / 5 | +0.1 | MEDIUM | Hook chaining, multicast-on-all-interfaces, and JSON path cascade fix 3 real failure modes; per-source stale thresholds stop VAICOM oscillation; flat supervision and VAICOM permanent-death still systemic |
+| | Observability | 3.9 / 5 | — | HIGH | No change; log crate only, /health still omits speech/audio, 42 ad-hoc console.error/warn in desktop |
+| **4. Real-time & Performance** | Performance & Latency | 3.4 / 5 | — | MEDIUM | Lock-free audio pipeline intact; generic DCS-BIOS loader is runtime-loaded JSON but same asymptotic extraction cost; VR full_render() still untimed |
+| | Real-time Budget Compliance | 3.0 / 5 | — | MEDIUM | 1 of 5 paths instrumented (speech finalization); 4 remain uninstrumented |
+| **5. Security** | Security | 4.1 / 5 | +0.1 | HIGH | Marker-based SHA-256 integrity verification; VAICOM Lua internalization shifts supply-chain risk model (update-time → shipping-time); main WS role enforcement and VAICOM 0.0.0.0 binding still open |
+| **6. Domain & Safety** | Voice Accuracy & Safety | 2.6 / 5 | — | MEDIUM | 247 intents; confidence score captured but NEVER gated; 71 single-word phrases across 47 intents trigger irreversible actions with no undo; zero safety improvements in 16 commits |
+| **7. Governance** | Traceability | 4.8 / 5 | +0.1 | HIGH | Highest-risk tech debt (api-worldmodel-coupling) retired; 11 active items tracked; 1,023 commits at 100% conventional compliance |
+| | Roles & Responsibilities | 4.2 / 5 | — | HIGH | 9/10 crates documented; kiki-dcs and contracts/README.md still missing |
+| **8. Experience** | Usability | 4.0 / 5 | — | HIGH | Per-source stale thresholds stabilize VAICOM status pill; broken clone URL, three-terminal startup, and no VR passive degradation all unchanged |
 
-**Composite: 3.7 / 5** (unweighted average of 13 perspectives, unchanged from prior; individual movements cancel out)
+**Composite: 3.8 / 5** (unweighted average of 13 perspectives, up from 3.7; driven by Architecture +0.3 and Expandability +0.6 from API-WorldModel decoupling and generic DCS-BIOS loader)
 - Median: 3.9 | Floor: 2.6 (Voice Safety)
-- Score distribution: 11 of 13 perspectives >= 3.0; 2 below (Voice Safety 2.6, CI/CD 2.8)
+- Score distribution: 11 of 13 perspectives >= 3.0; 2 below (Voice Safety 2.6, CI/CD 2.8) — unchanged
 - Critical-risk perspectives: **Voice Safety (2.6 — confidence never gated, irreversible single-word commands)**, CI/CD (2.8 — zero release automation), RT Budget (3.0 — 4/5 paths uninstrumented)
-- Largest single movements: Voice Safety -0.4 (re-weighted for safety-critical sub-dimensions); Expandability +0.2; Resilience -0.2 (critic-corrected)
-- **Critic review applied:** 4 independent critic agents challenged ratings, verified facts, and identified missing risks. 8 of 13 ratings were adjusted downward to correct optimistic bias. See [Critic Review Notes](#critic-review-notes).
+- Largest single movements: **Expandability +0.6** (both active constraints resolved; constrained by untested multi-aircraft); **Architecture +0.3** (highest-risk tech debt eliminated)
+- **Strategy observation:** All 5 prior "Immediate" priority actions remain unaddressed; 2 of 4 "major rework" items completed. The team chose to prioritize architectural improvement over operational safety and delivery maturity. This is a **deliberate choice, not a constraint** — the 5 "Immediate" items (confidence gating, /health 503, WS role enforcement, speech/audio in /health, clone URL) are estimated at <10 hours total effort combined. Voice Safety has now been at or below 3.0 for two consecutive assessments with zero remediation.
 
 ---
 
 ## Tier 1: Design Quality
 
-### Architecture (4.1 / 5)
+### Architecture (4.4 / 5)
 
 **Strengths:**
 - Compile-enforced crate layering: `kiki-core` has zero workspace dependencies (verified by Cargo.toml grep). The invariant "core never depends on runtime" is documented in 3 places and enforced by the dependency graph. Zero invariant violations found in zero-base analysis.
 - Clean unidirectional dependency DAG across 10 crates: Leaves (core) → Domain (dcs, speech) → API → Runtime → Entry Points (desktop, headless), acyclic, with `cfg(windows)` gating for VR.
 - Contract-first design with 28 JSON schemas plus 41 data definition files in `contracts/`, runtime schema validation on both sides, and generated outputs for Rust plus both TypeScript consumers (`rio/` and `desktop/`). Codegen drift detection spans all three targets.
 - Two-lane model (Local Lane deterministic/offline vs AI Lane cloud/best-effort) cleanly separates safety-critical and best-effort paths. No cross-lane type coupling; `kiki-core` does not import Rio types; speech/orchestrator.rs owns the fallback decision boundary.
-- **NEW: Dedicated audio WebSocket on :7202** (ADR-013) separates binary PCM frames from tool-execution JSON, eliminating head-of-line blocking. Single-connection atomic guard, `rio_audio` role enforcement, and handshake-based port discovery.
-- **NEW: Transactional dcs-patcher** replaces the old `kiki-elevated-helper` crate with install-scoped patcher state, atomic persistence, `Preparing`/`Committed` transaction phases, pure patch planning, and privilege minimization (status stays non-elevated, apply/revert self-elevate only when required).
-- **NEW: SHM protocol v4** (ADR-014) replaces v3 triple-buffer with four-slot coherent-frame protocol supporting multiple simultaneous VR consumers. Full-stack rollout: Rust producer, checked-in C ABI header, and OpenXR C++ consumer.
-- **NEW: Instrument panel extraction** with `F14InstrumentPanel` and `InstrumentPanel` tagged enum providing proper source separation between Lua engineering truth and DCS-BIOS cockpit instrument readings. Data-driven gauge denormalization via `contracts/aircraft/f-14/gauge-luts.json` with piecewise-linear interpolation for non-linear gauges (IAS, radar alt, TIT).
-- **NEW: Indicated<T> newtype** — zero-cost `#[repr(transparent)]` wrapper enforcing compiler-level separation between instrument indications and engineering-truth values. No `Deref`, `From`, arithmetic traits, or `Default` — every extraction requires explicit `.into_inner()`.
-- `kiki-runtime` re-exports runtime-facing types and helpers, allowing `kiki-desktop` to depend on `kiki-runtime` instead of pulling `kiki-core`, `kiki-speech`, `kiki-api`, and `kiki-dcs` directly.
-- 8 major shared dependency groups centralized in `[workspace.dependencies]`, reducing manifest drift.
+- Dedicated audio WebSocket on :7202 (ADR-013) separates binary PCM frames from tool-execution JSON, eliminating head-of-line blocking. Single-connection atomic guard, `rio_audio` role enforcement, and handshake-based port discovery.
+- Transactional dcs-patcher with install-scoped patcher state, atomic persistence, `Preparing`/`Committed` transaction phases, pure patch planning, and privilege minimization.
+- SHM protocol v4 (ADR-014) replaces v3 triple-buffer with four-slot coherent-frame protocol supporting multiple simultaneous VR consumers.
+- Instrument panel extraction with `F14InstrumentPanel` and `InstrumentPanel` tagged enum providing proper source separation between Lua engineering truth and DCS-BIOS cockpit instrument readings. Data-driven gauge denormalization via `contracts/aircraft/f-14/gauge-luts.json`.
+- `Indicated<T>` zero-cost newtype enforcing compiler-level separation between instrument indications and engineering-truth values.
+- `kiki-runtime` re-exports runtime-facing types, allowing `kiki-desktop` to depend on `kiki-runtime` instead of pulling core/speech/api/dcs directly.
+- 8 major shared dependency groups centralized in `[workspace.dependencies]`.
 - Structured logging infrastructure across both Rust and TypeScript with proper timestamps, levels, and module context (ADR-010).
+- **NEW: API-WorldModel decoupling complete** — `kiki-api` production dependency on `kiki-dcs` removed (moved to `[dev-dependencies]` for test fixtures only). Zero `use kiki_dcs` imports in production code across all of `crates/kiki-api/src/`. Domain types (`VaicomSnapshot`, `CommsRecipient`, `TransmissionEvent`, `BiosMemorySource` trait, `MissionContext`, `PlayerInfo`, `CommsRadio`, `ChannelPreset`) now live in `kiki-core/src/comms/types.rs` (116 lines). WorldModel accepts domain types, not protocol types. Architecture docs updated (`docs/arch/overview.md:31` shows kiki-api → kiki-core only).
+- **NEW: Generic DCS-BIOS loader** — `json_loader.rs` (314 lines) reads DCS-BIOS native JSON files at runtime; `generic_extract.rs` (300 lines) extracts `ControlValue` (Bool/Integer/Float/Str) from memory with gauge LUT denormalization at extraction time. Replaces 18,500+ lines of hand-maintained F14-specific catalog code.
+- **NEW: ContextSnapshotV2** — `bios: HashMap<String, ControlValue>` + `lua: LuaSnapshot` + `derived: DerivedState` replaces 7 domain-specific section structs, enabling aircraft-agnostic telemetry flow.
 
 **Key Risks:**
-- **API-WorldModel coupling** (highest-risk tech debt): `kiki-api` imports `kiki-dcs` internals (`F14Telemetry`, `VaicomState`, `Recipient` — 30 imports across world_model, bios_mapping, state_contract, stream, and subscriptions modules). This is intentional (kiki-api reconciles DCS adapter outputs into unified contracts) but blocks clean multi-aircraft support and independent API testing. A system whose single most dangerous structural debt is an architectural coupling within its core domain boundary cannot rate architecture above 4.
-- **Telemetry hard lock:** `F14Telemetry` with 40+ references in `kiki-dcs` and the ingest coordinator remain F-14-only.
+- ~~**API-WorldModel coupling** (highest-risk tech debt)~~ — **RESOLVED.** Tech debt item deleted. `kiki-api` depends only on `kiki-core` in production.
+- ~~**F14Telemetry hard lock**~~ — **RESOLVED.** Zero references to `F14Telemetry` remain in the codebase. Generic loader is aircraft-agnostic.
+- **Hardcoded aircraft name**: `CoreRuntime::new()` still hardcodes `"F-14B"` as the aircraft name passed to `IngestCoordinator::for_aircraft`. Tracked in `docs/tech-debt/hardcoded-aircraft-and-json-path.md` (JSON path half resolved, aircraft name still open).
 
-### Expandability (3.2 / 5)
+### Expandability (3.8 / 5)
 
 **What's data-driven (ready for extension):**
 - Intent catalog — filesystem-scanned `contracts/intents/`, zero code changes to add new intents
 - Aircraft definition schema — `contracts/aircraft/{id}/` with validated JSON; `AircraftDefinition::load(id)` with case-insensitive matching
-- **NEW: Gauge lookup tables** — `contracts/aircraft/f-14/gauge-luts.json` with piecewise-linear interpolation; new aircraft gauges only require data files
-- **NEW: InstrumentPanel tagged enum** — `F14InstrumentPanel` variant alongside the enum; new aircraft variants plug in at the enum level
+- Gauge lookup tables — `contracts/aircraft/f-14/gauge-luts.json` with piecewise-linear interpolation; new aircraft gauges only require data files
+- InstrumentPanel tagged enum — `F14InstrumentPanel` variant alongside the enum; new aircraft variants plug in at the enum level
 - Speech backend trait — `RecognizerBackend` with 5 async methods
 - VR DND phases — `Vec<String>` configurable via JSON
-- xAI tool catalog — **resolved**: schema-driven from Rio responses, no hardcoding in Core
-- System prompt — **resolved**: delegated to Rio; Core provides validation context only
+- xAI tool catalog — schema-driven from Rio responses, no hardcoding in Core
+- System prompt — delegated to Rio; Core provides validation context only
+- **NEW: Generic DCS-BIOS telemetry** — `json_loader.rs` reads any DCS-BIOS module's JSON at runtime; `IngestCoordinator::for_aircraft(aircraft_id, json_dir)` is parameterized — adding a new aircraft requires only data files
+- **NEW: BiosMemorySource trait** — `kiki-api` depends on trait, not concrete parser; new memory sources (replay, mock, multi-aircraft) inject at runtime boundary
+- **NEW: Domain types in kiki-core** — `VaicomSnapshot`, `CommsRecipient`, `TransmissionEvent` abstract over protocol-level details; new DCS adapters implement the same boundary
+- **NEW: Marker-based patcher append management** — `KIKI:PATCH:BEGIN/END` markers with SHA-256 integrity; dual-read dispatch supports both marker and legacy formats; new managed appends require only block ID and content
+- **NEW: VAICOM Lua compile-time embedding** — `vaicom_lua!` macro embeds 8 Lua scripts at compile time; `--vaicom-source` override for dev iteration
 
 **What's hardcoded (blocks multi-aircraft/multi-provider):**
 
 | Component | Coupling | Status | Effort to Generalize |
 |-----------|----------|--------|---------------------|
-| DCS-BIOS telemetry | `F14Telemetry` with 40+ hardcoded control IDs | Active constraint | Major rework |
-| Ingest coordinator | Directly coupled to `F14Telemetry` | Encapsulated, not exposed in public API | Major rework |
-| Aircraft definition loader | Data-driven with `AircraftDefinition::load(id)` | Partially resolved | Small — add data files |
+| ~~DCS-BIOS telemetry~~ | ~~`F14Telemetry` with 40+ hardcoded control IDs~~ | **RESOLVED** — generic json_loader | Done |
+| ~~Ingest coordinator~~ | ~~Directly coupled to `F14Telemetry`~~ | **RESOLVED** — parameterized by aircraft_id | Done |
+| Aircraft name in runtime | `CoreRuntime::new()` hardcodes `"F-14B"` | Active constraint | Small — detect from mission/config |
 | AI voice provider | `XaiRealtimeClient` concrete class | Config-abstracted (string keys only in Core) | Medium rework |
-| Rule engine | Self-contained, no aircraft-specific hardcoding found | Encapsulated | Medium rework for extensibility |
+| Rule engine | Self-contained, no aircraft-specific hardcoding | Encapsulated | Medium rework for extensibility |
 
-5 of 7 original coupling points have been resolved or encapsulated. The 2 remaining active constraints (F14Telemetry binding and IngestCoordinator coupling) require major rework tracked in the roadmap.
+7 of 9 original coupling points have been resolved or encapsulated. The 2 remaining active constraints (hardcoded aircraft name, AI voice provider) require smaller rework than the prior F14Telemetry/API-WorldModel items.
+
+**Critic-corrected assessment:** The generic loader is architecturally extensible and the two hardest coupling points are genuinely resolved. However, three factors constrain the score below 4.0: (1) `CoreRuntime::new()` hardcodes `"F-14B"` — no runtime config mechanism exists to select an alternate aircraft, (2) the generic loader has only been validated against F-14B — no actual multi-aircraft deployment (F/A-18C, F-16C) has been tested, and (3) the rating scale defines 4.0 as "exceeds typical expectations," which requires evidence beyond architectural readiness. The revised 3.8 credits the real architectural progress while acknowledging the gap between "ready" and "proven."
 
 ---
 
@@ -90,19 +101,25 @@
 ### Testability (4.2 / 5)
 
 **Coverage:**
-- ~1,807 Rust `#[test]` / `#[tokio::test]` functions across 168 files in workspace crates and test modules (+100 from prior baseline)
-- ~1,244 TypeScript unit test assertions (`expect()` calls) across `rio/` (711) and `desktop/` (533), plus 121 E2E assertions in 9 Playwright specs
-- 9 integration test files with 85 test annotations across kiki-api, kiki-dcs, kiki-runtime, kiki-tools, kiki-vr-compositor, and kiki-vr
+- 1,819 Rust `#[test]` / `#[tokio::test]` functions (1,727 + 92) across workspace crates and test modules (+12 from prior baseline)
+- 1,121 TypeScript unit test assertions (`expect()` calls) across `rio/` (713) and `desktop/` (408), plus 125 E2E assertions in Playwright specs
+- Desktop TS assertions declined from prior 533 to 408 (-125), attributed to F14-specific test fixture removal during API-WorldModel decoupling
+- 3 kiki-api test files (`stream.rs`, `subscriptions.rs`, `server.rs`) retain `kiki-dcs` imports in `#[cfg(test)]` modules only — verified as dev-dependency usage
 - Binary wire contract fixtures consumed by both Rust and TypeScript — exemplary cross-language pattern
 - Cross-language unified-state fixture test validates Rust → HTTP → TS serialization path
 - Contract codegen drift checks cover Rust, rio, and desktop outputs
 - Hardware isolation via feature flags (`audio-hardware`, `gamepad`, `vosk-recognition`), `HeadlessAtlasRenderer` for VR, `VaicomMockServer` for DCS
-- **NEW: Transactional patcher tests** — backup.rs (1,307 lines), status.rs (1,184 lines), state.rs (553 lines), plan.rs (322 lines), detection.rs (295 lines) with rich diagnostic coverage
-- **NEW: Audio WS handshake tests** — 7 Rust unit tests for handshake validation, 1 integration test, 8 TypeScript lifecycle tests
-- **NEW: SHM v4 regression tests** — Rust tests plus OpenXR `shmem_smoke` running in Windows CI
-- **NEW: Gauge LUT tests** — 11 unit tests for piecewise-linear interpolation behavior
-- **NEW: Indicated<T> tests** — 13 tests covering layout assertions, serde transparency, equality, null handling, and roundtrip serialization
-- Zero `TODO`/`FIXME` markers across the entire codebase (excellent discipline)
+- Transactional patcher tests — backup.rs (1,307 lines), status.rs (1,184 lines), state.rs (553 lines), plan.rs (322 lines), detection.rs (295 lines)
+- Audio WS handshake tests — 7 Rust unit tests, 1 integration test, 8 TypeScript lifecycle tests
+- SHM v4 regression tests — Rust tests plus OpenXR `shmem_smoke` in Windows CI
+- Gauge LUT tests — 11 unit tests for piecewise-linear interpolation
+- Indicated<T> tests — 13 tests covering layout, serde, equality, null handling, roundtrip
+- **NEW: Marker-based patcher tests** — 29 tests in `markers.rs` covering parsing, SHA-256 verification, legacy fallback, dual-read dispatch, CRLF normalization, marker wrapping/unwrapping; 7 regression tests in `operations.rs` for scope-limited recovery
+- **NEW: Generic DCS-BIOS loader tests** — 14 tests in `json_loader.rs` covering JSON parsing, aircraft alias resolution, output type detection, F-14B control verification
+- **NEW: Domain type boundary tests** — 13 new tests in `vaicom/recipients.rs` for `CommsRecipient` domain types; existing integration tests migrated to domain-type boundaries
+- **NEW: Per-source stale threshold tests** — 4 unit tests for `realtime_stale()` with per-source overrides, 1 integration test
+- **NEW: DCS-BIOS path resolution tests** — 5 unit tests covering settings/env cascade branches
+- Zero `TODO`/`FIXME` markers across the entire Rust codebase (excellent discipline)
 - Zero empty catch blocks in TypeScript
 
 **Remaining Gaps:**
@@ -117,14 +134,14 @@
 
 | Signal | Count | Assessment |
 |--------|-------|-----------|
-| `unwrap()` in non-test Rust | 1,074 | Concentrated in tooling (patcher/CLI), not runtime |
+| `unwrap()` in non-test Rust | ~1,091 | Concentrated in tooling (patcher/CLI), not runtime |
 | `println!`/`eprintln!` in non-test Rust | 39 files | Concentrated in build scripts, CLI, tools — acceptable |
 | `console.error`/`console.warn` in desktop TS | 42 instances | Present in stores, hooks, error boundaries |
 | `console.error`/`console.warn` in rio TS | 0 | Clean |
 
 ### CI/CD & Release (2.8 / 5)
 
-**What exists (validation CI — stronger):**
+**What exists (validation CI — unchanged):**
 - 8 CI jobs: hydrate-lfs, style, rust (Windows self-hosted), typescript-tests, desktop-tests, contract-validation, e2e, desktop-ipc-boundary
 - 3 docs jobs: link-check, markdown-lint, validate-docs (Mermaid, ports, paths)
 - 6 merge-blocking jobs: style, rust, typescript-tests, desktop-tests, contract-validation, desktop-ipc-boundary
@@ -133,8 +150,8 @@
 - Contract codegen drift detection covers Rust, rio, and desktop outputs via `scripts/codegen/index.js --check`
 - Desktop Playwright job runs on a self-hosted Windows runner with retry logic
 - 6 pre-commit hooks: pre-commit (fmt, clippy, lint-staged, Mermaid, doc paths/ports, IPC boundary), commit-msg (conventional commits), pre-push (LFS), post-checkout/commit/merge (LFS)
-- **NEW: LFS migration** — 66 binary files migrated to LFS with global extension patterns; `hydrate-lfs` job populates cache once for all downstream CI consumers
-- **NEW: OpenXR shmem_smoke** — cmake + ctest runs in Windows CI, uploads failure logs as artifacts
+- LFS migration — 66 binary files with global extension patterns; `hydrate-lfs` job populates cache once
+- OpenXR shmem_smoke — cmake + ctest in Windows CI
 - Rust cache: persistent `target/` on self-hosted runner with 10 GB ceiling and `cargo clean` pruning
 
 **What doesn't exist (release pipeline — zero):**
@@ -142,10 +159,10 @@
 | Item | Status |
 |------|--------|
 | Release CI workflow | Not started |
-| `cargo tauri build` exercised in CI | Not started |
+| `cargo tauri build` exercised in CI | Not started (Tauri CLI 2.10.1 installed but not used for builds) |
 | Vosk DLLs / native speech assets validated in bundle outputs | Not started |
 | Cargo release profile (LTO, strip, codegen-units) | Not started |
-| Version number unification (`workspace.package.version` or equivalent) | Not started — all crates hardcode `0.1.0` |
+| Version number unification (`workspace.package.version` or equivalent) | Not started — all 10 crates hardcode `0.1.0` |
 | Code signing | Not started |
 | CHANGELOG.md | Not started |
 | Dependabot / Renovate | Not started |
@@ -154,29 +171,32 @@
 
 ## Tier 3: Runtime Operations
 
-### Resilience (3.5 / 5)
+### Resilience (3.6 / 5)
 
 **Failure Mode Summary:**
 
 | Source | Failure Behavior | Recovery | Rating |
 |--------|-----------------|----------|--------|
-| DCS-BIOS UDP | Loops on error, 2s staleness detection | Automatic (UDP connectionless) | 4/5 |
+| DCS-BIOS UDP | Loops on error, per-source staleness detection | Automatic (UDP connectionless) | 4/5 |
 | VAICOM UDP | **Listener dies permanently on socket error** (`?` on `recv_from()` propagates fatal) | None — session-permanent loss | 3/5 |
 | DCS Lua TCP | Reconnect loop with 2s retry | Automatic | 4/5 |
 | Rio (rio) | Local Lane continues independently | Manual restart only, no crash detection | 3.5/5 |
 | Desktop UI render | Root + 12 per-view error boundaries, IPC logging to Rust | Retry for view crashes, Reload for root crash | 4/5 |
 | Audio device | Capture and mixer callbacks record panic/CPAL errors; mixer panic degrades to silence | No hot-unplug recovery, no callback restart/supervisor | 3/5 |
-| Audio WS | **NEW: Dedicated :7202 with single-connection atomic guard** | Eliminates head-of-line blocking; connection guard prevents double-connect | 4/5 |
-| DCS Patcher | **NEW: Transactional with atomic persistence**, `Preparing`/`Committed` phases, richer diagnostics (7 file states) | Crash-safe: incomplete transactions detected and rolled back | 4.5/5 |
+| Audio WS | Dedicated :7202 with single-connection atomic guard | Eliminates head-of-line blocking; connection guard prevents double-connect | 4/5 |
+| DCS Patcher | Transactional with atomic persistence, `Preparing`/`Committed` phases, marker-based SHA-256 integrity | Crash-safe: incomplete transactions detected and rolled back | 4.5/5 |
 | VR headset | SHM v4 multi-consumer protocol; consumer disappearance detected | Informational only | 4/5 |
+| **NEW: DCS-BIOS hook chain** | KikiExport now chains with pre-existing hooks (DCS-BIOS, Tacview) via `pcall()` | Chained hook errors caught and logged, do not kill KikiExport | 4/5 |
+| **NEW: DCS-BIOS multicast** | Joins multicast on all non-loopback IPv4 interfaces with UNSPECIFIED fallback | Automatic resilience to VPN/multi-adapter routing | 4/5 |
+| **NEW: DCS-BIOS JSON path** | Three-level resolution cascade: settings override → USERPROFILE auto-detect → warn | No silent failure; clear warn!() when path unresolvable | 4/5 |
 
-**Supervision model is flat**: Fire-and-forget `tokio::spawn` with no restart for watching tasks (`watch_process_status`, `watch_world_model`, `watch_audio_health`). Proper `Drop` cleanup (Vosk worker joins thread, AudioCapture stops streams) and orphan prevention (Job Objects/process groups), but no health polling or auto-restart for any component.
+**Supervision model remains flat**: Fire-and-forget `tokio::spawn` (12 tasks in `runtime/mod.rs` lines 451–615) with no restart for any task. Proper `Drop` cleanup (Vosk worker joins thread, AudioCapture stops streams) and orphan prevention (Job Objects/process groups), but no health polling or auto-restart.
 
-**Backpressure is consistently non-blocking**: All channels use `try_send` with drop policies. Audio drop counters (`dropped_spsc_samples`, `dropped_drain_chunks`, `dropped_drain_chunks_16k`) are surfaced in `AudioHealthSnapshot` and `SessionMetrics`. Non-audio drop metrics are logged only, not machine-queryable.
+**Backpressure is consistently non-blocking**: All channels use `try_send` with drop policies. Audio drop counters (`dropped_spsc_samples`, `dropped_drain_chunks`, `dropped_drain_chunks_16k`) surfaced in `AudioHealthSnapshot` and `SessionMetrics`. Non-audio drop metrics are logged only, not machine-queryable.
 
-The material changes this round: dedicated audio WebSocket eliminates the primary head-of-line blocking path between audio and tool execution. The transactional patcher provides crash-safe atomic persistence with 7-state file diagnostics. The SHM v4 multi-consumer protocol improves VR overlay reliability.
+**NEW: Per-source stale thresholds** (#65): `SourceStatus` now carries optional `stale_threshold: Option<Duration>`. VAICOM sources use 5-second threshold (matching 2-second polling interval + headroom) instead of the global 2-second default. This eliminates the status oscillation where VAICOM data went stale between polls, causing the desktop status pill to flicker every 4 seconds. Genuine disconnects detected within ~7 seconds.
 
-**Critic-corrected assessment:** The prior rating of 3.7 was generous because it treated the flat supervision model as a collection of independent localized gaps rather than a systemic architectural defect. In reality, fire-and-forget `tokio::spawn` with no restart applies to *every* watching task — a single panic in any monitoring path silently and permanently degrades the system. Combined with VAICOM's permanent-death failure mode (a single UDP `recv_from()` error terminates the listener for the entire session) and zero audio hot-unplug recovery, the runtime resilience posture is below "functional for current stage" on the supervision axis, even as backpressure handling and error containment are well-designed. The revised 3.5 rating reflects the systemic nature of the supervision gap while crediting the genuine strengths in backpressure and channel design.
+**Material changes this round:** Hook chaining fixes a Lua export overwrite bug that could prevent DCS-BIOS telemetry entirely when KikiExport loaded after DCS-BIOS. Multicast-on-all-interfaces fixes a real failure mode where VPN adapters with lower routing metrics captured multicast traffic. JSON path cascade prevents silent telemetry failure when launched from non-repo-root CWD. Per-source stale thresholds fix a UX regression. These are 4 genuine operational improvements, but the systemic supervision gap and VAICOM permanent-death remain.
 
 ### Observability (3.9 / 5)
 
@@ -208,7 +228,7 @@ The material changes this round: dedicated audio WebSocket eliminates the primar
 ```
 
 - **Readiness:** `ready = rio_connected && (dcsBios || dcsLua || vaicomState || vaicomEvents)`
-- **Staleness:** Computed per-request via `Instant::elapsed() > 2s` — not cached
+- **Staleness:** Computed per-request; now uses per-source thresholds (5s for VAICOM, 2s default)
 - **HTTP status:** Always 200, even when `ready: false` — cannot drive status-code-based health probes
 - **Auth:** `/health` is exempt from Bearer auth (public route)
 - **Not covered:** Speech engine and audio subsystem health are not exposed in `/health` (available only through `/v1/state` and desktop Tauri events)
@@ -220,6 +240,7 @@ The material changes this round: dedicated audio WebSocket eliminates the primar
 - `AudioHealthSnapshot` carries capture state, RMS, drop counters, and mixer failure fields through unified state / desktop status transport
 - Frontend crash logging reaches the Rust log stream
 - CLI diagnostic tooling (`kiki-cli doctor/trace/replay/monitor/status`) is feature-rich
+- Debug metrics endpoint (`/v1/debug/metrics`) exposes uptime, world model revision, connected sources, stream client count
 
 **What's missing:** No aggregate metrics, no metric export (Prometheus/OTel), no span-based tracing, no cross-process correlation, no error aggregation, no session log retention policy. Speech and audio are still absent from `/health`.
 
@@ -232,7 +253,7 @@ The material changes this round: dedicated audio WebSocket eliminates the primar
 **Well-designed:**
 - Audio capture pipeline: lock-free SPSC ring, allocation-free CPAL callback, atomic RMS
 - Audio output pipeline: lock-free per-lane SPSC ring buffers plus dedicated `rio-audio-drain` thread; zero mutex acquisitions on CPAL mixer callback hot path
-- **NEW: Dedicated audio WebSocket** separates binary PCM frames from tool-execution JSON, reducing tool-call latency by eliminating audio head-of-line blocking
+- Dedicated audio WebSocket separates binary PCM frames from tool-execution JSON, reducing tool-call latency
 - Speech session metrics with `LATENCY_BUDGET_MS=200` and `LATENCY_CRITICAL_MS=500` thresholds (compile-time ordering assertion)
 - Backpressure: consistent `try_send` + drop counters across all channels
 - Dual resampling (48kHz → 24kHz for Vosk, 48kHz → 16kHz for WS) with pre-allocated rubato buffers
@@ -243,9 +264,10 @@ The material changes this round: dedicated audio WebSocket eliminates the primar
 | Issue | Constraint | Status |
 |-------|-----------|--------|
 | VR atlas render: 2048x2048 BGRA clear + CPU rasterize + 16MB memcpy | <16ms (60fps) | UNMEASURED — `Instant` captured for opacity animation but not for render timing |
-| UDP telemetry: write locks per DCS-BIOS packet | <2ms per packet | UNMEASURED |
+| UDP telemetry: two sequential write locks per DCS-BIOS packet (CoreRuntime + WorldModel) | <2ms per packet | UNMEASURED |
 | Vosk model load: synchronous blocking, no timeout | Before first PTT | RISK — no progress indication |
 | No thread priority elevation for any latency-sensitive thread | DCS World competes for CPU | GAP |
+| Generic DCS-BIOS extraction: iterates all controls per packet | Proportional to control count | UNMEASURED — same asymptotic cost as prior F14-specific path but now visible |
 
 ### Real-time Budget Compliance (3.0 / 5)
 
@@ -268,28 +290,27 @@ Speech finalization remains the only path with active timing and budget enforcem
 
 ---
 
-## Tier 5: Security (4.0 / 5)
+## Tier 5: Security (4.1 / 5)
 
 **Issue Tracker:**
 
 | # | Issue | Severity | Status | Evidence |
 |---|-------|----------|--------|----------|
-| 1 | ~~Node WS servers bind to `0.0.0.0`~~ | ~~CRITICAL~~ | **FIXED** (PR #32) | `resolveBindHost()` defaults to `127.0.0.1` (`bind.ts:22`); 12 tests; IPv4-only policy rejects hostnames/IPv6 |
-| 2 | ~~No authentication on any IPC endpoint~~ | ~~HIGH~~ | **FIXED** (PR #35, ADR-011) | Bearer auth on HTTP `/v1/*`, handshake auth on WS, query-param auth on Audio WS; `/health` exempt |
-| 3 | ~~Tauri CSP explicitly disabled (`"csp": null`)~~ | ~~HIGH~~ | **FIXED** (PR #37) | Restrictive CSP: `script-src 'self'`, `object-src 'none'`, `frame-ancestors 'none'` |
-| 4 | ~~No CORS on HTTP API~~ | ~~HIGH~~ | **FIXED** (PR #38, ADR-012) | `CorsLayer::new()` deny-all; tests verify no `Access-Control-Allow-Origin` on cross-origin |
+| 1 | ~~Node WS servers bind to `0.0.0.0`~~ | ~~CRITICAL~~ | **FIXED** (PR #32) | `resolveBindHost()` defaults to `127.0.0.1` (`bind.ts:22`); 12 tests; IPv4-only policy |
+| 2 | ~~No authentication on any IPC endpoint~~ | ~~HIGH~~ | **FIXED** (PR #35, ADR-011) | Bearer auth on HTTP, handshake auth on WS, query-param auth on Audio WS |
+| 3 | ~~Tauri CSP explicitly disabled~~ | ~~HIGH~~ | **FIXED** (PR #37) | Restrictive CSP: `script-src 'self'`, `object-src 'none'`, `frame-ancestors 'none'` |
+| 4 | ~~No CORS on HTTP API~~ | ~~HIGH~~ | **FIXED** (PR #38, ADR-012) | `CorsLayer::new()` deny-all |
 | 5 | ~~No `cargo audit` / `npm audit` in CI~~ | ~~HIGH~~ | **FIXED** (PR #33) | Inlined into rust and typescript CI jobs |
 | 6 | IPC auth optional when no data dir is configured | MEDIUM | ACCEPTED DESIGN | Development mode intentionally allows no-token startup |
 | 7 | Token file permissions race | LOW | OPEN | `ipc_token.rs:63–69`; microsecond window between write and chmod |
 | 8 | WS handshake role enforcement | **MEDIUM** | OPEN | `ws_inbound.rs:155` — sets `rio_connected` flag for "rio" role but **does not reject connections with other roles**; audio WS properly enforces "rio_audio" with rejection |
-| 9 | VAICOM event listener binds 0.0.0.0 | MEDIUM | UNDOCUMENTED | `events.rs:18–20` binds to all interfaces while state listener uses 127.0.0.1 — asymmetry is not documented or justified in any ADR |
+| 9 | VAICOM event listener binds 0.0.0.0 | MEDIUM | UNDOCUMENTED | `events.rs:19` binds to all interfaces while state listener uses 127.0.0.1 — asymmetry not documented in any ADR |
 
 **NEW security changes this round:**
 
-- **Transactional patcher eliminates kiki-elevated-helper** — reduced attack surface. The old model ran an entire helper binary as elevated; the new model self-elevates only for apply/revert operations while keeping status non-elevated.
-- **Symlink rejection** in patcher file operations — prevents symlink-based path traversal attacks on DCS installation directories.
-- **Audio WS role enforcement** — dedicated :7202 WebSocket requires `role: "rio_audio"` in handshake, with single-connection atomic guard preventing double-connect.
-- **Constant-time token comparison** — `subtle::ConstantTimeEq` prevents timing side-channel attacks on IPC tokens.
+- **Marker-based SHA-256 integrity verification** — `markers.rs` wraps each managed append block with `-- KIKI:PATCH:BEGIN block=<id> v=1 sha256=<hash>` markers. Hash domain is payload-only (exclusive of markers), normalized to LF. Deterministic block detection replaces heuristic byte-matching, eliminating false-drifted reports. Dual-read dispatch falls back to legacy matching for pre-marker installations.
+- **VAICOM Lua internalization shifts supply-chain risk model** — 323 MB `third_party/VAICOM-Community` git submodule (C# VoiceAttack plugin repo) replaced with compile-time `vaicom_lua!` macro embedding 8 Lua source files (~120 KB). This eliminates the risk of a malicious upstream update post-compile, but shifts to an embedding model where bugs in the Lua code require recompile + redistribute (no runtime update mechanism). Net: reduces supply-chain attack surface; introduces stale-embedded-code risk. `--vaicom-source` override exists for development but is not evaluated for production safety.
+- **DCS hook chaining with pcall** — `KikiExport.lua` now chains with pre-existing hooks via `pcall()`, preventing hook-overwrite attacks where a malicious Export.lua could be silently overwritten. Errors in chained hooks are caught and logged, not propagated.
 
 **Auth coverage:**
 
@@ -320,11 +341,11 @@ Speech finalization remains the only path with active timing and budget enforcem
 
 **Grammar coverage:** 247 unique intents (225 common + 22 F-14-specific), all reachable via Fast Lane Vosk grammar. Vocab validation is automated through the contract pipeline.
 
-**Misrecognition risk:** ~30 single-word brevity phrases (`ball`, `clara`, `chaff`, `ecm`, etc.) can trigger from a single recognized word with no extra confirmation step. Combined with the absent confidence gating, ambient cockpit noise matching a brevity word could trigger an unintended command.
+**Misrecognition risk:** 71 distinct single-word phrases across 47 intents can trigger from a single recognized word with no extra confirmation step (corrected from prior "~30" — automated recount yields 71 phrases across 8 intent files: flight 34, JTAC 13, carrier 11, jester 6, ATC 2, AWACS 2, groundcrew 2, tanker 1). Combined with the absent confidence gating, ambient cockpit noise matching any of these 71 words could trigger an unintended command.
 
 **No undo/cancel mechanism** exists for dispatched Jester or DCS commands. Once a voice-triggered command is accepted, there is no confirmation or cancellation path before execution.
 
-**Data quality improvement (NEW):** `Indicated<T>` newtype improves the correctness of data flowing through the dispatch pipeline by enforcing compiler-level distinction between cockpit instrument readings (which can be wrong due to malfunction, lamp test, sensor fault) and engineering-truth values. `F14InstrumentPanel` with gauge LUTs provides proper denormalization of non-linear gauges. These improvements strengthen the data foundation but do not directly address the voice safety gaps.
+**Data quality strengths (unchanged):** `Indicated<T>` newtype enforces compiler-level distinction between cockpit instrument readings and engineering-truth values. `F14InstrumentPanel` with gauge LUTs provides proper denormalization of non-linear gauges. These strengthen the data foundation but do not address voice safety gaps.
 
 **Strong positives:**
 - Ambiguous recipient detection is well-implemented
@@ -334,33 +355,34 @@ Speech finalization remains the only path with active timing and budget enforcem
 
 **Gaps:**
 - Radio realism modes are specified in documentation but have zero implementation
-- No safety classification on intent definitions — `IntentEntry` schema has no `safety_level` field
+- No safety classification on intent definitions — `IntentEntry` schema has no `safety_level` field; `additionalProperties: false` prevents ad-hoc extension
 - No cooldown or cancellation feature exists for Jester or DCS command dispatch; the current hardcoded cooldown map only covers two `SYS.*` actions
+- **Zero voice safety improvements in 16 commits** — all changes in this round were architectural (API decoupling, generic loader, patcher) or operational (hook chaining, multicast, stale thresholds)
 
 **Sub-ratings:**
 
 | Aspect | Rating | Weight | Notes |
 |--------|--------|--------|-------|
 | Confidence Handling | 1 / 5 | **SAFETY-CRITICAL** | Captured, never used — dead code path |
-| Misrecognition Consequences | 2 / 5 | **SAFETY-CRITICAL** | Single-word triggers, no undo, irreversible commands |
+| Misrecognition Consequences | 2 / 5 | **SAFETY-CRITICAL** | 71 single-word phrases, no undo, irreversible commands |
 | Safety Boundaries | 3 / 5 | HIGH | Radio gating exists, no command-level safety tiers |
 | Grammar Coverage | 4 / 5 | MEDIUM | 247 intents, automated validation |
 | Ambiguity Handling | 4 / 5 | MEDIUM | Well-implemented multi-recipient detection |
 | Callsign Safety | 4 / 5 | MEDIUM | Explicit addressing for GroundCrew, ADR-governed |
 
-**Weighting note (critic-corrected):** The prior assessment used unweighted averaging of these sub-ratings, producing 3.0. This masked that the two most safety-critical dimensions (confidence handling and misrecognition consequences) scored 1/5 and 2/5 respectively. A voice companion that dispatches irreversible cockpit commands from single misrecognized words with no confidence gating is below "functional for current stage" on the safety axis. The revised 2.6 rating applies consequence-weighted scoring where safety-critical sub-dimensions receive 2x weight: (1×2 + 2×2 + 3×1.5 + 4×1 + 4×1 + 4×1) / 8.5 ≈ 2.6.
+**Weighting:** Consequence-weighted scoring where safety-critical sub-dimensions receive 2x weight: (1×2 + 2×2 + 3×1.5 + 4×1 + 4×1 + 4×1) / 8.5 ≈ 2.6.
 
 ---
 
 ## Tier 7: Governance
 
-### Traceability (4.7 / 5)
+### Traceability (4.8 / 5)
 
-- **Tech debt register: 4.5/5** — 9 active items tracked; 4 items retired since prior baseline (shared-audio-control-websocket, vr-shm-multi-consumer, desktop-css-minify-warning, elevated-helper-testability-gap). Debt is being actively resolved, not just accumulated.
-- **ADRs: 4.9/5** — 10 ADRs (+2: ADR-013 dedicated audio WebSocket, ADR-014 VR SHM multi-reader protocol), all Accepted with good context/rationale.
-- **Roadmap: 4.5/5** — 11 items total (4 complete with closeout notes, 3 active follow-through, 2 planned with quantified gaps). Validated against codebase in commit c1b3b51. Recent updates March 26–27.
-- **Commits: 4.5/5** — 100% conventional commit compliance across all 1,007 project commits, enforced by shared hooks
-- **Contract chain: 4.7/5** — CI-enforced codegen drift now spans Rust, rio, and desktop outputs
+- **Tech debt register: 4.6/5** — 11 active items tracked (up from 9; 3 new items identified, 1 major item retired). The retired item — `api-worldmodel-coupling` — was the highest-risk tech debt in the entire project. `hardcoded-aircraft-and-json-path` is half-resolved (JSON path done, aircraft name open). Active identification of new debt items is healthy governance.
+- **ADRs: 4.9/5** — 10 ADRs, all Accepted with good context/rationale. No new ADRs in this round (architectural changes were evolutionary, not decision-point worthy).
+- **Roadmap: 4.5/5** — 11 items total (4 complete, 3 active follow-through, 2 planned). Refreshed in commit `e6ab668` to fix stale claims and structural drift.
+- **Commits: 4.5/5** — 100% conventional commit compliance across all 1,023 project commits, enforced by shared hooks
+- **Contract chain: 4.7/5** — CI-enforced codegen drift spans Rust, rio, and desktop outputs
 - **Specs: 4.0/5** — Good spec-to-contract links. System-actions and checklists have explicit verification sections; narrative specs (interaction-model, radio-realism) lack quantitative acceptance criteria.
 
 ### Roles & Responsibilities (4.2 / 5)
@@ -386,9 +408,10 @@ Speech finalization remains the only path with active timing and budget enforcem
 - CLI tools have exemplary documentation with safety mechanisms
 - Root crash page plus 12 view-scoped error boundaries; render failures no longer white-screen the entire desktop app
 - Structured desktop command errors normalized in `desktop/src/core/invoke.ts`
-- Playwright harness with 9 specs covering navigation, services, state viewer, settings, VR overlay, audio/PTT, and CSP smoke
-- **NEW: Transactional patcher UX** — 7 diagnostic file states (Vanilla/Patched/Drifted/Partial/UnmanagedPatched/Preparing/Unknown) give operators clear visibility into DCS installation health. Privilege minimization reduces UAC prompt frequency (status runs non-elevated).
-- **NEW: Dedicated audio WS** eliminates audio dropout during tool-execution on the main WS channel
+- Playwright harness with specs covering navigation, services, state viewer, settings, VR overlay, audio/PTT, and CSP smoke
+- Transactional patcher UX — 7 diagnostic file states with rich operator visibility. Privilege minimization reduces UAC prompt frequency.
+- Dedicated audio WS eliminates audio dropout during tool-execution
+- **NEW: VAICOM status stability** — per-source stale thresholds (#65) eliminate the status pill flicker that occurred every ~4 seconds during normal VAICOM operation
 
 **Remaining Critical Gaps:**
 
@@ -396,7 +419,7 @@ Speech finalization remains the only path with active timing and budget enforcem
 |-----|----------|--------|
 | Three-terminal dev startup | HIGH | No unified dev script; error-prone onboarding |
 | Passive degradation notifications | HIGH | VR pilot won't see desktop status when services fail |
-| Placeholder clone URL in getting-started.md | MEDIUM | First repository setup command is still wrong |
+| Placeholder clone URL in getting-started.md | MEDIUM | First repository setup command is still `your-org/kiki.git` |
 | No end-user installation guide | MEDIUM | All docs assume developer audience |
 
 ---
@@ -411,8 +434,8 @@ radar-beta
   axis perf["Performance"], rt["RT Budget"], security["Security"]
   axis voice["Voice Safety"], trace["Traceability"], rnr["Roles & Responsibilities"], usability["Usability"]
 
-  curve current["Current"]{4.1, 3.2, 4.2, 2.8, 3.5, 3.9, 3.4, 3.0, 4.0, 2.6, 4.7, 4.2, 4.0}
-  curve prior["Prior (d928a0a)"]{4.0, 3.0, 4.2, 2.8, 3.7, 4.0, 3.4, 3.0, 3.9, 3.0, 4.6, 4.2, 4.1}
+  curve current["Current"]{4.4, 3.8, 4.2, 2.8, 3.6, 3.9, 3.4, 3.0, 4.1, 2.6, 4.8, 4.2, 4.0}
+  curve prior["Prior (494f8c6)"]{4.1, 3.2, 4.2, 2.8, 3.5, 3.9, 3.4, 3.0, 4.0, 2.6, 4.7, 4.2, 4.0}
 
   min 0
   max 5
@@ -420,7 +443,7 @@ radar-beta
   ticks 5
 ```
 
-**Governance** remains the strongest zone (Traceability 4.7, Roles 4.2). **Voice Safety dropped to 2.6** after critic review applied consequence-weighted scoring to sub-dimensions — confidence gating (1/5) and misrecognition consequences (2/5) are safety-critical and can no longer be masked by grammar coverage (4/5). CI/CD remains at 2.8. The prior assessment's narrative of "all perspectives >= 3.0" was corrected: voice safety is now honestly below the 3.0 "functional" threshold.
+**Governance** remains the strongest zone (Traceability 4.8, Roles 4.2), with **Design Quality** now a close second after the API-WorldModel decoupling (+0.3 Architecture) and generic DCS-BIOS loader (+0.6 Expandability). **Voice Safety remains at 2.6** — the only perspective below 3.0 — with zero safety improvements in 16 commits. CI/CD remains at 2.8. The gap between the highest rating (Traceability 4.8) and the lowest (Voice Safety 2.6) is 2.2 points — the widest spread in the project's history, reflecting deliberate investment in structural quality that has not extended to operational safety.
 
 ---
 
@@ -428,41 +451,42 @@ radar-beta
 
 ### Immediate (hours — high impact, low effort)
 
-1. **Implement confidence-threshold gating for voice dispatch** — Vosk confidence is captured but discarded; low-confidence single-word commands can still trigger irreversible actions. *Design decision required:* determine threshold value (suggested: 0.6 default, configurable per-intent), decide if single-word brevity phrases need a higher bar, define the fallback behavior when confidence is below threshold (reject silently, ask for repeat, or route to AI lane).
-2. **Return HTTP 503 from `/health` when `ready: false`** — enables health-check-based orchestration instead of status-body parsing
-3. **Enforce role rejection on main WebSocket** — `ws_inbound.rs:155` sets `rio_connected` flag for "rio" role but does not reject connections with other roles; audio WS properly enforces this
-4. **Add speech and audio subsystems to `/health`** — health data exists in `/v1/state` but is not wired into the main readiness surface
-5. **Fix the placeholder clone URL in `docs/getting-started.md`** — the first repository setup command is still broken
+1. **Implement confidence-threshold gating for voice dispatch** — Vosk confidence is captured but discarded; 47 single-word commands can still trigger irreversible actions. *Design decision required:* determine threshold value (suggested: 0.6 default, configurable per-intent), decide if single-word phrases need a higher bar, define the fallback behavior when confidence is below threshold (reject silently, ask for repeat, or route to AI lane). *Carried forward from prior assessment — still unaddressed.*
+2. **Return HTTP 503 from `/health` when `ready: false`** — enables health-check-based orchestration instead of status-body parsing. *Carried forward.*
+3. **Enforce role rejection on main WebSocket** — `ws_inbound.rs:155` sets `rio_connected` flag for "rio" role but does not reject connections with other roles; audio WS properly enforces this. *Carried forward.*
+4. **Add speech and audio subsystems to `/health`** — health data exists in `/v1/state` but is not wired into the main readiness surface. *Carried forward.*
+5. **Fix the placeholder clone URL in `docs/getting-started.md`** — the first repository setup command is still `your-org/kiki.git`. *Carried forward.*
 
 ### Urgent (days)
 
-1. **Add retry/restart to VAICOM listeners** — single socket error on `recv_from()` kills VAICOM permanently for the entire session; implement exponential backoff + respawn
-2. **Add task supervision for critical tokio::spawn tasks** — `watch_process_status`, `watch_world_model`, `watch_audio_health` all use fire-and-forget spawn with no restart; a single panic silently kills monitoring
-3. **Document or fix VAICOM event listener 0.0.0.0 binding** — `events.rs:18` binds to all interfaces while state listener uses 127.0.0.1; this asymmetry needs an ADR justification or a fix
-4. **Add passive degradation notifications for VR pilots** — rated HIGH severity in Usability but not previously in Priority Actions; VR pilot won't see desktop status when services fail
-5. **Make desktop Playwright failures merge-blocking** — current `continue-on-error: true` limits the value of the E2E job
-6. **Add Cargo release profile** — `lto = "thin"`, `codegen-units = 1`, `strip = "symbols"`
-7. **Unify version numbers** — `workspace.package.version` + sync check; all crates still independently declare `0.1.0`
-8. **Create release CI workflow** — `cargo tauri build` + packaged artifact verification + GitHub Releases
-9. **Add `kiki-dcs` entry documentation** — only crate without README.md or src/README.md
-10. **Create `contracts/README.md`** — 28 schemas and 41 data files with no navigation document
+1. **Add retry/restart to VAICOM listeners** — single socket error on `recv_from()` kills VAICOM permanently for the entire session; implement exponential backoff + respawn. *Carried forward.*
+2. **Add task supervision for critical tokio::spawn tasks** — 12 tasks in `runtime/mod.rs` all use fire-and-forget spawn with no restart; a single panic silently kills monitoring. *Carried forward.*
+3. **Document or fix VAICOM event listener 0.0.0.0 binding** — `events.rs:19` binds to all interfaces while state listener uses 127.0.0.1; this asymmetry needs an ADR justification or a fix. *Carried forward.*
+4. **Add passive degradation notifications for VR pilots** — rated HIGH severity in Usability; VR pilot won't see desktop status when services fail. *Carried forward.*
+5. **Make desktop Playwright failures merge-blocking** — current `continue-on-error: true` limits the value of the E2E job. *Carried forward.*
+6. **Add Cargo release profile** — `lto = "thin"`, `codegen-units = 1`, `strip = "symbols"`. *Carried forward.*
+7. **Unify version numbers** — `workspace.package.version` + sync check; all 10 crates still independently declare `0.1.0`. *Carried forward.*
+8. **Create release CI workflow** — `cargo tauri build` + packaged artifact verification + GitHub Releases. *Carried forward.*
+9. **Add `kiki-dcs` entry documentation** — only crate without README.md or src/README.md. *Carried forward.*
+10. **Create `contracts/README.md`** — 28 schemas and 41 data files with no navigation document. *Carried forward.*
+11. **Resolve hardcoded aircraft name** — `CoreRuntime::new()` hardcodes `"F-14B"`; detect from mission/config for multi-aircraft. *New.*
 
 ### This Sprint (small items)
 
-1. **Add timing instrumentation to VR full_render()** — 16MB memset + Direct2D with zero timing under hard real-time constraint
-2. **Add Dependabot / Renovate** — 810 transitive Cargo dependencies with no automated update mechanism
-3. **Add safety classification to intent definitions** — tag intents with `safety_level` (info/action/destructive) to enable tiered confirmation
-4. **Decide whether high-consequence Jester/DCS actions need confirmation or cooldowns** — today those command paths have neither
-5. **Create unified dev startup script** — reduce three-terminal friction
-6. **Audit unsafe blocks in kiki-vr-compositor** — `shmem.rs` and `atlas.rs` contain unsafe FFI code with inline safety comments but no formal audit; add `// SAFETY:` annotations per Rust convention
-7. **Add kiki-headless basic tests** — production entry point with zero test coverage
+1. **Add timing instrumentation to VR full_render()** — 16MB memset + Direct2D with zero timing under hard real-time constraint. *Carried forward.*
+2. **Add Dependabot / Renovate** — transitive Cargo dependencies with no automated update mechanism. *Carried forward.*
+3. **Add safety classification to intent definitions** — tag intents with `safety_level` (info/action/destructive) to enable tiered confirmation. *Carried forward.*
+4. **Decide whether high-consequence Jester/DCS actions need confirmation or cooldowns** — today those command paths have neither. *Carried forward.*
+5. **Create unified dev startup script** — reduce three-terminal friction. *Carried forward.*
+6. **Audit unsafe blocks in kiki-vr-compositor** — `shmem.rs` and `atlas.rs` contain unsafe FFI code with inline safety comments but no formal audit. *Carried forward.*
+7. **Add kiki-headless basic tests** — production entry point with zero test coverage. *Carried forward.*
 
 ### This Sprint (major rework — needs design brief first)
 
-1. **Extract `kiki-world-model` from `kiki-api`** — unblocks multi-aircraft support and cleaner API testing (30 kiki-dcs imports to decouple). *Requires:* target crate boundary definition, migration plan for world_model/ modules, test strategy.
-2. **Generalize telemetry pipeline** — `AircraftTelemetry` trait replacing `F14Telemetry`. *Requires:* trait surface design, migration path for 40+ F14Telemetry references.
-3. **Create provider interface for AI voice** — reduce xAI vendor lock-in. *Requires:* trait definition, abstraction boundary for xAI-specific behavior.
-4. **Add Rio process crash detection + auto-restart**
+1. ~~**Extract `kiki-world-model` from `kiki-api`**~~ — **DONE.** Decoupling achieved via domain types in `kiki-core/src/comms/types.rs` and `BiosMemorySource` trait injection. Different approach than extraction but same outcome: kiki-api no longer depends on kiki-dcs in production.
+2. ~~**Generalize telemetry pipeline**~~ — **DONE.** Generic DCS-BIOS loader (`json_loader.rs` + `generic_extract.rs`) replaces F14Telemetry with aircraft-agnostic extraction.
+3. **Create provider interface for AI voice** — reduce xAI vendor lock-in. *Requires:* trait definition, abstraction boundary for xAI-specific behavior. *Carried forward.*
+4. **Add Rio process crash detection + auto-restart** — *Carried forward.*
 
 ### Planned
 
@@ -473,47 +497,46 @@ radar-beta
 
 ## Critic Review Notes
 
-This assessment was subjected to a 4-agent adversarial review after the initial zero-base analysis. The following corrections were applied:
+This assessment was subjected to a 3-agent adversarial review (fact-checker, structure critic, bias critic) after the initial draft. The following corrections were applied:
 
 ### Factual Corrections
 
 | Claim | Initial | Corrected | Source |
 |-------|---------|-----------|--------|
-| Median score | 3.8 | 4.0 (sorted 7th of 13) | Structural critic |
-| Floor perspectives | Included Expandability (3.2) | Only CI/CD, RT Budget, Voice Safety at floor | Structural critic |
-| kiki-dcs imports in kiki-api | 27 | 30 | Fact-checker |
-| Intent count | 205 | 247 (225 common + 22 F-14) | Fact-checker |
+| Single-word brevity phrases | Prior: ~30, Initial draft: 47 intents | 71 distinct single-word phrases across 47 intents | Automated recount: 47 counts intents, 71 counts phrases (the risk metric) |
+| Total commits | Prior: 1,007 | 1,023 | `git log --oneline \| wc -l` |
+| kiki-dcs imports in kiki-api | Prior: 30 production | 0 production, 3 dev-only (test fixtures in `#[cfg(test)]` modules) | Grep verification at lines 745, 904, 506 |
 
-### Rating Corrections (8 of 13 adjusted)
+### Rating Corrections (2 of 13 adjusted)
 
 | Perspective | Initial Draft | Post-Critic | Reason |
 |---|---|---|---|
-| Architecture | 4.3 | 4.1 | "Highest-risk tech debt" being an architectural coupling contradicts near-exemplary score |
-| Testability | 4.4 | 4.2 | ~50 unwraps in runtime paths, advisory-only E2E, zero headless tests |
-| CI/CD | 3.0 | 2.8 | LFS is repository hygiene, not CD capability; zero release automation = below 3.0 |
-| Resilience | 3.8 | 3.5 | Flat supervision is a systemic gap, not a localized one; VAICOM permanent death is critical |
-| Observability | 4.0 | 3.9 | 42 ad-hoc console.error/warn, no structured tracing (log crate only) |
-| Security | 4.1 | 4.0 | Main WS does not reject non-rio roles; VAICOM event listener binds 0.0.0.0 undocumented |
-| Voice Safety | 3.0 | 2.6 | Equal-weighted sub-rating average masked that safety-critical dimensions scored 1/5 and 2/5 |
-| Usability | 4.2 | 4.0 | Broken getting-started URL and 3-terminal dev startup contradict "exceeds expectations" |
-
-### Risks Identified by Critics (not in original analysis)
-
-| Risk | Severity | Category |
-|------|----------|----------|
-| Unsafe blocks in kiki-vr-compositor (shmem.rs, atlas.rs) — unaudited FFI | MEDIUM | Security |
-| VAICOM event listener binds 0.0.0.0 while state listener uses 127.0.0.1 — undocumented asymmetry | MEDIUM | Security |
-| `Result<T, String>` error types in patcher elevation-critical code — poor error chain context | MEDIUM | Code Quality |
-| 810 transitive Cargo dependencies with no automated update mechanism | MEDIUM | Supply Chain |
-| Mutex poison recovery patterns silently ignore potential corruption | MEDIUM | Resilience |
-| Hardcoded timeout/buffer values without design justification | LOW | Performance |
-| Vosk model load synchronous blocking without timeout or progress indication | HIGH | Performance / UX |
+| Architecture | 4.5 | 4.4 | Hardcoded aircraft name remains; kiki-runtime re-exports all domains (facade, not strict layering) |
+| Expandability | 4.0 | 3.8 | CoreRuntime hardcodes "F-14B" — no runtime config to select alternate aircraft; generic loader validated only against F-14B; "exceeds expectations" (4.0) requires evidence beyond architectural readiness |
 
 ### Bias Observations
 
-- **Optimistic framing:** The initial draft consistently led with wins and followed with gaps. The critic team observed 14 "NEW" tags creating celebratory tone that can overshadow persistent structural problems.
-- **"Accepted" normalization:** Security issue #6 labeled "ACCEPTED DESIGN" without documenting who accepted it, what threat model was evaluated, or what boundary conditions apply.
-- **Consequence masking:** Voice Safety's equal-weighted sub-rating average (3.0) masked that the two most safety-critical dimensions scored 1/5 and 2/5. The corrected consequence-weighted score (2.6) better reflects the actual risk posture.
+- **Celebratory framing:** 18 "NEW" tags emphasize architectural novelty (prior assessment had 14, same concern raised). Zero NEW improvements in Voice Safety or CI/CD are de-emphasized. The NEW density is warranted by the volume of changes (16 commits) but creates asymmetric visibility.
+- **"Valid strategy" framing corrected:** The initial draft described the team's deprioritization of all 5 "Immediate" actions as "valid at this maturity stage." This was revised to acknowledge it as a deliberate choice, not an inevitability — estimated <10 hours total effort for all 5 items.
+- **Security risk migration:** VAICOM Lua internalization was initially framed as "eliminates supply-chain risk." Revised to "shifts supply-chain risk model" — the risk migrated from update-time (malicious upstream) to shipping-time (stale embedded code), which is a lateral move, not a pure improvement.
+- **Expandability "proven vs ready":** The initial 4.0 rating conflated "well-designed" with "proven." A system with correct interfaces but a hardcoded entry point and zero multi-aircraft testing cannot rate "exceeds expectations."
+
+### Risks Identified by Critics (not in initial draft)
+
+| Risk | Severity | Category |
+|------|----------|----------|
+| Generic DCS-BIOS loader: runtime JSON parsing — corrupt/missing JSON → empty IngestCoordinator with only warn!() log; pilot may not notice missing telemetry until in-flight | MEDIUM | Resilience / UX |
+| Marker-based append: block IDs containing whitespace break attribute parsing (`split_whitespace()`); payload lines matching `-- KIKI:PATCH:END` close block prematurely | LOW | Code Quality |
+| VAICOM Lua embedding: stale code requires recompile + redistribute; no runtime update mechanism for production | LOW | Supply Chain |
+
+### Strategy Observation
+
+The 16 commits since the prior assessment focused entirely on architectural improvement (API decoupling, generic loader, patcher enhancement) and operational fixes (hook chaining, multicast, stale thresholds). Zero commits addressed voice safety, CI/CD release, or the 5 "Immediate" priority actions from the prior assessment. This is a **deliberate prioritization choice, not a resource constraint** — the 5 "Immediate" items are estimated at <10 hours total effort combined.
+
+- **Voice Safety (2.6)** has been at or below 3.0 for two consecutive assessments with zero remediation
+- **CI/CD (2.8)** has been below 3.0 for three consecutive assessments with zero remediation
+- The gap between the highest rating (Traceability 4.8) and the lowest (Voice Safety 2.6) is 2.2 points — the widest in the project's history
+- The team chose to build the generic DCS-BIOS loader (614 lines) instead of implementing confidence gating (estimated 50–100 lines) — architecturally defensible but extends voice safety debt
 
 ### Perspectives Not Covered
 
@@ -542,7 +565,7 @@ The 13-perspective framework does not assess: accessibility (a11y), internationa
 
 - **Repeat quarterly** to track maturity progression. Re-run the same 13 perspectives and compare ratings.
 - **Tiers are independent** — a team can focus on one tier without reading the others.
-- **Priority Actions are ordered by risk-adjusted impact** — items 1–4 are single-session fixes that eliminate the most severe findings.
+- **Priority Actions are ordered by risk-adjusted impact** — items 1–5 are single-session fixes that eliminate the most severe findings.
 - **Each perspective's full agent report** is available for deep-dive reference.
 - **Quantitative claims decay** — line counts and test counts change with every commit. Re-verify before citing specific numbers outside this document.
 - **Confidence column** indicates how each rating was verified — prioritize improving LOW and MEDIUM confidence ratings by adding instrumentation.
@@ -575,47 +598,55 @@ The 13-perspective framework does not assess: accessibility (a11y), internationa
 
 | Perspective | Prior | Current | Δ | Notes |
 |-------------|-------|---------|---|-------|
-| Architecture | 4.0 | 4.1 | +0.1 | Audio WS, patcher, SHM v4, instrument panel, Indicated<T>; constrained by API-WorldModel coupling |
-| Expandability | 3.0 | 3.2 | +0.2 | Instrument panel tagged enum, gauge LUTs, 2 coupling points resolved |
-| Resilience | 3.7 | 3.5 | **-0.2** | Critic-corrected: flat supervision model is systemic, not localized; VAICOM permanent-death previously underweighted |
-| Observability | 4.0 | 3.9 | -0.1 | Critic-corrected: 42 ad-hoc console.error/warn, no structured tracing |
-| Security | 3.9 | 4.0 | +0.1 | Patcher privilege minimization; offset by main WS role enforcement gap |
-| Voice Safety | 3.0 | 2.6 | **-0.4** | Critic-corrected: consequence-weighted sub-ratings; 1/5 confidence gating demands higher weight |
-| Traceability | 4.6 | 4.7 | +0.1 | +2 ADRs (013, 014), 4 tech debt items retired, roadmap/debt codebase validation |
-| Usability | 4.1 | 4.0 | -0.1 | Critic-corrected: broken getting-started, 3-terminal dev, passive degradation gap |
+| Architecture | 4.1 | 4.4 | **+0.3** | API-WorldModel coupling eliminated (0 production kiki-dcs imports); F14Telemetry deleted; BiosMemorySource trait injection |
+| Expandability | 3.2 | 3.8 | **+0.6** | Both active constraints resolved; generic DCS-BIOS loader + parameterized IngestCoordinator; critic-corrected from 4.0 — hardcoded "F-14B" in CoreRuntime and untested multi-aircraft prevent "exceeds expectations" (4.0) |
+| Resilience | 3.5 | 3.6 | +0.1 | Hook chaining, multicast-on-all-interfaces, JSON path cascade, per-source stale thresholds; flat supervision unchanged |
+| Security | 4.0 | 4.1 | +0.1 | Marker-based SHA-256 integrity; VAICOM Lua internalization shifts supply-chain risk model |
+| Traceability | 4.7 | 4.8 | +0.1 | Highest-risk tech debt (api-worldmodel-coupling) retired; docs refreshed |
 
 ### Stable Ratings Since Prior Baseline
 
-- Testability: 4.2 / 5 (critic-corrected from initial 4.4 draft; prior was also 4.2)
-- CI/CD & Release: 2.8 / 5 (critic-corrected from initial 3.0 draft; prior was also 2.8)
-- Performance & Latency: 3.4 / 5
-- Real-time Budget Compliance: 3.0 / 5
-- Roles & Responsibilities: 4.2 / 5
+- Testability: 4.2 / 5 (new marker/loader/domain tests offset TS fixture decline)
+- CI/CD & Release: 2.8 / 5 (no release pipeline progress)
+- Observability: 3.9 / 5 (no change)
+- Performance & Latency: 3.4 / 5 (no instrumentation added)
+- Real-time Budget Compliance: 3.0 / 5 (no change)
+- Voice Safety: 2.6 / 5 (zero safety commits)
+- Roles & Responsibilities: 4.2 / 5 (same gaps)
+- Usability: 4.0 / 5 (VAICOM status stability improvement; critical gaps unchanged)
+
+**Critic review applied:** 3 independent critic agents (fact-checker, structure critic, bias critic) challenged ratings, verified facts, and identified missing risks. 2 of 13 ratings were adjusted (Expandability 4.0→3.8, Architecture 4.5→4.4). 1 factual correction (single-word phrases 47→71). See [Critic Review Notes](#critic-review-notes).
 
 ### Commits Since Baseline
 
-11 commits from `d928a0a` to `494f8c6`:
+16 commits from `494f8c6` to `be1bc49`:
 
 | Commit | Summary | Tiers Affected |
 |--------|---------|----------------|
-| `494f8c6` | feat(core): add Indicated<T> newtype for cockpit instrument provenance (#54) | 1, 2, 6 |
-| `c1b3b51` | chore(docs): validate roadmap and tech debt against codebase (#53) | 7 |
-| `366bdff` | fix(ci): restore hydrate-lfs job for LFS-consuming CI jobs (#52) | 2 |
-| `543766d` | chore: simplify gitattributes with global extension LFS patterns | 2 |
-| `1cd7eb3` | chore: migrate remaining binary assets to git-lfs | 2 |
-| `0a0f967` | chore: add git-lfs tracking patterns for binary assets | 2 |
-| `c93c0ea` | feat(dcs-bios): extract F-14 instrument panel with gauge LUTs (#51) | 1, 2, 6 |
-| `961d20d` | feat(vr): roll out shm protocol v4 consumers (#50) | 1, 2, 3, 7 |
-| `1dc81eb` | refactor(patcher): migrate DCS patching into transactional dcs-patcher (#49) | 1, 2, 5, 8 |
-| `f57ea1a` | feat(runtime,rio): dedicated audio WebSocket on :7202 (#48) | 1, 2, 3, 5 |
-| `da8883d` | docs: refresh project maturity profile | 7 |
+| `be1bc49` | fix(runtime): add per-source stale threshold to stop VAICOM status oscillation (#65) | 3, 8 |
+| `a9363e1` | feat(patcher): internalize VAICOM Lua scripts — eliminate submodule dependency (#64) | 1, 5 |
+| `76813a8` | fix(dcs): chain KikiExport hooks and join multicast on all interfaces (#60) | 3, 5 |
+| `e4ab8b8` | fix(runtime): resolve DCS-BIOS JSON path from settings and env (#59) | 3 |
+| `166c621` | fix(patcher): allow scope-limited extend after prior scope revert (#58) | 2 |
+| `7ccd0f2` | feat(patcher): add marker-based append management with dual-read dispatch (#57) | 1, 2, 5 |
+| `83e710b` | fix(patcher): make DCS patch recovery scope-aware | 2 |
+| `230bd2f` | refactor(openxr-layer): use HKCU and local build tree for dev install | 8 |
+| `e6ab668` | docs: fix stale claims and structural drift in roadmap and tech-debt docs | 7 |
+| `bbfff7e` | fix: apply cargo fmt and fix Recipient → CommsRecipient type in PTT test | 2 |
+| `f746bc7` | chore(docs): close api-worldmodel-coupling tech debt and update architecture docs | 1, 7 |
+| `3ce47b7` | refactor(api): replace DcsBiosParser with BiosMemorySource trait at DeltaEngine boundary | 1, 2 |
+| `d663636` | refactor(api): replace VaicomState/Recipient/RadioEvent with domain types at WorldModel boundary | 1, 2 |
+| `37295b7` | refactor(api): replace TelemetryPayload with LuaSnapshot at WorldModel boundary | 1, 2 |
+| `55b9596` | feat(dcs): replace F14-specific telemetry with generic DCS-BIOS loader (#56) | 1, 2 |
+| `c7c859b` | docs: refresh maturity profile with zero-base analysis and critic review (#55) | 7 |
 
 ### Delivered Changes Since Prior Baseline
 
-- ~~**Dedicated audio WebSocket on :7202**~~ — Done (PR #48; ADR-013, role enforcement, single-connection guard, head-of-line blocking eliminated)
-- ~~**Transactional dcs-patcher**~~ — Done (PR #49; replaces kiki-elevated-helper, atomic persistence, privilege minimization, symlink rejection, 7-state diagnostics)
-- ~~**VR SHM v4 consumer rollout**~~ — Done (PR #50; ADR-014, four-slot coherent-frame protocol, Rust+C ABI+OpenXR C++ consumer, shmem_smoke in CI)
-- ~~**F-14 instrument panel extraction**~~ — Done (PR #51; InstrumentPanel tagged enum, gauge LUTs with piecewise-linear interpolation, source separation)
-- ~~**LFS migration**~~ — Done (#52; 66 binary files, global extension patterns, hydrate-lfs CI job)
-- ~~**Roadmap and tech debt codebase validation**~~ — Done (#53; 4 debt items retired, stale claims corrected)
-- ~~**Indicated<T> newtype**~~ — Done (#54; zero-cost provenance wrapper, 13 tests, serde-transparent, no Deref/From/arithmetic)
+- ~~**API-WorldModel decoupling**~~ — Done (3 refactor commits: LuaSnapshot boundary, domain types, BiosMemorySource trait; kiki-dcs moved to dev-dependencies; tech debt item retired)
+- ~~**Generic DCS-BIOS loader**~~ — Done (#56; json_loader.rs + generic_extract.rs; F14Telemetry and 18,500+ lines of hand-maintained catalog deleted; IngestCoordinator parameterized by aircraft_id)
+- ~~**VAICOM Lua internalization**~~ — Done (#64; 323 MB submodule eliminated; compile-time embedding via vaicom_lua! macro; --vaicom-source dev override preserved)
+- ~~**Marker-based patcher append management**~~ — Done (#57; KIKI:PATCH:BEGIN/END markers with SHA-256 integrity; dual-read dispatch with legacy fallback)
+- ~~**DCS hook chaining and multicast resilience**~~ — Done (#60; pcall-based hook chaining; join_multicast_on_all for VPN-resilient multicast)
+- ~~**DCS-BIOS JSON path resolution**~~ — Done (#59; settings → USERPROFILE cascade; no silent failure)
+- ~~**Per-source stale thresholds**~~ — Done (#65; VAICOM 5s threshold; eliminates status oscillation)
+- ~~**Scope-aware patcher recovery**~~ — Done (#58; extend-after-revert permitted within scope)
