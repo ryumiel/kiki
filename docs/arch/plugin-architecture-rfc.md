@@ -1056,6 +1056,14 @@ introduces internal Rust wire types (`RelayToCore`, `CoreToRelay`) that are seri
 as JSON over WebSocket, but these are implementation types — not published contracts.
 See section 9.1.3 for the contracts boundary.
 
+**Domain event alignment:** The desktop UI reorganization introduces domain-scoped Tauri
+events (`connectivity-changed`, `comms-changed`, `flight-context-changed`) that carry
+subsets of the world-model state. These event payloads are designed with field naming
+compatible with the `plugins.dcs.*` namespace defined in section 11.2, so that the
+Phase 1 schema migration is a structural reorganization rather than a field renaming
+exercise. The domain events themselves are a Tauri transport concern, not a schema
+concern — they coexist with `UnifiedState` rather than replacing it.
+
 ### 11.2 Phase 1 schema (DCS plugin, behavioral parity)
 
 Introduce `plugins` map alongside existing top-level fields. Existing fields become

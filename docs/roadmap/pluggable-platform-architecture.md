@@ -38,8 +38,11 @@ The `kiki-api::WorldModel` coupling to `kiki-dcs` was **resolved on 2026-03-31**
 No non-DCS integration exists today. No second aircraft has been added despite the
 multi-aircraft data architecture being declared complete.
 
-**Next step:** Phase 0.5 typed relay for macOS/Windows split deployment. See
-[RFC section 9](../arch/plugin-architecture-rfc.md#9-delivery-strategy).
+**Next step:** Foundation work (data pipeline tech debt, gauge DX tooling, domain-scoped
+event model) is sequenced before Phase 0.5. The typed relay builds on a cleaner data
+layer. See [roadmap README](README.md) for delivery wave ordering and
+[RFC section 9](../arch/plugin-architecture-rfc.md#9-delivery-strategy) for Phase 0.5
+design.
 
 ## Pilot-Visible Outcomes
 
