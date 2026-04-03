@@ -193,9 +193,8 @@ risk; fixing the substrate first reduces that risk for everything that follows.
   [pluggable-platform-architecture.md](pluggable-platform-architecture.md)
 - **Architecture RFC:**
   [../arch/plugin-architecture-rfc.md](../arch/plugin-architecture-rfc.md)
-- **Key prerequisite:** resolve
-  [api-worldmodel-coupling](../tech-debt/api-worldmodel-coupling.md) tech debt before
-  Phase 1.
+- **Key prerequisite:** ~~api-worldmodel-coupling tech debt~~ **RESOLVED**
+  (2026-03-31). Phase 0 gate is clear.
 
 ## Future Direction
 

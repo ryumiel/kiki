@@ -90,8 +90,9 @@ full architectural exploration. The major capabilities that must exist:
 
 ## Dependencies
 
-- [api-worldmodel-coupling tech debt](../tech-debt/api-worldmodel-coupling.md) -- the
-  only hard sequential prerequisite; must be resolved before Phase 1 begins
+- ~~api-worldmodel-coupling tech debt~~ **RESOLVED (2026-03-31)** -- was the only hard
+  sequential prerequisite; resolved by removing `kiki-dcs` production dependency from
+  `kiki-api`
 - [code-driven-rule-engine tech debt](../tech-debt/code-driven-rule-engine.md) --
   beneficial but not a hard gate; can proceed concurrently
 - [ADR-005 Headless Core Mode](../adr/adr-005-headless-core-mode.md) -- established
