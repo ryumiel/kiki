@@ -484,7 +484,7 @@ The following coupling surfaces must be addressed, roughly in order of difficult
    parsing uses the `kiki_core::comms::BiosMemorySource` trait. `kiki-dcs` remains only
    in `[dev-dependencies]` for test fixtures.
 2. **`RecipientClass`** is a closed 8-variant enum used as HashMap keys, grammar
-   partition keys, session mode selectors, and API serialization boundaries across 5
+   partition keys, session mode selectors, and API serialization boundaries across 6
    crates.
 3. **`ToolBridge`** has hardcoded `if intent.starts_with("COMMS.")` namespace routing
    with per-namespace validation logic (radio checks, ICS checks, weight-on-wheels).
@@ -688,8 +688,9 @@ Phase 0.5, section 9.1.1 is the canonical source.** The mapping:
   the binary payload. Note: serde serializes `Vec<u8>` as a JSON array of integers
   by default (e.g., `[1,2,3,4]`), not base64. For `DcsBiosFrame`, use
   `#[serde(with = "base64")]` or send DCS-BIOS frames as binary WebSocket frames
-  with a 1-byte message type prefix to avoid JSON bloat. Other control messages
-  remain JSON text frames.
+  with a 1-byte message type prefix to avoid JSON bloat. `DcsBiosFrame` is the
+  one exception to the "JSON text frames" rule on the control connection; all other
+  control messages remain JSON text frames.
 - **Audio connection:** Reuses the existing Core-Rio binary audio framing: 6-byte
   header (`msg_type`, `sample_rate` LE u32, `flags`) followed by PCM16 payload. See
   `crates/kiki-dcs/src/transport/binary_audio.rs` for the canonical format. This
@@ -777,7 +778,7 @@ compatible per section 10.6).
 | Message type | Channel | Backpressure strategy |
 |---|---|---|
 | `DcsBiosFrame` | `mpsc::channel(64)` | `try_send`; drop newest on full (stale telemetry is useless — skipping the latest sample under burst is acceptable) |
-| `VaicomState` | `mpsc::channel(1)` | Last-writer-wins via `try_send` + overwrite (state is a complete snapshot, not a delta; only the latest matters) |
+| `VaicomState` | `tokio::sync::watch` | Last-writer-wins (state is a complete snapshot, not a delta; `watch` is the idiomatic Tokio primitive for this pattern) |
 | `VaicomRadioEvent` | `mpsc::channel(32)` | Blocking `send`; events are discrete and should not be dropped |
 | `MissionLifecycle` | `mpsc::channel(8)` | Blocking `send`; rare events that must not be lost |
 | `PttEvent` | `mpsc::channel(8)` | Blocking `send`; PTT press/release must not be lost |
