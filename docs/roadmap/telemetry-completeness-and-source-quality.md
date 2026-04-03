@@ -77,6 +77,8 @@ When this roadmap item closes:
 - [../arch/unified-dcs-data-plane.md](../arch/unified-dcs-data-plane.md)
 - [../arch/vaicom-comms-model.md](../arch/vaicom-comms-model.md)
 - [../../contracts/unified-state.schema.json](../../contracts/unified-state.schema.json)
+- [../adr/adr-015-gauge-denormalization-tuning.md](../adr/adr-015-gauge-denormalization-tuning.md) —
+  gauge calibration tooling improves source quality for expanded telemetry
 
 ## Exit Criteria
 
