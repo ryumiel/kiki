@@ -100,8 +100,8 @@ See [Delivery Sequencing](#delivery-sequencing) for the current wave ordering.
 ### VR-Native Operator Experience
 
 - **Status:** `Complete`
-- **Outcome:** Kiki should feel designed for VR-first use, with desktop acting as the setup
-  and debugging surface rather than a required second cockpit.
+- **Outcome:** Kiki is designed for VR-first use, with desktop acting as the setup and
+  debugging surface rather than a required second cockpit.
 - **Roadmap doc:** [vr-native-operator-experience.md](vr-native-operator-experience.md)
 - **Owning docs:** [../../desktop/README.md](../../desktop/README.md),
   [../arch/ui-observability.md](../arch/ui-observability.md),
