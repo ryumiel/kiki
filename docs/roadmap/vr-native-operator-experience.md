@@ -24,9 +24,10 @@ All exit criteria are met or absorbed:
 - CI exercises both the C++ OpenXR `shmem_smoke` target and the Rust conformance tests.
 - `crates/kiki-vr-compositor/architecture.md` updated to reflect Protocol v4.
 - The first-run onboarding flow scope (mic selection, PTT binding, VR profile setup) is
-  absorbed by the Desktop UI Setup mode
+  planned to be absorbed by the Desktop UI Setup mode
   ([desktop-ui-and-api-surface-reorganization.md](desktop-ui-and-api-surface-reorganization.md)),
-  which combines readiness checks and essential settings in a single guided screen.
+  which is planned to combine readiness checks and essential settings in a single guided
+  screen.
 
 Durable results live in [../../desktop/README.md](../../desktop/README.md),
 [../arch/ui-observability.md](../arch/ui-observability.md),

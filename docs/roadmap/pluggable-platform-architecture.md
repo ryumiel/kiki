@@ -40,7 +40,7 @@ multi-aircraft data architecture being declared complete.
 
 **Next step:** Foundation work (data pipeline tech debt, gauge DX tooling, domain-scoped
 event model) is sequenced before Phase 0.5. The typed relay builds on a cleaner data
-layer. See [roadmap README](README.md) for delivery wave ordering and
+layer. See [roadmap README](README.md#delivery-sequencing) for delivery wave ordering and
 [RFC section 9](../arch/plugin-architecture-rfc.md#9-delivery-strategy) for Phase 0.5
 design.
 

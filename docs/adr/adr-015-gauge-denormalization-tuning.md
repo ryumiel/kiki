@@ -109,7 +109,7 @@ All gauge CLI commands live under `kiki-cli gauge`. Commands are organized by fu
 ```
 kiki-cli gauge listen [--aircraft f-14] [--ids <CONTROL_ID,...>] [--json]
 ```
-Listens directly to DCS-BIOS UDP multicast (239.255.50.10:5010), loads DCS-BIOS JSON definitions from `third_party/dcs-bios/`, loads gauge LUTs from `contracts/aircraft/{aircraft}/gauge-luts.json`, and streams live `GaugeReading` to stdout.
+Listens directly to DCS-BIOS UDP multicast (239.255.50.10:5010), loads DCS-BIOS JSON definitions from `third_party/dcs-bios/`, loads gauge LUTs from `contracts/aircraft/{aircraft_id}/gauge-luts.json`, and streams live `GaugeReading` to stdout.
 
 Does **not** require a running Core. Uses the existing `UdpListener` from `kiki-dcs::dcs_bios::udp` and `IngestCoordinator` from `kiki-dcs::ingest`.
 
