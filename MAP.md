@@ -38,6 +38,7 @@
 - Where is external harness integration documented? → [docs/harness/external-harness-boundary.md](docs/harness/external-harness-boundary.md)
 - Where is the dedicated audio WebSocket decision documented? → [docs/adr/adr-013-dedicated-audio-websocket.md](docs/adr/adr-013-dedicated-audio-websocket.md)
 - Where is the approved VR overlay SHM multi-reader decision documented? → [docs/adr/adr-014-vr-overlay-shm-multi-reader-protocol.md](docs/adr/adr-014-vr-overlay-shm-multi-reader-protocol.md)
+- Where is the gauge denormalization tuning decision documented? → [docs/adr/adr-015-gauge-denormalization-tuning.md](docs/adr/adr-015-gauge-denormalization-tuning.md)
 - Where is known structural debt tracked? → [docs/tech-debt/README.md](docs/tech-debt/README.md)
 - Where is the plugin architecture RFC? → [docs/arch/plugin-architecture-rfc.md](docs/arch/plugin-architecture-rfc.md)
 
@@ -76,6 +77,7 @@
 - Where is the DCS patcher runbook? → [docs/tools/dcs-patcher-cli.md](docs/tools/dcs-patcher-cli.md)
 - Where are the embedded VAICOM Lua sources? → [scripts/vaicom-lua/](scripts/vaicom-lua/) (compile-time embedded into patcher binary; see [README](scripts/vaicom-lua/README.md) for provenance and sync)
 - Where is the VAICOM live-test guide? → [docs/tools/vaicom-live-test.md](docs/tools/vaicom-live-test.md)
+- Where is the desktop UI reorganization roadmap doc? → [docs/roadmap/desktop-ui-and-api-surface-reorganization.md](docs/roadmap/desktop-ui-and-api-surface-reorganization.md)
 - Where is the roadmap for major target outcomes? → [docs/roadmap/README.md](docs/roadmap/README.md)
 - Where is the project management model? → [docs/guidelines/project-management-model.md](docs/guidelines/project-management-model.md)
 - Where is the Kiki-owned DCS Lua API guide? → [docs/knowledge/dcs-lua-api.md](docs/knowledge/dcs-lua-api.md)

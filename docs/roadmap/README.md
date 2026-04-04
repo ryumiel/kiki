@@ -33,6 +33,7 @@ durable implementation detail belongs in [../arch/overview.md](../arch/overview.
 Foundations and structural health are sequenced before feature follow-through. New features built
 on unresolved error propagation, incomplete CI coverage, or opaque observability carry hidden
 risk; fixing the substrate first reduces that risk for everything that follows.
+See [Delivery Sequencing](#delivery-sequencing) for the current wave ordering.
 
 ### Unstructured Error Types
 
@@ -98,19 +99,17 @@ risk; fixing the substrate first reduces that risk for everything that follows.
 
 ### VR-Native Operator Experience
 
-- **Status:** `Active follow-through`
-- **Outcome:** Kiki should feel designed for VR-first use, with desktop acting as the setup and
+- **Status:** `Complete`
+- **Outcome:** Kiki is designed for VR-first use, with desktop acting as the setup and
   debugging surface rather than a required second cockpit.
 - **Roadmap doc:** [vr-native-operator-experience.md](vr-native-operator-experience.md)
-- **Current baseline:** the desktop launcher, VR overlay runtime, UI observability model, and
-  headless runtime split are already in place.
-- **Remaining follow-through:** Protocol v4 is implemented and tested in CI, closing the
-  shared-memory multi-consumer gap. The remaining open item is the first-run onboarding flow,
-  which still needs implementation. See
-  [vr-native-operator-experience.md](vr-native-operator-experience.md),
-  [../../desktop/README.md](../../desktop/README.md),
-  [../arch/ui-observability.md](../arch/ui-observability.md), and
-  [../arch/vr-system.md](../arch/vr-system.md).
+- **Owning docs:** [../../desktop/README.md](../../desktop/README.md),
+  [../arch/ui-observability.md](../arch/ui-observability.md),
+  [../arch/vr-system.md](../arch/vr-system.md), and
+  [../adr/adr-014-vr-overlay-shm-multi-reader-protocol.md](../adr/adr-014-vr-overlay-shm-multi-reader-protocol.md).
+- **Closeout note:** Protocol v4 multi-consumer transport is implemented and tested in CI.
+  The remaining first-run onboarding scope is absorbed by the Desktop UI Setup mode
+  ([desktop-ui-and-api-surface-reorganization.md](desktop-ui-and-api-surface-reorganization.md)).
 
 ### Provider-Backed Realtime Voice Path
 
@@ -145,8 +144,10 @@ risk; fixing the substrate first reduces that risk for everything that follows.
   flowing through the V2 snapshot to the published API. The next major expansion is Group B slow
   systems such as electrical, hydraulics, caution lights, and similar gaps.
 - **Primary references:** [ADR-008](../adr/adr-008-dcs-source-selection.md),
-  [../arch/dcs-data-source-implementation.md](../arch/dcs-data-source-implementation.md), and
-  [../arch/vaicom-comms-model.md](../arch/vaicom-comms-model.md).
+  [../arch/dcs-data-source-implementation.md](../arch/dcs-data-source-implementation.md),
+  [../arch/vaicom-comms-model.md](../arch/vaicom-comms-model.md), and
+  [ADR-015](../adr/adr-015-gauge-denormalization-tuning.md) (gauge calibration tooling
+  improves source quality for expanded telemetry).
 
 ### Foundation and DCS Companion MVP
 
@@ -182,6 +183,20 @@ risk; fixing the substrate first reduces that risk for everything that follows.
   [ADR-008 multi-aircraft concept](../adr/adr-008-dcs-source-selection.md#multi-aircraft-architecture-concept),
   [contracts/aircraft/](../../contracts/aircraft/), and [contracts/intents/](../../contracts/intents/).
 
+### Desktop UI and API Surface Reorganization
+
+- **Status:** `Planned`
+- **Outcome:** Reorganize the desktop UI from data-category views into pilot-workflow
+  modes (Setup, Flying, Review), and split the monolithic state push into domain-scoped
+  event channels so each UI surface subscribes only to the data it needs.
+- **Roadmap doc:**
+  [desktop-ui-and-api-surface-reorganization.md](desktop-ui-and-api-surface-reorganization.md)
+- **Current investigation:** complete — 53 Tauri commands, 13 event channels, 11 views,
+  and 4 stores inventoried with structural issues documented.
+- **Primary references:** [../arch/ui-observability.md](../arch/ui-observability.md),
+  [../../desktop/README.md](../../desktop/README.md), and
+  [ADR-015](../adr/adr-015-gauge-denormalization-tuning.md) (gauge tooling).
+
 ### Pluggable Platform Architecture
 
 - **Status:** `Exploratory`
@@ -195,8 +210,52 @@ risk; fixing the substrate first reduces that risk for everything that follows.
   [../arch/plugin-architecture-rfc.md](../arch/plugin-architecture-rfc.md)
 - **Key prerequisite:** ~~api-worldmodel-coupling tech debt~~ **RESOLVED**
   (2026-03-31). Phase 0 gate is clear.
-- **Next step:** Phase 0.5 typed relay (`kiki-relay` + `kiki-transport`) for
-  macOS/Windows split. Full plugin traits deferred until second use case arrives.
+- **Next step:** Foundation work (Waves 0–1) is sequenced before Phase 0.5
+  typed relay (`kiki-relay` + `kiki-transport`) for macOS/Windows split. Full
+  plugin traits deferred until second use case arrives. See
+  [Delivery Sequencing](#delivery-sequencing).
+
+## Delivery Sequencing
+
+Current delivery is organized in waves based on dependency ordering and risk reduction.
+Voice safety (confidence gating, irreversible single-word commands) and release automation
+(zero CD pipeline today) are the most significant operational gaps. These floors are
+addressed before new feature scope.
+
+**Wave 0 — Safety and release foundations.** Close follow-through gaps and operational
+defects: xAI Realtime reconnection, voice confidence gating, carrier-vs-ATC recipient
+fix, and provider voice cleanup. These are prerequisites that de-risk everything after.
+
+**Wave 1 — Backend foundations (linearized: tech debt → gauge DX → event model).**
+Three sequential phases, each clearing the path for the next. First, resolve data pipeline
+tech debt ([dual snapshot elimination](../tech-debt/dual-snapshot-in-runtime.md),
+[subscription catalog reconnection](../tech-debt/subscription-catalog-disconnected.md)) so
+the event model builds on a single authoritative write path rather than the current redundant
+extraction. Then, deliver gauge denormalization tuning infrastructure
+([ADR-015](../adr/adr-015-gauge-denormalization-tuning.md) — runtime-loadable LUTs and
+standalone CLI tooling), which is self-contained in `kiki-dcs` and does not depend on the
+event model. Finally, build the domain-scoped event model: contract schemas, backend event
+emission alongside the existing `world-model-changed`, unified voice-session channel
+(merging the current four fragmented voice event channels into a single discriminated union),
+hydration commands, and frontend store restructuring (including extraction of the
+reconnection state machine into a dedicated store that manages connection lifecycle and gates
+all domain stores).
+Domain event payloads are designed aware of the plugin architecture's `plugins.dcs.*`
+namespace ([RFC § 11](../arch/plugin-architecture-rfc.md#11-unifiedstate-schema-evolution))
+but implemented independently.
+
+**Wave 2 — Cross-platform deployment.** Plugin Phase 0.5 typed relay (`kiki-transport` +
+`kiki-relay`) for macOS/Windows split. The relay transports raw source data at the ingest
+layer; the platform derives domain events from WorldModel. The relay builds on a clean data
+layer from Wave 1.
+
+**Wave 3 — Frontend and remaining follow-through.** Desktop mode layout (Flying, Setup,
+Review composite views), flight-phase intent filtering, and legacy event deprecation. Wave 3
+depends on the Wave 1 event model (composite views consume domain events), not on the Wave 2
+relay — these can overlap if bandwidth permits.
+
+**Backlog.** Desktop Review mode, Telemetry Group B expansion, plugin full traits (when
+second use case arrives), release pipeline maturation, xAI tool catalog expansion.
 
 ## Future Direction
 
