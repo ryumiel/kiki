@@ -219,7 +219,8 @@ See [Delivery Sequencing](#delivery-sequencing) for the current wave ordering.
 
 Current delivery is organized in waves based on dependency ordering and risk reduction.
 The [maturity profile](../project-maturity-profile.md) identifies Voice Safety (2.6/5) and
-CI/CD (2.8/5) as sub-3.0 perspectives. These floors are addressed before new feature scope.
+CI/CD (2.8/5) as the only sub-3.0 perspectives (on a 1–5 scale where 3.0 is the minimum
+operational baseline). These floors are addressed before new feature scope.
 
 **Wave 0 — Safety and release foundations.** Close follow-through gaps and operational
 defects: xAI Realtime reconnection, voice confidence gating, carrier-vs-ATC recipient
@@ -227,14 +228,18 @@ fix, and provider voice cleanup. These are prerequisites that de-risk everything
 
 **Wave 1 — Backend foundations (linearized: tech debt → gauge DX → event model).**
 Three sequential phases, each clearing the path for the next. First, resolve data pipeline
-tech debt (dual snapshot elimination, subscription catalog reconnection) so the event model
-builds on a single authoritative write path. Then, deliver gauge denormalization tuning
-infrastructure ([ADR-015](../adr/adr-015-gauge-denormalization-tuning.md) — runtime-loadable
-LUTs and standalone CLI tooling), which is self-contained in `kiki-dcs` and does not depend
-on the event model. Finally, build the domain-scoped event model: contract schemas, backend
-event emission alongside the existing `world-model-changed`, unified voice-session envelope,
+tech debt ([dual snapshot elimination](../tech-debt/dual-snapshot-in-runtime.md),
+[subscription catalog reconnection](../tech-debt/subscription-catalog-disconnected.md)) so
+the event model builds on a single authoritative write path rather than the current redundant
+extraction. Then, deliver gauge denormalization tuning infrastructure
+([ADR-015](../adr/adr-015-gauge-denormalization-tuning.md) — runtime-loadable LUTs and
+standalone CLI tooling), which is self-contained in `kiki-dcs` and does not depend on the
+event model. Finally, build the domain-scoped event model: contract schemas, backend event
+emission alongside the existing `world-model-changed`, unified voice-session channel
+(merging the current four fragmented voice event channels into a single discriminated union),
 hydration commands, and frontend store restructuring (including extraction of the
-reconnection state machine into a dedicated connection store that gates all domain stores).
+reconnection state machine into a dedicated store that manages connection lifecycle and gates
+all domain stores).
 Domain event payloads are designed aware of the plugin architecture's `plugins.dcs.*`
 namespace ([RFC § 11](../arch/plugin-architecture-rfc.md#11-unifiedstate-schema-evolution))
 but implemented independently.
@@ -245,7 +250,9 @@ layer; the platform derives domain events from WorldModel. The relay builds on a
 layer from Wave 1.
 
 **Wave 3 — Frontend and remaining follow-through.** Desktop mode layout (Flying, Setup,
-Review composite views), flight-phase intent filtering, and legacy event deprecation.
+Review composite views), flight-phase intent filtering, and legacy event deprecation. Wave 3
+depends on the Wave 1 event model (composite views consume domain events), not on the Wave 2
+relay — these can overlap if bandwidth permits.
 
 **Backlog.** Desktop Review mode, Telemetry Group B expansion, plugin full traits (when
 second use case arrives), release pipeline maturation, xAI tool catalog expansion.
