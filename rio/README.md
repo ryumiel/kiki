@@ -23,6 +23,10 @@ Rio runs two WebSocket servers:
 - **Key Packages**: `ws` (IPC), `ajv` (Validation).
 - **External**: xAI API Key (for Grok Realtime).
 
+## Resilience
+- **Core connection**: `RioCoordinator` reconnects with exponential backoff (3 s base, 30 s cap).
+- **xAI Realtime**: Automatic reconnection with exponential backoff on transient WebSocket failures. Pilots see synthetic transcript feedback ("Voice connection lost/restored").
+
 ## Quickstart
 1. Ensure the Core is running on port `7200`.
 2. Configure the xAI API key via the Core config (writes `<app-data>/config/.env`):

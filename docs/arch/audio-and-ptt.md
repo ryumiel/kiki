@@ -131,6 +131,8 @@ writer actor:
   active session are discarded.
 - WS operations are wrapped with timeouts: 10s for connect, 5s per `send()`. Timeout/send
   failures close the WS and terminate the writer task (lazy reconnect on next press).
+  The xAI Realtime WebSocket uses automatic exponential backoff reconnection (3 s base,
+  1.5× multiplier, 30 s cap) with pilot-facing synthetic transcript feedback.
 - `stop_audio_streaming()` is now synchronous and lock-safe: `control_tx.try_send(FinalFrame)`,
   no `.await`, no direct WS I/O.
 - PTT press flow: call `audio_capture.on_ptt_press()` before any world-model lock; update

@@ -11,6 +11,7 @@ vi.mock("ws", () => {
   MockWebSocket.prototype.send = vi.fn();
   MockWebSocket.prototype.close = vi.fn();
   MockWebSocket.prototype.on = vi.fn();
+  MockWebSocket.prototype.removeAllListeners = vi.fn();
   return { default: MockWebSocket };
 });
 
@@ -178,10 +179,12 @@ describe("XaiRealtimeClient response lifecycle", () => {
         send: unknown;
         close: unknown;
         on: unknown;
+        removeAllListeners: unknown;
       };
       socket.readyState = WebSocket.OPEN;
       socket.send = vi.fn();
       socket.close = vi.fn();
+      socket.removeAllListeners = vi.fn();
       socket.on = vi.fn((event: string, cb: (...args: unknown[]) => void) => {
         eventHandlers[event] = cb;
       });
@@ -206,6 +209,9 @@ describe("XaiRealtimeClient response lifecycle", () => {
 
     expect(client.getIsResponding()).toBe(false);
     expect(internals.pendingCommit).toBe(false);
+
+    // Prevent reconnect timer leak from scheduleReconnect() in close handler
+    await client.disconnect();
   });
 
   it("clears timeout on normal completion without sending cancel", () => {

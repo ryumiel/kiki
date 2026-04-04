@@ -197,6 +197,26 @@ if (xaiConfig) {
     setRioState("idle");
   });
 
+  client.onConnectionChanged((connected) => {
+    if (!connected) {
+      log.warn("xAI Realtime connection lost, reconnecting...");
+      coordinator.sendTranscript(
+        "Voice connection lost, reconnecting.",
+        "kiki",
+        true,
+      );
+      if (pttActive) {
+        pttActive = false;
+        fallbackInProgress = false;
+        audioSentSinceCommit = false;
+      }
+      setRioState("idle");
+    } else {
+      log.info("xAI Realtime connection restored");
+      coordinator.sendTranscript("Voice connection restored.", "kiki", true);
+    }
+  });
+
   client.onFunctionCall(async (name, args, _callId) => {
     log.info({ name, args }, "Function call");
 

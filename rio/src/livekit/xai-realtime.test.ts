@@ -12,6 +12,7 @@ vi.mock("ws", () => {
   MockWebSocket.prototype.send = vi.fn();
   MockWebSocket.prototype.close = vi.fn();
   MockWebSocket.prototype.on = vi.fn();
+  MockWebSocket.prototype.removeAllListeners = vi.fn();
   return { default: MockWebSocket };
 });
 
@@ -22,8 +23,15 @@ type MockSocket = WebSocket & {
 type XaiRealtimeInternals = {
   ws: MockSocket | null;
   state: "connected";
+  isResponding: boolean;
+  pendingCommit: boolean;
+  shouldReconnect: boolean;
+  reconnectTimer: ReturnType<typeof setTimeout> | null;
+  reconnectDelay: number;
   sendSessionConfig(): void;
   handleMessage(data: string): void;
+  scheduleReconnect(): void;
+  clearReconnectTimer(): void;
 };
 
 function asInternals(client: XaiRealtimeClient): XaiRealtimeInternals {
@@ -358,6 +366,266 @@ describe("XaiRealtimeClient", () => {
 
       const responseCreate = JSON.parse(mockSend.mock.calls[1][0]);
       expect(responseCreate.type).toBe("response.create");
+    });
+  });
+
+  describe("reconnection", () => {
+    it("schedules reconnect with exponential backoff", () => {
+      vi.useFakeTimers();
+      try {
+        const { client } = createConnectedClient();
+        const internals = asInternals(client);
+
+        internals.shouldReconnect = true;
+        internals.scheduleReconnect();
+        expect(internals.reconnectTimer).not.toBeNull();
+        expect(internals.reconnectDelay).toBe(4500); // 3000 * 1.5
+
+        // Timer already exists, calling again should not change delay
+        internals.scheduleReconnect();
+        expect(internals.reconnectDelay).toBe(4500); // unchanged, timer exists
+
+        // Clear timer and schedule again
+        if (internals.reconnectTimer) clearTimeout(internals.reconnectTimer);
+        internals.reconnectTimer = null;
+        internals.scheduleReconnect();
+        expect(internals.reconnectDelay).toBe(6750); // 4500 * 1.5
+
+        // Fast-forward to cap
+        if (internals.reconnectTimer) clearTimeout(internals.reconnectTimer);
+        internals.reconnectTimer = null;
+        internals.reconnectDelay = 25000;
+        internals.scheduleReconnect();
+        expect(internals.reconnectDelay).toBe(30000); // capped at MAX
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it("does not schedule reconnect when shouldReconnect is false", () => {
+      const { client } = createConnectedClient();
+      const internals = asInternals(client);
+
+      // shouldReconnect defaults to false
+      internals.shouldReconnect = false;
+      internals.scheduleReconnect();
+      expect(internals.reconnectTimer).toBeNull();
+    });
+
+    it("does not double-schedule reconnect", () => {
+      vi.useFakeTimers();
+      try {
+        const { client } = createConnectedClient();
+        const internals = asInternals(client);
+
+        internals.shouldReconnect = true;
+        internals.scheduleReconnect();
+        const firstTimer = internals.reconnectTimer;
+        expect(firstTimer).not.toBeNull();
+
+        internals.scheduleReconnect();
+        expect(internals.reconnectTimer).toBe(firstTimer);
+        // Delay only increased once (from 3000 to 4500), not twice
+        expect(internals.reconnectDelay).toBe(4500);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it("disconnect suppresses reconnection", () => {
+      vi.useFakeTimers();
+      try {
+        const { client } = createConnectedClient();
+        const internals = asInternals(client);
+
+        internals.shouldReconnect = true;
+        internals.scheduleReconnect();
+        expect(internals.reconnectTimer).not.toBeNull();
+
+        client.disconnect();
+
+        expect(internals.shouldReconnect).toBe(false);
+        expect(internals.reconnectTimer).toBeNull();
+        expect(internals.reconnectDelay).toBe(3000);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it("connect after disconnect re-enables reconnect", async () => {
+      const eventHandlers: Record<string, (...args: unknown[]) => void> = {};
+      vi.mocked(WebSocket).mockImplementationOnce(function (this: WebSocket) {
+        const socket = this as unknown as {
+          readyState: number;
+          send: unknown;
+          close: unknown;
+          on: unknown;
+          removeAllListeners: unknown;
+        };
+        socket.readyState = WebSocket.OPEN;
+        socket.send = vi.fn();
+        socket.close = vi.fn();
+        socket.removeAllListeners = vi.fn();
+        socket.on = vi.fn((event: string, cb: (...args: unknown[]) => void) => {
+          eventHandlers[event] = cb;
+        });
+      } as unknown as () => WebSocket);
+
+      const client = new XaiRealtimeClient({
+        apiKey: "test-key",
+        model: "grok-2-realtime",
+        voice: "Sal",
+      });
+
+      const connectPromise = client.connect();
+      eventHandlers.open();
+      await connectPromise;
+
+      const internals = asInternals(client);
+      expect(internals.shouldReconnect).toBe(true);
+
+      await client.disconnect();
+    });
+
+    it("onConnectionChanged fires true on connect", async () => {
+      const eventHandlers: Record<string, (...args: unknown[]) => void> = {};
+      vi.mocked(WebSocket).mockImplementationOnce(function (this: WebSocket) {
+        const socket = this as unknown as {
+          readyState: number;
+          send: unknown;
+          close: unknown;
+          on: unknown;
+          removeAllListeners: unknown;
+        };
+        socket.readyState = WebSocket.OPEN;
+        socket.send = vi.fn();
+        socket.close = vi.fn();
+        socket.removeAllListeners = vi.fn();
+        socket.on = vi.fn((event: string, cb: (...args: unknown[]) => void) => {
+          eventHandlers[event] = cb;
+        });
+      } as unknown as () => WebSocket);
+
+      const client = new XaiRealtimeClient({
+        apiKey: "test-key",
+        model: "grok-2-realtime",
+        voice: "Sal",
+      });
+
+      const connectionCb = vi.fn();
+      client.onConnectionChanged(connectionCb);
+
+      const connectPromise = client.connect();
+      eventHandlers.open();
+      await connectPromise;
+
+      expect(connectionCb).toHaveBeenCalledWith(true);
+
+      await client.disconnect();
+    });
+
+    it("onConnectionChanged fires false on close", async () => {
+      vi.useFakeTimers();
+      try {
+        const eventHandlers: Record<string, (...args: unknown[]) => void> = {};
+        vi.mocked(WebSocket).mockImplementationOnce(function (this: WebSocket) {
+          const socket = this as unknown as {
+            readyState: number;
+            send: unknown;
+            close: unknown;
+            on: unknown;
+            removeAllListeners: unknown;
+          };
+          socket.readyState = WebSocket.OPEN;
+          socket.send = vi.fn();
+          socket.close = vi.fn();
+          socket.removeAllListeners = vi.fn();
+          socket.on = vi.fn(
+            (event: string, cb: (...args: unknown[]) => void) => {
+              eventHandlers[event] = cb;
+            },
+          );
+        } as unknown as () => WebSocket);
+
+        const client = new XaiRealtimeClient({
+          apiKey: "test-key",
+          model: "grok-2-realtime",
+          voice: "Sal",
+        });
+
+        const connectionCb = vi.fn();
+        client.onConnectionChanged(connectionCb);
+
+        const connectPromise = client.connect();
+        eventHandlers.open();
+        await connectPromise;
+
+        connectionCb.mockClear();
+        eventHandlers.close(1006, Buffer.from("closed"));
+
+        expect(connectionCb).toHaveBeenCalledWith(false);
+
+        await client.disconnect();
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it("open handler resets response state", async () => {
+      const eventHandlers: Record<string, (...args: unknown[]) => void> = {};
+      vi.mocked(WebSocket).mockImplementationOnce(function (this: WebSocket) {
+        const socket = this as unknown as {
+          readyState: number;
+          send: unknown;
+          close: unknown;
+          on: unknown;
+          removeAllListeners: unknown;
+        };
+        socket.readyState = WebSocket.OPEN;
+        socket.send = vi.fn();
+        socket.close = vi.fn();
+        socket.removeAllListeners = vi.fn();
+        socket.on = vi.fn((event: string, cb: (...args: unknown[]) => void) => {
+          eventHandlers[event] = cb;
+        });
+      } as unknown as () => WebSocket);
+
+      const client = new XaiRealtimeClient({
+        apiKey: "test-key",
+        model: "grok-2-realtime",
+        voice: "Sal",
+      });
+
+      const internals = asInternals(client);
+      internals.isResponding = true;
+      internals.pendingCommit = true;
+
+      const connectPromise = client.connect();
+      eventHandlers.open();
+      await connectPromise;
+
+      expect(internals.isResponding).toBe(false);
+      expect(internals.pendingCommit).toBe(false);
+
+      await client.disconnect();
+    });
+
+    it("send drops messages when ws is null", () => {
+      const { client } = createConnectedClient();
+      const internals = asInternals(client);
+      internals.ws = null;
+
+      // Should not throw
+      client.sendAudio("test");
+    });
+
+    it("send drops messages when ws is closed", () => {
+      const { client, mockSend, mockWs } = createConnectedClient();
+      mockWs.readyState = WebSocket.CLOSED;
+
+      client.sendAudio("test");
+
+      expect(mockSend).not.toHaveBeenCalled();
     });
   });
 });
