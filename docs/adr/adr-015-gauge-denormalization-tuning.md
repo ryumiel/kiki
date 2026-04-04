@@ -88,13 +88,15 @@ This is a `kiki-dcs`-internal type used by CLI tooling only. It does not cross c
 
 **File path resolution:**
 
-The runtime LUT file path follows the existing per-aircraft contract pattern:
+The runtime LUT file path follows the existing per-aircraft contract pattern, using the
+canonical aircraft directory ID (e.g., `f-14`, not the variant name `F-14B`):
 ```
-contracts/aircraft/{aircraft}/gauge-luts.json    (repo-relative, for dev)
-~/.kiki/aircraft/{aircraft}/gauge-luts.json      (user override, for runtime tuning)
+contracts/aircraft/{aircraft_id}/gauge-luts.json      (repo-relative, for dev)
+{AppPaths.root}/aircraft/{aircraft_id}/gauge-luts.json (user override, for runtime tuning)
 ```
 
-Resolution order: user override > repo-relative > embedded fallback.
+`AppPaths.root` resolves to `%APPDATA%\Kiki` on Windows (the only supported platform for
+DCS modules). Resolution order: user override > repo-relative > embedded fallback.
 
 ---
 
@@ -105,19 +107,19 @@ All gauge CLI commands live under `kiki-cli gauge`. Commands are organized by fu
 #### Observation (standalone, direct UDP)
 
 ```
-kiki-cli gauge listen [--aircraft F-14B] [--ids <CONTROL_ID,...>] [--json]
+kiki-cli gauge listen [--aircraft f-14] [--ids <CONTROL_ID,...>] [--json]
 ```
 Listens directly to DCS-BIOS UDP multicast (239.255.50.10:5010), loads DCS-BIOS JSON definitions from `third_party/dcs-bios/`, loads gauge LUTs from `contracts/aircraft/{aircraft}/gauge-luts.json`, and streams live `GaugeReading` to stdout.
 
 Does **not** require a running Core. Uses the existing `UdpListener` from `kiki-dcs::dcs_bios::udp` and `IngestCoordinator` from `kiki-dcs::ingest`.
 
 ```
-kiki-cli gauge listen --aircraft F-14B --ids PLT_AIRSPEED_NEEDLE
+kiki-cli gauge listen --aircraft f-14 --ids PLT_AIRSPEED_NEEDLE
 ```
 Output:
 ```
 Listening on 239.255.50.10:5010 (standalone, no Core required)
-Aircraft: F-14B (267 controls loaded, 11 gauge LUTs)
+Aircraft: f-14 (267 controls loaded, 11 gauge LUTs)
 
 [12:34:56.100] PLT_AIRSPEED_NEEDLE  raw=26800  norm=0.409  denorm=287.3 kts
 [12:34:56.350] PLT_AIRSPEED_NEEDLE  raw=26850  norm=0.410  denorm=287.9 kts
@@ -139,14 +141,14 @@ Human-readable output:
 JSON output (`--json`): one JSON object per line for piping to `jq` or other tools.
 
 ```
-kiki-cli gauge discover --aircraft F-14B [--threshold 1]
+kiki-cli gauge discover --aircraft f-14 [--threshold 1]
 ```
 Discovery mode for initial aircraft bring-up. Listens to DCS-BIOS and shows **all integer controls** that have `max_value > 1` and are actively changing, with their raw and normalized values. This helps identify which controls are gauge needles that need LUTs.
 
 The `--threshold` flag filters to controls whose normalized value has changed by at least N% since the last display, reducing noise from jittery controls.
 
 ```
-kiki-cli gauge snapshot --aircraft F-14B [--out FILE]
+kiki-cli gauge snapshot --aircraft f-14 [--out FILE]
 ```
 Captures a single frame of all gauge readings (raw + normalized + denormalized) and writes to stdout/file. Useful for recording reference points at known flight conditions ("at 250 KIAS, ground idle, these are all the gauge values").
 
