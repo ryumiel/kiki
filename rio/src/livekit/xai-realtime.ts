@@ -219,6 +219,8 @@ export class XaiRealtimeClient {
   async connect(): Promise<void> {
     const url = "wss://api.x.ai/v1/realtime";
 
+    this.clearReconnectTimer();
+
     if (this.ws) {
       this.ws.removeAllListeners();
       this.ws.close();

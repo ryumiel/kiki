@@ -432,7 +432,7 @@ describe("XaiRealtimeClient", () => {
       }
     });
 
-    it("disconnect suppresses reconnection", () => {
+    it("disconnect suppresses reconnection", async () => {
       vi.useFakeTimers();
       try {
         const { client } = createConnectedClient();
@@ -442,7 +442,7 @@ describe("XaiRealtimeClient", () => {
         internals.scheduleReconnect();
         expect(internals.reconnectTimer).not.toBeNull();
 
-        client.disconnect();
+        await client.disconnect();
 
         expect(internals.shouldReconnect).toBe(false);
         expect(internals.reconnectTimer).toBeNull();
