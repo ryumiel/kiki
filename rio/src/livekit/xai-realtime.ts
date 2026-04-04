@@ -244,7 +244,6 @@ export class XaiRealtimeClient {
         this.pendingCommit = false;
         this.clearResponseTimer();
         log.info("Connected");
-        if (this.connectionCallback) this.connectionCallback(true);
         this.sendSessionConfig();
         resolve();
       });
@@ -318,6 +317,7 @@ export class XaiRealtimeClient {
       this.connect()
         .then(() => {
           this.reconnectDelay = RECONNECT_BASE_MS;
+          if (this.connectionCallback) this.connectionCallback(true);
         })
         .catch(() => {
           this.scheduleReconnect();

@@ -487,7 +487,7 @@ describe("XaiRealtimeClient", () => {
       await client.disconnect();
     });
 
-    it("onConnectionChanged fires true on connect", async () => {
+    it("onConnectionChanged does not fire on initial connect", async () => {
       const eventHandlers: Record<string, (...args: unknown[]) => void> = {};
       vi.mocked(WebSocket).mockImplementationOnce(function (this: WebSocket) {
         const socket = this as unknown as {
@@ -519,9 +519,67 @@ describe("XaiRealtimeClient", () => {
       eventHandlers.open();
       await connectPromise;
 
-      expect(connectionCb).toHaveBeenCalledWith(true);
+      expect(connectionCb).not.toHaveBeenCalled();
 
       await client.disconnect();
+    });
+
+    it("onConnectionChanged fires true on reconnect", async () => {
+      vi.useFakeTimers();
+      try {
+        const eventHandlers: Record<string, (...args: unknown[]) => void> = {};
+        vi.mocked(WebSocket).mockImplementation(function (this: WebSocket) {
+          const socket = this as unknown as {
+            readyState: number;
+            send: unknown;
+            close: unknown;
+            on: unknown;
+            removeAllListeners: unknown;
+          };
+          socket.readyState = WebSocket.OPEN;
+          socket.send = vi.fn();
+          socket.close = vi.fn();
+          socket.removeAllListeners = vi.fn();
+          socket.on = vi.fn(
+            (event: string, cb: (...args: unknown[]) => void) => {
+              eventHandlers[event] = cb;
+            },
+          );
+        } as unknown as () => WebSocket);
+
+        const client = new XaiRealtimeClient({
+          apiKey: "test-key",
+          model: "grok-2-realtime",
+          voice: "Sal",
+        });
+
+        const connectionCb = vi.fn();
+        client.onConnectionChanged(connectionCb);
+
+        // Initial connect — callback should NOT fire
+        const connectPromise = client.connect();
+        eventHandlers.open();
+        await connectPromise;
+        expect(connectionCb).not.toHaveBeenCalled();
+
+        // Simulate close — triggers scheduleReconnect
+        eventHandlers.close(1006, Buffer.from("closed"));
+        expect(connectionCb).toHaveBeenCalledWith(false);
+
+        // Advance timer to trigger reconnect
+        connectionCb.mockClear();
+        vi.advanceTimersByTime(3000);
+        // Reconnect's connect() creates a new WS — fire its open
+        eventHandlers.open();
+        // Let the microtask (promise .then) run
+        await vi.advanceTimersByTimeAsync(0);
+
+        expect(connectionCb).toHaveBeenCalledWith(true);
+
+        await client.disconnect();
+      } finally {
+        vi.useRealTimers();
+      }
     });
 
     it("onConnectionChanged fires false on close", async () => {
