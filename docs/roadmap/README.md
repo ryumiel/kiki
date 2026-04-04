@@ -218,9 +218,9 @@ See [Delivery Sequencing](#delivery-sequencing) for the current wave ordering.
 ## Delivery Sequencing
 
 Current delivery is organized in waves based on dependency ordering and risk reduction.
-The [maturity profile](../project-maturity-profile.md) identifies Voice Safety (2.6/5) and
-CI/CD (2.8/5) as the only sub-3.0 perspectives (on a 1–5 scale where 3.0 is the minimum
-operational baseline). These floors are addressed before new feature scope.
+Voice safety (confidence gating, irreversible single-word commands) and release automation
+(zero CD pipeline today) are the most significant operational gaps. These floors are
+addressed before new feature scope.
 
 **Wave 0 — Safety and release foundations.** Close follow-through gaps and operational
 defects: xAI Realtime reconnection, voice confidence gating, carrier-vs-ATC recipient
