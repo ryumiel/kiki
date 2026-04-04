@@ -5,6 +5,9 @@ import { buildChannelSystemPrompt } from "../transport/audio-ws";
 
 const log = createLogger("rio:xai-realtime");
 
+const RECONNECT_BASE_MS = 3000;
+const RECONNECT_MAX_MS = 30000;
+
 export interface XaiRealtimeConfig {
   apiKey: string;
   model?: string;
@@ -196,6 +199,11 @@ export class XaiRealtimeClient {
   private responseTextCallback: ResponseTextCallback | null = null;
   private responseDoneCallback: (() => void) | null = null;
 
+  private shouldReconnect = false;
+  private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+  private reconnectDelay = RECONNECT_BASE_MS;
+  private connectionCallback: ((connected: boolean) => void) | null = null;
+
   constructor(config: XaiRealtimeConfig) {
     this.config = config;
   }
@@ -211,6 +219,15 @@ export class XaiRealtimeClient {
   async connect(): Promise<void> {
     const url = "wss://api.x.ai/v1/realtime";
 
+    this.clearReconnectTimer();
+
+    if (this.ws) {
+      this.ws.removeAllListeners();
+      this.ws.close();
+      this.ws = null;
+    }
+
+    this.shouldReconnect = true;
     this.state = "connecting";
 
     return new Promise((resolve, reject) => {
@@ -223,6 +240,9 @@ export class XaiRealtimeClient {
       this.ws.on("open", () => {
         this.state = "connected";
         this.lastError = null;
+        this.isResponding = false;
+        this.pendingCommit = false;
+        this.clearResponseTimer();
         log.info("Connected");
         this.sendSessionConfig();
         resolve();
@@ -249,7 +269,9 @@ export class XaiRealtimeClient {
         if (this.responseDoneCallback) {
           this.responseDoneCallback();
         }
+        if (this.connectionCallback) this.connectionCallback(false);
         log.info({ code, reason: reason.toString() }, "Closed");
+        this.scheduleReconnect();
       });
 
       this.ws.on("message", (data) => {
@@ -259,6 +281,9 @@ export class XaiRealtimeClient {
   }
 
   async disconnect(): Promise<void> {
+    this.shouldReconnect = false;
+    this.clearReconnectTimer();
+    this.reconnectDelay = RECONNECT_BASE_MS;
     this.clearResponseTimer();
     this.isResponding = false;
     this.pendingCommit = false;
@@ -266,10 +291,45 @@ export class XaiRealtimeClient {
       this.responseDoneCallback();
     }
     if (this.ws) {
+      this.ws.removeAllListeners();
       this.ws.close();
       this.ws = null;
     }
     this.state = "idle";
+  }
+
+  onConnectionChanged(cb: (connected: boolean) => void): void {
+    this.connectionCallback = cb;
+  }
+
+  private scheduleReconnect(): void {
+    if (!this.shouldReconnect) return;
+    if (this.reconnectTimer) return;
+
+    const delay = this.reconnectDelay;
+    this.reconnectDelay = Math.min(this.reconnectDelay * 1.5, RECONNECT_MAX_MS);
+
+    log.info({ delayMs: delay }, "Scheduling reconnect");
+    this.reconnectTimer = setTimeout(() => {
+      this.reconnectTimer = null;
+      // On failure, ws emits error (→ reject) then close (→ scheduleReconnect).
+      // Both paths try to reschedule; the timer guard above deduplicates.
+      this.connect()
+        .then(() => {
+          this.reconnectDelay = RECONNECT_BASE_MS;
+          if (this.connectionCallback) this.connectionCallback(true);
+        })
+        .catch(() => {
+          this.scheduleReconnect();
+        });
+    }, delay);
+  }
+
+  private clearReconnectTimer(): void {
+    if (this.reconnectTimer !== null) {
+      clearTimeout(this.reconnectTimer);
+      this.reconnectTimer = null;
+    }
   }
 
   private sendSessionConfig(): void {

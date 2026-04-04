@@ -40,10 +40,10 @@ What is still incomplete or misleading:
 - the xAI tool surface is not yet a full mirror of the agent handler surface. The tool catalog
   hard-codes 12 of 225 COMMS intents and 0 of 22 Jester intents. `execute_jester` is handled in
   the callback but is never registered as a tool.
-- the xAI Realtime WebSocket has confirmed zero reconnection logic. If the connection drops due to
-  a network hiccup, API rate limit, or server timeout, the voice AI lane dies permanently until the
-  Rio is restarted. Both `RioCoordinator` and `CoreStateClient` already implement
-  reconnection with exponential backoff — the same pattern should be applied here.
+- the xAI Realtime WebSocket now reconnects automatically with exponential backoff (3 s base,
+  1.5× multiplier, 30 s cap), matching the `RioCoordinator` and `CoreStateClient` patterns.
+  Follow-up work remains for auth-failure classification, jitter, and stability gating before
+  backoff reset.
 - the stale checklist enum includes `"taxi"` and `"shutdown"` which do not exist in the
   `CHECKLIST_INTENTS` contract (only `startup`, `takeoff`, `landing`, and `refuel` are defined).
   The enum uses unprefixed IDs (e.g., `"startup"`) while the contract uses the `CHK.` prefix
@@ -100,7 +100,7 @@ When this roadmap item closes:
 - the realtime tool catalog covers the intended supported handler surface or explicitly documents
   any intentional gaps
 - owning docs are updated so this roadmap item no longer carries durable implementation detail
-- the provider transport reconnects automatically with backoff after transient failures
+- ~~the provider transport reconnects automatically with backoff after transient failures~~ ✅ met
 
 ## Non-Goals
 
