@@ -3,6 +3,7 @@
 ## Start Here
 
 - What is this project at a glance? → [README.md](README.md)
+- What is the contribution workflow? → [WORKFLOW.md](WORKFLOW.md)
 - Where are product and domain specs indexed? → [docs/specs/README.md](docs/specs/README.md)
 - Where is the deeper product interaction model? → [docs/specs/interaction-model.md](docs/specs/interaction-model.md)
 - How do I run the system locally? → [docs/getting-started.md](docs/getting-started.md)

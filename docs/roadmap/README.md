@@ -33,7 +33,7 @@ durable implementation detail belongs in [../arch/overview.md](../arch/overview.
 Foundations and structural health are sequenced before feature follow-through. New features built
 on unresolved error propagation, incomplete CI coverage, or opaque observability carry hidden
 risk; fixing the substrate first reduces that risk for everything that follows.
-See [Delivery Sequencing](#delivery-sequencing) for the current wave ordering.
+See [Delivery Sequencing](#delivery-sequencing) for the current milestone ordering.
 
 ### Unstructured Error Types
 
@@ -210,25 +210,25 @@ See [Delivery Sequencing](#delivery-sequencing) for the current wave ordering.
   [../arch/plugin-architecture-rfc.md](../arch/plugin-architecture-rfc.md)
 - **Key prerequisite:** ~~api-worldmodel-coupling tech debt~~ **RESOLVED**
   (2026-03-31). Phase 0 gate is clear.
-- **Next step:** Foundation work (Waves 0–1) is sequenced before Phase 0.5
-  typed relay (`kiki-relay` + `kiki-transport`) for macOS/Windows split. Full
-  plugin traits deferred until second use case arrives. See
-  [Delivery Sequencing](#delivery-sequencing).
+- **Next step:** Current milestones (safety, then foundations) are sequenced
+  before Phase 0.5 typed relay (`kiki-relay` + `kiki-transport`) for
+  macOS/Windows split. Full plugin traits deferred until second use case
+  arrives. See [Delivery Sequencing](#delivery-sequencing).
 
 ## Delivery Sequencing
 
-Current delivery is organized in waves based on dependency ordering and risk reduction.
-Voice safety (confidence gating, irreversible single-word commands) and release automation
-(zero CD pipeline today) are the most significant operational gaps. These floors are
-addressed before new feature scope.
+Current delivery is organized into sequential milestones based on dependency ordering and
+risk reduction. Voice safety (confidence gating, irreversible single-word commands) and
+release automation (zero CD pipeline today) are the most significant operational gaps.
+These gaps are addressed before new feature scope.
 
-**Wave 0 — Safety and release foundations.** Close follow-through gaps and operational
-defects: xAI Realtime reconnection, voice confidence gating, carrier-vs-ATC recipient
-fix, and provider voice cleanup. These are prerequisites that de-risk everything after.
+**Safety and cleanup.** Close follow-through gaps and operational defects: xAI
+Realtime reconnection, voice confidence gating, carrier-vs-ATC recipient fix, and provider
+voice cleanup. These are prerequisites that de-risk everything after.
 
-**Wave 1 — Backend foundations (linearized: tech debt → gauge DX → event model).**
-Three sequential phases, each clearing the path for the next. First, resolve data pipeline
-tech debt ([dual snapshot elimination](../tech-debt/dual-snapshot-in-runtime.md),
+**Foundations (linearized: tech debt → gauge DX → event model).** Three sequential
+phases, each clearing the path for the next. First, resolve data pipeline tech debt
+([dual snapshot elimination](../tech-debt/dual-snapshot-in-runtime.md),
 [subscription catalog reconnection](../tech-debt/subscription-catalog-disconnected.md)) so
 the event model builds on a single authoritative write path rather than the current redundant
 extraction. Then, deliver gauge denormalization tuning infrastructure
@@ -244,15 +244,15 @@ Domain event payloads are designed aware of the plugin architecture's `plugins.d
 namespace ([RFC § 11](../arch/plugin-architecture-rfc.md#11-unifiedstate-schema-evolution))
 but implemented independently.
 
-**Wave 2 — Cross-platform deployment.** Plugin Phase 0.5 typed relay (`kiki-transport` +
+**Cross-platform deployment.** Plugin Phase 0.5 typed relay (`kiki-transport` +
 `kiki-relay`) for macOS/Windows split. The relay transports raw source data at the ingest
 layer; the platform derives domain events from WorldModel. The relay builds on a clean data
-layer from Wave 1.
+layer from the Foundations milestone.
 
-**Wave 3 — Frontend and remaining follow-through.** Desktop mode layout (Flying, Setup,
-Review composite views), flight-phase intent filtering, and legacy event deprecation. Wave 3
-depends on the Wave 1 event model (composite views consume domain events), not on the Wave 2
-relay — these can overlap if bandwidth permits.
+**Frontend and remaining follow-through.** Desktop mode layout (Flying, Setup, Review
+composite views), flight-phase intent filtering, and legacy event deprecation. This depends
+on the foundations event model (composite views consume domain events), not on cross-platform
+deployment — these can overlap if bandwidth permits.
 
 **Backlog.** Desktop Review mode, Telemetry Group B expansion, plugin full traits (when
 second use case arrives), release pipeline maturation, xAI tool catalog expansion.

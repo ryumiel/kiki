@@ -30,9 +30,37 @@ Kiki is a Naval Aviation Voice Companion for DCS World (F-14 Tomcat). The worksp
 
 ## Contributing
 - See [CONTRIBUTING.md](CONTRIBUTING.md) for commit policy, pull request policy, and shared hook usage.
+- See [WORKFLOW.md](WORKFLOW.md) for step-by-step contribution workflow (picking work, creating issues, opening PRs, post-merge).
+- See [Code Review Guideline](docs/guidelines/code-review-guideline.md) for review priorities (P0–P3), with domain-specific checks in [review-rust.md](docs/guidelines/review-rust.md), [review-typescript.md](docs/guidelines/review-typescript.md), and [review-domain.md](docs/guidelines/review-domain.md).
 - This repository uses shared hooks from `scripts/hooks`; `npm install` configures them automatically via the `prepare` script.
 - If you already use a custom `core.hooksPath`, merge these hooks into that setup instead of overwriting it blindly.
 - Optional convenience: `git config commit.template .gitmessage.txt`.
+
+## Decision Matrix
+
+### Do without asking
+- Fix typos, formatting, and lint violations
+- Add or update tests for code you changed
+- Update docs that your change makes stale
+- Create or update tech-debt entries in `docs/tech-debt/`
+- Create follow-up issues from review or implementation findings
+- Run the full local validation suite before pushing
+
+### Ask first
+- Change a contract schema or cross-module interface
+- Add a new dependency (crate or npm package)
+- Move, rename, or delete existing files
+- Modify CI pipeline or hook behavior
+- Create a new roadmap item or ADR
+- Change the scope of an existing issue mid-implementation
+
+### Do not do
+- Push directly to `main`
+- Merge your own PR without review
+- Skip pre-commit hooks (`--no-verify`)
+- Commit secrets, credentials, or API keys
+- Expand PR scope beyond the linked issue
+- Duplicate information that belongs in an existing canonical doc
 
 ## Documentation Rules
 - `AGENTS.md` is the agent entry point; `MAP.md` is the canonical “where is X?” index.
@@ -57,6 +85,7 @@ Kiki is a Naval Aviation Voice Companion for DCS World (F-14 Tomcat). The worksp
 - `crates/*/src/README.md` and `architecture.md` — module-local entry points
 
 ## Index
+- [WORKFLOW.md](WORKFLOW.md)
 - [CONTRIBUTING.md](CONTRIBUTING.md)
 - [MAP.md](MAP.md)
 - [docs/getting-started.md](docs/getting-started.md)

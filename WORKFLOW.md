@@ -1,0 +1,100 @@
+# Workflow
+
+Procedural guide for contributing to Kiki. For policies and rules, see
+[CONTRIBUTING.md](CONTRIBUTING.md). For repository orientation, see
+[AGENTS.md](AGENTS.md). For planning vocabulary and artifact ownership,
+see [project-management-model.md](docs/guidelines/project-management-model.md).
+
+## Quick Reference
+
+| I want to...                | Go to                     |
+|-----------------------------|---------------------------|
+| Pick my next task           | [Picking Work](#picking-work) |
+| Report a bug or propose work| [Creating an Issue](#creating-an-issue) |
+| Implement a change          | [Implementing](#implementing) |
+| Open a pull request         | [Opening a PR](#opening-a-pr) |
+| Know what I can do freely   | [AGENTS.md § Decision Matrix](AGENTS.md#decision-matrix) |
+
+---
+
+## Picking Work
+
+1. Check open issues: `gh issue list --state open`.
+2. Check `blocked by` relationships — do not start an issue whose blockers
+   are still open. Check the issue sidebar or `gh issue view <number>`.
+3. Prefer issues in the current active milestone over later milestones.
+   Within a milestone, prefer unblocked issues with no open dependencies.
+4. If no suitable issue exists and you have found a problem, create one
+   first (see below).
+
+---
+
+## Creating an Issue
+
+Create an issue when there is one concrete problem or task to solve that
+can be discussed and reviewed as a single execution unit. See
+[project-management-model.md § 8.1](docs/guidelines/project-management-model.md#81-issue-model)
+for issue content guidance and
+[§ 3.4](docs/guidelines/project-management-model.md#34-issue) for tech-debt
+promotion criteria.
+
+**Title:** Use the Conventional Commits prefix: `type(scope): short summary`.
+
+**Body:** Include a problem statement (what is wrong or missing), acceptance
+criteria (observable conditions that mean "done"), and affected modules
+(which crates or directories are involved).
+
+**Dependencies:** If this issue cannot start until another closes, set a
+`blocked by` relationship in GitHub.
+
+**Labels and milestone:** Apply labels from the current set and assign to
+the current milestone if the issue belongs to active delivery.
+
+| Label | When to apply |
+|-------|---------------|
+| `bug` | Defect — something is broken or behaving incorrectly |
+| `enhancement` | New feature or improvement to existing behavior |
+| `tech-debt` | Structural debt promoted from `docs/tech-debt/` for planning visibility |
+
+---
+
+## Implementing
+
+1. **Branch from `main`** using the convention in
+   [project-management-model.md § 8.4](docs/guidelines/project-management-model.md#84-branch-naming-convention).
+2. **Read relevant docs first.** Check the issue body, linked roadmap items,
+   and related architecture docs before writing code.
+3. **Run local validation before committing.** See
+   [AGENTS.md § How to test](AGENTS.md#how-to-test) for the full command list.
+   The pre-commit hook enforces most checks automatically.
+4. **Commit using Conventional Commits.** See
+   [CONTRIBUTING.md § Commit Policy](CONTRIBUTING.md#commit-policy).
+5. **Keep scope tight.** One issue, one PR. Do not bundle unrelated changes.
+
+---
+
+## Opening a PR
+
+1. **Title and description** must follow the
+   [PR Guideline](docs/guidelines/pr-guideline.md).
+2. **Reference the issue:** include `Closes #N` or `Resolves #N`.
+3. **Run the PR checklist** from
+   [CONTRIBUTING.md § Pull Request Policy](CONTRIBUTING.md#pull-request-policy).
+4. **Milestone closing?** If your PR closes the last open issue in a
+   milestone, update the `docs/roadmap/README.md` delivery sequencing
+   narrative in the same PR to reflect the new baseline.
+
+---
+
+## Post-Merge
+
+1. **Verify the milestone.** Confirm the issue is closed and milestone
+   progress is correct. If this was the last issue in a milestone, verify
+   the roadmap README was updated (see [Opening a PR](#opening-a-pr) step 4).
+2. **Update roadmap status** if the work changes a roadmap item's status
+   (e.g., all exit criteria met → Complete).
+3. **Delete resolved tech-debt entries.** If the fix resolves a tracked
+   tech-debt item, remove the file from `docs/tech-debt/` and its entry
+   from the register README.
+4. **Create follow-up issues** for gaps identified during review rather
+   than expanding the merged PR's scope.

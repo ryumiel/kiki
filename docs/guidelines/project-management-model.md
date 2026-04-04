@@ -106,6 +106,12 @@ constraints, or maintenance guidance that are not obvious from code alone, captu
 owning docs in the same change. A roadmap item may reference that debt only when resolving it
 becomes a project-level target outcome.
 
+**Promotion to the issue tracker.** When a tech-debt item is Medium or higher priority and has
+an actionable cleanup trigger, create a corresponding GitHub issue with the `tech-debt` label.
+The issue body should summarize the problem and link to the debt doc. The debt doc remains the
+knowledge surface (why, context, cleanup direction); the issue is the planning surface (when to
+schedule). Low-priority items without an imminent trigger stay in `docs/tech-debt/` only.
+
 ### 3.5 Pull Request (PR)
 
 **Meaning:** The proposed repository change that lands code, documentation, tests, or contracts.
@@ -279,6 +285,11 @@ Recommended convention:
 
 This is a workflow convention, not a hard definition. The goal is clarity, not forced bookkeeping.
 
+**Issue content guidance.** An issue body should include: a problem statement (what is wrong or
+missing), acceptance criteria (observable conditions that mean "done"), and affected modules
+(which crates or directories are involved). When an issue has a hard code dependency on another,
+set a `blocked by` relationship in GitHub rather than noting it only in prose.
+
 ### 8.2 PR model
 
 A PR should:
@@ -293,6 +304,23 @@ GitHub supports tool-specific grouping objects such as parent issues, sub-issues
 
 Kiki may use those operationally, but they are not first-class planning concepts in this model.
 They are tracker features, not part of the core vocabulary.
+
+**Current operational conventions.** The `tech-debt` label identifies debt items promoted from
+`docs/tech-debt/` to the issue tracker for planning visibility (see section 3.4 for promotion
+criteria). Issue dependency relationships
+encode hard code dependencies within a milestone — soft sequencing preferences stay in the
+roadmap doc, not in the tracker. Milestones map to the delivery sequencing defined in
+`docs/roadmap/README.md`; do not create milestones beyond what can be concretely planned. When a milestone closes,
+update the roadmap README's delivery sequencing narrative in the same PR (adjust the prose
+to reflect completed work as the new baseline and advance the remaining sequencing) — do
+not add a parallel status field for milestones, since milestone completion status lives in
+the issue tracker (see section 9).
+
+### 8.4 Branch naming convention
+
+Use `<type>/<scope>-<short-description>` (e.g., `fix/rio-reconnect-backoff`,
+`feat/gauge-cli`). The type and scope follow the same Conventional Commits
+vocabulary used for commit messages and PR titles.
 
 ---
 

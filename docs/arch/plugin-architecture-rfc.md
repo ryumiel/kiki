@@ -611,7 +611,7 @@ removed direct `kiki-dcs` imports. `kiki-dcs` is now dev-dependency only.
 **Phase 0.5 (typed relay -- after foundation work):** Ship the macOS/Windows split
 without the full plugin system. Foundation work (data pipeline tech debt, gauge DX,
 domain-scoped event model) is sequenced first; see the
-[roadmap README](../roadmap/README.md#delivery-sequencing) for wave ordering.
+[roadmap README](../roadmap/README.md#delivery-sequencing) for milestone ordering.
 
 1. Define `RelayToCore` and `CoreToRelay` wire types in a new `kiki-transport`
    crate (see section 9.1.1 for the concrete design).

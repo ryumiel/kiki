@@ -21,7 +21,7 @@ operational posture of a running Kiki instance remains too opaque to validate or
 ## Current Status
 
 **Logging** is complete: `init_logging()` includes timestamps, levels, and module paths. Rio (rio/) uses structured pino logging throughout. Workspace-wide Rust logging migration
-(Waves 1-2, PRs #29-30) and TypeScript migration (Wave 3, PR #31) are done.
+(PRs #29-30) and TypeScript migration (PR #31) are done.
 
 **Network binding** is complete: all listeners default to `127.0.0.1` via `CORE_BIND_ADDR`, with
 visible log warnings on non-loopback (PRs #29, #32).

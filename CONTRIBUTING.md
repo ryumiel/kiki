@@ -7,13 +7,17 @@ commit policy, pull request policy, and shared hook usage.
 
 ## Getting Started
 
+For step-by-step workflow guidance (picking work, creating issues, post-merge
+obligations), see [WORKFLOW.md](WORKFLOW.md).
+
 Start with [AGENTS.md](AGENTS.md) for:
 - Golden Path (end-to-end flow)
 - Setup, run, and test commands
 - Repository map and documentation process
 
-This repository uses shared hooks from `scripts/hooks`. Configure them once per clone with `git config core.hooksPath scripts/hooks`.
-If hooks stop running after local Git config changes, run that command again.
+This repository uses shared hooks from `scripts/hooks`; `npm install` at the repo root configures
+them automatically via the `prepare` script. If hooks stop running after local Git config changes,
+re-run `git config core.hooksPath scripts/hooks`.
 Optional convenience: `git config commit.template .gitmessage.txt`.
 
 ## Commit Policy
@@ -30,6 +34,9 @@ Optional convenience: `git config commit.template .gitmessage.txt`.
 ## Pull Request Policy
 
 PR titles and descriptions must follow the [PR Guideline](docs/guidelines/pr-guideline.md).
+Code review follows the priorities and workflow in the [Code Review Guideline](docs/guidelines/code-review-guideline.md),
+with domain-specific checks in [review-rust.md](docs/guidelines/review-rust.md),
+[review-typescript.md](docs/guidelines/review-typescript.md), and [review-domain.md](docs/guidelines/review-domain.md).
 
 Keep durable docs, contracts, and verification aligned in the same PR when behavior,
 boundaries, or workflows change.
@@ -54,6 +61,11 @@ Every PR should answer:
   - Add or update the owning module doc or canonical architecture/IPC/spec doc, then link it from the primary documentation if discoverability would otherwise suffer.
 - **Harness boundary changed?**
   - Update `docs/harness/` to reflect any external orchestration or harness-assumption changes.
+
+## Post-Merge
+
+After a PR is merged, verify the linked issue is closed and handle any
+follow-through. See [WORKFLOW.md § Post-Merge](WORKFLOW.md#post-merge) for the full checklist.
 
 ## Third-Party Code
 
