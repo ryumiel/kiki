@@ -264,16 +264,26 @@ impl fmt::Display for RoutingCategory {
 impl FromStr for RoutingCategory {
     type Err = String;
     fn from_str(s: &str) -> Result<Self, Self::Err> {
-        match s.to_lowercase().as_str() {
-            "tanker" => Ok(RoutingCategory::Tanker),
-            "awacs" => Ok(RoutingCategory::Awacs),
-            "atc" => Ok(RoutingCategory::Atc),
-            "carrier" => Ok(RoutingCategory::Carrier),
-            "wingman" => Ok(RoutingCategory::Wingman),
-            "ground" => Ok(RoutingCategory::Ground),
-            "jester" => Ok(RoutingCategory::Jester),
-            "jtac" => Ok(RoutingCategory::Jtac),
-            _ => Err(format!("Unknown routing category: {}", s)),
+        // Use eq_ignore_ascii_case to avoid a to_lowercase() allocation.
+        // All variant names are ASCII, so this is behaviourally identical.
+        if s.eq_ignore_ascii_case("tanker") {
+            Ok(RoutingCategory::Tanker)
+        } else if s.eq_ignore_ascii_case("awacs") {
+            Ok(RoutingCategory::Awacs)
+        } else if s.eq_ignore_ascii_case("atc") {
+            Ok(RoutingCategory::Atc)
+        } else if s.eq_ignore_ascii_case("carrier") {
+            Ok(RoutingCategory::Carrier)
+        } else if s.eq_ignore_ascii_case("wingman") {
+            Ok(RoutingCategory::Wingman)
+        } else if s.eq_ignore_ascii_case("ground") {
+            Ok(RoutingCategory::Ground)
+        } else if s.eq_ignore_ascii_case("jester") {
+            Ok(RoutingCategory::Jester)
+        } else if s.eq_ignore_ascii_case("jtac") {
+            Ok(RoutingCategory::Jtac)
+        } else {
+            Err(format!("Unknown routing category: {}", s))
         }
     }
 }
