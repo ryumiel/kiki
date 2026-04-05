@@ -234,7 +234,12 @@ impl RoutingCategory {
             return vaicom_category;
         }
         match unit_type {
-            Some(ut) if ut.starts_with("CV") || ut == "LSO" => "Carrier",
+            Some(ut)
+                if ut.get(..2).is_some_and(|p| p.eq_ignore_ascii_case("CV"))
+                    || ut.eq_ignore_ascii_case("LSO") =>
+            {
+                "Carrier"
+            }
             _ => vaicom_category,
         }
     }
@@ -408,6 +413,22 @@ mod tests {
         );
         assert_eq!(
             RoutingCategory::refine_vaicom_category("ATC", Some("LSO")),
+            "Carrier"
+        );
+    }
+
+    #[test]
+    fn refine_vaicom_category_case_insensitive_unit_type() {
+        assert_eq!(
+            RoutingCategory::refine_vaicom_category("ATC", Some("cvn-72")),
+            "Carrier"
+        );
+        assert_eq!(
+            RoutingCategory::refine_vaicom_category("ATC", Some("lso")),
+            "Carrier"
+        );
+        assert_eq!(
+            RoutingCategory::refine_vaicom_category("ATC", Some("Cv-67")),
             "Carrier"
         );
     }
