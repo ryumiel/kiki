@@ -741,4 +741,152 @@ mod tests {
             Some("COOLDOWN_ACTIVE".to_string())
         );
     }
+
+    // ── Carrier-vs-ATC discrimination (issue #71) ──────────────────────
+
+    #[test]
+    fn rio_carrier_intent_with_carrier_recipient_executes() {
+        let mut bridge = make_bridge();
+        let ctx = test_ctx(
+            ActiveTx::None,
+            &[308_000],
+            &[],
+            &[("Kennedy Tower", "Carrier", Some(308_000))],
+            Some(false),
+        );
+        let mut request = make_request("COMMS.BALL_CALL");
+        request.payload =
+            Some(serde_json::json!({ "recipient": "Kennedy Tower", "input": "radio" }));
+
+        let response = bridge.execute(&ctx, request);
+
+        assert!(response.executed);
+        assert!(response.blocked_reason.is_none());
+    }
+
+    #[test]
+    fn rio_carrier_intent_with_atc_recipient_is_blocked() {
+        let mut bridge = make_bridge();
+        let ctx = test_ctx(
+            ActiveTx::None,
+            &[251_000],
+            &[],
+            &[("Batumi Tower", "ATC", Some(251_000))],
+            Some(false),
+        );
+        let mut request = make_request("COMMS.BALL_CALL");
+        request.payload =
+            Some(serde_json::json!({ "recipient": "Batumi Tower", "input": "radio" }));
+
+        let response = bridge.execute(&ctx, request);
+
+        assert!(!response.executed);
+        assert_eq!(
+            response.blocked_reason,
+            Some("RECIPIENT_MISMATCH".to_string())
+        );
+    }
+
+    #[test]
+    fn rio_atc_intent_with_atc_recipient_executes() {
+        let mut bridge = make_bridge();
+        let ctx = test_ctx(
+            ActiveTx::None,
+            &[251_000],
+            &[],
+            &[("Batumi Tower", "ATC", Some(251_000))],
+            Some(false),
+        );
+        let mut request = make_request("COMMS.ATC_INBOUND");
+        request.payload =
+            Some(serde_json::json!({ "recipient": "Batumi Tower", "input": "radio" }));
+
+        let response = bridge.execute(&ctx, request);
+
+        assert!(response.executed);
+        assert!(response.blocked_reason.is_none());
+    }
+
+    #[test]
+    fn rio_atc_intent_with_carrier_recipient_is_blocked() {
+        let mut bridge = make_bridge();
+        let ctx = test_ctx(
+            ActiveTx::None,
+            &[308_000],
+            &[],
+            &[("Kennedy Tower", "Carrier", Some(308_000))],
+            Some(false),
+        );
+        let mut request = make_request("COMMS.ATC_INBOUND");
+        request.payload =
+            Some(serde_json::json!({ "recipient": "Kennedy Tower", "input": "radio" }));
+
+        let response = bridge.execute(&ctx, request);
+
+        assert!(!response.executed);
+        assert_eq!(
+            response.blocked_reason,
+            Some("RECIPIENT_MISMATCH".to_string())
+        );
+    }
+
+    #[test]
+    fn ptt_carrier_intent_with_carrier_on_freq_executes() {
+        let mut bridge = make_bridge();
+        let ctx = test_ctx(
+            ActiveTx::Radio(0),
+            &[308_000],
+            &[("Kennedy Tower", "Carrier")],
+            &[],
+            Some(false),
+        );
+        let request = make_request("COMMS.BALL_CALL");
+
+        let response = bridge.execute(&ctx, request);
+
+        assert!(response.executed);
+        assert!(response.blocked_reason.is_none());
+    }
+
+    #[test]
+    fn ptt_carrier_intent_with_atc_on_freq_is_blocked() {
+        let mut bridge = make_bridge();
+        let ctx = test_ctx(
+            ActiveTx::Radio(0),
+            &[251_000],
+            &[("Batumi Tower", "ATC")],
+            &[],
+            Some(false),
+        );
+        let request = make_request("COMMS.BALL_CALL");
+
+        let response = bridge.execute(&ctx, request);
+
+        assert!(!response.executed);
+        assert_eq!(
+            response.blocked_reason,
+            Some("RECIPIENT_MISMATCH".to_string())
+        );
+    }
+
+    #[test]
+    fn ptt_atc_intent_with_carrier_on_freq_is_blocked() {
+        let mut bridge = make_bridge();
+        let ctx = test_ctx(
+            ActiveTx::Radio(0),
+            &[308_000],
+            &[("Kennedy Tower", "Carrier")],
+            &[],
+            Some(false),
+        );
+        let request = make_request("COMMS.ATC_INBOUND");
+
+        let response = bridge.execute(&ctx, request);
+
+        assert!(!response.executed);
+        assert_eq!(
+            response.blocked_reason,
+            Some("RECIPIENT_MISMATCH".to_string())
+        );
+    }
 }
