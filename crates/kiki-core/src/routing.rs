@@ -199,10 +199,11 @@ impl RoutingCategory {
     /// category string.
     ///
     /// Uses a parse-first strategy: if the category string parses to a
-    /// [`RoutingCategory`] variant (e.g. `"ATC"` → [`Atc`], `"Carrier"` →
-    /// [`Carrier`]), compares enum values directly.  Falls back to VAICOM
-    /// wire-string comparison for strings that don't map to variant names
-    /// (e.g. `"Flight"` → [`Wingman`] via [`vaicom_reccat`]).
+    /// [`RoutingCategory`] variant (e.g. `"ATC"` → [`RoutingCategory::Atc`],
+    /// `"Carrier"` → [`RoutingCategory::Carrier`]), compares enum values
+    /// directly.  Falls back to VAICOM wire-string comparison for strings
+    /// that don't map to variant names (e.g. `"Flight"` →
+    /// [`RoutingCategory::Wingman`] via [`RoutingCategory::vaicom_reccat`]).
     pub fn is_compatible_with_reccat(&self, category: &str) -> bool {
         if let Ok(parsed) = category.parse::<RoutingCategory>() {
             return *self == parsed;
