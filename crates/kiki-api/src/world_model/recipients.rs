@@ -1,4 +1,5 @@
 use kiki_core::comms::CommsRecipient;
+use kiki_core::routing::RoutingCategory;
 
 use super::{ActiveTx, WorldModel};
 
@@ -29,7 +30,11 @@ impl WorldModel {
                 }
 
                 if recipient_matches_frequency(recipient, active_freq_khz) {
-                    matches.push((recipient.callsign.clone(), category.clone()));
+                    let enriched = RoutingCategory::refine_vaicom_category(
+                        category,
+                        recipient.unit_type.as_deref(),
+                    );
+                    matches.push((recipient.callsign.clone(), enriched.to_string()));
                 }
             }
         }
@@ -300,5 +305,57 @@ mod tests {
         let resolved = model.resolve_recipients_on_active_freq();
         assert_eq!(resolved.len(), 1);
         assert_eq!(resolved[0], ("Arco 11".to_string(), "Tanker".to_string()));
+    }
+
+    #[test]
+    fn resolve_recipients_on_active_freq_enriches_carrier_category() {
+        let (mut model, tx) = WorldModel::new_with_active_tx_sender();
+        let snapshot = VaicomSnapshot {
+            radios: vec![CommsRadio {
+                name: "UHF".to_string(),
+                frequency_mhz: 308.0,
+                modulation: Some("AM".to_string()),
+                volume: Some(1.0),
+                guard: Some(false),
+                intercom: None,
+                device_id: None,
+            }],
+            recipients: HashMap::from([(
+                "ATC".to_string(),
+                HashMap::from([
+                    (
+                        3001,
+                        CommsRecipient {
+                            id: 3001,
+                            callsign: "Kennedy Tower".to_string(),
+                            unit_type: Some("CV-67".to_string()),
+                            freq: Some(308.0),
+                            ..Default::default()
+                        },
+                    ),
+                    (
+                        3002,
+                        CommsRecipient {
+                            id: 3002,
+                            callsign: "Batumi Tower".to_string(),
+                            freq: Some(251.0),
+                            ..Default::default()
+                        },
+                    ),
+                ]),
+            )]),
+            ..Default::default()
+        };
+
+        model.update_from_vaicom(&snapshot);
+        tx.send(ActiveTx::Radio(0)).unwrap();
+
+        let resolved = model.resolve_recipients_on_active_freq();
+        assert_eq!(resolved.len(), 1);
+        assert_eq!(
+            resolved[0],
+            ("Kennedy Tower".to_string(), "Carrier".to_string()),
+            "Carrier recipient should have enriched category"
+        );
     }
 }

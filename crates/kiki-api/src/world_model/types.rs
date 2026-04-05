@@ -2,6 +2,8 @@ pub use kiki_core::world_model_types::{
     RadioContext, ToolValidationContext, ValidationContextProvider,
 };
 
+use kiki_core::routing::RoutingCategory;
+
 use super::recipients::freq_to_khz;
 use super::{ActiveTx, WorldModel};
 
@@ -25,16 +27,22 @@ impl WorldModel {
                 let mut all_recipients = Vec::new();
                 for (category, recipients) in &comms.recipients {
                     for recipient in recipients.values() {
+                        let enriched = RoutingCategory::refine_vaicom_category(
+                            category,
+                            recipient.unit_type.as_deref(),
+                        )
+                        .to_string();
+
                         if let Some(primary_mhz) = recipient.freq {
                             all_recipients.push((
                                 recipient.callsign.clone(),
-                                category.clone(),
+                                enriched.clone(),
                                 Some(freq_to_khz(primary_mhz)),
                             ));
                         } else {
                             all_recipients.push((
                                 recipient.callsign.clone(),
-                                category.clone(),
+                                enriched.clone(),
                                 None,
                             ));
                         }
@@ -43,7 +51,7 @@ impl WorldModel {
                             for alt_mhz in altfreq {
                                 all_recipients.push((
                                     recipient.callsign.clone(),
-                                    category.clone(),
+                                    enriched.clone(),
                                     Some(freq_to_khz(*alt_mhz)),
                                 ));
                             }
@@ -479,5 +487,85 @@ mod tests {
     fn resolve_radio_context_by_device_id_returns_none_when_no_comms() {
         let model = WorldModel::default();
         assert!(model.resolve_radio_context_by_device_id(3).is_none());
+    }
+
+    #[test]
+    fn validation_context_enriches_carrier_recipients() {
+        let mut model = WorldModel::default();
+        model.update_from_vaicom(&VaicomSnapshot {
+            radios: vec![CommsRadio {
+                name: "UHF".to_string(),
+                frequency_mhz: 308.0,
+                modulation: Some("AM".to_string()),
+                volume: Some(1.0),
+                guard: Some(false),
+                intercom: None,
+                device_id: None,
+            }],
+            recipients: HashMap::from([(
+                "ATC".to_string(),
+                HashMap::from([
+                    (
+                        3001,
+                        CommsRecipient {
+                            id: 3001,
+                            callsign: "Batumi Tower".to_string(),
+                            freq: Some(251.0),
+                            ..Default::default()
+                        },
+                    ),
+                    (
+                        3002,
+                        CommsRecipient {
+                            id: 3002,
+                            callsign: "Kennedy Tower".to_string(),
+                            unit_type: Some("CV-67".to_string()),
+                            freq: Some(308.0),
+                            ..Default::default()
+                        },
+                    ),
+                    (
+                        3003,
+                        CommsRecipient {
+                            id: 3003,
+                            callsign: "Paddles".to_string(),
+                            unit_type: Some("LSO".to_string()),
+                            freq: Some(308.0),
+                            ..Default::default()
+                        },
+                    ),
+                ]),
+            )]),
+            ..Default::default()
+        });
+
+        let ctx = model.validation_context();
+
+        // Shore ATC stays "ATC"
+        assert!(
+            ctx.all_recipients.contains(&(
+                "Batumi Tower".to_string(),
+                "ATC".to_string(),
+                Some(251_000)
+            )),
+            "Shore ATC should keep ATC category"
+        );
+        // Carrier controllers enriched to "Carrier"
+        assert!(
+            ctx.all_recipients.contains(&(
+                "Kennedy Tower".to_string(),
+                "Carrier".to_string(),
+                Some(308_000)
+            )),
+            "CV-67 recipient should be enriched to Carrier"
+        );
+        assert!(
+            ctx.all_recipients.contains(&(
+                "Paddles".to_string(),
+                "Carrier".to_string(),
+                Some(308_000)
+            )),
+            "LSO recipient should be enriched to Carrier"
+        );
     }
 }
