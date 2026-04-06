@@ -257,10 +257,14 @@ impl RoutingCategory {
     }
 }
 
-/// Check whether a VAICOM `fullname` (DCS `displayName`) indicates a carrier.
+/// Check whether a VAICOM `fullname` (DCS `displayName`) heuristically
+/// indicates a carrier.
 ///
-/// Matches known US Navy carrier names and hull designator patterns
-/// (CVN-71 through CVN-75, CV-59, CV-67).  The check is case-insensitive.
+/// This check is case-insensitive and returns `true` when the fullname
+/// contains a carrier-style hull designator fragment such as `cvn-` or `cv-`,
+/// or when it contains one of several known US Navy carrier name fragments.
+/// It is intentionally broader than an exact allowlist of specific hull
+/// numbers.
 fn fullname_indicates_carrier(fullname: Option<&str>) -> bool {
     let name = match fullname {
         Some(n) if !n.is_empty() => n,
@@ -273,7 +277,9 @@ fn fullname_indicates_carrier(fullname: Option<&str>) -> bool {
         return true;
     }
 
-    // Known carrier name fragments (matches both "John C. Stennis" and "Stennis")
+    // Keep these fragments aligned with the VAICOM fullname heuristic in
+    // `carrier_callsign_from_fullname` (kiki-dcs) so routing/category enrichment
+    // and callsign normalization agree on which recipients are carriers.
     const CARRIER_NAMES: &[&str] = &[
         "forrestal",
         "carl vinson",
