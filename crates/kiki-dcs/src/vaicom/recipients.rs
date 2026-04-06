@@ -211,6 +211,10 @@ fn normalize_recipient_callsign(callsign: &str, fullname: Option<&str>) -> Strin
 }
 
 /// Map carrier full names to short radio callsigns.
+///
+/// Keep these mappings aligned with `fullname_indicates_carrier` in
+/// kiki-core/routing.rs so that any carrier recognized here is also
+/// classified as Carrier by the routing enrichment layer.
 fn carrier_callsign_from_fullname(fullname: &str) -> Option<&'static str> {
     let lowered = fullname.to_ascii_lowercase();
     if lowered.contains("theodore roosevelt") || lowered.contains("cvn-71") {
