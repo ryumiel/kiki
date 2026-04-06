@@ -2,8 +2,6 @@ pub use kiki_core::world_model_types::{
     RadioContext, ToolValidationContext, ValidationContextProvider,
 };
 
-use kiki_core::routing::RoutingCategory;
-
 use super::recipients::freq_to_khz;
 use super::{ActiveTx, WorldModel};
 
@@ -27,22 +25,16 @@ impl WorldModel {
                 let mut all_recipients = Vec::new();
                 for (category, recipients) in &comms.recipients {
                     for recipient in recipients.values() {
-                        let enriched = RoutingCategory::refine_vaicom_category(
-                            category,
-                            recipient.unit_type.as_deref(),
-                        )
-                        .to_string();
-
                         if let Some(primary_mhz) = recipient.freq {
                             all_recipients.push((
                                 recipient.callsign.clone(),
-                                enriched.clone(),
+                                category.clone(),
                                 Some(freq_to_khz(primary_mhz)),
                             ));
                         } else {
                             all_recipients.push((
                                 recipient.callsign.clone(),
-                                enriched.clone(),
+                                category.clone(),
                                 None,
                             ));
                         }
@@ -51,7 +43,7 @@ impl WorldModel {
                             for alt_mhz in altfreq {
                                 all_recipients.push((
                                     recipient.callsign.clone(),
-                                    enriched.clone(),
+                                    category.clone(),
                                     Some(freq_to_khz(*alt_mhz)),
                                 ));
                             }
@@ -490,7 +482,9 @@ mod tests {
     }
 
     #[test]
-    fn validation_context_enriches_carrier_recipients() {
+    fn validation_context_passes_through_pre_enriched_carrier() {
+        // Enrichment now happens at ingestion time in kiki-dcs to_domain_map(),
+        // so the snapshot already has carriers under the "Carrier" key.
         let mut model = WorldModel::default();
         model.update_from_vaicom(&VaicomSnapshot {
             radios: vec![CommsRadio {
@@ -502,10 +496,10 @@ mod tests {
                 intercom: None,
                 device_id: None,
             }],
-            recipients: HashMap::from([(
-                "ATC".to_string(),
-                HashMap::from([
-                    (
+            recipients: HashMap::from([
+                (
+                    "ATC".to_string(),
+                    HashMap::from([(
                         3001,
                         CommsRecipient {
                             id: 3001,
@@ -513,29 +507,34 @@ mod tests {
                             freq: Some(251.0),
                             ..Default::default()
                         },
-                    ),
-                    (
-                        3002,
-                        CommsRecipient {
-                            id: 3002,
-                            callsign: "Kennedy Tower".to_string(),
-                            unit_type: Some("CV-67".to_string()),
-                            freq: Some(308.0),
-                            ..Default::default()
-                        },
-                    ),
-                    (
-                        3003,
-                        CommsRecipient {
-                            id: 3003,
-                            callsign: "Paddles".to_string(),
-                            unit_type: Some("LSO".to_string()),
-                            freq: Some(308.0),
-                            ..Default::default()
-                        },
-                    ),
-                ]),
-            )]),
+                    )]),
+                ),
+                (
+                    "Carrier".to_string(),
+                    HashMap::from([
+                        (
+                            3002,
+                            CommsRecipient {
+                                id: 3002,
+                                callsign: "Kennedy Tower".to_string(),
+                                unit_type: Some("CV-67".to_string()),
+                                freq: Some(308.0),
+                                ..Default::default()
+                            },
+                        ),
+                        (
+                            3003,
+                            CommsRecipient {
+                                id: 3003,
+                                callsign: "Paddles".to_string(),
+                                unit_type: Some("LSO".to_string()),
+                                freq: Some(308.0),
+                                ..Default::default()
+                            },
+                        ),
+                    ]),
+                ),
+            ]),
             ..Default::default()
         });
 
@@ -550,14 +549,14 @@ mod tests {
             )),
             "Shore ATC should keep ATC category"
         );
-        // Carrier controllers enriched to "Carrier"
+        // Carrier category passes through from pre-enriched snapshot
         assert!(
             ctx.all_recipients.contains(&(
                 "Kennedy Tower".to_string(),
                 "Carrier".to_string(),
                 Some(308_000)
             )),
-            "CV-67 recipient should be enriched to Carrier"
+            "CV-67 recipient should retain Carrier category"
         );
         assert!(
             ctx.all_recipients.contains(&(
@@ -565,7 +564,7 @@ mod tests {
                 "Carrier".to_string(),
                 Some(308_000)
             )),
-            "LSO recipient should be enriched to Carrier"
+            "LSO recipient should retain Carrier category"
         );
     }
 }

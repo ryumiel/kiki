@@ -1,5 +1,4 @@
 use kiki_core::comms::CommsRecipient;
-use kiki_core::routing::RoutingCategory;
 
 use super::{ActiveTx, WorldModel};
 
@@ -30,11 +29,7 @@ impl WorldModel {
                 }
 
                 if recipient_matches_frequency(recipient, active_freq_khz) {
-                    let enriched = RoutingCategory::refine_vaicom_category(
-                        category,
-                        recipient.unit_type.as_deref(),
-                    );
-                    matches.push((recipient.callsign.clone(), enriched.to_string()));
+                    matches.push((recipient.callsign.clone(), category.clone()));
                 }
             }
         }
@@ -308,7 +303,9 @@ mod tests {
     }
 
     #[test]
-    fn resolve_recipients_on_active_freq_enriches_carrier_category() {
+    fn resolve_recipients_on_active_freq_passes_through_pre_enriched_carrier() {
+        // Enrichment now happens at ingestion time in kiki-dcs to_domain_map(),
+        // so the snapshot already has carriers under the "Carrier" key.
         let (mut model, tx) = WorldModel::new_with_active_tx_sender();
         let snapshot = VaicomSnapshot {
             radios: vec![CommsRadio {
@@ -320,10 +317,10 @@ mod tests {
                 intercom: None,
                 device_id: None,
             }],
-            recipients: HashMap::from([(
-                "ATC".to_string(),
-                HashMap::from([
-                    (
+            recipients: HashMap::from([
+                (
+                    "Carrier".to_string(),
+                    HashMap::from([(
                         3001,
                         CommsRecipient {
                             id: 3001,
@@ -332,8 +329,11 @@ mod tests {
                             freq: Some(308.0),
                             ..Default::default()
                         },
-                    ),
-                    (
+                    )]),
+                ),
+                (
+                    "ATC".to_string(),
+                    HashMap::from([(
                         3002,
                         CommsRecipient {
                             id: 3002,
@@ -341,9 +341,9 @@ mod tests {
                             freq: Some(251.0),
                             ..Default::default()
                         },
-                    ),
-                ]),
-            )]),
+                    )]),
+                ),
+            ]),
             ..Default::default()
         };
 
@@ -355,7 +355,7 @@ mod tests {
         assert_eq!(
             resolved[0],
             ("Kennedy Tower".to_string(), "Carrier".to_string()),
-            "Carrier recipient should have enriched category"
+            "Carrier category should pass through from pre-enriched snapshot"
         );
     }
 }

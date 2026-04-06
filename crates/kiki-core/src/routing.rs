@@ -212,38 +212,6 @@ impl RoutingCategory {
         // ("Flight" → Wingman, "Crew" → Ground/Jester).
         self.vaicom_reccat().eq_ignore_ascii_case(category)
     }
-
-    /// Refine a VAICOM category string using recipient metadata.
-    ///
-    /// VAICOM groups carrier controllers under `"ATC"`; this function
-    /// reclassifies them as `"Carrier"` when `unit_type` indicates a
-    /// carrier entity (hull designator CV/CVN or LSO).
-    ///
-    /// Only reclassifies when `vaicom_category` is `"ATC"` — other
-    /// categories pass through unchanged regardless of `unit_type`.
-    ///
-    /// # Known limitations
-    ///
-    /// LHA/LHD amphibious assault ships and the Russian Admiral Kuznetsov
-    /// (project 1143.5) are not covered by the current heuristic.  Expand
-    /// the match when DCS modules for those platforms are encountered.
-    pub fn refine_vaicom_category<'a>(
-        vaicom_category: &'a str,
-        unit_type: Option<&str>,
-    ) -> &'a str {
-        if !vaicom_category.eq_ignore_ascii_case("ATC") {
-            return vaicom_category;
-        }
-        match unit_type {
-            Some(ut)
-                if ut.get(..2).is_some_and(|p| p.eq_ignore_ascii_case("CV"))
-                    || ut.eq_ignore_ascii_case("LSO") =>
-            {
-                "Carrier"
-            }
-            _ => vaicom_category,
-        }
-    }
 }
 
 impl fmt::Display for RoutingCategory {
@@ -385,97 +353,6 @@ mod tests {
         assert!(RoutingCategory::Tanker.is_compatible_with_reccat("Tanker"));
         assert!(RoutingCategory::Awacs.is_compatible_with_reccat("AWACS"));
         assert!(RoutingCategory::Jtac.is_compatible_with_reccat("JTAC"));
-    }
-
-    #[test]
-    fn refine_vaicom_category_carrier_hull_designators() {
-        // Current DCS carrier modules
-        assert_eq!(
-            RoutingCategory::refine_vaicom_category("ATC", Some("CV-59")),
-            "Carrier"
-        );
-        assert_eq!(
-            RoutingCategory::refine_vaicom_category("ATC", Some("CV-67")),
-            "Carrier"
-        );
-        assert_eq!(
-            RoutingCategory::refine_vaicom_category("ATC", Some("CVN-70")),
-            "Carrier"
-        );
-        assert_eq!(
-            RoutingCategory::refine_vaicom_category("ATC", Some("CVN-71")),
-            "Carrier"
-        );
-        assert_eq!(
-            RoutingCategory::refine_vaicom_category("ATC", Some("CVN-72")),
-            "Carrier"
-        );
-        assert_eq!(
-            RoutingCategory::refine_vaicom_category("ATC", Some("CVN-73")),
-            "Carrier"
-        );
-        assert_eq!(
-            RoutingCategory::refine_vaicom_category("ATC", Some("CVN-74")),
-            "Carrier"
-        );
-        assert_eq!(
-            RoutingCategory::refine_vaicom_category("ATC", Some("CVN-75")),
-            "Carrier"
-        );
-        assert_eq!(
-            RoutingCategory::refine_vaicom_category("ATC", Some("LSO")),
-            "Carrier"
-        );
-    }
-
-    #[test]
-    fn refine_vaicom_category_case_insensitive_unit_type() {
-        assert_eq!(
-            RoutingCategory::refine_vaicom_category("ATC", Some("cvn-72")),
-            "Carrier"
-        );
-        assert_eq!(
-            RoutingCategory::refine_vaicom_category("ATC", Some("lso")),
-            "Carrier"
-        );
-        assert_eq!(
-            RoutingCategory::refine_vaicom_category("ATC", Some("Cv-67")),
-            "Carrier"
-        );
-    }
-
-    #[test]
-    fn refine_vaicom_category_shore_atc_unchanged() {
-        assert_eq!(RoutingCategory::refine_vaicom_category("ATC", None), "ATC");
-        assert_eq!(
-            RoutingCategory::refine_vaicom_category("ATC", Some("")),
-            "ATC"
-        );
-        assert_eq!(
-            RoutingCategory::refine_vaicom_category("ATC", Some("Tower")),
-            "ATC"
-        );
-    }
-
-    #[test]
-    fn refine_vaicom_category_non_atc_passthrough() {
-        // Non-ATC categories pass through unchanged regardless of unit_type
-        assert_eq!(
-            RoutingCategory::refine_vaicom_category("Tanker", Some("CV-67")),
-            "Tanker"
-        );
-        assert_eq!(
-            RoutingCategory::refine_vaicom_category("AWACS", Some("LSO")),
-            "AWACS"
-        );
-        assert_eq!(
-            RoutingCategory::refine_vaicom_category("Flight", None),
-            "Flight"
-        );
-        assert_eq!(
-            RoutingCategory::refine_vaicom_category("Crew", Some("CV-67")),
-            "Crew"
-        );
     }
 
     #[test]

@@ -159,14 +159,29 @@ impl RecipientRegistry {
 
     /// Convert the registry into domain-level `CommsRecipient` maps grouped by category.
     ///
-    /// Recipients are deduplicated by ID (last-writer-wins within each category)
-    /// and callsigns are normalized (carrier name synthesis for "unknown" entries).
+    /// Recipients are deduplicated by ID (last-writer-wins within each
+    /// category) and callsigns are normalized (carrier name synthesis for
+    /// "unknown" entries).  ATC recipients that represent carrier entities
+    /// are reclassified from `"ATC"` to `"Carrier"` based on `unit_type`
+    /// and `fullname` heuristics.
+    ///
+    /// Note: the raw `RecipientRegistry` internal data retains the
+    /// original VAICOM category keys.  Only this output is enriched.
     pub fn to_domain_map(&self) -> HashMap<String, HashMap<u64, CommsRecipient>> {
         let mut result: HashMap<String, HashMap<u64, CommsRecipient>> = HashMap::new();
 
         for (category, recs) in &self.recipients {
-            let category_map = result.entry(category.clone()).or_default();
+            let is_atc = category.eq_ignore_ascii_case("ATC");
+
             for rec in recs {
+                let effective_category = if is_atc
+                    && is_carrier_recipient(rec.unit_type.as_deref(), rec.fullname.as_deref())
+                {
+                    "Carrier".to_string()
+                } else {
+                    category.clone()
+                };
+                let category_map = result.entry(effective_category).or_default();
                 let callsign = normalize_recipient_callsign(&rec.callsign, rec.fullname.as_deref());
                 category_map.insert(
                     rec.id,
@@ -210,9 +225,56 @@ fn normalize_recipient_callsign(callsign: &str, fullname: Option<&str>) -> Strin
     callsign.to_string()
 }
 
+/// Detect whether a recipient represents a carrier entity.
+///
+/// Two independent detection paths:
+/// 1. `unit_type` hull designator (CV/CVN prefix or LSO) — works when
+///    VAICOM Lua exports the DCS `typeName` field.
+/// 2. `fullname` patterns — hull designator substrings (`cvn-`/`cv-`)
+///    OR known carrier names via [`carrier_callsign_from_fullname`].
+///
+/// # Caller note
+///
+/// The `fullname` short-form fallbacks (`Vinson`, `Stennis`, etc.) can
+/// match a non-carrier recipient whose display name happens to contain a
+/// carrier surname.  Callers that care about false positives must gate
+/// this check on a known-narrow category (e.g. VAICOM `"ATC"`).  The
+/// only current production caller, `to_domain_map`, applies that gate.
+fn is_carrier_recipient(unit_type: Option<&str>, fullname: Option<&str>) -> bool {
+    // Path 1: unit_type hull designator
+    if let Some(ut) = unit_type {
+        if ut.get(..2).is_some_and(|p| p.eq_ignore_ascii_case("CV"))
+            || ut.eq_ignore_ascii_case("LSO")
+        {
+            return true;
+        }
+    }
+    // Path 2: fullname — hull designator substrings OR known names
+    if let Some(name) = fullname {
+        if !name.is_empty() {
+            let lowered = name.to_ascii_lowercase();
+            if lowered.contains("cvn-") || lowered.contains("cv-") {
+                return true;
+            }
+            return carrier_callsign_from_lowered(&lowered).is_some();
+        }
+    }
+    false
+}
+
 /// Map carrier full names to short radio callsigns.
 fn carrier_callsign_from_fullname(fullname: &str) -> Option<&'static str> {
-    let lowered = fullname.to_ascii_lowercase();
+    carrier_callsign_from_lowered(&fullname.to_ascii_lowercase())
+}
+
+/// Inner lookup on an already-lowercased fullname string.
+fn carrier_callsign_from_lowered(lowered: &str) -> Option<&'static str> {
+    if lowered.contains("forrestal") || lowered.contains("cv-59") {
+        return Some("Forrestal");
+    }
+    if lowered.contains("carl vinson") || lowered.contains("cvn-70") {
+        return Some("Vinson");
+    }
     if lowered.contains("theodore roosevelt") || lowered.contains("cvn-71") {
         return Some("Roosevelt");
     }
@@ -233,6 +295,32 @@ fn carrier_callsign_from_fullname(fullname: &str) -> Option<&'static str> {
         || lowered.contains("cvn-75")
     {
         return Some("Truman");
+    }
+    // Short-form fallbacks (checked after full names to avoid false positives).
+    //
+    // Two callers reach here:
+    // - is_carrier_recipient (via to_domain_map): gated to ATC-category
+    //   recipients only, so a Tanker named "Vinson" is not reclassified.
+    // - normalize_recipient_callsign: only invoked when the raw callsign is
+    //   empty or "unknown", in which case synthesizing the surname as the
+    //   callsign is the desired behavior regardless of category.
+    if lowered.contains("vinson") {
+        return Some("Vinson");
+    }
+    if lowered.contains("stennis") {
+        return Some("Stennis");
+    }
+    if lowered.contains("truman") {
+        return Some("Truman");
+    }
+    if lowered.contains("roosevelt") {
+        return Some("Roosevelt");
+    }
+    if lowered.contains("lincoln") {
+        return Some("Lincoln");
+    }
+    if lowered.contains("washington") {
+        return Some("Washington");
     }
 
     None
@@ -578,5 +666,185 @@ mod tests {
         let texaco = registry.find_exact("Texaco").unwrap();
 
         assert_eq!(texaco.altfreq, None);
+    }
+
+    // --- is_carrier_recipient tests ---
+
+    #[test]
+    fn is_carrier_recipient_unit_type_cv_cvn_lso() {
+        assert!(is_carrier_recipient(Some("CV-59"), None));
+        assert!(is_carrier_recipient(Some("CV-67"), None));
+        assert!(is_carrier_recipient(Some("CVN-70"), None));
+        assert!(is_carrier_recipient(Some("CVN-71"), None));
+        assert!(is_carrier_recipient(Some("CVN-72"), None));
+        assert!(is_carrier_recipient(Some("CVN-73"), None));
+        assert!(is_carrier_recipient(Some("CVN-74"), None));
+        assert!(is_carrier_recipient(Some("CVN-75"), None));
+        assert!(is_carrier_recipient(Some("LSO"), None));
+        // case-insensitive
+        assert!(is_carrier_recipient(Some("cvn-72"), None));
+        assert!(is_carrier_recipient(Some("lso"), None));
+        assert!(is_carrier_recipient(Some("Cv-67"), None));
+    }
+
+    #[test]
+    fn is_carrier_recipient_unit_type_non_carrier() {
+        assert!(!is_carrier_recipient(None, None));
+        assert!(!is_carrier_recipient(Some(""), None));
+        assert!(!is_carrier_recipient(Some("Tower"), None));
+    }
+
+    #[test]
+    fn is_carrier_recipient_fullname_known_carriers() {
+        assert!(is_carrier_recipient(None, Some("John C. Stennis")));
+        assert!(is_carrier_recipient(None, Some("Stennis")));
+        assert!(is_carrier_recipient(None, Some("Theodore Roosevelt")));
+        assert!(is_carrier_recipient(None, Some("Roosevelt")));
+        assert!(is_carrier_recipient(None, Some("Abraham Lincoln")));
+        assert!(is_carrier_recipient(None, Some("Lincoln")));
+        assert!(is_carrier_recipient(None, Some("George Washington")));
+        assert!(is_carrier_recipient(None, Some("Washington")));
+        assert!(is_carrier_recipient(None, Some("Harry S. Truman")));
+        assert!(is_carrier_recipient(None, Some("Truman")));
+        assert!(is_carrier_recipient(None, Some("Forrestal")));
+        assert!(is_carrier_recipient(None, Some("Carl Vinson")));
+        assert!(is_carrier_recipient(None, Some("Vinson")));
+        // hull designator in fullname
+        assert!(is_carrier_recipient(None, Some("CVN-74 John C. Stennis")));
+        assert!(is_carrier_recipient(None, Some("CV-59 Forrestal")));
+    }
+
+    #[test]
+    fn is_carrier_recipient_fullname_non_carrier() {
+        assert!(!is_carrier_recipient(None, Some("Batumi Tower")));
+        assert!(!is_carrier_recipient(None, Some("Kutaisi-Kopitnari")));
+        assert!(!is_carrier_recipient(None, Some("")));
+        assert!(!is_carrier_recipient(None, None));
+    }
+
+    // --- to_domain_map enrichment tests ---
+
+    #[test]
+    fn to_domain_map_enriches_carrier_atc_to_carrier_bucket() {
+        let mut recipients = HashMap::new();
+        recipients.insert(
+            "ATC".to_string(),
+            vec![Recipient {
+                id: 100,
+                callsign: "Kennedy Tower".to_string(),
+                unit_type: Some("CV-67".to_string()),
+                freq: Some(308.0),
+                ..Default::default()
+            }],
+        );
+        let registry = RecipientRegistry { recipients };
+        let domain = registry.to_domain_map();
+
+        assert!(domain.contains_key("Carrier"), "carrier should be enriched");
+        assert!(
+            !domain.contains_key("ATC"),
+            "ATC bucket should be empty/absent"
+        );
+        assert_eq!(
+            domain["Carrier"].get(&100).unwrap().callsign,
+            "Kennedy Tower"
+        );
+    }
+
+    #[test]
+    fn to_domain_map_shore_atc_stays_atc() {
+        let mut recipients = HashMap::new();
+        recipients.insert(
+            "ATC".to_string(),
+            vec![Recipient {
+                id: 200,
+                callsign: "Batumi Tower".to_string(),
+                freq: Some(132.55),
+                ..Default::default()
+            }],
+        );
+        let registry = RecipientRegistry { recipients };
+        let domain = registry.to_domain_map();
+
+        assert!(domain.contains_key("ATC"));
+        assert!(!domain.contains_key("Carrier"));
+    }
+
+    #[test]
+    fn to_domain_map_mixed_atc_splits_carrier_and_shore() {
+        let mut recipients = HashMap::new();
+        recipients.insert(
+            "ATC".to_string(),
+            vec![
+                Recipient {
+                    id: 300,
+                    callsign: "Stennis".to_string(),
+                    fullname: Some("John C. Stennis".to_string()),
+                    freq: Some(225.0),
+                    ..Default::default()
+                },
+                Recipient {
+                    id: 301,
+                    callsign: "Batumi Tower".to_string(),
+                    freq: Some(132.55),
+                    ..Default::default()
+                },
+            ],
+        );
+        let registry = RecipientRegistry { recipients };
+        let domain = registry.to_domain_map();
+
+        assert!(domain.contains_key("Carrier"));
+        assert!(domain.contains_key("ATC"));
+        assert_eq!(domain["Carrier"].len(), 1);
+        assert_eq!(domain["ATC"].len(), 1);
+        assert_eq!(domain["Carrier"].get(&300).unwrap().callsign, "Stennis");
+        assert_eq!(domain["ATC"].get(&301).unwrap().callsign, "Batumi Tower");
+    }
+
+    #[test]
+    fn to_domain_map_enriches_carrier_via_hull_designator_in_fullname() {
+        // Path 2 sub-case: carrier identified via "cv-"/"cvn-" substring
+        // in fullname, with no unit_type and no known carrier surname.
+        let mut recipients = HashMap::new();
+        recipients.insert(
+            "ATC".to_string(),
+            vec![Recipient {
+                id: 500,
+                callsign: "Mystery Carrier".to_string(),
+                fullname: Some("CVN-99 Future Class".to_string()),
+                freq: Some(308.0),
+                ..Default::default()
+            }],
+        );
+        let registry = RecipientRegistry { recipients };
+        let domain = registry.to_domain_map();
+
+        assert!(domain.contains_key("Carrier"));
+        assert!(!domain.contains_key("ATC"));
+        assert_eq!(
+            domain["Carrier"].get(&500).unwrap().callsign,
+            "Mystery Carrier"
+        );
+    }
+
+    #[test]
+    fn to_domain_map_non_atc_carrier_like_stays_in_original() {
+        let mut recipients = HashMap::new();
+        recipients.insert(
+            "Tanker".to_string(),
+            vec![Recipient {
+                id: 400,
+                callsign: "Texaco".to_string(),
+                unit_type: Some("CV-67".to_string()),
+                freq: Some(265.0),
+                ..Default::default()
+            }],
+        );
+        let registry = RecipientRegistry { recipients };
+        let domain = registry.to_domain_map();
+
+        assert!(domain.contains_key("Tanker"));
+        assert!(!domain.contains_key("Carrier"));
     }
 }
