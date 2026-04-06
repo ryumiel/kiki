@@ -30,6 +30,7 @@ impl WorldModel {
                         let enriched = RoutingCategory::refine_vaicom_category(
                             category,
                             recipient.unit_type.as_deref(),
+                            recipient.fullname.as_deref(),
                         )
                         .to_string();
 

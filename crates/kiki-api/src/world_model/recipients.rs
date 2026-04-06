@@ -33,6 +33,7 @@ impl WorldModel {
                     let enriched = RoutingCategory::refine_vaicom_category(
                         category,
                         recipient.unit_type.as_deref(),
+                        recipient.fullname.as_deref(),
                     );
                     matches.push((recipient.callsign.clone(), enriched.to_string()));
                 }
@@ -308,7 +309,7 @@ mod tests {
     }
 
     #[test]
-    fn resolve_recipients_on_active_freq_enriches_carrier_category() {
+    fn resolve_recipients_on_active_freq_enriches_carrier_via_unit_type() {
         let (mut model, tx) = WorldModel::new_with_active_tx_sender();
         let snapshot = VaicomSnapshot {
             radios: vec![CommsRadio {
@@ -355,7 +356,66 @@ mod tests {
         assert_eq!(
             resolved[0],
             ("Kennedy Tower".to_string(), "Carrier".to_string()),
-            "Carrier recipient should have enriched category"
+            "Carrier recipient should have enriched category via unit_type"
+        );
+    }
+
+    #[test]
+    fn resolve_recipients_enriches_carrier_via_fullname_when_no_unit_type() {
+        // Realistic VAICOM path: unit_type is None, fullname carries the identity
+        let (mut model, tx) = WorldModel::new_with_active_tx_sender();
+        let snapshot = VaicomSnapshot {
+            radios: vec![CommsRadio {
+                name: "UHF".to_string(),
+                frequency_mhz: 225.0,
+                modulation: Some("AM".to_string()),
+                volume: Some(1.0),
+                guard: Some(false),
+                intercom: None,
+                device_id: None,
+            }],
+            recipients: HashMap::from([(
+                "ATC".to_string(),
+                HashMap::from([
+                    (
+                        4001,
+                        CommsRecipient {
+                            id: 4001,
+                            callsign: "Stennis".to_string(),
+                            fullname: Some("John C. Stennis".to_string()),
+                            unit_type: None, // VAICOM Lua does not send type
+                            freq: Some(225.0),
+                            ..Default::default()
+                        },
+                    ),
+                    (
+                        4002,
+                        CommsRecipient {
+                            id: 4002,
+                            callsign: "Kutaisi Tower".to_string(),
+                            fullname: Some("Kutaisi-Kopitnari".to_string()),
+                            unit_type: None,
+                            freq: Some(225.0),
+                            ..Default::default()
+                        },
+                    ),
+                ]),
+            )]),
+            ..Default::default()
+        };
+
+        model.update_from_vaicom(&snapshot);
+        tx.send(ActiveTx::Radio(0)).unwrap();
+
+        let resolved = model.resolve_recipients_on_active_freq();
+        assert_eq!(resolved.len(), 2);
+        assert!(
+            resolved.contains(&("Stennis".to_string(), "Carrier".to_string())),
+            "Carrier recipient should be enriched via fullname"
+        );
+        assert!(
+            resolved.contains(&("Kutaisi Tower".to_string(), "ATC".to_string())),
+            "Shore ATC should remain ATC"
         );
     }
 }

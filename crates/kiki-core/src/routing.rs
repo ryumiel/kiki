@@ -216,11 +216,17 @@ impl RoutingCategory {
     /// Refine a VAICOM category string using recipient metadata.
     ///
     /// VAICOM groups carrier controllers under `"ATC"`; this function
-    /// reclassifies them as `"Carrier"` when `unit_type` indicates a
-    /// carrier entity (hull designator CV/CVN or LSO).
+    /// reclassifies them as `"Carrier"` when `unit_type` or `fullname`
+    /// indicates a carrier entity.
+    ///
+    /// Detection order:
+    /// 1. `unit_type` hull designator (CV/CVN prefix or "LSO") — works
+    ///    when the VAICOM Lua exports the DCS `typeName` field.
+    /// 2. `fullname` carrier name patterns — fallback for VAICOM builds
+    ///    that omit the `type` field (the common case today).
     ///
     /// Only reclassifies when `vaicom_category` is `"ATC"` — other
-    /// categories pass through unchanged regardless of `unit_type`.
+    /// categories pass through unchanged.
     ///
     /// # Known limitations
     ///
@@ -230,20 +236,62 @@ impl RoutingCategory {
     pub fn refine_vaicom_category<'a>(
         vaicom_category: &'a str,
         unit_type: Option<&str>,
+        fullname: Option<&str>,
     ) -> &'a str {
         if !vaicom_category.eq_ignore_ascii_case("ATC") {
             return vaicom_category;
         }
-        match unit_type {
-            Some(ut)
-                if ut.get(..2).is_some_and(|p| p.eq_ignore_ascii_case("CV"))
-                    || ut.eq_ignore_ascii_case("LSO") =>
+        // 1. unit_type hull designator (available when Lua exports `type`)
+        if let Some(ut) = unit_type {
+            if ut.get(..2).is_some_and(|p| p.eq_ignore_ascii_case("CV"))
+                || ut.eq_ignore_ascii_case("LSO")
             {
-                "Carrier"
+                return "Carrier";
             }
-            _ => vaicom_category,
         }
+        // 2. fullname carrier name patterns (primary path today)
+        if fullname_indicates_carrier(fullname) {
+            return "Carrier";
+        }
+        vaicom_category
     }
+}
+
+/// Check whether a VAICOM `fullname` (DCS `displayName`) indicates a carrier.
+///
+/// Matches known US Navy carrier names and hull designator patterns
+/// (CVN-71 through CVN-75, CV-59, CV-67).  The check is case-insensitive.
+fn fullname_indicates_carrier(fullname: Option<&str>) -> bool {
+    let name = match fullname {
+        Some(n) if !n.is_empty() => n,
+        _ => return false,
+    };
+    let lowered = name.to_ascii_lowercase();
+
+    // Hull designator patterns: "cvn-71", "cv-59", etc.
+    if lowered.contains("cvn-") || lowered.contains("cv-") {
+        return true;
+    }
+
+    // Known carrier name fragments (matches both "John C. Stennis" and "Stennis")
+    const CARRIER_NAMES: &[&str] = &[
+        "forrestal",
+        "carl vinson",
+        "vinson",
+        "theodore roosevelt",
+        "roosevelt",
+        "abraham lincoln",
+        "lincoln",
+        "george washington",
+        "washington",
+        "john c. stennis",
+        "john c stennis",
+        "stennis",
+        "harry s. truman",
+        "harry s truman",
+        "truman",
+    ];
+    CARRIER_NAMES.iter().any(|pat| lowered.contains(pat))
 }
 
 impl fmt::Display for RoutingCategory {
@@ -389,41 +437,41 @@ mod tests {
 
     #[test]
     fn refine_vaicom_category_carrier_hull_designators() {
-        // Current DCS carrier modules
+        // unit_type path: Current DCS carrier modules
         assert_eq!(
-            RoutingCategory::refine_vaicom_category("ATC", Some("CV-59")),
+            RoutingCategory::refine_vaicom_category("ATC", Some("CV-59"), None),
             "Carrier"
         );
         assert_eq!(
-            RoutingCategory::refine_vaicom_category("ATC", Some("CV-67")),
+            RoutingCategory::refine_vaicom_category("ATC", Some("CV-67"), None),
             "Carrier"
         );
         assert_eq!(
-            RoutingCategory::refine_vaicom_category("ATC", Some("CVN-70")),
+            RoutingCategory::refine_vaicom_category("ATC", Some("CVN-70"), None),
             "Carrier"
         );
         assert_eq!(
-            RoutingCategory::refine_vaicom_category("ATC", Some("CVN-71")),
+            RoutingCategory::refine_vaicom_category("ATC", Some("CVN-71"), None),
             "Carrier"
         );
         assert_eq!(
-            RoutingCategory::refine_vaicom_category("ATC", Some("CVN-72")),
+            RoutingCategory::refine_vaicom_category("ATC", Some("CVN-72"), None),
             "Carrier"
         );
         assert_eq!(
-            RoutingCategory::refine_vaicom_category("ATC", Some("CVN-73")),
+            RoutingCategory::refine_vaicom_category("ATC", Some("CVN-73"), None),
             "Carrier"
         );
         assert_eq!(
-            RoutingCategory::refine_vaicom_category("ATC", Some("CVN-74")),
+            RoutingCategory::refine_vaicom_category("ATC", Some("CVN-74"), None),
             "Carrier"
         );
         assert_eq!(
-            RoutingCategory::refine_vaicom_category("ATC", Some("CVN-75")),
+            RoutingCategory::refine_vaicom_category("ATC", Some("CVN-75"), None),
             "Carrier"
         );
         assert_eq!(
-            RoutingCategory::refine_vaicom_category("ATC", Some("LSO")),
+            RoutingCategory::refine_vaicom_category("ATC", Some("LSO"), None),
             "Carrier"
         );
     }
@@ -431,50 +479,112 @@ mod tests {
     #[test]
     fn refine_vaicom_category_case_insensitive_unit_type() {
         assert_eq!(
-            RoutingCategory::refine_vaicom_category("ATC", Some("cvn-72")),
+            RoutingCategory::refine_vaicom_category("ATC", Some("cvn-72"), None),
             "Carrier"
         );
         assert_eq!(
-            RoutingCategory::refine_vaicom_category("ATC", Some("lso")),
+            RoutingCategory::refine_vaicom_category("ATC", Some("lso"), None),
             "Carrier"
         );
         assert_eq!(
-            RoutingCategory::refine_vaicom_category("ATC", Some("Cv-67")),
+            RoutingCategory::refine_vaicom_category("ATC", Some("Cv-67"), None),
+            "Carrier"
+        );
+    }
+
+    #[test]
+    fn refine_vaicom_category_fullname_carrier_detection() {
+        // Primary path today: VAICOM sends fullname but not unit_type
+        assert_eq!(
+            RoutingCategory::refine_vaicom_category("ATC", None, Some("John C. Stennis")),
+            "Carrier"
+        );
+        assert_eq!(
+            RoutingCategory::refine_vaicom_category("ATC", None, Some("Stennis")),
+            "Carrier"
+        );
+        assert_eq!(
+            RoutingCategory::refine_vaicom_category("ATC", None, Some("CVN-74 John C. Stennis")),
+            "Carrier"
+        );
+        assert_eq!(
+            RoutingCategory::refine_vaicom_category("ATC", None, Some("Theodore Roosevelt")),
+            "Carrier"
+        );
+        assert_eq!(
+            RoutingCategory::refine_vaicom_category("ATC", None, Some("Abraham Lincoln")),
+            "Carrier"
+        );
+        assert_eq!(
+            RoutingCategory::refine_vaicom_category("ATC", None, Some("George Washington")),
+            "Carrier"
+        );
+        assert_eq!(
+            RoutingCategory::refine_vaicom_category("ATC", None, Some("Harry S. Truman")),
+            "Carrier"
+        );
+        assert_eq!(
+            RoutingCategory::refine_vaicom_category("ATC", None, Some("Forrestal")),
+            "Carrier"
+        );
+        assert_eq!(
+            RoutingCategory::refine_vaicom_category("ATC", None, Some("Carl Vinson")),
             "Carrier"
         );
     }
 
     #[test]
     fn refine_vaicom_category_shore_atc_unchanged() {
-        assert_eq!(RoutingCategory::refine_vaicom_category("ATC", None), "ATC");
+        // No unit_type, no fullname → stays ATC
         assert_eq!(
-            RoutingCategory::refine_vaicom_category("ATC", Some("")),
+            RoutingCategory::refine_vaicom_category("ATC", None, None),
             "ATC"
         );
         assert_eq!(
-            RoutingCategory::refine_vaicom_category("ATC", Some("Tower")),
+            RoutingCategory::refine_vaicom_category("ATC", Some(""), None),
+            "ATC"
+        );
+        assert_eq!(
+            RoutingCategory::refine_vaicom_category("ATC", Some("Tower"), None),
+            "ATC"
+        );
+        // Shore ATC fullnames must not be reclassified
+        assert_eq!(
+            RoutingCategory::refine_vaicom_category("ATC", None, Some("Batumi Tower")),
+            "ATC"
+        );
+        assert_eq!(
+            RoutingCategory::refine_vaicom_category("ATC", None, Some("Kutaisi-Kopitnari")),
+            "ATC"
+        );
+        assert_eq!(
+            RoutingCategory::refine_vaicom_category("ATC", None, Some("")),
             "ATC"
         );
     }
 
     #[test]
     fn refine_vaicom_category_non_atc_passthrough() {
-        // Non-ATC categories pass through unchanged regardless of unit_type
+        // Non-ATC categories pass through unchanged regardless of unit_type/fullname
         assert_eq!(
-            RoutingCategory::refine_vaicom_category("Tanker", Some("CV-67")),
+            RoutingCategory::refine_vaicom_category("Tanker", Some("CV-67"), None),
             "Tanker"
         );
         assert_eq!(
-            RoutingCategory::refine_vaicom_category("AWACS", Some("LSO")),
+            RoutingCategory::refine_vaicom_category("AWACS", Some("LSO"), None),
             "AWACS"
         );
         assert_eq!(
-            RoutingCategory::refine_vaicom_category("Flight", None),
+            RoutingCategory::refine_vaicom_category("Flight", None, None),
             "Flight"
         );
         assert_eq!(
-            RoutingCategory::refine_vaicom_category("Crew", Some("CV-67")),
+            RoutingCategory::refine_vaicom_category("Crew", Some("CV-67"), None),
             "Crew"
+        );
+        assert_eq!(
+            RoutingCategory::refine_vaicom_category("Tanker", None, Some("John C. Stennis")),
+            "Tanker"
         );
     }
 

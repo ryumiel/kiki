@@ -1771,13 +1771,14 @@ base.vaicom.state = {
 										range = base.vaicom.properties.range(k),
 										pos = base.vaicom.properties.pos(k),
 										fullname = base.tostring(base.vaicom.properties.displayname(k)),
+										type = base.tostring(base.vaicom.properties.typename(k)),
 										coalition = base.tostring(base.vaicom.properties.coalition(k)),
 										altfreq = base.vaicom.properties.altfreq(k),
 										freq = base.tostring(base.vaicom.properties.frequency(k)),
 										mod = base.tostring(base.vaicom.properties.modulation(k)),
 										ishuman = base.vaicom.properties.human(k),
 										playerid = base.vaicom.properties.playerid(k),
-										}	
+										}
 						local tbl 
 						if recipientclass == "ATC" then
 							tbl = ((n < 25) and 5) or ((n < 50) and 6)
