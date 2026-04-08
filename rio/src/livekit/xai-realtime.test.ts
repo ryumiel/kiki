@@ -11,6 +11,7 @@ vi.mock("ws", () => {
   MockWebSocket.prototype.readyState = 1;
   MockWebSocket.prototype.send = vi.fn();
   MockWebSocket.prototype.close = vi.fn();
+  MockWebSocket.prototype.terminate = vi.fn();
   MockWebSocket.prototype.on = vi.fn();
   MockWebSocket.prototype.removeAllListeners = vi.fn();
   return { default: MockWebSocket };
@@ -22,12 +23,13 @@ type MockSocket = WebSocket & {
 };
 type XaiRealtimeInternals = {
   ws: MockSocket | null;
-  state: "connected";
+  state: "connected" | "connecting" | "idle" | "error";
   isResponding: boolean;
   pendingCommit: boolean;
   shouldReconnect: boolean;
   reconnectTimer: ReturnType<typeof setTimeout> | null;
   reconnectDelay: number;
+  lastErrorFatal: boolean;
   sendSessionConfig(): void;
   handleMessage(data: string): void;
   scheduleReconnect(): void;
@@ -36,6 +38,33 @@ type XaiRealtimeInternals = {
 
 function asInternals(client: XaiRealtimeClient): XaiRealtimeInternals {
   return client as unknown as XaiRealtimeInternals;
+}
+
+type MockEventHandlers = Record<string, (...args: unknown[]) => void>;
+
+function installMockSocketFactory(): MockEventHandlers {
+  const handlers: MockEventHandlers = {};
+  vi.mocked(WebSocket).mockImplementation(function (this: WebSocket) {
+    const socket = this as unknown as {
+      readyState: number;
+      send: unknown;
+      close: unknown;
+      terminate: unknown;
+      on: unknown;
+      removeAllListeners: unknown;
+    };
+    socket.readyState = WebSocket.OPEN;
+    socket.send = vi.fn();
+    socket.close = vi.fn();
+    socket.terminate = vi.fn();
+    socket.removeAllListeners = vi.fn(() => {
+      for (const k of Object.keys(handlers)) delete handlers[k];
+    });
+    socket.on = vi.fn((event: string, cb: (...args: unknown[]) => void) => {
+      handlers[event] = cb;
+    });
+  } as unknown as () => WebSocket);
+  return handlers;
 }
 
 function createConnectedClient(): {
@@ -684,6 +713,486 @@ describe("XaiRealtimeClient", () => {
       client.sendAudio("test");
 
       expect(mockSend).not.toHaveBeenCalled();
+    });
+  });
+
+  describe("fatal error classification", () => {
+    function makeClient(): XaiRealtimeClient {
+      return new XaiRealtimeClient({
+        apiKey: "test-key",
+        model: "grok-2-realtime",
+        voice: "Sal",
+      });
+    }
+
+    function fireUnexpectedResponse(
+      handlers: MockEventHandlers,
+      status: number,
+    ): void {
+      const res = { statusCode: status, resume: vi.fn() };
+      handlers["unexpected-response"]?.({}, res);
+    }
+
+    it("unexpected-response 400 marks fatal (xAI returns 400 for invalid bearer tokens)", async () => {
+      const handlers = installMockSocketFactory();
+      try {
+        const client = makeClient();
+        const connectionCb = vi.fn();
+        client.onConnectionChanged(connectionCb);
+
+        const connectPromise = client.connect();
+        fireUnexpectedResponse(handlers, 400);
+
+        await expect(connectPromise).rejects.toThrow(/400/);
+
+        const internals = asInternals(client);
+        expect(internals.shouldReconnect).toBe(false);
+        expect(internals.reconnectTimer).toBeNull();
+        expect(client.getStatus().fatal).toBe(true);
+        expect(client.getStatus().error).toMatch(/400/);
+        expect(client.getStatus().state).toBe("error");
+        expect(connectionCb).toHaveBeenCalledTimes(1);
+        expect(connectionCb).toHaveBeenCalledWith(false);
+      } finally {
+        vi.mocked(WebSocket).mockReset();
+      }
+    });
+
+    it("unexpected-response 401 marks fatal, no reconnect, callback fires once, promise rejects", async () => {
+      const handlers = installMockSocketFactory();
+      try {
+        const client = makeClient();
+        const connectionCb = vi.fn();
+        client.onConnectionChanged(connectionCb);
+
+        const connectPromise = client.connect();
+        fireUnexpectedResponse(handlers, 401);
+
+        await expect(connectPromise).rejects.toThrow(/401/);
+
+        const internals = asInternals(client);
+        expect(internals.shouldReconnect).toBe(false);
+        expect(internals.reconnectTimer).toBeNull();
+        expect(client.getStatus().fatal).toBe(true);
+        expect(client.getStatus().error).toMatch(/401/);
+        // Regression guard: fatal state must survive the handshake teardown.
+        expect(client.getStatus().state).toBe("error");
+        expect(connectionCb).toHaveBeenCalledTimes(1);
+        expect(connectionCb).toHaveBeenCalledWith(false);
+      } finally {
+        vi.mocked(WebSocket).mockReset();
+      }
+    });
+
+    it("unexpected-response 403 marks fatal", async () => {
+      const handlers = installMockSocketFactory();
+      try {
+        const client = makeClient();
+        const connectPromise = client.connect();
+        fireUnexpectedResponse(handlers, 403);
+        await expect(connectPromise).rejects.toThrow(/403/);
+
+        const internals = asInternals(client);
+        expect(internals.shouldReconnect).toBe(false);
+        expect(client.getStatus().fatal).toBe(true);
+      } finally {
+        vi.mocked(WebSocket).mockReset();
+      }
+    });
+
+    it("unexpected-response 410 marks fatal", async () => {
+      const handlers = installMockSocketFactory();
+      try {
+        const client = makeClient();
+        const connectPromise = client.connect();
+        fireUnexpectedResponse(handlers, 410);
+        await expect(connectPromise).rejects.toThrow(/410/);
+
+        const internals = asInternals(client);
+        expect(internals.shouldReconnect).toBe(false);
+        expect(client.getStatus().fatal).toBe(true);
+      } finally {
+        vi.mocked(WebSocket).mockReset();
+      }
+    });
+
+    it("unexpected-response 404 schedules reconnect (transient) and notifies pilot", async () => {
+      vi.useFakeTimers();
+      const handlers = installMockSocketFactory();
+      try {
+        const client = makeClient();
+        const connectionCb = vi.fn();
+        client.onConnectionChanged(connectionCb);
+
+        const connectPromise = client.connect();
+        fireUnexpectedResponse(handlers, 404);
+        await expect(connectPromise).rejects.toThrow(/404/);
+
+        const internals = asInternals(client);
+        expect(internals.shouldReconnect).toBe(true);
+        expect(client.getStatus().fatal).toBe(false);
+        expect(internals.reconnectTimer).not.toBeNull();
+        // Regression guard: transient handshake failures must fire
+        // connectionCallback(false) to match the close handler's behavior,
+        // otherwise pilots hear "restored" without a preceding "lost".
+        expect(connectionCb).toHaveBeenCalledTimes(1);
+        expect(connectionCb).toHaveBeenCalledWith(false);
+
+        await client.disconnect();
+      } finally {
+        vi.mocked(WebSocket).mockReset();
+        vi.useRealTimers();
+      }
+    });
+
+    it("unexpected-response 429 schedules reconnect (transient)", async () => {
+      vi.useFakeTimers();
+      const handlers = installMockSocketFactory();
+      try {
+        const client = makeClient();
+        const connectPromise = client.connect();
+        fireUnexpectedResponse(handlers, 429);
+        await expect(connectPromise).rejects.toThrow(/429/);
+
+        const internals = asInternals(client);
+        expect(internals.shouldReconnect).toBe(true);
+        expect(client.getStatus().fatal).toBe(false);
+        expect(internals.reconnectTimer).not.toBeNull();
+
+        await client.disconnect();
+      } finally {
+        vi.mocked(WebSocket).mockReset();
+        vi.useRealTimers();
+      }
+    });
+
+    it("close code 1002 marks fatal, callback fires once", async () => {
+      const handlers = installMockSocketFactory();
+      try {
+        const client = makeClient();
+        const connectionCb = vi.fn();
+        client.onConnectionChanged(connectionCb);
+
+        const connectPromise = client.connect();
+        handlers.open?.();
+        await connectPromise;
+
+        connectionCb.mockClear();
+        handlers.close?.(1002, Buffer.from("protocol error"));
+
+        const internals = asInternals(client);
+        expect(internals.shouldReconnect).toBe(false);
+        expect(client.getStatus().fatal).toBe(true);
+        expect(connectionCb).toHaveBeenCalledTimes(1);
+        expect(connectionCb).toHaveBeenCalledWith(false);
+      } finally {
+        vi.mocked(WebSocket).mockReset();
+      }
+    });
+
+    it("close code 1008 schedules reconnect (transient regression guard)", async () => {
+      vi.useFakeTimers();
+      const handlers = installMockSocketFactory();
+      try {
+        const client = makeClient();
+        const connectPromise = client.connect();
+        handlers.open?.();
+        await connectPromise;
+
+        handlers.close?.(1008, Buffer.from("policy"));
+
+        const internals = asInternals(client);
+        expect(internals.shouldReconnect).toBe(true);
+        expect(client.getStatus().fatal).toBe(false);
+        expect(internals.reconnectTimer).not.toBeNull();
+
+        await client.disconnect();
+      } finally {
+        vi.mocked(WebSocket).mockReset();
+        vi.useRealTimers();
+      }
+    });
+
+    it("close code 1006 schedules reconnect (existing behavior)", async () => {
+      vi.useFakeTimers();
+      const handlers = installMockSocketFactory();
+      try {
+        const client = makeClient();
+        const connectPromise = client.connect();
+        handlers.open?.();
+        await connectPromise;
+
+        handlers.close?.(1006, Buffer.from("abnormal"));
+
+        const internals = asInternals(client);
+        expect(internals.shouldReconnect).toBe(true);
+        expect(client.getStatus().fatal).toBe(false);
+        expect(internals.reconnectTimer).not.toBeNull();
+
+        await client.disconnect();
+      } finally {
+        vi.mocked(WebSocket).mockReset();
+        vi.useRealTimers();
+      }
+    });
+
+    it("close code 4001 schedules reconnect (regression guard — now transient)", async () => {
+      vi.useFakeTimers();
+      const handlers = installMockSocketFactory();
+      try {
+        const client = makeClient();
+        const connectPromise = client.connect();
+        handlers.open?.();
+        await connectPromise;
+
+        handlers.close?.(4001, Buffer.from("app code"));
+
+        const internals = asInternals(client);
+        expect(internals.shouldReconnect).toBe(true);
+        expect(client.getStatus().fatal).toBe(false);
+        expect(internals.reconnectTimer).not.toBeNull();
+
+        await client.disconnect();
+      } finally {
+        vi.mocked(WebSocket).mockReset();
+        vi.useRealTimers();
+      }
+    });
+
+    it("error event with 'Unexpected server response: 401' triggers fatal via defensive fallback", async () => {
+      const handlers = installMockSocketFactory();
+      try {
+        const client = makeClient();
+        const connectPromise = client.connect();
+        const err = new Error("Unexpected server response: 401");
+        handlers.error?.(err);
+
+        await expect(connectPromise).rejects.toThrow(
+          /Unexpected server response: 401/,
+        );
+
+        const internals = asInternals(client);
+        expect(internals.shouldReconnect).toBe(false);
+        expect(client.getStatus().fatal).toBe(true);
+        expect(client.getStatus().error).toMatch(/401/);
+      } finally {
+        vi.mocked(WebSocket).mockReset();
+      }
+    });
+
+    it("connect() after fatal resets fatal flag, latch, and shouldReconnect", async () => {
+      const handlers = installMockSocketFactory();
+      try {
+        const client = makeClient();
+        const connectPromise = client.connect();
+        fireUnexpectedResponse(handlers, 401);
+        await expect(connectPromise).rejects.toThrow();
+
+        let internals = asInternals(client);
+        expect(client.getStatus().fatal).toBe(true);
+        expect(internals.shouldReconnect).toBe(false);
+        expect(internals.lastErrorFatal).toBe(true);
+
+        // Manual recovery — call connect() again. Open the new socket so the promise resolves.
+        const reconnectPromise = client.connect();
+        handlers.open?.();
+        await reconnectPromise;
+
+        internals = asInternals(client);
+        expect(client.getStatus().fatal).toBe(false);
+        expect(client.getStatus().error).toBeNull();
+        expect(internals.shouldReconnect).toBe(true);
+        expect(internals.lastErrorFatal).toBe(false);
+        expect(internals.reconnectDelay).toBe(3000);
+
+        await client.disconnect();
+      } finally {
+        vi.mocked(WebSocket).mockReset();
+      }
+    });
+
+    it("fatal close clears a pending reconnect timer", async () => {
+      vi.useFakeTimers();
+      const handlers = installMockSocketFactory();
+      try {
+        const client = makeClient();
+        const connectPromise = client.connect();
+        handlers.open?.();
+        await connectPromise;
+
+        const internals = asInternals(client);
+        internals.shouldReconnect = true;
+        internals.scheduleReconnect();
+        expect(internals.reconnectTimer).not.toBeNull();
+
+        handlers.close?.(1002, Buffer.from("protocol"));
+
+        expect(internals.reconnectTimer).toBeNull();
+        expect(internals.shouldReconnect).toBe(false);
+        expect(client.getStatus().fatal).toBe(true);
+      } finally {
+        vi.mocked(WebSocket).mockReset();
+        vi.useRealTimers();
+      }
+    });
+
+    it("connectionCallback fires exactly once on fatal close (latch suppresses double-fire)", async () => {
+      const handlers = installMockSocketFactory();
+      try {
+        const client = makeClient();
+        const connectionCb = vi.fn();
+        client.onConnectionChanged(connectionCb);
+
+        const connectPromise = client.connect();
+        handlers.open?.();
+        await connectPromise;
+
+        connectionCb.mockClear();
+        handlers.close?.(1003, Buffer.from("unsupported"));
+
+        expect(connectionCb).toHaveBeenCalledTimes(1);
+        expect(connectionCb).toHaveBeenCalledWith(false);
+      } finally {
+        vi.mocked(WebSocket).mockReset();
+      }
+    });
+
+    it("connect() promise rejects (not pends) on fatal unexpected-response", async () => {
+      const handlers = installMockSocketFactory();
+      try {
+        const client = makeClient();
+        const connectPromise = client.connect();
+        fireUnexpectedResponse(handlers, 401);
+
+        // Critical: rio/src/index.ts chains .catch() — promise must settle.
+        const result = await connectPromise.then(
+          () => "resolved",
+          (err: Error) => `rejected:${err.message}`,
+        );
+        expect(result).toMatch(/^rejected:/);
+        expect(result).toMatch(/401/);
+      } finally {
+        vi.mocked(WebSocket).mockReset();
+      }
+    });
+
+    it("disconnect() clears fatal state so the client is cleanly reusable", async () => {
+      const handlers = installMockSocketFactory();
+      try {
+        const client = makeClient();
+        const connectPromise = client.connect();
+        handlers.open?.();
+        await connectPromise;
+
+        handlers.close?.(1002, Buffer.from("protocol"));
+
+        let internals = asInternals(client);
+        expect(client.getStatus().fatal).toBe(true);
+        expect(client.getStatus().error).toMatch(/1002/);
+        expect(internals.lastErrorFatal).toBe(true);
+        expect(internals.shouldReconnect).toBe(false);
+
+        await client.disconnect();
+
+        internals = asInternals(client);
+        expect(client.getStatus().fatal).toBe(false);
+        // Regression guard: disconnect() must clear lastError too, otherwise
+        // getStatus() reports { fatal: false, state: "idle", error: <stale> }
+        // which is internally inconsistent for UI/telemetry consumers.
+        expect(client.getStatus().error).toBeNull();
+        expect(client.getStatus().state).toBe("idle");
+        expect(internals.lastErrorFatal).toBe(false);
+        expect(internals.shouldReconnect).toBe(false);
+      } finally {
+        vi.mocked(WebSocket).mockReset();
+      }
+    });
+
+    it("connect() preserves reconnectDelay so exponential backoff survives retry cycles", async () => {
+      const handlers = installMockSocketFactory();
+      try {
+        const client = makeClient();
+        const internals = asInternals(client);
+
+        // Simulate a client mid-retry with accumulated backoff from prior
+        // failed attempts. Before this test, the implementation reset
+        // reconnectDelay unconditionally at connect() entry, which collapsed
+        // the scheduleReconnect → timer → connect() → scheduleReconnect loop
+        // into a constant 3-second retry cadence (exponential backoff defeated).
+        internals.reconnectDelay = 6750;
+
+        const connectPromise = client.connect();
+        handlers.open?.();
+        await connectPromise;
+
+        // The delay must survive a manual connect(). Only markFatal(),
+        // disconnect(), and scheduleReconnect()'s success callback may reset it.
+        expect(internals.reconnectDelay).toBe(6750);
+
+        await client.disconnect();
+      } finally {
+        vi.mocked(WebSocket).mockReset();
+      }
+    });
+
+    it("two rapid fatal events do not double-fire connectionCallback (latch is sticky)", async () => {
+      const handlers = installMockSocketFactory();
+      try {
+        const client = makeClient();
+        const connectionCb = vi.fn();
+        client.onConnectionChanged(connectionCb);
+
+        const connectPromise = client.connect();
+        handlers.open?.();
+        await connectPromise;
+
+        connectionCb.mockClear();
+
+        // Two fatal close events in quick succession. The close handler does not
+        // null out the ws ref, so a stray second close (e.g., from a racing
+        // WebSocket internal cleanup) would re-enter the same path. The close
+        // handler's lastErrorFatal early-return plus markFatal's idempotency
+        // guard must suppress the second connectionCallback invocation.
+        handlers.close?.(1002, Buffer.from("protocol"));
+        handlers.close?.(1002, Buffer.from("protocol"));
+
+        expect(connectionCb).toHaveBeenCalledTimes(1);
+        expect(connectionCb).toHaveBeenCalledWith(false);
+        expect(client.getStatus().fatal).toBe(true);
+      } finally {
+        vi.mocked(WebSocket).mockReset();
+      }
+    });
+
+    it("markFatal() is idempotent — preserves original reason and does not re-mutate state", async () => {
+      const handlers = installMockSocketFactory();
+      try {
+        const client = makeClient();
+        const connectPromise = client.connect();
+        handlers.open?.();
+        await connectPromise;
+
+        // First fatal: 1002 protocol error.
+        handlers.close?.(1002, Buffer.from("protocol"));
+        expect(client.getStatus().error).toMatch(/1002/);
+        const firstReason = client.getStatus().error;
+
+        // A racing second fatal close with a DIFFERENT code. The original
+        // reason must win — overwriting it would lose the primary failure
+        // cause and confuse operator debugging.
+        handlers.close?.(1003, Buffer.from("unsupported"));
+        expect(client.getStatus().error).toBe(firstReason);
+        expect(client.getStatus().error).not.toMatch(/1003/);
+        expect(client.getStatus().fatal).toBe(true);
+        // The second close handler sets state="idle" before delegating to
+        // markFatal. markFatal's idempotency guard early-returns, so state
+        // would stay "idle" if not for the close handler respecting the
+        // prior fatal. This assertion catches a regression where a later
+        // close clobbers the fatal state="error".
+        expect(client.getStatus().state).toBe("error");
+      } finally {
+        vi.mocked(WebSocket).mockReset();
+      }
     });
   });
 });

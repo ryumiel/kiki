@@ -42,8 +42,10 @@ What is still incomplete or misleading:
   the callback but is never registered as a tool.
 - the xAI Realtime WebSocket now reconnects automatically with exponential backoff (3 s base,
   1.5× multiplier, 30 s cap), matching the `RioCoordinator` and `CoreStateClient` patterns.
-  Follow-up work remains for auth-failure classification, jitter, and stability gating before
-  backoff reset.
+  Fatal-error classification has landed: handshake 400/401/403/410 and fatal WebSocket close codes
+  (1002/1003/1007/1009/1010) abandon the reconnect loop and surface a distinct pilot message
+  ("Voice AI connection failed. Check API key and restart Rio."). Follow-up work remains for
+  jitter and stability gating before backoff reset.
 - the stale checklist enum includes `"taxi"` and `"shutdown"` which do not exist in the
   `CHECKLIST_INTENTS` contract (only `startup`, `takeoff`, `landing`, and `refuel` are defined).
   The enum uses unprefixed IDs (e.g., `"startup"`) while the contract uses the `CHK.` prefix

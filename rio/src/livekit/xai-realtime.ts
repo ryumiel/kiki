@@ -2,6 +2,7 @@ import WebSocket from "ws";
 import { createLogger } from "../logging";
 import type { PttChannelContext } from "../transport/audio-ws";
 import { buildChannelSystemPrompt } from "../transport/audio-ws";
+import { classifyConnectionFailure } from "./connection-error";
 
 const log = createLogger("rio:xai-realtime");
 
@@ -203,13 +204,22 @@ export class XaiRealtimeClient {
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
   private reconnectDelay = RECONNECT_BASE_MS;
   private connectionCallback: ((connected: boolean) => void) | null = null;
+  private lastErrorFatal = false;
 
   constructor(config: XaiRealtimeConfig) {
     this.config = config;
   }
 
-  getStatus(): { state: XaiClientState; error: string | null } {
-    return { state: this.state, error: this.lastError };
+  getStatus(): {
+    state: XaiClientState;
+    error: string | null;
+    fatal: boolean;
+  } {
+    return {
+      state: this.state,
+      error: this.lastError,
+      fatal: this.lastErrorFatal,
+    };
   }
 
   getIsResponding(): boolean {
@@ -220,6 +230,14 @@ export class XaiRealtimeClient {
     const url = "wss://api.x.ai/v1/realtime";
 
     this.clearReconnectTimer();
+    // Reset fatal-latch state on every entry so manual reconnect after a fatal
+    // works cleanly. Do NOT reset reconnectDelay here: scheduleReconnect() calls
+    // this.connect() for each retry, so resetting would collapse exponential
+    // backoff to a constant-delay loop. reconnectDelay is reset in exactly three
+    // places: (a) scheduleReconnect()'s success callback (stable reconnect),
+    // (b) disconnect() (explicit abort), (c) markFatal() (fatal-clear path).
+    this.lastErrorFatal = false;
+    this.lastError = null;
 
     if (this.ws) {
       this.ws.removeAllListeners();
@@ -237,9 +255,48 @@ export class XaiRealtimeClient {
         },
       });
 
+      // Register unexpected-response BEFORE open/error/close. Without this listener, the `ws`
+      // library calls abortHandshake() and the 401/403 surfaces as a generic error message
+      // ("Unexpected server response: NNN"). With it, the error event is suppressed, so we must
+      // explicitly tear down the socket and settle the connect promise here.
+      this.ws.on("unexpected-response", (_req, res) => {
+        const status = res.statusCode ?? 0;
+        // Drain the body so the underlying socket can be released.
+        res.resume();
+        const { fatal, reason } = classifyConnectionFailure({ status });
+        log.warn({ status, fatal }, "WebSocket handshake rejected");
+        if (fatal) {
+          this.markFatal(reason);
+        } else {
+          // Only reset to idle on transient — markFatal already set state="error"
+          // on the fatal path and that must survive the handshake teardown.
+          this.state = "idle";
+        }
+        // Tear down the socket and clear the ws ref so reject() doesn't race with close/error.
+        // terminate() during CONNECTING state goes through ws's abortHandshake which emits
+        // an async 'error' event via process.nextTick. Without a listener, Node throws
+        // uncaughtException and the process exits. Attach a no-op swallow before terminate
+        // so the abort-induced error is absorbed.
+        if (this.ws) {
+          this.ws.removeAllListeners();
+          this.ws.on("error", () => {});
+          this.ws.terminate();
+          this.ws = null;
+        }
+        // Notify pilots on transient handshake failure to match the close handler's
+        // behavior. Without this, a retry that eventually succeeds fires
+        // connectionCallback(true) without a preceding false.
+        if (!fatal && this.connectionCallback) {
+          this.connectionCallback(false);
+        }
+        reject(new Error(reason));
+        if (!fatal) this.scheduleReconnect();
+      });
+
       this.ws.on("open", () => {
         this.state = "connected";
         this.lastError = null;
+        this.lastErrorFatal = false;
         this.isResponding = false;
         this.pendingCommit = false;
         this.clearResponseTimer();
@@ -249,6 +306,12 @@ export class XaiRealtimeClient {
       });
 
       this.ws.on("error", (error) => {
+        // Idempotency: once fatal, trailing events must not overwrite
+        // lastError, state, or re-run side effects. First fatal wins.
+        if (this.lastErrorFatal) {
+          reject(error);
+          return;
+        }
         this.state = "error";
         this.lastError = error.message;
         this.isResponding = false;
@@ -257,11 +320,32 @@ export class XaiRealtimeClient {
         if (this.responseDoneCallback) {
           this.responseDoneCallback();
         }
-        log.error({ err: error }, "Error");
+        // Defensive fallback: if `unexpected-response` wasn't wired for some reason, parse the
+        // status from the error message. Hitting this branch is a bug signal — log loudly.
+        const { fatal, reason } = classifyConnectionFailure({
+          errorMessage: error.message,
+        });
+        if (fatal) {
+          log.warn(
+            { reason },
+            "Fell back to error-message parsing — unexpected-response listener missing?",
+          );
+          // markFatal logs at error level with the classified reason — do not
+          // double-log the raw Error here or operators see two error lines for
+          // a single fatal failure.
+          this.markFatal(reason);
+        } else {
+          log.error({ err: error }, "Error");
+        }
         reject(error);
       });
 
       this.ws.on("close", (code, reason) => {
+        // Idempotency: once fatal, trailing close events (e.g., from a
+        // stray terminate or a racing server-side close) must not clobber
+        // the fatal state="error" or re-fire callbacks. First fatal wins.
+        if (this.lastErrorFatal) return;
+
         this.state = "idle";
         this.isResponding = false;
         this.pendingCommit = false;
@@ -269,8 +353,18 @@ export class XaiRealtimeClient {
         if (this.responseDoneCallback) {
           this.responseDoneCallback();
         }
-        if (this.connectionCallback) this.connectionCallback(false);
-        log.info({ code, reason: reason.toString() }, "Closed");
+        // Classify BEFORE firing connectionCallback and BEFORE scheduleReconnect so markFatal
+        // can set shouldReconnect=false and the guard in scheduleReconnect prevents the retry.
+        const { fatal, reason: reasonText } = classifyConnectionFailure({
+          closeCode: code,
+        });
+        log.info({ code, reason: reason.toString(), fatal }, "Closed");
+        if (fatal) {
+          this.markFatal(reasonText);
+          // markFatal already fired connectionCallback(false) via the latch.
+        } else if (this.connectionCallback) {
+          this.connectionCallback(false);
+        }
         this.scheduleReconnect();
       });
 
@@ -278,6 +372,22 @@ export class XaiRealtimeClient {
         this.handleMessage(data.toString());
       });
     });
+  }
+
+  private markFatal(reason: string): void {
+    // Idempotent: a racing second event (e.g., close after unexpected-response,
+    // or a stray duplicate close) must not overwrite the original reason, spam
+    // the error log, or re-mutate state. The first fatal wins.
+    if (this.lastErrorFatal) return;
+
+    this.shouldReconnect = false;
+    this.clearReconnectTimer();
+    this.reconnectDelay = RECONNECT_BASE_MS;
+    this.state = "error";
+    this.lastError = reason;
+    this.lastErrorFatal = true;
+    log.error({ reason }, "Fatal connection error — reconnect loop abandoned");
+    if (this.connectionCallback) this.connectionCallback(false);
   }
 
   async disconnect(): Promise<void> {
@@ -296,6 +406,8 @@ export class XaiRealtimeClient {
       this.ws = null;
     }
     this.state = "idle";
+    this.lastError = null;
+    this.lastErrorFatal = false;
   }
 
   onConnectionChanged(cb: (connected: boolean) => void): void {

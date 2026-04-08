@@ -26,6 +26,7 @@ Rio runs two WebSocket servers:
 ## Resilience
 - **Core connection**: `RioCoordinator` reconnects with exponential backoff (3 s base, 30 s cap).
 - **xAI Realtime**: Automatic reconnection with exponential backoff on transient WebSocket failures. Pilots see synthetic transcript feedback ("Voice connection lost/restored").
+- **Fatal error classification**: On fatal handshake errors (HTTP 400, 401, 403, 410) or fatal WebSocket close codes (1002, 1003, 1007, 1009, 1010), the xAI Realtime client abandons the reconnect loop after logging the reason. Pilots hear "Voice AI connection failed. Check API key and restart Rio." instead of the transient reconnect message. Manual recovery: calling `client.connect()` again (e.g., after Rio restart or API key rotation) resets the fatal flag and re-enables reconnection.
 
 ## Quickstart
 1. Ensure the Core is running on port `7200`.
