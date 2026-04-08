@@ -1078,6 +1078,33 @@ describe("XaiRealtimeClient", () => {
       }
     });
 
+    it("connect() preserves reconnectDelay so exponential backoff survives retry cycles", async () => {
+      const handlers = installMockSocketFactory();
+      try {
+        const client = makeClient();
+        const internals = asInternals(client);
+
+        // Simulate a client mid-retry with accumulated backoff from prior
+        // failed attempts. Before this test, the implementation reset
+        // reconnectDelay unconditionally at connect() entry, which collapsed
+        // the scheduleReconnect → timer → connect() → scheduleReconnect loop
+        // into a constant 3-second retry cadence (exponential backoff defeated).
+        internals.reconnectDelay = 6750;
+
+        const connectPromise = client.connect();
+        handlers.open?.();
+        await connectPromise;
+
+        // The delay must survive a manual connect(). Only markFatal(),
+        // disconnect(), and scheduleReconnect()'s success callback may reset it.
+        expect(internals.reconnectDelay).toBe(6750);
+
+        await client.disconnect();
+      } finally {
+        vi.mocked(WebSocket).mockReset();
+      }
+    });
+
     it("two rapid fatal events do not double-fire connectionCallback (latch is sticky)", async () => {
       const handlers = installMockSocketFactory();
       try {

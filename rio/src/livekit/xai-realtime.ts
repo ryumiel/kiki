@@ -231,8 +231,12 @@ export class XaiRealtimeClient {
     const url = "wss://api.x.ai/v1/realtime";
 
     this.clearReconnectTimer();
-    // Reset transient state on every entry so manual reconnect after a fatal works cleanly.
-    this.reconnectDelay = RECONNECT_BASE_MS;
+    // Reset fatal-latch state on every entry so manual reconnect after a fatal
+    // works cleanly. Do NOT reset reconnectDelay here: scheduleReconnect() calls
+    // this.connect() for each retry, so resetting would collapse exponential
+    // backoff to a constant-delay loop. reconnectDelay is reset in exactly three
+    // places: (a) scheduleReconnect()'s success callback (stable reconnect),
+    // (b) disconnect() (explicit abort), (c) markFatal() (fatal-clear path).
     this.lastErrorFatal = false;
     this.fatalDispatched = false;
     this.lastError = null;
