@@ -733,6 +733,31 @@ describe("XaiRealtimeClient", () => {
       handlers["unexpected-response"]?.({}, res);
     }
 
+    it("unexpected-response 400 marks fatal (xAI returns 400 for invalid bearer tokens)", async () => {
+      const handlers = installMockSocketFactory();
+      try {
+        const client = makeClient();
+        const connectionCb = vi.fn();
+        client.onConnectionChanged(connectionCb);
+
+        const connectPromise = client.connect();
+        fireUnexpectedResponse(handlers, 400);
+
+        await expect(connectPromise).rejects.toThrow(/400/);
+
+        const internals = asInternals(client);
+        expect(internals.shouldReconnect).toBe(false);
+        expect(internals.reconnectTimer).toBeNull();
+        expect(client.getStatus().fatal).toBe(true);
+        expect(client.getStatus().error).toMatch(/400/);
+        expect(client.getStatus().state).toBe("error");
+        expect(connectionCb).toHaveBeenCalledTimes(1);
+        expect(connectionCb).toHaveBeenCalledWith(false);
+      } finally {
+        vi.mocked(WebSocket).mockReset();
+      }
+    });
+
     it("unexpected-response 401 marks fatal, no reconnect, callback fires once, promise rejects", async () => {
       const handlers = installMockSocketFactory();
       try {

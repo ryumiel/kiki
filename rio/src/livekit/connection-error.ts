@@ -1,8 +1,12 @@
 // Fatal HTTP statuses returned by the WebSocket upgrade handshake.
-// 400 is transient (misbehaving server / malformed request on our side should retry, not lock out).
+// 400 is fatal because xAI's Realtime API returns 400 (not 401) for invalid
+// bearer tokens — verified empirically via smoke test against wss://api.x.ai/v1/realtime.
+// This is the exact failure mode issue #85 is meant to fix. Callers migrating to
+// this classifier (RioCoordinator, CoreStateClient follow-ups) should evaluate
+// whether 400 carries the same "permanent auth failure" semantics for their backend.
 // 404 is transient (deploy-time edge node glitches should not permanently kill voice during an hours-long DCS session).
 // 408, 425, 429, 5xx are transient.
-const FATAL_HANDSHAKE_STATUSES = new Set<number>([401, 403, 410]);
+const FATAL_HANDSHAKE_STATUSES = new Set<number>([400, 401, 403, 410]);
 
 // Fatal WebSocket close codes (RFC 6455 + IANA).
 // 1008 "policy violation" is TRANSIENT because xAI may use it for rate limiting, malformed audio, session expiration, etc.
@@ -13,6 +17,7 @@ const FATAL_CLOSE_CODES = new Set<number>([1002, 1003, 1007, 1009, 1010]);
 const UNEXPECTED_RESPONSE_PATTERN = /Unexpected server response: (\d{3})/;
 
 const HANDSHAKE_STATUS_TEXT: Record<number, string> = {
+  400: "Bad Request",
   401: "Unauthorized",
   403: "Forbidden",
   410: "Gone",

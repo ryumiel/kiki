@@ -3,13 +3,19 @@ import { classifyConnectionFailure } from "./connection-error";
 
 describe("classifyConnectionFailure", () => {
   describe("handshake statuses", () => {
-    it.each([401, 403, 410])("treats %i as fatal", (status) => {
+    it.each([400, 401, 403, 410])("treats %i as fatal", (status) => {
       const result = classifyConnectionFailure({ status });
       expect(result.fatal).toBe(true);
       expect(result.reason).toMatch(new RegExp(`${status}`));
     });
 
     it("includes status text for known fatal statuses", () => {
+      // 400 is included because xAI's Realtime API returns 400 for invalid
+      // bearer tokens (verified via smoke test) — not the usual "malformed
+      // request" meaning.
+      expect(classifyConnectionFailure({ status: 400 }).reason).toMatch(
+        /Bad Request/,
+      );
       expect(classifyConnectionFailure({ status: 401 }).reason).toMatch(
         /Unauthorized/,
       );
@@ -20,7 +26,7 @@ describe("classifyConnectionFailure", () => {
     });
 
     it.each([
-      400, 404, 408, 425, 429, 500, 502, 503, 504,
+      404, 408, 425, 429, 500, 502, 503, 504,
     ])("treats %i as transient", (status) => {
       const result = classifyConnectionFailure({ status });
       expect(result.fatal).toBe(false);

@@ -273,8 +273,13 @@ export class XaiRealtimeClient {
           this.state = "idle";
         }
         // Tear down the socket and clear the ws ref so reject() doesn't race with close/error.
+        // terminate() during CONNECTING state goes through ws's abortHandshake which emits
+        // an async 'error' event via process.nextTick. Without a listener, Node throws
+        // uncaughtException and the process exits. Attach a no-op swallow before terminate
+        // so the abort-induced error is absorbed.
         if (this.ws) {
           this.ws.removeAllListeners();
+          this.ws.on("error", () => {});
           this.ws.terminate();
           this.ws = null;
         }
