@@ -1063,6 +1063,7 @@ describe("XaiRealtimeClient", () => {
 
         let internals = asInternals(client);
         expect(client.getStatus().fatal).toBe(true);
+        expect(client.getStatus().error).toMatch(/1002/);
         expect(internals.lastErrorFatal).toBe(true);
         expect(internals.shouldReconnect).toBe(false);
 
@@ -1070,6 +1071,11 @@ describe("XaiRealtimeClient", () => {
 
         internals = asInternals(client);
         expect(client.getStatus().fatal).toBe(false);
+        // Regression guard: disconnect() must clear lastError too, otherwise
+        // getStatus() reports { fatal: false, state: "idle", error: <stale> }
+        // which is internally inconsistent for UI/telemetry consumers.
+        expect(client.getStatus().error).toBeNull();
+        expect(client.getStatus().state).toBe("idle");
         expect(internals.lastErrorFatal).toBe(false);
         expect(internals.shouldReconnect).toBe(false);
       } finally {

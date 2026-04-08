@@ -401,6 +401,7 @@ export class XaiRealtimeClient {
       this.ws = null;
     }
     this.state = "idle";
+    this.lastError = null;
     this.lastErrorFatal = false;
   }
 
