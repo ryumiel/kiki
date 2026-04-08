@@ -30,7 +30,6 @@ type XaiRealtimeInternals = {
   reconnectTimer: ReturnType<typeof setTimeout> | null;
   reconnectDelay: number;
   lastErrorFatal: boolean;
-  fatalDispatched: boolean;
   sendSessionConfig(): void;
   handleMessage(data: string): void;
   scheduleReconnect(): void;
@@ -967,7 +966,7 @@ describe("XaiRealtimeClient", () => {
         let internals = asInternals(client);
         expect(client.getStatus().fatal).toBe(true);
         expect(internals.shouldReconnect).toBe(false);
-        expect(internals.fatalDispatched).toBe(true);
+        expect(internals.lastErrorFatal).toBe(true);
 
         // Manual recovery — call connect() again. Open the new socket so the promise resolves.
         const reconnectPromise = client.connect();
@@ -978,7 +977,7 @@ describe("XaiRealtimeClient", () => {
         expect(client.getStatus().fatal).toBe(false);
         expect(client.getStatus().error).toBeNull();
         expect(internals.shouldReconnect).toBe(true);
-        expect(internals.fatalDispatched).toBe(false);
+        expect(internals.lastErrorFatal).toBe(false);
         expect(internals.reconnectDelay).toBe(3000);
 
         await client.disconnect();
@@ -1064,14 +1063,14 @@ describe("XaiRealtimeClient", () => {
 
         let internals = asInternals(client);
         expect(client.getStatus().fatal).toBe(true);
-        expect(internals.fatalDispatched).toBe(true);
+        expect(internals.lastErrorFatal).toBe(true);
         expect(internals.shouldReconnect).toBe(false);
 
         await client.disconnect();
 
         internals = asInternals(client);
         expect(client.getStatus().fatal).toBe(false);
-        expect(internals.fatalDispatched).toBe(false);
+        expect(internals.lastErrorFatal).toBe(false);
         expect(internals.shouldReconnect).toBe(false);
       } finally {
         vi.mocked(WebSocket).mockReset();
@@ -1120,15 +1119,46 @@ describe("XaiRealtimeClient", () => {
 
         // Two fatal close events in quick succession. The close handler does not
         // null out the ws ref, so a stray second close (e.g., from a racing
-        // WebSocket internal cleanup) would re-enter the same path. The
-        // fatalDispatched latch inside markFatal must suppress the second
-        // connectionCallback invocation.
+        // WebSocket internal cleanup) would re-enter the same path. The close
+        // handler's lastErrorFatal early-return plus markFatal's idempotency
+        // guard must suppress the second connectionCallback invocation.
         handlers.close?.(1002, Buffer.from("protocol"));
         handlers.close?.(1002, Buffer.from("protocol"));
 
         expect(connectionCb).toHaveBeenCalledTimes(1);
         expect(connectionCb).toHaveBeenCalledWith(false);
         expect(client.getStatus().fatal).toBe(true);
+      } finally {
+        vi.mocked(WebSocket).mockReset();
+      }
+    });
+
+    it("markFatal() is idempotent — preserves original reason and does not re-mutate state", async () => {
+      const handlers = installMockSocketFactory();
+      try {
+        const client = makeClient();
+        const connectPromise = client.connect();
+        handlers.open?.();
+        await connectPromise;
+
+        // First fatal: 1002 protocol error.
+        handlers.close?.(1002, Buffer.from("protocol"));
+        expect(client.getStatus().error).toMatch(/1002/);
+        const firstReason = client.getStatus().error;
+
+        // A racing second fatal close with a DIFFERENT code. The original
+        // reason must win — overwriting it would lose the primary failure
+        // cause and confuse operator debugging.
+        handlers.close?.(1003, Buffer.from("unsupported"));
+        expect(client.getStatus().error).toBe(firstReason);
+        expect(client.getStatus().error).not.toMatch(/1003/);
+        expect(client.getStatus().fatal).toBe(true);
+        // The second close handler sets state="idle" before delegating to
+        // markFatal. markFatal's idempotency guard early-returns, so state
+        // would stay "idle" if not for the close handler respecting the
+        // prior fatal. This assertion catches a regression where a later
+        // close clobbers the fatal state="error".
+        expect(client.getStatus().state).toBe("error");
       } finally {
         vi.mocked(WebSocket).mockReset();
       }

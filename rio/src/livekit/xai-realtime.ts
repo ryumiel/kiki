@@ -205,7 +205,6 @@ export class XaiRealtimeClient {
   private reconnectDelay = RECONNECT_BASE_MS;
   private connectionCallback: ((connected: boolean) => void) | null = null;
   private lastErrorFatal = false;
-  private fatalDispatched = false;
 
   constructor(config: XaiRealtimeConfig) {
     this.config = config;
@@ -238,7 +237,6 @@ export class XaiRealtimeClient {
     // places: (a) scheduleReconnect()'s success callback (stable reconnect),
     // (b) disconnect() (explicit abort), (c) markFatal() (fatal-clear path).
     this.lastErrorFatal = false;
-    this.fatalDispatched = false;
     this.lastError = null;
 
     if (this.ws) {
@@ -294,7 +292,6 @@ export class XaiRealtimeClient {
         this.state = "connected";
         this.lastError = null;
         this.lastErrorFatal = false;
-        this.fatalDispatched = false;
         this.isResponding = false;
         this.pendingCommit = false;
         this.clearResponseTimer();
@@ -304,6 +301,12 @@ export class XaiRealtimeClient {
       });
 
       this.ws.on("error", (error) => {
+        // Idempotency: once fatal, trailing events must not overwrite
+        // lastError, state, or re-run side effects. First fatal wins.
+        if (this.lastErrorFatal) {
+          reject(error);
+          return;
+        }
         this.state = "error";
         this.lastError = error.message;
         this.isResponding = false;
@@ -329,6 +332,11 @@ export class XaiRealtimeClient {
       });
 
       this.ws.on("close", (code, reason) => {
+        // Idempotency: once fatal, trailing close events (e.g., from a
+        // stray terminate or a racing server-side close) must not clobber
+        // the fatal state="error" or re-fire callbacks. First fatal wins.
+        if (this.lastErrorFatal) return;
+
         this.state = "idle";
         this.isResponding = false;
         this.pendingCommit = false;
@@ -358,6 +366,11 @@ export class XaiRealtimeClient {
   }
 
   private markFatal(reason: string): void {
+    // Idempotent: a racing second event (e.g., close after unexpected-response,
+    // or a stray duplicate close) must not overwrite the original reason, spam
+    // the error log, or re-mutate state. The first fatal wins.
+    if (this.lastErrorFatal) return;
+
     this.shouldReconnect = false;
     this.clearReconnectTimer();
     this.reconnectDelay = RECONNECT_BASE_MS;
@@ -365,10 +378,7 @@ export class XaiRealtimeClient {
     this.lastError = reason;
     this.lastErrorFatal = true;
     log.error({ reason }, "Fatal connection error — reconnect loop abandoned");
-    if (!this.fatalDispatched) {
-      this.fatalDispatched = true;
-      if (this.connectionCallback) this.connectionCallback(false);
-    }
+    if (this.connectionCallback) this.connectionCallback(false);
   }
 
   async disconnect(): Promise<void> {
@@ -388,7 +398,6 @@ export class XaiRealtimeClient {
     }
     this.state = "idle";
     this.lastErrorFatal = false;
-    this.fatalDispatched = false;
   }
 
   onConnectionChanged(cb: (connected: boolean) => void): void {
