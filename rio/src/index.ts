@@ -199,12 +199,25 @@ if (xaiConfig) {
 
   client.onConnectionChanged((connected) => {
     if (!connected) {
-      log.warn("xAI Realtime connection lost, reconnecting...");
-      coordinator.sendTranscript(
-        "Voice connection lost, reconnecting.",
-        "kiki",
-        true,
-      );
+      const status = client.getStatus();
+      if (status.fatal) {
+        log.error(
+          { reason: status.error },
+          "xAI Realtime connection permanently failed",
+        );
+        coordinator.sendTranscript(
+          "Voice AI connection failed. Check API key and restart Rio.",
+          "kiki",
+          true,
+        );
+      } else {
+        log.warn("xAI Realtime connection lost, reconnecting...");
+        coordinator.sendTranscript(
+          "Voice connection lost, reconnecting.",
+          "kiki",
+          true,
+        );
+      }
       if (pttActive) {
         pttActive = false;
         fallbackInProgress = false;

@@ -2,6 +2,7 @@ import WebSocket from "ws";
 import { createLogger } from "../logging";
 import type { PttChannelContext } from "../transport/audio-ws";
 import { buildChannelSystemPrompt } from "../transport/audio-ws";
+import { classifyConnectionFailure } from "./connection-error";
 
 const log = createLogger("rio:xai-realtime");
 
@@ -203,13 +204,23 @@ export class XaiRealtimeClient {
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
   private reconnectDelay = RECONNECT_BASE_MS;
   private connectionCallback: ((connected: boolean) => void) | null = null;
+  private lastErrorFatal = false;
+  private fatalDispatched = false;
 
   constructor(config: XaiRealtimeConfig) {
     this.config = config;
   }
 
-  getStatus(): { state: XaiClientState; error: string | null } {
-    return { state: this.state, error: this.lastError };
+  getStatus(): {
+    state: XaiClientState;
+    error: string | null;
+    fatal: boolean;
+  } {
+    return {
+      state: this.state,
+      error: this.lastError,
+      fatal: this.lastErrorFatal,
+    };
   }
 
   getIsResponding(): boolean {
@@ -220,6 +231,11 @@ export class XaiRealtimeClient {
     const url = "wss://api.x.ai/v1/realtime";
 
     this.clearReconnectTimer();
+    // Reset transient state on every entry so manual reconnect after a fatal works cleanly.
+    this.reconnectDelay = RECONNECT_BASE_MS;
+    this.lastErrorFatal = false;
+    this.fatalDispatched = false;
+    this.lastError = null;
 
     if (this.ws) {
       this.ws.removeAllListeners();
@@ -237,9 +253,35 @@ export class XaiRealtimeClient {
         },
       });
 
+      // Register unexpected-response BEFORE open/error/close. Without this listener, the `ws`
+      // library calls abortHandshake() and the 401/403 surfaces as a generic error message
+      // ("Unexpected server response: NNN"). With it, the error event is suppressed, so we must
+      // explicitly tear down the socket and settle the connect promise here.
+      this.ws.on("unexpected-response", (_req, res) => {
+        const status = res.statusCode ?? 0;
+        // Drain the body so the underlying socket can be released.
+        res.resume();
+        const { fatal, reason } = classifyConnectionFailure({ status });
+        log.warn({ status, fatal }, "WebSocket handshake rejected");
+        if (fatal) {
+          this.markFatal(reason);
+        }
+        // Tear down the socket and clear the ws ref so reject() doesn't race with close/error.
+        if (this.ws) {
+          this.ws.removeAllListeners();
+          this.ws.terminate();
+          this.ws = null;
+        }
+        this.state = "idle";
+        reject(new Error(reason));
+        if (!fatal) this.scheduleReconnect();
+      });
+
       this.ws.on("open", () => {
         this.state = "connected";
         this.lastError = null;
+        this.lastErrorFatal = false;
+        this.fatalDispatched = false;
         this.isResponding = false;
         this.pendingCommit = false;
         this.clearResponseTimer();
@@ -257,6 +299,18 @@ export class XaiRealtimeClient {
         if (this.responseDoneCallback) {
           this.responseDoneCallback();
         }
+        // Defensive fallback: if `unexpected-response` wasn't wired for some reason, parse the
+        // status from the error message. Hitting this branch is a bug signal — log loudly.
+        const { fatal, reason } = classifyConnectionFailure({
+          errorMessage: error.message,
+        });
+        if (fatal) {
+          log.warn(
+            { reason },
+            "Fell back to error-message parsing — unexpected-response listener missing?",
+          );
+          this.markFatal(reason);
+        }
         log.error({ err: error }, "Error");
         reject(error);
       });
@@ -269,8 +323,18 @@ export class XaiRealtimeClient {
         if (this.responseDoneCallback) {
           this.responseDoneCallback();
         }
-        if (this.connectionCallback) this.connectionCallback(false);
-        log.info({ code, reason: reason.toString() }, "Closed");
+        // Classify BEFORE firing connectionCallback and BEFORE scheduleReconnect so markFatal
+        // can set shouldReconnect=false and the guard in scheduleReconnect prevents the retry.
+        const { fatal, reason: reasonText } = classifyConnectionFailure({
+          closeCode: code,
+        });
+        log.info({ code, reason: reason.toString(), fatal }, "Closed");
+        if (fatal) {
+          this.markFatal(reasonText);
+          // markFatal already fired connectionCallback(false) via the latch.
+        } else if (this.connectionCallback) {
+          this.connectionCallback(false);
+        }
         this.scheduleReconnect();
       });
 
@@ -278,6 +342,20 @@ export class XaiRealtimeClient {
         this.handleMessage(data.toString());
       });
     });
+  }
+
+  private markFatal(reason: string): void {
+    this.shouldReconnect = false;
+    this.clearReconnectTimer();
+    this.reconnectDelay = RECONNECT_BASE_MS;
+    this.state = "error";
+    this.lastError = reason;
+    this.lastErrorFatal = true;
+    log.error({ reason }, "Fatal connection error — reconnect loop abandoned");
+    if (!this.fatalDispatched) {
+      this.fatalDispatched = true;
+      if (this.connectionCallback) this.connectionCallback(false);
+    }
   }
 
   async disconnect(): Promise<void> {
@@ -296,6 +374,8 @@ export class XaiRealtimeClient {
       this.ws = null;
     }
     this.state = "idle";
+    this.lastErrorFatal = false;
+    this.fatalDispatched = false;
   }
 
   onConnectionChanged(cb: (connected: boolean) => void): void {
