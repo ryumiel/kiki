@@ -265,6 +265,10 @@ export class XaiRealtimeClient {
         log.warn({ status, fatal }, "WebSocket handshake rejected");
         if (fatal) {
           this.markFatal(reason);
+        } else {
+          // Only reset to idle on transient — markFatal already set state="error"
+          // on the fatal path and that must survive the handshake teardown.
+          this.state = "idle";
         }
         // Tear down the socket and clear the ws ref so reject() doesn't race with close/error.
         if (this.ws) {
@@ -272,7 +276,12 @@ export class XaiRealtimeClient {
           this.ws.terminate();
           this.ws = null;
         }
-        this.state = "idle";
+        // Notify pilots on transient handshake failure to match the close handler's
+        // behavior. Without this, a retry that eventually succeeds fires
+        // connectionCallback(true) without a preceding false.
+        if (!fatal && this.connectionCallback) {
+          this.connectionCallback(false);
+        }
         reject(new Error(reason));
         if (!fatal) this.scheduleReconnect();
       });

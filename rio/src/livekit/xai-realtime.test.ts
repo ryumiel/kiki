@@ -751,6 +751,8 @@ describe("XaiRealtimeClient", () => {
         expect(internals.reconnectTimer).toBeNull();
         expect(client.getStatus().fatal).toBe(true);
         expect(client.getStatus().error).toMatch(/401/);
+        // Regression guard: fatal state must survive the handshake teardown.
+        expect(client.getStatus().state).toBe("error");
         expect(connectionCb).toHaveBeenCalledTimes(1);
         expect(connectionCb).toHaveBeenCalledWith(false);
       } finally {
@@ -790,11 +792,14 @@ describe("XaiRealtimeClient", () => {
       }
     });
 
-    it("unexpected-response 404 schedules reconnect (transient)", async () => {
+    it("unexpected-response 404 schedules reconnect (transient) and notifies pilot", async () => {
       vi.useFakeTimers();
       const handlers = installMockSocketFactory();
       try {
         const client = makeClient();
+        const connectionCb = vi.fn();
+        client.onConnectionChanged(connectionCb);
+
         const connectPromise = client.connect();
         fireUnexpectedResponse(handlers, 404);
         await expect(connectPromise).rejects.toThrow(/404/);
@@ -803,6 +808,11 @@ describe("XaiRealtimeClient", () => {
         expect(internals.shouldReconnect).toBe(true);
         expect(client.getStatus().fatal).toBe(false);
         expect(internals.reconnectTimer).not.toBeNull();
+        // Regression guard: transient handshake failures must fire
+        // connectionCallback(false) to match the close handler's behavior,
+        // otherwise pilots hear "restored" without a preceding "lost".
+        expect(connectionCb).toHaveBeenCalledTimes(1);
+        expect(connectionCb).toHaveBeenCalledWith(false);
 
         await client.disconnect();
       } finally {

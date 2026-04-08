@@ -1,6 +1,6 @@
 // Fatal HTTP statuses returned by the WebSocket upgrade handshake.
 // 400 is transient (misbehaving server / malformed request on our side should retry, not lock out).
-// 404 is transient (deploy-time edge node glitches should not permanently kill voice during a hours-long DCS session).
+// 404 is transient (deploy-time edge node glitches should not permanently kill voice during an hours-long DCS session).
 // 408, 425, 429, 5xx are transient.
 const FATAL_HANDSHAKE_STATUSES = new Set<number>([401, 403, 410]);
 
