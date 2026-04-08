@@ -325,9 +325,13 @@ export class XaiRealtimeClient {
             { reason },
             "Fell back to error-message parsing — unexpected-response listener missing?",
           );
+          // markFatal logs at error level with the classified reason — do not
+          // double-log the raw Error here or operators see two error lines for
+          // a single fatal failure.
           this.markFatal(reason);
+        } else {
+          log.error({ err: error }, "Error");
         }
-        log.error({ err: error }, "Error");
         reject(error);
       });
 
