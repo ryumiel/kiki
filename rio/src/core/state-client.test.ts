@@ -852,6 +852,45 @@ describe("CoreStateClient fatal error classification", () => {
     });
   });
 
+  describe("connect() teardown of prior lifecycle", () => {
+    it("connect() called while reconnect timer is pending clears the timer and does not leak concurrent fires", async () => {
+      vi.useFakeTimers();
+      const h = installHttpHarness();
+
+      // Arm a reconnect timer via a transient 500.
+      h.client.connect();
+      h.fireResponse(500);
+      await flushAsync();
+      expect(asFatalClient(h.client).reconnectTimer).not.toBeNull();
+      const mockedGet = vi.mocked(http.get);
+      expect(mockedGet.mock.calls.length).toBe(1);
+
+      // Re-enter connect() while the timer is still pending. The old timer
+      // must be cleared so it can't fire a second startStream() later.
+      h.client.connect();
+      expect(mockedGet.mock.calls.length).toBe(2);
+
+      // Advance well past the old delay. If the teardown worked, no
+      // additional http.get() should fire from a stale timer.
+      vi.advanceTimersByTime(60_000);
+      expect(mockedGet.mock.calls.length).toBe(2);
+    });
+
+    it("connect() aborts an in-flight request before opening a new one", async () => {
+      const h = installHttpHarness();
+      h.client.connect();
+      // Don't fire a response — simulate an in-flight handshake.
+      const firstReq = h.getCurrentReq();
+      expect(firstReq.destroy).not.toHaveBeenCalled();
+
+      // Manual reconnect while the prior request is still open.
+      h.client.connect();
+      expect(firstReq.destroy).toHaveBeenCalled();
+      // And a new http.get fired for the fresh attempt.
+      expect(vi.mocked(http.get).mock.calls.length).toBe(2);
+    });
+  });
+
   describe("setConnected post-fatal guard", () => {
     it("stray setConnected(true) after fatal is suppressed", async () => {
       const h = installHttpHarness();

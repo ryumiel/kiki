@@ -311,6 +311,15 @@ export class CoreStateClient {
   }
 
   connect(): void {
+    // Tear down any pending reconnect timer or in-flight request from a
+    // prior lifecycle before starting a new stream. Without this, a caller
+    // invoking connect() while a scheduleReconnect() setTimeout is pending
+    // would leak a concurrent startStream() fire when the timer eventually
+    // runs, producing two SSE streams and duplicated callbacks. Mirrors the
+    // xai-realtime.ts:232-246 teardown sequence.
+    this.clearReconnectTimer();
+    this.abortRequest();
+
     // Reset fatal-latch state on every entry so manual reconnect after a fatal
     // works cleanly. Do NOT reset reconnectDelay here: scheduleReconnect()'s
     // setTimeout calls startStream() directly for each retry; resetting would
@@ -390,10 +399,12 @@ export class CoreStateClient {
         }
 
         if (fatal) {
-          log.error(
-            { status, reason },
-            "CoreStateClient permanent failure — reconnect loop abandoned",
-          );
+          // Do NOT log.error here — markFatal() emits a single error log
+          // with the classified reason (which already encodes the status,
+          // e.g. "HTTP 401 Unauthorized"). Pre-logging would produce
+          // duplicate error lines for a single fatal failure. Mirrors the
+          // xai-realtime.ts:333-335 pattern.
+          //
           // Ordering invariant: set the fatal latch BEFORE destroying the
           // response. res.destroy() may schedule a deferred 'error' or
           // 'close' emission on the underlying ClientRequest, which would
