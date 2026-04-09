@@ -28,9 +28,12 @@ receive a 401 JSON error with code `AUTH_REQUIRED`.
 
 **WebSocket endpoints** (ports 7200, 7210) validate `auth_token` in the existing
 `RioEnvelope::Handshake` message (additive optional field, client-to-server
-only). The server handshake does not include the token. Invalid or missing tokens
-cause connection termination (rio WS closes with code `1008`; Rust Core WS
-drops the connection).
+only). The server handshake does not include the token. On invalid or missing
+tokens, the Core sends a `RioEnvelope::Shutdown { reason: "auth_failed" }`
+application envelope followed by a graceful WebSocket Close frame, and Rio
+keeps retrying (to cover the startup race where Rio is launched before Core
+writes the token file). See [docs/ipc/core-rio.md](../ipc/core-rio.md)
+§"Graceful Shutdown Envelope" for the full reason vocabulary.
 
 **Audio WebSocket** (port 8080) accepts the token as a `?token=<value>` query
 parameter on WS upgrade.

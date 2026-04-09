@@ -288,23 +288,72 @@ only).
 }
 ```
 
-Invalid or missing tokens cause connection termination (rio WS closes with code `1008`; Rust Core WS drops the connection).
+Auth is verified **post-upgrade**, inside the first inbound envelope. On
+version mismatch or token rejection, the Core sends a `shutdown` envelope
+(see below) and then a graceful WebSocket Close frame before tearing down
+the TCP connection.
 
-### Audio WebSocket Authentication (Port 8080)
+### Audio WebSocket Authentication (Port 7202)
 
-The Audio WS accepts the token as a query parameter on the upgrade URL:
+The Core audio WS on port `7202` authenticates via the **first inbound text
+frame**, which must be a `rio_audio` handshake envelope carrying `auth_token`
+(mirroring the control-socket handshake on port 7200):
 
+```json
+{
+  "type": "handshake",
+  "version": "1.0.0",
+  "role": "rio_audio",
+  "auth_token": "<token>"
+}
 ```
-ws://127.0.0.1:8080/?token=<token>
+
+After a successful handshake the channel is binary-only and does not carry a
+`shutdown` envelope. On auth-handshake failure (missing/invalid token,
+mismatched version, malformed frame) the Core sends a graceful WebSocket
+Close frame and drops the connection — Rio's audio socket close handler
+retries via `scheduleAudioReconnect()`, subordinate to the control socket.
+
+> Rio's cloud-speech audio endpoint (`ws://localhost:8080/audio`) is a
+> **separate** server inside Rio and is not part of the Core↔Rio IPC — it
+> authenticates differently and is documented with the desktop-Rio audio
+> surface, not here.
+
+### Graceful Shutdown Envelope (Server → Client)
+
+Immediately before a graceful WebSocket Close, the Core MAY send a
+`RioEnvelope::Shutdown` text frame so Rio can distinguish fatal failures
+(latch, stop reconnecting) from transient ones (keep retrying):
+
+```json
+{"type": "shutdown", "reason": "<reason>"}
 ```
 
-Connections without a valid token are closed with code `1008`.
+Current reason vocabulary (source of truth: `DisconnectReason` in
+`crates/kiki-runtime/src/runtime/ws_inbound.rs`):
+
+| Reason                  | Rio disposition | Meaning |
+|-------------------------|-----------------|---------|
+| `version_mismatch`      | **FATAL** (latch) | Client contract version does not match Core's. Permanent until one side is upgraded. |
+| `auth_failed`           | **TRANSIENT** (retry) | Token missing or did not verify. Retried to cover the **startup race**: Rio can be launched before Core writes `$KIKI_DATA_DIR/ipc-token`, so Rio's initial `loadIpcToken()` returns null and the first handshake fails. `scheduleReconnect()` re-reads the token file on each retry and picks it up once Core has written it. The Core token itself is one-shot per process lifetime per [ADR-011](../adr/adr-011-ipc-auth-token.md); a statically-wrong token will never self-correct and will burn retries until the operator restarts. |
+| `pre_handshake_message` | **FATAL** (latch) | Client sent a non-handshake envelope before authenticating. Indicates a Rio bug — no recovery without a code change. |
+
+Forward compatibility: Rio treats any unknown reason string as **transient**
+(safe default). New reasons MUST be added to both this table and the
+`handleShutdownEnvelope` switch in `rio/src/coordinator/coordinator.ts`.
+
+Rio additionally performs a **defensive client-side version check** on the
+server's inbound handshake envelope: if `version` does not match
+`CONTRACT_VERSION`, Rio latches locally without waiting for the shutdown
+envelope. This covers two cases the envelope alone cannot: (1) envelope-
+loss races where the shutdown frame does not flush before the socket
+drops, and (2) older Core binaries that predate the shutdown envelope.
 
 ## Invariants & Edge Cases
 
 - **Ports**: The Rust Core listens on port `7200` (control, JSON-only) and `7202` (audio, binary-only).
 - **Trace Correlation**: All request-response pairs MUST share the same `traceId`.
-- **Reconnect Behavior**: Rio should implement exponential backoff if the connection to the Core is dropped.
+- **Reconnect Behavior**: Rio uses exponential backoff (3s base → 30s ceiling, 1.5× growth) for transient disconnects, and latches permanently on fatal shutdown reasons.
 - **Port Conflicts**: If port `7200` is occupied, the Core will log an error and exit; it does not automatically hunt for open ports to ensure predictability.
 
 For field-level validation, always defer to schemas in [contracts/](../../contracts/).

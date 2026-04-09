@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import WebSocket from "ws";
+import { CONTRACT_VERSION } from "../contracts/index";
 import { MSG_TYPE_AUDIO_DATA } from "../transport/binary-audio";
 import { type CallabilityEntry, RioCoordinator } from "./coordinator";
 
@@ -38,9 +39,12 @@ type CoordinatorInternals = {
   audioReconnectTimer: ReturnType<typeof setTimeout> | null;
   audioReconnectDelay: number;
   capabilityMirror: Map<string, CallabilityEntry>;
+  capabilitySeq: number;
+  capabilityStale: boolean;
   shouldReconnect: boolean;
   reconnectDelay: number;
   reconnectTimer: ReturnType<typeof setTimeout> | null;
+  fatalLatched: boolean;
   scheduleReconnect(): void;
   handleCoreMessage(data: string): void;
   resolveInputSource(intentId: string): string;
@@ -160,7 +164,7 @@ describe("RioCoordinator", () => {
         JSON.stringify({
           type: "handshake",
           role: "core",
-          version: "0.1.0",
+          version: CONTRACT_VERSION,
           audio_ws_port: 7202,
         }),
       );
@@ -176,7 +180,7 @@ describe("RioCoordinator", () => {
         JSON.stringify({
           type: "handshake",
           role: "core",
-          version: "0.1.0",
+          version: CONTRACT_VERSION,
         }),
       );
 
@@ -552,6 +556,309 @@ describe("RioCoordinator", () => {
       expect(internals.reconnectTimer).not.toBeNull();
 
       coordinator.disconnect();
+    });
+  });
+
+  describe("shutdown envelope handling", () => {
+    beforeEach(() => {
+      mockLogger.info.mockClear();
+      mockLogger.warn.mockClear();
+      mockLogger.error.mockClear();
+    });
+
+    it("version_mismatch latches reconnect, clears timer, closes socket, clears mirror", () => {
+      const { coordinator } = createConnectedCoordinator();
+      const internals = asInternals(coordinator);
+      internals.shouldReconnect = true;
+      internals.reconnectTimer = setTimeout(() => {}, 60000);
+      // Seed capability state so we can verify latchReconnect clears it.
+      internals.capabilityMirror.set("TEST.ID", {
+        id: "TEST.ID",
+        kind: "jester",
+        recipient_class: "Jester",
+        callable: true,
+      });
+      internals.capabilitySeq = 42;
+      internals.capabilityStale = false;
+      const coreSocket = internals.coreSocket;
+      if (!coreSocket) throw new Error("expected connected socket");
+      const closeSpy = vi.fn();
+      coreSocket.close = closeSpy;
+
+      internals.handleCoreMessage(
+        JSON.stringify({ type: "shutdown", reason: "version_mismatch" }),
+      );
+
+      expect(internals.shouldReconnect).toBe(false);
+      expect(internals.reconnectTimer).toBeNull();
+      expect(internals.fatalLatched).toBe(true);
+      // Socket must be proactively closed so a lost Core Close frame
+      // cannot leave Rio as a zombie.
+      expect(closeSpy).toHaveBeenCalledTimes(1);
+      // Capability state cleared for clean manual recovery.
+      expect(internals.capabilityMirror.size).toBe(0);
+      expect(internals.capabilitySeq).toBe(0);
+      expect(internals.capabilityStale).toBe(true);
+      expect(mockLogger.error).toHaveBeenCalledWith(
+        expect.objectContaining({ reason: "version_mismatch" }),
+        expect.stringContaining("fatal shutdown"),
+      );
+    });
+
+    it("fatal latch is idempotent — shutdown envelope after defensive check does not double-fire", () => {
+      const { coordinator } = createConnectedCoordinator();
+      const internals = asInternals(coordinator);
+      const coreSocket = internals.coreSocket;
+      if (!coreSocket) throw new Error("expected connected socket");
+      const closeSpy = vi.fn();
+      coreSocket.close = closeSpy;
+      const fatalCallback = vi.fn();
+      coordinator.onFatalLatch(fatalCallback);
+
+      // First signal: server handshake with wrong version trips the
+      // defensive client-side check.
+      internals.handleCoreMessage(
+        JSON.stringify({
+          type: "handshake",
+          role: "core",
+          version: "99.99.99",
+          audio_ws_port: 7202,
+        }),
+      );
+      // Second signal: a racing shutdown envelope from the Core with the
+      // same fatal reason — common because the Core ALSO detects version
+      // mismatch and sends the envelope. Must not double-fire.
+      internals.handleCoreMessage(
+        JSON.stringify({ type: "shutdown", reason: "version_mismatch" }),
+      );
+
+      expect(internals.fatalLatched).toBe(true);
+      // Socket close called exactly once across both signals.
+      expect(closeSpy).toHaveBeenCalledTimes(1);
+      // Fatal callback fired exactly once — first-fatal-wins.
+      expect(fatalCallback).toHaveBeenCalledTimes(1);
+      expect(fatalCallback).toHaveBeenCalledWith("version_mismatch");
+      // The error log from the defensive path should fire; the subsequent
+      // shutdown envelope's error log is suppressed by the latch.
+      expect(mockLogger.error).toHaveBeenCalledTimes(1);
+    });
+
+    it("onFatalLatch receives reason string once", () => {
+      const { coordinator } = createConnectedCoordinator();
+      const internals = asInternals(coordinator);
+      const fatalCallback = vi.fn();
+      coordinator.onFatalLatch(fatalCallback);
+
+      internals.handleCoreMessage(
+        JSON.stringify({ type: "shutdown", reason: "pre_handshake_message" }),
+      );
+
+      expect(fatalCallback).toHaveBeenCalledTimes(1);
+      expect(fatalCallback).toHaveBeenCalledWith("pre_handshake_message");
+    });
+
+    it("onFatalLatch is NOT called for transient auth_failed", () => {
+      const { coordinator } = createConnectedCoordinator();
+      const internals = asInternals(coordinator);
+      internals.shouldReconnect = true;
+      const fatalCallback = vi.fn();
+      coordinator.onFatalLatch(fatalCallback);
+
+      internals.handleCoreMessage(
+        JSON.stringify({ type: "shutdown", reason: "auth_failed" }),
+      );
+
+      expect(fatalCallback).not.toHaveBeenCalled();
+      expect(internals.fatalLatched).toBe(false);
+      expect(internals.shouldReconnect).toBe(true);
+    });
+
+    it("connectToCore resets fatalLatched for manual recovery", () => {
+      const { coordinator } = createConnectedCoordinator();
+      const internals = asInternals(coordinator);
+      internals.fatalLatched = true;
+      internals.shouldReconnect = false;
+
+      // Fire-and-forget; the promise would need a real socket which the
+      // mock does not provide. We only care about the pre-Promise state.
+      coordinator.connectToCore().catch(() => {});
+
+      expect(internals.fatalLatched).toBe(false);
+      expect(internals.shouldReconnect).toBe(true);
+    });
+
+    it("disconnect resets fatalLatched", () => {
+      const { coordinator } = createConnectedCoordinator();
+      const internals = asInternals(coordinator);
+      internals.fatalLatched = true;
+
+      coordinator.disconnect();
+
+      expect(internals.fatalLatched).toBe(false);
+    });
+
+    it("pre_handshake_message latches reconnect (Rio-bug path)", () => {
+      const { coordinator } = createConnectedCoordinator();
+      const internals = asInternals(coordinator);
+      internals.shouldReconnect = true;
+
+      internals.handleCoreMessage(
+        JSON.stringify({ type: "shutdown", reason: "pre_handshake_message" }),
+      );
+
+      expect(internals.shouldReconnect).toBe(false);
+      expect(mockLogger.error).toHaveBeenCalledWith(
+        expect.objectContaining({ reason: "pre_handshake_message" }),
+        expect.stringContaining("pre-handshake"),
+      );
+    });
+
+    it("auth_failed does NOT latch reconnect (transient, startup race)", () => {
+      const { coordinator } = createConnectedCoordinator();
+      const internals = asInternals(coordinator);
+      internals.shouldReconnect = true;
+      const priorDelay = internals.reconnectDelay;
+
+      internals.handleCoreMessage(
+        JSON.stringify({ type: "shutdown", reason: "auth_failed" }),
+      );
+
+      expect(internals.shouldReconnect).toBe(true);
+      // Existing 30s ceiling is preserved — no special bump.
+      expect(internals.reconnectDelay).toBe(priorDelay);
+      expect(mockLogger.warn).toHaveBeenCalledWith(
+        expect.objectContaining({ reason: "auth_failed" }),
+        expect.stringContaining("retry"),
+      );
+    });
+
+    it("unknown reason is transient (safe default for forward compat)", () => {
+      const { coordinator } = createConnectedCoordinator();
+      const internals = asInternals(coordinator);
+      internals.shouldReconnect = true;
+
+      internals.handleCoreMessage(
+        JSON.stringify({ type: "shutdown", reason: "future_reason" }),
+      );
+
+      expect(internals.shouldReconnect).toBe(true);
+      expect(mockLogger.info).toHaveBeenCalledWith(
+        expect.objectContaining({ reason: "future_reason" }),
+        expect.stringContaining("unknown reason"),
+      );
+    });
+
+    it("missing reason string treated as unknown", () => {
+      const { coordinator } = createConnectedCoordinator();
+      const internals = asInternals(coordinator);
+      internals.shouldReconnect = true;
+
+      internals.handleCoreMessage(JSON.stringify({ type: "shutdown" }));
+
+      expect(internals.shouldReconnect).toBe(true);
+      expect(mockLogger.info).toHaveBeenCalledWith(
+        expect.objectContaining({ reason: "unknown" }),
+        expect.stringContaining("unknown reason"),
+      );
+    });
+  });
+
+  describe("defensive client-side version check", () => {
+    beforeEach(() => {
+      mockLogger.error.mockClear();
+    });
+
+    it("server handshake with mismatched version latches locally", () => {
+      const { coordinator } = createConnectedCoordinator();
+      const internals = asInternals(coordinator);
+      internals.shouldReconnect = true;
+      internals.reconnectTimer = setTimeout(() => {}, 60000);
+
+      // Server advertises a version Rio does not speak. The defensive latch
+      // must fire without requiring the server to also send a shutdown
+      // envelope — covers envelope-loss races and old Core binaries that
+      // predate the shutdown envelope.
+      internals.handleCoreMessage(
+        JSON.stringify({
+          type: "handshake",
+          role: "core",
+          version: "99.99.99",
+          audio_ws_port: 7202,
+        }),
+      );
+
+      expect(internals.shouldReconnect).toBe(false);
+      expect(internals.reconnectTimer).toBeNull();
+      // Defensive check must not process audio_ws_port — we're bailing.
+      expect(internals.audioWsPort).toBeNull();
+      expect(mockLogger.error).toHaveBeenCalledWith(
+        expect.objectContaining({
+          clientVersion: expect.any(String),
+          serverVersion: "99.99.99",
+        }),
+        expect.stringContaining("version mismatch"),
+      );
+    });
+
+    it("server handshake with matching version proceeds normally", () => {
+      const { coordinator } = createConnectedCoordinator();
+      const internals = asInternals(coordinator);
+
+      internals.handleCoreMessage(
+        JSON.stringify({
+          type: "handshake",
+          role: "core",
+          version: CONTRACT_VERSION,
+          audio_ws_port: 7202,
+        }),
+      );
+
+      // Did not latch, DID pick up audio_ws_port.
+      expect(internals.audioWsPort).toBe(7202);
+      expect(mockLogger.error).not.toHaveBeenCalled();
+    });
+
+    it("server handshake without version field proceeds (old Core forward compat)", () => {
+      const { coordinator } = createConnectedCoordinator();
+      const internals = asInternals(coordinator);
+
+      internals.handleCoreMessage(
+        JSON.stringify({
+          type: "handshake",
+          role: "core",
+          audio_ws_port: 7202,
+        }),
+      );
+
+      expect(internals.audioWsPort).toBe(7202);
+      expect(mockLogger.error).not.toHaveBeenCalled();
+    });
+
+    it("server handshake with non-string version logs a warning but proceeds", () => {
+      const { coordinator } = createConnectedCoordinator();
+      const internals = asInternals(coordinator);
+      mockLogger.warn.mockClear();
+
+      // Malformed server: `version` is present but not a string. We would
+      // rather surface the anomaly as a warning than silently drop or
+      // latch — fatal on malformed-but-present is worse than letting the
+      // handshake proceed.
+      internals.handleCoreMessage(
+        JSON.stringify({
+          type: "handshake",
+          role: "core",
+          version: 123,
+          audio_ws_port: 7202,
+        }),
+      );
+
+      expect(internals.audioWsPort).toBe(7202);
+      expect(internals.fatalLatched).toBe(false);
+      expect(mockLogger.warn).toHaveBeenCalledWith(
+        expect.objectContaining({ version: 123 }),
+        expect.stringContaining("not a string"),
+      );
+      expect(mockLogger.error).not.toHaveBeenCalled();
     });
   });
 });

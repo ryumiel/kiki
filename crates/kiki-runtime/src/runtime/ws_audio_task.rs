@@ -3,7 +3,7 @@ use std::sync::{
     Arc,
 };
 
-use futures_util::StreamExt;
+use futures_util::{SinkExt, StreamExt};
 use log::{error, info, warn};
 use std::net::SocketAddr;
 use tokio::net::TcpListener;
@@ -131,7 +131,7 @@ async fn handle_audio_connection(
         }
     };
 
-    let (_write, mut read) = ws_stream.split();
+    let (mut write, mut read) = ws_stream.split();
 
     // Wait for the audio handshake message (5s timeout)
     let handshake_timeout = tokio::time::timeout(std::time::Duration::from_secs(5), read.next());
@@ -171,12 +171,22 @@ async fn handle_audio_connection(
         _ = shutdown.recv() => {
             info!("Audio WS shutdown during handshake");
             rio_audio_connected.store(false, Ordering::SeqCst);
+            // Graceful close before dropping the sink so the peer sees an
+            // explicit Close frame rather than code 1006.
+            let _ = write.send(Message::Close(None)).await;
+            let _ = write.close().await;
             return;
         }
     };
 
     if !authenticated {
         rio_audio_connected.store(false, Ordering::SeqCst);
+        // Audio WS does not carry an application-level shutdown envelope
+        // (binary-only after handshake). Send an explicit Close frame so the
+        // peer sees a graceful WebSocket closure instead of a raw TCP drop —
+        // parallels the control-socket behavior in ws_connection.rs.
+        let _ = write.send(Message::Close(None)).await;
+        let _ = write.close().await;
         return;
     }
 
