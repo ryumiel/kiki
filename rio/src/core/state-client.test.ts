@@ -1069,6 +1069,100 @@ describe("CoreStateClient fatal error classification", () => {
       expect(h.connectionCb).toHaveBeenCalledTimes(1);
     });
   });
+
+  describe("socket close half-close detection", () => {
+    it("res.on('close') without preceding end/error arms reconnect", async () => {
+      vi.useFakeTimers();
+      const h = installHttpHarness();
+      h.client.connect();
+      const res = h.fireResponse(200);
+      await flushAsync();
+      expect(h.client.isConnected()).toBe(true);
+
+      res.handlers.close?.();
+
+      expect(h.client.isConnected()).toBe(false);
+      expect(asFatalClient(h.client).reconnectTimer).not.toBeNull();
+      expect(h.connectionCb.mock.calls.at(-1)?.[0]).toBe(false);
+      expect(mockLogger.warn).toHaveBeenCalledWith(
+        expect.stringContaining("half-close"),
+      );
+    });
+
+    it("res.on('close') after end is a no-op (no double reconnect, no warn log)", async () => {
+      vi.useFakeTimers();
+      const h = installHttpHarness();
+      h.client.connect();
+      const res = h.fireResponse(200);
+      await flushAsync();
+
+      res.handlers.end?.();
+      const delayBefore = asFatalClient(h.client).reconnectDelay;
+      const timerBefore = asFatalClient(h.client).reconnectTimer;
+      mockLogger.warn.mockClear();
+
+      res.handlers.close?.();
+
+      expect(asFatalClient(h.client).reconnectDelay).toBe(delayBefore);
+      expect(asFatalClient(h.client).reconnectTimer).toBe(timerBefore);
+      expect(mockLogger.warn).not.toHaveBeenCalledWith(
+        expect.stringContaining("half-close"),
+      );
+    });
+
+    it("res.on('close') after fatal 401 is a no-op", async () => {
+      const h = installHttpHarness();
+      h.client.connect();
+      const res = h.fireResponse(401);
+      await flushAsync();
+
+      expect(h.client.getStatus().fatal).toBe(true);
+      const cbCallsBefore = h.connectionCb.mock.calls.length;
+
+      res.handlers.close?.();
+
+      expect(h.client.getStatus().fatal).toBe(true);
+      expect(asFatalClient(h.client).reconnectTimer).toBeNull();
+      expect(asFatalClient(h.client).shouldReconnect).toBe(false);
+      expect(h.connectionCb.mock.calls.length).toBe(cbCallsBefore);
+    });
+
+    it("stale lifecycle: close fired on old res after connect() is short-circuited", async () => {
+      vi.useFakeTimers();
+      const h = installHttpHarness();
+      h.client.connect();
+      const resA = h.fireResponse(200);
+      await flushAsync();
+
+      h.client.connect();
+      h.fireResponse(200);
+      await flushAsync();
+      expect(h.client.isConnected()).toBe(true);
+      h.connectionCb.mockClear();
+
+      resA.handlers.close?.();
+
+      expect(h.client.isConnected()).toBe(true);
+      expect(h.connectionCb).not.toHaveBeenCalled();
+    });
+
+    it("normal close-after-end does not emit the half-close warn log", async () => {
+      vi.useFakeTimers();
+      const h = installHttpHarness();
+      h.client.connect();
+      const res = h.fireResponse(200);
+      await flushAsync();
+
+      res.handlers.end?.();
+      mockLogger.warn.mockClear();
+
+      res.handlers.close?.();
+
+      expect(mockLogger.warn).not.toHaveBeenCalledWith(
+        expect.stringContaining("half-close"),
+      );
+    });
+  });
 });
 
 describe("normalizeUnifiedState", () => {
