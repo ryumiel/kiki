@@ -1,4 +1,5 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import http from "node:http";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const mockLogger = vi.hoisted(() => ({
   info: vi.fn(),
@@ -12,6 +13,17 @@ vi.mock("../logging", () => ({
   createLogger: () => mockLogger,
 }));
 
+vi.mock("node:http", () => ({
+  default: { get: vi.fn() },
+}));
+
+vi.mock("../transport/token", () => ({
+  reloadIpcToken: vi.fn(),
+  loadIpcToken: vi.fn(),
+  verifyToken: vi.fn(),
+}));
+
+import { reloadIpcToken } from "../transport/token";
 import {
   buildStateContextPrompt,
   CoreStateClient,
@@ -508,6 +520,355 @@ describe("CoreStateClient", () => {
       client.disconnect();
       expect(client.isConnected()).toBe(false);
       expect(asTestClient().shouldReconnect).toBe(false);
+    });
+  });
+});
+
+describe("CoreStateClient fatal error classification", () => {
+  type MockResponse = {
+    statusCode: number;
+    setEncoding: ReturnType<typeof vi.fn>;
+    destroy: ReturnType<typeof vi.fn>;
+    on: ReturnType<typeof vi.fn>;
+    handlers: Record<string, (...args: unknown[]) => void>;
+  };
+
+  type MockRequest = {
+    destroy: ReturnType<typeof vi.fn>;
+    on: ReturnType<typeof vi.fn>;
+    handlers: Record<string, (...args: unknown[]) => void>;
+  };
+
+  function createMockReq(): MockRequest {
+    const req: MockRequest = {
+      destroy: vi.fn(),
+      handlers: {},
+      on: vi.fn(),
+    };
+    req.on = vi.fn((event: string, cb: (...args: unknown[]) => void) => {
+      req.handlers[event] = cb;
+      return req as unknown as http.ClientRequest;
+    });
+    return req;
+  }
+
+  function createMockRes(statusCode: number): MockResponse {
+    const res: MockResponse = {
+      statusCode,
+      setEncoding: vi.fn(),
+      destroy: vi.fn(),
+      handlers: {},
+      on: vi.fn(),
+    };
+    res.on = vi.fn((event: string, cb: (...args: unknown[]) => void) => {
+      res.handlers[event] = cb;
+      return res as unknown as http.IncomingMessage;
+    });
+    return res;
+  }
+
+  interface HttpHarness {
+    client: CoreStateClient;
+    connectionCb: ReturnType<typeof vi.fn>;
+    getCurrentReq(): MockRequest;
+    fireResponse(statusCode: number): MockResponse;
+  }
+
+  function installHttpHarness(opts?: { token?: string | null }): HttpHarness {
+    let currentReq: MockRequest | null = null;
+    let currentCallback: ((res: http.IncomingMessage) => void) | null = null;
+
+    const mockGet = vi.mocked(http.get);
+    mockGet.mockImplementation(((
+      _url: unknown,
+      optsOrCb: unknown,
+      maybeCb?: unknown,
+    ): http.ClientRequest => {
+      const cb =
+        typeof optsOrCb === "function"
+          ? (optsOrCb as (res: http.IncomingMessage) => void)
+          : (maybeCb as (res: http.IncomingMessage) => void);
+      currentReq = createMockReq();
+      currentCallback = cb;
+      return currentReq as unknown as http.ClientRequest;
+    }) as unknown as typeof http.get);
+
+    const token = opts?.token === undefined ? "test-token" : opts.token;
+    const client = new CoreStateClient("http://localhost:7201", { token });
+    const connectionCb = vi.fn<(connected: boolean) => void>();
+    client.onConnectionChanged(connectionCb);
+
+    return {
+      client,
+      connectionCb,
+      getCurrentReq: () => {
+        if (!currentReq) throw new Error("http.get not called yet");
+        return currentReq;
+      },
+      fireResponse: (statusCode: number) => {
+        if (!currentCallback) throw new Error("no pending http.get callback");
+        const res = createMockRes(statusCode);
+        currentCallback(res as unknown as http.IncomingMessage);
+        return res;
+      },
+    };
+  }
+
+  type FatalTestableClient = {
+    shouldReconnect: boolean;
+    reconnectTimer: ReturnType<typeof setTimeout> | null;
+    reconnectDelay: number;
+    lastErrorFatal: boolean;
+    lastError: string | null;
+    connected: boolean;
+    token: string | null;
+    setConnected(v: boolean): void;
+  };
+
+  function asFatalClient(c: CoreStateClient): FatalTestableClient {
+    return c as unknown as FatalTestableClient;
+  }
+
+  // Flush pending microtasks so any trailing side-effects queued via
+  // Promise.then / queueMicrotask have a chance to fire before we assert.
+  // Uses microtask-only flushing (Promise.resolve) so it works in both
+  // real and fake-timer modes — setImmediate is stubbed under fake timers.
+  async function flushAsync(): Promise<void> {
+    await Promise.resolve();
+    await Promise.resolve();
+  }
+
+  beforeEach(() => {
+    vi.mocked(reloadIpcToken).mockReturnValue("test-token");
+    vi.mocked(http.get).mockReset();
+    mockLogger.error.mockClear();
+    mockLogger.warn.mockClear();
+    mockLogger.info.mockClear();
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  describe("fatal branch (401/403)", () => {
+    it("401 with unchanged token marks fatal, no reconnect, callback fires exactly once", async () => {
+      const h = installHttpHarness();
+      h.client.connect();
+      h.fireResponse(401);
+      await flushAsync();
+
+      const internals = asFatalClient(h.client);
+      const status = h.client.getStatus();
+
+      expect(status.fatal).toBe(true);
+      expect(status.error).toMatch(/401/);
+      expect(status.connected).toBe(false);
+      expect(internals.shouldReconnect).toBe(false);
+      expect(internals.reconnectTimer).toBeNull();
+      expect(h.connectionCb).toHaveBeenCalledTimes(1);
+      expect(h.connectionCb).toHaveBeenCalledWith(false);
+
+      // Re-assert after additional microtask flushing to catch any
+      // stray double-fire from a trailing request-level error emit.
+      await flushAsync();
+      expect(h.connectionCb).toHaveBeenCalledTimes(1);
+    });
+
+    it("403 marks fatal", async () => {
+      const h = installHttpHarness();
+      h.client.connect();
+      h.fireResponse(403);
+      await flushAsync();
+
+      expect(h.client.getStatus().fatal).toBe(true);
+      expect(asFatalClient(h.client).shouldReconnect).toBe(false);
+      expect(h.connectionCb).toHaveBeenCalledTimes(1);
+    });
+
+    it("firing request.on('error') after fatal does not double-fire callback or reschedule", async () => {
+      const h = installHttpHarness();
+      h.client.connect();
+      h.fireResponse(401);
+      await flushAsync();
+
+      expect(h.connectionCb).toHaveBeenCalledTimes(1);
+
+      // Simulate request-level error fired after markFatal's res.destroy().
+      const req = h.getCurrentReq();
+      req.handlers.error?.(new Error("ECONNRESET"));
+      await flushAsync();
+
+      const internals = asFatalClient(h.client);
+      expect(h.connectionCb).toHaveBeenCalledTimes(1);
+      expect(internals.reconnectTimer).toBeNull();
+      expect(h.client.getStatus().fatal).toBe(true);
+    });
+  });
+
+  describe("token rotation carve-out", () => {
+    it("401 with rotated token reloads and schedules transient reconnect", async () => {
+      vi.useFakeTimers();
+      const h = installHttpHarness({ token: "old-token" });
+      vi.mocked(reloadIpcToken).mockReturnValue("new-token");
+
+      h.client.connect();
+      h.fireResponse(401);
+      await flushAsync();
+
+      const internals = asFatalClient(h.client);
+      expect(h.client.getStatus().fatal).toBe(false);
+      expect(internals.shouldReconnect).toBe(true);
+      expect(internals.reconnectTimer).not.toBeNull();
+      expect(internals.token).toBe("new-token");
+      expect(mockLogger.warn).toHaveBeenCalled();
+    });
+  });
+
+  describe("classifier override: 400 is transient", () => {
+    it("400 does NOT latch fatal (Core uses 400 for transient SSE registration failures)", async () => {
+      vi.useFakeTimers();
+      const h = installHttpHarness();
+      h.client.connect();
+      h.fireResponse(400);
+      await flushAsync();
+
+      const internals = asFatalClient(h.client);
+      expect(h.client.getStatus().fatal).toBe(false);
+      expect(internals.shouldReconnect).toBe(true);
+      expect(internals.reconnectTimer).not.toBeNull();
+    });
+  });
+
+  describe("transient branch", () => {
+    it("500 schedules reconnect, no fatal", async () => {
+      vi.useFakeTimers();
+      const h = installHttpHarness();
+      h.client.connect();
+      h.fireResponse(500);
+      await flushAsync();
+
+      expect(h.client.getStatus().fatal).toBe(false);
+      expect(asFatalClient(h.client).reconnectTimer).not.toBeNull();
+    });
+
+    it("429 schedules reconnect, no fatal", async () => {
+      vi.useFakeTimers();
+      const h = installHttpHarness();
+      h.client.connect();
+      h.fireResponse(429);
+      await flushAsync();
+
+      expect(h.client.getStatus().fatal).toBe(false);
+      expect(asFatalClient(h.client).reconnectTimer).not.toBeNull();
+    });
+  });
+
+  describe("established stream then fatal reconnect", () => {
+    it("200 success → end → scheduled retry → 401 → fatal latch", async () => {
+      vi.useFakeTimers();
+      const h = installHttpHarness();
+      h.client.connect();
+
+      // First call: successful connect.
+      const firstRes = h.fireResponse(200);
+      await flushAsync();
+      expect(h.client.getStatus().connected).toBe(true);
+      expect(h.connectionCb).toHaveBeenCalledWith(true);
+
+      // Stream ends gracefully.
+      firstRes.handlers.end?.();
+      expect(h.client.getStatus().connected).toBe(false);
+      expect(asFatalClient(h.client).reconnectTimer).not.toBeNull();
+
+      // Advance fake timers to trigger the scheduleReconnect callback,
+      // which re-calls startStream() → http.get (second invocation).
+      vi.advanceTimersByTime(10_000);
+      const mockedGet = vi.mocked(http.get);
+      expect(mockedGet.mock.calls.length).toBeGreaterThanOrEqual(2);
+
+      // Fire 401 on the new pending callback.
+      h.fireResponse(401);
+      await flushAsync();
+
+      expect(h.client.getStatus().fatal).toBe(true);
+      expect(asFatalClient(h.client).shouldReconnect).toBe(false);
+      expect(asFatalClient(h.client).reconnectTimer).toBeNull();
+      // Expected callback sequence: (true) open, (false) end, (false) fatal.
+      expect(h.connectionCb.mock.calls.length).toBe(3);
+      expect(h.connectionCb.mock.calls.at(-1)?.[0]).toBe(false);
+    });
+  });
+
+  describe("manual recovery", () => {
+    it("connect() after fatal clears the latch and calls http.get again", async () => {
+      const h = installHttpHarness();
+      h.client.connect();
+      h.fireResponse(401);
+      await flushAsync();
+
+      expect(h.client.getStatus().fatal).toBe(true);
+      const mockedGet = vi.mocked(http.get);
+      expect(mockedGet.mock.calls.length).toBe(1);
+
+      h.client.connect();
+      expect(h.client.getStatus().fatal).toBe(false);
+      expect(mockedGet.mock.calls.length).toBe(2);
+      expect(asFatalClient(h.client).shouldReconnect).toBe(true);
+    });
+  });
+
+  describe("disconnect clears fatal state", () => {
+    it("disconnect after fatal resets lastErrorFatal and lastError", async () => {
+      const h = installHttpHarness();
+      h.client.connect();
+      h.fireResponse(401);
+      await flushAsync();
+      expect(h.client.getStatus().fatal).toBe(true);
+
+      h.client.disconnect();
+      expect(h.client.getStatus().fatal).toBe(false);
+      expect(h.client.getStatus().error).toBeNull();
+    });
+  });
+
+  describe("scheduleReconnect delay-doubling guard", () => {
+    it("back-to-back transient errors produce a single delay step", async () => {
+      vi.useFakeTimers();
+      const h = installHttpHarness();
+      h.client.connect();
+      const res = h.fireResponse(200);
+      await flushAsync();
+
+      const delayBefore = asFatalClient(h.client).reconnectDelay;
+      // Fire both end AND error on the same response: today's code calls
+      // scheduleReconnect from both handlers. The reconnectTimer guard must
+      // cause the second call to no-op.
+      res.handlers.end?.();
+      res.handlers.error?.(new Error("network"));
+
+      const delayAfter = asFatalClient(h.client).reconnectDelay;
+      expect(delayAfter).toBe(Math.min(delayBefore * 1.5, 30_000));
+      expect(asFatalClient(h.client).reconnectTimer).not.toBeNull();
+    });
+  });
+
+  describe("setConnected post-fatal guard", () => {
+    it("stray setConnected(true) after fatal is suppressed", async () => {
+      const h = installHttpHarness();
+      h.client.connect();
+      h.fireResponse(401);
+      await flushAsync();
+
+      expect(h.client.getStatus().fatal).toBe(true);
+      expect(h.connectionCb).toHaveBeenCalledTimes(1);
+
+      // Simulate a stray setConnected(true) (e.g., from a data handler
+      // parsing a buffered frame between markFatal and res.destroy).
+      // The post-fatal guard must suppress this flip-back.
+      asFatalClient(h.client).setConnected(true);
+
+      expect(h.client.getStatus().connected).toBe(false);
+      expect(h.connectionCb).toHaveBeenCalledTimes(1);
     });
   });
 });

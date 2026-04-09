@@ -127,6 +127,16 @@ const jesterHandler = new JesterHandler(coordinator);
 
 const stateClient = new CoreStateClient(coreHttpUrl, { token: ipcToken });
 stateClient.onConnectionChanged((connected) => {
+  if (!connected) {
+    const status = stateClient.getStatus();
+    if (status.fatal) {
+      log.error(
+        { reason: status.error },
+        "Core SSE connection permanently failed — reconnect loop abandoned",
+      );
+      return;
+    }
+  }
   log.info({ connected }, `SSE ${connected ? "connected" : "disconnected"}`);
 });
 stateClient.onEventReceived((event) => {
