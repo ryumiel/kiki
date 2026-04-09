@@ -536,6 +536,7 @@ describe("CoreStateClient fatal error classification", () => {
   type MockRequest = {
     destroy: ReturnType<typeof vi.fn>;
     on: ReturnType<typeof vi.fn>;
+    removeAllListeners: ReturnType<typeof vi.fn>;
     handlers: Record<string, (...args: unknown[]) => void>;
   };
 
@@ -544,9 +545,14 @@ describe("CoreStateClient fatal error classification", () => {
       destroy: vi.fn(),
       handlers: {},
       on: vi.fn(),
+      removeAllListeners: vi.fn(),
     };
     req.on = vi.fn((event: string, cb: (...args: unknown[]) => void) => {
       req.handlers[event] = cb;
+      return req as unknown as http.ClientRequest;
+    });
+    req.removeAllListeners = vi.fn(() => {
+      for (const k of Object.keys(req.handlers)) delete req.handlers[k];
       return req as unknown as http.ClientRequest;
     });
     return req;
@@ -888,6 +894,159 @@ describe("CoreStateClient fatal error classification", () => {
       expect(firstReq.destroy).toHaveBeenCalled();
       // And a new http.get fired for the fresh attempt.
       expect(vi.mocked(http.get).mock.calls.length).toBe(2);
+    });
+
+    it("abortRequest() detaches real listeners and installs a swallow before destroy", async () => {
+      const h = installHttpHarness();
+      h.client.connect();
+      const oldReq = h.getCurrentReq();
+      const originalErrorHandler = oldReq.handlers.error;
+      expect(originalErrorHandler).toBeDefined();
+      expect(oldReq.removeAllListeners).not.toHaveBeenCalled();
+
+      // Rapid reconnect — triggers abortRequest on oldReq.
+      h.client.connect();
+
+      // removeAllListeners was called to detach the original scheduleReconnect
+      // handler, and abortRequest installed a no-op swallow listener before
+      // destroy() to absorb node:http's post-destroy async 'error' emit
+      // without crashing on an unhandled error event.
+      expect(oldReq.removeAllListeners).toHaveBeenCalled();
+      expect(oldReq.handlers.error).toBeDefined();
+      expect(oldReq.handlers.error).not.toBe(originalErrorHandler);
+      expect(oldReq.destroy).toHaveBeenCalled();
+    });
+  });
+
+  describe("stale-lifecycle identity guards (F1-F4)", () => {
+    // These tests simulate events from a prior lifecycle firing after a
+    // new lifecycle has begun. The `req !== this.request` stale-guard in
+    // every handler must short-circuit them so the new lifecycle's state
+    // is not corrupted.
+
+    it("F1: stale request.on('error') is blocked by the req-identity guard even if invoked manually", async () => {
+      vi.useFakeTimers();
+      const h = installHttpHarness();
+      h.client.connect();
+      h.fireResponse(500);
+      await flushAsync();
+
+      // Snapshot the error handler BEFORE the second connect() triggers
+      // abortRequest → removeAllListeners. This captures the closure the
+      // way node:http would keep a reference internally between the
+      // destroy() call and the async 'error' emit.
+      const oldReq = h.getCurrentReq();
+      const staleErrorHandler = oldReq.handlers.error;
+      expect(staleErrorHandler).toBeDefined();
+
+      h.client.connect();
+      const mockedGet = vi.mocked(http.get);
+      const callsBefore = mockedGet.mock.calls.length;
+
+      // Invoke the snapshotted handler — it closes over the OLD `req`
+      // local, so the stale guard `req !== this.request` must short-circuit.
+      staleErrorHandler?.(new Error("late abort"));
+      await flushAsync();
+
+      // No ghost reconnect timer armed, no additional http.get fires.
+      vi.advanceTimersByTime(60_000);
+      expect(mockedGet.mock.calls.length).toBe(callsBefore);
+    });
+
+    it("F2: stale res.on('error') from lifecycle A does not flip lifecycle B's connected state", async () => {
+      vi.useFakeTimers();
+      const h = installHttpHarness();
+      h.client.connect();
+      const resA = h.fireResponse(200);
+      await flushAsync();
+      expect(h.client.isConnected()).toBe(true);
+
+      // Snapshot lifecycle-A's res error handler before lifecycle B begins.
+      const staleResErrorHandler = resA.handlers.error;
+      expect(staleResErrorHandler).toBeDefined();
+
+      // Drive end → scheduled reconnect → lifecycle B opens with 200.
+      resA.handlers.end?.();
+      expect(h.client.isConnected()).toBe(false);
+      vi.advanceTimersByTime(10_000);
+      h.fireResponse(200);
+      await flushAsync();
+      expect(h.client.isConnected()).toBe(true);
+      h.connectionCb.mockClear();
+
+      // Fire the snapshotted lifecycle-A res.error handler. Its closure's
+      // `req` is the OLD request, which is no longer === this.request, so
+      // the guard short-circuits and lifecycle B's connected state stays
+      // true with no spurious (false) callback.
+      staleResErrorHandler?.(new Error("ECONNRESET"));
+      await flushAsync();
+
+      expect(h.client.isConnected()).toBe(true);
+      expect(h.connectionCb).not.toHaveBeenCalled();
+    });
+
+    it("F3: post-disconnect buffered data does not fire onStateChanged", async () => {
+      const h = installHttpHarness();
+      const stateCb = vi.fn();
+      h.client.onStateChanged(stateCb);
+      h.client.connect();
+      const res = h.fireResponse(200);
+      await flushAsync();
+
+      // Snapshot the data handler before disconnect detaches it.
+      const staleDataHandler = res.handlers.data;
+      expect(staleDataHandler).toBeDefined();
+
+      h.client.disconnect();
+      stateCb.mockClear();
+
+      // Fire a telemetry frame on the stale data handler. The closure's
+      // `req` is the aborted request, no longer === this.request (null),
+      // so the guard must short-circuit before drainBuffer/handleFrame.
+      const frame = {
+        type: "telemetry",
+        schemaVersion: "1.0.0",
+        seq: 1,
+        snapshotSeq: null,
+        observedAt: null,
+        sourceEpoch: { dcsBios: 1, vaicom: 0, dcsLua: 0 },
+        payload: {
+          bios: {},
+          lua: {},
+          derived: {
+            power_state: "unknown",
+            phase: "Startup",
+            phase_confidence: 0,
+          },
+          phase: { name: "startup", confidence: 0 },
+        },
+      };
+      staleDataHandler?.(
+        `id: 1\nevent: telemetry\ndata: ${JSON.stringify(frame)}\n\n`,
+      );
+      await flushAsync();
+
+      expect(stateCb).not.toHaveBeenCalled();
+    });
+
+    it("F4: response callback queued before abortRequest does not fire setConnected(true)", async () => {
+      const h = installHttpHarness();
+      h.client.connect();
+      // Don't fire the response yet — simulate node:http queuing the
+      // response callback internally before our abortRequest() runs.
+
+      h.client.disconnect();
+      h.connectionCb.mockClear();
+
+      // Now fire the queued response with a 200. The callback closes over
+      // the OLD `req`; this.request is now null (disconnect nulled it),
+      // so the guard at the top of the response callback must destroy
+      // the response and return before setConnected(true) can fire.
+      h.fireResponse(200);
+      await flushAsync();
+
+      expect(h.client.isConnected()).toBe(false);
+      expect(h.connectionCb).not.toHaveBeenCalled();
     });
   });
 

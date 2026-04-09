@@ -369,7 +369,23 @@ export class CoreStateClient {
       "Connecting to SSE stream",
     );
 
-    this.request = http.get(streamUrl, { headers }, (res) => {
+    // Capture the request in a local and use `req !== this.request` as a
+    // stale-lifecycle identity guard in every handler. Without this, a late
+    // event from a prior lifecycle (e.g. request.on('error') fired from a
+    // destroy() in abortRequest(), or a res.on('end') queued before a
+    // rapid reconnect) can mutate the new lifecycle's state — flipping
+    // connected, arming ghost reconnect timers, or leaking frame callbacks
+    // to a disconnected consumer. Mirrors the stale-guard pattern needed
+    // because node:http does not surface per-request identity at emit time.
+    const req = http.get(streamUrl, { headers }, (res) => {
+      // Lifecycle race: the response callback can be queued before an
+      // abortRequest() runs. Reject the response outright if we're no
+      // longer the active request.
+      if (req !== this.request) {
+        res.destroy();
+        return;
+      }
+
       if (res.statusCode !== 200) {
         const status = res.statusCode ?? 0;
         // Call the shared classifier for the reason string (consistent log
@@ -434,11 +450,13 @@ export class CoreStateClient {
       res.setEncoding("utf-8");
 
       res.on("data", (chunk: string) => {
+        if (req !== this.request) return;
         buffer += chunk;
         buffer = this.drainBuffer(buffer);
       });
 
       res.on("end", () => {
+        if (req !== this.request) return;
         if (this.lastErrorFatal) return;
         log.info("SSE stream ended");
         this.setConnected(false);
@@ -446,6 +464,7 @@ export class CoreStateClient {
       });
 
       res.on("error", (err) => {
+        if (req !== this.request) return;
         if (this.lastErrorFatal) return;
         log.error({ err }, "SSE stream error");
         this.setConnected(false);
@@ -453,7 +472,10 @@ export class CoreStateClient {
       });
     });
 
-    this.request.on("error", (err) => {
+    this.request = req;
+
+    req.on("error", (err) => {
+      if (req !== this.request) return;
       if (this.lastErrorFatal) return;
       log.error({ err }, "Connection error");
       this.setConnected(false);
@@ -700,6 +722,22 @@ export class CoreStateClient {
 
   private abortRequest(): void {
     if (this.request) {
+      // Detach all listeners BEFORE destroy so any deferred 'error'/'close'
+      // emitted by the destroyed ClientRequest cannot re-enter scheduleReconnect
+      // or setConnected via the stale error handler. Add a no-op 'error'
+      // listener before destroy to absorb the abort-induced async 'error'
+      // that node:http emits on next tick — without this, an unhandled
+      // 'error' event would crash the process. Mirrors the xai-realtime.ts
+      // pattern at :281-285 for ws terminate-during-CONNECTING teardown.
+      //
+      // Nulling this.request immediately after destroy is what makes the
+      // stale-lifecycle `req !== this.request` guards in startStream() work:
+      // any handler that survives this teardown (e.g. the res data/end/error
+      // closures, which we cannot reach from here because res is scoped
+      // inside the http.get callback) will observe this.request !== req
+      // and early-return.
+      this.request.removeAllListeners();
+      this.request.on("error", () => {});
       this.request.destroy();
       this.request = null;
     }
