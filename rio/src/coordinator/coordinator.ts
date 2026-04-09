@@ -22,12 +22,13 @@ export type { CallabilityEntry } from "../contracts/generated-types";
 export type ToolRequestCallback = (request: ToolRequest) => void;
 export type ToolResponseHandler = (response: ToolResponse) => void;
 /**
- * Called at most once per coordinator lifetime when Rio decides the Rio↔Core
+ * Called at most once per fatal-latch cycle when Rio decides the Rio↔Core
  * control socket has permanently failed and reconnect is abandoned. The
  * consumer is expected to surface this to the operator (pilot transcript,
  * overlay, etc.) and reset any dependent UI state — the coordinator will
- * never dispatch tool requests again until `disconnect()` + `connectToCore()`
- * is manually invoked.
+ * never dispatch tool requests again until manual recovery resets the latch
+ * via `disconnect()` and/or a subsequent `connectToCore()`, after which a
+ * later fatal failure may invoke this callback again.
  */
 export type FatalLatchCallback = (reason: string) => void;
 
@@ -217,9 +218,12 @@ export class RioCoordinator {
   }
 
   /**
-   * Register a callback invoked at most once when the coordinator latches
-   * into the fatal state. Consumers should surface the failure to the
-   * operator (transcript, overlay) and reset any dependent UI state.
+   * Register a callback invoked at most once per fatal-latch cycle when the
+   * coordinator latches into the fatal state. Consumers should surface the
+   * failure to the operator (transcript, overlay) and reset any dependent UI
+   * state. `disconnect()` and `connectToCore()` both reset the latch, so a
+   * subsequent fatal failure after manual recovery will invoke this callback
+   * again.
    */
   onFatalLatch(callback: FatalLatchCallback): void {
     this.fatalLatchCallback = callback;

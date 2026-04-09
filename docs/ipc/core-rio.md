@@ -293,17 +293,31 @@ version mismatch or token rejection, the Core sends a `shutdown` envelope
 (see below) and then a graceful WebSocket Close frame before tearing down
 the TCP connection.
 
-### Audio WebSocket Authentication (Port 8080)
+### Audio WebSocket Authentication (Port 7202)
 
-The Audio WS accepts the token as a query parameter on the upgrade URL:
+The Core audio WS on port `7202` authenticates via the **first inbound text
+frame**, which must be a `rio_audio` handshake envelope carrying `auth_token`
+(mirroring the control-socket handshake on port 7200):
 
+```json
+{
+  "type": "handshake",
+  "version": "1.0.0",
+  "role": "rio_audio",
+  "auth_token": "<token>"
+}
 ```
-ws://127.0.0.1:8080/?token=<token>
-```
 
-The audio channel is binary-only after handshake and does not carry a
-`shutdown` envelope. On auth-handshake failure the Core sends a graceful
-WebSocket Close frame and drops the connection.
+After a successful handshake the channel is binary-only and does not carry a
+`shutdown` envelope. On auth-handshake failure (missing/invalid token,
+mismatched version, malformed frame) the Core sends a graceful WebSocket
+Close frame and drops the connection — Rio's audio socket close handler
+retries via `scheduleAudioReconnect()`, subordinate to the control socket.
+
+> Rio's cloud-speech audio endpoint (`ws://localhost:8080/audio`) is a
+> **separate** server inside Rio and is not part of the Core↔Rio IPC — it
+> authenticates differently and is documented with the desktop-Rio audio
+> surface, not here.
 
 ### Graceful Shutdown Envelope (Server → Client)
 

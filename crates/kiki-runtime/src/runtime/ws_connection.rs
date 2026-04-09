@@ -234,10 +234,11 @@ pub(super) async fn handle_rio_connection(stream: TcpStream, deps: WsConnectionD
                                     // read task cannot block on a full channel if the
                                     // capability stream task has filled the buffer.
                                     // If enqueue fails, we fall through to the graceful
-                                    // close without the envelope — Rio will then see
-                                    // an abrupt close, which is no worse than the
-                                    // pre-fix behavior and strictly better than stalling
-                                    // the teardown under backpressure.
+                                    // close without the envelope — the write_task's
+                                    // `None` branch still emits an explicit Close frame,
+                                    // so Rio sees a graceful close without the reason
+                                    // string (strictly better than stalling the teardown
+                                    // under backpressure).
                                     let shutdown = RioEnvelope::Shutdown {
                                         reason: reason.as_wire_str().to_string(),
                                     };
@@ -245,7 +246,7 @@ pub(super) async fn handle_rio_connection(stream: TcpStream, deps: WsConnectionD
                                         Ok(json) => {
                                             if let Err(err) = response_tx.try_send(json) {
                                                 warn!(
-                                                    "Failed to enqueue shutdown envelope: {} — falling back to abrupt close",
+                                                    "Failed to enqueue shutdown envelope: {} — closing without shutdown envelope",
                                                     err
                                                 );
                                             }
