@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import WebSocket from "ws";
+import { CONTRACT_VERSION } from "../contracts/index";
 import { MSG_TYPE_AUDIO_DATA } from "../transport/binary-audio";
 import { type CallabilityEntry, RioCoordinator } from "./coordinator";
 
@@ -163,7 +164,7 @@ describe("RioCoordinator", () => {
         JSON.stringify({
           type: "handshake",
           role: "core",
-          version: "0.1.0",
+          version: CONTRACT_VERSION,
           audio_ws_port: 7202,
         }),
       );
@@ -179,7 +180,7 @@ describe("RioCoordinator", () => {
         JSON.stringify({
           type: "handshake",
           role: "core",
-          version: "0.1.0",
+          version: CONTRACT_VERSION,
         }),
       );
 
@@ -807,7 +808,7 @@ describe("RioCoordinator", () => {
         JSON.stringify({
           type: "handshake",
           role: "core",
-          version: "0.1.0",
+          version: CONTRACT_VERSION,
           audio_ws_port: 7202,
         }),
       );
