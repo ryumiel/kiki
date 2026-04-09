@@ -96,6 +96,33 @@ const coordinator = new RioCoordinator(coreUrl, {
   token: ipcToken,
   audioUrl: coreAudioWsUrl,
 });
+
+coordinator.onFatalLatch((reason) => {
+  // The Rio↔Core control socket has permanently failed. Rio's voice-output
+  // path (xAI audio → `coordinator.sendAudioResponseBinary` → audio WS →
+  // desktop) ALSO goes through Core, so we cannot reliably deliver a verbal
+  // cue to the pilot from this handler. What we CAN do is: (1) log loudly
+  // so operators monitoring logs see it, (2) attempt a transcript — a
+  // no-op if the control socket is already closed, but the right signal
+  // of intent, and (3) reset Rio's internal voice state so that when the
+  // operator restarts the system the coordinator is not wedged mid-PTT.
+  log.error(
+    { reason },
+    "Rio↔Core control socket permanently failed — operator action required (restart Rio/Core)",
+  );
+  coordinator.sendTranscript(
+    "Core IPC permanently failed. Please restart Rio and Core.",
+    "kiki",
+    true,
+  );
+  if (pttActive) {
+    pttActive = false;
+    fallbackInProgress = false;
+    audioSentSinceCommit = false;
+  }
+  setRioState("idle");
+});
+
 const jesterHandler = new JesterHandler(coordinator);
 
 const stateClient = new CoreStateClient(coreHttpUrl, { token: ipcToken });

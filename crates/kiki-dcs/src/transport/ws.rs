@@ -68,6 +68,15 @@ pub enum RioEnvelope {
     CapabilityRequest {
         reason: String,
     },
+    /// Server-to-client graceful-shutdown signal. Sent immediately before a
+    /// WebSocket Close frame when the Core intends to drop the connection for
+    /// a known reason (version mismatch, auth failure, etc.). The `reason`
+    /// field is intentionally a free-form string so older Rio builds that
+    /// don't recognize a new value can log-and-ignore without breaking. See
+    /// `docs/ipc/core-rio.md` for the current reason vocabulary.
+    Shutdown {
+        reason: String,
+    },
 }
 
 #[derive(Debug, Clone)]

@@ -21,6 +21,15 @@ export type { CallabilityEntry } from "../contracts/generated-types";
 
 export type ToolRequestCallback = (request: ToolRequest) => void;
 export type ToolResponseHandler = (response: ToolResponse) => void;
+/**
+ * Called at most once per coordinator lifetime when Rio decides the Rio↔Core
+ * control socket has permanently failed and reconnect is abandoned. The
+ * consumer is expected to surface this to the operator (pilot transcript,
+ * overlay, etc.) and reset any dependent UI state — the coordinator will
+ * never dispatch tool requests again until `disconnect()` + `connectToCore()`
+ * is manually invoked.
+ */
+export type FatalLatchCallback = (reason: string) => void;
 
 type InternalToolResponse = Omit<ToolResponse, "blockedReason"> & {
   blockedReason?:
@@ -57,6 +66,14 @@ export class RioCoordinator {
   private capabilityStreamEnabled: boolean;
   private unknownInputFallbackWarned: Set<string> = new Set();
   private token: string | null;
+  /**
+   * Idempotent latch: first fatal signal wins. Protects against double-fire
+   * when both the defensive client-side version check AND an inbound shutdown
+   * envelope carry the same fatal information, which would otherwise produce
+   * duplicate error logs and double invoke the fatal callback.
+   */
+  private fatalLatched = false;
+  private fatalLatchCallback: FatalLatchCallback | null = null;
 
   constructor(
     coreUrl: string = "ws://127.0.0.1:7200",
@@ -71,6 +88,9 @@ export class RioCoordinator {
   }
 
   async connectToCore(): Promise<void> {
+    // Reset fatal latch on every entry so a manual reconnect after a fatal
+    // works cleanly. Matches the pattern in xai-realtime.ts:connect().
+    this.fatalLatched = false;
     this.shouldReconnect = true;
     return new Promise((resolve, reject) => {
       this.coreSocket = new WebSocket(this.coreUrl);
@@ -147,6 +167,120 @@ export class RioCoordinator {
           this.scheduleReconnect();
         });
     }, delay);
+  }
+
+  /**
+   * Permanently abandon the reconnect loop. Idempotent — the first fatal
+   * signal wins; subsequent calls are no-ops so log spam and double-fire
+   * callbacks do not happen when both the defensive client-side version
+   * check AND an inbound shutdown envelope land.
+   *
+   * Proactively closes the underlying core socket in addition to clearing
+   * the reconnect flag/timer. This matters when the Core's graceful Close
+   * frame is lost mid-flight (e.g., TCP reset during teardown): without
+   * the explicit `close()`, Rio would sit on a zombie socket with
+   * `shouldReconnect=false` and never fire its `close` event, stalling
+   * audio teardown and the fatal-callback path.
+   *
+   * Also clears the capability mirror so a later re-`connectToCore()` does
+   * not act on stale capability data. Matches the intent of `disconnect()`.
+   */
+  private latchReconnect(reason: string): void {
+    if (this.fatalLatched) return;
+    this.fatalLatched = true;
+
+    this.shouldReconnect = false;
+    if (this.reconnectTimer) {
+      clearTimeout(this.reconnectTimer);
+      this.reconnectTimer = null;
+    }
+    // Clear capability state so a subsequent manual recovery starts fresh.
+    this.capabilityMirror.clear();
+    this.capabilitySeq = 0;
+    this.capabilityStale = true;
+    // Proactively close the socket so we don't depend on the Core's Close
+    // frame actually flushing. The `close` event will fire and the
+    // subordinate audio socket teardown runs through the existing handler;
+    // `scheduleReconnect()`'s guard short-circuits the retry since
+    // `shouldReconnect=false`. Calling `close()` on an already-closing
+    // socket is a no-op per the `ws` library.
+    if (this.coreSocket) {
+      try {
+        this.coreSocket.close();
+      } catch (err) {
+        log.warn({ err }, "coreSocket.close() threw during fatal latch");
+      }
+    }
+    if (this.fatalLatchCallback) {
+      this.fatalLatchCallback(reason);
+    }
+  }
+
+  /**
+   * Register a callback invoked at most once when the coordinator latches
+   * into the fatal state. Consumers should surface the failure to the
+   * operator (transcript, overlay) and reset any dependent UI state.
+   */
+  onFatalLatch(callback: FatalLatchCallback): void {
+    this.fatalLatchCallback = callback;
+  }
+
+  /**
+   * Handle a `{type: "shutdown", reason}` envelope from the Core. Distinguishes
+   * fatal reasons (latch, stop reconnecting) from transient ones (keep retrying).
+   *
+   * Reason vocabulary (see `docs/ipc/core-rio.md` and
+   * `crates/kiki-runtime/src/runtime/ws_inbound.rs::DisconnectReason`):
+   *   - `version_mismatch`   — FATAL. Permanent until a binary upgrade.
+   *   - `auth_failed`        — TRANSIENT. Covers the startup race where Rio
+   *                            launches before Core writes the ipc-token
+   *                            file; `scheduleReconnect()` re-reads the
+   *                            token file on each retry via `reloadIpcToken()`.
+   *                            Per ADR-011 the Core token is one-shot per
+   *                            process lifetime — a statically-wrong token
+   *                            never self-corrects and the operator must
+   *                            restart, but we avoid latching to keep the
+   *                            startup-race recovery automatic.
+   *   - `pre_handshake_message` — FATAL. Indicates a Rio bug; no recovery
+   *                               without a code change.
+   *   - unknown              — TRANSIENT (safe default for forward compat).
+   */
+  private handleShutdownEnvelope(reason: string): void {
+    // Idempotency: if the coordinator is already in the fatal state (e.g.,
+    // the defensive client-side version check just fired), suppress the
+    // envelope entirely so operators do not see two error lines for one
+    // fatal event. Matches the "first fatal wins" pattern in
+    // `xai-realtime.ts::markFatal`.
+    if (this.fatalLatched) return;
+
+    switch (reason) {
+      case "version_mismatch":
+        log.error(
+          { reason },
+          "Core signaled fatal shutdown — reconnect abandoned",
+        );
+        this.latchReconnect(reason);
+        break;
+      case "pre_handshake_message":
+        log.error(
+          { reason },
+          "Core rejected a pre-handshake message (likely a Rio bug) — reconnect abandoned",
+        );
+        this.latchReconnect(reason);
+        break;
+      case "auth_failed":
+        log.warn(
+          { reason },
+          "Core rejected auth; will retry with fresh token on next attempt",
+        );
+        break;
+      default:
+        log.info(
+          { reason },
+          "Core signaled shutdown with unknown reason; continuing reconnect",
+        );
+        break;
+    }
   }
 
   private connectAudioSocket(): void {
@@ -233,9 +367,51 @@ export class RioCoordinator {
         changed?: CallabilityEntry[];
         audio_ws_port?: number;
         role?: string;
+        version?: string;
+        reason?: string;
       };
 
+      if (message.type === "shutdown") {
+        this.handleShutdownEnvelope(
+          typeof message.reason === "string" ? message.reason : "unknown",
+        );
+        return;
+      }
+
       if (message.type === "handshake" && message.role === "core") {
+        // Defensive client-side version check. The Core also validates the
+        // client's version on its side and will send a `shutdown` envelope
+        // with reason="version_mismatch" on mismatch, but we latch locally
+        // too as belt-and-suspenders: (1) against envelope-loss races where
+        // the shutdown frame doesn't flush before the socket drops, and
+        // (2) against older Core binaries that predate the shutdown
+        // envelope and wouldn't know to send one. The `latchReconnect`
+        // idempotency guard ensures this path and the shutdown-envelope
+        // path do not double-log or double-fire the fatal callback when
+        // both land.
+        if (typeof message.version === "string") {
+          if (message.version !== CONTRACT_VERSION) {
+            log.error(
+              {
+                clientVersion: CONTRACT_VERSION,
+                serverVersion: message.version,
+              },
+              "Core contract version mismatch — reconnect abandoned",
+            );
+            this.latchReconnect("version_mismatch");
+            return;
+          }
+        } else if (message.version !== undefined) {
+          // Core handshake carried a non-string `version` field. This is
+          // either a malformed server or an unexpected protocol shift;
+          // log a warning so the anomaly is visible but proceed, because
+          // a fatal latch on malformed-but-present data is worse than
+          // letting the handshake machinery try anyway.
+          log.warn(
+            { version: message.version },
+            "Core handshake version field is not a string; proceeding without defensive check",
+          );
+        }
         if (typeof message.audio_ws_port === "number") {
           this.audioWsPort = message.audio_ws_port;
           log.info(
@@ -527,5 +703,8 @@ export class RioCoordinator {
     this.audioReconnectDelay = 3000;
     this.audioWsPort = null;
     this.unknownInputFallbackWarned.clear();
+    // Reset fatal latch so a manual `connectToCore()` after `disconnect()`
+    // can re-enter the reconnect state machine cleanly.
+    this.fatalLatched = false;
   }
 }

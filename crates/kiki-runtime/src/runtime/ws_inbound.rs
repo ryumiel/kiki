@@ -44,10 +44,46 @@ pub(super) struct InboundCounters {
     pub(super) ignored_capability_from_rio_count: u64,
 }
 
+/// Reason a Rio connection is being dropped by the Core. Serialized into the
+/// `reason` field of the outbound `RioEnvelope::Shutdown` envelope immediately
+/// before the WebSocket Close frame so Rio can distinguish fatal failures
+/// (latch, stop reconnecting) from transient ones (keep retrying). New values
+/// must be added to `docs/ipc/core-rio.md` and Rio's `coordinator.ts` shutdown
+/// handler — older Rio builds that don't recognize a new value will log-and-
+/// ignore, which is the safe default.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum DisconnectReason {
+    /// Client sent a non-handshake envelope before completing authentication.
+    /// Indicates a Rio bug or malicious client. Rio should latch (no recovery
+    /// without a code change).
+    PreHandshakeMessage,
+    /// Client's advertised contract version does not match Core's.
+    /// Permanent until one side is upgraded — Rio latches.
+    VersionMismatch,
+    /// Client's auth token was missing or did not verify. Transient (Rio
+    /// keeps retrying) because of the startup race where Rio can be launched
+    /// before Core writes `<data_dir>/ipc-token`. Rio re-reads the token
+    /// file on each reconnect attempt and recovers automatically once the
+    /// file is present. Per ADR-011 the Core token is one-shot per process
+    /// lifetime — a statically-wrong token will never self-correct, but the
+    /// operator can restart Rio/Core to recover.
+    AuthFailed,
+}
+
+impl DisconnectReason {
+    pub(crate) fn as_wire_str(self) -> &'static str {
+        match self {
+            Self::PreHandshakeMessage => "pre_handshake_message",
+            Self::VersionMismatch => "version_mismatch",
+            Self::AuthFailed => "auth_failed",
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum DispatchOutcome {
     Continue,
-    Disconnect,
+    Disconnect { reason: DisconnectReason },
 }
 
 pub(super) struct InboundDispatchCtx<'a> {
@@ -123,7 +159,9 @@ pub(super) async fn handle_inbound_envelope(
     // Reject all non-handshake messages until the client has authenticated.
     if !ctx.authenticated && !matches!(envelope, RioEnvelope::Handshake { .. }) {
         warn!("Rejecting message before handshake authentication");
-        return DispatchOutcome::Disconnect;
+        return DispatchOutcome::Disconnect {
+            reason: DisconnectReason::PreHandshakeMessage,
+        };
     }
 
     match envelope {
@@ -137,7 +175,9 @@ pub(super) async fn handle_inbound_envelope(
             if version != CONTRACT_VERSION {
                 warn!("Version mismatch: {} vs {}", version, CONTRACT_VERSION);
                 ctx.rio_connected.store(false, Ordering::SeqCst);
-                return DispatchOutcome::Disconnect;
+                return DispatchOutcome::Disconnect {
+                    reason: DisconnectReason::VersionMismatch,
+                };
             }
 
             if let Some(expected) = ctx.expected_token.as_ref() {
@@ -145,7 +185,9 @@ pub(super) async fn handle_inbound_envelope(
                 if !kiki_core::ipc_token::verify_token(expected, provided) {
                     let role_display: String = role.chars().take(32).collect();
                     warn!("IPC auth failed: invalid token from {}", role_display);
-                    return DispatchOutcome::Disconnect;
+                    return DispatchOutcome::Disconnect {
+                        reason: DisconnectReason::AuthFailed,
+                    };
                 }
                 debug!("IPC auth succeeded for {}", role);
             }
@@ -515,7 +557,12 @@ mod tests {
         )
         .await;
 
-        assert_eq!(outcome, DispatchOutcome::Disconnect);
+        assert_eq!(
+            outcome,
+            DispatchOutcome::Disconnect {
+                reason: DisconnectReason::VersionMismatch
+            }
+        );
         assert!(!rio_connected.load(Ordering::SeqCst));
     }
 
@@ -812,7 +859,12 @@ mod tests {
         )
         .await;
 
-        assert_eq!(outcome, DispatchOutcome::Disconnect);
+        assert_eq!(
+            outcome,
+            DispatchOutcome::Disconnect {
+                reason: DisconnectReason::AuthFailed
+            }
+        );
         assert!(!ctx.authenticated);
     }
 
@@ -854,7 +906,12 @@ mod tests {
         )
         .await;
 
-        assert_eq!(outcome, DispatchOutcome::Disconnect);
+        assert_eq!(
+            outcome,
+            DispatchOutcome::Disconnect {
+                reason: DisconnectReason::AuthFailed
+            }
+        );
         assert!(!ctx.authenticated);
     }
 
@@ -892,7 +949,12 @@ mod tests {
         )
         .await;
 
-        assert_eq!(outcome, DispatchOutcome::Disconnect);
+        assert_eq!(
+            outcome,
+            DispatchOutcome::Disconnect {
+                reason: DisconnectReason::PreHandshakeMessage
+            }
+        );
     }
 
     #[tokio::test]

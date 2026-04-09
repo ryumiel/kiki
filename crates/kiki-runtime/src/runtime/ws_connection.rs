@@ -150,7 +150,18 @@ pub(super) async fn handle_rio_connection(stream: TcpStream, deps: WsConnectionD
                                 break;
                             }
                         }
-                        None => break,
+                        // Channel closed: the read loop has finished and wants the
+                        // socket to go away. Send an explicit WebSocket Close frame
+                        // and flush BEFORE dropping the sink. Without the explicit
+                        // `.close().await` below, tokio-tungstenite's SplitSink drop
+                        // does not emit a Close frame and the peer sees code 1006
+                        // (abnormal closure) instead of whatever shutdown envelope
+                        // the read loop just enqueued.
+                        None => {
+                            let _ = write.send(Message::Close(None)).await;
+                            let _ = write.close().await;
+                            break;
+                        }
                     }
                 }
                 Ok(overlay_payload) = overlay_rx.recv() => {
@@ -209,9 +220,43 @@ pub(super) async fn handle_rio_connection(stream: TcpStream, deps: WsConnectionD
                                     authenticated,
                                 };
 
-                                if handle_inbound_envelope(&mut dispatch_ctx, envelope).await
-                                    == DispatchOutcome::Disconnect
-                                {
+                                let outcome =
+                                    handle_inbound_envelope(&mut dispatch_ctx, envelope).await;
+                                if let DispatchOutcome::Disconnect { reason } = outcome {
+                                    // Enqueue a Shutdown envelope so Rio can distinguish
+                                    // fatal failures (version mismatch → latch) from
+                                    // transient ones (auth → retry). The write_task
+                                    // flushes the envelope through the socket, then
+                                    // sends a graceful Close frame when response_tx
+                                    // drops below.
+                                    //
+                                    // Use `try_send` rather than `send().await` so the
+                                    // read task cannot block on a full channel if the
+                                    // capability stream task has filled the buffer.
+                                    // If enqueue fails, we fall through to the graceful
+                                    // close without the envelope — Rio will then see
+                                    // an abrupt close, which is no worse than the
+                                    // pre-fix behavior and strictly better than stalling
+                                    // the teardown under backpressure.
+                                    let shutdown = RioEnvelope::Shutdown {
+                                        reason: reason.as_wire_str().to_string(),
+                                    };
+                                    match serde_json::to_string(&shutdown) {
+                                        Ok(json) => {
+                                            if let Err(err) = response_tx.try_send(json) {
+                                                warn!(
+                                                    "Failed to enqueue shutdown envelope: {} — falling back to abrupt close",
+                                                    err
+                                                );
+                                            }
+                                        }
+                                        Err(error) => {
+                                            error!(
+                                                "Failed to serialize shutdown envelope: {}",
+                                                error
+                                            );
+                                        }
+                                    }
                                     break;
                                 }
                                 // Persist authenticated state across messages
@@ -690,5 +735,276 @@ mod tests {
             invalid_branch_marker(&invalid_json),
             invalid_branch_marker(&invalid_envelope)
         );
+    }
+
+    /// Connect to a test server with a configured auth token. Used by the
+    /// shutdown-envelope integration tests below. The arg count mirrors
+    /// `connect_with_server` 1:1; splitting into a builder would obscure the
+    /// parallel between the two helpers.
+    #[allow(clippy::too_many_arguments)]
+    async fn connect_with_token_server(
+        runtime: Arc<RwLock<CoreRuntime>>,
+        world_model: Arc<RwLock<WorldModel>>,
+        shutdown_rx: broadcast::Receiver<()>,
+        overlay_rx: broadcast::Receiver<OverlayPayload>,
+        transcript_tx: broadcast::Sender<TranscriptEvent>,
+        rio_status_tx: broadcast::Sender<String>,
+        rio_connected: Arc<AtomicBool>,
+        expected_token: Arc<str>,
+    ) -> (
+        tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<TcpStream>>,
+        tokio::task::JoinHandle<()>,
+    ) {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+
+        let server_task = tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.unwrap();
+            handle_rio_connection(
+                stream,
+                WsConnectionDeps {
+                    runtime,
+                    world_model,
+                    shutdown: shutdown_rx,
+                    overlay_rx,
+                    transcript_tx,
+                    rio_status_tx,
+                    rio_connected,
+                    expected_token: Some(expected_token),
+                    audio_ws_bound: Arc::new(AtomicBool::new(false)),
+                },
+            )
+            .await;
+        });
+
+        let (client, _) = connect_async(format!("ws://{}", addr)).await.unwrap();
+        (client, server_task)
+    }
+
+    /// Helper: drain messages from `client` until a Text frame containing a
+    /// shutdown envelope is found, then assert the *next* frame is a Close.
+    /// This is the flush-ordering correctness check — it fails if the write
+    /// task drops the sink before the Close frame is flushed, which was the
+    /// single most likely silent-failure mode flagged during architectural
+    /// review. Returns the parsed shutdown envelope's `reason` field.
+    async fn expect_shutdown_then_close(
+        client: &mut tokio_tungstenite::WebSocketStream<
+            tokio_tungstenite::MaybeTlsStream<TcpStream>,
+        >,
+    ) -> String {
+        let mut shutdown_reason: Option<String> = None;
+        for _ in 0..8 {
+            let msg = timeout(Duration::from_secs(2), client.next())
+                .await
+                .expect("timed out waiting for shutdown or close frame");
+            match msg {
+                Some(Ok(Message::Text(text))) => {
+                    let parsed: serde_json::Value =
+                        serde_json::from_str(&text).expect("shutdown frame must be valid JSON");
+                    if parsed.get("type").and_then(|v| v.as_str()) == Some("shutdown") {
+                        shutdown_reason = Some(
+                            parsed
+                                .get("reason")
+                                .and_then(|v| v.as_str())
+                                .expect("shutdown envelope must include reason field")
+                                .to_string(),
+                        );
+                        break;
+                    }
+                    // Skip any in-flight tool_response/health_ack/etc.
+                }
+                Some(Ok(Message::Close(_))) => {
+                    panic!(
+                        "received Close frame before shutdown envelope — \
+                         write_task drop-race: the envelope did not flush"
+                    );
+                }
+                Some(Ok(_)) => {}
+                Some(Err(e)) => panic!("read error while waiting for shutdown: {e}"),
+                None => panic!("stream ended before shutdown envelope"),
+            }
+        }
+        let reason = shutdown_reason.expect("no shutdown envelope observed");
+
+        // Next frame after the shutdown envelope MUST be an explicit Close
+        // frame — NOT end-of-stream. This is the assertion that guards the
+        // write_task drop-race: if a regression re-introduces the bug where
+        // the sink is dropped without an explicit `Message::Close(None) +
+        // write.close().await`, the client sees EOF (None) instead of a
+        // Close frame, which tokio-tungstenite surfaces on the wire as code
+        // 1006 and Rio would classify as transient — the exact failure
+        // mode this test exists to catch. Accepting `None` here would let
+        // that regression pass silently.
+        let msg = timeout(Duration::from_secs(2), client.next())
+            .await
+            .expect("timed out waiting for close frame after shutdown");
+        match msg {
+            Some(Ok(Message::Close(_))) => {}
+            Some(Ok(other)) => {
+                panic!("expected Close after shutdown envelope, got {other:?}")
+            }
+            Some(Err(e)) => panic!("read error waiting for close: {e}"),
+            None => panic!(
+                "stream ended without an explicit Close frame — write_task \
+                 dropped the sink without calling write.close().await. This \
+                 is the exact regression the shutdown-envelope PR guards \
+                 against. See ws_connection.rs write_task None branch."
+            ),
+        }
+        reason
+    }
+
+    #[tokio::test]
+    async fn auth_failure_sends_shutdown_envelope_then_close_frame() {
+        let (runtime, world_model) = test_runtime_and_world_model();
+        let (shutdown_tx, shutdown_rx) = broadcast::channel(8);
+        let (_overlay_tx, overlay_rx) = broadcast::channel(8);
+        let (transcript_tx, _transcript_rx) = broadcast::channel(8);
+        let (rio_status_tx, _rio_status_rx) = broadcast::channel(8);
+        let rio_connected = Arc::new(AtomicBool::new(false));
+        let expected_token: Arc<str> = Arc::from("correct-secret");
+
+        let (mut client, server_task) = connect_with_token_server(
+            runtime,
+            world_model,
+            shutdown_rx,
+            overlay_rx,
+            transcript_tx,
+            rio_status_tx,
+            rio_connected.clone(),
+            expected_token,
+        )
+        .await;
+
+        // Drain the Core-origin handshake before sending our bad handshake.
+        let _core_handshake = timeout(Duration::from_secs(2), client.next())
+            .await
+            .expect("timed out waiting for core handshake")
+            .expect("core handshake stream ended")
+            .expect("core handshake message error");
+
+        let bad_handshake = RioEnvelope::Handshake {
+            version: CONTRACT_VERSION.to_string(),
+            role: "rio".to_string(),
+            capability_stream_v1: Some(true),
+            auth_token: Some("wrong-secret".to_string()),
+            audio_ws_port: None,
+        };
+        client
+            .send(Message::Text(
+                serde_json::to_string(&bad_handshake).unwrap(),
+            ))
+            .await
+            .expect("failed to send bad handshake");
+
+        let reason = expect_shutdown_then_close(&mut client).await;
+        assert_eq!(reason, "auth_failed");
+
+        timeout(Duration::from_secs(2), server_task)
+            .await
+            .expect("connection task should terminate after auth failure")
+            .expect("connection task join failed");
+        assert!(!rio_connected.load(Ordering::SeqCst));
+        let _ = shutdown_tx.send(());
+    }
+
+    #[tokio::test]
+    async fn version_mismatch_sends_shutdown_envelope_then_close_frame() {
+        let (runtime, world_model) = test_runtime_and_world_model();
+        let (shutdown_tx, shutdown_rx) = broadcast::channel(8);
+        let (_overlay_tx, overlay_rx) = broadcast::channel(8);
+        let (transcript_tx, _transcript_rx) = broadcast::channel(8);
+        let (rio_status_tx, _rio_status_rx) = broadcast::channel(8);
+        let rio_connected = Arc::new(AtomicBool::new(false));
+
+        let (mut client, server_task) = connect_with_server(
+            runtime,
+            world_model,
+            shutdown_rx,
+            overlay_rx,
+            transcript_tx,
+            rio_status_tx,
+            rio_connected.clone(),
+        )
+        .await;
+
+        let _core_handshake = timeout(Duration::from_secs(2), client.next())
+            .await
+            .expect("timed out waiting for core handshake")
+            .expect("core handshake stream ended")
+            .expect("core handshake message error");
+
+        let stale_handshake = RioEnvelope::Handshake {
+            version: "99.99.99".to_string(),
+            role: "rio".to_string(),
+            capability_stream_v1: Some(true),
+            auth_token: None,
+            audio_ws_port: None,
+        };
+        client
+            .send(Message::Text(
+                serde_json::to_string(&stale_handshake).unwrap(),
+            ))
+            .await
+            .expect("failed to send stale handshake");
+
+        let reason = expect_shutdown_then_close(&mut client).await;
+        assert_eq!(reason, "version_mismatch");
+
+        timeout(Duration::from_secs(2), server_task)
+            .await
+            .expect("connection task should terminate after version mismatch")
+            .expect("connection task join failed");
+        assert!(!rio_connected.load(Ordering::SeqCst));
+        let _ = shutdown_tx.send(());
+    }
+
+    #[tokio::test]
+    async fn pre_handshake_message_sends_shutdown_envelope_then_close_frame() {
+        let (runtime, world_model) = test_runtime_and_world_model();
+        let (shutdown_tx, shutdown_rx) = broadcast::channel(8);
+        let (_overlay_tx, overlay_rx) = broadcast::channel(8);
+        let (transcript_tx, _transcript_rx) = broadcast::channel(8);
+        let (rio_status_tx, _rio_status_rx) = broadcast::channel(8);
+        let rio_connected = Arc::new(AtomicBool::new(false));
+        let expected_token: Arc<str> = Arc::from("any-secret");
+
+        let (mut client, server_task) = connect_with_token_server(
+            runtime,
+            world_model,
+            shutdown_rx,
+            overlay_rx,
+            transcript_tx,
+            rio_status_tx,
+            rio_connected.clone(),
+            expected_token,
+        )
+        .await;
+
+        let _core_handshake = timeout(Duration::from_secs(2), client.next())
+            .await
+            .expect("timed out waiting for core handshake")
+            .expect("core handshake stream ended")
+            .expect("core handshake message error");
+
+        // Send a non-handshake envelope before authenticating. Covers the
+        // `!ctx.authenticated && !matches!(envelope, Handshake { .. })` guard
+        // in handle_inbound_envelope.
+        let premature = RioEnvelope::Health {
+            timestamp: "pre-auth".to_string(),
+        };
+        client
+            .send(Message::Text(serde_json::to_string(&premature).unwrap()))
+            .await
+            .expect("failed to send premature health envelope");
+
+        let reason = expect_shutdown_then_close(&mut client).await;
+        assert_eq!(reason, "pre_handshake_message");
+
+        timeout(Duration::from_secs(2), server_task)
+            .await
+            .expect("connection task should terminate after pre-handshake envelope")
+            .expect("connection task join failed");
+        let _ = shutdown_tx.send(());
     }
 }
