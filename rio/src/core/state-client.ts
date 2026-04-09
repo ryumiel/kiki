@@ -8,6 +8,7 @@ import type {
   TelemetryFrame,
   UnifiedState,
 } from "../contracts/generated-types";
+import { classifyConnectionFailure } from "../livekit/connection-error";
 import { createLogger } from "../logging";
 import { reloadIpcToken } from "../transport/token";
 
@@ -216,6 +217,8 @@ export class CoreStateClient {
   private shouldReconnect = true;
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
   private reconnectDelay = RECONNECT_BASE_MS;
+  private lastError: string | null = null;
+  private lastErrorFatal = false;
 
   private stateChangeCallback: StateChangeCallback | null = null;
   private frameCallback: FrameCallback | null = null;
@@ -275,6 +278,18 @@ export class CoreStateClient {
     return this.connected;
   }
 
+  getStatus(): {
+    connected: boolean;
+    error: string | null;
+    fatal: boolean;
+  } {
+    return {
+      connected: this.connected,
+      error: this.lastError,
+      fatal: this.lastErrorFatal,
+    };
+  }
+
   getLastSeq(): number | null {
     return this.lastSeq;
   }
@@ -296,18 +311,45 @@ export class CoreStateClient {
   }
 
   connect(): void {
+    // Tear down any pending reconnect timer or in-flight request from a
+    // prior lifecycle before starting a new stream. Without this, a caller
+    // invoking connect() while a scheduleReconnect() setTimeout is pending
+    // would leak a concurrent startStream() fire when the timer eventually
+    // runs, producing two SSE streams and duplicated callbacks. Mirrors the
+    // xai-realtime.ts:232-246 teardown sequence.
+    this.clearReconnectTimer();
+    this.abortRequest();
+
+    // Reset fatal-latch state on every entry so manual reconnect after a fatal
+    // works cleanly. Do NOT reset reconnectDelay here: scheduleReconnect()'s
+    // setTimeout calls startStream() directly for each retry; resetting would
+    // collapse exponential backoff to a constant-delay loop. reconnectDelay is
+    // reset in exactly three places: (a) startStream()'s 200-success path
+    // (stable reconnect), (b) disconnect() (explicit abort), (c) markFatal()
+    // (fatal-clear path).
     this.shouldReconnect = true;
+    this.lastErrorFatal = false;
+    this.lastError = null;
     this.startStream();
   }
 
   disconnect(): void {
     this.shouldReconnect = false;
     this.clearReconnectTimer();
+    this.reconnectDelay = RECONNECT_BASE_MS;
     this.abortRequest();
     this.setConnected(false);
+    this.lastError = null;
+    this.lastErrorFatal = false;
   }
 
   private startStream(): void {
+    // Defense-in-depth: scheduleReconnect()'s setTimeout calls this directly
+    // (not via connect()), so a stray retry after fatal must not re-enter the
+    // http stack. markFatal() clears the timer, so in practice this guard
+    // should never fire — but a future code path change could regress it.
+    if (this.lastErrorFatal) return;
+
     const streamUrl = new URL("/v1/stream", this.baseUrl);
     const headers: Record<string, string> = {
       Accept: "text/event-stream",
@@ -327,9 +369,75 @@ export class CoreStateClient {
       "Connecting to SSE stream",
     );
 
-    this.request = http.get(streamUrl, { headers }, (res) => {
+    // Capture the request in a local and use `req !== this.request` as a
+    // stale-lifecycle identity guard in every handler. Without this, a late
+    // event from a prior lifecycle (e.g. request.on('error') fired from a
+    // destroy() in abortRequest(), or a res.on('end') queued before a
+    // rapid reconnect) can mutate the new lifecycle's state — flipping
+    // connected, arming ghost reconnect timers, or leaking frame callbacks
+    // to a disconnected consumer. Mirrors the stale-guard pattern needed
+    // because node:http does not surface per-request identity at emit time.
+    const req = http.get(streamUrl, { headers }, (res) => {
+      // Lifecycle race: the response callback can be queued before an
+      // abortRequest() runs. Reject the response outright if we're no
+      // longer the active request.
+      if (req !== this.request) {
+        res.destroy();
+        return;
+      }
+
       if (res.statusCode !== 200) {
-        log.error({ statusCode: res.statusCode }, "HTTP error from SSE stream");
+        const status = res.statusCode ?? 0;
+        // Call the shared classifier for the reason string (consistent log
+        // format with xai-realtime), but use a caller-local fatal set.
+        // Core returns HTTP 400 for transient SSE registration failures
+        // (crates/kiki-api/src/server.rs:348-360), so we must NOT inherit
+        // the classifier's 400/410 fatal defaults — only 401/403 are fatal
+        // here. Auth middleware at server.rs:237-265 returns 401 only.
+        const { reason } = classifyConnectionFailure({ status });
+        let fatal = status === 401 || status === 403;
+
+        // Token-rotation carve-out: on 401, reload the token once. If the
+        // operator rotated the IPC token while rio was running, the file on
+        // disk will differ from this.token — adopt the new value and retry
+        // transiently rather than latching fatal. Only mark fatal when the
+        // token is unchanged (genuine auth mismatch).
+        if (fatal && status === 401) {
+          const freshToken = reloadIpcToken();
+          if (freshToken !== this.token) {
+            log.warn(
+              { status },
+              "401 with stale token; reloading and retrying",
+            );
+            this.token = freshToken;
+            fatal = false;
+          }
+        }
+
+        if (fatal) {
+          // Do NOT log.error here — markFatal() emits a single error log
+          // with the classified reason (which already encodes the status,
+          // e.g. "HTTP 401 Unauthorized"). Pre-logging would produce
+          // duplicate error lines for a single fatal failure. Mirrors the
+          // xai-realtime.ts:333-335 pattern.
+          //
+          // Ordering invariant: set the fatal latch BEFORE destroying the
+          // response. res.destroy() may schedule a deferred 'error' or
+          // 'close' emission on the underlying ClientRequest, which would
+          // hit request.on('error') on the next tick. The fatal-latch guards
+          // in those handlers rely on this.lastErrorFatal being true at the
+          // time they run; calling markFatal() first guarantees that.
+          this.markFatal(reason);
+          res.destroy();
+          return;
+        }
+
+        log.warn({ status, reason }, "Transient SSE error");
+        // Fire setConnected(false) before scheduling the reconnect so a
+        // previously-connected stream that hits a transient non-200 on
+        // reconnect signals "disconnected" to consumers. Dedupe in
+        // setConnected() makes this a no-op on the first-attempt-fail path.
+        this.setConnected(false);
         res.destroy();
         this.scheduleReconnect();
         return;
@@ -342,28 +450,62 @@ export class CoreStateClient {
       res.setEncoding("utf-8");
 
       res.on("data", (chunk: string) => {
+        if (req !== this.request) return;
         buffer += chunk;
         buffer = this.drainBuffer(buffer);
       });
 
       res.on("end", () => {
+        if (req !== this.request) return;
+        if (this.lastErrorFatal) return;
         log.info("SSE stream ended");
         this.setConnected(false);
         this.scheduleReconnect();
       });
 
       res.on("error", (err) => {
+        if (req !== this.request) return;
+        if (this.lastErrorFatal) return;
         log.error({ err }, "SSE stream error");
         this.setConnected(false);
         this.scheduleReconnect();
       });
     });
 
-    this.request.on("error", (err) => {
+    this.request = req;
+
+    req.on("error", (err) => {
+      if (req !== this.request) return;
+      if (this.lastErrorFatal) return;
       log.error({ err }, "Connection error");
       this.setConnected(false);
       this.scheduleReconnect();
     });
+  }
+
+  private markFatal(reason: string): void {
+    // Idempotent: a racing second event (e.g., request.on('error') after
+    // res.destroy(), or a stray duplicate fire) must not overwrite the
+    // original reason, spam the error log, or re-mutate state. First fatal
+    // wins.
+    if (this.lastErrorFatal) return;
+
+    this.shouldReconnect = false;
+    this.clearReconnectTimer();
+    this.reconnectDelay = RECONNECT_BASE_MS;
+    // Direct field mutation rather than setConnected(false): setConnected's
+    // dedupe guard (if (this.connected === value) return) would skip firing
+    // the callback when connected is already false (e.g., first-attempt-fail
+    // path where we never opened the stream). Fire the callback explicitly
+    // below so consumers reliably see the fatal transition.
+    this.connected = false;
+    this.lastError = reason;
+    this.lastErrorFatal = true;
+    log.error(
+      { reason },
+      "Fatal CoreStateClient connection error — reconnect loop abandoned",
+    );
+    if (this.connectionCallback) this.connectionCallback(false);
   }
 
   private drainBuffer(buffer: string): string {
@@ -552,7 +694,12 @@ export class CoreStateClient {
 
   private scheduleReconnect(): void {
     if (!this.shouldReconnect) return;
-    this.clearReconnectTimer();
+    // Guard against back-to-back fire: if two handlers (e.g. res.on('end')
+    // and res.on('error')) fire on the same failure, the first arms the
+    // timer and the second must be a no-op — otherwise the `reconnectDelay *=
+    // 1.5` below would step twice, doubling the backoff accidentally.
+    // Mirrors xai-realtime.ts:419.
+    if (this.reconnectTimer) return;
 
     const delay = this.reconnectDelay;
     this.reconnectDelay = Math.min(this.reconnectDelay * 1.5, RECONNECT_MAX_MS);
@@ -575,12 +722,33 @@ export class CoreStateClient {
 
   private abortRequest(): void {
     if (this.request) {
+      // Detach all listeners BEFORE destroy so any deferred 'error'/'close'
+      // emitted by the destroyed ClientRequest cannot re-enter scheduleReconnect
+      // or setConnected via the stale error handler. Add a no-op 'error'
+      // listener before destroy to absorb the abort-induced async 'error'
+      // that node:http emits on next tick — without this, an unhandled
+      // 'error' event would crash the process. Mirrors the xai-realtime.ts
+      // pattern at :281-285 for ws terminate-during-CONNECTING teardown.
+      //
+      // Nulling this.request immediately after destroy is what makes the
+      // stale-lifecycle `req !== this.request` guards in startStream() work:
+      // any handler that survives this teardown (e.g. the res data/end/error
+      // closures, which we cannot reach from here because res is scoped
+      // inside the http.get callback) will observe this.request !== req
+      // and early-return.
+      this.request.removeAllListeners();
+      this.request.on("error", () => {});
       this.request.destroy();
       this.request = null;
     }
   }
 
   private setConnected(value: boolean): void {
+    // Post-fatal latch: once the client is fatally failed, nothing may flip
+    // connected back to true. A stray frame arriving in the data handler
+    // between markFatal() and res.destroy() taking effect must not re-signal
+    // "connected" to consumers. Fatal → false is still allowed for cleanup.
+    if (this.lastErrorFatal && value === true) return;
     if (this.connected === value) return;
     this.connected = value;
     if (this.connectionCallback) {
