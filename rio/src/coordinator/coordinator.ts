@@ -13,9 +13,13 @@ import {
   encodeBinaryAudioFrame,
   MSG_TYPE_AUDIO_DATA,
 } from "../transport/binary-audio";
+import { addJitter } from "../transport/jitter";
 import { reloadIpcToken } from "../transport/token";
 
 const log = createLogger("rio:coordinator");
+
+const RECONNECT_BASE_MS = 3000;
+const RECONNECT_MAX_MS = 30000;
 
 export type { CallabilityEntry } from "../contracts/generated-types";
 
@@ -54,12 +58,12 @@ export class RioCoordinator {
   private audioSocket: WebSocket | null = null;
   private audioWsPort: number | null = null;
   private audioReconnectTimer: ReturnType<typeof setTimeout> | null = null;
-  private audioReconnectDelay = 3000;
+  private audioReconnectDelay = RECONNECT_BASE_MS;
   private pendingRequests: Map<string, PendingRequest> = new Map();
   private coreUrl: string;
   private audioUrl: string | null;
   private reconnectTimer: NodeJS.Timeout | null = null;
-  private reconnectDelay = 3000;
+  private reconnectDelay = RECONNECT_BASE_MS;
   private shouldReconnect = false;
   private capabilityMirror: Map<string, CallabilityEntry> = new Map();
   private capabilitySeq = 0;
@@ -153,8 +157,13 @@ export class RioCoordinator {
     if (this.reconnectTimer) return;
 
     const delay = this.reconnectDelay;
-    this.reconnectDelay = Math.min(this.reconnectDelay * 1.5, 30000);
+    this.reconnectDelay = Math.min(this.reconnectDelay * 1.5, RECONNECT_MAX_MS);
+    const jittered = Math.min(addJitter(delay), RECONNECT_MAX_MS);
 
+    log.info(
+      { delayMs: delay, jitteredMs: jittered },
+      "Scheduling reconnect to core",
+    );
     this.reconnectTimer = setTimeout(() => {
       this.reconnectTimer = null;
       log.info("Attempting reconnect to core...");
@@ -162,12 +171,12 @@ export class RioCoordinator {
       this.token = reloadIpcToken();
       this.connectToCore()
         .then(() => {
-          this.reconnectDelay = 3000;
+          this.reconnectDelay = RECONNECT_BASE_MS;
         })
         .catch(() => {
           this.scheduleReconnect();
         });
-    }, delay);
+    }, jittered);
   }
 
   /**
@@ -328,7 +337,7 @@ export class RioCoordinator {
         msg.auth_token = this.token;
       }
       this.audioSocket?.send(JSON.stringify(msg));
-      this.audioReconnectDelay = 3000;
+      this.audioReconnectDelay = RECONNECT_BASE_MS;
     });
 
     this.audioSocket.on("error", (error) => {
@@ -351,13 +360,17 @@ export class RioCoordinator {
     }
 
     const delay = this.audioReconnectDelay;
-    this.audioReconnectDelay = Math.min(this.audioReconnectDelay * 1.5, 30000);
+    this.audioReconnectDelay = Math.min(
+      this.audioReconnectDelay * 1.5,
+      RECONNECT_MAX_MS,
+    );
+    const jittered = Math.min(addJitter(delay), RECONNECT_MAX_MS);
 
     this.audioReconnectTimer = setTimeout(() => {
       this.audioReconnectTimer = null;
       log.info("Attempting audio socket reconnect...");
       this.connectAudioSocket();
-    }, delay);
+    }, jittered);
   }
 
   private handleCoreMessage(data: string): void {
@@ -703,8 +716,8 @@ export class RioCoordinator {
     this.capabilityMirror.clear();
     this.capabilitySeq = 0;
     this.capabilityStale = true;
-    this.reconnectDelay = 3000;
-    this.audioReconnectDelay = 3000;
+    this.reconnectDelay = RECONNECT_BASE_MS;
+    this.audioReconnectDelay = RECONNECT_BASE_MS;
     this.audioWsPort = null;
     this.unknownInputFallbackWarned.clear();
     // Reset fatal latch so a manual `connectToCore()` after `disconnect()`
