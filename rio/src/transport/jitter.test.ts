@@ -18,7 +18,12 @@ describe("addJitter", () => {
 
   it("approaches delay * 1.5 at maximum (rng -> 1)", () => {
     vi.spyOn(Math, "random").mockReturnValue(0.999);
-    expect(addJitter(3000)).toBeCloseTo(4497, 0);
+    expect(addJitter(3000)).toBe(4497);
+  });
+
+  it("reaches delay * 1.5 exactly when rng rounds to upper bound", () => {
+    vi.spyOn(Math, "random").mockReturnValue(0.9999);
+    expect(addJitter(3000)).toBe(4500);
   });
 
   it("returns 0 when delay is 0", () => {
@@ -36,11 +41,11 @@ describe("addJitter", () => {
     expect(addJitter(100, 1.5)).toBe(0);
   });
 
-  it("produces values in [0.5*delay, 1.5*delay) with default factor", () => {
+  it("produces values in [0.5*delay, 1.5*delay] with default factor", () => {
     for (let i = 0; i < 100; i++) {
       const result = addJitter(3000);
       expect(result).toBeGreaterThanOrEqual(1500);
-      expect(result).toBeLessThan(4500);
+      expect(result).toBeLessThanOrEqual(4500);
     }
   });
 });

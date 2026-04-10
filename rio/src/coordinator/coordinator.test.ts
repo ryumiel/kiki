@@ -459,31 +459,31 @@ describe("RioCoordinator", () => {
       // Enable reconnect (normally set by connectToCore)
       internals.shouldReconnect = true;
 
-      // First call: base delay 3000ms, jittered into [1500, 4500)
+      // First call: base delay 3000ms, jittered into [1500, 4500]
       internals.scheduleReconnect();
       let lastDelay = setTimeoutSpy.mock.calls.at(-1)?.[1] as number;
       expect(lastDelay).toBeGreaterThanOrEqual(1500);
-      expect(lastDelay).toBeLessThan(4500);
+      expect(lastDelay).toBeLessThanOrEqual(4500);
       // Deterministic escalation: stored delay advances to 4500
       expect(internals.reconnectDelay).toBe(4500);
 
       // Clear the timer so we can call again
       internals.reconnectTimer = null;
 
-      // Second call: base delay 4500ms, jittered into [2250, 6750)
+      // Second call: base delay 4500ms, jittered into [2250, 6750]
       internals.scheduleReconnect();
       lastDelay = setTimeoutSpy.mock.calls.at(-1)?.[1] as number;
       expect(lastDelay).toBeGreaterThanOrEqual(2250);
-      expect(lastDelay).toBeLessThan(6750);
+      expect(lastDelay).toBeLessThanOrEqual(6750);
       expect(internals.reconnectDelay).toBe(6750);
 
       internals.reconnectTimer = null;
 
-      // Third call: base delay 6750ms, jittered into [3375, 10125)
+      // Third call: base delay 6750ms, jittered into [3375, 10125]
       internals.scheduleReconnect();
       lastDelay = setTimeoutSpy.mock.calls.at(-1)?.[1] as number;
       expect(lastDelay).toBeGreaterThanOrEqual(3375);
-      expect(lastDelay).toBeLessThan(10125);
+      expect(lastDelay).toBeLessThanOrEqual(10125);
       expect(internals.reconnectDelay).toBe(10125);
 
       // Verify delay is capped at 30s after many calls
