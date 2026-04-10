@@ -2,6 +2,7 @@ import WebSocket from "ws";
 import { createLogger } from "../logging";
 import type { PttChannelContext } from "../transport/audio-ws";
 import { buildChannelSystemPrompt } from "../transport/audio-ws";
+import { addJitter } from "../transport/jitter";
 import { classifyConnectionFailure } from "./connection-error";
 
 const log = createLogger("rio:xai-realtime");
@@ -420,8 +421,9 @@ export class XaiRealtimeClient {
 
     const delay = this.reconnectDelay;
     this.reconnectDelay = Math.min(this.reconnectDelay * 1.5, RECONNECT_MAX_MS);
+    const jittered = Math.min(addJitter(delay), RECONNECT_MAX_MS);
 
-    log.info({ delayMs: delay }, "Scheduling reconnect");
+    log.info({ delayMs: delay, jitteredMs: jittered }, "Scheduling reconnect");
     this.reconnectTimer = setTimeout(() => {
       this.reconnectTimer = null;
       // On failure, ws emits error (→ reject) then close (→ scheduleReconnect).
@@ -434,7 +436,7 @@ export class XaiRealtimeClient {
         .catch(() => {
           this.scheduleReconnect();
         });
-    }, delay);
+    }, jittered);
   }
 
   private clearReconnectTimer(): void {

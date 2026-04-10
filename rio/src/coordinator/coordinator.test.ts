@@ -459,41 +459,43 @@ describe("RioCoordinator", () => {
       // Enable reconnect (normally set by connectToCore)
       internals.shouldReconnect = true;
 
-      // First call: delay should be 3000ms (base)
+      // First call: base delay 3000ms, jittered into [1500, 4500]
       internals.scheduleReconnect();
-      expect(setTimeoutSpy).toHaveBeenLastCalledWith(
-        expect.any(Function),
-        3000,
-      );
+      let lastDelay = setTimeoutSpy.mock.calls.at(-1)?.[1] as number;
+      expect(lastDelay).toBeGreaterThanOrEqual(1500);
+      expect(lastDelay).toBeLessThanOrEqual(4500);
+      // Deterministic escalation: stored delay advances to 4500
+      expect(internals.reconnectDelay).toBe(4500);
 
       // Clear the timer so we can call again
       internals.reconnectTimer = null;
 
-      // Second call: delay should be 4500ms (3000 * 1.5)
+      // Second call: base delay 4500ms, jittered into [2250, 6750]
       internals.scheduleReconnect();
-      expect(setTimeoutSpy).toHaveBeenLastCalledWith(
-        expect.any(Function),
-        4500,
-      );
+      lastDelay = setTimeoutSpy.mock.calls.at(-1)?.[1] as number;
+      expect(lastDelay).toBeGreaterThanOrEqual(2250);
+      expect(lastDelay).toBeLessThanOrEqual(6750);
+      expect(internals.reconnectDelay).toBe(6750);
 
       internals.reconnectTimer = null;
 
-      // Third call: delay should be 6750ms (4500 * 1.5)
+      // Third call: base delay 6750ms, jittered into [3375, 10125]
       internals.scheduleReconnect();
-      expect(setTimeoutSpy).toHaveBeenLastCalledWith(
-        expect.any(Function),
-        6750,
-      );
+      lastDelay = setTimeoutSpy.mock.calls.at(-1)?.[1] as number;
+      expect(lastDelay).toBeGreaterThanOrEqual(3375);
+      expect(lastDelay).toBeLessThanOrEqual(10125);
+      expect(internals.reconnectDelay).toBe(10125);
 
       // Verify delay is capped at 30s after many calls
       for (let i = 0; i < 20; i++) {
         internals.reconnectTimer = null;
         internals.scheduleReconnect();
       }
-      expect(setTimeoutSpy).toHaveBeenLastCalledWith(
-        expect.any(Function),
-        30000,
-      );
+      // Jittered delay clamped to [15000, 30000] (capped by RECONNECT_MAX_MS)
+      lastDelay = setTimeoutSpy.mock.calls.at(-1)?.[1] as number;
+      expect(lastDelay).toBeGreaterThanOrEqual(15000);
+      expect(lastDelay).toBeLessThanOrEqual(30000);
+      expect(internals.reconnectDelay).toBe(30000);
 
       setTimeoutSpy.mockRestore();
       coordinator.disconnect();

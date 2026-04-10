@@ -10,6 +10,7 @@ import type {
 } from "../contracts/generated-types";
 import { classifyConnectionFailure } from "../livekit/connection-error";
 import { createLogger } from "../logging";
+import { addJitter } from "../transport/jitter";
 import { reloadIpcToken } from "../transport/token";
 
 /** Flat map of DCS-BIOS control values (matches UnifiedState["bios"]). */
@@ -721,14 +722,15 @@ export class CoreStateClient {
 
     const delay = this.reconnectDelay;
     this.reconnectDelay = Math.min(this.reconnectDelay * 1.5, RECONNECT_MAX_MS);
+    const jittered = Math.min(addJitter(delay), RECONNECT_MAX_MS);
 
-    log.info({ delayMs: delay }, "Reconnecting");
+    log.info({ delayMs: delay, jitteredMs: jittered }, "Reconnecting");
     this.reconnectTimer = setTimeout(() => {
       this.reconnectTimer = null;
       // Re-read token in case it was written after initial startup
       this.token = reloadIpcToken();
       this.startStream();
-    }, delay);
+    }, jittered);
   }
 
   private clearReconnectTimer(): void {

@@ -595,9 +595,9 @@ describe("XaiRealtimeClient", () => {
         eventHandlers.close(1006, Buffer.from("closed"));
         expect(connectionCb).toHaveBeenCalledWith(false);
 
-        // Advance timer to trigger reconnect
+        // Advance timer to max jittered delay (3000 * 1.5 = 4500) to trigger reconnect
         connectionCb.mockClear();
-        vi.advanceTimersByTime(3000);
+        vi.advanceTimersByTime(4500);
         // Reconnect's connect() creates a new WS — fire its open
         eventHandlers.open();
         // Let the microtask (promise .then) run

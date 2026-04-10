@@ -22,7 +22,7 @@
 
 ## Failure Modes & Observability
 - **CORE_UNAVAILABLE**: Handled by `RioCoordinator` with exponential backoff reconnection.
-- **XAI_DISCONNECTED**: xAI Realtime WebSocket drops are handled with automatic exponential backoff reconnection (3 s base, 1.5× multiplier, 30 s cap), matching the `RioCoordinator` pattern. Pilots receive synthetic transcript feedback during outages.
+- **XAI_DISCONNECTED**: xAI Realtime WebSocket drops are handled with automatic exponential backoff reconnection (3 s base, 1.5× multiplier, ±50% jitter, 30 s cap), matching the `RioCoordinator` pattern. Pilots receive synthetic transcript feedback during outages.
 - **TIMEOUT**: Requests pending for >10s are automatically failed with a `TIMEOUT` reason.
 - **LOW_CONFIDENCE**: Intents below the execution threshold are blocked and surfaced via the overlay.
 - **Contract Mismatch**: Version checks during handshake prevent incompatible IPC communication.
