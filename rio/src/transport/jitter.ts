@@ -1,7 +1,7 @@
 /**
  * Apply symmetric jitter to a delay value.
  * Result range: [0.5 * delay, 1.5 * delay) with default factor.
- * Output is clamped to a minimum of 0 (relevant when factor > 0.5).
+ * Output is clamped to a minimum of 0 (for non-negative delay, only relevant when factor > 1).
  * @param delay  Non-negative delay in milliseconds.
  * @param factor Jitter spread — 0.5 means ±50% of delay (default).
  */
