@@ -2,13 +2,10 @@ import WebSocket from "ws";
 import { createLogger } from "../logging";
 import type { PttChannelContext } from "../transport/audio-ws";
 import { buildChannelSystemPrompt } from "../transport/audio-ws";
-import { addJitter } from "../transport/jitter";
+import { ReconnectBackoff } from "../transport/reconnect-backoff";
 import { classifyConnectionFailure } from "./connection-error";
 
 const log = createLogger("rio:xai-realtime");
-
-const RECONNECT_BASE_MS = 3000;
-const RECONNECT_MAX_MS = 30000;
 
 export interface XaiRealtimeConfig {
   apiKey: string;
@@ -201,9 +198,7 @@ export class XaiRealtimeClient {
   private responseTextCallback: ResponseTextCallback | null = null;
   private responseDoneCallback: (() => void) | null = null;
 
-  private shouldReconnect = false;
-  private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
-  private reconnectDelay = RECONNECT_BASE_MS;
+  private readonly backoff = new ReconnectBackoff({ logger: log });
   private connectionCallback: ((connected: boolean) => void) | null = null;
   private lastErrorFatal = false;
 
@@ -230,13 +225,14 @@ export class XaiRealtimeClient {
   async connect(): Promise<void> {
     const url = "wss://api.x.ai/v1/realtime";
 
-    this.clearReconnectTimer();
-    // Reset fatal-latch state on every entry so manual reconnect after a fatal
-    // works cleanly. Do NOT reset reconnectDelay here: scheduleReconnect() calls
-    // this.connect() for each retry, so resetting would collapse exponential
-    // backoff to a constant-delay loop. reconnectDelay is reset in exactly three
-    // places: (a) scheduleReconnect()'s success callback (stable reconnect),
-    // (b) disconnect() (explicit abort), (c) markFatal() (fatal-clear path).
+    // Use backoff.resume() (not stop) so a caller-driven connect() mid-cycle
+    // does NOT collapse the escalation ladder: stop() would reset delay to
+    // base, which the regression invariant at xai-realtime.test.ts asserts
+    // must not happen. resume() cancels any pending reconnect timer without
+    // touching the stored delay. Reset of the delay only happens in (a)
+    // scheduleReconnectRetry's success path via backoff.markStable(), (b)
+    // disconnect() via backoff.stop(), (c) markFatal() via backoff.stop().
+    this.backoff.resume();
     this.lastErrorFatal = false;
     this.lastError = null;
 
@@ -246,7 +242,6 @@ export class XaiRealtimeClient {
       this.ws = null;
     }
 
-    this.shouldReconnect = true;
     this.state = "connecting";
 
     return new Promise((resolve, reject) => {
@@ -291,7 +286,7 @@ export class XaiRealtimeClient {
           this.connectionCallback(false);
         }
         reject(new Error(reason));
-        if (!fatal) this.scheduleReconnect();
+        if (!fatal) this.scheduleReconnectRetry();
       });
 
       this.ws.on("open", () => {
@@ -354,8 +349,9 @@ export class XaiRealtimeClient {
         if (this.responseDoneCallback) {
           this.responseDoneCallback();
         }
-        // Classify BEFORE firing connectionCallback and BEFORE scheduleReconnect so markFatal
-        // can set shouldReconnect=false and the guard in scheduleReconnect prevents the retry.
+        // Classify BEFORE firing connectionCallback and BEFORE scheduling a retry
+        // so markFatal can stop the backoff and the active guard in
+        // backoff.schedule prevents the retry.
         const { fatal, reason: reasonText } = classifyConnectionFailure({
           closeCode: code,
         });
@@ -366,7 +362,7 @@ export class XaiRealtimeClient {
         } else if (this.connectionCallback) {
           this.connectionCallback(false);
         }
-        this.scheduleReconnect();
+        this.scheduleReconnectRetry();
       });
 
       this.ws.on("message", (data) => {
@@ -381,9 +377,7 @@ export class XaiRealtimeClient {
     // the error log, or re-mutate state. The first fatal wins.
     if (this.lastErrorFatal) return;
 
-    this.shouldReconnect = false;
-    this.clearReconnectTimer();
-    this.reconnectDelay = RECONNECT_BASE_MS;
+    this.backoff.stop();
     this.state = "error";
     this.lastError = reason;
     this.lastErrorFatal = true;
@@ -392,9 +386,7 @@ export class XaiRealtimeClient {
   }
 
   async disconnect(): Promise<void> {
-    this.shouldReconnect = false;
-    this.clearReconnectTimer();
-    this.reconnectDelay = RECONNECT_BASE_MS;
+    this.backoff.stop();
     this.clearResponseTimer();
     this.isResponding = false;
     this.pendingCommit = false;
@@ -415,35 +407,29 @@ export class XaiRealtimeClient {
     this.connectionCallback = cb;
   }
 
-  private scheduleReconnect(): void {
-    if (!this.shouldReconnect) return;
-    if (this.reconnectTimer) return;
-
-    const delay = this.reconnectDelay;
-    this.reconnectDelay = Math.min(this.reconnectDelay * 1.5, RECONNECT_MAX_MS);
-    const jittered = Math.min(addJitter(delay), RECONNECT_MAX_MS);
-
-    log.info({ delayMs: delay, jitteredMs: jittered }, "Scheduling reconnect");
-    this.reconnectTimer = setTimeout(() => {
-      this.reconnectTimer = null;
-      // On failure, ws emits error (→ reject) then close (→ scheduleReconnect).
-      // Both paths try to reschedule; the timer guard above deduplicates.
+  /**
+   * Single source of truth for scheduling a reconnect retry. Called from the
+   * close handler and the unexpected-response transient path. Delegates to
+   * ReconnectBackoff for timer arming, dedup, escalation, and jitter; owns
+   * only the site-specific concerns (connect() invocation, connectionCallback
+   * fire on success, re-scheduling on failure).
+   */
+  private scheduleReconnectRetry(): void {
+    this.backoff.schedule(() => {
+      // On failure, ws emits error (→ reject) and typically close
+      // (→ scheduleReconnectRetry). The catch() below also re-arms so that
+      // a rejection without a following close (e.g., unexpected-response
+      // teardown) still keeps the retry loop alive. The backoff's pending-
+      // timer dedup guard makes the double-arm safe.
       this.connect()
         .then(() => {
-          this.reconnectDelay = RECONNECT_BASE_MS;
+          this.backoff.markStable();
           if (this.connectionCallback) this.connectionCallback(true);
         })
         .catch(() => {
-          this.scheduleReconnect();
+          this.scheduleReconnectRetry();
         });
-    }, jittered);
-  }
-
-  private clearReconnectTimer(): void {
-    if (this.reconnectTimer !== null) {
-      clearTimeout(this.reconnectTimer);
-      this.reconnectTimer = null;
-    }
+    });
   }
 
   private sendSessionConfig(): void {

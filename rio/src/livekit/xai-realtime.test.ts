@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import WebSocket from "ws";
+import type { ReconnectBackoff } from "../transport/reconnect-backoff";
 import { XaiRealtimeClient } from "./xai-realtime";
 
 vi.mock("ws", () => {
@@ -26,18 +27,26 @@ type XaiRealtimeInternals = {
   state: "connected" | "connecting" | "idle" | "error";
   isResponding: boolean;
   pendingCommit: boolean;
-  shouldReconnect: boolean;
-  reconnectTimer: ReturnType<typeof setTimeout> | null;
-  reconnectDelay: number;
+  backoff: ReconnectBackoff;
   lastErrorFatal: boolean;
   sendSessionConfig(): void;
   handleMessage(data: string): void;
-  scheduleReconnect(): void;
-  clearReconnectTimer(): void;
+  scheduleReconnectRetry(): void;
 };
 
 function asInternals(client: XaiRealtimeClient): XaiRealtimeInternals {
   return client as unknown as XaiRealtimeInternals;
+}
+
+/**
+ * Test-only helper: reach into ReconnectBackoff's private reconnectTimer
+ * field to replicate the pre-refactor `internals.reconnectTimer !== null`
+ * check, without widening the production class's public surface.
+ */
+function hasPendingReconnectTimer(backoff: ReconnectBackoff): boolean {
+  return (
+    (backoff as unknown as { reconnectTimer: unknown }).reconnectTimer !== null
+  );
 }
 
 type MockEventHandlers = Record<string, (...args: unknown[]) => void>;
@@ -399,65 +408,31 @@ describe("XaiRealtimeClient", () => {
   });
 
   describe("reconnection", () => {
-    it("schedules reconnect with exponential backoff", () => {
-      vi.useFakeTimers();
+    // Escalation, cap, jitter, and dedup assertions live in
+    // reconnect-backoff.test.ts now — this block only asserts site-specific
+    // wiring (delegation to the backoff on trigger) and site-specific
+    // invariants (teardown through stop/resume).
+
+    it("wiring: on close, backoff.schedule is called", async () => {
+      const handlers = installMockSocketFactory();
       try {
-        const { client } = createConnectedClient();
+        const client = new XaiRealtimeClient({
+          apiKey: "test-key",
+          model: "grok-2-realtime",
+          voice: "Sal",
+        });
+        const connectPromise = client.connect();
+        handlers.open?.();
+        await connectPromise;
+
         const internals = asInternals(client);
+        const scheduleSpy = vi.spyOn(internals.backoff, "schedule");
+        handlers.close?.(1006, Buffer.from("abnormal"));
 
-        internals.shouldReconnect = true;
-        internals.scheduleReconnect();
-        expect(internals.reconnectTimer).not.toBeNull();
-        expect(internals.reconnectDelay).toBe(4500); // 3000 * 1.5
-
-        // Timer already exists, calling again should not change delay
-        internals.scheduleReconnect();
-        expect(internals.reconnectDelay).toBe(4500); // unchanged, timer exists
-
-        // Clear timer and schedule again
-        if (internals.reconnectTimer) clearTimeout(internals.reconnectTimer);
-        internals.reconnectTimer = null;
-        internals.scheduleReconnect();
-        expect(internals.reconnectDelay).toBe(6750); // 4500 * 1.5
-
-        // Fast-forward to cap
-        if (internals.reconnectTimer) clearTimeout(internals.reconnectTimer);
-        internals.reconnectTimer = null;
-        internals.reconnectDelay = 25000;
-        internals.scheduleReconnect();
-        expect(internals.reconnectDelay).toBe(30000); // capped at MAX
+        expect(scheduleSpy).toHaveBeenCalled();
+        await client.disconnect();
       } finally {
-        vi.useRealTimers();
-      }
-    });
-
-    it("does not schedule reconnect when shouldReconnect is false", () => {
-      const { client } = createConnectedClient();
-      const internals = asInternals(client);
-
-      // shouldReconnect defaults to false
-      internals.shouldReconnect = false;
-      internals.scheduleReconnect();
-      expect(internals.reconnectTimer).toBeNull();
-    });
-
-    it("does not double-schedule reconnect", () => {
-      vi.useFakeTimers();
-      try {
-        const { client } = createConnectedClient();
-        const internals = asInternals(client);
-
-        internals.shouldReconnect = true;
-        internals.scheduleReconnect();
-        const firstTimer = internals.reconnectTimer;
-        expect(firstTimer).not.toBeNull();
-
-        internals.scheduleReconnect();
-        expect(internals.reconnectTimer).toBe(firstTimer);
-        // Delay only increased once (from 3000 to 4500), not twice
-        expect(internals.reconnectDelay).toBe(4500);
-      } finally {
-        vi.useRealTimers();
+        vi.mocked(WebSocket).mockReset();
       }
     });
 
@@ -467,15 +442,15 @@ describe("XaiRealtimeClient", () => {
         const { client } = createConnectedClient();
         const internals = asInternals(client);
 
-        internals.shouldReconnect = true;
-        internals.scheduleReconnect();
-        expect(internals.reconnectTimer).not.toBeNull();
+        internals.backoff.resume();
+        internals.scheduleReconnectRetry();
+        expect(hasPendingReconnectTimer(internals.backoff)).toBe(true);
 
         await client.disconnect();
 
-        expect(internals.shouldReconnect).toBe(false);
-        expect(internals.reconnectTimer).toBeNull();
-        expect(internals.reconnectDelay).toBe(3000);
+        expect(internals.backoff.active).toBe(false);
+        expect(hasPendingReconnectTimer(internals.backoff)).toBe(false);
+        expect(internals.backoff.currentDelay).toBe(3000);
       } finally {
         vi.useRealTimers();
       }
@@ -511,7 +486,7 @@ describe("XaiRealtimeClient", () => {
       await connectPromise;
 
       const internals = asInternals(client);
-      expect(internals.shouldReconnect).toBe(true);
+      expect(internals.backoff.active).toBe(true);
 
       await client.disconnect();
     });
@@ -591,7 +566,7 @@ describe("XaiRealtimeClient", () => {
         await connectPromise;
         expect(connectionCb).not.toHaveBeenCalled();
 
-        // Simulate close — triggers scheduleReconnect
+        // Simulate close — triggers scheduleReconnectRetry
         eventHandlers.close(1006, Buffer.from("closed"));
         expect(connectionCb).toHaveBeenCalledWith(false);
 
@@ -746,8 +721,8 @@ describe("XaiRealtimeClient", () => {
         await expect(connectPromise).rejects.toThrow(/400/);
 
         const internals = asInternals(client);
-        expect(internals.shouldReconnect).toBe(false);
-        expect(internals.reconnectTimer).toBeNull();
+        expect(internals.backoff.active).toBe(false);
+        expect(hasPendingReconnectTimer(internals.backoff)).toBe(false);
         expect(client.getStatus().fatal).toBe(true);
         expect(client.getStatus().error).toMatch(/400/);
         expect(client.getStatus().state).toBe("error");
@@ -771,8 +746,8 @@ describe("XaiRealtimeClient", () => {
         await expect(connectPromise).rejects.toThrow(/401/);
 
         const internals = asInternals(client);
-        expect(internals.shouldReconnect).toBe(false);
-        expect(internals.reconnectTimer).toBeNull();
+        expect(internals.backoff.active).toBe(false);
+        expect(hasPendingReconnectTimer(internals.backoff)).toBe(false);
         expect(client.getStatus().fatal).toBe(true);
         expect(client.getStatus().error).toMatch(/401/);
         // Regression guard: fatal state must survive the handshake teardown.
@@ -793,7 +768,7 @@ describe("XaiRealtimeClient", () => {
         await expect(connectPromise).rejects.toThrow(/403/);
 
         const internals = asInternals(client);
-        expect(internals.shouldReconnect).toBe(false);
+        expect(internals.backoff.active).toBe(false);
         expect(client.getStatus().fatal).toBe(true);
       } finally {
         vi.mocked(WebSocket).mockReset();
@@ -809,7 +784,7 @@ describe("XaiRealtimeClient", () => {
         await expect(connectPromise).rejects.toThrow(/410/);
 
         const internals = asInternals(client);
-        expect(internals.shouldReconnect).toBe(false);
+        expect(internals.backoff.active).toBe(false);
         expect(client.getStatus().fatal).toBe(true);
       } finally {
         vi.mocked(WebSocket).mockReset();
@@ -829,9 +804,9 @@ describe("XaiRealtimeClient", () => {
         await expect(connectPromise).rejects.toThrow(/404/);
 
         const internals = asInternals(client);
-        expect(internals.shouldReconnect).toBe(true);
+        expect(internals.backoff.active).toBe(true);
         expect(client.getStatus().fatal).toBe(false);
-        expect(internals.reconnectTimer).not.toBeNull();
+        expect(hasPendingReconnectTimer(internals.backoff)).toBe(true);
         // Regression guard: transient handshake failures must fire
         // connectionCallback(false) to match the close handler's behavior,
         // otherwise pilots hear "restored" without a preceding "lost".
@@ -855,9 +830,9 @@ describe("XaiRealtimeClient", () => {
         await expect(connectPromise).rejects.toThrow(/429/);
 
         const internals = asInternals(client);
-        expect(internals.shouldReconnect).toBe(true);
+        expect(internals.backoff.active).toBe(true);
         expect(client.getStatus().fatal).toBe(false);
-        expect(internals.reconnectTimer).not.toBeNull();
+        expect(hasPendingReconnectTimer(internals.backoff)).toBe(true);
 
         await client.disconnect();
       } finally {
@@ -881,7 +856,7 @@ describe("XaiRealtimeClient", () => {
         handlers.close?.(1002, Buffer.from("protocol error"));
 
         const internals = asInternals(client);
-        expect(internals.shouldReconnect).toBe(false);
+        expect(internals.backoff.active).toBe(false);
         expect(client.getStatus().fatal).toBe(true);
         expect(connectionCb).toHaveBeenCalledTimes(1);
         expect(connectionCb).toHaveBeenCalledWith(false);
@@ -902,9 +877,9 @@ describe("XaiRealtimeClient", () => {
         handlers.close?.(1008, Buffer.from("policy"));
 
         const internals = asInternals(client);
-        expect(internals.shouldReconnect).toBe(true);
+        expect(internals.backoff.active).toBe(true);
         expect(client.getStatus().fatal).toBe(false);
-        expect(internals.reconnectTimer).not.toBeNull();
+        expect(hasPendingReconnectTimer(internals.backoff)).toBe(true);
 
         await client.disconnect();
       } finally {
@@ -925,9 +900,9 @@ describe("XaiRealtimeClient", () => {
         handlers.close?.(1006, Buffer.from("abnormal"));
 
         const internals = asInternals(client);
-        expect(internals.shouldReconnect).toBe(true);
+        expect(internals.backoff.active).toBe(true);
         expect(client.getStatus().fatal).toBe(false);
-        expect(internals.reconnectTimer).not.toBeNull();
+        expect(hasPendingReconnectTimer(internals.backoff)).toBe(true);
 
         await client.disconnect();
       } finally {
@@ -948,9 +923,9 @@ describe("XaiRealtimeClient", () => {
         handlers.close?.(4001, Buffer.from("app code"));
 
         const internals = asInternals(client);
-        expect(internals.shouldReconnect).toBe(true);
+        expect(internals.backoff.active).toBe(true);
         expect(client.getStatus().fatal).toBe(false);
-        expect(internals.reconnectTimer).not.toBeNull();
+        expect(hasPendingReconnectTimer(internals.backoff)).toBe(true);
 
         await client.disconnect();
       } finally {
@@ -972,7 +947,7 @@ describe("XaiRealtimeClient", () => {
         );
 
         const internals = asInternals(client);
-        expect(internals.shouldReconnect).toBe(false);
+        expect(internals.backoff.active).toBe(false);
         expect(client.getStatus().fatal).toBe(true);
         expect(client.getStatus().error).toMatch(/401/);
       } finally {
@@ -980,7 +955,7 @@ describe("XaiRealtimeClient", () => {
       }
     });
 
-    it("connect() after fatal resets fatal flag, latch, and shouldReconnect", async () => {
+    it("connect() after fatal resets fatal flag, latch, and re-enables backoff", async () => {
       const handlers = installMockSocketFactory();
       try {
         const client = makeClient();
@@ -990,7 +965,7 @@ describe("XaiRealtimeClient", () => {
 
         let internals = asInternals(client);
         expect(client.getStatus().fatal).toBe(true);
-        expect(internals.shouldReconnect).toBe(false);
+        expect(internals.backoff.active).toBe(false);
         expect(internals.lastErrorFatal).toBe(true);
 
         // Manual recovery — call connect() again. Open the new socket so the promise resolves.
@@ -1001,9 +976,9 @@ describe("XaiRealtimeClient", () => {
         internals = asInternals(client);
         expect(client.getStatus().fatal).toBe(false);
         expect(client.getStatus().error).toBeNull();
-        expect(internals.shouldReconnect).toBe(true);
+        expect(internals.backoff.active).toBe(true);
         expect(internals.lastErrorFatal).toBe(false);
-        expect(internals.reconnectDelay).toBe(3000);
+        expect(internals.backoff.currentDelay).toBe(3000);
 
         await client.disconnect();
       } finally {
@@ -1021,14 +996,14 @@ describe("XaiRealtimeClient", () => {
         await connectPromise;
 
         const internals = asInternals(client);
-        internals.shouldReconnect = true;
-        internals.scheduleReconnect();
-        expect(internals.reconnectTimer).not.toBeNull();
+        internals.backoff.resume();
+        internals.scheduleReconnectRetry();
+        expect(hasPendingReconnectTimer(internals.backoff)).toBe(true);
 
         handlers.close?.(1002, Buffer.from("protocol"));
 
-        expect(internals.reconnectTimer).toBeNull();
-        expect(internals.shouldReconnect).toBe(false);
+        expect(hasPendingReconnectTimer(internals.backoff)).toBe(false);
+        expect(internals.backoff.active).toBe(false);
         expect(client.getStatus().fatal).toBe(true);
       } finally {
         vi.mocked(WebSocket).mockReset();
@@ -1090,7 +1065,7 @@ describe("XaiRealtimeClient", () => {
         expect(client.getStatus().fatal).toBe(true);
         expect(client.getStatus().error).toMatch(/1002/);
         expect(internals.lastErrorFatal).toBe(true);
-        expect(internals.shouldReconnect).toBe(false);
+        expect(internals.backoff.active).toBe(false);
 
         await client.disconnect();
 
@@ -1102,36 +1077,52 @@ describe("XaiRealtimeClient", () => {
         expect(client.getStatus().error).toBeNull();
         expect(client.getStatus().state).toBe("idle");
         expect(internals.lastErrorFatal).toBe(false);
-        expect(internals.shouldReconnect).toBe(false);
+        expect(internals.backoff.active).toBe(false);
       } finally {
         vi.mocked(WebSocket).mockReset();
       }
     });
 
-    it("connect() preserves reconnectDelay so exponential backoff survives retry cycles", async () => {
+    it("connect() preserves backoff.currentDelay so exponential backoff survives retry cycles", async () => {
+      vi.useFakeTimers();
+      // Math.random = 0.5 → addJitter(delay, 0.5) === delay, so the scheduled
+      // setTimeout arg equals the stored delay exactly. This lets us advance
+      // the fake timer by the precise pre-escalation delay after each
+      // schedule call.
+      const randSpy = vi.spyOn(Math, "random").mockReturnValue(0.5);
       const handlers = installMockSocketFactory();
       try {
         const client = makeClient();
         const internals = asInternals(client);
 
-        // Simulate a client mid-retry with accumulated backoff from prior
-        // failed attempts. Before this test, the implementation reset
-        // reconnectDelay unconditionally at connect() entry, which collapsed
-        // the scheduleReconnect → timer → connect() → scheduleReconnect loop
-        // into a constant 3-second retry cadence (exponential backoff defeated).
-        internals.reconnectDelay = 6750;
+        // Seed the backoff into a mid-retry state with accumulated delay.
+        // Pump two schedule-then-fire cycles (3000 → 4500 → 6750) instead of
+        // writing `reconnectDelay = 6750` directly — reaching into private
+        // state has no test-only production backdoor, and this exercises the
+        // real escalation path.
+        internals.backoff.resume();
+        internals.backoff.schedule(() => {});
+        vi.advanceTimersByTime(3000); // fire, delay escalated to 4500
+        internals.backoff.schedule(() => {});
+        vi.advanceTimersByTime(4500); // fire, delay escalated to 6750
+        expect(internals.backoff.currentDelay).toBe(6750);
 
         const connectPromise = client.connect();
         handlers.open?.();
         await connectPromise;
 
-        // The delay must survive a manual connect(). Only markFatal(),
-        // disconnect(), and scheduleReconnect()'s success callback may reset it.
-        expect(internals.reconnectDelay).toBe(6750);
+        // Regression invariant: a caller-driven connect() must NOT reset the
+        // stored delay. Only markStable (via scheduleReconnectRetry success),
+        // stop() (via disconnect or markFatal), or a full teardown may reset
+        // it. Collapsing it here would defeat exponential backoff entirely
+        // when scheduleReconnectRetry's inner connect() rejects and loops.
+        expect(internals.backoff.currentDelay).toBe(6750);
 
         await client.disconnect();
       } finally {
         vi.mocked(WebSocket).mockReset();
+        randSpy.mockRestore();
+        vi.useRealTimers();
       }
     });
 

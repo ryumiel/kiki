@@ -210,7 +210,7 @@ describe("XaiRealtimeClient response lifecycle", () => {
     expect(client.getIsResponding()).toBe(false);
     expect(internals.pendingCommit).toBe(false);
 
-    // Prevent reconnect timer leak from scheduleReconnect() in close handler
+    // Prevent reconnect timer leak from scheduleReconnectRetry() in close handler
     await client.disconnect();
   });
 
