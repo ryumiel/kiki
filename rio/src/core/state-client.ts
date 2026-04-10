@@ -10,6 +10,7 @@ import type {
 } from "../contracts/generated-types";
 import { classifyConnectionFailure } from "../livekit/connection-error";
 import { createLogger } from "../logging";
+import { addJitter } from "../transport/jitter";
 import { reloadIpcToken } from "../transport/token";
 
 /** Flat map of DCS-BIOS control values (matches UnifiedState["bios"]). */
@@ -53,8 +54,6 @@ export type StateChangeCallback = (state: Readonly<UnifiedState>) => void;
 export type FrameCallback = (frame: StreamFrame) => void;
 export type EventCallback = (event: EventFrame) => void;
 export type ConnectionCallback = (connected: boolean) => void;
-
-import { addJitter } from "../transport/jitter";
 
 const log = createLogger("rio:state-client");
 
