@@ -470,6 +470,24 @@ export class CoreStateClient {
         this.setConnected(false);
         this.scheduleReconnect();
       });
+
+      res.on("close", () => {
+        if (req !== this.request) return;
+        if (this.lastErrorFatal) return;
+        // 'close' normally fires after 'end' or 'error' — those handlers already
+        // ran setConnected(false), so this short-circuits. The guard only falls
+        // through in the half-close case where neither 'end' nor 'error' preceded
+        // 'close' and connected is still true (e.g., server-side hard reset that
+        // the HTTP parser does not surface). The scheduleReconnect timer guard
+        // would also catch the double-fire, but this avoids a misleading
+        // "half-close detected" warn log on the normal close-after-end path.
+        if (!this.connected) return;
+        log.warn(
+          "SSE response closed without end or error (half-close detected)",
+        );
+        this.setConnected(false);
+        this.scheduleReconnect();
+      });
     });
 
     this.request = req;
