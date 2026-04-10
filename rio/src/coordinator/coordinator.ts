@@ -366,6 +366,10 @@ export class RioCoordinator {
     );
     const jittered = Math.min(addJitter(delay), RECONNECT_MAX_MS);
 
+    log.info(
+      { delayMs: delay, jitteredMs: jittered },
+      "Scheduling audio socket reconnect",
+    );
     this.audioReconnectTimer = setTimeout(() => {
       this.audioReconnectTimer = null;
       log.info("Attempting audio socket reconnect...");

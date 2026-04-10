@@ -1,6 +1,9 @@
 /**
  * Apply symmetric jitter to a delay value.
  * Result range: [0.5 * delay, 1.5 * delay) with default factor.
+ * Output is clamped to a minimum of 0 (relevant when factor > 0.5).
+ * @param delay  Non-negative delay in milliseconds.
+ * @param factor Jitter spread — 0.5 means ±50% of delay (default).
  */
 export function addJitter(delay: number, factor = 0.5): number {
   const jitter = (Math.random() * 2 - 1) * factor * delay;
