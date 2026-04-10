@@ -1,5 +1,6 @@
 import http from "node:http";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { ReconnectBackoff } from "../transport/reconnect-backoff";
 
 const mockLogger = vi.hoisted(() => ({
   info: vi.fn(),
@@ -51,8 +52,19 @@ type TestableCoreStateClient = {
   handleFrame: (frame: StreamFrame) => void;
   processRawEvent: (eventText: string) => void;
   setConnected: (connected: boolean) => void;
-  shouldReconnect: boolean;
+  backoff: ReconnectBackoff;
 };
+
+/**
+ * Test-only helper: reach into ReconnectBackoff's private reconnectTimer
+ * field to replicate the pre-refactor `internals.reconnectTimer !== null`
+ * check, without widening the production class's public surface.
+ */
+function hasPendingReconnectTimer(backoff: ReconnectBackoff): boolean {
+  return (
+    (backoff as unknown as { reconnectTimer: unknown }).reconnectTimer !== null
+  );
+}
 
 describe("parseSseEvent", () => {
   it("parses id, event, and data fields", () => {
@@ -519,7 +531,7 @@ describe("CoreStateClient", () => {
     it("sets shouldReconnect to false and reports disconnected", () => {
       client.disconnect();
       expect(client.isConnected()).toBe(false);
-      expect(asTestClient().shouldReconnect).toBe(false);
+      expect(asTestClient().backoff.active).toBe(false);
     });
   });
 });
@@ -621,9 +633,7 @@ describe("CoreStateClient fatal error classification", () => {
   }
 
   type FatalTestableClient = {
-    shouldReconnect: boolean;
-    reconnectTimer: ReturnType<typeof setTimeout> | null;
-    reconnectDelay: number;
+    backoff: ReconnectBackoff;
     lastErrorFatal: boolean;
     lastError: string | null;
     connected: boolean;
@@ -669,8 +679,8 @@ describe("CoreStateClient fatal error classification", () => {
       expect(status.fatal).toBe(true);
       expect(status.error).toMatch(/401/);
       expect(status.connected).toBe(false);
-      expect(internals.shouldReconnect).toBe(false);
-      expect(internals.reconnectTimer).toBeNull();
+      expect(internals.backoff.active).toBe(false);
+      expect(hasPendingReconnectTimer(internals.backoff)).toBe(false);
       expect(h.connectionCb).toHaveBeenCalledTimes(1);
       expect(h.connectionCb).toHaveBeenCalledWith(false);
 
@@ -687,7 +697,7 @@ describe("CoreStateClient fatal error classification", () => {
       await flushAsync();
 
       expect(h.client.getStatus().fatal).toBe(true);
-      expect(asFatalClient(h.client).shouldReconnect).toBe(false);
+      expect(asFatalClient(h.client).backoff.active).toBe(false);
       expect(h.connectionCb).toHaveBeenCalledTimes(1);
     });
 
@@ -706,7 +716,7 @@ describe("CoreStateClient fatal error classification", () => {
 
       const internals = asFatalClient(h.client);
       expect(h.connectionCb).toHaveBeenCalledTimes(1);
-      expect(internals.reconnectTimer).toBeNull();
+      expect(hasPendingReconnectTimer(internals.backoff)).toBe(false);
       expect(h.client.getStatus().fatal).toBe(true);
     });
   });
@@ -723,8 +733,8 @@ describe("CoreStateClient fatal error classification", () => {
 
       const internals = asFatalClient(h.client);
       expect(h.client.getStatus().fatal).toBe(false);
-      expect(internals.shouldReconnect).toBe(true);
-      expect(internals.reconnectTimer).not.toBeNull();
+      expect(internals.backoff.active).toBe(true);
+      expect(hasPendingReconnectTimer(internals.backoff)).toBe(true);
       expect(internals.token).toBe("new-token");
       expect(mockLogger.warn).toHaveBeenCalled();
     });
@@ -740,8 +750,8 @@ describe("CoreStateClient fatal error classification", () => {
 
       const internals = asFatalClient(h.client);
       expect(h.client.getStatus().fatal).toBe(false);
-      expect(internals.shouldReconnect).toBe(true);
-      expect(internals.reconnectTimer).not.toBeNull();
+      expect(internals.backoff.active).toBe(true);
+      expect(hasPendingReconnectTimer(internals.backoff)).toBe(true);
     });
   });
 
@@ -754,7 +764,7 @@ describe("CoreStateClient fatal error classification", () => {
       await flushAsync();
 
       expect(h.client.getStatus().fatal).toBe(false);
-      expect(asFatalClient(h.client).reconnectTimer).not.toBeNull();
+      expect(hasPendingReconnectTimer(asFatalClient(h.client).backoff)).toBe(true);
     });
 
     it("429 schedules reconnect, no fatal", async () => {
@@ -765,7 +775,7 @@ describe("CoreStateClient fatal error classification", () => {
       await flushAsync();
 
       expect(h.client.getStatus().fatal).toBe(false);
-      expect(asFatalClient(h.client).reconnectTimer).not.toBeNull();
+      expect(hasPendingReconnectTimer(asFatalClient(h.client).backoff)).toBe(true);
     });
   });
 
@@ -784,7 +794,7 @@ describe("CoreStateClient fatal error classification", () => {
       // Stream ends gracefully.
       firstRes.handlers.end?.();
       expect(h.client.getStatus().connected).toBe(false);
-      expect(asFatalClient(h.client).reconnectTimer).not.toBeNull();
+      expect(hasPendingReconnectTimer(asFatalClient(h.client).backoff)).toBe(true);
 
       // Advance fake timers to trigger the scheduleReconnect callback,
       // which re-calls startStream() → http.get (second invocation).
@@ -797,8 +807,8 @@ describe("CoreStateClient fatal error classification", () => {
       await flushAsync();
 
       expect(h.client.getStatus().fatal).toBe(true);
-      expect(asFatalClient(h.client).shouldReconnect).toBe(false);
-      expect(asFatalClient(h.client).reconnectTimer).toBeNull();
+      expect(asFatalClient(h.client).backoff.active).toBe(false);
+      expect(hasPendingReconnectTimer(asFatalClient(h.client).backoff)).toBe(false);
       // Expected callback sequence: (true) open, (false) end, (false) fatal.
       expect(h.connectionCb.mock.calls.length).toBe(3);
       expect(h.connectionCb.mock.calls.at(-1)?.[0]).toBe(false);
@@ -819,7 +829,7 @@ describe("CoreStateClient fatal error classification", () => {
       h.client.connect();
       expect(h.client.getStatus().fatal).toBe(false);
       expect(mockedGet.mock.calls.length).toBe(2);
-      expect(asFatalClient(h.client).shouldReconnect).toBe(true);
+      expect(asFatalClient(h.client).backoff.active).toBe(true);
     });
   });
 
@@ -845,16 +855,16 @@ describe("CoreStateClient fatal error classification", () => {
       const res = h.fireResponse(200);
       await flushAsync();
 
-      const delayBefore = asFatalClient(h.client).reconnectDelay;
-      // Fire both end AND error on the same response: today's code calls
-      // scheduleReconnect from both handlers. The reconnectTimer guard must
-      // cause the second call to no-op.
+      const delayBefore = asFatalClient(h.client).backoff.currentDelay;
+      // Fire both end AND error on the same response: the site calls
+      // scheduleStreamRetry from both handlers, and the backoff's
+      // pending-timer dedup must cause the second call to no-op.
       res.handlers.end?.();
       res.handlers.error?.(new Error("network"));
 
-      const delayAfter = asFatalClient(h.client).reconnectDelay;
+      const delayAfter = asFatalClient(h.client).backoff.currentDelay;
       expect(delayAfter).toBe(Math.min(delayBefore * 1.5, 30_000));
-      expect(asFatalClient(h.client).reconnectTimer).not.toBeNull();
+      expect(hasPendingReconnectTimer(asFatalClient(h.client).backoff)).toBe(true);
     });
   });
 
@@ -867,7 +877,7 @@ describe("CoreStateClient fatal error classification", () => {
       h.client.connect();
       h.fireResponse(500);
       await flushAsync();
-      expect(asFatalClient(h.client).reconnectTimer).not.toBeNull();
+      expect(hasPendingReconnectTimer(asFatalClient(h.client).backoff)).toBe(true);
       const mockedGet = vi.mocked(http.get);
       expect(mockedGet.mock.calls.length).toBe(1);
 
@@ -1082,7 +1092,7 @@ describe("CoreStateClient fatal error classification", () => {
       res.handlers.close?.();
 
       expect(h.client.isConnected()).toBe(false);
-      expect(asFatalClient(h.client).reconnectTimer).not.toBeNull();
+      expect(hasPendingReconnectTimer(asFatalClient(h.client).backoff)).toBe(true);
       expect(h.connectionCb.mock.calls.at(-1)?.[0]).toBe(false);
       expect(mockLogger.warn).toHaveBeenCalledWith(
         expect.stringContaining("half-close"),
@@ -1097,14 +1107,18 @@ describe("CoreStateClient fatal error classification", () => {
       await flushAsync();
 
       res.handlers.end?.();
-      const delayBefore = asFatalClient(h.client).reconnectDelay;
-      const timerBefore = asFatalClient(h.client).reconnectTimer;
+      const delayBefore = asFatalClient(h.client).backoff.currentDelay;
+      const hadTimerBefore = hasPendingReconnectTimer(
+        asFatalClient(h.client).backoff,
+      );
       mockLogger.warn.mockClear();
 
       res.handlers.close?.();
 
-      expect(asFatalClient(h.client).reconnectDelay).toBe(delayBefore);
-      expect(asFatalClient(h.client).reconnectTimer).toBe(timerBefore);
+      expect(asFatalClient(h.client).backoff.currentDelay).toBe(delayBefore);
+      expect(hasPendingReconnectTimer(asFatalClient(h.client).backoff)).toBe(
+        hadTimerBefore,
+      );
       expect(mockLogger.warn).not.toHaveBeenCalledWith(
         expect.stringContaining("half-close"),
       );
@@ -1122,8 +1136,8 @@ describe("CoreStateClient fatal error classification", () => {
       res.handlers.close?.();
 
       expect(h.client.getStatus().fatal).toBe(true);
-      expect(asFatalClient(h.client).reconnectTimer).toBeNull();
-      expect(asFatalClient(h.client).shouldReconnect).toBe(false);
+      expect(hasPendingReconnectTimer(asFatalClient(h.client).backoff)).toBe(false);
+      expect(asFatalClient(h.client).backoff.active).toBe(false);
       expect(h.connectionCb.mock.calls.length).toBe(cbCallsBefore);
     });
 

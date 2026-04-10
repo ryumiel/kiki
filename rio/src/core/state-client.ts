@@ -10,7 +10,7 @@ import type {
 } from "../contracts/generated-types";
 import { classifyConnectionFailure } from "../livekit/connection-error";
 import { createLogger } from "../logging";
-import { addJitter } from "../transport/jitter";
+import { ReconnectBackoff } from "../transport/reconnect-backoff";
 import { reloadIpcToken } from "../transport/token";
 
 /** Flat map of DCS-BIOS control values (matches UnifiedState["bios"]). */
@@ -58,8 +58,6 @@ export type ConnectionCallback = (connected: boolean) => void;
 const log = createLogger("rio:state-client");
 
 const MAX_BUFFERED_EVENTS = 50;
-const RECONNECT_BASE_MS = 3000;
-const RECONNECT_MAX_MS = 30000;
 
 interface ParsedSseEvent {
   id?: string;
@@ -215,9 +213,7 @@ export class CoreStateClient {
   private lastSeq: number | null = null;
   private request: http.ClientRequest | null = null;
   private connected = false;
-  private shouldReconnect = true;
-  private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
-  private reconnectDelay = RECONNECT_BASE_MS;
+  private readonly backoff = new ReconnectBackoff({ logger: log });
   private lastError: string | null = null;
   private lastErrorFatal = false;
 
@@ -312,32 +308,30 @@ export class CoreStateClient {
   }
 
   connect(): void {
-    // Tear down any pending reconnect timer or in-flight request from a
-    // prior lifecycle before starting a new stream. Without this, a caller
-    // invoking connect() while a scheduleReconnect() setTimeout is pending
-    // would leak a concurrent startStream() fire when the timer eventually
-    // runs, producing two SSE streams and duplicated callbacks. Mirrors the
-    // xai-realtime.ts:232-246 teardown sequence.
-    this.clearReconnectTimer();
+    // Tear down any in-flight request from a prior lifecycle before starting
+    // a new stream. Without this, a racing abortRequest could leak a
+    // concurrent startStream() response when the prior request eventually
+    // completes, producing two SSE streams and duplicated callbacks. Mirrors
+    // the xai-realtime.ts teardown sequence.
+    //
+    // backoff.resume() cancels any pending reconnect timer as part of its
+    // contract; it does NOT reset the stored delay, preserving exponential
+    // backoff across a caller-driven reconnect mid-cycle. The stored delay
+    // is only reset via (a) backoff.markStable() on the HTTP 200 success
+    // path, (b) backoff.stop() in disconnect(), or (c) backoff.stop() in
+    // markFatal().
+    this.backoff.resume();
     this.abortRequest();
 
-    // Reset fatal-latch state on every entry so manual reconnect after a fatal
-    // works cleanly. Do NOT reset reconnectDelay here: scheduleReconnect()'s
-    // setTimeout calls startStream() directly for each retry; resetting would
-    // collapse exponential backoff to a constant-delay loop. reconnectDelay is
-    // reset in exactly three places: (a) startStream()'s 200-success path
-    // (stable reconnect), (b) disconnect() (explicit abort), (c) markFatal()
-    // (fatal-clear path).
-    this.shouldReconnect = true;
+    // Reset fatal-latch state on every entry so manual reconnect after a
+    // fatal works cleanly.
     this.lastErrorFatal = false;
     this.lastError = null;
     this.startStream();
   }
 
   disconnect(): void {
-    this.shouldReconnect = false;
-    this.clearReconnectTimer();
-    this.reconnectDelay = RECONNECT_BASE_MS;
+    this.backoff.stop();
     this.abortRequest();
     this.setConnected(false);
     this.lastError = null;
@@ -345,10 +339,11 @@ export class CoreStateClient {
   }
 
   private startStream(): void {
-    // Defense-in-depth: scheduleReconnect()'s setTimeout calls this directly
-    // (not via connect()), so a stray retry after fatal must not re-enter the
-    // http stack. markFatal() clears the timer, so in practice this guard
-    // should never fire — but a future code path change could regress it.
+    // Defense-in-depth: scheduleStreamRetry()'s backoff callback calls this
+    // directly (not via connect()), so a stray retry after fatal must not
+    // re-enter the http stack. markFatal() calls backoff.stop() which
+    // cancels the pending timer, so in practice this guard should never
+    // fire — but a future code path change could regress it.
     if (this.lastErrorFatal) return;
 
     const streamUrl = new URL("/v1/stream", this.baseUrl);
@@ -440,12 +435,12 @@ export class CoreStateClient {
         // setConnected() makes this a no-op on the first-attempt-fail path.
         this.setConnected(false);
         res.destroy();
-        this.scheduleReconnect();
+        this.scheduleStreamRetry();
         return;
       }
 
       this.setConnected(true);
-      this.reconnectDelay = RECONNECT_BASE_MS;
+      this.backoff.markStable();
 
       let buffer = "";
       res.setEncoding("utf-8");
@@ -461,7 +456,7 @@ export class CoreStateClient {
         if (this.lastErrorFatal) return;
         log.info("SSE stream ended");
         this.setConnected(false);
-        this.scheduleReconnect();
+        this.scheduleStreamRetry();
       });
 
       res.on("error", (err) => {
@@ -469,7 +464,7 @@ export class CoreStateClient {
         if (this.lastErrorFatal) return;
         log.error({ err }, "SSE stream error");
         this.setConnected(false);
-        this.scheduleReconnect();
+        this.scheduleStreamRetry();
       });
 
       res.on("close", () => {
@@ -479,7 +474,7 @@ export class CoreStateClient {
         // ran setConnected(false), so this short-circuits. The guard only falls
         // through in the half-close case where neither 'end' nor 'error' preceded
         // 'close' and connected is still true (e.g., server-side hard reset that
-        // the HTTP parser does not surface). The scheduleReconnect timer guard
+        // the HTTP parser does not surface). The backoff pending-timer dedup
         // would also catch the double-fire, but this avoids a misleading
         // "half-close detected" warn log on the normal close-after-end path.
         if (!this.connected) return;
@@ -487,7 +482,7 @@ export class CoreStateClient {
           "SSE response closed without end or error (half-close detected)",
         );
         this.setConnected(false);
-        this.scheduleReconnect();
+        this.scheduleStreamRetry();
       });
     });
 
@@ -498,7 +493,7 @@ export class CoreStateClient {
       if (this.lastErrorFatal) return;
       log.error({ err }, "Connection error");
       this.setConnected(false);
-      this.scheduleReconnect();
+      this.scheduleStreamRetry();
     });
   }
 
@@ -509,9 +504,7 @@ export class CoreStateClient {
     // wins.
     if (this.lastErrorFatal) return;
 
-    this.shouldReconnect = false;
-    this.clearReconnectTimer();
-    this.reconnectDelay = RECONNECT_BASE_MS;
+    this.backoff.stop();
     // Direct field mutation rather than setConnected(false): setConnected's
     // dedupe guard (if (this.connected === value) return) would skip firing
     // the callback when connected is already false (e.g., first-attempt-fail
@@ -711,39 +704,29 @@ export class CoreStateClient {
     });
   }
 
-  private scheduleReconnect(): void {
-    if (!this.shouldReconnect) return;
-    // Guard against back-to-back fire: if two handlers (e.g. res.on('end')
-    // and res.on('error')) fire on the same failure, the first arms the
-    // timer and the second must be a no-op — otherwise the `reconnectDelay *=
-    // 1.5` below would step twice, doubling the backoff accidentally.
-    // Mirrors xai-realtime.ts:419.
-    if (this.reconnectTimer) return;
-
-    const delay = this.reconnectDelay;
-    this.reconnectDelay = Math.min(this.reconnectDelay * 1.5, RECONNECT_MAX_MS);
-    const jittered = Math.min(addJitter(delay), RECONNECT_MAX_MS);
-
-    log.info({ delayMs: delay, jitteredMs: jittered }, "Reconnecting");
-    this.reconnectTimer = setTimeout(() => {
-      this.reconnectTimer = null;
-      // Re-read token in case it was written after initial startup
+  /**
+   * Single source of truth for arming a stream-retry after a transient
+   * failure. Called from all five transient paths in startStream()
+   * (non-200, end, error, close half-close, req error). Delegates timer
+   * lifecycle, dedup, escalation, and jitter to ReconnectBackoff; owns
+   * only the site-specific concern of reloading the IPC token and
+   * invoking startStream() on fire.
+   */
+  private scheduleStreamRetry(): void {
+    this.backoff.schedule(() => {
+      // Re-read token in case it was written after initial startup.
+      // reloadIpcToken() can throw on a transient file-read failure; the
+      // backoff's try/catch around fn absorbs the throw and reschedules
+      // with the already-escalated delay.
       this.token = reloadIpcToken();
       this.startStream();
-    }, jittered);
-  }
-
-  private clearReconnectTimer(): void {
-    if (this.reconnectTimer !== null) {
-      clearTimeout(this.reconnectTimer);
-      this.reconnectTimer = null;
-    }
+    });
   }
 
   private abortRequest(): void {
     if (this.request) {
       // Detach all listeners BEFORE destroy so any deferred 'error'/'close'
-      // emitted by the destroyed ClientRequest cannot re-enter scheduleReconnect
+      // emitted by the destroyed ClientRequest cannot re-enter scheduleStreamRetry
       // or setConnected via the stale error handler. Add a no-op 'error'
       // listener before destroy to absorb the abort-induced async 'error'
       // that node:http emits on next tick — without this, an unhandled
