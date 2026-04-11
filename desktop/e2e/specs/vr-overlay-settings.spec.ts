@@ -82,19 +82,21 @@ test.describe("Kiki Launcher - VR Overlay Settings", () => {
   });
 
   test("should auto-save and persist changes", async ({ tauriPage }) => {
-    // Phase 1B: Save button removed — VrOverlaySettings now uses auto-save with debounce
+    // Phase 1B: Save button removed — VrOverlaySettings now uses auto-save with debounce.
+    // We wait on the "Settings saved" toast as positive confirmation that the
+    // save cycle actually completed. Checking `Saving...` visibility alone is
+    // a weak assertion: if the save is dropped (see #107), the spinner never
+    // appears and the not-visible check passes trivially, masking the bug.
     const themeSelect = tauriPage
       .locator("select")
       .filter({ has: tauriPage.locator('option[value="dark"]') });
+    const savedToast = tauriPage
+      .locator(".toast-message", { hasText: "Settings saved" })
+      .first();
 
     await themeSelect.selectOption("cockpit");
-
-    // Wait for auto-save to complete: allow debounce (500ms) to fire, then wait
-    // until 'Saving...' is no longer visible (save cycle finished).
-    await tauriPage.waitForTimeout(600);
-    await expect(
-      tauriPage.locator("span", { hasText: "Saving..." }),
-    ).not.toBeVisible({ timeout: 3000 });
+    // Debounce is 500ms; give the toast up to 5s to appear under runner load.
+    await expect(savedToast).toBeVisible({ timeout: 5000 });
 
     // Reload: General -> VR Overlay
     const generalTab = tauriPage.getByRole("button", { name: "General" });
@@ -106,14 +108,14 @@ test.describe("Kiki Launcher - VR Overlay Settings", () => {
     const themeSelectAfter = tauriPage
       .locator("select")
       .filter({ has: tauriPage.locator('option[value="dark"]') });
-    await expect(themeSelectAfter).toHaveValue("cockpit");
+    await expect(themeSelectAfter).toHaveValue("cockpit", { timeout: 5000 });
 
-    // Cleanup
+    // Cleanup: restore default. Wait for the first toast to dismiss (3s
+    // duration) before the cleanup save so we can positively observe a
+    // second toast from the new save.
+    await expect(savedToast).not.toBeVisible({ timeout: 5000 });
     await themeSelectAfter.selectOption("dark");
-    await tauriPage.waitForTimeout(600);
-    await expect(
-      tauriPage.locator("span", { hasText: "Saving..." }),
-    ).not.toBeVisible({ timeout: 3000 });
+    await expect(savedToast).toBeVisible({ timeout: 5000 });
   });
 
   test("should display Launch Preview button", async ({ tauriPage }) => {
