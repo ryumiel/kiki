@@ -251,16 +251,27 @@ export class ReconnectBackoff {
 
   /**
    * Re-enable scheduling. Cancels any pending reconnect timer (a
-   * caller-driven `connect()` supersedes a scheduled retry). Unlike
-   * {@link stop}, does NOT touch `currentDelay` — a re-entry mid-cycle must
-   * not collapse the escalation ladder. This asymmetry is load-bearing for
-   * callers' regression tests that assert the delay survives a manual
-   * `connect()`.
+   * caller-driven `connect()` supersedes a scheduled retry) and any pending
+   * stability timer (the prior cycle's stability tracking is invalidated
+   * by the caller-driven reset). Unlike {@link stop}, does NOT touch
+   * `currentDelay` — a re-entry mid-cycle must not collapse the escalation
+   * ladder. This asymmetry is load-bearing for callers' regression tests
+   * that assert the delay survives a manual `connect()`.
    */
   resume(): void {
     if (this.reconnectTimer !== null) {
       clearTimeout(this.reconnectTimer);
       this.reconnectTimer = null;
+    }
+    // Cancel any pending stability timer so the prior cycle's stability
+    // tracking cannot reset the escalation ladder after the caller has
+    // explicitly re-entered the connect flow. Under stabilityMs === 0 this
+    // is a no-op because no stability timer ever arms; under stabilityMs > 0
+    // (once #87 enables it per site) this prevents a late stability-timer
+    // callback from resetting `_currentDelay` during a fresh connect attempt.
+    if (this.stabilityTimer !== null) {
+      clearTimeout(this.stabilityTimer);
+      this.stabilityTimer = null;
     }
     this._active = true;
     // Intentionally does NOT touch _currentDelay.

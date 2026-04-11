@@ -802,7 +802,7 @@ describe("CoreStateClient fatal error classification", () => {
         true,
       );
 
-      // Advance fake timers to trigger the scheduleReconnect callback,
+      // Advance fake timers to trigger the scheduleStreamRetry callback,
       // which re-calls startStream() → http.get (second invocation).
       vi.advanceTimersByTime(10_000);
       const mockedGet = vi.mocked(http.get);
@@ -855,7 +855,7 @@ describe("CoreStateClient fatal error classification", () => {
     });
   });
 
-  describe("scheduleReconnect delay-doubling guard", () => {
+  describe("scheduleStreamRetry delay-doubling guard", () => {
     it("back-to-back transient errors produce a single delay step", async () => {
       vi.useFakeTimers();
       const h = installHttpHarness();
@@ -929,7 +929,7 @@ describe("CoreStateClient fatal error classification", () => {
       // Rapid reconnect — triggers abortRequest on oldReq.
       h.client.connect();
 
-      // removeAllListeners was called to detach the original scheduleReconnect
+      // removeAllListeners was called to detach the original scheduleStreamRetry
       // handler, and abortRequest installed a no-op swallow listener before
       // destroy() to absorb node:http's post-destroy async 'error' emit
       // without crashing on an unhandled error event.

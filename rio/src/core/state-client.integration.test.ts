@@ -67,7 +67,7 @@ describe.skipIf(!fixtureExists)(
 //      objects without errors or handler ordering issues
 //   2. Node's documented event sequence (error → close) is compatible with
 //      our guard ordering end-to-end
-//   3. The scheduleReconnect timer + fresh startStream() loop works against
+//   3. The scheduleStreamRetry backoff timer + fresh startStream() loop works against
 //      a real HTTP server
 //   4. No handler races or leaked listeners when the server drops mid-stream
 describe("CoreStateClient real-server reconnect", () => {
@@ -155,7 +155,7 @@ describe("CoreStateClient real-server reconnect", () => {
     expect(connectionEvents[0]).toBe(true);
     // A (false) transition proves the client detected the drop via one
     // of the end/error/close handlers (we don't care which — all three
-    // short-circuit into the same scheduleReconnect path).
+    // short-circuit into the same scheduleStreamRetry path).
     expect(connectionEvents).toContain(false);
   }, 15_000);
 });

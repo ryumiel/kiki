@@ -124,9 +124,16 @@ export class RioCoordinator {
           this.audioSocket.close();
           this.audioSocket = null;
         }
-        // backoff.stop() cancels any pending audio reconnect timer and resets
-        // audio delay to base — control's loss invalidates any in-flight
-        // audio retry cycle.
+        // backoff.stop() cancels any pending audio reconnect timer AND resets
+        // the stored audio delay to base. INTENTIONAL BEHAVIORAL NORMALIZATION
+        // #2: pre-refactor this path only called `clearTimeout` on the audio
+        // reconnect timer, leaving `audioReconnectDelay` untouched; an
+        // escalated audio delay survived a control blip. After the refactor
+        // the audio escalation ladder collapses when control is lost, which
+        // matches the semantic "control's loss invalidates any in-flight
+        // audio retry cycle" and aligns with xai-realtime / state-client's
+        // markFatal() behavior. Called out in the PR description alongside
+        // the latchReconnect normalization.
         this.audioBackoff.stop();
         this.audioWsPort = null;
         this.scheduleControlRetry();
@@ -176,6 +183,12 @@ export class RioCoordinator {
           this.controlBackoff.markStable();
         })
         .catch(() => {
+          // Self-retry: if connectToCore rejects without firing a subsequent
+          // close handler (e.g., synchronous teardown in a rare error path),
+          // the retry loop must keep itself alive. The control close handler
+          // also calls scheduleControlRetry, so both paths converge on this
+          // single method. The backoff's pending-timer dedup makes the
+          // double-arm safe on the normal rejection-then-close path.
           this.scheduleControlRetry();
         });
     });
