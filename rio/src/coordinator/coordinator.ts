@@ -277,6 +277,14 @@ export class RioCoordinator {
    *                            startup-race recovery automatic.
    *   - `pre_handshake_message` — FATAL. Indicates a Rio bug; no recovery
    *                               without a code change.
+   *   - `invalid_frame`      — FATAL. Consolidated umbrella reason Core uses
+   *                            whenever the client sent a structurally-invalid
+   *                            frame Core could not process (oversized text,
+   *                            invalid JSON, unknown envelope type pre-auth,
+   *                            schema-invalid envelope pre-auth, or a binary
+   *                            frame on the control port pre-auth). A
+   *                            compatible Rio build produces none of these,
+   *                            so we latch to surface the bug.
    *   - unknown              — TRANSIENT (safe default for forward compat).
    */
   private handleShutdownEnvelope(reason: string): void {
@@ -299,6 +307,13 @@ export class RioCoordinator {
         log.error(
           { reason },
           "Core rejected a pre-handshake message (likely a Rio bug) — reconnect abandoned",
+        );
+        this.latchReconnect(reason);
+        break;
+      case "invalid_frame":
+        log.error(
+          { reason },
+          "Core rejected a structurally-invalid frame (likely a Rio bug) — reconnect abandoned",
         );
         this.latchReconnect(reason);
         break;
