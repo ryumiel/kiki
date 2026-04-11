@@ -1109,6 +1109,7 @@ describe("CoreStateClient fatal error classification", () => {
       );
       expect(h.connectionCb.mock.calls.at(-1)?.[0]).toBe(false);
       expect(mockLogger.warn).toHaveBeenCalledWith(
+        expect.objectContaining({ connectedDurationMs: expect.any(Number) }),
         expect.stringContaining("half-close"),
       );
     });
@@ -1191,6 +1192,124 @@ describe("CoreStateClient fatal error classification", () => {
       expect(mockLogger.warn).not.toHaveBeenCalledWith(
         expect.stringContaining("half-close"),
       );
+    });
+  });
+
+  describe("reconnect stability gate (#87)", () => {
+    afterEach(() => {
+      // rio/vitest.config.ts does not set `restoreMocks: true`, so the
+      // `vi.spyOn(Math, "random")` calls inside these tests would otherwise
+      // leak into later describe blocks and change jitter behavior. Scope
+      // the cleanup to this block so we do not stomp on mocks established
+      // by outer `beforeEach` / `afterEach` hooks.
+      vi.restoreAllMocks();
+    });
+
+    it("HTTP 200 arms a stability timer; currentDelay does NOT reset until 10s have elapsed", async () => {
+      vi.useFakeTimers();
+      vi.spyOn(Math, "random").mockReturnValue(0.5);
+      const h = installHttpHarness();
+
+      // Seed an escalated delay via two real schedule-and-fire pumps.
+      // 3000 → 4500 → 6750.
+      asFatalClient(h.client).backoff.resume();
+      asFatalClient(h.client).backoff.schedule(() => {});
+      vi.advanceTimersByTime(3000);
+      asFatalClient(h.client).backoff.schedule(() => {});
+      vi.advanceTimersByTime(4500);
+      expect(asFatalClient(h.client).backoff.currentDelay).toBe(6750);
+
+      // Connect and deliver a 200 — markStable() arms the stability timer
+      // but does NOT reset currentDelay synchronously under stabilityMs > 0.
+      h.client.connect();
+      h.fireResponse(200);
+      await flushAsync();
+
+      expect(asFatalClient(h.client).backoff.currentDelay).toBe(6750);
+
+      vi.advanceTimersByTime(9_999);
+      expect(asFatalClient(h.client).backoff.currentDelay).toBe(6750);
+
+      vi.advanceTimersByTime(1);
+      expect(asFatalClient(h.client).backoff.currentDelay).toBe(3000);
+
+      h.client.disconnect();
+    });
+
+    it("mid-window SSE drop cancels the stability timer and preserves the escalated delay", async () => {
+      vi.useFakeTimers();
+      vi.spyOn(Math, "random").mockReturnValue(0.5);
+      const h = installHttpHarness();
+
+      asFatalClient(h.client).backoff.resume();
+      asFatalClient(h.client).backoff.schedule(() => {});
+      vi.advanceTimersByTime(3000);
+      asFatalClient(h.client).backoff.schedule(() => {});
+      vi.advanceTimersByTime(4500);
+      expect(asFatalClient(h.client).backoff.currentDelay).toBe(6750);
+
+      h.client.connect();
+      const res = h.fireResponse(200);
+      await flushAsync();
+      // markStable armed, but delay still escalated.
+      expect(asFatalClient(h.client).backoff.currentDelay).toBe(6750);
+
+      // Halfway through the stability window, drop the SSE stream via
+      // res.on('end'). The site's end handler calls scheduleStreamRetry,
+      // which invokes backoff.schedule(). schedule() cancels the pending
+      // stability timer (invalidateStabilityTimer bumps the generation),
+      // so the reset path cannot fire — the escalated delay must survive.
+      vi.advanceTimersByTime(5_000);
+      res.handlers.end?.();
+
+      // The schedule() call stepped currentDelay further (6750 → 10125).
+      // The key invariant is: NOT collapsed to base (3000).
+      expect(asFatalClient(h.client).backoff.currentDelay).not.toBe(3000);
+
+      // Advance past where the stability timer would have fired: the
+      // cancelled timer must NOT resurrect the reset path.
+      vi.advanceTimersByTime(10_000);
+      expect(asFatalClient(h.client).backoff.currentDelay).not.toBe(3000);
+
+      h.client.disconnect();
+    });
+
+    it("connect() re-entry while a stability timer is pending invalidates the prior cycle's timer", async () => {
+      // Scenario: a prior SSE stream is still inside its stability window
+      // when `connect()` is re-entered. `backoff.resume()` at the top of
+      // connect() must invalidate the pending stability timer so a stale
+      // callback cannot collapse the escalated delay after the new cycle
+      // has escalated it. Covers the "both entry paths" scenario from #87.
+      vi.useFakeTimers();
+      vi.spyOn(Math, "random").mockReturnValue(0.5);
+      const h = installHttpHarness();
+
+      // Seed escalated delay.
+      asFatalClient(h.client).backoff.resume();
+      asFatalClient(h.client).backoff.schedule(() => {});
+      vi.advanceTimersByTime(3000);
+      asFatalClient(h.client).backoff.schedule(() => {});
+      vi.advanceTimersByTime(4500);
+      expect(asFatalClient(h.client).backoff.currentDelay).toBe(6750);
+
+      // First stream: 200 arms the stability timer mid-flight.
+      h.client.connect();
+      h.fireResponse(200);
+      await flushAsync();
+      vi.advanceTimersByTime(2_000); // well under 10s
+
+      // Caller-driven re-entry. resume() must invalidate the pending
+      // stability timer so it cannot fire against the new cycle.
+      h.client.connect();
+
+      // Advance past where the prior stability timer would have fired.
+      // With proper generation invalidation, `_currentDelay` must remain
+      // at the escalated value (resume preserves it on purpose).
+      vi.advanceTimersByTime(15_000);
+
+      expect(asFatalClient(h.client).backoff.currentDelay).toBe(6750);
+
+      h.client.disconnect();
     });
   });
 });

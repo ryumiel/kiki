@@ -213,7 +213,14 @@ export class CoreStateClient {
   private lastSeq: number | null = null;
   private request: http.ClientRequest | null = null;
   private connected = false;
-  private readonly backoff = new ReconnectBackoff({ logger: log });
+  private readonly backoff = new ReconnectBackoff({
+    logger: log,
+    // 10s stability gate (#87): flapping SSE reconnects within the window
+    // preserve their escalated delay. A fresh stream must survive 10s
+    // without a drop before markStable() resets currentDelay to baseMs.
+    // See ReconnectBackoff.markStable for semantics.
+    stabilityMs: 10_000,
+  });
   private lastError: string | null = null;
   private lastErrorFatal = false;
 
@@ -440,6 +447,13 @@ export class CoreStateClient {
       }
 
       this.setConnected(true);
+      // Capture the 200-received timestamp in closure scope so end/error/
+      // close handlers on this response can compute `connectedDurationMs`.
+      // Closure (not instance field) survives the stale-lifecycle guard
+      // `req !== this.request` check without cross-cycle contamination:
+      // each successful 200 creates its own `connectedAt`, scoped to that
+      // request's handlers. See #87 for the observability rationale.
+      const connectedAt = Date.now();
       this.backoff.markStable();
 
       let buffer = "";
@@ -454,7 +468,10 @@ export class CoreStateClient {
       res.on("end", () => {
         if (req !== this.request) return;
         if (this.lastErrorFatal) return;
-        log.info("SSE stream ended");
+        log.info(
+          { connectedDurationMs: Date.now() - connectedAt },
+          "SSE stream ended",
+        );
         this.setConnected(false);
         this.scheduleStreamRetry();
       });
@@ -462,7 +479,10 @@ export class CoreStateClient {
       res.on("error", (err) => {
         if (req !== this.request) return;
         if (this.lastErrorFatal) return;
-        log.error({ err }, "SSE stream error");
+        log.error(
+          { err, connectedDurationMs: Date.now() - connectedAt },
+          "SSE stream error",
+        );
         this.setConnected(false);
         this.scheduleStreamRetry();
       });
@@ -479,6 +499,7 @@ export class CoreStateClient {
         // "half-close detected" warn log on the normal close-after-end path.
         if (!this.connected) return;
         log.warn(
+          { connectedDurationMs: Date.now() - connectedAt },
           "SSE response closed without end or error (half-close detected)",
         );
         this.setConnected(false);
