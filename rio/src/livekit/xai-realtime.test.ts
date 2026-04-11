@@ -1189,4 +1189,146 @@ describe("XaiRealtimeClient", () => {
       }
     });
   });
+
+  describe("reconnect stability gate (#87)", () => {
+    function makeClient(): XaiRealtimeClient {
+      return new XaiRealtimeClient({
+        apiKey: "test-key",
+        model: "grok-2-realtime",
+        voice: "Sal",
+      });
+    }
+
+    /**
+     * Drive the client through one close → scheduled reconnect → open cycle
+     * so `scheduleReconnectRetry`'s success branch runs `markStable()`. Uses
+     * the `installMockSocketFactory` handler map so the same handlers object
+     * is re-bound for the new WebSocket (the factory mutates `handlers` on
+     * every `new WebSocket(...)` call).
+     */
+    async function driveReconnectSuccess(
+      client: XaiRealtimeClient,
+      handlers: MockEventHandlers,
+      preFirstOpenMs: number,
+      reconnectDelayMs: number,
+    ): Promise<void> {
+      // First `connect()` resolves via an initial open. Advance past the
+      // stability window so the initial markStable (from the close→retry
+      // path) isn't a factor here — the test only cares about the post-
+      // reconnect stability gate, not the initial one.
+      const connectPromise = client.connect();
+      handlers.open?.();
+      await connectPromise;
+
+      // Close → close handler arms `scheduleReconnectRetry` via the backoff.
+      // Use `preFirstOpenMs` only to advance past any pre-existing stability
+      // timer before the close (not relevant on fresh connect but makes the
+      // helper composable).
+      if (preFirstOpenMs > 0) {
+        vi.advanceTimersByTime(preFirstOpenMs);
+      }
+      handlers.close?.(1006, Buffer.from("closed"));
+
+      // Fire the scheduled reconnect: it calls `connect()` which re-binds
+      // the handler map, then we simulate the reconnect-open that triggers
+      // `backoff.markStable()` via the .then() chain.
+      vi.advanceTimersByTime(reconnectDelayMs);
+      handlers.open?.();
+      // Let the promise .then chain (markStable + connectionCallback) run.
+      await vi.advanceTimersByTimeAsync(0);
+    }
+
+    it("successful reconnect does NOT reset delay until the stability window has passed", async () => {
+      vi.useFakeTimers();
+      const randSpy = vi.spyOn(Math, "random").mockReturnValue(0.5);
+      const handlers = installMockSocketFactory();
+      try {
+        const client = makeClient();
+        const internals = asInternals(client);
+
+        // Pump the backoff into an escalated state BEFORE the reconnect
+        // cycle so the gate has something to defer. Two real
+        // schedule-and-fire pumps: 3000 → 4500 → 6750.
+        internals.backoff.resume();
+        internals.backoff.schedule(() => {});
+        vi.advanceTimersByTime(3000);
+        internals.backoff.schedule(() => {});
+        vi.advanceTimersByTime(4500);
+        expect(internals.backoff.currentDelay).toBe(6750);
+
+        // Drive a full close → scheduled reconnect → open cycle. The .then
+        // chain inside scheduleReconnectRetry fires `markStable()` which
+        // under `stabilityMs: 10_000` arms a stability timer INSTEAD OF
+        // resetting currentDelay synchronously.
+        await driveReconnectSuccess(client, handlers, 0, 6750);
+
+        // Immediately after the reconnect: delay must still be escalated.
+        // The schedule() call inside the close handler bumped it further
+        // (6750 → 10125), but the key invariant is that it is NOT base.
+        expect(internals.backoff.currentDelay).not.toBe(3000);
+
+        // Advance to just before the stability window expires: still not
+        // reset.
+        vi.advanceTimersByTime(9_999);
+        expect(internals.backoff.currentDelay).not.toBe(3000);
+
+        // Cross the 10s boundary: stability timer fires and collapses to
+        // base.
+        vi.advanceTimersByTime(1);
+        expect(internals.backoff.currentDelay).toBe(3000);
+
+        await client.disconnect();
+      } finally {
+        vi.mocked(WebSocket).mockReset();
+        randSpy.mockRestore();
+        vi.useRealTimers();
+      }
+    });
+
+    it("mid-window disconnect preserves the escalated delay (does not collapse to base)", async () => {
+      vi.useFakeTimers();
+      const randSpy = vi.spyOn(Math, "random").mockReturnValue(0.5);
+      const handlers = installMockSocketFactory();
+      try {
+        const client = makeClient();
+        const internals = asInternals(client);
+
+        // Seed escalated delay.
+        internals.backoff.resume();
+        internals.backoff.schedule(() => {});
+        vi.advanceTimersByTime(3000);
+        internals.backoff.schedule(() => {});
+        vi.advanceTimersByTime(4500);
+        expect(internals.backoff.currentDelay).toBe(6750);
+
+        await driveReconnectSuccess(client, handlers, 0, 6750);
+        const delayAfterReconnect = internals.backoff.currentDelay;
+
+        // Advance halfway through the stability window — the gate has NOT
+        // fired yet.
+        vi.advanceTimersByTime(5_000);
+        expect(internals.backoff.currentDelay).toBe(delayAfterReconnect);
+
+        // Simulate a drop inside the stability window. The close handler
+        // invokes `scheduleReconnectRetry`, which calls `backoff.schedule`.
+        // `schedule()` invalidates the pending stability timer so the
+        // escalated delay survives.
+        handlers.close?.(1006, Buffer.from("flap"));
+
+        // Advance past where the stability timer would have fired. The
+        // invariant is: currentDelay did NOT collapse to base. (It may
+        // have stepped further from the in-flight schedule call; what we
+        // are guarding against is the stability callback firing and
+        // resetting to 3000 in the middle of a flap.)
+        vi.advanceTimersByTime(10_000);
+        expect(internals.backoff.currentDelay).not.toBe(3000);
+
+        await client.disconnect();
+      } finally {
+        vi.mocked(WebSocket).mockReset();
+        randSpy.mockRestore();
+        vi.useRealTimers();
+      }
+    });
+  });
 });

@@ -198,9 +198,24 @@ export class XaiRealtimeClient {
   private responseTextCallback: ResponseTextCallback | null = null;
   private responseDoneCallback: (() => void) | null = null;
 
-  private readonly backoff = new ReconnectBackoff({ logger: log });
+  private readonly backoff = new ReconnectBackoff({
+    logger: log,
+    // 10s stability gate (#87): flapping reconnects within the window preserve
+    // their escalated delay. A fresh connection must survive 10s without a
+    // drop before markStable() resets currentDelay to baseMs. See
+    // ReconnectBackoff.markStable for semantics.
+    stabilityMs: 10_000,
+  });
   private connectionCallback: ((connected: boolean) => void) | null = null;
   private lastErrorFatal = false;
+  /**
+   * Wall-clock ms when the current xAI WebSocket reached the `open` event.
+   * Consumed by close/error/fatal log lines as `connectedDurationMs` for
+   * post-deploy tuning of the #87 stability window. `null` when no
+   * connection has reached `open` in the current cycle, so pre-handshake
+   * failures do not synthesize a bogus duration.
+   */
+  private connectedAtMs: number | null = null;
 
   constructor(config: XaiRealtimeConfig) {
     this.config = config;
@@ -235,6 +250,10 @@ export class XaiRealtimeClient {
     this.backoff.resume();
     this.lastErrorFatal = false;
     this.lastError = null;
+    // Reset the open-timestamp at the start of every connect attempt so
+    // pre-handshake failures in this cycle cannot synthesize a duration
+    // from a prior session's `open`.
+    this.connectedAtMs = null;
 
     if (this.ws) {
       this.ws.removeAllListeners();
@@ -296,6 +315,7 @@ export class XaiRealtimeClient {
         this.isResponding = false;
         this.pendingCommit = false;
         this.clearResponseTimer();
+        this.connectedAtMs = Date.now();
         log.info("Connected");
         this.sendSessionConfig();
         resolve();
@@ -331,7 +351,15 @@ export class XaiRealtimeClient {
           // a single fatal failure.
           this.markFatal(reason);
         } else {
-          log.error({ err: error }, "Error");
+          log.error(
+            {
+              err: error,
+              ...(this.connectedAtMs !== null
+                ? { connectedDurationMs: Date.now() - this.connectedAtMs }
+                : {}),
+            },
+            "Error",
+          );
         }
         reject(error);
       });
@@ -355,7 +383,25 @@ export class XaiRealtimeClient {
         const { fatal, reason: reasonText } = classifyConnectionFailure({
           closeCode: code,
         });
-        log.info({ code, reason: reason.toString(), fatal }, "Closed");
+        // Snapshot the open-timestamp for the close log and any subsequent
+        // markFatal. The timestamp is reset on the next `connect()` entry,
+        // so leaving it set here is harmless and lets markFatal below emit
+        // the same duration on its own log line.
+        const connectedDurationMs =
+          this.connectedAtMs !== null
+            ? Date.now() - this.connectedAtMs
+            : undefined;
+        log.info(
+          {
+            code,
+            reason: reason.toString(),
+            fatal,
+            ...(connectedDurationMs !== undefined
+              ? { connectedDurationMs }
+              : {}),
+          },
+          "Closed",
+        );
         if (fatal) {
           this.markFatal(reasonText);
           // markFatal already fired connectionCallback(false) via the latch.
@@ -381,7 +427,15 @@ export class XaiRealtimeClient {
     this.state = "error";
     this.lastError = reason;
     this.lastErrorFatal = true;
-    log.error({ reason }, "Fatal connection error — reconnect loop abandoned");
+    const connectedDurationMs =
+      this.connectedAtMs !== null ? Date.now() - this.connectedAtMs : undefined;
+    log.error(
+      {
+        reason,
+        ...(connectedDurationMs !== undefined ? { connectedDurationMs } : {}),
+      },
+      "Fatal connection error — reconnect loop abandoned",
+    );
     if (this.connectionCallback) this.connectionCallback(false);
   }
 

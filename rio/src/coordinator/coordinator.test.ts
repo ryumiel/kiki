@@ -637,6 +637,96 @@ describe("RioCoordinator", () => {
 
       coordinator.disconnect();
     });
+
+    // #87: verifies the stability gate is wired at construction time for
+    // both backoff instances. Escalation/deferral semantics are exhaustively
+    // covered in reconnect-backoff.test.ts; these assertions guard against
+    // a regression that silently drops `stabilityMs` from either ctor.
+    it("#87 stability gate: markStable on controlBackoff defers delay reset by 10s", () => {
+      vi.spyOn(Math, "random").mockReturnValue(0.5);
+      const coordinator = new RioCoordinator("ws://127.0.0.1:7200");
+      const internals = asInternals(coordinator);
+
+      // Seed an escalated control delay (3000 → 4500 → 6750).
+      internals.controlBackoff.resume();
+      internals.controlBackoff.schedule(() => {});
+      vi.advanceTimersByTime(3000);
+      internals.controlBackoff.schedule(() => {});
+      vi.advanceTimersByTime(4500);
+      expect(internals.controlBackoff.currentDelay).toBe(6750);
+
+      internals.controlBackoff.markStable();
+      // Under stabilityMs: 10_000, markStable ARMS a timer instead of
+      // resetting synchronously. The escalated delay must still be visible.
+      expect(internals.controlBackoff.currentDelay).toBe(6750);
+
+      vi.advanceTimersByTime(9_999);
+      expect(internals.controlBackoff.currentDelay).toBe(6750);
+
+      vi.advanceTimersByTime(1);
+      expect(internals.controlBackoff.currentDelay).toBe(3000);
+
+      coordinator.disconnect();
+    });
+
+    it("#87 stability gate: markStable on audioBackoff defers delay reset by 10s", () => {
+      vi.spyOn(Math, "random").mockReturnValue(0.5);
+      const coordinator = new RioCoordinator("ws://127.0.0.1:7200");
+      const internals = asInternals(coordinator);
+
+      internals.audioBackoff.resume();
+      internals.audioBackoff.schedule(() => {});
+      vi.advanceTimersByTime(3000);
+      internals.audioBackoff.schedule(() => {});
+      vi.advanceTimersByTime(4500);
+      expect(internals.audioBackoff.currentDelay).toBe(6750);
+
+      internals.audioBackoff.markStable();
+      expect(internals.audioBackoff.currentDelay).toBe(6750);
+
+      vi.advanceTimersByTime(10_000);
+      expect(internals.audioBackoff.currentDelay).toBe(3000);
+
+      coordinator.disconnect();
+    });
+
+    it("#87 stability gate: mid-window control drop cancels the audio stability timer (audio delay collapses to base via stop)", () => {
+      // Scenario: audio has just reconnected and its stability timer is
+      // armed. The control socket drops before the window expires. The
+      // control close handler tears down audio via `audioBackoff.stop()`,
+      // which must cancel the pending audio stability timer AND reset
+      // audio delay to base. Any subsequent audio reconnect after control
+      // recovery should start fresh.
+      vi.spyOn(Math, "random").mockReturnValue(0.5);
+      const { coordinator } = createConnectedCoordinator();
+      const internals = asInternals(coordinator);
+
+      // Seed an escalated audio delay and arm the stability timer.
+      internals.audioBackoff.resume();
+      internals.audioBackoff.schedule(() => {});
+      vi.advanceTimersByTime(3000);
+      internals.audioBackoff.schedule(() => {});
+      vi.advanceTimersByTime(4500);
+      expect(internals.audioBackoff.currentDelay).toBe(6750);
+      internals.audioBackoff.markStable();
+
+      // Halfway through the stability window (well under 10s), simulate a
+      // control drop by invoking the same stop() call the control close
+      // handler makes. The stability timer must be cancelled and the audio
+      // delay must reset to base (per stop()'s semantics).
+      vi.advanceTimersByTime(5_000);
+      internals.audioBackoff.stop();
+
+      expect(internals.audioBackoff.currentDelay).toBe(3000);
+      expect(internals.audioBackoff.active).toBe(false);
+      // Advancing past where the stability timer would have fired must be
+      // a no-op: the cancelled timer cannot resurrect the reset path and
+      // mutate the stopped backoff.
+      vi.advanceTimersByTime(10_000);
+      expect(internals.audioBackoff.currentDelay).toBe(3000);
+
+      coordinator.disconnect();
+    });
   });
 
   describe("shutdown envelope handling", () => {

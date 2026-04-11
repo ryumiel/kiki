@@ -60,14 +60,34 @@ export class RioCoordinator {
   // Two independent backoff instances share the rio:coordinator logger
   // namespace, so each is constructed with an explicit `name` discriminator
   // so operators can tell control and audio reconnect lines apart in logs.
+  //
+  // Both instances enable the 10s stability gate (#87): after a connect
+  // succeeds, `markStable()` only resets currentDelay once the connection
+  // has survived 10s without a drop. Flapping reconnects inside the window
+  // preserve their escalated delay, so the exponential ladder escalates
+  // instead of collapsing every cycle. See ReconnectBackoff.markStable.
   private readonly controlBackoff = new ReconnectBackoff({
     logger: log,
     name: "control",
+    stabilityMs: 10_000,
   });
   private readonly audioBackoff = new ReconnectBackoff({
     logger: log,
     name: "audio",
+    stabilityMs: 10_000,
   });
+  /**
+   * Wall-clock ms when the control socket reached `open`. Consumed by the
+   * close log line as `connectedDurationMs` for post-deploy tuning of the
+   * #87 stability window. `null` when the current cycle has not reached
+   * `open`, so pre-handshake failures do not synthesize a bogus duration.
+   */
+  private controlConnectedAtMs: number | null = null;
+  /**
+   * Wall-clock ms when the audio socket reached `open`. Same contract as
+   * {@link controlConnectedAtMs}, scoped to the subordinate audio socket.
+   */
+  private audioConnectedAtMs: number | null = null;
   private capabilityMirror: Map<string, CallabilityEntry> = new Map();
   private capabilitySeq = 0;
   private capabilityStale = true;
@@ -100,10 +120,14 @@ export class RioCoordinator {
     // works cleanly. Matches the pattern in xai-realtime.ts:connect().
     this.fatalLatched = false;
     this.controlBackoff.resume();
+    // Reset the open-timestamp so a pre-handshake failure in this cycle
+    // cannot synthesize a duration from a prior session's `open`.
+    this.controlConnectedAtMs = null;
     return new Promise((resolve, reject) => {
       this.coreSocket = new WebSocket(this.coreUrl);
 
       this.coreSocket.on("open", () => {
+        this.controlConnectedAtMs = Date.now();
         log.info("Connected to core");
         this.sendHandshake();
         resolve();
@@ -115,7 +139,19 @@ export class RioCoordinator {
       });
 
       this.coreSocket.on("close", () => {
-        log.info("Core connection closed");
+        const connectedDurationMs =
+          this.controlConnectedAtMs !== null
+            ? Date.now() - this.controlConnectedAtMs
+            : undefined;
+        this.controlConnectedAtMs = null;
+        log.info(
+          {
+            ...(connectedDurationMs !== undefined
+              ? { connectedDurationMs }
+              : {}),
+          },
+          "Core connection closed",
+        );
         // Audio is subordinate to control; tear it down. The null-check
         // matters: the control socket can close before audio was ever
         // established (e.g., if the handshake never returned audio_ws_port).
@@ -123,6 +159,11 @@ export class RioCoordinator {
           this.audioSocket.removeAllListeners();
           this.audioSocket.close();
           this.audioSocket = null;
+          // The audio `close` handler is detached above, so the
+          // handler-driven reset of `audioConnectedAtMs` will not run here.
+          // Clear it explicitly so a later subordinate audio open in the
+          // next control cycle starts from a clean timestamp.
+          this.audioConnectedAtMs = null;
         }
         // backoff.stop() cancels any pending audio reconnect timer AND resets
         // the stored audio delay to base. INTENTIONAL BEHAVIORAL NORMALIZATION
@@ -338,6 +379,9 @@ export class RioCoordinator {
     // delay, so a caller-driven reconnect mid-cycle preserves the
     // escalation ladder.
     this.audioBackoff.resume();
+    // Reset the open-timestamp so a pre-handshake failure in this cycle
+    // cannot synthesize a duration from a prior session's `open`.
+    this.audioConnectedAtMs = null;
 
     if (this.audioSocket) {
       this.audioSocket.removeAllListeners();
@@ -369,6 +413,7 @@ export class RioCoordinator {
     }
 
     this.audioSocket.on("open", () => {
+      this.audioConnectedAtMs = Date.now();
       log.info("Audio socket connected");
       const msg: Record<string, unknown> = {
         type: "handshake",
@@ -387,7 +432,17 @@ export class RioCoordinator {
     });
 
     this.audioSocket.on("close", () => {
-      log.info("Audio socket closed");
+      const connectedDurationMs =
+        this.audioConnectedAtMs !== null
+          ? Date.now() - this.audioConnectedAtMs
+          : undefined;
+      this.audioConnectedAtMs = null;
+      log.info(
+        {
+          ...(connectedDurationMs !== undefined ? { connectedDurationMs } : {}),
+        },
+        "Audio socket closed",
+      );
       this.audioSocket = null;
       // Audio gate: do not retry audio when control is down. Control's
       // close handler already stopped the audio backoff and will drive a
