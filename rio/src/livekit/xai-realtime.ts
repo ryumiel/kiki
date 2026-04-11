@@ -383,10 +383,14 @@ export class XaiRealtimeClient {
         const { fatal, reason: reasonText } = classifyConnectionFailure({
           closeCode: code,
         });
-        // Snapshot the open-timestamp for the close log and any subsequent
-        // markFatal. The timestamp is reset on the next `connect()` entry,
-        // so leaving it set here is harmless and lets markFatal below emit
-        // the same duration on its own log line.
+        // Snapshot the open-timestamp for the close log. The timestamp is
+        // reset on the next `connect()` entry, so leaving it set here is
+        // harmless and lets `markFatal` below emit a comparable duration
+        // on its own log line. (`markFatal` recomputes independently
+        // against `connectedAtMs`, so the two durations can differ by a
+        // few microseconds on the synchronous close→markFatal path —
+        // negligible for observability, not worth plumbing a shared
+        // value through the API.)
         const connectedDurationMs =
           this.connectedAtMs !== null
             ? Date.now() - this.connectedAtMs

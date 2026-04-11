@@ -1196,6 +1196,15 @@ describe("CoreStateClient fatal error classification", () => {
   });
 
   describe("reconnect stability gate (#87)", () => {
+    afterEach(() => {
+      // rio/vitest.config.ts does not set `restoreMocks: true`, so the
+      // `vi.spyOn(Math, "random")` calls inside these tests would otherwise
+      // leak into later describe blocks and change jitter behavior. Scope
+      // the cleanup to this block so we do not stomp on mocks established
+      // by outer `beforeEach` / `afterEach` hooks.
+      vi.restoreAllMocks();
+    });
+
     it("HTTP 200 arms a stability timer; currentDelay does NOT reset until 10s have elapsed", async () => {
       vi.useFakeTimers();
       vi.spyOn(Math, "random").mockReturnValue(0.5);
