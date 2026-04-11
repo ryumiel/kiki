@@ -758,15 +758,10 @@ mod tests {
     fn process_tool_request_writes_jsonl_to_session_dir() {
         use kiki_api::world_model::WorldModel;
         use kiki_core::contracts::ToolRequest;
-        use std::time::{SystemTime, UNIX_EPOCH};
+        use tempfile::TempDir;
 
-        // Create a temp dir for the session log
-        let nanos = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_nanos();
-        let session_dir = std::env::temp_dir().join(format!("kiki-runtime-jsonl-test-{nanos}"));
-        std::fs::create_dir_all(&session_dir).unwrap();
+        // Isolated per-test temp dir; auto-removed on drop.
+        let session_dir = TempDir::with_prefix("kiki-runtime-jsonl-test-").unwrap();
 
         let (command_tx, _command_rx) = mpsc::channel(1);
         let (overlay_tx, _overlay_rx) = broadcast::channel(1);
@@ -774,7 +769,7 @@ mod tests {
             command_tx,
             false,
             overlay_tx,
-            Some(session_dir.clone()),
+            Some(session_dir.path().to_path_buf()),
             None,
         );
 
@@ -793,7 +788,7 @@ mod tests {
         runtime.process_tool_request(&validation_ctx, request);
 
         // Verify JSONL file was created with at least one valid line
-        let files: Vec<_> = std::fs::read_dir(&session_dir)
+        let files: Vec<_> = std::fs::read_dir(session_dir.path())
             .unwrap()
             .filter_map(|e| e.ok())
             .collect();

@@ -68,16 +68,13 @@ impl EventLogger {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::time::{SystemTime, UNIX_EPOCH};
+    use tempfile::TempDir;
 
-    fn make_temp_dir() -> PathBuf {
-        let nanos = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_nanos();
-        let dir = std::env::temp_dir().join(format!("kiki-event-logger-test-{nanos}"));
-        std::fs::create_dir_all(&dir).unwrap();
-        dir
+    /// Create an isolated per-test temp dir (auto-removed on drop).
+    ///
+    /// Bind the return value to a named local; `let _ = ...` drops (and deletes) it immediately.
+    fn make_temp_dir() -> TempDir {
+        TempDir::with_prefix("kiki-event-logger-test-").unwrap()
     }
 
     #[test]
@@ -96,7 +93,7 @@ mod tests {
     #[test]
     fn event_logger_with_session_dir_writes_to_file() {
         let dir = make_temp_dir();
-        let logger = EventLogger::new(Some(dir.clone()));
+        let logger = EventLogger::new(Some(dir.path().to_path_buf()));
         logger.record_tool(ToolLog {
             intent: "COMMS.FOO",
             executed: true,
@@ -104,7 +101,7 @@ mod tests {
             trace_id: Some("trace-abc"),
         });
 
-        let files: Vec<_> = std::fs::read_dir(&dir)
+        let files: Vec<_> = std::fs::read_dir(dir.path())
             .unwrap()
             .filter_map(|e| e.ok())
             .collect();
