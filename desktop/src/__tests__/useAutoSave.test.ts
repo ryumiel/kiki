@@ -159,6 +159,51 @@ describe("useAutoSave", () => {
     ).toBe(true);
   });
 
+  // Regression: issue #107 — prior to the fix, passing a fresh `saveFn`
+  // reference every render (as components do when they inline the arrow
+  // instead of memoizing) caused the debounce timer to be cancelled by the
+  // useEffect cleanup without being rescheduled, silently dropping saves.
+  // In Kiki this fires whenever `world-model-changed` events re-render App
+  // during the 500ms debounce window. This test models the real scenario:
+  // stable `data` reference (from React state) but fresh `saveFn` arrow
+  // every render. See useAutoSave.ts ref-pattern comment.
+  it("survives re-renders with a fresh saveFn reference mid-debounce (#107)", async () => {
+    const innerSave = vi.fn().mockResolvedValue(undefined);
+    // Stable data references, as React useState provides.
+    const baselineData = { value: 1 };
+    const changedData = { value: 2 };
+    const { rerender } = renderHook(
+      ({ data }: { data: { value: number } }) =>
+        // Fresh inline arrow every render — mirrors VrOverlaySettings /
+        // AudioPttTab call sites.
+        useAutoSave((d: { value: number }) => innerSave(d), data, {
+          enabled: true,
+          debounceMs: 500,
+        }),
+      { initialProps: { data: baselineData } },
+    );
+
+    // User changes the setting: data reference changes, debounce scheduled.
+    rerender({ data: changedData });
+
+    // Parent re-renders (simulating world-store updates) WITHOUT changing
+    // `data`. Before the fix these re-renders cycled the effect via the
+    // unstable `saveFn` dep, clearing the timer without rescheduling.
+    await act(async () => {
+      vi.advanceTimersByTime(200);
+    });
+    rerender({ data: changedData });
+    rerender({ data: changedData });
+    rerender({ data: changedData });
+
+    await act(async () => {
+      vi.advanceTimersByTime(400);
+    });
+
+    expect(innerSave).toHaveBeenCalledOnce();
+    expect(innerSave).toHaveBeenCalledWith(changedData);
+  });
+
   it("returns saving: true during save, false after", async () => {
     let resolveSave!: () => void;
     const saveFn = vi.fn().mockImplementation(
