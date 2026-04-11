@@ -295,6 +295,13 @@ pub(super) async fn handle_rio_connection(stream: TcpStream, deps: WsConnectionD
                             InboundTextClassification::InvalidJson
                             | InboundTextClassification::InvalidEnvelope => {
                                 if !authenticated && expected_token.is_some() {
+                                    // Log the specific cause (invalid_json vs
+                                    // invalid_envelope) before disconnecting so
+                                    // operators can distinguish the two on the
+                                    // pre-auth path — the consolidated
+                                    // `invalid_frame` wire reason intentionally
+                                    // erases that distinction over the wire.
+                                    log_invalid_inbound_text(&classification, &text);
                                     warn!("Disconnecting unauthenticated client: invalid frame");
                                     enqueue_shutdown_envelope(
                                         &response_tx,
@@ -478,6 +485,14 @@ mod tests {
             ))
             .await
             .expect("failed to send oversized text frame");
+
+        // Pin the post-auth oversized → invalid_frame envelope path. The
+        // pre-auth counterpart
+        // `oversized_text_frame_preauth_sends_invalid_frame_shutdown` covers
+        // the pre-handshake case; this ensures the same invariant holds once
+        // the client has authenticated.
+        let reason = expect_shutdown_then_close(&mut client).await;
+        assert_eq!(reason, "invalid_frame");
 
         timeout(Duration::from_secs(2), server_task)
             .await

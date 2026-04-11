@@ -337,11 +337,19 @@ Current reason vocabulary (source of truth: `DisconnectReason` in
 | `version_mismatch`      | **FATAL** (latch) | Client contract version does not match Core's. Permanent until one side is upgraded. |
 | `auth_failed`           | **TRANSIENT** (retry) | Token missing or did not verify. Retried to cover the **startup race**: Rio can be launched before Core writes `$KIKI_DATA_DIR/ipc-token`, so Rio's initial `loadIpcToken()` returns null and the first handshake fails. `scheduleReconnect()` re-reads the token file on each retry and picks it up once Core has written it. The Core token itself is one-shot per process lifetime per [ADR-011](../adr/adr-011-ipc-auth-token.md); a statically-wrong token will never self-correct and will burn retries until the operator restarts. |
 | `pre_handshake_message` | **FATAL** (latch) | Client sent a non-handshake envelope before authenticating. Indicates a Rio bug — no recovery without a code change. |
-| `invalid_frame`         | **FATAL** (latch) | Client sent a structurally-invalid frame that Core could not process: oversized text (> `MAX_INBOUND_TEXT_BYTES`), invalid JSON, unknown `type` pre-auth, envelope schema mismatch pre-auth, or a binary frame on the control port pre-auth. Consolidated umbrella reason; the specific cause is logged Core-side. A compatible Rio build never produces any of these, so Rio latches to surface the bug rather than burn reconnect cycles. |
+| `invalid_frame`         | **FATAL** (latch) | Client sent a structurally-invalid frame that Core could not process: oversized text (> `MAX_INBOUND_TEXT_BYTES`), invalid JSON, unknown `type` pre-auth, envelope schema mismatch pre-auth, or an unauthenticated binary frame on the control port. Consolidated umbrella reason; the specific cause is logged Core-side. A compatible Rio build never produces any of these, so Rio latches to surface the bug rather than burn reconnect cycles. |
 
 Forward compatibility: Rio treats any unknown reason string as **transient**
 (safe default). New reasons MUST be added to both this table and the
 `handleShutdownEnvelope` switch in `rio/src/coordinator/coordinator.ts`.
+
+**Pre-authentication envelope vocabulary is frozen.** Rio MUST NOT send any
+envelope type other than `handshake` before the Core handshake round-trip
+completes. New envelope types are introduced post-auth only, so older Cores
+log-and-ignore them (forward-compat) rather than latch on `invalid_frame`.
+This is why `invalid_frame` is FATAL: a compatible Rio will only ever produce
+the trigger conditions as a result of a Rio bug, never as a result of a
+legitimate protocol evolution.
 
 Rio additionally performs a **defensive client-side version check** on the
 server's inbound handshake envelope: if `version` does not match
