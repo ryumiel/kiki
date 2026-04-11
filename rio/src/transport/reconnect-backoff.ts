@@ -18,7 +18,7 @@ export interface ReconnectBackoffOptions {
    * {@link ReconnectBackoff.markStable} reset `currentDelay` synchronously —
    * matching the pre-extraction behavior of every caller today. A positive
    * value defers the reset until a connection has been stable for that many
-   * milliseconds without a redisconnect, letting rapid-reconnect storms
+   * milliseconds without a disconnect, letting rapid-reconnect storms
    * preserve their escalated delay. Issue #87 enables this per site.
    * Default: 0 (disabled).
    */
