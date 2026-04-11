@@ -413,7 +413,7 @@ describe("XaiRealtimeClient", () => {
     // wiring (delegation to the backoff on trigger) and site-specific
     // invariants (teardown through stop/resume).
 
-    it("wiring: on close, backoff.schedule is called", async () => {
+    it("wiring: on close, backoff.schedule is called with a function callback", async () => {
       const handlers = installMockSocketFactory();
       try {
         const client = new XaiRealtimeClient({
@@ -429,7 +429,10 @@ describe("XaiRealtimeClient", () => {
         const scheduleSpy = vi.spyOn(internals.backoff, "schedule");
         handlers.close?.(1006, Buffer.from("abnormal"));
 
-        expect(scheduleSpy).toHaveBeenCalled();
+        // Assert the call shape, not just that it was called. Guards
+        // against a refactor that passes `undefined` or `null` through
+        // the wiring and would otherwise pass a toHaveBeenCalled check.
+        expect(scheduleSpy).toHaveBeenCalledWith(expect.any(Function));
         await client.disconnect();
       } finally {
         vi.mocked(WebSocket).mockReset();

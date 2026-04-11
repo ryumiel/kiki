@@ -80,6 +80,12 @@ export class ReconnectBackoff {
    * reach an already-dispatched callback; the generation check in the
    * callback is what prevents the stale callback from resetting the new
    * cycle's delay.
+   *
+   * Every cancellation path — {@link schedule}, {@link markStable},
+   * {@link stop}, {@link resume} — must bump this counter whenever it
+   * clears `stabilityTimer`. {@link invalidateStabilityTimer} is the only
+   * method that should touch `stabilityTimer` (clear) + this field (bump)
+   * together, and every cancellation path goes through it.
    */
   private stabilityGeneration = 0;
 
@@ -100,6 +106,8 @@ export class ReconnectBackoff {
    * Current stored delay in milliseconds (pre-jitter). Exposed for
    * observability and test assertions; no production caller should branch on
    * this value.
+   *
+   * @internal
    */
   get currentDelay(): number {
     return this._currentDelay;
@@ -110,9 +118,37 @@ export class ReconnectBackoff {
    * after {@link stop} (and by default at construction). Exposed for
    * observability and test assertions; no production caller should branch on
    * this value.
+   *
+   * @internal
    */
   get active(): boolean {
     return this._active;
+  }
+
+  /**
+   * Invalidate any pending stability timer: clear the handle AND bump
+   * {@link stabilityGeneration} so that an already-queued (but not yet
+   * dispatched) stability callback sees a generation mismatch and no-ops.
+   *
+   * `clearTimeout` cannot stop a callback that Node has already queued for
+   * execution — a real event-loop corner case where a timer's tick fires
+   * between synchronous code reaching this method and the callback actually
+   * running. Bumping the generation is the only defense that survives that
+   * race.
+   *
+   * The bump is unconditional (happens even when `stabilityTimer === null`),
+   * which is harmless: the generation is just a counter used to distinguish
+   * cycles, and every cancellation path is free to invalidate. This also
+   * makes {@link schedule}, {@link stop}, and {@link resume} safe against a
+   * stale callback from *any* prior cycle, not only the one whose timer
+   * handle they happen to be holding.
+   */
+  private invalidateStabilityTimer(): void {
+    if (this.stabilityTimer !== null) {
+      clearTimeout(this.stabilityTimer);
+      this.stabilityTimer = null;
+    }
+    this.stabilityGeneration += 1;
   }
 
   /**
@@ -124,9 +160,12 @@ export class ReconnectBackoff {
    *    immediately (no-op). This dedup guard lets callers call from multiple
    *    handlers on the same failure (`on('end')` + `on('error')`) without
    *    double-stepping the delay.
-   * 2. Cancels any pending stability timer — a disconnect inside the
+   * 2. Invalidates any pending stability timer — a disconnect inside the
    *    stability window means the connection was NOT stable, so the
-   *    escalated delay must be preserved.
+   *    escalated delay must be preserved. Goes through
+   *    {@link invalidateStabilityTimer} so any already-queued stability
+   *    callback is stamped stale via the generation bump, not merely
+   *    `clearTimeout`'d.
    * 3. Uses the current delay to compute a jittered `setTimeout` argument,
    *    then escalates the stored delay by `multiplier` (capped at `maxMs`).
    *    The ordering is load-bearing: the first retry uses `baseMs ± jitter`,
@@ -137,18 +176,24 @@ export class ReconnectBackoff {
    *    parse failure) are absorbed and the next retry is scheduled with the
    *    already-escalated delay — a backoff-and-retry is the correct response
    *    to a transient token-file race.
+   *
+   * Note: `fn` is typed as `() => void`, not `() => Promise<void>`. If a
+   * caller passes a promise-returning function, **async rejections from that
+   * promise are NOT observed by this class** — only synchronous throws are
+   * caught by the try/catch around `fn()`. Promise-returning callers must
+   * attach their own `.catch(...)` to avoid unhandled rejections.
    */
   schedule(fn: () => void): void {
     if (!this._active) return;
     if (this.reconnectTimer !== null) return;
 
     // A disconnect inside the stability window means the connection was NOT
-    // stable — preserve the escalated delay by canceling any pending
-    // stability-timer reset.
-    if (this.stabilityTimer !== null) {
-      clearTimeout(this.stabilityTimer);
-      this.stabilityTimer = null;
-    }
+    // stable — preserve the escalated delay by invalidating any pending
+    // stability-timer reset. The helper bumps `stabilityGeneration` so a
+    // stability callback that was already queued for dispatch before we
+    // reached this point no-ops instead of collapsing the escalated delay
+    // back to `baseMs`.
+    this.invalidateStabilityTimer();
 
     const delay = this._currentDelay;
     const jittered = Math.min(addJitter(delay, this.jitterFactor), this.maxMs);
@@ -160,26 +205,25 @@ export class ReconnectBackoff {
       this.maxMs,
     );
 
-    const infoFields: Record<string, unknown> = {
-      delayMs: delay,
-      jitteredMs: jittered,
-    };
-    if (this.name !== undefined) {
-      infoFields.name = this.name;
-    }
-    this.logger?.info(infoFields, "Scheduling reconnect");
+    this.logger?.info(
+      {
+        delayMs: delay,
+        jitteredMs: jittered,
+        ...(this.name !== undefined ? { name: this.name } : {}),
+      },
+      "Scheduling reconnect",
+    );
 
     this.reconnectTimer = setTimeout(() => {
       this.reconnectTimer = null;
       try {
         fn();
       } catch (err) {
-        const warnFields: Record<string, unknown> = { err };
-        if (this.name !== undefined) {
-          warnFields.name = this.name;
-        }
         this.logger?.warn(
-          warnFields,
+          {
+            err,
+            ...(this.name !== undefined ? { name: this.name } : {}),
+          },
           "Reconnect callback threw synchronously; rescheduling",
         );
         // Retry with the already-escalated delay. reconnectTimer is null at
@@ -213,11 +257,11 @@ export class ReconnectBackoff {
       return;
     }
 
-    if (this.stabilityTimer !== null) {
-      clearTimeout(this.stabilityTimer);
-      this.stabilityTimer = null;
-    }
-    this.stabilityGeneration += 1;
+    // Invalidate any prior stability cycle (clear the timer handle and
+    // bump the generation so a stale queued callback no-ops). The helper
+    // bumps unconditionally, so this also covers the "no timer was armed"
+    // case — harmless because the generation is just a cycle discriminator.
+    this.invalidateStabilityTimer();
     const generation = this.stabilityGeneration;
     this.stabilityTimer = setTimeout(() => {
       this.stabilityTimer = null;
@@ -241,10 +285,13 @@ export class ReconnectBackoff {
       clearTimeout(this.reconnectTimer);
       this.reconnectTimer = null;
     }
-    if (this.stabilityTimer !== null) {
-      clearTimeout(this.stabilityTimer);
-      this.stabilityTimer = null;
-    }
+    // Go through the helper so any already-queued stability callback is
+    // invalidated by the generation bump. `_active = false` below is a
+    // secondary defense — a stale callback would also hit the `!_active`
+    // guard at the top of the stability setTimeout body — but the
+    // generation bump keeps the defense explicit and independent of the
+    // `active` flag.
+    this.invalidateStabilityTimer();
     this._active = false;
     this._currentDelay = this.baseMs;
   }
@@ -263,16 +310,15 @@ export class ReconnectBackoff {
       clearTimeout(this.reconnectTimer);
       this.reconnectTimer = null;
     }
-    // Cancel any pending stability timer so the prior cycle's stability
+    // Invalidate any pending stability timer so the prior cycle's stability
     // tracking cannot reset the escalation ladder after the caller has
-    // explicitly re-entered the connect flow. Under stabilityMs === 0 this
-    // is a no-op because no stability timer ever arms; under stabilityMs > 0
-    // (once #87 enables it per site) this prevents a late stability-timer
-    // callback from resetting `_currentDelay` during a fresh connect attempt.
-    if (this.stabilityTimer !== null) {
-      clearTimeout(this.stabilityTimer);
-      this.stabilityTimer = null;
-    }
+    // explicitly re-entered the connect flow. Under `stabilityMs === 0` the
+    // helper runs against a null timer (still bumps the generation — cheap
+    // and harmless). Under `stabilityMs > 0` (once #87 enables it per site)
+    // the generation bump prevents a late stability callback — including
+    // one that was already queued before we reached `clearTimeout` — from
+    // resetting `_currentDelay` after `_active = true` below.
+    this.invalidateStabilityTimer();
     this._active = true;
     // Intentionally does NOT touch _currentDelay.
   }

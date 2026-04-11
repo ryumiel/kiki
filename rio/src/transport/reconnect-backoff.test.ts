@@ -59,19 +59,28 @@ describe("ReconnectBackoff", () => {
       expect(fn).not.toHaveBeenCalled();
     });
 
-    it("dedupes: a second schedule while the timer is pending is a no-op", () => {
+    it("dedupes: a second schedule while the timer is pending is a no-op and the first fn wins", () => {
       vi.spyOn(Math, "random").mockReturnValue(0.5);
       const backoff = new ReconnectBackoff();
       backoff.resume();
 
-      backoff.schedule(() => {});
+      const first = vi.fn();
+      const second = vi.fn();
+      backoff.schedule(first);
       expect(backoff.currentDelay).toBe(4500);
       expect(vi.getTimerCount()).toBe(1);
 
-      backoff.schedule(() => {});
+      backoff.schedule(second);
       // Delay did not step twice, timer count unchanged.
       expect(backoff.currentDelay).toBe(4500);
       expect(vi.getTimerCount()).toBe(1);
+
+      // When the timer fires, only the first fn should run — proving the
+      // dedup is "first scheduled wins", not a silent last-scheduled-wins
+      // (where the later call would overwrite the pending callback).
+      vi.runOnlyPendingTimers();
+      expect(first).toHaveBeenCalledTimes(1);
+      expect(second).not.toHaveBeenCalled();
     });
 
     it("escalates currentDelay by the multiplier on each schedule call", () => {
@@ -471,16 +480,90 @@ describe("ReconnectBackoff", () => {
       vi.runOnlyPendingTimers();
       expect(backoff.currentDelay).toBe(6750);
 
-      backoff.markStable(); // generation set to 1
+      backoff.markStable(); // bumps generation
 
       const internals = backoff as unknown as { stabilityGeneration: number };
-      // Simulate a newer markStable cycle bumping the generation.
+      // Simulate a newer markStable cycle bumping the generation further.
       internals.stabilityGeneration = 999;
 
-      vi.advanceTimersByTime(5000); // fire the original (generation=1) timer
+      vi.advanceTimersByTime(5000); // fire the original (pre-bump) timer
 
       // The stale callback saw generation mismatch and no-opped.
       expect(backoff.currentDelay).toBe(6750);
+    });
+
+    // Regression tests for the queued-callback cancellation race: every
+    // cancellation path must bump `stabilityGeneration`, not merely
+    // `clearTimeout` the handle. `clearTimeout` cannot stop a callback
+    // that Node has already queued for execution, so a bare clear leaves
+    // the queued callback free to pass the generation check and
+    // collapse `_currentDelay` back to base after the new cycle has
+    // escalated it. Each test uses the internals escape hatch to assert
+    // the generation bump directly; the downstream effect (stale callback
+    // no-ops on mismatch) is already covered by the "generation counter
+    // prevents a stale dispatched callback from resetting a new cycle"
+    // test above.
+    //
+    // Bug discovered during the PR review gate for #105, flagged by both
+    // Codex and the Copilot PR reviewer.
+
+    it("schedule() bumps stabilityGeneration when cancelling a pending stability timer", () => {
+      vi.spyOn(Math, "random").mockReturnValue(0.5);
+      const backoff = new ReconnectBackoff({ stabilityMs: 5000 });
+      backoff.resume();
+      backoff.schedule(() => {});
+      vi.runOnlyPendingTimers();
+      backoff.schedule(() => {});
+      vi.runOnlyPendingTimers();
+
+      backoff.markStable(); // arms stability timer
+      const internals = backoff as unknown as { stabilityGeneration: number };
+      const genBefore = internals.stabilityGeneration;
+
+      // Disconnect path: schedule() must invalidate the stability cycle
+      // via a generation bump, not merely clearTimeout the handle.
+      backoff.schedule(() => {});
+
+      expect(internals.stabilityGeneration).toBeGreaterThan(genBefore);
+    });
+
+    it("resume() bumps stabilityGeneration when cancelling a pending stability timer", () => {
+      vi.spyOn(Math, "random").mockReturnValue(0.5);
+      const backoff = new ReconnectBackoff({ stabilityMs: 5000 });
+      backoff.resume();
+      backoff.schedule(() => {});
+      vi.runOnlyPendingTimers();
+
+      backoff.markStable(); // arms stability timer
+      const internals = backoff as unknown as { stabilityGeneration: number };
+      const genBefore = internals.stabilityGeneration;
+
+      // Caller-driven connect re-entry: resume() must invalidate the
+      // stability cycle so a stale callback cannot collapse the
+      // preserved escalation ladder after `_active = true`.
+      backoff.resume();
+
+      expect(internals.stabilityGeneration).toBeGreaterThan(genBefore);
+    });
+
+    it("stop() bumps stabilityGeneration when cancelling a pending stability timer", () => {
+      vi.spyOn(Math, "random").mockReturnValue(0.5);
+      const backoff = new ReconnectBackoff({ stabilityMs: 5000 });
+      backoff.resume();
+      backoff.schedule(() => {});
+      vi.runOnlyPendingTimers();
+
+      backoff.markStable(); // arms stability timer
+      const internals = backoff as unknown as { stabilityGeneration: number };
+      const genBefore = internals.stabilityGeneration;
+
+      // Teardown path. Here the generation bump is defense-in-depth —
+      // `_active = false` is the primary guard — but we still want the
+      // bump for explicitness and to keep the defense independent of
+      // the active flag.
+      backoff.stop();
+
+      expect(internals.stabilityGeneration).toBeGreaterThan(genBefore);
     });
   });
 });

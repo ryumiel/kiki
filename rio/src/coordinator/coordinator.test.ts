@@ -553,6 +553,83 @@ describe("RioCoordinator", () => {
 
       coordinator.disconnect();
     });
+
+    it("wiring: on audio socket close (with control OPEN), audioBackoff.schedule is called with a function callback", () => {
+      // Parallels the xai-realtime wiring test: guards against a future
+      // refactor that silently drops or mistypes the audio close →
+      // audioBackoff.schedule delegation. The audio gate (coreSocket OPEN)
+      // is already satisfied by createConnectedCoordinator().
+      const { coordinator } = createConnectedCoordinator();
+      const internals = asInternals(coordinator);
+      internals.audioWsPort = 7202;
+
+      // MockWebSocket.prototype.on is a shared prototype-level vi.fn()
+      // (see the vi.mock("ws", ...) factory at the top of this file).
+      // Clear prior recordings so we can attribute calls to this test's
+      // connectAudioSocket invocation.
+      const onSpy = WebSocket.prototype.on as unknown as ReturnType<
+        typeof vi.fn
+      >;
+      onSpy.mockClear();
+
+      // connectAudioSocket is private; reach through the escape hatch
+      // for the same reason every other internals.* test does.
+      (
+        internals as unknown as { connectAudioSocket(): void }
+      ).connectAudioSocket();
+
+      // Extract the close handler registered during this call.
+      const closeCall = onSpy.mock.calls.find((call) => call[0] === "close");
+      expect(closeCall).toBeDefined();
+      const closeHandler = closeCall?.[1] as () => void;
+
+      const scheduleSpy = vi.spyOn(internals.audioBackoff, "schedule");
+
+      // Fire close — the audio gate passes because coreSocket is OPEN,
+      // so the close handler should delegate to audioBackoff.schedule.
+      closeHandler();
+
+      // Assert the call shape, not just that it was called. Guards
+      // against a refactor that passes `undefined` or `null` through
+      // the wiring and would otherwise pass a bare toHaveBeenCalled.
+      expect(scheduleSpy).toHaveBeenCalledWith(expect.any(Function));
+
+      coordinator.disconnect();
+    });
+
+    it("wiring: audio socket close is a no-op when the audio gate is closed (control not OPEN)", () => {
+      // Parallel to the wiring test above: the audio gate is
+      // site-specific policy (coordinator.ts:377-382). If control is
+      // not OPEN, the close handler must NOT arm a new audio retry —
+      // control's own close path will drive a fresh connectAudioSocket()
+      // once control reconnects.
+      const { coordinator } = createConnectedCoordinator();
+      const internals = asInternals(coordinator);
+      internals.audioWsPort = 7202;
+
+      const onSpy = WebSocket.prototype.on as unknown as ReturnType<
+        typeof vi.fn
+      >;
+      onSpy.mockClear();
+      (
+        internals as unknown as { connectAudioSocket(): void }
+      ).connectAudioSocket();
+
+      const closeCall = onSpy.mock.calls.find((call) => call[0] === "close");
+      const closeHandler = closeCall?.[1] as () => void;
+
+      // Close control before firing the audio close.
+      if (internals.coreSocket) {
+        internals.coreSocket.readyState = WebSocket.CLOSED;
+      }
+      const scheduleSpy = vi.spyOn(internals.audioBackoff, "schedule");
+
+      closeHandler();
+
+      expect(scheduleSpy).not.toHaveBeenCalled();
+
+      coordinator.disconnect();
+    });
   });
 
   describe("shutdown envelope handling", () => {
