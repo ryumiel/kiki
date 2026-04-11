@@ -182,16 +182,13 @@ pub fn get_session_events(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use tempfile::TempDir;
 
-    fn make_temp_dir() -> std::path::PathBuf {
-        use std::time::{SystemTime, UNIX_EPOCH};
-        let nanos = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_nanos();
-        let dir = std::env::temp_dir().join(format!("kiki-session-events-test-{nanos}"));
-        std::fs::create_dir_all(&dir).unwrap();
-        dir
+    /// Create an isolated per-test temp dir (auto-removed on drop).
+    ///
+    /// Bind the return value to a named local; `let _ = ...` drops (and deletes) it immediately.
+    fn make_temp_dir() -> TempDir {
+        TempDir::with_prefix("kiki-session-events-test-").unwrap()
     }
 
     fn write_jsonl(dir: &std::path::Path, filename: &str, lines: &[&str]) {
@@ -327,7 +324,7 @@ mod tests {
     #[test]
     fn empty_dir_returns_empty_vec() {
         let dir = make_temp_dir();
-        let logs_dir = dir.join("session-logs");
+        let logs_dir = dir.path().join("session-logs");
         // Don't create session-logs dir
         let result = parse_events(&logs_dir, None, None, 0, 50);
         assert!(result.is_empty());
@@ -336,7 +333,7 @@ mod tests {
     #[test]
     fn parses_tool_executed_event() {
         let dir = make_temp_dir();
-        let logs_dir = dir.join("session-logs");
+        let logs_dir = dir.path().join("session-logs");
         std::fs::create_dir_all(&logs_dir).unwrap();
         write_jsonl(
             &logs_dir,
@@ -357,7 +354,7 @@ mod tests {
     #[test]
     fn parses_error_event() {
         let dir = make_temp_dir();
-        let logs_dir = dir.join("session-logs");
+        let logs_dir = dir.path().join("session-logs");
         std::fs::create_dir_all(&logs_dir).unwrap();
         write_jsonl(
             &logs_dir,
@@ -373,7 +370,7 @@ mod tests {
     #[test]
     fn filter_by_kind_tool_executed() {
         let dir = make_temp_dir();
-        let logs_dir = dir.join("session-logs");
+        let logs_dir = dir.path().join("session-logs");
         std::fs::create_dir_all(&logs_dir).unwrap();
         write_jsonl(
             &logs_dir,
@@ -391,7 +388,7 @@ mod tests {
     #[test]
     fn filter_by_kind_error() {
         let dir = make_temp_dir();
-        let logs_dir = dir.join("session-logs");
+        let logs_dir = dir.path().join("session-logs");
         std::fs::create_dir_all(&logs_dir).unwrap();
         write_jsonl(
             &logs_dir,
@@ -409,7 +406,7 @@ mod tests {
     #[test]
     fn search_filters_by_intent() {
         let dir = make_temp_dir();
-        let logs_dir = dir.join("session-logs");
+        let logs_dir = dir.path().join("session-logs");
         std::fs::create_dir_all(&logs_dir).unwrap();
         write_jsonl(
             &logs_dir,
@@ -427,7 +424,7 @@ mod tests {
     #[test]
     fn pagination_offset_and_limit() {
         let dir = make_temp_dir();
-        let logs_dir = dir.join("session-logs");
+        let logs_dir = dir.path().join("session-logs");
         std::fs::create_dir_all(&logs_dir).unwrap();
         let lines: Vec<String> = (0..10)
             .map(|i| {
@@ -450,7 +447,7 @@ mod tests {
     #[test]
     fn skips_malformed_lines() {
         let dir = make_temp_dir();
-        let logs_dir = dir.join("session-logs");
+        let logs_dir = dir.path().join("session-logs");
         std::fs::create_dir_all(&logs_dir).unwrap();
         write_jsonl(
             &logs_dir,
@@ -470,7 +467,7 @@ mod tests {
         // Verifies skip-then-collect: offset skips exactly N matched events,
         // then collects up to limit without over-reading.
         let dir = make_temp_dir();
-        let logs_dir = dir.join("session-logs");
+        let logs_dir = dir.path().join("session-logs");
         std::fs::create_dir_all(&logs_dir).unwrap();
         // 20 events in a single file
         let lines: Vec<String> = (0..20_u64)
@@ -500,7 +497,7 @@ mod tests {
     fn test_session_id_filter() {
         // Verifies that session_id restricts results to the matching JSONL file only.
         let dir = make_temp_dir();
-        let logs_dir = dir.join("session-logs");
+        let logs_dir = dir.path().join("session-logs");
         std::fs::create_dir_all(&logs_dir).unwrap();
 
         write_jsonl(
