@@ -471,6 +471,13 @@ describe("RioCoordinator", () => {
 
     afterEach(() => {
       vi.useRealTimers();
+      // rio/vitest.config.ts does not set `restoreMocks: true`, so any
+      // `vi.spyOn` in this block (Math.random in the #104 regression
+      // test, audioBackoff.schedule in the wiring tests) would otherwise
+      // persist into subsequent tests in this file and change
+      // jitter/backoff behavior. Restore explicitly here so the block is
+      // forward-compatible for any future spy additions.
+      vi.restoreAllMocks();
     });
 
     it("resets control backoff delay on disconnect", () => {
