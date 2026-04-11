@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import WebSocket from "ws";
 import { CONTRACT_VERSION } from "../contracts/index";
 import { MSG_TYPE_AUDIO_DATA } from "../transport/binary-audio";
+import type { ReconnectBackoff } from "../transport/reconnect-backoff";
 import { type CallabilityEntry, RioCoordinator } from "./coordinator";
 
 const mockLogger = vi.hoisted(() => ({
@@ -36,16 +37,13 @@ type CoordinatorInternals = {
   coreSocket: MockSocket | null;
   audioSocket: MockSocket | null;
   audioWsPort: number | null;
-  audioReconnectTimer: ReturnType<typeof setTimeout> | null;
-  audioReconnectDelay: number;
   capabilityMirror: Map<string, CallabilityEntry>;
   capabilitySeq: number;
   capabilityStale: boolean;
-  shouldReconnect: boolean;
-  reconnectDelay: number;
-  reconnectTimer: ReturnType<typeof setTimeout> | null;
+  controlBackoff: ReconnectBackoff;
+  audioBackoff: ReconnectBackoff;
   fatalLatched: boolean;
-  scheduleReconnect(): void;
+  scheduleControlRetry(): void;
   handleCoreMessage(data: string): void;
   resolveInputSource(intentId: string): string;
   sendToolRequest(intent: string, args: Record<string, unknown>): void;
@@ -53,6 +51,17 @@ type CoordinatorInternals = {
 
 function asInternals(coordinator: RioCoordinator): CoordinatorInternals {
   return coordinator as unknown as CoordinatorInternals;
+}
+
+/**
+ * Test-only helper: reach into ReconnectBackoff's private reconnectTimer
+ * field to replicate the pre-refactor `internals.reconnectTimer !== null`
+ * check, without widening the production class's public surface.
+ */
+function hasPendingReconnectTimer(backoff: ReconnectBackoff): boolean {
+  return (
+    (backoff as unknown as { reconnectTimer: unknown }).reconnectTimer !== null
+  );
 }
 
 function createConnectedCoordinator(): {
@@ -196,15 +205,22 @@ describe("RioCoordinator", () => {
       audioWs.close = vi.fn();
       internals.audioSocket = audioWs;
       internals.audioWsPort = 7202;
-      internals.audioReconnectDelay = 15000;
+      // Seed the audio backoff into an escalated state via one real
+      // schedule-and-escalate cycle so "disconnect resets to base" is a
+      // meaningful assertion. One pump is sufficient — the behavioral
+      // invariant is independent of the specific escalation depth, and
+      // deeper escalation is covered in reconnect-backoff unit tests.
+      internals.audioBackoff.resume();
+      internals.audioBackoff.schedule(() => {});
+      expect(internals.audioBackoff.currentDelay).toBe(4500);
 
       coordinator.disconnect();
 
       expect(audioWs.close).toHaveBeenCalled();
       expect(internals.audioSocket).toBeNull();
       expect(internals.audioWsPort).toBeNull();
-      expect(internals.audioReconnectDelay).toBe(3000);
-      expect(internals.audioReconnectTimer).toBeNull();
+      expect(internals.audioBackoff.currentDelay).toBe(3000);
+      expect(hasPendingReconnectTimer(internals.audioBackoff)).toBe(false);
     });
   });
 
@@ -442,120 +458,182 @@ describe("RioCoordinator", () => {
     });
   });
 
-  describe("reconnect backoff", () => {
+  describe("reconnect backoff wiring", () => {
+    // Escalation, cap, jitter, and dedup assertions live in
+    // reconnect-backoff.test.ts now — this block only asserts site-specific
+    // wiring (delegation to controlBackoff on trigger, teardown through
+    // stop/resume) and regression guards that protect coordinator-specific
+    // invariants the unit tests cannot reach.
+
     beforeEach(() => {
       vi.useFakeTimers();
     });
 
     afterEach(() => {
       vi.useRealTimers();
+      // rio/vitest.config.ts does not set `restoreMocks: true`, so any
+      // `vi.spyOn` in this block (Math.random in the #104 regression
+      // test, audioBackoff.schedule in the wiring tests) would otherwise
+      // persist into subsequent tests in this file and change
+      // jitter/backoff behavior. Restore explicitly here so the block is
+      // forward-compatible for any future spy additions.
+      vi.restoreAllMocks();
     });
 
-    it("schedules reconnect with exponential backoff capped at 30s", () => {
+    it("resets control backoff delay on disconnect", () => {
       const coordinator = new RioCoordinator("ws://127.0.0.1:7200");
-      const setTimeoutSpy = vi.spyOn(global, "setTimeout");
       const internals = asInternals(coordinator);
 
-      // Enable reconnect (normally set by connectToCore)
-      internals.shouldReconnect = true;
+      internals.controlBackoff.resume();
+      internals.scheduleControlRetry();
+      expect(internals.controlBackoff.currentDelay).toBeGreaterThan(3000);
 
-      // First call: base delay 3000ms, jittered into [1500, 4500]
-      internals.scheduleReconnect();
-      let lastDelay = setTimeoutSpy.mock.calls.at(-1)?.[1] as number;
-      expect(lastDelay).toBeGreaterThanOrEqual(1500);
-      expect(lastDelay).toBeLessThanOrEqual(4500);
-      // Deterministic escalation: stored delay advances to 4500
-      expect(internals.reconnectDelay).toBe(4500);
+      coordinator.disconnect();
 
-      // Clear the timer so we can call again
-      internals.reconnectTimer = null;
+      expect(internals.controlBackoff.currentDelay).toBe(3000);
+      expect(hasPendingReconnectTimer(internals.controlBackoff)).toBe(false);
+    });
 
-      // Second call: base delay 4500ms, jittered into [2250, 6750]
-      internals.scheduleReconnect();
-      lastDelay = setTimeoutSpy.mock.calls.at(-1)?.[1] as number;
-      expect(lastDelay).toBeGreaterThanOrEqual(2250);
-      expect(lastDelay).toBeLessThanOrEqual(6750);
-      expect(internals.reconnectDelay).toBe(6750);
+    it("clears pending control reconnect timer on disconnect", () => {
+      const coordinator = new RioCoordinator("ws://127.0.0.1:7200");
+      const internals = asInternals(coordinator);
 
-      internals.reconnectTimer = null;
+      internals.controlBackoff.resume();
+      internals.scheduleControlRetry();
+      expect(hasPendingReconnectTimer(internals.controlBackoff)).toBe(true);
 
-      // Third call: base delay 6750ms, jittered into [3375, 10125]
-      internals.scheduleReconnect();
-      lastDelay = setTimeoutSpy.mock.calls.at(-1)?.[1] as number;
-      expect(lastDelay).toBeGreaterThanOrEqual(3375);
-      expect(lastDelay).toBeLessThanOrEqual(10125);
-      expect(internals.reconnectDelay).toBe(10125);
+      coordinator.disconnect();
 
-      // Verify delay is capped at 30s after many calls
-      for (let i = 0; i < 20; i++) {
-        internals.reconnectTimer = null;
-        internals.scheduleReconnect();
+      expect(hasPendingReconnectTimer(internals.controlBackoff)).toBe(false);
+    });
+
+    it("disconnect suppresses subsequent scheduleControlRetry calls", () => {
+      const coordinator = new RioCoordinator("ws://127.0.0.1:7200");
+      const internals = asInternals(coordinator);
+
+      coordinator.disconnect();
+      internals.scheduleControlRetry();
+
+      expect(internals.controlBackoff.active).toBe(false);
+      expect(hasPendingReconnectTimer(internals.controlBackoff)).toBe(false);
+    });
+
+    it("connectToCore after disconnect re-enables the control backoff", () => {
+      const coordinator = new RioCoordinator("ws://127.0.0.1:7200");
+      const internals = asInternals(coordinator);
+
+      coordinator.disconnect();
+      expect(internals.controlBackoff.active).toBe(false);
+
+      // Simulate connectToCore's preamble without actually opening a socket.
+      internals.controlBackoff.resume();
+      internals.scheduleControlRetry();
+
+      expect(hasPendingReconnectTimer(internals.controlBackoff)).toBe(true);
+
+      coordinator.disconnect();
+    });
+
+    it("preserves control backoff delay across connectToCore re-entries (regression #104)", () => {
+      // Parallels xai-realtime.test.ts's regression at "connect() preserves
+      // backoff.currentDelay": a caller-driven connectToCore mid-cycle must
+      // not collapse the control escalation ladder.
+      vi.spyOn(Math, "random").mockReturnValue(0.5);
+      const coordinator = new RioCoordinator("ws://127.0.0.1:7200");
+      const internals = asInternals(coordinator);
+
+      // Seed via two real schedule-and-fire pumps (3000 → 4500 → 6750).
+      internals.controlBackoff.resume();
+      internals.controlBackoff.schedule(() => {});
+      vi.advanceTimersByTime(3000);
+      internals.controlBackoff.schedule(() => {});
+      vi.advanceTimersByTime(4500);
+      expect(internals.controlBackoff.currentDelay).toBe(6750);
+
+      // Fire-and-forget connectToCore — the mock does not resolve the
+      // promise; we only care about the synchronous preamble effect.
+      coordinator.connectToCore().catch(() => {});
+
+      // Regression invariant: controlBackoff.resume() in connectToCore()
+      // preserves the escalated delay.
+      expect(internals.controlBackoff.currentDelay).toBe(6750);
+
+      coordinator.disconnect();
+    });
+
+    it("wiring: on audio socket close (with control OPEN), audioBackoff.schedule is called with a function callback", () => {
+      // Parallels the xai-realtime wiring test: guards against a future
+      // refactor that silently drops or mistypes the audio close →
+      // audioBackoff.schedule delegation. The audio gate (coreSocket OPEN)
+      // is already satisfied by createConnectedCoordinator().
+      const { coordinator } = createConnectedCoordinator();
+      const internals = asInternals(coordinator);
+      internals.audioWsPort = 7202;
+
+      // MockWebSocket.prototype.on is a shared prototype-level vi.fn()
+      // (see the vi.mock("ws", ...) factory at the top of this file).
+      // Clear prior recordings so we can attribute calls to this test's
+      // connectAudioSocket invocation.
+      const onSpy = WebSocket.prototype.on as unknown as ReturnType<
+        typeof vi.fn
+      >;
+      onSpy.mockClear();
+
+      // connectAudioSocket is private; reach through the escape hatch
+      // for the same reason every other internals.* test does.
+      (
+        internals as unknown as { connectAudioSocket(): void }
+      ).connectAudioSocket();
+
+      // Extract the close handler registered during this call.
+      const closeCall = onSpy.mock.calls.find((call) => call[0] === "close");
+      expect(closeCall).toBeDefined();
+      const closeHandler = closeCall?.[1] as () => void;
+
+      const scheduleSpy = vi.spyOn(internals.audioBackoff, "schedule");
+
+      // Fire close — the audio gate passes because coreSocket is OPEN,
+      // so the close handler should delegate to audioBackoff.schedule.
+      closeHandler();
+
+      // Assert the call shape, not just that it was called. Guards
+      // against a refactor that passes `undefined` or `null` through
+      // the wiring and would otherwise pass a bare toHaveBeenCalled.
+      expect(scheduleSpy).toHaveBeenCalledWith(expect.any(Function));
+
+      coordinator.disconnect();
+    });
+
+    it("wiring: audio socket close is a no-op when the audio gate is closed (control not OPEN)", () => {
+      // Parallel to the wiring test above: the audio gate is
+      // site-specific policy (coordinator.ts:377-382). If control is
+      // not OPEN, the close handler must NOT arm a new audio retry —
+      // control's own close path will drive a fresh connectAudioSocket()
+      // once control reconnects.
+      const { coordinator } = createConnectedCoordinator();
+      const internals = asInternals(coordinator);
+      internals.audioWsPort = 7202;
+
+      const onSpy = WebSocket.prototype.on as unknown as ReturnType<
+        typeof vi.fn
+      >;
+      onSpy.mockClear();
+      (
+        internals as unknown as { connectAudioSocket(): void }
+      ).connectAudioSocket();
+
+      const closeCall = onSpy.mock.calls.find((call) => call[0] === "close");
+      const closeHandler = closeCall?.[1] as () => void;
+
+      // Close control before firing the audio close.
+      if (internals.coreSocket) {
+        internals.coreSocket.readyState = WebSocket.CLOSED;
       }
-      // Jittered delay clamped to [15000, 30000] (capped by RECONNECT_MAX_MS)
-      lastDelay = setTimeoutSpy.mock.calls.at(-1)?.[1] as number;
-      expect(lastDelay).toBeGreaterThanOrEqual(15000);
-      expect(lastDelay).toBeLessThanOrEqual(30000);
-      expect(internals.reconnectDelay).toBe(30000);
+      const scheduleSpy = vi.spyOn(internals.audioBackoff, "schedule");
 
-      setTimeoutSpy.mockRestore();
-      coordinator.disconnect();
-    });
+      closeHandler();
 
-    it("resets backoff delay on disconnect", () => {
-      const coordinator = new RioCoordinator("ws://127.0.0.1:7200");
-      const internals = asInternals(coordinator);
-
-      internals.shouldReconnect = true;
-      internals.scheduleReconnect();
-      expect(internals.reconnectDelay).toBeGreaterThan(3000);
-
-      coordinator.disconnect();
-
-      expect(internals.reconnectDelay).toBe(3000);
-      expect(internals.reconnectTimer).toBeNull();
-    });
-
-    it("clears pending reconnect timer on disconnect", () => {
-      const coordinator = new RioCoordinator("ws://127.0.0.1:7200");
-      const internals = asInternals(coordinator);
-
-      // Start a reconnect timer
-      internals.shouldReconnect = true;
-      internals.scheduleReconnect();
-      expect(internals.reconnectTimer).not.toBeNull();
-
-      coordinator.disconnect();
-
-      expect(internals.reconnectTimer).toBeNull();
-    });
-
-    it("disconnect suppresses reconnect from close event", () => {
-      const coordinator = new RioCoordinator("ws://127.0.0.1:7200");
-      const setTimeoutSpy = vi.spyOn(global, "setTimeout");
-      const callsBefore = setTimeoutSpy.mock.calls.length;
-      const internals = asInternals(coordinator);
-
-      coordinator.disconnect();
-      internals.scheduleReconnect();
-
-      expect(setTimeoutSpy.mock.calls.length).toBe(callsBefore);
-      expect(internals.reconnectTimer).toBeNull();
-
-      setTimeoutSpy.mockRestore();
-    });
-
-    it("connectToCore after disconnect re-enables reconnect", () => {
-      const coordinator = new RioCoordinator("ws://127.0.0.1:7200");
-      const internals = asInternals(coordinator);
-
-      coordinator.disconnect();
-      expect(internals.shouldReconnect).toBe(false);
-
-      // Simulate connectToCore setting the flag (without actual WebSocket)
-      internals.shouldReconnect = true;
-      internals.scheduleReconnect();
-
-      expect(internals.reconnectTimer).not.toBeNull();
+      expect(scheduleSpy).not.toHaveBeenCalled();
 
       coordinator.disconnect();
     });
@@ -571,8 +649,8 @@ describe("RioCoordinator", () => {
     it("version_mismatch latches reconnect, clears timer, closes socket, clears mirror", () => {
       const { coordinator } = createConnectedCoordinator();
       const internals = asInternals(coordinator);
-      internals.shouldReconnect = true;
-      internals.reconnectTimer = setTimeout(() => {}, 60000);
+      internals.controlBackoff.resume();
+      internals.controlBackoff.schedule(() => {});
       // Seed capability state so we can verify latchReconnect clears it.
       internals.capabilityMirror.set("TEST.ID", {
         id: "TEST.ID",
@@ -591,8 +669,8 @@ describe("RioCoordinator", () => {
         JSON.stringify({ type: "shutdown", reason: "version_mismatch" }),
       );
 
-      expect(internals.shouldReconnect).toBe(false);
-      expect(internals.reconnectTimer).toBeNull();
+      expect(internals.controlBackoff.active).toBe(false);
+      expect(hasPendingReconnectTimer(internals.controlBackoff)).toBe(false);
       expect(internals.fatalLatched).toBe(true);
       // Socket must be proactively closed so a lost Core Close frame
       // cannot leave Rio as a zombie.
@@ -662,7 +740,7 @@ describe("RioCoordinator", () => {
     it("onFatalLatch is NOT called for transient auth_failed", () => {
       const { coordinator } = createConnectedCoordinator();
       const internals = asInternals(coordinator);
-      internals.shouldReconnect = true;
+      internals.controlBackoff.resume();
       const fatalCallback = vi.fn();
       coordinator.onFatalLatch(fatalCallback);
 
@@ -672,21 +750,23 @@ describe("RioCoordinator", () => {
 
       expect(fatalCallback).not.toHaveBeenCalled();
       expect(internals.fatalLatched).toBe(false);
-      expect(internals.shouldReconnect).toBe(true);
+      expect(internals.controlBackoff.active).toBe(true);
     });
 
     it("connectToCore resets fatalLatched for manual recovery", () => {
       const { coordinator } = createConnectedCoordinator();
       const internals = asInternals(coordinator);
+      // Simulate the post-fatal-latch state: latch set, control backoff
+      // inactive. stop() matches what latchReconnect would have done.
       internals.fatalLatched = true;
-      internals.shouldReconnect = false;
+      internals.controlBackoff.stop();
 
       // Fire-and-forget; the promise would need a real socket which the
       // mock does not provide. We only care about the pre-Promise state.
       coordinator.connectToCore().catch(() => {});
 
       expect(internals.fatalLatched).toBe(false);
-      expect(internals.shouldReconnect).toBe(true);
+      expect(internals.controlBackoff.active).toBe(true);
     });
 
     it("disconnect resets fatalLatched", () => {
@@ -702,13 +782,13 @@ describe("RioCoordinator", () => {
     it("pre_handshake_message latches reconnect (Rio-bug path)", () => {
       const { coordinator } = createConnectedCoordinator();
       const internals = asInternals(coordinator);
-      internals.shouldReconnect = true;
+      internals.controlBackoff.resume();
 
       internals.handleCoreMessage(
         JSON.stringify({ type: "shutdown", reason: "pre_handshake_message" }),
       );
 
-      expect(internals.shouldReconnect).toBe(false);
+      expect(internals.controlBackoff.active).toBe(false);
       expect(mockLogger.error).toHaveBeenCalledWith(
         expect.objectContaining({ reason: "pre_handshake_message" }),
         expect.stringContaining("pre-handshake"),
@@ -718,16 +798,16 @@ describe("RioCoordinator", () => {
     it("auth_failed does NOT latch reconnect (transient, startup race)", () => {
       const { coordinator } = createConnectedCoordinator();
       const internals = asInternals(coordinator);
-      internals.shouldReconnect = true;
-      const priorDelay = internals.reconnectDelay;
+      internals.controlBackoff.resume();
+      const priorDelay = internals.controlBackoff.currentDelay;
 
       internals.handleCoreMessage(
         JSON.stringify({ type: "shutdown", reason: "auth_failed" }),
       );
 
-      expect(internals.shouldReconnect).toBe(true);
+      expect(internals.controlBackoff.active).toBe(true);
       // Existing 30s ceiling is preserved — no special bump.
-      expect(internals.reconnectDelay).toBe(priorDelay);
+      expect(internals.controlBackoff.currentDelay).toBe(priorDelay);
       expect(mockLogger.warn).toHaveBeenCalledWith(
         expect.objectContaining({ reason: "auth_failed" }),
         expect.stringContaining("retry"),
@@ -737,13 +817,13 @@ describe("RioCoordinator", () => {
     it("unknown reason is transient (safe default for forward compat)", () => {
       const { coordinator } = createConnectedCoordinator();
       const internals = asInternals(coordinator);
-      internals.shouldReconnect = true;
+      internals.controlBackoff.resume();
 
       internals.handleCoreMessage(
         JSON.stringify({ type: "shutdown", reason: "future_reason" }),
       );
 
-      expect(internals.shouldReconnect).toBe(true);
+      expect(internals.controlBackoff.active).toBe(true);
       expect(mockLogger.info).toHaveBeenCalledWith(
         expect.objectContaining({ reason: "future_reason" }),
         expect.stringContaining("unknown reason"),
@@ -753,11 +833,11 @@ describe("RioCoordinator", () => {
     it("missing reason string treated as unknown", () => {
       const { coordinator } = createConnectedCoordinator();
       const internals = asInternals(coordinator);
-      internals.shouldReconnect = true;
+      internals.controlBackoff.resume();
 
       internals.handleCoreMessage(JSON.stringify({ type: "shutdown" }));
 
-      expect(internals.shouldReconnect).toBe(true);
+      expect(internals.controlBackoff.active).toBe(true);
       expect(mockLogger.info).toHaveBeenCalledWith(
         expect.objectContaining({ reason: "unknown" }),
         expect.stringContaining("unknown reason"),
@@ -773,8 +853,8 @@ describe("RioCoordinator", () => {
     it("server handshake with mismatched version latches locally", () => {
       const { coordinator } = createConnectedCoordinator();
       const internals = asInternals(coordinator);
-      internals.shouldReconnect = true;
-      internals.reconnectTimer = setTimeout(() => {}, 60000);
+      internals.controlBackoff.resume();
+      internals.controlBackoff.schedule(() => {});
 
       // Server advertises a version Rio does not speak. The defensive latch
       // must fire without requiring the server to also send a shutdown
@@ -789,8 +869,8 @@ describe("RioCoordinator", () => {
         }),
       );
 
-      expect(internals.shouldReconnect).toBe(false);
-      expect(internals.reconnectTimer).toBeNull();
+      expect(internals.controlBackoff.active).toBe(false);
+      expect(hasPendingReconnectTimer(internals.controlBackoff)).toBe(false);
       // Defensive check must not process audio_ws_port — we're bailing.
       expect(internals.audioWsPort).toBeNull();
       expect(mockLogger.error).toHaveBeenCalledWith(

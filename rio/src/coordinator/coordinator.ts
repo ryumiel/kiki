@@ -13,13 +13,10 @@ import {
   encodeBinaryAudioFrame,
   MSG_TYPE_AUDIO_DATA,
 } from "../transport/binary-audio";
-import { addJitter } from "../transport/jitter";
+import { ReconnectBackoff } from "../transport/reconnect-backoff";
 import { reloadIpcToken } from "../transport/token";
 
 const log = createLogger("rio:coordinator");
-
-const RECONNECT_BASE_MS = 3000;
-const RECONNECT_MAX_MS = 30000;
 
 export type { CallabilityEntry } from "../contracts/generated-types";
 
@@ -57,14 +54,20 @@ export class RioCoordinator {
   private coreSocket: WebSocket | null = null;
   private audioSocket: WebSocket | null = null;
   private audioWsPort: number | null = null;
-  private audioReconnectTimer: ReturnType<typeof setTimeout> | null = null;
-  private audioReconnectDelay = RECONNECT_BASE_MS;
   private pendingRequests: Map<string, PendingRequest> = new Map();
   private coreUrl: string;
   private audioUrl: string | null;
-  private reconnectTimer: NodeJS.Timeout | null = null;
-  private reconnectDelay = RECONNECT_BASE_MS;
-  private shouldReconnect = false;
+  // Two independent backoff instances share the rio:coordinator logger
+  // namespace, so each is constructed with an explicit `name` discriminator
+  // so operators can tell control and audio reconnect lines apart in logs.
+  private readonly controlBackoff = new ReconnectBackoff({
+    logger: log,
+    name: "control",
+  });
+  private readonly audioBackoff = new ReconnectBackoff({
+    logger: log,
+    name: "audio",
+  });
   private capabilityMirror: Map<string, CallabilityEntry> = new Map();
   private capabilitySeq = 0;
   private capabilityStale = true;
@@ -96,7 +99,7 @@ export class RioCoordinator {
     // Reset fatal latch on every entry so a manual reconnect after a fatal
     // works cleanly. Matches the pattern in xai-realtime.ts:connect().
     this.fatalLatched = false;
-    this.shouldReconnect = true;
+    this.controlBackoff.resume();
     return new Promise((resolve, reject) => {
       this.coreSocket = new WebSocket(this.coreUrl);
 
@@ -113,18 +116,27 @@ export class RioCoordinator {
 
       this.coreSocket.on("close", () => {
         log.info("Core connection closed");
-        // Audio is subordinate to control; tear it down
+        // Audio is subordinate to control; tear it down. The null-check
+        // matters: the control socket can close before audio was ever
+        // established (e.g., if the handshake never returned audio_ws_port).
         if (this.audioSocket) {
           this.audioSocket.removeAllListeners();
           this.audioSocket.close();
           this.audioSocket = null;
         }
-        if (this.audioReconnectTimer) {
-          clearTimeout(this.audioReconnectTimer);
-          this.audioReconnectTimer = null;
-        }
+        // backoff.stop() cancels any pending audio reconnect timer AND resets
+        // the stored audio delay to base. INTENTIONAL BEHAVIORAL NORMALIZATION
+        // #2: pre-refactor this path only called `clearTimeout` on the audio
+        // reconnect timer, leaving `audioReconnectDelay` untouched; an
+        // escalated audio delay survived a control blip. After the refactor
+        // the audio escalation ladder collapses when control is lost, which
+        // matches the semantic "control's loss invalidates any in-flight
+        // audio retry cycle" and aligns with xai-realtime / state-client's
+        // markFatal() behavior. Called out in the PR description alongside
+        // the latchReconnect normalization.
+        this.audioBackoff.stop();
         this.audioWsPort = null;
-        this.scheduleReconnect();
+        this.scheduleControlRetry();
       });
 
       this.coreSocket.on("message", (data) => {
@@ -152,31 +164,34 @@ export class RioCoordinator {
     }
   }
 
-  private scheduleReconnect(): void {
-    if (!this.shouldReconnect) return;
-    if (this.reconnectTimer) return;
-
-    const delay = this.reconnectDelay;
-    this.reconnectDelay = Math.min(this.reconnectDelay * 1.5, RECONNECT_MAX_MS);
-    const jittered = Math.min(addJitter(delay), RECONNECT_MAX_MS);
-
-    log.info(
-      { delayMs: delay, jitteredMs: jittered },
-      "Scheduling reconnect to core",
-    );
-    this.reconnectTimer = setTimeout(() => {
-      this.reconnectTimer = null;
-      log.info("Attempting reconnect to core...");
-      // Re-read token in case it was written after initial startup
+  /**
+   * Single source of truth for arming a control-socket retry. Called from
+   * the control close handler and from the .catch() inside its own
+   * backoff callback (self-retry on a failed reconnect attempt). Delegates
+   * timer, dedup, escalation, and jitter to ReconnectBackoff; owns only
+   * the site-specific concerns of reloading the IPC token and invoking
+   * connectToCore().
+   */
+  private scheduleControlRetry(): void {
+    this.controlBackoff.schedule(() => {
+      // Re-read token in case it was written after initial startup.
+      // reloadIpcToken() can throw on a transient file-read failure; the
+      // backoff's try/catch around fn absorbs the throw and reschedules.
       this.token = reloadIpcToken();
       this.connectToCore()
         .then(() => {
-          this.reconnectDelay = RECONNECT_BASE_MS;
+          this.controlBackoff.markStable();
         })
         .catch(() => {
-          this.scheduleReconnect();
+          // Self-retry: if connectToCore rejects without firing a subsequent
+          // close handler (e.g., synchronous teardown in a rare error path),
+          // the retry loop must keep itself alive. The control close handler
+          // also calls scheduleControlRetry, so both paths converge on this
+          // single method. The backoff's pending-timer dedup makes the
+          // double-arm safe on the normal rejection-then-close path.
+          this.scheduleControlRetry();
         });
-    }, jittered);
+    });
   }
 
   /**
@@ -185,11 +200,11 @@ export class RioCoordinator {
    * callbacks do not happen when both the defensive client-side version
    * check AND an inbound shutdown envelope land.
    *
-   * Proactively closes the underlying core socket in addition to clearing
-   * the reconnect flag/timer. This matters when the Core's graceful Close
-   * frame is lost mid-flight (e.g., TCP reset during teardown): without
-   * the explicit `close()`, Rio would sit on a zombie socket with
-   * `shouldReconnect=false` and never fire its `close` event, stalling
+   * Proactively closes the underlying core socket in addition to stopping
+   * the backoff. This matters when the Core's graceful Close frame is
+   * lost mid-flight (e.g., TCP reset during teardown): without the
+   * explicit `close()`, Rio would sit on a zombie socket with the
+   * control backoff inactive and never fire its `close` event, stalling
    * audio teardown and the fatal-callback path.
    *
    * Also clears the capability mirror so a later re-`connectToCore()` does
@@ -199,11 +214,16 @@ export class RioCoordinator {
     if (this.fatalLatched) return;
     this.fatalLatched = true;
 
-    this.shouldReconnect = false;
-    if (this.reconnectTimer) {
-      clearTimeout(this.reconnectTimer);
-      this.reconnectTimer = null;
-    }
+    // backoff.stop() cancels timers AND resets the stored delay to base.
+    // INTENTIONAL BEHAVIORAL NORMALIZATION: pre-refactor latchReconnect
+    // cancelled the control timer but did NOT reset `reconnectDelay`. After
+    // the refactor, a subsequent manual connectToCore() + failure sequence
+    // starts from the base delay (3s), matching xai-realtime and
+    // state-client's markFatal() behavior. This is an improvement (cleaner
+    // state on manual recovery) but it is a real behavior change, not a
+    // pure refactor artifact — called out in the PR description.
+    this.controlBackoff.stop();
+    this.audioBackoff.stop();
     // Clear capability state so a subsequent manual recovery starts fresh.
     this.capabilityMirror.clear();
     this.capabilitySeq = 0;
@@ -211,9 +231,10 @@ export class RioCoordinator {
     // Proactively close the socket so we don't depend on the Core's Close
     // frame actually flushing. The `close` event will fire and the
     // subordinate audio socket teardown runs through the existing handler;
-    // `scheduleReconnect()`'s guard short-circuits the retry since
-    // `shouldReconnect=false`. Calling `close()` on an already-closing
-    // socket is a no-op per the `ws` library.
+    // the control backoff's `active=false` state short-circuits the retry
+    // when scheduleControlRetry() is re-entered from the close handler.
+    // Calling `close()` on an already-closing socket is a no-op per the
+    // `ws` library.
     if (this.coreSocket) {
       try {
         this.coreSocket.close();
@@ -247,7 +268,7 @@ export class RioCoordinator {
    *   - `version_mismatch`   — FATAL. Permanent until a binary upgrade.
    *   - `auth_failed`        — TRANSIENT. Covers the startup race where Rio
    *                            launches before Core writes the ipc-token
-   *                            file; `scheduleReconnect()` re-reads the
+   *                            file; `scheduleControlRetry()` re-reads the
    *                            token file on each retry via `reloadIpcToken()`.
    *                            Per ADR-011 the Core token is one-shot per
    *                            process lifetime — a statically-wrong token
@@ -297,6 +318,12 @@ export class RioCoordinator {
   }
 
   private connectAudioSocket(): void {
+    // Re-enable audio backoff scheduling on every entry. Mirrors
+    // xai-realtime.ts:connect()'s resume() call — does NOT touch the stored
+    // delay, so a caller-driven reconnect mid-cycle preserves the
+    // escalation ladder.
+    this.audioBackoff.resume();
+
     if (this.audioSocket) {
       this.audioSocket.removeAllListeners();
       this.audioSocket.close();
@@ -337,7 +364,7 @@ export class RioCoordinator {
         msg.auth_token = this.token;
       }
       this.audioSocket?.send(JSON.stringify(msg));
-      this.audioReconnectDelay = RECONNECT_BASE_MS;
+      this.audioBackoff.markStable();
     });
 
     this.audioSocket.on("error", (error) => {
@@ -347,34 +374,14 @@ export class RioCoordinator {
     this.audioSocket.on("close", () => {
       log.info("Audio socket closed");
       this.audioSocket = null;
-      this.scheduleAudioReconnect();
+      // Audio gate: do not retry audio when control is down. Control's
+      // close handler already stopped the audio backoff and will drive a
+      // fresh connectAudioSocket() after the control handshake completes,
+      // so re-arming here would only race with that path. The gate is
+      // site-specific policy, not backoff policy — it stays in the caller.
+      if (this.coreSocket?.readyState !== WebSocket.OPEN) return;
+      this.audioBackoff.schedule(() => this.connectAudioSocket());
     });
-  }
-
-  private scheduleAudioReconnect(): void {
-    if (!this.shouldReconnect) return;
-    if (this.audioReconnectTimer) return;
-    // Do not attempt audio reconnect if control socket is disconnected
-    if (!this.coreSocket || this.coreSocket.readyState !== WebSocket.OPEN) {
-      return;
-    }
-
-    const delay = this.audioReconnectDelay;
-    this.audioReconnectDelay = Math.min(
-      this.audioReconnectDelay * 1.5,
-      RECONNECT_MAX_MS,
-    );
-    const jittered = Math.min(addJitter(delay), RECONNECT_MAX_MS);
-
-    log.info(
-      { delayMs: delay, jitteredMs: jittered },
-      "Scheduling audio socket reconnect",
-    );
-    this.audioReconnectTimer = setTimeout(() => {
-      this.audioReconnectTimer = null;
-      log.info("Attempting audio socket reconnect...");
-      this.connectAudioSocket();
-    }, jittered);
   }
 
   private handleCoreMessage(data: string): void {
@@ -696,15 +703,8 @@ export class RioCoordinator {
   }
 
   disconnect(): void {
-    this.shouldReconnect = false;
-    if (this.reconnectTimer) {
-      clearTimeout(this.reconnectTimer);
-      this.reconnectTimer = null;
-    }
-    if (this.audioReconnectTimer) {
-      clearTimeout(this.audioReconnectTimer);
-      this.audioReconnectTimer = null;
-    }
+    this.controlBackoff.stop();
+    this.audioBackoff.stop();
     if (this.audioSocket) {
       this.audioSocket.close();
       this.audioSocket = null;
@@ -720,8 +720,6 @@ export class RioCoordinator {
     this.capabilityMirror.clear();
     this.capabilitySeq = 0;
     this.capabilityStale = true;
-    this.reconnectDelay = RECONNECT_BASE_MS;
-    this.audioReconnectDelay = RECONNECT_BASE_MS;
     this.audioWsPort = null;
     this.unknownInputFallbackWarned.clear();
     // Reset fatal latch so a manual `connectToCore()` after `disconnect()`
