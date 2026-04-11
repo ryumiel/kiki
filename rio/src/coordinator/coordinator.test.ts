@@ -795,6 +795,22 @@ describe("RioCoordinator", () => {
       );
     });
 
+    it("invalid_frame latches reconnect (Rio-bug path)", () => {
+      const { coordinator } = createConnectedCoordinator();
+      const internals = asInternals(coordinator);
+      internals.controlBackoff.resume();
+
+      internals.handleCoreMessage(
+        JSON.stringify({ type: "shutdown", reason: "invalid_frame" }),
+      );
+
+      expect(internals.controlBackoff.active).toBe(false);
+      expect(mockLogger.error).toHaveBeenCalledWith(
+        expect.objectContaining({ reason: "invalid_frame" }),
+        expect.stringContaining("invalid frame"),
+      );
+    });
+
     it("auth_failed does NOT latch reconnect (transient, startup race)", () => {
       const { coordinator } = createConnectedCoordinator();
       const internals = asInternals(coordinator);

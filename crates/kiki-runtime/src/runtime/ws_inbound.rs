@@ -68,6 +68,18 @@ pub(crate) enum DisconnectReason {
     /// lifetime — a statically-wrong token will never self-correct, but the
     /// operator can restart Rio/Core to recover.
     AuthFailed,
+    /// Client sent a structurally-invalid frame that the Core could not
+    /// process. Covers every malformed-frame disconnect path: oversized text
+    /// frames (exceeds `MAX_INBOUND_TEXT_BYTES`), invalid JSON, envelopes
+    /// with a valid JSON shape but an unknown `type` received before auth,
+    /// envelopes with a known `type` but a schema mismatch, and binary
+    /// frames on the control port before auth. All imply a Rio bug — a
+    /// compatible Rio build sends none of these. Rio latches so the bug is
+    /// visible to operators instead of burning reconnect cycles forever.
+    /// The specific cause is logged Core-side (see `log_invalid_inbound_text`
+    /// and the oversized/binary warn sites) so the consolidated wire value
+    /// does not erase diagnostic detail.
+    InvalidFrame,
 }
 
 impl DisconnectReason {
@@ -76,6 +88,7 @@ impl DisconnectReason {
             Self::PreHandshakeMessage => "pre_handshake_message",
             Self::VersionMismatch => "version_mismatch",
             Self::AuthFailed => "auth_failed",
+            Self::InvalidFrame => "invalid_frame",
         }
     }
 }

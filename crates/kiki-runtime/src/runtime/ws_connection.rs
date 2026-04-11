@@ -17,8 +17,8 @@ use kiki_dcs::transport::RioEnvelope;
 use super::ws_capability_stream::{capability_stream_enabled, spawn_capability_stream_task};
 use super::ws_inbound::{
     classify_inbound_text, handle_inbound_envelope, invalid_inbound_branch_label,
-    is_inbound_text_oversized, should_log_count, DispatchOutcome, InboundCounters,
-    InboundDispatchCtx, InboundTextClassification, MAX_INBOUND_TEXT_BYTES,
+    is_inbound_text_oversized, should_log_count, DisconnectReason, DispatchOutcome,
+    InboundCounters, InboundDispatchCtx, InboundTextClassification, MAX_INBOUND_TEXT_BYTES,
 };
 use super::{CoreRuntime, TranscriptEvent};
 
@@ -62,6 +62,49 @@ fn sanitize_log_preview(value: &str) -> String {
         }
     }
     sanitized
+}
+
+/// Serialize a `RioEnvelope::Shutdown { reason }` and enqueue it on the
+/// response channel so the write task flushes it through the socket before
+/// the graceful WebSocket Close frame. Callers `break` immediately after.
+///
+/// Invariant: every `break` in `handle_rio_connection`'s read loop that
+/// represents a Core-initiated disconnect (a rejection) must call this
+/// helper first, so Rio receives a structured reason instead of an opaque
+/// code-1006 abnormal closure. Graceful/consented terminations (remote
+/// Close, shutdown signal, read error on a dead socket) are intentionally
+/// excluded — there is nothing for Rio to classify and on a failed socket
+/// the enqueue is moot.
+///
+/// Uses `try_send` rather than `send().await` so the read loop cannot
+/// block on a full channel if the capability stream task has filled the
+/// buffer. If enqueue fails, the caller falls through to the graceful
+/// close without the envelope — the write task's `None` branch still
+/// emits an explicit Close frame, so Rio sees a graceful close without
+/// the reason string (strictly better than stalling the teardown under
+/// backpressure).
+fn enqueue_shutdown_envelope(response_tx: &mpsc::Sender<String>, reason: DisconnectReason) {
+    let shutdown = RioEnvelope::Shutdown {
+        reason: reason.as_wire_str().to_string(),
+    };
+    match serde_json::to_string(&shutdown) {
+        Ok(json) => {
+            if let Err(err) = response_tx.try_send(json) {
+                warn!(
+                    "Failed to enqueue shutdown envelope ({}): {} — closing without shutdown envelope",
+                    reason.as_wire_str(),
+                    err
+                );
+            }
+        }
+        Err(error) => {
+            error!(
+                "Failed to serialize shutdown envelope ({}): {}",
+                reason.as_wire_str(),
+                error
+            );
+        }
+    }
 }
 
 #[cfg(test)]
@@ -200,6 +243,7 @@ pub(super) async fn handle_rio_connection(stream: TcpStream, deps: WsConnectionD
                                 MAX_INBOUND_TEXT_BYTES
                             );
                             rio_connected.store(false, Ordering::SeqCst);
+                            enqueue_shutdown_envelope(&response_tx, DisconnectReason::InvalidFrame);
                             break;
                         }
 
@@ -223,41 +267,7 @@ pub(super) async fn handle_rio_connection(stream: TcpStream, deps: WsConnectionD
                                 let outcome =
                                     handle_inbound_envelope(&mut dispatch_ctx, envelope).await;
                                 if let DispatchOutcome::Disconnect { reason } = outcome {
-                                    // Enqueue a Shutdown envelope so Rio can distinguish
-                                    // fatal failures (version mismatch → latch) from
-                                    // transient ones (auth → retry). The write_task
-                                    // flushes the envelope through the socket, then
-                                    // sends a graceful Close frame when response_tx
-                                    // drops below.
-                                    //
-                                    // Use `try_send` rather than `send().await` so the
-                                    // read task cannot block on a full channel if the
-                                    // capability stream task has filled the buffer.
-                                    // If enqueue fails, we fall through to the graceful
-                                    // close without the envelope — the write_task's
-                                    // `None` branch still emits an explicit Close frame,
-                                    // so Rio sees a graceful close without the reason
-                                    // string (strictly better than stalling the teardown
-                                    // under backpressure).
-                                    let shutdown = RioEnvelope::Shutdown {
-                                        reason: reason.as_wire_str().to_string(),
-                                    };
-                                    match serde_json::to_string(&shutdown) {
-                                        Ok(json) => {
-                                            if let Err(err) = response_tx.try_send(json) {
-                                                warn!(
-                                                    "Failed to enqueue shutdown envelope: {} — closing without shutdown envelope",
-                                                    err
-                                                );
-                                            }
-                                        }
-                                        Err(error) => {
-                                            error!(
-                                                "Failed to serialize shutdown envelope: {}",
-                                                error
-                                            );
-                                        }
-                                    }
+                                    enqueue_shutdown_envelope(&response_tx, reason);
                                     break;
                                 }
                                 // Persist authenticated state across messages
@@ -266,6 +276,10 @@ pub(super) async fn handle_rio_connection(stream: TcpStream, deps: WsConnectionD
                             InboundTextClassification::UnknownType { envelope_type } => {
                                 if !authenticated && expected_token.is_some() {
                                     warn!("Disconnecting unauthenticated client: unknown envelope type '{}'", envelope_type);
+                                    enqueue_shutdown_envelope(
+                                        &response_tx,
+                                        DisconnectReason::InvalidFrame,
+                                    );
                                     break;
                                 }
                                 inbound_counters.unknown_envelope_count =
@@ -282,6 +296,10 @@ pub(super) async fn handle_rio_connection(stream: TcpStream, deps: WsConnectionD
                             | InboundTextClassification::InvalidEnvelope => {
                                 if !authenticated && expected_token.is_some() {
                                     warn!("Disconnecting unauthenticated client: invalid frame");
+                                    enqueue_shutdown_envelope(
+                                        &response_tx,
+                                        DisconnectReason::InvalidFrame,
+                                    );
                                     break;
                                 }
                                 log_invalid_inbound_text(&classification, &text);
@@ -292,6 +310,7 @@ pub(super) async fn handle_rio_connection(stream: TcpStream, deps: WsConnectionD
                         if !authenticated {
                             warn!("Rejecting binary frame before handshake authentication");
                             rio_connected.store(false, Ordering::SeqCst);
+                            enqueue_shutdown_envelope(&response_tx, DisconnectReason::InvalidFrame);
                             break;
                         }
                         if !binary_warned {
@@ -1007,5 +1026,99 @@ mod tests {
             .expect("connection task should terminate after pre-handshake envelope")
             .expect("connection task join failed");
         let _ = shutdown_tx.send(());
+    }
+
+    /// Assert that sending `bad_frame` on a **pre-auth** Rio connection causes
+    /// the Core to emit a `RioEnvelope::Shutdown { reason: "invalid_frame" }`
+    /// envelope followed by a graceful Close frame, and the server task to
+    /// terminate cleanly. Used by the five regression tests below to prove
+    /// the disconnect-envelope invariant for issue #99: every break in the
+    /// read loop that rejects a malformed frame must also enqueue a shutdown
+    /// envelope so Rio can classify it as fatal.
+    async fn assert_invalid_frame_disconnect(bad_frame: Message) {
+        let (runtime, world_model) = test_runtime_and_world_model();
+        let (shutdown_tx, shutdown_rx) = broadcast::channel(8);
+        let (_overlay_tx, overlay_rx) = broadcast::channel(8);
+        let (transcript_tx, _transcript_rx) = broadcast::channel(8);
+        let (rio_status_tx, _rio_status_rx) = broadcast::channel(8);
+        let rio_connected = Arc::new(AtomicBool::new(false));
+        let expected_token: Arc<str> = Arc::from("any-secret");
+
+        let (mut client, server_task) = connect_with_token_server(
+            runtime,
+            world_model,
+            shutdown_rx,
+            overlay_rx,
+            transcript_tx,
+            rio_status_tx,
+            rio_connected.clone(),
+            expected_token,
+        )
+        .await;
+
+        // Drain the Core-origin handshake before sending the bad frame so
+        // the expect_shutdown_then_close helper does not consume it by
+        // mistake.
+        let _core_handshake = timeout(Duration::from_secs(2), client.next())
+            .await
+            .expect("timed out waiting for core handshake")
+            .expect("core handshake stream ended")
+            .expect("core handshake message error");
+
+        client
+            .send(bad_frame)
+            .await
+            .expect("failed to send bad pre-auth frame");
+
+        let reason = expect_shutdown_then_close(&mut client).await;
+        assert_eq!(reason, "invalid_frame");
+
+        timeout(Duration::from_secs(2), server_task)
+            .await
+            .expect("connection task should terminate after invalid frame")
+            .expect("connection task join failed");
+        assert!(!rio_connected.load(Ordering::SeqCst));
+        let _ = shutdown_tx.send(());
+    }
+
+    #[tokio::test]
+    async fn oversized_text_frame_preauth_sends_invalid_frame_shutdown() {
+        let oversized = "a".repeat(MAX_INBOUND_TEXT_BYTES.saturating_add(1));
+        assert_invalid_frame_disconnect(Message::Text(oversized)).await;
+    }
+
+    #[tokio::test]
+    async fn unknown_envelope_type_preauth_sends_invalid_frame_shutdown() {
+        // Pass JSON validation and the `type` extraction but miss the
+        // KNOWN_ENVELOPE_TYPES table — routes through
+        // `InboundTextClassification::UnknownType`.
+        let garbage = r#"{"type":"definitely_not_a_real_envelope","data":1}"#.to_string();
+        assert_invalid_frame_disconnect(Message::Text(garbage)).await;
+    }
+
+    #[tokio::test]
+    async fn invalid_json_preauth_sends_invalid_frame_shutdown() {
+        // Unterminated object — fails `serde_json::from_str` in
+        // `classify_inbound_text`, routes through `InvalidJson`.
+        let bad_json = r#"{"type":"handshake""#.to_string();
+        assert_invalid_frame_disconnect(Message::Text(bad_json)).await;
+    }
+
+    #[tokio::test]
+    async fn invalid_envelope_schema_preauth_sends_invalid_frame_shutdown() {
+        // Known `type` with schema-invalid payload (numeric version) —
+        // routes through `InvalidEnvelope`. Matches the classification
+        // proven distinct from InvalidJson by
+        // `invalid_json_and_invalid_envelope_take_distinct_runtime_branches`.
+        let bad_schema = r#"{"type":"handshake","version":123}"#.to_string();
+        assert_invalid_frame_disconnect(Message::Text(bad_schema)).await;
+    }
+
+    #[tokio::test]
+    async fn unauthenticated_binary_frame_sends_invalid_frame_shutdown() {
+        // Binary frames are legitimate on the dedicated audio port only;
+        // on the control port pre-auth they are always rejected.
+        let binary = vec![0x01, 0x02, 0x03, 0x04];
+        assert_invalid_frame_disconnect(Message::Binary(binary)).await;
     }
 }
