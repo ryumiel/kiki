@@ -83,22 +83,19 @@ mod tests {
     use super::*;
     use crate::logging::SessionEventKind;
     use std::io::BufRead;
+    use tempfile::TempDir;
 
-    fn make_temp_dir() -> PathBuf {
-        use std::time::{SystemTime, UNIX_EPOCH};
-        let nanos = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_nanos();
-        let dir = std::env::temp_dir().join(format!("kiki-session-log-test-{nanos}"));
-        std::fs::create_dir_all(&dir).unwrap();
-        dir
+    /// Create an isolated per-test temp dir (auto-removed on drop).
+    ///
+    /// Bind the return value to a named local; `let _ = ...` drops (and deletes) it immediately.
+    fn make_temp_dir() -> TempDir {
+        TempDir::with_prefix("kiki-session-log-test-").unwrap()
     }
 
     #[test]
     fn append_writes_valid_jsonl_to_temp_file() {
         let dir = make_temp_dir();
-        let log = SessionLog::create(&dir).unwrap();
+        let log = SessionLog::create(dir.path()).unwrap();
 
         let event = SessionEvent::now(SessionEventKind::ToolExecuted {
             intent: "COMMS.FOO".to_string(),
@@ -108,7 +105,7 @@ mod tests {
         log.append(&event).unwrap();
 
         // Find the file written
-        let files: Vec<_> = std::fs::read_dir(&dir)
+        let files: Vec<_> = std::fs::read_dir(dir.path())
             .unwrap()
             .filter_map(|e| e.ok())
             .collect();
@@ -128,7 +125,7 @@ mod tests {
     #[test]
     fn append_100_events_produces_100_lines() {
         let dir = make_temp_dir();
-        let log = SessionLog::create(&dir).unwrap();
+        let log = SessionLog::create(dir.path()).unwrap();
 
         for i in 0..100 {
             let event = SessionEvent::now(SessionEventKind::Error {
@@ -137,7 +134,7 @@ mod tests {
             log.append(&event).unwrap();
         }
 
-        let files: Vec<_> = std::fs::read_dir(&dir)
+        let files: Vec<_> = std::fs::read_dir(dir.path())
             .unwrap()
             .filter_map(|e| e.ok())
             .collect();
@@ -159,13 +156,13 @@ mod tests {
 
         // Pre-create a file with the primary name we'll try
         let dummy_name = "9999999999999-aabb";
-        let primary = dir.join(format!("{dummy_name}.jsonl"));
+        let primary = dir.path().join(format!("{dummy_name}.jsonl"));
         File::create(&primary).unwrap();
 
         // open_unique should fall back to -1 suffix
-        let file = open_unique(&dir, dummy_name).unwrap();
+        let file = open_unique(dir.path(), dummy_name).unwrap();
         drop(file);
 
-        assert!(dir.join(format!("{dummy_name}-1.jsonl")).exists());
+        assert!(dir.path().join(format!("{dummy_name}-1.jsonl")).exists());
     }
 }

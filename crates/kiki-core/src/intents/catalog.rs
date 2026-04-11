@@ -383,6 +383,14 @@ impl IntentCatalog {
 mod tests {
     use super::*;
     use std::collections::HashSet;
+    use tempfile::TempDir;
+
+    /// Create an isolated per-test temp dir (auto-removed on drop).
+    ///
+    /// Bind the return value to a named local; `let _ = ...` drops (and deletes) it immediately.
+    fn make_temp_dir(prefix: &str) -> TempDir {
+        TempDir::with_prefix(prefix).unwrap()
+    }
 
     #[test]
     fn test_intent_catalog_empty_dir() {
@@ -410,28 +418,19 @@ mod tests {
             "missing-dir error should mention missing directory, got: {missing_err}"
         );
 
-        let dir = std::env::temp_dir().join(format!(
-            "kiki-catalog-too-few-files-{}",
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = make_temp_dir("kiki-catalog-too-few-files-");
         std::fs::write(
-            dir.join("atc.json"),
+            dir.path().join("atc.json"),
             r#"{"recipient_class":"ATC","intents":[{"id":"COMMS.ATC_TEST","description":"test","phrases":["test"]}]}"#,
         )
         .unwrap();
 
-        let too_few_err = IntentCatalog::validate_default_dir(&dir)
+        let too_few_err = IntentCatalog::validate_default_dir(dir.path())
             .expect_err("directory with too few json files should fail validation");
         assert!(
             too_few_err.to_string().contains("expected at least 8"),
             "too-few-files error should mention minimum file count, got: {too_few_err}"
         );
-
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -654,18 +653,10 @@ mod tests {
 
     #[test]
     fn test_intent_catalog_malformed_json_returns_error() {
-        let dir = std::env::temp_dir().join(format!(
-            "kiki-catalog-malformed-{}",
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
-        std::fs::create_dir_all(&dir).unwrap();
-        std::fs::write(dir.join("bad.json"), "{ not valid json }").unwrap();
+        let dir = make_temp_dir("kiki-catalog-malformed-");
+        std::fs::write(dir.path().join("bad.json"), "{ not valid json }").unwrap();
 
-        let result = IntentCatalog::load(&dir);
-        let _ = std::fs::remove_dir_all(&dir);
+        let result = IntentCatalog::load(dir.path());
 
         match result {
             Err(err) => assert!(
@@ -678,22 +669,15 @@ mod tests {
 
     #[test]
     fn test_intent_catalog_empty_phrases_handled() {
-        let dir = std::env::temp_dir().join(format!(
-            "kiki-catalog-empty-phrases-{}",
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = make_temp_dir("kiki-catalog-empty-phrases-");
         std::fs::write(
-            dir.join("crew.json"),
+            dir.path().join("crew.json"),
             r#"{"recipient_class":"Crew","intents":[{"id":"COMMS.CREW_EMPTY","description":"empty phrases","phrases":[],"vaicom_slug":null}]}"#,
         )
         .unwrap();
 
-        let catalog = IntentCatalog::load(&dir).expect("empty phrases should not cause error");
-        let _ = std::fs::remove_dir_all(&dir);
+        let catalog =
+            IntentCatalog::load(dir.path()).expect("empty phrases should not cause error");
 
         let intents = catalog.intents_for_class(RecipientClass::GroundCrew);
         assert_eq!(intents.len(), 1);
@@ -739,24 +723,15 @@ mod tests {
 
     #[test]
     fn test_find_by_text_matches_triggers() {
-        let dir = std::env::temp_dir().join(format!(
-            "kiki-catalog-triggers-{}",
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = make_temp_dir("kiki-catalog-triggers-");
         std::fs::write(
-            dir.join("atc.json"),
+            dir.path().join("atc.json"),
             r#"{"recipient_class":"ATC","intents":[{"id":"COMMS.ATC_TRIGGER_TEST","description":"trigger test","phrases":["legacy fallback phrase"],"triggers":["custom trigger phrase"]}]}"#,
         )
         .unwrap();
 
-        let catalog = IntentCatalog::load(&dir).unwrap();
+        let catalog = IntentCatalog::load(dir.path()).unwrap();
         let matched = catalog.find_by_text("Pilot says CUSTOM trigger phrase now");
-
-        let _ = std::fs::remove_dir_all(&dir);
 
         assert!(matched.is_some());
         assert_eq!(matched.unwrap().id, "COMMS.ATC_TRIGGER_TEST");
@@ -805,24 +780,15 @@ mod tests {
 
     #[test]
     fn test_backward_compat_optional_fields_default_to_none() {
-        let dir = std::env::temp_dir().join(format!(
-            "kiki-catalog-backward-compat-{}",
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = make_temp_dir("kiki-catalog-backward-compat-");
         std::fs::write(
-            dir.join("atc.json"),
+            dir.path().join("atc.json"),
             r#"{"recipient_class":"ATC","intents":[{"id":"COMMS.ATC_BACKWARD_COMPAT","description":"legacy entry","phrases":["legacy phrase"]}]}"#,
         )
         .unwrap();
 
-        let catalog = IntentCatalog::load(&dir).unwrap();
+        let catalog = IntentCatalog::load(dir.path()).unwrap();
         let entry = catalog.find_by_id("COMMS.ATC_BACKWARD_COMPAT").unwrap();
-
-        let _ = std::fs::remove_dir_all(&dir);
 
         assert!(entry.routing_category.is_none());
         assert!(entry.triggers.is_none());
