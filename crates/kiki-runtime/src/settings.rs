@@ -2,7 +2,7 @@ use kiki_core::paths::AppPaths;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use crate::ptt::{JoystickButton, PttBinding, PttHandler, PttTxSlot};
 use crate::RuntimeError;
@@ -632,42 +632,30 @@ fn migrate_settings_to_v3(settings: &mut Settings) {
     settings.ptt.bindings = HashMap::new();
 }
 
-pub fn get_settings() -> Result<Settings, RuntimeError> {
-    let path = get_settings_path();
-
+/// Loads settings from an explicit file path.
+///
+/// If the file does not exist, default v3 settings are returned.
+/// No legacy-path migration is performed — use [`get_settings`] for that.
+pub fn get_settings_from(path: &Path) -> Result<Settings, RuntimeError> {
     if !path.exists() {
-        let legacy_path = get_legacy_settings_path();
-        if legacy_path.exists() && legacy_path != path {
-            if let Some(parent) = path.parent() {
-                fs::create_dir_all(parent).map_err(|source| RuntimeError::SettingsIo {
-                    path: parent.to_path_buf(),
-                    source,
-                })?;
-            }
-            fs::copy(&legacy_path, &path).map_err(|source| RuntimeError::SettingsIo {
-                path: path.clone(),
-                source,
-            })?;
-        } else {
-            let settings = Settings {
-                version: 3,
-                ..Default::default()
-            };
-            return Ok(settings);
-        }
+        return Ok(Settings {
+            version: 3,
+            ..Default::default()
+        });
     }
 
-    let content = fs::read_to_string(&path).map_err(|source| RuntimeError::SettingsIo {
-        path: path.clone(),
+    let content = fs::read_to_string(path).map_err(|source| RuntimeError::SettingsIo {
+        path: path.to_path_buf(),
         source,
     })?;
 
     let mut json_value: serde_json::Value =
         serde_json::from_str(&content).map_err(|source| RuntimeError::SettingsParse {
-            path: path.clone(),
+            path: path.to_path_buf(),
             source,
         })?;
 
+    // Normalize fields in JSON before deserialization
     normalize_timeout_field_in_json(&mut json_value);
     normalize_confidence_threshold_in_json(&mut json_value);
 
@@ -679,7 +667,7 @@ pub fn get_settings() -> Result<Settings, RuntimeError> {
     let mut settings = if version == 1 {
         let mut s: Settings = serde_json::from_value(json_value).map_err(|source| {
             RuntimeError::SettingsDeserialize {
-                path: path.clone(),
+                path: path.to_path_buf(),
                 version: 1,
                 source,
             }
@@ -703,13 +691,13 @@ pub fn get_settings() -> Result<Settings, RuntimeError> {
             }
         }
         serde_json::from_value(json_mut).map_err(|source| RuntimeError::SettingsDeserialize {
-            path: path.clone(),
+            path: path.to_path_buf(),
             version,
             source,
         })?
     } else {
         serde_json::from_value(json_value).map_err(|source| RuntimeError::SettingsDeserialize {
-            path: path.clone(),
+            path: path.to_path_buf(),
             version,
             source,
         })?
@@ -724,18 +712,34 @@ pub fn get_settings() -> Result<Settings, RuntimeError> {
     Ok(settings)
 }
 
-pub fn save_settings(mut settings: Settings) -> Result<(), RuntimeError> {
-    if let Ok(paths) = AppPaths::resolve() {
-        paths
-            .ensure_dirs()
-            .map_err(|source| RuntimeError::SettingsIo {
-                path: paths.root.clone(),
-                source,
-            })?;
-    }
-
+pub fn get_settings() -> Result<Settings, RuntimeError> {
     let path = get_settings_path();
 
+    // Handle legacy migration (only in the parameterless version)
+    if !path.exists() {
+        let legacy_path = get_legacy_settings_path();
+        if legacy_path.exists() && legacy_path != path {
+            if let Some(parent) = path.parent() {
+                fs::create_dir_all(parent).map_err(|source| RuntimeError::SettingsIo {
+                    path: parent.to_path_buf(),
+                    source,
+                })?;
+            }
+            fs::copy(&legacy_path, &path).map_err(|source| RuntimeError::SettingsIo {
+                path: path.clone(),
+                source,
+            })?;
+        }
+    }
+
+    get_settings_from(&path)
+}
+
+/// Saves settings to an explicit file path.
+///
+/// Parent directories are created if necessary. The version is always
+/// set to 3 and normalization is applied to timeout and confidence fields.
+pub fn save_settings_to(mut settings: Settings, path: &Path) -> Result<(), RuntimeError> {
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent).map_err(|source| RuntimeError::SettingsIo {
             path: parent.to_path_buf(),
@@ -773,9 +777,26 @@ pub fn save_settings(mut settings: Settings) -> Result<(), RuntimeError> {
     let content = serde_json::to_string_pretty(&settings)
         .map_err(|source| RuntimeError::SettingsSerialize { source })?;
 
-    fs::write(&path, content).map_err(|source| RuntimeError::SettingsIo { path, source })?;
+    fs::write(path, content).map_err(|source| RuntimeError::SettingsIo {
+        path: path.to_path_buf(),
+        source,
+    })?;
 
     Ok(())
+}
+
+pub fn save_settings(settings: Settings) -> Result<(), RuntimeError> {
+    if let Ok(paths) = AppPaths::resolve() {
+        paths
+            .ensure_dirs()
+            .map_err(|source| RuntimeError::SettingsIo {
+                path: paths.root.clone(),
+                source,
+            })?;
+    }
+
+    let path = get_settings_path();
+    save_settings_to(settings, &path)
 }
 
 /// Restores saved PTT bindings from `settings` into the given `ptt_handler`.
@@ -1377,5 +1398,31 @@ mod tests {
         let restored: serde_json::Value = serde_json::from_str(&serialized).unwrap();
         assert!(restored.get("accessibility").is_some());
         assert!(restored.get("future_unknown_field").is_some());
+    }
+
+    // ── Path-aware helpers tests ──
+
+    #[test]
+    fn get_settings_from_missing_file_returns_default() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("nonexistent.json");
+        let settings = get_settings_from(&path).unwrap();
+        assert_eq!(settings.version, 3);
+        assert_eq!(settings.audio.input_volume, 1.0);
+    }
+
+    #[test]
+    fn save_then_load_round_trip() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("settings.json");
+        let mut settings = Settings::default();
+        settings.audio.input_volume = 0.42;
+        settings.dcs.auto_detect = false;
+        save_settings_to(settings, &path).unwrap();
+
+        let loaded = get_settings_from(&path).unwrap();
+        assert_eq!(loaded.version, 3);
+        assert!((loaded.audio.input_volume - 0.42).abs() < f32::EPSILON);
+        assert!(!loaded.dcs.auto_detect);
     }
 }
