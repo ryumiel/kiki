@@ -17,8 +17,8 @@ loadApiKeyFromEnvFile(appPaths);
 import * as readline from "node:readline";
 import type { Intent } from "./contracts/index";
 import { RioCoordinator } from "./coordinator/coordinator";
-import { loadXaiConfig } from "./livekit/config";
-import { XaiRealtimeClient } from "./livekit/xai-realtime";
+import { loadXaiConfig } from "./realtime/config";
+import { XaiRealtimeClient } from "./realtime/xai-realtime";
 
 const log = createLogger("rio:cli-text", { fd: 2 });
 

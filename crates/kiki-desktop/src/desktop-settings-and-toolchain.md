@@ -14,11 +14,14 @@ dependency on a VS Developer Shell for all Rust builds and CI jobs.
    Tauri backend source lives at `crates/kiki-desktop/src/` (e.g., `crates/kiki-desktop/src/main.rs`).
    The frontend lives at `desktop/src/`. References to `launcher/src-tauri/` or `src/ui-desktop/` are stale.
 
-2. **Config registry has 18 keys across five categories.**
-   The authoritative registry is at `crates/kiki-core/src/config_registry.rs`. Three keys carry meaningful
-   defaults (`rio.ws-port` -> `"7210"`, `rio.audio-port` -> `"8080"`, `core.ws-url` ->
-   `"ws://127.0.0.1:7200"`). Secrets (`xai.api-key`, `livekit.*`) always get `None` defaults.
-   The `ConfigKey` struct holds `default_value: Option<&'static str>` for zero-copy efficiency.
+2. **Config registry has 36 keys across eight top-level namespaces.**
+   The authoritative registry is at `crates/kiki-core/src/config_registry.rs`
+   (namespaces: `xai`, `rio`, `core`, `audio`, `dcs`, `services`, `speech`, `vr`).
+   Roughly 21 keys carry meaningful defaults — notably `rio.ws-port` -> `"7210"`,
+   `rio.audio-port` -> `"8080"`, `core.ws-url` -> `"ws://127.0.0.1:7200"`, plus the
+   VR widget anchor/dismiss/stack defaults; see the registry for the full list.
+   Secrets (`xai.api-key`) always get `None` defaults. The `ConfigKey` struct holds
+   `default_value: Option<&'static str>` for zero-copy efficiency.
 
 3. **App data uses a 4-tier resolution chain.**
    Implemented in `crates/kiki-core/src/paths.rs` via `AppPaths::resolve()`:

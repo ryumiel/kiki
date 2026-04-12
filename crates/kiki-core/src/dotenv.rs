@@ -191,12 +191,12 @@ mod tests {
 
     #[test]
     fn parse_strips_double_quotes() {
-        let parsed = parse_env_entries("LIVEKIT_URL=\"wss://example\"\n");
+        let parsed = parse_env_entries("CORE_WS_URL=\"ws://example\"\n");
         assert_eq!(
             parsed,
             vec![EnvEntry::KeyValue {
-                key: "LIVEKIT_URL".to_string(),
-                value: "wss://example".to_string()
+                key: "CORE_WS_URL".to_string(),
+                value: "ws://example".to_string()
             }]
         );
     }
@@ -252,7 +252,7 @@ mod tests {
         let env_path = root.join(".env");
         std::fs::write(&env_path, "XAI_MODEL=grok-3\n").expect("seed file should be written");
 
-        let value = get_env_value(&env_path, "LIVEKIT_URL").expect("read should succeed");
+        let value = get_env_value(&env_path, "CORE_WS_URL").expect("read should succeed");
         assert!(value.is_none());
     }
 
@@ -263,14 +263,14 @@ mod tests {
         let env_path = root.join(".env");
         std::fs::write(
             &env_path,
-            "# comment\nXAI_MODEL=grok-2\nLIVEKIT_URL=wss://lk\n",
+            "# comment\nXAI_MODEL=grok-2\nCORE_WS_URL=ws://local\n",
         )
         .expect("seed file should be written");
 
         set_env_value(&env_path, "XAI_MODEL", "grok-3").expect("set should succeed");
         let raw = std::fs::read_to_string(&env_path).expect("env file should be readable");
 
-        assert_eq!(raw, "# comment\nXAI_MODEL=grok-3\nLIVEKIT_URL=wss://lk\n");
+        assert_eq!(raw, "# comment\nXAI_MODEL=grok-3\nCORE_WS_URL=ws://local\n");
     }
 
     #[test]
@@ -280,10 +280,10 @@ mod tests {
         let env_path = root.join(".env");
         std::fs::write(&env_path, "XAI_MODEL=grok\n").expect("seed file should be written");
 
-        set_env_value(&env_path, "LIVEKIT_URL", "wss://example").expect("set should succeed");
+        set_env_value(&env_path, "CORE_WS_URL", "ws://example").expect("set should succeed");
         let raw = std::fs::read_to_string(&env_path).expect("env file should be readable");
 
-        assert_eq!(raw, "XAI_MODEL=grok\nLIVEKIT_URL=wss://example\n");
+        assert_eq!(raw, "XAI_MODEL=grok\nCORE_WS_URL=ws://example\n");
     }
 
     #[test]

@@ -9,10 +9,9 @@ import type { BlockedReason, Intent } from "./contracts/index";
 import { RioCoordinator } from "./coordinator/coordinator";
 import { JesterHandler } from "./coordinator/jester-handler";
 import { buildStateContextPrompt, CoreStateClient } from "./core/state-client";
-import { LiveKitClient } from "./livekit/client";
-import { loadLiveKitConfig, loadXaiConfig } from "./livekit/config";
-import { XaiRealtimeClient } from "./livekit/xai-realtime";
 import { createLogger } from "./logging";
+import { loadXaiConfig } from "./realtime/config";
+import { XaiRealtimeClient } from "./realtime/xai-realtime";
 import { getSessionContext, startAudioServer } from "./transport/audio-ws";
 import { loadIpcToken } from "./transport/token";
 import { startRioServer } from "./transport/ws";
@@ -384,22 +383,6 @@ if (xaiConfig) {
   coordinator.connectToCore().catch((error) => {
     log.warn({ err: error }, "Core connection failed");
   });
-}
-
-const liveKitConfig = loadLiveKitConfig();
-if (liveKitConfig) {
-  const client = new LiveKitClient(liveKitConfig);
-  client
-    .connect()
-    .then(() => {
-      const status = client.getStatus();
-      log.info({ status }, "LiveKit status");
-    })
-    .catch((error) => {
-      log.warn({ err: error }, "LiveKit connection failed");
-    });
-} else {
-  log.info("LiveKit config not set; skipping connection.");
 }
 
 startRioServer({ port, token: ipcToken });

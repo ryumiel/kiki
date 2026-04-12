@@ -186,8 +186,7 @@ export function SettingsTab({ onRioRestart }: SettingsTabProps) {
   const groupedKeys: GroupedKeys = {
     "API Keys & Secrets": configKeys.filter((k) => k.secret),
     "Voice & Model": configKeys.filter(
-      (k) =>
-        (k.key.startsWith("xai.") || k.key.startsWith("livekit.")) && !k.secret,
+      (k) => k.key.startsWith("xai.") && !k.secret,
     ),
     Network: configKeys.filter(
       (k) => k.key.startsWith("rio.") || k.key.startsWith("core."),

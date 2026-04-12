@@ -1,5 +1,5 @@
 import WebSocket from "ws";
-import { XaiRealtimeClient } from "../livekit/xai-realtime";
+import { XaiRealtimeClient } from "../realtime/xai-realtime";
 
 vi.mock("ws", () => {
   const MockWebSocket = vi.fn();

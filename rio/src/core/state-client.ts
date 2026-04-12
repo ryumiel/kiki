@@ -8,8 +8,8 @@ import type {
   TelemetryFrame,
   UnifiedState,
 } from "../contracts/generated-types";
-import { classifyConnectionFailure } from "../livekit/connection-error";
 import { createLogger } from "../logging";
+import { classifyConnectionFailure } from "../realtime/connection-error";
 import { ReconnectBackoff } from "../transport/reconnect-backoff";
 import { reloadIpcToken } from "../transport/token";
 

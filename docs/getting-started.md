@@ -174,18 +174,6 @@ cargo run --bin kiki-cli -- config get xai.api-key
   - `speech_session_timeout_secs` (default `20`, min `5`, max `120`)
 - Out-of-range values are clamped to bounds; malformed values fall back to default.
 
-**Optional LiveKit configuration** (not required for the current xAI Realtime voice path):
-
-```bash
-cargo run --bin kiki-cli -- config set livekit.url wss://your-server.com
-cargo run --bin kiki-cli -- config set livekit.api-key your_api_key
-cargo run --bin kiki-cli -- config set livekit.api-secret your_api_secret
-```
-
-These keys are retained for provider-transport follow-through work. The currently implemented
-voice-agent path uses `xai.api-key` plus `xai.voice` / `xai.model`; a LiveKit-specific transport
-is not required for normal setup today.
-
 See [App Data Directories](#app-data-directories) for config file locations.
 
 ---
