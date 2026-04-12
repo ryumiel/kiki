@@ -134,7 +134,14 @@ fn config_list(paths: &AppPaths) -> Result<(), CliError> {
                     None
                 }
             }
-            ConfigFile::Settings => settings_get_value(paths, config_key.key).unwrap_or(None),
+            ConfigFile::Settings => match settings_get_value(paths, config_key.key) {
+                Ok(v) => v,
+                // Per-key issues (malformed section, unmapped key) degrade
+                // to "(not set)"; file-level errors propagate immediately.
+                Err(CliError::SettingsSectionNotObject { .. })
+                | Err(CliError::MissingSettingsMapping { .. }) => None,
+                Err(e) => return Err(e),
+            },
         };
 
         let display_value = match value {
@@ -171,13 +178,25 @@ fn settings_get_value(paths: &AppPaths, dot_key: &str) -> Result<Option<String>,
             path: settings_path.clone(),
             source,
         })?;
+    if !json.is_object() {
+        return Err(CliError::SettingsRootNotObject {
+            path: settings_path,
+        });
+    }
 
     let path = dot_key_to_json_path(dot_key)?;
     let value = match &path {
         SettingsJsonPath::TopLevel { field } => json.get(*field),
-        SettingsJsonPath::Nested { section, field } => {
-            json.get(*section).and_then(|s| s.get(*field))
-        }
+        SettingsJsonPath::Nested { section, field } => match json.get(*section) {
+            Some(s) if s.is_object() => s.get(*field),
+            Some(_) => {
+                return Err(CliError::SettingsSectionNotObject {
+                    path: settings_path,
+                    section: (*section).to_string(),
+                });
+            }
+            None => None,
+        },
     };
 
     match value {
@@ -196,10 +215,17 @@ fn settings_set_value(paths: &AppPaths, dot_key: &str, value: &str) -> Result<()
                 path: settings_path.clone(),
                 source,
             })?;
-        serde_json::from_str(&content).map_err(|source| CliError::SettingsParse {
-            path: settings_path.clone(),
-            source,
-        })?
+        let parsed: serde_json::Value =
+            serde_json::from_str(&content).map_err(|source| CliError::SettingsParse {
+                path: settings_path.clone(),
+                source,
+            })?;
+        if !parsed.is_object() {
+            return Err(CliError::SettingsRootNotObject {
+                path: settings_path,
+            });
+        }
+        parsed
     } else {
         serde_json::json!({
             "version": 2,
@@ -246,19 +272,35 @@ fn settings_set_value(paths: &AppPaths, dot_key: &str, value: &str) -> Result<()
 
     match &path {
         SettingsJsonPath::TopLevel { field } => {
-            if let Some(obj) = json.as_object_mut() {
-                obj.insert(field.to_string(), json_value);
-            }
+            json.as_object_mut()
+                .ok_or_else(|| CliError::SettingsRootNotObject {
+                    path: settings_path.clone(),
+                })?
+                .insert(field.to_string(), json_value);
         }
         SettingsJsonPath::Nested { section, field } => {
             if json.get(*section).is_none() {
                 json[*section] = serde_json::json!({});
             }
-            if let Some(section_obj) = json.get_mut(*section) {
-                if let Some(obj) = section_obj.as_object_mut() {
-                    obj.insert(field.to_string(), json_value);
-                }
+            let section_val =
+                json.get_mut(*section)
+                    .ok_or_else(|| CliError::SettingsSectionNotObject {
+                        path: settings_path.clone(),
+                        section: (*section).to_string(),
+                    })?;
+            if !section_val.is_object() {
+                return Err(CliError::SettingsSectionNotObject {
+                    path: settings_path,
+                    section: (*section).to_string(),
+                });
             }
+            section_val
+                .as_object_mut()
+                .ok_or_else(|| CliError::SettingsSectionNotObject {
+                    path: settings_path.clone(),
+                    section: (*section).to_string(),
+                })?
+                .insert(field.to_string(), json_value);
         }
     }
 
@@ -642,5 +684,160 @@ mod tests {
                 .unwrap(),
             0.7
         );
+    }
+
+    fn test_paths(config_dir: &std::path::Path) -> AppPaths {
+        let root = config_dir.parent().unwrap();
+        AppPaths {
+            root: root.to_path_buf(),
+            config: config_dir.to_path_buf(),
+            logs: root.join("logs"),
+            dcs_backups: root.join("dcs-backups"),
+            dcs_patcher: root.join("dcs-patcher"),
+            runtime: root.join("runtime"),
+            sessions: root.join("sessions"),
+            mode: kiki_core::paths::AppMode::Dev,
+        }
+    }
+
+    #[test]
+    fn get_rejects_non_object_root() {
+        let tmp = tempfile::tempdir().unwrap();
+        let config_dir = tmp.path().join("config");
+        let settings_path = config_dir.join("settings.json");
+        fs::create_dir_all(&config_dir).unwrap();
+        fs::write(&settings_path, "[1, 2, 3]").unwrap();
+
+        let paths = test_paths(&config_dir);
+        let err = settings_get_value(&paths, "audio.input-volume").unwrap_err();
+        assert!(matches!(
+            err,
+            CliError::SettingsRootNotObject { path } if path == settings_path
+        ));
+    }
+
+    #[test]
+    fn set_rejects_non_object_root() {
+        let tmp = tempfile::tempdir().unwrap();
+        let config_dir = tmp.path().join("config");
+        let settings_path = config_dir.join("settings.json");
+        fs::create_dir_all(&config_dir).unwrap();
+        fs::write(&settings_path, "\"just a string\"").unwrap();
+
+        let paths = test_paths(&config_dir);
+        let err = settings_set_value(&paths, "audio.input-volume", "0.5").unwrap_err();
+        assert!(matches!(
+            err,
+            CliError::SettingsRootNotObject { path } if path == settings_path
+        ));
+    }
+
+    #[test]
+    fn get_rejects_non_object_section() {
+        let tmp = tempfile::tempdir().unwrap();
+        let config_dir = tmp.path().join("config");
+        let settings_path = config_dir.join("settings.json");
+        fs::create_dir_all(&config_dir).unwrap();
+        fs::write(&settings_path, r#"{"audio": "oops"}"#).unwrap();
+
+        let paths = test_paths(&config_dir);
+        let err = settings_get_value(&paths, "audio.input-volume").unwrap_err();
+        assert!(matches!(
+            err,
+            CliError::SettingsSectionNotObject { path, section }
+                if path == settings_path && section == "audio"
+        ));
+    }
+
+    #[test]
+    fn set_rejects_non_object_section() {
+        let tmp = tempfile::tempdir().unwrap();
+        let config_dir = tmp.path().join("config");
+        let settings_path = config_dir.join("settings.json");
+        fs::create_dir_all(&config_dir).unwrap();
+        fs::write(&settings_path, r#"{"audio": "oops"}"#).unwrap();
+
+        let paths = test_paths(&config_dir);
+        let err = settings_set_value(&paths, "audio.input-volume", "0.5").unwrap_err();
+        assert!(matches!(
+            err,
+            CliError::SettingsSectionNotObject { path, section }
+                if path == settings_path && section == "audio"
+        ));
+    }
+
+    #[test]
+    fn get_returns_none_for_missing_section() {
+        let tmp = tempfile::tempdir().unwrap();
+        let config_dir = tmp.path().join("config");
+        fs::create_dir_all(&config_dir).unwrap();
+        fs::write(config_dir.join("settings.json"), r#"{"version": 2}"#).unwrap();
+
+        let paths = test_paths(&config_dir);
+        let value = settings_get_value(&paths, "audio.input-volume").unwrap();
+        assert_eq!(value, None);
+    }
+
+    #[test]
+    fn config_list_continues_on_section_error() {
+        let tmp = tempfile::tempdir().unwrap();
+        let config_dir = tmp.path().join("config");
+        fs::create_dir_all(&config_dir).unwrap();
+        fs::write(
+            config_dir.join("settings.json"),
+            r#"{"audio": "oops", "dcs": {}}"#,
+        )
+        .unwrap();
+
+        let paths = test_paths(&config_dir);
+        // Should not fail — section errors are gracefully degraded
+        assert!(config_list(&paths).is_ok());
+    }
+
+    #[test]
+    fn get_works_with_valid_object_root() {
+        let tmp = tempfile::tempdir().unwrap();
+        let config_dir = tmp.path().join("config");
+        fs::create_dir_all(&config_dir).unwrap();
+        fs::write(
+            config_dir.join("settings.json"),
+            r#"{"audio": {"input_volume": 0.8}}"#,
+        )
+        .unwrap();
+
+        let paths = test_paths(&config_dir);
+        let value = settings_get_value(&paths, "audio.input-volume").unwrap();
+        assert_eq!(value, Some("0.8".to_string()));
+    }
+
+    #[test]
+    fn set_works_with_valid_object_root() {
+        let tmp = tempfile::tempdir().unwrap();
+        let config_dir = tmp.path().join("config");
+        fs::create_dir_all(&config_dir).unwrap();
+        fs::write(
+            config_dir.join("settings.json"),
+            r#"{"version": 2, "audio": {}}"#,
+        )
+        .unwrap();
+
+        let paths = test_paths(&config_dir);
+        settings_set_value(&paths, "audio.input-volume", "0.5").unwrap();
+
+        let content = fs::read_to_string(config_dir.join("settings.json")).unwrap();
+        let json: serde_json::Value = serde_json::from_str(&content).unwrap();
+        assert_eq!(json["audio"]["input_volume"], 0.5);
+    }
+
+    #[test]
+    fn config_list_rejects_non_object_root() {
+        let tmp = tempfile::tempdir().unwrap();
+        let config_dir = tmp.path().join("config");
+        fs::create_dir_all(&config_dir).unwrap();
+        fs::write(config_dir.join("settings.json"), "null").unwrap();
+
+        let paths = test_paths(&config_dir);
+        let err = config_list(&paths).unwrap_err();
+        assert!(matches!(err, CliError::SettingsRootNotObject { .. }));
     }
 }
