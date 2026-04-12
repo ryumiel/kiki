@@ -266,11 +266,17 @@ fn settings_set_value(paths: &AppPaths, dot_key: &str, value: &str) -> Result<()
             if json.get(*section).is_none() {
                 json[*section] = serde_json::json!({});
             }
-            if let Some(section_obj) = json.get_mut(*section) {
-                if let Some(obj) = section_obj.as_object_mut() {
-                    obj.insert(field.to_string(), json_value);
-                }
+            let section_val = json.get_mut(*section).expect("section just ensured");
+            if !section_val.is_object() {
+                return Err(CliError::SettingsSectionNotObject {
+                    path: settings_path,
+                    section: (*section).to_string(),
+                });
             }
+            section_val
+                .as_object_mut()
+                .expect("checked is_object")
+                .insert(field.to_string(), json_value);
         }
     }
 
@@ -657,14 +663,15 @@ mod tests {
     }
 
     fn test_paths(config_dir: &std::path::Path) -> AppPaths {
+        let root = config_dir.parent().unwrap();
         AppPaths {
-            root: config_dir.parent().unwrap().to_path_buf(),
+            root: root.to_path_buf(),
             config: config_dir.to_path_buf(),
-            logs: config_dir.parent().unwrap().join("logs"),
-            dcs_backups: config_dir.parent().unwrap().join("dcs-backups"),
-            dcs_patcher: config_dir.parent().unwrap().join("dcs-patcher"),
-            runtime: config_dir.parent().unwrap().join("runtime"),
-            sessions: config_dir.parent().unwrap().join("sessions"),
+            logs: root.join("logs"),
+            dcs_backups: root.join("dcs-backups"),
+            dcs_patcher: root.join("dcs-patcher"),
+            runtime: root.join("runtime"),
+            sessions: root.join("sessions"),
             mode: kiki_core::paths::AppMode::Dev,
         }
     }
@@ -673,32 +680,49 @@ mod tests {
     fn get_rejects_non_object_root() {
         let tmp = tempfile::tempdir().unwrap();
         let config_dir = tmp.path().join("config");
+        let settings_path = config_dir.join("settings.json");
         fs::create_dir_all(&config_dir).unwrap();
-        fs::write(config_dir.join("settings.json"), "[1, 2, 3]").unwrap();
+        fs::write(&settings_path, "[1, 2, 3]").unwrap();
 
         let paths = test_paths(&config_dir);
         let err = settings_get_value(&paths, "audio.input-volume").unwrap_err();
-        let msg = err.to_string();
-        assert!(
-            msg.contains("root is not a JSON object"),
-            "unexpected error: {msg}"
-        );
+        assert!(matches!(
+            err,
+            CliError::SettingsRootNotObject { path } if path == settings_path
+        ));
     }
 
     #[test]
     fn set_rejects_non_object_root() {
         let tmp = tempfile::tempdir().unwrap();
         let config_dir = tmp.path().join("config");
+        let settings_path = config_dir.join("settings.json");
         fs::create_dir_all(&config_dir).unwrap();
-        fs::write(config_dir.join("settings.json"), "\"just a string\"").unwrap();
+        fs::write(&settings_path, "\"just a string\"").unwrap();
 
         let paths = test_paths(&config_dir);
         let err = settings_set_value(&paths, "audio.input-volume", "0.5").unwrap_err();
-        let msg = err.to_string();
-        assert!(
-            msg.contains("root is not a JSON object"),
-            "unexpected error: {msg}"
-        );
+        assert!(matches!(
+            err,
+            CliError::SettingsRootNotObject { path } if path == settings_path
+        ));
+    }
+
+    #[test]
+    fn set_rejects_non_object_section() {
+        let tmp = tempfile::tempdir().unwrap();
+        let config_dir = tmp.path().join("config");
+        let settings_path = config_dir.join("settings.json");
+        fs::create_dir_all(&config_dir).unwrap();
+        fs::write(&settings_path, r#"{"audio": "oops"}"#).unwrap();
+
+        let paths = test_paths(&config_dir);
+        let err = settings_set_value(&paths, "audio.input-volume", "0.5").unwrap_err();
+        assert!(matches!(
+            err,
+            CliError::SettingsSectionNotObject { path, section }
+                if path == settings_path && section == "audio"
+        ));
     }
 
     #[test]
@@ -734,5 +758,17 @@ mod tests {
         let content = fs::read_to_string(config_dir.join("settings.json")).unwrap();
         let json: serde_json::Value = serde_json::from_str(&content).unwrap();
         assert_eq!(json["audio"]["input_volume"], 0.5);
+    }
+
+    #[test]
+    fn config_list_rejects_non_object_root() {
+        let tmp = tempfile::tempdir().unwrap();
+        let config_dir = tmp.path().join("config");
+        fs::create_dir_all(&config_dir).unwrap();
+        fs::write(config_dir.join("settings.json"), "null").unwrap();
+
+        let paths = test_paths(&config_dir);
+        let err = config_list(&paths).unwrap_err();
+        assert!(matches!(err, CliError::SettingsRootNotObject { .. }));
     }
 }

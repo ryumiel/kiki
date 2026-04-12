@@ -243,6 +243,8 @@ pub enum CliError {
     },
     #[error("settings.json root is not a JSON object at {path:?}")]
     SettingsRootNotObject { path: PathBuf },
+    #[error("settings.json section \"{section}\" is not an object at {path:?}")]
+    SettingsSectionNotObject { path: PathBuf, section: String },
     #[error("failed to install signal handler")]
     SignalHandler(#[source] ctrlc::Error),
     #[error("failed to bind UDP socket at {address}")]
