@@ -134,7 +134,11 @@ fn config_list(paths: &AppPaths) -> Result<(), CliError> {
                     None
                 }
             }
-            ConfigFile::Settings => settings_get_value(paths, config_key.key)?,
+            ConfigFile::Settings => match settings_get_value(paths, config_key.key) {
+                Ok(v) => v,
+                Err(e @ CliError::SettingsRootNotObject { .. }) => return Err(e),
+                Err(_) => None,
+            },
         };
 
         let display_value = match value {
@@ -180,9 +184,16 @@ fn settings_get_value(paths: &AppPaths, dot_key: &str) -> Result<Option<String>,
     let path = dot_key_to_json_path(dot_key)?;
     let value = match &path {
         SettingsJsonPath::TopLevel { field } => json.get(*field),
-        SettingsJsonPath::Nested { section, field } => {
-            json.get(*section).and_then(|s| s.get(*field))
-        }
+        SettingsJsonPath::Nested { section, field } => match json.get(*section) {
+            Some(s) if s.is_object() => s.get(*field),
+            Some(_) => {
+                return Err(CliError::SettingsSectionNotObject {
+                    path: settings_path,
+                    section: (*section).to_string(),
+                });
+            }
+            None => None,
+        },
     };
 
     match value {
@@ -258,9 +269,9 @@ fn settings_set_value(paths: &AppPaths, dot_key: &str, value: &str) -> Result<()
 
     match &path {
         SettingsJsonPath::TopLevel { field } => {
-            if let Some(obj) = json.as_object_mut() {
-                obj.insert(field.to_string(), json_value);
-            }
+            json.as_object_mut()
+                .expect("root validated as object")
+                .insert(field.to_string(), json_value);
         }
         SettingsJsonPath::Nested { section, field } => {
             if json.get(*section).is_none() {
@@ -709,6 +720,23 @@ mod tests {
     }
 
     #[test]
+    fn get_rejects_non_object_section() {
+        let tmp = tempfile::tempdir().unwrap();
+        let config_dir = tmp.path().join("config");
+        let settings_path = config_dir.join("settings.json");
+        fs::create_dir_all(&config_dir).unwrap();
+        fs::write(&settings_path, r#"{"audio": "oops"}"#).unwrap();
+
+        let paths = test_paths(&config_dir);
+        let err = settings_get_value(&paths, "audio.input-volume").unwrap_err();
+        assert!(matches!(
+            err,
+            CliError::SettingsSectionNotObject { path, section }
+                if path == settings_path && section == "audio"
+        ));
+    }
+
+    #[test]
     fn set_rejects_non_object_section() {
         let tmp = tempfile::tempdir().unwrap();
         let config_dir = tmp.path().join("config");
@@ -723,6 +751,34 @@ mod tests {
             CliError::SettingsSectionNotObject { path, section }
                 if path == settings_path && section == "audio"
         ));
+    }
+
+    #[test]
+    fn get_returns_none_for_missing_section() {
+        let tmp = tempfile::tempdir().unwrap();
+        let config_dir = tmp.path().join("config");
+        fs::create_dir_all(&config_dir).unwrap();
+        fs::write(config_dir.join("settings.json"), r#"{"version": 2}"#).unwrap();
+
+        let paths = test_paths(&config_dir);
+        let value = settings_get_value(&paths, "audio.input-volume").unwrap();
+        assert_eq!(value, None);
+    }
+
+    #[test]
+    fn config_list_continues_on_section_error() {
+        let tmp = tempfile::tempdir().unwrap();
+        let config_dir = tmp.path().join("config");
+        fs::create_dir_all(&config_dir).unwrap();
+        fs::write(
+            config_dir.join("settings.json"),
+            r#"{"audio": "oops", "dcs": {}}"#,
+        )
+        .unwrap();
+
+        let paths = test_paths(&config_dir);
+        // Should not fail — section errors are gracefully degraded
+        assert!(config_list(&paths).is_ok());
     }
 
     #[test]
