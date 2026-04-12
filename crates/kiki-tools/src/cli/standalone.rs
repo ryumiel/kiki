@@ -134,7 +134,7 @@ fn config_list(paths: &AppPaths) -> Result<(), CliError> {
                     None
                 }
             }
-            ConfigFile::Settings => settings_get_value(paths, config_key.key).unwrap_or(None),
+            ConfigFile::Settings => settings_get_value(paths, config_key.key)?,
         };
 
         let display_value = match value {
