@@ -517,25 +517,28 @@ impl RuntimeWiring {
             }
         });
 
+        let saved_settings = crate::settings::get_settings().unwrap_or_else(|error| {
+            log::warn!(
+                "[settings] failed to load settings; using defaults: {}",
+                error
+            );
+            crate::settings::Settings::default()
+        });
+
+        let confidence_threshold =
+            crate::settings::resolve_speech_confidence_threshold(&saved_settings);
+
         let orchestrator = RecognitionOrchestrator::with_resolver(
             catalog,
             kiki_speech::create_default_backend(workspace_path),
             fallback_tx,
             Arc::clone(&grammar_manager),
             recipient_resolver,
+            confidence_threshold,
         );
 
-        let session_timeout_secs = crate::settings::get_settings()
-            .map(|saved| crate::settings::resolve_speech_session_timeout_secs(&saved))
-            .unwrap_or_else(|error| {
-                log::warn!(
-                    "[settings] failed to load speech_session_timeout_secs; using default: {}",
-                    error
-                );
-                crate::settings::resolve_speech_session_timeout_secs(
-                    &crate::settings::Settings::default(),
-                )
-            });
+        let session_timeout_secs =
+            crate::settings::resolve_speech_session_timeout_secs(&saved_settings);
         let audio_rx_16k = audio_capture
             .take_chunk_receiver_16k()
             .expect("AudioCapture must provide a 16 kHz chunk receiver");

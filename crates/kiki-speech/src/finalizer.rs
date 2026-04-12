@@ -6,7 +6,7 @@
 //! `Box<dyn RecognizerBackend>` and cannot be shared without `Arc`) while
 //! keeping finalization logic out of the orchestrator.
 
-use log::error;
+use log::{error, warn};
 
 use crate::audio_buffer::RioAudioBuffer;
 use crate::command_parser::CommandParserConfig;
@@ -42,6 +42,7 @@ pub(super) struct SessionFinalizer<'a> {
     pub grammar_manager: &'a GrammarManager,
     pub universal_resolver: &'a UniversalResolver,
     pub fallback_router: &'a RioAudioRouter,
+    pub confidence_threshold: f32,
 }
 
 impl<'a> SessionFinalizer<'a> {
@@ -67,7 +68,21 @@ impl<'a> SessionFinalizer<'a> {
         };
 
         match outcome {
-            RecognitionOutcome::Intent { id, raw_text, .. } => {
+            RecognitionOutcome::Intent {
+                id,
+                confidence,
+                raw_text,
+            } => {
+                if confidence < self.confidence_threshold {
+                    warn!(
+                        "[speech::finalizer] rejected low-confidence recognition: \
+                         confidence={:.2} threshold={:.2} intent={} text=\"{}\"",
+                        confidence, self.confidence_threshold, id, raw_text
+                    );
+                    self.fallback_router
+                        .send_if_enabled(fin.audio_buffer.drain_24k_buffer(), fallback_context);
+                    return RecognitionResult::Fallback;
+                }
                 if fin.universal_mode {
                     self.finalize_universal(
                         raw_text.trim(),
@@ -253,12 +268,17 @@ mod tests {
         }
 
         fn finalizer(&self) -> SessionFinalizer<'_> {
+            self.finalizer_with_threshold(0.0)
+        }
+
+        fn finalizer_with_threshold(&self, threshold: f32) -> SessionFinalizer<'_> {
             SessionFinalizer {
                 backend: self.backend.as_ref(),
                 catalog: &self.catalog,
                 grammar_manager: &self.grammar_manager,
                 universal_resolver: &self.universal_resolver,
                 fallback_router: &self.fallback_router,
+                confidence_threshold: threshold,
             }
         }
 
@@ -596,6 +616,7 @@ mod tests {
             grammar_manager: &grammar_manager,
             universal_resolver: &universal_resolver,
             fallback_router: &fallback_router,
+            confidence_threshold: 0.0,
         };
 
         let result =
@@ -620,6 +641,7 @@ mod tests {
             grammar_manager: &grammar_manager,
             universal_resolver: &universal_resolver,
             fallback_router: &fallback_router,
+            confidence_threshold: 0.0,
         };
 
         let result = finalizer.resolve_per_class(
@@ -628,5 +650,142 @@ mod tests {
             RecipientClass::ATC,
         );
         assert!(result.is_none());
+    }
+
+    // ------------------------------------------------------------------
+    // Confidence threshold gating tests
+    // ------------------------------------------------------------------
+
+    #[test]
+    fn low_confidence_intent_is_rejected_to_fallback() {
+        let catalog = load_test_catalog();
+        let mut h = FinalizerHarness::new(
+            catalog,
+            vec![Ok(RecognitionOutcome::Intent {
+                id: "request takeoff".to_string(),
+                confidence: 0.1,
+                raw_text: "request takeoff".to_string(),
+            })],
+        );
+        let handle = SessionHandle::new(1);
+        let ctx = h.make_context();
+        let buf = RioAudioBuffer::new();
+
+        let mut fin = FinalizationContext {
+            audio_buffer: buf,
+            universal_mode: false,
+            parser_config: None,
+            require_explicit_recipient: false,
+            session_id: None,
+        };
+        let result = run_async(
+            h.finalizer_with_threshold(0.5)
+                .finalize_command_session(handle, ctx, &mut fin),
+        );
+        assert_eq!(result, RecognitionResult::Fallback);
+        assert!(
+            h.fallback_rx.try_recv().is_ok(),
+            "low-confidence rejection should route audio to fallback"
+        );
+    }
+
+    #[test]
+    fn above_threshold_intent_is_dispatched() {
+        let catalog = load_test_catalog();
+        let h = FinalizerHarness::new(
+            catalog,
+            vec![Ok(RecognitionOutcome::Intent {
+                id: "request takeoff".to_string(),
+                confidence: 0.8,
+                raw_text: "request takeoff".to_string(),
+            })],
+        );
+        let handle = SessionHandle::new(1);
+        let ctx = h.make_context();
+        let buf = RioAudioBuffer::new();
+
+        let mut fin = FinalizationContext {
+            audio_buffer: buf,
+            universal_mode: false,
+            parser_config: None,
+            require_explicit_recipient: false,
+            session_id: None,
+        };
+        let result = run_async(
+            h.finalizer_with_threshold(0.5)
+                .finalize_command_session(handle, ctx, &mut fin),
+        );
+        assert!(
+            matches!(
+                &result,
+                RecognitionResult::Dispatched { intent_id, .. }
+                    if intent_id == "COMMS.ATC_REQUEST_TAKEOFF"
+            ),
+            "above-threshold intent should dispatch, got: {result:?}"
+        );
+    }
+
+    #[test]
+    fn at_threshold_intent_is_dispatched() {
+        let catalog = load_test_catalog();
+        let h = FinalizerHarness::new(
+            catalog,
+            vec![Ok(RecognitionOutcome::Intent {
+                id: "request takeoff".to_string(),
+                confidence: 0.5,
+                raw_text: "request takeoff".to_string(),
+            })],
+        );
+        let handle = SessionHandle::new(1);
+        let ctx = h.make_context();
+        let buf = RioAudioBuffer::new();
+
+        let mut fin = FinalizationContext {
+            audio_buffer: buf,
+            universal_mode: false,
+            parser_config: None,
+            require_explicit_recipient: false,
+            session_id: None,
+        };
+        let result = run_async(
+            h.finalizer_with_threshold(0.5)
+                .finalize_command_session(handle, ctx, &mut fin),
+        );
+        assert!(
+            matches!(&result, RecognitionResult::Dispatched { .. }),
+            "at-threshold intent should dispatch, got: {result:?}"
+        );
+    }
+
+    #[test]
+    fn zero_threshold_accepts_all_intents() {
+        let catalog = load_test_catalog();
+        let h = FinalizerHarness::new(
+            catalog,
+            vec![Ok(RecognitionOutcome::Intent {
+                id: "request takeoff".to_string(),
+                confidence: 0.001,
+                raw_text: "request takeoff".to_string(),
+            })],
+        );
+        let handle = SessionHandle::new(1);
+        let ctx = h.make_context();
+        let buf = RioAudioBuffer::new();
+
+        let mut fin = FinalizationContext {
+            audio_buffer: buf,
+            universal_mode: false,
+            parser_config: None,
+            require_explicit_recipient: false,
+            session_id: None,
+        };
+        let result = run_async(
+            h.finalizer_with_threshold(0.0)
+                .finalize_command_session(handle, ctx, &mut fin),
+        );
+        assert!(
+            matches!(&result, RecognitionResult::Dispatched { .. }),
+            "zero threshold should accept all intents, got: {result:?}"
+        );
     }
 }
