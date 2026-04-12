@@ -1,7 +1,7 @@
 # Provider-Backed Realtime Voice Path Roadmap
 
 > **Status:** Active follow-through
-> **Affected areas:** `rio/src/livekit/`, `rio/src/index.ts`, `desktop/`, `crates/kiki-runtime/`
+> **Affected areas:** `rio/src/realtime/`, `rio/src/index.ts`, `desktop/`, `crates/kiki-runtime/`
 
 ## Goal
 
@@ -30,13 +30,11 @@ The current implementation already covers substantial groundwork:
 
 What is still incomplete or misleading:
 
-- the LiveKit-specific client is still only a stub — 29 lines of no-op code that logs "LiveKit
-  status connected" without performing real session, room, token, or track handling. `xai-realtime.ts`
-  is 554 lines of real, active code; `client.ts` is 29 lines and a pure stub.
-- `rio/src/livekit/` contains both real xAI code and placeholder LiveKit code, so the ownership
-  boundary is not yet clean
-- current docs still blur together LiveKit intent, xAI Realtime reality, and the broader provider
-  transport story
+- ~~the LiveKit-specific client is still only a stub — 29 lines of no-op code~~ ✅ removed in #72;
+  `rio/src/livekit/` was renamed to `rio/src/realtime/` and the no-op stub + its `livekit.*`
+  config keys (Rust registry + env vars) were deleted. The directory is provider-agnostic so
+  future OpenAI-compatible Realtime providers can sit alongside `xai-realtime.ts`.
+- current docs still blur together the xAI Realtime reality and the broader provider transport story
 - the xAI tool surface is not yet a full mirror of the agent handler surface. The tool catalog
   hard-codes 12 of 225 COMMS intents and 0 of 22 Jester intents. `execute_jester` is handled in
   the callback but is never registered as a tool.
@@ -65,19 +63,17 @@ When this roadmap item closes:
 
 ## Technical Enablers
 
-- a clearly named and owned provider-transport layer instead of the current mix of xAI Realtime
-  implementation plus LiveKit placeholder surface
+- ~~a clearly named and owned provider-transport layer instead of the current mix of xAI Realtime
+  implementation plus LiveKit placeholder surface~~ ✅ met in #72
 - explicit provider session lifecycle handling, health reporting, and reconnect behavior
 - parity review between the realtime tool catalog and the coordinator's supported handler surface
 - documentation that clearly separates the local lane, the current xAI-backed provider path, and
-  any future LiveKit or other provider transport
+  any future OpenAI-compatible or other provider transport
 - reconnection with exponential backoff for the provider WebSocket, matching the pattern already
   used by CoreStateClient
 
 ## Key Risks / Unknowns
 
-- the current directory and config naming can hide the difference between implemented xAI behavior
-  and still-planned LiveKit transport
 - provider abstraction may be over-designed unless the project is certain it wants more than the
   current xAI-specific path
 - full tool parity and safe failure handling need validation before the provider path can be

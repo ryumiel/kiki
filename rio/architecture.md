@@ -12,8 +12,9 @@
 - **Contract-First**: All IPC messages are validated against JSON schemas in [contracts/](../contracts/) using AJV before dispatch.
 - **xAI Grok Realtime**: Chosen for low-latency, high-fidelity aviation intent recognition and natural TTS.
 - **Decoupled Logic**: Intent recognition is isolated from transport logic to allow for easy testing and multiple input sources (voice/text).
-- **Provider transport follow-through remains open**: the current xAI path is real; LiveKit-specific
-  transport is still future or partial follow-through rather than the active production path.
+- **Realtime directory is provider-agnostic**: `rio/src/realtime/` holds the xAI Realtime client
+  today; the directory is named generically so additional OpenAI-compatible Realtime providers can
+  sit alongside `xai-realtime.ts` without another rename.
 
 ## Non-obvious Constraints
 - **Canonical Port**: Always connects to the Core on port `7200`.

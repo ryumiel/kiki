@@ -49,33 +49,17 @@ pub struct ConfigKey {
     pub default_value: Option<&'static str>,
 }
 
-/// Complete inventory of all configuration keys (39 total).
-/// - 7 environment variable keys (3 secrets, 1 config, 3 advanced)
+/// Complete inventory of all configuration keys (36 total).
+/// - 5 environment variable keys (1 secret, 4 advanced)
 /// - 31 settings file keys (includes xAI model/voice preferences)
 pub const CONFIG_KEYS: &[ConfigKey] = &[
-    // ===== ENVIRONMENT SECRETS (3) =====
+    // ===== ENVIRONMENT SECRETS (1) =====
     ConfigKey {
         key: "xai.api-key",
         file: ConfigFile::Env,
         value_type: ConfigType::String,
         secret: true,
         description: "xAI Grok API key (XAI_API_KEY)",
-        default_value: None,
-    },
-    ConfigKey {
-        key: "livekit.api-key",
-        file: ConfigFile::Env,
-        value_type: ConfigType::String,
-        secret: true,
-        description: "LiveKit API key (LIVEKIT_API_KEY)",
-        default_value: None,
-    },
-    ConfigKey {
-        key: "livekit.api-secret",
-        file: ConfigFile::Env,
-        value_type: ConfigType::String,
-        secret: true,
-        description: "LiveKit API secret (LIVEKIT_API_SECRET)",
         default_value: None,
     },
     // ===== SETTINGS xAI PREFERENCES (2) =====
@@ -95,16 +79,7 @@ pub const CONFIG_KEYS: &[ConfigKey] = &[
         description: "xAI voice ID (e.g., 'Sal', 'Ara')",
         default_value: None,
     },
-    // ===== ENVIRONMENT CONFIG (1) =====
-    ConfigKey {
-        key: "livekit.url",
-        file: ConfigFile::Env,
-        value_type: ConfigType::String,
-        secret: false,
-        description: "LiveKit server URL (LIVEKIT_URL)",
-        default_value: None,
-    },
-    // ===== ENVIRONMENT ADVANCED (3) =====
+    // ===== ENVIRONMENT ADVANCED (4) =====
     ConfigKey {
         key: "rio.ws-port",
         file: ConfigFile::Env,
@@ -385,9 +360,6 @@ pub const CONFIG_KEYS: &[ConfigKey] = &[
 pub fn dot_key_to_env_var(dot_key: &str) -> Option<&'static str> {
     match dot_key {
         "xai.api-key" => Some("XAI_API_KEY"),
-        "livekit.api-key" => Some("LIVEKIT_API_KEY"),
-        "livekit.api-secret" => Some("LIVEKIT_API_SECRET"),
-        "livekit.url" => Some("LIVEKIT_URL"),
         "rio.ws-port" => Some("RIO_WS_PORT"),
         "rio.audio-port" => Some("AUDIO_WS_PORT"),
         "core.ws-url" => Some("CORE_WS_URL"),
@@ -425,7 +397,7 @@ pub fn find_key(key: &str) -> Option<&'static ConfigKey> {
 /// ```
 /// use kiki_core::config_registry::all_keys;
 /// let all = all_keys();
-/// assert_eq!(all.len(), 39);
+/// assert_eq!(all.len(), 36);
 /// ```
 pub fn all_keys() -> &'static [ConfigKey] {
     CONFIG_KEYS
@@ -540,7 +512,7 @@ mod tests {
 
     #[test]
     fn test_config_keys_count() {
-        assert_eq!(CONFIG_KEYS.len(), 39, "Should have exactly 39 keys");
+        assert_eq!(CONFIG_KEYS.len(), 36, "Should have exactly 36 keys");
     }
 
     #[test]
@@ -560,7 +532,7 @@ mod tests {
     #[test]
     fn test_all_keys_returns_all() {
         let keys = all_keys();
-        assert_eq!(keys.len(), 39);
+        assert_eq!(keys.len(), 36);
         assert!(keys.iter().any(|k| k.key == "xai.api-key"));
         assert!(keys.iter().any(|k| k.key == "audio.input-volume"));
         assert!(keys.iter().any(|k| k.key == "audio.rio-volume"));
@@ -617,7 +589,7 @@ mod tests {
 
     #[test]
     fn test_mask_secret_short_value() {
-        let masked = mask_secret("livekit.api-secret", "short").unwrap();
+        let masked = mask_secret("xai.api-key", "short").unwrap();
         assert_eq!(masked, "***");
     }
 
@@ -725,9 +697,6 @@ mod tests {
         let xai_key = find_key("xai.api-key").unwrap();
         assert_eq!(xai_key.file, ConfigFile::Env);
 
-        for key in CONFIG_KEYS.iter().filter(|k| k.key.starts_with("livekit.")) {
-            assert_eq!(key.file, ConfigFile::Env);
-        }
         for key in CONFIG_KEYS.iter().filter(|k| k.key.starts_with("rio.")) {
             assert_eq!(key.file, ConfigFile::Env);
         }
@@ -757,7 +726,7 @@ mod tests {
 
     #[test]
     fn test_secret_keys_marked_correctly() {
-        let secret_keys = vec!["xai.api-key", "livekit.api-key", "livekit.api-secret"];
+        let secret_keys = vec!["xai.api-key"];
         for key_name in secret_keys {
             let key = find_key(key_name).unwrap();
             assert!(key.secret, "{} should be marked as secret", key_name);
@@ -810,8 +779,8 @@ mod tests {
             "Should have exactly 21 keys with Some default_value"
         );
         assert_eq!(
-            none_count, 18,
-            "Should have exactly 18 keys with None default_value"
+            none_count, 15,
+            "Should have exactly 15 keys with None default_value"
         );
 
         let rio_ws_port = find_key("rio.ws-port").unwrap();
