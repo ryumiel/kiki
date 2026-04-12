@@ -172,8 +172,13 @@ fn settings_get_value(paths: &AppPaths, dot_key: &str) -> Result<Option<String>,
             source,
         })?;
 
-    let (section, field) = dot_key_to_json_path(dot_key)?;
-    let value = json.get(section).and_then(|s| s.get(field));
+    let path = dot_key_to_json_path(dot_key)?;
+    let value = match &path {
+        SettingsJsonPath::TopLevel { field } => json.get(*field),
+        SettingsJsonPath::Nested { section, field } => {
+            json.get(*section).and_then(|s| s.get(*field))
+        }
+    };
 
     match value {
         Some(serde_json::Value::Null) | None => Ok(None),
@@ -203,11 +208,13 @@ fn settings_set_value(paths: &AppPaths, dot_key: &str, value: &str) -> Result<()
             "ptt": {"enabled": true, "bindings": {}},
             "dcs": {"install_path": null, "saved_games_path": null, "auto_detect": true},
             "services": {"auto_start": true, "start_on_boot": false},
-            "xai": {"voice": null, "model": null}
+            "xai": {"voice": null, "model": null},
+            "speech_session_timeout_secs": 20,
+            "speech_recognition_confidence_threshold": 0.3
         })
     };
 
-    let (section, field) = dot_key_to_json_path(dot_key)?;
+    let path = dot_key_to_json_path(dot_key)?;
     let config_key = find_key(dot_key).ok_or_else(|| CliError::UnknownConfigKey {
         key: dot_key.to_string(),
     })?;
@@ -237,12 +244,21 @@ fn settings_set_value(paths: &AppPaths, dot_key: &str, value: &str) -> Result<()
         }
     };
 
-    if json.get(section).is_none() {
-        json[section] = serde_json::json!({});
-    }
-    if let Some(section_obj) = json.get_mut(section) {
-        if let Some(obj) = section_obj.as_object_mut() {
-            obj.insert(field.to_string(), json_value);
+    match &path {
+        SettingsJsonPath::TopLevel { field } => {
+            if let Some(obj) = json.as_object_mut() {
+                obj.insert(field.to_string(), json_value);
+            }
+        }
+        SettingsJsonPath::Nested { section, field } => {
+            if json.get(*section).is_none() {
+                json[*section] = serde_json::json!({});
+            }
+            if let Some(section_obj) = json.get_mut(*section) {
+                if let Some(obj) = section_obj.as_object_mut() {
+                    obj.insert(field.to_string(), json_value);
+                }
+            }
         }
     }
 
@@ -259,22 +275,86 @@ fn settings_set_value(paths: &AppPaths, dot_key: &str, value: &str) -> Result<()
     Ok(())
 }
 
-fn dot_key_to_json_path(dot_key: &str) -> Result<(&str, &str), CliError> {
+/// JSON path within `settings.json` for a configuration key.
+///
+/// Most settings live inside a named section object (e.g.
+/// `json["audio"]["input_volume"]`). A few fields — notably the speech
+/// thresholds — are stored at the document root.
+enum SettingsJsonPath {
+    /// Field lives at the JSON root (e.g. `json["speech_session_timeout_secs"]`).
+    TopLevel { field: &'static str },
+    /// Field lives inside a section object (e.g. `json["audio"]["input_volume"]`).
+    Nested {
+        section: &'static str,
+        field: &'static str,
+    },
+}
+
+fn dot_key_to_json_path(dot_key: &str) -> Result<SettingsJsonPath, CliError> {
+    use SettingsJsonPath::{Nested, TopLevel};
     match dot_key {
-        "audio.input-device" => Ok(("audio", "input_device")),
-        "audio.output-device" => Ok(("audio", "output_device")),
-        "audio.input-volume" => Ok(("audio", "input_volume")),
-        "audio.output-volume" => Ok(("audio", "output_volume")),
-        "audio.rio-volume" => Ok(("audio", "rio_volume")),
-        "audio.sfx-volume" => Ok(("audio", "sfx_volume")),
-        "audio.system-volume" => Ok(("audio", "system_volume")),
-        "dcs.install-path" => Ok(("dcs", "install_path")),
-        "dcs.saved-games-path" => Ok(("dcs", "saved_games_path")),
-        "dcs.auto-detect" => Ok(("dcs", "auto_detect")),
-        "services.auto-start" => Ok(("services", "auto_start")),
-        "services.start-on-boot" => Ok(("services", "start_on_boot")),
-        "xai.voice" => Ok(("xai", "voice")),
-        "speech.vosk-model-path" => Ok(("speech", "vosk_model_path")),
+        "audio.input-device" => Ok(Nested {
+            section: "audio",
+            field: "input_device",
+        }),
+        "audio.output-device" => Ok(Nested {
+            section: "audio",
+            field: "output_device",
+        }),
+        "audio.input-volume" => Ok(Nested {
+            section: "audio",
+            field: "input_volume",
+        }),
+        "audio.output-volume" => Ok(Nested {
+            section: "audio",
+            field: "output_volume",
+        }),
+        "audio.rio-volume" => Ok(Nested {
+            section: "audio",
+            field: "rio_volume",
+        }),
+        "audio.sfx-volume" => Ok(Nested {
+            section: "audio",
+            field: "sfx_volume",
+        }),
+        "audio.system-volume" => Ok(Nested {
+            section: "audio",
+            field: "system_volume",
+        }),
+        "dcs.install-path" => Ok(Nested {
+            section: "dcs",
+            field: "install_path",
+        }),
+        "dcs.saved-games-path" => Ok(Nested {
+            section: "dcs",
+            field: "saved_games_path",
+        }),
+        "dcs.auto-detect" => Ok(Nested {
+            section: "dcs",
+            field: "auto_detect",
+        }),
+        "services.auto-start" => Ok(Nested {
+            section: "services",
+            field: "auto_start",
+        }),
+        "services.start-on-boot" => Ok(Nested {
+            section: "services",
+            field: "start_on_boot",
+        }),
+        "xai.voice" => Ok(Nested {
+            section: "xai",
+            field: "voice",
+        }),
+        "speech.vosk-model-path" => Ok(Nested {
+            section: "speech",
+            field: "vosk_model_path",
+        }),
+        "speech.recognition-confidence-threshold" => Ok(TopLevel {
+            field: "speech_recognition_confidence_threshold",
+        }),
+        "speech.session-timeout" => Ok(TopLevel {
+            field: "speech_session_timeout_secs",
+        }),
         _ => Err(CliError::MissingSettingsMapping {
             key: dot_key.to_string(),
         }),
@@ -464,5 +544,103 @@ fn probe_dcs_bios() -> String {
             "no packets received".to_string()
         }
         Err(err) => format!("probe not available ({})", err),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn top_level_key_returns_top_level_path() {
+        let path = dot_key_to_json_path("speech.recognition-confidence-threshold").unwrap();
+        match path {
+            SettingsJsonPath::TopLevel { field } => {
+                assert_eq!(field, "speech_recognition_confidence_threshold");
+            }
+            SettingsJsonPath::Nested { .. } => panic!("expected TopLevel"),
+        }
+    }
+
+    #[test]
+    fn session_timeout_returns_top_level_path() {
+        let path = dot_key_to_json_path("speech.session-timeout").unwrap();
+        match path {
+            SettingsJsonPath::TopLevel { field } => {
+                assert_eq!(field, "speech_session_timeout_secs");
+            }
+            SettingsJsonPath::Nested { .. } => panic!("expected TopLevel"),
+        }
+    }
+
+    #[test]
+    fn nested_key_returns_nested_path() {
+        let path = dot_key_to_json_path("audio.input-volume").unwrap();
+        match path {
+            SettingsJsonPath::Nested { section, field } => {
+                assert_eq!(section, "audio");
+                assert_eq!(field, "input_volume");
+            }
+            SettingsJsonPath::TopLevel { .. } => panic!("expected Nested"),
+        }
+    }
+
+    #[test]
+    fn unknown_key_returns_error() {
+        let result = dot_key_to_json_path("nonexistent.key");
+        assert!(result.is_err());
+    }
+
+    #[test]
+    fn get_top_level_from_json() {
+        let json: serde_json::Value = serde_json::json!({
+            "speech_recognition_confidence_threshold": 0.5,
+            "speech_session_timeout_secs": 30
+        });
+
+        let path = dot_key_to_json_path("speech.recognition-confidence-threshold").unwrap();
+        let value = match &path {
+            SettingsJsonPath::TopLevel { field } => json.get(*field),
+            SettingsJsonPath::Nested { section, field } => {
+                json.get(*section).and_then(|s| s.get(*field))
+            }
+        };
+        assert_eq!(value.unwrap().as_f64().unwrap(), 0.5);
+
+        let path = dot_key_to_json_path("speech.session-timeout").unwrap();
+        let value = match &path {
+            SettingsJsonPath::TopLevel { field } => json.get(*field),
+            SettingsJsonPath::Nested { section, field } => {
+                json.get(*section).and_then(|s| s.get(*field))
+            }
+        };
+        assert_eq!(value.unwrap().as_u64().unwrap(), 30);
+    }
+
+    #[test]
+    fn set_top_level_into_json() {
+        let mut json: serde_json::Value = serde_json::json!({
+            "version": 2
+        });
+
+        let path = dot_key_to_json_path("speech.recognition-confidence-threshold").unwrap();
+        let json_value = serde_json::Value::from(0.7_f64);
+
+        match &path {
+            SettingsJsonPath::TopLevel { field } => {
+                if let Some(obj) = json.as_object_mut() {
+                    obj.insert(field.to_string(), json_value);
+                }
+            }
+            SettingsJsonPath::Nested { .. } => panic!("expected TopLevel"),
+        }
+
+        assert_eq!(
+            json.get("speech_recognition_confidence_threshold")
+                .unwrap()
+                .as_f64()
+                .unwrap(),
+            0.7
+        );
     }
 }
