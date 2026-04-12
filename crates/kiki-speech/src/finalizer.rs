@@ -73,6 +73,16 @@ impl<'a> SessionFinalizer<'a> {
                 confidence,
                 raw_text,
             } => {
+                // Treat non-finite confidence (NaN/Inf) as zero so the gate
+                // fails closed — NaN comparisons silently return false.
+                let confidence = if confidence.is_finite() {
+                    confidence
+                } else {
+                    warn!(
+                        "[speech::finalizer] non-finite confidence={confidence} for intent={id}; treating as 0.0"
+                    );
+                    0.0
+                };
                 if confidence < self.confidence_threshold {
                     warn!(
                         "[speech::finalizer] rejected low-confidence recognition: \
