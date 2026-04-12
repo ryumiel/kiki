@@ -241,6 +241,8 @@ pub enum CliError {
         #[source]
         source: io::Error,
     },
+    #[error("settings.json root is not a JSON object at {path:?}")]
+    SettingsRootNotObject { path: PathBuf },
     #[error("failed to install signal handler")]
     SignalHandler(#[source] ctrlc::Error),
     #[error("failed to bind UDP socket at {address}")]

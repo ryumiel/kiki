@@ -171,6 +171,11 @@ fn settings_get_value(paths: &AppPaths, dot_key: &str) -> Result<Option<String>,
             path: settings_path.clone(),
             source,
         })?;
+    if !json.is_object() {
+        return Err(CliError::SettingsRootNotObject {
+            path: settings_path,
+        });
+    }
 
     let path = dot_key_to_json_path(dot_key)?;
     let value = match &path {
@@ -196,10 +201,17 @@ fn settings_set_value(paths: &AppPaths, dot_key: &str, value: &str) -> Result<()
                 path: settings_path.clone(),
                 source,
             })?;
-        serde_json::from_str(&content).map_err(|source| CliError::SettingsParse {
-            path: settings_path.clone(),
-            source,
-        })?
+        let parsed: serde_json::Value =
+            serde_json::from_str(&content).map_err(|source| CliError::SettingsParse {
+                path: settings_path.clone(),
+                source,
+            })?;
+        if !parsed.is_object() {
+            return Err(CliError::SettingsRootNotObject {
+                path: settings_path,
+            });
+        }
+        parsed
     } else {
         serde_json::json!({
             "version": 2,
@@ -642,5 +654,85 @@ mod tests {
                 .unwrap(),
             0.7
         );
+    }
+
+    fn test_paths(config_dir: &std::path::Path) -> AppPaths {
+        AppPaths {
+            root: config_dir.parent().unwrap().to_path_buf(),
+            config: config_dir.to_path_buf(),
+            logs: config_dir.parent().unwrap().join("logs"),
+            dcs_backups: config_dir.parent().unwrap().join("dcs-backups"),
+            dcs_patcher: config_dir.parent().unwrap().join("dcs-patcher"),
+            runtime: config_dir.parent().unwrap().join("runtime"),
+            sessions: config_dir.parent().unwrap().join("sessions"),
+            mode: kiki_core::paths::AppMode::Dev,
+        }
+    }
+
+    #[test]
+    fn get_rejects_non_object_root() {
+        let tmp = tempfile::tempdir().unwrap();
+        let config_dir = tmp.path().join("config");
+        fs::create_dir_all(&config_dir).unwrap();
+        fs::write(config_dir.join("settings.json"), "[1, 2, 3]").unwrap();
+
+        let paths = test_paths(&config_dir);
+        let err = settings_get_value(&paths, "audio.input-volume").unwrap_err();
+        let msg = err.to_string();
+        assert!(
+            msg.contains("root is not a JSON object"),
+            "unexpected error: {msg}"
+        );
+    }
+
+    #[test]
+    fn set_rejects_non_object_root() {
+        let tmp = tempfile::tempdir().unwrap();
+        let config_dir = tmp.path().join("config");
+        fs::create_dir_all(&config_dir).unwrap();
+        fs::write(config_dir.join("settings.json"), "\"just a string\"").unwrap();
+
+        let paths = test_paths(&config_dir);
+        let err = settings_set_value(&paths, "audio.input-volume", "0.5").unwrap_err();
+        let msg = err.to_string();
+        assert!(
+            msg.contains("root is not a JSON object"),
+            "unexpected error: {msg}"
+        );
+    }
+
+    #[test]
+    fn get_works_with_valid_object_root() {
+        let tmp = tempfile::tempdir().unwrap();
+        let config_dir = tmp.path().join("config");
+        fs::create_dir_all(&config_dir).unwrap();
+        fs::write(
+            config_dir.join("settings.json"),
+            r#"{"audio": {"input_volume": 0.8}}"#,
+        )
+        .unwrap();
+
+        let paths = test_paths(&config_dir);
+        let value = settings_get_value(&paths, "audio.input-volume").unwrap();
+        assert_eq!(value, Some("0.8".to_string()));
+    }
+
+    #[test]
+    fn set_works_with_valid_object_root() {
+        let tmp = tempfile::tempdir().unwrap();
+        let config_dir = tmp.path().join("config");
+        fs::create_dir_all(&config_dir).unwrap();
+        fs::write(
+            config_dir.join("settings.json"),
+            r#"{"version": 2, "audio": {}}"#,
+        )
+        .unwrap();
+
+        let paths = test_paths(&config_dir);
+        settings_set_value(&paths, "audio.input-volume", "0.5").unwrap();
+
+        let content = fs::read_to_string(config_dir.join("settings.json")).unwrap();
+        let json: serde_json::Value = serde_json::from_str(&content).unwrap();
+        assert_eq!(json["audio"]["input_volume"], 0.5);
     }
 }
