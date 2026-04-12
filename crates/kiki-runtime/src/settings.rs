@@ -11,7 +11,9 @@ const DEFAULT_SPEECH_SESSION_TIMEOUT_SECS: u64 = 20;
 const MIN_SPEECH_SESSION_TIMEOUT_SECS: u64 = 5;
 const MAX_SPEECH_SESSION_TIMEOUT_SECS: u64 = 120;
 
-const DEFAULT_SPEECH_CONFIDENCE_THRESHOLD: f32 = 0.3;
+/// Re-use the canonical default from the speech crate to avoid drift.
+const DEFAULT_SPEECH_CONFIDENCE_THRESHOLD: f32 =
+    kiki_speech::orchestrator::RecognitionOrchestrator::DEFAULT_CONFIDENCE_THRESHOLD;
 
 // ── VrSettingsCompat ────────────────────────────────────────────
 
