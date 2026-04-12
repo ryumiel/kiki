@@ -136,8 +136,11 @@ fn config_list(paths: &AppPaths) -> Result<(), CliError> {
             }
             ConfigFile::Settings => match settings_get_value(paths, config_key.key) {
                 Ok(v) => v,
-                Err(e @ CliError::SettingsRootNotObject { .. }) => return Err(e),
-                Err(_) => None,
+                // Per-key issues (malformed section, unmapped key) degrade
+                // to "(not set)"; file-level errors propagate immediately.
+                Err(CliError::SettingsSectionNotObject { .. })
+                | Err(CliError::MissingSettingsMapping { .. }) => None,
+                Err(e) => return Err(e),
             },
         };
 
@@ -270,14 +273,21 @@ fn settings_set_value(paths: &AppPaths, dot_key: &str, value: &str) -> Result<()
     match &path {
         SettingsJsonPath::TopLevel { field } => {
             json.as_object_mut()
-                .expect("root validated as object")
+                .ok_or_else(|| CliError::SettingsRootNotObject {
+                    path: settings_path.clone(),
+                })?
                 .insert(field.to_string(), json_value);
         }
         SettingsJsonPath::Nested { section, field } => {
             if json.get(*section).is_none() {
                 json[*section] = serde_json::json!({});
             }
-            let section_val = json.get_mut(*section).expect("section just ensured");
+            let section_val =
+                json.get_mut(*section)
+                    .ok_or_else(|| CliError::SettingsSectionNotObject {
+                        path: settings_path.clone(),
+                        section: (*section).to_string(),
+                    })?;
             if !section_val.is_object() {
                 return Err(CliError::SettingsSectionNotObject {
                     path: settings_path,
@@ -286,7 +296,10 @@ fn settings_set_value(paths: &AppPaths, dot_key: &str, value: &str) -> Result<()
             }
             section_val
                 .as_object_mut()
-                .expect("checked is_object")
+                .ok_or_else(|| CliError::SettingsSectionNotObject {
+                    path: settings_path.clone(),
+                    section: (*section).to_string(),
+                })?
                 .insert(field.to_string(), json_value);
         }
     }
