@@ -93,6 +93,17 @@ impl RecognitionOrchestrator {
         recipient_resolver: RecipientResolver,
         confidence_threshold: f32,
     ) -> Self {
+        // Defensive: non-finite thresholds (NaN, Inf) would disable the gate
+        // because `x < NaN` is always false.  Clamp to [0.0, 1.0].
+        let confidence_threshold = if confidence_threshold.is_finite() {
+            confidence_threshold.clamp(0.0, 1.0)
+        } else {
+            warn!(
+                "[speech::orchestrator] non-finite confidence_threshold={confidence_threshold}; using default {}",
+                Self::DEFAULT_CONFIDENCE_THRESHOLD,
+            );
+            Self::DEFAULT_CONFIDENCE_THRESHOLD
+        };
         let universal_resolver = UniversalResolver::new(recipient_resolver, Arc::clone(&catalog));
         Self {
             catalog,

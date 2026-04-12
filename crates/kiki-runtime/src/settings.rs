@@ -372,6 +372,13 @@ fn default_speech_confidence_threshold() -> f32 {
 }
 
 fn normalize_speech_confidence_threshold(value: f32) -> f32 {
+    if !value.is_finite() {
+        log::warn!(
+            "[settings] non-finite speech_recognition_confidence_threshold={value}; using default {}",
+            DEFAULT_SPEECH_CONFIDENCE_THRESHOLD,
+        );
+        return DEFAULT_SPEECH_CONFIDENCE_THRESHOLD;
+    }
     value.clamp(0.0, 1.0)
 }
 
