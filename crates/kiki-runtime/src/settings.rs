@@ -11,6 +11,10 @@ const DEFAULT_SPEECH_SESSION_TIMEOUT_SECS: u64 = 20;
 const MIN_SPEECH_SESSION_TIMEOUT_SECS: u64 = 5;
 const MAX_SPEECH_SESSION_TIMEOUT_SECS: u64 = 120;
 
+/// Re-use the canonical default from the speech crate to avoid drift.
+const DEFAULT_SPEECH_CONFIDENCE_THRESHOLD: f32 =
+    kiki_speech::orchestrator::RecognitionOrchestrator::DEFAULT_CONFIDENCE_THRESHOLD;
+
 // ── VrSettingsCompat ────────────────────────────────────────────
 
 /// Cross-platform mirror of `kiki_vr::VrSettings`.
@@ -340,6 +344,8 @@ pub struct Settings {
     pub vr: VrSettingsCompat,
     #[serde(default = "default_speech_session_timeout_secs")]
     pub speech_session_timeout_secs: u64,
+    #[serde(default = "default_speech_confidence_threshold")]
+    pub speech_recognition_confidence_threshold: f32,
 }
 
 impl Default for Settings {
@@ -354,12 +360,32 @@ impl Default for Settings {
             xai: XaiSettings::default(),
             vr: VrSettingsCompat::default(),
             speech_session_timeout_secs: default_speech_session_timeout_secs(),
+            speech_recognition_confidence_threshold: default_speech_confidence_threshold(),
         }
     }
 }
 
 fn default_speech_session_timeout_secs() -> u64 {
     DEFAULT_SPEECH_SESSION_TIMEOUT_SECS
+}
+
+fn default_speech_confidence_threshold() -> f32 {
+    DEFAULT_SPEECH_CONFIDENCE_THRESHOLD
+}
+
+fn normalize_speech_confidence_threshold(value: f32) -> f32 {
+    if !value.is_finite() {
+        log::warn!(
+            "[settings] non-finite speech_recognition_confidence_threshold={value}; using default {}",
+            DEFAULT_SPEECH_CONFIDENCE_THRESHOLD,
+        );
+        return DEFAULT_SPEECH_CONFIDENCE_THRESHOLD;
+    }
+    value.clamp(0.0, 1.0)
+}
+
+pub fn resolve_speech_confidence_threshold(settings: &Settings) -> f32 {
+    normalize_speech_confidence_threshold(settings.speech_recognition_confidence_threshold)
 }
 
 fn normalize_speech_session_timeout_secs(value: u64) -> u64 {
@@ -371,6 +397,40 @@ fn normalize_speech_session_timeout_secs(value: u64) -> u64 {
 
 pub fn resolve_speech_session_timeout_secs(settings: &Settings) -> u64 {
     normalize_speech_session_timeout_secs(settings.speech_session_timeout_secs)
+}
+
+fn normalize_confidence_threshold_in_json(value: &mut serde_json::Value) {
+    let raw = value.get("speech_recognition_confidence_threshold");
+    let normalized = match raw {
+        None => default_speech_confidence_threshold(),
+        Some(v) => {
+            if let Some(parsed) = v.as_f64() {
+                let clamped = normalize_speech_confidence_threshold(parsed as f32);
+                if (clamped - parsed as f32).abs() > f32::EPSILON {
+                    log::warn!(
+                        "[settings] speech_recognition_confidence_threshold={} out of range; clamped to {} (bounds 0.0..=1.0)",
+                        parsed,
+                        clamped,
+                    );
+                }
+                clamped
+            } else {
+                log::warn!(
+                    "[settings] malformed speech_recognition_confidence_threshold={}; using default {}",
+                    v,
+                    DEFAULT_SPEECH_CONFIDENCE_THRESHOLD,
+                );
+                default_speech_confidence_threshold()
+            }
+        }
+    };
+
+    if let Some(obj) = value.as_object_mut() {
+        obj.insert(
+            "speech_recognition_confidence_threshold".to_string(),
+            serde_json::Value::from(normalized),
+        );
+    }
 }
 
 fn normalize_timeout_field_in_json(value: &mut serde_json::Value) {
@@ -609,6 +669,7 @@ pub fn get_settings() -> Result<Settings, RuntimeError> {
         })?;
 
     normalize_timeout_field_in_json(&mut json_value);
+    normalize_confidence_threshold_in_json(&mut json_value);
 
     let version = json_value
         .get("version")
@@ -695,6 +756,19 @@ pub fn save_settings(mut settings: Settings) -> Result<(), RuntimeError> {
         );
     }
     settings.speech_session_timeout_secs = normalized_timeout;
+
+    let normalized_threshold =
+        normalize_speech_confidence_threshold(settings.speech_recognition_confidence_threshold);
+    if (normalized_threshold - settings.speech_recognition_confidence_threshold).abs()
+        > f32::EPSILON
+    {
+        log::warn!(
+            "[settings] speech_recognition_confidence_threshold={} out of range; clamped to {} (bounds 0.0..=1.0)",
+            settings.speech_recognition_confidence_threshold,
+            normalized_threshold,
+        );
+    }
+    settings.speech_recognition_confidence_threshold = normalized_threshold;
 
     let content = serde_json::to_string_pretty(&settings)
         .map_err(|source| RuntimeError::SettingsSerialize { source })?;
@@ -1161,6 +1235,68 @@ mod tests {
                 .and_then(|v| v.as_u64()),
             Some(120)
         );
+    }
+
+    // ── Confidence threshold normalization tests ──
+
+    #[test]
+    fn test_confidence_threshold_normalization_clamps_bounds() {
+        assert_eq!(normalize_speech_confidence_threshold(-0.5), 0.0);
+        assert_eq!(normalize_speech_confidence_threshold(0.3), 0.3);
+        assert_eq!(normalize_speech_confidence_threshold(1.5), 1.0);
+    }
+
+    #[test]
+    fn test_confidence_threshold_default() {
+        let settings = Settings::default();
+        assert_eq!(
+            settings.speech_recognition_confidence_threshold,
+            DEFAULT_SPEECH_CONFIDENCE_THRESHOLD
+        );
+    }
+
+    #[test]
+    fn test_confidence_threshold_json_missing_defaults() {
+        let mut json = serde_json::json!({
+            "version": 3,
+            "audio": {},
+            "ptt": {"enabled": true, "bindings": {}},
+            "dcs": {"install_path": null, "saved_games_path": null, "auto_detect": true},
+            "services": {"auto_start": true, "start_on_boot": false}
+        });
+
+        normalize_confidence_threshold_in_json(&mut json);
+        let val = json
+            .get("speech_recognition_confidence_threshold")
+            .and_then(|v| v.as_f64())
+            .map(|v| v as f32);
+        assert_eq!(val, Some(DEFAULT_SPEECH_CONFIDENCE_THRESHOLD));
+    }
+
+    #[test]
+    fn test_confidence_threshold_json_out_of_range_clamps() {
+        let mut json = serde_json::json!({
+            "speech_recognition_confidence_threshold": 2.5
+        });
+        normalize_confidence_threshold_in_json(&mut json);
+        let val = json
+            .get("speech_recognition_confidence_threshold")
+            .and_then(|v| v.as_f64())
+            .map(|v| v as f32);
+        assert_eq!(val, Some(1.0));
+    }
+
+    #[test]
+    fn test_confidence_threshold_json_malformed_defaults() {
+        let mut json = serde_json::json!({
+            "speech_recognition_confidence_threshold": "abc"
+        });
+        normalize_confidence_threshold_in_json(&mut json);
+        let val = json
+            .get("speech_recognition_confidence_threshold")
+            .and_then(|v| v.as_f64())
+            .map(|v| v as f32);
+        assert_eq!(val, Some(DEFAULT_SPEECH_CONFIDENCE_THRESHOLD));
     }
 
     // ── VrSettingsCompat Tests ──

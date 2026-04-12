@@ -55,9 +55,15 @@ pub struct RecognitionOrchestrator {
     universal_resolver: UniversalResolver,
     fallback_router: RioAudioRouter,
     last_partial_text: Option<String>,
+    /// Minimum confidence score (0.0–1.0) for local recognition dispatch.
+    /// Intents below this threshold are rejected and routed to fallback.
+    confidence_threshold: f32,
 }
 
 impl RecognitionOrchestrator {
+    /// Default minimum confidence for local recognition dispatch.
+    pub const DEFAULT_CONFIDENCE_THRESHOLD: f32 = 0.3;
+
     pub fn new(
         catalog: Arc<IntentCatalog>,
         backend: Box<dyn RecognizerBackend>,
@@ -71,6 +77,7 @@ impl RecognitionOrchestrator {
             fallback_tx,
             grammar_manager,
             recipient_resolver,
+            Self::DEFAULT_CONFIDENCE_THRESHOLD,
         )
     }
 
@@ -84,7 +91,19 @@ impl RecognitionOrchestrator {
         fallback_tx: mpsc::Sender<FallbackRequest>,
         grammar_manager: Arc<GrammarManager>,
         recipient_resolver: RecipientResolver,
+        confidence_threshold: f32,
     ) -> Self {
+        // Defensive: non-finite thresholds (NaN, Inf) would disable the gate
+        // because `x < NaN` is always false.  Clamp to [0.0, 1.0].
+        let confidence_threshold = if confidence_threshold.is_finite() {
+            confidence_threshold.clamp(0.0, 1.0)
+        } else {
+            warn!(
+                "[speech::orchestrator] non-finite confidence_threshold={confidence_threshold}; using default {}",
+                Self::DEFAULT_CONFIDENCE_THRESHOLD,
+            );
+            Self::DEFAULT_CONFIDENCE_THRESHOLD
+        };
         let universal_resolver = UniversalResolver::new(recipient_resolver, Arc::clone(&catalog));
         Self {
             catalog,
@@ -95,6 +114,7 @@ impl RecognitionOrchestrator {
             universal_resolver,
             fallback_router: RioAudioRouter::new(fallback_tx),
             last_partial_text: None,
+            confidence_threshold,
         }
     }
 
@@ -292,6 +312,7 @@ impl RecognitionOrchestrator {
             grammar_manager: &self.grammar_manager,
             universal_resolver: &self.universal_resolver,
             fallback_router: &self.fallback_router,
+            confidence_threshold: self.confidence_threshold,
         };
 
         let result = match stage {

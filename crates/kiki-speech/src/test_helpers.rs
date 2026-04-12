@@ -540,6 +540,7 @@ pub fn make_speech_handle_with_backend_and_timeout(
         fallback_tx,
         grammar_manager.clone(),
         resolver,
+        RecognitionOrchestrator::DEFAULT_CONFIDENCE_THRESHOLD,
     );
 
     // Sender intentionally dropped: when all senders are dropped, recv() returns

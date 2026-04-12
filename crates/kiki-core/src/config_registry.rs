@@ -49,9 +49,9 @@ pub struct ConfigKey {
     pub default_value: Option<&'static str>,
 }
 
-/// Complete inventory of all configuration keys (36 total).
+/// Complete inventory of all configuration keys (37 total).
 /// - 5 environment variable keys (1 secret, 4 advanced)
-/// - 31 settings file keys (includes xAI model/voice preferences)
+/// - 32 settings file keys (includes xAI model/voice preferences)
 pub const CONFIG_KEYS: &[ConfigKey] = &[
     // ===== ENVIRONMENT SECRETS (1) =====
     ConfigKey {
@@ -211,7 +211,7 @@ pub const CONFIG_KEYS: &[ConfigKey] = &[
         description: "Start services on system boot (ServiceSettings.start_on_boot)",
         default_value: None,
     },
-    // ===== SETTINGS SPEECH (1) =====
+    // ===== SETTINGS SPEECH (2) =====
     ConfigKey {
         key: "speech.vosk-model-path",
         file: ConfigFile::Settings,
@@ -219,6 +219,14 @@ pub const CONFIG_KEYS: &[ConfigKey] = &[
         secret: false,
         description: "Path to Vosk speech model directory (SpeechSettings.vosk_model_path)",
         default_value: Some("third_party/vosk-model-small-en-us-0.15"),
+    },
+    ConfigKey {
+        key: "speech.recognition-confidence-threshold",
+        file: ConfigFile::Settings,
+        value_type: ConfigType::Float,
+        secret: false,
+        description: "Minimum Vosk confidence for local recognition dispatch (0.0-1.0)",
+        default_value: Some("0.3"),
     },
     // ===== SETTINGS VR (16) =====
     ConfigKey {
@@ -397,7 +405,7 @@ pub fn find_key(key: &str) -> Option<&'static ConfigKey> {
 /// ```
 /// use kiki_core::config_registry::all_keys;
 /// let all = all_keys();
-/// assert_eq!(all.len(), 36);
+/// assert_eq!(all.len(), 37);
 /// ```
 pub fn all_keys() -> &'static [ConfigKey] {
     CONFIG_KEYS
@@ -512,7 +520,7 @@ mod tests {
 
     #[test]
     fn test_config_keys_count() {
-        assert_eq!(CONFIG_KEYS.len(), 36, "Should have exactly 36 keys");
+        assert_eq!(CONFIG_KEYS.len(), 37, "Should have exactly 37 keys");
     }
 
     #[test]
@@ -532,7 +540,7 @@ mod tests {
     #[test]
     fn test_all_keys_returns_all() {
         let keys = all_keys();
-        assert_eq!(keys.len(), 36);
+        assert_eq!(keys.len(), 37);
         assert!(keys.iter().any(|k| k.key == "xai.api-key"));
         assert!(keys.iter().any(|k| k.key == "audio.input-volume"));
         assert!(keys.iter().any(|k| k.key == "audio.rio-volume"));
@@ -775,8 +783,8 @@ mod tests {
             .count();
 
         assert_eq!(
-            some_count, 21,
-            "Should have exactly 21 keys with Some default_value"
+            some_count, 22,
+            "Should have exactly 22 keys with Some default_value"
         );
         assert_eq!(
             none_count, 15,

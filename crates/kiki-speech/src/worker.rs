@@ -377,7 +377,7 @@ async fn worker_loop(mut receiver: mpsc::Receiver<WorkerCommand>, model_path: St
                 };
                 let grammar_refs: Vec<&str> = grammar.iter().map(String::as_str).collect();
 
-                let recognizer =
+                let mut recognizer =
                     match vosk::Recognizer::new_with_grammar(model_ref, 16_000.0, &grammar_refs) {
                         Some(recognizer) => recognizer,
                         None => {
@@ -387,6 +387,7 @@ async fn worker_loop(mut receiver: mpsc::Receiver<WorkerCommand>, model_path: St
                             continue;
                         }
                     };
+                recognizer.set_words(true);
 
                 let handle = SessionHandle(next_session.fetch_add(1, Ordering::Relaxed));
                 sessions.insert(handle, recognizer);
@@ -424,7 +425,8 @@ async fn worker_loop(mut receiver: mpsc::Receiver<WorkerCommand>, model_path: St
                 let grammar_refs: Vec<&str> = grammar.iter().map(String::as_str).collect();
 
                 match vosk::Recognizer::new_with_grammar(model_ref, 16_000.0, &grammar_refs) {
-                    Some(new_recognizer) => {
+                    Some(mut new_recognizer) => {
+                        new_recognizer.set_words(true);
                         sessions.insert(session, new_recognizer);
                         let _ = reply.send(Ok(()));
                     }
@@ -469,18 +471,34 @@ async fn worker_loop(mut receiver: mpsc::Receiver<WorkerCommand>, model_path: St
 
 #[cfg(feature = "vosk-recognition")]
 fn map_final_result(result: vosk::CompleteResult) -> RecognitionOutcome {
-    let text = result
-        .single()
-        .map(|single| single.text.to_string())
-        .unwrap_or_default();
+    let single = match result.single() {
+        Some(s) => s,
+        None => {
+            return RecognitionOutcome::Unknown {
+                raw_text: String::new(),
+            }
+        }
+    };
+    let text = single.text.to_string();
     let normalized = text.trim();
 
     if normalized.is_empty() || normalized == "[unk]" {
         RecognitionOutcome::Unknown { raw_text: text }
     } else {
+        // Compute phrase-level confidence as the minimum per-word confidence.
+        // When set_words(true) is enabled, `result` contains per-word
+        // confidence scores.  If the word list is empty, fall back to 0.0
+        // so the threshold gate fails closed rather than passing untrusted
+        // input through.
+        let confidence = single
+            .result
+            .iter()
+            .map(|w| w.conf)
+            .reduce(f32::min)
+            .unwrap_or(0.0);
         RecognitionOutcome::Intent {
             id: text.clone(),
-            confidence: 1.0,
+            confidence,
             raw_text: text,
         }
     }
