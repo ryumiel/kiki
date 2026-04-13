@@ -5,6 +5,7 @@
 //! navigation in the CLI.
 
 use crate::settings::Settings;
+use crate::settings_binding::{find_binding, FieldAccessor};
 use crate::RuntimeError;
 
 /// Read a single settings field by its config-registry dot-key.
@@ -13,65 +14,18 @@ use crate::RuntimeError;
 /// Returns `Ok(Some(stringified_value))` for all populated fields.
 /// Returns `Err(RuntimeError::UnknownSettingsKey)` for unrecognized keys.
 pub fn get_field(settings: &Settings, dot_key: &str) -> Result<Option<String>, RuntimeError> {
-    match dot_key {
-        // ── Audio (7 keys) ──
-        "audio.input-device" => Ok(settings.audio.input_device.clone()),
-        "audio.output-device" => Ok(settings.audio.output_device.clone()),
-        "audio.input-volume" => Ok(Some(settings.audio.input_volume.to_string())),
-        "audio.output-volume" => Ok(Some(settings.audio.output_volume.to_string())),
-        "audio.rio-volume" => Ok(Some(settings.audio.rio_volume.to_string())),
-        "audio.sfx-volume" => Ok(Some(settings.audio.sfx_volume.to_string())),
-        "audio.system-volume" => Ok(Some(settings.audio.system_volume.to_string())),
-
-        // ── DCS (3 keys) ──
-        "dcs.install-path" => Ok(settings.dcs.install_path.clone()),
-        "dcs.saved-games-path" => Ok(settings.dcs.saved_games_path.clone()),
-        "dcs.auto-detect" => Ok(Some(settings.dcs.auto_detect.to_string())),
-
-        // ── Services (2 keys) ──
-        "services.auto-start" => Ok(Some(settings.services.auto_start.to_string())),
-        "services.start-on-boot" => Ok(Some(settings.services.start_on_boot.to_string())),
-
-        // ── xAI (2 keys) ──
-        "xai.voice" => Ok(settings.xai.voice.clone()),
-        "xai.model" => Ok(settings.xai.model.clone()),
-
-        // ── Speech (2 keys) ──
-        "speech.recognition-confidence-threshold" => Ok(Some(
-            settings.speech_recognition_confidence_threshold.to_string(),
-        )),
-        "speech.session-timeout" => Ok(Some(settings.speech_session_timeout_secs.to_string())),
-
-        // ── VR top-level (4 keys) ──
-        "vr.safe-zone-deg" => Ok(Some(settings.vr.safe_zone_deg.to_string())),
-        "vr.cylinder-radius" => Ok(Some(settings.vr.cylinder_radius_m.to_string())),
-        "vr.cylinder-vertical-offset" => {
-            Ok(Some(settings.vr.cylinder_vertical_offset_m.to_string()))
-        }
-        "vr.theme-preset" => Ok(Some(settings.vr.theme_preset.clone())),
-
-        // ── VR subtitle zone (4 keys) ──
-        "vr.subtitle.enabled" => Ok(Some(settings.vr.subtitle.enabled.to_string())),
-        "vr.subtitle.anchor" => Ok(Some(settings.vr.subtitle.anchor.clone())),
-        "vr.subtitle.max-stack" => Ok(Some(settings.vr.subtitle.max_stack.to_string())),
-        "vr.subtitle.dismiss-ms" => Ok(Some(settings.vr.subtitle.dismiss_ms.to_string())),
-
-        // ── VR comms zone (4 keys) — "comms" maps to comms_card ──
-        "vr.comms.enabled" => Ok(Some(settings.vr.comms_card.enabled.to_string())),
-        "vr.comms.anchor" => Ok(Some(settings.vr.comms_card.anchor.clone())),
-        "vr.comms.max-stack" => Ok(Some(settings.vr.comms_card.max_stack.to_string())),
-        "vr.comms.dismiss-ms" => Ok(Some(settings.vr.comms_card.dismiss_ms.to_string())),
-
-        // ── VR checklist zone (4 keys) ──
-        "vr.checklist.enabled" => Ok(Some(settings.vr.checklist.enabled.to_string())),
-        "vr.checklist.anchor" => Ok(Some(settings.vr.checklist.anchor.clone())),
-        "vr.checklist.max-stack" => Ok(Some(settings.vr.checklist.max_stack.to_string())),
-        "vr.checklist.dismiss-ms" => Ok(Some(settings.vr.checklist.dismiss_ms.to_string())),
-
-        _ => Err(RuntimeError::UnknownSettingsKey {
-            key: dot_key.to_string(),
-        }),
-    }
+    let accessor = find_binding(dot_key).ok_or_else(|| RuntimeError::UnknownSettingsKey {
+        key: dot_key.to_string(),
+    })?;
+    Ok(match accessor {
+        FieldAccessor::F32 { get, .. } => Some(get(settings).to_string()),
+        FieldAccessor::U8 { get, .. } => Some(get(settings).to_string()),
+        FieldAccessor::U32 { get, .. } => Some(get(settings).to_string()),
+        FieldAccessor::U64 { get, .. } => Some(get(settings).to_string()),
+        FieldAccessor::Bool { get, .. } => Some(get(settings).to_string()),
+        FieldAccessor::Str { get, .. } => Some(get(settings).to_string()),
+        FieldAccessor::OptionStr { get, .. } => get(settings).map(|s| s.to_string()),
+    })
 }
 
 /// Write a single settings field by its config-registry dot-key.
@@ -80,157 +34,35 @@ pub fn get_field(settings: &Settings, dot_key: &str) -> Result<Option<String>, R
 /// Returns `Err(RuntimeError::UnknownSettingsKey)` for unrecognized keys.
 /// Returns `Err(RuntimeError::SettingsValueParse)` for parse failures.
 pub fn set_field(settings: &mut Settings, dot_key: &str, raw: &str) -> Result<(), RuntimeError> {
-    match dot_key {
-        // ── Audio ──
-        "audio.input-device" => {
-            settings.audio.input_device = some_unless_empty(raw);
-            Ok(())
+    // Validate against FieldSpec before assignment
+    if let Some(config_key) = kiki_core::config_registry::find_key(dot_key) {
+        if config_key.file == kiki_core::config_registry::ConfigFile::Settings {
+            kiki_core::config_registry::validate_value(dot_key, raw).map_err(|e| {
+                let message = match e {
+                    kiki_core::error::CoreError::ConfigInvalidValue { message, .. } => message,
+                    other => other.to_string(),
+                };
+                RuntimeError::SettingsValueParse {
+                    key: dot_key.to_string(),
+                    message,
+                }
+            })?;
         }
-        "audio.output-device" => {
-            settings.audio.output_device = some_unless_empty(raw);
-            Ok(())
-        }
-        "audio.input-volume" => {
-            settings.audio.input_volume = parse_f32(dot_key, raw)?;
-            Ok(())
-        }
-        "audio.output-volume" => {
-            settings.audio.output_volume = parse_f32(dot_key, raw)?;
-            Ok(())
-        }
-        "audio.rio-volume" => {
-            settings.audio.rio_volume = parse_f32(dot_key, raw)?;
-            Ok(())
-        }
-        "audio.sfx-volume" => {
-            settings.audio.sfx_volume = parse_f32(dot_key, raw)?;
-            Ok(())
-        }
-        "audio.system-volume" => {
-            settings.audio.system_volume = parse_f32(dot_key, raw)?;
-            Ok(())
-        }
-
-        // ── DCS ──
-        "dcs.install-path" => {
-            settings.dcs.install_path = some_unless_empty(raw);
-            Ok(())
-        }
-        "dcs.saved-games-path" => {
-            settings.dcs.saved_games_path = some_unless_empty(raw);
-            Ok(())
-        }
-        "dcs.auto-detect" => {
-            settings.dcs.auto_detect = parse_bool(dot_key, raw)?;
-            Ok(())
-        }
-
-        // ── Services ──
-        "services.auto-start" => {
-            settings.services.auto_start = parse_bool(dot_key, raw)?;
-            Ok(())
-        }
-        "services.start-on-boot" => {
-            settings.services.start_on_boot = parse_bool(dot_key, raw)?;
-            Ok(())
-        }
-
-        // ── xAI ──
-        "xai.voice" => {
-            settings.xai.voice = some_unless_empty(raw);
-            Ok(())
-        }
-        "xai.model" => {
-            settings.xai.model = some_unless_empty(raw);
-            Ok(())
-        }
-
-        // ── Speech ──
-        "speech.recognition-confidence-threshold" => {
-            settings.speech_recognition_confidence_threshold = parse_f32(dot_key, raw)?;
-            Ok(())
-        }
-        "speech.session-timeout" => {
-            settings.speech_session_timeout_secs = parse_u64(dot_key, raw)?;
-            Ok(())
-        }
-
-        // ── VR top-level ──
-        "vr.safe-zone-deg" => {
-            settings.vr.safe_zone_deg = parse_f32(dot_key, raw)?;
-            Ok(())
-        }
-        "vr.cylinder-radius" => {
-            settings.vr.cylinder_radius_m = parse_f32(dot_key, raw)?;
-            Ok(())
-        }
-        "vr.cylinder-vertical-offset" => {
-            settings.vr.cylinder_vertical_offset_m = parse_f32(dot_key, raw)?;
-            Ok(())
-        }
-        "vr.theme-preset" => {
-            settings.vr.theme_preset = raw.to_string();
-            Ok(())
-        }
-
-        // ── VR subtitle zone ──
-        "vr.subtitle.enabled" => {
-            settings.vr.subtitle.enabled = parse_bool(dot_key, raw)?;
-            Ok(())
-        }
-        "vr.subtitle.anchor" => {
-            settings.vr.subtitle.anchor = raw.to_string();
-            Ok(())
-        }
-        "vr.subtitle.max-stack" => {
-            settings.vr.subtitle.max_stack = parse_u8(dot_key, raw)?;
-            Ok(())
-        }
-        "vr.subtitle.dismiss-ms" => {
-            settings.vr.subtitle.dismiss_ms = parse_u32(dot_key, raw)?;
-            Ok(())
-        }
-
-        // ── VR comms zone (comms → comms_card) ──
-        "vr.comms.enabled" => {
-            settings.vr.comms_card.enabled = parse_bool(dot_key, raw)?;
-            Ok(())
-        }
-        "vr.comms.anchor" => {
-            settings.vr.comms_card.anchor = raw.to_string();
-            Ok(())
-        }
-        "vr.comms.max-stack" => {
-            settings.vr.comms_card.max_stack = parse_u8(dot_key, raw)?;
-            Ok(())
-        }
-        "vr.comms.dismiss-ms" => {
-            settings.vr.comms_card.dismiss_ms = parse_u32(dot_key, raw)?;
-            Ok(())
-        }
-
-        // ── VR checklist zone ──
-        "vr.checklist.enabled" => {
-            settings.vr.checklist.enabled = parse_bool(dot_key, raw)?;
-            Ok(())
-        }
-        "vr.checklist.anchor" => {
-            settings.vr.checklist.anchor = raw.to_string();
-            Ok(())
-        }
-        "vr.checklist.max-stack" => {
-            settings.vr.checklist.max_stack = parse_u8(dot_key, raw)?;
-            Ok(())
-        }
-        "vr.checklist.dismiss-ms" => {
-            settings.vr.checklist.dismiss_ms = parse_u32(dot_key, raw)?;
-            Ok(())
-        }
-
-        _ => Err(RuntimeError::UnknownSettingsKey {
-            key: dot_key.to_string(),
-        }),
     }
+
+    let accessor = find_binding(dot_key).ok_or_else(|| RuntimeError::UnknownSettingsKey {
+        key: dot_key.to_string(),
+    })?;
+    match accessor {
+        FieldAccessor::F32 { set, .. } => set(settings, parse_f32(dot_key, raw)?),
+        FieldAccessor::U8 { set, .. } => set(settings, parse_u8(dot_key, raw)?),
+        FieldAccessor::U32 { set, .. } => set(settings, parse_u32(dot_key, raw)?),
+        FieldAccessor::U64 { set, .. } => set(settings, parse_u64(dot_key, raw)?),
+        FieldAccessor::Bool { set, .. } => set(settings, parse_bool(dot_key, raw)?),
+        FieldAccessor::Str { set, .. } => set(settings, raw.to_string()),
+        FieldAccessor::OptionStr { set, .. } => set(settings, some_unless_empty(raw)),
+    }
+    Ok(())
 }
 
 // ── Parse helpers ──────────────────────────────────────────────
@@ -450,23 +282,42 @@ mod tests {
 
     #[test]
     fn all_settings_keys_have_set_field_mapping() {
-        use kiki_core::config_registry::ConfigType;
-
         let mut s = Settings::default();
         for key in all_keys().iter().filter(|k| k.file == ConfigFile::Settings) {
-            let sample = match key.value_type {
-                ConfigType::String => "test",
-                ConfigType::Float => "0.5",
-                ConfigType::Bool => "true",
-                ConfigType::Int => "1",
+            let sample = match &key.spec {
+                kiki_core::config_registry::FieldSpec::String => "test".to_string(),
+                kiki_core::config_registry::FieldSpec::Float { min, .. } => min.to_string(),
+                kiki_core::config_registry::FieldSpec::Bool => "true".to_string(),
+                kiki_core::config_registry::FieldSpec::Int { min, .. } => min.to_string(),
+                kiki_core::config_registry::FieldSpec::Enum { variants } => variants[0].to_string(),
             };
-            let result = set_field(&mut s, key.key, sample);
+            let result = set_field(&mut s, key.key, &sample);
             assert!(
                 result.is_ok(),
                 "set_field should handle settings key '{}', got: {:?}",
                 key.key,
                 result.err()
             );
+        }
+    }
+
+    #[test]
+    fn int_spec_max_fits_storage_type() {
+        // Guard: every Settings Int key's FieldSpec max must be assignable
+        // via set_field.  Catches mismatches like FieldSpec::Int { max: 300 }
+        // backed by a u8 field (max 255).
+        let mut s = Settings::default();
+        for key in all_keys().iter().filter(|k| k.file == ConfigFile::Settings) {
+            if let kiki_core::config_registry::FieldSpec::Int { max, .. } = &key.spec {
+                let result = set_field(&mut s, key.key, &max.to_string());
+                assert!(
+                    result.is_ok(),
+                    "FieldSpec max {} for '{}' does not fit downstream storage: {:?}",
+                    max,
+                    key.key,
+                    result.err()
+                );
+            }
         }
     }
 }

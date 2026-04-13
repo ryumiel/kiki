@@ -286,7 +286,19 @@ impl RuntimeWiring {
     /// * `rt` — a Tokio runtime handle used for async initialisation.
     pub fn new(rt: tokio::runtime::Handle) -> Result<Self, WiringError> {
         // ── Stage BOOTSTRAP — Runtime Bootstrap ─────────────────────
-        let app_paths = kiki_core::paths::AppPaths::resolve().ok();
+        let app_paths = match kiki_core::paths::AppPaths::resolve() {
+            Ok(paths) => Some(paths),
+            Err(err) => {
+                log::warn!(
+                    "[startup] AppPaths resolution failed; using relative .env fallback: {err}"
+                );
+                None
+            }
+        };
+        let env_file = app_paths
+            .as_ref()
+            .map(|p| p.env_file())
+            .unwrap_or_else(|| std::path::PathBuf::from(".env"));
         let session_dir = app_paths.as_ref().map(|p| p.sessions.clone());
         let data_dir = app_paths.as_ref().map(|p| p.root.clone());
         let bootstrap = Self::build_stage_bootstrap(&rt, session_dir, data_dir);
@@ -304,6 +316,7 @@ impl RuntimeWiring {
             &context.workspace_path,
             &services.audio_capture,
             bootstrap.ipc_token.clone(),
+            &env_file,
         )?;
 
         // ── Stage SPEECH_HEALTH — Speech Health Gate ────────────────
@@ -311,6 +324,7 @@ impl RuntimeWiring {
             &rt,
             &context.workspace_path,
             &speech_pipeline.speech_handle,
+            &env_file,
         );
 
         // ── Stage INTEGRATION — Cross-Service Integration ───────────
@@ -498,6 +512,7 @@ impl RuntimeWiring {
         workspace_path: &Path,
         audio_capture: &Arc<AudioCapture>,
         ipc_token: Option<Arc<str>>,
+        env_file: &Path,
     ) -> Result<SpeechPipelineStageOutputs, WiringError> {
         let catalog = Arc::new(IntentCatalog::load(intent_dir)?);
         let intent_catalog = Arc::clone(&catalog);
@@ -530,7 +545,7 @@ impl RuntimeWiring {
 
         let orchestrator = RecognitionOrchestrator::with_resolver(
             catalog,
-            kiki_speech::create_default_backend(workspace_path),
+            kiki_speech::create_default_backend(workspace_path, env_file),
             fallback_tx,
             Arc::clone(&grammar_manager),
             recipient_resolver,
@@ -560,8 +575,9 @@ impl RuntimeWiring {
         rt: &tokio::runtime::Handle,
         workspace_path: &Path,
         speech_handle: &Arc<SpeechHandle>,
+        env_file: &Path,
     ) -> Option<String> {
-        let model_path = kiki_speech::resolve_model_path(workspace_path);
+        let model_path = kiki_speech::resolve_model_path(workspace_path, env_file);
         let preflight_error = kiki_speech::vosk_preflight::validate_vosk_prerequisites(&model_path)
             .err()
             .map(|e| e.to_string());

@@ -172,7 +172,7 @@ fn config_list(paths: &AppPaths) -> Result<(), CliError> {
             None => "(not set)".to_string(),
         };
 
-        let type_str = format!("{:?}", config_key.value_type);
+        let type_str = config_key.spec.type_label().to_string();
         let file_str = match config_key.file {
             ConfigFile::Env => ".env",
             ConfigFile::Settings => "settings.json",

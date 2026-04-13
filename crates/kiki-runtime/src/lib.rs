@@ -16,6 +16,7 @@ pub mod rio_audio_sender;
 pub mod runtime;
 pub mod settings;
 pub mod settings_accessor;
+pub(crate) mod settings_binding;
 pub mod supervisor;
 pub mod tool_bridge;
 pub mod ux_events;
