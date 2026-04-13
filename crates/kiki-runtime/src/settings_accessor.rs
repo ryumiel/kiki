@@ -245,11 +245,19 @@ fn some_unless_empty(raw: &str) -> Option<String> {
 }
 
 fn parse_f32(key: &str, raw: &str) -> Result<f32, RuntimeError> {
-    raw.parse::<f32>()
+    let value = raw
+        .parse::<f32>()
         .map_err(|e| RuntimeError::SettingsValueParse {
             key: key.to_string(),
             message: e.to_string(),
-        })
+        })?;
+    if !value.is_finite() {
+        return Err(RuntimeError::SettingsValueParse {
+            key: key.to_string(),
+            message: format!("expected a finite number, got '{raw}'"),
+        });
+    }
+    Ok(value)
 }
 
 fn parse_bool(key: &str, raw: &str) -> Result<bool, RuntimeError> {
@@ -406,6 +414,18 @@ mod tests {
         let mut s = Settings::default();
         let err = set_field(&mut s, "audio.input-volume", "not-a-number").unwrap_err();
         assert!(matches!(err, RuntimeError::SettingsValueParse { .. }));
+    }
+
+    #[test]
+    fn set_field_rejects_nan_and_inf() {
+        let mut s = Settings::default();
+        for val in &["NaN", "inf", "-inf", "Infinity"] {
+            let err = set_field(&mut s, "audio.input-volume", val).unwrap_err();
+            assert!(
+                matches!(err, RuntimeError::SettingsValueParse { .. }),
+                "expected SettingsValueParse for '{val}'"
+            );
+        }
     }
 
     #[test]

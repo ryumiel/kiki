@@ -637,17 +637,21 @@ fn migrate_settings_to_v3(settings: &mut Settings) {
 /// If the file does not exist, default v3 settings are returned.
 /// No legacy-path migration is performed — use [`get_settings`] for that.
 pub fn get_settings_from(path: &Path) -> Result<Settings, RuntimeError> {
-    if !path.exists() {
-        return Ok(Settings {
-            version: 3,
-            ..Default::default()
-        });
-    }
-
-    let content = fs::read_to_string(path).map_err(|source| RuntimeError::SettingsIo {
-        path: path.to_path_buf(),
-        source,
-    })?;
+    let content = match fs::read_to_string(path) {
+        Ok(c) => c,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            return Ok(Settings {
+                version: 3,
+                ..Default::default()
+            });
+        }
+        Err(source) => {
+            return Err(RuntimeError::SettingsIo {
+                path: path.to_path_buf(),
+                source,
+            });
+        }
+    };
 
     let mut json_value: serde_json::Value =
         serde_json::from_str(&content).map_err(|source| RuntimeError::SettingsParse {
