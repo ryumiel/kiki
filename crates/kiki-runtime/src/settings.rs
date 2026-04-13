@@ -416,7 +416,9 @@ fn clamp_settings_to_spec(settings: &mut Settings) {
                         key.key,
                         fallback
                     );
-                    let _ = set_field(settings, key.key, fallback);
+                    if let Err(e) = set_field(settings, key.key, fallback) {
+                        log::error!("[settings] failed to reset {}: {e}", key.key);
+                    }
                     continue;
                 }
                 let clamped = val.clamp(*min, *max);
@@ -429,7 +431,9 @@ fn clamp_settings_to_spec(settings: &mut Settings) {
                         max,
                         clamped
                     );
-                    let _ = set_field(settings, key.key, &clamped.to_string());
+                    if let Err(e) = set_field(settings, key.key, &clamped.to_string()) {
+                        log::error!("[settings] failed to clamp {}: {e}", key.key);
+                    }
                 }
             }
             FieldSpec::Int { min, max } => {
@@ -446,7 +450,9 @@ fn clamp_settings_to_spec(settings: &mut Settings) {
                         max,
                         clamped
                     );
-                    let _ = set_field(settings, key.key, &clamped.to_string());
+                    if let Err(e) = set_field(settings, key.key, &clamped.to_string()) {
+                        log::error!("[settings] failed to clamp {}: {e}", key.key);
+                    }
                 }
             }
             FieldSpec::Enum { variants } => {
@@ -462,7 +468,9 @@ fn clamp_settings_to_spec(settings: &mut Settings) {
                         variants.join(", "),
                         fallback
                     );
-                    let _ = set_field(settings, key.key, fallback);
+                    if let Err(e) = set_field(settings, key.key, fallback) {
+                        log::error!("[settings] failed to reset {}: {e}", key.key);
+                    }
                 }
             }
             _ => {} // String and Bool need no clamping
@@ -1211,9 +1219,7 @@ mod tests {
             ..Default::default()
         };
         clamp_settings_to_spec(&mut settings);
-        // The exact max comes from the FieldSpec in config_registry;
-        // just verify it was clamped below the original value.
-        assert!(settings.speech_session_timeout_secs < 999);
+        assert_eq!(settings.speech_session_timeout_secs, 120);
     }
 
     #[test]
@@ -1224,7 +1230,21 @@ mod tests {
             ..Default::default()
         };
         clamp_settings_to_spec(&mut settings);
-        assert!(settings.speech_recognition_confidence_threshold <= 1.0);
+        assert_eq!(settings.speech_recognition_confidence_threshold, 1.0);
+    }
+
+    #[test]
+    fn test_clamp_settings_to_spec_resets_non_finite_float() {
+        let mut settings = Settings {
+            version: 3,
+            speech_recognition_confidence_threshold: f32::NAN,
+            ..Default::default()
+        };
+        clamp_settings_to_spec(&mut settings);
+        assert_eq!(
+            settings.speech_recognition_confidence_threshold,
+            DEFAULT_SPEECH_CONFIDENCE_THRESHOLD
+        );
     }
 
     #[test]

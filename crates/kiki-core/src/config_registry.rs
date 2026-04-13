@@ -663,6 +663,13 @@ mod tests {
     }
 
     #[test]
+    fn test_validate_value_float_non_finite() {
+        assert!(validate_value("audio.input-volume", "NaN").is_err());
+        assert!(validate_value("audio.input-volume", "inf").is_err());
+        assert!(validate_value("audio.input-volume", "-inf").is_err());
+    }
+
+    #[test]
     fn test_validate_value_bool() {
         assert!(validate_value("dcs.auto-detect", "true").is_ok());
         assert!(validate_value("dcs.auto-detect", "false").is_ok());

@@ -530,7 +530,10 @@ impl RuntimeWiring {
 
         let env_file = kiki_core::paths::AppPaths::resolve()
             .map(|p| p.env_file())
-            .unwrap_or_else(|_| std::path::PathBuf::from(".env"));
+            .unwrap_or_else(|e| {
+                log::warn!("[startup] failed to resolve AppPaths for .env: {e}");
+                std::path::PathBuf::from(".env")
+            });
 
         let orchestrator = RecognitionOrchestrator::with_resolver(
             catalog,
@@ -567,7 +570,10 @@ impl RuntimeWiring {
     ) -> Option<String> {
         let env_file = kiki_core::paths::AppPaths::resolve()
             .map(|p| p.env_file())
-            .unwrap_or_else(|_| std::path::PathBuf::from(".env"));
+            .unwrap_or_else(|e| {
+                log::warn!("[startup] failed to resolve AppPaths for .env: {e}");
+                std::path::PathBuf::from(".env")
+            });
         let model_path = kiki_speech::resolve_model_path(workspace_path, &env_file);
         let preflight_error = kiki_speech::vosk_preflight::validate_vosk_prerequisites(&model_path)
             .err()
