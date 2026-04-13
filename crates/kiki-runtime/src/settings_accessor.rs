@@ -78,8 +78,7 @@ pub fn get_field(settings: &Settings, dot_key: &str) -> Result<Option<String>, R
 ///
 /// Parses `raw` into the correct type and assigns it to the field.
 /// Returns `Err(RuntimeError::UnknownSettingsKey)` for unrecognized keys.
-/// Returns `Err(RuntimeError::SettingsValueParse)` for parse failures or
-/// read-only keys.
+/// Returns `Err(RuntimeError::SettingsValueParse)` for parse failures.
 pub fn set_field(settings: &mut Settings, dot_key: &str, raw: &str) -> Result<(), RuntimeError> {
     match dot_key {
         // ── Audio ──

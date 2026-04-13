@@ -144,7 +144,13 @@ fn config_list(paths: &AppPaths) -> Result<(), CliError> {
         let value = match config_key.file {
             ConfigFile::Env => {
                 if let Some(env_var) = dot_key_to_env_var(config_key.key) {
-                    dotenv::get_env_value(&paths.env_file(), env_var).unwrap_or(None)
+                    match dotenv::get_env_value(&paths.env_file(), env_var) {
+                        Ok(v) => v,
+                        Err(e) => {
+                            eprintln!("warning: {}: {e}", config_key.key);
+                            None
+                        }
+                    }
                 } else {
                     None
                 }
