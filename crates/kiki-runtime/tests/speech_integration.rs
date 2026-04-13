@@ -128,7 +128,8 @@ mod vosk_integration {
     }
 
     fn model_path() -> String {
-        let path = kiki_speech::resolve_model_path(&workspace_root());
+        let path =
+            kiki_speech::resolve_model_path(&workspace_root(), &std::path::PathBuf::from(".env"));
         assert!(
             Path::new(&path).exists(),
             "Vosk model not found at {path}. Ensure Git LFS files are checked \

@@ -530,7 +530,12 @@ impl RuntimeWiring {
 
         let orchestrator = RecognitionOrchestrator::with_resolver(
             catalog,
-            kiki_speech::create_default_backend(workspace_path),
+            kiki_speech::create_default_backend(
+                workspace_path,
+                &kiki_core::paths::AppPaths::resolve()
+                    .map(|p| p.env_file())
+                    .unwrap_or_else(|_| std::path::PathBuf::from(".env")),
+            ),
             fallback_tx,
             Arc::clone(&grammar_manager),
             recipient_resolver,
@@ -561,7 +566,10 @@ impl RuntimeWiring {
         workspace_path: &Path,
         speech_handle: &Arc<SpeechHandle>,
     ) -> Option<String> {
-        let model_path = kiki_speech::resolve_model_path(workspace_path);
+        let env_file = kiki_core::paths::AppPaths::resolve()
+            .map(|p| p.env_file())
+            .unwrap_or_else(|_| std::path::PathBuf::from(".env"));
+        let model_path = kiki_speech::resolve_model_path(workspace_path, &env_file);
         let preflight_error = kiki_speech::vosk_preflight::validate_vosk_prerequisites(&model_path)
             .err()
             .map(|e| e.to_string());

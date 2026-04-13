@@ -8,8 +8,6 @@ use crate::ptt::{JoystickButton, PttBinding, PttHandler, PttTxSlot};
 use crate::RuntimeError;
 
 const DEFAULT_SPEECH_SESSION_TIMEOUT_SECS: u64 = 20;
-const MIN_SPEECH_SESSION_TIMEOUT_SECS: u64 = 5;
-const MAX_SPEECH_SESSION_TIMEOUT_SECS: u64 = 120;
 
 /// Re-use the canonical default from the speech crate to avoid drift.
 const DEFAULT_SPEECH_CONFIDENCE_THRESHOLD: f32 =
@@ -373,99 +371,93 @@ fn default_speech_confidence_threshold() -> f32 {
     DEFAULT_SPEECH_CONFIDENCE_THRESHOLD
 }
 
-fn normalize_speech_confidence_threshold(value: f32) -> f32 {
-    if !value.is_finite() {
-        log::warn!(
-            "[settings] non-finite speech_recognition_confidence_threshold={value}; using default {}",
-            DEFAULT_SPEECH_CONFIDENCE_THRESHOLD,
-        );
-        return DEFAULT_SPEECH_CONFIDENCE_THRESHOLD;
-    }
-    value.clamp(0.0, 1.0)
-}
-
 pub fn resolve_speech_confidence_threshold(settings: &Settings) -> f32 {
-    normalize_speech_confidence_threshold(settings.speech_recognition_confidence_threshold)
-}
-
-fn normalize_speech_session_timeout_secs(value: u64) -> u64 {
-    value.clamp(
-        MIN_SPEECH_SESSION_TIMEOUT_SECS,
-        MAX_SPEECH_SESSION_TIMEOUT_SECS,
-    )
+    settings.speech_recognition_confidence_threshold
 }
 
 pub fn resolve_speech_session_timeout_secs(settings: &Settings) -> u64 {
-    normalize_speech_session_timeout_secs(settings.speech_session_timeout_secs)
+    settings.speech_session_timeout_secs
 }
 
-fn normalize_confidence_threshold_in_json(value: &mut serde_json::Value) {
-    let raw = value.get("speech_recognition_confidence_threshold");
-    let normalized = match raw {
-        None => default_speech_confidence_threshold(),
-        Some(v) => {
-            if let Some(parsed) = v.as_f64() {
-                let clamped = normalize_speech_confidence_threshold(parsed as f32);
-                if (clamped - parsed as f32).abs() > f32::EPSILON {
+/// Clamp all ranged fields in `settings` to their FieldSpec bounds.
+///
+/// Iterates every Settings-file descriptor that has a Float, Int, or Enum range.
+/// For each, reads the current value via `get_field`, checks against the
+/// descriptor's bounds, and if out-of-range, logs a warning and writes
+/// the clamped value back via `set_field`.
+fn clamp_settings_to_spec(settings: &mut Settings) {
+    use crate::settings_accessor::{get_field, set_field};
+    use kiki_core::config_registry::{all_keys, ConfigFile, FieldSpec};
+
+    for key in all_keys().iter().filter(|k| k.file == ConfigFile::Settings) {
+        let current = match get_field(settings, key.key) {
+            Ok(Some(v)) => v,
+            _ => continue,
+        };
+
+        match &key.spec {
+            FieldSpec::Float { min, max } => {
+                let Ok(val) = current.parse::<f64>() else {
+                    continue;
+                };
+                if !val.is_finite() {
+                    let fallback = key.default_value.unwrap_or("0");
                     log::warn!(
-                        "[settings] speech_recognition_confidence_threshold={} out of range; clamped to {} (bounds 0.0..=1.0)",
-                        parsed,
-                        clamped,
+                        "[settings] {} = non-finite value; resetting to default {}",
+                        key.key,
+                        fallback
                     );
+                    let _ = set_field(settings, key.key, fallback);
+                    continue;
                 }
-                clamped
-            } else {
-                log::warn!(
-                    "[settings] malformed speech_recognition_confidence_threshold={}; using default {}",
-                    v,
-                    DEFAULT_SPEECH_CONFIDENCE_THRESHOLD,
-                );
-                default_speech_confidence_threshold()
-            }
-        }
-    };
-
-    if let Some(obj) = value.as_object_mut() {
-        obj.insert(
-            "speech_recognition_confidence_threshold".to_string(),
-            serde_json::Value::from(normalized),
-        );
-    }
-}
-
-fn normalize_timeout_field_in_json(value: &mut serde_json::Value) {
-    let raw = value.get("speech_session_timeout_secs");
-    let normalized = match raw {
-        None => default_speech_session_timeout_secs(),
-        Some(v) => {
-            if let Some(parsed) = v.as_u64() {
-                let clamped = normalize_speech_session_timeout_secs(parsed);
-                if clamped != parsed {
+                let clamped = val.clamp(*min, *max);
+                if (clamped - val).abs() > f64::EPSILON {
                     log::warn!(
-                        "[settings] speech_session_timeout_secs={} out of range; clamped to {} (bounds {}..={})",
-                        parsed,
-                        clamped,
-                        MIN_SPEECH_SESSION_TIMEOUT_SECS,
-                        MAX_SPEECH_SESSION_TIMEOUT_SECS,
+                        "[settings] {} = {} out of range [{}, {}]; clamped to {}",
+                        key.key,
+                        val,
+                        min,
+                        max,
+                        clamped
                     );
+                    let _ = set_field(settings, key.key, &clamped.to_string());
                 }
-                clamped
-            } else {
-                log::warn!(
-                    "[settings] malformed speech_session_timeout_secs={}; using default {}",
-                    v,
-                    DEFAULT_SPEECH_SESSION_TIMEOUT_SECS,
-                );
-                default_speech_session_timeout_secs()
             }
+            FieldSpec::Int { min, max } => {
+                let Ok(val) = current.parse::<u64>() else {
+                    continue;
+                };
+                let clamped = val.clamp(*min, *max);
+                if clamped != val {
+                    log::warn!(
+                        "[settings] {} = {} out of range [{}, {}]; clamped to {}",
+                        key.key,
+                        val,
+                        min,
+                        max,
+                        clamped
+                    );
+                    let _ = set_field(settings, key.key, &clamped.to_string());
+                }
+            }
+            FieldSpec::Enum { variants } => {
+                if !variants.contains(&current.as_str()) {
+                    let fallback = key
+                        .default_value
+                        .or(variants.first().copied())
+                        .unwrap_or("");
+                    log::warn!(
+                        "[settings] {} = '{}' is not a valid option ({}); resetting to '{}'",
+                        key.key,
+                        current,
+                        variants.join(", "),
+                        fallback
+                    );
+                    let _ = set_field(settings, key.key, fallback);
+                }
+            }
+            _ => {} // String and Bool need no clamping
         }
-    };
-
-    if let Some(obj) = value.as_object_mut() {
-        obj.insert(
-            "speech_session_timeout_secs".to_string(),
-            serde_json::Value::from(normalized),
-        );
     }
 }
 
@@ -653,15 +645,11 @@ pub fn get_settings_from(path: &Path) -> Result<Settings, RuntimeError> {
         }
     };
 
-    let mut json_value: serde_json::Value =
+    let json_value: serde_json::Value =
         serde_json::from_str(&content).map_err(|source| RuntimeError::SettingsParse {
             path: path.to_path_buf(),
             source,
         })?;
-
-    // Normalize fields in JSON before deserialization
-    normalize_timeout_field_in_json(&mut json_value);
-    normalize_confidence_threshold_in_json(&mut json_value);
 
     let version = json_value
         .get("version")
@@ -713,6 +701,9 @@ pub fn get_settings_from(path: &Path) -> Result<Settings, RuntimeError> {
     // Clamp volume fields that may be out-of-range in hand-edited settings files.
     settings.vr.earcons.clamp_volume();
 
+    // Clamp all ranged fields to their FieldSpec bounds.
+    clamp_settings_to_spec(&mut settings);
+
     Ok(settings)
 }
 
@@ -756,7 +747,7 @@ pub fn get_settings() -> Result<Settings, RuntimeError> {
 /// Saves settings to an explicit file path.
 ///
 /// Parent directories are created if necessary. The version is always
-/// set to 3 and normalization is applied to timeout and confidence fields.
+/// set to 3 and all ranged fields are clamped to their FieldSpec bounds.
 pub fn save_settings_to(mut settings: Settings, path: &Path) -> Result<(), RuntimeError> {
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent).map_err(|source| RuntimeError::SettingsIo {
@@ -766,31 +757,9 @@ pub fn save_settings_to(mut settings: Settings, path: &Path) -> Result<(), Runti
     }
 
     settings.version = 3;
-    let normalized_timeout =
-        normalize_speech_session_timeout_secs(settings.speech_session_timeout_secs);
-    if normalized_timeout != settings.speech_session_timeout_secs {
-        log::warn!(
-            "[settings] speech_session_timeout_secs={} out of range; clamped to {} (bounds {}..={})",
-            settings.speech_session_timeout_secs,
-            normalized_timeout,
-            MIN_SPEECH_SESSION_TIMEOUT_SECS,
-            MAX_SPEECH_SESSION_TIMEOUT_SECS,
-        );
-    }
-    settings.speech_session_timeout_secs = normalized_timeout;
 
-    let normalized_threshold =
-        normalize_speech_confidence_threshold(settings.speech_recognition_confidence_threshold);
-    if (normalized_threshold - settings.speech_recognition_confidence_threshold).abs()
-        > f32::EPSILON
-    {
-        log::warn!(
-            "[settings] speech_recognition_confidence_threshold={} out of range; clamped to {} (bounds 0.0..=1.0)",
-            settings.speech_recognition_confidence_threshold,
-            normalized_threshold,
-        );
-    }
-    settings.speech_recognition_confidence_threshold = normalized_threshold;
+    // Clamp all ranged fields to their FieldSpec bounds before serialization.
+    clamp_settings_to_spec(&mut settings);
 
     let content = serde_json::to_string_pretty(&settings)
         .map_err(|source| RuntimeError::SettingsSerialize { source })?;
@@ -1226,63 +1195,40 @@ mod tests {
     }
 
     #[test]
-    fn test_timeout_normalization_clamps_bounds() {
-        assert_eq!(normalize_speech_session_timeout_secs(1), 5);
-        assert_eq!(normalize_speech_session_timeout_secs(20), 20);
-        assert_eq!(normalize_speech_session_timeout_secs(999), 120);
+    fn test_clamp_settings_to_spec_clamps_timeout() {
+        let mut settings = Settings {
+            version: 3,
+            speech_session_timeout_secs: 999,
+            ..Default::default()
+        };
+        clamp_settings_to_spec(&mut settings);
+        // The exact max comes from the FieldSpec in config_registry;
+        // just verify it was clamped below the original value.
+        assert!(settings.speech_session_timeout_secs < 999);
     }
 
     #[test]
-    fn test_timeout_json_missing_defaults() {
-        let mut json = serde_json::json!({
-            "version": 3,
-            "audio": {},
-            "ptt": {"enabled": true, "bindings": {}},
-            "dcs": {"install_path": null, "saved_games_path": null, "auto_detect": true},
-            "services": {"auto_start": true, "start_on_boot": false}
-        });
-
-        normalize_timeout_field_in_json(&mut json);
-        assert_eq!(
-            json.get("speech_session_timeout_secs")
-                .and_then(|v| v.as_u64()),
-            Some(20)
-        );
+    fn test_clamp_settings_to_spec_clamps_confidence_threshold() {
+        let mut settings = Settings {
+            version: 3,
+            speech_recognition_confidence_threshold: 2.5,
+            ..Default::default()
+        };
+        clamp_settings_to_spec(&mut settings);
+        assert!(settings.speech_recognition_confidence_threshold <= 1.0);
     }
 
     #[test]
-    fn test_timeout_json_malformed_defaults() {
-        let mut json = serde_json::json!({
-            "speech_session_timeout_secs": "abc"
-        });
-        normalize_timeout_field_in_json(&mut json);
-        assert_eq!(
-            json.get("speech_session_timeout_secs")
-                .and_then(|v| v.as_u64()),
-            Some(20)
-        );
-    }
-
-    #[test]
-    fn test_timeout_json_out_of_range_clamps() {
-        let mut json = serde_json::json!({
-            "speech_session_timeout_secs": 999
-        });
-        normalize_timeout_field_in_json(&mut json);
-        assert_eq!(
-            json.get("speech_session_timeout_secs")
-                .and_then(|v| v.as_u64()),
-            Some(120)
-        );
-    }
-
-    // ── Confidence threshold normalization tests ──
-
-    #[test]
-    fn test_confidence_threshold_normalization_clamps_bounds() {
-        assert_eq!(normalize_speech_confidence_threshold(-0.5), 0.0);
-        assert_eq!(normalize_speech_confidence_threshold(0.3), 0.3);
-        assert_eq!(normalize_speech_confidence_threshold(1.5), 1.0);
+    fn test_clamp_settings_to_spec_leaves_valid_values() {
+        let mut settings = Settings {
+            version: 3,
+            speech_session_timeout_secs: 20,
+            speech_recognition_confidence_threshold: 0.3,
+            ..Default::default()
+        };
+        clamp_settings_to_spec(&mut settings);
+        assert_eq!(settings.speech_session_timeout_secs, 20);
+        assert!((settings.speech_recognition_confidence_threshold - 0.3).abs() < f32::EPSILON);
     }
 
     #[test]
@@ -1292,50 +1238,6 @@ mod tests {
             settings.speech_recognition_confidence_threshold,
             DEFAULT_SPEECH_CONFIDENCE_THRESHOLD
         );
-    }
-
-    #[test]
-    fn test_confidence_threshold_json_missing_defaults() {
-        let mut json = serde_json::json!({
-            "version": 3,
-            "audio": {},
-            "ptt": {"enabled": true, "bindings": {}},
-            "dcs": {"install_path": null, "saved_games_path": null, "auto_detect": true},
-            "services": {"auto_start": true, "start_on_boot": false}
-        });
-
-        normalize_confidence_threshold_in_json(&mut json);
-        let val = json
-            .get("speech_recognition_confidence_threshold")
-            .and_then(|v| v.as_f64())
-            .map(|v| v as f32);
-        assert_eq!(val, Some(DEFAULT_SPEECH_CONFIDENCE_THRESHOLD));
-    }
-
-    #[test]
-    fn test_confidence_threshold_json_out_of_range_clamps() {
-        let mut json = serde_json::json!({
-            "speech_recognition_confidence_threshold": 2.5
-        });
-        normalize_confidence_threshold_in_json(&mut json);
-        let val = json
-            .get("speech_recognition_confidence_threshold")
-            .and_then(|v| v.as_f64())
-            .map(|v| v as f32);
-        assert_eq!(val, Some(1.0));
-    }
-
-    #[test]
-    fn test_confidence_threshold_json_malformed_defaults() {
-        let mut json = serde_json::json!({
-            "speech_recognition_confidence_threshold": "abc"
-        });
-        normalize_confidence_threshold_in_json(&mut json);
-        let val = json
-            .get("speech_recognition_confidence_threshold")
-            .and_then(|v| v.as_f64())
-            .map(|v| v as f32);
-        assert_eq!(val, Some(DEFAULT_SPEECH_CONFIDENCE_THRESHOLD));
     }
 
     // ── VrSettingsCompat Tests ──

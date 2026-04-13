@@ -1,6 +1,6 @@
 use crate::error::DesktopCommandError;
 use kiki_runtime::config_registry::{
-    all_keys, dot_key_to_env_var, find_key, mask_secret, validate_value, ConfigFile, ConfigType,
+    all_keys, dot_key_to_env_var, find_key, mask_secret, validate_value, ConfigFile,
 };
 use kiki_runtime::dotenv;
 use kiki_runtime::AppPaths;
@@ -17,15 +17,6 @@ pub struct ConfigKeyInfo {
     pub description: String,
     pub current_value: Option<String>,
     pub default_value: Option<String>,
-}
-
-fn config_type_label(ct: ConfigType) -> &'static str {
-    match ct {
-        ConfigType::String => "string",
-        ConfigType::Float => "float",
-        ConfigType::Bool => "bool",
-        ConfigType::Int => "int",
-    }
 }
 
 fn config_file_label(cf: ConfigFile) -> &'static str {
@@ -219,7 +210,7 @@ pub fn get_all_config_keys() -> Result<Vec<ConfigKeyInfo>, DesktopCommandError> 
 
         results.push(ConfigKeyInfo {
             key: config_key.key.to_string(),
-            value_type: config_type_label(config_key.value_type).to_string(),
+            value_type: config_key.spec.type_label().to_string(),
             file: config_file_label(config_key.file).to_string(),
             secret: config_key.secret,
             description: config_key.description.to_string(),
@@ -252,11 +243,22 @@ mod tests {
     }
 
     #[test]
-    fn config_type_label_mapping() {
-        assert_eq!(config_type_label(ConfigType::String), "string");
-        assert_eq!(config_type_label(ConfigType::Float), "float");
-        assert_eq!(config_type_label(ConfigType::Bool), "bool");
-        assert_eq!(config_type_label(ConfigType::Int), "int");
+    fn field_spec_type_label_mapping() {
+        use kiki_runtime::config_registry::FieldSpec;
+        assert_eq!(FieldSpec::String.type_label(), "string");
+        assert_eq!(
+            FieldSpec::Float { min: 0.0, max: 1.0 }.type_label(),
+            "float"
+        );
+        assert_eq!(FieldSpec::Bool.type_label(), "bool");
+        assert_eq!(FieldSpec::Int { min: 0, max: 100 }.type_label(), "int");
+        assert_eq!(
+            FieldSpec::Enum {
+                variants: &["a", "b"]
+            }
+            .type_label(),
+            "enum"
+        );
     }
 
     #[test]

@@ -80,6 +80,18 @@ pub fn get_field(settings: &Settings, dot_key: &str) -> Result<Option<String>, R
 /// Returns `Err(RuntimeError::UnknownSettingsKey)` for unrecognized keys.
 /// Returns `Err(RuntimeError::SettingsValueParse)` for parse failures.
 pub fn set_field(settings: &mut Settings, dot_key: &str, raw: &str) -> Result<(), RuntimeError> {
+    // Validate against FieldSpec before assignment
+    if let Some(config_key) = kiki_core::config_registry::find_key(dot_key) {
+        if config_key.file == kiki_core::config_registry::ConfigFile::Settings {
+            kiki_core::config_registry::validate_value(dot_key, raw).map_err(|e| {
+                RuntimeError::SettingsValueParse {
+                    key: dot_key.to_string(),
+                    message: e.to_string(),
+                }
+            })?;
+        }
+    }
+
     match dot_key {
         // ── Audio ──
         "audio.input-device" => {
@@ -450,17 +462,16 @@ mod tests {
 
     #[test]
     fn all_settings_keys_have_set_field_mapping() {
-        use kiki_core::config_registry::ConfigType;
-
         let mut s = Settings::default();
         for key in all_keys().iter().filter(|k| k.file == ConfigFile::Settings) {
-            let sample = match key.value_type {
-                ConfigType::String => "test",
-                ConfigType::Float => "0.5",
-                ConfigType::Bool => "true",
-                ConfigType::Int => "1",
+            let sample = match &key.spec {
+                kiki_core::config_registry::FieldSpec::String => "test".to_string(),
+                kiki_core::config_registry::FieldSpec::Float { min, .. } => min.to_string(),
+                kiki_core::config_registry::FieldSpec::Bool => "true".to_string(),
+                kiki_core::config_registry::FieldSpec::Int { min, .. } => min.to_string(),
+                kiki_core::config_registry::FieldSpec::Enum { variants } => variants[0].to_string(),
             };
-            let result = set_field(&mut s, key.key, sample);
+            let result = set_field(&mut s, key.key, &sample);
             assert!(
                 result.is_ok(),
                 "set_field should handle settings key '{}', got: {:?}",

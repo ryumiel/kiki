@@ -277,8 +277,8 @@ pub trait RecognizerBackend: Send + Sync + 'static {
 /// Returns the resolved path as a `String`. If the configured path is absolute
 /// or already exists relative to the CWD it is used directly; otherwise it is
 /// joined with `workspace_path`.
-pub fn resolve_model_path(workspace_path: &std::path::Path) -> String {
-    let model_rel = kiki_core::config_registry::resolve_vosk_model_path();
+pub fn resolve_model_path(workspace_path: &std::path::Path, env_file: &std::path::Path) -> String {
+    let model_rel = kiki_core::config_registry::resolve_vosk_model_path(env_file);
     if std::path::Path::new(&model_rel).is_absolute() || std::path::Path::new(&model_rel).exists() {
         model_rel
     } else {
@@ -294,8 +294,11 @@ pub fn resolve_model_path(workspace_path: &std::path::Path) -> String {
 /// With the `vosk-recognition` feature enabled, creates a `VoskInProcess` backend
 /// using the resolved model path. Without the feature, creates the same `VoskInProcess`
 /// which has a built-in stub worker that returns `RecognitionOutcome::Unknown`.
-pub fn create_default_backend(workspace_path: &std::path::Path) -> Box<dyn RecognizerBackend> {
-    let model_path = resolve_model_path(workspace_path);
+pub fn create_default_backend(
+    workspace_path: &std::path::Path,
+    env_file: &std::path::Path,
+) -> Box<dyn RecognizerBackend> {
+    let model_path = resolve_model_path(workspace_path, env_file);
     Box::new(worker::VoskInProcess::new(model_path))
 }
 
