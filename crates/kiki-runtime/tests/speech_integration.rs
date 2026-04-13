@@ -128,8 +128,12 @@ mod vosk_integration {
     }
 
     fn model_path() -> String {
-        // Use a guaranteed-missing temp env path so the test always exercises
-        // the registry default and never reads a developer's local .env.
+        // Clear VOSK_MODEL_PATH so the test deterministically exercises the
+        // registry default rather than a developer's environment.
+        unsafe { std::env::remove_var("VOSK_MODEL_PATH") };
+
+        // Use a guaranteed-missing temp env path so the test never reads a
+        // developer's local .env file.
         let missing_env = std::env::temp_dir().join(format!(
             "kiki-speech-test-{}.env",
             std::time::SystemTime::now()

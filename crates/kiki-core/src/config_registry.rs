@@ -611,6 +611,28 @@ pub fn mask_secret(key: &str, value: &str) -> Result<String, CoreError> {
 mod tests {
     use super::*;
 
+    /// RAII guard that saves, clears, and restores a process env var.
+    struct EnvVarGuard {
+        key: &'static str,
+        previous: Option<std::ffi::OsString>,
+    }
+
+    impl EnvVarGuard {
+        fn unset(key: &'static str) -> Self {
+            let previous = std::env::var_os(key);
+            unsafe { std::env::remove_var(key) };
+            Self { key, previous }
+        }
+    }
+
+    impl Drop for EnvVarGuard {
+        fn drop(&mut self) {
+            if let Some(value) = &self.previous {
+                unsafe { std::env::set_var(self.key, value) };
+            }
+        }
+    }
+
     #[test]
     fn test_config_keys_count() {
         assert_eq!(CONFIG_KEYS.len(), 38, "Should have exactly 38 keys");
@@ -1035,12 +1057,12 @@ mod tests {
     }
 
     #[test]
+    #[serial_test::serial]
     fn test_resolve_vosk_model_path_default() {
-        // Clear process env so the test always exercises the default path.
-        // Safety: env mutation is inherently racy; this is acceptable in a
-        // single-threaded test. If parallel tests touch VOSK_MODEL_PATH,
-        // gate with #[serial] from serial_test.
-        unsafe { std::env::remove_var("VOSK_MODEL_PATH") };
+        // Save and clear VOSK_MODEL_PATH so the test always exercises the
+        // default path.  The guard restores the previous value on drop (even
+        // on panic) and #[serial] prevents races with other env-mutating tests.
+        let _guard = EnvVarGuard::unset("VOSK_MODEL_PATH");
 
         // Use a temp-dir-based path guaranteed not to exist
         let mut missing = std::env::temp_dir();
