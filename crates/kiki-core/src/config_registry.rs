@@ -620,6 +620,11 @@ mod tests {
     impl EnvVarGuard {
         fn unset(key: &'static str) -> Self {
             let previous = std::env::var_os(key);
+            // SAFETY: The only test that uses this guard is marked
+            // #[serial_test::serial], so no other test in this crate
+            // can run concurrently.  The kiki-core test binary is the
+            // only binary that exercises resolve_vosk_model_path, and
+            // serial_test serialises all tests sharing the same key.
             unsafe { std::env::remove_var(key) };
             Self { key, previous }
         }
@@ -628,6 +633,9 @@ mod tests {
     impl Drop for EnvVarGuard {
         fn drop(&mut self) {
             if let Some(value) = &self.previous {
+                // SAFETY: Same invariant as EnvVarGuard::unset — the
+                // calling test is #[serial_test::serial], preventing
+                // concurrent env access within this test binary.
                 unsafe { std::env::set_var(self.key, value) };
             }
         }
