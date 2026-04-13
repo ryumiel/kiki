@@ -382,50 +382,53 @@ pub fn resolve_speech_session_timeout_secs(settings: &Settings) -> u64 {
 /// Clamp all ranged fields in `settings` to their FieldSpec bounds.
 ///
 /// Iterates every Settings-file descriptor that has a Float, Int, or Enum range.
-/// For each, reads the current value via `get_field`, checks against the
-/// descriptor's bounds, and if out-of-range, logs a warning and writes
-/// the clamped value back via `set_field`.
-fn clamp_settings_to_spec(settings: &mut Settings) {
-    use crate::settings_accessor::{get_field, set_field};
+/// For each, reads the current value via the typed binding accessor, checks
+/// against the descriptor's bounds, and if out-of-range, logs a warning and
+/// writes the clamped value back.
+pub(crate) fn clamp_settings_to_spec(settings: &mut Settings) {
+    use crate::settings_binding::{find_binding, FieldAccessor};
     use kiki_core::config_registry::{all_keys, ConfigFile, FieldSpec};
 
     for key in all_keys().iter().filter(|k| k.file == ConfigFile::Settings) {
-        let current = match get_field(settings, key.key) {
-            Ok(Some(v)) => v,
-            _ => continue,
+        let Some(accessor) = find_binding(key.key) else {
+            continue;
         };
 
-        match &key.spec {
-            FieldSpec::Float { min, max } => {
-                let Ok(val) = current.parse::<f64>() else {
-                    log::warn!(
-                        "[settings] {} = '{}' is not a valid float; skipping clamp",
-                        key.key,
-                        current
-                    );
-                    continue;
-                };
+        match (&key.spec, accessor) {
+            (FieldSpec::Float { min, max }, FieldAccessor::F32 { get, set }) => {
+                let val = get(settings);
                 if !val.is_finite() {
-                    // Use default_value if available; otherwise fall back to
-                    // min which is always within the spec's own range.
-                    let min_str;
-                    let fallback = match key.default_value {
-                        Some(d) => d,
-                        None => {
-                            min_str = min.to_string();
-                            &min_str
-                        }
-                    };
+                    let fallback = key
+                        .default_value
+                        .and_then(|d| d.parse::<f32>().ok())
+                        .unwrap_or(*min as f32);
                     log::warn!(
                         "[settings] {} = non-finite value; resetting to {}",
                         key.key,
                         fallback
                     );
-                    if let Err(e) = set_field(settings, key.key, fallback) {
-                        log::error!("[settings] failed to reset {}: {e}", key.key);
-                    }
+                    set(settings, fallback);
                     continue;
                 }
+                // Clamp in f64 space to avoid f64-to-f32 bound truncation,
+                // then narrow to f32 for storage.
+                let clamped = (val as f64).clamp(*min, *max) as f32;
+                if clamped != val {
+                    log::warn!(
+                        "[settings] {} = {} out of range [{}, {}]; clamped to {}",
+                        key.key,
+                        val,
+                        min,
+                        max,
+                        clamped
+                    );
+                    set(settings, clamped);
+                }
+            }
+
+            (FieldSpec::Int { min, max }, FieldAccessor::U8 { get, set }) => {
+                // Widen to u64 for comparison against FieldSpec bounds, then narrow back.
+                let val = get(settings) as u64;
                 let clamped = val.clamp(*min, *max);
                 if clamped != val {
                     log::warn!(
@@ -436,20 +439,12 @@ fn clamp_settings_to_spec(settings: &mut Settings) {
                         max,
                         clamped
                     );
-                    if let Err(e) = set_field(settings, key.key, &clamped.to_string()) {
-                        log::error!("[settings] failed to clamp {}: {e}", key.key);
-                    }
+                    set(settings, clamped as u8);
                 }
             }
-            FieldSpec::Int { min, max } => {
-                let Ok(val) = current.parse::<u64>() else {
-                    log::warn!(
-                        "[settings] {} = '{}' is not a valid integer; skipping clamp",
-                        key.key,
-                        current
-                    );
-                    continue;
-                };
+
+            (FieldSpec::Int { min, max }, FieldAccessor::U32 { get, set }) => {
+                let val = get(settings) as u64;
                 let clamped = val.clamp(*min, *max);
                 if clamped != val {
                     log::warn!(
@@ -460,13 +455,29 @@ fn clamp_settings_to_spec(settings: &mut Settings) {
                         max,
                         clamped
                     );
-                    if let Err(e) = set_field(settings, key.key, &clamped.to_string()) {
-                        log::error!("[settings] failed to clamp {}: {e}", key.key);
-                    }
+                    set(settings, clamped as u32);
                 }
             }
-            FieldSpec::Enum { variants } => {
-                if !variants.contains(&current.as_str()) {
+
+            (FieldSpec::Int { min, max }, FieldAccessor::U64 { get, set }) => {
+                let val = get(settings);
+                let clamped = val.clamp(*min, *max);
+                if clamped != val {
+                    log::warn!(
+                        "[settings] {} = {} out of range [{}, {}]; clamped to {}",
+                        key.key,
+                        val,
+                        min,
+                        max,
+                        clamped
+                    );
+                    set(settings, clamped);
+                }
+            }
+
+            (FieldSpec::Enum { variants }, FieldAccessor::Str { get, set }) => {
+                let val = get(settings);
+                if !variants.contains(&val) {
                     let fallback = key
                         .default_value
                         .or(variants.first().copied())
@@ -474,16 +485,16 @@ fn clamp_settings_to_spec(settings: &mut Settings) {
                     log::warn!(
                         "[settings] {} = '{}' is not a valid option ({}); resetting to '{}'",
                         key.key,
-                        current,
+                        val,
                         variants.join(", "),
                         fallback
                     );
-                    if let Err(e) = set_field(settings, key.key, fallback) {
-                        log::error!("[settings] failed to reset {}: {e}", key.key);
-                    }
+                    set(settings, fallback.to_string());
                 }
             }
-            _ => {} // String and Bool need no clamping
+
+            // Bool, String, OptionStr — no clamping needed
+            _ => {}
         }
     }
 }
