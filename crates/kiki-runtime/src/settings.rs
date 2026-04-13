@@ -719,20 +719,34 @@ pub fn get_settings_from(path: &Path) -> Result<Settings, RuntimeError> {
 pub fn get_settings() -> Result<Settings, RuntimeError> {
     let path = get_settings_path();
 
-    // Handle legacy migration (only in the parameterless version)
-    if !path.exists() {
-        let legacy_path = get_legacy_settings_path();
-        if legacy_path.exists() && legacy_path != path {
-            if let Some(parent) = path.parent() {
-                fs::create_dir_all(parent).map_err(|source| RuntimeError::SettingsIo {
-                    path: parent.to_path_buf(),
-                    source,
-                })?;
+    // Handle legacy migration (only in the parameterless version).
+    // Use metadata() instead of exists() so permission errors propagate
+    // rather than being silently treated as "file missing."
+    match fs::metadata(&path) {
+        Ok(_) => {} // file exists, skip migration
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            let legacy_path = get_legacy_settings_path();
+            match fs::metadata(&legacy_path) {
+                Ok(_) if legacy_path != path => {
+                    if let Some(parent) = path.parent() {
+                        fs::create_dir_all(parent).map_err(|source| RuntimeError::SettingsIo {
+                            path: parent.to_path_buf(),
+                            source,
+                        })?;
+                    }
+                    fs::copy(&legacy_path, &path).map_err(|source| RuntimeError::SettingsIo {
+                        path: path.clone(),
+                        source,
+                    })?;
+                }
+                _ => {} // no legacy file or same path — fall through to defaults
             }
-            fs::copy(&legacy_path, &path).map_err(|source| RuntimeError::SettingsIo {
+        }
+        Err(source) => {
+            return Err(RuntimeError::SettingsIo {
                 path: path.clone(),
                 source,
-            })?;
+            });
         }
     }
 
