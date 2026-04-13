@@ -36,8 +36,7 @@ pub fn get_field(settings: &Settings, dot_key: &str) -> Result<Option<String>, R
         "xai.voice" => Ok(settings.xai.voice.clone()),
         "xai.model" => Ok(settings.xai.model.clone()),
 
-        // ── Speech (3 keys) ──
-        "speech.vosk-model-path" => Ok(Some(kiki_core::config_registry::resolve_vosk_model_path())),
+        // ── Speech (2 keys) ──
         "speech.recognition-confidence-threshold" => Ok(Some(
             settings.speech_recognition_confidence_threshold.to_string(),
         )),
@@ -148,11 +147,6 @@ pub fn set_field(settings: &mut Settings, dot_key: &str, raw: &str) -> Result<()
         }
 
         // ── Speech ──
-        "speech.vosk-model-path" => Err(RuntimeError::SettingsValueParse {
-            key: dot_key.to_string(),
-            message: "speech.vosk-model-path is read-only; set VOSK_MODEL_PATH env var instead"
-                .to_string(),
-        }),
         "speech.recognition-confidence-threshold" => {
             settings.speech_recognition_confidence_threshold = parse_f32(dot_key, raw)?;
             Ok(())
@@ -418,18 +412,6 @@ mod tests {
     fn set_field_invalid_bool_errors() {
         let mut s = Settings::default();
         let err = set_field(&mut s, "dcs.auto-detect", "yes").unwrap_err();
-        assert!(matches!(err, RuntimeError::SettingsValueParse { .. }));
-    }
-
-    #[test]
-    fn vosk_model_path_is_read_only() {
-        let s = Settings::default();
-        // get returns a value (the resolved default)
-        assert!(get_field(&s, "speech.vosk-model-path").unwrap().is_some());
-
-        // set is rejected
-        let mut s_mut = Settings::default();
-        let err = set_field(&mut s_mut, "speech.vosk-model-path", "/some/path").unwrap_err();
         assert!(matches!(err, RuntimeError::SettingsValueParse { .. }));
     }
 

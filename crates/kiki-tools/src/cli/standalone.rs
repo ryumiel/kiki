@@ -150,7 +150,13 @@ fn config_list(paths: &AppPaths) -> Result<(), CliError> {
                 }
             }
             ConfigFile::Settings => match &settings_result {
-                Ok(settings) => get_field(settings, config_key.key).unwrap_or(None),
+                Ok(settings) => match get_field(settings, config_key.key) {
+                    Ok(v) => v,
+                    Err(e) => {
+                        eprintln!("warning: {}: {e}", config_key.key);
+                        None
+                    }
+                },
                 Err(_) => None,
             },
         };
