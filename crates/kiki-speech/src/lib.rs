@@ -274,8 +274,9 @@ pub trait RecognizerBackend: Send + Sync + 'static {
 
 /// Resolve the Vosk model directory path.
 ///
-/// Returns the resolved path as a `String`. If the configured path is absolute
-/// or already exists relative to the CWD it is used directly; otherwise it is
+/// `env_file` should point to the application `.env` file (from `AppPaths::env_file()`).
+/// Resolution precedence: process env → `.env` file → registry default.
+/// If the resolved path is relative and doesn't exist relative to CWD, it is
 /// joined with `workspace_path`.
 pub fn resolve_model_path(workspace_path: &std::path::Path, env_file: &std::path::Path) -> String {
     let model_rel = kiki_core::config_registry::resolve_vosk_model_path(env_file);
@@ -291,9 +292,10 @@ pub fn resolve_model_path(workspace_path: &std::path::Path, env_file: &std::path
 
 /// Create the default speech recognition backend.
 ///
-/// With the `vosk-recognition` feature enabled, creates a `VoskInProcess` backend
-/// using the resolved model path. Without the feature, creates the same `VoskInProcess`
-/// which has a built-in stub worker that returns `RecognitionOutcome::Unknown`.
+/// `env_file` should point to the application `.env` file (from `AppPaths::env_file()`),
+/// used to resolve the Vosk model path. With the `vosk-recognition` feature enabled,
+/// creates a `VoskInProcess` backend. Without the feature, creates a stub backend
+/// that returns `RecognitionOutcome::Unknown`.
 pub fn create_default_backend(
     workspace_path: &std::path::Path,
     env_file: &std::path::Path,

@@ -528,14 +528,13 @@ impl RuntimeWiring {
         let confidence_threshold =
             crate::settings::resolve_speech_confidence_threshold(&saved_settings);
 
+        let env_file = kiki_core::paths::AppPaths::resolve()
+            .map(|p| p.env_file())
+            .unwrap_or_else(|_| std::path::PathBuf::from(".env"));
+
         let orchestrator = RecognitionOrchestrator::with_resolver(
             catalog,
-            kiki_speech::create_default_backend(
-                workspace_path,
-                &kiki_core::paths::AppPaths::resolve()
-                    .map(|p| p.env_file())
-                    .unwrap_or_else(|_| std::path::PathBuf::from(".env")),
-            ),
+            kiki_speech::create_default_backend(workspace_path, &env_file),
             fallback_tx,
             Arc::clone(&grammar_manager),
             recipient_resolver,

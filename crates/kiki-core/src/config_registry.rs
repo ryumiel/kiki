@@ -557,24 +557,28 @@ const DEFAULT_VOSK_MODEL_PATH: &str = "third_party/vosk-model-small-en-us-0.15";
 /// Resolve the Vosk model path, reading process env, then .env file, then default.
 ///
 /// Precedence: process environment → .env file → descriptor default_value.
+/// The env var name is derived from the `ConfigKey.env_var` field for
+/// `speech.vosk-model-path` so the registry remains the single source of truth.
 pub fn resolve_vosk_model_path(env_file: &Path) -> String {
+    let desc = find_key("speech.vosk-model-path");
+    let env_var = desc.and_then(|k| k.env_var).unwrap_or("VOSK_MODEL_PATH");
+
     // 1. Process environment takes precedence
-    if let Ok(path) = std::env::var("VOSK_MODEL_PATH") {
+    if let Ok(path) = std::env::var(env_var) {
         if !path.trim().is_empty() {
             return path;
         }
     }
 
     // 2. .env file value (fixes #126)
-    if let Ok(Some(path)) = crate::dotenv::get_env_value(env_file, "VOSK_MODEL_PATH") {
+    if let Ok(Some(path)) = crate::dotenv::get_env_value(env_file, env_var) {
         if !path.trim().is_empty() {
             return path;
         }
     }
 
     // 3. Default value from descriptor
-    find_key("speech.vosk-model-path")
-        .and_then(|k| k.default_value)
+    desc.and_then(|k| k.default_value)
         .unwrap_or(DEFAULT_VOSK_MODEL_PATH)
         .to_string()
 }
