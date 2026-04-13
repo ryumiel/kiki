@@ -5,6 +5,8 @@ use kiki_core::config_registry::{
 use kiki_core::dotenv;
 use kiki_core::paths::AppPaths;
 use kiki_dcs::dcs_bios::replay::{CapturedMessage, ReplayHarness};
+use kiki_runtime::settings::{get_settings_from, save_settings_to};
+use kiki_runtime::settings_accessor::{get_field, set_field};
 use std::fs;
 use std::net::{Ipv4Addr, TcpListener, UdpSocket};
 use std::path::PathBuf;
@@ -80,7 +82,10 @@ fn config_get(paths: &AppPaths, key: &str) -> Result<(), CliError> {
                 source,
             })?
         }
-        ConfigFile::Settings => settings_get_value(paths, key)?,
+        ConfigFile::Settings => {
+            let settings = get_settings_from(&paths.settings_file())?;
+            get_field(&settings, key)?
+        }
     };
 
     match value {
@@ -113,7 +118,10 @@ fn config_set(paths: &AppPaths, key: &str, value: &str) -> Result<(), CliError> 
             })?;
         }
         ConfigFile::Settings => {
-            settings_set_value(paths, key, value)?;
+            let settings_path = paths.settings_file();
+            let mut settings = get_settings_from(&settings_path)?;
+            set_field(&mut settings, key, value)?;
+            save_settings_to(settings, &settings_path)?;
         }
     }
 
@@ -125,22 +133,37 @@ fn config_list(paths: &AppPaths) -> Result<(), CliError> {
     println!("{:<30} {:<8} {:<12} Value", "Key", "Type", "File");
     println!("{}", "-".repeat(80));
 
+    // Load settings once; degrade all settings keys to "(not set)" on failure.
+    let settings_result = get_settings_from(&paths.settings_file());
+    if let Err(ref e) = settings_result {
+        eprintln!("warning: failed to load settings.json: {e}");
+        eprintln!("         settings keys will show as (not set)");
+    }
+
     for config_key in all_keys() {
         let value = match config_key.file {
             ConfigFile::Env => {
                 if let Some(env_var) = dot_key_to_env_var(config_key.key) {
-                    dotenv::get_env_value(&paths.env_file(), env_var).unwrap_or(None)
+                    match dotenv::get_env_value(&paths.env_file(), env_var) {
+                        Ok(v) => v,
+                        Err(e) => {
+                            eprintln!("warning: {}: {e}", config_key.key);
+                            None
+                        }
+                    }
                 } else {
                     None
                 }
             }
-            ConfigFile::Settings => match settings_get_value(paths, config_key.key) {
-                Ok(v) => v,
-                // Per-key issues (malformed section, unmapped key) degrade
-                // to "(not set)"; file-level errors propagate immediately.
-                Err(CliError::SettingsSectionNotObject { .. })
-                | Err(CliError::MissingSettingsMapping { .. }) => None,
-                Err(e) => return Err(e),
+            ConfigFile::Settings => match &settings_result {
+                Ok(settings) => match get_field(settings, config_key.key) {
+                    Ok(v) => v,
+                    Err(e) => {
+                        eprintln!("warning: {}: {e}", config_key.key);
+                        None
+                    }
+                },
+                Err(_) => None,
             },
         };
 
@@ -161,246 +184,6 @@ fn config_list(paths: &AppPaths) -> Result<(), CliError> {
         );
     }
     Ok(())
-}
-
-fn settings_get_value(paths: &AppPaths, dot_key: &str) -> Result<Option<String>, CliError> {
-    let settings_path = paths.settings_file();
-    if !settings_path.exists() {
-        return Ok(None);
-    }
-
-    let content = fs::read_to_string(&settings_path).map_err(|source| CliError::SettingsRead {
-        path: settings_path.clone(),
-        source,
-    })?;
-    let json: serde_json::Value =
-        serde_json::from_str(&content).map_err(|source| CliError::SettingsParse {
-            path: settings_path.clone(),
-            source,
-        })?;
-    if !json.is_object() {
-        return Err(CliError::SettingsRootNotObject {
-            path: settings_path,
-        });
-    }
-
-    let path = dot_key_to_json_path(dot_key)?;
-    let value = match &path {
-        SettingsJsonPath::TopLevel { field } => json.get(*field),
-        SettingsJsonPath::Nested { section, field } => match json.get(*section) {
-            Some(s) if s.is_object() => s.get(*field),
-            Some(_) => {
-                return Err(CliError::SettingsSectionNotObject {
-                    path: settings_path,
-                    section: (*section).to_string(),
-                });
-            }
-            None => None,
-        },
-    };
-
-    match value {
-        Some(serde_json::Value::Null) | None => Ok(None),
-        Some(serde_json::Value::String(s)) => Ok(Some(s.clone())),
-        Some(v) => Ok(Some(v.to_string())),
-    }
-}
-
-fn settings_set_value(paths: &AppPaths, dot_key: &str, value: &str) -> Result<(), CliError> {
-    let settings_path = paths.settings_file();
-
-    let mut json: serde_json::Value = if settings_path.exists() {
-        let content =
-            fs::read_to_string(&settings_path).map_err(|source| CliError::SettingsRead {
-                path: settings_path.clone(),
-                source,
-            })?;
-        let parsed: serde_json::Value =
-            serde_json::from_str(&content).map_err(|source| CliError::SettingsParse {
-                path: settings_path.clone(),
-                source,
-            })?;
-        if !parsed.is_object() {
-            return Err(CliError::SettingsRootNotObject {
-                path: settings_path,
-            });
-        }
-        parsed
-    } else {
-        serde_json::json!({
-            "version": 2,
-            "settings_folder": null,
-            "audio": {"input_device": null, "output_device": null, "input_volume": 1.0, "output_volume": 1.0, "rio_volume": 1.0, "sfx_volume": 1.0, "system_volume": 1.0},
-            "ptt": {"enabled": true, "bindings": {}},
-            "dcs": {"install_path": null, "saved_games_path": null, "auto_detect": true},
-            "services": {"auto_start": true, "start_on_boot": false},
-            "xai": {"voice": null, "model": null},
-            "speech_session_timeout_secs": 20,
-            "speech_recognition_confidence_threshold": 0.3
-        })
-    };
-
-    let path = dot_key_to_json_path(dot_key)?;
-    let config_key = find_key(dot_key).ok_or_else(|| CliError::UnknownConfigKey {
-        key: dot_key.to_string(),
-    })?;
-
-    let json_value = match config_key.value_type {
-        kiki_core::config_registry::ConfigType::Float => {
-            serde_json::Value::from(value.parse::<f64>().map_err(|_| {
-                CliError::InvalidFloatValue {
-                    key: dot_key.to_string(),
-                    value: value.to_string(),
-                }
-            })?)
-        }
-        kiki_core::config_registry::ConfigType::Bool => {
-            serde_json::Value::Bool(value.to_lowercase() == "true")
-        }
-        kiki_core::config_registry::ConfigType::Int => {
-            serde_json::Value::from(value.parse::<i64>().map_err(|_| {
-                CliError::InvalidIntValue {
-                    key: dot_key.to_string(),
-                    value: value.to_string(),
-                }
-            })?)
-        }
-        kiki_core::config_registry::ConfigType::String => {
-            serde_json::Value::String(value.to_string())
-        }
-    };
-
-    match &path {
-        SettingsJsonPath::TopLevel { field } => {
-            json.as_object_mut()
-                .ok_or_else(|| CliError::SettingsRootNotObject {
-                    path: settings_path.clone(),
-                })?
-                .insert(field.to_string(), json_value);
-        }
-        SettingsJsonPath::Nested { section, field } => {
-            if json.get(*section).is_none() {
-                json[*section] = serde_json::json!({});
-            }
-            let section_val =
-                json.get_mut(*section)
-                    .ok_or_else(|| CliError::SettingsSectionNotObject {
-                        path: settings_path.clone(),
-                        section: (*section).to_string(),
-                    })?;
-            if !section_val.is_object() {
-                return Err(CliError::SettingsSectionNotObject {
-                    path: settings_path,
-                    section: (*section).to_string(),
-                });
-            }
-            section_val
-                .as_object_mut()
-                .ok_or_else(|| CliError::SettingsSectionNotObject {
-                    path: settings_path.clone(),
-                    section: (*section).to_string(),
-                })?
-                .insert(field.to_string(), json_value);
-        }
-    }
-
-    let content =
-        serde_json::to_string_pretty(&json).map_err(|source| CliError::SettingsSerialize {
-            path: settings_path.clone(),
-            source,
-        })?;
-    fs::write(&settings_path, content).map_err(|source| CliError::SettingsWrite {
-        path: settings_path,
-        source,
-    })?;
-
-    Ok(())
-}
-
-/// JSON path within `settings.json` for a configuration key.
-///
-/// Most settings live inside a named section object (e.g.
-/// `json["audio"]["input_volume"]`). A few fields — notably the speech
-/// thresholds — are stored at the document root.
-enum SettingsJsonPath {
-    /// Field lives at the JSON root (e.g. `json["speech_session_timeout_secs"]`).
-    TopLevel { field: &'static str },
-    /// Field lives inside a section object (e.g. `json["audio"]["input_volume"]`).
-    Nested {
-        section: &'static str,
-        field: &'static str,
-    },
-}
-
-fn dot_key_to_json_path(dot_key: &str) -> Result<SettingsJsonPath, CliError> {
-    use SettingsJsonPath::{Nested, TopLevel};
-    match dot_key {
-        "audio.input-device" => Ok(Nested {
-            section: "audio",
-            field: "input_device",
-        }),
-        "audio.output-device" => Ok(Nested {
-            section: "audio",
-            field: "output_device",
-        }),
-        "audio.input-volume" => Ok(Nested {
-            section: "audio",
-            field: "input_volume",
-        }),
-        "audio.output-volume" => Ok(Nested {
-            section: "audio",
-            field: "output_volume",
-        }),
-        "audio.rio-volume" => Ok(Nested {
-            section: "audio",
-            field: "rio_volume",
-        }),
-        "audio.sfx-volume" => Ok(Nested {
-            section: "audio",
-            field: "sfx_volume",
-        }),
-        "audio.system-volume" => Ok(Nested {
-            section: "audio",
-            field: "system_volume",
-        }),
-        "dcs.install-path" => Ok(Nested {
-            section: "dcs",
-            field: "install_path",
-        }),
-        "dcs.saved-games-path" => Ok(Nested {
-            section: "dcs",
-            field: "saved_games_path",
-        }),
-        "dcs.auto-detect" => Ok(Nested {
-            section: "dcs",
-            field: "auto_detect",
-        }),
-        "services.auto-start" => Ok(Nested {
-            section: "services",
-            field: "auto_start",
-        }),
-        "services.start-on-boot" => Ok(Nested {
-            section: "services",
-            field: "start_on_boot",
-        }),
-        "xai.voice" => Ok(Nested {
-            section: "xai",
-            field: "voice",
-        }),
-        "speech.vosk-model-path" => Ok(Nested {
-            section: "speech",
-            field: "vosk_model_path",
-        }),
-        "speech.recognition-confidence-threshold" => Ok(TopLevel {
-            field: "speech_recognition_confidence_threshold",
-        }),
-        "speech.session-timeout" => Ok(TopLevel {
-            field: "speech_session_timeout_secs",
-        }),
-        _ => Err(CliError::MissingSettingsMapping {
-            key: dot_key.to_string(),
-        }),
-    }
 }
 
 pub async fn run_trace(
@@ -593,99 +376,6 @@ fn probe_dcs_bios() -> String {
 mod tests {
     use super::*;
 
-    #[test]
-    fn top_level_key_returns_top_level_path() {
-        let path = dot_key_to_json_path("speech.recognition-confidence-threshold").unwrap();
-        match path {
-            SettingsJsonPath::TopLevel { field } => {
-                assert_eq!(field, "speech_recognition_confidence_threshold");
-            }
-            SettingsJsonPath::Nested { .. } => panic!("expected TopLevel"),
-        }
-    }
-
-    #[test]
-    fn session_timeout_returns_top_level_path() {
-        let path = dot_key_to_json_path("speech.session-timeout").unwrap();
-        match path {
-            SettingsJsonPath::TopLevel { field } => {
-                assert_eq!(field, "speech_session_timeout_secs");
-            }
-            SettingsJsonPath::Nested { .. } => panic!("expected TopLevel"),
-        }
-    }
-
-    #[test]
-    fn nested_key_returns_nested_path() {
-        let path = dot_key_to_json_path("audio.input-volume").unwrap();
-        match path {
-            SettingsJsonPath::Nested { section, field } => {
-                assert_eq!(section, "audio");
-                assert_eq!(field, "input_volume");
-            }
-            SettingsJsonPath::TopLevel { .. } => panic!("expected Nested"),
-        }
-    }
-
-    #[test]
-    fn unknown_key_returns_error() {
-        let result = dot_key_to_json_path("nonexistent.key");
-        assert!(result.is_err());
-    }
-
-    #[test]
-    fn get_top_level_from_json() {
-        let json: serde_json::Value = serde_json::json!({
-            "speech_recognition_confidence_threshold": 0.5,
-            "speech_session_timeout_secs": 30
-        });
-
-        let path = dot_key_to_json_path("speech.recognition-confidence-threshold").unwrap();
-        let value = match &path {
-            SettingsJsonPath::TopLevel { field } => json.get(*field),
-            SettingsJsonPath::Nested { section, field } => {
-                json.get(*section).and_then(|s| s.get(*field))
-            }
-        };
-        assert_eq!(value.unwrap().as_f64().unwrap(), 0.5);
-
-        let path = dot_key_to_json_path("speech.session-timeout").unwrap();
-        let value = match &path {
-            SettingsJsonPath::TopLevel { field } => json.get(*field),
-            SettingsJsonPath::Nested { section, field } => {
-                json.get(*section).and_then(|s| s.get(*field))
-            }
-        };
-        assert_eq!(value.unwrap().as_u64().unwrap(), 30);
-    }
-
-    #[test]
-    fn set_top_level_into_json() {
-        let mut json: serde_json::Value = serde_json::json!({
-            "version": 2
-        });
-
-        let path = dot_key_to_json_path("speech.recognition-confidence-threshold").unwrap();
-        let json_value = serde_json::Value::from(0.7_f64);
-
-        match &path {
-            SettingsJsonPath::TopLevel { field } => {
-                if let Some(obj) = json.as_object_mut() {
-                    obj.insert(field.to_string(), json_value);
-                }
-            }
-            SettingsJsonPath::Nested { .. } => panic!("expected TopLevel"),
-        }
-
-        assert_eq!(
-            json.get("speech_recognition_confidence_threshold")
-                .unwrap()
-                .as_f64()
-                .unwrap(),
-            0.7
-        );
-    }
-
     fn test_paths(config_dir: &std::path::Path) -> AppPaths {
         let root = config_dir.parent().unwrap();
         AppPaths {
@@ -701,143 +391,78 @@ mod tests {
     }
 
     #[test]
-    fn get_rejects_non_object_root() {
-        let tmp = tempfile::tempdir().unwrap();
-        let config_dir = tmp.path().join("config");
-        let settings_path = config_dir.join("settings.json");
-        fs::create_dir_all(&config_dir).unwrap();
-        fs::write(&settings_path, "[1, 2, 3]").unwrap();
-
-        let paths = test_paths(&config_dir);
-        let err = settings_get_value(&paths, "audio.input-volume").unwrap_err();
-        assert!(matches!(
-            err,
-            CliError::SettingsRootNotObject { path } if path == settings_path
-        ));
-    }
-
-    #[test]
-    fn set_rejects_non_object_root() {
-        let tmp = tempfile::tempdir().unwrap();
-        let config_dir = tmp.path().join("config");
-        let settings_path = config_dir.join("settings.json");
-        fs::create_dir_all(&config_dir).unwrap();
-        fs::write(&settings_path, "\"just a string\"").unwrap();
-
-        let paths = test_paths(&config_dir);
-        let err = settings_set_value(&paths, "audio.input-volume", "0.5").unwrap_err();
-        assert!(matches!(
-            err,
-            CliError::SettingsRootNotObject { path } if path == settings_path
-        ));
-    }
-
-    #[test]
-    fn get_rejects_non_object_section() {
-        let tmp = tempfile::tempdir().unwrap();
-        let config_dir = tmp.path().join("config");
-        let settings_path = config_dir.join("settings.json");
-        fs::create_dir_all(&config_dir).unwrap();
-        fs::write(&settings_path, r#"{"audio": "oops"}"#).unwrap();
-
-        let paths = test_paths(&config_dir);
-        let err = settings_get_value(&paths, "audio.input-volume").unwrap_err();
-        assert!(matches!(
-            err,
-            CliError::SettingsSectionNotObject { path, section }
-                if path == settings_path && section == "audio"
-        ));
-    }
-
-    #[test]
-    fn set_rejects_non_object_section() {
-        let tmp = tempfile::tempdir().unwrap();
-        let config_dir = tmp.path().join("config");
-        let settings_path = config_dir.join("settings.json");
-        fs::create_dir_all(&config_dir).unwrap();
-        fs::write(&settings_path, r#"{"audio": "oops"}"#).unwrap();
-
-        let paths = test_paths(&config_dir);
-        let err = settings_set_value(&paths, "audio.input-volume", "0.5").unwrap_err();
-        assert!(matches!(
-            err,
-            CliError::SettingsSectionNotObject { path, section }
-                if path == settings_path && section == "audio"
-        ));
-    }
-
-    #[test]
-    fn get_returns_none_for_missing_section() {
+    fn get_returns_none_for_missing_file() {
         let tmp = tempfile::tempdir().unwrap();
         let config_dir = tmp.path().join("config");
         fs::create_dir_all(&config_dir).unwrap();
-        fs::write(config_dir.join("settings.json"), r#"{"version": 2}"#).unwrap();
-
+        // No settings.json exists — get_settings_from returns defaults
         let paths = test_paths(&config_dir);
-        let value = settings_get_value(&paths, "audio.input-volume").unwrap();
+        let settings = get_settings_from(&paths.settings_file()).unwrap();
+        let value = get_field(&settings, "audio.input-device").unwrap();
         assert_eq!(value, None);
     }
 
     #[test]
-    fn config_list_continues_on_section_error() {
+    fn get_round_trip_via_typed_settings() {
         let tmp = tempfile::tempdir().unwrap();
         let config_dir = tmp.path().join("config");
         fs::create_dir_all(&config_dir).unwrap();
-        fs::write(
-            config_dir.join("settings.json"),
-            r#"{"audio": "oops", "dcs": {}}"#,
-        )
-        .unwrap();
 
         let paths = test_paths(&config_dir);
-        // Should not fail — section errors are gracefully degraded
-        assert!(config_list(&paths).is_ok());
-    }
+        let settings_path = paths.settings_file();
 
-    #[test]
-    fn get_works_with_valid_object_root() {
-        let tmp = tempfile::tempdir().unwrap();
-        let config_dir = tmp.path().join("config");
-        fs::create_dir_all(&config_dir).unwrap();
-        fs::write(
-            config_dir.join("settings.json"),
-            r#"{"audio": {"input_volume": 0.8}}"#,
-        )
-        .unwrap();
+        // Save with a specific volume, then reload via typed pipeline
+        let mut settings = kiki_runtime::settings::Settings::default();
+        settings.audio.input_volume = 0.8;
+        save_settings_to(settings, &settings_path).unwrap();
 
-        let paths = test_paths(&config_dir);
-        let value = settings_get_value(&paths, "audio.input-volume").unwrap();
+        let loaded = get_settings_from(&settings_path).unwrap();
+        let value = get_field(&loaded, "audio.input-volume").unwrap();
         assert_eq!(value, Some("0.8".to_string()));
     }
 
     #[test]
-    fn set_works_with_valid_object_root() {
+    fn set_round_trip_via_typed_settings() {
         let tmp = tempfile::tempdir().unwrap();
         let config_dir = tmp.path().join("config");
         fs::create_dir_all(&config_dir).unwrap();
-        fs::write(
-            config_dir.join("settings.json"),
-            r#"{"version": 2, "audio": {}}"#,
-        )
-        .unwrap();
 
         let paths = test_paths(&config_dir);
-        settings_set_value(&paths, "audio.input-volume", "0.5").unwrap();
+        let settings_path = paths.settings_file();
 
-        let content = fs::read_to_string(config_dir.join("settings.json")).unwrap();
-        let json: serde_json::Value = serde_json::from_str(&content).unwrap();
-        assert_eq!(json["audio"]["input_volume"], 0.5);
+        // Start with defaults (no file)
+        let mut settings = get_settings_from(&settings_path).unwrap();
+        set_field(&mut settings, "audio.input-volume", "0.5").unwrap();
+        save_settings_to(settings, &settings_path).unwrap();
+
+        // Reload and verify
+        let loaded = get_settings_from(&settings_path).unwrap();
+        let value = get_field(&loaded, "audio.input-volume").unwrap();
+        assert_eq!(value, Some("0.5".to_string()));
     }
 
     #[test]
-    fn config_list_rejects_non_object_root() {
+    fn config_list_degrades_on_corrupt_settings() {
         let tmp = tempfile::tempdir().unwrap();
         let config_dir = tmp.path().join("config");
         fs::create_dir_all(&config_dir).unwrap();
+        // Write invalid JSON that won't deserialize into Settings
         fs::write(config_dir.join("settings.json"), "null").unwrap();
 
         let paths = test_paths(&config_dir);
-        let err = config_list(&paths).unwrap_err();
-        assert!(matches!(err, CliError::SettingsRootNotObject { .. }));
+        // config_list should succeed even with corrupt settings
+        assert!(config_list(&paths).is_ok());
+    }
+
+    #[test]
+    fn get_settings_from_corrupt_file_returns_error() {
+        let tmp = tempfile::tempdir().unwrap();
+        let config_dir = tmp.path().join("config");
+        fs::create_dir_all(&config_dir).unwrap();
+        fs::write(config_dir.join("settings.json"), "[1, 2, 3]").unwrap();
+
+        let paths = test_paths(&config_dir);
+        let result = get_settings_from(&paths.settings_file());
+        assert!(result.is_err());
     }
 }

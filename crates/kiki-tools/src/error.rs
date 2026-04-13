@@ -217,34 +217,6 @@ pub enum CliError {
         #[source]
         source: io::Error,
     },
-    #[error("failed to read settings.json at {path:?}")]
-    SettingsRead {
-        path: PathBuf,
-        #[source]
-        source: io::Error,
-    },
-    #[error("failed to parse settings.json at {path:?}")]
-    SettingsParse {
-        path: PathBuf,
-        #[source]
-        source: serde_json::Error,
-    },
-    #[error("failed to serialize settings.json at {path:?}")]
-    SettingsSerialize {
-        path: PathBuf,
-        #[source]
-        source: serde_json::Error,
-    },
-    #[error("failed to write settings.json at {path:?}")]
-    SettingsWrite {
-        path: PathBuf,
-        #[source]
-        source: io::Error,
-    },
-    #[error("settings.json root is not a JSON object at {path:?}")]
-    SettingsRootNotObject { path: PathBuf },
-    #[error("settings.json section \"{section}\" is not an object at {path:?}")]
-    SettingsSectionNotObject { path: PathBuf, section: String },
     #[error("failed to install signal handler")]
     SignalHandler(#[source] ctrlc::Error),
     #[error("failed to bind UDP socket at {address}")]
@@ -291,14 +263,8 @@ pub enum CliError {
     UnknownConfigKey { key: String },
     #[error("No env var mapping for key: {key}")]
     MissingEnvMapping { key: String },
-    #[error("No settings.json mapping for key: {key}")]
-    MissingSettingsMapping { key: String },
     #[error("Unknown intent '{intent_id}'. Run 'intents' to see available IDs.")]
     UnknownIntent { intent_id: String },
-    #[error("failed to parse float value '{value}' for {key}")]
-    InvalidFloatValue { key: String, value: String },
-    #[error("failed to parse integer value '{value}' for {key}")]
-    InvalidIntValue { key: String, value: String },
     #[error("Recipient '{name}' not found. Did you mean: {suggestions}?")]
     RecipientNotFound { name: String, suggestions: String },
     #[error("Intent {intent_id} has no routing_category")]

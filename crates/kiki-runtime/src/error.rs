@@ -109,6 +109,12 @@ pub enum RuntimeError {
         source: serde_json::Error,
     },
 
+    #[error("unknown settings key: {key}")]
+    UnknownSettingsKey { key: String },
+
+    #[error("invalid value for settings key {key}: {message}")]
+    SettingsValueParse { key: String, message: String },
+
     #[error("invalid aircraft id: {0}")]
     InvalidAircraftId(String),
 

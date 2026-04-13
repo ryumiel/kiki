@@ -50,8 +50,8 @@ pub struct ConfigKey {
 }
 
 /// Complete inventory of all configuration keys (38 total).
-/// - 5 environment variable keys (1 secret, 4 advanced)
-/// - 33 settings file keys (includes xAI model/voice preferences)
+/// - 6 environment variable keys (1 secret, 4 advanced, 1 speech path)
+/// - 32 settings file keys (includes xAI model/voice preferences)
 pub const CONFIG_KEYS: &[ConfigKey] = &[
     // ===== ENVIRONMENT SECRETS (1) =====
     ConfigKey {
@@ -211,15 +211,16 @@ pub const CONFIG_KEYS: &[ConfigKey] = &[
         description: "Start services on system boot (ServiceSettings.start_on_boot)",
         default_value: None,
     },
-    // ===== SETTINGS SPEECH (3) =====
+    // ===== ENVIRONMENT SPEECH PATH (1) =====
     ConfigKey {
         key: "speech.vosk-model-path",
-        file: ConfigFile::Settings,
+        file: ConfigFile::Env,
         value_type: ConfigType::String,
         secret: false,
-        description: "Path to Vosk speech model directory (SpeechSettings.vosk_model_path)",
+        description: "Path to Vosk speech model directory (VOSK_MODEL_PATH)",
         default_value: Some("third_party/vosk-model-small-en-us-0.15"),
     },
+    // ===== SETTINGS SPEECH (2) =====
     ConfigKey {
         key: "speech.recognition-confidence-threshold",
         file: ConfigFile::Settings,
@@ -380,6 +381,7 @@ pub fn dot_key_to_env_var(dot_key: &str) -> Option<&'static str> {
         "rio.audio-port" => Some("AUDIO_WS_PORT"),
         "core.ws-url" => Some("CORE_WS_URL"),
         "core.audio-ws-port" => Some("CORE_AUDIO_WS_PORT"),
+        "speech.vosk-model-path" => Some("VOSK_MODEL_PATH"),
         _ => None,
     }
 }
