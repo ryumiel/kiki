@@ -128,8 +128,16 @@ mod vosk_integration {
     }
 
     fn model_path() -> String {
-        let path =
-            kiki_speech::resolve_model_path(&workspace_root(), &std::path::PathBuf::from(".env"));
+        // Use a guaranteed-missing temp env path so the test always exercises
+        // the registry default and never reads a developer's local .env.
+        let missing_env = std::env::temp_dir().join(format!(
+            "kiki-speech-test-{}.env",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_nanos()
+        ));
+        let path = kiki_speech::resolve_model_path(&workspace_root(), &missing_env);
         assert!(
             Path::new(&path).exists(),
             "Vosk model not found at {path}. Ensure Git LFS files are checked \

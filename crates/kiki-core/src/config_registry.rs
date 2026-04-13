@@ -21,10 +21,10 @@ pub enum ConfigFile {
 
 /// Precise type-and-range specification for a configuration value.
 ///
-/// Ranges on Float and Int variants are *soft UX limits* — they define the
-/// range exposed in UI sliders and enforced on load/save. They originate
-/// from the VrSettings / AudioSettings doc-comment contracts and are NOT
-/// hard safety constraints.
+/// Ranges on Float and Int variants are *soft UX limits* — they are
+/// validated for user-provided values at the CLI/UI boundary as well as
+/// during load/save clamping. They originate from the VrSettings /
+/// AudioSettings doc-comment contracts and are NOT hard safety constraints.
 #[derive(Debug, Clone, PartialEq)]
 pub enum FieldSpec {
     /// Free-form UTF-8 string.
