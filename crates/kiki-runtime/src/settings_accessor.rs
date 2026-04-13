@@ -428,4 +428,26 @@ mod tests {
             );
         }
     }
+
+    #[test]
+    fn all_settings_keys_have_set_field_mapping() {
+        use kiki_core::config_registry::ConfigType;
+
+        let mut s = Settings::default();
+        for key in all_keys().iter().filter(|k| k.file == ConfigFile::Settings) {
+            let sample = match key.value_type {
+                ConfigType::String => "test",
+                ConfigType::Float => "0.5",
+                ConfigType::Bool => "true",
+                ConfigType::Int => "1",
+            };
+            let result = set_field(&mut s, key.key, sample);
+            assert!(
+                result.is_ok(),
+                "set_field should handle settings key '{}', got: {:?}",
+                key.key,
+                result.err()
+            );
+        }
+    }
 }
