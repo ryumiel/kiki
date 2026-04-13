@@ -286,11 +286,19 @@ impl RuntimeWiring {
     /// * `rt` — a Tokio runtime handle used for async initialisation.
     pub fn new(rt: tokio::runtime::Handle) -> Result<Self, WiringError> {
         // ── Stage BOOTSTRAP — Runtime Bootstrap ─────────────────────
-        let app_paths = kiki_core::paths::AppPaths::resolve().ok();
-        let env_file = app_paths.as_ref().map(|p| p.env_file()).unwrap_or_else(|| {
-            log::warn!("[startup] AppPaths unavailable; using relative .env fallback");
-            std::path::PathBuf::from(".env")
-        });
+        let app_paths = match kiki_core::paths::AppPaths::resolve() {
+            Ok(paths) => Some(paths),
+            Err(err) => {
+                log::warn!(
+                    "[startup] AppPaths resolution failed; using relative .env fallback: {err}"
+                );
+                None
+            }
+        };
+        let env_file = app_paths
+            .as_ref()
+            .map(|p| p.env_file())
+            .unwrap_or_else(|| std::path::PathBuf::from(".env"));
         let session_dir = app_paths.as_ref().map(|p| p.sessions.clone());
         let data_dir = app_paths.as_ref().map(|p| p.root.clone());
         let bootstrap = Self::build_stage_bootstrap(&rt, session_dir, data_dir);

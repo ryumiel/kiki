@@ -398,6 +398,11 @@ fn clamp_settings_to_spec(settings: &mut Settings) {
         match &key.spec {
             FieldSpec::Float { min, max } => {
                 let Ok(val) = current.parse::<f64>() else {
+                    log::warn!(
+                        "[settings] {} = '{}' is not a valid float; skipping clamp",
+                        key.key,
+                        current
+                    );
                     continue;
                 };
                 if !val.is_finite() {
@@ -422,7 +427,7 @@ fn clamp_settings_to_spec(settings: &mut Settings) {
                     continue;
                 }
                 let clamped = val.clamp(*min, *max);
-                if (clamped - val).abs() > f64::EPSILON {
+                if clamped != val {
                     log::warn!(
                         "[settings] {} = {} out of range [{}, {}]; clamped to {}",
                         key.key,
@@ -438,6 +443,11 @@ fn clamp_settings_to_spec(settings: &mut Settings) {
             }
             FieldSpec::Int { min, max } => {
                 let Ok(val) = current.parse::<u64>() else {
+                    log::warn!(
+                        "[settings] {} = '{}' is not a valid integer; skipping clamp",
+                        key.key,
+                        current
+                    );
                     continue;
                 };
                 let clamped = val.clamp(*min, *max);
@@ -1231,6 +1241,18 @@ mod tests {
         };
         clamp_settings_to_spec(&mut settings);
         assert_eq!(settings.speech_recognition_confidence_threshold, 1.0);
+    }
+
+    #[test]
+    fn test_clamp_settings_to_spec_resets_invalid_enum() {
+        let mut settings = Settings {
+            version: 3,
+            ..Default::default()
+        };
+        settings.vr.theme_preset = "neon-garbage".to_string();
+        clamp_settings_to_spec(&mut settings);
+        // Enum fallback uses default_value ("dark") from the config registry.
+        assert_eq!(settings.vr.theme_preset, "dark");
     }
 
     #[test]

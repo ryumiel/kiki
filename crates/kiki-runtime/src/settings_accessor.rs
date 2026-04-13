@@ -84,9 +84,13 @@ pub fn set_field(settings: &mut Settings, dot_key: &str, raw: &str) -> Result<()
     if let Some(config_key) = kiki_core::config_registry::find_key(dot_key) {
         if config_key.file == kiki_core::config_registry::ConfigFile::Settings {
             kiki_core::config_registry::validate_value(dot_key, raw).map_err(|e| {
+                let message = match e {
+                    kiki_core::error::CoreError::ConfigInvalidValue { message, .. } => message,
+                    other => other.to_string(),
+                };
                 RuntimeError::SettingsValueParse {
                     key: dot_key.to_string(),
-                    message: e.to_string(),
+                    message,
                 }
             })?;
         }
@@ -478,6 +482,26 @@ mod tests {
                 key.key,
                 result.err()
             );
+        }
+    }
+
+    #[test]
+    fn int_spec_max_fits_storage_type() {
+        // Guard: every Settings Int key's FieldSpec max must be assignable
+        // via set_field.  Catches mismatches like FieldSpec::Int { max: 300 }
+        // backed by a u8 field (max 255).
+        let mut s = Settings::default();
+        for key in all_keys().iter().filter(|k| k.file == ConfigFile::Settings) {
+            if let kiki_core::config_registry::FieldSpec::Int { max, .. } = &key.spec {
+                let result = set_field(&mut s, key.key, &max.to_string());
+                assert!(
+                    result.is_ok(),
+                    "FieldSpec max {} for '{}' does not fit downstream storage: {:?}",
+                    max,
+                    key.key,
+                    result.err()
+                );
+            }
         }
     }
 }

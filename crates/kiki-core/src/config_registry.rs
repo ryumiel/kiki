@@ -336,6 +336,8 @@ pub const CONFIG_KEYS: &[ConfigKey] = &[
     ConfigKey {
         key: "vr.theme-preset",
         file: ConfigFile::Settings,
+        // Both "high-contrast" (canonical) and "high_contrast" (kiki-vr compositor
+        // also accepts the underscore form) are valid.
         spec: FieldSpec::Enum {
             variants: &["dark", "cockpit", "high-contrast", "high_contrast"],
         },
@@ -565,15 +567,17 @@ pub fn resolve_vosk_model_path(env_file: &Path) -> String {
 
     // 1. Process environment takes precedence
     if let Ok(path) = std::env::var(env_var) {
-        if !path.trim().is_empty() {
-            return path;
+        let trimmed = path.trim();
+        if !trimmed.is_empty() {
+            return trimmed.to_string();
         }
     }
 
     // 2. .env file value (fixes #126)
     if let Ok(Some(path)) = crate::dotenv::get_env_value(env_file, env_var) {
-        if !path.trim().is_empty() {
-            return path;
+        let trimmed = path.trim();
+        if !trimmed.is_empty() {
+            return trimmed.to_string();
         }
     }
 
@@ -1032,6 +1036,12 @@ mod tests {
 
     #[test]
     fn test_resolve_vosk_model_path_default() {
+        // Clear process env so the test always exercises the default path.
+        // Safety: env mutation is inherently racy; this is acceptable in a
+        // single-threaded test. If parallel tests touch VOSK_MODEL_PATH,
+        // gate with #[serial] from serial_test.
+        unsafe { std::env::remove_var("VOSK_MODEL_PATH") };
+
         // Use a temp-dir-based path guaranteed not to exist
         let mut missing = std::env::temp_dir();
         missing.push(format!(
