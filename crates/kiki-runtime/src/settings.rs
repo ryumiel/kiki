@@ -401,9 +401,18 @@ fn clamp_settings_to_spec(settings: &mut Settings) {
                     continue;
                 };
                 if !val.is_finite() {
-                    let fallback = key.default_value.unwrap_or("0");
+                    // Use default_value if available; otherwise fall back to
+                    // min which is always within the spec's own range.
+                    let min_str;
+                    let fallback = match key.default_value {
+                        Some(d) => d,
+                        None => {
+                            min_str = min.to_string();
+                            &min_str
+                        }
+                    };
                     log::warn!(
-                        "[settings] {} = non-finite value; resetting to default {}",
+                        "[settings] {} = non-finite value; resetting to {}",
                         key.key,
                         fallback
                     );

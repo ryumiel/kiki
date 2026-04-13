@@ -1021,8 +1021,17 @@ mod tests {
 
     #[test]
     fn test_resolve_vosk_model_path_default() {
-        // With a non-existent env file and no process env, should return default
-        let path = resolve_vosk_model_path(Path::new("/nonexistent/.env"));
+        // Use a temp-dir-based path guaranteed not to exist
+        let mut missing = std::env::temp_dir();
+        missing.push(format!(
+            "kiki-missing-{}.env",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .expect("time moves forward")
+                .as_nanos()
+        ));
+        assert!(!missing.exists());
+        let path = resolve_vosk_model_path(&missing);
         assert_eq!(path, DEFAULT_VOSK_MODEL_PATH);
     }
 }
