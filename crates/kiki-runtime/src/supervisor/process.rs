@@ -287,11 +287,15 @@ impl ProcessManager {
 
         // Inject Core's resolved NetworkConfig snapshot so Rio dials the same
         // host/ports Core bound to, even when the override lives only in the
-        // app-data `.env` (which the parent shell does not see). The
-        // handshake-advertised `audio_ws_port` and the injected
-        // `CORE_AUDIO_WS_URL` are derived from the same snapshot value, so
-        // the *port numbers* always agree. Behaviorally they can still
-        // differ: if Core's audio listener fails to bind, the handshake
+        // app-data `.env` (which the parent shell does not see). Dial-host
+        // rule: `0.0.0.0` rewrites to `127.0.0.1` (wildcard is not dialable);
+        // every other bind host (loopback or LAN) passes through so Rio
+        // connects to the interface Core is actually listening on.
+        //
+        // Handshake/env consistency: the handshake-advertised `audio_ws_port`
+        // and the injected `CORE_AUDIO_WS_URL` derive from the same snapshot
+        // value, so the *port numbers* always agree. Behaviorally they can
+        // still differ: if Core's audio listener fails to bind, the handshake
         // omits `audio_ws_port`, but `CORE_AUDIO_WS_URL` is injected
         // unconditionally — Rio will dial a URL whose port never bound and
         // see a connect error. The bind failure surfaces in Core's logs;
@@ -445,16 +449,19 @@ impl ProcessManager {
 /// Inject Core's resolved `NetworkConfig` into a Rio child-process command.
 ///
 /// The dial-host rule below exists because `network.bind_host` is a bind
-/// address — `0.0.0.0` (wildcard) is not a valid dial target, and a LAN
-/// bind would unnecessarily route through the network interface when Rio
-/// is co-located. `parse_bind_host` guarantees `bind_host` is a canonical
-/// IPv4 literal, so the `starts_with("127.")` check cannot be bypassed.
+/// address, not a dial target. `0.0.0.0` is a listen wildcard — it is never
+/// a valid destination for a TCP connect — so it must be translated to
+/// loopback. Every other value (`127.*` loopback or a specific LAN IP) is
+/// passed through as-is: a socket bound to `192.168.1.50:7200` will only
+/// accept connections arriving on that interface, so rewriting to
+/// `127.0.0.1` would make Rio fail to connect to a Core that is listening
+/// only on the LAN interface.
 fn inject_core_network_env(cmd: &mut Command, network: &NetworkConfig) {
     cmd.env("CORE_BIND_ADDR", &network.bind_host);
-    let dial_host: &str = if network.bind_host.starts_with("127.") {
-        network.bind_host.as_str()
-    } else {
+    let dial_host: &str = if network.bind_host == "0.0.0.0" {
         "127.0.0.1"
+    } else {
+        network.bind_host.as_str()
     };
     cmd.env(
         "CORE_WS_URL",
@@ -596,11 +603,11 @@ mod tests {
     }
 
     #[test]
-    fn inject_core_network_env_lan_bind_dials_loopback() {
-        // Locks in `starts_with("127.")` normalization for non-wildcard,
-        // non-loopback values: CORE_BIND_ADDR passes through raw (Rio's own
-        // listener binds to the LAN address) but the dial URLs rewrite to
-        // 127.0.0.1 because Rio is co-located with Core.
+    fn inject_core_network_env_lan_bind_dials_lan_ip() {
+        // Locks in the LAN pass-through rule: a socket bound to a specific
+        // LAN interface only accepts connections arriving on that interface,
+        // so Rio must dial the LAN IP — rewriting to loopback would fail.
+        // CORE_BIND_ADDR and the dial URLs all use the same LAN address.
         let network = NetworkConfig {
             bind_host: "192.168.1.50".to_string(),
             ws_port: 7300,
@@ -615,11 +622,34 @@ mod tests {
         );
         assert_eq!(
             env_string(&cmd, "CORE_WS_URL").as_deref(),
-            Some("ws://127.0.0.1:7300")
+            Some("ws://192.168.1.50:7300")
         );
         assert_eq!(
             env_string(&cmd, "CORE_AUDIO_WS_URL").as_deref(),
-            Some("ws://127.0.0.1:7303")
+            Some("ws://192.168.1.50:7303")
+        );
+    }
+
+    #[test]
+    fn inject_core_network_env_loopback_alias_bind_passes_through() {
+        // A loopback alias like 127.0.0.2 must NOT rewrite to 127.0.0.1 —
+        // operators who bind to a specific loopback IP expect Rio to dial
+        // the same IP.
+        let network = NetworkConfig {
+            bind_host: "127.0.0.2".to_string(),
+            ws_port: 7200,
+            audio_ws_port: 7202,
+            capability_stream_enabled: false,
+        };
+        let mut cmd = Command::new("echo");
+        inject_core_network_env(&mut cmd, &network);
+        assert_eq!(
+            env_string(&cmd, "CORE_WS_URL").as_deref(),
+            Some("ws://127.0.0.2:7200")
+        );
+        assert_eq!(
+            env_string(&cmd, "CORE_AUDIO_WS_URL").as_deref(),
+            Some("ws://127.0.0.2:7202")
         );
     }
 
