@@ -6,7 +6,7 @@
 /// - Type and range validation for values
 /// - Secret masking for sensitive data
 /// - Complete key enumeration for CLI and UI tools
-use std::net::IpAddr;
+use std::net::Ipv4Addr;
 use std::path::Path;
 use std::str::FromStr;
 
@@ -644,6 +644,9 @@ pub fn resolve_vosk_model_path(env_file: &Path) -> String {
 #[derive(Debug, Clone)]
 pub struct NetworkConfig {
     /// Bind address for HTTP and WS listeners (`CORE_BIND_ADDR`).
+    /// Always an IPv4 literal — `parse_bind_host` rejects IPv6 and hostnames
+    /// because the listeners format `{host}:{port}` and the rest of the
+    /// stack has not been audited for IPv6.
     pub bind_host: String,
     /// Core control WS listen port (`CORE_WS_PORT`).
     pub ws_port: u16,
@@ -705,19 +708,22 @@ impl NetworkConfig {
 ///
 /// `FieldSpec::String` validation at the CLI layer is intentionally permissive
 /// (so operators can blank the field to re-use the registered default), but
-/// every runtime listener parses the value as `SocketAddr`/`IpAddr` — a bad
-/// value from `.env` or process env would otherwise bubble up as a listener
-/// failure (or, historically, a panic). This helper parses through
-/// `IpAddr::from_str`, logs a warning, and falls back to the registered
-/// default on any failure so the runtime always has a parseable bind host.
+/// every runtime listener parses the value as `SocketAddr` — a bad value from
+/// `.env` or process env would otherwise bubble up as a listener failure (or,
+/// historically, a panic). This helper parses through `Ipv4Addr::from_str`,
+/// logs a warning, and falls back to the registered default on any failure
+/// so the runtime always has a parseable bind host.
 ///
-/// Note: `IpAddr::from_str` rejects hostnames (including `localhost`) because
-/// `SocketAddr` binding does not resolve DNS. Operators must use an IP literal.
+/// Scope: IPv4 only. Kiki's listeners (`format!("{host}:{port}")`) and the
+/// rest of the stack assume IPv4 literals; IPv6 would also require the
+/// bracketed `[host]:port` form downstream. Hostnames (including
+/// `localhost`) are rejected because `SocketAddr` binding does not resolve
+/// DNS. Operators must use an IPv4 literal.
 fn parse_bind_host(env_file: &Path, fallback: String) -> String {
     let Some(raw) = resolve_env_value(env_file, "core.bind-addr") else {
         return fallback;
     };
-    match IpAddr::from_str(&raw) {
+    match Ipv4Addr::from_str(&raw) {
         Ok(_) => raw,
         Err(e) => {
             log::warn!(
@@ -733,8 +739,10 @@ fn parse_bind_host(env_file: &Path, fallback: String) -> String {
 
 /// Parse a port value from the registry, rejecting anything outside the
 /// registered `FieldSpec::Int` range (notably port `0`, which `u16::parse`
-/// accepts but the registry forbids). On any failure — not registered, bad
-/// parse, or out-of-range — fall back to `fallback`.
+/// accepts but the registry forbids). On any failure — key not registered,
+/// registered with a non-`Int` spec, bad parse, or out-of-range — fall
+/// back to `fallback`. Only a registered `Int` key whose value sits inside
+/// `[min, max]` and fits in `u16` is accepted.
 fn parse_port(env_file: &Path, dot_key: &str, fallback: u16) -> u16 {
     let Some(raw) = resolve_env_value(env_file, dot_key) else {
         return fallback;
@@ -743,8 +751,10 @@ fn parse_port(env_file: &Path, dot_key: &str, fallback: u16) -> u16 {
         return fallback;
     };
     match find_key(dot_key).map(|k| &k.spec) {
-        Some(FieldSpec::Int { min, max }) if parsed < *min || parsed > *max => fallback,
-        _ => u16::try_from(parsed).unwrap_or(fallback),
+        Some(FieldSpec::Int { min, max }) if parsed >= *min && parsed <= *max => {
+            u16::try_from(parsed).unwrap_or(fallback)
+        }
+        _ => fallback,
     }
 }
 
@@ -1321,8 +1331,10 @@ mod tests {
         // by design (blank clears the override; bad values bypass via `.env`
         // anyway). Semantic enforcement lives at the reader layer — see
         // `test_network_config_from_env_rejects_invalid_bind_addr` and the
-        // `parse_bind_host` helper. Tightening the CLI side is tracked in
-        // issue #136 (ValidatedString FieldSpec variant).
+        // `parse_bind_host` helper, which accepts IPv4 literals only.
+        // Tightening the CLI side (and encoding the IPv4-only contract as a
+        // typed field spec) is tracked in issue #136 (ValidatedString
+        // FieldSpec variant).
         assert!(validate_value("core.bind-addr", "127.0.0.1").is_ok());
         assert!(validate_value("core.bind-addr", "0.0.0.0").is_ok());
         assert!(validate_value("core.bind-addr", "").is_ok());
@@ -1553,13 +1565,14 @@ mod tests {
     #[serial_test::serial]
     fn test_network_config_from_env_rejects_invalid_bind_addr() {
         // `core.bind-addr` is a permissive String at the CLI layer, but the
-        // runtime parses it as an IP literal. A bad value (e.g. the hostname
-        // `localhost`, a typo, or garbage in `.env`) must fall back to the
-        // registered default so no listener ever sees an unparseable host.
+        // runtime parses it as an IPv4 literal. A bad value (e.g. the hostname
+        // `localhost`, a typo, an IPv6 literal — IPv6 is not supported — or
+        // garbage in `.env`) must fall back to the registered default so no
+        // listener ever sees an unparseable host.
         let missing = unique_missing_env_path("netcfg-bindaddr-invalid");
         assert!(!missing.exists());
 
-        for bad in ["localhost", "not.an.ip", "1.2.3", "   "] {
+        for bad in ["localhost", "not.an.ip", "1.2.3", "   ", "::1", "fe80::1"] {
             let _guard = EnvVarGuard::set("CORE_BIND_ADDR", bad);
             let cfg = NetworkConfig::from_env(&missing);
             assert_eq!(
@@ -1567,18 +1580,6 @@ mod tests {
                 "invalid bind-addr {bad:?} must fall back to the registered default",
             );
         }
-    }
-
-    #[test]
-    #[serial_test::serial]
-    fn test_network_config_from_env_accepts_ipv6() {
-        // IPv6 literals (including the loopback `::1`) must round-trip
-        // through the reader-layer `IpAddr::from_str` check.
-        let missing = unique_missing_env_path("netcfg-bindaddr-ipv6");
-        assert!(!missing.exists());
-        let _guard = EnvVarGuard::set("CORE_BIND_ADDR", "::1");
-        let cfg = NetworkConfig::from_env(&missing);
-        assert_eq!(cfg.bind_host, "::1");
     }
 
     #[test]
