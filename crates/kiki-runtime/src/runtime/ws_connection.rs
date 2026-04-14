@@ -907,10 +907,11 @@ mod tests {
                 // keeps the strict assertion so real regressions (missing
                 // Close frame on non-oversized paths) still fail.
                 //
-                // We deliberately do NOT accept Protocol(ResetWithout-
-                // ClosingHandshake) here: that is how tungstenite surfaces
-                // "stream ended before a Close frame arrived", which is
-                // the exact write_task regression this assertion guards.
+                // We deliberately do NOT accept
+                // Protocol(ResetWithoutClosingHandshake) here: that is how
+                // tungstenite surfaces "stream ended before a Close frame
+                // arrived", which is the exact write_task regression this
+                // assertion guards.
                 let is_os_reset = matches!(
                     &e,
                     tokio_tungstenite::tungstenite::Error::Io(io_err)
