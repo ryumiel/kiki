@@ -22,23 +22,30 @@ pub async fn run_audio_ws_server(
     rio_audio_connected: Arc<AtomicBool>,
     expected_token: Option<Arc<str>>,
     audio_ws_bound: Arc<AtomicBool>,
-    // Signalled (dropped) after the bind attempt resolves — success or
-    // failure — so the control WS's startup barrier can proceed. We only
-    // need the *drop*, not a payload, so a unit oneshot is sufficient.
+    // Explicitly `send(())` after the bind attempt resolves — success or
+    // failure — so the control WS's startup barrier observes `Ok(())` and
+    // proceeds. The payload is unit because we only need the "resolved"
+    // edge; `audio_ws_bound` already carries the result state.
+    //
+    // Note on drop semantics: if we returned without ever calling
+    // `send(())` and let the sender drop, the receiver would resolve with
+    // `Err(RecvError)`, NOT a successful signal. `run_ws_server` treats
+    // that as a coordination failure and falls through with a `warn!`.
+    // That is a safety net, not the happy path: we still signal
+    // explicitly on every return below so the common case is `Ok(())`.
     bind_resolved: oneshot::Sender<()>,
     network: Arc<NetworkConfig>,
 ) {
-    // Signal resolution exactly once on every exit path (both error returns
-    // and the happy path). `ScopeGuard` style: move the sender into an
-    // Option and take() it at the resolution point. If we return early, the
-    // drop at the end of scope still fires `send(())` — which closes the
-    // channel from the sender side either way.
+    // `ScopeGuard`-style resolver: move the sender into an `Option` and
+    // take it at each resolution point so `signal_resolved(...)` is
+    // idempotent (subsequent calls no-op) and every early return is a
+    // single-line reminder to signal the barrier before leaving.
     let mut bind_resolved = Some(bind_resolved);
     let signal_resolved = |tx: &mut Option<oneshot::Sender<()>>| {
         if let Some(sender) = tx.take() {
-            // send() only fails if the receiver was dropped; the control WS
-            // only drops it after the handshake barrier runs, and we do
-            // not care about that case.
+            // send() returns Err only if the receiver has already been
+            // dropped; the control WS only drops it after clearing its
+            // own startup barrier, so a failure here is harmless.
             let _ = sender.send(());
         }
     };
@@ -304,10 +311,12 @@ fn validate_audio_handshake(
 
 #[cfg(test)]
 mod tests {
+    // `super::*;` already re-exports `CoreRuntime`, `CONTRACT_VERSION`,
+    // `NetworkConfig`, the logging macros, and the atomic/sync types used
+    // by the parent. Only pull in symbols that the parent does not.
     use super::*;
-    use crate::runtime::CoreRuntime;
-    use kiki_core::contracts::{OverlayPayload, CONTRACT_VERSION};
-    use tokio::sync::{broadcast, mpsc, oneshot};
+    use kiki_core::contracts::OverlayPayload;
+    use tokio::sync::{mpsc, oneshot};
 
     #[tokio::test]
     async fn bind_resolved_signals_on_address_parse_failure() {
