@@ -901,11 +901,14 @@ mod tests {
                 // socket is closed — tungstenite surfaces this as
                 // `Io(ConnectionReset)` (WSAECONNRESET, os error 10054).
                 // By the time this arm runs, the shutdown envelope has
-                // already been received, proving the server did flush the
-                // envelope through `write.close().await`; the Close frame
-                // just lost the race with the RST.  Every other caller
-                // keeps the strict assertion so real regressions (missing
-                // Close frame on non-oversized paths) still fail.
+                // already been received, proving the server successfully
+                // sent that envelope via `write.send(Message::Text(..)).await`;
+                // the subsequent Close frame (sent from the `write_task`
+                // `None` branch via `write.send(Message::Close(None)).await`
+                // followed by `write.close().await`) may have lost the race
+                // with an OS-level RST.  Every other caller keeps the strict
+                // assertion so real regressions (missing Close frame on
+                // non-oversized paths) still fail.
                 //
                 // We deliberately do NOT accept
                 // Protocol(ResetWithoutClosingHandshake) here: that is how
