@@ -10,6 +10,7 @@ use tokio::net::TcpListener;
 use tokio::sync::{broadcast, RwLock};
 use tokio_tungstenite::tungstenite::Message;
 
+use kiki_core::config_registry::NetworkConfig;
 use kiki_core::contracts::CONTRACT_VERSION;
 
 use super::ws_connection::handle_inbound_binary;
@@ -21,9 +22,10 @@ pub async fn run_audio_ws_server(
     rio_audio_connected: Arc<AtomicBool>,
     expected_token: Option<Arc<str>>,
     audio_ws_bound: Arc<AtomicBool>,
+    network: Arc<NetworkConfig>,
 ) {
-    let bind_host = std::env::var("CORE_BIND_ADDR").unwrap_or_else(|_| "127.0.0.1".into());
-    let addr: SocketAddr = match format!("{}:{}", bind_host, super::ws_audio_port()).parse() {
+    let addr: SocketAddr = match format!("{}:{}", network.bind_host, network.audio_ws_port).parse()
+    {
         Ok(a) => a,
         Err(e) => {
             error!(

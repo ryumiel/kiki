@@ -301,7 +301,7 @@ impl RuntimeWiring {
             .unwrap_or_else(|| std::path::PathBuf::from(".env"));
         let session_dir = app_paths.as_ref().map(|p| p.sessions.clone());
         let data_dir = app_paths.as_ref().map(|p| p.root.clone());
-        let bootstrap = Self::build_stage_bootstrap(&rt, session_dir, data_dir);
+        let bootstrap = Self::build_stage_bootstrap(&rt, session_dir, data_dir, &env_file);
 
         // ── Stage CONTEXT — Workspace and Model Context ─────────────
         let context = Self::build_stage_context(&rt, &bootstrap.world_model);
@@ -392,6 +392,7 @@ impl RuntimeWiring {
         rt: &tokio::runtime::Handle,
         session_dir: Option<PathBuf>,
         data_dir: Option<PathBuf>,
+        env_file: &Path,
     ) -> BootstrapStageOutputs {
         let (shutdown_tx, shutdown_rx) = broadcast::channel(1);
         let dcs_bios_dir = {
@@ -408,6 +409,11 @@ impl RuntimeWiring {
                 .unwrap_or((None, true));
             kiki_dcs::resolve_dcs_bios_dir(saved_games_path.as_deref(), auto_detect)
         };
+        // Resolve network settings from the registry once at startup —
+        // `env_file` was captured from AppPaths in BOOTSTRAP so every
+        // listener and handshake in this process observes the same bind
+        // address and ports.
+        let network = kiki_core::config_registry::NetworkConfig::from_env(env_file);
         let runtime_handles = rt.block_on(async {
             CoreRuntime::start_with_runtime(
                 CoreRuntimeConfig {
@@ -415,6 +421,7 @@ impl RuntimeWiring {
                     session_dir,
                     data_dir,
                     dcs_bios_dir,
+                    network,
                 },
                 shutdown_rx,
             )
@@ -1260,6 +1267,7 @@ mod tests {
                     session_dir: None,
                     data_dir: None,
                     dcs_bios_dir: None,
+                    network: kiki_core::config_registry::NetworkConfig::default(),
                 },
                 shutdown_rx,
             )

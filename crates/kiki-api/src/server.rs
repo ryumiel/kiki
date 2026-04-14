@@ -131,8 +131,8 @@ pub async fn run_http_server(
     rio_connected: Arc<AtomicBool>,
     mut shutdown: broadcast::Receiver<()>,
     token: Option<Arc<str>>,
+    bind_host: String,
 ) {
-    let bind_host = std::env::var("CORE_BIND_ADDR").unwrap_or_else(|_| "127.0.0.1".into());
     let addr: SocketAddr = format!("{}:{}", bind_host, HTTP_SERVER_PORT)
         .parse()
         .expect("valid HTTP bind address");

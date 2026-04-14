@@ -54,16 +54,21 @@ function extractPorts() {
   ]);
   extract("crates/kiki-runtime/src/runtime/mod.rs", [
     {
-      re: /const\s+WS_SERVER_PORT(?:_DEFAULT)?\s*:\s*u16\s*=\s*(\d+)/,
-      name: "WS_SERVER_PORT",
-    },
-    {
-      re: /const\s+WS_AUDIO_PORT_DEFAULT\s*:\s*u16\s*=\s*(\d+)/,
-      name: "WS_AUDIO_PORT_DEFAULT",
-    },
-    {
       re: /const\s+DCS_BIOS_PORT\s*:\s*u16\s*=\s*(\d+)/,
       name: "DCS_BIOS_PORT",
+    },
+  ]);
+  // Core WS and audio WS ports now live in the kiki-core config registry
+  // as the single source of truth (see PR #131). Match the `core.ws-port`
+  // and `core.audio-ws-port` entries in `CONFIG_KEYS`.
+  extract("crates/kiki-core/src/config_registry.rs", [
+    {
+      re: /key:\s*"core\.ws-port",[\s\S]*?default_value:\s*Some\("(\d+)"\)/,
+      name: "CORE_WS_PORT",
+    },
+    {
+      re: /key:\s*"core\.audio-ws-port",[\s\S]*?default_value:\s*Some\("(\d+)"\)/,
+      name: "CORE_AUDIO_WS_PORT",
     },
   ]);
   extract("crates/kiki-dcs/src/dcs_lua/mod.rs", [

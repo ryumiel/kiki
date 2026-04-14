@@ -56,22 +56,6 @@ pub(crate) struct RadioMessage {
 
 const DCS_BIOS_MULTICAST: &str = "239.255.50.10";
 const DCS_BIOS_PORT: u16 = 5010;
-const WS_SERVER_PORT_DEFAULT: u16 = 7200;
-const WS_AUDIO_PORT_DEFAULT: u16 = 7202;
-
-fn ws_server_port() -> u16 {
-    std::env::var("CORE_WS_PORT")
-        .ok()
-        .and_then(|v| v.parse().ok())
-        .unwrap_or(WS_SERVER_PORT_DEFAULT)
-}
-
-fn ws_audio_port() -> u16 {
-    std::env::var("CORE_AUDIO_WS_PORT")
-        .ok()
-        .and_then(|v| v.parse().ok())
-        .unwrap_or(WS_AUDIO_PORT_DEFAULT)
-}
 
 const RULE_EVAL_INTERVAL_MS: u64 = 100;
 const DCS_STALE_TIMEOUT_SECS: u64 = 2;
@@ -118,6 +102,10 @@ pub struct CoreRuntimeConfig {
     pub session_dir: Option<std::path::PathBuf>,
     pub data_dir: Option<std::path::PathBuf>,
     pub dcs_bios_dir: Option<std::path::PathBuf>,
+    /// Resolved network settings for HTTP and WS listeners. Snapshotted once
+    /// at startup from the config registry so every listener, handshake, and
+    /// admin check in this process observes the same bind address and ports.
+    pub network: kiki_core::config_registry::NetworkConfig,
 }
 
 impl CoreRuntime {
@@ -405,23 +393,22 @@ impl CoreRuntime {
         };
 
         if ipc_token.is_none() {
-            if let Ok(bind_addr) = std::env::var("CORE_BIND_ADDR") {
-                let is_loopback = match bind_addr.parse::<std::net::IpAddr>() {
-                    Ok(ip) => ip.is_loopback(),
-                    Err(_) => {
-                        warn!(
-                            "CORE_BIND_ADDR={} is not a valid IP address; loopback status could not be verified",
-                            bind_addr
-                        );
-                        false
-                    }
-                };
-                if !is_loopback {
+            let bind_addr = &config.network.bind_host;
+            let is_loopback = match bind_addr.parse::<std::net::IpAddr>() {
+                Ok(ip) => ip.is_loopback(),
+                Err(_) => {
                     warn!(
-                        "IPC auth is disabled but CORE_BIND_ADDR={} — server is network-accessible without authentication",
+                        "CORE_BIND_ADDR={} is not a valid IP address; loopback status could not be verified",
                         bind_addr
                     );
+                    false
                 }
+            };
+            if !is_loopback {
+                warn!(
+                    "IPC auth is disabled but CORE_BIND_ADDR={} — server is network-accessible without authentication",
+                    bind_addr
+                );
             }
         }
 
@@ -550,6 +537,8 @@ impl CoreRuntime {
             status_shutdown,
         )));
 
+        let network = Arc::new(config.network.clone());
+
         let audio_ws_runtime = runtime.clone();
         let audio_ws_shutdown = shutdown_rx.resubscribe();
         let audio_ws_rio_audio_connected = rio_audio_connected.clone();
@@ -559,6 +548,7 @@ impl CoreRuntime {
             audio_ws_rio_audio_connected,
             ipc_token.clone(),
             audio_ws_bound.clone(),
+            network.clone(),
         )));
 
         let ws_runtime = runtime.clone();
@@ -578,6 +568,7 @@ impl CoreRuntime {
             ws_rio_connected,
             ipc_token.clone(),
             audio_ws_bound.clone(),
+            network.clone(),
         )));
 
         let http_runtime: Arc<RwLock<dyn ApiRuntime>> = runtime.clone();
@@ -585,6 +576,7 @@ impl CoreRuntime {
         let http_stream = stream_broadcaster.clone();
         let http_rio_connected = rio_connected.clone();
         let http_shutdown = shutdown_rx.resubscribe();
+        let http_bind_host = network.bind_host.clone();
         handles.push(tokio::spawn(run_http_server(
             http_runtime,
             http_world_model,
@@ -592,6 +584,7 @@ impl CoreRuntime {
             http_rio_connected,
             http_shutdown,
             ipc_token.clone(),
+            http_bind_host,
         )));
 
         let (lua_telemetry_tx, lua_telemetry_rx) = mpsc::channel::<TelemetryPayload>(32);
@@ -648,12 +641,22 @@ pub async fn run() -> Result<(), Box<dyn std::error::Error>> {
     info!("Starting Naval Aviation Core...");
     let (shutdown_tx, shutdown_rx) = broadcast::channel::<()>(1);
     let dcs_bios_dir = kiki_dcs::resolve_dcs_bios_dir(None, true);
+
+    // Resolve network settings from the registry once. Headless path falls
+    // back to a relative `.env` file when AppPaths isn't available — matches
+    // the `wiring.rs` bootstrap pattern so callers see the same precedence.
+    let env_file = kiki_core::paths::AppPaths::resolve()
+        .map(|p| p.env_file())
+        .unwrap_or_else(|_| std::path::PathBuf::from(".env"));
+    let network = kiki_core::config_registry::NetworkConfig::from_env(&env_file);
+
     let handles = CoreRuntime::start(
         CoreRuntimeConfig {
             vaicom_mode: true,
             session_dir: None,
             data_dir: None,
             dcs_bios_dir,
+            network,
         },
         shutdown_rx,
     )
