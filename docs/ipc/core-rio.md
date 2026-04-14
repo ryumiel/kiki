@@ -360,11 +360,44 @@ envelope. This covers two cases the envelope alone cannot: (1) envelope-
 loss races where the shutdown frame does not flush before the socket
 drops, and (2) older Core binaries that predate the shutdown envelope.
 
+## Env Propagation (Supervisor-Spawned Rio)
+
+When Rio is spawned as a child by the Core runtime supervisor, Core injects
+four environment variables into the Rio child from the same `NetworkConfig`
+snapshot that Core's own listeners bound with. This guarantees Rio dials the
+host/ports Core is actually bound to — even when the override lives only in
+the app-data `.env` file (which the parent shell does not see).
+
+Injected vars:
+
+- `CORE_BIND_ADDR` — Core's bind host. Passed through raw so Rio's own
+  Agent-WS and Audio-WS listeners bind to the same address.
+- `CORE_WS_URL` — control dial URL (`ws://<host>:<ws_port>`). The dial host
+  equals `network.bind_host` in every case except `0.0.0.0`, which rewrites
+  to `127.0.0.1` because a listen wildcard is not a valid dial target. A
+  loopback IP (including aliases like `127.0.0.2`) or a specific LAN IP
+  passes through as-is, because a socket bound to a specific interface only
+  accepts connections arriving on that interface — dialing loopback would
+  fail when Core is bound only to a LAN address.
+- `CORE_AUDIO_WS_URL` — audio dial URL, same normalization as `CORE_WS_URL`.
+  Derived from the same snapshot that the handshake advertises as
+  `audio_ws_port`, so the port values remain consistent by construction.
+  (Behavioral caveat: if Core's audio listener fails to bind, the handshake
+  omits `audio_ws_port` but `CORE_AUDIO_WS_URL` is still injected; the
+  operator sees the bind failure in Core's logs, not via env absence.)
+- `RIO_ENABLE_CAPABILITY_STREAM` — bridged from Core's
+  `core.enable-capability-stream`, emitted as `"true"` or `"false"`. Rio's
+  reader accepts the permissive truthy set.
+
+Standalone `npm run dev` (e.g. for Rio e2e tests) does **not** go through
+the supervisor and continues to require explicit env setup, as documented
+in `rio/tests/e2e/README.md`.
+
 ## Invariants & Edge Cases
 
-- **Ports**: The Rust Core listens on port `7200` (control, JSON-only) and `7202` (audio, binary-only).
+- **Ports**: The Rust Core listens on a control WS port (default `7200`, JSON-only; override via `core.ws-port` / `CORE_WS_PORT`) and an audio WS port (default `7202`, binary-only; override via `core.audio-ws-port` / `CORE_AUDIO_WS_PORT`). Both ports are resolved once at bootstrap into a single `NetworkConfig` snapshot.
 - **Trace Correlation**: All request-response pairs MUST share the same `traceId`.
 - **Reconnect Behavior**: Rio uses exponential backoff (3s base → 30s ceiling, 1.5× growth) for transient disconnects, and latches permanently on fatal shutdown reasons.
-- **Port Conflicts**: If port `7200` is occupied, the Core will log an error and exit; it does not automatically hunt for open ports to ensure predictability.
+- **Port Conflicts**: If the configured control WS port is occupied, the Core will log an error and exit; it does not automatically hunt for open ports to ensure predictability.
 
 For field-level validation, always defer to schemas in [contracts/](../../contracts/).

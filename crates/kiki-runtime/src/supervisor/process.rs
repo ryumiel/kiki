@@ -3,6 +3,7 @@ use std::process::{Child, Command, Stdio};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
+use kiki_core::config_registry::NetworkConfig;
 use kiki_core::dotenv;
 use serde::{Deserialize, Serialize};
 use std::time::Duration;
@@ -54,6 +55,7 @@ pub struct ProcessManager {
     rio_process: Arc<Mutex<Option<ManagedProcess>>>,
     rio_state: Arc<Mutex<ProcessState>>,
     workspace_path: PathBuf,
+    network: NetworkConfig,
     #[cfg(windows)]
     job_handle: HANDLE,
     #[cfg(unix)]
@@ -134,7 +136,7 @@ impl ProcessManager {
         self.reset_starting_state();
     }
 
-    pub fn new(workspace_path: PathBuf) -> Result<Self, RuntimeError> {
+    pub fn new(workspace_path: PathBuf, network: NetworkConfig) -> Result<Self, RuntimeError> {
         #[cfg(windows)]
         let job_handle = unsafe {
             let job = CreateJobObjectW(None, None).map_err(|e| {
@@ -162,6 +164,7 @@ impl ProcessManager {
             rio_process: Arc::new(Mutex::new(None)),
             rio_state: Arc::new(Mutex::new(ProcessState::Stopped)),
             workspace_path,
+            network,
             #[cfg(windows)]
             job_handle,
             #[cfg(unix)]
@@ -281,6 +284,24 @@ impl ProcessManager {
         }
 
         // xai.voice / xai.model are preferences in settings.json (rio reads them directly).
+
+        // Inject Core's resolved NetworkConfig snapshot so Rio dials the same
+        // host/ports Core bound to, even when the override lives only in the
+        // app-data `.env` (which the parent shell does not see). Dial-host
+        // rule: `0.0.0.0` rewrites to `127.0.0.1` (wildcard is not dialable);
+        // every other bind host (loopback or LAN) passes through so Rio
+        // connects to the interface Core is actually listening on.
+        //
+        // Handshake/env consistency: the handshake-advertised `audio_ws_port`
+        // and the injected `CORE_AUDIO_WS_URL` derive from the same snapshot
+        // value, so the *port numbers* always agree. Behaviorally they can
+        // still differ: if Core's audio listener fails to bind, the handshake
+        // omits `audio_ws_port`, but `CORE_AUDIO_WS_URL` is injected
+        // unconditionally — Rio will dial a URL whose port never bound and
+        // see a connect error. The bind failure surfaces in Core's logs;
+        // env absence is not the signal. Future edits must keep both sides
+        // reading from the same snapshot so the port values cannot drift.
+        inject_core_network_env(&mut cmd, &self.network);
 
         #[cfg(unix)]
         unsafe {
@@ -425,6 +446,41 @@ impl ProcessManager {
     }
 }
 
+/// Inject Core's resolved `NetworkConfig` into a Rio child-process command.
+///
+/// The dial-host rule below exists because `network.bind_host` is a bind
+/// address, not a dial target. `0.0.0.0` is a listen wildcard — it is never
+/// a valid destination for a TCP connect — so it must be translated to
+/// loopback. Every other value (`127.*` loopback or a specific LAN IP) is
+/// passed through as-is: a socket bound to `192.168.1.50:7200` will only
+/// accept connections arriving on that interface, so rewriting to
+/// `127.0.0.1` would make Rio fail to connect to a Core that is listening
+/// only on the LAN interface.
+fn inject_core_network_env(cmd: &mut Command, network: &NetworkConfig) {
+    cmd.env("CORE_BIND_ADDR", &network.bind_host);
+    let dial_host: &str = if network.bind_host == "0.0.0.0" {
+        "127.0.0.1"
+    } else {
+        network.bind_host.as_str()
+    };
+    cmd.env(
+        "CORE_WS_URL",
+        format!("ws://{dial_host}:{}", network.ws_port),
+    );
+    cmd.env(
+        "CORE_AUDIO_WS_URL",
+        format!("ws://{dial_host}:{}", network.audio_ws_port),
+    );
+    cmd.env(
+        "RIO_ENABLE_CAPABILITY_STREAM",
+        if network.capability_stream_enabled {
+            "true"
+        } else {
+            "false"
+        },
+    );
+}
+
 impl Drop for ProcessManager {
     fn drop(&mut self) {
         self.stop_all();
@@ -477,6 +533,126 @@ mod tests {
         }
     }
 
+    fn env_string(cmd: &Command, key: &str) -> Option<String> {
+        cmd.get_envs().find_map(|(k, v)| {
+            if k == std::ffi::OsStr::new(key) {
+                v.map(|val| val.to_string_lossy().into_owned())
+            } else {
+                None
+            }
+        })
+    }
+
+    #[test]
+    fn inject_core_network_env_loopback_bind() {
+        let network = NetworkConfig {
+            bind_host: "127.0.0.1".to_string(),
+            ws_port: 7200,
+            audio_ws_port: 7202,
+            capability_stream_enabled: false,
+        };
+        let mut cmd = Command::new("echo");
+        inject_core_network_env(&mut cmd, &network);
+        assert_eq!(
+            env_string(&cmd, "CORE_BIND_ADDR").as_deref(),
+            Some("127.0.0.1")
+        );
+        assert_eq!(
+            env_string(&cmd, "CORE_WS_URL").as_deref(),
+            Some("ws://127.0.0.1:7200")
+        );
+        assert_eq!(
+            env_string(&cmd, "CORE_AUDIO_WS_URL").as_deref(),
+            Some("ws://127.0.0.1:7202")
+        );
+        assert_eq!(
+            env_string(&cmd, "RIO_ENABLE_CAPABILITY_STREAM").as_deref(),
+            Some("false")
+        );
+    }
+
+    #[test]
+    fn inject_core_network_env_wildcard_bind_dials_loopback() {
+        // Load-bearing: proves we materialize a dial URL, not a bind address.
+        // `0.0.0.0` is valid to bind but invalid to dial; Rio is co-located
+        // with Core so loopback is always the correct dial target.
+        let network = NetworkConfig {
+            bind_host: "0.0.0.0".to_string(),
+            ws_port: 7300,
+            audio_ws_port: 7303,
+            capability_stream_enabled: true,
+        };
+        let mut cmd = Command::new("echo");
+        inject_core_network_env(&mut cmd, &network);
+        assert_eq!(
+            env_string(&cmd, "CORE_BIND_ADDR").as_deref(),
+            Some("0.0.0.0")
+        );
+        assert_eq!(
+            env_string(&cmd, "CORE_WS_URL").as_deref(),
+            Some("ws://127.0.0.1:7300")
+        );
+        assert_eq!(
+            env_string(&cmd, "CORE_AUDIO_WS_URL").as_deref(),
+            Some("ws://127.0.0.1:7303")
+        );
+        assert_eq!(
+            env_string(&cmd, "RIO_ENABLE_CAPABILITY_STREAM").as_deref(),
+            Some("true")
+        );
+    }
+
+    #[test]
+    fn inject_core_network_env_lan_bind_dials_lan_ip() {
+        // Locks in the LAN pass-through rule: a socket bound to a specific
+        // LAN interface only accepts connections arriving on that interface,
+        // so Rio must dial the LAN IP — rewriting to loopback would fail.
+        // CORE_BIND_ADDR and the dial URLs all use the same LAN address.
+        let network = NetworkConfig {
+            bind_host: "192.168.1.50".to_string(),
+            ws_port: 7300,
+            audio_ws_port: 7303,
+            capability_stream_enabled: false,
+        };
+        let mut cmd = Command::new("echo");
+        inject_core_network_env(&mut cmd, &network);
+        assert_eq!(
+            env_string(&cmd, "CORE_BIND_ADDR").as_deref(),
+            Some("192.168.1.50")
+        );
+        assert_eq!(
+            env_string(&cmd, "CORE_WS_URL").as_deref(),
+            Some("ws://192.168.1.50:7300")
+        );
+        assert_eq!(
+            env_string(&cmd, "CORE_AUDIO_WS_URL").as_deref(),
+            Some("ws://192.168.1.50:7303")
+        );
+    }
+
+    #[test]
+    fn inject_core_network_env_loopback_alias_bind_passes_through() {
+        // A loopback alias like 127.0.0.2 must NOT rewrite to 127.0.0.1 —
+        // operators who bind to a specific loopback IP expect Rio to dial
+        // the same IP.
+        let network = NetworkConfig {
+            bind_host: "127.0.0.2".to_string(),
+            ws_port: 7200,
+            audio_ws_port: 7202,
+            capability_stream_enabled: false,
+        };
+        let mut cmd = Command::new("echo");
+        inject_core_network_env(&mut cmd, &network);
+        assert_eq!(
+            env_string(&cmd, "CORE_WS_URL").as_deref(),
+            Some("ws://127.0.0.2:7200")
+        );
+        assert_eq!(
+            env_string(&cmd, "CORE_AUDIO_WS_URL").as_deref(),
+            Some("ws://127.0.0.2:7202")
+        );
+    }
+
     #[test]
     fn test_process_state_enum() {
         let stopped = ProcessState::Stopped;
@@ -501,7 +677,7 @@ mod tests {
 
     #[test]
     fn test_process_manager_status_initial() {
-        let manager = ProcessManager::new(PathBuf::from(".")).unwrap();
+        let manager = ProcessManager::new(PathBuf::from("."), NetworkConfig::default()).unwrap();
         let status = manager.get_status();
         assert_eq!(status.len(), 1);
         assert_eq!(status[0].name, "Rio");
@@ -510,7 +686,7 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn test_process_manager_creates_on_linux() {
-        let manager = ProcessManager::new(PathBuf::from("."));
+        let manager = ProcessManager::new(PathBuf::from("."), NetworkConfig::default());
         assert!(
             manager.is_ok(),
             "ProcessManager::new() should succeed on Linux"
@@ -526,7 +702,7 @@ mod tests {
     fn test_assign_to_job_linux_sets_process_group() {
         use std::process::Command;
 
-        let manager = ProcessManager::new(PathBuf::from(".")).unwrap();
+        let manager = ProcessManager::new(PathBuf::from("."), NetworkConfig::default()).unwrap();
 
         let child = unsafe {
             Command::new("sleep")
@@ -578,7 +754,7 @@ mod tests {
         };
         let pid = child.id();
 
-        let manager = ProcessManager::new(PathBuf::from(".")).unwrap();
+        let manager = ProcessManager::new(PathBuf::from("."), NetworkConfig::default()).unwrap();
         let _ = manager.assign_to_job(pid);
 
         {
@@ -609,7 +785,7 @@ mod tests {
 
     #[test]
     fn test_cleanup_failed_managed_start_recovers_poisoned_locks() {
-        let manager = ProcessManager::new(PathBuf::from(".")).unwrap();
+        let manager = ProcessManager::new(PathBuf::from("."), NetworkConfig::default()).unwrap();
 
         #[cfg(unix)]
         let pid = {
@@ -700,7 +876,7 @@ mod tests {
     fn test_start_rio_spawn_failure_resets_state_and_status() {
         let missing_workspace =
             std::env::temp_dir().join(format!("kiki-runtime-missing-rio-{}", uuid::Uuid::new_v4()));
-        let manager = ProcessManager::new(missing_workspace).unwrap();
+        let manager = ProcessManager::new(missing_workspace, NetworkConfig::default()).unwrap();
 
         let error = manager
             .start_rio()
@@ -714,7 +890,7 @@ mod tests {
 
     #[test]
     fn test_stop_rio_recovers_poisoned_cleanup_locks() {
-        let manager = ProcessManager::new(PathBuf::from(".")).unwrap();
+        let manager = ProcessManager::new(PathBuf::from("."), NetworkConfig::default()).unwrap();
 
         #[cfg(unix)]
         let pid = {
