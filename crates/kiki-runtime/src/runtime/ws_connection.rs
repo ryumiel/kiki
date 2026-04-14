@@ -491,7 +491,11 @@ mod tests {
         // `oversized_text_frame_preauth_sends_invalid_frame_shutdown` covers
         // the pre-handshake case; this ensures the same invariant holds once
         // the client has authenticated.
-        let reason = expect_shutdown_then_close(&mut client).await;
+        //
+        // Oversized frames leave unread bytes in the server's receive
+        // buffer, which on Windows triggers a TCP RST during teardown; see
+        // `expect_shutdown_then_close` docs for the full rationale.
+        let reason = expect_shutdown_then_close(&mut client, true).await;
         assert_eq!(reason, "invalid_frame");
 
         timeout(Duration::from_secs(2), server_task)
@@ -822,10 +826,20 @@ mod tests {
     /// task drops the sink before the Close frame is flushed, which was the
     /// single most likely silent-failure mode flagged during architectural
     /// review. Returns the parsed shutdown envelope's `reason` field.
+    ///
+    /// `allow_os_reset` must be true only for callers that send oversized
+    /// frames — those leave unread bytes in the server's receive buffer,
+    /// which on Windows causes the OS-level TCP teardown to send RST before
+    /// the client can read the Close frame.  For every other caller (auth
+    /// failure, version mismatch, pre-handshake message, invalid JSON,
+    /// invalid envelope schema, unauthenticated binary frame) the OS
+    /// gracefully closes the socket and the Close frame is expected to
+    /// arrive cleanly.
     async fn expect_shutdown_then_close(
         client: &mut tokio_tungstenite::WebSocketStream<
             tokio_tungstenite::MaybeTlsStream<TcpStream>,
         >,
+        allow_os_reset: bool,
     ) -> String {
         let mut shutdown_reason: Option<String> = None;
         for _ in 0..8 {
@@ -878,7 +892,34 @@ mod tests {
             Some(Ok(other)) => {
                 panic!("expected Close after shutdown envelope, got {other:?}")
             }
-            Some(Err(e)) => panic!("read error waiting for close: {e}"),
+            Some(Err(e)) => {
+                // When `allow_os_reset` is set (oversized-frame tests only),
+                // accept an OS-level TCP reset as equivalent to a clean
+                // close.  Rationale: the oversized frame leaves unread
+                // bytes in the server's receive buffer, and on Windows that
+                // causes the kernel to send RST instead of FIN when the
+                // socket is closed — tungstenite surfaces this as
+                // `Io(ConnectionReset)` (WSAECONNRESET, os error 10054).
+                // By the time this arm runs, the shutdown envelope has
+                // already been received, proving the server did flush the
+                // envelope through `write.close().await`; the Close frame
+                // just lost the race with the RST.  Every other caller
+                // keeps the strict assertion so real regressions (missing
+                // Close frame on non-oversized paths) still fail.
+                //
+                // We deliberately do NOT accept Protocol(ResetWithout-
+                // ClosingHandshake) here: that is how tungstenite surfaces
+                // "stream ended before a Close frame arrived", which is
+                // the exact write_task regression this assertion guards.
+                let is_os_reset = matches!(
+                    &e,
+                    tokio_tungstenite::tungstenite::Error::Io(io_err)
+                        if io_err.kind() == std::io::ErrorKind::ConnectionReset
+                );
+                if !(allow_os_reset && is_os_reset) {
+                    panic!("read error waiting for close: {e}");
+                }
+            }
             None => panic!(
                 "stream ended without an explicit Close frame — write_task \
                  dropped the sink without calling write.close().await. This \
@@ -932,7 +973,7 @@ mod tests {
             .await
             .expect("failed to send bad handshake");
 
-        let reason = expect_shutdown_then_close(&mut client).await;
+        let reason = expect_shutdown_then_close(&mut client, false).await;
         assert_eq!(reason, "auth_failed");
 
         timeout(Duration::from_secs(2), server_task)
@@ -983,7 +1024,7 @@ mod tests {
             .await
             .expect("failed to send stale handshake");
 
-        let reason = expect_shutdown_then_close(&mut client).await;
+        let reason = expect_shutdown_then_close(&mut client, false).await;
         assert_eq!(reason, "version_mismatch");
 
         timeout(Duration::from_secs(2), server_task)
@@ -1033,7 +1074,7 @@ mod tests {
             .await
             .expect("failed to send premature health envelope");
 
-        let reason = expect_shutdown_then_close(&mut client).await;
+        let reason = expect_shutdown_then_close(&mut client, false).await;
         assert_eq!(reason, "pre_handshake_message");
 
         timeout(Duration::from_secs(2), server_task)
@@ -1050,7 +1091,10 @@ mod tests {
     /// the disconnect-envelope invariant for issue #99: every break in the
     /// read loop that rejects a malformed frame must also enqueue a shutdown
     /// envelope so Rio can classify it as fatal.
-    async fn assert_invalid_frame_disconnect(bad_frame: Message) {
+    ///
+    /// `allow_os_reset` is forwarded to `expect_shutdown_then_close`; pass
+    /// true only for oversized-frame callers (see that helper's docs).
+    async fn assert_invalid_frame_disconnect(bad_frame: Message, allow_os_reset: bool) {
         let (runtime, world_model) = test_runtime_and_world_model();
         let (shutdown_tx, shutdown_rx) = broadcast::channel(8);
         let (_overlay_tx, overlay_rx) = broadcast::channel(8);
@@ -1085,7 +1129,7 @@ mod tests {
             .await
             .expect("failed to send bad pre-auth frame");
 
-        let reason = expect_shutdown_then_close(&mut client).await;
+        let reason = expect_shutdown_then_close(&mut client, allow_os_reset).await;
         assert_eq!(reason, "invalid_frame");
 
         timeout(Duration::from_secs(2), server_task)
@@ -1099,7 +1143,8 @@ mod tests {
     #[tokio::test]
     async fn oversized_text_frame_preauth_sends_invalid_frame_shutdown() {
         let oversized = "a".repeat(MAX_INBOUND_TEXT_BYTES.saturating_add(1));
-        assert_invalid_frame_disconnect(Message::Text(oversized)).await;
+        // Oversized path: allow OS-level TCP reset on Windows teardown.
+        assert_invalid_frame_disconnect(Message::Text(oversized), true).await;
     }
 
     #[tokio::test]
@@ -1108,7 +1153,7 @@ mod tests {
         // KNOWN_ENVELOPE_TYPES table — routes through
         // `InboundTextClassification::UnknownType`.
         let garbage = r#"{"type":"definitely_not_a_real_envelope","data":1}"#.to_string();
-        assert_invalid_frame_disconnect(Message::Text(garbage)).await;
+        assert_invalid_frame_disconnect(Message::Text(garbage), false).await;
     }
 
     #[tokio::test]
@@ -1116,7 +1161,7 @@ mod tests {
         // Unterminated object — fails `serde_json::from_str` in
         // `classify_inbound_text`, routes through `InvalidJson`.
         let bad_json = r#"{"type":"handshake""#.to_string();
-        assert_invalid_frame_disconnect(Message::Text(bad_json)).await;
+        assert_invalid_frame_disconnect(Message::Text(bad_json), false).await;
     }
 
     #[tokio::test]
@@ -1126,7 +1171,7 @@ mod tests {
         // proven distinct from InvalidJson by
         // `invalid_json_and_invalid_envelope_take_distinct_runtime_branches`.
         let bad_schema = r#"{"type":"handshake","version":123}"#.to_string();
-        assert_invalid_frame_disconnect(Message::Text(bad_schema)).await;
+        assert_invalid_frame_disconnect(Message::Text(bad_schema), false).await;
     }
 
     #[tokio::test]
@@ -1134,6 +1179,6 @@ mod tests {
         // Binary frames are legitimate on the dedicated audio port only;
         // on the control port pre-auth they are always rejected.
         let binary = vec![0x01, 0x02, 0x03, 0x04];
-        assert_invalid_frame_disconnect(Message::Binary(binary)).await;
+        assert_invalid_frame_disconnect(Message::Binary(binary), false).await;
     }
 }
