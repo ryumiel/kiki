@@ -17,8 +17,10 @@ mod wiring;
 use audio::{AudioCapture, AudioMixer, MixerHandle, SfxBank};
 use bridge::stream::BridgeClient;
 use error::DesktopBootstrapError;
+use kiki_runtime::config_registry::NetworkConfig;
 use kiki_runtime::ptt::AircraftPttStore;
 use kiki_runtime::runtime::CoreRuntime;
+use kiki_runtime::AppPaths;
 use kiki_runtime::IntentCatalog;
 use kiki_runtime::SpeechHandle;
 use kiki_runtime::WorldModel;
@@ -146,8 +148,8 @@ fn setup_tray(app: &AppHandle) -> tauri::Result<()> {
     Ok(())
 }
 
-fn ensure_tcp_port_available(port: u16) -> Result<(), DesktopBootstrapError> {
-    match TcpListener::bind(("127.0.0.1", port)) {
+fn ensure_tcp_port_available(host: &str, port: u16) -> Result<(), DesktopBootstrapError> {
+    match TcpListener::bind((host, port)) {
         Ok(listener) => {
             drop(listener);
             Ok(())
@@ -187,8 +189,37 @@ fn main() {
     let app = tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
         .setup(|app| {
-            ensure_tcp_port_available(7200).map_err(std::io::Error::from)?;
-            ensure_tcp_port_available(7201).map_err(std::io::Error::from)?;
+            // Resolve the same NetworkConfig snapshot the runtime will bind
+            // with, so preflight probes the exact `{bind_host}:{port}` pair
+            // Core is about to listen on. Without this, an operator who set
+            // `CORE_BIND_ADDR=0.0.0.0` or `CORE_HTTP_PORT=9101` in the
+            // app-data `.env` would get preflight against the wrong address,
+            // and an in-use custom port would slip through the check.
+            //
+            // If `AppPaths::resolve()` fails (rare — platform dirs missing),
+            // fall back to the registered defaults so preflight still runs;
+            // log the failure so the discrepancy from a configured bind
+            // address is visible in the logs. `RuntimeWiring::new` will also
+            // fail loudly on the same condition downstream.
+            //
+            // `NetworkConfig::from_env` itself never fails. Duplicate
+            // resolution with `RuntimeWiring::new` is acceptable because
+            // `from_env` is deterministic and idempotent over the same
+            // `.env` — consolidation is tracked as a follow-up.
+            let preflight_network = match AppPaths::resolve() {
+                Ok(paths) => NetworkConfig::from_env(&paths.env_file()),
+                Err(source) => {
+                    log::warn!(
+                        "[Preflight] AppPaths::resolve failed ({source}); \
+                         falling back to registered NetworkConfig defaults"
+                    );
+                    NetworkConfig::default()
+                }
+            };
+            ensure_tcp_port_available(&preflight_network.bind_host, preflight_network.ws_port)
+                .map_err(std::io::Error::from)?;
+            ensure_tcp_port_available(&preflight_network.bind_host, preflight_network.http_port)
+                .map_err(std::io::Error::from)?;
 
             let rt = tokio::runtime::Handle::current();
             let wiring = kiki_runtime::wiring::RuntimeWiring::new(rt)

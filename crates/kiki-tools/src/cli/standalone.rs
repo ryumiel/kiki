@@ -1,6 +1,6 @@
 use clap::Subcommand;
 use kiki_core::config_registry::{
-    all_keys, dot_key_to_env_var, find_key, mask_secret, validate_value, ConfigFile,
+    all_keys, dot_key_to_env_var, find_key, mask_secret, validate_value, ConfigFile, NetworkConfig,
 };
 use kiki_core::dotenv;
 use kiki_core::paths::AppPaths;
@@ -35,17 +35,35 @@ pub enum ConfigAction {
 }
 
 pub fn run_doctor() {
+    // Resolve the same `NetworkConfig` snapshot Core uses, so `doctor`
+    // probes the exact bind host + ports an operator has configured
+    // (including overrides in the app-data `.env`). Without this, an
+    // operator who set `CORE_BIND_ADDR=0.0.0.0` plus a custom
+    // `CORE_HTTP_PORT` would see `doctor` testing the wrong address and
+    // the wrong port — the shape #138 closes for Rio.
+    let network = resolve_core_network_for_cli("kiki doctor");
+
     println!("kiki doctor");
     println!("Port checks:");
-    println!("  tcp 7200: {}", check_tcp_port(7200));
-    println!("  tcp 7201: {}", check_tcp_port(7201));
+    println!(
+        "  tcp {}:{}: {}",
+        network.bind_host,
+        network.ws_port,
+        check_tcp_port(&network.bind_host, network.ws_port)
+    );
+    println!(
+        "  tcp {}:{}: {}",
+        network.bind_host,
+        network.http_port,
+        check_tcp_port(&network.bind_host, network.http_port)
+    );
     println!("  udp 33491: {}", check_udp_port(33491));
     println!("  udp 33492: {}", check_udp_port(33492));
 
     println!("VAICOM patch status: {}", check_vaicom_patch_status());
     println!("DCS-BIOS probe: {}", probe_dcs_bios());
 
-    let client = CoreClient::new("127.0.0.1", 7201);
+    let client = CoreClient::new(&network.bind_host, network.http_port);
     if client.is_core_running() {
         println!("Core health: ● running");
     } else {
@@ -314,8 +332,29 @@ pub fn run_replay(file: PathBuf) -> Result<(), CliError> {
     Ok(())
 }
 
-fn check_tcp_port(port: u16) -> String {
-    match TcpListener::bind(("127.0.0.1", port)) {
+/// Resolve the Core `NetworkConfig` snapshot for a CLI command, surfacing
+/// an `AppPaths::resolve` failure on stderr so an operator who has
+/// configured `CORE_BIND_ADDR` / `CORE_HTTP_PORT` / `CORE_WS_PORT` is not
+/// silently served a default-value probe. `NetworkConfig::from_env` itself
+/// never fails, so the fallback is limited to the `AppPaths::resolve` error
+/// case (rare — platform dirs unavailable / permissions).
+pub(super) fn resolve_core_network_for_cli(command_tag: &str) -> NetworkConfig {
+    match AppPaths::resolve() {
+        Ok(paths) => NetworkConfig::from_env(&paths.env_file()),
+        Err(source) => {
+            eprintln!(
+                "⚠ [{command_tag}] AppPaths::resolve failed ({source}); \
+                 falling back to registered NetworkConfig defaults. \
+                 Any CORE_BIND_ADDR / CORE_*_PORT overrides in the app-data \
+                 .env will not be honored until this is resolved."
+            );
+            NetworkConfig::default()
+        }
+    }
+}
+
+fn check_tcp_port(host: &str, port: u16) -> String {
+    match TcpListener::bind((host, port)) {
         Ok(listener) => {
             drop(listener);
             "available".to_string()

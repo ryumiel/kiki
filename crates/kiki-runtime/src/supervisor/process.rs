@@ -456,6 +456,18 @@ impl ProcessManager {
 /// accept connections arriving on that interface, so rewriting to
 /// `127.0.0.1` would make Rio fail to connect to a Core that is listening
 /// only on the LAN interface.
+///
+/// The same dial-host rule governs `CORE_HTTP_URL` (added for issue #138)
+/// because `axum::serve` binds via `TcpListener::bind("{host}:{port}")` with
+/// no scheme-dependent routing — the HTTP and WS listeners share the same
+/// bind/dial semantics.
+///
+/// IPv4-literal invariant: the string comparison `bind_host == "0.0.0.0"` is
+/// only safe because `parse_bind_host` rejects IPv6 literals and hostnames
+/// upstream (see `NetworkConfig::from_env`). A future widening of
+/// `core.bind-addr` to accept IPv6 or hostnames must revisit this rewrite to
+/// preserve the invariant — otherwise `::` (the IPv6 wildcard) would fall
+/// through unrewritten and Rio would dial an unbound address.
 fn inject_core_network_env(cmd: &mut Command, network: &NetworkConfig) {
     cmd.env("CORE_BIND_ADDR", &network.bind_host);
     let dial_host: &str = if network.bind_host == "0.0.0.0" {
@@ -470,6 +482,10 @@ fn inject_core_network_env(cmd: &mut Command, network: &NetworkConfig) {
     cmd.env(
         "CORE_AUDIO_WS_URL",
         format!("ws://{dial_host}:{}", network.audio_ws_port),
+    );
+    cmd.env(
+        "CORE_HTTP_URL",
+        format!("http://{dial_host}:{}", network.http_port),
     );
     cmd.env(
         "RIO_ENABLE_CAPABILITY_STREAM",
@@ -548,6 +564,7 @@ mod tests {
         let network = NetworkConfig {
             bind_host: "127.0.0.1".to_string(),
             ws_port: 7200,
+            http_port: 7201,
             audio_ws_port: 7202,
             capability_stream_enabled: false,
         };
@@ -566,6 +583,10 @@ mod tests {
             Some("ws://127.0.0.1:7202")
         );
         assert_eq!(
+            env_string(&cmd, "CORE_HTTP_URL").as_deref(),
+            Some("http://127.0.0.1:7201")
+        );
+        assert_eq!(
             env_string(&cmd, "RIO_ENABLE_CAPABILITY_STREAM").as_deref(),
             Some("false")
         );
@@ -576,9 +597,14 @@ mod tests {
         // Load-bearing: proves we materialize a dial URL, not a bind address.
         // `0.0.0.0` is valid to bind but invalid to dial; Rio is co-located
         // with Core so loopback is always the correct dial target.
+        //
+        // Ports are chosen distinct (7300/7301/7303) so a cross-field
+        // copy-paste bug that emitted `ws_port` for the HTTP URL (or vice
+        // versa) would surface as a port mismatch in these assertions.
         let network = NetworkConfig {
             bind_host: "0.0.0.0".to_string(),
             ws_port: 7300,
+            http_port: 7301,
             audio_ws_port: 7303,
             capability_stream_enabled: true,
         };
@@ -597,6 +623,10 @@ mod tests {
             Some("ws://127.0.0.1:7303")
         );
         assert_eq!(
+            env_string(&cmd, "CORE_HTTP_URL").as_deref(),
+            Some("http://127.0.0.1:7301")
+        );
+        assert_eq!(
             env_string(&cmd, "RIO_ENABLE_CAPABILITY_STREAM").as_deref(),
             Some("true")
         );
@@ -611,6 +641,7 @@ mod tests {
         let network = NetworkConfig {
             bind_host: "192.168.1.50".to_string(),
             ws_port: 7300,
+            http_port: 7301,
             audio_ws_port: 7303,
             capability_stream_enabled: false,
         };
@@ -628,6 +659,10 @@ mod tests {
             env_string(&cmd, "CORE_AUDIO_WS_URL").as_deref(),
             Some("ws://192.168.1.50:7303")
         );
+        assert_eq!(
+            env_string(&cmd, "CORE_HTTP_URL").as_deref(),
+            Some("http://192.168.1.50:7301")
+        );
     }
 
     #[test]
@@ -638,6 +673,7 @@ mod tests {
         let network = NetworkConfig {
             bind_host: "127.0.0.2".to_string(),
             ws_port: 7200,
+            http_port: 7201,
             audio_ws_port: 7202,
             capability_stream_enabled: false,
         };
@@ -651,6 +687,33 @@ mod tests {
             env_string(&cmd, "CORE_AUDIO_WS_URL").as_deref(),
             Some("ws://127.0.0.2:7202")
         );
+        assert_eq!(
+            env_string(&cmd, "CORE_HTTP_URL").as_deref(),
+            Some("http://127.0.0.2:7201")
+        );
+    }
+
+    #[test]
+    fn inject_core_network_env_http_custom_port() {
+        // Guards against a copy-paste bug that would emit `ws://...:http_port`
+        // instead of `http://...:http_port` — matching the port alone (as
+        // the LAN / loopback-alias tests do) would not catch a scheme swap.
+        let network = NetworkConfig {
+            bind_host: "127.0.0.1".to_string(),
+            ws_port: 7200,
+            http_port: 9101,
+            audio_ws_port: 7202,
+            capability_stream_enabled: false,
+        };
+        let mut cmd = Command::new("echo");
+        inject_core_network_env(&mut cmd, &network);
+        let http_url = env_string(&cmd, "CORE_HTTP_URL")
+            .expect("CORE_HTTP_URL must be injected for the custom-port scenario");
+        assert!(
+            http_url.starts_with("http://"),
+            "CORE_HTTP_URL must use the http:// scheme; got {http_url:?}",
+        );
+        assert_eq!(http_url, "http://127.0.0.1:9101");
     }
 
     #[test]

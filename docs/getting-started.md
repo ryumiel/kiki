@@ -236,6 +236,7 @@ registry. They can be overridden via process env, `.env` file, or
 |----------|---------|---------|
 | `CORE_BIND_ADDR` | Bind address for HTTP and WS listeners. **IPv4 literal only** — hostnames (including `localhost`) and IPv6 literals are rejected by the reader and fall back to the default with a warning. | `127.0.0.1` |
 | `CORE_WS_PORT` | Core control WS listener port. | `7200` |
+| `CORE_HTTP_PORT` | Core HTTP/SSE listener port. | `7201` |
 | `CORE_AUDIO_WS_PORT` | Core dedicated audio WS listener port. | `7202` |
 | `CORE_ENABLE_CAPABILITY_STREAM` | Enable runtime emission of capability snapshots. The `.env`/env reader accepts the permissive truthy set `1`/`true`/`yes`/`on` (case-insensitive); the strict CLI validator (`kiki config set`) only accepts `true`/`false`. | `false` |
 
@@ -295,7 +296,7 @@ The headless binary provides:
 - Full audio capture and PTT handling
 - Local Vosk speech recognition
 - VR overlay (Windows, when OpenXR runtime is available)
-- HTTP API on port 7201 and WebSocket server on port 7200
+- HTTP API on port 7201 (override via `CORE_HTTP_PORT` in `.env`) and WebSocket server on port 7200
 - Graceful shutdown via Ctrl+C
 
 **Feature flags** (`kiki-runtime`):

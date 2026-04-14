@@ -88,8 +88,8 @@ const VALID_ANCHORS: &[&str] = &[
     "bottom-right",
 ];
 
-/// Complete inventory of all configuration keys (41 total).
-/// - 9 environment variable keys (1 secret, 7 advanced, 1 speech path)
+/// Complete inventory of all configuration keys (42 total).
+/// - 10 environment variable keys (1 secret, 8 advanced, 1 speech path)
 /// - 32 settings file keys (includes xAI model/voice preferences)
 pub const CONFIG_KEYS: &[ConfigKey] = &[
     // ===== ENVIRONMENT SECRETS (1) =====
@@ -121,7 +121,7 @@ pub const CONFIG_KEYS: &[ConfigKey] = &[
         default_value: None,
         env_var: None,
     },
-    // ===== ENVIRONMENT ADVANCED (4) =====
+    // ===== ENVIRONMENT ADVANCED (5) =====
     ConfigKey {
         key: "rio.ws-port",
         file: ConfigFile::Env,
@@ -177,6 +177,15 @@ pub const CONFIG_KEYS: &[ConfigKey] = &[
         description: "Core control WS port (CORE_WS_PORT, default 7200)",
         default_value: Some("7200"),
         env_var: Some("CORE_WS_PORT"),
+    },
+    ConfigKey {
+        key: "core.http-port",
+        file: ConfigFile::Env,
+        spec: FieldSpec::Int { min: 1, max: 65535 },
+        secret: false,
+        description: "Core HTTP/SSE server port (CORE_HTTP_PORT, default 7201)",
+        default_value: Some("7201"),
+        env_var: Some("CORE_HTTP_PORT"),
     },
     ConfigKey {
         key: "core.enable-capability-stream",
@@ -638,7 +647,8 @@ pub fn resolve_vosk_model_path(env_file: &Path) -> String {
 /// Snapshotted once at runtime startup from the registry (process env → `.env`
 /// file → descriptor default) so every listener, handshake, and admin check in
 /// a given process observes the same bind address and ports. This is the
-/// single source of truth threaded through `CoreRuntimeConfig`, `run_http_server`,
+/// single source of truth threaded through `CoreRuntimeConfig`, `run_http_server`
+/// (which takes both `bind_host` and `http_port` from this snapshot),
 /// `run_ws_server`, `run_audio_ws_server`, and the per-connection handshake —
 /// no downstream call re-reads the env.
 #[derive(Debug, Clone)]
@@ -650,6 +660,8 @@ pub struct NetworkConfig {
     pub bind_host: String,
     /// Core control WS listen port (`CORE_WS_PORT`).
     pub ws_port: u16,
+    /// Core HTTP/SSE listen port (`CORE_HTTP_PORT`).
+    pub http_port: u16,
     /// Core audio WS listen port (`CORE_AUDIO_WS_PORT`).
     pub audio_ws_port: u16,
     /// Whether runtime emission of capability snapshots is enabled
@@ -665,7 +677,8 @@ impl Default for NetworkConfig {
     /// useful for tests that want the registered defaults without touching
     /// the process env or a `.env` file. Values here MUST match the
     /// `default_value` fields of `core.bind-addr` / `core.ws-port` /
-    /// `core.audio-ws-port` / `core.enable-capability-stream`; the
+    /// `core.http-port` / `core.audio-ws-port` /
+    /// `core.enable-capability-stream`; the
     /// `test_network_config_default_matches_registry` unit test enforces
     /// that invariant at test time, and a destructure pattern in the
     /// same test fails the build if `NetworkConfig` grows a new field
@@ -674,6 +687,7 @@ impl Default for NetworkConfig {
         Self {
             bind_host: "127.0.0.1".to_string(),
             ws_port: 7200,
+            http_port: 7201,
             audio_ws_port: 7202,
             capability_stream_enabled: false,
         }
@@ -692,12 +706,14 @@ impl NetworkConfig {
         let Self {
             bind_host: def_bind,
             ws_port: def_ws,
+            http_port: def_http,
             audio_ws_port: def_audio,
             capability_stream_enabled: def_cap,
         } = Self::default();
         Self {
             bind_host: parse_bind_host(env_file, def_bind),
             ws_port: parse_port(env_file, "core.ws-port", def_ws),
+            http_port: parse_port(env_file, "core.http-port", def_http),
             audio_ws_port: parse_port(env_file, "core.audio-ws-port", def_audio),
             capability_stream_enabled: resolve_env_value(env_file, "core.enable-capability-stream")
                 .map(|v| parse_permissive_bool(&v))
@@ -867,7 +883,7 @@ mod tests {
 
     #[test]
     fn test_config_keys_count() {
-        assert_eq!(CONFIG_KEYS.len(), 41, "Should have exactly 41 keys");
+        assert_eq!(CONFIG_KEYS.len(), 42, "Should have exactly 42 keys");
     }
 
     #[test]
@@ -887,7 +903,7 @@ mod tests {
     #[test]
     fn test_all_keys_returns_all() {
         let keys = all_keys();
-        assert_eq!(keys.len(), 41);
+        assert_eq!(keys.len(), 42);
         assert!(keys.iter().any(|k| k.key == "xai.api-key"));
         assert!(keys.iter().any(|k| k.key == "audio.input-volume"));
         assert!(keys.iter().any(|k| k.key == "audio.rio-volume"));
@@ -1263,8 +1279,8 @@ mod tests {
             .count();
 
         assert_eq!(
-            some_count, 26,
-            "Should have exactly 26 keys with Some default_value"
+            some_count, 27,
+            "Should have exactly 27 keys with Some default_value"
         );
         assert_eq!(
             none_count, 15,
@@ -1479,6 +1495,7 @@ mod tests {
     fn test_network_config_defaults() {
         let _g_bind = EnvVarGuard::unset("CORE_BIND_ADDR");
         let _g_ws = EnvVarGuard::unset("CORE_WS_PORT");
+        let _g_http = EnvVarGuard::unset("CORE_HTTP_PORT");
         let _g_audio = EnvVarGuard::unset("CORE_AUDIO_WS_PORT");
         let _g_cap = EnvVarGuard::unset("CORE_ENABLE_CAPABILITY_STREAM");
         let missing = unique_missing_env_path("netcfg-defaults");
@@ -1486,6 +1503,7 @@ mod tests {
         let cfg = NetworkConfig::from_env(&missing);
         assert_eq!(cfg.bind_host, "127.0.0.1");
         assert_eq!(cfg.ws_port, 7200);
+        assert_eq!(cfg.http_port, 7201);
         assert_eq!(cfg.audio_ws_port, 7202);
         assert!(!cfg.capability_stream_enabled);
     }
@@ -1503,6 +1521,7 @@ mod tests {
         let NetworkConfig {
             bind_host: _,
             ws_port: _,
+            http_port: _,
             audio_ws_port: _,
             capability_stream_enabled: _,
         } = default.clone();
@@ -1517,6 +1536,10 @@ mod tests {
         assert_eq!(
             default.ws_port.to_string(),
             registered_default("core.ws-port")
+        );
+        assert_eq!(
+            default.http_port.to_string(),
+            registered_default("core.http-port")
         );
         assert_eq!(
             default.audio_ws_port.to_string(),
@@ -1590,6 +1613,26 @@ mod tests {
 
     #[test]
     #[serial_test::serial]
+    fn test_network_config_from_env_http_port_process_env_overrides_dotenv() {
+        // Mirrors `test_network_config_process_env_overrides_dotenv` for the
+        // HTTP port: process env must win over `.env`. Pin one value in `.env`
+        // and a different one in the process env, then assert the process env
+        // value is what ends up in the snapshot.
+        let env_path = unique_missing_env_path("netcfg-precedence-http");
+        std::fs::write(&env_path, "CORE_HTTP_PORT=9101\n").expect("write temp .env");
+
+        let _guard = EnvVarGuard::set("CORE_HTTP_PORT", "9102");
+        let cfg = NetworkConfig::from_env(&env_path);
+        assert_eq!(
+            cfg.http_port, 9102,
+            "process env CORE_HTTP_PORT must override the value in .env",
+        );
+
+        let _ = std::fs::remove_file(&env_path);
+    }
+
+    #[test]
+    #[serial_test::serial]
     fn test_network_config_process_env_overrides_dotenv() {
         // Process env must win over .env — mirrors the precedence that the
         // registry-backed resolvers document. Pin a port in .env, then set a
@@ -1641,15 +1684,18 @@ mod tests {
         for (env_var, bad, expected_default, field) in [
             ("CORE_WS_PORT", "0", 7200u16, "ws"),
             ("CORE_WS_PORT", "65536", 7200u16, "ws"),
+            ("CORE_HTTP_PORT", "0", 7201u16, "http"),
+            ("CORE_HTTP_PORT", "65536", 7201u16, "http"),
             ("CORE_AUDIO_WS_PORT", "0", 7202u16, "audio"),
             ("CORE_AUDIO_WS_PORT", "65536", 7202u16, "audio"),
         ] {
             let _guard = EnvVarGuard::set(env_var, bad);
             let cfg = NetworkConfig::from_env(&missing);
-            let got = if field == "ws" {
-                cfg.ws_port
-            } else {
-                cfg.audio_ws_port
+            let got = match field {
+                "ws" => cfg.ws_port,
+                "http" => cfg.http_port,
+                "audio" => cfg.audio_ws_port,
+                _ => unreachable!("unknown field {field}"),
             };
             assert_eq!(
                 got, expected_default,

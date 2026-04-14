@@ -36,8 +36,11 @@ struct Args {
     /// Core HTTP server host
     #[arg(long, global = true, default_value = "127.0.0.1")]
     host: String,
-    /// Core HTTP server port
-    #[arg(long, global = true, default_value_t = 7201)]
+    /// Core HTTP server port. When `CORE_HTTP_PORT` is set in the process
+    /// env (e.g. propagated from the app-data `.env`), clap reads it at
+    /// parse time and that value takes precedence over `default_value_t`.
+    /// Explicit `--port` on the command line still wins.
+    #[arg(long, global = true, default_value_t = 7201, env = "CORE_HTTP_PORT")]
     port: u16,
 
     #[command(subcommand)]
@@ -195,12 +198,80 @@ mod tests {
     use super::*;
     use clap::Parser;
 
+    /// RAII guard that saves/sets/clears a process env var and restores the
+    /// prior state on drop. Mirrors the kiki-core `EnvVarGuard`; duplicated
+    /// here because the core guard is private to its test module.
+    struct EnvVarGuard {
+        key: &'static str,
+        previous: Option<std::ffi::OsString>,
+    }
+
+    impl EnvVarGuard {
+        fn set(key: &'static str, value: &str) -> Self {
+            let previous = std::env::var_os(key);
+            // SAFETY: The only tests that use this guard are
+            // `#[serial_test::serial]`, so no other test in this crate
+            // can mutate the env concurrently.
+            unsafe { std::env::set_var(key, value) };
+            Self { key, previous }
+        }
+
+        fn unset(key: &'static str) -> Self {
+            let previous = std::env::var_os(key);
+            // SAFETY: same invariant as `EnvVarGuard::set`.
+            unsafe { std::env::remove_var(key) };
+            Self { key, previous }
+        }
+    }
+
+    impl Drop for EnvVarGuard {
+        fn drop(&mut self) {
+            // SAFETY: same invariant as `EnvVarGuard::set`.
+            match &self.previous {
+                Some(value) => unsafe { std::env::set_var(self.key, value) },
+                None => unsafe { std::env::remove_var(self.key) },
+            }
+        }
+    }
+
     #[test]
+    #[serial_test::serial]
     fn parse_no_subcommand_defaults() {
+        // Unset CORE_HTTP_PORT so the `env = "CORE_HTTP_PORT"` attribute on
+        // `--port` does not see a leaked value (from an external shell or
+        // another test) and override the 7201 default that we pin here.
+        let _guard = EnvVarGuard::unset("CORE_HTTP_PORT");
         let args = Args::try_parse_from(["app"]).unwrap();
         assert!(args.command.is_none());
         assert_eq!(args.host, "127.0.0.1");
         assert_eq!(args.port, 7201);
+    }
+
+    #[test]
+    #[serial_test::serial]
+    fn parse_port_defaults_to_core_http_port_env() {
+        // Pins the `env = "CORE_HTTP_PORT"` attribute on the `--port` arg:
+        // when the process env has `CORE_HTTP_PORT` set and `--port` is not
+        // passed on the command line, clap must read the env var instead of
+        // falling back to `default_value_t = 7201`. Without this coverage,
+        // a future refactor could silently drop the attribute and `kiki-cli`
+        // would revert to dialing `7201` regardless of the operator's
+        // override — exactly the drift issue #138 closes.
+        let _guard = EnvVarGuard::set("CORE_HTTP_PORT", "9101");
+        let args = Args::try_parse_from(["app", "status"]).unwrap();
+        assert_eq!(args.port, 9101);
+    }
+
+    #[test]
+    #[serial_test::serial]
+    fn parse_explicit_port_flag_overrides_env() {
+        // Command-line `--port` must still win over the env var — clap's
+        // documented precedence is CLI > env > default. Guards against a
+        // future change to the attribute set that accidentally inverts
+        // the precedence.
+        let _guard = EnvVarGuard::set("CORE_HTTP_PORT", "9101");
+        let args = Args::try_parse_from(["app", "--port", "9200", "status"]).unwrap();
+        assert_eq!(args.port, 9200);
     }
 
     #[test]

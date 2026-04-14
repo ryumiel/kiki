@@ -12,6 +12,7 @@ use std::net::UdpSocket;
 use std::time::{Duration, Instant};
 
 use super::http_client::CoreClient;
+use super::standalone::resolve_core_network_for_cli;
 use kiki_tools::error::CliError;
 
 #[derive(Subcommand, Debug)]
@@ -197,10 +198,17 @@ fn run_vaicom_list_intents() -> Result<(), CliError> {
 }
 
 async fn run_vaicom_status(timeout_ms: u64) -> Result<(), CliError> {
-    // Check if Core is running on default port
-    let core_client = CoreClient::new("127.0.0.1", 7201);
+    // Resolve the same NetworkConfig snapshot the runtime uses so this
+    // standalone-mode guard tests the exact `{bind_host}:{http_port}` a
+    // running Core would be serving on.
+    let network = resolve_core_network_for_cli("vaicom");
+    // Check if Core is running on the resolved bind address + HTTP port
+    let core_client = CoreClient::new(&network.bind_host, network.http_port);
     if core_client.is_core_running() {
-        eprintln!("⚠ Core is running on 127.0.0.1:7201");
+        eprintln!(
+            "⚠ Core is running on {}:{}",
+            network.bind_host, network.http_port
+        );
         eprintln!();
         eprintln!(
             "The standalone `vaicom status` command cannot bind port 33492 while Core is running."
@@ -264,10 +272,14 @@ async fn run_vaicom_recipients(
     raw: bool,
     timeout_ms: u64,
 ) -> Result<(), CliError> {
-    // Check if Core is running on default port
-    let core_client = CoreClient::new("127.0.0.1", 7201);
+    let network = resolve_core_network_for_cli("vaicom");
+    // Check if Core is running on the resolved bind address + HTTP port
+    let core_client = CoreClient::new(&network.bind_host, network.http_port);
     if core_client.is_core_running() {
-        eprintln!("⚠ Core is running on 127.0.0.1:7201");
+        eprintln!(
+            "⚠ Core is running on {}:{}",
+            network.bind_host, network.http_port
+        );
         eprintln!();
         eprintln!("The standalone `vaicom recipients` command cannot bind port 33492 while Core is running.");
         eprintln!();
@@ -483,10 +495,14 @@ async fn run_vaicom_jester(action: JesterAction) -> Result<(), CliError> {
 async fn run_vaicom_presets(timeout_ms: u64) -> Result<(), CliError> {
     use kiki_dcs::vaicom::presets::load_presets_for_theatre;
 
-    // Check if Core is running on default port
-    let core_client = CoreClient::new("127.0.0.1", 7201);
+    let network = resolve_core_network_for_cli("vaicom");
+    // Check if Core is running on the resolved bind address + HTTP port
+    let core_client = CoreClient::new(&network.bind_host, network.http_port);
     if core_client.is_core_running() {
-        eprintln!("⚠ Core is running on 127.0.0.1:7201");
+        eprintln!(
+            "⚠ Core is running on {}:{}",
+            network.bind_host, network.http_port
+        );
         eprintln!();
         eprintln!(
             "The standalone `vaicom presets` command cannot bind port 33492 while Core is running."
