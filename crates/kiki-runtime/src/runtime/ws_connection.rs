@@ -792,6 +792,80 @@ mod tests {
         let _ = timeout(Duration::from_secs(2), server_task).await;
     }
 
+    #[tokio::test]
+    async fn handshake_omits_audio_ws_port_when_unbound() {
+        // Symmetric counterpart to `handshake_includes_audio_ws_port_when_bound`.
+        // When the dedicated audio WS listener fails to bind, the advertised
+        // `audio_ws_port` must be absent from the handshake so Rio does not
+        // try to connect to a port nothing is listening on. `capability_stream_v1`
+        // is orthogonal and still driven by the threaded NetworkConfig.
+        let (runtime, world_model) = test_runtime_and_world_model();
+        let (shutdown_tx, shutdown_rx) = broadcast::channel(8);
+        let (_overlay_tx, overlay_rx) = broadcast::channel(8);
+        let (transcript_tx, _transcript_rx) = broadcast::channel(8);
+        let (rio_status_tx, _rio_status_rx) = broadcast::channel(8);
+        let rio_connected = Arc::new(AtomicBool::new(false));
+        let audio_ws_bound = Arc::new(AtomicBool::new(false));
+
+        let network = Arc::new(NetworkConfig {
+            audio_ws_port: 54321,
+            capability_stream_enabled: true,
+            ..NetworkConfig::default()
+        });
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+
+        let server_task = tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.unwrap();
+            handle_rio_connection(
+                stream,
+                WsConnectionDeps {
+                    runtime,
+                    world_model,
+                    shutdown: shutdown_rx,
+                    overlay_rx,
+                    transcript_tx,
+                    rio_status_tx,
+                    rio_connected,
+                    expected_token: None,
+                    audio_ws_bound,
+                    network,
+                },
+            )
+            .await;
+        });
+
+        let (mut client, _) = connect_async(format!("ws://{}", addr)).await.unwrap();
+
+        let core_handshake = timeout(Duration::from_secs(2), client.next())
+            .await
+            .expect("timed out")
+            .expect("stream ended")
+            .expect("message error");
+
+        if let Message::Text(text) = core_handshake {
+            let parsed: serde_json::Value = serde_json::from_str(&text).unwrap();
+            assert_eq!(parsed["type"], "handshake");
+            assert!(
+                parsed["audio_ws_port"].is_null(),
+                "handshake must omit audio_ws_port when audio_ws_bound is false (was {:?})",
+                parsed["audio_ws_port"]
+            );
+            assert_eq!(
+                parsed["capability_stream_v1"].as_bool(),
+                Some(true),
+                "capability_stream_v1 is orthogonal to audio binding and must still reflect the threaded NetworkConfig"
+            );
+        } else {
+            panic!("expected text handshake message");
+        }
+
+        drop(client);
+        let _ = shutdown_tx.send(());
+        let _ = timeout(Duration::from_secs(2), server_task).await;
+    }
+
     #[test]
     fn invalid_json_and_invalid_envelope_take_distinct_runtime_branches() {
         let invalid_json = classify_inbound_text(r#"{"type":"handshake""#);

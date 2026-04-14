@@ -35,12 +35,14 @@ Examples in this document are illustrative and non-authoritative; schema files i
 ## Sequences
 
 ### Handshake Sequence
-1. Core and Rio exchange `handshake` envelopes on the control connection (:7200).
+1. Core and Rio exchange `handshake` envelopes on the control connection (default :7200; configurable via `CORE_WS_PORT`).
 2. Both sides validate supported version and role.
-3. `capability_stream_v1` is negotiated during the handshake. Capability snapshots only flow when both peers advertise support, `CORE_ENABLE_CAPABILITY_STREAM` enables runtime emission, and the `rio` side has `RIO_ENABLE_CAPABILITY_STREAM` enabled.
-4. Core's handshake response may include `audio_ws_port` (e.g., `7202`) when the audio endpoint is available. If the audio WS fails to bind, the field is omitted and Rio disables audio IPC.
+3. `capability_stream_v1` is negotiated during the handshake. Capability snapshots only flow when both peers advertise support, `CORE_ENABLE_CAPABILITY_STREAM` enables runtime emission, and the `rio` side has `RIO_ENABLE_CAPABILITY_STREAM` enabled. Core's `.env`/env reader for this flag accepts the permissive truthy set `1`/`true`/`yes`/`on` for backward compatibility; the strict CLI validator (`kiki config set`) accepts only `true`/`false`.
+4. Core's handshake response may include `audio_ws_port` (default `7202`; configurable via `CORE_AUDIO_WS_PORT`) when the audio endpoint is available. If the audio WS fails to bind, the field is omitted and Rio disables audio IPC.
 5. When `audio_ws_port` is present, Rio opens a second WebSocket to the advertised audio port and authenticates with `role: "rio_audio"`.
 6. On mismatch, connection is rejected.
+
+**Bind address contract:** `CORE_BIND_ADDR` (default `127.0.0.1`) accepts an **IPv4 literal only**. Hostnames (including `localhost`) and IPv6 literals are rejected by Core's reader layer — they fall back to the registered default with a `warn!` rather than being bound — because the listener format string and downstream consumers have not been audited for IPv6 bracketing. A malformed bind address does not panic the process; the affected listener logs and disables itself, mirroring the behaviour on an OS-level bind failure.
 
 ### Tool Execution
 1. Rio sends a `tool_request` with a unique `traceId`.

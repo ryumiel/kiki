@@ -667,7 +667,9 @@ impl Default for NetworkConfig {
     /// `default_value` fields of `core.bind-addr` / `core.ws-port` /
     /// `core.audio-ws-port` / `core.enable-capability-stream`; the
     /// `test_network_config_default_matches_registry` unit test enforces
-    /// that invariant at build time.
+    /// that invariant at test time, and a destructure pattern in the
+    /// same test fails the build if `NetworkConfig` grows a new field
+    /// without a matching registry-defaults assertion.
     fn default() -> Self {
         Self {
             bind_host: "127.0.0.1".to_string(),
@@ -698,10 +700,25 @@ impl NetworkConfig {
             ws_port: parse_port(env_file, "core.ws-port", def_ws),
             audio_ws_port: parse_port(env_file, "core.audio-ws-port", def_audio),
             capability_stream_enabled: resolve_env_value(env_file, "core.enable-capability-stream")
-                .map(|v| matches!(v.to_ascii_lowercase().as_str(), "1" | "true" | "yes" | "on"))
+                .map(|v| parse_permissive_bool(&v))
                 .unwrap_or(def_cap),
         }
     }
+}
+
+/// Permissive truthy parser for env-backed booleans.
+///
+/// Accepts the historical truthy set (`1` / `true` / `yes` / `on`,
+/// case-insensitive) so existing `.env` files written under either the
+/// pre-registry runtime or the documented contract in
+/// `docs/ipc/core-rio.md` keep working. The CLI-side `FieldSpec::Bool`
+/// validator is intentionally stricter (only `true` / `false`) and that
+/// asymmetry is covered by tests on both sides.
+fn parse_permissive_bool(value: &str) -> bool {
+    matches!(
+        value.to_ascii_lowercase().as_str(),
+        "1" | "true" | "yes" | "on"
+    )
 }
 
 /// Resolve and semantically validate `core.bind-addr`.
@@ -741,20 +758,43 @@ fn parse_bind_host(env_file: &Path, fallback: String) -> String {
 /// registered `FieldSpec::Int` range (notably port `0`, which `u16::parse`
 /// accepts but the registry forbids). On any failure — key not registered,
 /// registered with a non-`Int` spec, bad parse, or out-of-range — fall
-/// back to `fallback`. Only a registered `Int` key whose value sits inside
-/// `[min, max]` and fits in `u16` is accepted.
+/// back to `fallback` and emit a `log::warn!` identifying the key, the
+/// rejected raw value, the reason, and the fallback so mis-configurations
+/// are diagnosable instead of silent.
 fn parse_port(env_file: &Path, dot_key: &str, fallback: u16) -> u16 {
     let Some(raw) = resolve_env_value(env_file, dot_key) else {
         return fallback;
     };
     let Ok(parsed) = raw.parse::<u64>() else {
+        log::warn!(
+            "Ignoring invalid {dot_key} value {raw:?}: not a non-negative integer. Falling back to {fallback}.",
+        );
         return fallback;
     };
     match find_key(dot_key).map(|k| &k.spec) {
         Some(FieldSpec::Int { min, max }) if parsed >= *min && parsed <= *max => {
-            u16::try_from(parsed).unwrap_or(fallback)
+            match u16::try_from(parsed) {
+                Ok(v) => v,
+                Err(_) => {
+                    log::warn!(
+                        "Ignoring out-of-u16 {dot_key} value {raw:?}: exceeds u16::MAX. Falling back to {fallback}.",
+                    );
+                    fallback
+                }
+            }
         }
-        _ => fallback,
+        Some(FieldSpec::Int { min, max }) => {
+            log::warn!(
+                "Ignoring out-of-range {dot_key} value {raw:?}: outside [{min}, {max}]. Falling back to {fallback}.",
+            );
+            fallback
+        }
+        _ => {
+            log::warn!(
+                "Ignoring {dot_key} value {raw:?}: key is not registered as FieldSpec::Int. Falling back to {fallback}.",
+            );
+            fallback
+        }
     }
 }
 
@@ -1457,29 +1497,35 @@ mod tests {
         // of truth; this test catches drift the moment either side changes.
         let default = NetworkConfig::default();
 
-        let bind = find_key("core.bind-addr")
-            .and_then(|k| k.default_value)
-            .expect("core.bind-addr must have a registered default");
-        assert_eq!(default.bind_host, bind);
+        // Destructure to force this test to fail the build (not just fail
+        // at runtime) if a new field is added to `NetworkConfig` without a
+        // matching registry-default assertion being added below.
+        let NetworkConfig {
+            bind_host: _,
+            ws_port: _,
+            audio_ws_port: _,
+            capability_stream_enabled: _,
+        } = default.clone();
 
-        let ws = find_key("core.ws-port")
-            .and_then(|k| k.default_value)
-            .expect("core.ws-port must have a registered default");
-        assert_eq!(default.ws_port.to_string(), ws);
+        let registered_default = |key: &str| -> &'static str {
+            find_key(key)
+                .and_then(|k| k.default_value)
+                .unwrap_or_else(|| panic!("{key} must have a registered default"))
+        };
 
-        let audio = find_key("core.audio-ws-port")
-            .and_then(|k| k.default_value)
-            .expect("core.audio-ws-port must have a registered default");
-        assert_eq!(default.audio_ws_port.to_string(), audio);
-
-        let cap = find_key("core.enable-capability-stream")
-            .and_then(|k| k.default_value)
-            .expect("core.enable-capability-stream must have a registered default");
-        let cap_bool = matches!(
-            cap.to_ascii_lowercase().as_str(),
-            "1" | "true" | "yes" | "on"
+        assert_eq!(default.bind_host, registered_default("core.bind-addr"));
+        assert_eq!(
+            default.ws_port.to_string(),
+            registered_default("core.ws-port")
         );
-        assert_eq!(default.capability_stream_enabled, cap_bool);
+        assert_eq!(
+            default.audio_ws_port.to_string(),
+            registered_default("core.audio-ws-port")
+        );
+        assert_eq!(
+            default.capability_stream_enabled,
+            parse_permissive_bool(registered_default("core.enable-capability-stream"))
+        );
     }
 
     #[test]
@@ -1587,25 +1633,102 @@ mod tests {
     fn test_network_config_rejects_port_zero_outside_field_spec_range() {
         // `FieldSpec::Int { min: 1, max: 65535 }` forbids port 0, but `u16`
         // would accept it. `NetworkConfig::from_env` must honor the registered
-        // range and fall back to the registered default.
+        // range and fall back to the registered default. Cover both ports
+        // symmetrically at both the low (0) and high (65536) edges.
         let missing = unique_missing_env_path("netcfg-portzero");
         assert!(!missing.exists());
 
-        {
-            let _guard = EnvVarGuard::set("CORE_WS_PORT", "0");
+        for (env_var, bad, expected_default, field) in [
+            ("CORE_WS_PORT", "0", 7200u16, "ws"),
+            ("CORE_WS_PORT", "65536", 7200u16, "ws"),
+            ("CORE_AUDIO_WS_PORT", "0", 7202u16, "audio"),
+            ("CORE_AUDIO_WS_PORT", "65536", 7202u16, "audio"),
+        ] {
+            let _guard = EnvVarGuard::set(env_var, bad);
             let cfg = NetworkConfig::from_env(&missing);
+            let got = if field == "ws" {
+                cfg.ws_port
+            } else {
+                cfg.audio_ws_port
+            };
             assert_eq!(
-                cfg.ws_port, 7200,
-                "port 0 is out of range; fall back to default"
+                got, expected_default,
+                "{env_var}={bad} must fall back to the registered default {expected_default}",
             );
         }
+    }
+
+    #[test]
+    #[serial_test::serial]
+    fn test_parse_port_rejects_non_int_spec_key() {
+        // `parse_port` must fall back whenever the registered key's spec is
+        // not `FieldSpec::Int`. `core.bind-addr` is registered as
+        // `FieldSpec::String`, so passing it to `parse_port` with a
+        // numerically-parseable value should still return the fallback.
+        // This covers the branch tightened for PR #135 review feedback.
+        let _guard = EnvVarGuard::set("CORE_BIND_ADDR", "8080");
+        let missing = unique_missing_env_path("parse-port-non-int");
+        assert!(!missing.exists());
+        assert_eq!(parse_port(&missing, "core.bind-addr", 4242), 4242);
+    }
+
+    #[test]
+    #[serial_test::serial]
+    fn test_parse_port_rejects_unregistered_key() {
+        // An unregistered dot-key has no spec to validate against, so
+        // `parse_port` must fall back even if the env var happens to be set
+        // to a parseable integer.
+        let missing = unique_missing_env_path("parse-port-unknown");
+        assert!(!missing.exists());
+        assert_eq!(parse_port(&missing, "nonexistent.port", 4242), 4242);
+    }
+
+    #[test]
+    #[serial_test::serial]
+    fn test_envvar_guard_restores_absence_when_originally_unset() {
+        // `EnvVarGuard::set` was fixed mid-PR to restore *absence* on drop
+        // when the variable was originally unset. Without this, guards
+        // would leak state into subsequent serial tests in the same
+        // process — pin the behaviour explicitly.
+        const KEY: &str = "KIKI_TEST_GUARD_ABSENCE_PROBE";
+        // SAFETY: serial-test-only; other tests do not use this key.
+        unsafe {
+            std::env::remove_var(KEY);
+        }
+        assert!(std::env::var(KEY).is_err());
         {
-            let _guard = EnvVarGuard::set("CORE_AUDIO_WS_PORT", "65536");
-            let cfg = NetworkConfig::from_env(&missing);
-            assert_eq!(
-                cfg.audio_ws_port, 7202,
-                "port 65536 overflows u16; fall back to default",
-            );
+            let _g = EnvVarGuard::set(KEY, "temp-value");
+            assert_eq!(std::env::var(KEY).as_deref(), Ok("temp-value"));
+        }
+        assert!(
+            std::env::var(KEY).is_err(),
+            "guard must restore absence when originally unset",
+        );
+    }
+
+    #[test]
+    #[serial_test::serial]
+    fn test_envvar_guard_restores_prior_value_when_originally_set() {
+        // Symmetric case: when the variable was already set before `set`
+        // was called, dropping the guard must restore the prior value
+        // rather than leaving the temporary override in place.
+        const KEY: &str = "KIKI_TEST_GUARD_PRIOR_PROBE";
+        // SAFETY: serial-test-only.
+        unsafe {
+            std::env::set_var(KEY, "original");
+        }
+        {
+            let _g = EnvVarGuard::set(KEY, "override");
+            assert_eq!(std::env::var(KEY).as_deref(), Ok("override"));
+        }
+        assert_eq!(
+            std::env::var(KEY).as_deref(),
+            Ok("original"),
+            "guard must restore the prior value, not leave the override in place",
+        );
+        // SAFETY: serial-test-only cleanup.
+        unsafe {
+            std::env::remove_var(KEY);
         }
     }
 }

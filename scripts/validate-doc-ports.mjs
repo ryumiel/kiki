@@ -59,15 +59,19 @@ function extractPorts() {
     },
   ]);
   // Core WS and audio WS ports now live in the kiki-core config registry
-  // as the single source of truth (see PR #131). Match the `core.ws-port`
-  // and `core.audio-ws-port` entries in `CONFIG_KEYS`.
+  // as the single source of truth (see PR #131). Each regex anchors on
+  // the unique dot-key string, then requires the `default_value` and the
+  // matching `env_var` to appear within the same struct literal (bounded
+  // distance plus canonical field order). This is more stable than a
+  // naive `key … default_value` match because it fails fast if either
+  // field is missing or the env_var name drifts from the dot-key.
   extract("crates/kiki-core/src/config_registry.rs", [
     {
-      re: /key:\s*"core\.ws-port",[\s\S]*?default_value:\s*Some\("(\d+)"\)/,
+      re: /key:\s*"core\.ws-port",[\s\S]{1,400}?default_value:\s*Some\("(\d+)"\),\s*env_var:\s*Some\("CORE_WS_PORT"\)/,
       name: "CORE_WS_PORT",
     },
     {
-      re: /key:\s*"core\.audio-ws-port",[\s\S]*?default_value:\s*Some\("(\d+)"\)/,
+      re: /key:\s*"core\.audio-ws-port",[\s\S]{1,400}?default_value:\s*Some\("(\d+)"\),\s*env_var:\s*Some\("CORE_AUDIO_WS_PORT"\)/,
       name: "CORE_AUDIO_WS_PORT",
     },
   ]);

@@ -31,7 +31,10 @@ pub async fn run_ws_server(
     let addr: SocketAddr = match format!("{}:{}", network.bind_host, network.ws_port).parse() {
         Ok(a) => a,
         Err(e) => {
-            error!("Invalid control WS address: {}. Agent IPC disabled.", e);
+            error!(
+                "Invalid control WS address '{}:{}': {}. Agent IPC disabled.",
+                network.bind_host, network.ws_port, e
+            );
             return;
         }
     };

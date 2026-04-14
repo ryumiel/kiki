@@ -29,8 +29,8 @@ pub async fn run_audio_ws_server(
         Ok(a) => a,
         Err(e) => {
             error!(
-                "Invalid audio WS address: {}. Dedicated audio IPC disabled.",
-                e
+                "Invalid audio WS address '{}:{}': {}. Dedicated audio IPC disabled.",
+                network.bind_host, network.audio_ws_port, e
             );
             return;
         }

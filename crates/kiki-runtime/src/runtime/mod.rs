@@ -394,16 +394,14 @@ impl CoreRuntime {
 
         if ipc_token.is_none() {
             let bind_addr = &config.network.bind_host;
-            let is_loopback = match bind_addr.parse::<std::net::IpAddr>() {
-                Ok(ip) => ip.is_loopback(),
-                Err(_) => {
-                    warn!(
-                        "CORE_BIND_ADDR={} is not a valid IP address; loopback status could not be verified",
-                        bind_addr
-                    );
-                    false
-                }
-            };
+            // `parse_bind_host` already guarantees an IPv4 literal by the time
+            // we observe the snapshot, so this parse cannot fail. On the
+            // impossible Err path we conservatively treat the address as
+            // non-loopback and still warn the operator.
+            let is_loopback = bind_addr
+                .parse::<std::net::Ipv4Addr>()
+                .map(|ip| ip.is_loopback())
+                .unwrap_or(false);
             if !is_loopback {
                 warn!(
                     "IPC auth is disabled but CORE_BIND_ADDR={} — server is network-accessible without authentication",
@@ -576,7 +574,6 @@ impl CoreRuntime {
         let http_stream = stream_broadcaster.clone();
         let http_rio_connected = rio_connected.clone();
         let http_shutdown = shutdown_rx.resubscribe();
-        let http_bind_host = network.bind_host.clone();
         handles.push(tokio::spawn(run_http_server(
             http_runtime,
             http_world_model,
@@ -584,7 +581,7 @@ impl CoreRuntime {
             http_rio_connected,
             http_shutdown,
             ipc_token.clone(),
-            http_bind_host,
+            network.clone(),
         )));
 
         let (lua_telemetry_tx, lua_telemetry_rx) = mpsc::channel::<TelemetryPayload>(32);
