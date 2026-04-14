@@ -155,9 +155,16 @@ fn ensure_tcp_port_available(host: &str, port: u16) -> Result<(), DesktopBootstr
             Ok(())
         }
         Err(err) if err.kind() == std::io::ErrorKind::AddrInUse => {
-            Err(DesktopBootstrapError::PortInUse { port })
+            Err(DesktopBootstrapError::PortInUse {
+                host: host.to_string(),
+                port,
+            })
         }
-        Err(source) => Err(DesktopBootstrapError::PortUnavailable { port, source }),
+        Err(source) => Err(DesktopBootstrapError::PortUnavailable {
+            host: host.to_string(),
+            port,
+            source,
+        }),
     }
 }
 
@@ -197,10 +204,11 @@ fn main() {
             // and an in-use custom port would slip through the check.
             //
             // If `AppPaths::resolve()` fails (rare — platform dirs missing),
-            // fall back to the registered defaults so preflight still runs;
-            // log the failure so the discrepancy from a configured bind
-            // address is visible in the logs. `RuntimeWiring::new` will also
-            // fail loudly on the same condition downstream.
+            // fall back to `NetworkConfig::from_env` with a nonexistent env
+            // path so process-env overrides (e.g. a launcher exporting
+            // `CORE_HTTP_PORT`) still apply; only the app-data `.env` layer
+            // is lost. `RuntimeWiring::new` will also fail loudly on the
+            // same condition downstream.
             //
             // `NetworkConfig::from_env` itself never fails. Duplicate
             // resolution with `RuntimeWiring::new` is acceptable because
@@ -211,9 +219,10 @@ fn main() {
                 Err(source) => {
                     log::warn!(
                         "[Preflight] AppPaths::resolve failed ({source}); \
-                         falling back to registered NetworkConfig defaults"
+                         process-env overrides still apply, but any values \
+                         stored only in the app-data .env will not be honored"
                     );
-                    NetworkConfig::default()
+                    NetworkConfig::from_env(std::path::Path::new(""))
                 }
             };
             ensure_tcp_port_available(&preflight_network.bind_host, preflight_network.ws_port)

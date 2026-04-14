@@ -92,11 +92,15 @@ impl From<WiringError> for DesktopCommandError {
 
 #[derive(Debug, thiserror::Error)]
 pub enum DesktopBootstrapError {
-    #[error("port {port} already in use. Is another instance running?")]
-    PortInUse { port: u16 },
+    #[error("{host}:{port} already in use. Is another instance running?")]
+    PortInUse { host: String, port: u16 },
 
-    #[error("port {port} unavailable: {source}")]
-    PortUnavailable { port: u16, source: io::Error },
+    #[error("{host}:{port} unavailable: {source}")]
+    PortUnavailable {
+        host: String,
+        port: u16,
+        source: io::Error,
+    },
 
     #[error("{0}")]
     Wiring(#[from] WiringError),
@@ -108,11 +112,11 @@ impl From<DesktopBootstrapError> for io::Error {
             error @ DesktopBootstrapError::PortInUse { .. } => {
                 io::Error::new(io::ErrorKind::AddrInUse, error)
             }
-            DesktopBootstrapError::PortUnavailable { port, source } => {
+            DesktopBootstrapError::PortUnavailable { host, port, source } => {
                 let kind = source.kind();
                 io::Error::new(
                     kind,
-                    DesktopBootstrapError::PortUnavailable { port, source },
+                    DesktopBootstrapError::PortUnavailable { host, port, source },
                 )
             }
             error @ DesktopBootstrapError::Wiring(_) => io::Error::other(error),
@@ -217,17 +221,26 @@ mod tests {
 
     #[test]
     fn bootstrap_error_to_io_error_preserves_kind_and_message() {
-        let addr_in_use = io::Error::from(DesktopBootstrapError::PortInUse { port: 7200 });
+        let addr_in_use = io::Error::from(DesktopBootstrapError::PortInUse {
+            host: "0.0.0.0".to_string(),
+            port: 7200,
+        });
         assert_eq!(addr_in_use.kind(), io::ErrorKind::AddrInUse);
-        assert!(addr_in_use
-            .to_string()
-            .contains("Is another instance running?"));
+        let msg = addr_in_use.to_string();
+        assert!(msg.contains("Is another instance running?"));
+        // The host is part of the message — otherwise an operator who set
+        // a non-loopback `CORE_BIND_ADDR` could not tell which address
+        // failed preflight.
+        assert!(msg.contains("0.0.0.0:7200"));
 
         let unavailable = io::Error::from(DesktopBootstrapError::PortUnavailable {
+            host: "192.168.1.50".to_string(),
             port: 7201,
             source: io::Error::new(io::ErrorKind::PermissionDenied, "permission denied"),
         });
         assert_eq!(unavailable.kind(), io::ErrorKind::PermissionDenied);
-        assert!(unavailable.to_string().contains("port 7201 unavailable"));
+        let msg = unavailable.to_string();
+        assert!(msg.contains("192.168.1.50:7201"));
+        assert!(msg.contains("unavailable"));
     }
 }

@@ -448,33 +448,16 @@ impl ProcessManager {
 
 /// Inject Core's resolved `NetworkConfig` into a Rio child-process command.
 ///
-/// The dial-host rule below exists because `network.bind_host` is a bind
-/// address, not a dial target. `0.0.0.0` is a listen wildcard — it is never
-/// a valid destination for a TCP connect — so it must be translated to
-/// loopback. Every other value (`127.*` loopback or a specific LAN IP) is
-/// passed through as-is: a socket bound to `192.168.1.50:7200` will only
-/// accept connections arriving on that interface, so rewriting to
-/// `127.0.0.1` would make Rio fail to connect to a Core that is listening
-/// only on the LAN interface.
-///
-/// The same dial-host rule governs `CORE_HTTP_URL` (added for issue #138)
-/// because `axum::serve` binds via `TcpListener::bind("{host}:{port}")` with
-/// no scheme-dependent routing — the HTTP and WS listeners share the same
-/// bind/dial semantics.
-///
-/// IPv4-literal invariant: the string comparison `bind_host == "0.0.0.0"` is
-/// only safe because `parse_bind_host` rejects IPv6 literals and hostnames
-/// upstream (see `NetworkConfig::from_env`). A future widening of
-/// `core.bind-addr` to accept IPv6 or hostnames must revisit this rewrite to
-/// preserve the invariant — otherwise `::` (the IPv6 wildcard) would fall
-/// through unrewritten and Rio would dial an unbound address.
+/// Rio must dial the exact address Core listens on. The dial target itself
+/// comes from `NetworkConfig::dial_host()`, which owns the
+/// wildcard-bind → loopback rewrite (`0.0.0.0` is valid to bind but not to
+/// dial) and preserves specific LAN IPs unchanged. `CORE_HTTP_URL` (added
+/// for issue #138) uses the same helper because `axum::serve` binds via
+/// `TcpListener::bind("{host}:{port}")` with no scheme-dependent routing —
+/// the HTTP and WS listeners share the same bind/dial semantics.
 fn inject_core_network_env(cmd: &mut Command, network: &NetworkConfig) {
     cmd.env("CORE_BIND_ADDR", &network.bind_host);
-    let dial_host: &str = if network.bind_host == "0.0.0.0" {
-        "127.0.0.1"
-    } else {
-        network.bind_host.as_str()
-    };
+    let dial_host = network.dial_host();
     cmd.env(
         "CORE_WS_URL",
         format!("ws://{dial_host}:{}", network.ws_port),

@@ -9,7 +9,7 @@ use kiki_runtime::settings::{get_settings_from, save_settings_to};
 use kiki_runtime::settings_accessor::{get_field, set_field};
 use std::fs;
 use std::net::{Ipv4Addr, TcpListener, UdpSocket};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 use tokio::net::UdpSocket as TokioUdpSocket;
 
@@ -42,6 +42,11 @@ pub fn run_doctor() {
     // `CORE_HTTP_PORT` would see `doctor` testing the wrong address and
     // the wrong port — the shape #138 closes for Rio.
     let network = resolve_core_network_for_cli("kiki doctor");
+    // `bind_host` is what we probe with `TcpListener::bind` (Core is not
+    // running → port should be free), but `dial_host()` is what we use to
+    // reach a running Core: wildcard `0.0.0.0` binds are not dialable, so
+    // the HTTP client must target loopback instead.
+    let dial_host = network.dial_host();
 
     println!("kiki doctor");
     println!("Port checks:");
@@ -63,7 +68,7 @@ pub fn run_doctor() {
     println!("VAICOM patch status: {}", check_vaicom_patch_status());
     println!("DCS-BIOS probe: {}", probe_dcs_bios());
 
-    let client = CoreClient::new(&network.bind_host, network.http_port);
+    let client = CoreClient::new(dial_host, network.http_port);
     if client.is_core_running() {
         println!("Core health: ● running");
     } else {
@@ -338,17 +343,22 @@ pub fn run_replay(file: PathBuf) -> Result<(), CliError> {
 /// silently served a default-value probe. `NetworkConfig::from_env` itself
 /// never fails, so the fallback is limited to the `AppPaths::resolve` error
 /// case (rare — platform dirs unavailable / permissions).
+///
+/// Even in the fallback, `from_env` is called with a guaranteed-nonexistent
+/// path so process-env overrides (e.g. a supervisor exporting
+/// `CORE_HTTP_PORT`) still take precedence over registered defaults. Only
+/// the app-data `.env` layer is lost when `AppPaths::resolve` fails.
 pub(super) fn resolve_core_network_for_cli(command_tag: &str) -> NetworkConfig {
     match AppPaths::resolve() {
         Ok(paths) => NetworkConfig::from_env(&paths.env_file()),
         Err(source) => {
             eprintln!(
                 "⚠ [{command_tag}] AppPaths::resolve failed ({source}); \
-                 falling back to registered NetworkConfig defaults. \
-                 Any CORE_BIND_ADDR / CORE_*_PORT overrides in the app-data \
-                 .env will not be honored until this is resolved."
+                 process-env CORE_BIND_ADDR / CORE_*_PORT overrides still \
+                 apply, but any values stored only in the app-data .env \
+                 will not be honored until this is resolved."
             );
-            NetworkConfig::default()
+            NetworkConfig::from_env(Path::new(""))
         }
     }
 }

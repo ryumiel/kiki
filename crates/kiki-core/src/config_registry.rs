@@ -121,7 +121,7 @@ pub const CONFIG_KEYS: &[ConfigKey] = &[
         default_value: None,
         env_var: None,
     },
-    // ===== ENVIRONMENT ADVANCED (5) =====
+    // ===== ENVIRONMENT ADVANCED (8) =====
     ConfigKey {
         key: "rio.ws-port",
         file: ConfigFile::Env,
@@ -695,6 +695,31 @@ impl Default for NetworkConfig {
 }
 
 impl NetworkConfig {
+    /// Return the host string a client should dial to reach a Core that
+    /// listens on `bind_host`.
+    ///
+    /// `bind_host` is a listen address, not a dial target. The wildcard
+    /// `0.0.0.0` is valid to bind (accept on every interface) but is never
+    /// a valid destination for a TCP connect, so it is rewritten to the
+    /// loopback `127.0.0.1`. Loopback aliases (`127.*`) and specific LAN
+    /// IPs pass through unchanged — a socket bound to `192.168.1.50` only
+    /// accepts connections on that interface, and rewriting to loopback
+    /// would defeat the bind.
+    ///
+    /// IPv4-literal invariant: `parse_bind_host` rejects IPv6 and
+    /// hostnames upstream, so the exact string comparison below is safe.
+    /// A future widening of `core.bind-addr` to accept IPv6 or hostnames
+    /// must revisit this rewrite — otherwise `::` (the IPv6 wildcard)
+    /// would fall through unrewritten and callers would dial an unbound
+    /// address.
+    pub fn dial_host(&self) -> &str {
+        if self.bind_host == "0.0.0.0" {
+            "127.0.0.1"
+        } else {
+            self.bind_host.as_str()
+        }
+    }
+
     /// Resolve all network settings from process env, then `.env` file, then
     /// registry defaults. Never fails — unparseable values fall back to the
     /// registered default (ports clamp via `FieldSpec::Int` at CLI write time,
