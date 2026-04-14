@@ -30,6 +30,7 @@ use crate::ux_events::UxEventSink;
 use crate::SessionOwner;
 use crate::WiringError;
 use kiki_api::world_model::{ActiveTx, WorldModel};
+use kiki_core::config_registry::NetworkConfig;
 use kiki_core::intents::catalog::IntentCatalog;
 use kiki_speech::actor::SpeechHandle;
 use kiki_speech::grammar::{GrammarManager, GrammarTokens};
@@ -158,6 +159,7 @@ struct BootstrapStageOutputs {
     rio_status_tx: broadcast::Sender<String>,
     ipc_token_dir: Option<PathBuf>,
     ipc_token: Option<Arc<str>>,
+    network: NetworkConfig,
 }
 
 struct ContextStageOutputs {
@@ -307,7 +309,7 @@ impl RuntimeWiring {
         let context = Self::build_stage_context(&rt, &bootstrap.world_model);
 
         // ── Stage SERVICES — Independent Device and Process Services ─
-        let services = Self::build_stage_services(&context.workspace_path)?;
+        let services = Self::build_stage_services(&context.workspace_path, bootstrap.network)?;
 
         // ── Stage SPEECH_PIPELINE — Speech Recognition Pipeline ─────
         let speech_pipeline = Self::build_stage_speech_pipeline(
@@ -413,7 +415,7 @@ impl RuntimeWiring {
         // `env_file` was captured from AppPaths in BOOTSTRAP so every
         // listener and handshake in this process observes the same bind
         // address and ports.
-        let network = kiki_core::config_registry::NetworkConfig::from_env(env_file);
+        let network = NetworkConfig::from_env(env_file);
         let runtime_handles = rt.block_on(async {
             CoreRuntime::start_with_runtime(
                 CoreRuntimeConfig {
@@ -421,7 +423,7 @@ impl RuntimeWiring {
                     session_dir,
                     data_dir,
                     dcs_bios_dir,
-                    network,
+                    network: network.clone(),
                 },
                 shutdown_rx,
             )
@@ -438,6 +440,7 @@ impl RuntimeWiring {
             rio_status_tx: runtime_handles.rio_status_tx,
             ipc_token_dir: runtime_handles.ipc_token_dir,
             ipc_token: runtime_handles.ipc_token,
+            network,
         }
     }
 
@@ -487,8 +490,11 @@ impl RuntimeWiring {
         }
     }
 
-    fn build_stage_services(workspace_path: &Path) -> Result<ServicesStageOutputs, WiringError> {
-        let process_manager = Arc::new(ProcessManager::new(workspace_path.to_path_buf())?);
+    fn build_stage_services(
+        workspace_path: &Path,
+        network: NetworkConfig,
+    ) -> Result<ServicesStageOutputs, WiringError> {
+        let process_manager = Arc::new(ProcessManager::new(workspace_path.to_path_buf(), network)?);
         let audio_capture = Arc::new(AudioCapture::new());
         #[cfg(feature = "audio-hardware")]
         let (initial_mixer, rio_write_state) = AudioMixer::new(None)?;
@@ -1346,8 +1352,10 @@ mod tests {
             }
         };
 
-        let process_manager =
-            Arc::new(ProcessManager::new(workspace_path).expect("ProcessManager should construct"));
+        let process_manager = Arc::new(
+            ProcessManager::new(workspace_path, NetworkConfig::default())
+                .expect("ProcessManager should construct"),
+        );
         let (tx, mut rx) = broadcast::channel(16);
 
         let handle = tokio::spawn(watch_process_status(process_manager, tx));

@@ -360,6 +360,33 @@ envelope. This covers two cases the envelope alone cannot: (1) envelope-
 loss races where the shutdown frame does not flush before the socket
 drops, and (2) older Core binaries that predate the shutdown envelope.
 
+## Env Propagation (Supervisor-Spawned Rio)
+
+When Rio is spawned as a child by the Core runtime supervisor, Core injects
+four environment variables into the Rio child from the same `NetworkConfig`
+snapshot that Core's own listeners bound with. This guarantees Rio dials the
+host/ports Core is actually bound to — even when the override lives only in
+the app-data `.env` file (which the parent shell does not see).
+
+Injected vars:
+
+- `CORE_BIND_ADDR` — Core's bind host. Passed through raw so Rio's own
+  Agent-WS and Audio-WS listeners bind to the same address.
+- `CORE_WS_URL` — control dial URL (`ws://<host>:<ws_port>`). The dial host
+  is normalized to `127.0.0.1` when Core's bind host is `0.0.0.0` or a LAN
+  address, because a bind address is not a valid dial target and Rio is
+  always co-located with Core. Loopback-range hosts (`127.*`) pass through.
+- `CORE_AUDIO_WS_URL` — audio dial URL, same normalization as `CORE_WS_URL`.
+  This is derived from the same snapshot that the handshake advertises as
+  `audio_ws_port`, so the two values remain consistent by construction.
+- `RIO_ENABLE_CAPABILITY_STREAM` — bridged from Core's
+  `core.enable-capability-stream`, emitted as `"true"` or `"false"`. Rio's
+  reader accepts the permissive truthy set.
+
+Standalone `npm run dev` (e.g. for Rio e2e tests) does **not** go through
+the supervisor and continues to require explicit env setup, as documented
+in `rio/tests/e2e/README.md`.
+
 ## Invariants & Edge Cases
 
 - **Ports**: The Rust Core listens on port `7200` (control, JSON-only) and `7202` (audio, binary-only).
