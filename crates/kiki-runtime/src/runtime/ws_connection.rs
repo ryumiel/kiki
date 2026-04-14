@@ -777,9 +777,9 @@ mod tests {
     }
 
     /// Connect to a test server with a configured auth token. Used by the
-    /// shutdown-envelope integration tests below. The arg count mirrors
-    /// `connect_with_server` 1:1; splitting into a builder would obscure the
-    /// parallel between the two helpers.
+    /// shutdown-envelope integration tests below. The args mirror
+    /// `connect_with_server` plus an `expected_token`; splitting into a
+    /// builder would obscure the parallel between the two helpers.
     #[allow(clippy::too_many_arguments)]
     async fn connect_with_token_server(
         runtime: Arc<RwLock<CoreRuntime>>,
@@ -821,11 +821,14 @@ mod tests {
     }
 
     /// Helper: drain messages from `client` until a Text frame containing a
-    /// shutdown envelope is found, then assert the *next* frame is a Close.
-    /// This is the flush-ordering correctness check — it fails if the write
-    /// task drops the sink before the Close frame is flushed, which was the
-    /// single most likely silent-failure mode flagged during architectural
-    /// review. Returns the parsed shutdown envelope's `reason` field.
+    /// shutdown envelope is found, then assert the *next* frame is a Close
+    /// — or, when `allow_os_reset` is true, tolerate a post-envelope OS
+    /// `Io(ConnectionReset)` in lieu of the Close frame (see the
+    /// `allow_os_reset` paragraph below for when and why).  This is the
+    /// flush-ordering correctness check — it fails if the write task drops
+    /// the sink before the Close frame is flushed, which was the single
+    /// most likely silent-failure mode flagged during architectural review.
+    /// Returns the parsed shutdown envelope's `reason` field.
     ///
     /// `allow_os_reset` must be true only for callers that send oversized
     /// frames — those leave unread bytes in the server's receive buffer,
@@ -1090,11 +1093,14 @@ mod tests {
 
     /// Assert that sending `bad_frame` on a **pre-auth** Rio connection causes
     /// the Core to emit a `RioEnvelope::Shutdown { reason: "invalid_frame" }`
-    /// envelope followed by a graceful Close frame, and the server task to
-    /// terminate cleanly. Used by the five regression tests below to prove
-    /// the disconnect-envelope invariant for issue #99: every break in the
-    /// read loop that rejects a malformed frame must also enqueue a shutdown
-    /// envelope so Rio can classify it as fatal.
+    /// envelope followed by a graceful Close frame (or, when
+    /// `allow_os_reset` is true, a tolerated OS-level `Io(ConnectionReset)`
+    /// in lieu of the Close — applicable only to oversized-frame callers),
+    /// and the server task to terminate cleanly. Used by the regression
+    /// tests below to prove the disconnect-envelope invariant for issue
+    /// #99: every break in the read loop that rejects a malformed frame
+    /// must also enqueue a shutdown envelope so Rio can classify it as
+    /// fatal.
     ///
     /// `allow_os_reset` is forwarded to `expect_shutdown_then_close`; pass
     /// true only for oversized-frame callers (see that helper's docs).
