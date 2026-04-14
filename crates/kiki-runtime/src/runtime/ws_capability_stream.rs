@@ -13,16 +13,6 @@ use kiki_dcs::transport::RioEnvelope;
 
 use super::CoreRuntime;
 
-pub(super) fn capability_stream_enabled() -> bool {
-    match std::env::var("CORE_ENABLE_CAPABILITY_STREAM") {
-        Ok(value) => matches!(
-            value.to_ascii_lowercase().as_str(),
-            "1" | "true" | "yes" | "on"
-        ),
-        Err(_) => false,
-    }
-}
-
 fn compute_capability_digest(entries: &[CallabilityEntry]) -> String {
     use std::hash::{Hash, Hasher};
 
@@ -43,11 +33,10 @@ pub(super) fn spawn_capability_stream_task(
     response_tx: mpsc::Sender<String>,
     mut capability_request_rx: mpsc::Receiver<String>,
     capability_peer_supported: Arc<AtomicBool>,
+    enabled: bool,
 ) -> JoinHandle<()> {
-    let capability_stream_enabled_for_session = capability_stream_enabled();
-
     tokio::spawn(async move {
-        if !capability_stream_enabled_for_session {
+        if !enabled {
             return;
         }
 

@@ -7,9 +7,10 @@ use futures_util::{SinkExt, StreamExt};
 use log::{error, info, warn};
 use std::net::SocketAddr;
 use tokio::net::TcpListener;
-use tokio::sync::{broadcast, RwLock};
+use tokio::sync::{broadcast, oneshot, RwLock};
 use tokio_tungstenite::tungstenite::Message;
 
+use kiki_core::config_registry::NetworkConfig;
 use kiki_core::contracts::CONTRACT_VERSION;
 
 use super::ws_connection::handle_inbound_binary;
@@ -21,15 +22,43 @@ pub async fn run_audio_ws_server(
     rio_audio_connected: Arc<AtomicBool>,
     expected_token: Option<Arc<str>>,
     audio_ws_bound: Arc<AtomicBool>,
+    // Explicitly `send(())` after the bind attempt resolves — success or
+    // failure — so the control WS's startup barrier observes `Ok(())` and
+    // proceeds. The payload is unit because we only need the "resolved"
+    // edge; `audio_ws_bound` already carries the result state.
+    //
+    // Note on drop semantics: if we returned without ever calling
+    // `send(())` and let the sender drop, the receiver would resolve with
+    // `Err(RecvError)`, NOT a successful signal. `run_ws_server` treats
+    // that as a coordination failure and falls through with a `warn!`.
+    // That is a safety net, not the happy path: we still signal
+    // explicitly on every return below so the common case is `Ok(())`.
+    bind_resolved: oneshot::Sender<()>,
+    network: Arc<NetworkConfig>,
 ) {
-    let bind_host = std::env::var("CORE_BIND_ADDR").unwrap_or_else(|_| "127.0.0.1".into());
-    let addr: SocketAddr = match format!("{}:{}", bind_host, super::ws_audio_port()).parse() {
+    // `ScopeGuard`-style resolver: move the sender into an `Option` and
+    // take it at each resolution point so `signal_resolved(...)` is
+    // idempotent (subsequent calls no-op) and every early return is a
+    // single-line reminder to signal the barrier before leaving.
+    let mut bind_resolved = Some(bind_resolved);
+    let signal_resolved = |tx: &mut Option<oneshot::Sender<()>>| {
+        if let Some(sender) = tx.take() {
+            // send() returns Err only if the receiver has already been
+            // dropped; the control WS only drops it after clearing its
+            // own startup barrier, so a failure here is harmless.
+            let _ = sender.send(());
+        }
+    };
+
+    let addr: SocketAddr = match format!("{}:{}", network.bind_host, network.audio_ws_port).parse()
+    {
         Ok(a) => a,
         Err(e) => {
             error!(
-                "Invalid audio WS address: {}. Dedicated audio IPC disabled.",
-                e
+                "Invalid audio WS address '{}:{}': {}. Dedicated audio IPC disabled.",
+                network.bind_host, network.audio_ws_port, e
             );
+            signal_resolved(&mut bind_resolved);
             return;
         }
     };
@@ -48,12 +77,14 @@ pub async fn run_audio_ws_server(
                 "Failed to bind audio WS: {}. Dedicated audio IPC disabled.",
                 e
             );
+            signal_resolved(&mut bind_resolved);
             return;
         }
     };
 
     audio_ws_bound.store(true, Ordering::SeqCst);
     info!("Audio WS server listening on ws://{}", addr);
+    signal_resolved(&mut bind_resolved);
 
     loop {
         tokio::select! {
@@ -280,8 +311,59 @@ fn validate_audio_handshake(
 
 #[cfg(test)]
 mod tests {
+    // `super::*;` already re-exports `CoreRuntime`, `CONTRACT_VERSION`,
+    // `NetworkConfig`, the logging macros, and the atomic/sync types used
+    // by the parent. Only pull in symbols that the parent does not.
     use super::*;
-    use kiki_core::contracts::CONTRACT_VERSION;
+    use kiki_core::contracts::OverlayPayload;
+    use tokio::sync::{mpsc, oneshot};
+
+    #[tokio::test]
+    async fn bind_resolved_signals_on_address_parse_failure() {
+        // The startup-barrier contract: `run_audio_ws_server` must always
+        // signal the `bind_resolved` oneshot before returning, including on
+        // early returns like the address-parse failure path. Otherwise the
+        // control WS task would block forever on its startup barrier and
+        // no handshakes would be emitted.
+        let (command_tx, _command_rx) = mpsc::channel(1);
+        let (overlay_tx, _overlay_rx) = broadcast::channel::<OverlayPayload>(1);
+        let runtime = Arc::new(RwLock::new(CoreRuntime::new(
+            command_tx, false, overlay_tx, None, None,
+        )));
+        let (_sd_tx, shutdown) = broadcast::channel::<()>(1);
+        let audio_ws_bound = Arc::new(AtomicBool::new(false));
+        let (bind_resolved_tx, bind_resolved_rx) = oneshot::channel::<()>();
+
+        // Craft a NetworkConfig with a bind host that will fail the
+        // `SocketAddr::parse` downstream. `parse_bind_host` at the
+        // registry layer normally filters these out, but constructing
+        // `NetworkConfig` directly bypasses that guard and exercises the
+        // defensive early-return branch.
+        let network = Arc::new(NetworkConfig {
+            bind_host: "not-a-valid-ip".to_string(),
+            ..NetworkConfig::default()
+        });
+
+        run_audio_ws_server(
+            runtime,
+            shutdown,
+            Arc::new(AtomicBool::new(false)),
+            None,
+            audio_ws_bound.clone(),
+            bind_resolved_tx,
+            network,
+        )
+        .await;
+
+        assert!(
+            !audio_ws_bound.load(Ordering::SeqCst),
+            "audio_ws_bound must remain false when bind attempt fails",
+        );
+        assert!(
+            bind_resolved_rx.await.is_ok(),
+            "bind_resolved must fire even on the early-return parse-failure path",
+        );
+    }
 
     #[test]
     fn valid_handshake_accepted() {

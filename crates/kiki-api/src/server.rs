@@ -21,6 +21,8 @@ use tokio::sync::{broadcast, RwLock};
 
 use tower_http::cors::CorsLayer;
 
+use kiki_core::config_registry::NetworkConfig;
+
 use super::stream::{sse_response_with_subscriptions, StreamBroadcaster, StreamRegistrationError};
 use crate::runtime_trait::ApiRuntime;
 use crate::state_contract::{comms_response_data, CommsResponseData};
@@ -131,11 +133,18 @@ pub async fn run_http_server(
     rio_connected: Arc<AtomicBool>,
     mut shutdown: broadcast::Receiver<()>,
     token: Option<Arc<str>>,
+    network: Arc<NetworkConfig>,
 ) {
-    let bind_host = std::env::var("CORE_BIND_ADDR").unwrap_or_else(|_| "127.0.0.1".into());
-    let addr: SocketAddr = format!("{}:{}", bind_host, HTTP_SERVER_PORT)
-        .parse()
-        .expect("valid HTTP bind address");
+    let addr: SocketAddr = match format!("{}:{}", network.bind_host, HTTP_SERVER_PORT).parse() {
+        Ok(a) => a,
+        Err(e) => {
+            error!(
+                "Invalid HTTP bind address '{}:{}': {}. HTTP API disabled.",
+                network.bind_host, HTTP_SERVER_PORT, e
+            );
+            return;
+        }
+    };
 
     if !addr.ip().is_loopback() {
         warn!(

@@ -6,7 +6,9 @@
 /// - Type and range validation for values
 /// - Secret masking for sensitive data
 /// - Complete key enumeration for CLI and UI tools
+use std::net::Ipv4Addr;
 use std::path::Path;
+use std::str::FromStr;
 
 use crate::error::CoreError;
 
@@ -86,8 +88,8 @@ const VALID_ANCHORS: &[&str] = &[
     "bottom-right",
 ];
 
-/// Complete inventory of all configuration keys (38 total).
-/// - 6 environment variable keys (1 secret, 4 advanced, 1 speech path)
+/// Complete inventory of all configuration keys (41 total).
+/// - 9 environment variable keys (1 secret, 7 advanced, 1 speech path)
 /// - 32 settings file keys (includes xAI model/voice preferences)
 pub const CONFIG_KEYS: &[ConfigKey] = &[
     // ===== ENVIRONMENT SECRETS (1) =====
@@ -155,6 +157,36 @@ pub const CONFIG_KEYS: &[ConfigKey] = &[
         description: "Core Audio WS port (CORE_AUDIO_WS_PORT, default 7202)",
         default_value: Some("7202"),
         env_var: Some("CORE_AUDIO_WS_PORT"),
+    },
+    ConfigKey {
+        key: "core.bind-addr",
+        file: ConfigFile::Env,
+        spec: FieldSpec::String,
+        secret: false,
+        description:
+            "IP address the Core HTTP and WS servers bind to (CORE_BIND_ADDR, default 127.0.0.1). \
+             Non-loopback values expose the API to the network.",
+        default_value: Some("127.0.0.1"),
+        env_var: Some("CORE_BIND_ADDR"),
+    },
+    ConfigKey {
+        key: "core.ws-port",
+        file: ConfigFile::Env,
+        spec: FieldSpec::Int { min: 1, max: 65535 },
+        secret: false,
+        description: "Core control WS port (CORE_WS_PORT, default 7200)",
+        default_value: Some("7200"),
+        env_var: Some("CORE_WS_PORT"),
+    },
+    ConfigKey {
+        key: "core.enable-capability-stream",
+        file: ConfigFile::Env,
+        spec: FieldSpec::Bool,
+        secret: false,
+        description: "Enable runtime emission of capability snapshots \
+             (CORE_ENABLE_CAPABILITY_STREAM, default false)",
+        default_value: Some("false"),
+        env_var: Some("CORE_ENABLE_CAPABILITY_STREAM"),
     },
     // ===== SETTINGS AUDIO (7) =====
     ConfigKey {
@@ -556,35 +588,214 @@ pub fn validate_against_spec(key: &str, value: &str, spec: &FieldSpec) -> Result
 
 const DEFAULT_VOSK_MODEL_PATH: &str = "third_party/vosk-model-small-en-us-0.15";
 
+/// Resolve an env-backed config value using the standard precedence.
+///
+/// Precedence: process environment → `.env` file → descriptor `default_value`.
+/// Returns `None` when the key is not registered, the registered descriptor has
+/// no `env_var` binding (i.e. it is a settings-file key, not an env-backed key),
+/// or all three sources are absent. Blank / whitespace-only values are treated
+/// as unset so callers do not need to re-trim.
+///
+/// Typed callers parse the returned string themselves — this helper deliberately
+/// stays generic over type so the registry remains the single source of truth for
+/// the env_var name and default value.
+pub fn resolve_env_value(env_file: &Path, dot_key: &str) -> Option<String> {
+    let desc = find_key(dot_key)?;
+    let env_var = desc.env_var?;
+
+    // 1. Process environment takes precedence
+    if let Ok(value) = std::env::var(env_var) {
+        let trimmed = value.trim();
+        if !trimmed.is_empty() {
+            return Some(trimmed.to_string());
+        }
+    }
+
+    // 2. .env file value
+    if let Ok(Some(value)) = crate::dotenv::get_env_value(env_file, env_var) {
+        let trimmed = value.trim();
+        if !trimmed.is_empty() {
+            return Some(trimmed.to_string());
+        }
+    }
+
+    // 3. Default value from descriptor
+    desc.default_value.map(|s| s.to_string())
+}
+
 /// Resolve the Vosk model path, reading process env, then .env file, then default.
 ///
 /// Precedence: process environment → .env file → descriptor default_value.
 /// The env var name is derived from the `ConfigKey.env_var` field for
 /// `speech.vosk-model-path` so the registry remains the single source of truth.
 pub fn resolve_vosk_model_path(env_file: &Path) -> String {
-    let desc = find_key("speech.vosk-model-path");
-    let env_var = desc.and_then(|k| k.env_var).unwrap_or("VOSK_MODEL_PATH");
+    resolve_env_value(env_file, "speech.vosk-model-path")
+        .unwrap_or_else(|| DEFAULT_VOSK_MODEL_PATH.to_string())
+}
 
-    // 1. Process environment takes precedence
-    if let Ok(path) = std::env::var(env_var) {
-        let trimmed = path.trim();
-        if !trimmed.is_empty() {
-            return trimmed.to_string();
+/// Resolved network configuration for Core HTTP and WS listeners.
+///
+/// Snapshotted once at runtime startup from the registry (process env → `.env`
+/// file → descriptor default) so every listener, handshake, and admin check in
+/// a given process observes the same bind address and ports. This is the
+/// single source of truth threaded through `CoreRuntimeConfig`, `run_http_server`,
+/// `run_ws_server`, `run_audio_ws_server`, and the per-connection handshake —
+/// no downstream call re-reads the env.
+#[derive(Debug, Clone)]
+pub struct NetworkConfig {
+    /// Bind address for HTTP and WS listeners (`CORE_BIND_ADDR`).
+    /// Always an IPv4 literal — `parse_bind_host` rejects IPv6 and hostnames
+    /// because the listeners format `{host}:{port}` and the rest of the
+    /// stack has not been audited for IPv6.
+    pub bind_host: String,
+    /// Core control WS listen port (`CORE_WS_PORT`).
+    pub ws_port: u16,
+    /// Core audio WS listen port (`CORE_AUDIO_WS_PORT`).
+    pub audio_ws_port: u16,
+    /// Whether runtime emission of capability snapshots is enabled
+    /// (`CORE_ENABLE_CAPABILITY_STREAM`). The reader accepts the historical
+    /// truthy set (`1` / `true` / `yes` / `on`, case-insensitive) for
+    /// backward compatibility with existing `.env` files and with the
+    /// handshake described in `docs/ipc/core-rio.md`.
+    pub capability_stream_enabled: bool,
+}
+
+impl Default for NetworkConfig {
+    /// Build a default `NetworkConfig` matching the registry descriptors —
+    /// useful for tests that want the registered defaults without touching
+    /// the process env or a `.env` file. Values here MUST match the
+    /// `default_value` fields of `core.bind-addr` / `core.ws-port` /
+    /// `core.audio-ws-port` / `core.enable-capability-stream`; the
+    /// `test_network_config_default_matches_registry` unit test enforces
+    /// that invariant at test time, and a destructure pattern in the
+    /// same test fails the build if `NetworkConfig` grows a new field
+    /// without a matching registry-defaults assertion.
+    fn default() -> Self {
+        Self {
+            bind_host: "127.0.0.1".to_string(),
+            ws_port: 7200,
+            audio_ws_port: 7202,
+            capability_stream_enabled: false,
         }
     }
+}
 
-    // 2. .env file value (fixes #126)
-    if let Ok(Some(path)) = crate::dotenv::get_env_value(env_file, env_var) {
-        let trimmed = path.trim();
-        if !trimmed.is_empty() {
-            return trimmed.to_string();
+impl NetworkConfig {
+    /// Resolve all network settings from process env, then `.env` file, then
+    /// registry defaults. Never fails — unparseable values fall back to the
+    /// registered default (ports clamp via `FieldSpec::Int` at CLI write time,
+    /// so a bad value already in `.env` is rare but handled defensively).
+    ///
+    /// Fallbacks are sourced from `Self::default()` so literal defaults live
+    /// in one place; the drift test on `Default` also protects these paths.
+    pub fn from_env(env_file: &Path) -> Self {
+        let Self {
+            bind_host: def_bind,
+            ws_port: def_ws,
+            audio_ws_port: def_audio,
+            capability_stream_enabled: def_cap,
+        } = Self::default();
+        Self {
+            bind_host: parse_bind_host(env_file, def_bind),
+            ws_port: parse_port(env_file, "core.ws-port", def_ws),
+            audio_ws_port: parse_port(env_file, "core.audio-ws-port", def_audio),
+            capability_stream_enabled: resolve_env_value(env_file, "core.enable-capability-stream")
+                .map(|v| parse_permissive_bool(&v))
+                .unwrap_or(def_cap),
         }
     }
+}
 
-    // 3. Default value from descriptor
-    desc.and_then(|k| k.default_value)
-        .unwrap_or(DEFAULT_VOSK_MODEL_PATH)
-        .to_string()
+/// Permissive truthy parser for env-backed booleans.
+///
+/// Accepts the historical truthy set (`1` / `true` / `yes` / `on`,
+/// case-insensitive) so existing `.env` files written under either the
+/// pre-registry runtime or the documented contract in
+/// `docs/ipc/core-rio.md` keep working. The CLI-side `FieldSpec::Bool`
+/// validator is intentionally stricter (only `true` / `false`) and that
+/// asymmetry is covered by tests on both sides.
+fn parse_permissive_bool(value: &str) -> bool {
+    matches!(
+        value.to_ascii_lowercase().as_str(),
+        "1" | "true" | "yes" | "on"
+    )
+}
+
+/// Resolve and semantically validate `core.bind-addr`.
+///
+/// `FieldSpec::String` validation at the CLI layer is intentionally permissive
+/// (so operators can blank the field to re-use the registered default), but
+/// every runtime listener parses the value as `SocketAddr` — a bad value from
+/// `.env` or process env would otherwise bubble up as a listener failure (or,
+/// historically, a panic). This helper parses through `Ipv4Addr::from_str`,
+/// logs a warning, and falls back to the registered default on any failure
+/// so the runtime always has a parseable bind host.
+///
+/// Scope: IPv4 only. Kiki's listeners (`format!("{host}:{port}")`) and the
+/// rest of the stack assume IPv4 literals; IPv6 would also require the
+/// bracketed `[host]:port` form downstream. Hostnames (including
+/// `localhost`) are rejected because `SocketAddr` binding does not resolve
+/// DNS. Operators must use an IPv4 literal.
+fn parse_bind_host(env_file: &Path, fallback: String) -> String {
+    let Some(raw) = resolve_env_value(env_file, "core.bind-addr") else {
+        return fallback;
+    };
+    match Ipv4Addr::from_str(&raw) {
+        Ok(_) => raw,
+        Err(e) => {
+            log::warn!(
+                "Ignoring invalid core.bind-addr value {:?}: {}. Falling back to {:?}.",
+                raw,
+                e,
+                fallback
+            );
+            fallback
+        }
+    }
+}
+
+/// Parse a port value from the registry, rejecting anything outside the
+/// registered `FieldSpec::Int` range (notably port `0`, which `u16::parse`
+/// accepts but the registry forbids). On any failure — key not registered,
+/// registered with a non-`Int` spec, bad parse, or out-of-range — fall
+/// back to `fallback` and emit a `log::warn!` identifying the key, the
+/// rejected raw value, the reason, and the fallback so mis-configurations
+/// are diagnosable instead of silent.
+fn parse_port(env_file: &Path, dot_key: &str, fallback: u16) -> u16 {
+    let Some(raw) = resolve_env_value(env_file, dot_key) else {
+        return fallback;
+    };
+    let Ok(parsed) = raw.parse::<u64>() else {
+        log::warn!(
+            "Ignoring invalid {dot_key} value {raw:?}: not a non-negative integer. Falling back to {fallback}.",
+        );
+        return fallback;
+    };
+    match find_key(dot_key).map(|k| &k.spec) {
+        Some(FieldSpec::Int { min, max }) if parsed >= *min && parsed <= *max => {
+            match u16::try_from(parsed) {
+                Ok(v) => v,
+                Err(_) => {
+                    log::warn!(
+                        "Ignoring out-of-u16 {dot_key} value {raw:?}: exceeds u16::MAX. Falling back to {fallback}.",
+                    );
+                    fallback
+                }
+            }
+        }
+        Some(FieldSpec::Int { min, max }) => {
+            log::warn!(
+                "Ignoring out-of-range {dot_key} value {raw:?}: outside [{min}, {max}]. Falling back to {fallback}.",
+            );
+            fallback
+        }
+        _ => {
+            log::warn!(
+                "Ignoring {dot_key} value {raw:?}: key is not registered as FieldSpec::Int. Falling back to {fallback}.",
+            );
+            fallback
+        }
+    }
 }
 
 /// Mask a secret value for safe logging/display.
@@ -628,22 +839,35 @@ mod tests {
             unsafe { std::env::remove_var(key) };
             Self { key, previous }
         }
+
+        fn set(key: &'static str, value: &str) -> Self {
+            let previous = std::env::var_os(key);
+            // SAFETY: Same invariant as EnvVarGuard::unset — every test
+            // that uses this guard is #[serial_test::serial], so no
+            // concurrent env access is possible within this test binary.
+            unsafe { std::env::set_var(key, value) };
+            Self { key, previous }
+        }
     }
 
     impl Drop for EnvVarGuard {
         fn drop(&mut self) {
-            if let Some(value) = &self.previous {
-                // SAFETY: Same invariant as EnvVarGuard::unset — the
-                // calling test is #[serial_test::serial], preventing
-                // concurrent env access within this test binary.
-                unsafe { std::env::set_var(self.key, value) };
+            // SAFETY: Same invariant as EnvVarGuard::unset — the
+            // calling test is #[serial_test::serial], preventing
+            // concurrent env access within this test binary.
+            match &self.previous {
+                Some(value) => unsafe { std::env::set_var(self.key, value) },
+                // If the variable was unset before, restore the *absence*.
+                // Without this branch, `EnvVarGuard::set` leaks the value
+                // into subsequent tests in the same process.
+                None => unsafe { std::env::remove_var(self.key) },
             }
         }
     }
 
     #[test]
     fn test_config_keys_count() {
-        assert_eq!(CONFIG_KEYS.len(), 38, "Should have exactly 38 keys");
+        assert_eq!(CONFIG_KEYS.len(), 41, "Should have exactly 41 keys");
     }
 
     #[test]
@@ -663,13 +887,18 @@ mod tests {
     #[test]
     fn test_all_keys_returns_all() {
         let keys = all_keys();
-        assert_eq!(keys.len(), 38);
+        assert_eq!(keys.len(), 41);
         assert!(keys.iter().any(|k| k.key == "xai.api-key"));
         assert!(keys.iter().any(|k| k.key == "audio.input-volume"));
         assert!(keys.iter().any(|k| k.key == "audio.rio-volume"));
         assert!(keys.iter().any(|k| k.key == "audio.sfx-volume"));
         assert!(keys.iter().any(|k| k.key == "audio.system-volume"));
         assert!(keys.iter().any(|k| k.key == "services.start-on-boot"));
+        assert!(keys.iter().any(|k| k.key == "core.bind-addr"));
+        assert!(keys.iter().any(|k| k.key == "core.ws-port"));
+        assert!(keys
+            .iter()
+            .any(|k| k.key == "core.enable-capability-stream"));
     }
 
     #[test]
@@ -954,6 +1183,12 @@ mod tests {
             dot_key_to_env_var("speech.vosk-model-path"),
             Some("VOSK_MODEL_PATH")
         );
+        assert_eq!(dot_key_to_env_var("core.bind-addr"), Some("CORE_BIND_ADDR"));
+        assert_eq!(dot_key_to_env_var("core.ws-port"), Some("CORE_WS_PORT"));
+        assert_eq!(
+            dot_key_to_env_var("core.enable-capability-stream"),
+            Some("CORE_ENABLE_CAPABILITY_STREAM")
+        );
         assert_eq!(dot_key_to_env_var("audio.input-volume"), None);
         assert_eq!(dot_key_to_env_var("nonexistent"), None);
     }
@@ -1028,8 +1263,8 @@ mod tests {
             .count();
 
         assert_eq!(
-            some_count, 23,
-            "Should have exactly 23 keys with Some default_value"
+            some_count, 26,
+            "Should have exactly 26 keys with Some default_value"
         );
         assert_eq!(
             none_count, 15,
@@ -1044,6 +1279,15 @@ mod tests {
 
         let core_ws_url = find_key("core.ws-url").unwrap();
         assert_eq!(core_ws_url.default_value, Some("ws://127.0.0.1:7200"));
+
+        let core_bind_addr = find_key("core.bind-addr").unwrap();
+        assert_eq!(core_bind_addr.default_value, Some("127.0.0.1"));
+
+        let core_ws_port = find_key("core.ws-port").unwrap();
+        assert_eq!(core_ws_port.default_value, Some("7200"));
+
+        let core_capability_stream = find_key("core.enable-capability-stream").unwrap();
+        assert_eq!(core_capability_stream.default_value, Some("false"));
     }
 
     #[test]
@@ -1084,5 +1328,407 @@ mod tests {
         assert!(!missing.exists());
         let path = resolve_vosk_model_path(&missing);
         assert_eq!(path, DEFAULT_VOSK_MODEL_PATH);
+    }
+
+    // ===== New-key presence / spec tests =====
+
+    #[test]
+    fn test_core_bind_addr_key() {
+        let key = find_key("core.bind-addr").expect("core.bind-addr registered");
+        assert_eq!(key.file, ConfigFile::Env);
+        assert_eq!(key.env_var, Some("CORE_BIND_ADDR"));
+        assert!(matches!(key.spec, FieldSpec::String));
+        assert_eq!(key.default_value, Some("127.0.0.1"));
+        assert!(!key.secret);
+    }
+
+    #[test]
+    fn test_core_ws_port_key() {
+        let key = find_key("core.ws-port").expect("core.ws-port registered");
+        assert_eq!(key.file, ConfigFile::Env);
+        assert_eq!(key.env_var, Some("CORE_WS_PORT"));
+        assert!(matches!(key.spec, FieldSpec::Int { min: 1, max: 65535 }));
+        assert_eq!(key.default_value, Some("7200"));
+        assert!(!key.secret);
+    }
+
+    #[test]
+    fn test_core_enable_capability_stream_key() {
+        let key = find_key("core.enable-capability-stream")
+            .expect("core.enable-capability-stream registered");
+        assert_eq!(key.file, ConfigFile::Env);
+        assert_eq!(key.env_var, Some("CORE_ENABLE_CAPABILITY_STREAM"));
+        assert!(matches!(key.spec, FieldSpec::Bool));
+        assert_eq!(key.default_value, Some("false"));
+        assert!(!key.secret);
+    }
+
+    // ===== Validation tests for new keys =====
+
+    #[test]
+    fn test_validate_value_bind_addr() {
+        // `FieldSpec::String` validation at the CLI/UI boundary is permissive
+        // by design (blank clears the override; bad values bypass via `.env`
+        // anyway). Semantic enforcement lives at the reader layer — see
+        // `test_network_config_from_env_rejects_invalid_bind_addr` and the
+        // `parse_bind_host` helper, which accepts IPv4 literals only.
+        // Tightening the CLI side (and encoding the IPv4-only contract as a
+        // typed field spec) is tracked in issue #136 (ValidatedString
+        // FieldSpec variant).
+        assert!(validate_value("core.bind-addr", "127.0.0.1").is_ok());
+        assert!(validate_value("core.bind-addr", "0.0.0.0").is_ok());
+        assert!(validate_value("core.bind-addr", "").is_ok());
+    }
+
+    #[test]
+    fn test_validate_value_ws_port_range() {
+        assert!(validate_value("core.ws-port", "1").is_ok());
+        assert!(validate_value("core.ws-port", "7200").is_ok());
+        assert!(validate_value("core.ws-port", "65535").is_ok());
+        assert!(validate_value("core.ws-port", "0").is_err());
+        assert!(validate_value("core.ws-port", "65536").is_err());
+    }
+
+    #[test]
+    fn test_validate_value_capability_stream_bool() {
+        // FieldSpec::Bool is strict: only accepts case-insensitive
+        // "true" / "false".  This diverges intentionally from the runtime
+        // reader (NetworkConfig::from_env) which accepts the permissive
+        // set for backward compat — see docs/ipc/core-rio.md.
+        assert!(validate_value("core.enable-capability-stream", "true").is_ok());
+        assert!(validate_value("core.enable-capability-stream", "false").is_ok());
+        assert!(validate_value("core.enable-capability-stream", "TRUE").is_ok());
+        assert!(validate_value("core.enable-capability-stream", "False").is_ok());
+        assert!(validate_value("core.enable-capability-stream", "1").is_err());
+        assert!(validate_value("core.enable-capability-stream", "yes").is_err());
+    }
+
+    // ===== resolve_env_value generic-helper tests =====
+
+    /// Build a temp-dir path guaranteed not to exist, for use as the
+    /// `.env` file argument when exercising the "file absent" branch.
+    fn unique_missing_env_path(tag: &str) -> std::path::PathBuf {
+        let mut p = std::env::temp_dir();
+        p.push(format!(
+            "kiki-{}-{}.env",
+            tag,
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .expect("time moves forward")
+                .as_nanos()
+        ));
+        p
+    }
+
+    #[test]
+    #[serial_test::serial]
+    fn test_resolve_env_value_returns_default_when_all_absent() {
+        let _guard = EnvVarGuard::unset("CORE_BIND_ADDR");
+        let missing = unique_missing_env_path("resolve-default");
+        assert!(!missing.exists());
+        let got = resolve_env_value(&missing, "core.bind-addr");
+        assert_eq!(got, Some("127.0.0.1".to_string()));
+    }
+
+    #[test]
+    #[serial_test::serial]
+    fn test_resolve_env_value_returns_process_env() {
+        let _guard = EnvVarGuard::set("CORE_BIND_ADDR", "0.0.0.0");
+        let missing = unique_missing_env_path("resolve-proc");
+        assert!(!missing.exists());
+        let got = resolve_env_value(&missing, "core.bind-addr");
+        assert_eq!(got, Some("0.0.0.0".to_string()));
+    }
+
+    #[test]
+    fn test_resolve_env_value_returns_none_for_unknown_key() {
+        let missing = unique_missing_env_path("resolve-unknown");
+        assert!(!missing.exists());
+        let got = resolve_env_value(&missing, "nonexistent.key");
+        assert_eq!(got, None);
+    }
+
+    #[test]
+    #[serial_test::serial]
+    fn test_resolve_env_value_trims_blank() {
+        // Blank/whitespace process-env values should be treated as unset,
+        // falling through to the descriptor default.
+        let _guard = EnvVarGuard::set("CORE_BIND_ADDR", "   ");
+        let missing = unique_missing_env_path("resolve-blank");
+        assert!(!missing.exists());
+        let got = resolve_env_value(&missing, "core.bind-addr");
+        assert_eq!(got, Some("127.0.0.1".to_string()));
+    }
+
+    #[test]
+    #[serial_test::serial]
+    fn test_resolve_env_value_reads_dotenv() {
+        let _guard = EnvVarGuard::unset("CORE_WS_PORT");
+        let dotenv = unique_missing_env_path("resolve-dotenv");
+        std::fs::write(&dotenv, "CORE_WS_PORT=9000\n").expect("write temp .env");
+        let got = resolve_env_value(&dotenv, "core.ws-port");
+        // Clean up temp file before asserting so a failure doesn't leak it.
+        let _ = std::fs::remove_file(&dotenv);
+        assert_eq!(got, Some("9000".to_string()));
+    }
+
+    // ===== NetworkConfig::from_env tests =====
+
+    #[test]
+    #[serial_test::serial]
+    fn test_network_config_defaults() {
+        let _g_bind = EnvVarGuard::unset("CORE_BIND_ADDR");
+        let _g_ws = EnvVarGuard::unset("CORE_WS_PORT");
+        let _g_audio = EnvVarGuard::unset("CORE_AUDIO_WS_PORT");
+        let _g_cap = EnvVarGuard::unset("CORE_ENABLE_CAPABILITY_STREAM");
+        let missing = unique_missing_env_path("netcfg-defaults");
+        assert!(!missing.exists());
+        let cfg = NetworkConfig::from_env(&missing);
+        assert_eq!(cfg.bind_host, "127.0.0.1");
+        assert_eq!(cfg.ws_port, 7200);
+        assert_eq!(cfg.audio_ws_port, 7202);
+        assert!(!cfg.capability_stream_enabled);
+    }
+
+    #[test]
+    fn test_network_config_default_matches_registry() {
+        // `NetworkConfig::default()` duplicates the registry's `default_value`
+        // strings as typed literals. Registry entries stay the single source
+        // of truth; this test catches drift the moment either side changes.
+        let default = NetworkConfig::default();
+
+        // Destructure to force this test to fail the build (not just fail
+        // at runtime) if a new field is added to `NetworkConfig` without a
+        // matching registry-default assertion being added below.
+        let NetworkConfig {
+            bind_host: _,
+            ws_port: _,
+            audio_ws_port: _,
+            capability_stream_enabled: _,
+        } = default.clone();
+
+        let registered_default = |key: &str| -> &'static str {
+            find_key(key)
+                .and_then(|k| k.default_value)
+                .unwrap_or_else(|| panic!("{key} must have a registered default"))
+        };
+
+        assert_eq!(default.bind_host, registered_default("core.bind-addr"));
+        assert_eq!(
+            default.ws_port.to_string(),
+            registered_default("core.ws-port")
+        );
+        assert_eq!(
+            default.audio_ws_port.to_string(),
+            registered_default("core.audio-ws-port")
+        );
+        assert_eq!(
+            default.capability_stream_enabled,
+            parse_permissive_bool(registered_default("core.enable-capability-stream"))
+        );
+    }
+
+    #[test]
+    fn test_vosk_model_path_const_matches_registry() {
+        // `DEFAULT_VOSK_MODEL_PATH` is the belt-and-suspenders fallback used
+        // when the registry lookup itself fails. It must track the registered
+        // default_value of `speech.vosk-model-path` so an operator's absolute
+        // last-resort path never diverges from the advertised one.
+        let registered = find_key("speech.vosk-model-path")
+            .and_then(|k| k.default_value)
+            .expect("speech.vosk-model-path must have a registered default");
+        assert_eq!(DEFAULT_VOSK_MODEL_PATH, registered);
+    }
+
+    #[test]
+    #[serial_test::serial]
+    fn test_network_config_capability_stream_permissive_parser() {
+        // The runtime reader deliberately accepts the historical truthy set
+        // (1/true/yes/on, case-insensitive) even though FieldSpec::Bool is
+        // strict — this asymmetry is documented in docs/ipc/core-rio.md.
+        let missing = unique_missing_env_path("netcfg-capstream");
+        assert!(!missing.exists());
+
+        for truthy in ["1", "true", "TRUE", "yes", "on"] {
+            let _guard = EnvVarGuard::set("CORE_ENABLE_CAPABILITY_STREAM", truthy);
+            let cfg = NetworkConfig::from_env(&missing);
+            assert!(
+                cfg.capability_stream_enabled,
+                "value {truthy:?} should be treated as truthy",
+            );
+        }
+
+        for falsy in ["false", "0", "no", "off", ""] {
+            let _guard = EnvVarGuard::set("CORE_ENABLE_CAPABILITY_STREAM", falsy);
+            let cfg = NetworkConfig::from_env(&missing);
+            assert!(
+                !cfg.capability_stream_enabled,
+                "value {falsy:?} should be treated as falsy",
+            );
+        }
+    }
+
+    #[test]
+    #[serial_test::serial]
+    fn test_network_config_capability_stream_reads_dotenv() {
+        // Exercise the process-env → .env → default precedence end-to-end for
+        // the permissive bool parser: with no process env set, the `.env`
+        // value should win and be interpreted via the permissive rules.
+        let _guard = EnvVarGuard::unset("CORE_ENABLE_CAPABILITY_STREAM");
+
+        let env_path = unique_missing_env_path("netcfg-capstream-dotenv");
+        std::fs::write(&env_path, "CORE_ENABLE_CAPABILITY_STREAM=yes\n").expect("write temp .env");
+
+        let cfg = NetworkConfig::from_env(&env_path);
+        assert!(
+            cfg.capability_stream_enabled,
+            "permissive truthy value in .env should enable the capability stream",
+        );
+
+        let _ = std::fs::remove_file(&env_path);
+    }
+
+    #[test]
+    #[serial_test::serial]
+    fn test_network_config_process_env_overrides_dotenv() {
+        // Process env must win over .env — mirrors the precedence that the
+        // registry-backed resolvers document. Pin a port in .env, then set a
+        // conflicting port in the process env and assert the process env wins.
+        let env_path = unique_missing_env_path("netcfg-precedence");
+        std::fs::write(&env_path, "CORE_WS_PORT=9001\n").expect("write temp .env");
+
+        let _guard = EnvVarGuard::set("CORE_WS_PORT", "9002");
+        let cfg = NetworkConfig::from_env(&env_path);
+        assert_eq!(
+            cfg.ws_port, 9002,
+            "process env CORE_WS_PORT must override the value in .env",
+        );
+
+        let _ = std::fs::remove_file(&env_path);
+    }
+
+    #[test]
+    #[serial_test::serial]
+    fn test_network_config_from_env_rejects_invalid_bind_addr() {
+        // `core.bind-addr` is a permissive String at the CLI layer, but the
+        // runtime parses it as an IPv4 literal. A bad value (e.g. the hostname
+        // `localhost`, a typo, an IPv6 literal — IPv6 is not supported — or
+        // garbage in `.env`) must fall back to the registered default so no
+        // listener ever sees an unparseable host.
+        let missing = unique_missing_env_path("netcfg-bindaddr-invalid");
+        assert!(!missing.exists());
+
+        for bad in ["localhost", "not.an.ip", "1.2.3", "   ", "::1", "fe80::1"] {
+            let _guard = EnvVarGuard::set("CORE_BIND_ADDR", bad);
+            let cfg = NetworkConfig::from_env(&missing);
+            assert_eq!(
+                cfg.bind_host, "127.0.0.1",
+                "invalid bind-addr {bad:?} must fall back to the registered default",
+            );
+        }
+    }
+
+    #[test]
+    #[serial_test::serial]
+    fn test_network_config_rejects_port_zero_outside_field_spec_range() {
+        // `FieldSpec::Int { min: 1, max: 65535 }` forbids port 0, but `u16`
+        // would accept it. `NetworkConfig::from_env` must honor the registered
+        // range and fall back to the registered default. Cover both ports
+        // symmetrically at both the low (0) and high (65536) edges.
+        let missing = unique_missing_env_path("netcfg-portzero");
+        assert!(!missing.exists());
+
+        for (env_var, bad, expected_default, field) in [
+            ("CORE_WS_PORT", "0", 7200u16, "ws"),
+            ("CORE_WS_PORT", "65536", 7200u16, "ws"),
+            ("CORE_AUDIO_WS_PORT", "0", 7202u16, "audio"),
+            ("CORE_AUDIO_WS_PORT", "65536", 7202u16, "audio"),
+        ] {
+            let _guard = EnvVarGuard::set(env_var, bad);
+            let cfg = NetworkConfig::from_env(&missing);
+            let got = if field == "ws" {
+                cfg.ws_port
+            } else {
+                cfg.audio_ws_port
+            };
+            assert_eq!(
+                got, expected_default,
+                "{env_var}={bad} must fall back to the registered default {expected_default}",
+            );
+        }
+    }
+
+    #[test]
+    #[serial_test::serial]
+    fn test_parse_port_rejects_non_int_spec_key() {
+        // `parse_port` must fall back whenever the registered key's spec is
+        // not `FieldSpec::Int`. `core.bind-addr` is registered as
+        // `FieldSpec::String`, so passing it to `parse_port` with a
+        // numerically-parseable value should still return the fallback.
+        // This covers the branch tightened for PR #135 review feedback.
+        let _guard = EnvVarGuard::set("CORE_BIND_ADDR", "8080");
+        let missing = unique_missing_env_path("parse-port-non-int");
+        assert!(!missing.exists());
+        assert_eq!(parse_port(&missing, "core.bind-addr", 4242), 4242);
+    }
+
+    #[test]
+    #[serial_test::serial]
+    fn test_parse_port_rejects_unregistered_key() {
+        // An unregistered dot-key has no spec to validate against, so
+        // `parse_port` must fall back even if the env var happens to be set
+        // to a parseable integer.
+        let missing = unique_missing_env_path("parse-port-unknown");
+        assert!(!missing.exists());
+        assert_eq!(parse_port(&missing, "nonexistent.port", 4242), 4242);
+    }
+
+    #[test]
+    #[serial_test::serial]
+    fn test_envvar_guard_restores_absence_when_originally_unset() {
+        // `EnvVarGuard::set` was fixed mid-PR to restore *absence* on drop
+        // when the variable was originally unset. Without this, guards
+        // would leak state into subsequent serial tests in the same
+        // process — pin the behaviour explicitly.
+        const KEY: &str = "KIKI_TEST_GUARD_ABSENCE_PROBE";
+        // SAFETY: serial-test-only; other tests do not use this key.
+        unsafe {
+            std::env::remove_var(KEY);
+        }
+        assert!(std::env::var(KEY).is_err());
+        {
+            let _g = EnvVarGuard::set(KEY, "temp-value");
+            assert_eq!(std::env::var(KEY).as_deref(), Ok("temp-value"));
+        }
+        assert!(
+            std::env::var(KEY).is_err(),
+            "guard must restore absence when originally unset",
+        );
+    }
+
+    #[test]
+    #[serial_test::serial]
+    fn test_envvar_guard_restores_prior_value_when_originally_set() {
+        // Symmetric case: when the variable was already set before `set`
+        // was called, dropping the guard must restore the prior value
+        // rather than leaving the temporary override in place.
+        const KEY: &str = "KIKI_TEST_GUARD_PRIOR_PROBE";
+        // SAFETY: serial-test-only.
+        unsafe {
+            std::env::set_var(KEY, "original");
+        }
+        {
+            let _g = EnvVarGuard::set(KEY, "override");
+            assert_eq!(std::env::var(KEY).as_deref(), Ok("override"));
+        }
+        assert_eq!(
+            std::env::var(KEY).as_deref(),
+            Ok("original"),
+            "guard must restore the prior value, not leave the override in place",
+        );
+        // SAFETY: serial-test-only cleanup.
+        unsafe {
+            std::env::remove_var(KEY);
+        }
     }
 }

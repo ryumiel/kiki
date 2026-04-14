@@ -10,11 +10,12 @@ use tokio::sync::{broadcast, mpsc, RwLock};
 use tokio_tungstenite::tungstenite::Message;
 
 use kiki_api::world_model::WorldModel;
+use kiki_core::config_registry::NetworkConfig;
 use kiki_core::contracts::{OverlayPayload, CONTRACT_VERSION};
 use kiki_dcs::transport::binary_audio::{decode, MSG_TYPE_AUDIO_DATA};
 use kiki_dcs::transport::RioEnvelope;
 
-use super::ws_capability_stream::{capability_stream_enabled, spawn_capability_stream_task};
+use super::ws_capability_stream::spawn_capability_stream_task;
 use super::ws_inbound::{
     classify_inbound_text, handle_inbound_envelope, invalid_inbound_branch_label,
     is_inbound_text_oversized, should_log_count, DisconnectReason, DispatchOutcome,
@@ -32,6 +33,9 @@ pub(super) struct WsConnectionDeps {
     pub(super) rio_connected: Arc<AtomicBool>,
     pub(super) expected_token: Option<Arc<str>>,
     pub(super) audio_ws_bound: Arc<AtomicBool>,
+    /// Resolved network config snapshot — source of truth for the handshake
+    /// `audio_ws_port` and `capability_stream_v1` fields emitted to Rio.
+    pub(super) network: Arc<NetworkConfig>,
 }
 
 fn log_invalid_inbound_text(classification: &InboundTextClassification, text: &str) {
@@ -151,6 +155,7 @@ pub(super) async fn handle_rio_connection(stream: TcpStream, deps: WsConnectionD
         rio_connected,
         expected_token,
         audio_ws_bound,
+        network,
     } = deps;
 
     let ws_stream = match tokio_tungstenite::accept_async(stream).await {
@@ -166,10 +171,10 @@ pub(super) async fn handle_rio_connection(stream: TcpStream, deps: WsConnectionD
     let handshake = RioEnvelope::Handshake {
         version: CONTRACT_VERSION.to_string(),
         role: "core".to_string(),
-        capability_stream_v1: Some(capability_stream_enabled()),
+        capability_stream_v1: Some(network.capability_stream_enabled),
         auth_token: None, // Server MUST NOT include auth_token (client-to-server only)
         audio_ws_port: if audio_ws_bound.load(Ordering::SeqCst) {
-            Some(super::ws_audio_port())
+            Some(network.audio_ws_port)
         } else {
             None
         },
@@ -226,6 +231,7 @@ pub(super) async fn handle_rio_connection(stream: TcpStream, deps: WsConnectionD
         response_tx.clone(),
         capability_request_rx,
         capability_peer_supported.clone(),
+        network.capability_stream_enabled,
     );
 
     let mut inbound_counters = InboundCounters::default();
@@ -321,10 +327,16 @@ pub(super) async fn handle_rio_connection(stream: TcpStream, deps: WsConnectionD
                             break;
                         }
                         if !binary_warned {
-                            warn!(
-                                "Binary frame on control port; use dedicated audio port :{}",
-                                super::ws_audio_port()
-                            );
+                            if audio_ws_bound.load(Ordering::SeqCst) {
+                                warn!(
+                                    "Binary frame on control port; use dedicated audio port :{}",
+                                    network.audio_ws_port
+                                );
+                            } else {
+                                warn!(
+                                    "Binary frame on control port; dedicated audio WS is not bound — check audio listener startup and drop binary traffic from this socket"
+                                );
+                            }
                             binary_warned = true;
                         }
                     }
@@ -411,6 +423,7 @@ mod tests {
                     rio_connected,
                     expected_token: None,
                     audio_ws_bound: Arc::new(AtomicBool::new(false)),
+                    network: Arc::new(NetworkConfig::default()),
                 },
             )
             .await;
@@ -713,6 +726,19 @@ mod tests {
         let rio_connected = Arc::new(AtomicBool::new(false));
         let audio_ws_bound = Arc::new(AtomicBool::new(true));
 
+        // Pin a non-default audio port AND capability-stream flag so the test
+        // proves the threaded `NetworkConfig` value is what drives the
+        // handshake — not the stale per-call env reads this PR replaced. If a
+        // future regression silently falls back to `NetworkConfig::default()`
+        // (audio_ws_port=7202, capability_stream_enabled=false), these
+        // assertions catch it.
+        let pinned_audio_port: u16 = 54321;
+        let network = Arc::new(NetworkConfig {
+            audio_ws_port: pinned_audio_port,
+            capability_stream_enabled: true,
+            ..NetworkConfig::default()
+        });
+
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
 
@@ -730,6 +756,7 @@ mod tests {
                     rio_connected,
                     expected_token: None,
                     audio_ws_bound,
+                    network,
                 },
             )
             .await;
@@ -746,11 +773,98 @@ mod tests {
         if let Message::Text(text) = core_handshake {
             let parsed: serde_json::Value = serde_json::from_str(&text).unwrap();
             assert_eq!(parsed["type"], "handshake");
-            assert!(
-                parsed.get("audio_ws_port").is_some(),
-                "handshake should include audio_ws_port when audio_ws_bound is true"
+            assert_eq!(
+                parsed["audio_ws_port"].as_u64(),
+                Some(u64::from(pinned_audio_port)),
+                "handshake must advertise the port from the threaded NetworkConfig, not a stale default"
             );
-            assert!(parsed["audio_ws_port"].is_number());
+            assert_eq!(
+                parsed["capability_stream_v1"].as_bool(),
+                Some(true),
+                "handshake must advertise the capability flag from the threaded NetworkConfig"
+            );
+        } else {
+            panic!("expected text handshake message");
+        }
+
+        drop(client);
+        let _ = shutdown_tx.send(());
+        let _ = timeout(Duration::from_secs(2), server_task).await;
+    }
+
+    #[tokio::test]
+    async fn handshake_omits_audio_ws_port_when_unbound() {
+        // Symmetric counterpart to `handshake_includes_audio_ws_port_when_bound`.
+        // When the dedicated audio WS listener fails to bind, the advertised
+        // `audio_ws_port` must be absent from the handshake so Rio does not
+        // try to connect to a port nothing is listening on. `capability_stream_v1`
+        // is orthogonal and still driven by the threaded NetworkConfig.
+        let (runtime, world_model) = test_runtime_and_world_model();
+        let (shutdown_tx, shutdown_rx) = broadcast::channel(8);
+        let (_overlay_tx, overlay_rx) = broadcast::channel(8);
+        let (transcript_tx, _transcript_rx) = broadcast::channel(8);
+        let (rio_status_tx, _rio_status_rx) = broadcast::channel(8);
+        let rio_connected = Arc::new(AtomicBool::new(false));
+        let audio_ws_bound = Arc::new(AtomicBool::new(false));
+
+        let network = Arc::new(NetworkConfig {
+            audio_ws_port: 54321,
+            capability_stream_enabled: true,
+            ..NetworkConfig::default()
+        });
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+
+        let server_task = tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.unwrap();
+            handle_rio_connection(
+                stream,
+                WsConnectionDeps {
+                    runtime,
+                    world_model,
+                    shutdown: shutdown_rx,
+                    overlay_rx,
+                    transcript_tx,
+                    rio_status_tx,
+                    rio_connected,
+                    expected_token: None,
+                    audio_ws_bound,
+                    network,
+                },
+            )
+            .await;
+        });
+
+        let (mut client, _) = connect_async(format!("ws://{}", addr)).await.unwrap();
+
+        let core_handshake = timeout(Duration::from_secs(2), client.next())
+            .await
+            .expect("timed out")
+            .expect("stream ended")
+            .expect("message error");
+
+        if let Message::Text(text) = core_handshake {
+            let parsed: serde_json::Value = serde_json::from_str(&text).unwrap();
+            assert_eq!(parsed["type"], "handshake");
+            // `RioEnvelope::Handshake` uses `skip_serializing_if =
+            // "Option::is_none"`, so the stronger contract is that the
+            // field is absent from the JSON object entirely — not merely
+            // present with a null value. `Value::get` returns `None` only
+            // on absence, so this distinguishes the two cases.
+            let obj = parsed
+                .as_object()
+                .expect("handshake frame must be a JSON object");
+            assert!(
+                !obj.contains_key("audio_ws_port"),
+                "handshake must omit the audio_ws_port key entirely when audio_ws_bound is false (found {:?})",
+                obj.get("audio_ws_port"),
+            );
+            assert_eq!(
+                parsed["capability_stream_v1"].as_bool(),
+                Some(true),
+                "capability_stream_v1 is orthogonal to audio binding and must still reflect the threaded NetworkConfig"
+            );
         } else {
             panic!("expected text handshake message");
         }
@@ -811,6 +925,7 @@ mod tests {
                     rio_connected,
                     expected_token: Some(expected_token),
                     audio_ws_bound: Arc::new(AtomicBool::new(false)),
+                    network: Arc::new(NetworkConfig::default()),
                 },
             )
             .await;

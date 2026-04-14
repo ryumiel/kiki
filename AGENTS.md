@@ -14,7 +14,7 @@ Kiki is a Naval Aviation Voice Companion for DCS World (F-14 Tomcat). The worksp
 - Start with [docs/getting-started.md](docs/getting-started.md) for setup, run modes, verification, and troubleshooting.
 - GUI + Core runtime: [docs/getting-started.md#running-the-system](docs/getting-started.md#running-the-system)
 - Headless workflows: [docs/getting-started.md#running-the-system](docs/getting-started.md#running-the-system)
-- Common environment variables: `CORE_BIND_ADDR`, `KIKI_DATA_DIR`, `KIKI_DEV`, `KIKI_IPC_TOKEN`
+- Common environment variables: `CORE_BIND_ADDR` (IPv4 only), `CORE_WS_PORT`, `CORE_AUDIO_WS_PORT`, `CORE_ENABLE_CAPABILITY_STREAM`, `KIKI_DATA_DIR`, `KIKI_DEV`, `KIKI_IPC_TOKEN` — see [docs/getting-started.md#environment-variables](docs/getting-started.md#environment-variables) and `kiki config list` for the full set.
 
 ## How to test
 - `cargo fmt --all --check`

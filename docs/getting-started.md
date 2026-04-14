@@ -149,7 +149,10 @@ XAI_API_KEY=sk-your-key-here
 cargo run --bin kiki-cli -- config list
 ```
 
-This shows all 18 configurable keys with their current values (secrets are masked).
+This shows every configurable key with its current value (secrets are masked).
+See the CLI output (or `CONFIG_KEYS` in `crates/kiki-core/src/config_registry.rs`)
+for the authoritative set — it is the single source of truth the desktop
+settings panel and `.env` resolution share.
 
 **Common configuration tasks**:
 
@@ -221,6 +224,24 @@ Control app data location and mode with these environment variables:
 1. `KIKI_DATA_DIR` environment variable (if set)
 2. `KIKI_DEV=1` environment variable (use `.kiki-dev/` in repo)
 3. Platform-specific installed location (Windows `%APPDATA%\Kiki`, Unix `$XDG_DATA_HOME/kiki` or `$HOME/.local/share/kiki`)
+
+### Core Network Environment Variables
+
+Core's bind address and WS listener ports are registered in the config
+registry. They can be overridden via process env, `.env` file, or
+`kiki config set`; all three share the same precedence (process env →
+`.env` → registered default).
+
+| Variable | Purpose | Default |
+|----------|---------|---------|
+| `CORE_BIND_ADDR` | Bind address for HTTP and WS listeners. **IPv4 literal only** — hostnames (including `localhost`) and IPv6 literals are rejected by the reader and fall back to the default with a warning. | `127.0.0.1` |
+| `CORE_WS_PORT` | Core control WS listener port. | `7200` |
+| `CORE_AUDIO_WS_PORT` | Core dedicated audio WS listener port. | `7202` |
+| `CORE_ENABLE_CAPABILITY_STREAM` | Enable runtime emission of capability snapshots. The `.env`/env reader accepts the permissive truthy set `1`/`true`/`yes`/`on` (case-insensitive); the strict CLI validator (`kiki config set`) only accepts `true`/`false`. | `false` |
+
+Invalid values from `.env` or process env are logged and fall back to
+the registered default so the runtime always has a parseable snapshot
+— see `parse_bind_host` / `parse_port` in `config_registry.rs`.
 
 ### Examples
 
