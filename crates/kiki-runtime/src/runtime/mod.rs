@@ -537,6 +537,17 @@ impl CoreRuntime {
 
         let network = Arc::new(config.network.clone());
 
+        // Startup barrier: the control WS must observe a settled
+        // `audio_ws_bound` before its first handshake, otherwise an early
+        // Rio client could read `false` purely because the audio task had
+        // not finished binding yet — Rio does not retry audio when the
+        // handshake omits `audio_ws_port`. The audio task signals this
+        // oneshot on every bind-resolution path (success or any early
+        // return); the control WS awaits it just before entering its
+        // accept loop.
+        let (audio_bind_resolved_tx, audio_bind_resolved_rx) =
+            tokio::sync::oneshot::channel::<()>();
+
         let audio_ws_runtime = runtime.clone();
         let audio_ws_shutdown = shutdown_rx.resubscribe();
         let audio_ws_rio_audio_connected = rio_audio_connected.clone();
@@ -546,6 +557,7 @@ impl CoreRuntime {
             audio_ws_rio_audio_connected,
             ipc_token.clone(),
             audio_ws_bound.clone(),
+            audio_bind_resolved_tx,
             network.clone(),
         )));
 
@@ -566,6 +578,7 @@ impl CoreRuntime {
             ws_rio_connected,
             ipc_token.clone(),
             audio_ws_bound.clone(),
+            audio_bind_resolved_rx,
             network.clone(),
         )));
 

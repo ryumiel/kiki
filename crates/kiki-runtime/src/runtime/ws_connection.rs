@@ -847,10 +847,18 @@ mod tests {
         if let Message::Text(text) = core_handshake {
             let parsed: serde_json::Value = serde_json::from_str(&text).unwrap();
             assert_eq!(parsed["type"], "handshake");
+            // `RioEnvelope::Handshake` uses `skip_serializing_if =
+            // "Option::is_none"`, so the stronger contract is that the
+            // field is absent from the JSON object entirely — not merely
+            // present with a null value. `Value::get` returns `None` only
+            // on absence, so this distinguishes the two cases.
+            let obj = parsed
+                .as_object()
+                .expect("handshake frame must be a JSON object");
             assert!(
-                parsed["audio_ws_port"].is_null(),
-                "handshake must omit audio_ws_port when audio_ws_bound is false (was {:?})",
-                parsed["audio_ws_port"]
+                !obj.contains_key("audio_ws_port"),
+                "handshake must omit the audio_ws_port key entirely when audio_ws_bound is false (found {:?})",
+                obj.get("audio_ws_port"),
             );
             assert_eq!(
                 parsed["capability_stream_v1"].as_bool(),

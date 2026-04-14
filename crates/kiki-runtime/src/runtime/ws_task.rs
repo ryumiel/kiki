@@ -3,7 +3,7 @@ use std::net::SocketAddr;
 use std::sync::{atomic::AtomicBool, Arc};
 
 use tokio::net::TcpListener;
-use tokio::sync::{broadcast, RwLock};
+use tokio::sync::{broadcast, oneshot, RwLock};
 
 use kiki_api::world_model::WorldModel;
 use kiki_core::config_registry::NetworkConfig;
@@ -26,6 +26,13 @@ pub async fn run_ws_server(
     rio_connected: Arc<AtomicBool>,
     expected_token: Option<Arc<str>>,
     audio_ws_bound: Arc<AtomicBool>,
+    // Signalled by the audio WS task after its bind attempt resolves
+    // (success or failure). We block the accept loop on this so the very
+    // first Rio handshake observes a settled `audio_ws_bound` — otherwise
+    // a client connecting during startup could see `false` purely because
+    // the audio task had not finished binding yet, and Rio does not retry
+    // audio when the handshake omits `audio_ws_port`.
+    audio_bind_resolved: oneshot::Receiver<()>,
     network: Arc<NetworkConfig>,
 ) {
     let addr: SocketAddr = match format!("{}:{}", network.bind_host, network.ws_port).parse() {
@@ -53,6 +60,19 @@ pub async fn run_ws_server(
             return;
         }
     };
+
+    // Startup barrier: wait for the audio WS task to have resolved its
+    // bind attempt before we accept any clients. `Err` means the sender
+    // was dropped without signalling (audio task panicked or was aborted
+    // during startup); fall through to accepting with `audio_ws_bound`
+    // at whatever state the store reached, logging so the operator sees
+    // that the coordination broke rather than silently serving a
+    // possibly-stale flag.
+    if audio_bind_resolved.await.is_err() {
+        warn!(
+            "Audio WS startup barrier closed before signalling; handshakes may reflect an incomplete audio bind state"
+        );
+    }
 
     info!("Server listening on ws://{}", addr);
 
