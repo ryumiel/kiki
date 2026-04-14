@@ -589,9 +589,10 @@ const DEFAULT_VOSK_MODEL_PATH: &str = "third_party/vosk-model-small-en-us-0.15";
 /// Resolve an env-backed config value using the standard precedence.
 ///
 /// Precedence: process environment → `.env` file → descriptor `default_value`.
-/// Returns `None` when all three sources are absent or the key is not a registered
-/// `ConfigFile::Env` entry. Blank / whitespace-only values are treated as unset so
-/// callers do not need to re-trim.
+/// Returns `None` when the key is not registered, the registered descriptor has
+/// no `env_var` binding (i.e. it is a settings-file key, not an env-backed key),
+/// or all three sources are absent. Blank / whitespace-only values are treated
+/// as unset so callers do not need to re-trim.
 ///
 /// Typed callers parse the returned string themselves — this helper deliberately
 /// stays generic over type so the registry remains the single source of truth for
@@ -655,11 +656,13 @@ pub struct NetworkConfig {
 }
 
 impl Default for NetworkConfig {
-    /// Build a default `NetworkConfig` from the registry descriptors — useful
-    /// for tests that want the registered defaults without touching the
-    /// process env or a `.env` file. Values here MUST match the
+    /// Build a default `NetworkConfig` matching the registry descriptors —
+    /// useful for tests that want the registered defaults without touching
+    /// the process env or a `.env` file. Values here MUST match the
     /// `default_value` fields of `core.bind-addr` / `core.ws-port` /
-    /// `core.audio-ws-port` / `core.enable-capability-stream`.
+    /// `core.audio-ws-port` / `core.enable-capability-stream`; the
+    /// `test_network_config_default_matches_registry` unit test enforces
+    /// that invariant at build time.
     fn default() -> Self {
         Self {
             bind_host: "127.0.0.1".to_string(),
@@ -675,15 +678,23 @@ impl NetworkConfig {
     /// registry defaults. Never fails — unparseable values fall back to the
     /// registered default (ports clamp via `FieldSpec::Int` at CLI write time,
     /// so a bad value already in `.env` is rare but handled defensively).
+    ///
+    /// Fallbacks are sourced from `Self::default()` so literal defaults live
+    /// in one place; the drift test on `Default` also protects these paths.
     pub fn from_env(env_file: &Path) -> Self {
+        let Self {
+            bind_host: def_bind,
+            ws_port: def_ws,
+            audio_ws_port: def_audio,
+            capability_stream_enabled: def_cap,
+        } = Self::default();
         Self {
-            bind_host: resolve_env_value(env_file, "core.bind-addr")
-                .unwrap_or_else(|| "127.0.0.1".to_string()),
-            ws_port: parse_port(env_file, "core.ws-port", 7200),
-            audio_ws_port: parse_port(env_file, "core.audio-ws-port", 7202),
+            bind_host: resolve_env_value(env_file, "core.bind-addr").unwrap_or(def_bind),
+            ws_port: parse_port(env_file, "core.ws-port", def_ws),
+            audio_ws_port: parse_port(env_file, "core.audio-ws-port", def_audio),
             capability_stream_enabled: resolve_env_value(env_file, "core.enable-capability-stream")
                 .map(|v| matches!(v.to_ascii_lowercase().as_str(), "1" | "true" | "yes" | "on"))
-                .unwrap_or(false),
+                .unwrap_or(def_cap),
         }
     }
 }
@@ -1390,6 +1401,50 @@ mod tests {
         assert_eq!(cfg.ws_port, 7200);
         assert_eq!(cfg.audio_ws_port, 7202);
         assert!(!cfg.capability_stream_enabled);
+    }
+
+    #[test]
+    fn test_network_config_default_matches_registry() {
+        // `NetworkConfig::default()` duplicates the registry's `default_value`
+        // strings as typed literals. Registry entries stay the single source
+        // of truth; this test catches drift the moment either side changes.
+        let default = NetworkConfig::default();
+
+        let bind = find_key("core.bind-addr")
+            .and_then(|k| k.default_value)
+            .expect("core.bind-addr must have a registered default");
+        assert_eq!(default.bind_host, bind);
+
+        let ws = find_key("core.ws-port")
+            .and_then(|k| k.default_value)
+            .expect("core.ws-port must have a registered default");
+        assert_eq!(default.ws_port.to_string(), ws);
+
+        let audio = find_key("core.audio-ws-port")
+            .and_then(|k| k.default_value)
+            .expect("core.audio-ws-port must have a registered default");
+        assert_eq!(default.audio_ws_port.to_string(), audio);
+
+        let cap = find_key("core.enable-capability-stream")
+            .and_then(|k| k.default_value)
+            .expect("core.enable-capability-stream must have a registered default");
+        let cap_bool = matches!(
+            cap.to_ascii_lowercase().as_str(),
+            "1" | "true" | "yes" | "on"
+        );
+        assert_eq!(default.capability_stream_enabled, cap_bool);
+    }
+
+    #[test]
+    fn test_vosk_model_path_const_matches_registry() {
+        // `DEFAULT_VOSK_MODEL_PATH` is the belt-and-suspenders fallback used
+        // when the registry lookup itself fails. It must track the registered
+        // default_value of `speech.vosk-model-path` so an operator's absolute
+        // last-resort path never diverges from the advertised one.
+        let registered = find_key("speech.vosk-model-path")
+            .and_then(|k| k.default_value)
+            .expect("speech.vosk-model-path must have a registered default");
+        assert_eq!(DEFAULT_VOSK_MODEL_PATH, registered);
     }
 
     #[test]

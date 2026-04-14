@@ -327,10 +327,16 @@ pub(super) async fn handle_rio_connection(stream: TcpStream, deps: WsConnectionD
                             break;
                         }
                         if !binary_warned {
-                            warn!(
-                                "Binary frame on control port; use dedicated audio port :{}",
-                                network.audio_ws_port
-                            );
+                            if audio_ws_bound.load(Ordering::SeqCst) {
+                                warn!(
+                                    "Binary frame on control port; use dedicated audio port :{}",
+                                    network.audio_ws_port
+                                );
+                            } else {
+                                warn!(
+                                    "Binary frame on control port; dedicated audio WS is not bound — check audio listener startup and drop binary traffic from this socket"
+                                );
+                            }
                             binary_warned = true;
                         }
                     }

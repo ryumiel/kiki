@@ -28,9 +28,13 @@ pub async fn run_ws_server(
     audio_ws_bound: Arc<AtomicBool>,
     network: Arc<NetworkConfig>,
 ) {
-    let addr: SocketAddr = format!("{}:{}", network.bind_host, network.ws_port)
-        .parse()
-        .unwrap();
+    let addr: SocketAddr = match format!("{}:{}", network.bind_host, network.ws_port).parse() {
+        Ok(a) => a,
+        Err(e) => {
+            error!("Invalid control WS address: {}. Agent IPC disabled.", e);
+            return;
+        }
+    };
 
     if !addr.ip().is_loopback() {
         warn!(
