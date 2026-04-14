@@ -6,7 +6,9 @@
 /// - Type and range validation for values
 /// - Secret masking for sensitive data
 /// - Complete key enumeration for CLI and UI tools
+use std::net::IpAddr;
 use std::path::Path;
+use std::str::FromStr;
 
 use crate::error::CoreError;
 
@@ -689,12 +691,42 @@ impl NetworkConfig {
             capability_stream_enabled: def_cap,
         } = Self::default();
         Self {
-            bind_host: resolve_env_value(env_file, "core.bind-addr").unwrap_or(def_bind),
+            bind_host: parse_bind_host(env_file, def_bind),
             ws_port: parse_port(env_file, "core.ws-port", def_ws),
             audio_ws_port: parse_port(env_file, "core.audio-ws-port", def_audio),
             capability_stream_enabled: resolve_env_value(env_file, "core.enable-capability-stream")
                 .map(|v| matches!(v.to_ascii_lowercase().as_str(), "1" | "true" | "yes" | "on"))
                 .unwrap_or(def_cap),
+        }
+    }
+}
+
+/// Resolve and semantically validate `core.bind-addr`.
+///
+/// `FieldSpec::String` validation at the CLI layer is intentionally permissive
+/// (so operators can blank the field to re-use the registered default), but
+/// every runtime listener parses the value as `SocketAddr`/`IpAddr` — a bad
+/// value from `.env` or process env would otherwise bubble up as a listener
+/// failure (or, historically, a panic). This helper parses through
+/// `IpAddr::from_str`, logs a warning, and falls back to the registered
+/// default on any failure so the runtime always has a parseable bind host.
+///
+/// Note: `IpAddr::from_str` rejects hostnames (including `localhost`) because
+/// `SocketAddr` binding does not resolve DNS. Operators must use an IP literal.
+fn parse_bind_host(env_file: &Path, fallback: String) -> String {
+    let Some(raw) = resolve_env_value(env_file, "core.bind-addr") else {
+        return fallback;
+    };
+    match IpAddr::from_str(&raw) {
+        Ok(_) => raw,
+        Err(e) => {
+            log::warn!(
+                "Ignoring invalid core.bind-addr value {:?}: {}. Falling back to {:?}.",
+                raw,
+                e,
+                fallback
+            );
+            fallback
         }
     }
 }
@@ -1285,9 +1317,12 @@ mod tests {
 
     #[test]
     fn test_validate_value_bind_addr() {
-        // FieldSpec::String accepts any UTF-8 content — we document that
-        // semantic validation (e.g. IP format) is *not* enforced here so
-        // CLI users can still enter 0.0.0.0 or blank.
+        // `FieldSpec::String` validation at the CLI/UI boundary is permissive
+        // by design (blank clears the override; bad values bypass via `.env`
+        // anyway). Semantic enforcement lives at the reader layer — see
+        // `test_network_config_from_env_rejects_invalid_bind_addr` and the
+        // `parse_bind_host` helper. Tightening the CLI side is tracked in
+        // issue #136 (ValidatedString FieldSpec variant).
         assert!(validate_value("core.bind-addr", "127.0.0.1").is_ok());
         assert!(validate_value("core.bind-addr", "0.0.0.0").is_ok());
         assert!(validate_value("core.bind-addr", "").is_ok());
@@ -1512,6 +1547,38 @@ mod tests {
         );
 
         let _ = std::fs::remove_file(&env_path);
+    }
+
+    #[test]
+    #[serial_test::serial]
+    fn test_network_config_from_env_rejects_invalid_bind_addr() {
+        // `core.bind-addr` is a permissive String at the CLI layer, but the
+        // runtime parses it as an IP literal. A bad value (e.g. the hostname
+        // `localhost`, a typo, or garbage in `.env`) must fall back to the
+        // registered default so no listener ever sees an unparseable host.
+        let missing = unique_missing_env_path("netcfg-bindaddr-invalid");
+        assert!(!missing.exists());
+
+        for bad in ["localhost", "not.an.ip", "1.2.3", "   "] {
+            let _guard = EnvVarGuard::set("CORE_BIND_ADDR", bad);
+            let cfg = NetworkConfig::from_env(&missing);
+            assert_eq!(
+                cfg.bind_host, "127.0.0.1",
+                "invalid bind-addr {bad:?} must fall back to the registered default",
+            );
+        }
+    }
+
+    #[test]
+    #[serial_test::serial]
+    fn test_network_config_from_env_accepts_ipv6() {
+        // IPv6 literals (including the loopback `::1`) must round-trip
+        // through the reader-layer `IpAddr::from_str` check.
+        let missing = unique_missing_env_path("netcfg-bindaddr-ipv6");
+        assert!(!missing.exists());
+        let _guard = EnvVarGuard::set("CORE_BIND_ADDR", "::1");
+        let cfg = NetworkConfig::from_env(&missing);
+        assert_eq!(cfg.bind_host, "::1");
     }
 
     #[test]

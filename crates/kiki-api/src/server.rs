@@ -133,9 +133,16 @@ pub async fn run_http_server(
     token: Option<Arc<str>>,
     bind_host: String,
 ) {
-    let addr: SocketAddr = format!("{}:{}", bind_host, HTTP_SERVER_PORT)
-        .parse()
-        .expect("valid HTTP bind address");
+    let addr: SocketAddr = match format!("{}:{}", bind_host, HTTP_SERVER_PORT).parse() {
+        Ok(a) => a,
+        Err(e) => {
+            error!(
+                "Invalid HTTP bind address '{}:{}': {}. HTTP API disabled.",
+                bind_host, HTTP_SERVER_PORT, e
+            );
+            return;
+        }
+    };
 
     if !addr.ip().is_loopback() {
         warn!(
