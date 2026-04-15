@@ -167,12 +167,15 @@ async fn main() {
 
     let args = Args::parse();
 
-    // NetworkConfig resolution is deferred into each branch so that
-    // exactly one resolve happens per process invocation (ADR-016):
+    // `main` does not eagerly resolve `NetworkConfig` before dispatch;
+    // each branch takes at most one resolve (ADR-016):
     //   - Standalone subcommands (Doctor/Trace/Replay/Config/Vaicom):
-    //     zero resolves. They never construct a CoreClient and never
-    //     launch the runtime, so triggering the AppPaths-fallback warn
-    //     for them would be spurious.
+    //     `main` performs no resolve. Handlers that need to probe a
+    //     running Core (Doctor, some Vaicom actions) resolve themselves
+    //     via `resolve_core_network_for_cli`; Trace/Replay/Config do
+    //     not resolve at all. Eager resolution here would emit a
+    //     spurious AppPaths-fallback warn on the Trace/Replay/Config
+    //     paths that never consume a snapshot.
     //   - No subcommand: one resolve, threaded directly into
     //     `runtime::run` so every subsystem below observes the same
     //     snapshot.
