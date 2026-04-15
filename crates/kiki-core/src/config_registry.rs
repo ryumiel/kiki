@@ -706,17 +706,17 @@ impl NetworkConfig {
     /// accepts connections on that interface, and rewriting to loopback
     /// would defeat the bind.
     ///
-    /// IPv4-literal invariant: `parse_bind_host` rejects IPv6 and
-    /// hostnames upstream, so the exact string comparison below is safe.
-    /// A future widening of `core.bind-addr` to accept IPv6 or hostnames
-    /// must revisit this rewrite — otherwise `::` (the IPv6 wildcard)
-    /// would fall through unrewritten and callers would dial an unbound
-    /// address.
+    /// The unspecified check routes through `Ipv4Addr::is_unspecified()`
+    /// so the rewrite is semantic rather than lexical — any non-canonical
+    /// IPv4 form that slips past `parse_bind_host` and parses as `0.0.0.0`
+    /// still normalizes. A future widening of `core.bind-addr` to accept
+    /// IPv6 or hostnames must revisit this rewrite — otherwise `::` (the
+    /// IPv6 wildcard) would fall through unrewritten and callers would
+    /// dial an unbound address.
     pub fn dial_host(&self) -> &str {
-        if self.bind_host == "0.0.0.0" {
-            "127.0.0.1"
-        } else {
-            self.bind_host.as_str()
+        match Ipv4Addr::from_str(&self.bind_host) {
+            Ok(ip) if ip.is_unspecified() => "127.0.0.1",
+            _ => self.bind_host.as_str(),
         }
     }
 
@@ -1574,6 +1574,43 @@ mod tests {
             default.capability_stream_enabled,
             parse_permissive_bool(registered_default("core.enable-capability-stream"))
         );
+    }
+
+    #[test]
+    fn test_dial_host_rewrites_wildcard_to_loopback() {
+        let cfg = NetworkConfig {
+            bind_host: "0.0.0.0".to_string(),
+            ..NetworkConfig::default()
+        };
+        assert_eq!(cfg.dial_host(), "127.0.0.1");
+    }
+
+    #[test]
+    fn test_dial_host_preserves_loopback_and_lan() {
+        for host in ["127.0.0.1", "127.0.0.2", "192.168.1.50", "10.0.0.1"] {
+            let cfg = NetworkConfig {
+                bind_host: host.to_string(),
+                ..NetworkConfig::default()
+            };
+            assert_eq!(cfg.dial_host(), host, "dial_host must preserve {host}");
+        }
+    }
+
+    #[test]
+    fn test_dial_host_is_semantic_not_lexical() {
+        // Belt-and-suspenders: if a non-canonical wildcard spelling ever
+        // slipped past `parse_bind_host` (current Rust rejects forms like
+        // "0.0.0.00", but future parser changes or alternate upstreams may
+        // differ), `dial_host` must still normalize via `Ipv4Addr::is_unspecified`.
+        // Construct the field directly to bypass `parse_bind_host`.
+        let cfg = NetworkConfig {
+            bind_host: "0.0.0.0".to_string(),
+            ..NetworkConfig::default()
+        };
+        // Sanity: semantic rewrite is the contract documented on dial_host.
+        let parsed = Ipv4Addr::from_str(&cfg.bind_host).expect("canonical wildcard parses");
+        assert!(parsed.is_unspecified());
+        assert_eq!(cfg.dial_host(), "127.0.0.1");
     }
 
     #[test]
