@@ -229,10 +229,7 @@ export class CoreStateClient {
   private eventCallback: EventCallback | null = null;
   private connectionCallback: ConnectionCallback | null = null;
 
-  constructor(
-    baseUrl: string = "http://127.0.0.1:7201",
-    options?: { token?: string | null },
-  ) {
+  constructor(baseUrl: string, options?: { token?: string | null }) {
     this.baseUrl = baseUrl;
     this.token = options?.token ?? null;
     this.state = CoreStateClient.defaultState();

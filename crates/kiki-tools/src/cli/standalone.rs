@@ -1,6 +1,6 @@
 use clap::Subcommand;
 use kiki_core::config_registry::{
-    all_keys, dot_key_to_env_var, find_key, mask_secret, validate_value, ConfigFile,
+    all_keys, dot_key_to_env_var, find_key, mask_secret, validate_value, ConfigFile, NetworkConfig,
 };
 use kiki_core::dotenv;
 use kiki_core::paths::AppPaths;
@@ -9,7 +9,7 @@ use kiki_runtime::settings::{get_settings_from, save_settings_to};
 use kiki_runtime::settings_accessor::{get_field, set_field};
 use std::fs;
 use std::net::{Ipv4Addr, TcpListener, UdpSocket};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 use tokio::net::UdpSocket as TokioUdpSocket;
 
@@ -35,17 +35,40 @@ pub enum ConfigAction {
 }
 
 pub fn run_doctor() {
+    // Resolve the same `NetworkConfig` snapshot Core uses, so `doctor`
+    // probes the exact bind host + ports an operator has configured
+    // (including overrides in the app-data `.env`). Without this, an
+    // operator who set `CORE_BIND_ADDR=0.0.0.0` plus a custom
+    // `CORE_HTTP_PORT` would see `doctor` testing the wrong address and
+    // the wrong port — the shape #138 closes for Rio.
+    let network = resolve_core_network_for_cli("kiki doctor");
+    // `bind_host` is what we probe with `TcpListener::bind` (Core is not
+    // running → port should be free), but `dial_host()` is what we use to
+    // reach a running Core: wildcard `0.0.0.0` binds are not dialable, so
+    // the HTTP client must target loopback instead.
+    let dial_host = network.dial_host();
+
     println!("kiki doctor");
     println!("Port checks:");
-    println!("  tcp 7200: {}", check_tcp_port(7200));
-    println!("  tcp 7201: {}", check_tcp_port(7201));
+    println!(
+        "  tcp {}:{}: {}",
+        network.bind_host,
+        network.ws_port,
+        check_tcp_port(&network.bind_host, network.ws_port)
+    );
+    println!(
+        "  tcp {}:{}: {}",
+        network.bind_host,
+        network.http_port,
+        check_tcp_port(&network.bind_host, network.http_port)
+    );
     println!("  udp 33491: {}", check_udp_port(33491));
     println!("  udp 33492: {}", check_udp_port(33492));
 
     println!("VAICOM patch status: {}", check_vaicom_patch_status());
     println!("DCS-BIOS probe: {}", probe_dcs_bios());
 
-    let client = CoreClient::new("127.0.0.1", 7201);
+    let client = CoreClient::new(dial_host, network.http_port);
     if client.is_core_running() {
         println!("Core health: ● running");
     } else {
@@ -314,8 +337,34 @@ pub fn run_replay(file: PathBuf) -> Result<(), CliError> {
     Ok(())
 }
 
-fn check_tcp_port(port: u16) -> String {
-    match TcpListener::bind(("127.0.0.1", port)) {
+/// Resolve the Core `NetworkConfig` snapshot for a CLI command, surfacing
+/// an `AppPaths::resolve` failure on stderr so an operator who has
+/// configured `CORE_BIND_ADDR` / `CORE_HTTP_PORT` / `CORE_WS_PORT` is not
+/// silently served a default-value probe. `NetworkConfig::from_env` itself
+/// never fails, so the fallback is limited to the `AppPaths::resolve` error
+/// case (rare — platform dirs unavailable / permissions).
+///
+/// Even in the fallback, `from_env` is called with a guaranteed-nonexistent
+/// path so process-env overrides (e.g. a supervisor exporting
+/// `CORE_HTTP_PORT`) still take precedence over registered defaults. Only
+/// the app-data `.env` layer is lost when `AppPaths::resolve` fails.
+pub(super) fn resolve_core_network_for_cli(command_tag: &str) -> NetworkConfig {
+    match AppPaths::resolve() {
+        Ok(paths) => NetworkConfig::from_env(&paths.env_file()),
+        Err(source) => {
+            eprintln!(
+                "⚠ [{command_tag}] AppPaths::resolve failed ({source}); \
+                 process-env CORE_BIND_ADDR / CORE_*_PORT overrides still \
+                 apply, but any values stored only in the app-data .env \
+                 will not be honored until this is resolved."
+            );
+            NetworkConfig::from_env(Path::new(""))
+        }
+    }
+}
+
+fn check_tcp_port(host: &str, port: u16) -> String {
+    match TcpListener::bind((host, port)) {
         Ok(listener) => {
             drop(listener);
             "available".to_string()

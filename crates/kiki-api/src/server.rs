@@ -38,8 +38,6 @@ use kiki_core::intents::capabilities::CallabilityEntry;
 use kiki_core::intents::catalog::RecipientClass;
 use kiki_core::ipc_token::verify_token;
 
-const HTTP_SERVER_PORT: u16 = 7201;
-
 static SCHEMA_VALIDATOR: LazyLock<ToolSchemaValidator> = LazyLock::new(ToolSchemaValidator::new);
 
 #[derive(Clone)]
@@ -126,6 +124,10 @@ struct CapabilitiesResponse {
     entries: Vec<CallabilityEntry>,
 }
 
+/// Bind the Core HTTP/SSE server. The bind host and port come solely from
+/// the `NetworkConfig` snapshot (`core.bind-addr` / `core.http-port`) so the
+/// listener address is the single source of truth shared with env injection
+/// (`inject_core_network_env`) and the CLI dial sites.
 pub async fn run_http_server(
     runtime: Arc<RwLock<dyn ApiRuntime>>,
     world_model: Arc<RwLock<WorldModel>>,
@@ -135,12 +137,12 @@ pub async fn run_http_server(
     token: Option<Arc<str>>,
     network: Arc<NetworkConfig>,
 ) {
-    let addr: SocketAddr = match format!("{}:{}", network.bind_host, HTTP_SERVER_PORT).parse() {
+    let addr: SocketAddr = match format!("{}:{}", network.bind_host, network.http_port).parse() {
         Ok(a) => a,
         Err(e) => {
             error!(
                 "Invalid HTTP bind address '{}:{}': {}. HTTP API disabled.",
-                network.bind_host, HTTP_SERVER_PORT, e
+                network.bind_host, network.http_port, e
             );
             return;
         }

@@ -46,29 +46,28 @@ function extractPorts() {
   };
 
   // Rust sources
-  extract("crates/kiki-api/src/server.rs", [
-    {
-      re: /const\s+HTTP_SERVER_PORT\s*:\s*u16\s*=\s*(\d+)/,
-      name: "HTTP_SERVER_PORT",
-    },
-  ]);
   extract("crates/kiki-runtime/src/runtime/mod.rs", [
     {
       re: /const\s+DCS_BIOS_PORT\s*:\s*u16\s*=\s*(\d+)/,
       name: "DCS_BIOS_PORT",
     },
   ]);
-  // Core WS and audio WS ports now live in the kiki-core config registry
-  // as the single source of truth (see PR #131). Each regex anchors on
-  // the unique dot-key string, then requires the `default_value` and the
-  // matching `env_var` to appear within the same struct literal (bounded
-  // distance plus canonical field order). This is more stable than a
-  // naive `key … default_value` match because it fails fast if either
-  // field is missing or the env_var name drifts from the dot-key.
+  // Core WS, HTTP, and audio WS ports now live in the kiki-core config
+  // registry as the single source of truth (see PRs #131 and #138). Each
+  // regex anchors on the unique dot-key string, then requires the
+  // `default_value` and the matching `env_var` to appear within the same
+  // struct literal (bounded distance plus canonical field order). This
+  // is more stable than a naive `key … default_value` match because it
+  // fails fast if either field is missing or the env_var name drifts
+  // from the dot-key.
   extract("crates/kiki-core/src/config_registry.rs", [
     {
       re: /key:\s*"core\.ws-port",[\s\S]{1,400}?default_value:\s*Some\("(\d+)"\),\s*env_var:\s*Some\("CORE_WS_PORT"\)/,
       name: "CORE_WS_PORT",
+    },
+    {
+      re: /key:\s*"core\.http-port",[\s\S]{1,400}?default_value:\s*Some\("(\d+)"\),\s*env_var:\s*Some\("CORE_HTTP_PORT"\)/,
+      name: "CORE_HTTP_PORT",
     },
     {
       re: /key:\s*"core\.audio-ws-port",[\s\S]{1,400}?default_value:\s*Some\("(\d+)"\),\s*env_var:\s*Some\("CORE_AUDIO_WS_PORT"\)/,

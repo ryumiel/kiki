@@ -5,8 +5,10 @@ mod vaicom;
 
 use clap::{Parser, Subcommand};
 use http_client::CoreClient;
+use kiki_core::config_registry::NetworkConfig;
+use kiki_core::paths::AppPaths;
 use standalone::ConfigAction;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use vaicom::VaicomAction;
 
 /// Load the IPC auth token from the env var or token file, matching the same
@@ -36,12 +38,34 @@ struct Args {
     /// Core HTTP server host
     #[arg(long, global = true, default_value = "127.0.0.1")]
     host: String,
-    /// Core HTTP server port
-    #[arg(long, global = true, default_value_t = 7201)]
-    port: u16,
+    /// Core HTTP server port. When omitted, the effective port is resolved
+    /// via `NetworkConfig::from_env` (process env → app-data `.env` →
+    /// registered default 7201), matching Core's registry precedence.
+    /// Explicit `--port` always wins.
+    ///
+    /// Deliberately NOT bound to `env = "CORE_HTTP_PORT"` on the clap arg:
+    /// a malformed env value (non-integer or out of range) must not break
+    /// argument parsing, otherwise an operator with a bad `CORE_HTTP_PORT`
+    /// could not even run standalone commands like `doctor` to diagnose
+    /// the misconfiguration. The registry's `parse_port` already warns and
+    /// falls back to the registered default in that case.
+    #[arg(long, global = true)]
+    port: Option<u16>,
 
     #[command(subcommand)]
     command: Option<Commands>,
+}
+
+/// Resolve the effective Core HTTP port when `--port` was not passed on
+/// the command line. Honors `CORE_HTTP_PORT` (process env first, then
+/// app-data `.env`); invalid values fall back to the registered default
+/// with a `log::warn!` from the registry.
+fn resolve_default_core_http_port() -> u16 {
+    let network = match AppPaths::resolve() {
+        Ok(paths) => NetworkConfig::from_env(&paths.env_file()),
+        Err(_) => NetworkConfig::from_env(Path::new("")),
+    };
+    network.http_port
 }
 
 #[derive(Subcommand, Debug)]
@@ -141,7 +165,8 @@ async fn main() {
     kiki_core::logging::init_logging();
 
     let args = Args::parse();
-    let client = CoreClient::new(&args.host, args.port).with_token(load_ipc_token());
+    let port = args.port.unwrap_or_else(resolve_default_core_http_port);
+    let client = CoreClient::new(&args.host, port).with_token(load_ipc_token());
 
     let result: Result<(), Box<dyn std::error::Error>> = match args.command {
         Some(Commands::Doctor) => {
@@ -195,12 +220,90 @@ mod tests {
     use super::*;
     use clap::Parser;
 
+    /// RAII guard that saves/sets/clears a process env var and restores the
+    /// prior state on drop. Mirrors the kiki-core `EnvVarGuard`; duplicated
+    /// here because the core guard is private to its test module.
+    struct EnvVarGuard {
+        key: &'static str,
+        previous: Option<std::ffi::OsString>,
+    }
+
+    impl EnvVarGuard {
+        fn set(key: &'static str, value: &str) -> Self {
+            let previous = std::env::var_os(key);
+            // SAFETY: The only tests that use this guard are
+            // `#[serial_test::serial]`, so no other test in this crate
+            // can mutate the env concurrently.
+            unsafe { std::env::set_var(key, value) };
+            Self { key, previous }
+        }
+    }
+
+    impl Drop for EnvVarGuard {
+        fn drop(&mut self) {
+            // SAFETY: same invariant as `EnvVarGuard::set`.
+            match &self.previous {
+                Some(value) => unsafe { std::env::set_var(self.key, value) },
+                None => unsafe { std::env::remove_var(self.key) },
+            }
+        }
+    }
+
     #[test]
-    fn parse_no_subcommand_defaults() {
+    fn parse_no_subcommand_leaves_port_unset() {
+        // `--port` is deliberately NOT bound to `env = "CORE_HTTP_PORT"` so
+        // a malformed env value cannot break arg parsing (see the rustdoc
+        // on `Args::port`). With no clap env binding, `args.port` is
+        // `None` when `--port` is absent regardless of env — resolution
+        // happens in `resolve_default_core_http_port` at runtime.
         let args = Args::try_parse_from(["app"]).unwrap();
         assert!(args.command.is_none());
         assert_eq!(args.host, "127.0.0.1");
-        assert_eq!(args.port, 7201);
+        assert_eq!(args.port, None);
+    }
+
+    #[test]
+    #[serial_test::serial]
+    fn parse_omitted_port_ignores_env_at_arg_layer() {
+        // Asserts the load-bearing negative: even with `CORE_HTTP_PORT`
+        // set in the process env, clap does NOT populate `args.port` at
+        // parse time. This is exactly what makes the CLI tolerant of a
+        // malformed `CORE_HTTP_PORT` — arg parsing stays clean and the
+        // registry (not clap) is responsible for warn-and-fall-back.
+        let _guard = EnvVarGuard::set("CORE_HTTP_PORT", "9101");
+        let args = Args::try_parse_from(["app", "status"]).unwrap();
+        assert_eq!(args.port, None);
+    }
+
+    #[test]
+    #[serial_test::serial]
+    fn parse_omitted_port_survives_malformed_env() {
+        // Regression: with the previous `env = "CORE_HTTP_PORT"` binding,
+        // a non-integer value here would have made `try_parse_from` fail
+        // and blocked even standalone commands like `doctor`. Now parsing
+        // succeeds and `args.port` is `None`; the registry later resolves
+        // to the default 7201 with a `log::warn!`.
+        let _guard = EnvVarGuard::set("CORE_HTTP_PORT", "not-a-port");
+        let args = Args::try_parse_from(["app", "doctor"]).unwrap();
+        assert_eq!(args.port, None);
+    }
+
+    #[test]
+    fn parse_explicit_port_sets_some() {
+        let args = Args::try_parse_from(["app", "--port", "9200", "status"]).unwrap();
+        assert_eq!(args.port, Some(9200));
+    }
+
+    #[test]
+    #[serial_test::serial]
+    fn parse_explicit_port_flag_overrides_env() {
+        // With the clap env binding removed, precedence becomes:
+        // explicit `--port` (`Some`) wins over the resolver's reading of
+        // `CORE_HTTP_PORT`. The resolver is only consulted when `--port`
+        // is absent.
+        let _guard = EnvVarGuard::set("CORE_HTTP_PORT", "9101");
+        let args = Args::try_parse_from(["app", "--port", "9200", "status"]).unwrap();
+        assert_eq!(args.port, Some(9200));
     }
 
     #[test]
@@ -208,7 +311,26 @@ mod tests {
         let args = Args::try_parse_from(["app", "--host", "10.0.0.1", "--port", "9999", "status"])
             .unwrap();
         assert_eq!(args.host, "10.0.0.1");
-        assert_eq!(args.port, 9999);
+        assert_eq!(args.port, Some(9999));
+    }
+
+    #[test]
+    #[serial_test::serial]
+    fn resolver_picks_up_core_http_port_env() {
+        // The resolver is what reads `CORE_HTTP_PORT` now (not clap).
+        // It delegates to `NetworkConfig::from_env`, which walks
+        // process-env → app-data `.env` → registered default.
+        let _guard = EnvVarGuard::set("CORE_HTTP_PORT", "9101");
+        assert_eq!(resolve_default_core_http_port(), 9101);
+    }
+
+    #[test]
+    #[serial_test::serial]
+    fn resolver_falls_back_to_default_on_malformed_env() {
+        // Pins the tolerance that lets `doctor` keep running even with
+        // a bad `CORE_HTTP_PORT` set. The registry warns and falls back.
+        let _guard = EnvVarGuard::set("CORE_HTTP_PORT", "not-a-port");
+        assert_eq!(resolve_default_core_http_port(), 7201);
     }
 
     #[test]

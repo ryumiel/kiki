@@ -363,7 +363,7 @@ drops, and (2) older Core binaries that predate the shutdown envelope.
 ## Env Propagation (Supervisor-Spawned Rio)
 
 When Rio is spawned as a child by the Core runtime supervisor, Core injects
-four environment variables into the Rio child from the same `NetworkConfig`
+five environment variables into the Rio child from the same `NetworkConfig`
 snapshot that Core's own listeners bound with. This guarantees Rio dials the
 host/ports Core is actually bound to — even when the override lives only in
 the app-data `.env` file (which the parent shell does not see).
@@ -385,6 +385,12 @@ Injected vars:
   (Behavioral caveat: if Core's audio listener fails to bind, the handshake
   omits `audio_ws_port` but `CORE_AUDIO_WS_URL` is still injected; the
   operator sees the bind failure in Core's logs, not via env absence.)
+- `CORE_HTTP_URL` — HTTP/SSE dial URL (`http://<host>:<http_port>`), same
+  dial-host normalization as `CORE_WS_URL`. Unlike `audio_ws_port`, the
+  HTTP port is **not** advertised in the control handshake: an HTTP bind
+  failure disables the server entirely rather than degrading gracefully,
+  so Rio observes the symptom via connection refused on the dialed URL
+  rather than via handshake absence.
 - `RIO_ENABLE_CAPABILITY_STREAM` — bridged from Core's
   `core.enable-capability-stream`, emitted as `"true"` or `"false"`. Rio's
   reader accepts the permissive truthy set.
@@ -395,7 +401,7 @@ in `rio/tests/e2e/README.md`.
 
 ## Invariants & Edge Cases
 
-- **Ports**: The Rust Core listens on a control WS port (default `7200`, JSON-only; override via `core.ws-port` / `CORE_WS_PORT`) and an audio WS port (default `7202`, binary-only; override via `core.audio-ws-port` / `CORE_AUDIO_WS_PORT`). Both ports are resolved once at bootstrap into a single `NetworkConfig` snapshot.
+- **Ports**: The Rust Core listens on a control WS port (default `7200`, JSON-only; override via `core.ws-port` / `CORE_WS_PORT`), an HTTP/SSE port (default `7201`; override via `core.http-port` / `CORE_HTTP_PORT`), and an audio WS port (default `7202`, binary-only; override via `core.audio-ws-port` / `CORE_AUDIO_WS_PORT`). All three ports are resolved once at bootstrap into a single `NetworkConfig` snapshot.
 - **Trace Correlation**: All request-response pairs MUST share the same `traceId`.
 - **Reconnect Behavior**: Rio uses exponential backoff (3s base → 30s ceiling, 1.5× growth) for transient disconnects, and latches permanently on fatal shutdown reasons.
 - **Port Conflicts**: If the configured control WS port is occupied, the Core will log an error and exit; it does not automatically hunt for open ports to ensure predictability.

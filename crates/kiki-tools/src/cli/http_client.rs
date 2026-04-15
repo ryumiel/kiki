@@ -8,7 +8,16 @@ use kiki_tools::HttpClientError;
 /// HTTP client for the Core REST API.
 ///
 /// Wraps [`ureq::Agent`] with convenience methods for JSON GET/POST
-/// against the Core HTTP server (default: `127.0.0.1:7201`).
+/// against the Core HTTP server. The host and port are sourced from
+/// `core.bind-addr` / `core.http-port` in the config registry
+/// (defaults: `127.0.0.1:7201`) — callers resolve a `NetworkConfig`
+/// snapshot and pass `NetworkConfig::dial_host()` + `http_port` to
+/// `CoreClient::new`, keeping CLI dial targets aligned with whatever
+/// Core actually bound.
+///
+/// Callers must NOT pass `bind_host` directly: wildcard binds (`0.0.0.0`)
+/// are valid to listen on but not to dial. `dial_host()` owns the
+/// wildcard → loopback rewrite and preserves specific LAN IPs unchanged.
 pub struct CoreClient {
     agent: ureq::Agent,
     host: String,
