@@ -17,10 +17,8 @@ mod wiring;
 use audio::{AudioCapture, AudioMixer, MixerHandle, SfxBank};
 use bridge::stream::BridgeClient;
 use error::DesktopBootstrapError;
-use kiki_runtime::config_registry::NetworkConfig;
 use kiki_runtime::ptt::AircraftPttStore;
 use kiki_runtime::runtime::CoreRuntime;
-use kiki_runtime::AppPaths;
 use kiki_runtime::IntentCatalog;
 use kiki_runtime::SpeechHandle;
 use kiki_runtime::WorldModel;
@@ -196,42 +194,18 @@ fn main() {
     let app = tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
         .setup(|app| {
-            // Resolve the same NetworkConfig snapshot the runtime will bind
-            // with, so preflight probes the exact `{bind_host}:{port}` pair
-            // Core is about to listen on. Without this, an operator who set
-            // `CORE_BIND_ADDR=0.0.0.0` or `CORE_HTTP_PORT=9101` in the
-            // app-data `.env` would get preflight against the wrong address,
-            // and an in-use custom port would slip through the check.
-            //
-            // If `AppPaths::resolve()` fails (rare — platform dirs missing),
-            // fall back to `NetworkConfig::from_env` with a nonexistent env
-            // path so process-env overrides (e.g. a launcher exporting
-            // `CORE_HTTP_PORT`) still apply; only the app-data `.env` layer
-            // is lost. `RuntimeWiring::new` will also fail loudly on the
-            // same condition downstream.
-            //
-            // `NetworkConfig::from_env` itself never fails. Duplicate
-            // resolution with `RuntimeWiring::new` is acceptable because
-            // `from_env` is deterministic and idempotent over the same
-            // `.env` — consolidation is tracked as a follow-up.
-            let preflight_network = match AppPaths::resolve() {
-                Ok(paths) => NetworkConfig::from_env(&paths.env_file()),
-                Err(source) => {
-                    log::warn!(
-                        "[Preflight] AppPaths::resolve failed ({source}); \
-                         process-env overrides still apply, but any values \
-                         stored only in the app-data .env will not be honored"
-                    );
-                    NetworkConfig::from_env(std::path::Path::new(""))
-                }
-            };
+            // Resolve the single process-scoped NetworkConfig at the edge.
+            // Threaded downstream into `RuntimeWiring::new` so every listener
+            // and handshake in this process observes the same bind address and
+            // ports.
+            let preflight_network = kiki_core::bootstrap::resolve_network_config();
             ensure_tcp_port_available(&preflight_network.bind_host, preflight_network.ws_port)
                 .map_err(std::io::Error::from)?;
             ensure_tcp_port_available(&preflight_network.bind_host, preflight_network.http_port)
                 .map_err(std::io::Error::from)?;
 
             let rt = tokio::runtime::Handle::current();
-            let wiring = kiki_runtime::wiring::RuntimeWiring::new(rt)
+            let wiring = kiki_runtime::wiring::RuntimeWiring::new(rt, preflight_network)
                 .map_err(DesktopBootstrapError::from)
                 .map_err(std::io::Error::from)?;
             wiring::wire_tauri(wiring, app);

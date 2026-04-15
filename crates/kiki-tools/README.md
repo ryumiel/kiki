@@ -15,7 +15,7 @@ The crate is intentionally a toolbox rather than a single runtime subsystem. Cra
 - `src/bin/terrain_preset_export.rs` — terrain preset export utility.
 - `src/bin/generate_catalog/main.rs` — DCS-BIOS catalog generation helper.
 
-`kiki-cli` is slightly unusual: when run with no subcommand it falls back to `kiki-runtime::runtime::run()` rather than behaving like a pure admin tool.
+`kiki-cli` is slightly unusual: when run with no subcommand it falls back to `kiki_runtime::runtime::run(network)` rather than behaving like a pure admin tool. The `network` argument is the single `NetworkConfig` snapshot produced by `kiki_core::bootstrap::resolve_network_config()` at the process edge — see ADR-016 for the single-resolve discipline.
 
 ## Library Modules
 

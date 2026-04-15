@@ -202,7 +202,7 @@ async fn run_vaicom_status(timeout_ms: u64) -> Result<(), CliError> {
     // standalone-mode guard tests the exact `{dial_host}:{http_port}` a
     // running Core would be serving on. `dial_host()` rewrites wildcard
     // binds (`0.0.0.0`) to loopback, so the probe is actually dialable.
-    let network = resolve_core_network_for_cli("vaicom");
+    let network = resolve_core_network_for_cli();
     let dial_host = network.dial_host();
     let core_client = CoreClient::new(dial_host, network.http_port);
     if core_client.is_core_running() {
@@ -270,7 +270,7 @@ async fn run_vaicom_recipients(
     raw: bool,
     timeout_ms: u64,
 ) -> Result<(), CliError> {
-    let network = resolve_core_network_for_cli("vaicom");
+    let network = resolve_core_network_for_cli();
     // See `run_vaicom_status` for the `dial_host()` rationale.
     let dial_host = network.dial_host();
     let core_client = CoreClient::new(dial_host, network.http_port);
@@ -491,7 +491,7 @@ async fn run_vaicom_jester(action: JesterAction) -> Result<(), CliError> {
 async fn run_vaicom_presets(timeout_ms: u64) -> Result<(), CliError> {
     use kiki_dcs::vaicom::presets::load_presets_for_theatre;
 
-    let network = resolve_core_network_for_cli("vaicom");
+    let network = resolve_core_network_for_cli();
     // See `run_vaicom_status` for the `dial_host()` rationale.
     let dial_host = network.dial_host();
     let core_client = CoreClient::new(dial_host, network.http_port);

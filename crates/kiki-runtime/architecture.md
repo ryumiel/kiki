@@ -4,8 +4,8 @@
 
 ```text
 Desktop launcher / headless binary
-  ↓
-RuntimeWiring::new()
+  ↓ (resolves NetworkConfig via kiki_core::bootstrap::resolve_network_config)
+RuntimeWiring::new(rt, network)
   ├─ Stage BOOTSTRAP
   │   └─ CoreRuntime::start_with_runtime()
   │      ├─ core_runtime
@@ -56,7 +56,7 @@ start_services()
 
 ### 1. Staged startup via `RuntimeWiring`
 
-`RuntimeWiring::new()` is the canonical construction path for every subsystem that does not require a Tauri `AppHandle`. The fixed stage order keeps cross-service dependencies explicit and keeps the same startup surface available to the headless binary.
+`RuntimeWiring::new(rt, network)` is the canonical construction path for every subsystem that does not require a Tauri `AppHandle`. Callers resolve a single process-scoped `NetworkConfig` via `kiki_core::bootstrap::resolve_network_config` at the process edge (desktop preflight or headless `main`) and thread it through so every listener and handshake inside the runtime sees the same snapshot. The fixed stage order keeps cross-service dependencies explicit and keeps the same startup surface available to the headless binary.
 
 ### 2. Separate audio ingress paths for recognition and fallback
 
@@ -79,7 +79,7 @@ The runtime validates the Vosk model path and performs a bounded health probe, b
 - Workspace-root discovery walks upward until it finds `rio/`; unusual launch directories fall back to the current directory lineage instead of failing hard.
 - `AudioCapture::take_chunk_receiver_16k()` is a one-time handoff that is consumed during speech-pipeline construction.
 - Audio playback sink wiring is feature-gated by `audio-hardware`; non-audio builds keep the same runtime surface but skip the playback callback.
-- VR wiring is intentionally outside `RuntimeWiring::new()` so non-Windows and headless callers do not pay for that setup path.
+- VR wiring is intentionally outside `RuntimeWiring::new` so non-Windows and headless callers do not pay for that setup path.
 
 ## Failure Modes And Observability
 

@@ -5,10 +5,8 @@ mod vaicom;
 
 use clap::{Parser, Subcommand};
 use http_client::CoreClient;
-use kiki_core::config_registry::NetworkConfig;
-use kiki_core::paths::AppPaths;
 use standalone::ConfigAction;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use vaicom::VaicomAction;
 
 /// Load the IPC auth token from the env var or token file, matching the same
@@ -57,15 +55,18 @@ struct Args {
 }
 
 /// Resolve the effective Core HTTP port when `--port` was not passed on
-/// the command line. Honors `CORE_HTTP_PORT` (process env first, then
-/// app-data `.env`); invalid values fall back to the registered default
-/// with a `log::warn!` from the registry.
+/// the command line. Delegates to `bootstrap::resolve_network_config` so
+/// the single canonical resolve path is used — honors CORE_HTTP_PORT
+/// (process env first, then app-data .env); invalid values fall back to
+/// the registered default with a log::warn! from the registry.
+///
+/// Called at most once per process: only from the Core-client branch of
+/// `main`'s dispatch, and only when `--port` was absent. Standalone
+/// subcommands and the no-subcommand `runtime::run` path do not invoke
+/// this — they either need no resolve at all or resolve directly via
+/// `bootstrap::resolve_network_config`. See ADR-016.
 fn resolve_default_core_http_port() -> u16 {
-    let network = match AppPaths::resolve() {
-        Ok(paths) => NetworkConfig::from_env(&paths.env_file()),
-        Err(_) => NetworkConfig::from_env(Path::new("")),
-    };
-    network.http_port
+    kiki_core::bootstrap::resolve_network_config().http_port
 }
 
 #[derive(Subcommand, Debug)]
@@ -165,9 +166,22 @@ async fn main() {
     kiki_core::logging::init_logging();
 
     let args = Args::parse();
-    let port = args.port.unwrap_or_else(resolve_default_core_http_port);
-    let client = CoreClient::new(&args.host, port).with_token(load_ipc_token());
 
+    // `main` does not eagerly resolve `NetworkConfig` before dispatch;
+    // each branch takes at most one resolve (ADR-016):
+    //   - Standalone subcommands (Doctor/Trace/Replay/Config/Vaicom):
+    //     `main` performs no resolve. Handlers that need to probe a
+    //     running Core (Doctor, some Vaicom actions) resolve themselves
+    //     via `resolve_core_network_for_cli`; Trace/Replay/Config do
+    //     not resolve at all. Eager resolution here would emit a
+    //     spurious AppPaths-fallback warn on the Trace/Replay/Config
+    //     paths that never consume a snapshot.
+    //   - No subcommand: one resolve, threaded directly into
+    //     `runtime::run` so every subsystem below observes the same
+    //     snapshot.
+    //   - Core-client subcommands: one resolve (only when `--port` was
+    //     absent) via `resolve_default_core_http_port`, after which the
+    //     constructed `CoreClient` is shared across the arms.
     let result: Result<(), Box<dyn std::error::Error>> = match args.command {
         Some(Commands::Doctor) => {
             standalone::run_doctor();
@@ -184,29 +198,49 @@ async fn main() {
         Some(Commands::Config { action }) => standalone::run_config(action).map_err(Into::into),
         Some(Commands::Vaicom { action }) => vaicom::run_vaicom(action).await.map_err(Into::into),
 
-        Some(Commands::Status { json }) => {
-            core_client::run_status(&client, json).map_err(Into::into)
-        }
-        Some(Commands::Recipients { category, json }) => {
-            core_client::run_recipients(&client, category.as_deref(), json).map_err(Into::into)
-        }
-        Some(Commands::Intents { recipient, json }) => {
-            core_client::run_intents(&client, recipient.as_deref(), json).map_err(Into::into)
-        }
-        Some(Commands::Radio { json }) => core_client::run_radio(&client, json).map_err(Into::into),
-        Some(Commands::Send {
-            intent_id,
-            recipient,
-        }) => core_client::run_send(&client, &intent_id, recipient.as_deref()).map_err(Into::into),
-        Some(Commands::Transcript { category, json }) => {
-            core_client::run_transcript(&client, &category, json).map_err(Into::into)
-        }
-        Some(Commands::Briefing { json }) => {
-            core_client::run_briefing(&client, json).map_err(Into::into)
-        }
-        Some(Commands::Monitor) => core_client::run_monitor(&client).map_err(Into::into),
+        None => kiki_runtime::runtime::run(kiki_core::bootstrap::resolve_network_config()).await,
 
-        None => kiki_runtime::runtime::run().await,
+        Some(core_cmd) => {
+            let port = args.port.unwrap_or_else(resolve_default_core_http_port);
+            let client = CoreClient::new(&args.host, port).with_token(load_ipc_token());
+            match core_cmd {
+                Commands::Status { json } => {
+                    core_client::run_status(&client, json).map_err(Into::into)
+                }
+                Commands::Recipients { category, json } => {
+                    core_client::run_recipients(&client, category.as_deref(), json)
+                        .map_err(Into::into)
+                }
+                Commands::Intents { recipient, json } => {
+                    core_client::run_intents(&client, recipient.as_deref(), json)
+                        .map_err(Into::into)
+                }
+                Commands::Radio { json } => {
+                    core_client::run_radio(&client, json).map_err(Into::into)
+                }
+                Commands::Send {
+                    intent_id,
+                    recipient,
+                } => core_client::run_send(&client, &intent_id, recipient.as_deref())
+                    .map_err(Into::into),
+                Commands::Transcript { category, json } => {
+                    core_client::run_transcript(&client, &category, json).map_err(Into::into)
+                }
+                Commands::Briefing { json } => {
+                    core_client::run_briefing(&client, json).map_err(Into::into)
+                }
+                Commands::Monitor => core_client::run_monitor(&client).map_err(Into::into),
+                // Standalone variants are matched in the outer arms above;
+                // reaching here would mean the outer match regressed.
+                Commands::Doctor
+                | Commands::Trace { .. }
+                | Commands::Replay { .. }
+                | Commands::Config { .. }
+                | Commands::Vaicom { .. } => {
+                    unreachable!("standalone commands are dispatched in the outer match")
+                }
+            }
+        }
     };
 
     if let Err(e) = result {

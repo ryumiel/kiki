@@ -36,6 +36,7 @@ gilrs = "0.11"
 rubato = "0.14"
 opusic-c = "1.5"
 ogg = "0.9"
+kiki-core = { path = "../kiki-core" }
 kiki-runtime = { path = "../kiki-runtime" }
 kiki-tools = { path = "../kiki-tools" }
 

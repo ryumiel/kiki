@@ -650,7 +650,8 @@ pub fn resolve_vosk_model_path(env_file: &Path) -> String {
 /// single source of truth threaded through `CoreRuntimeConfig`, `run_http_server`
 /// (which takes both `bind_host` and `http_port` from this snapshot),
 /// `run_ws_server`, `run_audio_ws_server`, and the per-connection handshake —
-/// no downstream call re-reads the env.
+/// no downstream call re-resolves the snapshot or re-reads the network env vars
+/// that back it.
 #[derive(Debug, Clone)]
 pub struct NetworkConfig {
     /// Bind address for HTTP and WS listeners (`CORE_BIND_ADDR`).
@@ -725,9 +726,43 @@ impl NetworkConfig {
     /// registered default (ports clamp via `FieldSpec::Int` at CLI write time,
     /// so a bad value already in `.env` is rare but handled defensively).
     ///
+    /// `env_file` is `Option<&Path>`:
+    /// - `Some(path)` — read `path` as a `.env` file if it exists (empty on
+    ///   a nonexistent path via `read_env_entries`'s fast-path).
+    /// - `None` — skip the `.env` layer entirely. Process env + registered
+    ///   defaults still apply. Callers that have no usable `.env` path (e.g.
+    ///   `AppPaths::resolve` failed) pass `None`.
+    ///
     /// Fallbacks are sourced from `Self::default()` so literal defaults live
     /// in one place; the drift test on `Default` also protects these paths.
-    pub fn from_env(env_file: &Path) -> Self {
+    ///
+    /// # Canonical call site
+    ///
+    /// Production code should not call this directly. The canonical resolver
+    /// is [`crate::bootstrap::resolve_network_config`], which handles both
+    /// arms of `AppPaths::resolve()` (file path on Ok, `None` with a single
+    /// `log::warn!` on Err) and enforces the single-resolve-per-process
+    /// discipline described in ADR-016. Subsystems below the process edge
+    /// receive an already-resolved `NetworkConfig` threaded through
+    /// `RuntimeWiring::new` / `runtime::run` and do not call `from_env`
+    /// themselves.
+    pub fn from_env(env_file: Option<&Path>) -> Self {
+        // Internal helpers (`resolve_env_value`, `parse_port`, `parse_bind_host`)
+        // still take `&Path` per issue #140's "out of scope" fence. When
+        // `env_file` is None, substitute a guaranteed-nonexistent path so
+        // `read_env_entries` fast-paths to empty entries — the `.env` layer
+        // is skipped while process-env + registered-default resolution still
+        // run. The sentinel is contained to this function; the public API
+        // expresses intent via `Option`.
+        let sentinel_none;
+        let env_path: &Path = match env_file {
+            Some(p) => p,
+            None => {
+                sentinel_none = std::path::Path::new("");
+                sentinel_none
+            }
+        };
+
         let Self {
             bind_host: def_bind,
             ws_port: def_ws,
@@ -736,11 +771,11 @@ impl NetworkConfig {
             capability_stream_enabled: def_cap,
         } = Self::default();
         Self {
-            bind_host: parse_bind_host(env_file, def_bind),
-            ws_port: parse_port(env_file, "core.ws-port", def_ws),
-            http_port: parse_port(env_file, "core.http-port", def_http),
-            audio_ws_port: parse_port(env_file, "core.audio-ws-port", def_audio),
-            capability_stream_enabled: resolve_env_value(env_file, "core.enable-capability-stream")
+            bind_host: parse_bind_host(env_path, def_bind),
+            ws_port: parse_port(env_path, "core.ws-port", def_ws),
+            http_port: parse_port(env_path, "core.http-port", def_http),
+            audio_ws_port: parse_port(env_path, "core.audio-ws-port", def_audio),
+            capability_stream_enabled: resolve_env_value(env_path, "core.enable-capability-stream")
                 .map(|v| parse_permissive_bool(&v))
                 .unwrap_or(def_cap),
         }
@@ -1525,7 +1560,7 @@ mod tests {
         let _g_cap = EnvVarGuard::unset("CORE_ENABLE_CAPABILITY_STREAM");
         let missing = unique_missing_env_path("netcfg-defaults");
         assert!(!missing.exists());
-        let cfg = NetworkConfig::from_env(&missing);
+        let cfg = NetworkConfig::from_env(Some(&missing));
         assert_eq!(cfg.bind_host, "127.0.0.1");
         assert_eq!(cfg.ws_port, 7200);
         assert_eq!(cfg.http_port, 7201);
@@ -1636,7 +1671,7 @@ mod tests {
 
         for truthy in ["1", "true", "TRUE", "yes", "on"] {
             let _guard = EnvVarGuard::set("CORE_ENABLE_CAPABILITY_STREAM", truthy);
-            let cfg = NetworkConfig::from_env(&missing);
+            let cfg = NetworkConfig::from_env(Some(&missing));
             assert!(
                 cfg.capability_stream_enabled,
                 "value {truthy:?} should be treated as truthy",
@@ -1645,7 +1680,7 @@ mod tests {
 
         for falsy in ["false", "0", "no", "off", ""] {
             let _guard = EnvVarGuard::set("CORE_ENABLE_CAPABILITY_STREAM", falsy);
-            let cfg = NetworkConfig::from_env(&missing);
+            let cfg = NetworkConfig::from_env(Some(&missing));
             assert!(
                 !cfg.capability_stream_enabled,
                 "value {falsy:?} should be treated as falsy",
@@ -1664,7 +1699,7 @@ mod tests {
         let env_path = unique_missing_env_path("netcfg-capstream-dotenv");
         std::fs::write(&env_path, "CORE_ENABLE_CAPABILITY_STREAM=yes\n").expect("write temp .env");
 
-        let cfg = NetworkConfig::from_env(&env_path);
+        let cfg = NetworkConfig::from_env(Some(&env_path));
         assert!(
             cfg.capability_stream_enabled,
             "permissive truthy value in .env should enable the capability stream",
@@ -1684,7 +1719,7 @@ mod tests {
         std::fs::write(&env_path, "CORE_HTTP_PORT=9101\n").expect("write temp .env");
 
         let _guard = EnvVarGuard::set("CORE_HTTP_PORT", "9102");
-        let cfg = NetworkConfig::from_env(&env_path);
+        let cfg = NetworkConfig::from_env(Some(&env_path));
         assert_eq!(
             cfg.http_port, 9102,
             "process env CORE_HTTP_PORT must override the value in .env",
@@ -1703,7 +1738,7 @@ mod tests {
         std::fs::write(&env_path, "CORE_WS_PORT=9001\n").expect("write temp .env");
 
         let _guard = EnvVarGuard::set("CORE_WS_PORT", "9002");
-        let cfg = NetworkConfig::from_env(&env_path);
+        let cfg = NetworkConfig::from_env(Some(&env_path));
         assert_eq!(
             cfg.ws_port, 9002,
             "process env CORE_WS_PORT must override the value in .env",
@@ -1725,7 +1760,7 @@ mod tests {
 
         for bad in ["localhost", "not.an.ip", "1.2.3", "   ", "::1", "fe80::1"] {
             let _guard = EnvVarGuard::set("CORE_BIND_ADDR", bad);
-            let cfg = NetworkConfig::from_env(&missing);
+            let cfg = NetworkConfig::from_env(Some(&missing));
             assert_eq!(
                 cfg.bind_host, "127.0.0.1",
                 "invalid bind-addr {bad:?} must fall back to the registered default",
@@ -1752,7 +1787,7 @@ mod tests {
             ("CORE_AUDIO_WS_PORT", "65536", 7202u16, "audio"),
         ] {
             let _guard = EnvVarGuard::set(env_var, bad);
-            let cfg = NetworkConfig::from_env(&missing);
+            let cfg = NetworkConfig::from_env(Some(&missing));
             let got = match field {
                 "ws" => cfg.ws_port,
                 "http" => cfg.http_port,
@@ -1764,6 +1799,49 @@ mod tests {
                 "{env_var}={bad} must fall back to the registered default {expected_default}",
             );
         }
+    }
+
+    #[test]
+    #[serial_test::serial]
+    fn test_network_config_from_env_none_returns_defaults_when_no_process_env() {
+        // None skips the .env layer entirely. With all process-env vars cleared,
+        // every field must fall back to the registered default. This is the
+        // canonical "no app-data .env available, no operator overrides" path —
+        // exercised every time AppPaths::resolve fails at the edge.
+        let _g_bind = EnvVarGuard::unset("CORE_BIND_ADDR");
+        let _g_ws = EnvVarGuard::unset("CORE_WS_PORT");
+        let _g_http = EnvVarGuard::unset("CORE_HTTP_PORT");
+        let _g_audio = EnvVarGuard::unset("CORE_AUDIO_WS_PORT");
+        let _g_cap = EnvVarGuard::unset("CORE_ENABLE_CAPABILITY_STREAM");
+
+        let cfg = NetworkConfig::from_env(None);
+
+        assert_eq!(cfg.bind_host, "127.0.0.1");
+        assert_eq!(cfg.ws_port, 7200);
+        assert_eq!(cfg.http_port, 7201);
+        assert_eq!(cfg.audio_ws_port, 7202);
+        assert!(!cfg.capability_stream_enabled);
+    }
+
+    #[test]
+    #[serial_test::serial]
+    fn test_network_config_from_env_none_honors_process_env_overrides() {
+        // None still honors process-env overrides; the .env layer is the only
+        // one skipped. An operator who exported CORE_HTTP_PORT in the launcher
+        // or supervisor must still see their value take effect even when no
+        // app-data .env is available.
+        let _g_bind = EnvVarGuard::unset("CORE_BIND_ADDR");
+        let _g_ws = EnvVarGuard::unset("CORE_WS_PORT");
+        let _g_audio = EnvVarGuard::unset("CORE_AUDIO_WS_PORT");
+        let _g_cap = EnvVarGuard::unset("CORE_ENABLE_CAPABILITY_STREAM");
+        let _g_http = EnvVarGuard::set("CORE_HTTP_PORT", "9101");
+
+        let cfg = NetworkConfig::from_env(None);
+
+        assert_eq!(
+            cfg.http_port, 9101,
+            "process env CORE_HTTP_PORT must override the registered default even when .env is skipped",
+        );
     }
 
     #[test]

@@ -9,8 +9,12 @@ use kiki_runtime::wiring::RuntimeWiring;
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     kiki_core::logging::init_logging();
 
+    // Resolve the single process-scoped NetworkConfig at the edge.
+    // Threaded into `RuntimeWiring::new` so every listener and handshake
+    // in this headless process observes the same bind address and ports.
+    let network = kiki_core::bootstrap::resolve_network_config();
     let rt = tokio::runtime::Handle::current();
-    let wiring = RuntimeWiring::new(rt)?;
+    let wiring = RuntimeWiring::new(rt, network)?;
     wiring.restore_settings();
 
     #[cfg(windows)]

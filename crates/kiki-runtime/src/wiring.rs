@@ -2,20 +2,22 @@
 //!
 //! This module owns the multi-stage initialization sequence that builds every
 //! runtime subsystem that does **not** require a Tauri `AppHandle`. The Tauri
-//! launcher calls `RuntimeWiring::new()` inside its `setup` closure, then calls
-//! the thin adapter methods (`restore_settings`, `wire_vr`, `start_services`)
-//! to connect the remaining UI-dependent pieces.
+//! launcher calls `RuntimeWiring::new(rt, network)` inside its `setup` closure
+//! after resolving the process-scoped `NetworkConfig` via
+//! `kiki_core::bootstrap::resolve_network_config()`, then calls the thin
+//! adapter methods (`restore_settings`, `wire_vr`, `start_services`) to
+//! connect the remaining UI-dependent pieces.
 //!
 //! # Stage Ordering (Canonical)
 //!
-//! | Stage Label        | Owner Boundary              |
-//! |--------------------|-----------------------------|
-//! | BOOTSTRAP          | `RuntimeWiring::new()`      |
-//! | CONTEXT            | `RuntimeWiring::new()`      |
-//! | SERVICES           | `RuntimeWiring::new()`      |
-//! | SPEECH_PIPELINE    | `RuntimeWiring::new()`      |
-//! | SPEECH_HEALTH      | `RuntimeWiring::new()`      |
-//! | INTEGRATION        | `RuntimeWiring::new()`      |
+//! | Stage Label        | Owner Boundary         |
+//! |--------------------|------------------------|
+//! | BOOTSTRAP          | `RuntimeWiring::new`   |
+//! | CONTEXT            | `RuntimeWiring::new`   |
+//! | SERVICES           | `RuntimeWiring::new`   |
+//! | SPEECH_PIPELINE    | `RuntimeWiring::new`   |
+//! | SPEECH_HEALTH      | `RuntimeWiring::new`   |
+//! | INTEGRATION        | `RuntimeWiring::new`   |
 
 #[cfg(feature = "audio-hardware")]
 use crate::audio::{resolve_sfx_dir, MixerHandle};
@@ -188,9 +190,11 @@ struct SpeechPipelineStageOutputs {
 
 /// Holds every subsystem handle that can be constructed without Tauri.
 ///
-/// `RuntimeWiring::new()` is callable in a unit test — no `AppHandle` required.
-/// After construction, call `restore_settings()`, then optionally `wire_vr()`,
-/// then `start_services()` to connect the remaining UI-dependent pieces.
+/// `RuntimeWiring::new(rt, network)` is callable in a unit test — no
+/// `AppHandle` required — as long as the caller supplies a resolved
+/// `NetworkConfig`. After construction, call `restore_settings()`, then
+/// optionally `wire_vr()`, then `start_services()` to connect the
+/// remaining UI-dependent pieces.
 pub struct RuntimeWiring {
     pub(crate) rt: tokio::runtime::Handle,
     pub process_manager: Arc<ProcessManager>,
@@ -277,17 +281,29 @@ impl RuntimeWiring {
     ///
     /// | Stage Label | Owner Boundary |
     /// |---|---|
-    /// | Stage BOOTSTRAP — Runtime Bootstrap | `RuntimeWiring::new()` |
-    /// | Stage CONTEXT — Workspace and Model Context | `RuntimeWiring::new()` |
-    /// | Stage SERVICES — Independent Device and Process Services | `RuntimeWiring::new()` |
-    /// | Stage SPEECH_PIPELINE — Speech Recognition Pipeline | `RuntimeWiring::new()` |
-    /// | Stage SPEECH_HEALTH — Speech Health Gate | `RuntimeWiring::new()` |
-    /// | Stage INTEGRATION — Cross-Service Integration | `RuntimeWiring::new()` |
+    /// | Stage BOOTSTRAP — Runtime Bootstrap | `RuntimeWiring::new` |
+    /// | Stage CONTEXT — Workspace and Model Context | `RuntimeWiring::new` |
+    /// | Stage SERVICES — Independent Device and Process Services | `RuntimeWiring::new` |
+    /// | Stage SPEECH_PIPELINE — Speech Recognition Pipeline | `RuntimeWiring::new` |
+    /// | Stage SPEECH_HEALTH — Speech Health Gate | `RuntimeWiring::new` |
+    /// | Stage INTEGRATION — Cross-Service Integration | `RuntimeWiring::new` |
     ///
     /// # Parameters
     /// * `rt` — a Tokio runtime handle used for async initialisation.
-    pub fn new(rt: tokio::runtime::Handle) -> Result<Self, WiringError> {
+    /// * `network` — the process-scoped `NetworkConfig` snapshot. Caller
+    ///   resolves this via `kiki_core::bootstrap::resolve_network_config()`
+    ///   at the process edge (desktop preflight) so every listener and
+    ///   handshake in this process observes the same bind address and
+    ///   ports. `NetworkConfig` is not re-resolved below this call and
+    ///   network env vars (`CORE_BIND_ADDR`, `CORE_HTTP_PORT`, …) are not
+    ///   re-read past the process edge. Other env-driven subsystems
+    ///   below — speech model path, IPC token, DCS-BIOS dir — still read
+    ///   their own env vars legitimately.
+    pub fn new(rt: tokio::runtime::Handle, network: NetworkConfig) -> Result<Self, WiringError> {
         // ── Stage BOOTSTRAP — Runtime Bootstrap ─────────────────────
+        // `AppPaths::resolve` here is scoped to the speech pipeline's
+        // `env_file` input; `NetworkConfig` has already been threaded
+        // in via the `network` parameter and is NOT re-resolved here.
         let app_paths = match kiki_core::paths::AppPaths::resolve() {
             Ok(paths) => Some(paths),
             Err(err) => {
@@ -303,7 +319,7 @@ impl RuntimeWiring {
             .unwrap_or_else(|| std::path::PathBuf::from(".env"));
         let session_dir = app_paths.as_ref().map(|p| p.sessions.clone());
         let data_dir = app_paths.as_ref().map(|p| p.root.clone());
-        let bootstrap = Self::build_stage_bootstrap(&rt, session_dir, data_dir, &env_file);
+        let bootstrap = Self::build_stage_bootstrap(&rt, session_dir, data_dir, network);
 
         // ── Stage CONTEXT — Workspace and Model Context ─────────────
         let context = Self::build_stage_context(&rt, &bootstrap.world_model);
@@ -394,7 +410,7 @@ impl RuntimeWiring {
         rt: &tokio::runtime::Handle,
         session_dir: Option<PathBuf>,
         data_dir: Option<PathBuf>,
-        env_file: &Path,
+        network: NetworkConfig,
     ) -> BootstrapStageOutputs {
         let (shutdown_tx, shutdown_rx) = broadcast::channel(1);
         let dcs_bios_dir = {
@@ -411,11 +427,6 @@ impl RuntimeWiring {
                 .unwrap_or((None, true));
             kiki_dcs::resolve_dcs_bios_dir(saved_games_path.as_deref(), auto_detect)
         };
-        // Resolve network settings from the registry once at startup —
-        // `env_file` was captured from AppPaths in BOOTSTRAP so every
-        // listener and handshake in this process observes the same bind
-        // address and ports.
-        let network = NetworkConfig::from_env(env_file);
         let runtime_handles = rt.block_on(async {
             CoreRuntime::start_with_runtime(
                 CoreRuntimeConfig {
@@ -1081,6 +1092,34 @@ mod tests {
             .expect("Failed to build tokio runtime for test")
     }
 
+    /// RAII guard that sets a process env var and restores the prior
+    /// state on drop — including on panic unwind. Mirrors the pattern
+    /// in `kiki-core/src/bootstrap.rs` and `kiki-tools/src/cli/main.rs`
+    /// tests; duplicated here because those guards are private to their
+    /// respective crates. Callers MUST also carry `#[serial_test::serial]`
+    /// so they don't race other env-mutating tests in this crate.
+    struct EnvVarGuard {
+        key: &'static str,
+        previous: Option<std::ffi::OsString>,
+    }
+
+    impl EnvVarGuard {
+        fn set(key: &'static str, value: &str) -> Self {
+            let previous = std::env::var_os(key);
+            std::env::set_var(key, value);
+            Self { key, previous }
+        }
+    }
+
+    impl Drop for EnvVarGuard {
+        fn drop(&mut self) {
+            match self.previous.take() {
+                Some(val) => std::env::set_var(self.key, val),
+                None => std::env::remove_var(self.key),
+            }
+        }
+    }
+
     #[test]
     fn new_stage_sequence_is_exact() {
         assert_eq!(
@@ -1436,5 +1475,60 @@ mod tests {
         assert!(!payload.is_ptt_active, "PTT should not be active in test");
 
         handle.abort();
+    }
+
+    // Regression guard for ADR-016's single-resolve-per-process invariant.
+    //
+    // If someone reintroduces an internal `NetworkConfig::from_env` call below
+    // the entry point (i.e. inside `RuntimeWiring::new`, `build_stage_bootstrap`,
+    // or any helper they call), this test fails because the fresh env read
+    // would overwrite the distinctive `http_port` we threaded in.
+    //
+    // The test sets `CORE_HTTP_PORT` in the process env to a boundary value
+    // different from the distinctive threaded value, so any re-resolve path
+    // would reliably produce the env value, not the threaded one. The test
+    // targets `build_stage_bootstrap` directly because it is the exact seam
+    // where the deleted internal resolve previously lived; the threaded
+    // `NetworkConfig` must reach `BootstrapStageOutputs.network` untouched.
+    #[test]
+    #[serial_test::serial]
+    fn build_stage_bootstrap_threads_network_without_re_resolving_env() {
+        // Distinctive threaded port: far from any registered default so a
+        // re-resolve would overwrite it with `ENV_HTTP_PORT` below.
+        const DISTINCTIVE_HTTP_PORT: u16 = 12345;
+        // Boundary value distinct from `DISTINCTIVE_HTTP_PORT`. If any
+        // re-resolve path reads process env, the threaded port would be
+        // clobbered to this value.
+        const ENV_HTTP_PORT: &str = "65535";
+
+        // RAII-scoped override: `CORE_HTTP_PORT` is restored on drop even
+        // if an assertion panics below, so a regression here cannot leak
+        // env state into later tests in this crate.
+        let _env_guard = EnvVarGuard::set("CORE_HTTP_PORT", ENV_HTTP_PORT);
+
+        let threaded = NetworkConfig {
+            http_port: DISTINCTIVE_HTTP_PORT,
+            ..NetworkConfig::default()
+        };
+
+        let rt = test_runtime();
+        let bootstrap =
+            RuntimeWiring::build_stage_bootstrap(rt.handle(), None, None, threaded.clone());
+
+        assert_eq!(
+            bootstrap.network.http_port, DISTINCTIVE_HTTP_PORT,
+            "BootstrapStageOutputs.network.http_port must be the distinctive \
+             threaded value ({DISTINCTIVE_HTTP_PORT}), not the process-env \
+             value ({ENV_HTTP_PORT}). If this assertion fires, a regression \
+             has reintroduced an internal NetworkConfig::from_env call below \
+             RuntimeWiring::new (ADR-016)."
+        );
+        assert_eq!(
+            bootstrap.network.bind_host, threaded.bind_host,
+            "bind_host must be threaded through unchanged"
+        );
+
+        // Clean shutdown so the test does not leak background tasks.
+        let _ = bootstrap.shutdown_tx.send(());
     }
 }

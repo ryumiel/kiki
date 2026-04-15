@@ -1,5 +1,6 @@
 pub mod aircraft;
 pub mod audio_health;
+pub mod bootstrap;
 pub mod checklists;
 pub mod comms;
 pub mod config_registry;
