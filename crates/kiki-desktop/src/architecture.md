@@ -26,12 +26,12 @@ Tauri commands
 
 ## RuntimeWiring Initialization Dependency Graph
 
-`RuntimeWiring::new()` constructs every subsystem in a specific order (~200 lines).
+`RuntimeWiring::new` constructs every subsystem in a specific order (~200 lines).
 This is inherent complexity — many subsystems, many Arc clones — but the
 constructor runs exactly once at startup.
 
 The full stage dependency DAG and ordering invariants are documented in the
-`RuntimeWiring::new()` doc comment in [`wiring.rs`](wiring.rs). That is the
+`RuntimeWiring::new` doc comment in [`wiring.rs`](wiring.rs). That is the
 single source of truth — consult it when modifying initialization order.
 
 ## Runtime Wiring Stages (Canonical)
@@ -40,12 +40,12 @@ Source of truth for canonical stage labels: `wiring.rs`.
 
 | Stage Label | Owner Boundary |
 |---|---|
-| Stage BOOTSTRAP — Runtime Bootstrap | `RuntimeWiring::new()` |
-| Stage CONTEXT — Workspace and Model Context | `RuntimeWiring::new()` |
-| Stage SERVICES — Independent Device and Process Services | `RuntimeWiring::new()` |
-| Stage SPEECH_PIPELINE — Speech Recognition Pipeline | `RuntimeWiring::new()` |
-| Stage SPEECH_HEALTH — Speech Health Gate | `RuntimeWiring::new()` |
-| Stage INTEGRATION — Cross-Service Integration | `RuntimeWiring::new()` |
+| Stage BOOTSTRAP — Runtime Bootstrap | `RuntimeWiring::new` |
+| Stage CONTEXT — Workspace and Model Context | `RuntimeWiring::new` |
+| Stage SERVICES — Independent Device and Process Services | `RuntimeWiring::new` |
+| Stage SPEECH_PIPELINE — Speech Recognition Pipeline | `RuntimeWiring::new` |
+| Stage SPEECH_HEALTH — Speech Health Gate | `RuntimeWiring::new` |
+| Stage INTEGRATION — Cross-Service Integration | `RuntimeWiring::new` |
 
 **Design choice:** The dependency graph is documented via phase comments and a
 doc-comment DAG rather than a builder pattern. A builder would add indirection
@@ -244,7 +244,7 @@ if should_connect {
 
 | Thread/Task                              | Purpose                                 | Sync Primitives                                    |
 |------------------------------------------|-----------------------------------------|----------------------------------------------------|
-| Main thread (Tauri setup)                | App init, `RuntimeWiring::new()` + `wire_tauri()` | Tokio runtime enter guard                 |
+| Main thread (Tauri setup)                | App init, `RuntimeWiring::new` + `wire_tauri()` | Tokio runtime enter guard                   |
 | PTT event loop (async task)              | PTT press/release orchestration         | TokioMutex<BridgeClient>, RwLock<WorldModel>, parking_lot::Mutex<SessionOwner> |
 | Bridge writer (async task)               | Exclusive WebSocket write half          | mpsc channels                                      |
 | Audio capture drain (dedicated thread)   | Resamples + distributes chunks (24kHz/16kHz) | parking_lot::Mutex, ring buffer                |

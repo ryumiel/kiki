@@ -2,20 +2,22 @@
 //!
 //! This module owns the multi-stage initialization sequence that builds every
 //! runtime subsystem that does **not** require a Tauri `AppHandle`. The Tauri
-//! launcher calls `RuntimeWiring::new()` inside its `setup` closure, then calls
-//! the thin adapter methods (`restore_settings`, `wire_vr`, `start_services`)
-//! to connect the remaining UI-dependent pieces.
+//! launcher calls `RuntimeWiring::new(rt, network)` inside its `setup` closure
+//! after resolving the process-scoped `NetworkConfig` via
+//! `kiki_core::bootstrap::resolve_network_config()`, then calls the thin
+//! adapter methods (`restore_settings`, `wire_vr`, `start_services`) to
+//! connect the remaining UI-dependent pieces.
 //!
 //! # Stage Ordering (Canonical)
 //!
-//! | Stage Label        | Owner Boundary              |
-//! |--------------------|-----------------------------|
-//! | BOOTSTRAP          | `RuntimeWiring::new()`      |
-//! | CONTEXT            | `RuntimeWiring::new()`      |
-//! | SERVICES           | `RuntimeWiring::new()`      |
-//! | SPEECH_PIPELINE    | `RuntimeWiring::new()`      |
-//! | SPEECH_HEALTH      | `RuntimeWiring::new()`      |
-//! | INTEGRATION        | `RuntimeWiring::new()`      |
+//! | Stage Label        | Owner Boundary         |
+//! |--------------------|------------------------|
+//! | BOOTSTRAP          | `RuntimeWiring::new`   |
+//! | CONTEXT            | `RuntimeWiring::new`   |
+//! | SERVICES           | `RuntimeWiring::new`   |
+//! | SPEECH_PIPELINE    | `RuntimeWiring::new`   |
+//! | SPEECH_HEALTH      | `RuntimeWiring::new`   |
+//! | INTEGRATION        | `RuntimeWiring::new`   |
 
 #[cfg(feature = "audio-hardware")]
 use crate::audio::{resolve_sfx_dir, MixerHandle};
@@ -188,9 +190,11 @@ struct SpeechPipelineStageOutputs {
 
 /// Holds every subsystem handle that can be constructed without Tauri.
 ///
-/// `RuntimeWiring::new()` is callable in a unit test — no `AppHandle` required.
-/// After construction, call `restore_settings()`, then optionally `wire_vr()`,
-/// then `start_services()` to connect the remaining UI-dependent pieces.
+/// `RuntimeWiring::new(rt, network)` is callable in a unit test — no
+/// `AppHandle` required — as long as the caller supplies a resolved
+/// `NetworkConfig`. After construction, call `restore_settings()`, then
+/// optionally `wire_vr()`, then `start_services()` to connect the
+/// remaining UI-dependent pieces.
 pub struct RuntimeWiring {
     pub(crate) rt: tokio::runtime::Handle,
     pub process_manager: Arc<ProcessManager>,
@@ -277,12 +281,12 @@ impl RuntimeWiring {
     ///
     /// | Stage Label | Owner Boundary |
     /// |---|---|
-    /// | Stage BOOTSTRAP — Runtime Bootstrap | `RuntimeWiring::new()` |
-    /// | Stage CONTEXT — Workspace and Model Context | `RuntimeWiring::new()` |
-    /// | Stage SERVICES — Independent Device and Process Services | `RuntimeWiring::new()` |
-    /// | Stage SPEECH_PIPELINE — Speech Recognition Pipeline | `RuntimeWiring::new()` |
-    /// | Stage SPEECH_HEALTH — Speech Health Gate | `RuntimeWiring::new()` |
-    /// | Stage INTEGRATION — Cross-Service Integration | `RuntimeWiring::new()` |
+    /// | Stage BOOTSTRAP — Runtime Bootstrap | `RuntimeWiring::new` |
+    /// | Stage CONTEXT — Workspace and Model Context | `RuntimeWiring::new` |
+    /// | Stage SERVICES — Independent Device and Process Services | `RuntimeWiring::new` |
+    /// | Stage SPEECH_PIPELINE — Speech Recognition Pipeline | `RuntimeWiring::new` |
+    /// | Stage SPEECH_HEALTH — Speech Health Gate | `RuntimeWiring::new` |
+    /// | Stage INTEGRATION — Cross-Service Integration | `RuntimeWiring::new` |
     ///
     /// # Parameters
     /// * `rt` — a Tokio runtime handle used for async initialisation.
