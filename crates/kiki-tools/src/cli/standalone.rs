@@ -41,7 +41,7 @@ pub fn run_doctor() {
     // operator who set `CORE_BIND_ADDR=0.0.0.0` plus a custom
     // `CORE_HTTP_PORT` would see `doctor` testing the wrong address and
     // the wrong port — the shape #138 closes for Rio.
-    let network = resolve_core_network_for_cli("kiki doctor");
+    let network = resolve_core_network_for_cli();
     // `bind_host` is what we probe with `TcpListener::bind` (Core is not
     // running → port should be free), but `dial_host()` is what we use to
     // reach a running Core: wildcard `0.0.0.0` binds are not dialable, so
@@ -337,30 +337,13 @@ pub fn run_replay(file: PathBuf) -> Result<(), CliError> {
     Ok(())
 }
 
-/// Resolve the Core `NetworkConfig` snapshot for a CLI command, surfacing
-/// an `AppPaths::resolve` failure on stderr so an operator who has
-/// configured `CORE_BIND_ADDR` / `CORE_HTTP_PORT` / `CORE_WS_PORT` is not
-/// silently served a default-value probe. `NetworkConfig::from_env` itself
-/// never fails, so the fallback is limited to the `AppPaths::resolve` error
-/// case (rare — platform dirs unavailable / permissions).
+/// Resolve the Core `NetworkConfig` snapshot for a CLI command.
 ///
-/// Even in the fallback, `from_env` is called with a guaranteed-nonexistent
-/// path so process-env overrides (e.g. a supervisor exporting
-/// `CORE_HTTP_PORT`) still take precedence over registered defaults. Only
-/// the app-data `.env` layer is lost when `AppPaths::resolve` fails.
-pub(super) fn resolve_core_network_for_cli(command_tag: &str) -> NetworkConfig {
-    match AppPaths::resolve() {
-        Ok(paths) => NetworkConfig::from_env(Some(&paths.env_file())),
-        Err(source) => {
-            eprintln!(
-                "⚠ [{command_tag}] AppPaths::resolve failed ({source}); \
-                 process-env CORE_BIND_ADDR / CORE_*_PORT overrides still \
-                 apply, but any values stored only in the app-data .env \
-                 will not be honored until this is resolved."
-            );
-            NetworkConfig::from_env(None)
-        }
-    }
+/// Thin delegator over `kiki_core::bootstrap::resolve_network_config`.
+/// The canonical log::warn! on AppPaths failure is emitted by the bootstrap
+/// helper; callers do not format their own message.
+pub(super) fn resolve_core_network_for_cli() -> NetworkConfig {
+    kiki_core::bootstrap::resolve_network_config()
 }
 
 fn check_tcp_port(host: &str, port: u16) -> String {

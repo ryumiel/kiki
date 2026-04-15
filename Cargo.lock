@@ -3293,6 +3293,7 @@ dependencies = [
  "cpal",
  "futures-util",
  "gilrs",
+ "kiki-core",
  "kiki-runtime",
  "kiki-tools",
  "kiki-vr",

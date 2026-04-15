@@ -5,8 +5,6 @@ mod vaicom;
 
 use clap::{Parser, Subcommand};
 use http_client::CoreClient;
-use kiki_core::config_registry::NetworkConfig;
-use kiki_core::paths::AppPaths;
 use standalone::ConfigAction;
 use std::path::PathBuf;
 use vaicom::VaicomAction;
@@ -57,15 +55,12 @@ struct Args {
 }
 
 /// Resolve the effective Core HTTP port when `--port` was not passed on
-/// the command line. Honors `CORE_HTTP_PORT` (process env first, then
-/// app-data `.env`); invalid values fall back to the registered default
-/// with a `log::warn!` from the registry.
+/// the command line. Delegates to `bootstrap::resolve_network_config` so
+/// the single canonical resolve path is used — honors CORE_HTTP_PORT
+/// (process env first, then app-data .env); invalid values fall back to
+/// the registered default with a log::warn! from the registry.
 fn resolve_default_core_http_port() -> u16 {
-    let network = match AppPaths::resolve() {
-        Ok(paths) => NetworkConfig::from_env(Some(&paths.env_file())),
-        Err(_) => NetworkConfig::from_env(None),
-    };
-    network.http_port
+    kiki_core::bootstrap::resolve_network_config().http_port
 }
 
 #[derive(Subcommand, Debug)]
