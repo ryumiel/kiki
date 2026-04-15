@@ -20,6 +20,7 @@ use crate::tool_bridge::ToolBridge;
 use kiki_api::world_model::{ToolValidationContext, WorldModel};
 use kiki_api::{run_http_server, ApiRuntime, StreamBroadcaster};
 use kiki_core::checklists::runner::ChecklistEngine;
+use kiki_core::config_registry::NetworkConfig;
 use kiki_core::context_v2::{update_phase_v2, ContextSnapshotV2};
 use kiki_core::contracts::{OverlayPayload, OverlaySeverity, ToolRequest, ToolResponse};
 use kiki_core::intents::capabilities::CallabilityEntry;
@@ -647,18 +648,17 @@ impl CoreRuntime {
 /// so no IPC token file is written and IPC auth is disabled. There is therefore no
 /// token file to clean up on shutdown. The GUI path (RuntimeWiring) provides a
 /// data_dir and calls RuntimeWiring::shutdown() which removes the token file.
-pub async fn run() -> Result<(), Box<dyn std::error::Error>> {
+///
+/// # Parameters
+/// * `network` — the process-scoped `NetworkConfig` snapshot. Caller
+///   resolves this via `kiki_core::bootstrap::resolve_network_config()`
+///   at the process edge so every listener and handshake in this
+///   process observes the same bind address and ports. No subsystem
+///   below this call re-reads the env.
+pub async fn run(network: NetworkConfig) -> Result<(), Box<dyn std::error::Error>> {
     info!("Starting Naval Aviation Core...");
     let (shutdown_tx, shutdown_rx) = broadcast::channel::<()>(1);
     let dcs_bios_dir = kiki_dcs::resolve_dcs_bios_dir(None, true);
-
-    // Resolve network settings from the registry once. Headless path falls
-    // back to a relative `.env` file when AppPaths isn't available — matches
-    // the `wiring.rs` bootstrap pattern so callers see the same precedence.
-    let env_file = kiki_core::paths::AppPaths::resolve()
-        .map(|p| p.env_file())
-        .unwrap_or_else(|_| std::path::PathBuf::from(".env"));
-    let network = kiki_core::config_registry::NetworkConfig::from_env(Some(&env_file));
 
     let handles = CoreRuntime::start(
         CoreRuntimeConfig {

@@ -201,7 +201,7 @@ async fn main() {
         }
         Some(Commands::Monitor) => core_client::run_monitor(&client).map_err(Into::into),
 
-        None => kiki_runtime::runtime::run().await,
+        None => kiki_runtime::runtime::run(kiki_core::bootstrap::resolve_network_config()).await,
     };
 
     if let Err(e) = result {
