@@ -293,6 +293,9 @@ impl RuntimeWiring {
     ///   ports. No subsystem below this call re-reads the env.
     pub fn new(rt: tokio::runtime::Handle, network: NetworkConfig) -> Result<Self, WiringError> {
         // ── Stage BOOTSTRAP — Runtime Bootstrap ─────────────────────
+        // `AppPaths::resolve` here is scoped to the speech pipeline's
+        // `env_file` input; `NetworkConfig` has already been threaded
+        // in via the `network` parameter and is NOT re-resolved here.
         let app_paths = match kiki_core::paths::AppPaths::resolve() {
             Ok(paths) => Some(paths),
             Err(err) => {
@@ -1436,5 +1439,66 @@ mod tests {
         assert!(!payload.is_ptt_active, "PTT should not be active in test");
 
         handle.abort();
+    }
+
+    // Regression guard for ADR-016's single-resolve-per-process invariant.
+    //
+    // If someone reintroduces an internal `NetworkConfig::from_env` call below
+    // the entry point (i.e. inside `RuntimeWiring::new`, `build_stage_bootstrap`,
+    // or any helper they call), this test fails because the fresh env read
+    // would overwrite the distinctive `http_port` we threaded in.
+    //
+    // The test sets `CORE_HTTP_PORT` in the process env to a boundary value
+    // different from the distinctive threaded value, so any re-resolve path
+    // would reliably produce the env value, not the threaded one. The test
+    // targets `build_stage_bootstrap` directly because it is the exact seam
+    // where the deleted internal resolve previously lived; the threaded
+    // `NetworkConfig` must reach `BootstrapStageOutputs.network` untouched.
+    #[test]
+    #[serial_test::serial]
+    fn build_stage_bootstrap_threads_network_without_re_resolving_env() {
+        // Distinctive threaded port: far from any registered default so a
+        // re-resolve would overwrite it with `ENV_HTTP_PORT` below.
+        const DISTINCTIVE_HTTP_PORT: u16 = 12345;
+        // Boundary value distinct from `DISTINCTIVE_HTTP_PORT`. If any
+        // re-resolve path reads process env, the threaded port would be
+        // clobbered to this value.
+        const ENV_HTTP_PORT: &str = "65535";
+
+        // Capture prior value so we can restore after the test — another
+        // test in a different file could legitimately care.
+        let prior = std::env::var("CORE_HTTP_PORT").ok();
+        std::env::set_var("CORE_HTTP_PORT", ENV_HTTP_PORT);
+
+        let threaded = NetworkConfig {
+            http_port: DISTINCTIVE_HTTP_PORT,
+            ..NetworkConfig::default()
+        };
+
+        let rt = test_runtime();
+        let bootstrap =
+            RuntimeWiring::build_stage_bootstrap(rt.handle(), None, None, threaded.clone());
+
+        // Restore prior env before any assertion can panic-leak the override.
+        match prior {
+            Some(v) => std::env::set_var("CORE_HTTP_PORT", v),
+            None => std::env::remove_var("CORE_HTTP_PORT"),
+        }
+
+        assert_eq!(
+            bootstrap.network.http_port, DISTINCTIVE_HTTP_PORT,
+            "BootstrapStageOutputs.network.http_port must be the distinctive \
+             threaded value ({DISTINCTIVE_HTTP_PORT}), not the process-env \
+             value ({ENV_HTTP_PORT}). If this assertion fires, a regression \
+             has reintroduced an internal NetworkConfig::from_env call below \
+             RuntimeWiring::new (ADR-016)."
+        );
+        assert_eq!(
+            bootstrap.network.bind_host, threaded.bind_host,
+            "bind_host must be threaded through unchanged"
+        );
+
+        // Clean shutdown so the test does not leak background tasks.
+        let _ = bootstrap.shutdown_tx.send(());
     }
 }

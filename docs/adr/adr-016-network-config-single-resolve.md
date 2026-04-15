@@ -1,7 +1,7 @@
 # ADR-016: Single NetworkConfig Resolve Per Process
 
 ## Status
-Proposed
+Accepted
 
 ## Context
 
