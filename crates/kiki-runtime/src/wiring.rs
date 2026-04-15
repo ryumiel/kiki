@@ -1084,6 +1084,34 @@ mod tests {
             .expect("Failed to build tokio runtime for test")
     }
 
+    /// RAII guard that sets a process env var and restores the prior
+    /// state on drop — including on panic unwind. Mirrors the pattern
+    /// in `kiki-core/src/bootstrap.rs` and `kiki-tools/src/cli/main.rs`
+    /// tests; duplicated here because those guards are private to their
+    /// respective crates. Callers MUST also carry `#[serial_test::serial]`
+    /// so they don't race other env-mutating tests in this crate.
+    struct EnvVarGuard {
+        key: &'static str,
+        previous: Option<std::ffi::OsString>,
+    }
+
+    impl EnvVarGuard {
+        fn set(key: &'static str, value: &str) -> Self {
+            let previous = std::env::var_os(key);
+            std::env::set_var(key, value);
+            Self { key, previous }
+        }
+    }
+
+    impl Drop for EnvVarGuard {
+        fn drop(&mut self) {
+            match self.previous.take() {
+                Some(val) => std::env::set_var(self.key, val),
+                None => std::env::remove_var(self.key),
+            }
+        }
+    }
+
     #[test]
     fn new_stage_sequence_is_exact() {
         assert_eq!(
@@ -1465,10 +1493,10 @@ mod tests {
         // clobbered to this value.
         const ENV_HTTP_PORT: &str = "65535";
 
-        // Capture prior value so we can restore after the test — another
-        // test in a different file could legitimately care.
-        let prior = std::env::var("CORE_HTTP_PORT").ok();
-        std::env::set_var("CORE_HTTP_PORT", ENV_HTTP_PORT);
+        // RAII-scoped override: `CORE_HTTP_PORT` is restored on drop even
+        // if an assertion panics below, so a regression here cannot leak
+        // env state into later tests in this crate.
+        let _env_guard = EnvVarGuard::set("CORE_HTTP_PORT", ENV_HTTP_PORT);
 
         let threaded = NetworkConfig {
             http_port: DISTINCTIVE_HTTP_PORT,
@@ -1478,12 +1506,6 @@ mod tests {
         let rt = test_runtime();
         let bootstrap =
             RuntimeWiring::build_stage_bootstrap(rt.handle(), None, None, threaded.clone());
-
-        // Restore prior env before any assertion can panic-leak the override.
-        match prior {
-            Some(v) => std::env::set_var("CORE_HTTP_PORT", v),
-            None => std::env::remove_var("CORE_HTTP_PORT"),
-        }
 
         assert_eq!(
             bootstrap.network.http_port, DISTINCTIVE_HTTP_PORT,
