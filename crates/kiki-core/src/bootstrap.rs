@@ -85,15 +85,6 @@ mod tests {
         }
     }
 
-    /// RAII guard that recursively removes its directory on drop. Used
-    /// so test tempdirs are cleaned up even if an assertion panics.
-    struct TempDirGuard(PathBuf);
-    impl Drop for TempDirGuard {
-        fn drop(&mut self) {
-            let _ = std::fs::remove_dir_all(&self.0);
-        }
-    }
-
     /// Construct a synthetic `AppPaths` rooted at the given directory.
     /// Matches the pattern used in `kiki-tools/src/cli/standalone.rs`'s
     /// `test_paths()` helper — all fields are `pub`, so direct struct
@@ -111,19 +102,6 @@ mod tests {
         }
     }
 
-    /// Unique tempdir for a test — avoids cross-test collision even under
-    /// `cargo test`'s default parallel runner. Matches the naming scheme
-    /// used by `unique_missing_env_path` in `config_registry.rs` tests.
-    fn unique_tempdir(tag: &str) -> PathBuf {
-        let nanos = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .expect("system clock after UNIX_EPOCH")
-            .as_nanos();
-        let dir = std::env::temp_dir().join(format!("kiki-bootstrap-{tag}-{nanos}"));
-        std::fs::create_dir_all(&dir).expect("create tempdir");
-        dir
-    }
-
     #[test]
     #[serial_test::serial]
     fn test_resolve_network_config_with_reporter_ok_uses_env_file() {
@@ -138,14 +116,15 @@ mod tests {
         // .env file read and the assertion would be non-deterministic.
         let _g_http = EnvGuard::unset("CORE_HTTP_PORT");
 
-        let dir = unique_tempdir("ok-uses-envfile");
-        let _dir_guard = TempDirGuard(dir.clone());
+        let tempdir = tempfile::TempDir::with_prefix("kiki-bootstrap-ok-uses-envfile-")
+            .expect("create tempdir");
+        let dir = tempdir.path().to_path_buf();
         let config_dir = dir.join("config");
         std::fs::create_dir_all(&config_dir).expect("create config dir");
         std::fs::write(config_dir.join(".env"), "CORE_HTTP_PORT=9001\n").expect("write .env");
 
         let reported = RefCell::new(Vec::<String>::new());
-        let cfg = resolve_network_config_with_reporter(Ok(test_paths(dir.clone())), &|msg| {
+        let cfg = resolve_network_config_with_reporter(Ok(test_paths(dir)), &|msg| {
             reported.borrow_mut().push(msg.to_string())
         });
 
