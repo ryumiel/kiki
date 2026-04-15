@@ -291,10 +291,7 @@ impl RuntimeWiring {
     ///   at the process edge (desktop preflight) so every listener and
     ///   handshake in this process observes the same bind address and
     ///   ports. No subsystem below this call re-reads the env.
-    pub fn new(
-        rt: tokio::runtime::Handle,
-        network: NetworkConfig,
-    ) -> Result<Self, WiringError> {
+    pub fn new(rt: tokio::runtime::Handle, network: NetworkConfig) -> Result<Self, WiringError> {
         // ── Stage BOOTSTRAP — Runtime Bootstrap ─────────────────────
         let app_paths = match kiki_core::paths::AppPaths::resolve() {
             Ok(paths) => Some(paths),

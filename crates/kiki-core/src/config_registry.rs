@@ -734,6 +734,16 @@ impl NetworkConfig {
     ///
     /// Fallbacks are sourced from `Self::default()` so literal defaults live
     /// in one place; the drift test on `Default` also protects these paths.
+    ///
+    /// # Canonical call site
+    ///
+    /// Production code should not call this directly. The canonical resolver
+    /// is [`crate::bootstrap::resolve_network_config`], which handles both
+    /// arms of `AppPaths::resolve()` (file path on Ok, `None` with a single
+    /// `log::warn!` on Err) and enforces the single-resolve-per-process
+    /// discipline described in ADR-016. Subsystems below the process edge
+    /// receive an already-resolved `NetworkConfig` threaded through
+    /// `RuntimeWiring::new` / `runtime::run` instead of re-reading env.
     pub fn from_env(env_file: Option<&Path>) -> Self {
         // Internal helpers (`resolve_env_value`, `parse_port`, `parse_bind_host`)
         // still take `&Path` per issue #140's "out of scope" fence. When
