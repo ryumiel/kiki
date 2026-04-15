@@ -8,7 +8,7 @@ use http_client::CoreClient;
 use kiki_core::config_registry::NetworkConfig;
 use kiki_core::paths::AppPaths;
 use standalone::ConfigAction;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use vaicom::VaicomAction;
 
 /// Load the IPC auth token from the env var or token file, matching the same
@@ -62,8 +62,8 @@ struct Args {
 /// with a `log::warn!` from the registry.
 fn resolve_default_core_http_port() -> u16 {
     let network = match AppPaths::resolve() {
-        Ok(paths) => NetworkConfig::from_env(&paths.env_file()),
-        Err(_) => NetworkConfig::from_env(Path::new("")),
+        Ok(paths) => NetworkConfig::from_env(Some(&paths.env_file())),
+        Err(_) => NetworkConfig::from_env(None),
     };
     network.http_port
 }

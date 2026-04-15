@@ -9,7 +9,7 @@ use kiki_runtime::settings::{get_settings_from, save_settings_to};
 use kiki_runtime::settings_accessor::{get_field, set_field};
 use std::fs;
 use std::net::{Ipv4Addr, TcpListener, UdpSocket};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::time::{Duration, Instant};
 use tokio::net::UdpSocket as TokioUdpSocket;
 
@@ -350,7 +350,7 @@ pub fn run_replay(file: PathBuf) -> Result<(), CliError> {
 /// the app-data `.env` layer is lost when `AppPaths::resolve` fails.
 pub(super) fn resolve_core_network_for_cli(command_tag: &str) -> NetworkConfig {
     match AppPaths::resolve() {
-        Ok(paths) => NetworkConfig::from_env(&paths.env_file()),
+        Ok(paths) => NetworkConfig::from_env(Some(&paths.env_file())),
         Err(source) => {
             eprintln!(
                 "⚠ [{command_tag}] AppPaths::resolve failed ({source}); \
@@ -358,7 +358,7 @@ pub(super) fn resolve_core_network_for_cli(command_tag: &str) -> NetworkConfig {
                  apply, but any values stored only in the app-data .env \
                  will not be honored until this is resolved."
             );
-            NetworkConfig::from_env(Path::new(""))
+            NetworkConfig::from_env(None)
         }
     }
 }

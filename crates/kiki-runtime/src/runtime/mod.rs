@@ -658,7 +658,7 @@ pub async fn run() -> Result<(), Box<dyn std::error::Error>> {
     let env_file = kiki_core::paths::AppPaths::resolve()
         .map(|p| p.env_file())
         .unwrap_or_else(|_| std::path::PathBuf::from(".env"));
-    let network = kiki_core::config_registry::NetworkConfig::from_env(&env_file);
+    let network = kiki_core::config_registry::NetworkConfig::from_env(Some(&env_file));
 
     let handles = CoreRuntime::start(
         CoreRuntimeConfig {

@@ -215,14 +215,14 @@ fn main() {
             // `from_env` is deterministic and idempotent over the same
             // `.env` — consolidation is tracked as a follow-up.
             let preflight_network = match AppPaths::resolve() {
-                Ok(paths) => NetworkConfig::from_env(&paths.env_file()),
+                Ok(paths) => NetworkConfig::from_env(Some(&paths.env_file())),
                 Err(source) => {
                     log::warn!(
                         "[Preflight] AppPaths::resolve failed ({source}); \
                          process-env overrides still apply, but any values \
                          stored only in the app-data .env will not be honored"
                     );
-                    NetworkConfig::from_env(std::path::Path::new(""))
+                    NetworkConfig::from_env(None)
                 }
             };
             ensure_tcp_port_available(&preflight_network.bind_host, preflight_network.ws_port)

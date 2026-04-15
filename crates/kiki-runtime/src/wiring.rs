@@ -415,7 +415,7 @@ impl RuntimeWiring {
         // `env_file` was captured from AppPaths in BOOTSTRAP so every
         // listener and handshake in this process observes the same bind
         // address and ports.
-        let network = NetworkConfig::from_env(env_file);
+        let network = NetworkConfig::from_env(Some(env_file));
         let runtime_handles = rt.block_on(async {
             CoreRuntime::start_with_runtime(
                 CoreRuntimeConfig {
