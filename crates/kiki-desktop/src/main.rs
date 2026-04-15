@@ -205,7 +205,7 @@ fn main() {
                 .map_err(std::io::Error::from)?;
 
             let rt = tokio::runtime::Handle::current();
-            let wiring = kiki_runtime::wiring::RuntimeWiring::new(rt, preflight_network.clone())
+            let wiring = kiki_runtime::wiring::RuntimeWiring::new(rt, preflight_network)
                 .map_err(DesktopBootstrapError::from)
                 .map_err(std::io::Error::from)?;
             wiring::wire_tauri(wiring, app);
