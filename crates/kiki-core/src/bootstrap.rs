@@ -3,7 +3,9 @@
 //! This module owns helpers that compose `AppPaths` + registry reads into
 //! a single canonical resolve at the process edge. Downstream subsystems
 //! (`RuntimeWiring`, `CoreRuntime`, preflight probes, CLI handlers) receive
-//! the already-resolved values and never re-read the environment.
+//! the already-resolved `NetworkConfig` snapshot and do not re-resolve it
+//! or re-read its backing env vars. Unrelated env reads (speech model
+//! path, IPC token, DCS-BIOS dir) are outside this discipline.
 
 use crate::config_registry::NetworkConfig;
 use crate::paths::AppPaths;

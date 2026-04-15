@@ -294,7 +294,11 @@ impl RuntimeWiring {
     ///   resolves this via `kiki_core::bootstrap::resolve_network_config()`
     ///   at the process edge (desktop preflight) so every listener and
     ///   handshake in this process observes the same bind address and
-    ///   ports. No subsystem below this call re-reads the env.
+    ///   ports. `NetworkConfig` is not re-resolved below this call and
+    ///   network env vars (`CORE_BIND_ADDR`, `CORE_HTTP_PORT`, …) are not
+    ///   re-read past the process edge. Other env-driven subsystems
+    ///   below — speech model path, IPC token, DCS-BIOS dir — still read
+    ///   their own env vars legitimately.
     pub fn new(rt: tokio::runtime::Handle, network: NetworkConfig) -> Result<Self, WiringError> {
         // ── Stage BOOTSTRAP — Runtime Bootstrap ─────────────────────
         // `AppPaths::resolve` here is scoped to the speech pipeline's

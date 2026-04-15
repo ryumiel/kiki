@@ -4,8 +4,8 @@
 
 ```text
 main()
-    ↓
-kiki_runtime::wiring::RuntimeWiring::new(rt)
+    ↓ (resolves NetworkConfig via kiki_core::bootstrap::resolve_network_config)
+kiki_runtime::wiring::RuntimeWiring::new(rt, network)
     ├─ constructs reusable runtime subsystems
     ├─ starts CoreRuntime and shared world-model state
     └─ returns handles for desktop attachment

@@ -650,7 +650,8 @@ pub fn resolve_vosk_model_path(env_file: &Path) -> String {
 /// single source of truth threaded through `CoreRuntimeConfig`, `run_http_server`
 /// (which takes both `bind_host` and `http_port` from this snapshot),
 /// `run_ws_server`, `run_audio_ws_server`, and the per-connection handshake —
-/// no downstream call re-reads the env.
+/// no downstream call re-resolves the snapshot or re-reads the network env vars
+/// that back it.
 #[derive(Debug, Clone)]
 pub struct NetworkConfig {
     /// Bind address for HTTP and WS listeners (`CORE_BIND_ADDR`).
@@ -743,7 +744,8 @@ impl NetworkConfig {
     /// `log::warn!` on Err) and enforces the single-resolve-per-process
     /// discipline described in ADR-016. Subsystems below the process edge
     /// receive an already-resolved `NetworkConfig` threaded through
-    /// `RuntimeWiring::new` / `runtime::run` instead of re-reading env.
+    /// `RuntimeWiring::new` / `runtime::run` and do not call `from_env`
+    /// themselves.
     pub fn from_env(env_file: Option<&Path>) -> Self {
         // Internal helpers (`resolve_env_value`, `parse_port`, `parse_bind_host`)
         // still take `&Path` per issue #140's "out of scope" fence. When

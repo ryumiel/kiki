@@ -653,8 +653,11 @@ impl CoreRuntime {
 /// * `network` — the process-scoped `NetworkConfig` snapshot. Caller
 ///   resolves this via `kiki_core::bootstrap::resolve_network_config()`
 ///   at the process edge so every listener and handshake in this
-///   process observes the same bind address and ports. No subsystem
-///   below this call re-reads the env.
+///   process observes the same bind address and ports. `NetworkConfig`
+///   is not re-resolved below this call and network env vars
+///   (`CORE_BIND_ADDR`, `CORE_HTTP_PORT`, …) are not re-read past the
+///   process edge. Other env-driven subsystems (IPC token, DCS-BIOS
+///   dir, …) still read their own env vars legitimately.
 pub async fn run(network: NetworkConfig) -> Result<(), Box<dyn std::error::Error>> {
     info!("Starting Naval Aviation Core...");
     let (shutdown_tx, shutdown_rx) = broadcast::channel::<()>(1);
