@@ -4,7 +4,6 @@ use std::path::{Path, PathBuf, StripPrefixError};
 use thiserror::Error;
 
 #[derive(Debug, Error)]
-#[non_exhaustive]
 pub enum ToolsError {
     #[error(transparent)]
     Backup(#[from] BackupError),
@@ -17,7 +16,6 @@ pub enum ToolsError {
 }
 
 #[derive(Debug, Error)]
-#[non_exhaustive]
 pub enum BackupError {
     #[error("another backup operation is already in progress")]
     ConcurrentOperation,
@@ -127,7 +125,6 @@ impl BackupError {
 }
 
 #[derive(Debug, Error)]
-#[non_exhaustive]
 pub enum HttpClientError {
     #[error("HTTP {method} {path} failed: {source}")]
     Request {
@@ -169,7 +166,6 @@ impl HttpClientError {
 }
 
 #[derive(Debug, Error)]
-#[non_exhaustive]
 pub enum CliError {
     #[error(transparent)]
     Http(#[from] HttpClientError),
@@ -323,7 +319,6 @@ impl CliError {
 }
 
 #[derive(Debug, Error)]
-#[non_exhaustive]
 pub enum LiveTestError {
     #[error(transparent)]
     Dcs(#[from] kiki_dcs::DcsError),
@@ -409,7 +404,6 @@ impl LiveTestError {
 }
 
 #[derive(Debug, Error)]
-#[non_exhaustive]
 pub enum PatcherError {
     #[error("DCS root not found: {path:?}")]
     MissingDcsRoot { path: PathBuf },
