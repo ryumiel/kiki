@@ -44,6 +44,8 @@ seams such as process-entry functions, presentation shims, or trait-object
 boundaries where heterogeneous implementations must converge. Those seams
 should be called out in owning module docs so the erasure stays intentional.
 
+See [error-handling.md](error-handling.md) for the full policy (seams per process, `#[non_exhaustive]` rule, `anyhow` mandatory at log-and-die/examples/build.rs, UI-boundary serialization shape, message style).
+
 ---
 
 ## 4) Unsafe code — P0
