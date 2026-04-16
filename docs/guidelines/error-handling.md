@@ -1,6 +1,6 @@
 # Error Handling Guideline
 
-**Status:** Draft\
+**Status:** Active\
 **Applies to:** All Rust crates in this workspace; the Rust↔TypeScript boundary in desktop/web frontends\
 **Parent:** [code-review-guideline.md](code-review-guideline.md)
 
