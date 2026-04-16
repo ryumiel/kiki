@@ -26,7 +26,7 @@ These are the non-negotiable rules. Every later section elaborates one of them.
 2. **One `error.rs` per crate.** Category-shaped (crate-wide concern), not module-shaped (one enum per file).
 3. **Structured variants over string blobs.** Fields like `path: PathBuf`, `key: String`, `version: u32` — callers inspect them, they do not parse `Display` output.
 4. **`#[source]` on every wrapped cause.** `io::Error`, `serde_json::Error`, native-lib errors attach as sources so the error chain is preserved for logging and tracing.
-5. **Exactly two cross-crate seams.** A **composition seam** (typed `#[from]` aggregation for bootstrap/wiring) and a **serialization seam** (stable wire contract exposed to TS). Subsystems never import each other's error types; only these two seams compose.
+5. **Two cross-crate seams per process.** A **composition seam** (typed `#[from]` aggregation for bootstrap/wiring) and a **serialization seam** (stable wire contract exposed to TS). Each binary process has its own pair. Subsystems never import each other's error types; only these seams compose.
 6. **`#[non_exhaustive]` only when SemVer matters.** This workspace has no published crates; the annotation is off by default.
 7. **Decompose on caller-facing cohesion, not variant count.** Split an enum when variants fall into disjoint handling groups, or when a subsystem evolves at a different cadence — not at some magic number.
 
@@ -440,7 +440,7 @@ Projects that are also Rust + TS (e.g. Tauri apps, web-served Rust backends with
 - **Category (do this first).** Decide Category A (local single-user tools) vs. Category B (multi-tenant, network-served). See §7 "Threat model" for the test and the per-category shape changes.
 - **Crate names.** Replace project-specific crate names in examples with your own. The rules are crate-name-agnostic.
 - **Composition seam name.** `WiringError` is this workspace's name. Pick a name that matches your bootstrap module (e.g. `BootError`, `StartupError`).
-- **Serialization seam name.** `CommandError` / `DesktopCommandError` is this workspace's name; frameworks differ (Tauri "commands", Electron IPC, HTTP handlers). The shape — `{ kind, code, message }` for Category A, plus `details: Option<String>` for Category B, with ts-rs-exported enums for `kind` and `code` — ports unchanged.
+- **Serialization seam name.** `DesktopCommandError` is this workspace's name; frameworks differ (Tauri "commands", Electron IPC, HTTP handlers). The shape — `{ kind, code, message }` for Category A, plus `details: Option<String>` for Category B, with ts-rs-exported enums for `kind` and `code` — ports unchanged.
 - **Frontend framework specifics.** Exhaustive-switch lints differ by tool (ESLint `consistent-return-enum`, TypeScript `switch` exhaustiveness via `never`). Enable whichever your frontend uses.
 
 Anything not substituted above is a principle, not a convention — change it only if you also change the reasoning, and record the change in your own guideline.
