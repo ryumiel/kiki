@@ -14,7 +14,6 @@ pub const DELTA_COALESCE_MS: u64 = 100;
 const DELTA_SCHEMA_VERSION: &str = "1.0.0";
 
 #[derive(Debug, Error)]
-#[non_exhaustive]
 pub enum SubscriptionError {
     #[error("catalog load failed: {0}")]
     CatalogLoad(#[source] serde_json::Error),
