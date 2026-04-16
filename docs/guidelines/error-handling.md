@@ -59,7 +59,7 @@ If a binary crate grows a library surface (exported types, reusable helpers), th
 
 ### 3.1) Current state and migration
 
-The workspace currently uses `Box<dyn std::error::Error>` at binary entrypoints (`kiki-cli`, `dcs-backup`, `dcs-patcher`, `vaicom_live_test`, `terrain_preset_export`, `generate_catalog`). Migration to `anyhow::Error`, including adding `anyhow` as a workspace dependency, is tracked by issue [#TBD-C]. The policy above prescribes the target.
+The workspace currently uses `Box<dyn std::error::Error>` at binary entrypoints (`kiki-cli`, `dcs-backup`, `dcs-patcher`, `vaicom_live_test`, `terrain_preset_export`, `generate_catalog`). Migration to `anyhow::Error`, including adding `anyhow` as a workspace dependency, is tracked by issue [#150]. The policy above prescribes the target.
 
 No `anyhow` usage currently exists under `crates/`. Examples and `build.rs` migration are bundled into the same issue.
 
@@ -111,7 +111,7 @@ pub enum SettingsError {
 
 This is strictly better than `#[from] io::Error` in every case where context is available, and context is always available at the call site.
 
-**Currently tracked violations:** `DcsError::Io` (`crates/kiki-dcs/src/error.rs`) and `JsonLoaderError::Io` (`crates/kiki-dcs/src/dcs_bios/json_loader.rs`) still use `#[from] std::io::Error`. Cleanup tracked by issue [#TBD-A].
+**Currently tracked violations:** `DcsError::Io` (`crates/kiki-dcs/src/error.rs`) and `JsonLoaderError::Io` (`crates/kiki-dcs/src/dcs_bios/json_loader.rs`) still use `#[from] std::io::Error`. Cleanup tracked by issue [#148].
 
 ---
 

@@ -27,8 +27,8 @@ The crate is intentionally a toolbox rather than a single runtime subsystem. Cra
 
 ## Error Boundaries
 
-- Backup, CLI, live-test, and patcher **validation** flows use typed errors (`ToolsError` + sub-enums). Broader patcher operations in `src/patcher/operations.rs` still return `Result<_, String>` — tracked as tech debt (issue [#TBD-B]).
-- Binary entrypoints currently use `Box<dyn std::error::Error>`; migration to `anyhow` for log-and-die composition is tracked by issue [#TBD-C]. See [error-handling.md §3](../../docs/guidelines/error-handling.md).
+- Backup, CLI, live-test, and patcher **validation** flows use typed errors (`ToolsError` + sub-enums). Broader patcher operations in `src/patcher/operations.rs` still return `Result<_, String>` — tracked as tech debt (issue [#149]).
+- Binary entrypoints currently use `Box<dyn std::error::Error>`; migration to `anyhow` for log-and-die composition is tracked by issue [#150]. See [error-handling.md §3](../../docs/guidelines/error-handling.md).
 - See [docs/guidelines/error-handling.md](../../docs/guidelines/error-handling.md) for the full policy.
 
 ## Quickstart
