@@ -320,7 +320,7 @@ pub struct DesktopCommandError {
 ### Acceptance criteria for changes at this boundary
 
 - `DesktopCommandErrorCode` variant added → corresponding `From` impl arm added → ts-rs binding regenerated → frontend `switch` updated (exhaustive lint catches this) → contract test asserts the new serialized shape.
-- Contract test pins the serialized JSON shape byte-for-byte, including field order and snake_case formatting, so a serde attribute change cannot silently rename a code.
+- Contract test asserts the serialized JSON object's keys and values (expected field names in snake_case, expected code/kind string values), so a serde attribute change cannot silently rename a code. Assert keyed lookups (`obj["code"] == "..."`), not byte-for-byte output — `serde_json` does not guarantee field order without the `preserve_order` feature.
 - **Category B only:** redaction tests assert the public `message` does not contain filesystem path patterns, environment-variable references, or source-chain formatting for any `DesktopCommandErrorCode` variant.
 
 ---
@@ -331,7 +331,7 @@ pub struct DesktopCommandError {
 
 Error messages are user-facing (they appear in logs, CLIs, UI toasts). Style them like plain prose:
 
-- Lowercase first letter: `"failed to read {path}: {source}"`, not `"Failed to read..."`.
+- Lowercase first letter: `"failed to read {path}"`, not `"Failed to read..."`.
 - No trailing period.
 - No `{source}` interpolation in the format string if the variant also uses `#[source]` — duplicating the chain once in `Display` and once in `source()` produces double-logged messages when a formatter walks the chain.
 - Include the **distinguishing context** — the file path, the key name, the device name — not just the error category. For Category B projects (see §7 "Threat model"), the redaction rule applies to the public UI-boundary `message`; see that section for details.
