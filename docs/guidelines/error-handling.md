@@ -266,7 +266,7 @@ pub struct DesktopCommandError {
 }
 ```
 
-The `#[error("{message}")]` attribute on `DesktopCommandError` is deliberate: the internal error's `Display` chain is already rendered into `message` at the `From` conversion site (`error.to_string()`). The struct has no `#[source]`, so there is no `source()` chain to preserve — the chain has been flattened into `message` as a one-way serialization boundary.
+The `#[error("{message}")]` attribute on `DesktopCommandError` is deliberate: `message` is populated by `error.to_string()` at the `From` conversion site, which renders exactly what the internal error's `#[error("...")]` format string specifies — it does **not** automatically walk `source()`. The struct carries no `#[source]`, so there is no Rust-side source chain to preserve; `message` is a one-way serialization boundary.
 
 Typed internal errors (`RuntimeError`, `WiringError`, etc.) have `From` impls that map each internal variant to a `DesktopCommandErrorCode`. The frontend imports the ts-rs-generated bindings and does exhaustive `switch` on `code`.
 

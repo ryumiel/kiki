@@ -316,8 +316,8 @@ mod tests {
                 (FieldSpec::Float { max, .. }, FieldAccessor::F32 { set, .. }) => {
                     set(&mut s, *max as f32 + 100.0);
                 }
-                // Guards skip maxes that are already at the integer-type upper bound —
-                // saturating_add(1) would be a no-op and leave the value unclamped.
+                // Guards skip maxes at the integer-type upper bound — saturating_add(1)
+                // would be a no-op, so no out-of-range value is produced for clamp to fix.
                 (FieldSpec::Int { max, .. }, FieldAccessor::U8 { set, .. }) if *max < 255 => {
                     set(&mut s, (*max as u8).saturating_add(1));
                 }
