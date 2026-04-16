@@ -6,7 +6,6 @@ use std::path::PathBuf;
 /// circuit breaker tripping, and grammar I/O. Downstream crates can
 /// match on variants to distinguish error categories without parsing strings.
 #[derive(Debug, thiserror::Error)]
-#[non_exhaustive]
 pub enum SpeechError {
     #[error("model load failed: {0}")]
     ModelLoadFailed(String),

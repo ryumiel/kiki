@@ -7,7 +7,6 @@ use std::path::PathBuf;
 /// Downstream crates can match on variants to distinguish error
 /// categories without parsing strings.
 #[derive(Debug, thiserror::Error)]
-#[non_exhaustive]
 pub enum DcsError {
     // -- Transport errors --------------------------------------------------
     #[error("WebSocket error: {0}")]
