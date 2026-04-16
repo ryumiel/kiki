@@ -79,7 +79,6 @@ impl From<WiringError> for DesktopCommandError {
             WiringError::Core(_) | WiringError::Speech(_) | WiringError::AppPaths { .. } => {
                 DesktopErrorKind::Io
             }
-            _ => DesktopErrorKind::Runtime,
         };
 
         Self {
@@ -155,7 +154,6 @@ pub fn runtime_error_code(error: &RuntimeError) -> &'static str {
         RuntimeError::MissingTokioRuntime => "missing_tokio_runtime",
         RuntimeError::UnknownSettingsKey { .. } => "unknown_settings_key",
         RuntimeError::SettingsValueParse { .. } => "settings_value_parse",
-        _ => "runtime_error",
     }
 }
 
@@ -165,7 +163,6 @@ pub fn wiring_error_code(error: &WiringError) -> &'static str {
         WiringError::Core(_) => "core_error",
         WiringError::Speech(_) => "speech_error",
         WiringError::AppPaths { .. } => "wiring_app_paths",
-        _ => "wiring_error",
     }
 }
 
