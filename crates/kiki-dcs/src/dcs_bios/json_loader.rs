@@ -178,7 +178,6 @@ fn load_module_file(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::path::PathBuf;
 
     fn dcs_bios_json_dir() -> PathBuf {
         PathBuf::from(env!("CARGO_MANIFEST_DIR"))
