@@ -34,10 +34,7 @@ impl CommandReceiver {
                 })?;
         let actual_port = socket
             .local_addr()
-            .map_err(|source| crate::error::DcsError::VaicomBind {
-                addr,
-                source,
-            })?
+            .map_err(|source| crate::error::DcsError::VaicomBind { addr, source })?
             .port();
 
         let cmds = Arc::clone(&commands);
