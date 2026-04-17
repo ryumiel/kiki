@@ -5,20 +5,28 @@ use tokio::net::UdpSocket;
 
 pub struct VaicomClient {
     socket: UdpSocket,
+    target: String,
 }
 
 impl VaicomClient {
     pub async fn new() -> Result<Self, DcsError> {
-        let socket = UdpSocket::bind("0.0.0.0:0").await?;
+        let socket = UdpSocket::bind("0.0.0.0:0")
+            .await
+            .map_err(|source| DcsError::VaicomBind { addr: "0.0.0.0:0".into(), source })?;
+        let target = format!("127.0.0.1:{}", VAICOM_DEFAULT_PORT);
         socket
-            .connect(format!("127.0.0.1:{}", VAICOM_DEFAULT_PORT))
-            .await?;
-        Ok(Self { socket })
+            .connect(&target)
+            .await
+            .map_err(|source| DcsError::VaicomConnect { addr: target.clone(), source })?;
+        Ok(Self { socket, target })
     }
 
     pub async fn send_command(&self, cmd: VaicomCommand) -> Result<(), DcsError> {
         let json = serde_json::to_vec(&cmd)?;
-        self.socket.send(&json).await?;
+        self.socket
+            .send(&json)
+            .await
+            .map_err(|source| DcsError::VaicomSend { target: self.target.clone(), source })?;
         Ok(())
     }
 
