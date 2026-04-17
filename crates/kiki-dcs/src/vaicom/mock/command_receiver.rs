@@ -25,8 +25,17 @@ impl CommandReceiver {
         let shutdown_notify = Arc::new(Notify::new());
 
         let addr = format!("127.0.0.1:{}", port);
-        let socket = UdpSocket::bind(&addr).await?;
-        let actual_port = socket.local_addr()?.port();
+        let socket =
+            UdpSocket::bind(&addr)
+                .await
+                .map_err(|source| crate::error::DcsError::VaicomBind {
+                    addr: addr.clone(),
+                    source,
+                })?;
+        let actual_port = socket
+            .local_addr()
+            .map_err(|source| crate::error::DcsError::VaicomBind { addr, source })?
+            .port();
 
         let cmds = Arc::clone(&commands);
         let shutdown = Arc::clone(&shutdown_notify);

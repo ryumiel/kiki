@@ -170,7 +170,12 @@ impl VaicomStateListener {
 
     pub async fn run(&self) -> Result<(), DcsError> {
         let addr = format!("127.0.0.1:{}", self.port);
-        let socket = UdpSocket::bind(&addr).await?;
+        let socket = UdpSocket::bind(&addr)
+            .await
+            .map_err(|source| DcsError::VaicomBind {
+                addr: addr.clone(),
+                source,
+            })?;
         let mut buffer = [0u8; 65535];
         let mut state_buffer = StateBuffer::new();
 
@@ -178,7 +183,14 @@ impl VaicomStateListener {
 
         let mut total_packets = 0u64;
         loop {
-            let (len, src) = socket.recv_from(&mut buffer).await?;
+            let (len, src) =
+                socket
+                    .recv_from(&mut buffer)
+                    .await
+                    .map_err(|source| DcsError::VaicomRecv {
+                        bind_addr: addr.clone(),
+                        source,
+                    })?;
             total_packets += 1;
             if total_packets == 1 {
                 info!("First packet received from {} ({} bytes)", src, len);
