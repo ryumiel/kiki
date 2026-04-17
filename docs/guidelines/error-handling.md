@@ -111,7 +111,7 @@ pub enum SettingsError {
 
 This is strictly better than `#[from] io::Error` in every case where context is available, and context is always available at the call site.
 
-**Currently tracked violations:** `DcsError::Io` (`crates/kiki-dcs/src/error.rs`) and `JsonLoaderError::Io` (`crates/kiki-dcs/src/dcs_bios/json_loader.rs`) still use `#[from] std::io::Error`. Cleanup tracked by issue [#148].
+**Currently tracked violations:** `DcsError::Io` (`crates/kiki-dcs/src/error.rs`) still uses `#[from] std::io::Error`; removing it requires a parallel migration of UDP socket call sites in `crates/kiki-dcs/src/vaicom/`. Cleanup tracked by issue [#153].
 
 ---
 
