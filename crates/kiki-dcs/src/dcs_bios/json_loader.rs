@@ -4,7 +4,7 @@
 //! at runtime, eliminating the need for hand-maintained catalog JSONs.
 
 use std::collections::HashMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use serde::Deserialize;
 use thiserror::Error;
@@ -12,11 +12,16 @@ use thiserror::Error;
 /// Error type for DCS-BIOS JSON loading operations.
 #[derive(Debug, Error)]
 pub enum JsonLoaderError {
-    #[error("I/O error reading DCS-BIOS JSON: {0}")]
-    Io(#[from] std::io::Error),
-    #[error("JSON parse error in {path}: {source}")]
+    #[error("I/O error reading DCS-BIOS JSON {path}")]
+    Io {
+        path: PathBuf,
+        #[source]
+        source: std::io::Error,
+    },
+    #[error("JSON parse error in {path}")]
     Parse {
-        path: String,
+        path: PathBuf,
+        #[source]
         source: serde_json::Error,
     },
     #[error("unknown aircraft variant: {0}")]
@@ -108,11 +113,15 @@ pub fn load_aircraft_controls(
     base_dir: &Path,
 ) -> Result<HashMap<String, ControlDef>, JsonLoaderError> {
     let aliases_path = base_dir.join("AircraftAliases.json");
-    let aliases_json = std::fs::read_to_string(&aliases_path)?;
+    let aliases_json = std::fs::read_to_string(&aliases_path)
+        .map_err(|source| JsonLoaderError::Io {
+            path: aliases_path.clone(),
+            source,
+        })?;
     let aliases: AircraftAliases =
-        serde_json::from_str(&aliases_json).map_err(|e| JsonLoaderError::Parse {
-            path: aliases_path.display().to_string(),
-            source: e,
+        serde_json::from_str(&aliases_json).map_err(|source| JsonLoaderError::Parse {
+            path: aliases_path.clone(),
+            source,
         })?;
 
     let modules = aliases
@@ -137,10 +146,14 @@ fn load_module_file(
     controls: &mut HashMap<String, ControlDef>,
 ) -> Result<(), JsonLoaderError> {
     let path = base_dir.join(format!("{module_name}.json"));
-    let json = std::fs::read_to_string(&path)?;
-    let module: ModuleFile = serde_json::from_str(&json).map_err(|e| JsonLoaderError::Parse {
-        path: path.display().to_string(),
-        source: e,
+    let json = std::fs::read_to_string(&path)
+        .map_err(|source| JsonLoaderError::Io {
+            path: path.clone(),
+            source,
+        })?;
+    let module: ModuleFile = serde_json::from_str(&json).map_err(|source| JsonLoaderError::Parse {
+        path: path.clone(),
+        source,
     })?;
 
     for (_category, category_controls) in module {
@@ -309,6 +322,21 @@ mod tests {
                 assert_eq!(name, "NONEXISTENT_AIRCRAFT_XYZ");
             }
             e => panic!("expected UnknownAircraft, got: {e}"),
+        }
+    }
+
+    #[test]
+    fn test_io_error_preserves_path() {
+        let missing_dir = PathBuf::from("nonexistent-directory-for-test-io-path-context");
+        let result = load_aircraft_controls("F-14B", &missing_dir);
+        match result.unwrap_err() {
+            JsonLoaderError::Io { path, source: _ } => {
+                assert!(
+                    path.to_string_lossy().contains("AircraftAliases.json"),
+                    "expected path to include AircraftAliases.json, got: {path:?}"
+                );
+            }
+            e => panic!("expected Io, got: {e}"),
         }
     }
 }
