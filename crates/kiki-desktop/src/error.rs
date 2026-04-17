@@ -79,7 +79,6 @@ impl From<WiringError> for DesktopCommandError {
             WiringError::Core(_) | WiringError::Speech(_) | WiringError::AppPaths { .. } => {
                 DesktopErrorKind::Io
             }
-            _ => DesktopErrorKind::Runtime,
         };
 
         Self {
@@ -153,7 +152,8 @@ pub fn runtime_error_code(error: &RuntimeError) -> &'static str {
         RuntimeError::InvalidAircraftId(_) => "invalid_aircraft_id",
         RuntimeError::RioAudio(_) => "rio_audio",
         RuntimeError::MissingTokioRuntime => "missing_tokio_runtime",
-        _ => "runtime_error",
+        RuntimeError::UnknownSettingsKey { .. } => "unknown_settings_key",
+        RuntimeError::SettingsValueParse { .. } => "settings_value_parse",
     }
 }
 
@@ -163,7 +163,6 @@ pub fn wiring_error_code(error: &WiringError) -> &'static str {
         WiringError::Core(_) => "core_error",
         WiringError::Speech(_) => "speech_error",
         WiringError::AppPaths { .. } => "wiring_app_paths",
-        _ => "wiring_error",
     }
 }
 
@@ -202,6 +201,23 @@ mod tests {
         assert_eq!(json["kind"], "platform");
         assert_eq!(json["code"], "preview_binary_not_found");
         assert_eq!(json["message"], "Preview binary not found (preview.exe)");
+    }
+
+    #[test]
+    fn unknown_settings_key_error_maps_to_specific_code() {
+        let error = RuntimeError::UnknownSettingsKey {
+            key: "audio.input".to_string(),
+        };
+        assert_eq!(runtime_error_code(&error), "unknown_settings_key");
+    }
+
+    #[test]
+    fn settings_value_parse_error_maps_to_specific_code() {
+        let error = RuntimeError::SettingsValueParse {
+            key: "audio.volume".to_string(),
+            message: "not a number".to_string(),
+        };
+        assert_eq!(runtime_error_code(&error), "settings_value_parse");
     }
 
     /// Contract test: pins the exact 3-key JSON shape the frontend expects.

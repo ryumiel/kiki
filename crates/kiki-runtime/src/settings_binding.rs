@@ -316,21 +316,18 @@ mod tests {
                 (FieldSpec::Float { max, .. }, FieldAccessor::F32 { set, .. }) => {
                     set(&mut s, *max as f32 + 100.0);
                 }
-                (FieldSpec::Int { max, .. }, FieldAccessor::U8 { set, .. }) => {
-                    // Can't exceed u8 range safely if max is 255, so use max+1 if it fits
-                    if *max < 255 {
-                        set(&mut s, (*max as u8).saturating_add(1));
-                    }
+                // Guards skip maxes at the integer-type upper bound — saturating_add(1)
+                // would be a no-op, so no out-of-range value is produced for clamp to fix.
+                (FieldSpec::Int { max, .. }, FieldAccessor::U8 { set, .. }) if *max < 255 => {
+                    set(&mut s, (*max as u8).saturating_add(1));
                 }
-                (FieldSpec::Int { max, .. }, FieldAccessor::U32 { set, .. }) => {
-                    if *max < u32::MAX as u64 {
-                        set(&mut s, (*max as u32).saturating_add(1));
-                    }
+                (FieldSpec::Int { max, .. }, FieldAccessor::U32 { set, .. })
+                    if *max < u32::MAX as u64 =>
+                {
+                    set(&mut s, (*max as u32).saturating_add(1));
                 }
-                (FieldSpec::Int { max, .. }, FieldAccessor::U64 { set, .. }) => {
-                    if *max < u64::MAX {
-                        set(&mut s, max.saturating_add(1));
-                    }
+                (FieldSpec::Int { max, .. }, FieldAccessor::U64 { set, .. }) if *max < u64::MAX => {
+                    set(&mut s, max.saturating_add(1));
                 }
                 (FieldSpec::Enum { .. }, FieldAccessor::Str { set, .. }) => {
                     set(&mut s, "INVALID_VALUE_FOR_TEST".to_string());

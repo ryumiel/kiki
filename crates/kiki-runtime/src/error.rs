@@ -5,7 +5,6 @@ use kiki_speech::SpeechError;
 
 /// Structured error type for `kiki-runtime` operations.
 #[derive(Debug, thiserror::Error)]
-#[non_exhaustive]
 pub enum RuntimeError {
     #[error("failed to resolve app paths: {source}")]
     AppPaths {
@@ -127,7 +126,6 @@ pub enum RuntimeError {
 
 /// Narrow control-flow error for bridge streaming state.
 #[derive(Debug, thiserror::Error)]
-#[non_exhaustive]
 pub enum BridgeError {
     #[error("bridge websocket not connected")]
     NotConnected,
@@ -135,7 +133,6 @@ pub enum BridgeError {
 
 /// Bootstrap/wiring error boundary for `RuntimeWiring`.
 #[derive(Debug, thiserror::Error)]
-#[non_exhaustive]
 pub enum WiringError {
     #[error("{0}")]
     Runtime(#[from] RuntimeError),

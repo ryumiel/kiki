@@ -120,7 +120,6 @@ struct StreamClientRegistration {
 }
 
 #[derive(Debug, Error)]
-#[non_exhaustive]
 pub enum StreamRegistrationError {
     #[error("maximum SSE clients reached")]
     MaxClientsReached,

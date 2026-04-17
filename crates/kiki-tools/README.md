@@ -27,8 +27,9 @@ The crate is intentionally a toolbox rather than a single runtime subsystem. Cra
 
 ## Error Boundaries
 
-- Shared library and subcommand code in this crate now uses typed errors such as `ToolsError` rather than `Result<_, String>`.
-- Binary entrypoints may still erase to `Box<dyn std::error::Error>` where the program only needs to print a failure and exit, such as `kiki-cli` command dispatch and the standalone `terrain_preset_export` helper.
+- Backup, CLI, live-test, and patcher **validation** flows use typed errors (`ToolsError` + sub-enums). Broader patcher operations in `src/patcher/operations.rs` still return `Result<_, String>` — tracked as tech debt (issue [#149]).
+- Binary entrypoints currently use `Box<dyn std::error::Error>`; migration to `anyhow` for log-and-die composition is tracked by issue [#150]. See [error-handling.md §3](../../docs/guidelines/error-handling.md).
+- See [docs/guidelines/error-handling.md](../../docs/guidelines/error-handling.md) for the full policy.
 
 ## Quickstart
 

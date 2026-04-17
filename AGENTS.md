@@ -105,5 +105,6 @@ Kiki is a Naval Aviation Voice Companion for DCS World (F-14 Tomcat). The worksp
 - [docs/guidelines/review-rust.md](docs/guidelines/review-rust.md)
 - [docs/guidelines/review-typescript.md](docs/guidelines/review-typescript.md)
 - [docs/guidelines/review-domain.md](docs/guidelines/review-domain.md)
+- [docs/guidelines/error-handling.md](docs/guidelines/error-handling.md)
 - [docs/guidelines/initial-gardening-guide.md](docs/guidelines/initial-gardening-guide.md)
 - [docs/harness/external-harness-boundary.md](docs/harness/external-harness-boundary.md)
