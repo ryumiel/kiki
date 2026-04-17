@@ -119,7 +119,12 @@ async fn run_state_sender(
     running: Arc<AtomicBool>,
     shutdown: Arc<Notify>,
 ) -> Result<(), crate::error::DcsError> {
-    let socket = UdpSocket::bind("0.0.0.0:0").await?;
+    let socket = UdpSocket::bind("0.0.0.0:0")
+        .await
+        .map_err(|source| crate::error::DcsError::VaicomBind {
+            addr: "0.0.0.0:0".into(),
+            source,
+        })?;
     let target = format!("127.0.0.1:{}", state_port);
     let mut interval =
         tokio::time::interval(std::time::Duration::from_millis(heartbeat_interval_ms));
