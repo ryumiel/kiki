@@ -10,7 +10,12 @@ pub struct StateEmitter {
 
 impl StateEmitter {
     pub async fn new(target_port: u16) -> Result<Self, crate::error::DcsError> {
-        let socket = UdpSocket::bind("0.0.0.0:0").await?;
+        let socket = UdpSocket::bind("0.0.0.0:0")
+            .await
+            .map_err(|source| crate::error::DcsError::VaicomBind {
+                addr: "0.0.0.0:0".into(),
+                source,
+            })?;
         let target = format!("127.0.0.1:{}", target_port);
         Ok(Self { socket, target })
     }
@@ -19,7 +24,13 @@ impl StateEmitter {
         for cid in 1..=12 {
             let chunk = self.build_chunk(cid, scenario);
             let json = serde_json::to_vec(&chunk)?;
-            self.socket.send_to(&json, &self.target).await?;
+            self.socket
+                .send_to(&json, &self.target)
+                .await
+                .map_err(|source| crate::error::DcsError::VaicomSend {
+                    target: self.target.clone(),
+                    source,
+                })?;
         }
         Ok(())
     }
