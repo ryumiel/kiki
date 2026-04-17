@@ -1,3 +1,4 @@
+use crate::error::DcsError;
 use crate::vaicom::protocol::{MsgEntity, RadioEvent};
 use crate::vaicom::VAICOM_EVENTS_PORT;
 use tokio::net::UdpSocket;
@@ -17,19 +18,19 @@ impl EventEmitter {
         Self { port }
     }
 
-    pub async fn inject_event(&self, event: &RadioEvent) -> Result<(), crate::error::DcsError> {
-        let socket = UdpSocket::bind("0.0.0.0:0").await.map_err(|source| {
-            crate::error::DcsError::VaicomBind {
+    pub async fn inject_event(&self, event: &RadioEvent) -> Result<(), DcsError> {
+        let socket = UdpSocket::bind("0.0.0.0:0")
+            .await
+            .map_err(|source| DcsError::VaicomBind {
                 addr: "0.0.0.0:0".into(),
                 source,
-            }
-        })?;
+            })?;
         let target = format!("127.0.0.1:{}", self.port);
         let json = serde_json::to_vec(event)?;
         socket
             .send_to(&json, &target)
             .await
-            .map_err(|source| crate::error::DcsError::VaicomSend { target, source })?;
+            .map_err(|source| DcsError::VaicomSend { target, source })?;
         Ok(())
     }
 }

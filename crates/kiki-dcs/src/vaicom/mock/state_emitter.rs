@@ -1,3 +1,4 @@
+use crate::error::DcsError;
 use crate::vaicom::mock::Scenario;
 use crate::vaicom::protocol::StateChunk;
 use serde_json::json;
@@ -9,25 +10,25 @@ pub struct StateEmitter {
 }
 
 impl StateEmitter {
-    pub async fn new(target_port: u16) -> Result<Self, crate::error::DcsError> {
-        let socket = UdpSocket::bind("0.0.0.0:0").await.map_err(|source| {
-            crate::error::DcsError::VaicomBind {
+    pub async fn new(target_port: u16) -> Result<Self, DcsError> {
+        let socket = UdpSocket::bind("0.0.0.0:0")
+            .await
+            .map_err(|source| DcsError::VaicomBind {
                 addr: "0.0.0.0:0".into(),
                 source,
-            }
-        })?;
+            })?;
         let target = format!("127.0.0.1:{}", target_port);
         Ok(Self { socket, target })
     }
 
-    pub async fn emit_frame(&self, scenario: &Scenario) -> Result<(), crate::error::DcsError> {
+    pub async fn emit_frame(&self, scenario: &Scenario) -> Result<(), DcsError> {
         for cid in 1..=12 {
             let chunk = self.build_chunk(cid, scenario);
             let json = serde_json::to_vec(&chunk)?;
             self.socket
                 .send_to(&json, &self.target)
                 .await
-                .map_err(|source| crate::error::DcsError::VaicomSend {
+                .map_err(|source| DcsError::VaicomSend {
                     target: self.target.clone(),
                     source,
                 })?;

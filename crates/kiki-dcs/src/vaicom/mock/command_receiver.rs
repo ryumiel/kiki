@@ -1,3 +1,4 @@
+use crate::error::DcsError;
 use crate::vaicom::protocol::VaicomCommand;
 use crate::vaicom::VAICOM_DEFAULT_PORT;
 use std::sync::{Arc, Mutex};
@@ -15,26 +16,25 @@ pub struct CommandReceiver {
 
 impl CommandReceiver {
     /// Starts the command receiver on 127.0.0.1:33491.
-    pub async fn start() -> Result<Self, crate::error::DcsError> {
+    pub async fn start() -> Result<Self, DcsError> {
         Self::start_on_port(VAICOM_DEFAULT_PORT).await
     }
 
     /// Starts the command receiver on a specific port. Use port 0 for ephemeral port.
-    pub async fn start_on_port(port: u16) -> Result<Self, crate::error::DcsError> {
+    pub async fn start_on_port(port: u16) -> Result<Self, DcsError> {
         let commands = Arc::new(Mutex::new(Vec::new()));
         let shutdown_notify = Arc::new(Notify::new());
 
         let addr = format!("127.0.0.1:{}", port);
-        let socket =
-            UdpSocket::bind(&addr)
-                .await
-                .map_err(|source| crate::error::DcsError::VaicomBind {
-                    addr: addr.clone(),
-                    source,
-                })?;
+        let socket = UdpSocket::bind(&addr)
+            .await
+            .map_err(|source| DcsError::VaicomBind {
+                addr: addr.clone(),
+                source,
+            })?;
         let actual_port = socket
             .local_addr()
-            .map_err(|source| crate::error::DcsError::VaicomBind { addr, source })?
+            .map_err(|source| DcsError::VaicomBind { addr, source })?
             .port();
 
         let cmds = Arc::clone(&commands);

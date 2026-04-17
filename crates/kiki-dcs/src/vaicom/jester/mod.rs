@@ -29,6 +29,7 @@
 //! # });
 //! ```
 
+use crate::error::DcsError;
 use crate::vaicom::client::VaicomClient;
 use crate::vaicom::protocol::{DeviceAction, VaicomCommand};
 use kiki_core::intents::catalog::IntentCatalog;
@@ -208,7 +209,7 @@ pub async fn execute_command(
 pub async fn execute_jester_command(
     client: &VaicomClient,
     sequence: Vec<u8>,
-) -> Result<(), crate::error::DcsError> {
+) -> Result<(), DcsError> {
     let mut extsequence = Vec::new();
 
     // Kiki uses "Device 62, Command 3550, Value 1" for "Open Wheel".

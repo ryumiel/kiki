@@ -19,6 +19,7 @@ use tokio::sync::Notify;
 
 use log::warn;
 
+use crate::error::DcsError;
 use crate::vaicom::protocol::StateChunk;
 use crate::vaicom::{VAICOM_DEFAULT_PORT, VAICOM_EVENTS_PORT, VAICOM_STATE_PORT};
 
@@ -118,13 +119,13 @@ async fn run_state_sender(
     heartbeat_interval_ms: u64,
     running: Arc<AtomicBool>,
     shutdown: Arc<Notify>,
-) -> Result<(), crate::error::DcsError> {
-    let socket = UdpSocket::bind("0.0.0.0:0").await.map_err(|source| {
-        crate::error::DcsError::VaicomBind {
+) -> Result<(), DcsError> {
+    let socket = UdpSocket::bind("0.0.0.0:0")
+        .await
+        .map_err(|source| DcsError::VaicomBind {
             addr: "0.0.0.0:0".into(),
             source,
-        }
-    })?;
+        })?;
     let target = format!("127.0.0.1:{}", state_port);
     let mut interval =
         tokio::time::interval(std::time::Duration::from_millis(heartbeat_interval_ms));
