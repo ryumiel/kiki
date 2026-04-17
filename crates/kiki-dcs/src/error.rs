@@ -15,8 +15,33 @@ pub enum DcsError {
     #[error("serialization error: {0}")]
     Serialization(#[from] serde_json::Error),
 
-    #[error("I/O error: {0}")]
-    Io(#[from] std::io::Error),
+    #[error("VAICOM bind failed on {addr}")]
+    VaicomBind {
+        addr: String,
+        #[source]
+        source: std::io::Error,
+    },
+
+    #[error("VAICOM connect failed to {addr}")]
+    VaicomConnect {
+        addr: String,
+        #[source]
+        source: std::io::Error,
+    },
+
+    #[error("VAICOM send failed to {target}")]
+    VaicomSend {
+        target: String,
+        #[source]
+        source: std::io::Error,
+    },
+
+    #[error("VAICOM recv failed on {bind_addr}")]
+    VaicomRecv {
+        bind_addr: String,
+        #[source]
+        source: std::io::Error,
+    },
 
     #[error("connection failed after {attempts} attempts")]
     ConnectionFailed {
@@ -47,9 +72,6 @@ pub enum DcsError {
     },
 
     /// Replay file I/O error with path context.
-    ///
-    /// Must be constructed via explicit `map_err`, not `?`, to preserve the
-    /// path — bare `?` on `std::io::Error` produces `DcsError::Io` instead.
     #[error("failed to read replay file {path}: {source}")]
     ReplayIo {
         path: PathBuf,
