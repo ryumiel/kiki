@@ -19,14 +19,21 @@ impl VaicomEventListener {
         let addr = format!("0.0.0.0:{}", self.port);
         let socket = UdpSocket::bind(&addr)
             .await
-            .map_err(|source| DcsError::VaicomBind { addr: addr.clone(), source })?;
+            .map_err(|source| DcsError::VaicomBind {
+                addr: addr.clone(),
+                source,
+            })?;
 
         let mut buf = [0u8; 65535];
         loop {
-            let (len, _) = socket
-                .recv_from(&mut buf)
-                .await
-                .map_err(|source| DcsError::VaicomRecv { bind_addr: addr.clone(), source })?;
+            let (len, _) =
+                socket
+                    .recv_from(&mut buf)
+                    .await
+                    .map_err(|source| DcsError::VaicomRecv {
+                        bind_addr: addr.clone(),
+                        source,
+                    })?;
             if let Ok(event) = serde_json::from_slice::<RadioEvent>(&buf[..len]) {
                 if event.domsg {
                     if let Err(e) = self.sender.send(event).await {

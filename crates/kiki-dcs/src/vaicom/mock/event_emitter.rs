@@ -18,21 +18,18 @@ impl EventEmitter {
     }
 
     pub async fn inject_event(&self, event: &RadioEvent) -> Result<(), crate::error::DcsError> {
-        let socket = UdpSocket::bind("0.0.0.0:0")
-            .await
-            .map_err(|source| crate::error::DcsError::VaicomBind {
+        let socket = UdpSocket::bind("0.0.0.0:0").await.map_err(|source| {
+            crate::error::DcsError::VaicomBind {
                 addr: "0.0.0.0:0".into(),
                 source,
-            })?;
+            }
+        })?;
         let target = format!("127.0.0.1:{}", self.port);
         let json = serde_json::to_vec(event)?;
         socket
             .send_to(&json, &target)
             .await
-            .map_err(|source| crate::error::DcsError::VaicomSend {
-                target,
-                source,
-            })?;
+            .map_err(|source| crate::error::DcsError::VaicomSend { target, source })?;
         Ok(())
     }
 }

@@ -12,12 +12,18 @@ impl VaicomClient {
     pub async fn new() -> Result<Self, DcsError> {
         let socket = UdpSocket::bind("0.0.0.0:0")
             .await
-            .map_err(|source| DcsError::VaicomBind { addr: "0.0.0.0:0".into(), source })?;
+            .map_err(|source| DcsError::VaicomBind {
+                addr: "0.0.0.0:0".into(),
+                source,
+            })?;
         let target = format!("127.0.0.1:{}", VAICOM_DEFAULT_PORT);
         socket
             .connect(&target)
             .await
-            .map_err(|source| DcsError::VaicomConnect { addr: target.clone(), source })?;
+            .map_err(|source| DcsError::VaicomConnect {
+                addr: target.clone(),
+                source,
+            })?;
         Ok(Self { socket, target })
     }
 
@@ -26,7 +32,10 @@ impl VaicomClient {
         self.socket
             .send(&json)
             .await
-            .map_err(|source| DcsError::VaicomSend { target: self.target.clone(), source })?;
+            .map_err(|source| DcsError::VaicomSend {
+                target: self.target.clone(),
+                source,
+            })?;
         Ok(())
     }
 

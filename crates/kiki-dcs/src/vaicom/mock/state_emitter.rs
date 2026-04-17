@@ -10,12 +10,12 @@ pub struct StateEmitter {
 
 impl StateEmitter {
     pub async fn new(target_port: u16) -> Result<Self, crate::error::DcsError> {
-        let socket = UdpSocket::bind("0.0.0.0:0")
-            .await
-            .map_err(|source| crate::error::DcsError::VaicomBind {
+        let socket = UdpSocket::bind("0.0.0.0:0").await.map_err(|source| {
+            crate::error::DcsError::VaicomBind {
                 addr: "0.0.0.0:0".into(),
                 source,
-            })?;
+            }
+        })?;
         let target = format!("127.0.0.1:{}", target_port);
         Ok(Self { socket, target })
     }
