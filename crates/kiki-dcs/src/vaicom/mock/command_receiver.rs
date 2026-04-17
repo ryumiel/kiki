@@ -35,7 +35,7 @@ impl CommandReceiver {
         let actual_port = socket
             .local_addr()
             .map_err(|source| crate::error::DcsError::VaicomBind {
-                addr: addr.clone(),
+                addr,
                 source,
             })?
             .port();
