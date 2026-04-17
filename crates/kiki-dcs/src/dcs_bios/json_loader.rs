@@ -113,8 +113,8 @@ pub fn load_aircraft_controls(
     base_dir: &Path,
 ) -> Result<HashMap<String, ControlDef>, JsonLoaderError> {
     let aliases_path = base_dir.join("AircraftAliases.json");
-    let aliases_json = std::fs::read_to_string(&aliases_path)
-        .map_err(|source| JsonLoaderError::Io {
+    let aliases_json =
+        std::fs::read_to_string(&aliases_path).map_err(|source| JsonLoaderError::Io {
             path: aliases_path.clone(),
             source,
         })?;
@@ -146,15 +146,15 @@ fn load_module_file(
     controls: &mut HashMap<String, ControlDef>,
 ) -> Result<(), JsonLoaderError> {
     let path = base_dir.join(format!("{module_name}.json"));
-    let json = std::fs::read_to_string(&path)
-        .map_err(|source| JsonLoaderError::Io {
-            path: path.clone(),
-            source,
-        })?;
-    let module: ModuleFile = serde_json::from_str(&json).map_err(|source| JsonLoaderError::Parse {
+    let json = std::fs::read_to_string(&path).map_err(|source| JsonLoaderError::Io {
         path: path.clone(),
         source,
     })?;
+    let module: ModuleFile =
+        serde_json::from_str(&json).map_err(|source| JsonLoaderError::Parse {
+            path: path.clone(),
+            source,
+        })?;
 
     for (_category, category_controls) in module {
         for (_id, raw) in category_controls {
