@@ -1087,6 +1087,7 @@ mod tests {
     };
     use super::*;
     use crate::ptt::PttTxSlot;
+    use kiki_test_util::env::EnvVarGuard;
 
     /// Helper: build a tokio runtime for tests.
     fn test_runtime() -> tokio::runtime::Runtime {
@@ -1094,34 +1095,6 @@ mod tests {
             .enable_all()
             .build()
             .expect("Failed to build tokio runtime for test")
-    }
-
-    /// RAII guard that sets a process env var and restores the prior
-    /// state on drop — including on panic unwind. Mirrors the pattern
-    /// in `kiki-core/src/bootstrap.rs` and `kiki-tools/src/cli/main.rs`
-    /// tests; duplicated here because those guards are private to their
-    /// respective crates. Callers MUST also carry `#[serial_test::serial]`
-    /// so they don't race other env-mutating tests in this crate.
-    struct EnvVarGuard {
-        key: &'static str,
-        previous: Option<std::ffi::OsString>,
-    }
-
-    impl EnvVarGuard {
-        fn set(key: &'static str, value: &str) -> Self {
-            let previous = std::env::var_os(key);
-            std::env::set_var(key, value);
-            Self { key, previous }
-        }
-    }
-
-    impl Drop for EnvVarGuard {
-        fn drop(&mut self) {
-            match self.previous.take() {
-                Some(val) => std::env::set_var(self.key, val),
-                None => std::env::remove_var(self.key),
-            }
-        }
     }
 
     #[test]
