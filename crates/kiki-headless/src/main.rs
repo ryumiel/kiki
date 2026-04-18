@@ -6,7 +6,7 @@ use kiki_runtime::ux_events::UxEventSink;
 use kiki_runtime::wiring::RuntimeWiring;
 
 #[tokio::main]
-async fn main() -> Result<(), Box<dyn std::error::Error>> {
+async fn main() -> anyhow::Result<()> {
     kiki_core::logging::init_logging();
 
     // Resolve the single process-scoped NetworkConfig at the edge.
