@@ -6,7 +6,7 @@ use kiki_speech::SpeechError;
 /// Structured error type for `kiki-runtime` operations.
 #[derive(Debug, thiserror::Error)]
 pub enum RuntimeError {
-    #[error("failed to resolve app paths: {source}")]
+    #[error("failed to resolve app paths")]
     AppPaths {
         #[source]
         source: std::io::Error,
@@ -21,25 +21,25 @@ pub enum RuntimeError {
     #[error("rio already running")]
     RioAlreadyRunning,
 
-    #[error("failed to spawn rio process: {source}")]
+    #[error("failed to spawn rio process")]
     ProcessSpawn {
         #[source]
         source: std::io::Error,
     },
 
-    #[error("failed to kill rio process: {source}")]
+    #[error("failed to kill rio process")]
     ProcessKill {
         #[source]
         source: std::io::Error,
     },
 
-    #[error("failed to wait for rio process: {source}")]
+    #[error("failed to wait for rio process")]
     ProcessWait {
         #[source]
         source: std::io::Error,
     },
 
-    #[error("failed to spawn {stream} forwarder thread: {source}")]
+    #[error("failed to spawn {stream} forwarder thread")]
     ProcessThreadSpawn {
         stream: &'static str,
         #[source]
@@ -70,7 +70,7 @@ pub enum RuntimeError {
     #[error("audio decode error: {0}")]
     AudioDecode(String),
 
-    #[error("failed to read sound effect file {path}: {source}")]
+    #[error("failed to read sound effect file {path}")]
     AudioSfxIo {
         path: PathBuf,
         #[source]
@@ -80,21 +80,21 @@ pub enum RuntimeError {
     #[error("failed to load sound effect {path}: {message}")]
     AudioSfxLoad { path: PathBuf, message: String },
 
-    #[error("settings I/O failed at {path}: {source}")]
+    #[error("settings I/O failed at {path}")]
     SettingsIo {
         path: PathBuf,
         #[source]
         source: std::io::Error,
     },
 
-    #[error("failed to parse settings at {path}: {source}")]
+    #[error("failed to parse settings at {path}")]
     SettingsParse {
         path: PathBuf,
         #[source]
         source: serde_json::Error,
     },
 
-    #[error("failed to deserialize v{version} settings at {path}: {source}")]
+    #[error("failed to deserialize v{version} settings at {path}")]
     SettingsDeserialize {
         path: PathBuf,
         version: u32,
@@ -102,7 +102,7 @@ pub enum RuntimeError {
         source: serde_json::Error,
     },
 
-    #[error("failed to serialize settings: {source}")]
+    #[error("failed to serialize settings")]
     SettingsSerialize {
         #[source]
         source: serde_json::Error,
@@ -143,7 +143,7 @@ pub enum WiringError {
     #[error("{0}")]
     Speech(#[from] SpeechError),
 
-    #[error("failed to resolve app paths for {context}: {source}")]
+    #[error("failed to resolve app paths for {context}")]
     AppPaths {
         context: &'static str,
         #[source]

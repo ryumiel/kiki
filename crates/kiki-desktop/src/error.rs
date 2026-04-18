@@ -94,7 +94,7 @@ pub enum DesktopBootstrapError {
     #[error("{host}:{port} already in use. Is another instance running?")]
     PortInUse { host: String, port: u16 },
 
-    #[error("{host}:{port} unavailable: {source}")]
+    #[error("{host}:{port} unavailable")]
     PortUnavailable {
         host: String,
         port: u16,

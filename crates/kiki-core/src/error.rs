@@ -8,14 +8,14 @@ use std::path::PathBuf;
 #[derive(Debug, thiserror::Error)]
 pub enum CoreError {
     // ── Catalog errors ───────────────────────────────────────────────
-    #[error("failed to read {path}: {source}")]
+    #[error("failed to read {path}")]
     CatalogIo {
         path: PathBuf,
         #[source]
         source: std::io::Error,
     },
 
-    #[error("failed to parse {path}: {source}")]
+    #[error("failed to parse {path}")]
     CatalogParse {
         path: PathBuf,
         #[source]

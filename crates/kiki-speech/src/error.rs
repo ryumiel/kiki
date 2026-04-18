@@ -40,14 +40,14 @@ pub enum SpeechError {
     #[error("no parameter grammar for intent {intent_id}")]
     NoParameterGrammar { intent_id: String },
 
-    #[error("failed to read {path}: {source}")]
+    #[error("failed to read {path}")]
     GrammarIo {
         path: PathBuf,
         #[source]
         source: std::io::Error,
     },
 
-    #[error("failed to parse {path}: {source}")]
+    #[error("failed to parse {path}")]
     GrammarParse {
         path: PathBuf,
         #[source]
