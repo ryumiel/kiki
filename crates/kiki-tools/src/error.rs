@@ -1,3 +1,4 @@
+use std::fmt;
 use std::io;
 use std::path::{Path, PathBuf, StripPrefixError};
 
@@ -423,6 +424,146 @@ impl PatcherError {
     pub fn missing_saved_games(path: &Path) -> Self {
         Self::MissingSavedGames {
             path: path.to_path_buf(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StateMismatchField {
+    InstallId,
+    DcsRoot,
+    SavedGames,
+    Branch,
+    EntryTargetPath,
+    EntryOperation,
+    UnexpectedEntry,
+    MissingEntry,
+}
+
+impl fmt::Display for StateMismatchField {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let s = match self {
+            Self::InstallId => "install id",
+            Self::DcsRoot => "dcs root",
+            Self::SavedGames => "saved games",
+            Self::Branch => "branch",
+            Self::EntryTargetPath => "entry target path",
+            Self::EntryOperation => "entry operation",
+            Self::UnexpectedEntry => "unexpected entry",
+            Self::MissingEntry => "missing entry",
+        };
+        f.write_str(s)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SavedGamesMarkerFault {
+    DuplicateMarkerBlocks,
+    DuplicateLegacyBlocks,
+    MalformedMarkerContent,
+    PartialLegacyBlock,
+    MarkerInvalidHash,
+    ContentDiffersFromExpected,
+    MissingAppendBlock,
+}
+
+impl fmt::Display for SavedGamesMarkerFault {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let s = match self {
+            Self::DuplicateMarkerBlocks => "duplicate marker blocks",
+            Self::DuplicateLegacyBlocks => "duplicate legacy blocks",
+            Self::MalformedMarkerContent => "malformed marker content",
+            Self::PartialLegacyBlock => "partial legacy block",
+            Self::MarkerInvalidHash => "marker block with invalid hash",
+            Self::ContentDiffersFromExpected => "content differs from expected",
+            Self::MissingAppendBlock => "missing append block",
+        };
+        f.write_str(s)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PlanResolutionTarget {
+    StateFile,
+    BackupsDir,
+    InstallDir,
+}
+
+impl fmt::Display for PlanResolutionTarget {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let s = match self {
+            Self::StateFile => "state file",
+            Self::BackupsDir => "backups directory",
+            Self::InstallDir => "install directory",
+        };
+        f.write_str(s)
+    }
+}
+
+#[cfg(test)]
+mod kind_enum_tests {
+    use super::*;
+
+    #[test]
+    fn state_mismatch_field_display_is_lowercase_prose() {
+        for (variant, expected) in [
+            (StateMismatchField::InstallId, "install id"),
+            (StateMismatchField::DcsRoot, "dcs root"),
+            (StateMismatchField::SavedGames, "saved games"),
+            (StateMismatchField::Branch, "branch"),
+            (StateMismatchField::EntryTargetPath, "entry target path"),
+            (StateMismatchField::EntryOperation, "entry operation"),
+            (StateMismatchField::UnexpectedEntry, "unexpected entry"),
+            (StateMismatchField::MissingEntry, "missing entry"),
+        ] {
+            assert_eq!(variant.to_string(), expected);
+        }
+    }
+
+    #[test]
+    fn saved_games_marker_fault_display_is_lowercase_prose() {
+        for (variant, expected) in [
+            (
+                SavedGamesMarkerFault::DuplicateMarkerBlocks,
+                "duplicate marker blocks",
+            ),
+            (
+                SavedGamesMarkerFault::DuplicateLegacyBlocks,
+                "duplicate legacy blocks",
+            ),
+            (
+                SavedGamesMarkerFault::MalformedMarkerContent,
+                "malformed marker content",
+            ),
+            (
+                SavedGamesMarkerFault::PartialLegacyBlock,
+                "partial legacy block",
+            ),
+            (
+                SavedGamesMarkerFault::MarkerInvalidHash,
+                "marker block with invalid hash",
+            ),
+            (
+                SavedGamesMarkerFault::ContentDiffersFromExpected,
+                "content differs from expected",
+            ),
+            (
+                SavedGamesMarkerFault::MissingAppendBlock,
+                "missing append block",
+            ),
+        ] {
+            assert_eq!(variant.to_string(), expected);
+        }
+    }
+
+    #[test]
+    fn plan_resolution_target_display_is_lowercase_prose() {
+        for (variant, expected) in [
+            (PlanResolutionTarget::StateFile, "state file"),
+            (PlanResolutionTarget::BackupsDir, "backups directory"),
+            (PlanResolutionTarget::InstallDir, "install directory"),
+        ] {
+            assert_eq!(variant.to_string(), expected);
         }
     }
 }
