@@ -14,6 +14,8 @@ pub enum ToolsError {
     LiveTest(#[from] LiveTestError),
     #[error(transparent)]
     Patcher(#[from] PatcherError),
+    #[error(transparent)]
+    PatcherOperation(#[from] PatcherOperationError),
 }
 
 #[derive(Debug, Error)]
