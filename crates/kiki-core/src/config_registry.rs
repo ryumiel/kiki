@@ -1826,5 +1826,4 @@ mod tests {
         assert!(!missing.exists());
         assert_eq!(parse_port(&missing, "nonexistent.port", 4242), 4242);
     }
-
 }
