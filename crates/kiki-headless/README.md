@@ -15,9 +15,9 @@ shutdown.
 ## Error Boundary
 
 - Interior runtime setup stays typed in `kiki-runtime`.
-- `main()` intentionally returns `Result<(), Box<dyn std::error::Error>>` only
-  at the process boundary because the headless binary only needs to log or
-  print startup failure and exit cleanly.
+- `main()` returns `anyhow::Result<()>` at the process boundary because
+  the headless binary only needs to log or print startup failure and exit
+  cleanly. See [error-handling.md §3](../../docs/guidelines/error-handling.md).
 
 ## Quickstart
 
