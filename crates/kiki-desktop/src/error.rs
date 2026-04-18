@@ -255,14 +255,6 @@ pub fn runtime_error_code(error: &RuntimeError) -> DesktopErrorCode {
         RuntimeError::Process(e) => process_error_code(e),
         RuntimeError::Audio(e) => audio_error_code(e),
         RuntimeError::Settings(e) => settings_error_code(e),
-        RuntimeError::AppPaths { .. } => DesktopErrorCode::AppPaths,
-        RuntimeError::ProcessJobObject(_) => DesktopErrorCode::ProcessJobObject,
-        RuntimeError::ProcessLockPoisoned(_) => DesktopErrorCode::ProcessLockPoisoned,
-        RuntimeError::RioAlreadyRunning => DesktopErrorCode::RioAlreadyRunning,
-        RuntimeError::ProcessSpawn { .. } => DesktopErrorCode::ProcessSpawn,
-        RuntimeError::ProcessKill { .. } => DesktopErrorCode::ProcessKill,
-        RuntimeError::ProcessWait { .. } => DesktopErrorCode::ProcessWait,
-        RuntimeError::ProcessThreadSpawn { .. } => DesktopErrorCode::ProcessThreadSpawn,
         RuntimeError::AudioInputDeviceNotFound(_) => DesktopErrorCode::AudioInputDeviceNotFound,
         RuntimeError::AudioOutputDeviceNotFound(_) => DesktopErrorCode::AudioOutputDeviceNotFound,
         RuntimeError::AudioNoDefaultInputDevice => DesktopErrorCode::AudioNoDefaultInputDevice,
@@ -299,10 +291,11 @@ pub fn wiring_error_code(error: &WiringError) -> DesktopErrorCode {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use kiki_runtime::ProcessError;
 
     #[test]
     fn runtime_error_maps_to_structured_payload() {
-        let error = DesktopCommandError::from(RuntimeError::RioAlreadyRunning);
+        let error = DesktopCommandError::from(RuntimeError::from(ProcessError::RioAlreadyRunning));
         let json = serde_json::to_value(&error).expect("serialize command error");
 
         assert_eq!(json["kind"], "runtime");

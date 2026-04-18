@@ -136,46 +136,6 @@ pub enum RuntimeError {
     #[error(transparent)]
     Settings(#[from] SettingsError),
 
-    #[error("failed to resolve app paths")]
-    AppPaths {
-        #[source]
-        source: std::io::Error,
-    },
-
-    #[error("failed to configure process job object: {0}")]
-    ProcessJobObject(String),
-
-    #[error("{0} lock poisoned")]
-    ProcessLockPoisoned(&'static str),
-
-    #[error("rio already running")]
-    RioAlreadyRunning,
-
-    #[error("failed to spawn rio process")]
-    ProcessSpawn {
-        #[source]
-        source: std::io::Error,
-    },
-
-    #[error("failed to kill rio process")]
-    ProcessKill {
-        #[source]
-        source: std::io::Error,
-    },
-
-    #[error("failed to wait for rio process")]
-    ProcessWait {
-        #[source]
-        source: std::io::Error,
-    },
-
-    #[error("failed to spawn {stream} forwarder thread")]
-    ProcessThreadSpawn {
-        stream: &'static str,
-        #[source]
-        source: std::io::Error,
-    },
-
     #[error("audio input device not found: {0}")]
     AudioInputDeviceNotFound(String),
 

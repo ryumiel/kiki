@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 use std::time::Duration;
 use tokio::time::sleep;
 
-use crate::RuntimeError;
+use crate::{ProcessError, RuntimeError};
 
 #[cfg(windows)]
 use windows::Win32::Foundation::{CloseHandle, ERROR_ACCESS_DENIED, HANDLE};
@@ -140,7 +140,7 @@ impl ProcessManager {
         #[cfg(windows)]
         let job_handle = unsafe {
             let job = CreateJobObjectW(None, None).map_err(|e| {
-                RuntimeError::ProcessJobObject(format!("failed to create job object: {e}"))
+                ProcessError::ProcessJobObject(format!("failed to create job object: {e}"))
             })?;
 
             let mut info = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
@@ -154,7 +154,7 @@ impl ProcessManager {
             )
             .map_err(|e| {
                 let _ = CloseHandle(job);
-                RuntimeError::ProcessJobObject(format!("failed to configure job object: {e}"))
+                ProcessError::ProcessJobObject(format!("failed to configure job object: {e}"))
             })?;
 
             job
@@ -187,9 +187,10 @@ impl ProcessManager {
                             return Ok(());
                         }
 
-                        return Err(RuntimeError::ProcessJobObject(format!(
+                        return Err(ProcessError::ProcessJobObject(format!(
                             "failed to open process {pid}: {error}"
-                        )));
+                        ))
+                        .into());
                     }
                 };
 
@@ -205,9 +206,10 @@ impl ProcessManager {
                     return Ok(());
                 }
 
-                return Err(RuntimeError::ProcessJobObject(format!(
+                return Err(ProcessError::ProcessJobObject(format!(
                     "failed to assign process to job: {error}"
-                )));
+                ))
+                .into());
             }
         }
 
@@ -226,7 +228,7 @@ impl ProcessManager {
         let mut pg = self
             .process_group
             .lock()
-            .map_err(|_| RuntimeError::ProcessLockPoisoned("process group"))?;
+            .map_err(|_| ProcessError::ProcessLockPoisoned("process group"))?;
         *pg = Some(pid_i32);
 
         Ok(())
@@ -237,9 +239,9 @@ impl ProcessManager {
             let mut state = self
                 .rio_state
                 .lock()
-                .map_err(|_| RuntimeError::ProcessLockPoisoned("rio state"))?;
+                .map_err(|_| ProcessError::ProcessLockPoisoned("rio state"))?;
             if *state == ProcessState::Running {
-                return Err(RuntimeError::RioAlreadyRunning);
+                return Err(ProcessError::RioAlreadyRunning.into());
             }
 
             *state = ProcessState::Starting;
@@ -266,7 +268,10 @@ impl ProcessManager {
 
         let app_paths = kiki_core::paths::AppPaths::resolve().map_err(|source| {
             self.reset_starting_state();
-            RuntimeError::AppPaths { source }
+            RuntimeError::from(ProcessError::AppPaths {
+                context: None,
+                source,
+            })
         })?;
         cmd.env("KIKI_DATA_DIR", &app_paths.root);
 
@@ -314,7 +319,7 @@ impl ProcessManager {
 
         let mut child = cmd.spawn().map_err(|source| {
             self.reset_starting_state();
-            RuntimeError::ProcessSpawn { source }
+            RuntimeError::from(ProcessError::ProcessSpawn { source })
         })?;
 
         let pid = child.id();
@@ -335,9 +340,11 @@ impl ProcessManager {
                             log::info!("[Rio] {}", line);
                         }
                     })
-                    .map_err(|source| RuntimeError::ProcessThreadSpawn {
-                        stream: "stdout",
-                        source,
+                    .map_err(|source| {
+                        RuntimeError::from(ProcessError::ProcessThreadSpawn {
+                            stream: "stdout",
+                            source,
+                        })
                     })
                     .inspect_err(|_| self.cleanup_failed_start(&mut child))?;
             }
@@ -351,9 +358,11 @@ impl ProcessManager {
                             log::warn!("[Agent:err] {}", line);
                         }
                     })
-                    .map_err(|source| RuntimeError::ProcessThreadSpawn {
-                        stream: "stderr",
-                        source,
+                    .map_err(|source| {
+                        RuntimeError::from(ProcessError::ProcessThreadSpawn {
+                            stream: "stderr",
+                            source,
+                        })
                     })
                     .inspect_err(|_| self.cleanup_failed_start(&mut child))?;
             }
@@ -364,7 +373,7 @@ impl ProcessManager {
                 Ok(process) => process,
                 Err(_) => {
                     self.cleanup_failed_start(&mut child);
-                    return Err(RuntimeError::ProcessLockPoisoned("rio process"));
+                    return Err(ProcessError::ProcessLockPoisoned("rio process").into());
                 }
             };
             *process = Some(ManagedProcess {
@@ -376,7 +385,7 @@ impl ProcessManager {
         {
             let mut state = self.rio_state.lock().map_err(|_| {
                 self.cleanup_failed_managed_start();
-                RuntimeError::ProcessLockPoisoned("rio state")
+                RuntimeError::from(ProcessError::ProcessLockPoisoned("rio state"))
             })?;
             *state = ProcessState::Running;
         }
@@ -402,11 +411,11 @@ impl ProcessManager {
             managed
                 .child
                 .kill()
-                .map_err(|source| RuntimeError::ProcessKill { source })?;
+                .map_err(|source| RuntimeError::from(ProcessError::ProcessKill { source }))?;
             managed
                 .child
                 .wait()
-                .map_err(|source| RuntimeError::ProcessWait { source })?;
+                .map_err(|source| RuntimeError::from(ProcessError::ProcessWait { source }))?;
 
             self.set_cleanup_state(ProcessState::Stopped);
             log::info!("[Supervisor] Stopped rio");
@@ -927,7 +936,10 @@ mod tests {
         let error = manager
             .start_rio()
             .expect_err("missing rio workspace should fail to spawn");
-        assert!(matches!(error, RuntimeError::ProcessSpawn { .. }));
+        assert!(matches!(
+            error,
+            RuntimeError::Process(ProcessError::ProcessSpawn { .. })
+        ));
 
         let status = manager.get_status();
         assert_eq!(status[0].state, ProcessState::Stopped);
