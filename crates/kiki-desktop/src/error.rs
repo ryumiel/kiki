@@ -154,6 +154,12 @@ impl From<RuntimeError> for DesktopCommandError {
     }
 }
 
+impl From<kiki_runtime::SettingsError> for DesktopCommandError {
+    fn from(error: kiki_runtime::SettingsError) -> Self {
+        Self::runtime(settings_error_code(&error), error.to_string())
+    }
+}
+
 impl From<WiringError> for DesktopCommandError {
     fn from(error: WiringError) -> Self {
         let code = wiring_error_code(&error);
@@ -255,15 +261,9 @@ pub fn runtime_error_code(error: &RuntimeError) -> DesktopErrorCode {
         RuntimeError::Process(e) => process_error_code(e),
         RuntimeError::Audio(e) => audio_error_code(e),
         RuntimeError::Settings(e) => settings_error_code(e),
-        RuntimeError::SettingsIo { .. } => DesktopErrorCode::SettingsIo,
-        RuntimeError::SettingsParse { .. } => DesktopErrorCode::SettingsParse,
-        RuntimeError::SettingsDeserialize { .. } => DesktopErrorCode::SettingsDeserialize,
-        RuntimeError::SettingsSerialize { .. } => DesktopErrorCode::SettingsSerialize,
         RuntimeError::InvalidAircraftId(_) => DesktopErrorCode::InvalidAircraftId,
         RuntimeError::RioAudio(_) => DesktopErrorCode::RioAudio,
         RuntimeError::MissingTokioRuntime => DesktopErrorCode::MissingTokioRuntime,
-        RuntimeError::UnknownSettingsKey { .. } => DesktopErrorCode::UnknownSettingsKey,
-        RuntimeError::SettingsValueParse { .. } => DesktopErrorCode::SettingsValueParse,
     }
 }
 
@@ -279,7 +279,7 @@ pub fn wiring_error_code(error: &WiringError) -> DesktopErrorCode {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use kiki_runtime::ProcessError;
+    use kiki_runtime::{ProcessError, SettingsError};
 
     #[test]
     fn runtime_error_maps_to_structured_payload() {
@@ -319,9 +319,9 @@ mod tests {
 
     #[test]
     fn unknown_settings_key_error_maps_to_specific_code() {
-        let error = RuntimeError::UnknownSettingsKey {
+        let error = RuntimeError::from(SettingsError::UnknownKey {
             key: "audio.input".to_string(),
-        };
+        });
         assert_eq!(
             runtime_error_code(&error),
             DesktopErrorCode::UnknownSettingsKey
@@ -330,10 +330,10 @@ mod tests {
 
     #[test]
     fn settings_value_parse_error_maps_to_specific_code() {
-        let error = RuntimeError::SettingsValueParse {
+        let error = RuntimeError::from(SettingsError::ValueParse {
             key: "audio.volume".to_string(),
             message: "not a number".to_string(),
-        };
+        });
         assert_eq!(
             runtime_error_code(&error),
             DesktopErrorCode::SettingsValueParse

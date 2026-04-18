@@ -136,40 +136,6 @@ pub enum RuntimeError {
     #[error(transparent)]
     Settings(#[from] SettingsError),
 
-    #[error("settings I/O failed at {path}")]
-    SettingsIo {
-        path: PathBuf,
-        #[source]
-        source: std::io::Error,
-    },
-
-    #[error("failed to parse settings at {path}")]
-    SettingsParse {
-        path: PathBuf,
-        #[source]
-        source: serde_json::Error,
-    },
-
-    #[error("failed to deserialize v{version} settings at {path}")]
-    SettingsDeserialize {
-        path: PathBuf,
-        version: u32,
-        #[source]
-        source: serde_json::Error,
-    },
-
-    #[error("failed to serialize settings")]
-    SettingsSerialize {
-        #[source]
-        source: serde_json::Error,
-    },
-
-    #[error("unknown settings key: {key}")]
-    UnknownSettingsKey { key: String },
-
-    #[error("invalid value for settings key {key}: {message}")]
-    SettingsValueParse { key: String, message: String },
-
     #[error("invalid aircraft id: {0}")]
     InvalidAircraftId(String),
 
