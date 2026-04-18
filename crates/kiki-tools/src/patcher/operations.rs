@@ -13,6 +13,7 @@ use super::state::{
 use super::status::{
     build_status_report, build_status_report_from_plan, PatchStatus, PatchStatusReport,
 };
+use crate::error::{PatcherOperationError, PlanResolutionTarget};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -572,7 +573,7 @@ impl PatchOperation {
     ) -> Vec<PatchResult> {
         let install_dir = match install_dir_from_state_file(state_file) {
             Ok(path) => path,
-            Err(message) => return vec![transaction_failure("apply", &message)],
+            Err(error) => return vec![transaction_failure("apply", &error.to_string())],
         };
         if install_dir.exists() {
             if state_file.exists() {
@@ -1111,10 +1112,10 @@ fn build_patch_plan(config: &PatcherConfig) -> PatchPlan {
     PatchPlan::from_config(config, resolve_patcher_paths())
 }
 
-fn install_dir_from_state_file(state_file: &Path) -> Result<&Path, String> {
-    state_file
-        .parent()
-        .ok_or_else(|| "patcher state file had no install directory".to_string())
+fn install_dir_from_state_file(state_file: &Path) -> Result<&Path, PatcherOperationError> {
+    state_file.parent().ok_or_else(|| {
+        PatcherOperationError::plan_path_unresolved(PlanResolutionTarget::InstallDir, None)
+    })
 }
 
 fn plan_backups_dir<'a>(plan: &'a PatchPlan, operation: &str) -> Result<&'a Path, PatchResult> {
