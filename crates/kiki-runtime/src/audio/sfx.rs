@@ -6,7 +6,7 @@ use std::collections::HashMap;
 use std::fs::File;
 use std::path::Path;
 
-use crate::RuntimeError;
+use crate::AudioError;
 
 /// Sound effect identifiers
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -30,33 +30,31 @@ pub struct SfxBank {
 
 impl SfxBank {
     /// Load all SFX files from directory and pre-resample to device rate
-    pub fn load(sfx_dir: &Path, device_sample_rate: u32) -> Result<Self, RuntimeError> {
+    pub fn load(sfx_dir: &Path, device_sample_rate: u32) -> Result<Self, AudioError> {
         let mut buffers = HashMap::new();
 
         // Load ptt_pushed.opus
         let ptt_path = sfx_dir.join("ptt_pushed.opus");
-        let ptt_file = File::open(&ptt_path).map_err(|source| RuntimeError::AudioSfxIo {
+        let ptt_file = File::open(&ptt_path).map_err(|source| AudioError::SfxIo {
             path: ptt_path.clone(),
             source,
         })?;
-        let ptt_pcm16 = decode_ogg_opus_pcm16_mono_48khz(ptt_file).map_err(|error| {
-            RuntimeError::AudioSfxLoad {
+        let ptt_pcm16 =
+            decode_ogg_opus_pcm16_mono_48khz(ptt_file).map_err(|error| AudioError::SfxLoad {
                 path: ptt_path.clone(),
                 message: error.to_string(),
-            }
-        })?;
+            })?;
         let ptt_f32 = resample_to_device_rate(&ptt_pcm16, 48_000, device_sample_rate);
         buffers.insert(SfxId::PttPushed, ptt_f32);
 
         // Load ptt_released.opus
         let ptt_rel_path = sfx_dir.join("ptt_released.opus");
-        let ptt_rel_file =
-            File::open(&ptt_rel_path).map_err(|source| RuntimeError::AudioSfxIo {
-                path: ptt_rel_path.clone(),
-                source,
-            })?;
+        let ptt_rel_file = File::open(&ptt_rel_path).map_err(|source| AudioError::SfxIo {
+            path: ptt_rel_path.clone(),
+            source,
+        })?;
         let ptt_rel_pcm16 = decode_ogg_opus_pcm16_mono_48khz(ptt_rel_file).map_err(|error| {
-            RuntimeError::AudioSfxLoad {
+            AudioError::SfxLoad {
                 path: ptt_rel_path.clone(),
                 message: error.to_string(),
             }
@@ -66,29 +64,27 @@ impl SfxBank {
 
         // Load error.opus
         let error_path = sfx_dir.join("error.opus");
-        let error_file = File::open(&error_path).map_err(|source| RuntimeError::AudioSfxIo {
+        let error_file = File::open(&error_path).map_err(|source| AudioError::SfxIo {
             path: error_path.clone(),
             source,
         })?;
-        let error_pcm16 = decode_ogg_opus_pcm16_mono_48khz(error_file).map_err(|error| {
-            RuntimeError::AudioSfxLoad {
+        let error_pcm16 =
+            decode_ogg_opus_pcm16_mono_48khz(error_file).map_err(|error| AudioError::SfxLoad {
                 path: error_path.clone(),
                 message: error.to_string(),
-            }
-        })?;
+            })?;
         let error_f32 = resample_to_device_rate(&error_pcm16, 48_000, device_sample_rate);
         buffers.insert(SfxId::Error, error_f32);
 
         // Load confirmed.opus
         let confirmed_path = sfx_dir.join("confirmed.opus");
-        let confirmed_file =
-            File::open(&confirmed_path).map_err(|source| RuntimeError::AudioSfxIo {
-                path: confirmed_path.clone(),
-                source,
-            })?;
+        let confirmed_file = File::open(&confirmed_path).map_err(|source| AudioError::SfxIo {
+            path: confirmed_path.clone(),
+            source,
+        })?;
         let confirmed_pcm16 =
             decode_ogg_opus_pcm16_mono_48khz(confirmed_file).map_err(|error| {
-                RuntimeError::AudioSfxLoad {
+                AudioError::SfxLoad {
                     path: confirmed_path.clone(),
                     message: error.to_string(),
                 }
@@ -99,13 +95,13 @@ impl SfxBank {
         // Load earcon_confirmed.opus
         let ec_confirmed_path = sfx_dir.join("earcon_confirmed.opus");
         let ec_confirmed_file =
-            File::open(&ec_confirmed_path).map_err(|source| RuntimeError::AudioSfxIo {
+            File::open(&ec_confirmed_path).map_err(|source| AudioError::SfxIo {
                 path: ec_confirmed_path.clone(),
                 source,
             })?;
         let ec_confirmed_pcm16 =
             decode_ogg_opus_pcm16_mono_48khz(ec_confirmed_file).map_err(|error| {
-                RuntimeError::AudioSfxLoad {
+                AudioError::SfxLoad {
                     path: ec_confirmed_path.clone(),
                     message: error.to_string(),
                 }
@@ -116,14 +112,13 @@ impl SfxBank {
 
         // Load earcon_blocked.opus
         let ec_blocked_path = sfx_dir.join("earcon_blocked.opus");
-        let ec_blocked_file =
-            File::open(&ec_blocked_path).map_err(|source| RuntimeError::AudioSfxIo {
-                path: ec_blocked_path.clone(),
-                source,
-            })?;
+        let ec_blocked_file = File::open(&ec_blocked_path).map_err(|source| AudioError::SfxIo {
+            path: ec_blocked_path.clone(),
+            source,
+        })?;
         let ec_blocked_pcm16 =
             decode_ogg_opus_pcm16_mono_48khz(ec_blocked_file).map_err(|error| {
-                RuntimeError::AudioSfxLoad {
+                AudioError::SfxLoad {
                     path: ec_blocked_path.clone(),
                     message: error.to_string(),
                 }
@@ -133,14 +128,13 @@ impl SfxBank {
 
         // Load earcon_warning.opus
         let ec_warning_path = sfx_dir.join("earcon_warning.opus");
-        let ec_warning_file =
-            File::open(&ec_warning_path).map_err(|source| RuntimeError::AudioSfxIo {
-                path: ec_warning_path.clone(),
-                source,
-            })?;
+        let ec_warning_file = File::open(&ec_warning_path).map_err(|source| AudioError::SfxIo {
+            path: ec_warning_path.clone(),
+            source,
+        })?;
         let ec_warning_pcm16 =
             decode_ogg_opus_pcm16_mono_48khz(ec_warning_file).map_err(|error| {
-                RuntimeError::AudioSfxLoad {
+                AudioError::SfxLoad {
                     path: ec_warning_path.clone(),
                     message: error.to_string(),
                 }

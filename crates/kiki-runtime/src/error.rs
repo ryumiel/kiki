@@ -3,11 +3,12 @@ use std::path::PathBuf;
 use kiki_core::error::CoreError;
 use kiki_speech::SpeechError;
 
-/// Structured error type for `kiki-runtime` operations.
+/// Process lifecycle errors for the RIO supervisor.
 #[derive(Debug, thiserror::Error)]
-pub enum RuntimeError {
+pub enum ProcessError {
     #[error("failed to resolve app paths")]
     AppPaths {
+        context: Option<&'static str>,
         #[source]
         source: std::io::Error,
     },
@@ -45,57 +46,65 @@ pub enum RuntimeError {
         #[source]
         source: std::io::Error,
     },
+}
 
+/// Audio subsystem errors (capture, playback, codec, sound effects).
+#[derive(Debug, thiserror::Error)]
+pub enum AudioError {
     #[error("audio input device not found: {0}")]
-    AudioInputDeviceNotFound(String),
+    InputDeviceNotFound(String),
 
     #[error("audio output device not found: {0}")]
-    AudioOutputDeviceNotFound(String),
+    OutputDeviceNotFound(String),
 
     #[error("no default input device found")]
-    AudioNoDefaultInputDevice,
+    NoDefaultInputDevice,
 
     #[error("no default output device found")]
-    AudioNoDefaultOutputDevice,
+    NoDefaultOutputDevice,
 
     #[error("unsupported output sample format: {0}")]
-    AudioUnsupportedOutputSampleFormat(String),
+    UnsupportedOutputSampleFormat(String),
 
     #[error("audio hardware error: {0}")]
-    AudioHardware(String),
+    Hardware(String),
 
     #[error("audio configuration error: {0}")]
-    AudioConfig(String),
+    Config(String),
 
     #[error("audio decode error: {0}")]
-    AudioDecode(String),
+    Decode(String),
 
     #[error("failed to read sound effect file {path}")]
-    AudioSfxIo {
+    SfxIo {
         path: PathBuf,
         #[source]
         source: std::io::Error,
     },
 
     #[error("failed to load sound effect {path}: {message}")]
-    AudioSfxLoad { path: PathBuf, message: String },
+    SfxLoad { path: PathBuf, message: String },
+}
 
+/// Settings persistence and accessor errors.
+#[derive(Debug, thiserror::Error)]
+pub enum SettingsError {
     #[error("settings I/O failed at {path}")]
-    SettingsIo {
+    Io {
         path: PathBuf,
         #[source]
         source: std::io::Error,
     },
 
     #[error("failed to parse settings at {path}")]
-    SettingsParse {
+    Parse {
         path: PathBuf,
         #[source]
         source: serde_json::Error,
     },
 
     #[error("failed to deserialize v{version} settings at {path}")]
-    SettingsDeserialize {
+    Deserialize {
         path: PathBuf,
         version: u32,
         #[source]
@@ -103,16 +112,29 @@ pub enum RuntimeError {
     },
 
     #[error("failed to serialize settings")]
-    SettingsSerialize {
+    Serialize {
         #[source]
         source: serde_json::Error,
     },
 
     #[error("unknown settings key: {key}")]
-    UnknownSettingsKey { key: String },
+    UnknownKey { key: String },
 
     #[error("invalid value for settings key {key}: {message}")]
-    SettingsValueParse { key: String, message: String },
+    ValueParse { key: String, message: String },
+}
+
+/// Structured error type for `kiki-runtime` operations.
+#[derive(Debug, thiserror::Error)]
+pub enum RuntimeError {
+    #[error(transparent)]
+    Process(#[from] ProcessError),
+
+    #[error(transparent)]
+    Audio(#[from] AudioError),
+
+    #[error(transparent)]
+    Settings(#[from] SettingsError),
 
     #[error("invalid aircraft id: {0}")]
     InvalidAircraftId(String),
@@ -142,11 +164,4 @@ pub enum WiringError {
 
     #[error("{0}")]
     Speech(#[from] SpeechError),
-
-    #[error("failed to resolve app paths for {context}")]
-    AppPaths {
-        context: &'static str,
-        #[source]
-        source: std::io::Error,
-    },
 }

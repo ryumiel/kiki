@@ -22,7 +22,7 @@ pub mod tool_bridge;
 pub mod ux_events;
 pub mod wiring;
 
-pub use error::{BridgeError, RuntimeError, WiringError};
+pub use error::{AudioError, BridgeError, ProcessError, RuntimeError, SettingsError, WiringError};
 
 // -- Re-exports for downstream consumers --
 pub use kiki_api::build_unified_state;

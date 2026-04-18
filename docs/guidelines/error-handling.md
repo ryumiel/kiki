@@ -113,6 +113,13 @@ pub enum SettingsError {
 
 This is strictly better than `#[from] io::Error` in every case where context is available, and context is always available at the call site.
 
+### Canonical examples
+
+Two crates demonstrate this pattern:
+
+- **`kiki-tools`**: `ToolsError` wraps `BackupError`, `CliError`, `LiveTestError`, `PatcherError`, and `PatcherOperationError`. Each sub-enum owns its `io::Error` wrapping via `{ action, path, source }` constructors.
+- **`kiki-runtime`**: `RuntimeError` wraps `ProcessError`, `AudioError`, and `SettingsError`. Process lifecycle, audio hardware, and settings persistence evolve independently and have disjoint handling paths — the textbook decomposition signal. Three misc variants (`InvalidAircraftId`, `RioAudio`, `MissingTokioRuntime`) stay inline because they don't form a cohesive group.
+
 ---
 
 ## 5) The `#[non_exhaustive]` rule

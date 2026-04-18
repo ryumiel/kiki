@@ -23,6 +23,7 @@
 use crate::audio::{resolve_sfx_dir, MixerHandle};
 use crate::audio::{AudioCapture, AudioLane, AudioMixer, AudioSource, SfxBank, SfxId};
 use crate::bridge::stream::BridgeClient;
+use crate::error::ProcessError;
 use crate::event_bus::{RuntimeEvent, RuntimeEventBus};
 use crate::ptt::{ptt_bindings_to_config, ptt_config_to_bindings, AircraftPttStore, PttHandler};
 use crate::rio_audio_sender::{RioAudioSender, DEFAULT_RIO_URL};
@@ -369,9 +370,11 @@ impl RuntimeWiring {
 
         let aircraft_ptt_root = kiki_core::paths::AppPaths::resolve()
             .map(|p| p.root.clone())
-            .map_err(|source| WiringError::AppPaths {
-                context: "aircraft PTT store",
-                source,
+            .map_err(|source| {
+                crate::RuntimeError::from(ProcessError::AppPaths {
+                    context: Some("aircraft PTT store"),
+                    source,
+                })
             })?;
         let aircraft_ptt_store = Arc::new(AircraftPttStore::new(aircraft_ptt_root));
 
@@ -513,7 +516,8 @@ impl RuntimeWiring {
         let initial_mixer = AudioMixer::new(None)?;
         #[cfg(feature = "audio-hardware")]
         let initial_sfx_bank =
-            SfxBank::load(&resolve_sfx_dir(), initial_mixer.device_sample_rate())?;
+            SfxBank::load(&resolve_sfx_dir(), initial_mixer.device_sample_rate())
+                .map_err(crate::RuntimeError::from)?;
         #[cfg(not(feature = "audio-hardware"))]
         let initial_sfx_bank = SfxBank;
         #[cfg(feature = "audio-hardware")]

@@ -3,8 +3,8 @@
 use crate::audio::{AudioMixer, AudioSource, SfxBank};
 use crate::bridge::stream::BridgeClient;
 use crate::ux_events::{CollectingEventSink, UxEventSink};
-use crate::RuntimeError;
 use crate::SessionOwner;
+use crate::{AudioError, RuntimeError};
 
 use crate::runtime::CoreRuntime;
 use async_trait::async_trait;
@@ -110,7 +110,7 @@ impl AudioSource for MockAudioSource {
     fn start(&self, _device: Option<String>) -> Result<(), RuntimeError> {
         if self.start_should_fail.load(Ordering::SeqCst) {
             let msg = self.start_error_msg.lock().clone();
-            return Err(RuntimeError::AudioConfig(msg));
+            return Err(AudioError::Config(msg).into());
         }
         self.running.store(true, Ordering::SeqCst);
         self.active.store(true, Ordering::SeqCst);

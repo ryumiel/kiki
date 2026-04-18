@@ -6,15 +6,15 @@
 
 use crate::settings::Settings;
 use crate::settings_binding::{find_binding, FieldAccessor};
-use crate::RuntimeError;
+use crate::SettingsError;
 
 /// Read a single settings field by its config-registry dot-key.
 ///
 /// Returns `Ok(None)` for `Option<String>` fields that are `None`.
 /// Returns `Ok(Some(stringified_value))` for all populated fields.
-/// Returns `Err(RuntimeError::UnknownSettingsKey)` for unrecognized keys.
-pub fn get_field(settings: &Settings, dot_key: &str) -> Result<Option<String>, RuntimeError> {
-    let accessor = find_binding(dot_key).ok_or_else(|| RuntimeError::UnknownSettingsKey {
+/// Returns `Err(SettingsError::UnknownKey)` for unrecognized keys.
+pub fn get_field(settings: &Settings, dot_key: &str) -> Result<Option<String>, SettingsError> {
+    let accessor = find_binding(dot_key).ok_or_else(|| SettingsError::UnknownKey {
         key: dot_key.to_string(),
     })?;
     Ok(match accessor {
@@ -31,9 +31,9 @@ pub fn get_field(settings: &Settings, dot_key: &str) -> Result<Option<String>, R
 /// Write a single settings field by its config-registry dot-key.
 ///
 /// Parses `raw` into the correct type and assigns it to the field.
-/// Returns `Err(RuntimeError::UnknownSettingsKey)` for unrecognized keys.
-/// Returns `Err(RuntimeError::SettingsValueParse)` for parse failures.
-pub fn set_field(settings: &mut Settings, dot_key: &str, raw: &str) -> Result<(), RuntimeError> {
+/// Returns `Err(SettingsError::UnknownKey)` for unrecognized keys.
+/// Returns `Err(SettingsError::ValueParse)` for parse failures.
+pub fn set_field(settings: &mut Settings, dot_key: &str, raw: &str) -> Result<(), SettingsError> {
     // Validate against FieldSpec before assignment
     if let Some(config_key) = kiki_core::config_registry::find_key(dot_key) {
         if config_key.file == kiki_core::config_registry::ConfigFile::Settings {
@@ -42,7 +42,7 @@ pub fn set_field(settings: &mut Settings, dot_key: &str, raw: &str) -> Result<()
                     kiki_core::error::CoreError::ConfigInvalidValue { message, .. } => message,
                     other => other.to_string(),
                 };
-                RuntimeError::SettingsValueParse {
+                SettingsError::ValueParse {
                     key: dot_key.to_string(),
                     message,
                 }
@@ -50,7 +50,7 @@ pub fn set_field(settings: &mut Settings, dot_key: &str, raw: &str) -> Result<()
         }
     }
 
-    let accessor = find_binding(dot_key).ok_or_else(|| RuntimeError::UnknownSettingsKey {
+    let accessor = find_binding(dot_key).ok_or_else(|| SettingsError::UnknownKey {
         key: dot_key.to_string(),
     })?;
     match accessor {
@@ -75,15 +75,13 @@ fn some_unless_empty(raw: &str) -> Option<String> {
     }
 }
 
-fn parse_f32(key: &str, raw: &str) -> Result<f32, RuntimeError> {
-    let value = raw
-        .parse::<f32>()
-        .map_err(|e| RuntimeError::SettingsValueParse {
-            key: key.to_string(),
-            message: e.to_string(),
-        })?;
+fn parse_f32(key: &str, raw: &str) -> Result<f32, SettingsError> {
+    let value = raw.parse::<f32>().map_err(|e| SettingsError::ValueParse {
+        key: key.to_string(),
+        message: e.to_string(),
+    })?;
     if !value.is_finite() {
-        return Err(RuntimeError::SettingsValueParse {
+        return Err(SettingsError::ValueParse {
             key: key.to_string(),
             message: format!("expected a finite number, got '{raw}'"),
         });
@@ -91,39 +89,36 @@ fn parse_f32(key: &str, raw: &str) -> Result<f32, RuntimeError> {
     Ok(value)
 }
 
-fn parse_bool(key: &str, raw: &str) -> Result<bool, RuntimeError> {
+fn parse_bool(key: &str, raw: &str) -> Result<bool, SettingsError> {
     match raw.to_lowercase().as_str() {
         "true" => Ok(true),
         "false" => Ok(false),
-        _ => Err(RuntimeError::SettingsValueParse {
+        _ => Err(SettingsError::ValueParse {
             key: key.to_string(),
             message: format!("expected 'true' or 'false', got '{raw}'"),
         }),
     }
 }
 
-fn parse_u8(key: &str, raw: &str) -> Result<u8, RuntimeError> {
-    raw.parse::<u8>()
-        .map_err(|e| RuntimeError::SettingsValueParse {
-            key: key.to_string(),
-            message: e.to_string(),
-        })
+fn parse_u8(key: &str, raw: &str) -> Result<u8, SettingsError> {
+    raw.parse::<u8>().map_err(|e| SettingsError::ValueParse {
+        key: key.to_string(),
+        message: e.to_string(),
+    })
 }
 
-fn parse_u32(key: &str, raw: &str) -> Result<u32, RuntimeError> {
-    raw.parse::<u32>()
-        .map_err(|e| RuntimeError::SettingsValueParse {
-            key: key.to_string(),
-            message: e.to_string(),
-        })
+fn parse_u32(key: &str, raw: &str) -> Result<u32, SettingsError> {
+    raw.parse::<u32>().map_err(|e| SettingsError::ValueParse {
+        key: key.to_string(),
+        message: e.to_string(),
+    })
 }
 
-fn parse_u64(key: &str, raw: &str) -> Result<u64, RuntimeError> {
-    raw.parse::<u64>()
-        .map_err(|e| RuntimeError::SettingsValueParse {
-            key: key.to_string(),
-            message: e.to_string(),
-        })
+fn parse_u64(key: &str, raw: &str) -> Result<u64, SettingsError> {
+    raw.parse::<u64>().map_err(|e| SettingsError::ValueParse {
+        key: key.to_string(),
+        message: e.to_string(),
+    })
 }
 
 #[cfg(test)]
@@ -171,7 +166,7 @@ mod tests {
     fn get_field_unknown_key_errors() {
         let s = Settings::default();
         let err = get_field(&s, "nonexistent.key").unwrap_err();
-        assert!(matches!(err, RuntimeError::UnknownSettingsKey { .. }));
+        assert!(matches!(err, SettingsError::UnknownKey { .. }));
     }
 
     #[test]
@@ -237,14 +232,14 @@ mod tests {
     fn set_field_unknown_key_errors() {
         let mut s = Settings::default();
         let err = set_field(&mut s, "nonexistent.key", "value").unwrap_err();
-        assert!(matches!(err, RuntimeError::UnknownSettingsKey { .. }));
+        assert!(matches!(err, SettingsError::UnknownKey { .. }));
     }
 
     #[test]
     fn set_field_invalid_float_errors() {
         let mut s = Settings::default();
         let err = set_field(&mut s, "audio.input-volume", "not-a-number").unwrap_err();
-        assert!(matches!(err, RuntimeError::SettingsValueParse { .. }));
+        assert!(matches!(err, SettingsError::ValueParse { .. }));
     }
 
     #[test]
@@ -253,8 +248,8 @@ mod tests {
         for val in &["NaN", "inf", "-inf", "Infinity"] {
             let err = set_field(&mut s, "audio.input-volume", val).unwrap_err();
             assert!(
-                matches!(err, RuntimeError::SettingsValueParse { .. }),
-                "expected SettingsValueParse for '{val}'"
+                matches!(err, SettingsError::ValueParse { .. }),
+                "expected ValueParse for '{val}'"
             );
         }
     }
@@ -263,7 +258,7 @@ mod tests {
     fn set_field_invalid_bool_errors() {
         let mut s = Settings::default();
         let err = set_field(&mut s, "dcs.auto-detect", "yes").unwrap_err();
-        assert!(matches!(err, RuntimeError::SettingsValueParse { .. }));
+        assert!(matches!(err, SettingsError::ValueParse { .. }));
     }
 
     #[test]

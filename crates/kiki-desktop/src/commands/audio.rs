@@ -75,7 +75,7 @@ fn load_voice_sample_bytes(voice_id: &str) -> Result<Vec<u8>, DesktopCommandErro
         )
     })?;
 
-    Ok(decode_ogg_opus_pcm16_mono_48khz(file)?)
+    Ok(decode_ogg_opus_pcm16_mono_48khz(file).map_err(kiki_runtime::RuntimeError::from)?)
 }
 
 #[tauri::command]

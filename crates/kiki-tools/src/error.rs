@@ -180,6 +180,8 @@ pub enum CliError {
     Comm(#[from] kiki_dcs::vaicom::CommError),
     #[error(transparent)]
     Runtime(#[from] kiki_runtime::RuntimeError),
+    #[error(transparent)]
+    Settings(#[from] kiki_runtime::SettingsError),
     #[error("failed to resolve app paths")]
     AppPathsResolve {
         #[source]

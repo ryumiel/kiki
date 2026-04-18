@@ -52,7 +52,6 @@ pub enum DesktopErrorCode {
     SettingsValueParse,
     CoreError,
     SpeechError,
-    WiringAppPaths,
     InvalidVoiceId,
     VoiceSampleNotFound,
     VoiceSampleOpen,
@@ -154,14 +153,18 @@ impl From<RuntimeError> for DesktopCommandError {
     }
 }
 
+impl From<kiki_runtime::SettingsError> for DesktopCommandError {
+    fn from(error: kiki_runtime::SettingsError) -> Self {
+        Self::runtime(settings_error_code(&error), error.to_string())
+    }
+}
+
 impl From<WiringError> for DesktopCommandError {
     fn from(error: WiringError) -> Self {
         let code = wiring_error_code(&error);
         let kind = match &error {
             WiringError::Runtime(_) => DesktopErrorKind::Runtime,
-            WiringError::Core(_) | WiringError::Speech(_) | WiringError::AppPaths { .. } => {
-                DesktopErrorKind::Io
-            }
+            WiringError::Core(_) | WiringError::Speech(_) => DesktopErrorKind::Io,
         };
 
         Self {
@@ -206,37 +209,58 @@ impl From<DesktopBootstrapError> for io::Error {
     }
 }
 
-pub fn runtime_error_code(error: &RuntimeError) -> DesktopErrorCode {
+fn process_error_code(error: &kiki_runtime::ProcessError) -> DesktopErrorCode {
+    use kiki_runtime::ProcessError;
     match error {
-        RuntimeError::AppPaths { .. } => DesktopErrorCode::AppPaths,
-        RuntimeError::ProcessJobObject(_) => DesktopErrorCode::ProcessJobObject,
-        RuntimeError::ProcessLockPoisoned(_) => DesktopErrorCode::ProcessLockPoisoned,
-        RuntimeError::RioAlreadyRunning => DesktopErrorCode::RioAlreadyRunning,
-        RuntimeError::ProcessSpawn { .. } => DesktopErrorCode::ProcessSpawn,
-        RuntimeError::ProcessKill { .. } => DesktopErrorCode::ProcessKill,
-        RuntimeError::ProcessWait { .. } => DesktopErrorCode::ProcessWait,
-        RuntimeError::ProcessThreadSpawn { .. } => DesktopErrorCode::ProcessThreadSpawn,
-        RuntimeError::AudioInputDeviceNotFound(_) => DesktopErrorCode::AudioInputDeviceNotFound,
-        RuntimeError::AudioOutputDeviceNotFound(_) => DesktopErrorCode::AudioOutputDeviceNotFound,
-        RuntimeError::AudioNoDefaultInputDevice => DesktopErrorCode::AudioNoDefaultInputDevice,
-        RuntimeError::AudioNoDefaultOutputDevice => DesktopErrorCode::AudioNoDefaultOutputDevice,
-        RuntimeError::AudioUnsupportedOutputSampleFormat(_) => {
+        ProcessError::AppPaths { .. } => DesktopErrorCode::AppPaths,
+        ProcessError::ProcessJobObject(_) => DesktopErrorCode::ProcessJobObject,
+        ProcessError::ProcessLockPoisoned(_) => DesktopErrorCode::ProcessLockPoisoned,
+        ProcessError::RioAlreadyRunning => DesktopErrorCode::RioAlreadyRunning,
+        ProcessError::ProcessSpawn { .. } => DesktopErrorCode::ProcessSpawn,
+        ProcessError::ProcessKill { .. } => DesktopErrorCode::ProcessKill,
+        ProcessError::ProcessWait { .. } => DesktopErrorCode::ProcessWait,
+        ProcessError::ProcessThreadSpawn { .. } => DesktopErrorCode::ProcessThreadSpawn,
+    }
+}
+
+fn audio_error_code(error: &kiki_runtime::AudioError) -> DesktopErrorCode {
+    use kiki_runtime::AudioError;
+    match error {
+        AudioError::InputDeviceNotFound(_) => DesktopErrorCode::AudioInputDeviceNotFound,
+        AudioError::OutputDeviceNotFound(_) => DesktopErrorCode::AudioOutputDeviceNotFound,
+        AudioError::NoDefaultInputDevice => DesktopErrorCode::AudioNoDefaultInputDevice,
+        AudioError::NoDefaultOutputDevice => DesktopErrorCode::AudioNoDefaultOutputDevice,
+        AudioError::UnsupportedOutputSampleFormat(_) => {
             DesktopErrorCode::AudioUnsupportedOutputSampleFormat
         }
-        RuntimeError::AudioHardware(_) => DesktopErrorCode::AudioHardware,
-        RuntimeError::AudioConfig(_) => DesktopErrorCode::AudioConfig,
-        RuntimeError::AudioDecode(_) => DesktopErrorCode::AudioDecode,
-        RuntimeError::AudioSfxIo { .. } => DesktopErrorCode::AudioSfxIo,
-        RuntimeError::AudioSfxLoad { .. } => DesktopErrorCode::AudioSfxLoad,
-        RuntimeError::SettingsIo { .. } => DesktopErrorCode::SettingsIo,
-        RuntimeError::SettingsParse { .. } => DesktopErrorCode::SettingsParse,
-        RuntimeError::SettingsDeserialize { .. } => DesktopErrorCode::SettingsDeserialize,
-        RuntimeError::SettingsSerialize { .. } => DesktopErrorCode::SettingsSerialize,
+        AudioError::Hardware(_) => DesktopErrorCode::AudioHardware,
+        AudioError::Config(_) => DesktopErrorCode::AudioConfig,
+        AudioError::Decode(_) => DesktopErrorCode::AudioDecode,
+        AudioError::SfxIo { .. } => DesktopErrorCode::AudioSfxIo,
+        AudioError::SfxLoad { .. } => DesktopErrorCode::AudioSfxLoad,
+    }
+}
+
+fn settings_error_code(error: &kiki_runtime::SettingsError) -> DesktopErrorCode {
+    use kiki_runtime::SettingsError;
+    match error {
+        SettingsError::Io { .. } => DesktopErrorCode::SettingsIo,
+        SettingsError::Parse { .. } => DesktopErrorCode::SettingsParse,
+        SettingsError::Deserialize { .. } => DesktopErrorCode::SettingsDeserialize,
+        SettingsError::Serialize { .. } => DesktopErrorCode::SettingsSerialize,
+        SettingsError::UnknownKey { .. } => DesktopErrorCode::UnknownSettingsKey,
+        SettingsError::ValueParse { .. } => DesktopErrorCode::SettingsValueParse,
+    }
+}
+
+pub fn runtime_error_code(error: &RuntimeError) -> DesktopErrorCode {
+    match error {
+        RuntimeError::Process(e) => process_error_code(e),
+        RuntimeError::Audio(e) => audio_error_code(e),
+        RuntimeError::Settings(e) => settings_error_code(e),
         RuntimeError::InvalidAircraftId(_) => DesktopErrorCode::InvalidAircraftId,
         RuntimeError::RioAudio(_) => DesktopErrorCode::RioAudio,
         RuntimeError::MissingTokioRuntime => DesktopErrorCode::MissingTokioRuntime,
-        RuntimeError::UnknownSettingsKey { .. } => DesktopErrorCode::UnknownSettingsKey,
-        RuntimeError::SettingsValueParse { .. } => DesktopErrorCode::SettingsValueParse,
     }
 }
 
@@ -245,17 +269,17 @@ pub fn wiring_error_code(error: &WiringError) -> DesktopErrorCode {
         WiringError::Runtime(error) => runtime_error_code(error),
         WiringError::Core(_) => DesktopErrorCode::CoreError,
         WiringError::Speech(_) => DesktopErrorCode::SpeechError,
-        WiringError::AppPaths { .. } => DesktopErrorCode::WiringAppPaths,
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use kiki_runtime::{ProcessError, SettingsError};
 
     #[test]
     fn runtime_error_maps_to_structured_payload() {
-        let error = DesktopCommandError::from(RuntimeError::RioAlreadyRunning);
+        let error = DesktopCommandError::from(RuntimeError::from(ProcessError::RioAlreadyRunning));
         let json = serde_json::to_value(&error).expect("serialize command error");
 
         assert_eq!(json["kind"], "runtime");
@@ -291,9 +315,9 @@ mod tests {
 
     #[test]
     fn unknown_settings_key_error_maps_to_specific_code() {
-        let error = RuntimeError::UnknownSettingsKey {
+        let error = RuntimeError::from(SettingsError::UnknownKey {
             key: "audio.input".to_string(),
-        };
+        });
         assert_eq!(
             runtime_error_code(&error),
             DesktopErrorCode::UnknownSettingsKey
@@ -302,10 +326,10 @@ mod tests {
 
     #[test]
     fn settings_value_parse_error_maps_to_specific_code() {
-        let error = RuntimeError::SettingsValueParse {
+        let error = RuntimeError::from(SettingsError::ValueParse {
             key: "audio.volume".to_string(),
             message: "not a number".to_string(),
-        };
+        });
         assert_eq!(
             runtime_error_code(&error),
             DesktopErrorCode::SettingsValueParse
@@ -411,7 +435,6 @@ mod tests {
             (DesktopErrorCode::SettingsValueParse, "settings_value_parse"),
             (DesktopErrorCode::CoreError, "core_error"),
             (DesktopErrorCode::SpeechError, "speech_error"),
-            (DesktopErrorCode::WiringAppPaths, "wiring_app_paths"),
             (DesktopErrorCode::InvalidVoiceId, "invalid_voice_id"),
             (
                 DesktopErrorCode::VoiceSampleNotFound,
@@ -497,9 +520,87 @@ mod tests {
 
         assert_eq!(
             expected.len(),
-            72,
+            71,
             "must cover all DesktopErrorCode variants"
         );
+
+        for (variant, wire_string) in &expected {
+            let json = serde_json::to_value(variant).expect("serialize");
+            assert_eq!(json, *wire_string, "wire format mismatch for {variant:?}");
+        }
+    }
+
+    #[test]
+    fn process_error_codes_serialize_to_expected_wire_strings() {
+        let expected: Vec<(DesktopErrorCode, &str)> = vec![
+            (DesktopErrorCode::AppPaths, "app_paths"),
+            (DesktopErrorCode::ProcessJobObject, "process_job_object"),
+            (
+                DesktopErrorCode::ProcessLockPoisoned,
+                "process_lock_poisoned",
+            ),
+            (DesktopErrorCode::RioAlreadyRunning, "rio_already_running"),
+            (DesktopErrorCode::ProcessSpawn, "process_spawn"),
+            (DesktopErrorCode::ProcessKill, "process_kill"),
+            (DesktopErrorCode::ProcessWait, "process_wait"),
+            (DesktopErrorCode::ProcessThreadSpawn, "process_thread_spawn"),
+        ];
+
+        for (variant, wire_string) in &expected {
+            let json = serde_json::to_value(variant).expect("serialize");
+            assert_eq!(json, *wire_string, "wire format mismatch for {variant:?}");
+        }
+    }
+
+    #[test]
+    fn audio_error_codes_serialize_to_expected_wire_strings() {
+        let expected: Vec<(DesktopErrorCode, &str)> = vec![
+            (
+                DesktopErrorCode::AudioInputDeviceNotFound,
+                "audio_input_device_not_found",
+            ),
+            (
+                DesktopErrorCode::AudioOutputDeviceNotFound,
+                "audio_output_device_not_found",
+            ),
+            (
+                DesktopErrorCode::AudioNoDefaultInputDevice,
+                "audio_no_default_input_device",
+            ),
+            (
+                DesktopErrorCode::AudioNoDefaultOutputDevice,
+                "audio_no_default_output_device",
+            ),
+            (
+                DesktopErrorCode::AudioUnsupportedOutputSampleFormat,
+                "audio_unsupported_output_sample_format",
+            ),
+            (DesktopErrorCode::AudioHardware, "audio_hardware"),
+            (DesktopErrorCode::AudioConfig, "audio_config"),
+            (DesktopErrorCode::AudioDecode, "audio_decode"),
+            (DesktopErrorCode::AudioSfxIo, "audio_sfx_io"),
+            (DesktopErrorCode::AudioSfxLoad, "audio_sfx_load"),
+        ];
+
+        for (variant, wire_string) in &expected {
+            let json = serde_json::to_value(variant).expect("serialize");
+            assert_eq!(json, *wire_string, "wire format mismatch for {variant:?}");
+        }
+    }
+
+    #[test]
+    fn settings_error_codes_serialize_to_expected_wire_strings() {
+        let expected: Vec<(DesktopErrorCode, &str)> = vec![
+            (DesktopErrorCode::SettingsIo, "settings_io"),
+            (DesktopErrorCode::SettingsParse, "settings_parse"),
+            (
+                DesktopErrorCode::SettingsDeserialize,
+                "settings_deserialize",
+            ),
+            (DesktopErrorCode::SettingsSerialize, "settings_serialize"),
+            (DesktopErrorCode::UnknownSettingsKey, "unknown_settings_key"),
+            (DesktopErrorCode::SettingsValueParse, "settings_value_parse"),
+        ];
 
         for (variant, wire_string) in &expected {
             let json = serde_json::to_value(variant).expect("serialize");

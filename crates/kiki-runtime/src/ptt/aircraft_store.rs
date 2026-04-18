@@ -5,7 +5,7 @@ use tokio::sync::Mutex;
 
 use crate::ptt::{JoystickButton, PttBinding, PttTxSlot};
 use crate::settings::PttBindingConfig;
-use crate::RuntimeError;
+use crate::{RuntimeError, SettingsError};
 
 /// Manages per-aircraft PTT binding persistence.
 ///
@@ -94,16 +94,16 @@ impl AircraftPttStore {
         if let Some(parent) = path.parent() {
             tokio::fs::create_dir_all(parent)
                 .await
-                .map_err(|source| RuntimeError::SettingsIo {
+                .map_err(|source| SettingsError::Io {
                     path: parent.to_path_buf(),
                     source,
                 })?;
         }
         let content = serde_json::to_string_pretty(bindings)
-            .map_err(|source| RuntimeError::SettingsSerialize { source })?;
+            .map_err(|source| SettingsError::Serialize { source })?;
         tokio::fs::write(&path, content)
             .await
-            .map_err(|source| RuntimeError::SettingsIo { path, source })?;
+            .map_err(|source| SettingsError::Io { path, source })?;
         Ok(())
     }
 
