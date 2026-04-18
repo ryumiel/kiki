@@ -198,6 +198,8 @@ async fn main() -> anyhow::Result<()> {
         Some(Commands::Config { action }) => standalone::run_config(action).map_err(Into::into),
         Some(Commands::Vaicom { action }) => vaicom::run_vaicom(action).await.map_err(Into::into),
 
+        // runtime::run() returns Box<dyn Error> (no Send+Sync); anyhow's
+        // From impl requires Send+Sync, so we format-and-wrap here.
         None => kiki_runtime::runtime::run(kiki_core::bootstrap::resolve_network_config())
             .await
             .map_err(|e| anyhow::anyhow!("{e}")),
