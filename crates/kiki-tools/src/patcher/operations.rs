@@ -1425,7 +1425,8 @@ fn revert_planned_file(
     override_dir: Option<&Path>,
 ) -> Result<String, String> {
     if file.scope == PatchScope::SavedGames {
-        return revert_saved_games_file(file, entry, backups_dir, override_dir);
+        return revert_saved_games_file(file, entry, backups_dir, override_dir)
+            .map_err(|e| e.to_string());
     }
 
     let current_bytes = read_target_bytes(&file.target_path)
@@ -1623,9 +1624,10 @@ fn revert_saved_games_file(
     entry: &ManagedFileState,
     backups_dir: &Path,
     override_dir: Option<&Path>,
-) -> Result<String, String> {
-    let current_bytes = read_target_bytes(&file.target_path)
-        .map_err(|error| format!("failed to read current target: {error}"))?;
+) -> Result<String, PatcherOperationError> {
+    let current_bytes = read_target_bytes(&file.target_path).map_err(|source| {
+        PatcherOperationError::io("failed to read current target", &file.target_path, source)
+    })?;
 
     match file.operation {
         super::lua_files::LuaFileType::Append => {
@@ -1633,63 +1635,69 @@ fn revert_saved_games_file(
                 return Ok(format!("Already removed {:?}", file.target_path));
             };
 
-            let has_content = match classify_append_content(file, bytes, override_dir) {
-                // Intentionally permissive: revert proceeds even with
-                // duplicate marker blocks so the user can recover from
-                // corrupt state. strip_marker_blocks handles duplicates
-                // safely via span-based removal.
-                Ok(AppendBlockStatus::MarkerDetected { .. }) => true,
-                Ok(AppendBlockStatus::LegacyDetected {
+            let has_content = match classify_append_content(file, bytes, override_dir)? {
+                AppendBlockStatus::MarkerDetected { .. } => true,
+                AppendBlockStatus::LegacyDetected {
                     has_duplicates,
                     has_any,
                     present_once,
                     has_partial,
-                }) => {
+                } => {
                     if has_duplicates {
-                        return Err(format!(
-                            "Saved Games append target contains duplicate managed append blocks for {:?}; remove the duplicate managed block manually before reverting",
-                            file.target_path,
+                        return Err(PatcherOperationError::saved_games_marker(
+                            &file.target_path,
+                            SavedGamesMarkerFault::DuplicateLegacyBlocks,
                         ));
                     }
                     if present_once || has_any {
                         true
                     } else if has_partial {
-                        return Err(format!(
-                            "Saved Games append target contains a partial or malformed managed append block for {:?}; remove or repair the managed append block manually before reverting",
-                            file.target_path,
+                        return Err(PatcherOperationError::saved_games_marker(
+                            &file.target_path,
+                            SavedGamesMarkerFault::PartialLegacyBlock,
                         ));
                     } else {
                         false
                     }
                 }
-                Ok(AppendBlockStatus::Absent) => false,
-                Err(error) => return Err(error.to_string()),
+                AppendBlockStatus::Absent => false,
             };
 
             if has_content {
                 if entry.existed_before {
-                    // strip_append_signature_bytes handles both marker and legacy formats
-                    let stripped = strip_append_signature_bytes(file, bytes, override_dir)
-                        .map_err(|error| error.to_string())?
+                    let stripped = strip_append_signature_bytes(file, bytes, override_dir)?
                         .ok_or_else(|| {
-                            format!(
-                                "failed to remove the managed Saved Games append block from {:?}",
-                                file.target_path
+                            PatcherOperationError::saved_games_marker(
+                                &file.target_path,
+                                SavedGamesMarkerFault::MissingAppendBlock,
                             )
                         })?;
                     if let Some(parent) = file.target_path.parent() {
-                        fs::create_dir_all(parent).map_err(|error| {
-                            format!("failed to create target directory: {error}")
+                        fs::create_dir_all(parent).map_err(|source| {
+                            PatcherOperationError::io(
+                                "failed to create target directory",
+                                parent,
+                                source,
+                            )
                         })?;
                     }
-                    write_file_atomic(&file.target_path, &stripped).map_err(|error| {
-                        format!("failed to write Saved Games target atomically: {error}")
+                    write_file_atomic(&file.target_path, &stripped).map_err(|source| {
+                        PatcherOperationError::io(
+                            "failed to write Saved Games target atomically",
+                            &file.target_path,
+                            source,
+                        )
                     })?;
                     return Ok(format!("Removed {:?}", file.target_path));
                 }
 
-                fs::remove_file(&file.target_path)
-                    .map_err(|error| format!("failed to remove created target: {error}"))?;
+                fs::remove_file(&file.target_path).map_err(|source| {
+                    PatcherOperationError::io(
+                        "failed to remove created target",
+                        &file.target_path,
+                        source,
+                    )
+                })?;
                 cleanup_empty_parent(file.target_path.parent());
                 return Ok(format!("Removed {:?}", file.target_path));
             }
@@ -1697,33 +1705,49 @@ fn revert_saved_games_file(
             Ok(format!("Already removed {:?}", file.target_path))
         }
         super::lua_files::LuaFileType::Replace => {
-            let expected = expected_patched_bytes(file, None, override_dir)
-                .map_err(|error| error.to_string())?;
+            let expected = expected_patched_bytes(file, None, override_dir)?;
             let Some(bytes) = current_bytes.as_deref() else {
                 return Ok(format!("Already removed {:?}", file.target_path));
             };
             if bytes != expected.as_slice() {
-                return Err(format!(
-                    "Saved Games managed file no longer matches expected content for {:?}",
-                    file.target_path
+                return Err(PatcherOperationError::saved_games_marker(
+                    &file.target_path,
+                    SavedGamesMarkerFault::ContentDiffersFromExpected,
                 ));
             }
 
             if entry.existed_before {
-                let backup_bytes = read_backup_bytes(backups_dir, entry)
-                    .map_err(|error| format!("failed to read backup bytes: {error}"))?
-                    .ok_or_else(|| "existing file was missing its captured backup".to_string())?;
+                let backup_bytes = read_backup_bytes(backups_dir, entry)?.ok_or_else(|| {
+                    PatcherOperationError::MissingBackupForExisting {
+                        path: file.target_path.clone(),
+                    }
+                })?;
                 if let Some(parent) = file.target_path.parent() {
-                    fs::create_dir_all(parent)
-                        .map_err(|error| format!("failed to create target directory: {error}"))?;
+                    fs::create_dir_all(parent).map_err(|source| {
+                        PatcherOperationError::io(
+                            "failed to create target directory",
+                            parent,
+                            source,
+                        )
+                    })?;
                 }
-                write_file_atomic(&file.target_path, &backup_bytes)
-                    .map_err(|error| format!("failed to restore backup atomically: {error}"))?;
+                write_file_atomic(&file.target_path, &backup_bytes).map_err(|source| {
+                    PatcherOperationError::io(
+                        "failed to restore backup atomically",
+                        &file.target_path,
+                        source,
+                    )
+                })?;
                 return Ok(format!("Removed {:?}", file.target_path));
             }
 
-            fs::remove_file(&file.target_path)
-                .map_err(|error| format!("failed to remove created target: {error}"))?;
+            fs::remove_file(&file.target_path).map_err(|source| {
+                PatcherOperationError::io(
+                    "failed to remove created target",
+                    &file.target_path,
+                    source,
+                )
+            })?;
             cleanup_empty_parent(file.target_path.parent());
             Ok(format!("Removed {:?}", file.target_path))
         }
