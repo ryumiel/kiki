@@ -9,10 +9,10 @@ use std::path::PathBuf;
 #[derive(Debug, thiserror::Error)]
 pub enum DcsError {
     // -- Transport errors --------------------------------------------------
-    #[error("WebSocket error: {0}")]
+    #[error("WebSocket error")]
     WebSocket(#[source] Box<tungstenite::Error>),
 
-    #[error("serialization error: {0}")]
+    #[error("serialization error")]
     Serialization(#[from] serde_json::Error),
 
     #[error("VAICOM bind failed on {addr}")]
