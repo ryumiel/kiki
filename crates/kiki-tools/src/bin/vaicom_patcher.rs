@@ -165,13 +165,14 @@ enum ElevationHandoffError {
         source: std::io::Error,
     },
 
-    #[error("ShellExecuteExW returned without a process handle")]
+    #[error("elevated process launch returned without a process handle")]
     MissingProcessHandle,
 
     #[error("process handle was null")]
     NullProcessHandle,
 
     #[error("elevated relaunch is only supported on Windows")]
+    #[cfg_attr(windows, allow(dead_code))]
     NotSupported,
 
     #[error("failed to determine system time")]
@@ -789,7 +790,9 @@ fn relaunch_elevated_and_wait(result_file: &Path) -> Result<bool, ElevationHando
     // requested because `SEE_MASK_NOCLOSEPROCESS` is set.
     let launched = unsafe { ShellExecuteExW(&mut info) };
     if launched == 0 {
-        return Err(ElevationHandoffError::Launch { source: std::io::Error::last_os_error() });
+        return Err(ElevationHandoffError::Launch {
+            source: std::io::Error::last_os_error(),
+        });
     }
     if info.hProcess.is_null() {
         return Err(ElevationHandoffError::MissingProcessHandle);
@@ -819,15 +822,18 @@ fn create_elevated_result_path(command: Commands) -> Result<PathBuf, ElevationHa
         .map_err(|source| ElevationHandoffError::SystemTime { source })?
         .as_nanos();
     let handoff_dir = root.join(format!("{}-{}", std::process::id(), timestamp));
-    std::fs::create_dir_all(&handoff_dir)
-        .map_err(|source| ElevationHandoffError::io("failed to create handoff directory", &handoff_dir, source))?;
+    std::fs::create_dir_all(&handoff_dir).map_err(|source| {
+        ElevationHandoffError::io("failed to create handoff directory", &handoff_dir, source)
+    })?;
     let file_name = format!("{}.json", command_label(command).replace(' ', "-"));
     let result_path = handoff_dir.join(file_name);
     std::fs::OpenOptions::new()
         .write(true)
         .create_new(true)
         .open(&result_path)
-        .map_err(|source| ElevationHandoffError::io("failed to reserve result file", &result_path, source))?;
+        .map_err(|source| {
+            ElevationHandoffError::io("failed to reserve result file", &result_path, source)
+        })?;
 
     Ok(result_path)
 }
@@ -840,43 +846,61 @@ fn elevated_result_root() -> PathBuf {
 
 fn validate_elevated_result_path(path: &Path) -> Result<PathBuf, ElevationHandoffError> {
     if !path.is_absolute() {
-        return Err(ElevationHandoffError::PathValidation { fault: PathValidationFault::NotAbsolute });
+        return Err(ElevationHandoffError::PathValidation {
+            fault: PathValidationFault::NotAbsolute,
+        });
     }
 
     let root = elevated_result_root();
-    let parent = path
-        .parent()
-        .ok_or(ElevationHandoffError::PathValidation { fault: PathValidationFault::MissingParent })?;
-    let canonical_root = std::fs::canonicalize(&root)
-        .map_err(|source| ElevationHandoffError::io("failed to canonicalize result root", &root, source))?;
-    let canonical_parent = std::fs::canonicalize(parent)
-        .map_err(|source| ElevationHandoffError::io("failed to canonicalize parent directory", parent, source))?;
+    let parent = path.parent().ok_or(ElevationHandoffError::PathValidation {
+        fault: PathValidationFault::MissingParent,
+    })?;
+    let canonical_root = std::fs::canonicalize(&root).map_err(|source| {
+        ElevationHandoffError::io("failed to canonicalize result root", &root, source)
+    })?;
+    let canonical_parent = std::fs::canonicalize(parent).map_err(|source| {
+        ElevationHandoffError::io("failed to canonicalize parent directory", parent, source)
+    })?;
     let grandparent = canonical_parent
         .parent()
-        .ok_or(ElevationHandoffError::PathValidation { fault: PathValidationFault::MissingHandoffRoot })?;
+        .ok_or(ElevationHandoffError::PathValidation {
+            fault: PathValidationFault::MissingHandoffRoot,
+        })?;
     if grandparent != canonical_root {
-        return Err(ElevationHandoffError::PathValidation { fault: PathValidationFault::OutsideTempRoot });
+        return Err(ElevationHandoffError::PathValidation {
+            fault: PathValidationFault::OutsideTempRoot,
+        });
     }
     ensure_no_symlink_components(path, &root)?;
-    let handoff_dir = parent
-        .file_name()
-        .and_then(|name| name.to_str())
-        .ok_or(ElevationHandoffError::PathValidation { fault: PathValidationFault::InvalidHandoffDir })?;
+    let handoff_dir = parent.file_name().and_then(|name| name.to_str()).ok_or(
+        ElevationHandoffError::PathValidation {
+            fault: PathValidationFault::InvalidHandoffDir,
+        },
+    )?;
     if handoff_dir.is_empty() {
-        return Err(ElevationHandoffError::PathValidation { fault: PathValidationFault::EmptyHandoffDir });
+        return Err(ElevationHandoffError::PathValidation {
+            fault: PathValidationFault::EmptyHandoffDir,
+        });
     }
 
     match path.extension().and_then(|ext| ext.to_str()) {
         Some("json") => {}
-        _ => return Err(ElevationHandoffError::PathValidation { fault: PathValidationFault::InvalidExtension }),
+        _ => {
+            return Err(ElevationHandoffError::PathValidation {
+                fault: PathValidationFault::InvalidExtension,
+            })
+        }
     }
 
-    let file_name = path
-        .file_name()
-        .and_then(|name| name.to_str())
-        .ok_or(ElevationHandoffError::PathValidation { fault: PathValidationFault::InvalidFileName })?;
+    let file_name = path.file_name().and_then(|name| name.to_str()).ok_or(
+        ElevationHandoffError::PathValidation {
+            fault: PathValidationFault::InvalidFileName,
+        },
+    )?;
     if file_name.is_empty() {
-        return Err(ElevationHandoffError::PathValidation { fault: PathValidationFault::EmptyFileName });
+        return Err(ElevationHandoffError::PathValidation {
+            fault: PathValidationFault::EmptyFileName,
+        });
     }
 
     Ok(path.to_path_buf())
@@ -885,8 +909,9 @@ fn validate_elevated_result_path(path: &Path) -> Result<PathBuf, ElevationHandof
 fn ensure_no_symlink_components(path: &Path, root: &Path) -> Result<(), ElevationHandoffError> {
     let mut current = Some(path);
     while let Some(candidate) = current {
-        let metadata = std::fs::symlink_metadata(candidate)
-            .map_err(|source| ElevationHandoffError::io("failed to read metadata", candidate, source))?;
+        let metadata = std::fs::symlink_metadata(candidate).map_err(|source| {
+            ElevationHandoffError::io("failed to read metadata", candidate, source)
+        })?;
         if metadata.file_type().is_symlink() {
             return Err(ElevationHandoffError::path_symlink_traversal(candidate));
         }
@@ -907,7 +932,9 @@ fn open_elevated_result_for_read(path: &Path) -> Result<File, ElevationHandoffEr
         .read(true)
         .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
         .open(path)
-        .map_err(|source| ElevationHandoffError::io("failed to open result file for reading", path, source))
+        .map_err(|source| {
+            ElevationHandoffError::io("failed to open result file for reading", path, source)
+        })
 }
 
 #[cfg(not(windows))]
@@ -915,7 +942,9 @@ fn open_elevated_result_for_read(path: &Path) -> Result<File, ElevationHandoffEr
     std::fs::OpenOptions::new()
         .read(true)
         .open(path)
-        .map_err(|source| ElevationHandoffError::io("failed to open result file for reading", path, source))
+        .map_err(|source| {
+            ElevationHandoffError::io("failed to open result file for reading", path, source)
+        })
 }
 
 #[cfg(windows)]
@@ -927,7 +956,9 @@ fn open_elevated_result_for_write(path: &Path) -> Result<File, ElevationHandoffE
         .truncate(true)
         .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
         .open(path)
-        .map_err(|source| ElevationHandoffError::io("failed to open result file for writing", path, source))
+        .map_err(|source| {
+            ElevationHandoffError::io("failed to open result file for writing", path, source)
+        })
 }
 
 #[cfg(not(windows))]
@@ -936,17 +967,24 @@ fn open_elevated_result_for_write(path: &Path) -> Result<File, ElevationHandoffE
         .write(true)
         .truncate(true)
         .open(path)
-        .map_err(|source| ElevationHandoffError::io("failed to open result file for writing", path, source))
+        .map_err(|source| {
+            ElevationHandoffError::io("failed to open result file for writing", path, source)
+        })
 }
 
-fn write_elevated_result(path: &Path, result: &ElevatedCommandResult) -> Result<(), ElevationHandoffError> {
+fn write_elevated_result(
+    path: &Path,
+    result: &ElevatedCommandResult,
+) -> Result<(), ElevationHandoffError> {
     let path = validate_elevated_result_path(path)?;
-    let payload = serde_json::to_vec(result)
-        .map_err(|source| ElevationHandoffError::json("failed to serialize elevated command result", &path, source))?;
+    let payload = serde_json::to_vec(result).map_err(|source| {
+        ElevationHandoffError::json("failed to serialize elevated command result", &path, source)
+    })?;
     let mut file = open_elevated_result_for_write(&path)?;
     use std::io::Write;
-    file.write_all(&payload)
-        .map_err(|source| ElevationHandoffError::io("failed to write result payload", &path, source))?;
+    file.write_all(&payload).map_err(|source| {
+        ElevationHandoffError::io("failed to write result payload", &path, source)
+    })?;
     file.sync_all()
         .map_err(|source| ElevationHandoffError::io("failed to sync result file", &path, source))
 }
@@ -955,10 +993,16 @@ fn read_elevated_result(path: &Path) -> Result<ElevatedCommandResult, ElevationH
     let path = validate_elevated_result_path(path)?;
     let mut payload = Vec::new();
     let mut file = open_elevated_result_for_read(&path)?;
-    file.read_to_end(&mut payload)
-        .map_err(|source| ElevationHandoffError::io("failed to read result payload", &path, source))?;
-    serde_json::from_slice(&payload)
-        .map_err(|source| ElevationHandoffError::json("failed to deserialize elevated command result", &path, source))
+    file.read_to_end(&mut payload).map_err(|source| {
+        ElevationHandoffError::io("failed to read result payload", &path, source)
+    })?;
+    serde_json::from_slice(&payload).map_err(|source| {
+        ElevationHandoffError::json(
+            "failed to deserialize elevated command result",
+            &path,
+            source,
+        )
+    })
 }
 
 fn cleanup_elevated_result(path: &Path) {
@@ -986,7 +1030,9 @@ fn child_exit_code(handle: *mut std::ffi::c_void) -> Result<u32, ElevationHandof
     // duration of the call, and `&mut exit_code` is a valid writable out-pointer.
     let ok = unsafe { GetExitCodeProcess(handle, &mut exit_code) };
     if ok == 0 {
-        Err(ElevationHandoffError::ExitCodeQuery { source: std::io::Error::last_os_error() })
+        Err(ElevationHandoffError::ExitCodeQuery {
+            source: std::io::Error::last_os_error(),
+        })
     } else {
         Ok(exit_code)
     }
@@ -1050,7 +1096,7 @@ mod tests {
         cleanup_elevated_result, command_blocked_result, file_matches_command_success,
         format_scope_summary, read_elevated_result, should_relaunch_elevated,
         validate_elevated_result_path, write_elevated_result, Commands, ElevatedCommandResult,
-        ElevatedFileResult,
+        ElevatedFileResult, ElevationHandoffError, PathValidationFault,
     };
     use kiki_tools::patcher::{
         PatchFileDiagnostic, PatchFileState, PatchScope, PatchScopeReport, PatchStatus,
@@ -1264,5 +1310,124 @@ mod tests {
         link: &std::path::Path,
     ) -> std::io::Result<()> {
         std::os::windows::fs::symlink_file(target, link)
+    }
+
+    #[test]
+    fn path_validation_fault_display_is_lowercase_prose() {
+        for (variant, expected) in [
+            (PathValidationFault::NotAbsolute, "path must be absolute"),
+            (
+                PathValidationFault::MissingParent,
+                "path had no parent directory",
+            ),
+            (
+                PathValidationFault::MissingHandoffRoot,
+                "path had no handoff root directory",
+            ),
+            (
+                PathValidationFault::OutsideTempRoot,
+                "must live under the patcher temp result directory",
+            ),
+            (
+                PathValidationFault::InvalidHandoffDir,
+                "path had an invalid handoff directory",
+            ),
+            (
+                PathValidationFault::EmptyHandoffDir,
+                "path had an empty handoff directory",
+            ),
+            (
+                PathValidationFault::InvalidExtension,
+                "must use a .json extension",
+            ),
+            (
+                PathValidationFault::InvalidFileName,
+                "path had an invalid file name",
+            ),
+            (
+                PathValidationFault::EmptyFileName,
+                "path had an empty file name",
+            ),
+        ] {
+            assert_eq!(variant.to_string(), expected);
+        }
+    }
+
+    #[test]
+    fn elevation_handoff_error_display_is_well_formed_for_every_variant() {
+        let sample_path = std::path::PathBuf::from("/tmp/sample");
+        let variants: Vec<ElevationHandoffError> = vec![
+            ElevationHandoffError::PathValidation {
+                fault: PathValidationFault::NotAbsolute,
+            },
+            ElevationHandoffError::PathValidation {
+                fault: PathValidationFault::MissingParent,
+            },
+            ElevationHandoffError::PathValidation {
+                fault: PathValidationFault::MissingHandoffRoot,
+            },
+            ElevationHandoffError::PathValidation {
+                fault: PathValidationFault::OutsideTempRoot,
+            },
+            ElevationHandoffError::PathValidation {
+                fault: PathValidationFault::InvalidHandoffDir,
+            },
+            ElevationHandoffError::PathValidation {
+                fault: PathValidationFault::EmptyHandoffDir,
+            },
+            ElevationHandoffError::PathValidation {
+                fault: PathValidationFault::InvalidExtension,
+            },
+            ElevationHandoffError::PathValidation {
+                fault: PathValidationFault::InvalidFileName,
+            },
+            ElevationHandoffError::PathValidation {
+                fault: PathValidationFault::EmptyFileName,
+            },
+            ElevationHandoffError::path_symlink_traversal(&sample_path),
+            ElevationHandoffError::io(
+                "failed to sample",
+                &sample_path,
+                std::io::Error::other("sample"),
+            ),
+            ElevationHandoffError::json(
+                "failed to sample",
+                &sample_path,
+                serde_json::from_str::<()>("invalid").unwrap_err(),
+            ),
+            ElevationHandoffError::Launch {
+                source: std::io::Error::other("sample"),
+            },
+            ElevationHandoffError::ExitCodeQuery {
+                source: std::io::Error::other("sample"),
+            },
+            ElevationHandoffError::MissingProcessHandle,
+            ElevationHandoffError::NullProcessHandle,
+            ElevationHandoffError::NotSupported,
+            ElevationHandoffError::SystemTime {
+                source: std::time::UNIX_EPOCH
+                    .duration_since(std::time::UNIX_EPOCH + std::time::Duration::from_secs(1))
+                    .unwrap_err(),
+            },
+        ];
+
+        for err in variants {
+            let s = err.to_string();
+            assert!(!s.is_empty(), "empty Display for {err:?}");
+            let first = s.chars().next().unwrap();
+            assert!(
+                first.is_ascii_lowercase() || first == '"',
+                "Display for {err:?} must start with lowercase ASCII or debug-printed path, got {first:?}"
+            );
+            let last = s.chars().last().unwrap();
+            assert!(
+                !matches!(last, '.' | '!' | '?'),
+                "Display for {err:?} must not end with '.', '!', or '?', got {last:?}"
+            );
+            assert!(
+                !s.contains('{') && !s.contains('}'),
+                "Display for {err:?} contains unresolved format braces: {s:?}"
+            );
+        }
     }
 }
