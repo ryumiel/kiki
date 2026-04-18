@@ -565,10 +565,10 @@ pub enum PatcherOperationError {
 }
 
 impl PatcherOperationError {
-    pub fn io(action: &'static str, path: impl Into<PathBuf>, source: io::Error) -> Self {
+    pub fn io(action: &'static str, path: &Path, source: io::Error) -> Self {
         Self::Io {
             action,
-            path: path.into(),
+            path: path.to_path_buf(),
             source,
         }
     }
@@ -577,9 +577,9 @@ impl PatcherOperationError {
         Self::StateMismatch { field, file_id }
     }
 
-    pub fn saved_games_marker(path: impl Into<PathBuf>, fault: SavedGamesMarkerFault) -> Self {
+    pub fn saved_games_marker(path: &Path, fault: SavedGamesMarkerFault) -> Self {
         Self::SavedGamesMarker {
-            path: path.into(),
+            path: path.to_path_buf(),
             fault,
         }
     }
@@ -671,7 +671,7 @@ mod patcher_operation_error_tests {
         let mut variants = vec![
             PatcherOperationError::io(
                 "failed to sample",
-                sample_path(),
+                &sample_path(),
                 io::Error::other("sample"),
             ),
             PatcherOperationError::DuplicateStateEntry {
@@ -733,7 +733,7 @@ mod patcher_operation_error_tests {
             SavedGamesMarkerFault::MissingAppendBlock,
         ] {
             variants.push(PatcherOperationError::saved_games_marker(
-                sample_path(),
+                &sample_path(),
                 fault,
             ));
         }

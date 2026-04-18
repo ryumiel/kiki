@@ -2994,7 +2994,6 @@ mod tests {
     }
 
     #[test]
-    #[serial]
     fn build_state_entry_index_rejects_duplicate_file_id() {
         let mut state =
             InstallState::new(PathBuf::from("/dcs"), PathBuf::from("/saved"), "openbeta");
