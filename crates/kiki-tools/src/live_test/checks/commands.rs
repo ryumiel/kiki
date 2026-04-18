@@ -277,32 +277,7 @@ impl Default for CommandCheck {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    struct EnvVarGuard {
-        key: &'static str,
-        previous: Option<std::ffi::OsString>,
-    }
-
-    impl EnvVarGuard {
-        fn set(key: &'static str, value: &str) -> Self {
-            let previous = std::env::var_os(key);
-            // SAFETY: The only tests that use this guard are
-            // `#[serial_test::serial]`, so no other test in this crate
-            // can mutate the env concurrently.
-            unsafe { std::env::set_var(key, value) };
-            Self { key, previous }
-        }
-    }
-
-    impl Drop for EnvVarGuard {
-        fn drop(&mut self) {
-            // SAFETY: same invariant as `EnvVarGuard::set`.
-            match &self.previous {
-                Some(value) => unsafe { std::env::set_var(self.key, value) },
-                None => unsafe { std::env::remove_var(self.key) },
-            }
-        }
-    }
+    use kiki_test_util::env::EnvVarGuard;
 
     #[test]
     #[serial_test::serial]
