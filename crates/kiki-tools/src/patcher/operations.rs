@@ -353,7 +353,12 @@ impl PatchOperation {
                 let mut indices = Vec::new();
                 let state_index = match build_state_entry_index(&state) {
                     Ok(index) => index,
-                    Err(message) => return ApplyPreflight::Blocked { report, message },
+                    Err(error) => {
+                        return ApplyPreflight::Blocked {
+                            report,
+                            message: error.to_string(),
+                        };
+                    }
                 };
                 let mut needs_state_extension = false;
                 for (index, diagnostic) in report.files.iter().enumerate() {
@@ -488,7 +493,12 @@ impl PatchOperation {
                 let mut indices = Vec::new();
                 let state_index = match build_state_entry_index(&state) {
                     Ok(index) => index,
-                    Err(message) => return RevertPreflight::Blocked { report, message },
+                    Err(error) => {
+                        return RevertPreflight::Blocked {
+                            report,
+                            message: error.to_string(),
+                        };
+                    }
                 };
                 for (index, diagnostic) in report.files.iter().enumerate() {
                     if diagnostic.is_internal {
@@ -640,10 +650,10 @@ impl PatchOperation {
         };
         let state_index = match build_state_entry_index(&state) {
             Ok(index) => index,
-            Err(message) => {
+            Err(error) => {
                 return vec![cleanup_apply_install_dir_on_failure(
                     install_dir,
-                    transaction_failure("apply", &message),
+                    transaction_failure("apply", &error.to_string()),
                 )]
             }
         };
@@ -732,7 +742,7 @@ impl PatchOperation {
         }
         let state_index = match build_state_entry_index(&state) {
             Ok(index) => index,
-            Err(message) => return vec![transaction_failure("apply", &message)],
+            Err(error) => return vec![transaction_failure("apply", &error.to_string())],
         };
         if let Err(error) =
             validate_selected_root_entries(plan, &state.entries, indices, RevertSafety::Strict)
@@ -855,7 +865,7 @@ impl PatchOperation {
 
         let state_index = match build_state_entry_index(&state) {
             Ok(index) => index,
-            Err(message) => return vec![transaction_failure("apply", &message)],
+            Err(error) => return vec![transaction_failure("apply", &error.to_string())],
         };
         let backups_dir = match plan_backups_dir(plan, "apply") {
             Ok(path) => path,
@@ -1259,14 +1269,15 @@ fn preview_unmanaged_apply_selection(
     }
 }
 
-fn build_state_entry_index(state: &InstallState) -> Result<BTreeMap<String, usize>, String> {
+fn build_state_entry_index(
+    state: &InstallState,
+) -> Result<BTreeMap<String, usize>, PatcherOperationError> {
     let mut index = BTreeMap::new();
     for (entry_index, entry) in state.entries.iter().enumerate() {
         if index.insert(entry.file_id.clone(), entry_index).is_some() {
-            return Err(format!(
-                "install state contained duplicate managed entries for '{}'",
-                entry.file_id
-            ));
+            return Err(PatcherOperationError::DuplicateStateEntry {
+                file_id: entry.file_id.clone(),
+            });
         }
     }
     Ok(index)
