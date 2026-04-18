@@ -1978,14 +1978,17 @@ pub fn is_dcs_running() -> bool {
 #[cfg(test)]
 mod tests {
     use super::PatchOperation;
+    use crate::error::{PatcherOperationError, StateMismatchField};
     use crate::patcher::{
         load_install_state, write_install_state_atomic, ApplyMode, ApplyPreflight, DcsInstallation,
-        DcsVersion, PatchPlan, PatcherConfig, RevertPreflight, TransactionState,
+        DcsVersion, InstallState, ManagedFileOperation, ManagedFileState, PatchPlan, PatcherConfig,
+        RevertPreflight, TransactionState,
     };
     use serial_test::serial;
     use std::env;
     use std::fs;
     use std::path::Path;
+    use std::path::PathBuf;
     use tempfile::TempDir;
 
     struct EnvGuard {
@@ -2973,5 +2976,68 @@ mod tests {
 
         let report = op.status_report();
         assert_eq!(report.status, crate::patcher::PatchStatus::Patched);
+    }
+
+    fn dummy_managed_entry(file_id: &str) -> ManagedFileState {
+        ManagedFileState {
+            file_id: file_id.to_string(),
+            target_path: PathBuf::from(format!("/tmp/dummy_{file_id}.lua")),
+            operation: ManagedFileOperation::Append,
+            existed_before: false,
+            backup_rel_path: None,
+            sha256_before: None,
+            sha256_after: None,
+            backup_written: false,
+            patch_applied: false,
+            marker_format: None,
+        }
+    }
+
+    #[test]
+    #[serial]
+    fn build_state_entry_index_rejects_duplicate_file_id() {
+        let mut state =
+            InstallState::new(PathBuf::from("/dcs"), PathBuf::from("/saved"), "openbeta");
+        state.entries.push(dummy_managed_entry("Dup"));
+        state.entries.push(dummy_managed_entry("Dup"));
+
+        let err = super::build_state_entry_index(&state).unwrap_err();
+        assert!(
+            matches!(err, PatcherOperationError::DuplicateStateEntry { ref file_id } if file_id == "Dup"),
+            "expected DuplicateStateEntry {{file_id: \"Dup\"}}, got {err:?}",
+        );
+    }
+
+    #[test]
+    #[serial]
+    fn verify_state_matches_plan_reports_install_id_mismatch() {
+        let data_dir = TempDir::new().unwrap();
+        let _data_dir = EnvGuard::set("KIKI_DATA_DIR", data_dir.path().to_string_lossy().as_ref());
+        let dcs_root = TempDir::new().unwrap();
+        let saved_games = TempDir::new().unwrap();
+        let vaicom = TempDir::new().unwrap();
+
+        let config = sample_config(dcs_root.path(), saved_games.path(), vaicom.path());
+        let plan = PatchPlan::from_config(&config, super::resolve_patcher_paths());
+
+        // Build a state whose install_id doesn't match the plan's install_id.
+        let mut state = InstallState::new(
+            dcs_root.path().to_path_buf(),
+            saved_games.path().to_path_buf(),
+            "openbeta",
+        );
+        state.install_id = "mismatched-install-id".to_string();
+
+        let err = super::verify_state_matches_plan(&state, &plan).unwrap_err();
+        assert!(
+            matches!(
+                err,
+                PatcherOperationError::StateMismatch {
+                    field: StateMismatchField::InstallId,
+                    ..
+                }
+            ),
+            "expected StateMismatch(InstallId), got {err:?}",
+        );
     }
 }
