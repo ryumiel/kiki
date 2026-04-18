@@ -178,6 +178,7 @@ fn load_module_file(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use tempfile::tempdir;
 
     fn dcs_bios_json_dir() -> PathBuf {
         PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -336,6 +337,45 @@ mod tests {
                 );
             }
             e => panic!("expected Io, got: {e}"),
+        }
+    }
+
+    #[test]
+    fn test_parse_error_on_invalid_aliases_file() {
+        let dir = tempdir().unwrap();
+        std::fs::write(dir.path().join("AircraftAliases.json"), "not json").unwrap();
+
+        let result = load_aircraft_controls("F-14B", dir.path());
+        match result.unwrap_err() {
+            JsonLoaderError::Parse { path, source: _ } => {
+                assert!(
+                    path.to_string_lossy().contains("AircraftAliases.json"),
+                    "expected path to include AircraftAliases.json, got: {path:?}"
+                );
+            }
+            e => panic!("expected Parse, got: {e}"),
+        }
+    }
+
+    #[test]
+    fn test_parse_error_on_invalid_module_file() {
+        let dir = tempdir().unwrap();
+        std::fs::write(
+            dir.path().join("AircraftAliases.json"),
+            r#"{"TestAircraft": []}"#,
+        )
+        .unwrap();
+        std::fs::write(dir.path().join("MetadataStart.json"), "not json").unwrap();
+
+        let result = load_aircraft_controls("TestAircraft", dir.path());
+        match result.unwrap_err() {
+            JsonLoaderError::Parse { path, source: _ } => {
+                assert!(
+                    path.to_string_lossy().contains("MetadataStart.json"),
+                    "expected path to include MetadataStart.json, got: {path:?}"
+                );
+            }
+            e => panic!("expected Parse, got: {e}"),
         }
     }
 }
