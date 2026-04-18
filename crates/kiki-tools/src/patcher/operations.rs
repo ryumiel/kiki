@@ -344,7 +344,12 @@ impl PatchOperation {
             Some(TransactionState::Committed) => {
                 let state = match load_expected_install_state(plan) {
                     Ok(state) => state,
-                    Err(message) => return ApplyPreflight::Blocked { report, message },
+                    Err(error) => {
+                        return ApplyPreflight::Blocked {
+                            report,
+                            message: error.to_string(),
+                        };
+                    }
                 };
                 if let Err(message) = verify_state_matches_plan(&state, plan) {
                     return ApplyPreflight::Blocked { report, message };
@@ -484,7 +489,12 @@ impl PatchOperation {
             Some(_) => {
                 let state = match load_expected_install_state(plan) {
                     Ok(state) => state,
-                    Err(message) => return RevertPreflight::Blocked { report, message },
+                    Err(error) => {
+                        return RevertPreflight::Blocked {
+                            report,
+                            message: error.to_string(),
+                        };
+                    }
                 };
                 if let Err(message) = verify_state_matches_plan(&state, plan) {
                     return RevertPreflight::Blocked { report, message };
@@ -1192,13 +1202,14 @@ fn dry_run_revert_results(preflight: RevertPreflight) -> Vec<PatchResult> {
     }
 }
 
-fn load_expected_install_state(plan: &PatchPlan) -> Result<InstallState, String> {
+fn load_expected_install_state(plan: &PatchPlan) -> Result<InstallState, PatcherOperationError> {
     let state_file = plan.state_file.as_ref().ok_or_else(|| {
-        plan.state_path_error
-            .clone()
-            .unwrap_or_else(|| "patch plan did not resolve a usable state path".to_string())
+        PatcherOperationError::plan_path_unresolved(
+            PlanResolutionTarget::StateFile,
+            plan.state_path_error.clone(),
+        )
     })?;
-    load_install_state(state_file).map_err(|error| format!("failed to load install state: {error}"))
+    Ok(load_install_state(state_file)?)
 }
 
 fn preview_unmanaged_apply_selection(
