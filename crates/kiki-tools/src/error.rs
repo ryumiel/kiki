@@ -500,6 +500,93 @@ impl fmt::Display for PlanResolutionTarget {
     }
 }
 
+#[derive(Debug, Error)]
+pub enum PatcherOperationError {
+    #[error(transparent)]
+    BackupStore(#[from] crate::patcher::BackupStoreError),
+
+    #[error(transparent)]
+    StateStore(#[from] crate::patcher::StateStoreError),
+
+    #[error("{action} at {path:?}")]
+    Io {
+        action: &'static str,
+        path: PathBuf,
+        #[source]
+        source: io::Error,
+    },
+
+    #[error("patch plan did not resolve a usable {target} path")]
+    PlanPathUnresolved {
+        target: PlanResolutionTarget,
+        detail: Option<String>,
+    },
+
+    #[error("install state diverged from current patch plan at {field}")]
+    StateMismatch {
+        field: StateMismatchField,
+        file_id: Option<String>,
+    },
+
+    #[error("install state contained duplicate managed entry for '{file_id}'")]
+    DuplicateStateEntry { file_id: String },
+
+    #[error("patch plan did not contain pending index {plan_index} for '{file_id}'")]
+    PendingIndexOutOfBounds { plan_index: usize, file_id: String },
+
+    #[error("patch plan did not contain file index {plan_index} ({context})")]
+    PlanIndexOutOfBounds {
+        plan_index: usize,
+        context: &'static str,
+    },
+
+    #[error("pending plan diverged from current patch plan for '{file_id}'")]
+    PendingPlanMismatch { file_id: String },
+
+    #[error("current target {path:?} drifted from recorded patched state")]
+    TargetDrifted { path: PathBuf },
+
+    #[error("captured backup no longer matches recorded rollback hash for {path:?}")]
+    BackupHashMismatch { path: PathBuf },
+
+    #[error("existing file was missing its captured backup at {path:?}")]
+    MissingBackupForExisting { path: PathBuf },
+
+    #[error("force revert requires a recorded backup for {path:?}")]
+    ForceRevertRequiresBackup { path: PathBuf },
+
+    #[error("{fault} in saved-games target {path:?}")]
+    SavedGamesMarker {
+        path: PathBuf,
+        fault: SavedGamesMarkerFault,
+    },
+}
+
+impl PatcherOperationError {
+    pub fn io(action: &'static str, path: impl Into<PathBuf>, source: io::Error) -> Self {
+        Self::Io {
+            action,
+            path: path.into(),
+            source,
+        }
+    }
+
+    pub fn state_mismatch(field: StateMismatchField, file_id: Option<String>) -> Self {
+        Self::StateMismatch { field, file_id }
+    }
+
+    pub fn saved_games_marker(path: impl Into<PathBuf>, fault: SavedGamesMarkerFault) -> Self {
+        Self::SavedGamesMarker {
+            path: path.into(),
+            fault,
+        }
+    }
+
+    pub fn plan_path_unresolved(target: PlanResolutionTarget, detail: Option<String>) -> Self {
+        Self::PlanPathUnresolved { target, detail }
+    }
+}
+
 #[cfg(test)]
 mod kind_enum_tests {
     use super::*;
@@ -564,6 +651,113 @@ mod kind_enum_tests {
             (PlanResolutionTarget::InstallDir, "install directory"),
         ] {
             assert_eq!(variant.to_string(), expected);
+        }
+    }
+}
+
+#[cfg(test)]
+mod patcher_operation_error_tests {
+    use super::*;
+    use std::io;
+    use std::path::PathBuf;
+
+    fn sample_path() -> PathBuf {
+        PathBuf::from("/tmp/sample")
+    }
+
+    fn all_structured_variants() -> Vec<PatcherOperationError> {
+        let mut variants = vec![
+            PatcherOperationError::io(
+                "failed to sample",
+                sample_path(),
+                io::Error::other("sample"),
+            ),
+            PatcherOperationError::DuplicateStateEntry {
+                file_id: "Sample".into(),
+            },
+            PatcherOperationError::PendingIndexOutOfBounds {
+                plan_index: 0,
+                file_id: "Sample".into(),
+            },
+            PatcherOperationError::PlanIndexOutOfBounds {
+                plan_index: 0,
+                context: "sample",
+            },
+            PatcherOperationError::PendingPlanMismatch {
+                file_id: "Sample".into(),
+            },
+            PatcherOperationError::TargetDrifted {
+                path: sample_path(),
+            },
+            PatcherOperationError::BackupHashMismatch {
+                path: sample_path(),
+            },
+            PatcherOperationError::MissingBackupForExisting {
+                path: sample_path(),
+            },
+            PatcherOperationError::ForceRevertRequiresBackup {
+                path: sample_path(),
+            },
+        ];
+
+        for target in [
+            PlanResolutionTarget::StateFile,
+            PlanResolutionTarget::BackupsDir,
+            PlanResolutionTarget::InstallDir,
+        ] {
+            variants.push(PatcherOperationError::plan_path_unresolved(target, None));
+        }
+
+        for field in [
+            StateMismatchField::InstallId,
+            StateMismatchField::DcsRoot,
+            StateMismatchField::SavedGames,
+            StateMismatchField::Branch,
+            StateMismatchField::EntryTargetPath,
+            StateMismatchField::EntryOperation,
+            StateMismatchField::UnexpectedEntry,
+            StateMismatchField::MissingEntry,
+        ] {
+            variants.push(PatcherOperationError::state_mismatch(field, None));
+        }
+
+        for fault in [
+            SavedGamesMarkerFault::DuplicateMarkerBlocks,
+            SavedGamesMarkerFault::DuplicateLegacyBlocks,
+            SavedGamesMarkerFault::MalformedMarkerContent,
+            SavedGamesMarkerFault::PartialLegacyBlock,
+            SavedGamesMarkerFault::MarkerInvalidHash,
+            SavedGamesMarkerFault::ContentDiffersFromExpected,
+            SavedGamesMarkerFault::MissingAppendBlock,
+        ] {
+            variants.push(PatcherOperationError::saved_games_marker(
+                sample_path(),
+                fault,
+            ));
+        }
+
+        variants
+    }
+
+    #[test]
+    fn display_is_well_formed_for_every_variant() {
+        for err in all_structured_variants() {
+            let s = err.to_string();
+            assert!(!s.is_empty(), "empty Display for {err:?}");
+            let first = s.chars().next().unwrap();
+            assert!(
+                first.is_ascii_lowercase() || first == '"',
+                "Display for {err:?} must start with lowercase ASCII or debug-printed path, got {first:?}"
+            );
+            let last = s.chars().last().unwrap();
+            assert!(
+                !matches!(last, '.' | '!' | '?'),
+                "Display for {err:?} must not end with '.', '!', or '?', got {last:?}"
+            );
+            assert!(
+                !s.contains("{") && !s.contains("}"),
+                "Display for {err:?} contains unresolved format braces: {s:?}"
+            );
         }
     }
 }
