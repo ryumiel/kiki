@@ -12,13 +12,13 @@ use thiserror::Error;
 /// Error type for DCS-BIOS JSON loading operations.
 #[derive(Debug, Error)]
 pub enum JsonLoaderError {
-    #[error("I/O error reading DCS-BIOS JSON {path}")]
+    #[error("failed to read DCS-BIOS JSON {path}")]
     Io {
         path: PathBuf,
         #[source]
         source: std::io::Error,
     },
-    #[error("JSON parse error in {path}")]
+    #[error("failed to parse DCS-BIOS JSON {path}")]
     Parse {
         path: PathBuf,
         #[source]
