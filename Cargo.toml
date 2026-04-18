@@ -10,6 +10,7 @@ members = [
     "crates/kiki-tools",
     "crates/kiki-desktop",
     "crates/kiki-headless",
+    "crates/kiki-test-util",
 ]
 default-members = [
     "crates/kiki-core",
@@ -22,6 +23,7 @@ default-members = [
     "crates/kiki-tools",
     "crates/kiki-desktop",
     "crates/kiki-headless",
+    "crates/kiki-test-util",
 ]
 resolver = "2"
 
@@ -68,3 +70,4 @@ if-addrs = "0.13"
 
 # Testing
 serial_test = "3.1"
+kiki-test-util = { path = "crates/kiki-test-util" }
