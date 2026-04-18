@@ -2,8 +2,11 @@ use std::io;
 
 use kiki_runtime::{RuntimeError, WiringError};
 use serde::Serialize;
+use ts_rs::TS;
 
-#[derive(Debug, Clone, Copy, Serialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Serialize, PartialEq, Eq, TS)]
+#[ts(export)]
+#[ts(export_to = "../../../desktop/src/contracts/")]
 #[serde(rename_all = "snake_case")]
 pub enum DesktopErrorKind {
     Runtime,
@@ -14,16 +17,96 @@ pub enum DesktopErrorKind {
     State,
 }
 
+#[derive(Debug, Clone, Copy, Serialize, PartialEq, Eq, TS)]
+#[ts(export)]
+#[ts(export_to = "../../../desktop/src/contracts/")]
+#[serde(rename_all = "snake_case")]
+#[allow(dead_code)]
+pub enum DesktopErrorCode {
+    AppPaths,
+    ProcessJobObject,
+    ProcessLockPoisoned,
+    RioAlreadyRunning,
+    ProcessSpawn,
+    ProcessKill,
+    ProcessWait,
+    ProcessThreadSpawn,
+    AudioInputDeviceNotFound,
+    AudioOutputDeviceNotFound,
+    AudioNoDefaultInputDevice,
+    AudioNoDefaultOutputDevice,
+    AudioUnsupportedOutputSampleFormat,
+    AudioHardware,
+    AudioConfig,
+    AudioDecode,
+    AudioSfxIo,
+    AudioSfxLoad,
+    SettingsIo,
+    SettingsParse,
+    SettingsDeserialize,
+    SettingsSerialize,
+    InvalidAircraftId,
+    RioAudio,
+    MissingTokioRuntime,
+    UnknownSettingsKey,
+    SettingsValueParse,
+    CoreError,
+    SpeechError,
+    WiringAppPaths,
+    InvalidVoiceId,
+    VoiceSampleNotFound,
+    VoiceSampleOpen,
+    EmptyVoiceId,
+    StartAudioCapture,
+    SetOutputDevice,
+    ReloadSoundEffects,
+    InvalidAudioLane,
+    CoreEmbedded,
+    CoreShutdownSignal,
+    UnknownAircraft,
+    PttChannelAlreadyActive,
+    ResolveAppPaths,
+    ReadSessionLogsDir,
+    SpawnPreviewDev,
+    SpawnPreviewExe,
+    PreviewBinaryNotFound,
+    PreviewParentDirectoryUnavailable,
+    PreviewCurrentExecutableUnavailable,
+    KillPreview,
+    SendVrSettings,
+    VrOverlayNotSupported,
+    TestSessionOwned,
+    StartTestRecognition,
+    NoActiveTestSession,
+    VoskRecognitionNotAvailable,
+    InvalidFixtureName,
+    FixtureNotFound,
+    StatWav,
+    WavFixtureTooLarge,
+    ReadWav,
+    WavFileTooSmall,
+    InvalidWavHeader,
+    UnknownConfigurationKey,
+    NotEnvironmentKey,
+    MissingEnvMapping,
+    ReadEnvFile,
+    MaskSecret,
+    InvalidEnvValue,
+    CreateAppDirectories,
+    WriteEnvFile,
+    ReadEnv,
+}
+
 #[derive(Debug, thiserror::Error, Serialize)]
 #[error("{message}")]
 pub struct DesktopCommandError {
     pub kind: DesktopErrorKind,
-    pub code: &'static str,
+    pub code: DesktopErrorCode,
     pub message: String,
 }
 
 impl DesktopCommandError {
-    pub fn runtime(code: &'static str, message: impl Into<String>) -> Self {
+    pub fn runtime(code: DesktopErrorCode, message: impl Into<String>) -> Self {
         Self {
             kind: DesktopErrorKind::Runtime,
             code,
@@ -31,7 +114,7 @@ impl DesktopCommandError {
         }
     }
 
-    pub fn validation(code: &'static str, message: impl Into<String>) -> Self {
+    pub fn validation(code: DesktopErrorCode, message: impl Into<String>) -> Self {
         Self {
             kind: DesktopErrorKind::Validation,
             code,
@@ -40,7 +123,7 @@ impl DesktopCommandError {
     }
 
     #[allow(dead_code)]
-    pub fn platform(code: &'static str, message: impl Into<String>) -> Self {
+    pub fn platform(code: DesktopErrorCode, message: impl Into<String>) -> Self {
         Self {
             kind: DesktopErrorKind::Platform,
             code,
@@ -48,7 +131,7 @@ impl DesktopCommandError {
         }
     }
 
-    pub fn io(code: &'static str, message: impl Into<String>) -> Self {
+    pub fn io(code: DesktopErrorCode, message: impl Into<String>) -> Self {
         Self {
             kind: DesktopErrorKind::Io,
             code,
@@ -56,7 +139,7 @@ impl DesktopCommandError {
         }
     }
 
-    pub fn state(code: &'static str, message: impl Into<String>) -> Self {
+    pub fn state(code: DesktopErrorCode, message: impl Into<String>) -> Self {
         Self {
             kind: DesktopErrorKind::State,
             code,
@@ -123,46 +206,46 @@ impl From<DesktopBootstrapError> for io::Error {
     }
 }
 
-pub fn runtime_error_code(error: &RuntimeError) -> &'static str {
+pub fn runtime_error_code(error: &RuntimeError) -> DesktopErrorCode {
     match error {
-        RuntimeError::AppPaths { .. } => "app_paths",
-        RuntimeError::ProcessJobObject(_) => "process_job_object",
-        RuntimeError::ProcessLockPoisoned(_) => "process_lock_poisoned",
-        RuntimeError::RioAlreadyRunning => "rio_already_running",
-        RuntimeError::ProcessSpawn { .. } => "process_spawn",
-        RuntimeError::ProcessKill { .. } => "process_kill",
-        RuntimeError::ProcessWait { .. } => "process_wait",
-        RuntimeError::ProcessThreadSpawn { .. } => "process_thread_spawn",
-        RuntimeError::AudioInputDeviceNotFound(_) => "audio_input_device_not_found",
-        RuntimeError::AudioOutputDeviceNotFound(_) => "audio_output_device_not_found",
-        RuntimeError::AudioNoDefaultInputDevice => "audio_no_default_input_device",
-        RuntimeError::AudioNoDefaultOutputDevice => "audio_no_default_output_device",
+        RuntimeError::AppPaths { .. } => DesktopErrorCode::AppPaths,
+        RuntimeError::ProcessJobObject(_) => DesktopErrorCode::ProcessJobObject,
+        RuntimeError::ProcessLockPoisoned(_) => DesktopErrorCode::ProcessLockPoisoned,
+        RuntimeError::RioAlreadyRunning => DesktopErrorCode::RioAlreadyRunning,
+        RuntimeError::ProcessSpawn { .. } => DesktopErrorCode::ProcessSpawn,
+        RuntimeError::ProcessKill { .. } => DesktopErrorCode::ProcessKill,
+        RuntimeError::ProcessWait { .. } => DesktopErrorCode::ProcessWait,
+        RuntimeError::ProcessThreadSpawn { .. } => DesktopErrorCode::ProcessThreadSpawn,
+        RuntimeError::AudioInputDeviceNotFound(_) => DesktopErrorCode::AudioInputDeviceNotFound,
+        RuntimeError::AudioOutputDeviceNotFound(_) => DesktopErrorCode::AudioOutputDeviceNotFound,
+        RuntimeError::AudioNoDefaultInputDevice => DesktopErrorCode::AudioNoDefaultInputDevice,
+        RuntimeError::AudioNoDefaultOutputDevice => DesktopErrorCode::AudioNoDefaultOutputDevice,
         RuntimeError::AudioUnsupportedOutputSampleFormat(_) => {
-            "audio_unsupported_output_sample_format"
+            DesktopErrorCode::AudioUnsupportedOutputSampleFormat
         }
-        RuntimeError::AudioHardware(_) => "audio_hardware",
-        RuntimeError::AudioConfig(_) => "audio_config",
-        RuntimeError::AudioDecode(_) => "audio_decode",
-        RuntimeError::AudioSfxIo { .. } => "audio_sfx_io",
-        RuntimeError::AudioSfxLoad { .. } => "audio_sfx_load",
-        RuntimeError::SettingsIo { .. } => "settings_io",
-        RuntimeError::SettingsParse { .. } => "settings_parse",
-        RuntimeError::SettingsDeserialize { .. } => "settings_deserialize",
-        RuntimeError::SettingsSerialize { .. } => "settings_serialize",
-        RuntimeError::InvalidAircraftId(_) => "invalid_aircraft_id",
-        RuntimeError::RioAudio(_) => "rio_audio",
-        RuntimeError::MissingTokioRuntime => "missing_tokio_runtime",
-        RuntimeError::UnknownSettingsKey { .. } => "unknown_settings_key",
-        RuntimeError::SettingsValueParse { .. } => "settings_value_parse",
+        RuntimeError::AudioHardware(_) => DesktopErrorCode::AudioHardware,
+        RuntimeError::AudioConfig(_) => DesktopErrorCode::AudioConfig,
+        RuntimeError::AudioDecode(_) => DesktopErrorCode::AudioDecode,
+        RuntimeError::AudioSfxIo { .. } => DesktopErrorCode::AudioSfxIo,
+        RuntimeError::AudioSfxLoad { .. } => DesktopErrorCode::AudioSfxLoad,
+        RuntimeError::SettingsIo { .. } => DesktopErrorCode::SettingsIo,
+        RuntimeError::SettingsParse { .. } => DesktopErrorCode::SettingsParse,
+        RuntimeError::SettingsDeserialize { .. } => DesktopErrorCode::SettingsDeserialize,
+        RuntimeError::SettingsSerialize { .. } => DesktopErrorCode::SettingsSerialize,
+        RuntimeError::InvalidAircraftId(_) => DesktopErrorCode::InvalidAircraftId,
+        RuntimeError::RioAudio(_) => DesktopErrorCode::RioAudio,
+        RuntimeError::MissingTokioRuntime => DesktopErrorCode::MissingTokioRuntime,
+        RuntimeError::UnknownSettingsKey { .. } => DesktopErrorCode::UnknownSettingsKey,
+        RuntimeError::SettingsValueParse { .. } => DesktopErrorCode::SettingsValueParse,
     }
 }
 
-pub fn wiring_error_code(error: &WiringError) -> &'static str {
+pub fn wiring_error_code(error: &WiringError) -> DesktopErrorCode {
     match error {
         WiringError::Runtime(error) => runtime_error_code(error),
-        WiringError::Core(_) => "core_error",
-        WiringError::Speech(_) => "speech_error",
-        WiringError::AppPaths { .. } => "wiring_app_paths",
+        WiringError::Core(_) => DesktopErrorCode::CoreError,
+        WiringError::Speech(_) => DesktopErrorCode::SpeechError,
+        WiringError::AppPaths { .. } => DesktopErrorCode::WiringAppPaths,
     }
 }
 
@@ -182,7 +265,10 @@ mod tests {
 
     #[test]
     fn validation_error_preserves_message() {
-        let error = DesktopCommandError::validation("invalid_voice_id", "Invalid voice ID: 'bad'");
+        let error = DesktopCommandError::validation(
+            DesktopErrorCode::InvalidVoiceId,
+            "Invalid voice ID: 'bad'",
+        );
         let json = serde_json::to_value(&error).expect("serialize command error");
 
         assert_eq!(json["kind"], "validation");
@@ -193,7 +279,7 @@ mod tests {
     #[test]
     fn platform_error_serializes_kind_and_code() {
         let error = DesktopCommandError::platform(
-            "preview_binary_not_found",
+            DesktopErrorCode::PreviewBinaryNotFound,
             "Preview binary not found (preview.exe)",
         );
         let json = serde_json::to_value(&error).expect("serialize command error");
@@ -208,7 +294,10 @@ mod tests {
         let error = RuntimeError::UnknownSettingsKey {
             key: "audio.input".to_string(),
         };
-        assert_eq!(runtime_error_code(&error), "unknown_settings_key");
+        assert_eq!(
+            runtime_error_code(&error),
+            DesktopErrorCode::UnknownSettingsKey
+        );
     }
 
     #[test]
@@ -217,14 +306,20 @@ mod tests {
             key: "audio.volume".to_string(),
             message: "not a number".to_string(),
         };
-        assert_eq!(runtime_error_code(&error), "settings_value_parse");
+        assert_eq!(
+            runtime_error_code(&error),
+            DesktopErrorCode::SettingsValueParse
+        );
     }
 
     /// Contract test: pins the exact 3-key JSON shape the frontend expects.
     /// See desktop/src/__tests__/invoke.test.ts — "error payload contract".
     #[test]
     fn serialization_produces_exact_contract_shape() {
-        let error = DesktopCommandError::runtime("rio_already_running", "rio already running");
+        let error = DesktopCommandError::runtime(
+            DesktopErrorCode::RioAlreadyRunning,
+            "rio already running",
+        );
         let json = serde_json::to_value(&error).expect("serialize");
         let obj = json.as_object().expect("should be object");
 
@@ -258,5 +353,157 @@ mod tests {
         let msg = unavailable.to_string();
         assert!(msg.contains("192.168.1.50:7201"));
         assert!(msg.contains("unavailable"));
+    }
+
+    #[test]
+    fn every_error_code_serializes_to_expected_wire_string() {
+        let expected: Vec<(DesktopErrorCode, &str)> = vec![
+            (DesktopErrorCode::AppPaths, "app_paths"),
+            (DesktopErrorCode::ProcessJobObject, "process_job_object"),
+            (
+                DesktopErrorCode::ProcessLockPoisoned,
+                "process_lock_poisoned",
+            ),
+            (DesktopErrorCode::RioAlreadyRunning, "rio_already_running"),
+            (DesktopErrorCode::ProcessSpawn, "process_spawn"),
+            (DesktopErrorCode::ProcessKill, "process_kill"),
+            (DesktopErrorCode::ProcessWait, "process_wait"),
+            (DesktopErrorCode::ProcessThreadSpawn, "process_thread_spawn"),
+            (
+                DesktopErrorCode::AudioInputDeviceNotFound,
+                "audio_input_device_not_found",
+            ),
+            (
+                DesktopErrorCode::AudioOutputDeviceNotFound,
+                "audio_output_device_not_found",
+            ),
+            (
+                DesktopErrorCode::AudioNoDefaultInputDevice,
+                "audio_no_default_input_device",
+            ),
+            (
+                DesktopErrorCode::AudioNoDefaultOutputDevice,
+                "audio_no_default_output_device",
+            ),
+            (
+                DesktopErrorCode::AudioUnsupportedOutputSampleFormat,
+                "audio_unsupported_output_sample_format",
+            ),
+            (DesktopErrorCode::AudioHardware, "audio_hardware"),
+            (DesktopErrorCode::AudioConfig, "audio_config"),
+            (DesktopErrorCode::AudioDecode, "audio_decode"),
+            (DesktopErrorCode::AudioSfxIo, "audio_sfx_io"),
+            (DesktopErrorCode::AudioSfxLoad, "audio_sfx_load"),
+            (DesktopErrorCode::SettingsIo, "settings_io"),
+            (DesktopErrorCode::SettingsParse, "settings_parse"),
+            (
+                DesktopErrorCode::SettingsDeserialize,
+                "settings_deserialize",
+            ),
+            (DesktopErrorCode::SettingsSerialize, "settings_serialize"),
+            (DesktopErrorCode::InvalidAircraftId, "invalid_aircraft_id"),
+            (DesktopErrorCode::RioAudio, "rio_audio"),
+            (
+                DesktopErrorCode::MissingTokioRuntime,
+                "missing_tokio_runtime",
+            ),
+            (DesktopErrorCode::UnknownSettingsKey, "unknown_settings_key"),
+            (DesktopErrorCode::SettingsValueParse, "settings_value_parse"),
+            (DesktopErrorCode::CoreError, "core_error"),
+            (DesktopErrorCode::SpeechError, "speech_error"),
+            (DesktopErrorCode::WiringAppPaths, "wiring_app_paths"),
+            (DesktopErrorCode::InvalidVoiceId, "invalid_voice_id"),
+            (
+                DesktopErrorCode::VoiceSampleNotFound,
+                "voice_sample_not_found",
+            ),
+            (DesktopErrorCode::VoiceSampleOpen, "voice_sample_open"),
+            (DesktopErrorCode::EmptyVoiceId, "empty_voice_id"),
+            (DesktopErrorCode::StartAudioCapture, "start_audio_capture"),
+            (DesktopErrorCode::SetOutputDevice, "set_output_device"),
+            (DesktopErrorCode::ReloadSoundEffects, "reload_sound_effects"),
+            (DesktopErrorCode::InvalidAudioLane, "invalid_audio_lane"),
+            (DesktopErrorCode::CoreEmbedded, "core_embedded"),
+            (DesktopErrorCode::CoreShutdownSignal, "core_shutdown_signal"),
+            (DesktopErrorCode::UnknownAircraft, "unknown_aircraft"),
+            (
+                DesktopErrorCode::PttChannelAlreadyActive,
+                "ptt_channel_already_active",
+            ),
+            (DesktopErrorCode::ResolveAppPaths, "resolve_app_paths"),
+            (
+                DesktopErrorCode::ReadSessionLogsDir,
+                "read_session_logs_dir",
+            ),
+            (DesktopErrorCode::SpawnPreviewDev, "spawn_preview_dev"),
+            (DesktopErrorCode::SpawnPreviewExe, "spawn_preview_exe"),
+            (
+                DesktopErrorCode::PreviewBinaryNotFound,
+                "preview_binary_not_found",
+            ),
+            (
+                DesktopErrorCode::PreviewParentDirectoryUnavailable,
+                "preview_parent_directory_unavailable",
+            ),
+            (
+                DesktopErrorCode::PreviewCurrentExecutableUnavailable,
+                "preview_current_executable_unavailable",
+            ),
+            (DesktopErrorCode::KillPreview, "kill_preview"),
+            (DesktopErrorCode::SendVrSettings, "send_vr_settings"),
+            (
+                DesktopErrorCode::VrOverlayNotSupported,
+                "vr_overlay_not_supported",
+            ),
+            (DesktopErrorCode::TestSessionOwned, "test_session_owned"),
+            (
+                DesktopErrorCode::StartTestRecognition,
+                "start_test_recognition",
+            ),
+            (
+                DesktopErrorCode::NoActiveTestSession,
+                "no_active_test_session",
+            ),
+            (
+                DesktopErrorCode::VoskRecognitionNotAvailable,
+                "vosk_recognition_not_available",
+            ),
+            (DesktopErrorCode::InvalidFixtureName, "invalid_fixture_name"),
+            (DesktopErrorCode::FixtureNotFound, "fixture_not_found"),
+            (DesktopErrorCode::StatWav, "stat_wav"),
+            (
+                DesktopErrorCode::WavFixtureTooLarge,
+                "wav_fixture_too_large",
+            ),
+            (DesktopErrorCode::ReadWav, "read_wav"),
+            (DesktopErrorCode::WavFileTooSmall, "wav_file_too_small"),
+            (DesktopErrorCode::InvalidWavHeader, "invalid_wav_header"),
+            (
+                DesktopErrorCode::UnknownConfigurationKey,
+                "unknown_configuration_key",
+            ),
+            (DesktopErrorCode::NotEnvironmentKey, "not_environment_key"),
+            (DesktopErrorCode::MissingEnvMapping, "missing_env_mapping"),
+            (DesktopErrorCode::ReadEnvFile, "read_env_file"),
+            (DesktopErrorCode::MaskSecret, "mask_secret"),
+            (DesktopErrorCode::InvalidEnvValue, "invalid_env_value"),
+            (
+                DesktopErrorCode::CreateAppDirectories,
+                "create_app_directories",
+            ),
+            (DesktopErrorCode::WriteEnvFile, "write_env_file"),
+            (DesktopErrorCode::ReadEnv, "read_env"),
+        ];
+
+        assert_eq!(
+            expected.len(),
+            72,
+            "must cover all DesktopErrorCode variants"
+        );
+
+        for (variant, wire_string) in &expected {
+            let json = serde_json::to_value(variant).expect("serialize");
+            assert_eq!(json, *wire_string, "wire format mismatch for {variant:?}");
+        }
     }
 }

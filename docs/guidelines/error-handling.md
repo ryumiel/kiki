@@ -236,7 +236,7 @@ Errors exposed to a TypeScript frontend pass through a single serializable struc
 #[derive(Debug, Clone, Copy, Serialize, PartialEq, Eq, TS)]
 #[ts(export)]
 #[serde(rename_all = "snake_case")]
-pub enum DesktopCommandErrorKind {
+pub enum DesktopErrorKind {
     Runtime,
     Validation,
     Platform,
@@ -247,7 +247,7 @@ pub enum DesktopCommandErrorKind {
 #[derive(Debug, Clone, Copy, Serialize, PartialEq, Eq, TS)]
 #[ts(export)]
 #[serde(rename_all = "snake_case")]
-pub enum DesktopCommandErrorCode {
+pub enum DesktopErrorCode {
     // one variant per distinct failure the UI may want to branch on
     AppPaths,
     ProcessSpawn,
@@ -260,15 +260,15 @@ pub enum DesktopCommandErrorCode {
 #[ts(export)]
 #[error("{message}")]
 pub struct DesktopCommandError {
-    pub kind: DesktopCommandErrorKind,
-    pub code: DesktopCommandErrorCode,
+    pub kind: DesktopErrorKind,
+    pub code: DesktopErrorCode,
     pub message: String,
 }
 ```
 
 The `#[error("{message}")]` attribute on `DesktopCommandError` is deliberate: `message` is populated by `error.to_string()` at the `From` conversion site, which renders exactly what the internal error's `#[error("...")]` format string specifies — it does **not** automatically walk `source()`. The struct carries no `#[source]`, so there is no Rust-side source chain to preserve; `message` is a one-way serialization boundary.
 
-Typed internal errors (`RuntimeError`, `WiringError`, etc.) have `From` impls that map each internal variant to a `DesktopCommandErrorCode`. The frontend imports the ts-rs-generated bindings and does exhaustive `switch` on `code`.
+Typed internal errors (`RuntimeError`, `WiringError`, etc.) have `From` impls that map each internal variant to a `DesktopErrorCode`. The frontend imports the ts-rs-generated bindings and does exhaustive `switch` on `code`.
 
 ### Why
 
@@ -282,11 +282,11 @@ Three properties matter at this boundary, and a different pattern handles each:
 
 This is the pattern ecosystems like `hyper` use internally (opaque `Error` + classification query methods) applied at the serialization boundary rather than at the Rust API surface. Internal code gets rich typed variants; the frontend gets a closed, stable union.
 
-### 7.1) Current state and migration
+### 7.1) Current state
 
-The current `DesktopCommandError` has `code: &'static str` rather than the ts-rs-exported enum shown above. Promotion to `DesktopErrorCode` (a `#[derive(TS)] #[ts(export)]` enum) is tracked by issue #145. The section above describes the **target shape**; today's shape is functional but loses compile-enforced exhaustiveness on the TypeScript side — typos in `&'static str` codes ship without a compile break.
+Both `DesktopErrorKind` and `DesktopErrorCode` are `#[derive(TS)] #[ts(export)]` enums defined in `crates/kiki-desktop/src/error.rs`. The ts-rs-generated TypeScript bindings live in `desktop/src/contracts/` and are checked into the repository. The frontend imports them and narrows `CommandError.kind` / `CommandError.code` to the generated union types.
 
-Serialization output is otherwise identical: the JSON remains `{ "kind": "...", "code": "...", "message": "..." }`.
+The wire format is `{ "kind": "...", "code": "...", "message": "..." }` — identical before and after the promotion. `ts-rs` is a dependency of `kiki-desktop`; bindings are regenerated as a side effect of `cargo test`.
 
 ### Threat model: what goes in `message`?
 
@@ -308,8 +308,8 @@ The category is a **per-project** decision, not per-error. Choose it once at ado
 
 ```rust
 pub struct DesktopCommandError {
-    pub kind: DesktopCommandErrorKind,
-    pub code: DesktopCommandErrorCode,
+    pub kind: DesktopErrorKind,
+    pub code: DesktopErrorCode,
     pub message: String,           // redacted user-safe text, per-code
     pub details: Option<String>,   // raw Display + source chain; dev-only or gated
 }
@@ -319,9 +319,9 @@ pub struct DesktopCommandError {
 
 ### Acceptance criteria for changes at this boundary
 
-- `DesktopCommandErrorCode` variant added → corresponding `From` impl arm added → ts-rs binding regenerated → frontend `switch` updated (exhaustive lint catches this) → contract test asserts the new serialized shape.
+- `DesktopErrorCode` variant added → corresponding `From` impl arm added → ts-rs binding regenerated → frontend `switch` updated (exhaustive lint catches this) → contract test asserts the new serialized shape.
 - Contract test asserts the serialized JSON object's keys and values (expected field names in snake_case, expected code/kind string values), so a serde attribute change cannot silently rename a code. Assert keyed lookups (`obj["code"] == "..."`), not byte-for-byte output — `serde_json` does not guarantee field order without the `preserve_order` feature.
-- **Category B only:** redaction tests assert the public `message` does not contain filesystem path patterns, environment-variable references, or source-chain formatting for any `DesktopCommandErrorCode` variant.
+- **Category B only:** redaction tests assert the public `message` does not contain filesystem path patterns, environment-variable references, or source-chain formatting for any `DesktopErrorCode` variant.
 
 ---
 

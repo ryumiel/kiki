@@ -1,4 +1,4 @@
-use crate::error::DesktopCommandError;
+use crate::error::{DesktopCommandError, DesktopErrorCode};
 use kiki_runtime::config_registry::{
     all_keys, dot_key_to_env_var, find_key, mask_secret, validate_value, ConfigFile,
 };
@@ -34,41 +34,47 @@ fn config_file_label(cf: ConfigFile) -> &'static str {
 pub fn get_env_value(key: String) -> Result<Option<String>, DesktopCommandError> {
     let config_key = find_key(&key).ok_or_else(|| {
         DesktopCommandError::validation(
-            "unknown_configuration_key",
+            DesktopErrorCode::UnknownConfigurationKey,
             format!("Unknown configuration key: {}", key),
         )
     })?;
 
     if config_key.file != ConfigFile::Env {
         return Err(DesktopCommandError::validation(
-            "not_environment_key",
+            DesktopErrorCode::NotEnvironmentKey,
             format!("Key '{}' is not an environment variable", key),
         ));
     }
 
     let env_var = dot_key_to_env_var(&key).ok_or_else(|| {
         DesktopCommandError::validation(
-            "missing_env_mapping",
+            DesktopErrorCode::MissingEnvMapping,
             format!("No env var mapping for key: {}", key),
         )
     })?;
 
     let paths = AppPaths::resolve().map_err(|e| {
         DesktopCommandError::io(
-            "resolve_app_paths",
+            DesktopErrorCode::ResolveAppPaths,
             format!("Failed to resolve app paths: {}", e),
         )
     })?;
     let env_path = paths.env_file();
 
     let value = dotenv::get_env_value(&env_path, env_var).map_err(|e| {
-        DesktopCommandError::io("read_env_file", format!("Failed to read .env file: {}", e))
+        DesktopCommandError::io(
+            DesktopErrorCode::ReadEnvFile,
+            format!("Failed to read .env file: {}", e),
+        )
     })?;
 
     match value {
         Some(v) if config_key.secret => {
             let masked = mask_secret(&key, &v).map_err(|e| {
-                DesktopCommandError::io("mask_secret", format!("Failed to mask secret: {}", e))
+                DesktopCommandError::io(
+                    DesktopErrorCode::MaskSecret,
+                    format!("Failed to mask secret: {}", e),
+                )
             })?;
             Ok(Some(masked))
         }
@@ -88,37 +94,38 @@ pub fn set_env_value(
 ) -> Result<(), DesktopCommandError> {
     let config_key = find_key(&key).ok_or_else(|| {
         DesktopCommandError::validation(
-            "unknown_configuration_key",
+            DesktopErrorCode::UnknownConfigurationKey,
             format!("Unknown configuration key: {}", key),
         )
     })?;
 
     if config_key.file != ConfigFile::Env {
         return Err(DesktopCommandError::validation(
-            "not_environment_key",
+            DesktopErrorCode::NotEnvironmentKey,
             format!("Key '{}' is not an environment variable", key),
         ));
     }
 
-    validate_value(&key, &value)
-        .map_err(|e| DesktopCommandError::validation("invalid_env_value", e.to_string()))?;
+    validate_value(&key, &value).map_err(|e| {
+        DesktopCommandError::validation(DesktopErrorCode::InvalidEnvValue, e.to_string())
+    })?;
 
     let env_var = dot_key_to_env_var(&key).ok_or_else(|| {
         DesktopCommandError::validation(
-            "missing_env_mapping",
+            DesktopErrorCode::MissingEnvMapping,
             format!("No env var mapping for key: {}", key),
         )
     })?;
 
     let paths = AppPaths::resolve().map_err(|e| {
         DesktopCommandError::io(
-            "resolve_app_paths",
+            DesktopErrorCode::ResolveAppPaths,
             format!("Failed to resolve app paths: {}", e),
         )
     })?;
     paths.ensure_dirs().map_err(|e| {
         DesktopCommandError::io(
-            "create_app_directories",
+            DesktopErrorCode::CreateAppDirectories,
             format!("Failed to create app directories: {}", e),
         )
     })?;
@@ -126,7 +133,7 @@ pub fn set_env_value(
 
     dotenv::set_env_value(&env_path, env_var, &value).map_err(|e| {
         DesktopCommandError::io(
-            "write_env_file",
+            DesktopErrorCode::WriteEnvFile,
             format!("Failed to write .env file: {}", e),
         )
     })?;
@@ -141,7 +148,7 @@ pub fn set_env_value(
 pub fn get_all_env_values() -> Result<Vec<(String, Option<String>)>, DesktopCommandError> {
     let paths = AppPaths::resolve().map_err(|e| {
         DesktopCommandError::io(
-            "resolve_app_paths",
+            DesktopErrorCode::ResolveAppPaths,
             format!("Failed to resolve app paths: {}", e),
         )
     })?;
@@ -156,7 +163,10 @@ pub fn get_all_env_values() -> Result<Vec<(String, Option<String>)>, DesktopComm
         };
 
         let raw_value = dotenv::get_env_value(&env_path, env_var).map_err(|e| {
-            DesktopCommandError::io("read_env", format!("Failed to read .env: {}", e))
+            DesktopCommandError::io(
+                DesktopErrorCode::ReadEnv,
+                format!("Failed to read .env: {}", e),
+            )
         })?;
 
         let display_value = match raw_value {
@@ -177,7 +187,7 @@ pub fn get_all_env_values() -> Result<Vec<(String, Option<String>)>, DesktopComm
 pub fn get_all_config_keys() -> Result<Vec<ConfigKeyInfo>, DesktopCommandError> {
     let paths = AppPaths::resolve().map_err(|e| {
         DesktopCommandError::io(
-            "resolve_app_paths",
+            DesktopErrorCode::ResolveAppPaths,
             format!("Failed to resolve app paths: {}", e),
         )
     })?;
@@ -191,7 +201,10 @@ pub fn get_all_config_keys() -> Result<Vec<ConfigKeyInfo>, DesktopCommandError> 
             match env_var {
                 Some(var) => {
                     let raw = dotenv::get_env_value(&env_path, var).map_err(|e| {
-                        DesktopCommandError::io("read_env", format!("Failed to read .env: {}", e))
+                        DesktopCommandError::io(
+                            DesktopErrorCode::ReadEnv,
+                            format!("Failed to read .env: {}", e),
+                        )
                     })?;
                     match raw {
                         Some(v) if config_key.secret => Some(

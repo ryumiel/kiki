@@ -1,4 +1,4 @@
-use crate::error::DesktopCommandError;
+use crate::error::{DesktopCommandError, DesktopErrorCode};
 use crate::AppState;
 use crate::SessionOwner;
 use kiki_runtime::{CallabilityEntry, IntentEntry, RecipientClass, RecognitionResult};
@@ -56,7 +56,7 @@ pub async fn start_test_recognition(
             }
             ref other => {
                 return Err(DesktopCommandError::state(
-                    "test_session_owned",
+                    DesktopErrorCode::TestSessionOwned,
                     format!("Cannot start test: session owned by {:?}", other),
                 ));
             }
@@ -74,7 +74,7 @@ pub async fn start_test_recognition(
     if let Err(error) = state.speech_handle.start_test(class).await {
         *state.session_owner.lock() = SessionOwner::Idle;
         return Err(DesktopCommandError::runtime(
-            "start_test_recognition",
+            DesktopErrorCode::StartTestRecognition,
             format!("Failed to start recognition: {error}"),
         ));
     }
@@ -84,7 +84,7 @@ pub async fn start_test_recognition(
         let capture_err: Option<DesktopCommandError> =
             state.audio_capture.start(None).err().map(|e| {
                 DesktopCommandError::runtime(
-                    "start_audio_capture",
+                    DesktopErrorCode::StartAudioCapture,
                     format!("Failed to start audio capture: {e}"),
                 )
             });
@@ -173,7 +173,7 @@ pub async fn stop_test_recognition(
             }
             _ => {
                 return Err(DesktopCommandError::state(
-                    "no_active_test_session",
+                    DesktopErrorCode::NoActiveTestSession,
                     "No active test session",
                 ));
             }
@@ -305,7 +305,7 @@ pub async fn test_recognition_with_wav(
 ) -> Result<TestRecognitionResult, DesktopCommandError> {
     #[cfg(not(feature = "vosk-recognition"))]
     return Err(DesktopCommandError::platform(
-        "vosk_recognition_not_available",
+        DesktopErrorCode::VoskRecognitionNotAvailable,
         "Vosk recognition not available. Rebuild with: cargo tauri dev --features vosk-recognition",
     ));
 
@@ -317,7 +317,7 @@ pub async fn test_recognition_with_wav(
         || fixture_name.contains(':')
     {
         return Err(DesktopCommandError::validation(
-            "invalid_fixture_name",
+            DesktopErrorCode::InvalidFixtureName,
             "Invalid fixture name",
         ));
     }
@@ -330,7 +330,7 @@ pub async fn test_recognition_with_wav(
 
     if !wav_path.is_file() {
         return Err(DesktopCommandError::io(
-            "fixture_not_found",
+            DesktopErrorCode::FixtureNotFound,
             format!("Fixture not found: {fixture_name}"),
         ));
     }
@@ -338,28 +338,37 @@ pub async fn test_recognition_with_wav(
     // 2. Load WAV samples (24 kHz mono 16-bit PCM, skip 44-byte header)
     const MAX_WAV_BYTES: u64 = 10 * 1024 * 1024; // 10 MB guard against OOM
     let file_size = std::fs::metadata(&wav_path)
-        .map_err(|e| DesktopCommandError::io("stat_wav", format!("Failed to stat WAV: {e}")))?
+        .map_err(|e| {
+            DesktopCommandError::io(
+                DesktopErrorCode::StatWav,
+                format!("Failed to stat WAV: {e}"),
+            )
+        })?
         .len();
     if file_size > MAX_WAV_BYTES {
         return Err(DesktopCommandError::validation(
-            "wav_fixture_too_large",
+            DesktopErrorCode::WavFixtureTooLarge,
             format!(
                 "WAV fixture too large ({} bytes > {} byte limit)",
                 file_size, MAX_WAV_BYTES
             ),
         ));
     }
-    let data = std::fs::read(&wav_path)
-        .map_err(|e| DesktopCommandError::io("read_wav", format!("Failed to read WAV: {e}")))?;
+    let data = std::fs::read(&wav_path).map_err(|e| {
+        DesktopCommandError::io(
+            DesktopErrorCode::ReadWav,
+            format!("Failed to read WAV: {e}"),
+        )
+    })?;
     if data.len() <= 44 {
         return Err(DesktopCommandError::validation(
-            "wav_file_too_small",
+            DesktopErrorCode::WavFileTooSmall,
             "WAV file too small",
         ));
     }
     if &data[0..4] != b"RIFF" || &data[8..12] != b"WAVE" {
         return Err(DesktopCommandError::validation(
-            "invalid_wav_header",
+            DesktopErrorCode::InvalidWavHeader,
             "Invalid WAV file: missing RIFF/WAVE header",
         ));
     }
@@ -378,7 +387,7 @@ pub async fn test_recognition_with_wav(
             }
             ref other => {
                 return Err(DesktopCommandError::state(
-                    "test_session_owned",
+                    DesktopErrorCode::TestSessionOwned,
                     format!("Cannot test: session owned by {:?}", other),
                 ));
             }
@@ -389,7 +398,7 @@ pub async fn test_recognition_with_wav(
     if let Err(error) = state.speech_handle.start_test(class).await {
         *state.session_owner.lock() = SessionOwner::Idle;
         return Err(DesktopCommandError::runtime(
-            "start_test_recognition",
+            DesktopErrorCode::StartTestRecognition,
             format!("Failed to start recognition: {error}"),
         ));
     }

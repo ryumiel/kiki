@@ -39,6 +39,7 @@ ogg = "0.9"
 kiki-core = { path = "../kiki-core" }
 kiki-runtime = { path = "../kiki-runtime" }
 kiki-tools = { path = "../kiki-tools" }
+ts-rs = "10"
 
 [target.'cfg(windows)'.dependencies.kiki-vr]
 path = "../kiki-vr"
