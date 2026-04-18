@@ -27,7 +27,7 @@ The crate is intentionally a toolbox rather than a single runtime subsystem. Cra
 
 ## Error Boundaries
 
-- Backup, CLI, live-test, and patcher **validation** flows use typed errors (`ToolsError` + sub-enums). Broader patcher operations in `src/patcher/operations.rs` still return `Result<_, String>` — tracked as tech debt (issue [#149]).
+- Backup, CLI, live-test, and patcher flows use typed errors (`ToolsError` + sub-enums).
 - Log-and-die binary entrypoints (`kiki-cli`, `terrain_preset_export`) use `anyhow::Result<()>`. Other binaries (`dcs-backup`, `dcs-patcher`, `vaicom-live-test`) use `ExitCode` directly with typed error handling.
 - See [docs/guidelines/error-handling.md](../../docs/guidelines/error-handling.md) for the full policy.
 
