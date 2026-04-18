@@ -13,7 +13,7 @@ use super::state::{
 use super::status::{
     build_status_report, build_status_report_from_plan, PatchStatus, PatchStatusReport,
 };
-use crate::error::{PatcherOperationError, PlanResolutionTarget};
+use crate::error::{PatcherOperationError, PlanResolutionTarget, StateMismatchField};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -351,8 +351,11 @@ impl PatchOperation {
                         };
                     }
                 };
-                if let Err(message) = verify_state_matches_plan(&state, plan) {
-                    return ApplyPreflight::Blocked { report, message };
+                if let Err(error) = verify_state_matches_plan(&state, plan) {
+                    return ApplyPreflight::Blocked {
+                        report,
+                        message: error.to_string(),
+                    };
                 }
 
                 let mut indices = Vec::new();
@@ -496,8 +499,11 @@ impl PatchOperation {
                         };
                     }
                 };
-                if let Err(message) = verify_state_matches_plan(&state, plan) {
-                    return RevertPreflight::Blocked { report, message };
+                if let Err(error) = verify_state_matches_plan(&state, plan) {
+                    return RevertPreflight::Blocked {
+                        report,
+                        message: error.to_string(),
+                    };
                 }
 
                 let mut indices = Vec::new();
@@ -747,8 +753,8 @@ impl PatchOperation {
                 )];
             }
         };
-        if let Err(message) = verify_state_matches_plan(&state, plan) {
-            return vec![transaction_failure("apply", &message)];
+        if let Err(error) = verify_state_matches_plan(&state, plan) {
+            return vec![transaction_failure("apply", &error.to_string())];
         }
         let state_index = match build_state_entry_index(&state) {
             Ok(index) => index,
@@ -816,8 +822,8 @@ impl PatchOperation {
                 )];
             }
         };
-        if let Err(message) = verify_state_matches_plan(&state, plan) {
-            return vec![transaction_failure("apply", &message)];
+        if let Err(error) = verify_state_matches_plan(&state, plan) {
+            return vec![transaction_failure("apply", &error.to_string())];
         }
 
         let pending_indices = match pending_file_indices(plan, pending) {
@@ -968,8 +974,8 @@ impl PatchOperation {
             }
         };
 
-        if let Err(message) = verify_state_matches_plan(&state, plan) {
-            return vec![transaction_failure("revert", &message)];
+        if let Err(error) = verify_state_matches_plan(&state, plan) {
+            return vec![transaction_failure("revert", &error.to_string())];
         }
         if !cleanup_state_only {
             if let Err(error) =
@@ -1729,38 +1735,53 @@ fn read_target_bytes(path: &Path) -> std::io::Result<Option<Vec<u8>>> {
     }
 }
 
-fn verify_state_matches_plan(state: &InstallState, plan: &PatchPlan) -> Result<(), String> {
+fn verify_state_matches_plan(
+    state: &InstallState,
+    plan: &PatchPlan,
+) -> Result<(), PatcherOperationError> {
     if state.install_id != plan.install_id {
-        return Err("install state did not match the current patch plan".to_string());
+        return Err(PatcherOperationError::state_mismatch(
+            StateMismatchField::InstallId,
+            None,
+        ));
     }
     if state.dcs_root != plan.dcs_root {
-        return Err("install state was recorded for a different DCS root".to_string());
+        return Err(PatcherOperationError::state_mismatch(
+            StateMismatchField::DcsRoot,
+            None,
+        ));
     }
     if state.saved_games != plan.saved_games {
-        return Err("install state was recorded for a different Saved Games path".to_string());
+        return Err(PatcherOperationError::state_mismatch(
+            StateMismatchField::SavedGames,
+            None,
+        ));
     }
     if state.branch != plan.branch {
-        return Err("install state was recorded for a different DCS branch".to_string());
+        return Err(PatcherOperationError::state_mismatch(
+            StateMismatchField::Branch,
+            None,
+        ));
     }
     for entry in &state.entries {
         let planned = find_planned_file(plan, &entry.file_id).ok_or_else(|| {
-            format!(
-                "install state contained an unexpected managed entry '{}'",
-                entry.file_id
+            PatcherOperationError::state_mismatch(
+                StateMismatchField::UnexpectedEntry,
+                Some(entry.file_id.clone()),
             )
         })?;
 
         if entry.target_path != planned.target_path {
-            return Err(format!(
-                "install state entry '{}' targeted a different path than the current patch plan",
-                entry.file_id
+            return Err(PatcherOperationError::state_mismatch(
+                StateMismatchField::EntryTargetPath,
+                Some(entry.file_id.clone()),
             ));
         }
 
         if entry.operation != managed_operation(planned) {
-            return Err(format!(
-                "install state entry '{}' recorded a different operation than the current patch plan",
-                entry.file_id
+            return Err(PatcherOperationError::state_mismatch(
+                StateMismatchField::EntryOperation,
+                Some(entry.file_id.clone()),
             ));
         }
     }
@@ -2780,7 +2801,7 @@ mod tests {
         assert!(!results[0].success);
         assert!(results[0]
             .message
-            .contains("targeted a different path than the current patch plan"));
+            .contains("diverged from current patch plan at entry target path"));
     }
 
     #[test]
