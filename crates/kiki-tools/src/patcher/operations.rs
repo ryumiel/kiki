@@ -224,7 +224,7 @@ impl PatchOperation {
             ApplyPreflight::Ready { pending, mode, .. } => {
                 let indices = match pending_file_indices(&plan, &pending) {
                     Ok(indices) => indices,
-                    Err(message) => return vec![transaction_failure("apply", &message)],
+                    Err(error) => return vec![transaction_failure("apply", &error.to_string())],
                 };
                 match mode {
                     ApplyMode::FreshInstall => {
@@ -305,7 +305,7 @@ impl PatchOperation {
             } => {
                 let indices = match pending_file_indices(&plan, &pending) {
                     Ok(indices) => indices,
-                    Err(message) => return vec![transaction_failure("revert", &message)],
+                    Err(error) => return vec![transaction_failure("revert", &error.to_string())],
                 };
                 self.revert_managed_install(
                     &plan,
@@ -802,7 +802,7 @@ impl PatchOperation {
 
         let pending_indices = match pending_file_indices(plan, pending) {
             Ok(indices) => indices,
-            Err(message) => return vec![transaction_failure("apply", &message)],
+            Err(error) => return vec![transaction_failure("apply", &error.to_string())],
         };
         let adoption_indices = pending
             .files
@@ -1083,25 +1083,24 @@ fn pending_write_plan(
 fn pending_file_indices(
     plan: &PatchPlan,
     pending: &PendingWritePlan,
-) -> Result<Vec<usize>, String> {
+) -> Result<Vec<usize>, PatcherOperationError> {
     pending
         .files
         .iter()
         .map(|file| {
             let planned = plan.files.get(file.plan_index).ok_or_else(|| {
-                format!(
-                    "patch plan did not contain pending index {} for '{}'",
-                    file.plan_index, file.file_id
-                )
+                PatcherOperationError::PendingIndexOutOfBounds {
+                    plan_index: file.plan_index,
+                    file_id: file.file_id.clone(),
+                }
             })?;
             if planned.file_id != file.file_id
                 || planned.scope != file.scope
                 || planned.target_path != file.target_path
             {
-                return Err(format!(
-                    "pending file action for '{}' no longer matches the current patch plan",
-                    file.file_id
-                ));
+                return Err(PatcherOperationError::PendingPlanMismatch {
+                    file_id: file.file_id.clone(),
+                });
             }
             Ok(file.plan_index)
         })
