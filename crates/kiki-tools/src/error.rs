@@ -126,20 +126,20 @@ impl BackupError {
 
 #[derive(Debug, Error)]
 pub enum HttpClientError {
-    #[error("HTTP {method} {path} failed: {source}")]
+    #[error("HTTP {method} {path} failed")]
     Request {
         method: &'static str,
         path: String,
         #[source]
         source: ureq::Error,
     },
-    #[error("failed to read response body from {path}: {source}")]
+    #[error("failed to read response body from {path}")]
     BodyRead {
         path: String,
         #[source]
         source: io::Error,
     },
-    #[error("failed to parse JSON from {path}: {source}")]
+    #[error("failed to parse JSON from {path}")]
     Json {
         path: String,
         #[source]
