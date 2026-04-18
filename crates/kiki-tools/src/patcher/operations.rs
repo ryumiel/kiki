@@ -763,7 +763,7 @@ impl PatchOperation {
         if let Err(error) =
             validate_selected_root_entries(plan, &state.entries, indices, RevertSafety::Strict)
         {
-            return vec![transaction_failure("apply", &error)];
+            return vec![transaction_failure("apply", &error.to_string())];
         }
 
         let backups_dir = match plan_backups_dir(plan, "apply") {
@@ -851,7 +851,7 @@ impl PatchOperation {
             &repair_indices,
             RevertSafety::Strict,
         ) {
-            return vec![transaction_failure("apply", &error)];
+            return vec![transaction_failure("apply", &error.to_string())];
         }
 
         // Remove orphaned backup files left by a prior scope-limited revert
@@ -981,7 +981,7 @@ impl PatchOperation {
             if let Err(error) =
                 validate_selected_root_entries(plan, &state.entries, indices, safety)
             {
-                return vec![transaction_failure("revert", &error)];
+                return vec![transaction_failure("revert", &error.to_string())];
             }
         }
 
@@ -1305,7 +1305,7 @@ fn validate_selected_root_entries(
     entries: &[ManagedFileState],
     indices: &[usize],
     safety: RevertSafety,
-) -> Result<(), String> {
+) -> Result<(), PatcherOperationError> {
     let entry_index = entries
         .iter()
         .enumerate()
@@ -1313,28 +1313,29 @@ fn validate_selected_root_entries(
         .collect::<BTreeMap<_, _>>();
     let mut selected = Vec::with_capacity(indices.len());
     for &index in indices {
-        let file = plan.files.get(index).ok_or_else(|| {
-            format!("patch plan did not contain file index {index} for subset validation")
-        })?;
+        let file = plan
+            .files
+            .get(index)
+            .ok_or(PatcherOperationError::PlanIndexOutOfBounds {
+                plan_index: index,
+                context: "subset validation",
+            })?;
         if file.scope != PatchScope::Root {
             continue;
         }
         let entry_index = entry_index.get(file.file_id).copied().ok_or_else(|| {
-            format!(
-                "managed patch state did not contain an entry for '{}' during subset validation",
-                file.file_id
+            PatcherOperationError::state_mismatch(
+                StateMismatchField::MissingEntry,
+                Some(file.file_id.to_string()),
             )
         })?;
         selected.push(entries[entry_index].clone());
     }
     match safety {
-        RevertSafety::Strict => {
-            validate_captured_backups(plan, &selected).map_err(|error| error.to_string())
-        }
-        RevertSafety::ForceRootWithBackup => {
-            validate_root_revert_backups(plan, &selected).map_err(|error| error.to_string())
-        }
+        RevertSafety::Strict => validate_captured_backups(plan, &selected)?,
+        RevertSafety::ForceRootWithBackup => validate_root_revert_backups(plan, &selected)?,
     }
+    Ok(())
 }
 
 fn finalize_revert_cleanup(
