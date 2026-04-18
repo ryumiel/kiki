@@ -6,6 +6,7 @@ use kiki_tools::patcher::{
 };
 use serde::{Deserialize, Serialize};
 use std::ffi::OsString;
+use std::fmt;
 use std::fs::File;
 use std::io::Read;
 use std::path::Path;
@@ -96,6 +97,112 @@ struct ElevatedCommandResult {
     success: bool,
     message: String,
     files: Vec<ElevatedFileResult>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PathValidationFault {
+    NotAbsolute,
+    MissingParent,
+    MissingHandoffRoot,
+    OutsideTempRoot,
+    InvalidHandoffDir,
+    EmptyHandoffDir,
+    InvalidExtension,
+    InvalidFileName,
+    EmptyFileName,
+}
+
+impl fmt::Display for PathValidationFault {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let s = match self {
+            Self::NotAbsolute => "path must be absolute",
+            Self::MissingParent => "path had no parent directory",
+            Self::MissingHandoffRoot => "path had no handoff root directory",
+            Self::OutsideTempRoot => "must live under the patcher temp result directory",
+            Self::InvalidHandoffDir => "path had an invalid handoff directory",
+            Self::EmptyHandoffDir => "path had an empty handoff directory",
+            Self::InvalidExtension => "must use a .json extension",
+            Self::InvalidFileName => "path had an invalid file name",
+            Self::EmptyFileName => "path had an empty file name",
+        };
+        f.write_str(s)
+    }
+}
+
+#[derive(Debug, thiserror::Error)]
+enum ElevationHandoffError {
+    #[error("elevated result file {fault}")]
+    PathValidation { fault: PathValidationFault },
+
+    #[error("elevated result path may not traverse symbolic links: {path:?}")]
+    PathSymlinkTraversal { path: PathBuf },
+
+    #[error("{action} at {path:?}")]
+    Io {
+        action: &'static str,
+        path: PathBuf,
+        #[source]
+        source: std::io::Error,
+    },
+
+    #[error("{action} at {path:?}")]
+    Json {
+        action: &'static str,
+        path: PathBuf,
+        #[source]
+        source: serde_json::Error,
+    },
+
+    #[error("failed to launch elevated process")]
+    Launch {
+        #[source]
+        source: std::io::Error,
+    },
+
+    #[error("failed to query elevated process exit code")]
+    ExitCodeQuery {
+        #[source]
+        source: std::io::Error,
+    },
+
+    #[error("ShellExecuteExW returned without a process handle")]
+    MissingProcessHandle,
+
+    #[error("process handle was null")]
+    NullProcessHandle,
+
+    #[error("elevated relaunch is only supported on Windows")]
+    NotSupported,
+
+    #[error("failed to determine system time")]
+    SystemTime {
+        #[source]
+        source: std::time::SystemTimeError,
+    },
+}
+
+impl ElevationHandoffError {
+    fn io(action: &'static str, path: &Path, source: std::io::Error) -> Self {
+        Self::Io {
+            action,
+            path: path.to_path_buf(),
+            source,
+        }
+    }
+
+    fn json(action: &'static str, path: &Path, source: serde_json::Error) -> Self {
+        Self::Json {
+            action,
+            path: path.to_path_buf(),
+            source,
+        }
+    }
+
+    fn path_symlink_traversal(path: &Path) -> Self {
+        Self::PathSymlinkTraversal {
+            path: path.to_path_buf(),
+        }
+    }
 }
 
 fn main() -> ExitCode {
