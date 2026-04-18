@@ -164,11 +164,4 @@ pub enum WiringError {
 
     #[error("{0}")]
     Speech(#[from] SpeechError),
-
-    #[error("failed to resolve app paths for {context}")]
-    AppPaths {
-        context: &'static str,
-        #[source]
-        source: std::io::Error,
-    },
 }

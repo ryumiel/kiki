@@ -52,7 +52,6 @@ pub enum DesktopErrorCode {
     SettingsValueParse,
     CoreError,
     SpeechError,
-    WiringAppPaths,
     InvalidVoiceId,
     VoiceSampleNotFound,
     VoiceSampleOpen,
@@ -165,9 +164,7 @@ impl From<WiringError> for DesktopCommandError {
         let code = wiring_error_code(&error);
         let kind = match &error {
             WiringError::Runtime(_) => DesktopErrorKind::Runtime,
-            WiringError::Core(_) | WiringError::Speech(_) | WiringError::AppPaths { .. } => {
-                DesktopErrorKind::Io
-            }
+            WiringError::Core(_) | WiringError::Speech(_) => DesktopErrorKind::Io,
         };
 
         Self {
@@ -272,7 +269,6 @@ pub fn wiring_error_code(error: &WiringError) -> DesktopErrorCode {
         WiringError::Runtime(error) => runtime_error_code(error),
         WiringError::Core(_) => DesktopErrorCode::CoreError,
         WiringError::Speech(_) => DesktopErrorCode::SpeechError,
-        WiringError::AppPaths { .. } => DesktopErrorCode::WiringAppPaths,
     }
 }
 
@@ -439,7 +435,6 @@ mod tests {
             (DesktopErrorCode::SettingsValueParse, "settings_value_parse"),
             (DesktopErrorCode::CoreError, "core_error"),
             (DesktopErrorCode::SpeechError, "speech_error"),
-            (DesktopErrorCode::WiringAppPaths, "wiring_app_paths"),
             (DesktopErrorCode::InvalidVoiceId, "invalid_voice_id"),
             (
                 DesktopErrorCode::VoiceSampleNotFound,
@@ -525,7 +520,7 @@ mod tests {
 
         assert_eq!(
             expected.len(),
-            72,
+            71,
             "must cover all DesktopErrorCode variants"
         );
 
