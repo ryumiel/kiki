@@ -64,7 +64,7 @@ pub enum DcsError {
     SchemaValidation { errors: Vec<String> },
 
     // -- DCS-BIOS replay ---------------------------------------------------
-    #[error("failed to parse replay file {path}: {source}")]
+    #[error("failed to parse replay file {path}")]
     ReplayParse {
         path: PathBuf,
         #[source]
@@ -72,7 +72,7 @@ pub enum DcsError {
     },
 
     /// Replay file I/O error with path context.
-    #[error("failed to read replay file {path}: {source}")]
+    #[error("failed to read replay file {path}")]
     ReplayIo {
         path: PathBuf,
         #[source]
