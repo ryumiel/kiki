@@ -278,13 +278,38 @@ impl Default for CommandCheck {
 mod tests {
     use super::*;
 
+    struct EnvVarGuard {
+        key: &'static str,
+        previous: Option<std::ffi::OsString>,
+    }
+
+    impl EnvVarGuard {
+        fn set(key: &'static str, value: &str) -> Self {
+            let previous = std::env::var_os(key);
+            // SAFETY: The only tests that use this guard are
+            // `#[serial_test::serial]`, so no other test in this crate
+            // can mutate the env concurrently.
+            unsafe { std::env::set_var(key, value) };
+            Self { key, previous }
+        }
+    }
+
+    impl Drop for EnvVarGuard {
+        fn drop(&mut self) {
+            // SAFETY: same invariant as `EnvVarGuard::set`.
+            match &self.previous {
+                Some(value) => unsafe { std::env::set_var(self.key, value) },
+                None => unsafe { std::env::remove_var(self.key) },
+            }
+        }
+    }
+
     #[test]
+    #[serial_test::serial]
     fn test_intent_to_reccat() {
-        // Set the intent definitions directory for the test
-        // The working directory during tests is the crate directory, so we need to go up to the workspace root
         let cwd = std::env::current_dir().unwrap();
         let intent_dir = cwd.parent().unwrap().join("contracts").join("intents");
-        std::env::set_var("INTENT_DEFINITIONS_DIR", &intent_dir);
+        let _guard = EnvVarGuard::set("INTENT_DEFINITIONS_DIR", intent_dir.to_str().unwrap());
 
         assert_eq!(
             CommandCheck::intent_to_reccat("COMMS.TANKER_REQUEST_REFUEL"),
