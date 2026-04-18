@@ -13,7 +13,9 @@ use super::state::{
 use super::status::{
     build_status_report, build_status_report_from_plan, PatchStatus, PatchStatusReport,
 };
-use crate::error::{PatcherOperationError, PlanResolutionTarget, StateMismatchField};
+use crate::error::{
+    PatcherOperationError, PlanResolutionTarget, SavedGamesMarkerFault, StateMismatchField,
+};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -1392,7 +1394,7 @@ fn apply_planned_file(
 ) -> Result<String, String> {
     if file.scope == PatchScope::SavedGames {
         let _ = (entry, backups_dir);
-        return apply_saved_games_file(file, override_dir);
+        return apply_saved_games_file(file, override_dir).map_err(|e| e.to_string());
     }
 
     let backup_bytes = read_backup_bytes(backups_dir, entry).map_err(|error| error.to_string())?;
@@ -1501,103 +1503,111 @@ fn revert_planned_file(
 fn apply_saved_games_file(
     file: &PlannedPatchFile,
     override_dir: Option<&Path>,
-) -> Result<String, String> {
-    let current_bytes = read_target_bytes(&file.target_path)
-        .map_err(|error| format!("failed to read current target: {error}"))?;
+) -> Result<String, PatcherOperationError> {
+    let current_bytes = read_target_bytes(&file.target_path).map_err(|source| {
+        PatcherOperationError::io("failed to read current target", &file.target_path, source)
+    })?;
 
     match file.operation {
         super::lua_files::LuaFileType::Append => {
             if let Some(bytes) = current_bytes.as_deref() {
-                match classify_append_content(file, bytes, override_dir) {
-                    Ok(AppendBlockStatus::MarkerDetected {
+                match classify_append_content(file, bytes, override_dir)? {
+                    AppendBlockStatus::MarkerDetected {
                         blocks,
                         all_valid,
                         has_duplicates,
                         missing_ids,
                         ..
-                    }) => {
+                    } => {
                         if has_duplicates {
-                            return Err(format!(
-                                "Saved Games append target contains duplicate marker-wrapped blocks for {:?}; remove the duplicate manually before applying",
-                                file.target_path,
+                            return Err(PatcherOperationError::saved_games_marker(
+                                &file.target_path,
+                                SavedGamesMarkerFault::DuplicateMarkerBlocks,
                             ));
                         }
                         if all_valid && missing_ids.is_empty() {
                             return Ok(format!("Already applied {:?}", file.target_path));
                         }
                         if !all_valid {
-                            return Err(if blocks.is_empty() {
-                                format!(
-                                    "Saved Games append target contains malformed marker content (BEGIN without matching END) for {:?}; remove or repair the managed block manually before applying",
-                                    file.target_path,
-                                )
+                            let fault = if blocks.is_empty() {
+                                SavedGamesMarkerFault::MalformedMarkerContent
                             } else {
-                                format!(
-                                    "Saved Games append target contains a marker-wrapped block with invalid hash for {:?}; remove or repair the managed block manually before applying",
-                                    file.target_path,
-                                )
-                            });
+                                SavedGamesMarkerFault::MarkerInvalidHash
+                            };
+                            return Err(PatcherOperationError::saved_games_marker(
+                                &file.target_path,
+                                fault,
+                            ));
                         }
                         // Missing blocks → fall through to expected_patched_bytes
                     }
-                    Ok(AppendBlockStatus::LegacyDetected {
+                    AppendBlockStatus::LegacyDetected {
                         has_duplicates,
                         present_once,
                         has_partial,
                         ..
-                    }) => {
+                    } => {
                         if has_duplicates {
-                            return Err(format!(
-                                "Saved Games append target contains duplicate managed append blocks for {:?}; remove the duplicate managed block manually before applying",
-                                file.target_path,
+                            return Err(PatcherOperationError::saved_games_marker(
+                                &file.target_path,
+                                SavedGamesMarkerFault::DuplicateLegacyBlocks,
                             ));
                         }
                         if present_once {
                             // Legacy content present — fall through to
                             // expected_patched_bytes which migrates to markers.
                         } else if has_partial {
-                            return Err(format!(
-                                "Saved Games append target contains a partial or malformed managed append block for {:?}; remove or repair the managed append block manually before applying",
-                                file.target_path
+                            return Err(PatcherOperationError::saved_games_marker(
+                                &file.target_path,
+                                SavedGamesMarkerFault::PartialLegacyBlock,
                             ));
                         }
                         // Partial or absent legacy → fall through
                     }
-                    Ok(AppendBlockStatus::Absent) => {}
-                    Err(error) => return Err(error.to_string()),
+                    AppendBlockStatus::Absent => {}
                 }
             }
 
             let patched_bytes =
-                expected_patched_bytes(file, current_bytes.as_deref(), override_dir)
-                    .map_err(|error| error.to_string())?;
+                expected_patched_bytes(file, current_bytes.as_deref(), override_dir)?;
             if let Some(parent) = file.target_path.parent() {
-                fs::create_dir_all(parent)
-                    .map_err(|error| format!("failed to create target directory: {error}"))?;
+                fs::create_dir_all(parent).map_err(|source| {
+                    PatcherOperationError::io("failed to create target directory", parent, source)
+                })?;
             }
-            write_file_atomic(&file.target_path, &patched_bytes)
-                .map_err(|error| format!("failed to write patched target atomically: {error}"))?;
+            write_file_atomic(&file.target_path, &patched_bytes).map_err(|source| {
+                PatcherOperationError::io(
+                    "failed to write patched target atomically",
+                    &file.target_path,
+                    source,
+                )
+            })?;
             Ok(format!("Patched {:?}", file.target_path))
         }
         super::lua_files::LuaFileType::Replace => {
-            let expected = expected_patched_bytes(file, None, override_dir)
-                .map_err(|error| error.to_string())?;
+            let expected = expected_patched_bytes(file, None, override_dir)?;
             if let Some(bytes) = current_bytes.as_deref() {
                 if bytes == expected.as_slice() {
                     return Ok(format!("Already applied {:?}", file.target_path));
                 }
-                return Err(format!(
-                    "Saved Games managed file exists but differs from expected content for {:?}",
-                    file.target_path
+                return Err(PatcherOperationError::saved_games_marker(
+                    &file.target_path,
+                    SavedGamesMarkerFault::ContentDiffersFromExpected,
                 ));
             }
 
             if let Some(parent) = file.target_path.parent() {
-                fs::create_dir_all(parent)
-                    .map_err(|error| format!("failed to create target directory: {error}"))?;
+                fs::create_dir_all(parent).map_err(|source| {
+                    PatcherOperationError::io("failed to create target directory", parent, source)
+                })?;
             }
-            write_file_atomic(&file.target_path, &expected)
-                .map_err(|error| format!("failed to write patched target atomically: {error}"))?;
+            write_file_atomic(&file.target_path, &expected).map_err(|source| {
+                PatcherOperationError::io(
+                    "failed to write patched target atomically",
+                    &file.target_path,
+                    source,
+                )
+            })?;
             Ok(format!("Patched {:?}", file.target_path))
         }
     }
