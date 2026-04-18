@@ -57,11 +57,13 @@ More broadly, a library's error type is an API. `anyhow::Error` declares "I do n
 
 If a binary crate grows a library surface (exported types, reusable helpers), the library surface returns typed errors even if `main()` wraps them in `anyhow` one layer up.
 
-### 3.1) Current state and migration
+### 3.1) Current state
 
-The workspace currently uses `Box<dyn std::error::Error>` at binary entrypoints (`kiki-cli`, `dcs-backup`, `dcs-patcher`, `vaicom_live_test`, `terrain_preset_export`, `generate_catalog`). Migration to `anyhow::Error`, including adding `anyhow` as a workspace dependency, is tracked by issue [#150]. The policy above prescribes the target.
+Binary entrypoints that log and exit (`kiki-cli`, `kiki-headless`, `terrain_preset_export`) use `anyhow::Result<()>`. Other binaries (`dcs-backup`, `dcs-patcher`, `vaicom_live_test`) use `ExitCode` directly with typed error handling and do not need anyhow.
 
-No `anyhow` usage currently exists under `crates/`. Examples and `build.rs` migration are bundled into the same issue.
+Library APIs (`runtime::run()`, `AudioPlaybackSink::write_samples()`) retain `Box<dyn std::error::Error>` at intentional trait-object or erasure seams — these are not log-and-die entrypoints.
+
+Examples return framework-specific result types (e.g. `eframe::Result<()>`). Build scripts do not return `Result`.
 
 ---
 

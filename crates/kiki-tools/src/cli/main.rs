@@ -162,7 +162,7 @@ enum Commands {
 }
 
 #[tokio::main]
-async fn main() {
+async fn main() -> anyhow::Result<()> {
     kiki_core::logging::init_logging();
 
     let args = Args::parse();
@@ -182,7 +182,7 @@ async fn main() {
     //   - Core-client subcommands: one resolve (only when `--port` was
     //     absent) via `resolve_default_core_http_port`, after which the
     //     constructed `CoreClient` is shared across the arms.
-    let result: Result<(), Box<dyn std::error::Error>> = match args.command {
+    let result: anyhow::Result<()> = match args.command {
         Some(Commands::Doctor) => {
             standalone::run_doctor();
             Ok(())
@@ -198,7 +198,11 @@ async fn main() {
         Some(Commands::Config { action }) => standalone::run_config(action).map_err(Into::into),
         Some(Commands::Vaicom { action }) => vaicom::run_vaicom(action).await.map_err(Into::into),
 
-        None => kiki_runtime::runtime::run(kiki_core::bootstrap::resolve_network_config()).await,
+        // runtime::run() returns Box<dyn Error> (no Send+Sync); anyhow's
+        // From impl requires Send+Sync, so we format-and-wrap here.
+        None => kiki_runtime::runtime::run(kiki_core::bootstrap::resolve_network_config())
+            .await
+            .map_err(|e| anyhow::anyhow!("{e}")),
 
         Some(core_cmd) => {
             let port = args.port.unwrap_or_else(resolve_default_core_http_port);
@@ -243,10 +247,7 @@ async fn main() {
         }
     };
 
-    if let Err(e) = result {
-        eprintln!("[Core] {}", e);
-        std::process::exit(1);
-    }
+    result
 }
 
 #[cfg(test)]
