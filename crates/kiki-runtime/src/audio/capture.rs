@@ -754,12 +754,12 @@ impl AudioCapture {
             )
             .map_err(|error| {
                 cleanup_drain_thread();
-                RuntimeError::from(AudioError::Hardware(error.to_string()))
+                AudioError::Hardware(error.to_string())
             })?;
 
         stream.play().map_err(|error| {
             cleanup_drain_thread();
-            RuntimeError::from(AudioError::Hardware(error.to_string()))
+            AudioError::Hardware(error.to_string())
         })?;
         *self.stream.lock() = Some(stream);
         *self.current_device.lock() = actual_device_name;

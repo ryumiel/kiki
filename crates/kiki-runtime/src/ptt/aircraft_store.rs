@@ -92,18 +92,18 @@ impl AircraftPttStore {
         let _guard = self.io_guard.lock().await;
         let path = self.bindings_path(aircraft_id)?;
         if let Some(parent) = path.parent() {
-            tokio::fs::create_dir_all(parent).await.map_err(|source| {
-                RuntimeError::from(SettingsError::Io {
+            tokio::fs::create_dir_all(parent)
+                .await
+                .map_err(|source| SettingsError::Io {
                     path: parent.to_path_buf(),
                     source,
-                })
-            })?;
+                })?;
         }
         let content = serde_json::to_string_pretty(bindings)
-            .map_err(|source| RuntimeError::from(SettingsError::Serialize { source }))?;
+            .map_err(|source| SettingsError::Serialize { source })?;
         tokio::fs::write(&path, content)
             .await
-            .map_err(|source| RuntimeError::from(SettingsError::Io { path, source }))?;
+            .map_err(|source| SettingsError::Io { path, source })?;
         Ok(())
     }
 

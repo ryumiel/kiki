@@ -268,10 +268,10 @@ impl ProcessManager {
 
         let app_paths = kiki_core::paths::AppPaths::resolve().map_err(|source| {
             self.reset_starting_state();
-            RuntimeError::from(ProcessError::AppPaths {
+            ProcessError::AppPaths {
                 context: None,
                 source,
-            })
+            }
         })?;
         cmd.env("KIKI_DATA_DIR", &app_paths.root);
 
@@ -319,7 +319,7 @@ impl ProcessManager {
 
         let mut child = cmd.spawn().map_err(|source| {
             self.reset_starting_state();
-            RuntimeError::from(ProcessError::ProcessSpawn { source })
+            ProcessError::ProcessSpawn { source }
         })?;
 
         let pid = child.id();
@@ -340,11 +340,9 @@ impl ProcessManager {
                             log::info!("[Rio] {}", line);
                         }
                     })
-                    .map_err(|source| {
-                        RuntimeError::from(ProcessError::ProcessThreadSpawn {
-                            stream: "stdout",
-                            source,
-                        })
+                    .map_err(|source| ProcessError::ProcessThreadSpawn {
+                        stream: "stdout",
+                        source,
                     })
                     .inspect_err(|_| self.cleanup_failed_start(&mut child))?;
             }
@@ -358,11 +356,9 @@ impl ProcessManager {
                             log::warn!("[Agent:err] {}", line);
                         }
                     })
-                    .map_err(|source| {
-                        RuntimeError::from(ProcessError::ProcessThreadSpawn {
-                            stream: "stderr",
-                            source,
-                        })
+                    .map_err(|source| ProcessError::ProcessThreadSpawn {
+                        stream: "stderr",
+                        source,
                     })
                     .inspect_err(|_| self.cleanup_failed_start(&mut child))?;
             }
@@ -385,7 +381,7 @@ impl ProcessManager {
         {
             let mut state = self.rio_state.lock().map_err(|_| {
                 self.cleanup_failed_managed_start();
-                RuntimeError::from(ProcessError::ProcessLockPoisoned("rio state"))
+                ProcessError::ProcessLockPoisoned("rio state")
             })?;
             *state = ProcessState::Running;
         }
@@ -411,11 +407,11 @@ impl ProcessManager {
             managed
                 .child
                 .kill()
-                .map_err(|source| RuntimeError::from(ProcessError::ProcessKill { source }))?;
+                .map_err(|source| ProcessError::ProcessKill { source })?;
             managed
                 .child
                 .wait()
-                .map_err(|source| RuntimeError::from(ProcessError::ProcessWait { source }))?;
+                .map_err(|source| ProcessError::ProcessWait { source })?;
 
             self.set_cleanup_state(ProcessState::Stopped);
             log::info!("[Supervisor] Stopped rio");

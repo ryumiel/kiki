@@ -209,7 +209,7 @@ impl From<DesktopBootstrapError> for io::Error {
     }
 }
 
-pub fn process_error_code(error: &kiki_runtime::ProcessError) -> DesktopErrorCode {
+fn process_error_code(error: &kiki_runtime::ProcessError) -> DesktopErrorCode {
     use kiki_runtime::ProcessError;
     match error {
         ProcessError::AppPaths { .. } => DesktopErrorCode::AppPaths,
@@ -223,7 +223,7 @@ pub fn process_error_code(error: &kiki_runtime::ProcessError) -> DesktopErrorCod
     }
 }
 
-pub fn audio_error_code(error: &kiki_runtime::AudioError) -> DesktopErrorCode {
+fn audio_error_code(error: &kiki_runtime::AudioError) -> DesktopErrorCode {
     use kiki_runtime::AudioError;
     match error {
         AudioError::InputDeviceNotFound(_) => DesktopErrorCode::AudioInputDeviceNotFound,
@@ -241,7 +241,7 @@ pub fn audio_error_code(error: &kiki_runtime::AudioError) -> DesktopErrorCode {
     }
 }
 
-pub fn settings_error_code(error: &kiki_runtime::SettingsError) -> DesktopErrorCode {
+fn settings_error_code(error: &kiki_runtime::SettingsError) -> DesktopErrorCode {
     use kiki_runtime::SettingsError;
     match error {
         SettingsError::Io { .. } => DesktopErrorCode::SettingsIo,
