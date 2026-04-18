@@ -13,6 +13,9 @@ use super::state::{
 use super::status::{
     build_status_report, build_status_report_from_plan, PatchStatus, PatchStatusReport,
 };
+use crate::error::{
+    PatcherOperationError, PlanResolutionTarget, SavedGamesMarkerFault, StateMismatchField,
+};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -223,7 +226,7 @@ impl PatchOperation {
             ApplyPreflight::Ready { pending, mode, .. } => {
                 let indices = match pending_file_indices(&plan, &pending) {
                     Ok(indices) => indices,
-                    Err(message) => return vec![transaction_failure("apply", &message)],
+                    Err(error) => return vec![transaction_failure("apply", &error.to_string())],
                 };
                 match mode {
                     ApplyMode::FreshInstall => {
@@ -304,7 +307,7 @@ impl PatchOperation {
             } => {
                 let indices = match pending_file_indices(&plan, &pending) {
                     Ok(indices) => indices,
-                    Err(message) => return vec![transaction_failure("revert", &message)],
+                    Err(error) => return vec![transaction_failure("revert", &error.to_string())],
                 };
                 self.revert_managed_install(
                     &plan,
@@ -343,16 +346,29 @@ impl PatchOperation {
             Some(TransactionState::Committed) => {
                 let state = match load_expected_install_state(plan) {
                     Ok(state) => state,
-                    Err(message) => return ApplyPreflight::Blocked { report, message },
+                    Err(error) => {
+                        return ApplyPreflight::Blocked {
+                            report,
+                            message: error.to_string(),
+                        };
+                    }
                 };
-                if let Err(message) = verify_state_matches_plan(&state, plan) {
-                    return ApplyPreflight::Blocked { report, message };
+                if let Err(error) = verify_state_matches_plan(&state, plan) {
+                    return ApplyPreflight::Blocked {
+                        report,
+                        message: error.to_string(),
+                    };
                 }
 
                 let mut indices = Vec::new();
                 let state_index = match build_state_entry_index(&state) {
                     Ok(index) => index,
-                    Err(message) => return ApplyPreflight::Blocked { report, message },
+                    Err(error) => {
+                        return ApplyPreflight::Blocked {
+                            report,
+                            message: error.to_string(),
+                        };
+                    }
                 };
                 let mut needs_state_extension = false;
                 for (index, diagnostic) in report.files.iter().enumerate() {
@@ -478,16 +494,29 @@ impl PatchOperation {
             Some(_) => {
                 let state = match load_expected_install_state(plan) {
                     Ok(state) => state,
-                    Err(message) => return RevertPreflight::Blocked { report, message },
+                    Err(error) => {
+                        return RevertPreflight::Blocked {
+                            report,
+                            message: error.to_string(),
+                        };
+                    }
                 };
-                if let Err(message) = verify_state_matches_plan(&state, plan) {
-                    return RevertPreflight::Blocked { report, message };
+                if let Err(error) = verify_state_matches_plan(&state, plan) {
+                    return RevertPreflight::Blocked {
+                        report,
+                        message: error.to_string(),
+                    };
                 }
 
                 let mut indices = Vec::new();
                 let state_index = match build_state_entry_index(&state) {
                     Ok(index) => index,
-                    Err(message) => return RevertPreflight::Blocked { report, message },
+                    Err(error) => {
+                        return RevertPreflight::Blocked {
+                            report,
+                            message: error.to_string(),
+                        };
+                    }
                 };
                 for (index, diagnostic) in report.files.iter().enumerate() {
                     if diagnostic.is_internal {
@@ -572,7 +601,7 @@ impl PatchOperation {
     ) -> Vec<PatchResult> {
         let install_dir = match install_dir_from_state_file(state_file) {
             Ok(path) => path,
-            Err(message) => return vec![transaction_failure("apply", &message)],
+            Err(error) => return vec![transaction_failure("apply", &error.to_string())],
         };
         if install_dir.exists() {
             if state_file.exists() {
@@ -639,10 +668,10 @@ impl PatchOperation {
         };
         let state_index = match build_state_entry_index(&state) {
             Ok(index) => index,
-            Err(message) => {
+            Err(error) => {
                 return vec![cleanup_apply_install_dir_on_failure(
                     install_dir,
-                    transaction_failure("apply", &message),
+                    transaction_failure("apply", &error.to_string()),
                 )]
             }
         };
@@ -692,7 +721,7 @@ impl PatchOperation {
                     results.push(PatchResult {
                         file_name: file.file_id.to_string(),
                         success: false,
-                        message: error,
+                        message: error.to_string(),
                     });
                     return results;
                 }
@@ -726,17 +755,17 @@ impl PatchOperation {
                 )];
             }
         };
-        if let Err(message) = verify_state_matches_plan(&state, plan) {
-            return vec![transaction_failure("apply", &message)];
+        if let Err(error) = verify_state_matches_plan(&state, plan) {
+            return vec![transaction_failure("apply", &error.to_string())];
         }
         let state_index = match build_state_entry_index(&state) {
             Ok(index) => index,
-            Err(message) => return vec![transaction_failure("apply", &message)],
+            Err(error) => return vec![transaction_failure("apply", &error.to_string())],
         };
         if let Err(error) =
             validate_selected_root_entries(plan, &state.entries, indices, RevertSafety::Strict)
         {
-            return vec![transaction_failure("apply", &error)];
+            return vec![transaction_failure("apply", &error.to_string())];
         }
 
         let backups_dir = match plan_backups_dir(plan, "apply") {
@@ -770,7 +799,7 @@ impl PatchOperation {
                     results.push(PatchResult {
                         file_name: file.file_id.to_string(),
                         success: false,
-                        message: error,
+                        message: error.to_string(),
                     });
                     return results;
                 }
@@ -795,13 +824,13 @@ impl PatchOperation {
                 )];
             }
         };
-        if let Err(message) = verify_state_matches_plan(&state, plan) {
-            return vec![transaction_failure("apply", &message)];
+        if let Err(error) = verify_state_matches_plan(&state, plan) {
+            return vec![transaction_failure("apply", &error.to_string())];
         }
 
         let pending_indices = match pending_file_indices(plan, pending) {
             Ok(indices) => indices,
-            Err(message) => return vec![transaction_failure("apply", &message)],
+            Err(error) => return vec![transaction_failure("apply", &error.to_string())],
         };
         let adoption_indices = pending
             .files
@@ -824,7 +853,7 @@ impl PatchOperation {
             &repair_indices,
             RevertSafety::Strict,
         ) {
-            return vec![transaction_failure("apply", &error)];
+            return vec![transaction_failure("apply", &error.to_string())];
         }
 
         // Remove orphaned backup files left by a prior scope-limited revert
@@ -854,7 +883,7 @@ impl PatchOperation {
 
         let state_index = match build_state_entry_index(&state) {
             Ok(index) => index,
-            Err(message) => return vec![transaction_failure("apply", &message)],
+            Err(error) => return vec![transaction_failure("apply", &error.to_string())],
         };
         let backups_dir = match plan_backups_dir(plan, "apply") {
             Ok(path) => path,
@@ -903,7 +932,7 @@ impl PatchOperation {
                     results.push(PatchResult {
                         file_name: planned.file_id.to_string(),
                         success: false,
-                        message: error,
+                        message: error.to_string(),
                     });
                     return results;
                 }
@@ -947,14 +976,14 @@ impl PatchOperation {
             }
         };
 
-        if let Err(message) = verify_state_matches_plan(&state, plan) {
-            return vec![transaction_failure("revert", &message)];
+        if let Err(error) = verify_state_matches_plan(&state, plan) {
+            return vec![transaction_failure("revert", &error.to_string())];
         }
         if !cleanup_state_only {
             if let Err(error) =
                 validate_selected_root_entries(plan, &state.entries, indices, safety)
             {
-                return vec![transaction_failure("revert", &error)];
+                return vec![transaction_failure("revert", &error.to_string())];
             }
         }
 
@@ -1020,7 +1049,7 @@ impl PatchOperation {
                     results.push(PatchResult {
                         file_name: planned.file_id.to_string(),
                         success: false,
-                        message: error,
+                        message: error.to_string(),
                     });
                     return results;
                 }
@@ -1082,25 +1111,24 @@ fn pending_write_plan(
 fn pending_file_indices(
     plan: &PatchPlan,
     pending: &PendingWritePlan,
-) -> Result<Vec<usize>, String> {
+) -> Result<Vec<usize>, PatcherOperationError> {
     pending
         .files
         .iter()
         .map(|file| {
             let planned = plan.files.get(file.plan_index).ok_or_else(|| {
-                format!(
-                    "patch plan did not contain pending index {} for '{}'",
-                    file.plan_index, file.file_id
-                )
+                PatcherOperationError::PendingIndexOutOfBounds {
+                    plan_index: file.plan_index,
+                    file_id: file.file_id.clone(),
+                }
             })?;
             if planned.file_id != file.file_id
                 || planned.scope != file.scope
                 || planned.target_path != file.target_path
             {
-                return Err(format!(
-                    "pending file action for '{}' no longer matches the current patch plan",
-                    file.file_id
-                ));
+                return Err(PatcherOperationError::PendingPlanMismatch {
+                    file_id: file.file_id.clone(),
+                });
             }
             Ok(file.plan_index)
         })
@@ -1111,10 +1139,10 @@ fn build_patch_plan(config: &PatcherConfig) -> PatchPlan {
     PatchPlan::from_config(config, resolve_patcher_paths())
 }
 
-fn install_dir_from_state_file(state_file: &Path) -> Result<&Path, String> {
-    state_file
-        .parent()
-        .ok_or_else(|| "patcher state file had no install directory".to_string())
+fn install_dir_from_state_file(state_file: &Path) -> Result<&Path, PatcherOperationError> {
+    state_file.parent().ok_or_else(|| {
+        PatcherOperationError::plan_path_unresolved(PlanResolutionTarget::InstallDir, None)
+    })
 }
 
 fn plan_backups_dir<'a>(plan: &'a PatchPlan, operation: &str) -> Result<&'a Path, PatchResult> {
@@ -1182,13 +1210,14 @@ fn dry_run_revert_results(preflight: RevertPreflight) -> Vec<PatchResult> {
     }
 }
 
-fn load_expected_install_state(plan: &PatchPlan) -> Result<InstallState, String> {
+fn load_expected_install_state(plan: &PatchPlan) -> Result<InstallState, PatcherOperationError> {
     let state_file = plan.state_file.as_ref().ok_or_else(|| {
-        plan.state_path_error
-            .clone()
-            .unwrap_or_else(|| "patch plan did not resolve a usable state path".to_string())
+        PatcherOperationError::plan_path_unresolved(
+            PlanResolutionTarget::StateFile,
+            plan.state_path_error.clone(),
+        )
     })?;
-    load_install_state(state_file).map_err(|error| format!("failed to load install state: {error}"))
+    Ok(load_install_state(state_file)?)
 }
 
 fn preview_unmanaged_apply_selection(
@@ -1259,14 +1288,15 @@ fn preview_unmanaged_apply_selection(
     }
 }
 
-fn build_state_entry_index(state: &InstallState) -> Result<BTreeMap<String, usize>, String> {
+fn build_state_entry_index(
+    state: &InstallState,
+) -> Result<BTreeMap<String, usize>, PatcherOperationError> {
     let mut index = BTreeMap::new();
     for (entry_index, entry) in state.entries.iter().enumerate() {
         if index.insert(entry.file_id.clone(), entry_index).is_some() {
-            return Err(format!(
-                "install state contained duplicate managed entries for '{}'",
-                entry.file_id
-            ));
+            return Err(PatcherOperationError::DuplicateStateEntry {
+                file_id: entry.file_id.clone(),
+            });
         }
     }
     Ok(index)
@@ -1277,7 +1307,7 @@ fn validate_selected_root_entries(
     entries: &[ManagedFileState],
     indices: &[usize],
     safety: RevertSafety,
-) -> Result<(), String> {
+) -> Result<(), PatcherOperationError> {
     let entry_index = entries
         .iter()
         .enumerate()
@@ -1285,28 +1315,29 @@ fn validate_selected_root_entries(
         .collect::<BTreeMap<_, _>>();
     let mut selected = Vec::with_capacity(indices.len());
     for &index in indices {
-        let file = plan.files.get(index).ok_or_else(|| {
-            format!("patch plan did not contain file index {index} for subset validation")
-        })?;
+        let file = plan
+            .files
+            .get(index)
+            .ok_or(PatcherOperationError::PlanIndexOutOfBounds {
+                plan_index: index,
+                context: "subset validation",
+            })?;
         if file.scope != PatchScope::Root {
             continue;
         }
         let entry_index = entry_index.get(file.file_id).copied().ok_or_else(|| {
-            format!(
-                "managed patch state did not contain an entry for '{}' during subset validation",
-                file.file_id
+            PatcherOperationError::state_mismatch(
+                StateMismatchField::MissingEntry,
+                Some(file.file_id.to_string()),
             )
         })?;
         selected.push(entries[entry_index].clone());
     }
     match safety {
-        RevertSafety::Strict => {
-            validate_captured_backups(plan, &selected).map_err(|error| error.to_string())
-        }
-        RevertSafety::ForceRootWithBackup => {
-            validate_root_revert_backups(plan, &selected).map_err(|error| error.to_string())
-        }
+        RevertSafety::Strict => validate_captured_backups(plan, &selected)?,
+        RevertSafety::ForceRootWithBackup => validate_root_revert_backups(plan, &selected)?,
     }
+    Ok(())
 }
 
 fn finalize_revert_cleanup(
@@ -1360,23 +1391,28 @@ fn apply_planned_file(
     entry: &ManagedFileState,
     backups_dir: &Path,
     override_dir: Option<&Path>,
-) -> Result<String, String> {
+) -> Result<String, PatcherOperationError> {
     if file.scope == PatchScope::SavedGames {
         let _ = (entry, backups_dir);
         return apply_saved_games_file(file, override_dir);
     }
 
-    let backup_bytes = read_backup_bytes(backups_dir, entry).map_err(|error| error.to_string())?;
-    let patched_bytes = expected_patched_bytes(file, backup_bytes.as_deref(), override_dir)
-        .map_err(|error| error.to_string())?;
+    let backup_bytes = read_backup_bytes(backups_dir, entry)?;
+    let patched_bytes = expected_patched_bytes(file, backup_bytes.as_deref(), override_dir)?;
 
     if let Some(parent) = file.target_path.parent() {
-        fs::create_dir_all(parent)
-            .map_err(|error| format!("failed to create target directory: {error}"))?;
+        fs::create_dir_all(parent).map_err(|source| {
+            PatcherOperationError::io("failed to create target directory", parent, source)
+        })?;
     }
 
-    write_file_atomic(&file.target_path, &patched_bytes)
-        .map_err(|error| format!("failed to write patched target atomically: {error}"))?;
+    write_file_atomic(&file.target_path, &patched_bytes).map_err(|source| {
+        PatcherOperationError::io(
+            "failed to write patched target atomically",
+            &file.target_path,
+            source,
+        )
+    })?;
 
     Ok(format!("Patched {:?}", file.target_path))
 }
@@ -1387,13 +1423,14 @@ fn revert_planned_file(
     backups_dir: &Path,
     safety: RevertSafety,
     override_dir: Option<&Path>,
-) -> Result<String, String> {
+) -> Result<String, PatcherOperationError> {
     if file.scope == PatchScope::SavedGames {
         return revert_saved_games_file(file, entry, backups_dir, override_dir);
     }
 
-    let current_bytes = read_target_bytes(&file.target_path)
-        .map_err(|error| format!("failed to read current target: {error}"))?;
+    let current_bytes = read_target_bytes(&file.target_path).map_err(|source| {
+        PatcherOperationError::io("failed to read current target", &file.target_path, source)
+    })?;
     let current_hash = current_bytes.as_deref().map(sha256_hex);
     let before_hash = entry.sha256_before.clone();
     let after_hash = entry.sha256_after.clone();
@@ -1411,39 +1448,44 @@ fn revert_planned_file(
     }
 
     if !looks_patched && safety != RevertSafety::ForceRootWithBackup {
-        return Err(format!(
-            "current target no longer matches recorded patched state for {:?}",
-            file.target_path
-        ));
+        return Err(PatcherOperationError::TargetDrifted {
+            path: file.target_path.clone(),
+        });
     }
 
     if !looks_patched && safety == RevertSafety::ForceRootWithBackup && !entry.existed_before {
-        return Err(format!(
-            "force revert requires a recorded backup for {:?}",
-            file.target_path
-        ));
+        return Err(PatcherOperationError::ForceRevertRequiresBackup {
+            path: file.target_path.clone(),
+        });
     }
 
     if entry.existed_before {
-        let backup_bytes = read_backup_bytes(backups_dir, entry)
-            .map_err(|error| format!("failed to read backup bytes: {error}"))?
-            .ok_or_else(|| "existing file was missing its captured backup".to_string())?;
+        let backup_bytes = read_backup_bytes(backups_dir, entry)?.ok_or_else(|| {
+            PatcherOperationError::MissingBackupForExisting {
+                path: file.target_path.clone(),
+            }
+        })?;
         if entry
             .sha256_before
             .as_deref()
             .is_some_and(|expected| sha256_hex(&backup_bytes) != expected)
         {
-            return Err(format!(
-                "captured backup no longer matches the recorded rollback hash for {:?}",
-                file.target_path
-            ));
+            return Err(PatcherOperationError::BackupHashMismatch {
+                path: file.target_path.clone(),
+            });
         }
         if let Some(parent) = file.target_path.parent() {
-            fs::create_dir_all(parent)
-                .map_err(|error| format!("failed to create target directory: {error}"))?;
+            fs::create_dir_all(parent).map_err(|source| {
+                PatcherOperationError::io("failed to create target directory", parent, source)
+            })?;
         }
-        write_file_atomic(&file.target_path, &backup_bytes)
-            .map_err(|error| format!("failed to restore backup atomically: {error}"))?;
+        write_file_atomic(&file.target_path, &backup_bytes).map_err(|source| {
+            PatcherOperationError::io(
+                "failed to restore backup atomically",
+                &file.target_path,
+                source,
+            )
+        })?;
         return Ok(if force_restoring_drift {
             format!(
                 "Force-reverted {:?} using the recorded backup",
@@ -1455,8 +1497,9 @@ fn revert_planned_file(
     }
 
     if file.target_path.exists() {
-        fs::remove_file(&file.target_path)
-            .map_err(|error| format!("failed to remove created target: {error}"))?;
+        fs::remove_file(&file.target_path).map_err(|source| {
+            PatcherOperationError::io("failed to remove created target", &file.target_path, source)
+        })?;
         cleanup_empty_parent(file.target_path.parent());
     }
     Ok(if force_restoring_drift {
@@ -1472,103 +1515,111 @@ fn revert_planned_file(
 fn apply_saved_games_file(
     file: &PlannedPatchFile,
     override_dir: Option<&Path>,
-) -> Result<String, String> {
-    let current_bytes = read_target_bytes(&file.target_path)
-        .map_err(|error| format!("failed to read current target: {error}"))?;
+) -> Result<String, PatcherOperationError> {
+    let current_bytes = read_target_bytes(&file.target_path).map_err(|source| {
+        PatcherOperationError::io("failed to read current target", &file.target_path, source)
+    })?;
 
     match file.operation {
         super::lua_files::LuaFileType::Append => {
             if let Some(bytes) = current_bytes.as_deref() {
-                match classify_append_content(file, bytes, override_dir) {
-                    Ok(AppendBlockStatus::MarkerDetected {
+                match classify_append_content(file, bytes, override_dir)? {
+                    AppendBlockStatus::MarkerDetected {
                         blocks,
                         all_valid,
                         has_duplicates,
                         missing_ids,
                         ..
-                    }) => {
+                    } => {
                         if has_duplicates {
-                            return Err(format!(
-                                "Saved Games append target contains duplicate marker-wrapped blocks for {:?}; remove the duplicate manually before applying",
-                                file.target_path,
+                            return Err(PatcherOperationError::saved_games_marker(
+                                &file.target_path,
+                                SavedGamesMarkerFault::DuplicateMarkerBlocks,
                             ));
                         }
                         if all_valid && missing_ids.is_empty() {
                             return Ok(format!("Already applied {:?}", file.target_path));
                         }
                         if !all_valid {
-                            return Err(if blocks.is_empty() {
-                                format!(
-                                    "Saved Games append target contains malformed marker content (BEGIN without matching END) for {:?}; remove or repair the managed block manually before applying",
-                                    file.target_path,
-                                )
+                            let fault = if blocks.is_empty() {
+                                SavedGamesMarkerFault::MalformedMarkerContent
                             } else {
-                                format!(
-                                    "Saved Games append target contains a marker-wrapped block with invalid hash for {:?}; remove or repair the managed block manually before applying",
-                                    file.target_path,
-                                )
-                            });
+                                SavedGamesMarkerFault::MarkerInvalidHash
+                            };
+                            return Err(PatcherOperationError::saved_games_marker(
+                                &file.target_path,
+                                fault,
+                            ));
                         }
                         // Missing blocks → fall through to expected_patched_bytes
                     }
-                    Ok(AppendBlockStatus::LegacyDetected {
+                    AppendBlockStatus::LegacyDetected {
                         has_duplicates,
                         present_once,
                         has_partial,
                         ..
-                    }) => {
+                    } => {
                         if has_duplicates {
-                            return Err(format!(
-                                "Saved Games append target contains duplicate managed append blocks for {:?}; remove the duplicate managed block manually before applying",
-                                file.target_path,
+                            return Err(PatcherOperationError::saved_games_marker(
+                                &file.target_path,
+                                SavedGamesMarkerFault::DuplicateLegacyBlocks,
                             ));
                         }
                         if present_once {
                             // Legacy content present — fall through to
                             // expected_patched_bytes which migrates to markers.
                         } else if has_partial {
-                            return Err(format!(
-                                "Saved Games append target contains a partial or malformed managed append block for {:?}; remove or repair the managed append block manually before applying",
-                                file.target_path
+                            return Err(PatcherOperationError::saved_games_marker(
+                                &file.target_path,
+                                SavedGamesMarkerFault::PartialLegacyBlock,
                             ));
                         }
                         // Partial or absent legacy → fall through
                     }
-                    Ok(AppendBlockStatus::Absent) => {}
-                    Err(error) => return Err(error.to_string()),
+                    AppendBlockStatus::Absent => {}
                 }
             }
 
             let patched_bytes =
-                expected_patched_bytes(file, current_bytes.as_deref(), override_dir)
-                    .map_err(|error| error.to_string())?;
+                expected_patched_bytes(file, current_bytes.as_deref(), override_dir)?;
             if let Some(parent) = file.target_path.parent() {
-                fs::create_dir_all(parent)
-                    .map_err(|error| format!("failed to create target directory: {error}"))?;
+                fs::create_dir_all(parent).map_err(|source| {
+                    PatcherOperationError::io("failed to create target directory", parent, source)
+                })?;
             }
-            write_file_atomic(&file.target_path, &patched_bytes)
-                .map_err(|error| format!("failed to write patched target atomically: {error}"))?;
+            write_file_atomic(&file.target_path, &patched_bytes).map_err(|source| {
+                PatcherOperationError::io(
+                    "failed to write patched target atomically",
+                    &file.target_path,
+                    source,
+                )
+            })?;
             Ok(format!("Patched {:?}", file.target_path))
         }
         super::lua_files::LuaFileType::Replace => {
-            let expected = expected_patched_bytes(file, None, override_dir)
-                .map_err(|error| error.to_string())?;
+            let expected = expected_patched_bytes(file, None, override_dir)?;
             if let Some(bytes) = current_bytes.as_deref() {
                 if bytes == expected.as_slice() {
                     return Ok(format!("Already applied {:?}", file.target_path));
                 }
-                return Err(format!(
-                    "Saved Games managed file exists but differs from expected content for {:?}",
-                    file.target_path
+                return Err(PatcherOperationError::saved_games_marker(
+                    &file.target_path,
+                    SavedGamesMarkerFault::ContentDiffersFromExpected,
                 ));
             }
 
             if let Some(parent) = file.target_path.parent() {
-                fs::create_dir_all(parent)
-                    .map_err(|error| format!("failed to create target directory: {error}"))?;
+                fs::create_dir_all(parent).map_err(|source| {
+                    PatcherOperationError::io("failed to create target directory", parent, source)
+                })?;
             }
-            write_file_atomic(&file.target_path, &expected)
-                .map_err(|error| format!("failed to write patched target atomically: {error}"))?;
+            write_file_atomic(&file.target_path, &expected).map_err(|source| {
+                PatcherOperationError::io(
+                    "failed to write patched target atomically",
+                    &file.target_path,
+                    source,
+                )
+            })?;
             Ok(format!("Patched {:?}", file.target_path))
         }
     }
@@ -1579,9 +1630,10 @@ fn revert_saved_games_file(
     entry: &ManagedFileState,
     backups_dir: &Path,
     override_dir: Option<&Path>,
-) -> Result<String, String> {
-    let current_bytes = read_target_bytes(&file.target_path)
-        .map_err(|error| format!("failed to read current target: {error}"))?;
+) -> Result<String, PatcherOperationError> {
+    let current_bytes = read_target_bytes(&file.target_path).map_err(|source| {
+        PatcherOperationError::io("failed to read current target", &file.target_path, source)
+    })?;
 
     match file.operation {
         super::lua_files::LuaFileType::Append => {
@@ -1589,63 +1641,69 @@ fn revert_saved_games_file(
                 return Ok(format!("Already removed {:?}", file.target_path));
             };
 
-            let has_content = match classify_append_content(file, bytes, override_dir) {
-                // Intentionally permissive: revert proceeds even with
-                // duplicate marker blocks so the user can recover from
-                // corrupt state. strip_marker_blocks handles duplicates
-                // safely via span-based removal.
-                Ok(AppendBlockStatus::MarkerDetected { .. }) => true,
-                Ok(AppendBlockStatus::LegacyDetected {
+            let has_content = match classify_append_content(file, bytes, override_dir)? {
+                AppendBlockStatus::MarkerDetected { .. } => true,
+                AppendBlockStatus::LegacyDetected {
                     has_duplicates,
                     has_any,
                     present_once,
                     has_partial,
-                }) => {
+                } => {
                     if has_duplicates {
-                        return Err(format!(
-                            "Saved Games append target contains duplicate managed append blocks for {:?}; remove the duplicate managed block manually before reverting",
-                            file.target_path,
+                        return Err(PatcherOperationError::saved_games_marker(
+                            &file.target_path,
+                            SavedGamesMarkerFault::DuplicateLegacyBlocks,
                         ));
                     }
                     if present_once || has_any {
                         true
                     } else if has_partial {
-                        return Err(format!(
-                            "Saved Games append target contains a partial or malformed managed append block for {:?}; remove or repair the managed append block manually before reverting",
-                            file.target_path,
+                        return Err(PatcherOperationError::saved_games_marker(
+                            &file.target_path,
+                            SavedGamesMarkerFault::PartialLegacyBlock,
                         ));
                     } else {
                         false
                     }
                 }
-                Ok(AppendBlockStatus::Absent) => false,
-                Err(error) => return Err(error.to_string()),
+                AppendBlockStatus::Absent => false,
             };
 
             if has_content {
                 if entry.existed_before {
-                    // strip_append_signature_bytes handles both marker and legacy formats
-                    let stripped = strip_append_signature_bytes(file, bytes, override_dir)
-                        .map_err(|error| error.to_string())?
+                    let stripped = strip_append_signature_bytes(file, bytes, override_dir)?
                         .ok_or_else(|| {
-                            format!(
-                                "failed to remove the managed Saved Games append block from {:?}",
-                                file.target_path
+                            PatcherOperationError::saved_games_marker(
+                                &file.target_path,
+                                SavedGamesMarkerFault::MissingAppendBlock,
                             )
                         })?;
                     if let Some(parent) = file.target_path.parent() {
-                        fs::create_dir_all(parent).map_err(|error| {
-                            format!("failed to create target directory: {error}")
+                        fs::create_dir_all(parent).map_err(|source| {
+                            PatcherOperationError::io(
+                                "failed to create target directory",
+                                parent,
+                                source,
+                            )
                         })?;
                     }
-                    write_file_atomic(&file.target_path, &stripped).map_err(|error| {
-                        format!("failed to write Saved Games target atomically: {error}")
+                    write_file_atomic(&file.target_path, &stripped).map_err(|source| {
+                        PatcherOperationError::io(
+                            "failed to write Saved Games target atomically",
+                            &file.target_path,
+                            source,
+                        )
                     })?;
                     return Ok(format!("Removed {:?}", file.target_path));
                 }
 
-                fs::remove_file(&file.target_path)
-                    .map_err(|error| format!("failed to remove created target: {error}"))?;
+                fs::remove_file(&file.target_path).map_err(|source| {
+                    PatcherOperationError::io(
+                        "failed to remove created target",
+                        &file.target_path,
+                        source,
+                    )
+                })?;
                 cleanup_empty_parent(file.target_path.parent());
                 return Ok(format!("Removed {:?}", file.target_path));
             }
@@ -1653,33 +1711,49 @@ fn revert_saved_games_file(
             Ok(format!("Already removed {:?}", file.target_path))
         }
         super::lua_files::LuaFileType::Replace => {
-            let expected = expected_patched_bytes(file, None, override_dir)
-                .map_err(|error| error.to_string())?;
+            let expected = expected_patched_bytes(file, None, override_dir)?;
             let Some(bytes) = current_bytes.as_deref() else {
                 return Ok(format!("Already removed {:?}", file.target_path));
             };
             if bytes != expected.as_slice() {
-                return Err(format!(
-                    "Saved Games managed file no longer matches expected content for {:?}",
-                    file.target_path
+                return Err(PatcherOperationError::saved_games_marker(
+                    &file.target_path,
+                    SavedGamesMarkerFault::ContentDiffersFromExpected,
                 ));
             }
 
             if entry.existed_before {
-                let backup_bytes = read_backup_bytes(backups_dir, entry)
-                    .map_err(|error| format!("failed to read backup bytes: {error}"))?
-                    .ok_or_else(|| "existing file was missing its captured backup".to_string())?;
+                let backup_bytes = read_backup_bytes(backups_dir, entry)?.ok_or_else(|| {
+                    PatcherOperationError::MissingBackupForExisting {
+                        path: file.target_path.clone(),
+                    }
+                })?;
                 if let Some(parent) = file.target_path.parent() {
-                    fs::create_dir_all(parent)
-                        .map_err(|error| format!("failed to create target directory: {error}"))?;
+                    fs::create_dir_all(parent).map_err(|source| {
+                        PatcherOperationError::io(
+                            "failed to create target directory",
+                            parent,
+                            source,
+                        )
+                    })?;
                 }
-                write_file_atomic(&file.target_path, &backup_bytes)
-                    .map_err(|error| format!("failed to restore backup atomically: {error}"))?;
+                write_file_atomic(&file.target_path, &backup_bytes).map_err(|source| {
+                    PatcherOperationError::io(
+                        "failed to restore backup atomically",
+                        &file.target_path,
+                        source,
+                    )
+                })?;
                 return Ok(format!("Removed {:?}", file.target_path));
             }
 
-            fs::remove_file(&file.target_path)
-                .map_err(|error| format!("failed to remove created target: {error}"))?;
+            fs::remove_file(&file.target_path).map_err(|source| {
+                PatcherOperationError::io(
+                    "failed to remove created target",
+                    &file.target_path,
+                    source,
+                )
+            })?;
             cleanup_empty_parent(file.target_path.parent());
             Ok(format!("Removed {:?}", file.target_path))
         }
@@ -1707,38 +1781,53 @@ fn read_target_bytes(path: &Path) -> std::io::Result<Option<Vec<u8>>> {
     }
 }
 
-fn verify_state_matches_plan(state: &InstallState, plan: &PatchPlan) -> Result<(), String> {
+fn verify_state_matches_plan(
+    state: &InstallState,
+    plan: &PatchPlan,
+) -> Result<(), PatcherOperationError> {
     if state.install_id != plan.install_id {
-        return Err("install state did not match the current patch plan".to_string());
+        return Err(PatcherOperationError::state_mismatch(
+            StateMismatchField::InstallId,
+            None,
+        ));
     }
     if state.dcs_root != plan.dcs_root {
-        return Err("install state was recorded for a different DCS root".to_string());
+        return Err(PatcherOperationError::state_mismatch(
+            StateMismatchField::DcsRoot,
+            None,
+        ));
     }
     if state.saved_games != plan.saved_games {
-        return Err("install state was recorded for a different Saved Games path".to_string());
+        return Err(PatcherOperationError::state_mismatch(
+            StateMismatchField::SavedGames,
+            None,
+        ));
     }
     if state.branch != plan.branch {
-        return Err("install state was recorded for a different DCS branch".to_string());
+        return Err(PatcherOperationError::state_mismatch(
+            StateMismatchField::Branch,
+            None,
+        ));
     }
     for entry in &state.entries {
         let planned = find_planned_file(plan, &entry.file_id).ok_or_else(|| {
-            format!(
-                "install state contained an unexpected managed entry '{}'",
-                entry.file_id
+            PatcherOperationError::state_mismatch(
+                StateMismatchField::UnexpectedEntry,
+                Some(entry.file_id.clone()),
             )
         })?;
 
         if entry.target_path != planned.target_path {
-            return Err(format!(
-                "install state entry '{}' targeted a different path than the current patch plan",
-                entry.file_id
+            return Err(PatcherOperationError::state_mismatch(
+                StateMismatchField::EntryTargetPath,
+                Some(entry.file_id.clone()),
             ));
         }
 
         if entry.operation != managed_operation(planned) {
-            return Err(format!(
-                "install state entry '{}' recorded a different operation than the current patch plan",
-                entry.file_id
+            return Err(PatcherOperationError::state_mismatch(
+                StateMismatchField::EntryOperation,
+                Some(entry.file_id.clone()),
             ));
         }
     }
@@ -1889,14 +1978,17 @@ pub fn is_dcs_running() -> bool {
 #[cfg(test)]
 mod tests {
     use super::PatchOperation;
+    use crate::error::{PatcherOperationError, StateMismatchField};
     use crate::patcher::{
         load_install_state, write_install_state_atomic, ApplyMode, ApplyPreflight, DcsInstallation,
-        DcsVersion, PatchPlan, PatcherConfig, RevertPreflight, TransactionState,
+        DcsVersion, InstallState, ManagedFileOperation, ManagedFileState, PatchPlan, PatcherConfig,
+        RevertPreflight, TransactionState,
     };
     use serial_test::serial;
     use std::env;
     use std::fs;
     use std::path::Path;
+    use std::path::PathBuf;
     use tempfile::TempDir;
 
     struct EnvGuard {
@@ -2632,7 +2724,13 @@ mod tests {
             plan.override_dir.as_deref(),
         )
         .unwrap_err();
-        assert!(error.contains("failed to read current target"));
+        assert!(matches!(
+            error,
+            crate::error::PatcherOperationError::Io {
+                action: "failed to read current target",
+                ..
+            }
+        ));
         assert!(plan.state_file.as_ref().unwrap().exists());
     }
 
@@ -2758,7 +2856,7 @@ mod tests {
         assert!(!results[0].success);
         assert!(results[0]
             .message
-            .contains("targeted a different path than the current patch plan"));
+            .contains("diverged from current patch plan at entry target path"));
     }
 
     #[test]
@@ -2878,5 +2976,67 @@ mod tests {
 
         let report = op.status_report();
         assert_eq!(report.status, crate::patcher::PatchStatus::Patched);
+    }
+
+    fn dummy_managed_entry(file_id: &str) -> ManagedFileState {
+        ManagedFileState {
+            file_id: file_id.to_string(),
+            target_path: PathBuf::from(format!("/tmp/dummy_{file_id}.lua")),
+            operation: ManagedFileOperation::Append,
+            existed_before: false,
+            backup_rel_path: None,
+            sha256_before: None,
+            sha256_after: None,
+            backup_written: false,
+            patch_applied: false,
+            marker_format: None,
+        }
+    }
+
+    #[test]
+    fn build_state_entry_index_rejects_duplicate_file_id() {
+        let mut state =
+            InstallState::new(PathBuf::from("/dcs"), PathBuf::from("/saved"), "openbeta");
+        state.entries.push(dummy_managed_entry("Dup"));
+        state.entries.push(dummy_managed_entry("Dup"));
+
+        let err = super::build_state_entry_index(&state).unwrap_err();
+        assert!(
+            matches!(err, PatcherOperationError::DuplicateStateEntry { ref file_id } if file_id == "Dup"),
+            "expected DuplicateStateEntry {{file_id: \"Dup\"}}, got {err:?}",
+        );
+    }
+
+    #[test]
+    #[serial]
+    fn verify_state_matches_plan_reports_install_id_mismatch() {
+        let data_dir = TempDir::new().unwrap();
+        let _data_dir = EnvGuard::set("KIKI_DATA_DIR", data_dir.path().to_string_lossy().as_ref());
+        let dcs_root = TempDir::new().unwrap();
+        let saved_games = TempDir::new().unwrap();
+        let vaicom = TempDir::new().unwrap();
+
+        let config = sample_config(dcs_root.path(), saved_games.path(), vaicom.path());
+        let plan = PatchPlan::from_config(&config, super::resolve_patcher_paths());
+
+        // Build a state whose install_id doesn't match the plan's install_id.
+        let mut state = InstallState::new(
+            dcs_root.path().to_path_buf(),
+            saved_games.path().to_path_buf(),
+            "openbeta",
+        );
+        state.install_id = "mismatched-install-id".to_string();
+
+        let err = super::verify_state_matches_plan(&state, &plan).unwrap_err();
+        assert!(
+            matches!(
+                err,
+                PatcherOperationError::StateMismatch {
+                    field: StateMismatchField::InstallId,
+                    ..
+                }
+            ),
+            "expected StateMismatch(InstallId), got {err:?}",
+        );
     }
 }
