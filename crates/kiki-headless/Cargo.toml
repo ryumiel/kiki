@@ -12,3 +12,4 @@ kiki-core = { path = "../kiki-core" }
 kiki-runtime = { path = "../kiki-runtime" }
 tokio = { workspace = true, features = ["full"] }
 log = { workspace = true }
+anyhow = { workspace = true }
