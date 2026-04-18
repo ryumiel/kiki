@@ -506,4 +506,82 @@ mod tests {
             assert_eq!(json, *wire_string, "wire format mismatch for {variant:?}");
         }
     }
+
+    #[test]
+    fn process_error_codes_serialize_to_expected_wire_strings() {
+        let expected: Vec<(DesktopErrorCode, &str)> = vec![
+            (DesktopErrorCode::AppPaths, "app_paths"),
+            (DesktopErrorCode::ProcessJobObject, "process_job_object"),
+            (
+                DesktopErrorCode::ProcessLockPoisoned,
+                "process_lock_poisoned",
+            ),
+            (DesktopErrorCode::RioAlreadyRunning, "rio_already_running"),
+            (DesktopErrorCode::ProcessSpawn, "process_spawn"),
+            (DesktopErrorCode::ProcessKill, "process_kill"),
+            (DesktopErrorCode::ProcessWait, "process_wait"),
+            (DesktopErrorCode::ProcessThreadSpawn, "process_thread_spawn"),
+        ];
+
+        for (variant, wire_string) in &expected {
+            let json = serde_json::to_value(variant).expect("serialize");
+            assert_eq!(json, *wire_string, "wire format mismatch for {variant:?}");
+        }
+    }
+
+    #[test]
+    fn audio_error_codes_serialize_to_expected_wire_strings() {
+        let expected: Vec<(DesktopErrorCode, &str)> = vec![
+            (
+                DesktopErrorCode::AudioInputDeviceNotFound,
+                "audio_input_device_not_found",
+            ),
+            (
+                DesktopErrorCode::AudioOutputDeviceNotFound,
+                "audio_output_device_not_found",
+            ),
+            (
+                DesktopErrorCode::AudioNoDefaultInputDevice,
+                "audio_no_default_input_device",
+            ),
+            (
+                DesktopErrorCode::AudioNoDefaultOutputDevice,
+                "audio_no_default_output_device",
+            ),
+            (
+                DesktopErrorCode::AudioUnsupportedOutputSampleFormat,
+                "audio_unsupported_output_sample_format",
+            ),
+            (DesktopErrorCode::AudioHardware, "audio_hardware"),
+            (DesktopErrorCode::AudioConfig, "audio_config"),
+            (DesktopErrorCode::AudioDecode, "audio_decode"),
+            (DesktopErrorCode::AudioSfxIo, "audio_sfx_io"),
+            (DesktopErrorCode::AudioSfxLoad, "audio_sfx_load"),
+        ];
+
+        for (variant, wire_string) in &expected {
+            let json = serde_json::to_value(variant).expect("serialize");
+            assert_eq!(json, *wire_string, "wire format mismatch for {variant:?}");
+        }
+    }
+
+    #[test]
+    fn settings_error_codes_serialize_to_expected_wire_strings() {
+        let expected: Vec<(DesktopErrorCode, &str)> = vec![
+            (DesktopErrorCode::SettingsIo, "settings_io"),
+            (DesktopErrorCode::SettingsParse, "settings_parse"),
+            (
+                DesktopErrorCode::SettingsDeserialize,
+                "settings_deserialize",
+            ),
+            (DesktopErrorCode::SettingsSerialize, "settings_serialize"),
+            (DesktopErrorCode::UnknownSettingsKey, "unknown_settings_key"),
+            (DesktopErrorCode::SettingsValueParse, "settings_value_parse"),
+        ];
+
+        for (variant, wire_string) in &expected {
+            let json = serde_json::to_value(variant).expect("serialize");
+            assert_eq!(json, *wire_string, "wire format mismatch for {variant:?}");
+        }
+    }
 }
