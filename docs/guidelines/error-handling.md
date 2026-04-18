@@ -331,7 +331,8 @@ Error messages are user-facing (they appear in logs, CLIs, UI toasts). Style the
 
 - Lowercase first letter: `"failed to read {path}"`, not `"Failed to read..."`.
 - No trailing period.
-- No `{source}` interpolation in the format string if the variant also uses `#[source]` — duplicating the chain once in `Display` and once in `source()` produces double-logged messages when a formatter walks the chain.
+- No `{source}` interpolation in the format string if the variant also uses `#[source]` — duplicating the chain once in `Display` and once in `source()` produces double-logged messages when a formatter walks the chain. Dropping the interpolation does not lose information: chain-walking formatters (`tracing`, `eyre`, `anyhow`) render each `source()` link automatically.
+- **Generic-wrapper exemption:** the lowercase-first, verb-led style applies to variants that describe a specific failed operation (e.g., `"failed to read {path}"`). Variants that wrap an entire subsystem's error type without implying a specific operation (e.g., `"WebSocket error"`, `"serialization error"`) use a noun-phrase instead and may retain proper-noun capitalization. A misleading verb-phrase is worse than an honest noun-phrase.
 - Include the **distinguishing context** — the file path, the key name, the device name — not just the error category. For Category B projects (see §7 "Threat model"), the redaction rule applies to the public UI-boundary `message`; see that section for details.
 
 ### Why
