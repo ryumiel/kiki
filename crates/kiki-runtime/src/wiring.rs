@@ -371,10 +371,10 @@ impl RuntimeWiring {
         let aircraft_ptt_root = kiki_core::paths::AppPaths::resolve()
             .map(|p| p.root.clone())
             .map_err(|source| {
-                WiringError::from(crate::RuntimeError::from(ProcessError::AppPaths {
+                crate::RuntimeError::from(ProcessError::AppPaths {
                     context: Some("aircraft PTT store"),
                     source,
-                }))
+                })
             })?;
         let aircraft_ptt_store = Arc::new(AircraftPttStore::new(aircraft_ptt_root));
 
