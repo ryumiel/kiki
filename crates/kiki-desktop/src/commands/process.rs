@@ -1,4 +1,4 @@
-use crate::error::DesktopCommandError;
+use crate::error::{DesktopCommandError, DesktopErrorCode};
 use crate::supervisor::ProcessStatus;
 use crate::AppState;
 use tauri::{AppHandle, Manager, State};
@@ -21,7 +21,7 @@ pub fn hide_window(app: AppHandle) {
 #[tauri::command]
 pub fn start_core(_state: State<AppState>) -> Result<(), DesktopCommandError> {
     Err(DesktopCommandError::state(
-        "core_embedded",
+        DesktopErrorCode::CoreEmbedded,
         "Core is embedded and starts automatically",
     ))
 }
@@ -30,7 +30,7 @@ pub fn start_core(_state: State<AppState>) -> Result<(), DesktopCommandError> {
 pub fn stop_core(state: State<AppState>) -> Result<(), DesktopCommandError> {
     state.shutdown_tx.send(()).map(|_| ()).map_err(|error| {
         DesktopCommandError::state(
-            "core_shutdown_signal",
+            DesktopErrorCode::CoreShutdownSignal,
             format!("Failed to signal core shutdown: {}", error),
         )
     })

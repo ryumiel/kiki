@@ -1,4 +1,4 @@
-use crate::error::DesktopCommandError;
+use crate::error::{DesktopCommandError, DesktopErrorCode};
 use crate::ptt::{CapturedBinding, PttBinding, PttState, PttTxSlot};
 use crate::AppState;
 use kiki_runtime::ptt::ptt_bindings_to_config;
@@ -55,7 +55,7 @@ pub fn get_aircraft_tx_slots(
 ) -> Result<Vec<AircraftTxSlotDef>, DesktopCommandError> {
     let def = AircraftDefinition::load_by_id(&aircraft_id).ok_or_else(|| {
         DesktopCommandError::validation(
-            "unknown_aircraft",
+            DesktopErrorCode::UnknownAircraft,
             format!("Unknown aircraft: {aircraft_id}"),
         )
     })?;
@@ -277,7 +277,7 @@ pub fn simulate_ptt(
             .simulate_press(channel)
             .map_err(|active| {
                 DesktopCommandError::state(
-                    "ptt_channel_already_active",
+                    DesktopErrorCode::PttChannelAlreadyActive,
                     format!("Channel {:?} already active", active),
                 )
             })?;
@@ -309,7 +309,7 @@ pub async fn run_ptt_smoke(
         .simulate_press(channel)
         .map_err(|active| {
             DesktopCommandError::state(
-                "ptt_channel_already_active",
+                DesktopErrorCode::PttChannelAlreadyActive,
                 format!("Channel {:?} already active", active),
             )
         })?;

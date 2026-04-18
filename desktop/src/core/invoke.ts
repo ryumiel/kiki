@@ -1,4 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
+import type { DesktopErrorCode } from "../contracts/DesktopErrorCode";
+import type { DesktopErrorKind } from "../contracts/DesktopErrorKind";
 
 export interface CommandErrorPayload {
   kind?: string;
@@ -7,13 +9,17 @@ export interface CommandErrorPayload {
 }
 
 export class CommandError extends Error {
-  kind?: string;
-  code?: string;
+  kind?: DesktopErrorKind;
+  code?: DesktopErrorCode;
   raw: unknown;
 
   constructor(
     message: string,
-    options?: { kind?: string; code?: string; raw?: unknown },
+    options?: {
+      kind?: DesktopErrorKind;
+      code?: DesktopErrorCode;
+      raw?: unknown;
+    },
   ) {
     super(message);
     this.name = "CommandError";
@@ -59,8 +65,14 @@ export function normalizeCommandError(error: unknown): CommandError {
         : safeSerializeError(error);
 
     return new CommandError(message, {
-      kind: typeof error.kind === "string" ? error.kind : undefined,
-      code: typeof error.code === "string" ? error.code : undefined,
+      kind:
+        typeof error.kind === "string"
+          ? (error.kind as DesktopErrorKind)
+          : undefined,
+      code:
+        typeof error.code === "string"
+          ? (error.code as DesktopErrorCode)
+          : undefined,
       raw: error,
     });
   }

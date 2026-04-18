@@ -2,7 +2,7 @@ use crate::audio::{
     codec::decode_ogg_opus_pcm16_mono_48khz, resample_to_device_rate, AudioLane, AudioMixer,
     SfxBank,
 };
-use crate::error::DesktopCommandError;
+use crate::error::{DesktopCommandError, DesktopErrorCode};
 use crate::AppState;
 use kiki_runtime::audio::resolve_sfx_dir;
 use std::fs::File;
@@ -23,7 +23,7 @@ fn resolve_voice_path(voice_id: &str) -> Result<PathBuf, DesktopCommandError> {
         || voice_id.get(1..2) == Some(":")
     {
         return Err(DesktopCommandError::validation(
-            "invalid_voice_id",
+            DesktopErrorCode::InvalidVoiceId,
             format!("Invalid voice ID: '{voice_id}'"),
         ));
     }
@@ -61,7 +61,7 @@ fn resolve_voice_path(voice_id: &str) -> Result<PathBuf, DesktopCommandError> {
     }
 
     Err(DesktopCommandError::io(
-        "voice_sample_not_found",
+        DesktopErrorCode::VoiceSampleNotFound,
         format!("Voice sample '{voice_id}' not found"),
     ))
 }
@@ -70,7 +70,7 @@ fn load_voice_sample_bytes(voice_id: &str) -> Result<Vec<u8>, DesktopCommandErro
     let voice_path = resolve_voice_path(voice_id)?;
     let file = File::open(&voice_path).map_err(|_error| {
         DesktopCommandError::io(
-            "voice_sample_open",
+            DesktopErrorCode::VoiceSampleOpen,
             format!("Failed to open voice sample '{voice_id}'"),
         )
     })?;
@@ -87,7 +87,7 @@ pub fn play_voice_sample(
     let normalized_voice_id = voice_id.trim();
     if normalized_voice_id.is_empty() {
         return Err(DesktopCommandError::validation(
-            "empty_voice_id",
+            DesktopErrorCode::EmptyVoiceId,
             "Voice ID cannot be empty",
         ));
     }
@@ -108,7 +108,7 @@ pub fn start_audio_capture(
 ) -> Result<(), DesktopCommandError> {
     state.audio_capture.start(device_name).map_err(|e| {
         DesktopCommandError::runtime(
-            "start_audio_capture",
+            DesktopErrorCode::StartAudioCapture,
             format!("Failed to start audio capture: {}", e),
         )
     })
@@ -144,14 +144,14 @@ pub fn set_output_device(
     // Step 1: Create new mixer (new CPAL stream starts, new consumers drain)
     let (new_mixer, new_rio_state) = AudioMixer::new(selected_device.as_deref()).map_err(|e| {
         DesktopCommandError::runtime(
-            "set_output_device",
+            DesktopErrorCode::SetOutputDevice,
             format!("Failed to set output device: {}", e),
         )
     })?;
     let new_sfx_bank =
         SfxBank::load(&resolve_sfx_dir(), new_mixer.device_sample_rate()).map_err(|e| {
             DesktopCommandError::runtime(
-                "reload_sound_effects",
+                DesktopErrorCode::ReloadSoundEffects,
                 format!("Failed to reload sound effects: {}", e),
             )
         })?;
@@ -183,7 +183,7 @@ pub fn set_lane_volume(
         "system" => AudioLane::System,
         _ => {
             return Err(DesktopCommandError::validation(
-                "invalid_audio_lane",
+                DesktopErrorCode::InvalidAudioLane,
                 format!("Invalid lane: {}", lane),
             ));
         }
@@ -213,7 +213,7 @@ mod tests {
     #[test]
     fn test_resolve_voice_path_returns_error_for_nonexistent_id() {
         let error = resolve_voice_path("DefinitelyNonExistentVoiceId").unwrap_err();
-        assert_eq!(error.code, "voice_sample_not_found");
+        assert_eq!(error.code, DesktopErrorCode::VoiceSampleNotFound);
         assert!(error.message.contains("not found"));
     }
 }

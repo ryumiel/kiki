@@ -1,4 +1,4 @@
-use crate::error::DesktopCommandError;
+use crate::error::{DesktopCommandError, DesktopErrorCode};
 use crate::AppState;
 use std::io::{BufRead, BufReader};
 use tauri::State;
@@ -62,7 +62,7 @@ pub fn get_session_events(
     let mut jsonl_files: Vec<std::path::PathBuf> = std::fs::read_dir(&session_logs_dir)
         .map_err(|e| {
             DesktopCommandError::io(
-                "read_session_logs_dir",
+                DesktopErrorCode::ReadSessionLogsDir,
                 format!("Failed to read session-logs dir: {e}"),
             )
         })?

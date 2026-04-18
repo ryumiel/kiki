@@ -1,4 +1,4 @@
-use crate::error::DesktopCommandError;
+use crate::error::{DesktopCommandError, DesktopErrorCode};
 use crate::PreviewProcess;
 use tauri::{AppHandle, State};
 
@@ -40,7 +40,7 @@ pub fn launch_preview(
                 .spawn()
                 .map_err(|e| {
                     DesktopCommandError::io(
-                        "spawn_preview_dev",
+                        DesktopErrorCode::SpawnPreviewDev,
                         format!("Failed to spawn cargo run preview: {}", e),
                     )
                 })?
@@ -54,25 +54,25 @@ pub fn launch_preview(
                     if preview_exe.exists() {
                         Command::new(preview_exe).spawn().map_err(|e| {
                             DesktopCommandError::io(
-                                "spawn_preview_exe",
+                                DesktopErrorCode::SpawnPreviewExe,
                                 format!("Failed to spawn preview.exe: {}", e),
                             )
                         })?
                     } else {
                         return Err(DesktopCommandError::platform(
-                            "preview_binary_not_found",
+                            DesktopErrorCode::PreviewBinaryNotFound,
                             "Preview binary not found (preview.exe)",
                         ));
                     }
                 } else {
                     return Err(DesktopCommandError::platform(
-                        "preview_parent_directory_unavailable",
+                        DesktopErrorCode::PreviewParentDirectoryUnavailable,
                         "Could not resolve parent directory of executable",
                     ));
                 }
             } else {
                 return Err(DesktopCommandError::platform(
-                    "preview_current_executable_unavailable",
+                    DesktopErrorCode::PreviewCurrentExecutableUnavailable,
                     "Could not resolve current executable path",
                 ));
             }
@@ -91,7 +91,10 @@ pub fn stop_preview(state: State<'_, PreviewProcess>) -> Result<(), DesktopComma
     let mut guard = state.0.lock();
     if let Some(mut child) = guard.take() {
         child.kill().map_err(|e| {
-            DesktopCommandError::io("kill_preview", format!("Failed to kill preview: {}", e))
+            DesktopCommandError::io(
+                DesktopErrorCode::KillPreview,
+                format!("Failed to kill preview: {}", e),
+            )
         })?;
         let _ = child.wait(); // reap zombie
     }
@@ -109,7 +112,7 @@ pub fn update_vr_preview(
         .send(kiki_vr::handle::VrCommand::UpdateSettings(settings))
         .map_err(|e| {
             DesktopCommandError::state(
-                "send_vr_settings",
+                DesktopErrorCode::SendVrSettings,
                 format!("Failed to send VR settings: {}", e),
             )
         })
@@ -120,7 +123,7 @@ pub fn update_vr_preview(
 pub fn update_vr_preview(settings: kiki_vr::VrSettings) -> Result<(), DesktopCommandError> {
     let _ = settings;
     Err(DesktopCommandError::platform(
-        "vr_overlay_not_supported",
+        DesktopErrorCode::VrOverlayNotSupported,
         "VR overlay is only supported on Windows",
     ))
 }

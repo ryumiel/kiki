@@ -1,4 +1,4 @@
-use crate::error::DesktopCommandError;
+use crate::error::{DesktopCommandError, DesktopErrorCode};
 use crate::AppState;
 use kiki_runtime::build_unified_state;
 use serde_json::{json, Value};
@@ -39,7 +39,7 @@ pub async fn get_app_mode() -> Result<String, DesktopCommandError> {
 
     let app_paths = AppPaths::resolve().map_err(|e| {
         DesktopCommandError::io(
-            "resolve_app_paths",
+            DesktopErrorCode::ResolveAppPaths,
             format!("Failed to resolve app paths: {}", e),
         )
     })?;
