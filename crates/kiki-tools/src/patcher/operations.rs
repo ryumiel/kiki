@@ -1049,7 +1049,7 @@ impl PatchOperation {
                     results.push(PatchResult {
                         file_name: planned.file_id.to_string(),
                         success: false,
-                        message: error,
+                        message: error.to_string(),
                     });
                     return results;
                 }
@@ -1423,14 +1423,14 @@ fn revert_planned_file(
     backups_dir: &Path,
     safety: RevertSafety,
     override_dir: Option<&Path>,
-) -> Result<String, String> {
+) -> Result<String, PatcherOperationError> {
     if file.scope == PatchScope::SavedGames {
-        return revert_saved_games_file(file, entry, backups_dir, override_dir)
-            .map_err(|e| e.to_string());
+        return revert_saved_games_file(file, entry, backups_dir, override_dir);
     }
 
-    let current_bytes = read_target_bytes(&file.target_path)
-        .map_err(|error| format!("failed to read current target: {error}"))?;
+    let current_bytes = read_target_bytes(&file.target_path).map_err(|source| {
+        PatcherOperationError::io("failed to read current target", &file.target_path, source)
+    })?;
     let current_hash = current_bytes.as_deref().map(sha256_hex);
     let before_hash = entry.sha256_before.clone();
     let after_hash = entry.sha256_after.clone();
@@ -1448,39 +1448,44 @@ fn revert_planned_file(
     }
 
     if !looks_patched && safety != RevertSafety::ForceRootWithBackup {
-        return Err(format!(
-            "current target no longer matches recorded patched state for {:?}",
-            file.target_path
-        ));
+        return Err(PatcherOperationError::TargetDrifted {
+            path: file.target_path.clone(),
+        });
     }
 
     if !looks_patched && safety == RevertSafety::ForceRootWithBackup && !entry.existed_before {
-        return Err(format!(
-            "force revert requires a recorded backup for {:?}",
-            file.target_path
-        ));
+        return Err(PatcherOperationError::ForceRevertRequiresBackup {
+            path: file.target_path.clone(),
+        });
     }
 
     if entry.existed_before {
-        let backup_bytes = read_backup_bytes(backups_dir, entry)
-            .map_err(|error| format!("failed to read backup bytes: {error}"))?
-            .ok_or_else(|| "existing file was missing its captured backup".to_string())?;
+        let backup_bytes = read_backup_bytes(backups_dir, entry)?.ok_or_else(|| {
+            PatcherOperationError::MissingBackupForExisting {
+                path: file.target_path.clone(),
+            }
+        })?;
         if entry
             .sha256_before
             .as_deref()
             .is_some_and(|expected| sha256_hex(&backup_bytes) != expected)
         {
-            return Err(format!(
-                "captured backup no longer matches the recorded rollback hash for {:?}",
-                file.target_path
-            ));
+            return Err(PatcherOperationError::BackupHashMismatch {
+                path: file.target_path.clone(),
+            });
         }
         if let Some(parent) = file.target_path.parent() {
-            fs::create_dir_all(parent)
-                .map_err(|error| format!("failed to create target directory: {error}"))?;
+            fs::create_dir_all(parent).map_err(|source| {
+                PatcherOperationError::io("failed to create target directory", parent, source)
+            })?;
         }
-        write_file_atomic(&file.target_path, &backup_bytes)
-            .map_err(|error| format!("failed to restore backup atomically: {error}"))?;
+        write_file_atomic(&file.target_path, &backup_bytes).map_err(|source| {
+            PatcherOperationError::io(
+                "failed to restore backup atomically",
+                &file.target_path,
+                source,
+            )
+        })?;
         return Ok(if force_restoring_drift {
             format!(
                 "Force-reverted {:?} using the recorded backup",
@@ -1492,8 +1497,9 @@ fn revert_planned_file(
     }
 
     if file.target_path.exists() {
-        fs::remove_file(&file.target_path)
-            .map_err(|error| format!("failed to remove created target: {error}"))?;
+        fs::remove_file(&file.target_path).map_err(|source| {
+            PatcherOperationError::io("failed to remove created target", &file.target_path, source)
+        })?;
         cleanup_empty_parent(file.target_path.parent());
     }
     Ok(if force_restoring_drift {
@@ -2715,7 +2721,13 @@ mod tests {
             plan.override_dir.as_deref(),
         )
         .unwrap_err();
-        assert!(error.contains("failed to read current target"));
+        assert!(matches!(
+            error,
+            crate::error::PatcherOperationError::Io {
+                action: "failed to read current target",
+                ..
+            }
+        ));
         assert!(plan.state_file.as_ref().unwrap().exists());
     }
 
