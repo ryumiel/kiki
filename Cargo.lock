@@ -3320,6 +3320,7 @@ dependencies = [
 name = "kiki-headless"
 version = "0.1.0"
 dependencies = [
+ "anyhow",
  "kiki-core",
  "kiki-runtime",
  "log",
@@ -3383,6 +3384,7 @@ dependencies = [
 name = "kiki-tools"
 version = "0.1.0"
 dependencies = [
+ "anyhow",
  "clap",
  "ctrlc",
  "fs2",

@@ -36,10 +36,7 @@ fn read_terrain_lua(
         match fs::read_to_string(&lua_path) {
             Ok(content) => return Ok(content),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-            Err(e) => {
-                return Err(e)
-                    .with_context(|| format!("cannot read {}", lua_path.display()))
-            }
+            Err(e) => return Err(e).with_context(|| format!("cannot read {}", lua_path.display())),
         }
     }
     Ok(embedded.to_string())
@@ -55,8 +52,12 @@ fn run(args: Args) -> Result<()> {
         let presets = parse_terrain_radio_lua(&content);
         let json = serde_json::to_string_pretty(&presets)?;
         let out_path = args.output_dir.join(json_file);
-        fs::create_dir_all(&args.output_dir)
-            .with_context(|| format!("cannot create output directory {}", args.output_dir.display()))?;
+        fs::create_dir_all(&args.output_dir).with_context(|| {
+            format!(
+                "cannot create output directory {}",
+                args.output_dir.display()
+            )
+        })?;
         fs::write(&out_path, &json)
             .with_context(|| format!("cannot write {}", out_path.display()))?;
         println!("Wrote {} presets to {}", presets.len(), out_path.display());
