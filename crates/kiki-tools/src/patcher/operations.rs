@@ -721,7 +721,7 @@ impl PatchOperation {
                     results.push(PatchResult {
                         file_name: file.file_id.to_string(),
                         success: false,
-                        message: error,
+                        message: error.to_string(),
                     });
                     return results;
                 }
@@ -799,7 +799,7 @@ impl PatchOperation {
                     results.push(PatchResult {
                         file_name: file.file_id.to_string(),
                         success: false,
-                        message: error,
+                        message: error.to_string(),
                     });
                     return results;
                 }
@@ -932,7 +932,7 @@ impl PatchOperation {
                     results.push(PatchResult {
                         file_name: planned.file_id.to_string(),
                         success: false,
-                        message: error,
+                        message: error.to_string(),
                     });
                     return results;
                 }
@@ -1391,23 +1391,28 @@ fn apply_planned_file(
     entry: &ManagedFileState,
     backups_dir: &Path,
     override_dir: Option<&Path>,
-) -> Result<String, String> {
+) -> Result<String, PatcherOperationError> {
     if file.scope == PatchScope::SavedGames {
         let _ = (entry, backups_dir);
-        return apply_saved_games_file(file, override_dir).map_err(|e| e.to_string());
+        return apply_saved_games_file(file, override_dir);
     }
 
-    let backup_bytes = read_backup_bytes(backups_dir, entry).map_err(|error| error.to_string())?;
-    let patched_bytes = expected_patched_bytes(file, backup_bytes.as_deref(), override_dir)
-        .map_err(|error| error.to_string())?;
+    let backup_bytes = read_backup_bytes(backups_dir, entry)?;
+    let patched_bytes = expected_patched_bytes(file, backup_bytes.as_deref(), override_dir)?;
 
     if let Some(parent) = file.target_path.parent() {
-        fs::create_dir_all(parent)
-            .map_err(|error| format!("failed to create target directory: {error}"))?;
+        fs::create_dir_all(parent).map_err(|source| {
+            PatcherOperationError::io("failed to create target directory", parent, source)
+        })?;
     }
 
-    write_file_atomic(&file.target_path, &patched_bytes)
-        .map_err(|error| format!("failed to write patched target atomically: {error}"))?;
+    write_file_atomic(&file.target_path, &patched_bytes).map_err(|source| {
+        PatcherOperationError::io(
+            "failed to write patched target atomically",
+            &file.target_path,
+            source,
+        )
+    })?;
 
     Ok(format!("Patched {:?}", file.target_path))
 }
