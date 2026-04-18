@@ -206,8 +206,55 @@ impl From<DesktopBootstrapError> for io::Error {
     }
 }
 
+pub fn process_error_code(error: &kiki_runtime::ProcessError) -> DesktopErrorCode {
+    use kiki_runtime::ProcessError;
+    match error {
+        ProcessError::AppPaths { .. } => DesktopErrorCode::AppPaths,
+        ProcessError::ProcessJobObject(_) => DesktopErrorCode::ProcessJobObject,
+        ProcessError::ProcessLockPoisoned(_) => DesktopErrorCode::ProcessLockPoisoned,
+        ProcessError::RioAlreadyRunning => DesktopErrorCode::RioAlreadyRunning,
+        ProcessError::ProcessSpawn { .. } => DesktopErrorCode::ProcessSpawn,
+        ProcessError::ProcessKill { .. } => DesktopErrorCode::ProcessKill,
+        ProcessError::ProcessWait { .. } => DesktopErrorCode::ProcessWait,
+        ProcessError::ProcessThreadSpawn { .. } => DesktopErrorCode::ProcessThreadSpawn,
+    }
+}
+
+pub fn audio_error_code(error: &kiki_runtime::AudioError) -> DesktopErrorCode {
+    use kiki_runtime::AudioError;
+    match error {
+        AudioError::InputDeviceNotFound(_) => DesktopErrorCode::AudioInputDeviceNotFound,
+        AudioError::OutputDeviceNotFound(_) => DesktopErrorCode::AudioOutputDeviceNotFound,
+        AudioError::NoDefaultInputDevice => DesktopErrorCode::AudioNoDefaultInputDevice,
+        AudioError::NoDefaultOutputDevice => DesktopErrorCode::AudioNoDefaultOutputDevice,
+        AudioError::UnsupportedOutputSampleFormat(_) => {
+            DesktopErrorCode::AudioUnsupportedOutputSampleFormat
+        }
+        AudioError::Hardware(_) => DesktopErrorCode::AudioHardware,
+        AudioError::Config(_) => DesktopErrorCode::AudioConfig,
+        AudioError::Decode(_) => DesktopErrorCode::AudioDecode,
+        AudioError::SfxIo { .. } => DesktopErrorCode::AudioSfxIo,
+        AudioError::SfxLoad { .. } => DesktopErrorCode::AudioSfxLoad,
+    }
+}
+
+pub fn settings_error_code(error: &kiki_runtime::SettingsError) -> DesktopErrorCode {
+    use kiki_runtime::SettingsError;
+    match error {
+        SettingsError::Io { .. } => DesktopErrorCode::SettingsIo,
+        SettingsError::Parse { .. } => DesktopErrorCode::SettingsParse,
+        SettingsError::Deserialize { .. } => DesktopErrorCode::SettingsDeserialize,
+        SettingsError::Serialize { .. } => DesktopErrorCode::SettingsSerialize,
+        SettingsError::UnknownKey { .. } => DesktopErrorCode::UnknownSettingsKey,
+        SettingsError::ValueParse { .. } => DesktopErrorCode::SettingsValueParse,
+    }
+}
+
 pub fn runtime_error_code(error: &RuntimeError) -> DesktopErrorCode {
     match error {
+        RuntimeError::Process(e) => process_error_code(e),
+        RuntimeError::Audio(e) => audio_error_code(e),
+        RuntimeError::Settings(e) => settings_error_code(e),
         RuntimeError::AppPaths { .. } => DesktopErrorCode::AppPaths,
         RuntimeError::ProcessJobObject(_) => DesktopErrorCode::ProcessJobObject,
         RuntimeError::ProcessLockPoisoned(_) => DesktopErrorCode::ProcessLockPoisoned,
