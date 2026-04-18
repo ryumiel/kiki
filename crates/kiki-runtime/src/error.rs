@@ -136,40 +136,6 @@ pub enum RuntimeError {
     #[error(transparent)]
     Settings(#[from] SettingsError),
 
-    #[error("audio input device not found: {0}")]
-    AudioInputDeviceNotFound(String),
-
-    #[error("audio output device not found: {0}")]
-    AudioOutputDeviceNotFound(String),
-
-    #[error("no default input device found")]
-    AudioNoDefaultInputDevice,
-
-    #[error("no default output device found")]
-    AudioNoDefaultOutputDevice,
-
-    #[error("unsupported output sample format: {0}")]
-    AudioUnsupportedOutputSampleFormat(String),
-
-    #[error("audio hardware error: {0}")]
-    AudioHardware(String),
-
-    #[error("audio configuration error: {0}")]
-    AudioConfig(String),
-
-    #[error("audio decode error: {0}")]
-    AudioDecode(String),
-
-    #[error("failed to read sound effect file {path}")]
-    AudioSfxIo {
-        path: PathBuf,
-        #[source]
-        source: std::io::Error,
-    },
-
-    #[error("failed to load sound effect {path}: {message}")]
-    AudioSfxLoad { path: PathBuf, message: String },
-
     #[error("settings I/O failed at {path}")]
     SettingsIo {
         path: PathBuf,

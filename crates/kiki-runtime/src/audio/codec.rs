@@ -2,11 +2,11 @@ use ogg::PacketReader;
 use opusic_c::{Channels, Decoder as OpusDecoder, SampleRate};
 use std::io::{Read, Seek};
 
-use crate::RuntimeError;
+use crate::AudioError;
 
 const VOICE_SAMPLE_CHANNELS: u16 = 1;
 
-pub fn decode_ogg_opus_pcm16_mono_48khz<R>(reader: R) -> Result<Vec<u8>, RuntimeError>
+pub fn decode_ogg_opus_pcm16_mono_48khz<R>(reader: R) -> Result<Vec<u8>, AudioError>
 where
     R: Read + Seek,
 {
@@ -14,32 +14,32 @@ where
     let opus_head_packet = packet_reader
         .read_packet()
         .map_err(|error| {
-            RuntimeError::AudioDecode(format!("failed to read OGG OpusHead packet: {error}"))
+            AudioError::Decode(format!("failed to read OGG OpusHead packet: {error}"))
         })?
-        .ok_or_else(|| RuntimeError::AudioDecode("missing OpusHead packet".to_string()))?;
+        .ok_or_else(|| AudioError::Decode("missing OpusHead packet".to_string()))?;
 
     let opus_head = &opus_head_packet.data;
     if opus_head.len() < 19 {
-        return Err(RuntimeError::AudioDecode(
+        return Err(AudioError::Decode(
             "invalid OpusHead packet: header too short".to_string(),
         ));
     }
 
     if &opus_head[0..8] != b"OpusHead" {
-        return Err(RuntimeError::AudioDecode(
+        return Err(AudioError::Decode(
             "invalid Opus stream: missing OpusHead magic".to_string(),
         ));
     }
 
     if opus_head[8] != 1 {
-        return Err(RuntimeError::AudioDecode(format!(
+        return Err(AudioError::Decode(format!(
             "unsupported OpusHead version: expected 1, got {}",
             opus_head[8]
         )));
     }
 
     if opus_head[9] != VOICE_SAMPLE_CHANNELS as u8 {
-        return Err(RuntimeError::AudioDecode(format!(
+        return Err(AudioError::Decode(format!(
             "invalid Opus channel count: expected mono (1), got {}",
             opus_head[9]
         )));
@@ -50,25 +50,25 @@ where
     let opus_tags_packet = packet_reader
         .read_packet()
         .map_err(|error| {
-            RuntimeError::AudioDecode(format!("failed to read OGG OpusTags packet: {error}"))
+            AudioError::Decode(format!("failed to read OGG OpusTags packet: {error}"))
         })?
-        .ok_or_else(|| RuntimeError::AudioDecode("missing OpusTags packet".to_string()))?;
+        .ok_or_else(|| AudioError::Decode("missing OpusTags packet".to_string()))?;
     if opus_tags_packet.data.len() < 8 || &opus_tags_packet.data[0..8] != b"OpusTags" {
-        return Err(RuntimeError::AudioDecode(
+        return Err(AudioError::Decode(
             "invalid Opus stream: missing OpusTags packet".to_string(),
         ));
     }
 
-    let mut decoder = OpusDecoder::new(Channels::Mono, SampleRate::Hz48000).map_err(|error| {
-        RuntimeError::AudioDecode(format!("failed to create Opus decoder: {error:?}"))
-    })?;
+    let mut decoder = OpusDecoder::new(Channels::Mono, SampleRate::Hz48000)
+        .map_err(|error| AudioError::Decode(format!("failed to create Opus decoder: {error:?}")))?;
 
     let mut decoded_samples = Vec::<i16>::new();
     let mut remaining_pre_skip = pre_skip;
 
-    while let Some(packet) = packet_reader.read_packet().map_err(|error| {
-        RuntimeError::AudioDecode(format!("failed to read OGG Opus packet: {error}"))
-    })? {
+    while let Some(packet) = packet_reader
+        .read_packet()
+        .map_err(|error| AudioError::Decode(format!("failed to read OGG Opus packet: {error}")))?
+    {
         if packet.data.is_empty() {
             continue;
         }
@@ -77,7 +77,7 @@ where
         let decoded_count = decoder
             .decode_to_slice(&packet.data, &mut packet_samples, false)
             .map_err(|error| {
-                RuntimeError::AudioDecode(format!("failed to decode Opus packet: {error:?}"))
+                AudioError::Decode(format!("failed to decode Opus packet: {error:?}"))
             })?;
 
         for raw_sample in packet_samples.iter().take(decoded_count) {

@@ -14,7 +14,7 @@ use std::sync::Arc;
 use std::thread;
 use std::time::Duration;
 
-use crate::RuntimeError;
+use crate::{AudioError, RuntimeError};
 
 /// SPSC ring buffer capacity per lane (1 second at 48 kHz).
 ///
@@ -262,22 +262,23 @@ impl AudioMixer {
         let host = cpal::default_host();
         let device = if let Some(name) = device_name {
             host.output_devices()
-                .map_err(|error| RuntimeError::AudioHardware(error.to_string()))?
+                .map_err(|error| AudioError::Hardware(error.to_string()))?
                 .find(|x| x.description().map(|d| d.name() == name).unwrap_or(false))
-                .ok_or_else(|| RuntimeError::AudioOutputDeviceNotFound(name.to_string()))?
+                .ok_or_else(|| AudioError::OutputDeviceNotFound(name.to_string()))?
         } else {
             host.default_output_device()
-                .ok_or(RuntimeError::AudioNoDefaultOutputDevice)?
+                .ok_or(AudioError::NoDefaultOutputDevice)?
         };
 
         let supported_config = device
             .default_output_config()
-            .map_err(|error| RuntimeError::AudioHardware(error.to_string()))?;
+            .map_err(|error| AudioError::Hardware(error.to_string()))?;
         if supported_config.sample_format() != cpal::SampleFormat::F32 {
-            return Err(RuntimeError::AudioUnsupportedOutputSampleFormat(format!(
+            return Err(AudioError::UnsupportedOutputSampleFormat(format!(
                 "{:?}",
                 supported_config.sample_format()
-            )));
+            ))
+            .into());
         }
 
         let device_sample_rate = supported_config.sample_rate();
@@ -304,14 +305,12 @@ impl AudioMixer {
                 let _ = drain_thread_tx.send(thread::current());
                 rio_drain_loop(drain_pending, drain_producer, drain_stop, drain_flush);
             })
-            .map_err(|e| {
-                RuntimeError::AudioHardware(format!("failed to spawn rio-audio-drain: {e}"))
-            })?;
+            .map_err(|e| AudioError::Hardware(format!("failed to spawn rio-audio-drain: {e}")))?;
 
         let drain_thread_handle = drain_thread_rx.recv().map_err(|e| {
             rio_drain_stop.store(true, Ordering::Release);
             // drain_handle dropped here → thread detaches, stop flag tells it to exit
-            RuntimeError::AudioHardware(format!("drain thread handle recv failed: {e}"))
+            AudioError::Hardware(format!("drain thread handle recv failed: {e}"))
         })?;
 
         let rio_write_state = RioWriteState {
@@ -402,11 +401,11 @@ impl AudioMixer {
                 },
                 None,
             )
-            .map_err(|error| RuntimeError::AudioHardware(error.to_string()))?;
+            .map_err(|error| AudioError::Hardware(error.to_string()))?;
 
         output_stream
             .play()
-            .map_err(|error| RuntimeError::AudioHardware(error.to_string()))?;
+            .map_err(|error| AudioError::Hardware(error.to_string()))?;
 
         Ok((
             Self {
@@ -604,7 +603,7 @@ impl AudioMixer {
             DEFAULT_PLAYBACK_CHUNK,
             1,
         )
-        .map_err(|error| RuntimeError::AudioConfig(error.to_string()))?;
+        .map_err(|error| AudioError::Config(error.to_string()))?;
 
         Ok((Some(resampler), DEFAULT_PLAYBACK_CHUNK))
     }

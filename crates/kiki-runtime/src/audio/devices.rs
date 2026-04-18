@@ -1,7 +1,7 @@
 use cpal::traits::{DeviceTrait, HostTrait};
 use serde::{Deserialize, Serialize};
 
-use crate::RuntimeError;
+use crate::{AudioError, RuntimeError};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AudioDevice {
@@ -21,7 +21,7 @@ pub fn get_input_devices() -> Result<Vec<AudioDevice>, RuntimeError> {
     let mut devices = Vec::new();
     let input_devices = host
         .input_devices()
-        .map_err(|error| RuntimeError::AudioHardware(error.to_string()))?;
+        .map_err(|error| AudioError::Hardware(error.to_string()))?;
 
     for device in input_devices {
         if let Ok(desc) = device.description() {
@@ -47,7 +47,7 @@ pub fn get_output_devices() -> Result<Vec<AudioDevice>, RuntimeError> {
     let mut devices = Vec::new();
     let output_devices = host
         .output_devices()
-        .map_err(|error| RuntimeError::AudioHardware(error.to_string()))?;
+        .map_err(|error| AudioError::Hardware(error.to_string()))?;
 
     for device in output_devices {
         if let Ok(desc) = device.description() {

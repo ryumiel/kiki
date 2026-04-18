@@ -255,18 +255,6 @@ pub fn runtime_error_code(error: &RuntimeError) -> DesktopErrorCode {
         RuntimeError::Process(e) => process_error_code(e),
         RuntimeError::Audio(e) => audio_error_code(e),
         RuntimeError::Settings(e) => settings_error_code(e),
-        RuntimeError::AudioInputDeviceNotFound(_) => DesktopErrorCode::AudioInputDeviceNotFound,
-        RuntimeError::AudioOutputDeviceNotFound(_) => DesktopErrorCode::AudioOutputDeviceNotFound,
-        RuntimeError::AudioNoDefaultInputDevice => DesktopErrorCode::AudioNoDefaultInputDevice,
-        RuntimeError::AudioNoDefaultOutputDevice => DesktopErrorCode::AudioNoDefaultOutputDevice,
-        RuntimeError::AudioUnsupportedOutputSampleFormat(_) => {
-            DesktopErrorCode::AudioUnsupportedOutputSampleFormat
-        }
-        RuntimeError::AudioHardware(_) => DesktopErrorCode::AudioHardware,
-        RuntimeError::AudioConfig(_) => DesktopErrorCode::AudioConfig,
-        RuntimeError::AudioDecode(_) => DesktopErrorCode::AudioDecode,
-        RuntimeError::AudioSfxIo { .. } => DesktopErrorCode::AudioSfxIo,
-        RuntimeError::AudioSfxLoad { .. } => DesktopErrorCode::AudioSfxLoad,
         RuntimeError::SettingsIo { .. } => DesktopErrorCode::SettingsIo,
         RuntimeError::SettingsParse { .. } => DesktopErrorCode::SettingsParse,
         RuntimeError::SettingsDeserialize { .. } => DesktopErrorCode::SettingsDeserialize,

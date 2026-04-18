@@ -14,7 +14,7 @@ use std::thread;
 use std::time::Duration;
 use tokio::sync::mpsc;
 
-use crate::RuntimeError;
+use crate::{AudioError, RuntimeError};
 
 pub const CHUNK_SAMPLES: usize = 480;
 pub const TARGET_SAMPLE_RATE: u32 = 24000;
@@ -324,9 +324,9 @@ fn channel_rank(channels: u16) -> u8 {
 /// Tier 3: Highest max sample rate, prefer f32
 pub fn pick_best_config(ranges: &[ConfigRangeSpec]) -> Result<ConfigSelection, RuntimeError> {
     if ranges.is_empty() {
-        return Err(RuntimeError::AudioConfig(
-            "no supported input configurations found".to_string(),
-        ));
+        return Err(
+            AudioError::Config("no supported input configurations found".to_string()).into(),
+        );
     }
 
     let contains_target = |spec: &ConfigRangeSpec| {
@@ -383,9 +383,8 @@ pub fn pick_best_config(ranges: &[ConfigRangeSpec]) -> Result<ConfigSelection, R
         )
     });
 
-    let (range_index, spec) = tier3.ok_or_else(|| {
-        RuntimeError::AudioConfig("no supported input configurations found".to_string())
-    })?;
+    let (range_index, spec) = tier3
+        .ok_or_else(|| AudioError::Config("no supported input configurations found".to_string()))?;
 
     Ok(ConfigSelection {
         range_index,
@@ -411,7 +410,7 @@ pub fn select_device_config(
 ) -> Result<(cpal::SupportedStreamConfig, bool), RuntimeError> {
     let ranges: Vec<cpal::SupportedStreamConfigRange> = device
         .supported_input_configs()
-        .map_err(|error| RuntimeError::AudioHardware(error.to_string()))?
+        .map_err(|error| AudioError::Hardware(error.to_string()))?
         .collect();
 
     let specs: Vec<ConfigRangeSpec> = ranges
@@ -426,12 +425,12 @@ pub fn select_device_config(
 
     let selection = pick_best_config(&specs)?;
     let range = ranges.get(selection.range_index).ok_or_else(|| {
-        RuntimeError::AudioConfig("selected configuration index out of bounds".to_string())
+        AudioError::Config("selected configuration index out of bounds".to_string())
     })?;
     let config = (*range)
         .try_with_sample_rate(selection.sample_rate)
         .ok_or_else(|| {
-            RuntimeError::AudioConfig("selected sample rate not supported by device".to_string())
+            AudioError::Config("selected sample rate not supported by device".to_string())
         })?;
 
     Ok((config, selection.needs_resampling))
@@ -515,16 +514,16 @@ impl AudioCapture {
         let host = cpal::default_host();
         let device = if let Some(ref name) = device_name {
             host.input_devices()
-                .map_err(|error| RuntimeError::AudioHardware(error.to_string()))?
+                .map_err(|error| AudioError::Hardware(error.to_string()))?
                 .find(|x| {
                     x.description()
                         .map(|d| d.name() == name.as_str())
                         .unwrap_or(false)
                 })
-                .ok_or_else(|| RuntimeError::AudioInputDeviceNotFound(name.clone()))?
+                .ok_or_else(|| AudioError::InputDeviceNotFound(name.clone()))?
         } else {
             host.default_input_device()
-                .ok_or(RuntimeError::AudioNoDefaultInputDevice)?
+                .ok_or(AudioError::NoDefaultInputDevice)?
         };
 
         let actual_device_name = device.description().ok().map(|d| d.name().to_string());
@@ -534,9 +533,9 @@ impl AudioCapture {
         let device_channels = supported_config.channels();
 
         let resampler = AudioResampler::new(device_rate, device_channels, TARGET_SAMPLE_RATE)
-            .map_err(|error| RuntimeError::AudioConfig(error.to_string()))?;
+            .map_err(|error| AudioError::Config(error.to_string()))?;
         let resampler_16k = AudioResampler::new(device_rate, device_channels, 16000)
-            .map_err(|error| RuntimeError::AudioConfig(error.to_string()))?;
+            .map_err(|error| AudioError::Config(error.to_string()))?;
 
         let config: cpal::StreamConfig = supported_config.clone().into();
 
@@ -675,9 +674,7 @@ impl AudioCapture {
                     }
                 })
                 .map_err(|error| {
-                    RuntimeError::AudioHardware(format!(
-                        "failed to spawn audio drain thread: {error}"
-                    ))
+                    AudioError::Hardware(format!("failed to spawn audio drain thread: {error}"))
                 })?
         };
 
@@ -687,9 +684,10 @@ impl AudioCapture {
             Err(error) => {
                 self.drain_stop.store(true, Ordering::Release);
                 let _ = drain_handle.join();
-                return Err(RuntimeError::AudioHardware(format!(
+                return Err(AudioError::Hardware(format!(
                     "failed to receive audio drain thread handle: {error}"
-                )));
+                ))
+                .into());
             }
         };
 
@@ -756,12 +754,12 @@ impl AudioCapture {
             )
             .map_err(|error| {
                 cleanup_drain_thread();
-                RuntimeError::AudioHardware(error.to_string())
+                RuntimeError::from(AudioError::Hardware(error.to_string()))
             })?;
 
         stream.play().map_err(|error| {
             cleanup_drain_thread();
-            RuntimeError::AudioHardware(error.to_string())
+            RuntimeError::from(AudioError::Hardware(error.to_string()))
         })?;
         *self.stream.lock() = Some(stream);
         *self.current_device.lock() = actual_device_name;

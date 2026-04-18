@@ -513,7 +513,8 @@ impl RuntimeWiring {
         let initial_mixer = AudioMixer::new(None)?;
         #[cfg(feature = "audio-hardware")]
         let initial_sfx_bank =
-            SfxBank::load(&resolve_sfx_dir(), initial_mixer.device_sample_rate())?;
+            SfxBank::load(&resolve_sfx_dir(), initial_mixer.device_sample_rate())
+                .map_err(crate::RuntimeError::from)?;
         #[cfg(not(feature = "audio-hardware"))]
         let initial_sfx_bank = SfxBank;
         #[cfg(feature = "audio-hardware")]
