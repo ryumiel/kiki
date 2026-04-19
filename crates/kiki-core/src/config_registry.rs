@@ -163,7 +163,9 @@ pub const CONFIG_KEYS: &[ConfigKey] = &[
     ConfigKey {
         key: "core.ws-url",
         file: ConfigFile::Env,
-        spec: FieldSpec::ValidatedString { kind: StringKind::WsUrl },
+        spec: FieldSpec::ValidatedString {
+            kind: StringKind::WsUrl,
+        },
         secret: false,
         description: "Core WS URL (CORE_WS_URL, default ws://127.0.0.1:7200)",
         default_value: Some("ws://127.0.0.1:7200"),
@@ -181,7 +183,9 @@ pub const CONFIG_KEYS: &[ConfigKey] = &[
     ConfigKey {
         key: "core.bind-addr",
         file: ConfigFile::Env,
-        spec: FieldSpec::ValidatedString { kind: StringKind::Ipv4Addr },
+        spec: FieldSpec::ValidatedString {
+            kind: StringKind::Ipv4Addr,
+        },
         secret: false,
         description:
             "IP address the Core HTTP and WS servers bind to (CORE_BIND_ADDR, default 127.0.0.1). \
@@ -621,11 +625,10 @@ pub fn validate_against_spec(key: &str, value: &str, spec: &FieldSpec) -> Result
                 Ok(())
             }
             StringKind::WsUrl => {
-                let parsed =
-                    url::Url::parse(value).map_err(|_| CoreError::ConfigInvalidValue {
-                        key: key.to_string(),
-                        message: format!("invalid URL: {value}"),
-                    })?;
+                let parsed = url::Url::parse(value).map_err(|_| CoreError::ConfigInvalidValue {
+                    key: key.to_string(),
+                    message: format!("invalid URL: {value}"),
+                })?;
                 match parsed.scheme() {
                     "ws" | "wss" => Ok(()),
                     s => Err(CoreError::ConfigInvalidValue {
