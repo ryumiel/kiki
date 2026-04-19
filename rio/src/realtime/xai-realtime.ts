@@ -151,12 +151,12 @@ const NAVAL_AVIATION_TOOLS: XaiTool[] = [
       properties: {
         checklist_id: {
           type: "string",
-          enum: ["startup", "taxi", "takeoff", "landing", "refuel", "shutdown"],
+          enum: ["startup", "takeoff", "landing", "refuel"],
           description: "The checklist to operate on",
         },
         action: {
           type: "string",
-          enum: ["start", "next", "abort", "repeat"],
+          enum: ["start", "advance", "abort"],
           description: "The action to take on the checklist",
         },
       },

@@ -44,13 +44,14 @@ What is still incomplete or misleading:
   (1002/1003/1007/1009/1010) abandon the reconnect loop and surface a distinct pilot message
   ("Voice AI connection failed. Check API key and restart Rio."). Follow-up work remains for
   jitter and stability gating before backoff reset.
-- the stale checklist enum includes `"taxi"` and `"shutdown"` which do not exist in the
+- ~~the stale checklist enum includes `"taxi"` and `"shutdown"` which do not exist in the
   `CHECKLIST_INTENTS` contract (only `startup`, `takeoff`, `landing`, and `refuel` are defined).
   The enum uses unprefixed IDs (e.g., `"startup"`) while the contract uses the `CHK.` prefix
   (e.g., `CHK.STARTUP`). The handler converts via `CHK.${id.toUpperCase()}`, which works for
   the four valid types. However, `"taxi"` and `"shutdown"` convert to `CHK.TAXI` and
   `CHK.SHUTDOWN` — neither of which exist in the contract — causing those invocations to fail
-  at runtime.
+  at runtime.~~ ✅ removed in #73; `checklist_id` and `action` enums now match the contract
+  and test client exactly.
 
 ## Pilot-Visible Outcomes
 
