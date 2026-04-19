@@ -16,7 +16,6 @@ architectural gaps that still matter after the current change is done.
 | [Stream Comms Schema Loose Typing](stream-comms-schema-loose-typing.md) | Low | `contracts/schemas/state-comms-payload.schema.json`, `crates/kiki-api/src/stream.rs`, `rio/src/contracts/generated-types.ts` | The stream comms schema remains looser than the unified-state schema, producing `{ [k: string]: unknown }` types and allowing `comms: null`. |
 | [WS handshake role enforcement](ws-handshake-role-enforcement.md) | Low | `kiki-runtime` | Core WebSocket handshake still accepts any `role` value with no validation against an allowed-role set. |
 | [Unused Rio WS Server on Port 7210](unused-rio-ws-server.md) | Low | `rio/src/transport/ws.ts`, `rio/src/index.ts`, `kiki-core` config registry | Rio starts a WS server on :7210 with zero production callers; the actual Core-Rio path uses :7200 (Rio connects outbound as client). |
-| [Subscription catalog disconnected](subscription-catalog-disconnected.md) | Medium | `kiki-api` subscriptions, stream | `SubscriptionManager` has empty catalog after catalog JSON deletion; delta subscriptions silently reject all IDs. |
 | [Hardcoded aircraft and JSON path](hardcoded-aircraft-and-json-path.md) | Low | `kiki-runtime`, `kiki-dcs` replay | CoreRuntime hardcodes "F-14B"; JSON path resolution fixed in PR #59. |
 
 ## Update Rules
