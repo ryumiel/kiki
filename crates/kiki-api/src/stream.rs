@@ -108,7 +108,7 @@ struct SubscriptionRuntime {
 impl SubscriptionRuntime {
     fn new(source: Box<dyn kiki_core::comms::BiosMemorySource>) -> Result<Self, SubscriptionError> {
         Ok(Self {
-            manager: SubscriptionManager::new()?,
+            manager: SubscriptionManager::new(),
             engine: DeltaEngine::new(source),
         })
     }
