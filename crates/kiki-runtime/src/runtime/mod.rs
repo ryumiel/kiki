@@ -21,7 +21,8 @@ use kiki_api::world_model::{ToolValidationContext, WorldModel};
 use kiki_api::{run_http_server, ApiRuntime, StreamBroadcaster};
 use kiki_core::checklists::runner::ChecklistEngine;
 use kiki_core::config_registry::NetworkConfig;
-use kiki_core::context_v2::{update_phase_v2, ContextSnapshotV2};
+use kiki_core::context_v2::ContextSnapshotV2;
+use kiki_core::context_v2::ControlValue;
 use kiki_core::contracts::{OverlayPayload, OverlaySeverity, ToolRequest, ToolResponse};
 use kiki_core::intents::capabilities::CallabilityEntry;
 use kiki_core::intents::catalog::IntentCatalog;
@@ -34,6 +35,7 @@ use kiki_dcs::ingest::IngestCoordinator;
 use kiki_dcs::vaicom::{
     MissionLifecycleEvent, VaicomClient, VaicomEventListener, VaicomState, VaicomStateListener,
 };
+use std::collections::HashMap;
 
 use self::lua_task::run_dcs_lua_client;
 use self::monitor_tasks::{run_lua_telemetry_consumer, run_stream_status_monitor};
@@ -88,7 +90,6 @@ pub struct CoreRuntime {
     overlay: Overlay,
     audio_playback: Option<Arc<dyn AudioPlaybackSink>>,
     logger: EventLogger,
-    snapshot: ContextSnapshotV2,
     last_rule_eval: Instant,
     command_tx: mpsc::Sender<DcsCommand>,
     vaicom_mode: bool,
@@ -129,7 +130,6 @@ impl CoreRuntime {
             warn!("DCS-BIOS JSON directory not configured; BIOS controls will be empty");
             IngestCoordinator::new(std::collections::HashMap::new())
         };
-        let snapshot = ContextSnapshotV2::default();
 
         let overlay = Overlay::with_sender(overlay_tx);
 
@@ -167,7 +167,6 @@ impl CoreRuntime {
             overlay,
             audio_playback: None,
             logger: EventLogger::new(session_dir),
-            snapshot,
             last_rule_eval: Instant::now(),
             command_tx,
             vaicom_mode,
@@ -189,37 +188,33 @@ impl CoreRuntime {
         self.audio_playback.clone()
     }
 
-    pub fn process_telemetry(&mut self, data: &[u8]) {
+    pub fn process_telemetry(&mut self, data: &[u8]) -> HashMap<String, ControlValue> {
         self.ingest.process_dcs_bios_packet(data);
         let bios_map = self.ingest.extract_bios_map();
-        self.snapshot.bios = bios_map;
-
-        self.snapshot.derived.power_state =
-            kiki_core::context_v2::derive_power_state(&self.snapshot.bios);
-
-        let (phase, confidence) = update_phase_v2(&self.snapshot);
-        self.snapshot.derived.phase = phase;
-        self.snapshot.derived.phase_confidence = confidence;
-
         self.last_telemetry_at = Some(Instant::now());
         self.revision = self.revision.saturating_add(1);
+        bios_map
+    }
 
+    pub(crate) fn should_evaluate_rules(&mut self) -> bool {
         if self.last_rule_eval.elapsed() >= Duration::from_millis(RULE_EVAL_INTERVAL_MS) {
-            self.evaluate_rules();
             self.last_rule_eval = Instant::now();
+            true
+        } else {
+            false
         }
     }
 
-    fn evaluate_rules(&mut self) {
-        let outcomes = self.rules.evaluate(&self.snapshot);
+    pub(crate) fn evaluate_rules(&mut self, snapshot: &ContextSnapshotV2) {
+        let outcomes = self.rules.evaluate(snapshot);
 
         for outcome in outcomes {
             if let kiki_core::rules::RuleOutcome::ChecklistSuggested(id) = outcome {
-                self.checklist_engine.maybe_start(&self.snapshot, &id);
+                self.checklist_engine.maybe_start(snapshot, &id);
             }
         }
 
-        self.checklist_engine.advance_if_confident(&self.snapshot);
+        self.checklist_engine.advance_if_confident(snapshot);
     }
 
     pub fn process_tool_request(
@@ -314,10 +309,6 @@ impl CoreRuntime {
         });
 
         response
-    }
-
-    pub fn get_snapshot(&self) -> &ContextSnapshotV2 {
-        &self.snapshot
     }
 
     pub fn resolve_capabilities(
@@ -724,8 +715,6 @@ impl kiki_speech::dispatch::IntentExecutor for CoreRuntime {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use kiki_core::context::FlightPhase;
-    use kiki_core::context_v2::ContextSnapshotV2;
     use tokio::sync::{broadcast, mpsc};
 
     #[test]
@@ -758,16 +747,6 @@ mod tests {
         assert!(json.contains("\"speaker\":null"));
         assert!(json.contains("\"is_final\":null"));
         assert!(json.contains("\"timestamp\":9876543210"));
-    }
-
-    #[test]
-    fn runtime_snapshot_accessor_is_v2() {
-        let (command_tx, _command_rx) = mpsc::channel(1);
-        let (overlay_tx, _overlay_rx) = broadcast::channel(1);
-        let runtime = CoreRuntime::new(command_tx, false, overlay_tx, None, None);
-
-        let snapshot: &ContextSnapshotV2 = runtime.get_snapshot();
-        assert_eq!(snapshot.derived.phase, FlightPhase::Startup);
     }
 
     #[test]
