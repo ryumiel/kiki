@@ -272,6 +272,21 @@ mod tests {
             .type_label(),
             "enum"
         );
+        use kiki_runtime::config_registry::StringKind;
+        assert_eq!(
+            FieldSpec::ValidatedString {
+                kind: StringKind::Ipv4Addr
+            }
+            .type_label(),
+            "ipv4"
+        );
+        assert_eq!(
+            FieldSpec::ValidatedString {
+                kind: StringKind::WsUrl
+            }
+            .type_label(),
+            "ws-url"
+        );
     }
 
     #[test]
