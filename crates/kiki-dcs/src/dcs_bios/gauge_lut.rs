@@ -11,8 +11,7 @@ const GAUGE_LUT_JSON: &str = include_str!("../../../../contracts/aircraft/f-14/g
 // --- Error type ---
 
 #[derive(Debug, thiserror::Error)]
-#[allow(dead_code)] // Phase 2 CLI tooling will propagate these errors
-pub(crate) enum GaugeLutError {
+pub enum GaugeLutError {
     #[error("failed to read gauge LUT file {path}")]
     Io {
         path: PathBuf,
@@ -58,16 +57,14 @@ enum GaugeEntry {
 
 // --- Resolved runtime types ---
 
-#[derive(Debug, Clone)]
-#[allow(dead_code)] // Phase 2 CLI tooling (issue #76)
-pub(crate) enum LutType {
+#[derive(Debug, Clone, serde::Serialize)]
+pub enum LutType {
     Linear { scale: f32, offset: f32 },
     Piecewise { point_count: usize },
 }
 
-#[derive(Debug, Clone)]
-#[allow(dead_code)] // Phase 2 CLI tooling (issue #76)
-pub(crate) struct GaugeReading {
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct GaugeReading {
     pub control_id: String,
     pub raw: u16,
     pub normalized: f32,
@@ -97,10 +94,15 @@ enum LutSource {
 }
 
 #[derive(Debug)]
-#[allow(dead_code)] // Phase 2 CLI tooling (issue #76)
-pub(crate) struct GaugeLutStore {
+pub struct GaugeLutStore {
     gauges: HashMap<String, ResolvedGauge>,
     source: LutSource,
+}
+
+impl GaugeLutStore {
+    pub fn gauge_count(&self) -> usize {
+        self.gauges.len()
+    }
 }
 
 // --- Static store ---
@@ -173,8 +175,7 @@ pub(crate) fn init(gauge_lut_dir: Option<&Path>, repo_contracts_dir: Option<&Pat
 /// Hot-swap the gauge LUT store from a specific file path.
 ///
 /// On validation failure, the previous good store remains active.
-#[allow(dead_code)] // Phase 2 CLI tooling (issue #76)
-pub(crate) fn reload(path: &Path) -> Result<(), GaugeLutError> {
+pub fn reload(path: &Path) -> Result<(), GaugeLutError> {
     let json = std::fs::read_to_string(path).map_err(|source| GaugeLutError::Io {
         path: path.to_path_buf(),
         source,
@@ -187,8 +188,7 @@ pub(crate) fn reload(path: &Path) -> Result<(), GaugeLutError> {
 }
 
 /// Snapshot the current gauge LUT store for inspection.
-#[allow(dead_code)] // Phase 2 CLI tooling (issue #76)
-pub(crate) fn current_config() -> Arc<GaugeLutStore> {
+pub fn current_config() -> Arc<GaugeLutStore> {
     store().load_full()
 }
 
@@ -293,8 +293,7 @@ pub fn denormalize(control_id: &str, normalized: f32) -> f32 {
 }
 
 /// Detailed extraction with raw/normalized/denormalized values and metadata.
-#[allow(dead_code)] // Phase 2 CLI tooling (issue #76)
-pub(crate) fn denormalize_with_details(
+pub fn denormalize_with_details(
     control_id: &str,
     raw: u16,
     max_value: u16,
