@@ -117,9 +117,20 @@ impl CoreRuntime {
         overlay_tx: broadcast::Sender<OverlayPayload>,
         session_dir: Option<std::path::PathBuf>,
         dcs_bios_dir: Option<&std::path::Path>,
+        data_dir: Option<&std::path::Path>,
     ) -> Self {
         let ingest = if let Some(dir) = dcs_bios_dir {
-            IngestCoordinator::for_aircraft("F-14B", dir).unwrap_or_else(|e| {
+            let gauge_lut_dir = data_dir.map(|d| d.join("aircraft").join("f-14"));
+            let repo_contracts_dir =
+                kiki_core::paths::find_repo_root_from(&std::env::current_exe().unwrap_or_default())
+                    .map(|r| r.join("contracts").join("aircraft").join("f-14"));
+            IngestCoordinator::for_aircraft(
+                "F-14B",
+                dir,
+                gauge_lut_dir.as_deref(),
+                repo_contracts_dir.as_deref(),
+            )
+            .unwrap_or_else(|e| {
                 warn!(
                     "Failed to load DCS-BIOS controls from {}: {e}, using empty controls",
                     dir.display()
@@ -411,6 +422,7 @@ impl CoreRuntime {
             overlay_tx.clone(),
             config.session_dir,
             config.dcs_bios_dir.as_deref(),
+            config.data_dir.as_deref(),
         )));
         let world_model = Arc::new(RwLock::new(WorldModel::default()));
         let bios_controls = runtime.read().await.ingest.controls().clone();
@@ -769,6 +781,7 @@ mod tests {
             false,
             overlay_tx,
             Some(session_dir.path().to_path_buf()),
+            None,
             None,
         );
 
