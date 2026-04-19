@@ -325,6 +325,12 @@ impl SubscriptionManager {
     }
 }
 
+impl Default for SubscriptionManager {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 pub struct DeltaEngine {
     source: Box<dyn BiosMemorySource>,
 }
@@ -380,7 +386,7 @@ fn extract_control_value(control: &ControlDef, memory: &[u8]) -> Option<Value> {
             max_value,
         } => {
             let raw = extract_raw_word(*address, *mask, *shift_by, memory)?;
-            if *max_value <= 1 {
+            if *max_value == 1 {
                 Some(Value::Bool(raw != 0))
             } else {
                 Some(Value::Number(Number::from(raw as u64)))
@@ -756,5 +762,45 @@ mod tests {
             error,
             SubscriptionError::DuplicateClient(ref client_id) if client_id == "client-1"
         ));
+    }
+
+    fn string_control(id: &str, address: u16, max_length: u16) -> ControlDef {
+        ControlDef {
+            identifier: id.to_string(),
+            category: String::new(),
+            description: String::new(),
+            outputs: vec![OutputDef::Str {
+                address,
+                max_length,
+            }],
+        }
+    }
+
+    #[test]
+    fn delta_extracts_string_control_value() {
+        let controls = vec![string_control("_ACFT_NAME", 0x0000, 24)];
+        let mut manager = manager_with_controls(controls);
+        let (tx, _rx) = mpsc::unbounded_channel();
+        manager
+            .register_client("client-1".to_string(), tx, &["_ACFT_NAME".to_string()])
+            .expect("client registration should succeed");
+
+        let mut engine = DeltaEngine::new(Box::new(DcsBiosParser::new()));
+        // Write "F-14B" at address 0x0000
+        let mut packet = vec![0x55, 0x55, 0x55, 0x55]; // sync
+        packet.extend_from_slice(&0x0000u16.to_le_bytes()); // address
+        packet.extend_from_slice(&5u16.to_le_bytes()); // length 5
+        packet.extend_from_slice(b"F-14B"); // data
+        engine.process_packet(&packet);
+
+        let deltas = engine.collect_deltas(&mut manager, delta_meta());
+        assert_eq!(deltas.len(), 1);
+        match &deltas[0].payload.ops[0] {
+            DcsBiosDeltaOp::Upsert { id, value } => {
+                assert_eq!(id, "_ACFT_NAME");
+                assert_eq!(value, &Value::String("F-14B".to_string()));
+            }
+            _ => panic!("expected upsert op for string control"),
+        }
     }
 }
