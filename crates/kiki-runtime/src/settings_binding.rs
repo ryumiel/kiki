@@ -294,6 +294,7 @@ mod tests {
                     | (FieldSpec::String, FieldAccessor::Str { .. })
                     | (FieldSpec::String, FieldAccessor::OptionStr { .. })
                     | (FieldSpec::Enum { .. }, FieldAccessor::Str { .. })
+                    | (FieldSpec::ValidatedString { .. }, FieldAccessor::Str { .. })
             );
             assert!(
                 ok,
