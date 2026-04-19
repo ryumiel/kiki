@@ -284,6 +284,23 @@ pub enum CliError {
     NoMessages,
     #[error("timed out after {timeout_ms} ms waiting for complete VAICOM state")]
     VaicomStateTimeout { timeout_ms: u64 },
+    #[error("failed to load DCS-BIOS controls for '{aircraft}'")]
+    DcsBiosLoad {
+        aircraft: String,
+        #[source]
+        source: kiki_dcs::dcs_bios::JsonLoaderError,
+    },
+    #[error("unknown aircraft '{aircraft}'; supported: f-14")]
+    UnknownAircraft { aircraft: String },
+    #[error("DCS-BIOS directory not found; set saved-games path or install DCS-BIOS")]
+    DcsBiosDirNotFound,
+    #[error("no gauge readings received within {timeout_ms}ms")]
+    GaugeTimeout { timeout_ms: u64 },
+    #[error("control '{control_id}' not found in aircraft '{aircraft}' definition")]
+    ControlNotFound {
+        control_id: String,
+        aircraft: String,
+    },
 }
 
 impl CliError {
