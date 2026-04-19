@@ -43,6 +43,7 @@
 - Where is the gauge denormalization tuning decision documented? → [docs/adr/adr-015-gauge-denormalization-tuning.md](docs/adr/adr-015-gauge-denormalization-tuning.md)
 - Where is the network config single-resolve decision documented? → [docs/adr/adr-016-network-config-single-resolve.md](docs/adr/adr-016-network-config-single-resolve.md)
 - Where is the ValidatedString FieldSpec decision documented? → [docs/adr/adr-017-validated-string-fieldspec.md](docs/adr/adr-017-validated-string-fieldspec.md)
+- Where is the single BIOS write path decision documented? → [docs/adr/adr-018-single-bios-write-path.md](docs/adr/adr-018-single-bios-write-path.md)
 - Where is known structural debt tracked? → [docs/tech-debt/README.md](docs/tech-debt/README.md)
 - Where is the plugin architecture RFC? → [docs/arch/plugin-architecture-rfc.md](docs/arch/plugin-architecture-rfc.md)
 

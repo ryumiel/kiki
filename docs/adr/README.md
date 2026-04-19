@@ -19,6 +19,7 @@ Accepted architecture and design decisions live here. Use ADRs for durable choic
 | [ADR-015](adr-015-gauge-denormalization-tuning.md) | Proposed | Hot-reload gauge LUTs at runtime with CLI tuning commands and standalone calibration workflow. |
 | [ADR-016](adr-016-network-config-single-resolve.md) | Accepted | Single `NetworkConfig` resolve per process, at the edge, threaded inward. |
 | [ADR-017](adr-017-validated-string-fieldspec.md) | Accepted | Add `ValidatedString { kind: StringKind }` variant to `FieldSpec` for semantically-typed config keys with CLI-layer validation. |
+| [ADR-018](adr-018-single-bios-write-path.md) | Accepted | Eliminate `CoreRuntime.snapshot` and consolidate to a single authoritative write path through `WorldModel.snapshot_v2`. |
 
 ## Usage Rules
 
