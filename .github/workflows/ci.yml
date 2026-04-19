@@ -139,6 +139,9 @@ jobs:
           CARGO_TARGET_DIR: target/dev
         run: cargo test --workspace --verbose
 
+      - name: Check ts-rs binding drift
+        run: git diff --exit-code -- desktop/src/contracts/DesktopErrorCode.ts desktop/src/contracts/DesktopErrorKind.ts
+
       - name: OpenXR shared-memory smoke test
         id: openxr-smoke
         continue-on-error: true
