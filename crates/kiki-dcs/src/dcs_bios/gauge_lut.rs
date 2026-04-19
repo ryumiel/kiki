@@ -11,6 +11,7 @@ const GAUGE_LUT_JSON: &str = include_str!("../../../../contracts/aircraft/f-14/g
 // --- Error type ---
 
 #[derive(Debug, thiserror::Error)]
+#[allow(dead_code)]
 pub(crate) enum GaugeLutError {
     #[error("failed to read gauge LUT file: {0}")]
     Io(#[from] std::io::Error),
@@ -50,12 +51,14 @@ enum GaugeEntry {
 // --- Resolved runtime types ---
 
 #[derive(Debug, Clone)]
+#[allow(dead_code)]
 pub(crate) enum LutType {
     Linear { scale: f32, offset: f32 },
     Piecewise { point_count: usize },
 }
 
 #[derive(Debug, Clone)]
+#[allow(dead_code)]
 pub(crate) struct GaugeReading {
     pub control_id: String,
     pub raw: u16,
@@ -79,14 +82,16 @@ enum ResolvedGauge {
 }
 
 #[derive(Debug)]
+#[allow(dead_code)]
 enum LutSource {
     Embedded,
     File(PathBuf),
 }
 
 #[derive(Debug)]
+#[allow(dead_code)]
 pub(crate) struct GaugeLutStore {
-    pub(crate) gauges: HashMap<String, ResolvedGauge>,
+    gauges: HashMap<String, ResolvedGauge>,
     source: LutSource,
 }
 
@@ -114,35 +119,38 @@ pub(crate) fn init(gauge_lut_dir: Option<&Path>, repo_contracts_dir: Option<&Pat
         .map(|dir| dir.join("gauge-luts.json"))
         .filter(|p| p.is_file());
 
-    let store_result = candidates.into_iter().find_map(|path| {
-        match std::fs::read_to_string(&path) {
-            Ok(json) => match parse_and_validate(&json) {
-                Ok(mut s) => {
-                    s.source = LutSource::File(path.clone());
-                    info!("Loaded gauge LUTs from: {}", path.display());
-                    Some(Arc::new(s))
-                }
+    let store_result =
+        candidates
+            .into_iter()
+            .find_map(|path| match std::fs::read_to_string(&path) {
+                Ok(json) => match parse_and_validate(&json) {
+                    Ok(mut s) => {
+                        s.source = LutSource::File(path.clone());
+                        info!("Loaded gauge LUTs from: {}", path.display());
+                        Some(Arc::new(s))
+                    }
+                    Err(e) => {
+                        tracing::warn!(
+                            "Gauge LUT file {} failed validation: {e}, trying next",
+                            path.display()
+                        );
+                        None
+                    }
+                },
                 Err(e) => {
                     tracing::warn!(
-                        "Gauge LUT file {} failed validation: {e}, trying next",
+                        "Failed to read gauge LUT file {}: {e}, trying next",
                         path.display()
                     );
                     None
                 }
-            },
-            Err(e) => {
-                tracing::warn!(
-                    "Failed to read gauge LUT file {}: {e}, trying next",
-                    path.display()
-                );
-                None
-            }
-        }
-    });
+            });
 
     let new_store = store_result.unwrap_or_else(|| {
         info!("Using embedded gauge LUTs (no runtime file found)");
-        Arc::new(parse_and_validate(GAUGE_LUT_JSON).expect("embedded gauge-luts.json must be valid"))
+        Arc::new(
+            parse_and_validate(GAUGE_LUT_JSON).expect("embedded gauge-luts.json must be valid"),
+        )
     });
 
     match LUTS.set(ArcSwap::from(new_store.clone())) {
@@ -157,6 +165,7 @@ pub(crate) fn init(gauge_lut_dir: Option<&Path>, repo_contracts_dir: Option<&Pat
 /// Hot-swap the gauge LUT store from a specific file path.
 ///
 /// On validation failure, the previous good store remains active.
+#[allow(dead_code)]
 pub(crate) fn reload(path: &Path) -> Result<(), GaugeLutError> {
     let json = std::fs::read_to_string(path)?;
     let mut s = parse_and_validate(&json)?;
@@ -167,6 +176,7 @@ pub(crate) fn reload(path: &Path) -> Result<(), GaugeLutError> {
 }
 
 /// Snapshot the current gauge LUT store for inspection.
+#[allow(dead_code)]
 pub(crate) fn current_config() -> Arc<GaugeLutStore> {
     store().load_full()
 }
@@ -248,6 +258,7 @@ pub fn denormalize(control_id: &str, normalized: f32) -> f32 {
 }
 
 /// Detailed extraction with raw/normalized/denormalized values and metadata.
+#[allow(dead_code)]
 pub(crate) fn denormalize_with_details(
     control_id: &str,
     raw: u16,
@@ -325,8 +336,9 @@ fn interpolate_piecewise(points: &[[f32; 2]], x: f32) -> f32 {
 
 #[cfg(test)]
 fn reset_for_test() {
-    let fresh =
-        Arc::new(parse_and_validate(GAUGE_LUT_JSON).expect("embedded gauge-luts.json must be valid"));
+    let fresh = Arc::new(
+        parse_and_validate(GAUGE_LUT_JSON).expect("embedded gauge-luts.json must be valid"),
+    );
     match LUTS.set(ArcSwap::from(fresh.clone())) {
         Ok(()) => {}
         Err(_) => {
@@ -536,6 +548,7 @@ mod tests {
         assert!(has_lut("MY_GAUGE"));
         let result = denormalize("MY_GAUGE", 0.5);
         assert!((result - 110.0).abs() < 0.01);
+        reset_for_test();
     }
 
     #[test]
@@ -571,6 +584,7 @@ mod tests {
         .unwrap();
         reload(&lut_file).unwrap();
         assert!((denormalize("G", 0.5) - 100.0).abs() < 0.01);
+        reset_for_test();
     }
 
     #[test]
@@ -607,6 +621,7 @@ mod tests {
         .unwrap();
         assert!(reload(&bad_file).is_err());
         assert!((denormalize("G", 0.5) - old_val).abs() < 0.01);
+        reset_for_test();
     }
 
     #[test]
@@ -633,8 +648,8 @@ mod tests {
 
     #[test]
     fn test_denormalize_with_details_piecewise() {
-        let reading = denormalize_with_details("PLT_AIRSPEED_NEEDLE", 28836, 65535)
-            .expect("should find LUT");
+        let reading =
+            denormalize_with_details("PLT_AIRSPEED_NEEDLE", 28836, 65535).expect("should find LUT");
         assert_eq!(reading.raw, 28836);
         assert!(reading.normalized > 0.0);
         assert!(reading.denormalized > 0.0);
