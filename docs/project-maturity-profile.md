@@ -264,7 +264,7 @@
 | Issue | Constraint | Status |
 |-------|-----------|--------|
 | VR atlas render: 2048x2048 BGRA clear + CPU rasterize + 16MB memcpy | <16ms (60fps) | UNMEASURED — `Instant` captured for opacity animation but not for render timing |
-| UDP telemetry: two sequential write locks per DCS-BIOS packet (CoreRuntime + WorldModel) | <2ms per packet | UNMEASURED |
+| UDP telemetry: single write lock (WorldModel) + throttled rule-eval lock cycle per DCS-BIOS packet | <2ms per packet | UNMEASURED — dual-lock eliminated by ADR-018 |
 | Vosk model load: synchronous blocking, no timeout | Before first PTT | RISK — no progress indication |
 | No thread priority elevation for any latency-sensitive thread | DCS World competes for CPU | GAP |
 | Generic DCS-BIOS extraction: iterates all controls per packet | Proportional to control count | UNMEASURED — same asymptotic cost as prior F14-specific path but now visible |

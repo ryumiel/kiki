@@ -68,9 +68,12 @@ pub async fn run_udp_listener(
                         drop(model);
 
                         if should_eval {
+                            let snapshot = {
+                                let model = world_model.read().await;
+                                model.get_snapshot_v2().clone()
+                            };
                             let mut rt = runtime.write().await;
-                            let model = world_model.read().await;
-                            rt.evaluate_rules(model.get_snapshot_v2());
+                            rt.evaluate_rules(&snapshot);
                         }
                     }
                     Err(e) => {

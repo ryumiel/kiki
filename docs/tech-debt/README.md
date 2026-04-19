@@ -17,7 +17,6 @@ architectural gaps that still matter after the current change is done.
 | [WS handshake role enforcement](ws-handshake-role-enforcement.md) | Low | `kiki-runtime` | Core WebSocket handshake still accepts any `role` value with no validation against an allowed-role set. |
 | [Unused Rio WS Server on Port 7210](unused-rio-ws-server.md) | Low | `rio/src/transport/ws.ts`, `rio/src/index.ts`, `kiki-core` config registry | Rio starts a WS server on :7210 with zero production callers; the actual Core-Rio path uses :7200 (Rio connects outbound as client). |
 | [Subscription catalog disconnected](subscription-catalog-disconnected.md) | Medium | `kiki-api` subscriptions, stream | `SubscriptionManager` has empty catalog after catalog JSON deletion; delta subscriptions silently reject all IDs. |
-| [Dual snapshot in runtime](dual-snapshot-in-runtime.md) | Low | `kiki-runtime`, `kiki-api` | BIOS extraction + phase derivation runs twice per packet (CoreRuntime + WorldModel); double HashMap clone cost. |
 | [Hardcoded aircraft and JSON path](hardcoded-aircraft-and-json-path.md) | Low | `kiki-runtime`, `kiki-dcs` replay | CoreRuntime hardcodes "F-14B"; JSON path resolution fixed in PR #59. |
 
 ## Update Rules
