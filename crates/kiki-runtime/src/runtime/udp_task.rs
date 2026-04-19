@@ -47,23 +47,30 @@ pub async fn run_udp_listener(
                 match result {
                     Ok((len, _)) => {
                         let mut rt = runtime.write().await;
-                        rt.process_telemetry(&buf[..len]);
-                        let bios_map = rt.ingest.extract_bios_map();
-                        let runtime_snapshot = rt.get_snapshot().clone();
+                        let bios_map = rt.process_telemetry(&buf[..len]);
+                        let should_eval = rt.should_evaluate_rules();
                         drop(rt);
+
                         let mut model = world_model.write().await;
                         model.update_from_telemetry(&bios_map);
                         stream_broadcaster.ingest_dcs_bios_packet(&buf[..len], &model);
                         stream_broadcaster.emit_telemetry(&model);
                         stream_broadcaster.emit_status(&model);
-                        packet_count += 1;
 
+                        packet_count += 1;
                         if packet_count.is_multiple_of(1000) {
                             debug!(
                                 "{} packets | Phase: {:?}",
                                 packet_count,
-                                runtime_snapshot.derived.phase,
+                                model.snapshot_v2.derived.phase,
                             );
+                        }
+                        drop(model);
+
+                        if should_eval {
+                            let mut rt = runtime.write().await;
+                            let model = world_model.read().await;
+                            rt.evaluate_rules(model.get_snapshot_v2());
                         }
                     }
                     Err(e) => {
