@@ -176,6 +176,12 @@ mod tests {
     }
 
     #[test]
+    fn base_url_ipv6_link_local_with_zone() {
+        let client = CoreClient::new("fe80::1%25eth0", 7201);
+        assert_eq!(client.base_url(), "http://[fe80::1%25eth0]:7201");
+    }
+
+    #[test]
     fn base_url_custom_host_and_port() {
         let client = CoreClient::new("10.0.0.1", 9999);
         assert_eq!(client.base_url(), "http://10.0.0.1:9999");
