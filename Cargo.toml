@@ -52,6 +52,7 @@ uuid = { version = "1.8.0", features = ["v4"] }
 parking_lot = "0.12"
 async-trait = "0.1"
 futures-util = "0.3"
+arc-swap = "1"
 
 # Encoding
 hex = "0.4"

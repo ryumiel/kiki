@@ -328,7 +328,7 @@ mod tests {
         let (command_tx, _command_rx) = mpsc::channel(1);
         let (overlay_tx, _overlay_rx) = broadcast::channel::<OverlayPayload>(1);
         let runtime = Arc::new(RwLock::new(CoreRuntime::new(
-            command_tx, false, overlay_tx, None, None,
+            command_tx, false, overlay_tx, None, None, None,
         )));
         let (_sd_tx, shutdown) = broadcast::channel::<()>(1);
         let audio_ws_bound = Arc::new(AtomicBool::new(false));

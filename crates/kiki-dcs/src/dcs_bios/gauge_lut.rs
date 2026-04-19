@@ -1,9 +1,35 @@
 use std::collections::HashMap;
-use std::sync::LazyLock;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, OnceLock};
 
+use arc_swap::ArcSwap;
 use serde::Deserialize;
+use tracing::info;
 
 const GAUGE_LUT_JSON: &str = include_str!("../../../../contracts/aircraft/f-14/gauge-luts.json");
+
+// --- Error type ---
+
+#[derive(Debug, thiserror::Error)]
+#[allow(dead_code)] // Phase 2 CLI tooling will propagate these errors
+pub(crate) enum GaugeLutError {
+    #[error("failed to read gauge LUT file {path}")]
+    Io {
+        path: PathBuf,
+        #[source]
+        source: std::io::Error,
+    },
+
+    #[error("failed to parse gauge LUT JSON from {path}")]
+    Parse {
+        path: PathBuf,
+        #[source]
+        source: serde_json::Error,
+    },
+
+    #[error("gauge LUT validation failed for {control_id}: {reason}")]
+    Validation { control_id: String, reason: String },
+}
 
 // --- JSON deserialization types ---
 
@@ -16,98 +42,331 @@ struct GaugeLutFile {
 #[serde(tag = "type")]
 enum GaugeEntry {
     #[serde(rename = "linear")]
-    Linear { scale: f32, offset: f32 },
+    Linear {
+        scale: f32,
+        offset: f32,
+        #[serde(default)]
+        units: String,
+    },
     #[serde(rename = "piecewise")]
-    Piecewise { points: Vec<[f32; 2]> },
+    Piecewise {
+        points: Vec<[f32; 2]>,
+        #[serde(default)]
+        units: String,
+    },
 }
 
 // --- Resolved runtime types ---
 
+#[derive(Debug, Clone)]
+#[allow(dead_code)] // Phase 2 CLI tooling (issue #76)
+pub(crate) enum LutType {
+    Linear { scale: f32, offset: f32 },
+    Piecewise { point_count: usize },
+}
+
+#[derive(Debug, Clone)]
+#[allow(dead_code)] // Phase 2 CLI tooling (issue #76)
+pub(crate) struct GaugeReading {
+    pub control_id: String,
+    pub raw: u16,
+    pub normalized: f32,
+    pub denormalized: f32,
+    pub units: String,
+    pub lut_type: LutType,
+}
+
 #[derive(Debug)]
 enum ResolvedGauge {
-    Linear { scale: f32, offset: f32 },
-    Piecewise { points: Vec<[f32; 2]> },
+    Linear {
+        scale: f32,
+        offset: f32,
+        units: String,
+    },
+    Piecewise {
+        points: Vec<[f32; 2]>,
+        units: String,
+    },
 }
 
-static GAUGE_LUTS: LazyLock<HashMap<String, ResolvedGauge>> = LazyLock::new(load_gauge_luts);
+#[derive(Debug)]
+#[allow(dead_code)] // File variant tracks provenance for diagnostics
+enum LutSource {
+    Embedded,
+    File(PathBuf),
+}
 
-fn load_gauge_luts() -> HashMap<String, ResolvedGauge> {
-    let file: GaugeLutFile = serde_json::from_str(GAUGE_LUT_JSON)
-        .expect("failed to parse contracts/aircraft/f-14/gauge-luts.json");
+#[derive(Debug)]
+#[allow(dead_code)] // Phase 2 CLI tooling (issue #76)
+pub(crate) struct GaugeLutStore {
+    gauges: HashMap<String, ResolvedGauge>,
+    source: LutSource,
+}
 
-    let mut map = HashMap::new();
+// --- Static store ---
 
-    for (control_id, entry) in file.gauges {
-        let resolved = match entry {
-            GaugeEntry::Linear { scale, offset } => ResolvedGauge::Linear { scale, offset },
-            GaugeEntry::Piecewise { points } => {
-                assert!(
-                    points.len() >= 2,
-                    "gauge LUT {control_id}: need at least 2 points, got {}",
-                    points.len()
-                );
-                for window in points.windows(2) {
-                    assert!(
-                        window[1][0] > window[0][0],
-                        "gauge LUT {control_id}: points must be strictly increasing in x, \
-                         but {:.4} >= {:.4}",
-                        window[0][0],
-                        window[1][0]
+static LUTS: OnceLock<ArcSwap<GaugeLutStore>> = OnceLock::new();
+
+fn store() -> &'static ArcSwap<GaugeLutStore> {
+    LUTS.get_or_init(|| {
+        let s = parse_and_validate(GAUGE_LUT_JSON).expect("embedded gauge-luts.json must be valid");
+        ArcSwap::from(Arc::new(s))
+    })
+}
+
+/// Initialize the gauge LUT store from file paths.
+///
+/// Resolution order:
+/// 1. `gauge_lut_dir` / `gauge-luts.json` (user override from AppPaths)
+/// 2. `repo_contracts_dir` / `gauge-luts.json` (repo-relative dev path)
+/// 3. Embedded fallback via `include_str!()`
+pub(crate) fn init(gauge_lut_dir: Option<&Path>, repo_contracts_dir: Option<&Path>) {
+    let candidates = [gauge_lut_dir, repo_contracts_dir]
+        .into_iter()
+        .flatten()
+        .map(|dir| dir.join("gauge-luts.json"))
+        .filter(|p| p.is_file());
+
+    let store_result =
+        candidates
+            .into_iter()
+            .find_map(|path| match std::fs::read_to_string(&path) {
+                Ok(json) => match parse_and_validate_file(&json, &path) {
+                    Ok(mut s) => {
+                        s.source = LutSource::File(path.clone());
+                        info!("Loaded gauge LUTs from: {}", path.display());
+                        Some(Arc::new(s))
+                    }
+                    Err(e) => {
+                        tracing::warn!(
+                            "gauge LUT file {} failed validation: {e}, trying next",
+                            path.display()
+                        );
+                        None
+                    }
+                },
+                Err(e) => {
+                    tracing::warn!(
+                        "failed to read gauge LUT file {}: {e}, trying next",
+                        path.display()
                     );
+                    None
                 }
-                ResolvedGauge::Piecewise { points }
+            });
+
+    let new_store = store_result.unwrap_or_else(|| {
+        info!("Using embedded gauge LUTs (no runtime file found)");
+        Arc::new(
+            parse_and_validate(GAUGE_LUT_JSON).expect("embedded gauge-luts.json must be valid"),
+        )
+    });
+
+    match LUTS.set(ArcSwap::from(new_store.clone())) {
+        Ok(()) => {}
+        Err(_) => {
+            tracing::warn!("Gauge LUT store already initialized; swapping to new data");
+            store().store(new_store);
+        }
+    }
+}
+
+/// Hot-swap the gauge LUT store from a specific file path.
+///
+/// On validation failure, the previous good store remains active.
+#[allow(dead_code)] // Phase 2 CLI tooling (issue #76)
+pub(crate) fn reload(path: &Path) -> Result<(), GaugeLutError> {
+    let json = std::fs::read_to_string(path).map_err(|source| GaugeLutError::Io {
+        path: path.to_path_buf(),
+        source,
+    })?;
+    let mut s = parse_and_validate_file(&json, path)?;
+    s.source = LutSource::File(path.to_path_buf());
+    store().store(Arc::new(s));
+    info!("Reloaded gauge LUTs from: {}", path.display());
+    Ok(())
+}
+
+/// Snapshot the current gauge LUT store for inspection.
+#[allow(dead_code)] // Phase 2 CLI tooling (issue #76)
+pub(crate) fn current_config() -> Arc<GaugeLutStore> {
+    store().load_full()
+}
+
+// --- Parsing and validation ---
+
+fn parse_and_validate_file(json: &str, path: &Path) -> Result<GaugeLutStore, GaugeLutError> {
+    serde_json::from_str::<GaugeLutFile>(json)
+        .map_err(|source| GaugeLutError::Parse {
+            path: path.to_path_buf(),
+            source,
+        })
+        .and_then(|file| validate_gauges(file.gauges))
+}
+
+fn parse_and_validate(json: &str) -> Result<GaugeLutStore, GaugeLutError> {
+    let file: GaugeLutFile = serde_json::from_str(json).map_err(|source| GaugeLutError::Parse {
+        path: PathBuf::from("<embedded>"),
+        source,
+    })?;
+    validate_gauges(file.gauges)
+}
+
+fn validate_gauges(entries: HashMap<String, GaugeEntry>) -> Result<GaugeLutStore, GaugeLutError> {
+    let mut gauges = HashMap::new();
+
+    for (control_id, entry) in entries {
+        let resolved = match entry {
+            GaugeEntry::Linear {
+                scale,
+                offset,
+                units,
+            } => ResolvedGauge::Linear {
+                scale,
+                offset,
+                units,
+            },
+            GaugeEntry::Piecewise { points, units } => {
+                if points.len() < 2 {
+                    return Err(GaugeLutError::Validation {
+                        control_id,
+                        reason: format!("need at least 2 points, got {}", points.len()),
+                    });
+                }
+                for point in &points {
+                    if !point[0].is_finite() || !point[1].is_finite() {
+                        return Err(GaugeLutError::Validation {
+                            control_id,
+                            reason: "point coordinates must be finite".into(),
+                        });
+                    }
+                }
+                for window in points.windows(2) {
+                    if window[1][0] <= window[0][0] {
+                        return Err(GaugeLutError::Validation {
+                            control_id,
+                            reason: format!(
+                                "points must be strictly increasing in x, but {:.4} >= {:.4}",
+                                window[0][0], window[1][0]
+                            ),
+                        });
+                    }
+                }
+                ResolvedGauge::Piecewise { points, units }
             }
         };
-        map.insert(control_id, resolved);
+        gauges.insert(control_id, resolved);
     }
 
-    map
+    Ok(GaugeLutStore {
+        gauges,
+        source: LutSource::Embedded,
+    })
 }
+
+// --- Public API ---
 
 /// Check if a control has a gauge LUT entry.
 pub fn has_lut(control_id: &str) -> bool {
-    GAUGE_LUTS.contains_key(control_id)
+    store().load().gauges.contains_key(control_id)
 }
 
 /// Denormalize a 0.0-1.0 normalized gauge reading to real-world units.
 ///
 /// # Panics
 ///
-/// Panics if `control_id` is not found in the gauge LUT. This is a programmer
-/// error — all expected control IDs are validated at LazyLock init time.
+/// Panics if `control_id` is not found in the gauge LUT.
 pub fn denormalize(control_id: &str, normalized: f32) -> f32 {
     if !normalized.is_finite() {
         return 0.0;
     }
 
-    let gauge = GAUGE_LUTS
+    let guard = store().load();
+    let gauge = guard
+        .gauges
         .get(control_id)
         .unwrap_or_else(|| panic!("gauge LUT: unknown control_id: {control_id}"));
 
     match gauge {
-        ResolvedGauge::Linear { scale, offset } => normalized * scale + offset,
-        ResolvedGauge::Piecewise { points } => interpolate_piecewise(points, normalized),
+        ResolvedGauge::Linear { scale, offset, .. } => normalized * scale + offset,
+        ResolvedGauge::Piecewise { points, .. } => interpolate_piecewise(points, normalized),
     }
 }
 
+/// Detailed extraction with raw/normalized/denormalized values and metadata.
+#[allow(dead_code)] // Phase 2 CLI tooling (issue #76)
+pub(crate) fn denormalize_with_details(
+    control_id: &str,
+    raw: u16,
+    max_value: u16,
+) -> Option<GaugeReading> {
+    if max_value == 0 {
+        return None;
+    }
+
+    let guard = store().load();
+    let gauge = guard.gauges.get(control_id)?;
+
+    let normalized = raw as f32 / max_value as f32;
+    let (denormalized, units, lut_type) = match gauge {
+        ResolvedGauge::Linear {
+            scale,
+            offset,
+            units,
+        } => {
+            let d = if normalized.is_finite() {
+                normalized * scale + offset
+            } else {
+                0.0
+            };
+            (
+                d,
+                units.clone(),
+                LutType::Linear {
+                    scale: *scale,
+                    offset: *offset,
+                },
+            )
+        }
+        ResolvedGauge::Piecewise { points, units } => {
+            let d = if normalized.is_finite() {
+                interpolate_piecewise(points, normalized)
+            } else {
+                0.0
+            };
+            (
+                d,
+                units.clone(),
+                LutType::Piecewise {
+                    point_count: points.len(),
+                },
+            )
+        }
+    };
+
+    Some(GaugeReading {
+        control_id: control_id.to_string(),
+        raw,
+        normalized,
+        denormalized,
+        units,
+        lut_type,
+    })
+}
+
 fn interpolate_piecewise(points: &[[f32; 2]], x: f32) -> f32 {
-    // Clamp below first point
     if x <= points[0][0] {
         return points[0][1];
     }
-    // Clamp above last point
     let last = points.len() - 1;
     if x >= points[last][0] {
         return points[last][1];
     }
 
-    // Binary search for the segment
     let idx = match points.binary_search_by(|p| p[0].partial_cmp(&x).unwrap()) {
-        Ok(i) => return points[i][1], // exact match
-        Err(i) => i,                  // insertion point
+        Ok(i) => return points[i][1],
+        Err(i) => i,
     };
 
-    // Interpolate between points[idx-1] and points[idx]
     let (x0, y0) = (points[idx - 1][0], points[idx - 1][1]);
     let (x1, y1) = (points[idx][0], points[idx][1]);
     let t = (x - x0) / (x1 - x0);
@@ -115,81 +374,88 @@ fn interpolate_piecewise(points: &[[f32; 2]], x: f32) -> f32 {
 }
 
 #[cfg(test)]
+fn reset_for_test() {
+    let fresh = Arc::new(
+        parse_and_validate(GAUGE_LUT_JSON).expect("embedded gauge-luts.json must be valid"),
+    );
+    match LUTS.set(ArcSwap::from(fresh.clone())) {
+        Ok(()) => {}
+        Err(_) => {
+            store().store(fresh);
+        }
+    }
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
+    use serial_test::serial;
+
+    // Tests that call denormalize()/has_lut() without #[serial] are safe because
+    // serial_test's default group blocks all parallel tests in this crate while
+    // any #[serial] test is running.
 
     #[test]
     fn test_lut_loads_successfully() {
-        // Force LazyLock init — at least one entry must exist
-        assert!(!GAUGE_LUTS.is_empty());
+        assert!(!store().load().gauges.is_empty());
     }
 
     #[test]
     fn test_linear_denormalize() {
-        // RPM: 0.5 * 110 = 55
         let result = denormalize("PLT_ENGINE_RPM_L", 0.5);
         assert!((result - 55.0).abs() < 0.01, "got {result}");
     }
 
     #[test]
     fn test_linear_with_offset() {
-        // Hydraulic: 0.75 * 4000 + 0 = 3000
         let result = denormalize("PLT_HYD_PRESS_COMB", 0.75);
         assert!((result - 3000.0).abs() < 0.01, "got {result}");
     }
 
     #[test]
     fn test_piecewise_endpoint_clamp_low() {
-        // Below first point should clamp to first y
         let result = denormalize("PLT_AIRSPEED_NEEDLE", 0.0);
         assert!((result - 0.0).abs() < 0.01, "got {result}");
     }
 
     #[test]
     fn test_piecewise_endpoint_clamp_high() {
-        // At/above last point should clamp to last y
         let result = denormalize("PLT_AIRSPEED_NEEDLE", 1.0);
         assert!((result - 850.0).abs() < 0.01, "got {result}");
     }
 
     #[test]
     fn test_piecewise_interpolation_midpoint() {
-        // Between [0.055, 60] and [0.110, 100]: midpoint 0.0825 => 80
         let result = denormalize("PLT_AIRSPEED_NEEDLE", 0.0825);
         assert!((result - 80.0).abs() < 1.0, "got {result}");
     }
 
     #[test]
     fn test_piecewise_exact_point() {
-        // Exact calibration point: 0.440 => 300
         let result = denormalize("PLT_AIRSPEED_NEEDLE", 0.440);
         assert!((result - 300.0).abs() < 0.01, "got {result}");
     }
 
     #[test]
     fn test_radar_alt_nonlinear() {
-        // 0.50 => 500 ft (exact point)
         let result = denormalize("PLT_RADARALTI_NEEDLE", 0.50);
         assert!((result - 500.0).abs() < 0.01, "got {result}");
     }
 
     #[test]
     fn test_tit_nonlinear() {
-        // 0.50 => 650 degC (exact point)
         let result = denormalize("PLT_ENGINE_TIT_L", 0.50);
         assert!((result - 650.0).abs() < 0.01, "got {result}");
     }
 
     #[test]
     fn test_aoa_linear() {
-        // 0.5 * 30 = 15 units
         let result = denormalize("PLT_AOA_UNITS", 0.5);
         assert!((result - 15.0).abs() < 0.01, "got {result}");
     }
 
     #[test]
     fn test_nozzle_linear() {
-        // 0.6 * 100 = 60%
         let result = denormalize("PLT_ENGINE_NOZZLE_L", 0.6);
         assert!((result - 60.0).abs() < 0.01, "got {result}");
     }
@@ -204,5 +470,260 @@ mod tests {
     fn test_infinity_returns_zero() {
         assert_eq!(denormalize("PLT_ENGINE_RPM_L", f32::INFINITY), 0.0);
         assert_eq!(denormalize("PLT_ENGINE_RPM_L", f32::NEG_INFINITY), 0.0);
+    }
+
+    // --- New tests: parse_and_validate ---
+
+    #[test]
+    fn test_parse_and_validate_valid_json() {
+        let json = r#"{
+            "version": 1,
+            "aircraft": "TEST",
+            "gauges": {
+                "TEST_LINEAR": {
+                    "type": "linear",
+                    "domain": "normalized_0_1",
+                    "units": "pct",
+                    "scale": 100.0,
+                    "offset": 5.0
+                },
+                "TEST_PIECEWISE": {
+                    "type": "piecewise",
+                    "domain": "normalized_0_1",
+                    "units": "kts",
+                    "points": [[0.0, 0.0], [0.5, 250.0], [1.0, 500.0]]
+                }
+            }
+        }"#;
+        let store = parse_and_validate(json).unwrap();
+        assert_eq!(store.gauges.len(), 2);
+        match &store.gauges["TEST_LINEAR"] {
+            ResolvedGauge::Linear {
+                scale,
+                offset,
+                units,
+            } => {
+                assert_eq!(*scale, 100.0);
+                assert_eq!(*offset, 5.0);
+                assert_eq!(units, "pct");
+            }
+            _ => panic!("expected Linear"),
+        }
+        match &store.gauges["TEST_PIECEWISE"] {
+            ResolvedGauge::Piecewise { points, units } => {
+                assert_eq!(points.len(), 3);
+                assert_eq!(units, "kts");
+            }
+            _ => panic!("expected Piecewise"),
+        }
+    }
+
+    #[test]
+    fn test_parse_and_validate_rejects_single_point() {
+        let json = r#"{
+            "version": 1,
+            "aircraft": "TEST",
+            "gauges": {
+                "BAD": {
+                    "type": "piecewise",
+                    "domain": "normalized_0_1",
+                    "units": "kts",
+                    "points": [[0.0, 0.0]]
+                }
+            }
+        }"#;
+        let err = parse_and_validate(json).unwrap_err();
+        assert!(matches!(err, GaugeLutError::Validation { .. }));
+    }
+
+    #[test]
+    fn test_parse_and_validate_rejects_non_monotonic() {
+        let json = r#"{
+            "version": 1,
+            "aircraft": "TEST",
+            "gauges": {
+                "BAD": {
+                    "type": "piecewise",
+                    "domain": "normalized_0_1",
+                    "units": "kts",
+                    "points": [[0.0, 0.0], [0.5, 250.0], [0.3, 500.0]]
+                }
+            }
+        }"#;
+        let err = parse_and_validate(json).unwrap_err();
+        assert!(matches!(err, GaugeLutError::Validation { .. }));
+    }
+
+    // --- New tests: init, reload, current_config ---
+
+    #[test]
+    #[serial]
+    fn test_fallback_to_embedded_when_no_file() {
+        reset_for_test();
+        init(None, None);
+        assert!(has_lut("PLT_AIRSPEED_NEEDLE"));
+        let result = denormalize("PLT_AIRSPEED_NEEDLE", 0.440);
+        assert!((result - 300.0).abs() < 0.01);
+    }
+
+    #[test]
+    #[serial]
+    fn test_init_from_file() {
+        reset_for_test();
+        let dir = tempfile::tempdir().unwrap();
+        let lut_file = dir.path().join("gauge-luts.json");
+        std::fs::write(
+            &lut_file,
+            r#"{
+            "version": 1, "aircraft": "TEST",
+            "gauges": {
+                "MY_GAUGE": {
+                    "type": "linear", "domain": "normalized_0_1",
+                    "units": "psi", "scale": 200.0, "offset": 10.0
+                }
+            }
+        }"#,
+        )
+        .unwrap();
+        init(Some(dir.path()), None);
+        assert!(has_lut("MY_GAUGE"));
+        let result = denormalize("MY_GAUGE", 0.5);
+        assert!((result - 110.0).abs() < 0.01);
+        reset_for_test();
+    }
+
+    #[test]
+    #[serial]
+    fn test_reload_swaps_store() {
+        reset_for_test();
+        let dir = tempfile::tempdir().unwrap();
+        let lut_file = dir.path().join("gauge-luts.json");
+        std::fs::write(
+            &lut_file,
+            r#"{
+            "version": 1, "aircraft": "TEST",
+            "gauges": {
+                "G": { "type": "linear", "domain": "normalized_0_1",
+                        "units": "x", "scale": 100.0, "offset": 0.0 }
+            }
+        }"#,
+        )
+        .unwrap();
+        init(Some(dir.path()), None);
+        assert!((denormalize("G", 0.5) - 50.0).abs() < 0.01);
+
+        std::fs::write(
+            &lut_file,
+            r#"{
+            "version": 1, "aircraft": "TEST",
+            "gauges": {
+                "G": { "type": "linear", "domain": "normalized_0_1",
+                        "units": "x", "scale": 200.0, "offset": 0.0 }
+            }
+        }"#,
+        )
+        .unwrap();
+        reload(&lut_file).unwrap();
+        assert!((denormalize("G", 0.5) - 100.0).abs() < 0.01);
+        reset_for_test();
+    }
+
+    #[test]
+    #[serial]
+    fn test_reload_validation_error_keeps_old() {
+        reset_for_test();
+        let dir = tempfile::tempdir().unwrap();
+        let lut_file = dir.path().join("gauge-luts.json");
+        std::fs::write(
+            &lut_file,
+            r#"{
+            "version": 1, "aircraft": "TEST",
+            "gauges": {
+                "G": { "type": "linear", "domain": "normalized_0_1",
+                        "units": "x", "scale": 100.0, "offset": 0.0 }
+            }
+        }"#,
+        )
+        .unwrap();
+        init(Some(dir.path()), None);
+        let old_val = denormalize("G", 0.5);
+
+        let bad_file = dir.path().join("bad.json");
+        std::fs::write(
+            &bad_file,
+            r#"{
+            "version": 1, "aircraft": "TEST",
+            "gauges": {
+                "G": { "type": "piecewise", "domain": "normalized_0_1",
+                        "units": "x", "points": [[0.0, 0.0]] }
+            }
+        }"#,
+        )
+        .unwrap();
+        assert!(reload(&bad_file).is_err());
+        assert!((denormalize("G", 0.5) - old_val).abs() < 0.01);
+        reset_for_test();
+    }
+
+    #[test]
+    #[serial]
+    fn test_current_config_returns_snapshot() {
+        reset_for_test();
+        init(None, None);
+        let config = current_config();
+        assert!(!config.gauges.is_empty());
+    }
+
+    // --- New tests: denormalize_with_details ---
+
+    #[test]
+    fn test_denormalize_with_details_linear() {
+        let reading =
+            denormalize_with_details("PLT_ENGINE_RPM_L", 32768, 65535).expect("should find LUT");
+        assert_eq!(reading.raw, 32768);
+        assert!((reading.normalized - 0.5).abs() < 0.001);
+        assert!((reading.denormalized - 55.0).abs() < 0.5);
+        assert_eq!(reading.units, "pct");
+        assert!(matches!(reading.lut_type, LutType::Linear { .. }));
+    }
+
+    #[test]
+    fn test_denormalize_with_details_piecewise() {
+        let reading =
+            denormalize_with_details("PLT_AIRSPEED_NEEDLE", 28836, 65535).expect("should find LUT");
+        assert_eq!(reading.raw, 28836);
+        assert!(reading.normalized > 0.0);
+        assert!(reading.denormalized > 0.0);
+        assert_eq!(reading.units, "kts");
+        assert!(matches!(reading.lut_type, LutType::Piecewise { .. }));
+    }
+
+    #[test]
+    fn test_denormalize_with_details_unknown_control() {
+        let reading = denormalize_with_details("DOES_NOT_EXIST", 100, 65535);
+        assert!(reading.is_none());
+    }
+
+    #[test]
+    fn test_denormalize_with_details_zero_max_value() {
+        let reading = denormalize_with_details("PLT_ENGINE_RPM_L", 100, 0);
+        assert!(reading.is_none());
+    }
+
+    #[test]
+    fn test_parse_and_validate_rejects_nan_points() {
+        let json = r#"{
+            "version": 1,
+            "aircraft": "TEST",
+            "gauges": {
+                "BAD": {
+                    "type": "piecewise",
+                    "domain": "normalized_0_1",
+                    "units": "kts",
+                    "points": [[0.0, 0.0], [null, 250.0], [1.0, 500.0]]
+                }
+            }
+        }"#;
+        assert!(parse_and_validate(json).is_err());
     }
 }

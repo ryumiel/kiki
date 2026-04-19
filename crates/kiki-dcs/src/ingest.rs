@@ -1,6 +1,7 @@
 use std::collections::HashMap;
 use std::path::Path;
 
+use crate::dcs_bios::gauge_lut;
 use crate::dcs_bios::generic_extract;
 use crate::dcs_bios::json_loader;
 use crate::dcs_bios::{ControlDef, ControlValue, DcsBiosParser};
@@ -22,8 +23,11 @@ impl IngestCoordinator {
     pub fn for_aircraft(
         aircraft_name: &str,
         base_dir: &Path,
+        gauge_lut_dir: Option<&Path>,
+        repo_contracts_dir: Option<&Path>,
     ) -> Result<Self, json_loader::JsonLoaderError> {
         let controls = json_loader::load_aircraft_controls(aircraft_name, base_dir)?;
+        gauge_lut::init(gauge_lut_dir, repo_contracts_dir);
         Ok(Self::new(controls))
     }
 
@@ -99,7 +103,8 @@ mod tests {
 
     #[test]
     fn test_for_aircraft_loads_controls() {
-        let ingest = IngestCoordinator::for_aircraft("F-14B", &dcs_bios_json_dir()).unwrap();
+        let ingest =
+            IngestCoordinator::for_aircraft("F-14B", &dcs_bios_json_dir(), None, None).unwrap();
         assert!(
             !ingest.controls().is_empty(),
             "controls should be loaded for F-14B"
