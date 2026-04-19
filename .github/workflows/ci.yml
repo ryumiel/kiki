@@ -139,8 +139,14 @@ jobs:
           CARGO_TARGET_DIR: target/dev
         run: cargo test --workspace --verbose
 
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 20
+
       - name: Check ts-rs binding drift
-        run: git diff --exit-code -- desktop/src/contracts/DesktopErrorCode.ts desktop/src/contracts/DesktopErrorKind.ts
+        run: |
+          npx @biomejs/biome format --write desktop/src/contracts/DesktopErrorCode.ts desktop/src/contracts/DesktopErrorKind.ts
+          git diff --exit-code -- desktop/src/contracts/DesktopErrorCode.ts desktop/src/contracts/DesktopErrorKind.ts
 
       - name: OpenXR shared-memory smoke test
         id: openxr-smoke
