@@ -121,9 +121,10 @@ impl CoreRuntime {
     ) -> Self {
         let ingest = if let Some(dir) = dcs_bios_dir {
             let gauge_lut_dir = data_dir.map(|d| d.join("aircraft").join("f-14"));
-            let repo_contracts_dir =
-                kiki_core::paths::find_repo_root_from(&std::env::current_exe().unwrap_or_default())
-                    .map(|r| r.join("contracts").join("aircraft").join("f-14"));
+            let repo_contracts_dir = std::env::current_exe()
+                .ok()
+                .and_then(|exe| kiki_core::paths::find_repo_root_from(&exe))
+                .map(|r| r.join("contracts").join("aircraft").join("f-14"));
             IngestCoordinator::for_aircraft(
                 "F-14B",
                 dir,

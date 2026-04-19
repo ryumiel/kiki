@@ -139,7 +139,7 @@ pub(crate) fn init(gauge_lut_dir: Option<&Path>, repo_contracts_dir: Option<&Pat
                     }
                     Err(e) => {
                         tracing::warn!(
-                            "Gauge LUT file {} failed validation: {e}, trying next",
+                            "gauge LUT file {} failed validation: {e}, trying next",
                             path.display()
                         );
                         None
@@ -147,7 +147,7 @@ pub(crate) fn init(gauge_lut_dir: Option<&Path>, repo_contracts_dir: Option<&Pat
                 },
                 Err(e) => {
                     tracing::warn!(
-                        "Failed to read gauge LUT file {}: {e}, trying next",
+                        "failed to read gauge LUT file {}: {e}, trying next",
                         path.display()
                     );
                     None
