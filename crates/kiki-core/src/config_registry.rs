@@ -21,6 +21,20 @@ pub enum ConfigFile {
     Settings,
 }
 
+/// Semantic subtype for [`FieldSpec::ValidatedString`].
+///
+/// Each variant maps to a concrete parser used at CLI/UI validation time.
+/// Add new variants when the config registry needs to enforce a format that
+/// `FieldSpec::String` would accept unchecked.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StringKind {
+    /// IPv4 literal validated via `std::net::Ipv4Addr::from_str`.
+    /// IPv6 and hostnames (including `localhost`) are rejected.
+    Ipv4Addr,
+    /// WebSocket URL validated via `url::Url::parse` + scheme ∈ {ws, wss}.
+    WsUrl,
+}
+
 /// Precise type-and-range specification for a configuration value.
 ///
 /// Ranges on Float and Int variants are *soft UX limits* — they are
@@ -41,6 +55,8 @@ pub enum FieldSpec {
     Int { min: u64, max: u64 },
     /// Enumerated string — value must be one of the listed variants.
     Enum { variants: &'static [&'static str] },
+    /// Stringly-encoded value with semantic validation at entry time.
+    ValidatedString { kind: StringKind },
 }
 
 impl FieldSpec {
@@ -52,6 +68,10 @@ impl FieldSpec {
             FieldSpec::Bool => "bool",
             FieldSpec::Int { .. } => "int",
             FieldSpec::Enum { .. } => "enum",
+            FieldSpec::ValidatedString { kind } => match kind {
+                StringKind::Ipv4Addr => "ipv4",
+                StringKind::WsUrl => "ws-url",
+            },
         }
     }
 }
@@ -143,7 +163,9 @@ pub const CONFIG_KEYS: &[ConfigKey] = &[
     ConfigKey {
         key: "core.ws-url",
         file: ConfigFile::Env,
-        spec: FieldSpec::String,
+        spec: FieldSpec::ValidatedString {
+            kind: StringKind::WsUrl,
+        },
         secret: false,
         description: "Core WS URL (CORE_WS_URL, default ws://127.0.0.1:7200)",
         default_value: Some("ws://127.0.0.1:7200"),
@@ -161,7 +183,9 @@ pub const CONFIG_KEYS: &[ConfigKey] = &[
     ConfigKey {
         key: "core.bind-addr",
         file: ConfigFile::Env,
-        spec: FieldSpec::String,
+        spec: FieldSpec::ValidatedString {
+            kind: StringKind::Ipv4Addr,
+        },
         secret: false,
         description:
             "IP address the Core HTTP and WS servers bind to (CORE_BIND_ADDR, default 127.0.0.1). \
@@ -592,6 +616,28 @@ pub fn validate_against_spec(key: &str, value: &str, spec: &FieldSpec) -> Result
                 })
             }
         }
+        FieldSpec::ValidatedString { kind } => match kind {
+            StringKind::Ipv4Addr => {
+                Ipv4Addr::from_str(value).map_err(|_| CoreError::ConfigInvalidValue {
+                    key: key.to_string(),
+                    message: format!("invalid IPv4 address: {value}"),
+                })?;
+                Ok(())
+            }
+            StringKind::WsUrl => {
+                let parsed = url::Url::parse(value).map_err(|_| CoreError::ConfigInvalidValue {
+                    key: key.to_string(),
+                    message: format!("invalid URL: {value}"),
+                })?;
+                match parsed.scheme() {
+                    "ws" | "wss" => Ok(()),
+                    s => Err(CoreError::ConfigInvalidValue {
+                        key: key.to_string(),
+                        message: format!("expected ws:// or wss:// scheme, got {s}://"),
+                    }),
+                }
+            }
+        },
     }
 }
 
@@ -799,13 +845,12 @@ fn parse_permissive_bool(value: &str) -> bool {
 
 /// Resolve and semantically validate `core.bind-addr`.
 ///
-/// `FieldSpec::String` validation at the CLI layer is intentionally permissive
-/// (so operators can blank the field to re-use the registered default), but
-/// every runtime listener parses the value as `SocketAddr` — a bad value from
-/// `.env` or process env would otherwise bubble up as a listener failure (or,
-/// historically, a panic). This helper parses through `Ipv4Addr::from_str`,
-/// logs a warning, and falls back to the registered default on any failure
-/// so the runtime always has a parseable bind host.
+/// The CLI layer (`ValidatedString { kind: Ipv4Addr }`) rejects non-IPv4
+/// values at entry time, but values can still arrive via `.env` or process
+/// env without CLI validation. This helper provides defense-in-depth:
+/// it parses through `Ipv4Addr::from_str`, logs a warning, and falls back
+/// to the registered default on any failure so the runtime always has a
+/// parseable bind host.
 ///
 /// Scope: IPv4 only. Kiki's listeners (`format!("{host}:{port}")`) and the
 /// rest of the stack assume IPv4 literals; IPv6 would also require the
@@ -1340,6 +1385,20 @@ mod tests {
             .type_label(),
             "enum"
         );
+        assert_eq!(
+            FieldSpec::ValidatedString {
+                kind: StringKind::Ipv4Addr
+            }
+            .type_label(),
+            "ipv4"
+        );
+        assert_eq!(
+            FieldSpec::ValidatedString {
+                kind: StringKind::WsUrl
+            }
+            .type_label(),
+            "ws-url"
+        );
     }
 
     #[test]
@@ -1371,7 +1430,12 @@ mod tests {
         let key = find_key("core.bind-addr").expect("core.bind-addr registered");
         assert_eq!(key.file, ConfigFile::Env);
         assert_eq!(key.env_var, Some("CORE_BIND_ADDR"));
-        assert!(matches!(key.spec, FieldSpec::String));
+        assert!(matches!(
+            key.spec,
+            FieldSpec::ValidatedString {
+                kind: StringKind::Ipv4Addr
+            }
+        ));
         assert_eq!(key.default_value, Some("127.0.0.1"));
         assert!(!key.secret);
     }
@@ -1401,17 +1465,27 @@ mod tests {
 
     #[test]
     fn test_validate_value_bind_addr() {
-        // `FieldSpec::String` validation at the CLI/UI boundary is permissive
-        // by design (blank clears the override; bad values bypass via `.env`
-        // anyway). Semantic enforcement lives at the reader layer — see
-        // `test_network_config_from_env_rejects_invalid_bind_addr` and the
-        // `parse_bind_host` helper, which accepts IPv4 literals only.
-        // Tightening the CLI side (and encoding the IPv4-only contract as a
-        // typed field spec) is tracked in issue #136 (ValidatedString
-        // FieldSpec variant).
         assert!(validate_value("core.bind-addr", "127.0.0.1").is_ok());
         assert!(validate_value("core.bind-addr", "0.0.0.0").is_ok());
-        assert!(validate_value("core.bind-addr", "").is_ok());
+        assert!(validate_value("core.bind-addr", "192.168.1.100").is_ok());
+
+        assert!(validate_value("core.bind-addr", "localhost").is_err());
+        assert!(validate_value("core.bind-addr", "").is_err());
+        assert!(validate_value("core.bind-addr", "not.an.ip").is_err());
+        assert!(validate_value("core.bind-addr", "::1").is_err());
+        assert!(validate_value("core.bind-addr", "256.0.0.1").is_err());
+    }
+
+    #[test]
+    fn test_validate_value_ws_url() {
+        assert!(validate_value("core.ws-url", "ws://127.0.0.1:7200").is_ok());
+        assert!(validate_value("core.ws-url", "wss://example.com").is_ok());
+        assert!(validate_value("core.ws-url", "ws://0.0.0.0:8080/path").is_ok());
+
+        assert!(validate_value("core.ws-url", "http://example.com").is_err());
+        assert!(validate_value("core.ws-url", "https://example.com").is_err());
+        assert!(validate_value("core.ws-url", "not-a-url").is_err());
+        assert!(validate_value("core.ws-url", "").is_err());
     }
 
     #[test]
@@ -1807,8 +1881,9 @@ mod tests {
     fn test_parse_port_rejects_non_int_spec_key() {
         // `parse_port` must fall back whenever the registered key's spec is
         // not `FieldSpec::Int`. `core.bind-addr` is registered as
-        // `FieldSpec::String`, so passing it to `parse_port` with a
-        // numerically-parseable value should still return the fallback.
+        // `FieldSpec::ValidatedString { kind: StringKind::Ipv4Addr }`, so
+        // passing it to `parse_port` with a numerically-parseable value should
+        // still return the fallback.
         // This covers the branch tightened for PR #135 review feedback.
         let _guard = EnvVarGuard::set("CORE_BIND_ADDR", "8080");
         let missing = unique_missing_env_path("parse-port-non-int");

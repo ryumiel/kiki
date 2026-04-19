@@ -285,6 +285,12 @@ mod tests {
                 kiki_core::config_registry::FieldSpec::Bool => "true".to_string(),
                 kiki_core::config_registry::FieldSpec::Int { min, .. } => min.to_string(),
                 kiki_core::config_registry::FieldSpec::Enum { variants } => variants[0].to_string(),
+                kiki_core::config_registry::FieldSpec::ValidatedString { kind } => match kind {
+                    kiki_core::config_registry::StringKind::Ipv4Addr => "127.0.0.1".to_string(),
+                    kiki_core::config_registry::StringKind::WsUrl => {
+                        "ws://127.0.0.1:7200".to_string()
+                    }
+                },
             };
             let result = set_field(&mut s, key.key, &sample);
             assert!(

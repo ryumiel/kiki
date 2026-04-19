@@ -234,7 +234,8 @@ registry. They can be overridden via process env, `.env` file, or
 
 | Variable | Purpose | Default |
 |----------|---------|---------|
-| `CORE_BIND_ADDR` | Bind address for HTTP and WS listeners. **IPv4 literal only** — hostnames (including `localhost`) and IPv6 literals are rejected by the reader and fall back to the default with a warning. | `127.0.0.1` |
+| `CORE_BIND_ADDR` | Bind address for HTTP and WS listeners. **IPv4 literal only** — hostnames (including `localhost`) and IPv6 literals are rejected at CLI/UI entry time (`kiki config set`) and by the reader as defense-in-depth. | `127.0.0.1` |
+| `CORE_WS_URL` | Core WS endpoint URL consumed by Rio. **Must use `ws://` or `wss://` scheme** — other schemes are rejected at CLI/UI entry time. | `ws://127.0.0.1:7200` |
 | `CORE_WS_PORT` | Core control WS listener port. | `7200` |
 | `CORE_HTTP_PORT` | Core HTTP/SSE listener port. | `7201` |
 | `CORE_AUDIO_WS_PORT` | Core dedicated audio WS listener port. | `7202` |

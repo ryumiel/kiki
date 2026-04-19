@@ -68,6 +68,9 @@ jsonschema = "0.17.1"
 # Network interface enumeration
 if-addrs = "0.13"
 
+# URL parsing
+url = "2.5.0"
+
 # Testing
 serial_test = "3.1"
 kiki-test-util = { path = "crates/kiki-test-util" }
