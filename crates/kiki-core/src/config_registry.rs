@@ -842,13 +842,12 @@ fn parse_permissive_bool(value: &str) -> bool {
 
 /// Resolve and semantically validate `core.bind-addr`.
 ///
-/// `FieldSpec::String` validation at the CLI layer is intentionally permissive
-/// (so operators can blank the field to re-use the registered default), but
-/// every runtime listener parses the value as `SocketAddr` — a bad value from
-/// `.env` or process env would otherwise bubble up as a listener failure (or,
-/// historically, a panic). This helper parses through `Ipv4Addr::from_str`,
-/// logs a warning, and falls back to the registered default on any failure
-/// so the runtime always has a parseable bind host.
+/// The CLI layer (`ValidatedString { kind: Ipv4Addr }`) rejects non-IPv4
+/// values at entry time, but values can still arrive via `.env` or process
+/// env without CLI validation. This helper provides defense-in-depth:
+/// it parses through `Ipv4Addr::from_str`, logs a warning, and falls back
+/// to the registered default on any failure so the runtime always has a
+/// parseable bind host.
 ///
 /// Scope: IPv4 only. Kiki's listeners (`format!("{host}:{port}")`) and the
 /// rest of the stack assume IPv4 literals; IPv6 would also require the
