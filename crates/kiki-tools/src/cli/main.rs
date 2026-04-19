@@ -30,11 +30,18 @@ fn load_ipc_token() -> Option<String> {
     None
 }
 
+fn parse_cli_host(s: &str) -> Result<String, String> {
+    if s.contains(':') {
+        return Err("IPv6 addresses are not supported; use an IPv4 address".into());
+    }
+    Ok(s.to_string())
+}
+
 #[derive(Parser, Debug)]
 #[command(author, version, about, long_about = None)]
 struct Args {
     /// Core HTTP server host
-    #[arg(long, global = true, default_value = "127.0.0.1")]
+    #[arg(long, global = true, default_value = "127.0.0.1", value_parser = parse_cli_host)]
     host: String,
     /// Core HTTP server port. When omitted, the effective port is resolved
     /// via `NetworkConfig::from_env` (process env → app-data `.env` →
@@ -319,6 +326,16 @@ mod tests {
             .unwrap();
         assert_eq!(args.host, "10.0.0.1");
         assert_eq!(args.port, Some(9999));
+    }
+
+    #[test]
+    fn parse_host_rejects_ipv6() {
+        let err = Args::try_parse_from(["app", "--host", "::1", "status"]).unwrap_err();
+        let msg = err.to_string();
+        assert!(
+            msg.contains("IPv6"),
+            "expected IPv6 rejection message, got: {msg}"
+        );
     }
 
     #[test]

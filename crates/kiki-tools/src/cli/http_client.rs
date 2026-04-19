@@ -48,7 +48,11 @@ impl CoreClient {
 
     /// Base URL for the Core HTTP server.
     pub fn base_url(&self) -> String {
-        format!("http://{}:{}", self.host, self.port)
+        if self.host.contains(':') {
+            format!("http://[{}]:{}", self.host, self.port)
+        } else {
+            format!("http://{}:{}", self.host, self.port)
+        }
     }
 
     /// GET a JSON response from the given path.
@@ -168,7 +172,13 @@ mod tests {
     #[test]
     fn base_url_ipv6_localhost() {
         let client = CoreClient::new("::1", 7201);
-        assert_eq!(client.base_url(), "http://::1:7201");
+        assert_eq!(client.base_url(), "http://[::1]:7201");
+    }
+
+    #[test]
+    fn base_url_ipv6_link_local_with_zone() {
+        let client = CoreClient::new("fe80::1%25eth0", 7201);
+        assert_eq!(client.base_url(), "http://[fe80::1%25eth0]:7201");
     }
 
     #[test]
