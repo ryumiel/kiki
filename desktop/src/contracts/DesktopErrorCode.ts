@@ -30,7 +30,6 @@ export type DesktopErrorCode =
   | "settings_value_parse"
   | "core_error"
   | "speech_error"
-  | "wiring_app_paths"
   | "invalid_voice_id"
   | "voice_sample_not_found"
   | "voice_sample_open"
