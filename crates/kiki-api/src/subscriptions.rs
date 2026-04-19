@@ -734,11 +734,7 @@ mod tests {
 
         let (tx, _rx) = mpsc::unbounded_channel();
         let result = manager
-            .register_client(
-                "c1".to_string(),
-                tx,
-                &["PLT_GEAR_LEVER".to_string()],
-            )
+            .register_client("c1".to_string(), tx, &["PLT_GEAR_LEVER".to_string()])
             .expect("register should succeed");
         assert!(result.rejected_unknown.is_empty());
         assert_eq!(result.subscribed, vec!["PLT_GEAR_LEVER".to_string()]);
