@@ -12,7 +12,7 @@ thiserror = { workspace = true }
 tokio = { workspace = true, features = ["net", "sync", "io-util", "rt-multi-thread", "time", "macros"] }
 strsim = "0.11"
 tungstenite = "0.21.0"
-url = "2.5.0"
+url = { workspace = true }
 uuid = { workspace = true }
 hex = { workspace = true }
 log = { workspace = true }
