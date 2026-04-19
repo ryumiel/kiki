@@ -41,6 +41,8 @@
 - Where is the dedicated audio WebSocket decision documented? → [docs/adr/adr-013-dedicated-audio-websocket.md](docs/adr/adr-013-dedicated-audio-websocket.md)
 - Where is the approved VR overlay SHM multi-reader decision documented? → [docs/adr/adr-014-vr-overlay-shm-multi-reader-protocol.md](docs/adr/adr-014-vr-overlay-shm-multi-reader-protocol.md)
 - Where is the gauge denormalization tuning decision documented? → [docs/adr/adr-015-gauge-denormalization-tuning.md](docs/adr/adr-015-gauge-denormalization-tuning.md)
+- Where is the network config single-resolve decision documented? → [docs/adr/adr-016-network-config-single-resolve.md](docs/adr/adr-016-network-config-single-resolve.md)
+- Where is the ValidatedString FieldSpec decision documented? → [docs/adr/adr-017-validated-string-fieldspec.md](docs/adr/adr-017-validated-string-fieldspec.md)
 - Where is known structural debt tracked? → [docs/tech-debt/README.md](docs/tech-debt/README.md)
 - Where is the plugin architecture RFC? → [docs/arch/plugin-architecture-rfc.md](docs/arch/plugin-architecture-rfc.md)
 
