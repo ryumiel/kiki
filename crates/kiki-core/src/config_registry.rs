@@ -21,6 +21,20 @@ pub enum ConfigFile {
     Settings,
 }
 
+/// Semantic subtype for [`FieldSpec::ValidatedString`].
+///
+/// Each variant maps to a concrete parser used at CLI/UI validation time.
+/// Add new variants when the config registry needs to enforce a format that
+/// `FieldSpec::String` would accept unchecked.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StringKind {
+    /// IPv4 literal validated via `std::net::Ipv4Addr::from_str`.
+    /// IPv6 and hostnames (including `localhost`) are rejected.
+    Ipv4Addr,
+    /// WebSocket URL validated via `url::Url::parse` + scheme ∈ {ws, wss}.
+    WsUrl,
+}
+
 /// Precise type-and-range specification for a configuration value.
 ///
 /// Ranges on Float and Int variants are *soft UX limits* — they are
@@ -41,6 +55,8 @@ pub enum FieldSpec {
     Int { min: u64, max: u64 },
     /// Enumerated string — value must be one of the listed variants.
     Enum { variants: &'static [&'static str] },
+    /// Stringly-encoded value with semantic validation at entry time.
+    ValidatedString { kind: StringKind },
 }
 
 impl FieldSpec {
@@ -52,6 +68,10 @@ impl FieldSpec {
             FieldSpec::Bool => "bool",
             FieldSpec::Int { .. } => "int",
             FieldSpec::Enum { .. } => "enum",
+            FieldSpec::ValidatedString { kind } => match kind {
+                StringKind::Ipv4Addr => "ipv4",
+                StringKind::WsUrl => "ws-url",
+            },
         }
     }
 }
@@ -592,6 +612,29 @@ pub fn validate_against_spec(key: &str, value: &str, spec: &FieldSpec) -> Result
                 })
             }
         }
+        FieldSpec::ValidatedString { kind } => match kind {
+            StringKind::Ipv4Addr => {
+                Ipv4Addr::from_str(value).map_err(|_| CoreError::ConfigInvalidValue {
+                    key: key.to_string(),
+                    message: format!("invalid IPv4 address: {value}"),
+                })?;
+                Ok(())
+            }
+            StringKind::WsUrl => {
+                let parsed =
+                    url::Url::parse(value).map_err(|_| CoreError::ConfigInvalidValue {
+                        key: key.to_string(),
+                        message: format!("invalid URL: {value}"),
+                    })?;
+                match parsed.scheme() {
+                    "ws" | "wss" => Ok(()),
+                    s => Err(CoreError::ConfigInvalidValue {
+                        key: key.to_string(),
+                        message: format!("expected ws:// or wss:// scheme, got {s}://"),
+                    }),
+                }
+            }
+        },
     }
 }
 
@@ -1339,6 +1382,20 @@ mod tests {
             }
             .type_label(),
             "enum"
+        );
+        assert_eq!(
+            FieldSpec::ValidatedString {
+                kind: StringKind::Ipv4Addr
+            }
+            .type_label(),
+            "ipv4"
+        );
+        assert_eq!(
+            FieldSpec::ValidatedString {
+                kind: StringKind::WsUrl
+            }
+            .type_label(),
+            "ws-url"
         );
     }
 
