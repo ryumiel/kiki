@@ -168,7 +168,7 @@ The runtime is a long-lived service boundary shared by the desktop and headless 
 - WebSocket command IPC and HTTP/SSE state surfaces
 - Speech, audio, PTT, and overlay wiring
 
-`kiki-runtime` updates both the local `CoreRuntime` snapshot used for rules and tool execution and the `kiki-api::WorldModel`, whose `snapshot_v2` drives HTTP/SSE publication and radio-context resolution. Rio disconnects, transient source loss, or client resyncs are expected connection churn; they do not define the runtime lifecycle. Bounded channels and reconnect-safe state publication keep external consumers from stalling the runtime itself.
+`kiki-runtime` feeds telemetry data to `kiki-api::WorldModel`, whose `snapshot_v2` is the single authoritative state for rules, HTTP/SSE publication, and radio-context resolution. `CoreRuntime` does not maintain its own snapshot (see ADR-018). Rio disconnects, transient source loss, or client resyncs are expected connection churn; they do not define the runtime lifecycle. Bounded channels and reconnect-safe state publication keep external consumers from stalling the runtime itself.
 
 ---
 
