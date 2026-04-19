@@ -3246,6 +3246,7 @@ dependencies = [
  "env_logger",
  "hex",
  "jsonschema",
+ "kiki-test-util",
  "log",
  "rand 0.8.5",
  "serde",
@@ -3342,6 +3343,7 @@ dependencies = [
  "kiki-core",
  "kiki-dcs",
  "kiki-speech",
+ "kiki-test-util",
  "kiki-vr",
  "log",
  "nix 0.28.0",
@@ -3382,6 +3384,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "kiki-test-util"
+version = "0.1.0"
+dependencies = [
+ "serial_test",
+]
+
+[[package]]
 name = "kiki-tools"
 version = "0.1.0"
 dependencies = [
@@ -3394,6 +3403,7 @@ dependencies = [
  "kiki-core",
  "kiki-dcs",
  "kiki-runtime",
+ "kiki-test-util",
  "regex",
  "serde",
  "serde_json",

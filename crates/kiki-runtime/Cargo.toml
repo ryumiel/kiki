@@ -53,3 +53,4 @@ winapi = { version = "0.3", features = ["winuser"] }
 [dev-dependencies]
 tempfile = "3"
 serial_test = { workspace = true }
+kiki-test-util = { workspace = true }

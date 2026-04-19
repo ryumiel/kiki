@@ -897,49 +897,7 @@ pub fn mask_secret(key: &str, value: &str) -> Result<String, CoreError> {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    /// RAII guard that saves, clears, and restores a process env var.
-    struct EnvVarGuard {
-        key: &'static str,
-        previous: Option<std::ffi::OsString>,
-    }
-
-    impl EnvVarGuard {
-        fn unset(key: &'static str) -> Self {
-            let previous = std::env::var_os(key);
-            // SAFETY: The only test that uses this guard is marked
-            // #[serial_test::serial], so no other test in this crate
-            // can run concurrently.  The kiki-core test binary is the
-            // only binary that exercises resolve_vosk_model_path, and
-            // serial_test serialises all tests sharing the same key.
-            unsafe { std::env::remove_var(key) };
-            Self { key, previous }
-        }
-
-        fn set(key: &'static str, value: &str) -> Self {
-            let previous = std::env::var_os(key);
-            // SAFETY: Same invariant as EnvVarGuard::unset — every test
-            // that uses this guard is #[serial_test::serial], so no
-            // concurrent env access is possible within this test binary.
-            unsafe { std::env::set_var(key, value) };
-            Self { key, previous }
-        }
-    }
-
-    impl Drop for EnvVarGuard {
-        fn drop(&mut self) {
-            // SAFETY: Same invariant as EnvVarGuard::unset — the
-            // calling test is #[serial_test::serial], preventing
-            // concurrent env access within this test binary.
-            match &self.previous {
-                Some(value) => unsafe { std::env::set_var(self.key, value) },
-                // If the variable was unset before, restore the *absence*.
-                // Without this branch, `EnvVarGuard::set` leaks the value
-                // into subsequent tests in the same process.
-                None => unsafe { std::env::remove_var(self.key) },
-            }
-        }
-    }
+    use kiki_test_util::env::EnvVarGuard;
 
     #[test]
     fn test_config_keys_count() {
@@ -1867,54 +1825,5 @@ mod tests {
         let missing = unique_missing_env_path("parse-port-unknown");
         assert!(!missing.exists());
         assert_eq!(parse_port(&missing, "nonexistent.port", 4242), 4242);
-    }
-
-    #[test]
-    #[serial_test::serial]
-    fn test_envvar_guard_restores_absence_when_originally_unset() {
-        // `EnvVarGuard::set` was fixed mid-PR to restore *absence* on drop
-        // when the variable was originally unset. Without this, guards
-        // would leak state into subsequent serial tests in the same
-        // process — pin the behaviour explicitly.
-        const KEY: &str = "KIKI_TEST_GUARD_ABSENCE_PROBE";
-        // SAFETY: serial-test-only; other tests do not use this key.
-        unsafe {
-            std::env::remove_var(KEY);
-        }
-        assert!(std::env::var(KEY).is_err());
-        {
-            let _g = EnvVarGuard::set(KEY, "temp-value");
-            assert_eq!(std::env::var(KEY).as_deref(), Ok("temp-value"));
-        }
-        assert!(
-            std::env::var(KEY).is_err(),
-            "guard must restore absence when originally unset",
-        );
-    }
-
-    #[test]
-    #[serial_test::serial]
-    fn test_envvar_guard_restores_prior_value_when_originally_set() {
-        // Symmetric case: when the variable was already set before `set`
-        // was called, dropping the guard must restore the prior value
-        // rather than leaving the temporary override in place.
-        const KEY: &str = "KIKI_TEST_GUARD_PRIOR_PROBE";
-        // SAFETY: serial-test-only.
-        unsafe {
-            std::env::set_var(KEY, "original");
-        }
-        {
-            let _g = EnvVarGuard::set(KEY, "override");
-            assert_eq!(std::env::var(KEY).as_deref(), Ok("override"));
-        }
-        assert_eq!(
-            std::env::var(KEY).as_deref(),
-            Ok("original"),
-            "guard must restore the prior value, not leave the override in place",
-        );
-        // SAFETY: serial-test-only cleanup.
-        unsafe {
-            std::env::remove_var(KEY);
-        }
     }
 }
