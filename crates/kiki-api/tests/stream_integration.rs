@@ -57,7 +57,11 @@ async fn test_world_model_vaicom_integration() {
 
 #[tokio::test]
 async fn test_stream_broadcaster_monotonic_seq() {
-    let broadcaster = StreamBroadcaster::new(Box::new(DcsBiosParser::new()));
+    let broadcaster = StreamBroadcaster::new(
+        Box::new(DcsBiosParser::new()),
+        "F-14B".to_string(),
+        HashMap::new(),
+    );
     let model = WorldModel::default();
 
     // Use emit_event as it always broadcasts
@@ -78,7 +82,11 @@ async fn test_stream_broadcaster_monotonic_seq() {
 
 #[tokio::test]
 async fn test_stream_broadcaster_ring_buffer_replay() {
-    let broadcaster = StreamBroadcaster::new(Box::new(DcsBiosParser::new()));
+    let broadcaster = StreamBroadcaster::new(
+        Box::new(DcsBiosParser::new()),
+        "F-14B".to_string(),
+        HashMap::new(),
+    );
     let model = WorldModel::default();
 
     // Emit 5 frames: seq 0, 1, 2, 3, 4

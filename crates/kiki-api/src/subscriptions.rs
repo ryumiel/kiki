@@ -1,11 +1,12 @@
 use std::collections::{HashMap, HashSet};
 
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 use serde_json::{Number, Value};
 use thiserror::Error;
 use tokio::sync::mpsc;
 
 use kiki_core::comms::BiosMemorySource;
+use kiki_dcs::dcs_bios::{ControlDef, OutputDef};
 
 pub const MAX_SUBSCRIBED_IDS: usize = 256;
 pub const MAX_DELTA_BYTES: usize = 16_384;
@@ -15,8 +16,6 @@ const DELTA_SCHEMA_VERSION: &str = "1.0.0";
 
 #[derive(Debug, Error)]
 pub enum SubscriptionError {
-    #[error("catalog load failed: {0}")]
-    CatalogLoad(#[source] serde_json::Error),
     #[error("client already registered: {0}")]
     DuplicateClient(String),
     #[error("unknown client: {0}")]
@@ -119,37 +118,25 @@ struct SubscriptionClient {
 
 pub struct SubscriptionManager {
     aircraft: String,
-    catalog: HashMap<String, CatalogControl>,
+    catalog: HashMap<String, ControlDef>,
     clients: HashMap<String, SubscriptionClient>,
 }
 
 impl SubscriptionManager {
-    /// Create a manager with no controls.
-    ///
-    /// The legacy hardcoded F-14 catalog has been removed. Callers that need
-    /// controls should use `from_catalog_json()` with an appropriate catalog.
-    pub fn new() -> Result<Self, SubscriptionError> {
-        Ok(Self {
+    pub fn new() -> Self {
+        Self {
             aircraft: String::new(),
             catalog: HashMap::new(),
             clients: HashMap::new(),
-        })
+        }
     }
 
-    pub fn from_catalog_json(catalog_json: &str) -> Result<Self, SubscriptionError> {
-        let parsed: CatalogFile =
-            serde_json::from_str(catalog_json).map_err(SubscriptionError::CatalogLoad)?;
-
-        let mut catalog = HashMap::new();
-        for control in parsed.controls {
-            catalog.insert(control.id.clone(), control);
-        }
-
-        Ok(Self {
-            aircraft: parsed.aircraft,
-            catalog,
+    pub fn from_controls(aircraft: String, controls: HashMap<String, ControlDef>) -> Self {
+        Self {
+            aircraft,
+            catalog: controls,
             clients: HashMap::new(),
-        })
+        }
     }
 
     pub fn register_client(
@@ -338,6 +325,12 @@ impl SubscriptionManager {
     }
 }
 
+impl Default for SubscriptionManager {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 pub struct DeltaEngine {
     source: Box<dyn BiosMemorySource>,
 }
@@ -360,49 +353,6 @@ impl DeltaEngine {
     }
 }
 
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct CatalogFile {
-    aircraft: String,
-    controls: Vec<CatalogControl>,
-}
-
-#[derive(Debug, Clone, Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct CatalogControl {
-    id: String,
-    data_type: ControlDataType,
-    read: CatalogReadSpec,
-}
-
-#[derive(Debug, Clone, Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct CatalogReadSpec {
-    address: u16,
-    mask: Option<u16>,
-    shift: Option<u8>,
-    max_value: Option<u32>,
-    length: Option<u16>,
-}
-
-#[derive(Debug, Clone, Copy, Deserialize)]
-enum ControlDataType {
-    #[serde(rename = "bool")]
-    Bool,
-    #[serde(rename = "u16")]
-    U16,
-    #[serde(rename = "i16")]
-    I16,
-    #[serde(rename = "f32")]
-    F32,
-    #[serde(rename = "string")]
-    String,
-    #[serde(rename = "enum")]
-    Enum,
-    #[serde(rename = "bitfield")]
-    Bitfield,
-}
-
 fn dedupe_ids(ids: &[String]) -> Vec<String> {
     let mut seen = HashSet::new();
     let mut out = Vec::new();
@@ -422,65 +372,53 @@ fn dedupe_ids(ids: &[String]) -> Vec<String> {
     out
 }
 
-fn extract_control_value(control: &CatalogControl, memory: &[u8]) -> Option<Value> {
-    if let Some(length) = control.read.length {
-        return extract_string_value(&control.read, length, memory).map(Value::String);
-    }
-
-    let raw = extract_raw_word(&control.read, memory)?;
-
-    match control.data_type {
-        ControlDataType::Bool => Some(Value::Bool(raw != 0)),
-        ControlDataType::U16 | ControlDataType::Enum | ControlDataType::Bitfield => {
-            Some(Value::Number(Number::from(raw as u64)))
-        }
-        ControlDataType::I16 => Some(Value::Number(Number::from(raw as i16 as i64))),
-        ControlDataType::F32 => {
-            let max_value = control.read.max_value.unwrap_or(u16::MAX as u32).max(1);
-            let normalized = raw as f64 / max_value as f64;
-            Number::from_f64(normalized).map(Value::Number)
-        }
-        ControlDataType::String => {
-            extract_string_value(&control.read, 0, memory).map(Value::String)
+fn extract_control_value(control: &ControlDef, memory: &[u8]) -> Option<Value> {
+    let output = control.outputs.first()?;
+    match output {
+        OutputDef::Str {
+            address,
+            max_length,
+        } => extract_string_value(*address, *max_length, memory).map(Value::String),
+        OutputDef::Integer {
+            address,
+            mask,
+            shift_by,
+            max_value,
+        } => {
+            let raw = extract_raw_word(*address, *mask, *shift_by, memory)?;
+            if *max_value == 1 {
+                Some(Value::Bool(raw != 0))
+            } else {
+                Some(Value::Number(Number::from(raw as u64)))
+            }
         }
     }
 }
 
-fn extract_raw_word(read: &CatalogReadSpec, memory: &[u8]) -> Option<u16> {
-    let offset = read.address as usize;
+fn extract_raw_word(address: u16, mask: u16, shift: u8, memory: &[u8]) -> Option<u16> {
+    let offset = address as usize;
     if offset + 2 > memory.len() {
         return None;
     }
-
     let raw = u16::from_le_bytes([memory[offset], memory[offset + 1]]);
-    let mask = read.mask.unwrap_or(u16::MAX);
-    let shift = read.shift.unwrap_or(0);
-
     Some((raw & mask) >> shift)
 }
 
-fn extract_string_value(
-    read: &CatalogReadSpec,
-    fallback_len: u16,
-    memory: &[u8],
-) -> Option<String> {
-    let length = read.length.unwrap_or(fallback_len) as usize;
+fn extract_string_value(address: u16, max_length: u16, memory: &[u8]) -> Option<String> {
+    let length = max_length as usize;
     if length == 0 {
         return Some(String::new());
     }
-
-    let start = read.address as usize;
+    let start = address as usize;
     let end = start.checked_add(length)?;
     if end > memory.len() {
         return None;
     }
-
     let bytes = &memory[start..end];
     let nul_pos = bytes
         .iter()
         .position(|byte| *byte == 0)
         .unwrap_or(bytes.len());
-
     Some(String::from_utf8_lossy(&bytes[..nul_pos]).to_string())
 }
 
@@ -504,45 +442,40 @@ mod tests {
     use super::*;
     use kiki_dcs::dcs_bios::DcsBiosParser;
 
-    fn bool_control(id: &str, address: u16, mask: u16, shift: u8) -> CatalogControl {
-        CatalogControl {
-            id: id.to_string(),
-            data_type: ControlDataType::Bool,
-            read: CatalogReadSpec {
+    fn bool_control(id: &str, address: u16, mask: u16, shift: u8) -> ControlDef {
+        ControlDef {
+            identifier: id.to_string(),
+            category: String::new(),
+            description: String::new(),
+            outputs: vec![OutputDef::Integer {
                 address,
-                mask: Some(mask),
-                shift: Some(shift),
-                max_value: Some(1),
-                length: None,
-            },
+                mask,
+                shift_by: shift,
+                max_value: 1,
+            }],
         }
     }
 
-    fn u16_control(id: &str, address: u16) -> CatalogControl {
-        CatalogControl {
-            id: id.to_string(),
-            data_type: ControlDataType::U16,
-            read: CatalogReadSpec {
+    fn u16_control(id: &str, address: u16) -> ControlDef {
+        ControlDef {
+            identifier: id.to_string(),
+            category: String::new(),
+            description: String::new(),
+            outputs: vec![OutputDef::Integer {
                 address,
-                mask: Some(u16::MAX),
-                shift: Some(0),
-                max_value: Some(u16::MAX as u32),
-                length: None,
-            },
+                mask: u16::MAX,
+                shift_by: 0,
+                max_value: u16::MAX,
+            }],
         }
     }
 
-    fn manager_with_controls(controls: Vec<CatalogControl>) -> SubscriptionManager {
+    fn manager_with_controls(controls: Vec<ControlDef>) -> SubscriptionManager {
         let mut catalog = HashMap::new();
         for control in controls {
-            catalog.insert(control.id.clone(), control);
+            catalog.insert(control.identifier.clone(), control);
         }
-
-        SubscriptionManager {
-            aircraft: "F-14B".to_string(),
-            catalog,
-            clients: HashMap::new(),
-        }
+        SubscriptionManager::from_controls("F-14B".to_string(), catalog)
     }
 
     fn packet(address: u16, value: u16) -> Vec<u8> {
@@ -611,7 +544,7 @@ mod tests {
 
     #[test]
     fn max_subscribed_ids_is_enforced() {
-        let controls: Vec<CatalogControl> = (0..300)
+        let controls: Vec<ControlDef> = (0..300)
             .map(|index| u16_control(&format!("CTRL_{:03}", index), 0x2000 + (index as u16 * 2)))
             .collect();
 
@@ -793,13 +726,18 @@ mod tests {
     }
 
     #[test]
-    fn invalid_catalog_json_returns_catalog_load_variant() {
-        let error = match SubscriptionManager::from_catalog_json("{not-json") {
-            Ok(_) => panic!("catalog should fail"),
-            Err(error) => error,
-        };
+    fn from_controls_populates_catalog() {
+        let mut controls = HashMap::new();
+        let ctrl = bool_control("PLT_GEAR_LEVER", 0x1200, 0x8000, 15);
+        controls.insert(ctrl.identifier.clone(), ctrl);
+        let mut manager = SubscriptionManager::from_controls("F-14B".to_string(), controls);
 
-        assert!(matches!(error, SubscriptionError::CatalogLoad(_)));
+        let (tx, _rx) = mpsc::unbounded_channel();
+        let result = manager
+            .register_client("c1".to_string(), tx, &["PLT_GEAR_LEVER".to_string()])
+            .expect("register should succeed");
+        assert!(result.rejected_unknown.is_empty());
+        assert_eq!(result.subscribed, vec!["PLT_GEAR_LEVER".to_string()]);
     }
 
     #[test]
@@ -820,5 +758,45 @@ mod tests {
             error,
             SubscriptionError::DuplicateClient(ref client_id) if client_id == "client-1"
         ));
+    }
+
+    fn string_control(id: &str, address: u16, max_length: u16) -> ControlDef {
+        ControlDef {
+            identifier: id.to_string(),
+            category: String::new(),
+            description: String::new(),
+            outputs: vec![OutputDef::Str {
+                address,
+                max_length,
+            }],
+        }
+    }
+
+    #[test]
+    fn delta_extracts_string_control_value() {
+        let controls = vec![string_control("_ACFT_NAME", 0x0000, 24)];
+        let mut manager = manager_with_controls(controls);
+        let (tx, _rx) = mpsc::unbounded_channel();
+        manager
+            .register_client("client-1".to_string(), tx, &["_ACFT_NAME".to_string()])
+            .expect("client registration should succeed");
+
+        let mut engine = DeltaEngine::new(Box::new(DcsBiosParser::new()));
+        // Write "F-14B" at address 0x0000
+        let mut packet = vec![0x55, 0x55, 0x55, 0x55]; // sync
+        packet.extend_from_slice(&0x0000u16.to_le_bytes()); // address
+        packet.extend_from_slice(&5u16.to_le_bytes()); // length 5
+        packet.extend_from_slice(b"F-14B"); // data
+        engine.process_packet(&packet);
+
+        let deltas = engine.collect_deltas(&mut manager, delta_meta());
+        assert_eq!(deltas.len(), 1);
+        match &deltas[0].payload.ops[0] {
+            DcsBiosDeltaOp::Upsert { id, value } => {
+                assert_eq!(id, "_ACFT_NAME");
+                assert_eq!(value, &Value::String("F-14B".to_string()));
+            }
+            _ => panic!("expected upsert op for string control"),
+        }
     }
 }

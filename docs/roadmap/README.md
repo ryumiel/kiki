@@ -229,7 +229,7 @@ voice cleanup. These are prerequisites that de-risk everything after.
 **Foundations (linearized: tech debt → gauge DX → event model).** Three sequential
 phases, each clearing the path for the next. First, resolve data pipeline tech debt
 ([dual snapshot eliminated — ADR-018](../adr/adr-018-single-bios-write-path.md),
-[subscription catalog reconnection](../tech-debt/subscription-catalog-disconnected.md)) so
+subscription catalog reconnection — resolved in [#75](https://github.com/ryumiel/kiki/issues/75)) so
 the event model builds on a single authoritative write path. Then, deliver gauge denormalization tuning infrastructure
 ([ADR-015](../adr/adr-015-gauge-denormalization-tuning.md) — runtime-loadable LUTs and
 standalone CLI tooling), which is self-contained in `kiki-dcs` and does not depend on the

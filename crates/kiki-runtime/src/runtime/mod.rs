@@ -413,8 +413,12 @@ impl CoreRuntime {
             config.dcs_bios_dir.as_deref(),
         )));
         let world_model = Arc::new(RwLock::new(WorldModel::default()));
-        let stream_broadcaster =
-            StreamBroadcaster::new(Box::new(kiki_dcs::dcs_bios::DcsBiosParser::new()));
+        let bios_controls = runtime.read().await.ingest.controls().clone();
+        let stream_broadcaster = StreamBroadcaster::new(
+            Box::new(kiki_dcs::dcs_bios::DcsBiosParser::new()),
+            "F-14B".to_string(),
+            bios_controls,
+        );
         let (transcript_tx, _) = broadcast::channel::<TranscriptEvent>(64);
         let (rio_status_tx, _) = broadcast::channel::<String>(16);
         let rio_connected = Arc::new(AtomicBool::new(false));

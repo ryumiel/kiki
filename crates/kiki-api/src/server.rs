@@ -1048,9 +1048,11 @@ mod tests {
             runtime: Arc::new(RwLock::new(StubRuntime))
                 as Arc<RwLock<dyn crate::runtime_trait::ApiRuntime>>,
             world_model: Arc::new(RwLock::new(world_model)),
-            stream_broadcaster: crate::stream::StreamBroadcaster::new(Box::new(
-                DcsBiosParser::new(),
-            )),
+            stream_broadcaster: crate::stream::StreamBroadcaster::new(
+                Box::new(DcsBiosParser::new()),
+                String::new(),
+                std::collections::HashMap::new(),
+            ),
             rio_connected: Arc::new(AtomicBool::new(false)),
             started_at: Arc::new(std::time::Instant::now()),
             token,
@@ -1159,9 +1161,11 @@ mod tests {
             runtime: Arc::new(RwLock::new(StubRuntime))
                 as Arc<RwLock<dyn crate::runtime_trait::ApiRuntime>>,
             world_model: world_model.clone(),
-            stream_broadcaster: crate::stream::StreamBroadcaster::new(Box::new(
-                DcsBiosParser::new(),
-            )),
+            stream_broadcaster: crate::stream::StreamBroadcaster::new(
+                Box::new(DcsBiosParser::new()),
+                String::new(),
+                std::collections::HashMap::new(),
+            ),
             rio_connected: rio_connected.clone(),
             started_at: Arc::new(std::time::Instant::now()),
             token: None,
