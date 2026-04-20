@@ -33,8 +33,8 @@ export type ToolResponseHandler = (response: ToolResponse) => void;
  */
 export type FatalLatchCallback = (reason: string) => void;
 
-type InternalToolResponse = Omit<ToolResponse, "blockedReason"> & {
-  blockedReason?:
+type InternalToolResponse = Omit<ToolResponse, "blocked_reason"> & {
+  blocked_reason?:
     | BlockedReason
     | "CORE_UNAVAILABLE"
     | "TIMEOUT"
@@ -526,7 +526,7 @@ export class RioCoordinator {
       }
 
       if (message.type === "tool_response" && message.payload) {
-        const traceId = message.payload.traceId;
+        const traceId = message.payload.trace_id;
         if (traceId && this.pendingRequests.has(traceId)) {
           const pending = this.pendingRequests.get(traceId);
           if (!pending) {
@@ -651,8 +651,8 @@ export class RioCoordinator {
       return {
         version: CONTRACT_VERSION,
         executed: false,
-        blockedReason: "CORE_UNAVAILABLE",
-        traceId: randomUUID(),
+        blocked_reason: "CORE_UNAVAILABLE",
+        trace_id: randomUUID(),
         timestamp: new Date().toISOString(),
       };
     }
@@ -663,8 +663,8 @@ export class RioCoordinator {
           return {
             version: CONTRACT_VERSION,
             executed: false,
-            blockedReason: "INTENT_NOT_ALLOWLISTED",
-            traceId: randomUUID(),
+            blocked_reason: "INTENT_NOT_ALLOWLISTED",
+            trace_id: randomUUID(),
             timestamp: new Date().toISOString(),
           };
         }
@@ -674,10 +674,10 @@ export class RioCoordinator {
           return {
             version: CONTRACT_VERSION,
             executed: false,
-            blockedReason:
-              (capability?.blocked_reason as InternalToolResponse["blockedReason"]) ??
+            blocked_reason:
+              (capability?.blocked_reason as InternalToolResponse["blocked_reason"]) ??
               "INTENT_NOT_ALLOWLISTED",
-            traceId: randomUUID(),
+            trace_id: randomUUID(),
             timestamp: new Date().toISOString(),
           };
         }
@@ -695,8 +695,8 @@ export class RioCoordinator {
       version: CONTRACT_VERSION,
       intent,
       payload,
-      contextId: "xai-voice",
-      traceId,
+      context_id: "xai-voice",
+      trace_id: traceId,
       timestamp: new Date().toISOString(),
     };
 
@@ -706,8 +706,8 @@ export class RioCoordinator {
         resolve({
           version: CONTRACT_VERSION,
           executed: false,
-          blockedReason: "TIMEOUT",
-          traceId,
+          blocked_reason: "TIMEOUT",
+          trace_id: traceId,
           timestamp: new Date().toISOString(),
         });
       }, 10000);

@@ -145,8 +145,8 @@ export const startRioServer = ({ port, token }: RioServerOptions): void => {
               correctedLine: match.correctedLine,
               missingSlots: match.missingSlots,
             },
-            contextId: "voice",
-            traceId: randomUUID(),
+            context_id: "voice",
+            trace_id: randomUUID(),
             timestamp: new Date().toISOString(),
           };
 
@@ -191,8 +191,8 @@ export const startRioServer = ({ port, token }: RioServerOptions): void => {
         const response: ToolResponse = {
           version: CONTRACT_VERSION,
           executed: false,
-          blockedReason: "NOT_IMPLEMENTED",
-          traceId: payload.payload.traceId,
+          blocked_reason: "NOT_IMPLEMENTED",
+          trace_id: payload.payload.trace_id,
           timestamp: new Date().toISOString(),
         };
 

@@ -77,9 +77,9 @@ describe("CoreStateClient real-server reconnect", () => {
   let requestCount = 0;
 
   const telemetryFrame =
-    'id: 1\nevent: telemetry\ndata: {"type":"telemetry","schemaVersion":"1.0.0",' +
-    '"seq":1,"snapshotSeq":null,"observedAt":null,' +
-    '"sourceEpoch":{"dcsBios":1,"vaicom":0,"dcsLua":0},' +
+    'id: 1\nevent: telemetry\ndata: {"type":"telemetry","schema_version":"1.0.0",' +
+    '"seq":1,"snapshot_seq":null,"observed_at":null,' +
+    '"source_epoch":{"dcs_bios":1,"vaicom":0,"dcs_lua":0},' +
     '"payload":{"bios":{},"lua":{},"derived":{"power_state":"unknown",' +
     '"phase":"startup","phase_confidence":0},' +
     '"phase":{"name":"startup","confidence":0}}}\n\n';

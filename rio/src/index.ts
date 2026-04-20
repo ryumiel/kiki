@@ -287,8 +287,8 @@ if (xaiConfig) {
         } else {
           return JSON.stringify({
             success: false,
-            message: getBlockedReasonMessage(response.blockedReason),
-            reason: response.blockedReason,
+            message: getBlockedReasonMessage(response.blocked_reason),
+            reason: response.blocked_reason,
           });
         }
       }
@@ -307,7 +307,7 @@ if (xaiConfig) {
         } else {
           return JSON.stringify({
             success: false,
-            message: getBlockedReasonMessage(response.blockedReason),
+            message: getBlockedReasonMessage(response.blocked_reason),
           });
         }
       }
@@ -332,7 +332,7 @@ if (xaiConfig) {
         } else {
           return JSON.stringify({
             success: false,
-            message: getBlockedReasonMessage(response.blockedReason),
+            message: getBlockedReasonMessage(response.blocked_reason),
           });
         }
       }

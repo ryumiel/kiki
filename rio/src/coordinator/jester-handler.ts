@@ -41,7 +41,7 @@ export class JesterHandler {
       success: response.executed,
       message: response.executed
         ? "Jester command executed successfully"
-        : `Jester command failed: ${response.blockedReason || "Unknown error"}`,
+        : `Jester command failed: ${response.blocked_reason || "Unknown error"}`,
       voiceFeedback: intent.voice_feedback,
       intentId,
     };

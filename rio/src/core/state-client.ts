@@ -123,7 +123,7 @@ export function buildStateContextPrompt(state: Readonly<UnifiedState>): string {
     }
     if (radios.length > 0) {
       const radioInfo = radios
-        .map((r, i) => `Radio ${i + 1}: ${r.frequencyMhz} MHz`)
+        .map((r, i) => `Radio ${i + 1}: ${r.frequency_mhz} MHz`)
         .join(", ");
       parts.push(radioInfo);
     }
@@ -186,8 +186,8 @@ export function buildStateContextPrompt(state: Readonly<UnifiedState>): string {
 
   const sources = state.status;
   const connected: string[] = [];
-  if (sources.dcsBios.connected) connected.push("DCS-BIOS");
-  if (sources.vaicomState.connected) connected.push("VAICOM");
+  if (sources.dcs_bios.connected) connected.push("DCS-BIOS");
+  if (sources.vaicom_state.connected) connected.push("VAICOM");
   if (connected.length > 0) {
     parts.push(`Data sources: ${connected.join(", ")}`);
   }
@@ -245,10 +245,10 @@ export class CoreStateClient {
       version: "1.0.0",
       revision: 0,
       status: {
-        dcsBios: source(),
-        vaicomState: source(),
-        vaicomEvents: source(),
-        dcsLua: source(),
+        dcs_bios: source(),
+        vaicom_state: source(),
+        vaicom_events: source(),
+        dcs_lua: source(),
         rio: source(),
       },
       snapshot: {

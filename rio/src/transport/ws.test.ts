@@ -65,8 +65,8 @@ describe("IPC Protocol", () => {
         payload: {
           version: CONTRACT_VERSION,
           intent: "COMMS.TANKER_REQUEST_REFUEL",
-          contextId: "test",
-          traceId,
+          context_id: "test",
+          trace_id: traceId,
           timestamp: new Date().toISOString(),
         },
       };
@@ -77,7 +77,7 @@ describe("IPC Protocol", () => {
       expect(parsed.type).toBe("tool_request");
       if (parsed.type === "tool_request") {
         expect(parsed.payload.intent).toBe("COMMS.TANKER_REQUEST_REFUEL");
-        expect(parsed.payload.traceId).toBe(traceId);
+        expect(parsed.payload.trace_id).toBe(traceId);
       }
     });
 
@@ -87,7 +87,7 @@ describe("IPC Protocol", () => {
         payload: {
           version: CONTRACT_VERSION,
           executed: true,
-          traceId: randomUUID(),
+          trace_id: randomUUID(),
           timestamp: new Date().toISOString(),
         },
       };
@@ -212,30 +212,30 @@ describe("IPC Protocol", () => {
   });
 
   describe("tool request structure", () => {
-    it("requires version, intent, and contextId", () => {
+    it("requires version, intent, and context_id", () => {
       const request: ToolRequest = {
         version: CONTRACT_VERSION,
         intent: "COMMS.BALL_CALL",
-        contextId: "voice",
+        context_id: "voice",
       };
 
       expect(request.version).toBeDefined();
       expect(request.intent).toBeDefined();
-      expect(request.contextId).toBeDefined();
+      expect(request.context_id).toBeDefined();
     });
 
     it("supports optional fields", () => {
       const request: ToolRequest = {
         version: CONTRACT_VERSION,
         intent: "COMMS.AWACS_PICTURE",
-        contextId: "voice",
+        context_id: "voice",
         payload: { slots: { awacs_callsign: "Overlord" } },
-        traceId: randomUUID(),
+        trace_id: randomUUID(),
         timestamp: new Date().toISOString(),
       };
 
       expect(request.payload).toBeDefined();
-      expect(request.traceId).toBeDefined();
+      expect(request.trace_id).toBeDefined();
       expect(request.timestamp).toBeDefined();
     });
   });
@@ -255,11 +255,11 @@ describe("IPC Protocol", () => {
       const response: ToolResponse = {
         version: CONTRACT_VERSION,
         executed: false,
-        blockedReason: "COOLDOWN_ACTIVE",
+        blocked_reason: "COOLDOWN_ACTIVE",
       };
 
       expect(response.executed).toBe(false);
-      expect(response.blockedReason).toBe("COOLDOWN_ACTIVE");
+      expect(response.blocked_reason).toBe("COOLDOWN_ACTIVE");
     });
 
     it("preserves trace ID from request", () => {
@@ -267,10 +267,10 @@ describe("IPC Protocol", () => {
       const response: ToolResponse = {
         version: CONTRACT_VERSION,
         executed: true,
-        traceId,
+        trace_id: traceId,
       };
 
-      expect(response.traceId).toBe(traceId);
+      expect(response.trace_id).toBe(traceId);
     });
   });
 
@@ -313,12 +313,12 @@ describe("IPC Protocol", () => {
       const request: ToolRequest = {
         version: CONTRACT_VERSION,
         intent: "COMMS.TANKER_REQUEST_REFUEL",
-        contextId: "voice",
+        context_id: "voice",
         payload: {
           transcript: "Texaco, Viper 1, request refuel",
           slots: { tanker_callsign: "Texaco", own_callsign: "Viper 1" },
         },
-        traceId,
+        trace_id: traceId,
         timestamp,
       };
 
@@ -336,7 +336,7 @@ describe("IPC Protocol", () => {
       const response: ToolResponse = {
         version: CONTRACT_VERSION,
         executed: true,
-        traceId: parsed.payload.traceId,
+        trace_id: parsed.payload.trace_id,
         timestamp: new Date().toISOString(),
       };
 
@@ -351,7 +351,7 @@ describe("IPC Protocol", () => {
       expect(responseParsed.type).toBe("tool_response");
       if (responseParsed.type === "tool_response") {
         expect(responseParsed.payload.executed).toBe(true);
-        expect(responseParsed.payload.traceId).toBe(traceId);
+        expect(responseParsed.payload.trace_id).toBe(traceId);
       }
     });
   });
