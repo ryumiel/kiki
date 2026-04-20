@@ -90,16 +90,12 @@ fn setup_coordinator(
 ) -> Result<(IngestCoordinator, usize), CliError> {
     let json_dir = dcs_bios_json_dir()?;
     let lut_dir = gauge_lut_dir(canonical);
-    let coordinator = IngestCoordinator::for_aircraft(
-        variant,
-        &json_dir,
-        lut_dir.as_deref(),
-        lut_dir.as_deref(),
-    )
-    .map_err(|source| CliError::DcsBiosLoad {
-        aircraft: variant.to_string(),
-        source,
-    })?;
+    let coordinator =
+        IngestCoordinator::for_aircraft(variant, &json_dir, lut_dir.as_deref(), lut_dir.as_deref())
+            .map_err(|source| CliError::DcsBiosLoad {
+                aircraft: variant.to_string(),
+                source,
+            })?;
     let lut_count = gauge_lut::current_config().gauge_count();
     Ok((coordinator, lut_count))
 }
@@ -154,11 +150,7 @@ pub async fn run_gauge(aircraft: &str, action: GaugeAction) -> Result<(), CliErr
     }
 }
 
-async fn run_listen(
-    aircraft: &str,
-    ids: Option<Vec<String>>,
-    json: bool,
-) -> Result<(), CliError> {
+async fn run_listen(aircraft: &str, ids: Option<Vec<String>>, json: bool) -> Result<(), CliError> {
     let info = resolve_aircraft(aircraft)?;
     let (coordinator, lut_count) = setup_coordinator(info.variant, info.canonical)?;
     let controls = coordinator.controls().clone();
@@ -372,8 +364,7 @@ async fn run_snapshot(aircraft: &str, out: Option<PathBuf>) -> Result<(), CliErr
     let capture_duration = std::time::Duration::from_secs(2);
     let deadline = tokio::time::Instant::now() + capture_duration;
     let timeout_ms = 5000u64;
-    let hard_deadline =
-        tokio::time::Instant::now() + std::time::Duration::from_millis(timeout_ms);
+    let hard_deadline = tokio::time::Instant::now() + std::time::Duration::from_millis(timeout_ms);
     let mut got_any_data = false;
 
     loop {
@@ -413,9 +404,7 @@ async fn run_snapshot(aircraft: &str, out: Option<PathBuf>) -> Result<(), CliErr
     for (id, def) in &controls {
         if let Some((raw, max_value)) = extract_raw_value(def, memory) {
             if gauge_lut::has_lut(id) {
-                if let Some(reading) =
-                    gauge_lut::denormalize_with_details(id, raw, max_value)
-                {
+                if let Some(reading) = gauge_lut::denormalize_with_details(id, raw, max_value) {
                     gauge_readings.push(reading);
                 }
             } else {
@@ -441,12 +430,11 @@ async fn run_snapshot(aircraft: &str, out: Option<PathBuf>) -> Result<(), CliErr
             gauge_readings: &gauge_readings,
             integer_controls: &integer_controls,
         };
-        let json =
-            serde_json::to_string_pretty(&snapshot).map_err(|source| CliError::Json {
-                action: "serialize gauge snapshot",
-                path: out_path.clone(),
-                source,
-            })?;
+        let json = serde_json::to_string_pretty(&snapshot).map_err(|source| CliError::Json {
+            action: "serialize gauge snapshot",
+            path: out_path.clone(),
+            source,
+        })?;
         std::fs::write(&out_path, &json).map_err(|source| CliError::Io {
             action: "write gauge snapshot",
             path: out_path.clone(),

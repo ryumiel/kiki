@@ -5,10 +5,10 @@ mod standalone;
 mod vaicom;
 
 use clap::{Parser, Subcommand};
+use gauge::GaugeAction;
 use http_client::CoreClient;
 use standalone::ConfigAction;
 use std::path::PathBuf;
-use gauge::GaugeAction;
 use vaicom::VaicomAction;
 
 /// Load the IPC auth token from the env var or token file, matching the same
@@ -214,9 +214,9 @@ async fn main() -> anyhow::Result<()> {
         Some(Commands::Replay { file }) => standalone::run_replay(file).map_err(Into::into),
         Some(Commands::Config { action }) => standalone::run_config(action).map_err(Into::into),
         Some(Commands::Vaicom { action }) => vaicom::run_vaicom(action).await.map_err(Into::into),
-        Some(Commands::Gauge { aircraft, action }) => {
-            gauge::run_gauge(&aircraft, action).await.map_err(Into::into)
-        }
+        Some(Commands::Gauge { aircraft, action }) => gauge::run_gauge(&aircraft, action)
+            .await
+            .map_err(Into::into),
 
         // runtime::run() returns Box<dyn Error> (no Send+Sync); anyhow's
         // From impl requires Send+Sync, so we format-and-wrap here.
@@ -619,7 +619,13 @@ mod tests {
     #[test]
     fn parse_gauge_watch_all() {
         let args = Args::try_parse_from([
-            "app", "gauge", "--aircraft", "f-14", "watch", "--all", "--json",
+            "app",
+            "gauge",
+            "--aircraft",
+            "f-14",
+            "watch",
+            "--all",
+            "--json",
         ])
         .unwrap();
         match args.command {
