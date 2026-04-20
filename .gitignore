@@ -28,10 +28,6 @@ Thumbs.db
 .kiki-dev/dcs-backups/*
 !.kiki-dev/dcs-backups/MAP.md
 
-# Vosk speech recognition (tracked via Git LFS)
-
-# Oh-My-Opencode
-.sisyphus/
 # IDE and build artifacts
 .vscode/
 test-results/
@@ -53,14 +49,14 @@ openxr-layer/src/compile_flags.txt
 # Working notes (local-only, not for version control)
 docs/notes/
 
-# Oh-My-ClaudeCode
-.omc
-
 # Claude Code
 .claude
 
 # Git worktrees
 .worktrees/
+
+# Ephemeral working documents (designs, plans)
+.ephemeral/
 
 # CI-generated files
 .lfs-assets-id
