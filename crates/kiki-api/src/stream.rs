@@ -36,24 +36,18 @@ const STATE_KIND_DCS_BIOS_DELTA: &str = "dcs_bios_delta";
 pub struct StreamFrame {
     #[serde(rename = "type")]
     pub lane_type: String,
-    #[serde(rename = "schemaVersion")]
     pub schema_version: String,
     pub seq: u64,
-    #[serde(rename = "snapshotSeq")]
     pub snapshot_seq: Option<u64>,
-    #[serde(rename = "observedAt")]
     pub observed_at: Option<String>,
-    #[serde(rename = "sourceEpoch")]
     pub source_epoch: StreamSourceEpoch,
     pub payload: Value,
 }
 
 #[derive(Clone, Debug, Default, Serialize)]
 pub struct StreamSourceEpoch {
-    #[serde(rename = "dcsBios")]
     pub dcs_bios: u64,
     pub vaicom: u64,
-    #[serde(rename = "dcsLua")]
     pub dcs_lua: u64,
 }
 
@@ -341,21 +335,21 @@ impl StreamBroadcaster {
                 if !prior.connected && signal.connected {
                     events.push((
                         "source_connected",
-                        source_name(source_key),
+                        source_key.to_string(),
                         Some("source connection established".to_string()),
                     ));
                 }
                 if had_prior && !prior.stale && signal.stale {
                     events.push((
                         "source_stale",
-                        source_name(source_key),
+                        source_key.to_string(),
                         Some("source updates became stale".to_string()),
                     ));
                 }
                 if had_prior && prior.epoch > 0 && signal.epoch > prior.epoch {
                     events.push((
                         "source_epoch_changed",
-                        source_name(source_key),
+                        source_key.to_string(),
                         Some(format!("epoch {} -> {}", prior.epoch, signal.epoch)),
                     ));
                 }
@@ -849,16 +843,6 @@ fn map_source_signal(status: Option<&SourceStatus>) -> SourceSignal {
     }
 }
 
-fn source_name(source: &str) -> String {
-    match source {
-        SOURCE_DCS_BIOS => "dcsBios".to_string(),
-        SOURCE_VAICOM_STATE => "vaicomState".to_string(),
-        SOURCE_VAICOM_EVENTS => "vaicomEvents".to_string(),
-        "dcs_lua" => "dcsLua".to_string(),
-        other => other.to_string(),
-    }
-}
-
 fn utc_now_iso8601() -> String {
     use std::time::{SystemTime, UNIX_EPOCH};
     let secs = SystemTime::now()
@@ -1124,11 +1108,11 @@ mod tests {
     fn make_envelope(lane_type: &str, payload: Value) -> Value {
         json!({
             "type": lane_type,
-            "schemaVersion": "1.0.0",
+            "schema_version": "1.0.0",
             "seq": 1,
-            "snapshotSeq": null,
-            "observedAt": null,
-            "sourceEpoch": { "dcsBios": 1, "vaicom": 0, "dcsLua": 0 },
+            "snapshot_seq": null,
+            "observed_at": null,
+            "source_epoch": { "dcs_bios": 1, "vaicom": 0, "dcs_lua": 0 },
             "payload": payload
         })
     }
