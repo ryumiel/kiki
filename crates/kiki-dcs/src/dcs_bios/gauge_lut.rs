@@ -28,6 +28,32 @@ pub enum GaugeLutError {
 
     #[error("gauge LUT validation failed for {control_id}: {reason}")]
     Validation { control_id: String, reason: String },
+
+    #[error("gauge LUT has no entry for control '{control_id}'")]
+    ControlNotFound { control_id: String },
+
+    #[error("no calibration point near normalized={normalized:.4} for '{control_id}'")]
+    PointNotFound { control_id: String, normalized: f32 },
+
+    #[error("operation not supported for '{control_id}': {reason}")]
+    UnsupportedOperation { control_id: String, reason: String },
+
+    #[error("failed to write gauge LUT file {path}")]
+    Write {
+        path: PathBuf,
+        #[source]
+        source: std::io::Error,
+    },
+
+    #[error("cannot remove point: '{control_id}' would have fewer than 2 points")]
+    TooFewPoints { control_id: String },
+
+    #[error("failed to serialize gauge LUT JSON for {path}")]
+    Serialize {
+        path: PathBuf,
+        #[source]
+        source: serde_json::Error,
+    },
 }
 
 // --- JSON deserialization types ---
