@@ -154,6 +154,15 @@ test.describe("Kiki Launcher - Audio & PTT", () => {
       await bindButton.click();
       const listeningPrompt = tauriPage.getByText("Listening for input...");
       await expect(listeningPrompt).toBeVisible({ timeout: 5000 });
+      // Cancel listening mode so joystick events don't create accidental bindings
+      await tauriPage.evaluate(async () => {
+        const win = window as unknown as {
+          __TAURI_INTERNALS__?: {
+            invoke?: (cmd: string) => Promise<unknown>;
+          };
+        };
+        await win.__TAURI_INTERNALS__?.invoke?.("stop_ptt_listening");
+      });
     }
   });
 
