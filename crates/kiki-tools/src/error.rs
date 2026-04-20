@@ -301,6 +301,8 @@ pub enum CliError {
         control_id: String,
         aircraft: String,
     },
+    #[error(transparent)]
+    GaugeLut(#[from] kiki_dcs::dcs_bios::GaugeLutError),
 }
 
 impl CliError {
