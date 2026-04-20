@@ -279,9 +279,9 @@ pub fn export_lut_file(path: &Path) -> Result<GaugeLutExport, GaugeLutError> {
                     offset,
                     units,
                 },
-                GaugeEntry::Piecewise {
-                    points, units, ..
-                } => GaugeExportEntry::Piecewise { points, units },
+                GaugeEntry::Piecewise { points, units, .. } => {
+                    GaugeExportEntry::Piecewise { points, units }
+                }
             };
             (id, export_entry)
         })
@@ -366,6 +366,79 @@ fn validate_gauges(entries: HashMap<String, GaugeEntry>) -> Result<GaugeLutStore
 }
 
 // --- Public API ---
+
+const POINT_TOLERANCE: f32 = 0.001;
+
+fn read_lut_file(path: &Path) -> Result<GaugeLutFile, GaugeLutError> {
+    let json = std::fs::read_to_string(path).map_err(|source| GaugeLutError::Io {
+        path: path.to_path_buf(),
+        source,
+    })?;
+    serde_json::from_str(&json).map_err(|source| GaugeLutError::Parse {
+        path: path.to_path_buf(),
+        source,
+    })
+}
+
+fn atomic_write_lut(path: &Path, file: &GaugeLutFile) -> Result<(), GaugeLutError> {
+    let json = serde_json::to_string_pretty(file).map_err(|source| GaugeLutError::Serialize {
+        path: path.to_path_buf(),
+        source,
+    })?;
+    let tmp = path.with_extension("tmp");
+    std::fs::write(&tmp, &json).map_err(|source| GaugeLutError::Write {
+        path: tmp.clone(),
+        source,
+    })?;
+    std::fs::rename(&tmp, path).map_err(|source| GaugeLutError::Write {
+        path: path.to_path_buf(),
+        source,
+    })?;
+    Ok(())
+}
+
+/// Add or update a calibration point in a piecewise gauge LUT file.
+///
+/// Only works on piecewise gauges. For an existing point within `POINT_TOLERANCE`
+/// of `normalized`, the indicated value is updated. Otherwise a new point is
+/// inserted at the correct sorted position.
+pub fn set_calibration_point(
+    path: &Path,
+    control_id: &str,
+    normalized: f32,
+    indicated: f32,
+) -> Result<(), GaugeLutError> {
+    let mut file = read_lut_file(path)?;
+    let entry = file
+        .gauges
+        .get_mut(control_id)
+        .ok_or_else(|| GaugeLutError::ControlNotFound {
+            control_id: control_id.to_string(),
+        })?;
+    match entry {
+        GaugeEntry::Piecewise { points, .. } => {
+            if let Some(idx) = points
+                .iter()
+                .position(|p| (p[0] - normalized).abs() < POINT_TOLERANCE)
+            {
+                points[idx] = [normalized, indicated];
+            } else {
+                let insert_idx = points
+                    .iter()
+                    .position(|p| p[0] > normalized)
+                    .unwrap_or(points.len());
+                points.insert(insert_idx, [normalized, indicated]);
+            }
+        }
+        GaugeEntry::Linear { .. } => {
+            return Err(GaugeLutError::UnsupportedOperation {
+                control_id: control_id.to_string(),
+                reason: "calibration points can only be set on piecewise gauges".to_string(),
+            });
+        }
+    }
+    atomic_write_lut(path, &file)
+}
 
 /// Check if a control has a gauge LUT entry.
 pub fn has_lut(control_id: &str) -> bool {
@@ -895,7 +968,11 @@ mod tests {
             _ => panic!("expected Piecewise"),
         }
         match &export.gauges["B_GAUGE"] {
-            GaugeExportEntry::Linear { scale, offset, units } => {
+            GaugeExportEntry::Linear {
+                scale,
+                offset,
+                units,
+            } => {
                 assert_eq!(*scale, 200.0);
                 assert_eq!(*offset, 10.0);
                 assert_eq!(units, "psi");
@@ -909,5 +986,107 @@ mod tests {
         let result = export_lut_file(Path::new("/nonexistent/gauge-luts.json"));
         assert!(result.is_err());
         assert!(matches!(result.unwrap_err(), GaugeLutError::Io { .. }));
+    }
+
+    #[test]
+    fn test_set_calibration_point_insert() {
+        let dir = tempfile::tempdir().unwrap();
+        let lut_file = dir.path().join("gauge-luts.json");
+        std::fs::write(
+            &lut_file,
+            r#"{
+        "version": 1, "aircraft": "TEST",
+        "gauges": {
+            "G": {
+                "type": "piecewise", "domain": "normalized_0_1",
+                "units": "kts",
+                "points": [[0.0, 0.0], [0.5, 250.0], [1.0, 500.0]]
+            }
+        }
+    }"#,
+        )
+        .unwrap();
+        set_calibration_point(&lut_file, "G", 0.25, 125.0).unwrap();
+        let export = export_lut_file(&lut_file).unwrap();
+        match &export.gauges["G"] {
+            GaugeExportEntry::Piecewise { points, .. } => {
+                assert_eq!(points.len(), 4);
+                assert!((points[1][0] - 0.25).abs() < 0.001);
+                assert!((points[1][1] - 125.0).abs() < 0.01);
+            }
+            _ => panic!("expected Piecewise"),
+        }
+    }
+
+    #[test]
+    fn test_set_calibration_point_update_existing() {
+        let dir = tempfile::tempdir().unwrap();
+        let lut_file = dir.path().join("gauge-luts.json");
+        std::fs::write(
+            &lut_file,
+            r#"{
+        "version": 1, "aircraft": "TEST",
+        "gauges": {
+            "G": {
+                "type": "piecewise", "domain": "normalized_0_1",
+                "units": "kts",
+                "points": [[0.0, 0.0], [0.5, 250.0], [1.0, 500.0]]
+            }
+        }
+    }"#,
+        )
+        .unwrap();
+        set_calibration_point(&lut_file, "G", 0.5, 260.0).unwrap();
+        let export = export_lut_file(&lut_file).unwrap();
+        match &export.gauges["G"] {
+            GaugeExportEntry::Piecewise { points, .. } => {
+                assert_eq!(points.len(), 3);
+                assert!((points[1][1] - 260.0).abs() < 0.01);
+            }
+            _ => panic!("expected Piecewise"),
+        }
+    }
+
+    #[test]
+    fn test_set_calibration_point_rejects_linear() {
+        let dir = tempfile::tempdir().unwrap();
+        let lut_file = dir.path().join("gauge-luts.json");
+        std::fs::write(
+            &lut_file,
+            r#"{
+        "version": 1, "aircraft": "TEST",
+        "gauges": {
+            "G": {
+                "type": "linear", "domain": "normalized_0_1",
+                "units": "psi", "scale": 100.0, "offset": 0.0
+            }
+        }
+    }"#,
+        )
+        .unwrap();
+        let err = set_calibration_point(&lut_file, "G", 0.5, 50.0).unwrap_err();
+        assert!(matches!(err, GaugeLutError::UnsupportedOperation { .. }));
+    }
+
+    #[test]
+    fn test_set_calibration_point_rejects_unknown_control() {
+        let dir = tempfile::tempdir().unwrap();
+        let lut_file = dir.path().join("gauge-luts.json");
+        std::fs::write(
+            &lut_file,
+            r#"{
+        "version": 1, "aircraft": "TEST",
+        "gauges": {
+            "G": {
+                "type": "piecewise", "domain": "normalized_0_1",
+                "units": "kts",
+                "points": [[0.0, 0.0], [0.5, 250.0], [1.0, 500.0]]
+            }
+        }
+    }"#,
+        )
+        .unwrap();
+        let err = set_calibration_point(&lut_file, "NONEXISTENT", 0.5, 50.0).unwrap_err();
+        assert!(matches!(err, GaugeLutError::ControlNotFound { .. }));
     }
 }
