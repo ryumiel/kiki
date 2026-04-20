@@ -705,4 +705,177 @@ mod tests {
             other => panic!("Expected Gauge, got {:?}", other),
         }
     }
+
+    #[test]
+    fn parse_gauge_set() {
+        let args = Args::try_parse_from([
+            "app",
+            "gauge",
+            "--aircraft",
+            "f-14",
+            "set",
+            "PLT_AIRSPEED_NEEDLE",
+            "0.25",
+            "200",
+        ])
+        .unwrap();
+        match args.command {
+            Some(Commands::Gauge { aircraft, action }) => {
+                assert_eq!(aircraft, "f-14");
+                match action {
+                    gauge::GaugeAction::Set {
+                        control_id,
+                        normalized,
+                        indicated,
+                    } => {
+                        assert_eq!(control_id, "PLT_AIRSPEED_NEEDLE");
+                        assert!((normalized - 0.25).abs() < 0.001);
+                        assert!((indicated - 200.0).abs() < 0.01);
+                    }
+                    other => panic!("expected Set, got {:?}", other),
+                }
+            }
+            other => panic!("expected Gauge, got {:?}", other),
+        }
+    }
+
+    #[test]
+    fn parse_gauge_remove() {
+        let args = Args::try_parse_from([
+            "app",
+            "gauge",
+            "--aircraft",
+            "f-14",
+            "remove",
+            "PLT_AIRSPEED_NEEDLE",
+            "0.25",
+        ])
+        .unwrap();
+        match args.command {
+            Some(Commands::Gauge { aircraft, action }) => {
+                assert_eq!(aircraft, "f-14");
+                match action {
+                    gauge::GaugeAction::Remove {
+                        control_id,
+                        normalized,
+                    } => {
+                        assert_eq!(control_id, "PLT_AIRSPEED_NEEDLE");
+                        assert!((normalized - 0.25).abs() < 0.001);
+                    }
+                    other => panic!("expected Remove, got {:?}", other),
+                }
+            }
+            other => panic!("expected Gauge, got {:?}", other),
+        }
+    }
+
+    #[test]
+    fn parse_gauge_inverse() {
+        let args = Args::try_parse_from([
+            "app",
+            "gauge",
+            "--aircraft",
+            "f-14",
+            "inverse",
+            "PLT_AIRSPEED_NEEDLE",
+            "300",
+        ])
+        .unwrap();
+        match args.command {
+            Some(Commands::Gauge { aircraft, action }) => {
+                assert_eq!(aircraft, "f-14");
+                match action {
+                    gauge::GaugeAction::Inverse {
+                        control_id,
+                        indicated,
+                    } => {
+                        assert_eq!(control_id, "PLT_AIRSPEED_NEEDLE");
+                        assert!((indicated - 300.0).abs() < 0.01);
+                    }
+                    other => panic!("expected Inverse, got {:?}", other),
+                }
+            }
+            other => panic!("expected Gauge, got {:?}", other),
+        }
+    }
+
+    #[test]
+    fn parse_gauge_export_with_out() {
+        let args = Args::try_parse_from([
+            "app",
+            "gauge",
+            "--aircraft",
+            "f-14",
+            "export",
+            "--out",
+            "output.json",
+        ])
+        .unwrap();
+        match args.command {
+            Some(Commands::Gauge { aircraft, action }) => {
+                assert_eq!(aircraft, "f-14");
+                match action {
+                    gauge::GaugeAction::Export { out } => {
+                        assert_eq!(out, Some(PathBuf::from("output.json")));
+                    }
+                    other => panic!("expected Export, got {:?}", other),
+                }
+            }
+            other => panic!("expected Gauge, got {:?}", other),
+        }
+    }
+
+    #[test]
+    fn parse_gauge_export_no_out() {
+        let args = Args::try_parse_from(["app", "gauge", "--aircraft", "f-14", "export"]).unwrap();
+        match args.command {
+            Some(Commands::Gauge { aircraft, action }) => {
+                assert_eq!(aircraft, "f-14");
+                match action {
+                    gauge::GaugeAction::Export { out } => {
+                        assert!(out.is_none());
+                    }
+                    other => panic!("expected Export, got {:?}", other),
+                }
+            }
+            other => panic!("expected Gauge, got {:?}", other),
+        }
+    }
+
+    #[test]
+    fn parse_gauge_diff() {
+        let args = Args::try_parse_from([
+            "app",
+            "gauge",
+            "--aircraft",
+            "f-14",
+            "diff",
+            "other-luts.json",
+        ])
+        .unwrap();
+        match args.command {
+            Some(Commands::Gauge { aircraft, action }) => {
+                assert_eq!(aircraft, "f-14");
+                match action {
+                    gauge::GaugeAction::Diff { file } => {
+                        assert_eq!(file, PathBuf::from("other-luts.json"));
+                    }
+                    other => panic!("expected Diff, got {:?}", other),
+                }
+            }
+            other => panic!("expected Gauge, got {:?}", other),
+        }
+    }
+
+    #[test]
+    fn parse_gauge_reload() {
+        let args = Args::try_parse_from(["app", "gauge", "--aircraft", "f-14", "reload"]).unwrap();
+        match args.command {
+            Some(Commands::Gauge { aircraft, action }) => {
+                assert_eq!(aircraft, "f-14");
+                assert!(matches!(action, gauge::GaugeAction::Reload));
+            }
+            other => panic!("expected Gauge, got {:?}", other),
+        }
+    }
 }

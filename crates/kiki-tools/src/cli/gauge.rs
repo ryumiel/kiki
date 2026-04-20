@@ -52,9 +52,7 @@ fn gauge_lut_dir(canonical_id: &str) -> Option<std::path::PathBuf> {
 
 fn gauge_lut_file(canonical_id: &str) -> Result<PathBuf, CliError> {
     let dir = gauge_lut_dir(canonical_id).ok_or_else(|| CliError::InvalidArgument {
-        message: format!(
-            "gauge LUT directory not found for aircraft '{canonical_id}'"
-        ),
+        message: format!("gauge LUT directory not found for aircraft '{canonical_id}'"),
     })?;
     Ok(dir.join("gauge-luts.json"))
 }
@@ -571,9 +569,7 @@ fn run_remove(aircraft: &str, control_id: &str, normalized: f32) -> Result<(), C
     gauge_lut::remove_calibration_point(&lut_path, control_id, normalized)?;
 
     if let Some(indicated) = old_indicated {
-        println!(
-            "Removed {control_id}: normalized={normalized:.4} (was indicated={indicated:.1})"
-        );
+        println!("Removed {control_id}: normalized={normalized:.4} (was indicated={indicated:.1})");
     } else {
         println!("Removed {control_id}: normalized={normalized:.4}");
     }
@@ -600,9 +596,7 @@ fn run_inverse(aircraft: &str, control_id: &str, indicated: f32) -> Result<(), C
         None => String::new(),
     };
     let normalized = gauge_lut::inverse_lookup(&lut_path, control_id, indicated)?;
-    println!(
-        "{control_id}: indicated={indicated:.1} {units} -> normalized={normalized:.4}"
-    );
+    println!("{control_id}: indicated={indicated:.1} {units} -> normalized={normalized:.4}");
     Ok(())
 }
 
