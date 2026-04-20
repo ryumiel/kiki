@@ -8,15 +8,15 @@
     { "$ref": "#/$defs/statusFrame" }
   ],
   "$defs": {
-    "sourceEpoch": {
+    "source_epoch": {
       "type": "object",
       "additionalProperties": false,
       "properties": {
-        "dcsBios": { "type": "integer", "minimum": 0 },
+        "dcs_bios": { "type": "integer", "minimum": 0 },
         "vaicom": { "type": "integer", "minimum": 0 },
-        "dcsLua": { "type": "integer", "minimum": 0 }
+        "dcs_lua": { "type": "integer", "minimum": 0 }
       },
-      "required": ["dcsBios", "vaicom", "dcsLua"]
+      "required": ["dcs_bios", "vaicom", "dcs_lua"]
     },
     "statusKind": {
       "type": "string",
@@ -32,20 +32,20 @@
       "additionalProperties": false,
       "properties": {
         "type": { "const": "telemetry" },
-        "schemaVersion": { "type": "string" },
+        "schema_version": { "type": "string" },
         "seq": { "type": "integer", "minimum": 0 },
-        "snapshotSeq": { "type": ["integer", "null"], "minimum": 0 },
-        "observedAt": { "type": ["string", "null"], "format": "date-time" },
-        "sourceEpoch": { "$ref": "#/$defs/sourceEpoch" },
+        "snapshot_seq": { "type": ["integer", "null"], "minimum": 0 },
+        "observed_at": { "type": ["string", "null"], "format": "date-time" },
+        "source_epoch": { "$ref": "#/$defs/source_epoch" },
         "payload": { "$ref": "urn:kiki:telemetry-payload" }
       },
       "required": [
         "type",
-        "schemaVersion",
+        "schema_version",
         "seq",
-        "snapshotSeq",
-        "observedAt",
-        "sourceEpoch",
+        "snapshot_seq",
+        "observed_at",
+        "source_epoch",
         "payload"
       ]
     },
@@ -54,11 +54,11 @@
       "additionalProperties": false,
       "properties": {
         "type": { "const": "state" },
-        "schemaVersion": { "type": "string" },
+        "schema_version": { "type": "string" },
         "seq": { "type": "integer", "minimum": 0 },
-        "snapshotSeq": { "type": ["integer", "null"], "minimum": 0 },
-        "observedAt": { "type": ["string", "null"], "format": "date-time" },
-        "sourceEpoch": { "$ref": "#/$defs/sourceEpoch" },
+        "snapshot_seq": { "type": ["integer", "null"], "minimum": 0 },
+        "observed_at": { "type": ["string", "null"], "format": "date-time" },
+        "source_epoch": { "$ref": "#/$defs/source_epoch" },
         "payload": {
           "oneOf": [
             { "$ref": "urn:kiki:state-comms-payload" },
@@ -68,11 +68,11 @@
       },
       "required": [
         "type",
-        "schemaVersion",
+        "schema_version",
         "seq",
-        "snapshotSeq",
-        "observedAt",
-        "sourceEpoch",
+        "snapshot_seq",
+        "observed_at",
+        "source_epoch",
         "payload"
       ]
     },
@@ -81,11 +81,11 @@
       "additionalProperties": false,
       "properties": {
         "type": { "const": "event" },
-        "schemaVersion": { "type": "string" },
+        "schema_version": { "type": "string" },
         "seq": { "type": "integer", "minimum": 0 },
-        "snapshotSeq": { "type": ["integer", "null"], "minimum": 0 },
-        "observedAt": { "type": ["string", "null"], "format": "date-time" },
-        "sourceEpoch": { "$ref": "#/$defs/sourceEpoch" },
+        "snapshot_seq": { "type": ["integer", "null"], "minimum": 0 },
+        "observed_at": { "type": ["string", "null"], "format": "date-time" },
+        "source_epoch": { "$ref": "#/$defs/source_epoch" },
         "payload": {
           "type": "object",
           "properties": { "kind": { "type": "string" } },
@@ -95,11 +95,11 @@
       },
       "required": [
         "type",
-        "schemaVersion",
+        "schema_version",
         "seq",
-        "snapshotSeq",
-        "observedAt",
-        "sourceEpoch",
+        "snapshot_seq",
+        "observed_at",
+        "source_epoch",
         "payload"
       ]
     },
@@ -108,11 +108,11 @@
       "additionalProperties": false,
       "properties": {
         "type": { "const": "status" },
-        "schemaVersion": { "type": "string" },
+        "schema_version": { "type": "string" },
         "seq": { "type": "integer", "minimum": 0 },
-        "snapshotSeq": { "type": ["integer", "null"], "minimum": 0 },
-        "observedAt": { "type": ["string", "null"], "format": "date-time" },
-        "sourceEpoch": { "$ref": "#/$defs/sourceEpoch" },
+        "snapshot_seq": { "type": ["integer", "null"], "minimum": 0 },
+        "observed_at": { "type": ["string", "null"], "format": "date-time" },
+        "source_epoch": { "$ref": "#/$defs/source_epoch" },
         "payload": {
           "type": "object",
           "additionalProperties": false,
@@ -126,11 +126,11 @@
       },
       "required": [
         "type",
-        "schemaVersion",
+        "schema_version",
         "seq",
-        "snapshotSeq",
-        "observedAt",
-        "sourceEpoch",
+        "snapshot_seq",
+        "observed_at",
+        "source_epoch",
         "payload"
       ]
     }

@@ -14,10 +14,10 @@
       "type": ["object", "null"],
       "additionalProperties": true
     },
-    "contextId": {
+    "context_id": {
       "type": "string"
     },
-    "traceId": {
+    "trace_id": {
       "type": ["string", "null"]
     },
     "timestamp": {
@@ -25,5 +25,5 @@
       "format": "date-time"
     }
   },
-  "required": ["version", "intent", "contextId"]
+  "required": ["version", "intent", "context_id"]
 }

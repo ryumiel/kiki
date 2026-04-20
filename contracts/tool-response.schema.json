@@ -10,7 +10,7 @@
     "executed": {
       "type": "boolean"
     },
-    "blockedReason": {
+    "blocked_reason": {
       "type": ["string", "null"]
     },
     "suggestions": {
@@ -19,7 +19,7 @@
         "type": "string"
       }
     },
-    "traceId": {
+    "trace_id": {
       "type": ["string", "null"]
     },
     "timestamp": {

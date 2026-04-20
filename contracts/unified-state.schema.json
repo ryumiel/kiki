@@ -11,13 +11,13 @@
       "type": "object",
       "additionalProperties": false,
       "properties": {
-        "dcsBios": { "$ref": "#/$defs/sourceStatus" },
-        "vaicomState": { "$ref": "#/$defs/sourceStatus" },
-        "vaicomEvents": { "$ref": "#/$defs/sourceStatus" },
-        "dcsLua": { "$ref": "#/$defs/sourceStatus" },
+        "dcs_bios": { "$ref": "#/$defs/sourceStatus" },
+        "vaicom_state": { "$ref": "#/$defs/sourceStatus" },
+        "vaicom_events": { "$ref": "#/$defs/sourceStatus" },
+        "dcs_lua": { "$ref": "#/$defs/sourceStatus" },
         "rio": { "$ref": "#/$defs/sourceStatus" }
       },
-      "required": ["dcsBios", "vaicomState", "vaicomEvents", "dcsLua", "rio"]
+      "required": ["dcs_bios", "vaicom_state", "vaicom_events", "dcs_lua", "rio"]
     },
     "snapshot": { "$ref": "#/$defs/snapshotState" },
     "comms": {
@@ -95,14 +95,14 @@
       "additionalProperties": false,
       "properties": {
         "name": { "type": "string" },
-        "frequencyMhz": { "type": "number" },
+        "frequency_mhz": { "type": "number" },
         "modulation": { "type": ["string", "null"] },
         "volume": { "type": ["number", "null"] },
         "guard": { "type": ["boolean", "null"] },
         "intercom": { "type": "boolean" },
         "device_id": { "type": "integer" }
       },
-      "required": ["name", "frequencyMhz"]
+      "required": ["name", "frequency_mhz"]
     },
     "recipientInfo": {
       "type": "object",

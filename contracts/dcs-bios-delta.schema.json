@@ -9,9 +9,9 @@
     "version": { "type": "string" },
     "aircraft": { "type": "string" },
     "seq": { "type": "integer", "minimum": 0 },
-    "snapshotSeq": { "type": ["integer", "null"], "minimum": 0 },
+    "snapshot_seq": { "type": ["integer", "null"], "minimum": 0 },
     "epoch": { "type": "integer", "minimum": 0 },
-    "observedAt": { "type": ["string", "null"], "format": "date-time" },
+    "observed_at": { "type": ["string", "null"], "format": "date-time" },
     "ops": {
       "type": "array",
       "items": { "$ref": "#/$defs/op" }
@@ -24,9 +24,9 @@
     "version",
     "aircraft",
     "seq",
-    "snapshotSeq",
+    "snapshot_seq",
     "epoch",
-    "observedAt",
+    "observed_at",
     "ops",
     "checksum"
   ],
