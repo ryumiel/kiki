@@ -205,7 +205,7 @@ pub async fn run_gauge(aircraft: &str, action: GaugeAction) -> Result<(), CliErr
         } => run_inverse(aircraft, &control_id, indicated),
         GaugeAction::Export { out } => run_export(aircraft, out),
         GaugeAction::Diff { file } => run_diff(aircraft, &file),
-        GaugeAction::Reload => run_reload(aircraft).await,
+        GaugeAction::Reload => run_reload(aircraft),
     }
 }
 
@@ -662,7 +662,7 @@ fn run_diff(aircraft: &str, file: &std::path::Path) -> Result<(), CliError> {
     Ok(())
 }
 
-async fn run_reload(aircraft: &str) -> Result<(), CliError> {
+fn run_reload(aircraft: &str) -> Result<(), CliError> {
     let info = resolve_aircraft(aircraft)?;
     let lut_path = gauge_lut_file(info.canonical)?;
     gauge_lut::reload(&lut_path)?;

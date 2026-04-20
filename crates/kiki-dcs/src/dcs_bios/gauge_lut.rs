@@ -76,7 +76,7 @@ pub enum GaugeDiffEntry {
 }
 
 /// Exportable representation of a gauge LUT file.
-#[derive(Debug, serde::Serialize)]
+#[derive(Debug, Serialize)]
 pub struct GaugeLutExport {
     pub version: u32,
     pub aircraft: String,
@@ -84,7 +84,7 @@ pub struct GaugeLutExport {
 }
 
 /// Single gauge entry in an export.
-#[derive(Debug, Clone, serde::Serialize)]
+#[derive(Debug, Clone, Serialize)]
 #[serde(tag = "type")]
 pub enum GaugeExportEntry {
     #[serde(rename = "linear")]
@@ -108,7 +108,7 @@ struct GaugeLutFile {
     version: u32,
     #[serde(default)]
     aircraft: String,
-    gauges: HashMap<String, GaugeEntry>,
+    gauges: BTreeMap<String, GaugeEntry>,
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
@@ -135,13 +135,13 @@ enum GaugeEntry {
 
 // --- Resolved runtime types ---
 
-#[derive(Debug, Clone, serde::Serialize)]
+#[derive(Debug, Clone, Serialize)]
 pub enum LutType {
     Linear { scale: f32, offset: f32 },
     Piecewise { point_count: usize },
 }
 
-#[derive(Debug, Clone, serde::Serialize)]
+#[derive(Debug, Clone, Serialize)]
 pub struct GaugeReading {
     pub control_id: String,
     pub raw: u16,
@@ -449,7 +449,7 @@ fn parse_and_validate(json: &str) -> Result<GaugeLutStore, GaugeLutError> {
     validate_gauges(file.gauges)
 }
 
-fn validate_gauges(entries: HashMap<String, GaugeEntry>) -> Result<GaugeLutStore, GaugeLutError> {
+fn validate_gauges(entries: BTreeMap<String, GaugeEntry>) -> Result<GaugeLutStore, GaugeLutError> {
     let mut gauges = HashMap::new();
 
     for (control_id, entry) in entries {
@@ -545,6 +545,12 @@ pub fn set_calibration_point(
     normalized: f32,
     indicated: f32,
 ) -> Result<(), GaugeLutError> {
+    if !normalized.is_finite() || !indicated.is_finite() {
+        return Err(GaugeLutError::Validation {
+            control_id: control_id.to_string(),
+            reason: "normalized and indicated values must be finite".into(),
+        });
+    }
     let mut file = read_lut_file(path)?;
     let entry = file
         .gauges
@@ -625,7 +631,13 @@ pub fn remove_calibration_point(
 /// For linear gauges: `(indicated - offset) / scale`.
 /// For piecewise gauges: inverse interpolation on the point table, clamped
 /// to endpoint normalized values if `indicated` is outside the range.
+///
+/// Piecewise inverse assumes y-values are monotonically increasing, which
+/// holds for all physical cockpit gauges (airspeed, altitude, RPM, etc.).
 pub fn inverse_lookup(path: &Path, control_id: &str, indicated: f32) -> Result<f32, GaugeLutError> {
+    if !indicated.is_finite() {
+        return Ok(0.0);
+    }
     let file = read_lut_file(path)?;
     let entry = file
         .gauges
@@ -634,7 +646,15 @@ pub fn inverse_lookup(path: &Path, control_id: &str, indicated: f32) -> Result<f
             control_id: control_id.to_string(),
         })?;
     match entry {
-        GaugeEntry::Linear { scale, offset, .. } => Ok((indicated - offset) / scale),
+        GaugeEntry::Linear { scale, offset, .. } => {
+            if scale.abs() < f32::EPSILON {
+                return Err(GaugeLutError::UnsupportedOperation {
+                    control_id: control_id.to_string(),
+                    reason: "linear gauge has zero scale".to_string(),
+                });
+            }
+            Ok((indicated - offset) / scale)
+        }
         GaugeEntry::Piecewise { points, .. } => Ok(inverse_piecewise(points, indicated)),
     }
 }
