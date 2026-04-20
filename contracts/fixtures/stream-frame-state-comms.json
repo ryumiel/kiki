@@ -1,17 +1,17 @@
 {
   "type": "state",
-  "schemaVersion": "1.0.0",
+  "schema_version": "1.0.0",
   "seq": 43,
-  "snapshotSeq": 10,
-  "observedAt": null,
-  "sourceEpoch": { "dcsBios": 7, "vaicom": 4, "dcsLua": 0 },
+  "snapshot_seq": 10,
+  "observed_at": null,
+  "source_epoch": { "dcs_bios": 7, "vaicom": 4, "dcs_lua": 0 },
   "payload": {
     "kind": "comms",
     "comms": {
       "mission": { "theatre": "Caucasus" },
       "player": { "callsign": "Sniper 1-1" },
       "radios": [
-        { "name": "UHF", "frequencyMhz": 251.0, "modulation": "AM" }
+        { "name": "UHF", "frequency_mhz": 251.0, "modulation": "AM" }
       ],
       "recipients": {
         "ATC": [

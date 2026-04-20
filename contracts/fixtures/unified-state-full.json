@@ -29,7 +29,7 @@
     "radios": [
       {
         "device_id": 1,
-        "frequencyMhz": 251.0,
+        "frequency_mhz": 251.0,
         "guard": false,
         "intercom": false,
         "modulation": "AM",
@@ -103,12 +103,12 @@
     "phase_confidence": 0.949999988079071
   },
   "status": {
-    "dcsBios": {
+    "dcs_bios": {
       "connected": false,
       "epoch": 0,
       "stale": true
     },
-    "dcsLua": {
+    "dcs_lua": {
       "connected": false,
       "epoch": 0,
       "stale": true
@@ -118,12 +118,12 @@
       "epoch": 0,
       "stale": false
     },
-    "vaicomEvents": {
+    "vaicom_events": {
       "connected": false,
       "epoch": 0,
       "stale": true
     },
-    "vaicomState": {
+    "vaicom_state": {
       "connected": false,
       "epoch": 0,
       "stale": true

@@ -1,10 +1,10 @@
 {
   "type": "telemetry",
-  "schemaVersion": "1.0.0",
+  "schema_version": "1.0.0",
   "seq": 42,
-  "snapshotSeq": 10,
-  "observedAt": "2026-02-15T12:00:00Z",
-  "sourceEpoch": { "dcsBios": 7, "vaicom": 3, "dcsLua": 0 },
+  "snapshot_seq": 10,
+  "observed_at": "2026-02-15T12:00:00Z",
+  "source_epoch": { "dcs_bios": 7, "vaicom": 3, "dcs_lua": 0 },
   "payload": {
     "bios": {
       "PLT_AIRSPEED_NEEDLE": 350.5,
