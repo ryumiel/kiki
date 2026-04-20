@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
 
 use arc_swap::ArcSwap;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use tracing::info;
 
 const GAUGE_LUT_JSON: &str = include_str!("../../../../contracts/aircraft/f-14/gauge-luts.json");
@@ -32,16 +32,22 @@ pub enum GaugeLutError {
 
 // --- JSON deserialization types ---
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, Serialize)]
 struct GaugeLutFile {
+    #[serde(default)]
+    version: u32,
+    #[serde(default)]
+    aircraft: String,
     gauges: HashMap<String, GaugeEntry>,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(tag = "type")]
 enum GaugeEntry {
     #[serde(rename = "linear")]
     Linear {
+        #[serde(default, skip_serializing_if = "String::is_empty")]
+        domain: String,
         scale: f32,
         offset: f32,
         #[serde(default)]
@@ -49,6 +55,8 @@ enum GaugeEntry {
     },
     #[serde(rename = "piecewise")]
     Piecewise {
+        #[serde(default, skip_serializing_if = "String::is_empty")]
+        domain: String,
         points: Vec<[f32; 2]>,
         #[serde(default)]
         units: String,
@@ -220,12 +228,13 @@ fn validate_gauges(entries: HashMap<String, GaugeEntry>) -> Result<GaugeLutStore
                 scale,
                 offset,
                 units,
+                ..
             } => ResolvedGauge::Linear {
                 scale,
                 offset,
                 units,
             },
-            GaugeEntry::Piecewise { points, units } => {
+            GaugeEntry::Piecewise { points, units, .. } => {
                 if points.len() < 2 {
                     return Err(GaugeLutError::Validation {
                         control_id,
@@ -724,5 +733,37 @@ mod tests {
             }
         }"#;
         assert!(parse_and_validate(json).is_err());
+    }
+
+    #[test]
+    fn test_round_trip_serialization() {
+        let json = r#"{
+            "version": 1,
+            "aircraft": "TEST",
+            "gauges": {
+                "TEST_LINEAR": {
+                    "type": "linear",
+                    "domain": "normalized_0_1",
+                    "units": "pct",
+                    "scale": 100.0,
+                    "offset": 5.0
+                },
+                "TEST_PIECEWISE": {
+                    "type": "piecewise",
+                    "domain": "normalized_0_1",
+                    "units": "kts",
+                    "points": [[0.0, 0.0], [0.5, 250.0], [1.0, 500.0]]
+                }
+            }
+        }"#;
+        let file: GaugeLutFile = serde_json::from_str(json).unwrap();
+        assert_eq!(file.version, 1);
+        assert_eq!(file.aircraft, "TEST");
+        assert_eq!(file.gauges.len(), 2);
+        let re_serialized = serde_json::to_string_pretty(&file).unwrap();
+        let re_parsed: GaugeLutFile = serde_json::from_str(&re_serialized).unwrap();
+        assert_eq!(re_parsed.version, 1);
+        assert_eq!(re_parsed.aircraft, "TEST");
+        assert_eq!(re_parsed.gauges.len(), 2);
     }
 }
