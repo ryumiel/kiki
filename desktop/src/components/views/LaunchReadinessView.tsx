@@ -117,7 +117,7 @@ export const LaunchReadinessView: React.FC = () => {
     });
 
     // DCS-BIOS
-    const dcsConnected = coreState?.status?.dcsBios?.connected ?? false;
+    const dcsConnected = coreState?.status?.dcs_bios?.connected ?? false;
     items.push({
       label: "DCS-BIOS",
       ok: dcsConnected,
@@ -126,7 +126,7 @@ export const LaunchReadinessView: React.FC = () => {
     });
 
     // VAICOM
-    const vaicomConnected = coreState?.status?.vaicomState?.connected ?? false;
+    const vaicomConnected = coreState?.status?.vaicom_state?.connected ?? false;
     items.push({
       label: "VAICOM",
       ok: vaicomConnected,

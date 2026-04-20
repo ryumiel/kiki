@@ -11,7 +11,7 @@ describe("formatSectionTitle", () => {
   });
 
   it("converts camelCase to spaced words", () => {
-    const result = formatSectionTitle("dcsBios");
+    const result = formatSectionTitle("dcs_bios");
     expect(result).toMatch(/Dcs\s+Bios/i);
   });
 
@@ -30,7 +30,7 @@ describe("buildSections", () => {
   });
 
   it("builds sections from object keys", () => {
-    const result = buildSections({ version: "1.0", status: { dcsBios: {} } });
+    const result = buildSections({ version: "1.0", status: { dcs_bios: {} } });
     expect(result).toHaveLength(2);
     expect(result[0].key).toBe("version");
     expect(result[1].key).toBe("status");

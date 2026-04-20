@@ -56,7 +56,7 @@ function formatTime(ts: number): string {
 
 // IDs assume uxEvents is append-only. If store prepends/rotates, idx-based IDs would shift.
 function uxEventToEntry(evt: UxEvent, idx: number): TimelineEntry | null {
-  const ts = new Date(evt.observedAt).getTime();
+  const ts = new Date(evt.observed_at).getTime();
   switch (evt.kind) {
     case "recognition_final": {
       const e = evt as RecognitionFinalEvent;
@@ -65,9 +65,9 @@ function uxEventToEntry(evt: UxEvent, idx: number): TimelineEntry | null {
         timestamp: ts,
         category: "voice",
         kind: "recognition_final",
-        summary: e.intentId
-          ? `Matched: ${e.intentId} — "${e.rawTranscript}"`
-          : `No match — "${e.rawTranscript}"`,
+        summary: e.intent_id
+          ? `Matched: ${e.intent_id} — "${e.raw_transcript}"`
+          : `No match — "${e.raw_transcript}"`,
         isHistorical: false,
         raw: evt,
       };
@@ -79,7 +79,7 @@ function uxEventToEntry(evt: UxEvent, idx: number): TimelineEntry | null {
         timestamp: ts,
         category: "voice",
         kind: "fallback_engaged",
-        summary: `Fallback (${e.recipientClass}): ${e.reason}`,
+        summary: `Fallback (${e.recipient_class}): ${e.reason}`,
         isHistorical: false,
         raw: evt,
       };
@@ -102,8 +102,8 @@ function uxEventToEntry(evt: UxEvent, idx: number): TimelineEntry | null {
         timestamp: ts,
         category: "actions",
         kind: "tool_dispatched",
-        summary: `Dispatched: ${e.intentId}`,
-        traceId: e.traceId,
+        summary: `Dispatched: ${e.intent_id}`,
+        traceId: e.trace_id,
         isHistorical: false,
         raw: evt,
       };
@@ -115,8 +115,8 @@ function uxEventToEntry(evt: UxEvent, idx: number): TimelineEntry | null {
         timestamp: ts,
         category: "actions",
         kind: "tool_completed",
-        summary: `Completed: ${e.intentId}`,
-        traceId: e.traceId,
+        summary: `Completed: ${e.intent_id}`,
+        traceId: e.trace_id,
         isHistorical: false,
         raw: evt,
       };
@@ -128,8 +128,8 @@ function uxEventToEntry(evt: UxEvent, idx: number): TimelineEntry | null {
         timestamp: ts,
         category: "actions",
         kind: "tool_blocked",
-        summary: `Blocked: ${e.intentId} — ${e.blockedReason}`,
-        traceId: e.traceId,
+        summary: `Blocked: ${e.intent_id} — ${e.blocked_reason}`,
+        traceId: e.trace_id,
         isHistorical: false,
         raw: evt,
       };
@@ -140,7 +140,7 @@ function uxEventToEntry(evt: UxEvent, idx: number): TimelineEntry | null {
         timestamp: ts,
         category: "system",
         kind: "audio_backpressure",
-        summary: `Audio backpressure — ${(evt as AudioBackpressureEvent).deltaDroppedMs}ms lost`,
+        summary: `Audio backpressure — ${(evt as AudioBackpressureEvent).delta_dropped_ms}ms lost`,
         isHistorical: false,
         raw: evt,
       };

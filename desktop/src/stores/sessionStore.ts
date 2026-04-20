@@ -159,16 +159,16 @@ export const useSessionStore = create<SessionState>((set) => ({
           set({
             pttSession: {
               active: true,
-              sessionId: payload.sessionId,
+              sessionId: payload.session_id,
               channel: payload.channel,
-              startMs: payload.pttStartMs,
+              startMs: payload.ptt_start_ms,
             },
           });
         } else if (payload.kind === "ptt_session_end") {
           set({
             pttSession: {
               active: false,
-              sessionId: payload.sessionId,
+              sessionId: payload.session_id,
               channel: payload.channel,
               startMs: null,
             },

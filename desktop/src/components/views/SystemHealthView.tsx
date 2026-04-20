@@ -50,7 +50,7 @@ export const SystemHealthView: React.FC = () => {
     });
 
     // DCS-BIOS connection
-    const dcsConnected = coreState?.status?.dcsBios?.connected ?? false;
+    const dcsConnected = coreState?.status?.dcs_bios?.connected ?? false;
     items.push({
       label: "DCS-BIOS",
       ok: dcsConnected,
@@ -58,7 +58,7 @@ export const SystemHealthView: React.FC = () => {
     });
 
     // VAICOM connection
-    const vaicomConnected = coreState?.status?.vaicomState?.connected ?? false;
+    const vaicomConnected = coreState?.status?.vaicom_state?.connected ?? false;
     items.push({
       label: "VAICOM",
       ok: vaicomConnected,

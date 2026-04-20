@@ -1,102 +1,102 @@
 /** Base envelope shared by all UX events. */
 export interface UxEventEnvelope {
   kind: string;
-  observedAt: string;
+  observed_at: string;
 }
 
 /** High-frequency partial transcript during active recognition. */
 export interface RecognitionPartialEvent extends UxEventEnvelope {
   kind: "recognition_partial";
-  sessionId: string;
+  session_id: string;
   text: string;
 }
 
 /** PTT session started. */
 export interface PttSessionBeginEvent extends UxEventEnvelope {
   kind: "ptt_session_begin";
-  sessionId: string;
+  session_id: string;
   channel: string;
-  pttStartMs: number;
+  ptt_start_ms: number;
 }
 
 /** PTT session ended. */
 export interface PttSessionEndEvent extends UxEventEnvelope {
   kind: "ptt_session_end";
-  sessionId: string;
+  session_id: string;
   channel: string;
-  pttEndMs: number;
-  timedOut: boolean;
+  ptt_end_ms: number;
+  timed_out: boolean;
   /** Total 24 kHz audio chunks dropped during this PTT session. */
-  droppedChunks?: number;
+  dropped_chunks?: number;
   /** Total 16 kHz (Vosk) audio chunks dropped during this PTT session. */
-  dropped16kChunks?: number;
+  dropped_16k_chunks?: number;
   /** Monotonic ms from PTT release to dispatch+UX completion. */
-  releaseToCompletionMs?: number;
-  /** True when releaseToCompletionMs exceeds the latency budget (200ms). */
-  latencyBudgetExceeded?: boolean;
+  release_to_completion_ms?: number;
+  /** True when release_to_completion_ms exceeds the latency budget (200ms). */
+  latency_budget_exceeded?: boolean;
 }
 
 /** Final recognised transcript with matched intent info. */
 export interface RecognitionFinalEvent extends UxEventEnvelope {
   kind: "recognition_final";
-  sessionId: string;
-  rawTranscript: string;
-  recipientClass: string;
-  intentId?: string | null;
+  session_id: string;
+  raw_transcript: string;
+  recipient_class: string;
+  intent_id?: string | null;
 }
 
 /** No intent matched; fallback path engaged. */
 export interface FallbackEngagedEvent extends UxEventEnvelope {
   kind: "fallback_engaged";
-  sessionId: string;
-  recipientClass: string;
+  session_id: string;
+  recipient_class: string;
   reason: string;
 }
 
 /** Recipient stem matched multiple callsigns on frequency. */
 export interface AmbiguousRecipientEvent extends UxEventEnvelope {
   kind: "ambiguous_recipient";
-  sessionId: string;
-  recipientClass: string;
+  session_id: string;
+  recipient_class: string;
   candidates: string[];
 }
 
 /** Tool call dispatched for execution. */
 export interface ToolDispatchedEvent extends UxEventEnvelope {
   kind: "tool_dispatched";
-  traceId: string;
-  intentId: string;
+  trace_id: string;
+  intent_id: string;
 }
 
 /** Tool call blocked before execution. */
 export interface ToolBlockedEvent extends UxEventEnvelope {
   kind: "tool_blocked";
-  traceId: string;
-  intentId: string;
-  blockedReason: string;
+  trace_id: string;
+  intent_id: string;
+  blocked_reason: string;
 }
 
 /** Tool call completed successfully. */
 export interface ToolCompletedEvent extends UxEventEnvelope {
   kind: "tool_completed";
-  traceId: string;
-  intentId: string;
+  trace_id: string;
+  intent_id: string;
 }
 
 /** Audio chunks dropped due to backpressure — voice command may be incomplete. */
 export interface AudioBackpressureEvent extends UxEventEnvelope {
   kind: "audio_backpressure";
-  sessionId: string;
+  session_id: string;
   /** 24 kHz chunks dropped in the polling interval that triggered this alert. */
-  deltaDroppedChunks: number;
+  delta_dropped_chunks: number;
   /** 16 kHz (Vosk) chunks dropped in the polling interval that triggered this alert. */
-  deltaDropped16kChunks: number;
-  /** Recognition-relevant audio loss in ms (deltaDropped16kChunks × 20). */
-  deltaDroppedMs: number;
+  delta_dropped_16k_chunks: number;
+  /** Recognition-relevant audio loss in ms (delta_dropped_16k_chunks × 20). */
+  delta_dropped_ms: number;
   /** Total 24 kHz chunks dropped since session start. */
-  cumulativeDroppedChunks: number;
+  cumulative_dropped_chunks: number;
   /** Total 16 kHz chunks dropped since session start. */
-  cumulativeDropped16kChunks: number;
+  cumulative_dropped_16k_chunks: number;
 }
 
 /** Discriminated union of PTT session events. */

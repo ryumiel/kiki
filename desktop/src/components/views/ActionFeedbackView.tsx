@@ -10,12 +10,12 @@ import type {
 const MAX_ENTRIES = 50;
 
 interface ActionEntry {
-  traceId: string;
-  intentId: string;
+  trace_id: string;
+  intent_id: string;
   status: "dispatched" | "completed" | "blocked";
   dispatchedAt: number;
   completedAt: number | null;
-  blockedReason: string | null;
+  blocked_reason: string | null;
 }
 
 type ActionState = ActionEntry[];
@@ -29,12 +29,12 @@ function actionReducer(state: ActionState, action: ActionAction): ActionState {
   switch (action.type) {
     case "dispatched": {
       const entry: ActionEntry = {
-        traceId: action.event.traceId,
-        intentId: action.event.intentId,
+        trace_id: action.event.trace_id,
+        intent_id: action.event.intent_id,
         status: "dispatched",
         dispatchedAt: action.now,
         completedAt: null,
-        blockedReason: null,
+        blocked_reason: null,
       };
       const next = [...state, entry];
       if (next.length > MAX_ENTRIES) next.shift();
@@ -42,19 +42,19 @@ function actionReducer(state: ActionState, action: ActionAction): ActionState {
     }
     case "completed": {
       return state.map((e) =>
-        e.traceId === action.event.traceId
+        e.trace_id === action.event.trace_id
           ? { ...e, status: "completed" as const, completedAt: action.now }
           : e,
       );
     }
     case "blocked": {
       return state.map((e) =>
-        e.traceId === action.event.traceId
+        e.trace_id === action.event.trace_id
           ? {
               ...e,
               status: "blocked" as const,
               completedAt: action.now,
-              blockedReason: action.event.blockedReason,
+              blocked_reason: action.event.blocked_reason,
             }
           : e,
       );
@@ -73,10 +73,10 @@ export const ActionFeedbackView: React.FC = () => {
 
   useEffect(() => {
     const newEvents = uxEvents.filter(
-      (e) => e.observedAt > lastObservedAt.current,
+      (e) => e.observed_at > lastObservedAt.current,
     );
     if (newEvents.length > 0) {
-      lastObservedAt.current = newEvents[newEvents.length - 1].observedAt;
+      lastObservedAt.current = newEvents[newEvents.length - 1].observed_at;
     }
 
     for (const evt of newEvents) {
@@ -141,7 +141,7 @@ export const ActionFeedbackView: React.FC = () => {
         ) : (
           <div className="action-feedback-list">
             {[...actions].reverse().map((entry) => (
-              <div key={entry.traceId} className="action-feedback-item">
+              <div key={entry.trace_id} className="action-feedback-item">
                 <div className="action-feedback-header">
                   <span
                     className={`action-feedback-status ${statusClass(entry.status)}`}
@@ -149,7 +149,7 @@ export const ActionFeedbackView: React.FC = () => {
                     {statusLabel(entry.status)}
                   </span>
                   <span className="action-feedback-intent">
-                    {entry.intentId}
+                    {entry.intent_id}
                   </span>
                   <span className="action-feedback-timing">
                     {formatDuration(entry)}
@@ -157,11 +157,11 @@ export const ActionFeedbackView: React.FC = () => {
                 </div>
                 <div className="action-feedback-detail">
                   <span className="action-feedback-trace">
-                    trace: {entry.traceId}
+                    trace: {entry.trace_id}
                   </span>
-                  {entry.blockedReason && (
+                  {entry.blocked_reason && (
                     <span className="action-feedback-blocked-reason">
-                      Reason: {entry.blockedReason}
+                      Reason: {entry.blocked_reason}
                     </span>
                   )}
                 </div>
