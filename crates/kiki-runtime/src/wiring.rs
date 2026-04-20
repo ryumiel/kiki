@@ -880,9 +880,14 @@ impl RuntimeWiring {
         self.rt
             .spawn(crate::ptt::event_loop::run_ptt_event_loop(ptt_ctx));
 
-        // 2. Joystick listener
-        let joystick_stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
-        crate::ptt::start_joystick_listener(self.ptt_handler.clone(), joystick_stop);
+        // 2. Joystick listener (disabled during E2E tests to prevent hardware
+        //    event storms on machines with flight-sim peripherals)
+        if std::env::var("KIKI_E2E").is_err() {
+            let joystick_stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+            crate::ptt::start_joystick_listener(self.ptt_handler.clone(), joystick_stop);
+        } else {
+            log::info!("[E2E] KIKI_E2E set — joystick listener skipped");
+        }
 
         // 3. Background WS connect
         let bridge_connect = self.bridge_client.clone();

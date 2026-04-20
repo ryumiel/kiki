@@ -25,6 +25,7 @@ function startTauriDev() {
     cwd: repoRoot,
     stdio: "ignore",
     windowsHide: true,
+    env: { ...process.env, KIKI_E2E: "1" },
   });
 }
 
