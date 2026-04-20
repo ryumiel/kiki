@@ -440,6 +440,48 @@ pub fn set_calibration_point(
     atomic_write_lut(path, &file)
 }
 
+/// Remove a calibration point from a piecewise gauge LUT file.
+///
+/// Finds the point closest to `normalized` within `POINT_TOLERANCE`.
+/// Rejects removal if fewer than 2 points would remain.
+pub fn remove_calibration_point(
+    path: &Path,
+    control_id: &str,
+    normalized: f32,
+) -> Result<(), GaugeLutError> {
+    let mut file = read_lut_file(path)?;
+    let entry = file
+        .gauges
+        .get_mut(control_id)
+        .ok_or_else(|| GaugeLutError::ControlNotFound {
+            control_id: control_id.to_string(),
+        })?;
+    match entry {
+        GaugeEntry::Piecewise { points, .. } => {
+            let idx = points
+                .iter()
+                .position(|p| (p[0] - normalized).abs() < POINT_TOLERANCE)
+                .ok_or_else(|| GaugeLutError::PointNotFound {
+                    control_id: control_id.to_string(),
+                    normalized,
+                })?;
+            if points.len() <= 2 {
+                return Err(GaugeLutError::TooFewPoints {
+                    control_id: control_id.to_string(),
+                });
+            }
+            points.remove(idx);
+        }
+        GaugeEntry::Linear { .. } => {
+            return Err(GaugeLutError::UnsupportedOperation {
+                control_id: control_id.to_string(),
+                reason: "calibration points can only be removed from piecewise gauges".to_string(),
+            });
+        }
+    }
+    atomic_write_lut(path, &file)
+}
+
 /// Check if a control has a gauge LUT entry.
 pub fn has_lut(control_id: &str) -> bool {
     store().load().gauges.contains_key(control_id)
@@ -1089,4 +1131,100 @@ mod tests {
         let err = set_calibration_point(&lut_file, "NONEXISTENT", 0.5, 50.0).unwrap_err();
         assert!(matches!(err, GaugeLutError::ControlNotFound { .. }));
     }
+
+    #[test]
+    fn test_remove_calibration_point() {
+        let dir = tempfile::tempdir().unwrap();
+        let lut_file = dir.path().join("gauge-luts.json");
+        std::fs::write(
+            &lut_file,
+            r#"{
+        "version": 1, "aircraft": "TEST",
+        "gauges": {
+            "G": {
+                "type": "piecewise", "domain": "normalized_0_1",
+                "units": "kts",
+                "points": [[0.0, 0.0], [0.5, 250.0], [1.0, 500.0]]
+            }
+        }
+    }"#,
+        )
+        .unwrap();
+        remove_calibration_point(&lut_file, "G", 0.5).unwrap();
+        let export = export_lut_file(&lut_file).unwrap();
+        match &export.gauges["G"] {
+            GaugeExportEntry::Piecewise { points, .. } => {
+                assert_eq!(points.len(), 2);
+                assert!((points[0][0] - 0.0).abs() < 0.001);
+                assert!((points[1][0] - 1.0).abs() < 0.001);
+            }
+            _ => panic!("expected Piecewise"),
+        }
+    }
+
+    #[test]
+    fn test_remove_calibration_point_rejects_too_few() {
+        let dir = tempfile::tempdir().unwrap();
+        let lut_file = dir.path().join("gauge-luts.json");
+        std::fs::write(
+            &lut_file,
+            r#"{
+        "version": 1, "aircraft": "TEST",
+        "gauges": {
+            "G": {
+                "type": "piecewise", "domain": "normalized_0_1",
+                "units": "kts",
+                "points": [[0.0, 0.0], [1.0, 500.0]]
+            }
+        }
+    }"#,
+        )
+        .unwrap();
+        let err = remove_calibration_point(&lut_file, "G", 0.0).unwrap_err();
+        assert!(matches!(err, GaugeLutError::TooFewPoints { .. }));
+    }
+
+    #[test]
+    fn test_remove_calibration_point_rejects_not_found() {
+        let dir = tempfile::tempdir().unwrap();
+        let lut_file = dir.path().join("gauge-luts.json");
+        std::fs::write(
+            &lut_file,
+            r#"{
+        "version": 1, "aircraft": "TEST",
+        "gauges": {
+            "G": {
+                "type": "piecewise", "domain": "normalized_0_1",
+                "units": "kts",
+                "points": [[0.0, 0.0], [0.5, 250.0], [1.0, 500.0]]
+            }
+        }
+    }"#,
+        )
+        .unwrap();
+        let err = remove_calibration_point(&lut_file, "G", 0.75).unwrap_err();
+        assert!(matches!(err, GaugeLutError::PointNotFound { .. }));
+    }
+
+    #[test]
+    fn test_remove_calibration_point_rejects_linear() {
+        let dir = tempfile::tempdir().unwrap();
+        let lut_file = dir.path().join("gauge-luts.json");
+        std::fs::write(
+            &lut_file,
+            r#"{
+        "version": 1, "aircraft": "TEST",
+        "gauges": {
+            "G": {
+                "type": "linear", "domain": "normalized_0_1",
+                "units": "psi", "scale": 100.0, "offset": 0.0
+            }
+        }
+    }"#,
+        )
+        .unwrap();
+        let err = remove_calibration_point(&lut_file, "G", 0.5).unwrap_err();
+        assert!(matches!(err, GaugeLutError::UnsupportedOperation { .. }));
+    }
+
 }
