@@ -164,6 +164,9 @@ async fn run_listen(aircraft: &str, ids: Option<Vec<String>>, json: bool) -> Res
                         aircraft: aircraft.to_string(),
                     });
                 }
+                if !gauge_lut::has_lut(id) {
+                    eprintln!("warning: {id} has no gauge LUT, will not produce readings");
+                }
             }
             let set: std::collections::HashSet<String> = id_list.iter().cloned().collect();
             Box::new(move |id: &str| set.contains(id))
@@ -449,7 +452,7 @@ async fn run_snapshot(aircraft: &str, out: Option<PathBuf>) -> Result<(), CliErr
     } else {
         println!(
             "Snapshot captured at {}",
-            timestamp.format("%Y-%m-%dT%H:%M:%SZ")
+            timestamp.to_rfc3339()
         );
         println!("Aircraft: {} ({})", info.canonical, info.variant);
         println!();
