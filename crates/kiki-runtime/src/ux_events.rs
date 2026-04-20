@@ -47,9 +47,7 @@ pub fn utc_now_rfc3339() -> String {
 #[derive(Serialize, Clone, Debug)]
 pub struct RecognitionPartialPayload {
     pub kind: &'static str,
-    #[serde(rename = "observedAt")]
     pub observed_at: String,
-    #[serde(rename = "sessionId")]
     pub session_id: String,
     pub text: String,
 }
@@ -72,12 +70,9 @@ impl RecognitionPartialPayload {
 #[derive(Serialize, Clone, Debug)]
 pub struct PttSessionBeginPayload {
     pub kind: &'static str,
-    #[serde(rename = "observedAt")]
     pub observed_at: String,
-    #[serde(rename = "sessionId")]
     pub session_id: String,
     pub channel: String,
-    #[serde(rename = "pttStartMs")]
     pub ptt_start_ms: u64,
 }
 
@@ -100,34 +95,24 @@ impl PttSessionBeginPayload {
 #[derive(Serialize, Clone, Debug)]
 pub struct PttSessionEndPayload {
     pub kind: &'static str,
-    #[serde(rename = "observedAt")]
     pub observed_at: String,
-    #[serde(rename = "sessionId")]
     pub session_id: String,
     pub channel: String,
-    #[serde(rename = "pttEndMs")]
     pub ptt_end_ms: u64,
-    #[serde(rename = "timedOut")]
     pub timed_out: bool,
     /// Total 24 kHz audio chunks dropped during this PTT session.
-    #[serde(rename = "droppedChunks", skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub dropped_chunks: Option<u32>,
     /// Total 16 kHz (Vosk) audio chunks dropped during this PTT session.
-    #[serde(rename = "dropped16kChunks", skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub dropped_16k_chunks: Option<u32>,
     /// Monotonic milliseconds from PTT release to dispatch+UX completion.
     /// Measures pilot-perceived delay (excludes speaking time while PTT held).
-    #[serde(
-        rename = "releaseToCompletionMs",
-        skip_serializing_if = "Option::is_none"
-    )]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub release_to_completion_ms: Option<u64>,
     /// True when `release_to_completion_ms` exceeds the latency budget
     /// (`LATENCY_BUDGET_MS` = 200 ms).
-    #[serde(
-        rename = "latencyBudgetExceeded",
-        skip_serializing_if = "Option::is_none"
-    )]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub latency_budget_exceeded: Option<bool>,
 }
 
@@ -154,7 +139,7 @@ impl PttSessionEndPayload {
         }
     }
 
-    /// Set latency fields. Computes `latencyBudgetExceeded` automatically
+    /// Set latency fields. Computes `latency_budget_exceeded` automatically
     /// from the `LATENCY_BUDGET_MS` threshold.
     pub fn with_latency(mut self, release_to_completion_ms: u64) -> Self {
         use kiki_speech::metrics::LATENCY_BUDGET_MS;
@@ -194,15 +179,11 @@ impl PttSessionState {
 #[derive(Serialize, Clone, Debug)]
 pub struct RecognitionFinalPayload {
     pub kind: &'static str,
-    #[serde(rename = "observedAt")]
     pub observed_at: String,
-    #[serde(rename = "sessionId")]
     pub session_id: String,
-    #[serde(rename = "rawTranscript")]
     pub raw_transcript: String,
-    #[serde(rename = "recipientClass")]
     pub recipient_class: String,
-    #[serde(rename = "intentId", skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub intent_id: Option<String>,
 }
 
@@ -227,11 +208,8 @@ impl RecognitionFinalPayload {
 #[derive(Serialize, Clone, Debug)]
 pub struct FallbackEngagedPayload {
     pub kind: &'static str,
-    #[serde(rename = "observedAt")]
     pub observed_at: String,
-    #[serde(rename = "sessionId")]
     pub session_id: String,
-    #[serde(rename = "recipientClass")]
     pub recipient_class: String,
     pub reason: String,
 }
@@ -255,11 +233,8 @@ impl FallbackEngagedPayload {
 #[derive(Serialize, Clone, Debug)]
 pub struct AmbiguousRecipientPayload {
     pub kind: &'static str,
-    #[serde(rename = "observedAt")]
     pub observed_at: String,
-    #[serde(rename = "sessionId")]
     pub session_id: String,
-    #[serde(rename = "recipientClass")]
     pub recipient_class: String,
     pub candidates: Vec<String>,
 }
@@ -283,11 +258,8 @@ impl AmbiguousRecipientPayload {
 #[derive(Serialize, Clone, Debug)]
 pub struct ToolDispatchedPayload {
     pub kind: &'static str,
-    #[serde(rename = "observedAt")]
     pub observed_at: String,
-    #[serde(rename = "traceId")]
     pub trace_id: String,
-    #[serde(rename = "intentId")]
     pub intent_id: String,
 }
 
@@ -305,13 +277,9 @@ impl ToolDispatchedPayload {
 #[derive(Serialize, Clone, Debug)]
 pub struct ToolBlockedPayload {
     pub kind: &'static str,
-    #[serde(rename = "observedAt")]
     pub observed_at: String,
-    #[serde(rename = "traceId")]
     pub trace_id: String,
-    #[serde(rename = "intentId")]
     pub intent_id: String,
-    #[serde(rename = "blockedReason")]
     pub blocked_reason: String,
 }
 
@@ -334,11 +302,8 @@ impl ToolBlockedPayload {
 #[derive(Serialize, Clone, Debug)]
 pub struct ToolCompletedPayload {
     pub kind: &'static str,
-    #[serde(rename = "observedAt")]
     pub observed_at: String,
-    #[serde(rename = "traceId")]
     pub trace_id: String,
-    #[serde(rename = "intentId")]
     pub intent_id: String,
 }
 
@@ -360,7 +325,6 @@ impl ToolCompletedPayload {
 #[derive(Serialize, Clone, Debug)]
 pub struct AudioCaptureFailedPayload {
     pub kind: &'static str,
-    #[serde(rename = "observedAt")]
     pub observed_at: String,
     pub error: String,
 }
@@ -382,25 +346,18 @@ impl AudioCaptureFailedPayload {
 #[derive(Serialize, Clone, Debug)]
 pub struct AudioBackpressurePayload {
     pub kind: &'static str,
-    #[serde(rename = "observedAt")]
     pub observed_at: String,
-    #[serde(rename = "sessionId")]
     pub session_id: String,
     /// Chunks dropped on the 24 kHz channel in this polling interval.
-    #[serde(rename = "deltaDroppedChunks")]
     pub delta_dropped_chunks: u32,
     /// Chunks dropped on the 16 kHz (Vosk) channel in this polling interval.
-    #[serde(rename = "deltaDropped16kChunks")]
     pub delta_dropped_16k_chunks: u32,
     /// Recognition-relevant audio loss in milliseconds (delta_16k × 20 ms).
     /// Uses the 16 kHz channel because Vosk quality is the pilot-facing concern.
-    #[serde(rename = "deltaDroppedMs")]
     pub delta_dropped_ms: u32,
     /// Total 24 kHz chunks dropped since session start (cumulative).
-    #[serde(rename = "cumulativeDroppedChunks")]
     pub cumulative_dropped_chunks: u32,
     /// Total 16 kHz chunks dropped since session start (cumulative).
-    #[serde(rename = "cumulativeDropped16kChunks")]
     pub cumulative_dropped_16k_chunks: u32,
 }
 
@@ -641,7 +598,7 @@ mod tests {
     fn recognition_final_payload_serializes_intent_id_as_absent_when_none() {
         let p = RecognitionFinalPayload::new("sess-4", "request landing", "ATC", None);
         let json = serde_json::to_value(&p).unwrap();
-        assert!(!json.as_object().unwrap().contains_key("intentId"));
+        assert!(!json.as_object().unwrap().contains_key("intent_id"));
     }
 
     #[test]
@@ -663,31 +620,31 @@ mod tests {
         let p = AudioBackpressurePayload::new("sess-1", 10, 8, 50, 40);
         let json = serde_json::to_value(&p).expect("AudioBackpressurePayload must serialize");
         assert_eq!(json["kind"], "audio_backpressure");
-        assert!(json["observedAt"].is_string());
-        assert_eq!(json["sessionId"], "sess-1");
+        assert!(json["observed_at"].is_string());
+        assert_eq!(json["session_id"], "sess-1");
         // Delta fields
-        assert_eq!(json["deltaDroppedChunks"], 10);
-        assert_eq!(json["deltaDropped16kChunks"], 8);
-        assert_eq!(json["deltaDroppedMs"], 160);
+        assert_eq!(json["delta_dropped_chunks"], 10);
+        assert_eq!(json["delta_dropped_16k_chunks"], 8);
+        assert_eq!(json["delta_dropped_ms"], 160);
         // Cumulative fields
-        assert_eq!(json["cumulativeDroppedChunks"], 50);
-        assert_eq!(json["cumulativeDropped16kChunks"], 40);
+        assert_eq!(json["cumulative_dropped_chunks"], 50);
+        assert_eq!(json["cumulative_dropped_16k_chunks"], 40);
     }
 
     #[test]
     fn ptt_session_end_payload_with_drop_counts() {
         let p = PttSessionEndPayload::new("sess-5", "TX1", 5000, false, Some(12), Some(8));
         let json = serde_json::to_value(&p).unwrap();
-        assert_eq!(json["droppedChunks"], 12);
-        assert_eq!(json["dropped16kChunks"], 8);
+        assert_eq!(json["dropped_chunks"], 12);
+        assert_eq!(json["dropped_16k_chunks"], 8);
     }
 
     #[test]
     fn ptt_session_end_payload_omits_drop_counts_when_none() {
         let p = PttSessionEndPayload::new("sess-6", "TX1", 5000, false, None, None);
         let json = serde_json::to_value(&p).unwrap();
-        assert!(!json.as_object().unwrap().contains_key("droppedChunks"));
-        assert!(!json.as_object().unwrap().contains_key("dropped16kChunks"));
+        assert!(!json.as_object().unwrap().contains_key("dropped_chunks"));
+        assert!(!json.as_object().unwrap().contains_key("dropped_16k_chunks"));
     }
 
     #[test]
@@ -695,8 +652,8 @@ mod tests {
         let p =
             PttSessionEndPayload::new("sess-7", "TX1", 9999, false, None, None).with_latency(150);
         let v = serde_json::to_value(&p).unwrap();
-        assert_eq!(v["releaseToCompletionMs"], 150);
-        assert_eq!(v["latencyBudgetExceeded"], false); // 150 < 200
+        assert_eq!(v["release_to_completion_ms"], 150);
+        assert_eq!(v["latency_budget_exceeded"], false); // 150 < 200
     }
 
     #[test]
@@ -704,16 +661,16 @@ mod tests {
         let p =
             PttSessionEndPayload::new("sess-8", "TX1", 9999, false, None, None).with_latency(350);
         let v = serde_json::to_value(&p).unwrap();
-        assert_eq!(v["releaseToCompletionMs"], 350);
-        assert_eq!(v["latencyBudgetExceeded"], true); // 350 > 200
+        assert_eq!(v["release_to_completion_ms"], 350);
+        assert_eq!(v["latency_budget_exceeded"], true); // 350 > 200
     }
 
     #[test]
     fn ptt_session_end_no_latency() {
         let p = PttSessionEndPayload::new("sess-9", "TX1", 9999, false, None, None);
         let v = serde_json::to_value(&p).unwrap();
-        assert!(v.get("releaseToCompletionMs").is_none());
-        assert!(v.get("latencyBudgetExceeded").is_none());
+        assert!(v.get("release_to_completion_ms").is_none());
+        assert!(v.get("latency_budget_exceeded").is_none());
     }
 
     #[test]
@@ -745,7 +702,7 @@ mod tests {
         let (channel, payload) = &events[0];
         assert_eq!(channel, "ux-event");
         assert_eq!(payload["kind"], "ambiguous_recipient");
-        assert_eq!(payload["recipientClass"], "Tanker");
+        assert_eq!(payload["recipient_class"], "Tanker");
         let candidates = payload["candidates"].as_array().expect("candidates array");
         assert_eq!(candidates.len(), 2);
         assert_eq!(candidates[0], "Arco 1-1");
@@ -774,9 +731,9 @@ mod tests {
         );
         let json = serde_json::to_value(&p).expect("must serialize");
         assert_eq!(json["kind"], "ambiguous_recipient");
-        assert!(json["observedAt"].is_string());
-        assert_eq!(json["sessionId"], "sess-10");
-        assert_eq!(json["recipientClass"], "Tanker");
+        assert!(json["observed_at"].is_string());
+        assert_eq!(json["session_id"], "sess-10");
+        assert_eq!(json["recipient_class"], "Tanker");
         let candidates = json["candidates"]
             .as_array()
             .expect("candidates must be array");
