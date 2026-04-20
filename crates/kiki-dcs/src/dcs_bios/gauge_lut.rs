@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
 
@@ -53,6 +53,33 @@ pub enum GaugeLutError {
         path: PathBuf,
         #[source]
         source: serde_json::Error,
+    },
+}
+
+// --- Export types ---
+
+/// Exportable representation of a gauge LUT file.
+#[derive(Debug, serde::Serialize)]
+pub struct GaugeLutExport {
+    pub version: u32,
+    pub aircraft: String,
+    pub gauges: BTreeMap<String, GaugeExportEntry>,
+}
+
+/// Single gauge entry in an export.
+#[derive(Debug, Clone, serde::Serialize)]
+#[serde(tag = "type")]
+pub enum GaugeExportEntry {
+    #[serde(rename = "linear")]
+    Linear {
+        scale: f32,
+        offset: f32,
+        units: String,
+    },
+    #[serde(rename = "piecewise")]
+    Piecewise {
+        points: Vec<[f32; 2]>,
+        units: String,
     },
 }
 
@@ -224,6 +251,46 @@ pub fn reload(path: &Path) -> Result<(), GaugeLutError> {
 /// Snapshot the current gauge LUT store for inspection.
 pub fn current_config() -> Arc<GaugeLutStore> {
     store().load_full()
+}
+
+/// Read a gauge LUT file and return a structured export.
+pub fn export_lut_file(path: &Path) -> Result<GaugeLutExport, GaugeLutError> {
+    let json = std::fs::read_to_string(path).map_err(|source| GaugeLutError::Io {
+        path: path.to_path_buf(),
+        source,
+    })?;
+    let file: GaugeLutFile =
+        serde_json::from_str(&json).map_err(|source| GaugeLutError::Parse {
+            path: path.to_path_buf(),
+            source,
+        })?;
+    let gauges = file
+        .gauges
+        .into_iter()
+        .map(|(id, entry)| {
+            let export_entry = match entry {
+                GaugeEntry::Linear {
+                    scale,
+                    offset,
+                    units,
+                    ..
+                } => GaugeExportEntry::Linear {
+                    scale,
+                    offset,
+                    units,
+                },
+                GaugeEntry::Piecewise {
+                    points, units, ..
+                } => GaugeExportEntry::Piecewise { points, units },
+            };
+            (id, export_entry)
+        })
+        .collect();
+    Ok(GaugeLutExport {
+        version: file.version,
+        aircraft: file.aircraft,
+        gauges,
+    })
 }
 
 // --- Parsing and validation ---
@@ -791,5 +858,56 @@ mod tests {
         assert_eq!(re_parsed.version, 1);
         assert_eq!(re_parsed.aircraft, "TEST");
         assert_eq!(re_parsed.gauges.len(), 2);
+    }
+
+    #[test]
+    fn test_export_lut_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let lut_file = dir.path().join("gauge-luts.json");
+        std::fs::write(
+            &lut_file,
+            r#"{
+        "version": 1, "aircraft": "TEST",
+        "gauges": {
+            "B_GAUGE": {
+                "type": "linear", "domain": "normalized_0_1",
+                "units": "psi", "scale": 200.0, "offset": 10.0
+            },
+            "A_GAUGE": {
+                "type": "piecewise", "domain": "normalized_0_1",
+                "units": "kts", "points": [[0.0, 0.0], [0.5, 250.0], [1.0, 500.0]]
+            }
+        }
+    }"#,
+        )
+        .unwrap();
+        let export = export_lut_file(&lut_file).unwrap();
+        assert_eq!(export.version, 1);
+        assert_eq!(export.aircraft, "TEST");
+        assert_eq!(export.gauges.len(), 2);
+        let keys: Vec<&String> = export.gauges.keys().collect();
+        assert_eq!(keys, vec!["A_GAUGE", "B_GAUGE"]);
+        match &export.gauges["A_GAUGE"] {
+            GaugeExportEntry::Piecewise { points, units } => {
+                assert_eq!(points.len(), 3);
+                assert_eq!(units, "kts");
+            }
+            _ => panic!("expected Piecewise"),
+        }
+        match &export.gauges["B_GAUGE"] {
+            GaugeExportEntry::Linear { scale, offset, units } => {
+                assert_eq!(*scale, 200.0);
+                assert_eq!(*offset, 10.0);
+                assert_eq!(units, "psi");
+            }
+            _ => panic!("expected Linear"),
+        }
+    }
+
+    #[test]
+    fn test_export_lut_file_not_found() {
+        let result = export_lut_file(Path::new("/nonexistent/gauge-luts.json"));
+        assert!(result.is_err());
+        assert!(matches!(result.unwrap_err(), GaugeLutError::Io { .. }));
     }
 }
