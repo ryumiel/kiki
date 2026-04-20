@@ -58,6 +58,23 @@ pub enum GaugeLutError {
 
 // --- Export types ---
 
+/// Diff entry between two gauge LUT files.
+#[derive(Debug)]
+pub enum GaugeDiffEntry {
+    Added {
+        control_id: String,
+        entry: GaugeExportEntry,
+    },
+    Removed {
+        control_id: String,
+        entry: GaugeExportEntry,
+    },
+    Changed {
+        control_id: String,
+        changes: Vec<String>,
+    },
+}
+
 /// Exportable representation of a gauge LUT file.
 #[derive(Debug, serde::Serialize)]
 pub struct GaugeLutExport {
@@ -291,6 +308,126 @@ pub fn export_lut_file(path: &Path) -> Result<GaugeLutExport, GaugeLutError> {
         aircraft: file.aircraft,
         gauges,
     })
+}
+
+/// Compare two gauge LUT files and return a list of differences.
+///
+/// Reports added, removed, and changed gauges. For piecewise gauges,
+/// changes are reported at the individual point level.
+pub fn diff_lut_files(path_a: &Path, path_b: &Path) -> Result<Vec<GaugeDiffEntry>, GaugeLutError> {
+    let export_a = export_lut_file(path_a)?;
+    let export_b = export_lut_file(path_b)?;
+    let mut diffs = Vec::new();
+
+    for (id, entry_b) in &export_b.gauges {
+        if !export_a.gauges.contains_key(id) {
+            diffs.push(GaugeDiffEntry::Added {
+                control_id: id.clone(),
+                entry: entry_b.clone(),
+            });
+        }
+    }
+
+    for (id, entry_a) in &export_a.gauges {
+        if !export_b.gauges.contains_key(id) {
+            diffs.push(GaugeDiffEntry::Removed {
+                control_id: id.clone(),
+                entry: entry_a.clone(),
+            });
+            continue;
+        }
+        let entry_b = &export_b.gauges[id];
+        let changes = diff_entries(entry_a, entry_b);
+        if !changes.is_empty() {
+            diffs.push(GaugeDiffEntry::Changed {
+                control_id: id.clone(),
+                changes,
+            });
+        }
+    }
+
+    diffs.sort_by(|a, b| {
+        let id_a = match a {
+            GaugeDiffEntry::Added { control_id, .. }
+            | GaugeDiffEntry::Removed { control_id, .. }
+            | GaugeDiffEntry::Changed { control_id, .. } => control_id,
+        };
+        let id_b = match b {
+            GaugeDiffEntry::Added { control_id, .. }
+            | GaugeDiffEntry::Removed { control_id, .. }
+            | GaugeDiffEntry::Changed { control_id, .. } => control_id,
+        };
+        id_a.cmp(id_b)
+    });
+
+    Ok(diffs)
+}
+
+fn diff_entries(a: &GaugeExportEntry, b: &GaugeExportEntry) -> Vec<String> {
+    let mut changes = Vec::new();
+    match (a, b) {
+        (
+            GaugeExportEntry::Linear {
+                scale: sa,
+                offset: oa,
+                units: ua,
+            },
+            GaugeExportEntry::Linear {
+                scale: sb,
+                offset: ob,
+                units: ub,
+            },
+        ) => {
+            if (sa - sb).abs() > f32::EPSILON {
+                changes.push(format!("scale: {sa} -> {sb}"));
+            }
+            if (oa - ob).abs() > f32::EPSILON {
+                changes.push(format!("offset: {oa} -> {ob}"));
+            }
+            if ua != ub {
+                changes.push(format!("units: {ua} -> {ub}"));
+            }
+        }
+        (
+            GaugeExportEntry::Piecewise {
+                points: pa,
+                units: ua,
+            },
+            GaugeExportEntry::Piecewise {
+                points: pb,
+                units: ub,
+            },
+        ) => {
+            if ua != ub {
+                changes.push(format!("units: {ua} -> {ub}"));
+            }
+            let set_a: HashMap<u32, f32> = pa.iter().map(|p| (p[0].to_bits(), p[1])).collect();
+            let set_b: HashMap<u32, f32> = pb.iter().map(|p| (p[0].to_bits(), p[1])).collect();
+            for p in pb {
+                let key = p[0].to_bits();
+                match set_a.get(&key) {
+                    None => changes.push(format!("+ [{:.4}, {:.1}]", p[0], p[1])),
+                    Some(old_y) if (old_y - p[1]).abs() > f32::EPSILON => {
+                        changes.push(format!(
+                            "~ [{:.4}, {:.1}] -> [{:.4}, {:.1}]",
+                            p[0], old_y, p[0], p[1]
+                        ));
+                    }
+                    _ => {}
+                }
+            }
+            for p in pa {
+                let key = p[0].to_bits();
+                if !set_b.contains_key(&key) {
+                    changes.push(format!("- [{:.4}, {:.1}]", p[0], p[1]));
+                }
+            }
+        }
+        _ => {
+            changes.push("type changed".to_string());
+        }
+    }
+    changes
 }
 
 // --- Parsing and validation ---
@@ -1389,5 +1526,92 @@ mod tests {
         .unwrap();
         let err = inverse_lookup(&lut_file, "NOPE", 100.0).unwrap_err();
         assert!(matches!(err, GaugeLutError::ControlNotFound { .. }));
+    }
+
+    #[test]
+    fn test_diff_identical_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let file_a = dir.path().join("a.json");
+        let json = r#"{
+            "version": 1, "aircraft": "TEST",
+            "gauges": {
+                "G": {
+                    "type": "piecewise", "domain": "normalized_0_1",
+                    "units": "kts",
+                    "points": [[0.0, 0.0], [1.0, 500.0]]
+                }
+            }
+        }"#;
+        std::fs::write(&file_a, json).unwrap();
+        let file_b = dir.path().join("b.json");
+        std::fs::write(&file_b, json).unwrap();
+        let diffs = diff_lut_files(&file_a, &file_b).unwrap();
+        assert!(diffs.is_empty());
+    }
+
+    #[test]
+    fn test_diff_added_gauge() {
+        let dir = tempfile::tempdir().unwrap();
+        let file_a = dir.path().join("a.json");
+        std::fs::write(&file_a, r#"{"version":1,"aircraft":"TEST","gauges":{}}"#).unwrap();
+        let file_b = dir.path().join("b.json");
+        std::fs::write(
+            &file_b,
+            r#"{"version":1,"aircraft":"TEST","gauges":{
+            "NEW": {"type":"linear","units":"psi","scale":100.0,"offset":0.0}
+        }}"#,
+        )
+        .unwrap();
+        let diffs = diff_lut_files(&file_a, &file_b).unwrap();
+        assert_eq!(diffs.len(), 1);
+        assert!(
+            matches!(&diffs[0], GaugeDiffEntry::Added { control_id, .. } if control_id == "NEW")
+        );
+    }
+
+    #[test]
+    fn test_diff_removed_gauge() {
+        let dir = tempfile::tempdir().unwrap();
+        let file_a = dir.path().join("a.json");
+        std::fs::write(
+            &file_a,
+            r#"{"version":1,"aircraft":"TEST","gauges":{
+            "OLD": {"type":"linear","units":"psi","scale":100.0,"offset":0.0}
+        }}"#,
+        )
+        .unwrap();
+        let file_b = dir.path().join("b.json");
+        std::fs::write(&file_b, r#"{"version":1,"aircraft":"TEST","gauges":{}}"#).unwrap();
+        let diffs = diff_lut_files(&file_a, &file_b).unwrap();
+        assert_eq!(diffs.len(), 1);
+        assert!(
+            matches!(&diffs[0], GaugeDiffEntry::Removed { control_id, .. } if control_id == "OLD")
+        );
+    }
+
+    #[test]
+    fn test_diff_changed_piecewise_points() {
+        let dir = tempfile::tempdir().unwrap();
+        let file_a = dir.path().join("a.json");
+        std::fs::write(
+            &file_a,
+            r#"{"version":1,"aircraft":"TEST","gauges":{
+            "G": {"type":"piecewise","units":"kts","points":[[0.0,0.0],[0.5,250.0],[1.0,500.0]]}
+        }}"#,
+        )
+        .unwrap();
+        let file_b = dir.path().join("b.json");
+        std::fs::write(
+            &file_b,
+            r#"{"version":1,"aircraft":"TEST","gauges":{
+            "G": {"type":"piecewise","units":"kts","points":[[0.0,0.0],[0.5,260.0],[1.0,500.0]]}
+        }}"#,
+        )
+        .unwrap();
+        let diffs = diff_lut_files(&file_a, &file_b).unwrap();
+        assert_eq!(diffs.len(), 1);
+        assert!(
+            matches!(&diffs[0], GaugeDiffEntry::Changed { control_id, .. } if control_id == "G")
+        );
     }
 }
