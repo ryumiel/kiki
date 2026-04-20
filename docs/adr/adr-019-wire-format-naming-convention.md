@@ -1,0 +1,40 @@
+# ADR-019: Wire-Format Naming Convention
+
+## Status
+
+Accepted
+
+## Context
+
+The wire format mixed camelCase (from explicit `#[serde(rename)]` annotations and
+manual string mappings) with snake_case (natural serde defaults). Domain fields from
+Lua Export (`ias_kts`, `altitude_ft`, `phase_confidence`) already used snake_case.
+
+New schemas for domain events (#80) needed a naming convention. Rather than continuing
+the inconsistency, we chose to unify on snake_case — Rust's natural serde output.
+
+## Decision
+
+All JSON wire-format fields MUST use snake_case (Rust's natural serde serialization).
+
+Rules:
+1. No `#[serde(rename = "camelCase")]` annotations for wire-format conversion.
+2. No `#[serde(rename_all = "camelCase")]` on structs emitted over the wire.
+3. Contract schemas in `contracts/` use snake_case property keys.
+4. Manual string mappings (e.g., HashMap key converters) are not used for casing.
+
+Exceptions:
+- **External protocol conformance:** Fields matching an external protocol's naming
+  (e.g., VAICOM's `id_`, `type`, `mod`, `AM`, `FM`, `pMsgSender`).
+- **Rust keyword avoidance:** `#[serde(rename = "type")]` when the wire field IS
+  literally `type` (a Rust keyword).
+- **Enum discriminator tags:** `#[serde(rename_all = "snake_case")]` on enum variants
+  is fine — it produces snake_case, which is the target.
+
+## Consequences
+
+- Eliminates ~60 `#[serde(rename)]` annotations across 6 Rust files.
+- Removes the `source_name()` manual mapping function.
+- All wire-format fields are predictable from Rust field names.
+- TypeScript types (codegen'd from schemas) use snake_case properties.
+- No runtime logic changes — purely serialization format.
