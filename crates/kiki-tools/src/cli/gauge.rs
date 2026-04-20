@@ -155,28 +155,331 @@ pub async fn run_gauge(aircraft: &str, action: GaugeAction) -> Result<(), CliErr
 }
 
 async fn run_listen(
-    _aircraft: &str,
-    _ids: Option<Vec<String>>,
-    _json: bool,
+    aircraft: &str,
+    ids: Option<Vec<String>>,
+    json: bool,
 ) -> Result<(), CliError> {
-    todo!("Task 5")
+    let info = resolve_aircraft(aircraft)?;
+    let (coordinator, lut_count) = setup_coordinator(info.variant, info.canonical)?;
+    let controls = coordinator.controls().clone();
+
+    let filter: Box<dyn Fn(&str) -> bool> = match &ids {
+        Some(id_list) => {
+            for id in id_list {
+                if !controls.contains_key(id.as_str()) {
+                    return Err(CliError::ControlNotFound {
+                        control_id: id.clone(),
+                        aircraft: aircraft.to_string(),
+                    });
+                }
+            }
+            let set: std::collections::HashSet<String> = id_list.iter().cloned().collect();
+            Box::new(move |id: &str| set.contains(id))
+        }
+        None => Box::new(|id: &str| gauge_lut::has_lut(id)),
+    };
+
+    let total_controls = controls.len();
+
+    if !json {
+        eprintln!("Listening on 239.255.50.10:5010 (standalone, no Core required)");
+        eprintln!(
+            "Aircraft: {} ({}, {} controls loaded, {} gauge LUTs)",
+            info.canonical, info.variant, total_controls, lut_count
+        );
+        eprintln!();
+    }
+
+    run_stream_loop(coordinator, &controls, &filter, json).await
 }
 
 async fn run_watch(
-    _aircraft: &str,
-    _control_id: Option<String>,
-    _all: bool,
-    _json: bool,
+    aircraft: &str,
+    control_id: Option<String>,
+    all: bool,
+    json: bool,
 ) -> Result<(), CliError> {
-    todo!("Task 5")
+    let ids = if all {
+        None
+    } else {
+        control_id.map(|id| vec![id])
+    };
+    run_listen(aircraft, ids, json).await
 }
 
-async fn run_discover(_aircraft: &str, _threshold: Option<f32>) -> Result<(), CliError> {
-    todo!("Task 6")
+async fn run_stream_loop(
+    mut coordinator: IngestCoordinator,
+    controls: &HashMap<String, ControlDef>,
+    filter: &dyn Fn(&str) -> bool,
+    json: bool,
+) -> Result<(), CliError> {
+    let listener = UdpListener::start().map_err(|source| CliError::UdpBind {
+        address: "0.0.0.0:5010".to_string(),
+        source,
+    })?;
+
+    let mut prev_raw: HashMap<String, u16> = HashMap::new();
+
+    loop {
+        tokio::select! {
+            _ = tokio::time::sleep(std::time::Duration::from_millis(30)) => {
+                for packet in listener.recv_all() {
+                    coordinator.process_dcs_bios_packet(&packet);
+                }
+
+                let memory = coordinator.parser_memory();
+                for (id, def) in controls {
+                    if !filter(id) {
+                        continue;
+                    }
+                    if let Some((raw, max_value)) = extract_raw_value(def, memory) {
+                        let prev = prev_raw.get(id.as_str()).copied();
+                        if prev == Some(raw) {
+                            continue;
+                        }
+                        prev_raw.insert(id.clone(), raw);
+
+                        if let Some(reading) =
+                            gauge_lut::denormalize_with_details(id, raw, max_value)
+                        {
+                            if json {
+                                println!("{}", format_reading_json(&reading));
+                            } else {
+                                let ts = Local::now().format("%H:%M:%S%.3f");
+                                println!("[{}] {}", ts, format_reading_human(&reading));
+                            }
+                        }
+                    }
+                }
+            }
+            _ = tokio::signal::ctrl_c() => {
+                eprintln!("\nStopping.");
+                break;
+            }
+        }
+    }
+
+    Ok(())
 }
 
-async fn run_snapshot(_aircraft: &str, _out: Option<PathBuf>) -> Result<(), CliError> {
-    todo!("Task 7")
+async fn run_discover(aircraft: &str, threshold: Option<f32>) -> Result<(), CliError> {
+    let info = resolve_aircraft(aircraft)?;
+    let (mut coordinator, _) = setup_coordinator(info.variant, info.canonical)?;
+    let controls = coordinator.controls().clone();
+    let threshold_pct = threshold.unwrap_or(1.0);
+
+    eprintln!("Discovering active controls on 239.255.50.10:5010");
+    eprintln!(
+        "Aircraft: {} ({}, {} controls loaded)",
+        info.canonical,
+        info.variant,
+        controls.len()
+    );
+    eprintln!("Threshold: {:.1}% normalized change", threshold_pct);
+    eprintln!();
+
+    let listener = UdpListener::start().map_err(|source| CliError::UdpBind {
+        address: "0.0.0.0:5010".to_string(),
+        source,
+    })?;
+
+    let mut prev_raw: HashMap<String, u16> = HashMap::new();
+    let mut prev_norm: HashMap<String, f32> = HashMap::new();
+
+    loop {
+        tokio::select! {
+            _ = tokio::time::sleep(std::time::Duration::from_millis(30)) => {
+                for packet in listener.recv_all() {
+                    coordinator.process_dcs_bios_packet(&packet);
+                }
+
+                let memory = coordinator.parser_memory();
+                for (id, def) in &controls {
+                    if let Some((raw, max_value)) = extract_raw_value(def, memory) {
+                        let prev = prev_raw.get(id.as_str()).copied();
+                        if prev == Some(raw) {
+                            continue;
+                        }
+                        prev_raw.insert(id.clone(), raw);
+
+                        let normalized = raw as f32 / max_value as f32;
+                        let last_norm = prev_norm.get(id.as_str()).copied().unwrap_or(0.0);
+                        let delta_pct = (normalized - last_norm).abs() * 100.0;
+                        if delta_pct < threshold_pct && prev.is_some() {
+                            continue;
+                        }
+                        prev_norm.insert(id.clone(), normalized);
+
+                        let ts = Local::now().format("%H:%M:%S");
+                        let lut_info = if gauge_lut::has_lut(id) {
+                            if let Some(reading) =
+                                gauge_lut::denormalize_with_details(id, raw, max_value)
+                            {
+                                format!("(gauge LUT: {})", reading.units)
+                            } else {
+                                "(gauge LUT: ?)".to_string()
+                            }
+                        } else {
+                            "(no LUT)".to_string()
+                        };
+
+                        println!(
+                            "[{}] {:<28} raw={:<6} norm={:.3}  max={:<6} {}",
+                            ts, id, raw, normalized, max_value, lut_info
+                        );
+                    }
+                }
+            }
+            _ = tokio::signal::ctrl_c() => {
+                eprintln!("\nStopping.");
+                break;
+            }
+        }
+    }
+
+    Ok(())
+}
+
+#[derive(Debug, serde::Serialize)]
+struct IntegerSnapshot {
+    control_id: String,
+    raw: u16,
+    normalized: f32,
+    max_value: u16,
+}
+
+#[derive(Debug, serde::Serialize)]
+struct SnapshotOutput<'a> {
+    timestamp: String,
+    aircraft: String,
+    variant: String,
+    gauge_readings: &'a [GaugeReading],
+    integer_controls: &'a [IntegerSnapshot],
+}
+
+async fn run_snapshot(aircraft: &str, out: Option<PathBuf>) -> Result<(), CliError> {
+    let info = resolve_aircraft(aircraft)?;
+    let (mut coordinator, _) = setup_coordinator(info.variant, info.canonical)?;
+    let controls = coordinator.controls().clone();
+
+    eprintln!("Capturing snapshot from 239.255.50.10:5010...");
+
+    let listener = UdpListener::start().map_err(|source| CliError::UdpBind {
+        address: "0.0.0.0:5010".to_string(),
+        source,
+    })?;
+
+    let capture_duration = std::time::Duration::from_secs(2);
+    let deadline = tokio::time::Instant::now() + capture_duration;
+    let timeout_ms = 5000u64;
+    let hard_deadline =
+        tokio::time::Instant::now() + std::time::Duration::from_millis(timeout_ms);
+    let mut got_any_data = false;
+
+    loop {
+        tokio::select! {
+            _ = tokio::time::sleep(std::time::Duration::from_millis(30)) => {
+                let packets = listener.recv_all();
+                if !packets.is_empty() {
+                    got_any_data = true;
+                }
+                for packet in packets {
+                    coordinator.process_dcs_bios_packet(&packet);
+                }
+
+                if got_any_data && tokio::time::Instant::now() >= deadline {
+                    break;
+                }
+                if tokio::time::Instant::now() >= hard_deadline {
+                    if !got_any_data {
+                        return Err(CliError::GaugeTimeout { timeout_ms });
+                    }
+                    break;
+                }
+            }
+            _ = tokio::signal::ctrl_c() => {
+                eprintln!("\nStopping.");
+                return Ok(());
+            }
+        }
+    }
+
+    let memory = coordinator.parser_memory();
+    let timestamp = Local::now();
+
+    let mut gauge_readings: Vec<GaugeReading> = Vec::new();
+    let mut integer_controls: Vec<IntegerSnapshot> = Vec::new();
+
+    for (id, def) in &controls {
+        if let Some((raw, max_value)) = extract_raw_value(def, memory) {
+            if gauge_lut::has_lut(id) {
+                if let Some(reading) =
+                    gauge_lut::denormalize_with_details(id, raw, max_value)
+                {
+                    gauge_readings.push(reading);
+                }
+            } else {
+                let normalized = raw as f32 / max_value as f32;
+                integer_controls.push(IntegerSnapshot {
+                    control_id: id.clone(),
+                    raw,
+                    normalized,
+                    max_value,
+                });
+            }
+        }
+    }
+
+    gauge_readings.sort_by(|a, b| a.control_id.cmp(&b.control_id));
+    integer_controls.sort_by(|a, b| a.control_id.cmp(&b.control_id));
+
+    if let Some(out_path) = out {
+        let snapshot = SnapshotOutput {
+            timestamp: timestamp.to_rfc3339(),
+            aircraft: info.canonical.to_string(),
+            variant: info.variant.to_string(),
+            gauge_readings: &gauge_readings,
+            integer_controls: &integer_controls,
+        };
+        let json =
+            serde_json::to_string_pretty(&snapshot).map_err(|source| CliError::Json {
+                action: "serialize gauge snapshot",
+                path: out_path.clone(),
+                source,
+            })?;
+        std::fs::write(&out_path, &json).map_err(|source| CliError::Io {
+            action: "write gauge snapshot",
+            path: out_path.clone(),
+            source,
+        })?;
+        eprintln!(
+            "Snapshot written to {} ({} gauge readings, {} integer controls)",
+            out_path.display(),
+            gauge_readings.len(),
+            integer_controls.len()
+        );
+    } else {
+        println!(
+            "Snapshot captured at {}",
+            timestamp.format("%Y-%m-%dT%H:%M:%SZ")
+        );
+        println!("Aircraft: {} ({})", info.canonical, info.variant);
+        println!();
+        println!("Controls with gauge LUTs:");
+        for r in &gauge_readings {
+            println!("  {}", format_reading_human(r));
+        }
+        println!();
+        println!("Other integer controls (max_value > 1):");
+        for c in &integer_controls {
+            println!(
+                "  {:<28} raw={:<6} norm={:.3}  max={}",
+                c.control_id, c.raw, c.normalized, c.max_value
+            );
+        }
+    }
+
+    Ok(())
 }
 
 #[cfg(test)]
