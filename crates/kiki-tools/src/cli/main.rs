@@ -1,9 +1,11 @@
 mod core_client;
+mod gauge;
 mod http_client;
 mod standalone;
 mod vaicom;
 
 use clap::{Parser, Subcommand};
+use gauge::GaugeAction;
 use http_client::CoreClient;
 use standalone::ConfigAction;
 use std::path::PathBuf;
@@ -109,6 +111,14 @@ enum Commands {
         #[command(subcommand)]
         action: VaicomAction,
     },
+    /// Gauge observation commands (direct UDP)
+    Gauge {
+        /// Aircraft canonical ID (e.g., f-14)
+        #[arg(long)]
+        aircraft: String,
+        #[command(subcommand)]
+        action: GaugeAction,
+    },
 
     // ── Core-client (require running Core at --host/--port) ─────────
     /// Show unified DCS state from running Core (hits GET /v1/state)
@@ -204,6 +214,9 @@ async fn main() -> anyhow::Result<()> {
         Some(Commands::Replay { file }) => standalone::run_replay(file).map_err(Into::into),
         Some(Commands::Config { action }) => standalone::run_config(action).map_err(Into::into),
         Some(Commands::Vaicom { action }) => vaicom::run_vaicom(action).await.map_err(Into::into),
+        Some(Commands::Gauge { aircraft, action }) => gauge::run_gauge(&aircraft, action)
+            .await
+            .map_err(Into::into),
 
         // runtime::run() returns Box<dyn Error> (no Send+Sync); anyhow's
         // From impl requires Send+Sync, so we format-and-wrap here.
@@ -247,7 +260,8 @@ async fn main() -> anyhow::Result<()> {
                 | Commands::Trace { .. }
                 | Commands::Replay { .. }
                 | Commands::Config { .. }
-                | Commands::Vaicom { .. } => {
+                | Commands::Vaicom { .. }
+                | Commands::Gauge { .. } => {
                     unreachable!("standalone commands are dispatched in the outer match")
                 }
             }
@@ -528,5 +542,167 @@ mod tests {
     fn unknown_subcommand_rejected() {
         let result = Args::try_parse_from(["app", "nonexistent"]);
         assert!(result.is_err());
+    }
+
+    #[test]
+    fn parse_gauge_listen_defaults() {
+        let args = Args::try_parse_from(["app", "gauge", "--aircraft", "f-14", "listen"]).unwrap();
+        match args.command {
+            Some(Commands::Gauge { aircraft, action }) => {
+                assert_eq!(aircraft, "f-14");
+                match action {
+                    gauge::GaugeAction::Listen { ids, json } => {
+                        assert!(ids.is_none());
+                        assert!(!json);
+                    }
+                    other => panic!("Expected Listen, got {:?}", other),
+                }
+            }
+            other => panic!("Expected Gauge, got {:?}", other),
+        }
+    }
+
+    #[test]
+    fn parse_gauge_listen_with_ids_and_json() {
+        let args = Args::try_parse_from([
+            "app",
+            "gauge",
+            "--aircraft",
+            "f-14",
+            "listen",
+            "--ids",
+            "PLT_AIRSPEED_NEEDLE,PLT_ENGINE_RPM_L",
+            "--json",
+        ])
+        .unwrap();
+        match args.command {
+            Some(Commands::Gauge { action, .. }) => match action {
+                gauge::GaugeAction::Listen { ids, json } => {
+                    let ids = ids.unwrap();
+                    assert_eq!(ids, vec!["PLT_AIRSPEED_NEEDLE", "PLT_ENGINE_RPM_L"]);
+                    assert!(json);
+                }
+                other => panic!("Expected Listen, got {:?}", other),
+            },
+            other => panic!("Expected Gauge, got {:?}", other),
+        }
+    }
+
+    #[test]
+    fn parse_gauge_watch_single() {
+        let args = Args::try_parse_from([
+            "app",
+            "gauge",
+            "--aircraft",
+            "f-14",
+            "watch",
+            "PLT_AIRSPEED_NEEDLE",
+        ])
+        .unwrap();
+        match args.command {
+            Some(Commands::Gauge { action, .. }) => match action {
+                gauge::GaugeAction::Watch {
+                    control_id,
+                    all,
+                    json,
+                } => {
+                    assert_eq!(control_id, Some("PLT_AIRSPEED_NEEDLE".to_string()));
+                    assert!(!all);
+                    assert!(!json);
+                }
+                other => panic!("Expected Watch, got {:?}", other),
+            },
+            other => panic!("Expected Gauge, got {:?}", other),
+        }
+    }
+
+    #[test]
+    fn parse_gauge_watch_all() {
+        let args = Args::try_parse_from([
+            "app",
+            "gauge",
+            "--aircraft",
+            "f-14",
+            "watch",
+            "--all",
+            "--json",
+        ])
+        .unwrap();
+        match args.command {
+            Some(Commands::Gauge { action, .. }) => match action {
+                gauge::GaugeAction::Watch {
+                    control_id,
+                    all,
+                    json,
+                } => {
+                    assert!(control_id.is_none());
+                    assert!(all);
+                    assert!(json);
+                }
+                other => panic!("Expected Watch, got {:?}", other),
+            },
+            other => panic!("Expected Gauge, got {:?}", other),
+        }
+    }
+
+    #[test]
+    fn parse_gauge_discover() {
+        let args = Args::try_parse_from([
+            "app",
+            "gauge",
+            "--aircraft",
+            "f-14",
+            "discover",
+            "--threshold",
+            "2.5",
+        ])
+        .unwrap();
+        match args.command {
+            Some(Commands::Gauge { action, .. }) => match action {
+                gauge::GaugeAction::Discover { threshold } => {
+                    assert_eq!(threshold, Some(2.5));
+                }
+                other => panic!("Expected Discover, got {:?}", other),
+            },
+            other => panic!("Expected Gauge, got {:?}", other),
+        }
+    }
+
+    #[test]
+    fn parse_gauge_snapshot() {
+        let args = Args::try_parse_from([
+            "app",
+            "gauge",
+            "--aircraft",
+            "f-14",
+            "snapshot",
+            "--out",
+            "snap.json",
+        ])
+        .unwrap();
+        match args.command {
+            Some(Commands::Gauge { action, .. }) => match action {
+                gauge::GaugeAction::Snapshot { out } => {
+                    assert_eq!(out, Some(std::path::PathBuf::from("snap.json")));
+                }
+                other => panic!("Expected Snapshot, got {:?}", other),
+            },
+            other => panic!("Expected Gauge, got {:?}", other),
+        }
+    }
+
+    #[test]
+    fn parse_gauge_snapshot_no_out() {
+        let args =
+            Args::try_parse_from(["app", "gauge", "--aircraft", "f-14", "snapshot"]).unwrap();
+        match args.command {
+            Some(Commands::Gauge { action, .. }) => match action {
+                gauge::GaugeAction::Snapshot { out } => {
+                    assert!(out.is_none());
+                }
+                other => panic!("Expected Snapshot, got {:?}", other),
+            },
+            other => panic!("Expected Gauge, got {:?}", other),
+        }
     }
 }
