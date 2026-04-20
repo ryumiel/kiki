@@ -1,7 +1,7 @@
 # ADR-015: Gauge Denormalization Tuning Infrastructure
 
 ## Status
-Proposed
+Accepted
 
 ## Context
 

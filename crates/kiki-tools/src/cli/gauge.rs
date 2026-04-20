@@ -4,7 +4,9 @@ use std::path::PathBuf;
 
 use chrono::Local;
 use kiki_dcs::dcs_bios::gauge_lut;
-use kiki_dcs::dcs_bios::{ControlDef, GaugeReading, OutputDef, UdpListener};
+use kiki_dcs::dcs_bios::{
+    ControlDef, GaugeDiffEntry, GaugeExportEntry, GaugeReading, OutputDef, UdpListener,
+};
 use kiki_dcs::ingest::IngestCoordinator;
 use kiki_tools::error::CliError;
 
@@ -48,6 +50,13 @@ fn gauge_lut_dir(canonical_id: &str) -> Option<std::path::PathBuf> {
     } else {
         None
     }
+}
+
+fn gauge_lut_file(canonical_id: &str) -> Result<PathBuf, CliError> {
+    let dir = gauge_lut_dir(canonical_id).ok_or_else(|| CliError::InvalidArgument {
+        message: format!("gauge LUT directory not found for aircraft '{canonical_id}'"),
+    })?;
+    Ok(dir.join("gauge-luts.json"))
 }
 
 fn format_reading_human(reading: &GaugeReading) -> String {
@@ -135,6 +144,42 @@ pub enum GaugeAction {
         #[arg(long, value_name = "FILE")]
         out: Option<PathBuf>,
     },
+    /// Add or update a calibration point in the gauge LUT file
+    Set {
+        /// Control ID (e.g., PLT_AIRSPEED_NEEDLE)
+        control_id: String,
+        /// Normalized value (0.0-1.0)
+        normalized: f32,
+        /// Indicated/real-world value
+        indicated: f32,
+    },
+    /// Remove a calibration point from the gauge LUT file
+    Remove {
+        /// Control ID
+        control_id: String,
+        /// Normalized value of the point to remove
+        normalized: f32,
+    },
+    /// Reverse lookup: real-world value to normalized value
+    Inverse {
+        /// Control ID
+        control_id: String,
+        /// Indicated/real-world value to look up
+        indicated: f32,
+    },
+    /// Export the gauge LUT configuration as JSON
+    Export {
+        /// Output file path (stdout if omitted)
+        #[arg(long, value_name = "FILE")]
+        out: Option<PathBuf>,
+    },
+    /// Compare a gauge LUT file against the aircraft's active LUT
+    Diff {
+        /// File to compare against the aircraft's active LUT
+        file: PathBuf,
+    },
+    /// Trigger hot-reload of gauge LUTs in running Core
+    Reload,
 }
 
 pub async fn run_gauge(aircraft: &str, action: GaugeAction) -> Result<(), CliError> {
@@ -147,6 +192,22 @@ pub async fn run_gauge(aircraft: &str, action: GaugeAction) -> Result<(), CliErr
         } => run_watch(aircraft, control_id, all, json).await,
         GaugeAction::Discover { threshold } => run_discover(aircraft, threshold).await,
         GaugeAction::Snapshot { out } => run_snapshot(aircraft, out).await,
+        GaugeAction::Set {
+            control_id,
+            normalized,
+            indicated,
+        } => run_set(aircraft, &control_id, normalized, indicated),
+        GaugeAction::Remove {
+            control_id,
+            normalized,
+        } => run_remove(aircraft, &control_id, normalized),
+        GaugeAction::Inverse {
+            control_id,
+            indicated,
+        } => run_inverse(aircraft, &control_id, indicated),
+        GaugeAction::Export { out } => run_export(aircraft, out),
+        GaugeAction::Diff { file } => run_diff(aircraft, &file),
+        GaugeAction::Reload => run_reload(aircraft),
     }
 }
 
@@ -467,6 +528,148 @@ async fn run_snapshot(aircraft: &str, out: Option<PathBuf>) -> Result<(), CliErr
         }
     }
 
+    Ok(())
+}
+
+fn run_set(
+    aircraft: &str,
+    control_id: &str,
+    normalized: f32,
+    indicated: f32,
+) -> Result<(), CliError> {
+    let info = resolve_aircraft(aircraft)?;
+    let lut_path = gauge_lut_file(info.canonical)?;
+    gauge_lut::set_calibration_point(&lut_path, control_id, normalized, indicated)?;
+    let export = gauge_lut::export_lut_file(&lut_path)?;
+    if let Some(GaugeExportEntry::Piecewise { points, units }) = export.gauges.get(control_id) {
+        println!(
+            "Set {control_id}: normalized={normalized:.4} -> indicated={indicated:.1} {units}"
+        );
+        println!(
+            "LUT file updated: {} ({} points)",
+            lut_path.display(),
+            points.len()
+        );
+    }
+    Ok(())
+}
+
+fn run_remove(aircraft: &str, control_id: &str, normalized: f32) -> Result<(), CliError> {
+    let info = resolve_aircraft(aircraft)?;
+    let lut_path = gauge_lut_file(info.canonical)?;
+    let old_export = gauge_lut::export_lut_file(&lut_path)?;
+    let old_indicated = match old_export.gauges.get(control_id) {
+        Some(GaugeExportEntry::Piecewise { points, .. }) => points
+            .iter()
+            .find(|p| (p[0] - normalized).abs() < 0.001)
+            .map(|p| p[1]),
+        _ => None,
+    };
+
+    gauge_lut::remove_calibration_point(&lut_path, control_id, normalized)?;
+
+    if let Some(indicated) = old_indicated {
+        println!("Removed {control_id}: normalized={normalized:.4} (was indicated={indicated:.1})");
+    } else {
+        println!("Removed {control_id}: normalized={normalized:.4}");
+    }
+    let export = gauge_lut::export_lut_file(&lut_path)?;
+    if let Some(GaugeExportEntry::Piecewise { points, .. }) = export.gauges.get(control_id) {
+        println!(
+            "LUT file updated: {} ({} points)",
+            lut_path.display(),
+            points.len()
+        );
+    }
+    Ok(())
+}
+
+fn run_inverse(aircraft: &str, control_id: &str, indicated: f32) -> Result<(), CliError> {
+    let info = resolve_aircraft(aircraft)?;
+    let lut_path = gauge_lut_file(info.canonical)?;
+    let export = gauge_lut::export_lut_file(&lut_path)?;
+    let units = match export.gauges.get(control_id) {
+        Some(GaugeExportEntry::Linear { units, .. })
+        | Some(GaugeExportEntry::Piecewise { units, .. }) => units.clone(),
+        None => String::new(),
+    };
+    let normalized = gauge_lut::inverse_lookup(&lut_path, control_id, indicated)?;
+    println!("{control_id}: indicated={indicated:.1} {units} -> normalized={normalized:.4}");
+    Ok(())
+}
+
+fn run_export(aircraft: &str, out: Option<PathBuf>) -> Result<(), CliError> {
+    let info = resolve_aircraft(aircraft)?;
+    let lut_path = gauge_lut_file(info.canonical)?;
+    let export = gauge_lut::export_lut_file(&lut_path)?;
+    let json = serde_json::to_string_pretty(&export).map_err(|source| CliError::Json {
+        action: "serialize gauge LUT export",
+        path: lut_path.clone(),
+        source,
+    })?;
+    if let Some(out_path) = out {
+        std::fs::write(&out_path, &json).map_err(|source| CliError::Io {
+            action: "write gauge LUT export",
+            path: out_path.clone(),
+            source,
+        })?;
+        eprintln!(
+            "Exported {} gauges to {}",
+            export.gauges.len(),
+            out_path.display()
+        );
+    } else {
+        println!("{json}");
+    }
+    Ok(())
+}
+
+fn run_diff(aircraft: &str, file: &std::path::Path) -> Result<(), CliError> {
+    let info = resolve_aircraft(aircraft)?;
+    let lut_path = gauge_lut_file(info.canonical)?;
+    let diffs = gauge_lut::diff_lut_files(&lut_path, file)?;
+    if diffs.is_empty() {
+        println!("No differences.");
+        return Ok(());
+    }
+    for diff in &diffs {
+        match diff {
+            GaugeDiffEntry::Added { control_id, entry } => {
+                let desc = match entry {
+                    GaugeExportEntry::Linear { .. } => "linear".to_string(),
+                    GaugeExportEntry::Piecewise { points, .. } => {
+                        format!("piecewise, {} points", points.len())
+                    }
+                };
+                println!("+ {control_id} (new gauge, {desc})");
+            }
+            GaugeDiffEntry::Removed { control_id, .. } => {
+                println!("- {control_id} (removed)");
+            }
+            GaugeDiffEntry::Changed {
+                control_id,
+                changes,
+            } => {
+                println!("{control_id}:");
+                for change in changes {
+                    println!("  {change}");
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+fn run_reload(aircraft: &str) -> Result<(), CliError> {
+    let info = resolve_aircraft(aircraft)?;
+    let lut_path = gauge_lut_file(info.canonical)?;
+    gauge_lut::reload(&lut_path)?;
+    let config = gauge_lut::current_config();
+    println!(
+        "Gauge LUTs reloaded from {} ({} gauges loaded)",
+        lut_path.display(),
+        config.gauge_count()
+    );
     Ok(())
 }
 
