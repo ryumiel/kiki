@@ -450,10 +450,7 @@ async fn run_snapshot(aircraft: &str, out: Option<PathBuf>) -> Result<(), CliErr
             integer_controls.len()
         );
     } else {
-        println!(
-            "Snapshot captured at {}",
-            timestamp.to_rfc3339()
-        );
+        println!("Snapshot captured at {}", timestamp.to_rfc3339());
         println!("Aircraft: {} ({})", info.canonical, info.variant);
         println!();
         println!("Controls with gauge LUTs:");
