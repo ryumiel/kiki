@@ -65,13 +65,9 @@ pub struct SnapshotResponse {
 
 #[derive(Debug, Clone, Serialize)]
 pub struct StatusResponse {
-    #[serde(rename = "dcsBios")]
     pub dcs_bios: SourceStatusResponse,
-    #[serde(rename = "vaicomState")]
     pub vaicom_state: SourceStatusResponse,
-    #[serde(rename = "vaicomEvents")]
     pub vaicom_events: SourceStatusResponse,
-    #[serde(rename = "dcsLua")]
     pub dcs_lua: SourceStatusResponse,
     pub rio: SourceStatusResponse,
 }
@@ -94,13 +90,11 @@ pub struct UnifiedStateResponse {
 #[derive(Debug, Deserialize, Default)]
 struct StreamQuery {
     subscribe: Option<String>,
-    #[serde(rename = "clientId")]
     client_id: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
 struct SubscriptionQuery {
-    #[serde(rename = "clientId")]
     client_id: String,
 }
 
@@ -114,7 +108,6 @@ struct SubscriptionUpdateRequest {
 
 #[derive(Debug, Deserialize, Default)]
 struct CapabilitiesQuery {
-    #[serde(rename = "recipientClass")]
     recipient_class: Option<String>,
 }
 
@@ -230,12 +223,11 @@ async fn health_handler(State(state): State<HttpServerState>) -> Json<Value> {
         "version": env!("CARGO_PKG_VERSION"),
         "uptime_seconds": uptime_seconds,
         "ready": ready,
-        // Subsystem keys use camelCase to match the /v1/state wire format convention.
         "subsystems": {
-            "dcsBios": dcs_bios,
-            "dcsLua": dcs_lua,
-            "vaicomState": vaicom_state,
-            "vaicomEvents": vaicom_events,
+            "dcs_bios": dcs_bios,
+            "dcs_lua": dcs_lua,
+            "vaicom_state": vaicom_state,
+            "vaicom_events": vaicom_events,
             "rio": SourceStatusResponse {
                 connected: rio_connected,
                 stale: !rio_connected,
@@ -493,7 +485,7 @@ async fn capabilities_handler(
                 return error_response(
                     StatusCode::BAD_REQUEST,
                     "INVALID_RECIPIENT_CLASS",
-                    "Unknown recipientClass filter",
+                    "Unknown recipient_class filter",
                     Value::String(value),
                 );
             }
@@ -882,7 +874,7 @@ mod tests {
             },
         );
         let value = build_unified_state(&world_model, false, None);
-        assert_eq!(value["status"]["dcsLua"]["connected"], true);
+        assert_eq!(value["status"]["dcs_lua"]["connected"], true);
     }
 
     #[test]
@@ -948,7 +940,7 @@ mod tests {
         assert!(value["lua"].is_object());
         assert!(value["derived"]["power_state"].is_string());
         assert!(value["comms"]["recipients"]["ATC"].is_array());
-        assert!(value["comms"]["radios"][0]["frequencyMhz"].is_number());
+        assert!(value["comms"]["radios"][0]["frequency_mhz"].is_number());
     }
 
     #[test]
@@ -1211,7 +1203,7 @@ mod tests {
         assert!(json["ready"].is_boolean());
 
         let subs = &json["subsystems"];
-        for key in &["dcsBios", "dcsLua", "vaicomState", "vaicomEvents", "rio"] {
+        for key in &["dcs_bios", "dcs_lua", "vaicom_state", "vaicom_events", "rio"] {
             assert!(subs[key].is_object(), "missing subsystem key: {}", key);
             assert!(
                 subs[key]["connected"].is_boolean(),
@@ -1294,7 +1286,7 @@ mod tests {
             );
         }
         let json = get_health_json(harness.router).await;
-        let dcs_bios = &json["subsystems"]["dcsBios"];
+        let dcs_bios = &json["subsystems"]["dcs_bios"];
         assert_eq!(
             dcs_bios["stale"], true,
             "source should be stale after 10s silence"
