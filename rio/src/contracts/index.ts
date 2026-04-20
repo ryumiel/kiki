@@ -296,17 +296,17 @@ export type ToolRequest = {
   version: string;
   intent: Intent;
   payload?: Record<string, unknown>;
-  contextId: string;
-  traceId?: string;
+  context_id: string;
+  trace_id?: string;
   timestamp?: string;
 };
 
 export type ToolResponse = {
   version: string;
   executed: boolean;
-  blockedReason?: BlockedReason | null;
+  blocked_reason?: BlockedReason | null;
   suggestions?: string[] | null;
-  traceId?: string;
+  trace_id?: string;
   timestamp?: string;
 };
 
@@ -315,7 +315,7 @@ export type SubtitlePayload = {
   kind: "subtitle";
   text: string;
   severity?: "info" | "warning" | "error";
-  traceId?: string;
+  trace_id?: string;
 };
 
 export type CommsCardPayload = {
@@ -324,9 +324,9 @@ export type CommsCardPayload = {
   recipient: string;
   intent: Intent;
   status: "executed" | "blocked";
-  correctedLine?: string;
-  blockedReason?: BlockedReason;
-  traceId?: string;
+  corrected_line?: string;
+  blocked_reason?: BlockedReason;
+  trace_id?: string;
 };
 
 export type ChecklistPayload = {
@@ -334,9 +334,9 @@ export type ChecklistPayload = {
   kind: "checklist";
   title: string;
   status: "active" | "completed" | "aborted";
-  currentStep: string;
-  nextStep?: string;
-  traceId?: string;
+  current_step: string;
+  next_step?: string;
+  trace_id?: string;
 };
 
 export type OverlayPayload =

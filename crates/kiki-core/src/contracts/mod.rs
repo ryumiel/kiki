@@ -256,7 +256,6 @@ pub const CHECKLIST_INTENTS: [&str; 4] =
 pub const SYSTEM_INTENTS: [&str; 2] = ["SYS.RESET_SEAT_POSITION", "SYS.TOGGLE_PERF_OVERLAY"];
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
 pub struct ToolRequest {
     pub version: String,
     pub intent: String,
@@ -267,7 +266,6 @@ pub struct ToolRequest {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
 pub struct ToolResponse {
     pub version: String,
     pub executed: bool,
