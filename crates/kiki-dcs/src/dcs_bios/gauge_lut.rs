@@ -482,6 +482,48 @@ pub fn remove_calibration_point(
     atomic_write_lut(path, &file)
 }
 
+/// Reverse lookup: given an indicated (real-world) value, compute the
+/// normalized value that maps to it.
+///
+/// For linear gauges: `(indicated - offset) / scale`.
+/// For piecewise gauges: inverse interpolation on the point table, clamped
+/// to endpoint normalized values if `indicated` is outside the range.
+pub fn inverse_lookup(path: &Path, control_id: &str, indicated: f32) -> Result<f32, GaugeLutError> {
+    let file = read_lut_file(path)?;
+    let entry = file
+        .gauges
+        .get(control_id)
+        .ok_or_else(|| GaugeLutError::ControlNotFound {
+            control_id: control_id.to_string(),
+        })?;
+    match entry {
+        GaugeEntry::Linear { scale, offset, .. } => Ok((indicated - offset) / scale),
+        GaugeEntry::Piecewise { points, .. } => Ok(inverse_piecewise(points, indicated)),
+    }
+}
+
+fn inverse_piecewise(points: &[[f32; 2]], y: f32) -> f32 {
+    if y <= points[0][1] {
+        return points[0][0];
+    }
+    let last = points.len() - 1;
+    if y >= points[last][1] {
+        return points[last][0];
+    }
+    for i in 1..points.len() {
+        let (x0, y0) = (points[i - 1][0], points[i - 1][1]);
+        let (x1, y1) = (points[i][0], points[i][1]);
+        if (y - y0).abs() < f32::EPSILON {
+            return x0;
+        }
+        if y0 <= y && y <= y1 {
+            let t = (y - y0) / (y1 - y0);
+            return x0 + t * (x1 - x0);
+        }
+    }
+    points[last][0]
+}
+
 /// Check if a control has a gauge LUT entry.
 pub fn has_lut(control_id: &str) -> bool {
     store().load().gauges.contains_key(control_id)
@@ -1227,4 +1269,125 @@ mod tests {
         assert!(matches!(err, GaugeLutError::UnsupportedOperation { .. }));
     }
 
+    #[test]
+    fn test_inverse_lookup_linear() {
+        let dir = tempfile::tempdir().unwrap();
+        let lut_file = dir.path().join("gauge-luts.json");
+        std::fs::write(
+            &lut_file,
+            r#"{
+        "version": 1, "aircraft": "TEST",
+        "gauges": {
+            "G": {
+                "type": "linear", "domain": "normalized_0_1",
+                "units": "psi", "scale": 200.0, "offset": 10.0
+            }
+        }
+    }"#,
+        )
+        .unwrap();
+        let norm = inverse_lookup(&lut_file, "G", 110.0).unwrap();
+        assert!((norm - 0.5).abs() < 0.001, "got {norm}");
+    }
+
+    #[test]
+    fn test_inverse_lookup_piecewise_midpoint() {
+        let dir = tempfile::tempdir().unwrap();
+        let lut_file = dir.path().join("gauge-luts.json");
+        std::fs::write(
+            &lut_file,
+            r#"{
+        "version": 1, "aircraft": "TEST",
+        "gauges": {
+            "G": {
+                "type": "piecewise", "domain": "normalized_0_1",
+                "units": "kts",
+                "points": [[0.0, 0.0], [0.5, 250.0], [1.0, 500.0]]
+            }
+        }
+    }"#,
+        )
+        .unwrap();
+        let norm = inverse_lookup(&lut_file, "G", 125.0).unwrap();
+        assert!((norm - 0.25).abs() < 0.001, "got {norm}");
+    }
+
+    #[test]
+    fn test_inverse_lookup_piecewise_clamp_low() {
+        let dir = tempfile::tempdir().unwrap();
+        let lut_file = dir.path().join("gauge-luts.json");
+        std::fs::write(
+            &lut_file,
+            r#"{
+        "version": 1, "aircraft": "TEST",
+        "gauges": {
+            "G": {
+                "type": "piecewise", "domain": "normalized_0_1",
+                "units": "kts",
+                "points": [[0.0, 0.0], [0.5, 250.0], [1.0, 500.0]]
+            }
+        }
+    }"#,
+        )
+        .unwrap();
+        let norm = inverse_lookup(&lut_file, "G", -10.0).unwrap();
+        assert!((norm - 0.0).abs() < 0.001, "got {norm}");
+    }
+
+    #[test]
+    fn test_inverse_lookup_piecewise_clamp_high() {
+        let dir = tempfile::tempdir().unwrap();
+        let lut_file = dir.path().join("gauge-luts.json");
+        std::fs::write(
+            &lut_file,
+            r#"{
+        "version": 1, "aircraft": "TEST",
+        "gauges": {
+            "G": {
+                "type": "piecewise", "domain": "normalized_0_1",
+                "units": "kts",
+                "points": [[0.0, 0.0], [0.5, 250.0], [1.0, 500.0]]
+            }
+        }
+    }"#,
+        )
+        .unwrap();
+        let norm = inverse_lookup(&lut_file, "G", 600.0).unwrap();
+        assert!((norm - 1.0).abs() < 0.001, "got {norm}");
+    }
+
+    #[test]
+    fn test_inverse_lookup_piecewise_exact_point() {
+        let dir = tempfile::tempdir().unwrap();
+        let lut_file = dir.path().join("gauge-luts.json");
+        std::fs::write(
+            &lut_file,
+            r#"{
+        "version": 1, "aircraft": "TEST",
+        "gauges": {
+            "G": {
+                "type": "piecewise", "domain": "normalized_0_1",
+                "units": "kts",
+                "points": [[0.0, 0.0], [0.5, 250.0], [1.0, 500.0]]
+            }
+        }
+    }"#,
+        )
+        .unwrap();
+        let norm = inverse_lookup(&lut_file, "G", 250.0).unwrap();
+        assert!((norm - 0.5).abs() < 0.001, "got {norm}");
+    }
+
+    #[test]
+    fn test_inverse_lookup_unknown_control() {
+        let dir = tempfile::tempdir().unwrap();
+        let lut_file = dir.path().join("gauge-luts.json");
+        std::fs::write(
+            &lut_file,
+            r#"{"version": 1, "aircraft": "TEST", "gauges": {}}"#,
+        )
+        .unwrap();
+        let err = inverse_lookup(&lut_file, "NOPE", 100.0).unwrap_err();
+        assert!(matches!(err, GaugeLutError::ControlNotFound { .. }));
+    }
 }
