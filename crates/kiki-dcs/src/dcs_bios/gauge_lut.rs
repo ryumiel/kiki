@@ -523,7 +523,7 @@ fn atomic_write_lut(path: &Path, file: &GaugeLutFile) -> Result<(), GaugeLutErro
         source,
     })?;
     let tmp = path.with_extension("tmp");
-    std::fs::write(&tmp, &json).map_err(|source| GaugeLutError::Write {
+    std::fs::write(&tmp, format!("{json}\n")).map_err(|source| GaugeLutError::Write {
         path: tmp.clone(),
         source,
     })?;
@@ -592,6 +592,12 @@ pub fn remove_calibration_point(
     control_id: &str,
     normalized: f32,
 ) -> Result<(), GaugeLutError> {
+    if !normalized.is_finite() {
+        return Err(GaugeLutError::Validation {
+            control_id: control_id.to_string(),
+            reason: "normalized value must be finite".into(),
+        });
+    }
     let mut file = read_lut_file(path)?;
     let entry = file
         .gauges
@@ -674,6 +680,9 @@ fn inverse_piecewise(points: &[[f32; 2]], y: f32) -> f32 {
             return x0;
         }
         if y0 <= y && y <= y1 {
+            if (y1 - y0).abs() < f32::EPSILON {
+                return x0;
+            }
             let t = (y - y0) / (y1 - y0);
             return x0 + t * (x1 - x0);
         }

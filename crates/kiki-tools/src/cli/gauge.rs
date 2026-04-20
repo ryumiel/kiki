@@ -4,7 +4,9 @@ use std::path::PathBuf;
 
 use chrono::Local;
 use kiki_dcs::dcs_bios::gauge_lut;
-use kiki_dcs::dcs_bios::{ControlDef, GaugeReading, OutputDef, UdpListener};
+use kiki_dcs::dcs_bios::{
+    ControlDef, GaugeDiffEntry, GaugeExportEntry, GaugeReading, OutputDef, UdpListener,
+};
 use kiki_dcs::ingest::IngestCoordinator;
 use kiki_tools::error::CliError;
 
@@ -539,9 +541,7 @@ fn run_set(
     let lut_path = gauge_lut_file(info.canonical)?;
     gauge_lut::set_calibration_point(&lut_path, control_id, normalized, indicated)?;
     let export = gauge_lut::export_lut_file(&lut_path)?;
-    if let Some(kiki_dcs::dcs_bios::GaugeExportEntry::Piecewise { points, units }) =
-        export.gauges.get(control_id)
-    {
+    if let Some(GaugeExportEntry::Piecewise { points, units }) = export.gauges.get(control_id) {
         println!(
             "Set {control_id}: normalized={normalized:.4} -> indicated={indicated:.1} {units}"
         );
@@ -559,7 +559,7 @@ fn run_remove(aircraft: &str, control_id: &str, normalized: f32) -> Result<(), C
     let lut_path = gauge_lut_file(info.canonical)?;
     let old_export = gauge_lut::export_lut_file(&lut_path)?;
     let old_indicated = match old_export.gauges.get(control_id) {
-        Some(kiki_dcs::dcs_bios::GaugeExportEntry::Piecewise { points, .. }) => points
+        Some(GaugeExportEntry::Piecewise { points, .. }) => points
             .iter()
             .find(|p| (p[0] - normalized).abs() < 0.001)
             .map(|p| p[1]),
@@ -574,9 +574,7 @@ fn run_remove(aircraft: &str, control_id: &str, normalized: f32) -> Result<(), C
         println!("Removed {control_id}: normalized={normalized:.4}");
     }
     let export = gauge_lut::export_lut_file(&lut_path)?;
-    if let Some(kiki_dcs::dcs_bios::GaugeExportEntry::Piecewise { points, .. }) =
-        export.gauges.get(control_id)
-    {
+    if let Some(GaugeExportEntry::Piecewise { points, .. }) = export.gauges.get(control_id) {
         println!(
             "LUT file updated: {} ({} points)",
             lut_path.display(),
@@ -591,8 +589,8 @@ fn run_inverse(aircraft: &str, control_id: &str, indicated: f32) -> Result<(), C
     let lut_path = gauge_lut_file(info.canonical)?;
     let export = gauge_lut::export_lut_file(&lut_path)?;
     let units = match export.gauges.get(control_id) {
-        Some(kiki_dcs::dcs_bios::GaugeExportEntry::Linear { units, .. })
-        | Some(kiki_dcs::dcs_bios::GaugeExportEntry::Piecewise { units, .. }) => units.clone(),
+        Some(GaugeExportEntry::Linear { units, .. })
+        | Some(GaugeExportEntry::Piecewise { units, .. }) => units.clone(),
         None => String::new(),
     };
     let normalized = gauge_lut::inverse_lookup(&lut_path, control_id, indicated)?;
@@ -636,19 +634,19 @@ fn run_diff(aircraft: &str, file: &std::path::Path) -> Result<(), CliError> {
     }
     for diff in &diffs {
         match diff {
-            kiki_dcs::dcs_bios::GaugeDiffEntry::Added { control_id, entry } => {
+            GaugeDiffEntry::Added { control_id, entry } => {
                 let desc = match entry {
-                    kiki_dcs::dcs_bios::GaugeExportEntry::Linear { .. } => "linear".to_string(),
-                    kiki_dcs::dcs_bios::GaugeExportEntry::Piecewise { points, .. } => {
+                    GaugeExportEntry::Linear { .. } => "linear".to_string(),
+                    GaugeExportEntry::Piecewise { points, .. } => {
                         format!("piecewise, {} points", points.len())
                     }
                 };
                 println!("+ {control_id} (new gauge, {desc})");
             }
-            kiki_dcs::dcs_bios::GaugeDiffEntry::Removed { control_id, .. } => {
+            GaugeDiffEntry::Removed { control_id, .. } => {
                 println!("- {control_id} (removed)");
             }
-            kiki_dcs::dcs_bios::GaugeDiffEntry::Changed {
+            GaugeDiffEntry::Changed {
                 control_id,
                 changes,
             } => {
