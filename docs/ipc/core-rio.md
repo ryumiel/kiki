@@ -45,17 +45,17 @@ Examples in this document are illustrative and non-authoritative; schema files i
 **Bind address contract:** `CORE_BIND_ADDR` (default `127.0.0.1`) accepts an **IPv4 literal only**. Hostnames (including `localhost`) and IPv6 literals are rejected by Core's reader layer — they fall back to the registered default with a `warn!` rather than being bound — because the listener format string and downstream consumers have not been audited for IPv6 bracketing. A malformed bind address does not panic the process; the affected listener logs and disables itself, mirroring the behaviour on an OS-level bind failure.
 
 ### Tool Execution
-1. Rio sends a `tool_request` with a unique `traceId`.
+1. Rio sends a `tool_request` with a unique `trace_id`.
 2. Core processes the request (e.g., interacting with DCS-BIOS).
-3. Core returns a `tool_response` with the matching `traceId`.
+3. Core returns a `tool_response` with the matching `trace_id`.
 
 **Bypass & Contexts:**
-- `contextId: "xai-voice"`: Current `rio` coordinator path for live Rio-driven intents; undergoes full gating (radio selection, frequency, recipient availability).
-- `contextId: "voice"`: Legacy or test-server path still used by simpler `rio` transport examples and tests.
-- `contextId: "cli"`: Bypass path used by the Core CLI; skips most gating checks for debugging.
+- `context_id: "xai-voice"`: Current `rio` coordinator path for live Rio-driven intents; undergoes full gating (radio selection, frequency, recipient availability).
+- `context_id: "voice"`: Legacy or test-server path still used by simpler `rio` transport examples and tests.
+- `context_id: "cli"`: Bypass path used by the Core CLI; skips most gating checks for debugging.
 
 **Blocked Reasons:**
-If execution fails due to gating, the `tool_response` will include a `blockedReason` code. See [Blocked Reasons](../../contracts/blocked-reasons.json) for the full list of canonical codes.
+If execution fails due to gating, the `tool_response` will include a `blocked_reason` code. See [Blocked Reasons](../../contracts/blocked-reasons.json) for the full list of canonical codes.
 
 **Example:**
 ```json
@@ -65,8 +65,8 @@ If execution fails due to gating, the `tool_response` will include a `blockedRea
   "payload": {
     "version": "1.0.0",
     "intent": "COMMS.TANKER_REQUEST_REFUEL",
-    "contextId": "xai-voice",
-    "traceId": "550e8400-e29b-41d4-a716-446655440000",
+    "context_id": "xai-voice",
+    "trace_id": "550e8400-e29b-41d4-a716-446655440000",
     "timestamp": "2026-02-05T12:00:00.000Z",
     "payload": {
       "recipient": "Texaco",
@@ -81,7 +81,7 @@ If execution fails due to gating, the `tool_response` will include a `blockedRea
   "payload": {
     "version": "1.0.0",
     "executed": true,
-    "traceId": "550e8400-e29b-41d4-a716-446655440000",
+    "trace_id": "550e8400-e29b-41d4-a716-446655440000",
     "timestamp": "2026-02-05T12:00:01.000Z"
   }
 }
@@ -102,7 +102,7 @@ outside the Rio WebSocket loop.
     "kind": "subtitle",
     "text": "Kiki, contact the tanker",
     "severity": "info",
-    "traceId": "550e8400-e29b-41d4-a716-446655440000"
+    "trace_id": "550e8400-e29b-41d4-a716-446655440000"
   }
 }
 ```
@@ -232,14 +232,14 @@ The Core maintains a small ring buffer of recent frames. Clients can reconnect w
 ```json
 {
   "type": "telemetry",
-  "schemaVersion": "1.0.0",
+  "schema_version": "1.0.0",
   "seq": 1234,
-  "snapshotSeq": 42,
-  "observedAt": "2026-02-15T12:00:00.001Z",
-  "sourceEpoch": {
-    "dcsBios": 7,
+  "snapshot_seq": 42,
+  "observed_at": "2026-02-15T12:00:00.001Z",
+  "source_epoch": {
+    "dcs_bios": 7,
     "vaicom": 3,
-    "dcsLua": 0
+    "dcs_lua": 0
   },
   "payload": {
     "kinematics": {
@@ -402,7 +402,7 @@ in `rio/tests/e2e/README.md`.
 ## Invariants & Edge Cases
 
 - **Ports**: The Rust Core listens on a control WS port (default `7200`, JSON-only; override via `core.ws-port` / `CORE_WS_PORT`), an HTTP/SSE port (default `7201`; override via `core.http-port` / `CORE_HTTP_PORT`), and an audio WS port (default `7202`, binary-only; override via `core.audio-ws-port` / `CORE_AUDIO_WS_PORT`). All three ports are resolved once at bootstrap into a single `NetworkConfig` snapshot.
-- **Trace Correlation**: All request-response pairs MUST share the same `traceId`.
+- **Trace Correlation**: All request-response pairs MUST share the same `trace_id`.
 - **Reconnect Behavior**: Rio uses exponential backoff (3s base → 30s ceiling, 1.5× growth) for transient disconnects, and latches permanently on fatal shutdown reasons.
 - **Port Conflicts**: If the configured control WS port is occupied, the Core will log an error and exit; it does not automatically hunt for open ports to ensure predictability.
 
