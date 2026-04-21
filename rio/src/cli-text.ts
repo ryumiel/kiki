@@ -78,7 +78,7 @@ client.onFunctionCall(async (name, args, _callId) => {
       success: response.executed,
       message: response.executed
         ? `Executed: ${name}`
-        : `Blocked: ${response.blockedReason}`,
+        : `Blocked: ${response.blocked_reason}`,
     });
   } catch (err) {
     return JSON.stringify({

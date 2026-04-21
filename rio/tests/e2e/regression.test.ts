@@ -130,14 +130,14 @@ describe("Mode 3: Regression Harness", () => {
         );
         const latencyMs = Math.round(performance.now() - start);
 
-        expect(response.traceId).toBeDefined();
-        expect(typeof response.traceId).toBe("string");
+        expect(response.trace_id).toBeDefined();
+        expect(typeof response.trace_id).toBe("string");
         expect(response.version).toBe(CONTRACT_VERSION);
         expect(typeof response.executed).toBe("boolean");
 
         if (response.executed === false) {
-          expect(response.blockedReason).toBeDefined();
-          expect(BLOCKED_REASONS).toContain(response.blockedReason);
+          expect(response.blocked_reason).toBeDefined();
+          expect(BLOCKED_REASONS).toContain(response.blocked_reason);
         }
 
         recordResult({

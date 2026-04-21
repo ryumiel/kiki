@@ -129,18 +129,18 @@ export const VoiceHudView: React.FC = () => {
           <div className="status-grid">
             <div className="status-item">
               <span className="label">Transcript</span>
-              <span className="value">{lastFinal.rawTranscript}</span>
+              <span className="value">{lastFinal.raw_transcript}</span>
             </div>
             <div className="status-item">
               <span className="label">Recipient</span>
-              <span className="value">{lastFinal.recipientClass}</span>
+              <span className="value">{lastFinal.recipient_class}</span>
             </div>
             <div className="status-item">
               <span className="label">Intent</span>
               <span
-                className={`value ${lastFinal.intentId ? "ok" : "warning"}`}
+                className={`value ${lastFinal.intent_id ? "ok" : "warning"}`}
               >
-                {lastFinal.intentId ?? "None matched"}
+                {lastFinal.intent_id ?? "None matched"}
               </span>
             </div>
           </div>
@@ -156,7 +156,7 @@ export const VoiceHudView: React.FC = () => {
           <div className="status-grid">
             <div className="status-item">
               <span className="label">Recipient</span>
-              <span className="value">{lastFallback.recipientClass}</span>
+              <span className="value">{lastFallback.recipient_class}</span>
             </div>
             <div className="status-item">
               <span className="label">Reason</span>
@@ -172,7 +172,7 @@ export const VoiceHudView: React.FC = () => {
           <div className="status-grid">
             <div className="status-item">
               <span className="label">Recipient Class</span>
-              <span className="value">{lastAmbiguous.recipientClass}</span>
+              <span className="value">{lastAmbiguous.recipient_class}</span>
             </div>
             <div className="status-item">
               <span className="label">Candidates</span>
@@ -200,16 +200,16 @@ export const VoiceHudView: React.FC = () => {
               .slice(0, 20)
               .map((evt) => (
                 <div
-                  key={`${evt.sessionId}-${evt.observedAt}`}
+                  key={`${evt.session_id}-${evt.observed_at}`}
                   className="voice-hud-history-item"
                 >
                   <span className="voice-hud-history-text">
-                    {evt.rawTranscript}
+                    {evt.raw_transcript}
                   </span>
                   <span
-                    className={`voice-hud-history-intent ${evt.intentId ? "ok" : "warning"}`}
+                    className={`voice-hud-history-intent ${evt.intent_id ? "ok" : "warning"}`}
                   >
-                    {evt.intentId ?? "no match"}
+                    {evt.intent_id ?? "no match"}
                   </span>
                 </div>
               ))}

@@ -116,15 +116,15 @@ describe("CoreStateClient", () => {
       expect(state.snapshot.phase).toBe("unknown");
       expect(state.derived.power_state).toBe("unknown");
       expect(state.comms).toBeUndefined();
-      expect(state.status.dcsBios.connected).toBe(false);
-      expect(state.status.vaicomState.stale).toBe(true);
+      expect(state.status.dcs_bios.connected).toBe(false);
+      expect(state.status.vaicom_state.stale).toBe(true);
     });
 
     it("returns independent instances (no shared references)", () => {
       const a = CoreStateClient.defaultState();
       const b = CoreStateClient.defaultState();
-      a.status.dcsBios.connected = true;
-      expect(b.status.dcsBios.connected).toBe(false);
+      a.status.dcs_bios.connected = true;
+      expect(b.status.dcs_bios.connected).toBe(false);
     });
   });
 
@@ -154,11 +154,11 @@ describe("CoreStateClient", () => {
 
       const frame: TelemetryFrame = {
         type: "telemetry",
-        schemaVersion: "1.0.0",
+        schema_version: "1.0.0",
         seq: 1,
-        snapshotSeq: null,
-        observedAt: null,
-        sourceEpoch: { dcsBios: 1, vaicom: 0, dcsLua: 0 },
+        snapshot_seq: null,
+        observed_at: null,
+        source_epoch: { dcs_bios: 1, vaicom: 0, dcs_lua: 0 },
         payload: {
           ...defaultPayload(),
           lua: { altitude_ft: 15000, ias_kts: 350 },
@@ -185,11 +185,11 @@ describe("CoreStateClient", () => {
     it("each telemetry frame replaces state completely", () => {
       asTestClient().handleFrame({
         type: "telemetry",
-        schemaVersion: "1.0.0",
+        schema_version: "1.0.0",
         seq: 1,
-        snapshotSeq: null,
-        observedAt: null,
-        sourceEpoch: { dcsBios: 1, vaicom: 0, dcsLua: 0 },
+        snapshot_seq: null,
+        observed_at: null,
+        source_epoch: { dcs_bios: 1, vaicom: 0, dcs_lua: 0 },
         payload: {
           ...defaultPayload(),
           phase: { name: "taxi", confidence: 0.9 },
@@ -199,11 +199,11 @@ describe("CoreStateClient", () => {
 
       asTestClient().handleFrame({
         type: "telemetry",
-        schemaVersion: "1.0.0",
+        schema_version: "1.0.0",
         seq: 2,
-        snapshotSeq: null,
-        observedAt: null,
-        sourceEpoch: { dcsBios: 2, vaicom: 0, dcsLua: 0 },
+        snapshot_seq: null,
+        observed_at: null,
+        source_epoch: { dcs_bios: 2, vaicom: 0, dcs_lua: 0 },
         payload: {
           ...defaultPayload(),
           phase: { name: "takeoff", confidence: 0.85 },
@@ -220,17 +220,17 @@ describe("CoreStateClient", () => {
     it("updates comms from state frame payload", () => {
       const frame: StateCommsFrame = {
         type: "state",
-        schemaVersion: "1.0.0",
+        schema_version: "1.0.0",
         seq: 2,
-        snapshotSeq: null,
-        observedAt: null,
-        sourceEpoch: { dcsBios: 0, vaicom: 1, dcsLua: 0 },
+        snapshot_seq: null,
+        observed_at: null,
+        source_epoch: { dcs_bios: 0, vaicom: 1, dcs_lua: 0 },
         payload: {
           kind: "comms",
           comms: {
             mission: { theatre: "Caucasus" },
             player: { callsign: "Sniper 1-1" },
-            radios: [{ frequencyMhz: 127.5 }],
+            radios: [{ frequency_mhz: 127.5 }],
             recipients: { ATC: [{ id_: 1001, callsign: "Batumi Tower" }] },
           },
         },
@@ -251,17 +251,17 @@ describe("CoreStateClient", () => {
       // First, set comms via a comms state frame
       const commsFrame: StateCommsFrame = {
         type: "state",
-        schemaVersion: "1.0.0",
+        schema_version: "1.0.0",
         seq: 1,
-        snapshotSeq: null,
-        observedAt: null,
-        sourceEpoch: { dcsBios: 0, vaicom: 1, dcsLua: 0 },
+        snapshot_seq: null,
+        observed_at: null,
+        source_epoch: { dcs_bios: 0, vaicom: 1, dcs_lua: 0 },
         payload: {
           kind: "comms",
           comms: {
             mission: { theatre: "Caucasus" },
             player: { callsign: "Sniper 1-1" },
-            radios: [{ frequencyMhz: 251.0 }],
+            radios: [{ frequency_mhz: 251.0 }],
             recipients: {},
           },
         },
@@ -272,19 +272,19 @@ describe("CoreStateClient", () => {
       // Now send a delta state frame — comms must NOT be wiped
       const deltaFrame: StateDeltaFrame = {
         type: "state",
-        schemaVersion: "1.0.0",
+        schema_version: "1.0.0",
         seq: 2,
-        snapshotSeq: null,
-        observedAt: null,
-        sourceEpoch: { dcsBios: 1, vaicom: 0, dcsLua: 0 },
+        snapshot_seq: null,
+        observed_at: null,
+        source_epoch: { dcs_bios: 1, vaicom: 0, dcs_lua: 0 },
         payload: {
           kind: "dcs_bios_delta",
           version: "1.0.0",
           aircraft: "F-14B",
           seq: 5,
-          snapshotSeq: 11,
+          snapshot_seq: 11,
           epoch: 1,
-          observedAt: "2026-02-15T12:00:01Z",
+          observed_at: "2026-02-15T12:00:01Z",
           ops: [{ op: "upsert", id: "ALT_FEET", value: 15000 }],
           checksum: null,
         },
@@ -309,14 +309,14 @@ describe("CoreStateClient", () => {
 
       const frame: EventFrame = {
         type: "event",
-        schemaVersion: "1.0.0",
+        schema_version: "1.0.0",
         seq: 3,
-        snapshotSeq: null,
-        observedAt: null,
-        sourceEpoch: { dcsBios: 0, vaicom: 1, dcsLua: 0 },
+        snapshot_seq: null,
+        observed_at: null,
+        source_epoch: { dcs_bios: 0, vaicom: 1, dcs_lua: 0 },
         payload: {
           kind: "radio_message",
-          observedAt: "2025-01-01T00:00:00Z",
+          observed_at: "2025-01-01T00:00:00Z",
           text: "Sniper 1-1, roger",
         },
       };
@@ -334,14 +334,14 @@ describe("CoreStateClient", () => {
       for (let i = 0; i < 55; i++) {
         asTestClient().handleFrame({
           type: "event",
-          schemaVersion: "1.0.0",
+          schema_version: "1.0.0",
           seq: i,
-          snapshotSeq: null,
-          observedAt: null,
-          sourceEpoch: { dcsBios: 0, vaicom: 0, dcsLua: 0 },
+          snapshot_seq: null,
+          observed_at: null,
+          source_epoch: { dcs_bios: 0, vaicom: 0, dcs_lua: 0 },
           payload: {
             kind: "radio_message",
-            observedAt: "2025-01-01T00:00:00Z",
+            observed_at: "2025-01-01T00:00:00Z",
           },
         } as EventFrame);
       }
@@ -357,27 +357,27 @@ describe("CoreStateClient", () => {
 
       asTestClient().handleFrame({
         type: "event",
-        schemaVersion: "1.0.0",
+        schema_version: "1.0.0",
         seq: 1,
-        snapshotSeq: null,
-        observedAt: null,
-        sourceEpoch: { dcsBios: 0, vaicom: 0, dcsLua: 0 },
+        snapshot_seq: null,
+        observed_at: null,
+        source_epoch: { dcs_bios: 0, vaicom: 0, dcs_lua: 0 },
         payload: {
           kind: "radio_message",
-          observedAt: "2025-01-01T00:00:00Z",
+          observed_at: "2025-01-01T00:00:00Z",
         },
       } as EventFrame);
 
       asTestClient().handleFrame({
         type: "event",
-        schemaVersion: "1.0.0",
+        schema_version: "1.0.0",
         seq: 2,
-        snapshotSeq: null,
-        observedAt: null,
-        sourceEpoch: { dcsBios: 0, vaicom: 0, dcsLua: 0 },
+        snapshot_seq: null,
+        observed_at: null,
+        source_epoch: { dcs_bios: 0, vaicom: 0, dcs_lua: 0 },
         payload: {
           kind: "mission_start",
-          observedAt: "2025-01-01T00:00:01Z",
+          observed_at: "2025-01-01T00:00:01Z",
         },
       } as EventFrame);
 
@@ -397,12 +397,12 @@ describe("CoreStateClient", () => {
 
       const frame: StatusFrame = {
         type: "status",
-        schemaVersion: "1.0.0",
+        schema_version: "1.0.0",
         seq: 10,
-        snapshotSeq: null,
-        observedAt: null,
-        sourceEpoch: { dcsBios: 1, vaicom: 0, dcsLua: 0 },
-        payload: { kind: "source_connected", source: "dcsBios" },
+        snapshot_seq: null,
+        observed_at: null,
+        source_epoch: { dcs_bios: 1, vaicom: 0, dcs_lua: 0 },
+        payload: { kind: "source_connected", source: "dcs_bios" },
       };
 
       asTestClient().handleFrame(frame);
@@ -417,11 +417,11 @@ describe("CoreStateClient", () => {
     it("updates lastSeq from SSE id field", () => {
       const frame: TelemetryFrame = {
         type: "telemetry",
-        schemaVersion: "1.0.0",
+        schema_version: "1.0.0",
         seq: 42,
-        snapshotSeq: null,
-        observedAt: null,
-        sourceEpoch: { dcsBios: 1, vaicom: 0, dcsLua: 0 },
+        snapshot_seq: null,
+        observed_at: null,
+        source_epoch: { dcs_bios: 1, vaicom: 0, dcs_lua: 0 },
         payload: {
           ...defaultPayload(),
           phase: { name: "enroute", confidence: 0.9 },
@@ -449,11 +449,11 @@ describe("CoreStateClient", () => {
 
       const frame: TelemetryFrame = {
         type: "telemetry",
-        schemaVersion: "1.0.0",
+        schema_version: "1.0.0",
         seq: 1,
-        snapshotSeq: null,
-        observedAt: null,
-        sourceEpoch: { dcsBios: 1, vaicom: 0, dcsLua: 0 },
+        snapshot_seq: null,
+        observed_at: null,
+        source_epoch: { dcs_bios: 1, vaicom: 0, dcs_lua: 0 },
         payload: {
           ...defaultPayload(),
           phase: { name: "taxi", confidence: 0.8 },
@@ -474,11 +474,11 @@ describe("CoreStateClient", () => {
 
       const frame1: TelemetryFrame = {
         type: "telemetry",
-        schemaVersion: "1.0.0",
+        schema_version: "1.0.0",
         seq: 1,
-        snapshotSeq: null,
-        observedAt: null,
-        sourceEpoch: { dcsBios: 1, vaicom: 0, dcsLua: 0 },
+        snapshot_seq: null,
+        observed_at: null,
+        source_epoch: { dcs_bios: 1, vaicom: 0, dcs_lua: 0 },
         payload: {
           ...defaultPayload(),
           phase: { name: "taxi", confidence: 0.8 },
@@ -486,11 +486,11 @@ describe("CoreStateClient", () => {
       };
       const frame2: TelemetryFrame = {
         type: "telemetry",
-        schemaVersion: "1.0.0",
+        schema_version: "1.0.0",
         seq: 2,
-        snapshotSeq: null,
-        observedAt: null,
-        sourceEpoch: { dcsBios: 2, vaicom: 0, dcsLua: 0 },
+        snapshot_seq: null,
+        observed_at: null,
+        source_epoch: { dcs_bios: 2, vaicom: 0, dcs_lua: 0 },
         payload: {
           ...defaultPayload(),
           phase: { name: "takeoff", confidence: 0.85 },
@@ -1027,11 +1027,11 @@ describe("CoreStateClient fatal error classification", () => {
       // so the guard must short-circuit before drainBuffer/handleFrame.
       const frame = {
         type: "telemetry",
-        schemaVersion: "1.0.0",
+        schema_version: "1.0.0",
         seq: 1,
-        snapshotSeq: null,
-        observedAt: null,
-        sourceEpoch: { dcsBios: 1, vaicom: 0, dcsLua: 0 },
+        snapshot_seq: null,
+        observed_at: null,
+        source_epoch: { dcs_bios: 1, vaicom: 0, dcs_lua: 0 },
         payload: {
           bios: {},
           lua: {},
@@ -1320,10 +1320,10 @@ describe("normalizeUnifiedState", () => {
       version: "1.0.0",
       revision: 1,
       status: {
-        dcsBios: { connected: false, stale: true, epoch: 0 },
-        vaicomState: { connected: false, stale: true, epoch: 0 },
-        vaicomEvents: { connected: false, stale: true, epoch: 0 },
-        dcsLua: { connected: false, stale: true, epoch: 0 },
+        dcs_bios: { connected: false, stale: true, epoch: 0 },
+        vaicom_state: { connected: false, stale: true, epoch: 0 },
+        vaicom_events: { connected: false, stale: true, epoch: 0 },
+        dcs_lua: { connected: false, stale: true, epoch: 0 },
         agent: { connected: false, stale: true, epoch: 0 },
       },
       snapshot: {
@@ -1377,7 +1377,7 @@ describe("buildStateContextPrompt", () => {
     state.comms = {
       mission: {},
       player: { callsign: "Sniper 1-1" },
-      radios: [{ name: "UHF", frequencyMhz: 127.5 }],
+      radios: [{ name: "UHF", frequency_mhz: 127.5 }],
       recipients: { ATC: [{ id_: 1001, callsign: "Batumi Tower" }] },
     };
 
@@ -1389,7 +1389,7 @@ describe("buildStateContextPrompt", () => {
 
   it("includes connected data sources", () => {
     const state = CoreStateClient.defaultState();
-    state.status.dcsBios.connected = true;
+    state.status.dcs_bios.connected = true;
 
     const prompt = buildStateContextPrompt(state);
     expect(prompt).toContain("DCS-BIOS");

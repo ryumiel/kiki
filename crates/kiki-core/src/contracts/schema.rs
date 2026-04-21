@@ -84,7 +84,7 @@ mod tests {
         let payload = json!({
             "version": CONTRACT_VERSION,
             "intent": "COMMS.ATC_INBOUND",
-            "contextId": "ctx-1"
+            "context_id": "ctx-1"
         });
         assert!(v.validate_request(&payload).is_ok());
     }
@@ -95,9 +95,9 @@ mod tests {
         let payload = json!({
             "version": CONTRACT_VERSION,
             "intent": "COMMS.ATC_INBOUND",
-            "contextId": "ctx-1",
+            "context_id": "ctx-1",
             "payload": { "frequency": 251.0 },
-            "traceId": "trace-abc",
+            "trace_id": "trace-abc",
             "timestamp": "2026-03-18T12:00:00Z"
         });
         assert!(v.validate_request(&payload).is_ok());
@@ -109,9 +109,9 @@ mod tests {
         let payload = json!({
             "version": CONTRACT_VERSION,
             "intent": "COMMS.ATC_INBOUND",
-            "contextId": "ctx-1",
+            "context_id": "ctx-1",
             "payload": null,
-            "traceId": null,
+            "trace_id": null,
             "timestamp": null
         });
         assert!(v.validate_request(&payload).is_ok());
@@ -135,9 +135,9 @@ mod tests {
         let payload = json!({
             "version": CONTRACT_VERSION,
             "executed": false,
-            "blockedReason": "RADIO_NOT_ACTIVE",
+            "blocked_reason": "RADIO_NOT_ACTIVE",
             "suggestions": ["Try tuning the radio first"],
-            "traceId": "trace-abc",
+            "trace_id": "trace-abc",
             "timestamp": "2026-03-18T12:00:00Z"
         });
         assert!(v.validate_response(&payload).is_ok());
@@ -149,9 +149,9 @@ mod tests {
         let payload = json!({
             "version": CONTRACT_VERSION,
             "executed": true,
-            "blockedReason": null,
+            "blocked_reason": null,
             "suggestions": null,
-            "traceId": null,
+            "trace_id": null,
             "timestamp": null
         });
         assert!(v.validate_response(&payload).is_ok());
@@ -164,7 +164,7 @@ mod tests {
         let v = &*VALIDATOR;
         let payload = json!({
             "version": CONTRACT_VERSION,
-            "contextId": "ctx-1"
+            "context_id": "ctx-1"
             // missing "intent"
         });
         let err = v.validate_request(&payload).unwrap_err();
@@ -177,7 +177,7 @@ mod tests {
         let payload = json!({
             "version": CONTRACT_VERSION,
             "intent": "COMMS.ATC_INBOUND",
-            "contextId": 42  // should be string
+            "context_id": 42  // should be string
         });
         let err = v.validate_request(&payload).unwrap_err();
         assert!(!err.is_empty());
@@ -189,7 +189,7 @@ mod tests {
         let payload = json!({
             "version": CONTRACT_VERSION,
             "intent": "COMMS.ATC_INBOUND",
-            "contextId": "ctx-1",
+            "context_id": "ctx-1",
             "unknownField": "should be rejected"
         });
         let err = v.validate_request(&payload).unwrap_err();
@@ -202,7 +202,7 @@ mod tests {
         let payload = json!({
             "version": CONTRACT_VERSION,
             "intent": "COMMS.ATC_INBOUND",
-            "contextId": "ctx-1",
+            "context_id": "ctx-1",
             "timestamp": "not-a-date"
         });
         let err = v.validate_request(&payload).unwrap_err();

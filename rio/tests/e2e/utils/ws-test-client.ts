@@ -78,7 +78,7 @@ export class WsTestClient {
 
   /**
    * Send a tool_request and wait for the matching tool_response.
-   * Uses traceId correlation. Validates response against JSON schema.
+   * Uses trace_id correlation. Validates response against JSON schema.
    */
   async sendToolRequest(
     intent: Intent,
@@ -97,8 +97,8 @@ export class WsTestClient {
       version: CONTRACT_VERSION,
       intent,
       payload,
-      contextId: CONTEXT_ID,
-      traceId,
+      context_id: CONTEXT_ID,
+      trace_id: traceId,
       timestamp: new Date().toISOString(),
     };
 
@@ -172,7 +172,7 @@ export class WsTestClient {
       console.warn(`[WsTestClient] Schema validation failed: ${errors}`);
     }
 
-    const traceId = payload.traceId;
+    const traceId = payload.trace_id;
     if (traceId && this.pendingRequests.has(traceId)) {
       const pending = this.pendingRequests.get(traceId);
       if (!pending) {

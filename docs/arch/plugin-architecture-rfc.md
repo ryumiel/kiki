@@ -1042,7 +1042,7 @@ formal ADRs when the RFC graduates:
 ## 11. UnifiedState Schema Evolution
 
 The current `unified-state.schema.json` has DCS-hardcoded top-level fields (`bios`,
-`lua`, `comms`, `derived`, `status.dcsBios`, etc.). Multi-plugin support requires a
+`lua`, `comms`, `derived`, `status.dcs_bios`, etc.). Multi-plugin support requires a
 `plugins` namespace map. This section defines the concrete evolution path.
 
 **Precedent:** Kubernetes CRDs (typed envelope + per-type spec/status), OpenTelemetry
@@ -1084,10 +1084,10 @@ Zero consumer breakage.
         "connected_since": "2026-04-03T10:00:00Z",
         "last_update": "2026-04-03T10:05:32Z",
         "sources": {
-          "dcsBios":      { "connected": true, "stale": false, "epoch": 5 },
-          "vaicomState":  { "connected": true, "stale": false, "epoch": 3 },
-          "vaicomEvents": { "connected": true, "stale": false, "epoch": 3 },
-          "dcsLua":       { "connected": true, "stale": false, "epoch": 2 }
+          "dcs_bios":      { "connected": true, "stale": false, "epoch": 5 },
+          "vaicom_state":  { "connected": true, "stale": false, "epoch": 3 },
+          "vaicom_events": { "connected": true, "stale": false, "epoch": 3 },
+          "dcs_lua":       { "connected": true, "stale": false, "epoch": 2 }
         }
       }
     },
@@ -1140,7 +1140,7 @@ Legacy top-level aliases removed. Consumers must read from `plugins`.
   "status": {
     "platform": { "connected": true, "stale": false, "epoch": 1 },
     "plugins": {
-      "dcs":   { "healthy": true, "connected_since": "...", "sources": { "dcsBios": { "connected": true } } },
+      "dcs":   { "healthy": true, "connected_since": "...", "sources": { "dcs_bios": { "connected": true } } },
       "music": { "healthy": true, "connected_since": "...", "sources": {} }
     },
     "rio": { "connected": true, "stale": false, "epoch": 0 }

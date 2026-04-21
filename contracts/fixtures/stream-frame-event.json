@@ -1,13 +1,13 @@
 {
   "type": "event",
-  "schemaVersion": "1.0.0",
+  "schema_version": "1.0.0",
   "seq": 50,
-  "snapshotSeq": 12,
-  "observedAt": null,
-  "sourceEpoch": { "dcsBios": 8, "vaicom": 4, "dcsLua": 0 },
+  "snapshot_seq": 12,
+  "observed_at": null,
+  "source_epoch": { "dcs_bios": 8, "vaicom": 4, "dcs_lua": 0 },
   "payload": {
     "kind": "radio_message",
-    "observedAt": "2026-02-15T12:01:00Z",
+    "observed_at": "2026-02-15T12:01:00Z",
     "text": "Sniper 1-1, Batumi Tower, cleared to land runway 31"
   }
 }

@@ -80,7 +80,6 @@ pub struct PlayerInfo {
 #[derive(Debug, Clone, Serialize)]
 pub struct CommsRadio {
     pub name: String,
-    #[serde(rename = "frequencyMhz")]
     pub frequency_mhz: f64,
     pub modulation: Option<String>,
     pub volume: Option<f64>,

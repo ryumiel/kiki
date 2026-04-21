@@ -56,7 +56,6 @@ impl SubscriptionSet {
 }
 
 #[derive(Debug, Clone, Serialize, Default)]
-#[serde(rename_all = "camelCase")]
 pub struct SubscriptionUpdateResult {
     pub client_id: String,
     pub subscribed: Vec<String>,
@@ -67,7 +66,6 @@ pub struct SubscriptionUpdateResult {
 }
 
 #[derive(Debug, Clone, Serialize)]
-#[serde(rename_all = "camelCase")]
 pub struct DcsBiosDeltaPayload {
     pub version: String,
     pub aircraft: String,
@@ -82,7 +80,6 @@ pub struct DcsBiosDeltaPayload {
 }
 
 #[derive(Debug, Clone, Serialize)]
-#[serde(rename_all = "camelCase")]
 pub struct DeltaChecksum {
     pub algo: String,
     pub value: String,

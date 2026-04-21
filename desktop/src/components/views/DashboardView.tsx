@@ -10,8 +10,8 @@ export const DashboardView: React.FC = () => {
   const processStatus = useWorldStore((s) => s.processStatus);
   const addMessage = useSessionStore((s) => s.addMessage);
 
-  const dcsConnected = coreState?.status?.dcsBios?.connected ?? false;
-  const vaicomConnected = coreState?.status?.vaicomState?.connected ?? false;
+  const dcsConnected = coreState?.status?.dcs_bios?.connected ?? false;
+  const vaicomConnected = coreState?.status?.vaicom_state?.connected ?? false;
   const dcsStatusLabel = coreConnected
     ? dcsConnected
       ? "Connected"

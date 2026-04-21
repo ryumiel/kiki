@@ -17,4 +17,4 @@ The Core connects as a client to a DCS-hosted TCP server (default: `127.0.0.1:44
 - **Port**: Default is 44100.
 
 ## Failure Modes & Observability
-- **Connection Loss**: Core detects socket closure and marks `dcsLua` source as disconnected in `UnifiedState`.
+- **Connection Loss**: Core detects socket closure and marks `dcs_lua` source as disconnected in `UnifiedState`.

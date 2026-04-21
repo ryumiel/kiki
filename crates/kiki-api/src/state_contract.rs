@@ -99,7 +99,7 @@ mod tests {
         };
 
         let value = serde_json::to_value(comms_response_data(&comms)).unwrap();
-        assert_eq!(value["radios"][0]["frequencyMhz"], 251.0);
+        assert_eq!(value["radios"][0]["frequency_mhz"], 251.0);
         assert_eq!(value["radios"][0]["intercom"], false);
         assert_eq!(value["radios"][0]["device_id"], 1);
     }
@@ -134,7 +134,7 @@ mod tests {
         let radios = value["radios"].as_array().unwrap();
         assert_eq!(radios.len(), 1);
         assert_eq!(radios[0]["name"], "Good");
-        assert_eq!(radios[0]["frequencyMhz"], 251.0);
+        assert_eq!(radios[0]["frequency_mhz"], 251.0);
     }
 
     #[test]

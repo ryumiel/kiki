@@ -17,18 +17,18 @@
       "additionalProperties": false,
       "properties": {
         "kind": { "const": "recognition_final" },
-        "observedAt": { "type": "string", "format": "date-time" },
-        "sessionId": { "type": "string" },
-        "rawTranscript": { "type": "string" },
-        "recipientClass": { "type": "string" },
-        "intentId": { "type": ["string", "null"] }
+        "observed_at": { "type": "string", "format": "date-time" },
+        "session_id": { "type": "string" },
+        "raw_transcript": { "type": "string" },
+        "recipient_class": { "type": "string" },
+        "intent_id": { "type": ["string", "null"] }
       },
       "required": [
         "kind",
-        "observedAt",
-        "sessionId",
-        "rawTranscript",
-        "recipientClass"
+        "observed_at",
+        "session_id",
+        "raw_transcript",
+        "recipient_class"
       ]
     },
     "fallbackEngaged": {
@@ -36,16 +36,16 @@
       "additionalProperties": false,
       "properties": {
         "kind": { "const": "fallback_engaged" },
-        "observedAt": { "type": "string", "format": "date-time" },
-        "sessionId": { "type": "string" },
-        "recipientClass": { "type": "string" },
+        "observed_at": { "type": "string", "format": "date-time" },
+        "session_id": { "type": "string" },
+        "recipient_class": { "type": "string" },
         "reason": { "type": "string" }
       },
       "required": [
         "kind",
-        "observedAt",
-        "sessionId",
-        "recipientClass",
+        "observed_at",
+        "session_id",
+        "recipient_class",
         "reason"
       ]
     },
@@ -54,9 +54,9 @@
       "additionalProperties": false,
       "properties": {
         "kind": { "const": "ambiguous_recipient" },
-        "observedAt": { "type": "string", "format": "date-time" },
-        "sessionId": { "type": "string" },
-        "recipientClass": { "type": "string" },
+        "observed_at": { "type": "string", "format": "date-time" },
+        "session_id": { "type": "string" },
+        "recipient_class": { "type": "string" },
         "candidates": {
           "type": "array",
           "items": { "type": "string" },
@@ -66,9 +66,9 @@
       },
       "required": [
         "kind",
-        "observedAt",
-        "sessionId",
-        "recipientClass",
+        "observed_at",
+        "session_id",
+        "recipient_class",
         "candidates"
       ]
     },
@@ -77,63 +77,69 @@
       "additionalProperties": false,
       "properties": {
         "kind": { "const": "tool_dispatched" },
-        "observedAt": { "type": "string", "format": "date-time" },
-        "traceId": { "type": "string" },
-        "intentId": { "type": "string" }
+        "observed_at": { "type": "string", "format": "date-time" },
+        "trace_id": { "type": "string" },
+        "intent_id": { "type": "string" }
       },
-      "required": ["kind", "observedAt", "traceId", "intentId"]
+      "required": ["kind", "observed_at", "trace_id", "intent_id"]
     },
     "toolBlocked": {
       "type": "object",
       "additionalProperties": false,
       "properties": {
         "kind": { "const": "tool_blocked" },
-        "observedAt": { "type": "string", "format": "date-time" },
-        "traceId": { "type": "string" },
-        "intentId": { "type": "string" },
-        "blockedReason": { "type": "string" }
+        "observed_at": { "type": "string", "format": "date-time" },
+        "trace_id": { "type": "string" },
+        "intent_id": { "type": "string" },
+        "blocked_reason": { "type": "string" }
       },
-      "required": ["kind", "observedAt", "traceId", "intentId", "blockedReason"]
+      "required": [
+        "kind",
+        "observed_at",
+        "trace_id",
+        "intent_id",
+        "blocked_reason"
+      ]
     },
     "toolCompleted": {
       "type": "object",
       "additionalProperties": false,
       "properties": {
         "kind": { "const": "tool_completed" },
-        "observedAt": { "type": "string", "format": "date-time" },
-        "traceId": { "type": "string" },
-        "intentId": { "type": "string" }
+        "observed_at": { "type": "string", "format": "date-time" },
+        "trace_id": { "type": "string" },
+        "intent_id": { "type": "string" }
       },
-      "required": ["kind", "observedAt", "traceId", "intentId"]
+      "required": ["kind", "observed_at", "trace_id", "intent_id"]
     },
     "audioBackpressure": {
       "type": "object",
       "additionalProperties": false,
       "properties": {
         "kind": { "const": "audio_backpressure" },
-        "observedAt": { "type": "string", "format": "date-time" },
-        "sessionId": { "type": "string" },
-        "deltaDroppedChunks": {
+        "observed_at": { "type": "string", "format": "date-time" },
+        "session_id": { "type": "string" },
+        "delta_dropped_chunks": {
           "type": "integer",
           "minimum": 0,
           "description": "24 kHz chunks dropped in the polling interval that triggered this alert."
         },
-        "deltaDropped16kChunks": {
+        "delta_dropped_16k_chunks": {
           "type": "integer",
           "minimum": 0,
           "description": "16 kHz (Vosk) chunks dropped in the polling interval that triggered this alert."
         },
-        "deltaDroppedMs": {
+        "delta_dropped_ms": {
           "type": "integer",
           "minimum": 0,
-          "description": "Recognition-relevant audio loss in ms (deltaDropped16kChunks × 20)."
+          "description": "Recognition-relevant audio loss in ms (delta_dropped_16k_chunks × 20)."
         },
-        "cumulativeDroppedChunks": {
+        "cumulative_dropped_chunks": {
           "type": "integer",
           "minimum": 0,
           "description": "Total 24 kHz chunks dropped since session start."
         },
-        "cumulativeDropped16kChunks": {
+        "cumulative_dropped_16k_chunks": {
           "type": "integer",
           "minimum": 0,
           "description": "Total 16 kHz chunks dropped since session start."
@@ -141,13 +147,13 @@
       },
       "required": [
         "kind",
-        "observedAt",
-        "sessionId",
-        "deltaDroppedChunks",
-        "deltaDropped16kChunks",
-        "deltaDroppedMs",
-        "cumulativeDroppedChunks",
-        "cumulativeDropped16kChunks"
+        "observed_at",
+        "session_id",
+        "delta_dropped_chunks",
+        "delta_dropped_16k_chunks",
+        "delta_dropped_ms",
+        "cumulative_dropped_chunks",
+        "cumulative_dropped_16k_chunks"
       ]
     }
   }

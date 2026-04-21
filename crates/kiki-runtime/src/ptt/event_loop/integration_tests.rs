@@ -122,7 +122,7 @@ async fn timeout_before_release_ordering() {
     assert_eq!(
         end_events[0]
             .1
-            .get("timedOut")
+            .get("timed_out")
             .and_then(|value| value.as_bool()),
         Some(true)
     );
@@ -163,7 +163,7 @@ async fn release_before_timeout_ordering() {
     assert_eq!(
         end_events[0]
             .1
-            .get("timedOut")
+            .get("timed_out")
             .and_then(|value| value.as_bool()),
         Some(false)
     );
@@ -219,7 +219,7 @@ async fn blocked_dispatch_emits_tool_blocked() {
         })
         .collect();
     assert!(!blocked_events.is_empty());
-    assert!(blocked_events[0].1.get("blockedReason").is_some());
+    assert!(blocked_events[0].1.get("blocked_reason").is_some());
 }
 
 #[tokio::test(flavor = "current_thread")]

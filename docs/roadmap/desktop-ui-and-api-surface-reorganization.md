@@ -47,7 +47,7 @@ fetch, some views wait for push" creates inconsistent initialization patterns.
 
 **3. Event channel fragmentation.** Voice interaction data is split across four independent channels
 (`ux-event`, `ptt-session`, `recognition-partial`, `transcript-event`) with no shared envelope.
-The frontend must subscribe to all four and correlate events by `sessionId` or `traceId` manually.
+The frontend must subscribe to all four and correlate events by `session_id` or `trace_id` manually.
 
 **4. No tier separation.** Development and testing commands (`simulate_ptt`, `run_ptt_smoke`,
 `test_recognition_with_wav`, `list_wav_fixtures`, `log_frontend_error`) sit alongside production
@@ -100,7 +100,7 @@ Replace the monolithic `world-model-changed` with focused event channels:
 
 | Event | Payload shape | Trigger | Replaces |
 |-------|---------------|---------|----------|
-| `connectivity-changed` | `SourceStatusMap` (dcsBios, vaicomState, vaicomEvents, dcsLua, rio) | On any source status transition | `status` slice of `world-model-changed` |
+| `connectivity-changed` | `SourceStatusMap` (dcs_bios, vaicom_state, vaicom_events, dcs_lua, rio) | On any source status transition | `status` slice of `world-model-changed` |
 | `comms-changed` | `{mission, player, radios, recipients}` | On VAICOM state update | `comms` slice of `world-model-changed` |
 | `flight-context-changed` | `{phase, phase_confidence, power_state, altitude_ft, ias_kts, aircraft_type}` | Coalesced ~2 Hz from derived state | `derived` + select `lua` fields of `world-model-changed` |
 | `audio-health` | (unchanged) | ~2 Hz | Already exists |

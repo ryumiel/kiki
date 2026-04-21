@@ -1,6 +1,6 @@
 {
   "version": "0.1.0",
-  "blockedReasons": [
+  "blocked_reasons": [
     "INTENT_UNKNOWN",
     "RADIO_NOT_ACTIVE",
     "RADIO_NOT_TUNED",

@@ -19,17 +19,17 @@ export type StatusKind =
 
 export interface TelemetryFrame {
   type: "telemetry";
-  schemaVersion: string;
+  schema_version: string;
   seq: number;
-  snapshotSeq: number | null;
-  observedAt: string | null;
-  sourceEpoch: SourceEpoch;
+  snapshot_seq: number | null;
+  observed_at: string | null;
+  source_epoch: SourceEpoch;
   payload: TelemetryPayload;
 }
 export interface SourceEpoch {
-  dcsBios: number;
+  dcs_bios: number;
   vaicom: number;
-  dcsLua: number;
+  dcs_lua: number;
 }
 /**
  * Flat serialization of ContextSnapshotV2 (bios + lua + derived) with injected v1-compat phase object.
@@ -116,11 +116,11 @@ export interface TelemetryPayload {
 }
 export interface StateFrame {
   type: "state";
-  schemaVersion: string;
+  schema_version: string;
   seq: number;
-  snapshotSeq: number | null;
-  observedAt: string | null;
-  sourceEpoch: SourceEpoch;
+  snapshot_seq: number | null;
+  observed_at: string | null;
+  source_epoch: SourceEpoch;
   payload: StateCommsPayload | StateDeltaPayload;
 }
 /**
@@ -152,9 +152,9 @@ export interface DcsBiosDelta {
   version: string;
   aircraft: string;
   seq: number;
-  snapshotSeq: number | null;
+  snapshot_seq: number | null;
   epoch: number;
-  observedAt: string | null;
+  observed_at: string | null;
   ops: (
     | {
         op: "upsert";
@@ -173,11 +173,11 @@ export interface DcsBiosDelta {
 }
 export interface EventFrame {
   type: "event";
-  schemaVersion: string;
+  schema_version: string;
   seq: number;
-  snapshotSeq: number | null;
-  observedAt: string | null;
-  sourceEpoch: SourceEpoch;
+  snapshot_seq: number | null;
+  observed_at: string | null;
+  source_epoch: SourceEpoch;
   payload: {
     kind: string;
     [k: string]: unknown | undefined;
@@ -185,11 +185,11 @@ export interface EventFrame {
 }
 export interface StatusFrame {
   type: "status";
-  schemaVersion: string;
+  schema_version: string;
   seq: number;
-  snapshotSeq: number | null;
-  observedAt: string | null;
-  sourceEpoch: SourceEpoch;
+  snapshot_seq: number | null;
+  observed_at: string | null;
+  source_epoch: SourceEpoch;
   payload: {
     kind: StatusKind;
     source?: string;
@@ -210,10 +210,10 @@ export interface UnifiedState {
   version: string;
   revision: number;
   status: {
-    dcsBios: SourceStatus;
-    vaicomState: SourceStatus;
-    vaicomEvents: SourceStatus;
-    dcsLua: SourceStatus;
+    dcs_bios: SourceStatus;
+    vaicom_state: SourceStatus;
+    vaicom_events: SourceStatus;
+    dcs_lua: SourceStatus;
     rio: SourceStatus;
   };
   snapshot: SnapshotState;
@@ -277,7 +277,7 @@ export interface PlayerInfo {
  */
 export interface CommsRadio {
   name: string;
-  frequencyMhz: number;
+  frequency_mhz: number;
   modulation?: string | null;
   volume?: number | null;
   guard?: boolean | null;

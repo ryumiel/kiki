@@ -45,8 +45,8 @@ Consumers subscribe by IDs (and optionally by category):
 
 Current implementation supports both registration-time and explicit updates:
 
-- `GET /v1/stream?clientId=...&subscribe=...` registers an SSE client and optional initial control IDs
-- `POST /v1/subscriptions?clientId=...` applies incremental subscribe or unsubscribe updates without reconnecting
+- `GET /v1/stream?client_id=...&subscribe=...` registers an SSE client and optional initial control IDs
+- `POST /v1/subscriptions?client_id=...` applies incremental subscribe or unsubscribe updates without reconnecting
 
 ### Limits
 
@@ -63,7 +63,7 @@ If a client exceeds limits, server responds with `status` events and may drop th
 
 `contracts/dcs-bios-delta.schema.json` defines patch operations:
 
-- `{ op: "upsert", id, value, observedAt }`
+- `{ op: "upsert", id, value }`
 - `{ op: "remove", id }`
 
 ### Ordering and resync
@@ -71,8 +71,9 @@ If a client exceeds limits, server responds with `status` events and may drop th
 Each delta frame includes:
 
 - `seq` (monotonic)
-- `snapshotSeq` (baseline)
+- `snapshot_seq` (baseline)
 - `epoch` (source reset counter)
+- `observed_at` (ISO-8601 timestamp for the whole batch; top-level frame field, not per-op)
 
 Reconnect:
 

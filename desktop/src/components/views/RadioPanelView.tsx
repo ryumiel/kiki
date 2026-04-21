@@ -66,7 +66,7 @@ export const RadioPanelView: React.FC = () => {
         ) : (
           <div className="radio-panel-grid">
             {radios.map((radio) => {
-              const frequencyMhz = radio.frequencyMhz ?? null;
+              const frequencyMhz = radio.frequency_mhz ?? null;
               return (
                 <div
                   key={`${radio.name}-${frequencyMhz ?? "unknown"}-${radio.modulation ?? "none"}`}

@@ -56,7 +56,7 @@ function makeUxEvent(
 ): UxEvent {
   return {
     kind,
-    observedAt: new Date(1000).toISOString(),
+    observed_at: new Date(1000).toISOString(),
     ...overrides,
   } as unknown as UxEvent;
 }
@@ -131,8 +131,8 @@ describe("SessionTimelineView — rendering", () => {
 describe("SessionTimelineView — live events", () => {
   it("renders tool_dispatched event from uxEvents", async () => {
     const evt = makeUxEvent("tool_dispatched", {
-      traceId: "trace-001",
-      intentId: "COMMS.REQUEST_TAKEOFF",
+      trace_id: "trace-001",
+      intent_id: "COMMS.REQUEST_TAKEOFF",
     });
     await act(async () => {
       useSessionStore.setState({ uxEvents: [evt] });
@@ -143,8 +143,8 @@ describe("SessionTimelineView — live events", () => {
 
   it("renders tool_completed event", async () => {
     const evt = makeUxEvent("tool_completed", {
-      traceId: "trace-002",
-      intentId: "COMMS.REQUEST_TAKEOFF",
+      trace_id: "trace-002",
+      intent_id: "COMMS.REQUEST_TAKEOFF",
     });
     await act(async () => {
       useSessionStore.setState({ uxEvents: [evt] });
@@ -155,9 +155,9 @@ describe("SessionTimelineView — live events", () => {
 
   it("renders tool_blocked event with reason", async () => {
     const evt = makeUxEvent("tool_blocked", {
-      traceId: "trace-003",
-      intentId: "COMMS.REQUEST_TAKEOFF",
-      blockedReason: "Not on ground",
+      trace_id: "trace-003",
+      intent_id: "COMMS.REQUEST_TAKEOFF",
+      blocked_reason: "Not on ground",
     });
     await act(async () => {
       useSessionStore.setState({ uxEvents: [evt] });
@@ -169,10 +169,10 @@ describe("SessionTimelineView — live events", () => {
 
   it("renders recognition_final event", async () => {
     const evt = makeUxEvent("recognition_final", {
-      sessionId: "sess-1",
-      rawTranscript: "request takeoff",
-      recipientClass: "ATC",
-      intentId: "COMMS.REQUEST_TAKEOFF",
+      session_id: "sess-1",
+      raw_transcript: "request takeoff",
+      recipient_class: "ATC",
+      intent_id: "COMMS.REQUEST_TAKEOFF",
     });
     await act(async () => {
       useSessionStore.setState({ uxEvents: [evt] });
@@ -184,8 +184,8 @@ describe("SessionTimelineView — live events", () => {
 
   it("renders fallback_engaged event", async () => {
     const evt = makeUxEvent("fallback_engaged", {
-      sessionId: "sess-2",
-      recipientClass: "ATC",
+      session_id: "sess-2",
+      recipient_class: "ATC",
       reason: "No intent matched",
     });
     await act(async () => {
@@ -231,10 +231,10 @@ describe("SessionTimelineView — live events", () => {
 describe("SessionTimelineView — filter chips", () => {
   it("toggling voice filter hides voice events", async () => {
     const evt = makeUxEvent("recognition_final", {
-      sessionId: "sess-3",
-      rawTranscript: "request takeoff",
-      recipientClass: "ATC",
-      intentId: "COMMS.REQUEST_TAKEOFF",
+      session_id: "sess-3",
+      raw_transcript: "request takeoff",
+      recipient_class: "ATC",
+      intent_id: "COMMS.REQUEST_TAKEOFF",
     });
     await act(async () => {
       useSessionStore.setState({ uxEvents: [evt] });
@@ -248,8 +248,8 @@ describe("SessionTimelineView — filter chips", () => {
 
   it("toggling actions filter hides action events", async () => {
     const evt = makeUxEvent("tool_dispatched", {
-      traceId: "trace-010",
-      intentId: "COMMS.FOO",
+      trace_id: "trace-010",
+      intent_id: "COMMS.FOO",
     });
     await act(async () => {
       useSessionStore.setState({ uxEvents: [evt] });
@@ -275,8 +275,8 @@ describe("SessionTimelineView — filter chips", () => {
 
   it("re-enabling filter shows events again", async () => {
     const evt = makeUxEvent("tool_dispatched", {
-      traceId: "trace-011",
-      intentId: "COMMS.BAR",
+      trace_id: "trace-011",
+      intent_id: "COMMS.BAR",
     });
     await act(async () => {
       useSessionStore.setState({ uxEvents: [evt] });
@@ -294,12 +294,12 @@ describe("SessionTimelineView — filter chips", () => {
 describe("SessionTimelineView — search", () => {
   it("filters events by search query", async () => {
     const evt1 = makeUxEvent("tool_dispatched", {
-      traceId: "t1",
-      intentId: "COMMS.REQUEST_TAKEOFF",
+      trace_id: "t1",
+      intent_id: "COMMS.REQUEST_TAKEOFF",
     });
     const evt2 = makeUxEvent("tool_dispatched", {
-      traceId: "t2",
-      intentId: "ATC.TAXI_TO_RUNWAY",
+      trace_id: "t2",
+      intent_id: "ATC.TAXI_TO_RUNWAY",
     });
     await act(async () => {
       useSessionStore.setState({ uxEvents: [evt1, evt2] });
@@ -320,8 +320,8 @@ describe("SessionTimelineView — search", () => {
 
   it("shows no-results message when search matches nothing", async () => {
     const evt = makeUxEvent("tool_dispatched", {
-      traceId: "t99",
-      intentId: "COMMS.FOO",
+      trace_id: "t99",
+      intent_id: "COMMS.FOO",
     });
     await act(async () => {
       useSessionStore.setState({ uxEvents: [evt] });

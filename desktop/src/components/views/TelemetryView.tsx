@@ -23,9 +23,9 @@ export const TelemetryView: React.FC<TelemetryViewProps> = ({
             <div className="state-row">
               <span className="key">DCS:</span>
               <span
-                className={`val ${coreState.status?.dcsBios?.connected ? "ok" : "error"}`}
+                className={`val ${coreState.status?.dcs_bios?.connected ? "ok" : "error"}`}
               >
-                {coreState.status?.dcsBios?.connected
+                {coreState.status?.dcs_bios?.connected
                   ? "Connected"
                   : "Disconnected"}
               </span>
@@ -33,9 +33,9 @@ export const TelemetryView: React.FC<TelemetryViewProps> = ({
             <div className="state-row">
               <span className="key">VAICOM:</span>
               <span
-                className={`val ${coreState.status?.vaicomState?.connected ? "ok" : "warning"}`}
+                className={`val ${coreState.status?.vaicom_state?.connected ? "ok" : "warning"}`}
               >
-                {coreState.status?.vaicomState?.connected
+                {coreState.status?.vaicom_state?.connected
                   ? "Connected"
                   : "Disconnected"}
               </span>

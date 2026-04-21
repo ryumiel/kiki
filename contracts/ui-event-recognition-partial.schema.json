@@ -6,9 +6,9 @@
   "additionalProperties": false,
   "properties": {
     "kind": { "const": "recognition_partial" },
-    "observedAt": { "type": "string", "format": "date-time" },
-    "sessionId": { "type": "string" },
+    "observed_at": { "type": "string", "format": "date-time" },
+    "session_id": { "type": "string" },
     "text": { "type": "string" }
   },
-  "required": ["kind", "observedAt", "sessionId", "text"]
+  "required": ["kind", "observed_at", "session_id", "text"]
 }

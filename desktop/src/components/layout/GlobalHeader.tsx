@@ -12,8 +12,8 @@ export const GlobalHeader: React.FC = () => {
   const appVersion = useUiStore((s) => s.appVersion);
   const appMode = useUiStore((s) => s.appMode);
 
-  const dcsConnected = coreState?.status?.dcsBios?.connected ?? false;
-  const vaicomConnected = coreState?.status?.vaicomState?.connected ?? false;
+  const dcsConnected = coreState?.status?.dcs_bios?.connected ?? false;
+  const vaicomConnected = coreState?.status?.vaicom_state?.connected ?? false;
   const rioConnected = coreState?.status?.rio?.connected ?? false;
 
   const wasCoreSeen = useRef(false);

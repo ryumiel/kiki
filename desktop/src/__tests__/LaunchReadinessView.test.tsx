@@ -64,10 +64,10 @@ function makeState(overrides: Partial<UnifiedState> = {}): UnifiedState {
     version: "1.0",
     revision: 1,
     status: {
-      dcsBios: { connected: false, stale: false, epoch: 0 },
-      vaicomState: { connected: false, stale: false, epoch: 0 },
-      vaicomEvents: { connected: false, stale: false, epoch: 0 },
-      dcsLua: { connected: false, stale: false, epoch: 0 },
+      dcs_bios: { connected: false, stale: false, epoch: 0 },
+      vaicom_state: { connected: false, stale: false, epoch: 0 },
+      vaicom_events: { connected: false, stale: false, epoch: 0 },
+      dcs_lua: { connected: false, stale: false, epoch: 0 },
       rio: { connected: false, stale: false, epoch: 0 },
     },
     snapshot: { phase: "startup", phase_confidence: 0 },
@@ -182,10 +182,10 @@ describe("LaunchReadinessView — rendering", () => {
     setup(
       makeState({
         status: {
-          dcsBios: { connected: true, stale: false, epoch: 0 },
-          vaicomState: { connected: true, stale: false, epoch: 0 },
-          vaicomEvents: { connected: true, stale: false, epoch: 0 },
-          dcsLua: { connected: true, stale: false, epoch: 0 },
+          dcs_bios: { connected: true, stale: false, epoch: 0 },
+          vaicom_state: { connected: true, stale: false, epoch: 0 },
+          vaicom_events: { connected: true, stale: false, epoch: 0 },
+          dcs_lua: { connected: true, stale: false, epoch: 0 },
           rio: { connected: true, stale: false, epoch: 0 },
         },
       }),
@@ -221,10 +221,10 @@ describe("LaunchReadinessView — Go Fly button", () => {
     setup(
       makeState({
         status: {
-          dcsBios: { connected: true, stale: false, epoch: 0 },
-          vaicomState: { connected: true, stale: false, epoch: 0 },
-          vaicomEvents: { connected: true, stale: false, epoch: 0 },
-          dcsLua: { connected: true, stale: false, epoch: 0 },
+          dcs_bios: { connected: true, stale: false, epoch: 0 },
+          vaicom_state: { connected: true, stale: false, epoch: 0 },
+          vaicom_events: { connected: true, stale: false, epoch: 0 },
+          dcs_lua: { connected: true, stale: false, epoch: 0 },
           rio: { connected: true, stale: false, epoch: 0 },
         },
       }),

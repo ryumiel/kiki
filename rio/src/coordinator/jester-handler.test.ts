@@ -70,7 +70,7 @@ describe("JesterHandler", () => {
     const response: Awaited<ReturnType<RioCoordinator["sendToolRequest"]>> = {
       version: "1.0.0",
       executed: false,
-      blockedReason: "CORE_UNAVAILABLE",
+      blocked_reason: "CORE_UNAVAILABLE",
     };
     vi.mocked(mockCoordinator.sendToolRequest).mockResolvedValue(response);
 

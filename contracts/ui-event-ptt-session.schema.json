@@ -12,50 +12,56 @@
       "additionalProperties": false,
       "properties": {
         "kind": { "const": "ptt_session_begin" },
-        "observedAt": { "type": "string", "format": "date-time" },
-        "sessionId": { "type": "string" },
+        "observed_at": { "type": "string", "format": "date-time" },
+        "session_id": { "type": "string" },
         "channel": { "type": "string" },
-        "pttStartMs": { "type": "integer", "minimum": 0 }
+        "ptt_start_ms": { "type": "integer", "minimum": 0 }
       },
-      "required": ["kind", "observedAt", "sessionId", "channel", "pttStartMs"]
+      "required": [
+        "kind",
+        "observed_at",
+        "session_id",
+        "channel",
+        "ptt_start_ms"
+      ]
     },
     "pttSessionEnd": {
       "type": "object",
       "additionalProperties": false,
       "properties": {
         "kind": { "const": "ptt_session_end" },
-        "observedAt": { "type": "string", "format": "date-time" },
-        "sessionId": { "type": "string" },
+        "observed_at": { "type": "string", "format": "date-time" },
+        "session_id": { "type": "string" },
         "channel": { "type": "string" },
-        "pttEndMs": { "type": "integer", "minimum": 0 },
-        "timedOut": { "type": "boolean" },
-        "droppedChunks": {
+        "ptt_end_ms": { "type": "integer", "minimum": 0 },
+        "timed_out": { "type": "boolean" },
+        "dropped_chunks": {
           "type": "integer",
           "minimum": 0,
           "description": "Total 24 kHz audio chunks dropped during this PTT session."
         },
-        "dropped16kChunks": {
+        "dropped_16k_chunks": {
           "type": "integer",
           "minimum": 0,
           "description": "Total 16 kHz (Vosk) audio chunks dropped during this PTT session."
         },
-        "releaseToCompletionMs": {
+        "release_to_completion_ms": {
           "type": "integer",
           "minimum": 0,
           "description": "Monotonic milliseconds from PTT release to dispatch+UX completion. Measures pilot-perceived delay (excludes speaking time while PTT held)."
         },
-        "latencyBudgetExceeded": {
+        "latency_budget_exceeded": {
           "type": "boolean",
-          "description": "True when releaseToCompletionMs exceeds the latency budget threshold (LATENCY_BUDGET_MS = 200ms)."
+          "description": "True when release_to_completion_ms exceeds the latency budget threshold (LATENCY_BUDGET_MS = 200ms)."
         }
       },
       "required": [
         "kind",
-        "observedAt",
-        "sessionId",
+        "observed_at",
+        "session_id",
         "channel",
-        "pttEndMs",
-        "timedOut"
+        "ptt_end_ms",
+        "timed_out"
       ]
     }
   }

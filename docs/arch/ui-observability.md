@@ -94,13 +94,13 @@ and [vr-system.md](vr-system.md).
 PTT-driven interactions use a shared correlation chain across recognition, execution, and
 feedback:
 
-- a recognition session starts with a Vosk `sessionId`
-- the local execution path maps that session to `traceId` for tool request/response and overlay
+- a recognition session starts with a Vosk `session_id`
+- the local execution path maps that session to `trace_id` for tool request/response and overlay
   correlation
-- desktop views use `sessionId` and `traceId` to join Voice HUD, Action Feedback, Session
+- desktop views use `session_id` and `trace_id` to join Voice HUD, Action Feedback, Session
   Timeline, and overlay-related outcomes
 
-Externally submitted tool requests can continue to supply their own `traceId` values; they do not
+Externally submitted tool requests can continue to supply their own `trace_id` values; they do not
 need to share the Vosk session identifier.
 
 ## Canonical Contracts

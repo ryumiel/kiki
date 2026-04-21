@@ -52,9 +52,9 @@ async function run() {
                 payload: {
                   version: CONTRACT_VERSION,
                   intent: "COMMS.GROUND_POWER_ON",
-                  contextId: "trigger-tool-script",
+                  context_id: "trigger-tool-script",
                   payload: {},
-                  traceId: "trigger-123",
+                  trace_id: "trigger-123",
                   timestamp: new Date().toISOString(),
                 },
               }),
@@ -75,7 +75,7 @@ async function run() {
           setTimeout(() => process.exit(0), 100);
         } else {
           console.error(
-            `[Trigger] FAILURE: Tool blocked. Reason: ${msg.payload.blockedReason || "Unknown"}`,
+            `[Trigger] FAILURE: Tool blocked. Reason: ${msg.payload.blocked_reason || "Unknown"}`,
           );
           ws.close();
           setTimeout(() => process.exit(1), 100);
