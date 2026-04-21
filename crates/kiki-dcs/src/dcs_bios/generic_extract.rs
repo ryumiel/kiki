@@ -95,7 +95,6 @@ fn extract_integer(
 mod tests {
     use super::super::json_loader;
     use super::*;
-    use serial_test::serial;
     use std::path::PathBuf;
 
     fn dcs_bios_json_dir() -> PathBuf {
@@ -115,7 +114,6 @@ mod tests {
     }
 
     #[test]
-    #[serial]
     fn test_extract_airspeed_denormalized() {
         let controls = load_f14_controls();
         let needle = &controls["PLT_AIRSPEED_NEEDLE"];
@@ -209,7 +207,6 @@ mod tests {
     }
 
     #[test]
-    #[serial]
     fn test_extract_all_gauge_lut_controls() {
         let controls = load_f14_controls();
         let lut_ids = [
