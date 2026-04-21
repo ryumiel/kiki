@@ -181,6 +181,141 @@ impl GaugeLutStore {
     pub fn gauge_count(&self) -> usize {
         self.gauges.len()
     }
+
+    pub(crate) fn has_lut(&self, control_id: &str) -> bool {
+        self.gauges.contains_key(control_id)
+    }
+
+    pub(crate) fn denormalize(&self, control_id: &str, normalized: f32) -> f32 {
+        if !normalized.is_finite() {
+            return 0.0;
+        }
+
+        let gauge = self
+            .gauges
+            .get(control_id)
+            .unwrap_or_else(|| panic!("gauge LUT: unknown control_id: {control_id}"));
+
+        match gauge {
+            ResolvedGauge::Linear { scale, offset, .. } => normalized * scale + offset,
+            ResolvedGauge::Piecewise { points, .. } => interpolate_piecewise(points, normalized),
+        }
+    }
+
+    pub(crate) fn denormalize_with_details(
+        &self,
+        control_id: &str,
+        raw: u16,
+        max_value: u16,
+    ) -> Option<GaugeReading> {
+        if max_value == 0 {
+            return None;
+        }
+
+        let gauge = self.gauges.get(control_id)?;
+
+        let normalized = raw as f32 / max_value as f32;
+        let (denormalized, units, lut_type) = match gauge {
+            ResolvedGauge::Linear {
+                scale,
+                offset,
+                units,
+            } => {
+                let d = if normalized.is_finite() {
+                    normalized * scale + offset
+                } else {
+                    0.0
+                };
+                (
+                    d,
+                    units.clone(),
+                    LutType::Linear {
+                        scale: *scale,
+                        offset: *offset,
+                    },
+                )
+            }
+            ResolvedGauge::Piecewise { points, units } => {
+                let d = if normalized.is_finite() {
+                    interpolate_piecewise(points, normalized)
+                } else {
+                    0.0
+                };
+                (
+                    d,
+                    units.clone(),
+                    LutType::Piecewise {
+                        point_count: points.len(),
+                    },
+                )
+            }
+        };
+
+        Some(GaugeReading {
+            control_id: control_id.to_string(),
+            raw,
+            normalized,
+            denormalized,
+            units,
+            lut_type,
+        })
+    }
+
+    pub(crate) fn from_paths(
+        gauge_lut_dir: Option<&Path>,
+        repo_contracts_dir: Option<&Path>,
+    ) -> Arc<Self> {
+        let candidates = [gauge_lut_dir, repo_contracts_dir]
+            .into_iter()
+            .flatten()
+            .map(|dir| dir.join("gauge-luts.json"))
+            .filter(|p| p.is_file());
+
+        let store_result =
+            candidates
+                .into_iter()
+                .find_map(|path| match std::fs::read_to_string(&path) {
+                    Ok(json) => match parse_and_validate_file(&json, &path) {
+                        Ok(mut s) => {
+                            s.source = LutSource::File(path.clone());
+                            info!("Loaded gauge LUTs from: {}", path.display());
+                            Some(Arc::new(s))
+                        }
+                        Err(e) => {
+                            tracing::warn!(
+                                "gauge LUT file {} failed validation: {e}, trying next",
+                                path.display()
+                            );
+                            None
+                        }
+                    },
+                    Err(e) => {
+                        tracing::warn!(
+                            "failed to read gauge LUT file {}: {e}, trying next",
+                            path.display()
+                        );
+                        None
+                    }
+                });
+
+        store_result.unwrap_or_else(|| {
+            info!("Using embedded gauge LUTs (no runtime file found)");
+            Arc::new(
+                parse_and_validate(GAUGE_LUT_JSON)
+                    .expect("embedded gauge-luts.json must be valid"),
+            )
+        })
+    }
+
+    pub(crate) fn from_file(path: &Path) -> Result<Arc<Self>, GaugeLutError> {
+        let json = std::fs::read_to_string(path).map_err(|source| GaugeLutError::Io {
+            path: path.to_path_buf(),
+            source,
+        })?;
+        let mut s = parse_and_validate_file(&json, path)?;
+        s.source = LutSource::File(path.to_path_buf());
+        Ok(Arc::new(s))
+    }
 }
 
 // --- Static store ---
@@ -201,45 +336,7 @@ fn store() -> &'static ArcSwap<GaugeLutStore> {
 /// 2. `repo_contracts_dir` / `gauge-luts.json` (repo-relative dev path)
 /// 3. Embedded fallback via `include_str!()`
 pub(crate) fn init(gauge_lut_dir: Option<&Path>, repo_contracts_dir: Option<&Path>) {
-    let candidates = [gauge_lut_dir, repo_contracts_dir]
-        .into_iter()
-        .flatten()
-        .map(|dir| dir.join("gauge-luts.json"))
-        .filter(|p| p.is_file());
-
-    let store_result =
-        candidates
-            .into_iter()
-            .find_map(|path| match std::fs::read_to_string(&path) {
-                Ok(json) => match parse_and_validate_file(&json, &path) {
-                    Ok(mut s) => {
-                        s.source = LutSource::File(path.clone());
-                        info!("Loaded gauge LUTs from: {}", path.display());
-                        Some(Arc::new(s))
-                    }
-                    Err(e) => {
-                        tracing::warn!(
-                            "gauge LUT file {} failed validation: {e}, trying next",
-                            path.display()
-                        );
-                        None
-                    }
-                },
-                Err(e) => {
-                    tracing::warn!(
-                        "failed to read gauge LUT file {}: {e}, trying next",
-                        path.display()
-                    );
-                    None
-                }
-            });
-
-    let new_store = store_result.unwrap_or_else(|| {
-        info!("Using embedded gauge LUTs (no runtime file found)");
-        Arc::new(
-            parse_and_validate(GAUGE_LUT_JSON).expect("embedded gauge-luts.json must be valid"),
-        )
-    });
+    let new_store = GaugeLutStore::from_paths(gauge_lut_dir, repo_contracts_dir);
 
     match LUTS.set(ArcSwap::from(new_store.clone())) {
         Ok(()) => {}
@@ -254,13 +351,8 @@ pub(crate) fn init(gauge_lut_dir: Option<&Path>, repo_contracts_dir: Option<&Pat
 ///
 /// On validation failure, the previous good store remains active.
 pub fn reload(path: &Path) -> Result<(), GaugeLutError> {
-    let json = std::fs::read_to_string(path).map_err(|source| GaugeLutError::Io {
-        path: path.to_path_buf(),
-        source,
-    })?;
-    let mut s = parse_and_validate_file(&json, path)?;
-    s.source = LutSource::File(path.to_path_buf());
-    store().store(Arc::new(s));
+    let s = GaugeLutStore::from_file(path)?;
+    store().store(s);
     info!("Reloaded gauge LUTs from: {}", path.display());
     Ok(())
 }
@@ -692,7 +784,7 @@ fn inverse_piecewise(points: &[[f32; 2]], y: f32) -> f32 {
 
 /// Check if a control has a gauge LUT entry.
 pub fn has_lut(control_id: &str) -> bool {
-    store().load().gauges.contains_key(control_id)
+    store().load().has_lut(control_id)
 }
 
 /// Denormalize a 0.0-1.0 normalized gauge reading to real-world units.
@@ -701,20 +793,7 @@ pub fn has_lut(control_id: &str) -> bool {
 ///
 /// Panics if `control_id` is not found in the gauge LUT.
 pub fn denormalize(control_id: &str, normalized: f32) -> f32 {
-    if !normalized.is_finite() {
-        return 0.0;
-    }
-
-    let guard = store().load();
-    let gauge = guard
-        .gauges
-        .get(control_id)
-        .unwrap_or_else(|| panic!("gauge LUT: unknown control_id: {control_id}"));
-
-    match gauge {
-        ResolvedGauge::Linear { scale, offset, .. } => normalized * scale + offset,
-        ResolvedGauge::Piecewise { points, .. } => interpolate_piecewise(points, normalized),
-    }
+    store().load().denormalize(control_id, normalized)
 }
 
 /// Detailed extraction with raw/normalized/denormalized values and metadata.
@@ -723,58 +802,9 @@ pub fn denormalize_with_details(
     raw: u16,
     max_value: u16,
 ) -> Option<GaugeReading> {
-    if max_value == 0 {
-        return None;
-    }
-
-    let guard = store().load();
-    let gauge = guard.gauges.get(control_id)?;
-
-    let normalized = raw as f32 / max_value as f32;
-    let (denormalized, units, lut_type) = match gauge {
-        ResolvedGauge::Linear {
-            scale,
-            offset,
-            units,
-        } => {
-            let d = if normalized.is_finite() {
-                normalized * scale + offset
-            } else {
-                0.0
-            };
-            (
-                d,
-                units.clone(),
-                LutType::Linear {
-                    scale: *scale,
-                    offset: *offset,
-                },
-            )
-        }
-        ResolvedGauge::Piecewise { points, units } => {
-            let d = if normalized.is_finite() {
-                interpolate_piecewise(points, normalized)
-            } else {
-                0.0
-            };
-            (
-                d,
-                units.clone(),
-                LutType::Piecewise {
-                    point_count: points.len(),
-                },
-            )
-        }
-    };
-
-    Some(GaugeReading {
-        control_id: control_id.to_string(),
-        raw,
-        normalized,
-        denormalized,
-        units,
-        lut_type,
-    })
+    store()
+        .load()
+        .denormalize_with_details(control_id, raw, max_value)
 }
 
 fn interpolate_piecewise(points: &[[f32; 2]], x: f32) -> f32 {
