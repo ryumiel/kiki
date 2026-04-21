@@ -5,7 +5,7 @@
  * across all categories (COMMS, CHK, SYS, JESTER).
  *
  * Tests protocol correctness, NOT DCS execution success.
- * Both executed: true AND executed: false (with valid blockedReason) pass.
+ * Both executed: true AND executed: false (with valid blocked_reason) pass.
  */
 import { afterAll, beforeAll, expect, test } from "vitest";
 import {
@@ -55,22 +55,22 @@ skipIfCoreUnavailable()("Mode 1: IPC Chain Verification", () => {
     const latencyMs = (performance.now() - start).toFixed(1);
 
     const logParts = [`[ipc-chain] ${intent}`, `executed=${response.executed}`];
-    if (!response.executed && response.blockedReason) {
-      logParts.push(`blockedReason=${response.blockedReason}`);
+    if (!response.executed && response.blocked_reason) {
+      logParts.push(`blocked_reason=${response.blocked_reason}`);
     }
     logParts.push(`latency=${latencyMs}ms`);
     console.log(logParts.join(" | "));
 
-    expect(response.traceId).toBeDefined();
-    expect(typeof response.traceId).toBe("string");
+    expect(response.trace_id).toBeDefined();
+    expect(typeof response.trace_id).toBe("string");
 
     expect(response.version).toBe(CONTRACT_VERSION);
 
     expect(typeof response.executed).toBe("boolean");
 
     if (response.executed === false) {
-      expect(response.blockedReason).toBeDefined();
-      expect(BLOCKED_REASONS).toContain(response.blockedReason);
+      expect(response.blocked_reason).toBeDefined();
+      expect(BLOCKED_REASONS).toContain(response.blocked_reason);
     }
 
     // Schema validation performed automatically by WsTestClient.handleToolResponse()
