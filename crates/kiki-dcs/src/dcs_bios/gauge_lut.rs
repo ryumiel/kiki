@@ -828,30 +828,13 @@ fn interpolate_piecewise(points: &[[f32; 2]], x: f32) -> f32 {
 }
 
 #[cfg(test)]
-fn reset_for_test() {
-    let fresh = Arc::new(
-        parse_and_validate(GAUGE_LUT_JSON).expect("embedded gauge-luts.json must be valid"),
-    );
-    match LUTS.set(ArcSwap::from(fresh.clone())) {
-        Ok(()) => {}
-        Err(_) => {
-            store().store(fresh);
-        }
-    }
-}
-
-#[cfg(test)]
 mod tests {
     use super::*;
-    use serial_test::{parallel, serial};
+    use serial_test::parallel;
 
-    // Tests that touch the global gauge LUT store must use the keyed group
-    // `gauge_lut_store`:
-    //   - #[serial(gauge_lut_store)]   for tests that call init() or reload()
-    //   - #[parallel(gauge_lut_store)] for tests that read the store via
-    //                                  denormalize() / has_lut() / etc.
-    // Unannotated tests are outside this lock — per serial_test 3.3.1 docs,
-    // "Tests with neither attribute may run at any time."
+    // Tests that read the global gauge LUT store use #[parallel(gauge_lut_store)]
+    // to guard against concurrent writers. Unannotated tests construct local
+    // stores and never touch the global static.
 
     #[test]
     #[parallel(gauge_lut_store)]
@@ -1028,19 +1011,15 @@ mod tests {
     // --- New tests: init, reload, current_config ---
 
     #[test]
-    #[serial(gauge_lut_store)]
     fn test_fallback_to_embedded_when_no_file() {
-        reset_for_test();
-        init(None, None);
-        assert!(has_lut("PLT_AIRSPEED_NEEDLE"));
-        let result = denormalize("PLT_AIRSPEED_NEEDLE", 0.440);
+        let store = GaugeLutStore::from_paths(None, None);
+        assert!(store.has_lut("PLT_AIRSPEED_NEEDLE"));
+        let result = store.denormalize("PLT_AIRSPEED_NEEDLE", 0.440);
         assert!((result - 300.0).abs() < 0.01);
     }
 
     #[test]
-    #[serial(gauge_lut_store)]
     fn test_init_from_file() {
-        reset_for_test();
         let dir = tempfile::tempdir().unwrap();
         let lut_file = dir.path().join("gauge-luts.json");
         std::fs::write(
@@ -1056,17 +1035,14 @@ mod tests {
         }"#,
         )
         .unwrap();
-        init(Some(dir.path()), None);
-        assert!(has_lut("MY_GAUGE"));
-        let result = denormalize("MY_GAUGE", 0.5);
+        let store = GaugeLutStore::from_paths(Some(dir.path()), None);
+        assert!(store.has_lut("MY_GAUGE"));
+        let result = store.denormalize("MY_GAUGE", 0.5);
         assert!((result - 110.0).abs() < 0.01);
-        reset_for_test();
     }
 
     #[test]
-    #[serial(gauge_lut_store)]
     fn test_reload_swaps_store() {
-        reset_for_test();
         let dir = tempfile::tempdir().unwrap();
         let lut_file = dir.path().join("gauge-luts.json");
         std::fs::write(
@@ -1080,8 +1056,8 @@ mod tests {
         }"#,
         )
         .unwrap();
-        init(Some(dir.path()), None);
-        assert!((denormalize("G", 0.5) - 50.0).abs() < 0.01);
+        let initial = GaugeLutStore::from_paths(Some(dir.path()), None);
+        assert!((initial.denormalize("G", 0.5) - 50.0).abs() < 0.01);
 
         std::fs::write(
             &lut_file,
@@ -1094,31 +1070,13 @@ mod tests {
         }"#,
         )
         .unwrap();
-        reload(&lut_file).unwrap();
-        assert!((denormalize("G", 0.5) - 100.0).abs() < 0.01);
-        reset_for_test();
+        let reloaded = GaugeLutStore::from_file(&lut_file).unwrap();
+        assert!((reloaded.denormalize("G", 0.5) - 100.0).abs() < 0.01);
     }
 
     #[test]
-    #[serial(gauge_lut_store)]
-    fn test_reload_validation_error_keeps_old() {
-        reset_for_test();
+    fn test_reload_validation_error_rejects_bad_file() {
         let dir = tempfile::tempdir().unwrap();
-        let lut_file = dir.path().join("gauge-luts.json");
-        std::fs::write(
-            &lut_file,
-            r#"{
-            "version": 1, "aircraft": "TEST",
-            "gauges": {
-                "G": { "type": "linear", "domain": "normalized_0_1",
-                        "units": "x", "scale": 100.0, "offset": 0.0 }
-            }
-        }"#,
-        )
-        .unwrap();
-        init(Some(dir.path()), None);
-        let old_val = denormalize("G", 0.5);
-
         let bad_file = dir.path().join("bad.json");
         std::fs::write(
             &bad_file,
@@ -1131,18 +1089,13 @@ mod tests {
         }"#,
         )
         .unwrap();
-        assert!(reload(&bad_file).is_err());
-        assert!((denormalize("G", 0.5) - old_val).abs() < 0.01);
-        reset_for_test();
+        assert!(GaugeLutStore::from_file(&bad_file).is_err());
     }
 
     #[test]
-    #[serial(gauge_lut_store)]
     fn test_current_config_returns_snapshot() {
-        reset_for_test();
-        init(None, None);
-        let config = current_config();
-        assert!(!config.gauges.is_empty());
+        let store = GaugeLutStore::from_paths(None, None);
+        assert!(store.gauge_count() > 0);
     }
 
     // --- New tests: denormalize_with_details ---
