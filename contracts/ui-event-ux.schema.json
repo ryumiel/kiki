@@ -93,7 +93,13 @@
         "intent_id": { "type": "string" },
         "blocked_reason": { "type": "string" }
       },
-      "required": ["kind", "observed_at", "trace_id", "intent_id", "blocked_reason"]
+      "required": [
+        "kind",
+        "observed_at",
+        "trace_id",
+        "intent_id",
+        "blocked_reason"
+      ]
     },
     "toolCompleted": {
       "type": "object",

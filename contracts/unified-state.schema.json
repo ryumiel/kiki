@@ -17,7 +17,13 @@
         "dcs_lua": { "$ref": "#/$defs/sourceStatus" },
         "rio": { "$ref": "#/$defs/sourceStatus" }
       },
-      "required": ["dcs_bios", "vaicom_state", "vaicom_events", "dcs_lua", "rio"]
+      "required": [
+        "dcs_bios",
+        "vaicom_state",
+        "vaicom_events",
+        "dcs_lua",
+        "rio"
+      ]
     },
     "snapshot": { "$ref": "#/$defs/snapshotState" },
     "comms": {

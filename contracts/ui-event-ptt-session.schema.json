@@ -17,7 +17,13 @@
         "channel": { "type": "string" },
         "ptt_start_ms": { "type": "integer", "minimum": 0 }
       },
-      "required": ["kind", "observed_at", "session_id", "channel", "ptt_start_ms"]
+      "required": [
+        "kind",
+        "observed_at",
+        "session_id",
+        "channel",
+        "ptt_start_ms"
+      ]
     },
     "pttSessionEnd": {
       "type": "object",
