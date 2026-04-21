@@ -333,6 +333,45 @@ Keep `include_str!()` as the primary LUT source but allow a runtime overlay file
   will require a future extension (e.g., gauge data forwarding through the relay
   transport or a polling endpoint).
 
+## Test Isolation (amended 2026-04-21)
+
+### Problem
+
+The `OnceLock<ArcSwap<GaugeLutStore>>` singleton is process-global. Tests that call
+`init()` or `reload()` mutate this global, racing with reader tests that call
+`denormalize()` or `has_lut()`. PR #190 serialized these with `serial_test` keyed
+groups, but the race was serialized-around rather than eliminated.
+
+### Solution: Seam Methods (ADR-016 Pattern)
+
+Following the closure-seam precedent established in
+[ADR-016](adr-016-network-config-single-resolve.md), the pure computation logic was
+extracted from the free functions into `GaugeLutStore` methods:
+
+```rust
+impl GaugeLutStore {
+    pub(crate) fn from_paths(gauge_lut_dir: Option<&Path>, ...) -> Arc<Self>
+    pub(crate) fn from_file(path: &Path) -> Result<Arc<Self>, GaugeLutError>
+    pub(crate) fn has_lut(&self, control_id: &str) -> bool
+    pub(crate) fn denormalize(&self, control_id: &str, normalized: f32) -> f32
+    pub(crate) fn denormalize_with_details(&self, ...) -> Option<GaugeReading>
+}
+```
+
+The public free functions (`gauge_lut::has_lut()`, `gauge_lut::denormalize()`, etc.)
+remain unchanged as thin wrappers that read from the global store. Production callers
+are unaffected.
+
+Tests construct local `GaugeLutStore` instances via `from_paths()` / `from_file()` and
+call methods directly, bypassing the global singleton entirely. This makes the race
+**unrepresentable**: no test modifies the global `LUTS` static.
+
+### Architectural Invariant
+
+The singleton remains the production API. The seam methods are `pub(crate)`, available
+only within `kiki-dcs` for testing and internal use. External crates continue to call
+the free function wrappers.
+
 ## Related Docs
 
 - Gauge LUT implementation: `crates/kiki-dcs/src/dcs_bios/gauge_lut.rs`
