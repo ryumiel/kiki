@@ -55,7 +55,7 @@ Freshness is explicit. Each source tracks whether it is connected, when it was l
 
 The stream registration path and the explicit update path are both implemented.
 
-- `GET /v1/stream` accepts optional `clientId` and `subscribe` query parameters during first registration
+- `GET /v1/stream` accepts optional `client_id` and `subscribe` query parameters during first registration
 - `POST /v1/subscriptions` applies incremental subscribe or unsubscribe updates for a connected SSE client without reconnecting
 
 ### Command Surface Relationship
@@ -70,7 +70,7 @@ State publication is separate from command execution.
 
 The state stream is reconnect-safe and bounded.
 
-- Frames carry a monotonic `seq`, a `snapshotSeq` baseline, and per-source epoch information
+- Frames carry a monotonic `seq`, a `snapshot_seq` baseline, and per-source epoch information
 - Clients may resume with `Last-Event-ID` when the bounded replay window still covers the requested sequence
 - If replay is no longer possible, Core emits `resync_required` and the client must reload `GET /v1/state`
 - Lagging consumers resync instead of forcing the runtime to hold unbounded buffers

@@ -187,9 +187,9 @@ The stream is organized into **lanes** (SSE `event` types). Each event contains 
 
 `GET /v1/stream` also accepts optional query parameters:
 - `subscribe`: comma-separated initial DCS-BIOS control IDs for per-client delta delivery.
-- `clientId`: caller-supplied SSE client identifier. If omitted, the Core generates one.
+- `client_id`: caller-supplied SSE client identifier. If omitted, the Core generates one.
 
-Use the same `clientId` when calling `POST /v1/subscriptions` for incremental updates.
+Use the same `client_id` when calling `POST /v1/subscriptions` for incremental updates.
 
 #### Lanes
 - **telemetry**: High-frequency (4Hz) kinematic and flight phase updates. Payload is a flat `ContextSnapshotV2` serialization with an injected `phase` object; constrained by `urn:kiki:telemetry-payload`.
@@ -203,7 +203,7 @@ Use the same `clientId` when calling `POST /v1/subscriptions` for incremental up
 
 Clients can update their subscribed DCS-BIOS control IDs without reconnecting the SSE stream.
 `GET /v1/stream` handles initial registration, while
-`POST /v1/subscriptions?clientId=<id>` applies incremental `subscribe` /
+`POST /v1/subscriptions?client_id=<id>` applies incremental `subscribe` /
 `unsubscribe` changes for that same connected SSE client.
 
 ## Capability Stream
