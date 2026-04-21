@@ -1109,6 +1109,13 @@ mod tests {
         .unwrap();
 
         let swap = ArcSwap::from(GaugeLutStore::from_paths(Some(dir.path()), None));
+        // Guard against silent fallback to the embedded LUT — if from_paths
+        // ever stopped probing `gauge-luts.json`, the denormalize check below
+        // would compare the embedded store to itself and pass trivially.
+        assert!(
+            matches!(swap.load().source, LutSource::File(_)),
+            "test fixture failed to load; from_paths did not pick up the good file"
+        );
         let before = swap.load().denormalize("G", 0.5);
 
         assert!(GaugeLutStore::reload_into(&swap, &bad_file).is_err());
