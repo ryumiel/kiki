@@ -63,7 +63,7 @@ If a client exceeds limits, server responds with `status` events and may drop th
 
 `contracts/dcs-bios-delta.schema.json` defines patch operations:
 
-- `{ op: "upsert", id, value, observed_at }`
+- `{ op: "upsert", id, value }`
 - `{ op: "remove", id }`
 
 ### Ordering and resync
@@ -73,6 +73,7 @@ Each delta frame includes:
 - `seq` (monotonic)
 - `snapshot_seq` (baseline)
 - `epoch` (source reset counter)
+- `observed_at` (ISO-8601 timestamp for the whole batch; top-level frame field, not per-op)
 
 Reconnect:
 
