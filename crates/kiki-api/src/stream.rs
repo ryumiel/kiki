@@ -400,8 +400,8 @@ impl StreamBroadcaster {
     pub fn emit_event(&self, kind: &str, event_data: Value, world_model: &WorldModel) {
         let mut payload = event_data;
         payload["kind"] = Value::String(kind.to_string());
-        if payload.get("observedAt").is_none() {
-            payload["observedAt"] = Value::String(utc_now_iso8601());
+        if payload.get("observed_at").is_none() {
+            payload["observed_at"] = Value::String(utc_now_iso8601());
         }
 
         let source_epoch = source_epoch_from_sources(&world_model.sources);
@@ -746,7 +746,7 @@ fn delta_payload_to_frame(
                 snapshot_seq,
                 observed_at,
                 source_epoch,
-                json!({ "kind": STATE_KIND_DCS_BIOS_DELTA, "version": "1.0.0", "aircraft": "", "seq": 0, "snapshotSeq": null, "epoch": 0, "observedAt": null, "ops": [], "checksum": null }),
+                json!({ "kind": STATE_KIND_DCS_BIOS_DELTA, "version": "1.0.0", "aircraft": "", "seq": 0, "snapshot_seq": null, "epoch": 0, "observed_at": null, "ops": [], "checksum": null }),
             );
         }
     };
@@ -1207,7 +1207,7 @@ mod tests {
             "source_stale",
             "source_epoch_changed",
         ] {
-            let payload = status_payload(kind, "dcsBios", Some("test".to_string()));
+            let payload = status_payload(kind, "dcs_bios", Some("test".to_string()));
             let frame = make_envelope("status", payload);
             assert_schema_valid(&compiled, &frame);
         }
@@ -1218,7 +1218,7 @@ mod tests {
         let compiled = compile_stream_frame_schema();
         let payload = json!({
             "kind": "radio_message",
-            "observedAt": "2026-02-15T00:00:00Z",
+            "observed_at": "2026-02-15T00:00:00Z",
             "text": "Sniper 1-1, roger"
         });
         let frame = make_envelope("event", payload);
@@ -1253,9 +1253,9 @@ mod tests {
             "version": "1.0.0",
             "aircraft": "F-14B",
             "seq": 0,
-            "snapshotSeq": 1,
+            "snapshot_seq": 1,
             "epoch": 1,
-            "observedAt": "2026-02-15T00:00:00Z",
+            "observed_at": "2026-02-15T00:00:00Z",
             "ops": [{ "op": "upsert", "id": "ALT_FEET", "value": 15000 }],
             "checksum": null
         });
@@ -1268,9 +1268,9 @@ mod tests {
         let compiled = compile_stream_frame_schema();
         let mut frame = make_envelope(
             "status",
-            status_payload("source_connected", "dcsBios", Some("test".to_string())),
+            status_payload("source_connected", "dcs_bios", Some("test".to_string())),
         );
-        frame["observedAt"] = Value::String("not-a-date".to_string());
+        frame["observed_at"] = Value::String("not-a-date".to_string());
         assert_schema_invalid(&compiled, &frame);
     }
 

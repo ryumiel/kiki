@@ -519,10 +519,10 @@ fn apply_defaults(payload: Value) -> Value {
         other => return other,
     };
 
-    ensure_field(&mut payload, "contextId", || {
+    ensure_field(&mut payload, "context_id", || {
         Value::String("http".to_string())
     });
-    ensure_field(&mut payload, "traceId", || {
+    ensure_field(&mut payload, "trace_id", || {
         Value::String(uuid::Uuid::new_v4().to_string())
     });
     ensure_field(&mut payload, "timestamp", default_timestamp_value);

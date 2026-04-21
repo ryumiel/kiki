@@ -312,9 +312,9 @@ mod tests {
             .filter(|(ch, v)| ch == "ux-event" && v["kind"] == "audio_backpressure")
             .collect();
         assert!(!bp_events.is_empty());
-        assert_eq!(bp_events[0].1["sessionId"], "bp-test-session");
-        assert_eq!(bp_events[0].1["deltaDropped16kChunks"], 8);
-        assert_eq!(bp_events[0].1["deltaDroppedMs"], 160);
+        assert_eq!(bp_events[0].1["session_id"], "bp-test-session");
+        assert_eq!(bp_events[0].1["delta_dropped_16k_chunks"], 8);
+        assert_eq!(bp_events[0].1["delta_dropped_ms"], 160);
     }
 
     #[tokio::test(flavor = "current_thread")]

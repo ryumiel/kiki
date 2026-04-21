@@ -564,8 +564,8 @@ pub fn run_send(
     let request = json!({
         "version": "0.1.0",
         "intent": intent_id,
-        "contextId": "cli",
-        "traceId": null,
+        "context_id": "cli",
+        "trace_id": null,
         "timestamp": null,
         "payload": payload,
     });
@@ -575,14 +575,14 @@ pub fn run_send(
         .map_err(|err| connection_error(client, err))?;
 
     let executed = response["executed"].as_bool().unwrap_or(false);
-    let blocked = response["blockedReason"].as_str();
+    let blocked = response["blocked_reason"].as_str();
 
     if executed {
         println!("Sent: {}", intent_id);
         if let Some(r) = recipient {
             println!("  Recipient: {}", r);
         }
-        if let Some(trace) = response["traceId"].as_str() {
+        if let Some(trace) = response["trace_id"].as_str() {
             println!("  Trace: {}", trace);
         }
     } else {
