@@ -301,8 +301,7 @@ impl GaugeLutStore {
         store_result.unwrap_or_else(|| {
             info!("Using embedded gauge LUTs (no runtime file found)");
             Arc::new(
-                parse_and_validate(GAUGE_LUT_JSON)
-                    .expect("embedded gauge-luts.json must be valid"),
+                parse_and_validate(GAUGE_LUT_JSON).expect("embedded gauge-luts.json must be valid"),
             )
         })
     }
