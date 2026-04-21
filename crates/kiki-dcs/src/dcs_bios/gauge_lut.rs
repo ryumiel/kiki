@@ -830,97 +830,78 @@ fn interpolate_piecewise(points: &[[f32; 2]], x: f32) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use serial_test::parallel;
-
-    // Tests that read the global gauge LUT store use #[parallel(gauge_lut_store)]
-    // to guard against concurrent writers. Unannotated tests construct local
-    // stores and never touch the global static.
-
     #[test]
-    #[parallel(gauge_lut_store)]
     fn test_lut_loads_successfully() {
         assert!(!store().load().gauges.is_empty());
     }
 
     #[test]
-    #[parallel(gauge_lut_store)]
     fn test_linear_denormalize() {
         let result = denormalize("PLT_ENGINE_RPM_L", 0.5);
         assert!((result - 55.0).abs() < 0.01, "got {result}");
     }
 
     #[test]
-    #[parallel(gauge_lut_store)]
     fn test_linear_with_offset() {
         let result = denormalize("PLT_HYD_PRESS_COMB", 0.75);
         assert!((result - 3000.0).abs() < 0.01, "got {result}");
     }
 
     #[test]
-    #[parallel(gauge_lut_store)]
     fn test_piecewise_endpoint_clamp_low() {
         let result = denormalize("PLT_AIRSPEED_NEEDLE", 0.0);
         assert!((result - 0.0).abs() < 0.01, "got {result}");
     }
 
     #[test]
-    #[parallel(gauge_lut_store)]
     fn test_piecewise_endpoint_clamp_high() {
         let result = denormalize("PLT_AIRSPEED_NEEDLE", 1.0);
         assert!((result - 850.0).abs() < 0.01, "got {result}");
     }
 
     #[test]
-    #[parallel(gauge_lut_store)]
     fn test_piecewise_interpolation_midpoint() {
         let result = denormalize("PLT_AIRSPEED_NEEDLE", 0.0825);
         assert!((result - 80.0).abs() < 1.0, "got {result}");
     }
 
     #[test]
-    #[parallel(gauge_lut_store)]
     fn test_piecewise_exact_point() {
         let result = denormalize("PLT_AIRSPEED_NEEDLE", 0.440);
         assert!((result - 300.0).abs() < 0.01, "got {result}");
     }
 
     #[test]
-    #[parallel(gauge_lut_store)]
     fn test_radar_alt_nonlinear() {
         let result = denormalize("PLT_RADARALTI_NEEDLE", 0.50);
         assert!((result - 500.0).abs() < 0.01, "got {result}");
     }
 
     #[test]
-    #[parallel(gauge_lut_store)]
     fn test_tit_nonlinear() {
         let result = denormalize("PLT_ENGINE_TIT_L", 0.50);
         assert!((result - 650.0).abs() < 0.01, "got {result}");
     }
 
     #[test]
-    #[parallel(gauge_lut_store)]
     fn test_aoa_linear() {
         let result = denormalize("PLT_AOA_UNITS", 0.5);
         assert!((result - 15.0).abs() < 0.01, "got {result}");
     }
 
     #[test]
-    #[parallel(gauge_lut_store)]
     fn test_nozzle_linear() {
         let result = denormalize("PLT_ENGINE_NOZZLE_L", 0.6);
         assert!((result - 60.0).abs() < 0.01, "got {result}");
     }
 
     #[test]
-    #[parallel(gauge_lut_store)]
     fn test_nan_returns_zero() {
         assert_eq!(denormalize("PLT_ENGINE_RPM_L", f32::NAN), 0.0);
         assert_eq!(denormalize("PLT_AIRSPEED_NEEDLE", f32::NAN), 0.0);
     }
 
     #[test]
-    #[parallel(gauge_lut_store)]
     fn test_infinity_returns_zero() {
         assert_eq!(denormalize("PLT_ENGINE_RPM_L", f32::INFINITY), 0.0);
         assert_eq!(denormalize("PLT_ENGINE_RPM_L", f32::NEG_INFINITY), 0.0);
@@ -1101,7 +1082,6 @@ mod tests {
     // --- New tests: denormalize_with_details ---
 
     #[test]
-    #[parallel(gauge_lut_store)]
     fn test_denormalize_with_details_linear() {
         let reading =
             denormalize_with_details("PLT_ENGINE_RPM_L", 32768, 65535).expect("should find LUT");
@@ -1113,7 +1093,6 @@ mod tests {
     }
 
     #[test]
-    #[parallel(gauge_lut_store)]
     fn test_denormalize_with_details_piecewise() {
         let reading =
             denormalize_with_details("PLT_AIRSPEED_NEEDLE", 28836, 65535).expect("should find LUT");
@@ -1125,14 +1104,12 @@ mod tests {
     }
 
     #[test]
-    #[parallel(gauge_lut_store)]
     fn test_denormalize_with_details_unknown_control() {
         let reading = denormalize_with_details("DOES_NOT_EXIST", 100, 65535);
         assert!(reading.is_none());
     }
 
     #[test]
-    #[parallel(gauge_lut_store)]
     fn test_denormalize_with_details_zero_max_value() {
         let reading = denormalize_with_details("PLT_ENGINE_RPM_L", 100, 0);
         assert!(reading.is_none());
