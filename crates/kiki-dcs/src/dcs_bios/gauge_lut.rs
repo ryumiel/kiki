@@ -311,6 +311,15 @@ impl GaugeLutStore {
         s.source = LutSource::File(path.to_path_buf());
         Ok(Arc::new(s))
     }
+
+    pub(crate) fn reload_into(
+        target: &ArcSwap<GaugeLutStore>,
+        path: &Path,
+    ) -> Result<(), GaugeLutError> {
+        let new = Self::from_file(path)?;
+        target.store(new);
+        Ok(())
+    }
 }
 
 // --- Static store ---
@@ -349,8 +358,7 @@ pub(crate) fn init(gauge_lut_dir: Option<&Path>, repo_contracts_dir: Option<&Pat
 ///
 /// On validation failure, the previous good store remains active.
 pub fn reload(path: &Path) -> Result<(), GaugeLutError> {
-    let s = GaugeLutStore::from_file(path)?;
-    store().store(s);
+    GaugeLutStore::reload_into(store(), path)?;
     info!("Reloaded gauge LUTs from: {}", path.display());
     Ok(())
 }
@@ -1069,6 +1077,42 @@ mod tests {
         )
         .unwrap();
         assert!(GaugeLutStore::from_file(&bad_file).is_err());
+    }
+
+    #[test]
+    fn test_reload_into_validation_error_preserves_previous_store() {
+        let dir = tempfile::tempdir().unwrap();
+        let good_file = dir.path().join("gauge-luts.json");
+        std::fs::write(
+            &good_file,
+            r#"{
+            "version": 1, "aircraft": "TEST",
+            "gauges": {
+                "G": { "type": "linear", "domain": "normalized_0_1",
+                        "units": "x", "scale": 100.0, "offset": 0.0 }
+            }
+        }"#,
+        )
+        .unwrap();
+
+        let bad_file = dir.path().join("bad.json");
+        std::fs::write(
+            &bad_file,
+            r#"{
+            "version": 1, "aircraft": "TEST",
+            "gauges": {
+                "G": { "type": "piecewise", "domain": "normalized_0_1",
+                        "units": "x", "points": [[0.0, 0.0]] }
+            }
+        }"#,
+        )
+        .unwrap();
+
+        let swap = ArcSwap::from(GaugeLutStore::from_paths(Some(dir.path()), None));
+        let before = swap.load().denormalize("G", 0.5);
+
+        assert!(GaugeLutStore::reload_into(&swap, &bad_file).is_err());
+        assert_eq!(swap.load().denormalize("G", 0.5), before);
     }
 
     #[test]
