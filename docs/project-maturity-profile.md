@@ -218,16 +218,16 @@
   "uptime_seconds": 3600,
   "ready": true,
   "subsystems": {
-    "dcsBios":      { "connected": true,  "stale": false, "epoch": 42 },
-    "dcsLua":       { "connected": false, "stale": true,  "epoch": 0 },
-    "vaicomState":  { "connected": true,  "stale": false, "epoch": 15 },
-    "vaicomEvents": { "connected": true,  "stale": false, "epoch": 8 },
+    "dcs_bios":      { "connected": true,  "stale": false, "epoch": 42 },
+    "dcs_lua":       { "connected": false, "stale": true,  "epoch": 0 },
+    "vaicom_state":  { "connected": true,  "stale": false, "epoch": 15 },
+    "vaicom_events": { "connected": true,  "stale": false, "epoch": 8 },
     "rio":          { "connected": true,  "stale": false, "epoch": 0 }
   }
 }
 ```
 
-- **Readiness:** `ready = rio_connected && (dcsBios || dcsLua || vaicomState || vaicomEvents)`
+- **Readiness:** `ready = rio_connected && (dcs_bios || dcs_lua || vaicom_state || vaicom_events)`
 - **Staleness:** Computed per-request; now uses per-source thresholds (5s for VAICOM, 2s default)
 - **HTTP status:** Always 200, even when `ready: false` — cannot drive status-code-based health probes
 - **Auth:** `/health` is exempt from Bearer auth (public route)
@@ -281,7 +281,7 @@
 | Speech finalization pipeline | 200ms / 500ms | Yes | **Yes — active log::warn/error** | MEDIUM |
 | UDP DCS-BIOS processing | <2ms per packet | No | No | LOW |
 
-Speech finalization remains the only path with active timing and budget enforcement: `release.rs` compares measured `total_ms` against both `LATENCY_BUDGET_MS` (triggers `log::warn!`) and `LATENCY_CRITICAL_MS` (triggers `log::error!`), and `ux_events.rs` computes `latencyBudgetExceeded` from the same constant.
+Speech finalization remains the only path with active timing and budget enforcement: `release.rs` compares measured `total_ms` against both `LATENCY_BUDGET_MS` (triggers `log::warn!`) and `LATENCY_CRITICAL_MS` (triggers `log::error!`), and `ux_events.rs` computes `latency_budget_exceeded` from the same constant.
 
 **Measurement Coverage:**
 - 1/5 paths timed and budget-enforced (speech finalization)

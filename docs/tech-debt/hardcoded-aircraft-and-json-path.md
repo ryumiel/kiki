@@ -28,7 +28,7 @@ be detected at runtime.
 
 In April 2026 the now-fixed JSON path issue showed up in Kiki Desktop as:
 
-- `dcsBios` transport reported as connected and its epoch advanced.
+- `dcs_bios` transport reported as connected and its epoch advanced.
 - The Core State Inspector still showed an empty `bios` object.
 - Desktop therefore rendered no BIOS data even though DCS and the F-14B
    mission were running.

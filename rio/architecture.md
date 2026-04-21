@@ -18,7 +18,7 @@
 
 ## Non-obvious Constraints
 - **Canonical Port**: Always connects to the Core on port `7200`.
-- **Trace correlation**: All request-response pairs MUST share a `traceId` for correlation.
+- **Trace correlation**: All request-response pairs MUST share a `trace_id` for correlation.
 - **Envelope Pattern**: All IPC messages must follow the `{ type, payload }` structure.
 
 ## Failure Modes & Observability

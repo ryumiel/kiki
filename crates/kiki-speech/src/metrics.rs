@@ -91,7 +91,7 @@ mod tests {
 }
 
 /// Latency budget — `release_to_completion_ms` at or below this is normal.
-/// The `latencyBudgetExceeded` payload field fires at > this value.
+/// The `latency_budget_exceeded` payload field fires at > this value.
 pub const LATENCY_BUDGET_MS: u64 = 200;
 /// Critical threshold — exceeding this triggers an error-level log.
 pub const LATENCY_CRITICAL_MS: u64 = 500;
