@@ -1203,7 +1203,13 @@ mod tests {
         assert!(json["ready"].is_boolean());
 
         let subs = &json["subsystems"];
-        for key in &["dcs_bios", "dcs_lua", "vaicom_state", "vaicom_events", "rio"] {
+        for key in &[
+            "dcs_bios",
+            "dcs_lua",
+            "vaicom_state",
+            "vaicom_events",
+            "rio",
+        ] {
             assert!(subs[key].is_object(), "missing subsystem key: {}", key);
             assert!(
                 subs[key]["connected"].is_boolean(),
