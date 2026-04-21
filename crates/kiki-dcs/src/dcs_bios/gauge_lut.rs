@@ -265,38 +265,34 @@ impl GaugeLutStore {
         gauge_lut_dir: Option<&Path>,
         repo_contracts_dir: Option<&Path>,
     ) -> Arc<Self> {
-        let candidates = [gauge_lut_dir, repo_contracts_dir]
+        let store_result = [gauge_lut_dir, repo_contracts_dir]
             .into_iter()
             .flatten()
             .map(|dir| dir.join("gauge-luts.json"))
-            .filter(|p| p.is_file());
-
-        let store_result =
-            candidates
-                .into_iter()
-                .find_map(|path| match std::fs::read_to_string(&path) {
-                    Ok(json) => match parse_and_validate_file(&json, &path) {
-                        Ok(mut s) => {
-                            s.source = LutSource::File(path.clone());
-                            info!("Loaded gauge LUTs from: {}", path.display());
-                            Some(Arc::new(s))
-                        }
-                        Err(e) => {
-                            tracing::warn!(
-                                "gauge LUT file {} failed validation: {e}, trying next",
-                                path.display()
-                            );
-                            None
-                        }
-                    },
+            .filter(|p| p.is_file())
+            .find_map(|path| match std::fs::read_to_string(&path) {
+                Ok(json) => match parse_and_validate_file(&json, &path) {
+                    Ok(mut s) => {
+                        info!("Loaded gauge LUTs from: {}", path.display());
+                        s.source = LutSource::File(path);
+                        Some(Arc::new(s))
+                    }
                     Err(e) => {
                         tracing::warn!(
-                            "failed to read gauge LUT file {}: {e}, trying next",
+                            "gauge LUT file {} failed validation: {e}, trying next",
                             path.display()
                         );
                         None
                     }
-                });
+                },
+                Err(e) => {
+                    tracing::warn!(
+                        "failed to read gauge LUT file {}: {e}, trying next",
+                        path.display()
+                    );
+                    None
+                }
+            });
 
         store_result.unwrap_or_else(|| {
             info!("Using embedded gauge LUTs (no runtime file found)");
@@ -334,6 +330,9 @@ fn store() -> &'static ArcSwap<GaugeLutStore> {
 /// 1. `gauge_lut_dir` / `gauge-luts.json` (user override from AppPaths)
 /// 2. `repo_contracts_dir` / `gauge-luts.json` (repo-relative dev path)
 /// 3. Embedded fallback via `include_str!()`
+///
+/// If called concurrently, the last writer's data wins; readers never see a
+/// torn snapshot — `ArcSwap` guarantees atomic visibility.
 pub(crate) fn init(gauge_lut_dir: Option<&Path>, repo_contracts_dir: Option<&Path>) {
     let new_store = GaugeLutStore::from_paths(gauge_lut_dir, repo_contracts_dir);
 
@@ -1022,7 +1021,7 @@ mod tests {
     }
 
     #[test]
-    fn test_reload_swaps_store() {
+    fn test_from_file_reflects_updated_content() {
         let dir = tempfile::tempdir().unwrap();
         let lut_file = dir.path().join("gauge-luts.json");
         std::fs::write(

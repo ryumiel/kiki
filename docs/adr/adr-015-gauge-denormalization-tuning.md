@@ -342,11 +342,12 @@ The `OnceLock<ArcSwap<GaugeLutStore>>` singleton is process-global. Tests that c
 `denormalize()` or `has_lut()`. PR #190 serialized these with `serial_test` keyed
 groups, but the race was serialized-around rather than eliminated.
 
-### Solution: Seam Methods (ADR-016 Pattern)
+### Solution: Extract-to-Instance Seam
 
-Following the closure-seam precedent established in
-[ADR-016](adr-016-network-config-single-resolve.md), the pure computation logic was
-extracted from the free functions into `GaugeLutStore` methods:
+Applying the same test-isolation philosophy as
+[ADR-016](adr-016-network-config-single-resolve.md) — extract a pure core and keep
+the process-global as a thin wrapper — the pure computation logic was extracted from
+the free functions into `GaugeLutStore` methods:
 
 ```rust
 impl GaugeLutStore {
