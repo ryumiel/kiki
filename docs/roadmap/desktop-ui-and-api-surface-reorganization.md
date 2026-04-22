@@ -219,10 +219,9 @@ IntentTestingTab, DashboardView, and dev PTT controls from TranscriptView.
 - [../../desktop/README.md](../../desktop/README.md) — current desktop frontend docs
 - [../../contracts/unified-state.schema.json](../../contracts/unified-state.schema.json) — world
   model schema
-- [../../contracts/ui-event-ux.schema.json](../../contracts/ui-event-ux.schema.json) — UX event
-  schema
-- [../../contracts/ui-event-ptt-session.schema.json](../../contracts/ui-event-ptt-session.schema.json) — PTT session schema
-- [../../contracts/ui-event-recognition-partial.schema.json](../../contracts/ui-event-recognition-partial.schema.json) — recognition partial schema
+- [../../contracts/ui-event-voice-session.schema.json](../../contracts/ui-event-voice-session.schema.json) — voice session event schema
+- [../../contracts/ui-event-action-outcome.schema.json](../../contracts/ui-event-action-outcome.schema.json) — action outcome event schema
+- [../../contracts/ui-event-ux.schema.json](../../contracts/ui-event-ux.schema.json) — system UX warning schema
 - [../../contracts/stream-frame.schema.json](../../contracts/stream-frame.schema.json) — streaming
   frame schema
 - [../../contracts/overlay-payload.schema.json](../../contracts/overlay-payload.schema.json) —

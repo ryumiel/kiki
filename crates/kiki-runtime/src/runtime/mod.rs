@@ -16,6 +16,7 @@ use tokio::task::JoinHandle;
 
 use log::{debug, info, warn};
 
+use crate::session_events::SessionEventCoordinator;
 use crate::tool_bridge::ToolBridge;
 use kiki_api::world_model::{ToolValidationContext, WorldModel};
 use kiki_api::{run_http_server, ApiRuntime, StreamBroadcaster};
@@ -97,6 +98,7 @@ pub struct CoreRuntime {
     catalog: Arc<IntentCatalog>,
     revision: u64,
     last_telemetry_at: Option<Instant>,
+    session_event_coordinator: Option<Arc<SessionEventCoordinator>>,
 }
 
 pub struct CoreRuntimeConfig {
@@ -185,6 +187,7 @@ impl CoreRuntime {
             vaicom_client: None,
             revision: 0,
             last_telemetry_at: None,
+            session_event_coordinator: None,
         }
     }
 
@@ -194,6 +197,13 @@ impl CoreRuntime {
 
     pub fn set_audio_playback(&mut self, playback: Option<Arc<dyn AudioPlaybackSink>>) {
         self.audio_playback = playback;
+    }
+
+    pub fn set_session_event_coordinator(
+        &mut self,
+        coordinator: Option<Arc<SessionEventCoordinator>>,
+    ) {
+        self.session_event_coordinator = coordinator;
     }
 
     pub fn audio_playback(&self) -> Option<Arc<dyn AudioPlaybackSink>> {
@@ -237,14 +247,17 @@ impl CoreRuntime {
         let intent = request.intent.clone();
         let payload = request.payload.clone();
         let trace_id = request.trace_id.clone();
+        let session_event_coordinator = self.session_event_coordinator.clone();
+
+        if let (Some(coordinator), Some(trace_id)) =
+            (session_event_coordinator.as_ref(), trace_id.as_deref())
+        {
+            coordinator.queue_action_dispatched(trace_id, &intent);
+        }
 
         let mut response = self.tool_bridge.execute(validation_ctx, request);
 
         if response.executed {
-            self.overlay.render_card(
-                OverlayCard::executed("Agent", &intent).with_trace_id(trace_id.as_deref()),
-            );
-
             if intent.starts_with("COMMS.") {
                 let cmd =
                     kiki_dcs::dcs_lua::commands::DcsCommandBuilder::comm_send_intent(&intent, None);
@@ -307,10 +320,36 @@ impl CoreRuntime {
                     );
                 }
             }
+        }
+
+        if response.executed {
+            self.overlay.render_card(
+                OverlayCard::executed("Agent", &intent).with_trace_id(trace_id.as_deref()),
+            );
         } else if let Some(reason) = response.blocked_reason.as_deref() {
             self.overlay.render_card(
                 OverlayCard::blocked("Agent", &intent, reason).with_trace_id(trace_id.as_deref()),
             );
+        }
+
+        if response.executed {
+            if let (Some(coordinator), Some(trace_id)) =
+                (session_event_coordinator.as_ref(), trace_id.as_deref())
+            {
+                coordinator.queue_action_completed(trace_id, &intent);
+                if !coordinator.has_voice_correlation(trace_id) {
+                    coordinator.flush_action_outcomes(trace_id);
+                }
+            }
+        } else if let (Some(reason), Some(coordinator), Some(trace_id)) = (
+            response.blocked_reason.as_deref(),
+            session_event_coordinator.as_ref(),
+            trace_id.as_deref(),
+        ) {
+            coordinator.queue_action_blocked(trace_id, &intent, reason);
+            if !coordinator.has_voice_correlation(trace_id) {
+                coordinator.flush_action_outcomes(trace_id);
+            }
         }
 
         self.logger.record_tool(kiki_core::logging::ToolLog {
@@ -732,6 +771,8 @@ impl kiki_speech::dispatch::IntentExecutor for CoreRuntime {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::ux_events::CollectingEventSink;
+    use kiki_api::world_model::WorldModel;
     use tokio::sync::{broadcast, mpsc};
 
     #[test]
@@ -768,7 +809,6 @@ mod tests {
 
     #[test]
     fn process_tool_request_writes_jsonl_to_session_dir() {
-        use kiki_api::world_model::WorldModel;
         use kiki_core::contracts::ToolRequest;
         use tempfile::TempDir;
 
@@ -815,5 +855,35 @@ mod tests {
         assert_eq!(parsed["kind"], "ToolExecuted");
         // With flatten+tag serde, intent is at the top level
         assert!(parsed.get("intent").is_some());
+    }
+
+    #[test]
+    fn process_tool_request_emits_action_outcome_for_external_trace() {
+        use kiki_core::contracts::ToolRequest;
+
+        let (command_tx, _command_rx) = mpsc::channel(1);
+        let (overlay_tx, _overlay_rx) = broadcast::channel(1);
+        let mut runtime = CoreRuntime::new(command_tx, false, overlay_tx, None, None, None);
+        let world_model = WorldModel::default();
+        let validation_ctx = world_model.validation_context();
+        let sink = Arc::new(CollectingEventSink::new());
+        runtime.set_session_event_coordinator(Some(Arc::new(SessionEventCoordinator::new(
+            sink.clone(),
+        ))));
+
+        let request = ToolRequest {
+            version: "1".to_string(),
+            intent: "TEST.NOOP".to_string(),
+            payload: None,
+            context_id: "ctx-external-1".to_string(),
+            trace_id: Some("trace-external".to_string()),
+            timestamp: None,
+        };
+
+        runtime.process_tool_request(&validation_ctx, request);
+
+        assert!(sink.events().iter().any(|(channel, payload)| {
+            channel == "action-outcome" && payload["trace_id"] == "trace-external"
+        }));
     }
 }

@@ -1,117 +1,12 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "UiEventUx",
-  "description": "UX action events: recognition final, fallback, tool lifecycle",
+  "description": "System and warning UX events that remain on the shared ux-event channel",
   "oneOf": [
-    { "$ref": "#/$defs/recognitionFinal" },
-    { "$ref": "#/$defs/fallbackEngaged" },
-    { "$ref": "#/$defs/ambiguousRecipient" },
-    { "$ref": "#/$defs/toolDispatched" },
-    { "$ref": "#/$defs/toolBlocked" },
-    { "$ref": "#/$defs/toolCompleted" },
-    { "$ref": "#/$defs/audioBackpressure" }
+    { "$ref": "#/$defs/audioBackpressure" },
+    { "$ref": "#/$defs/audioCaptureFailed" }
   ],
   "$defs": {
-    "recognitionFinal": {
-      "type": "object",
-      "additionalProperties": false,
-      "properties": {
-        "kind": { "const": "recognition_final" },
-        "observed_at": { "type": "string", "format": "date-time" },
-        "session_id": { "type": "string" },
-        "raw_transcript": { "type": "string" },
-        "recipient_class": { "type": "string" },
-        "intent_id": { "type": ["string", "null"] }
-      },
-      "required": [
-        "kind",
-        "observed_at",
-        "session_id",
-        "raw_transcript",
-        "recipient_class"
-      ]
-    },
-    "fallbackEngaged": {
-      "type": "object",
-      "additionalProperties": false,
-      "properties": {
-        "kind": { "const": "fallback_engaged" },
-        "observed_at": { "type": "string", "format": "date-time" },
-        "session_id": { "type": "string" },
-        "recipient_class": { "type": "string" },
-        "reason": { "type": "string" }
-      },
-      "required": [
-        "kind",
-        "observed_at",
-        "session_id",
-        "recipient_class",
-        "reason"
-      ]
-    },
-    "ambiguousRecipient": {
-      "type": "object",
-      "additionalProperties": false,
-      "properties": {
-        "kind": { "const": "ambiguous_recipient" },
-        "observed_at": { "type": "string", "format": "date-time" },
-        "session_id": { "type": "string" },
-        "recipient_class": { "type": "string" },
-        "candidates": {
-          "type": "array",
-          "items": { "type": "string" },
-          "minItems": 2,
-          "description": "Callsigns on frequency that match the spoken recipient stem."
-        }
-      },
-      "required": [
-        "kind",
-        "observed_at",
-        "session_id",
-        "recipient_class",
-        "candidates"
-      ]
-    },
-    "toolDispatched": {
-      "type": "object",
-      "additionalProperties": false,
-      "properties": {
-        "kind": { "const": "tool_dispatched" },
-        "observed_at": { "type": "string", "format": "date-time" },
-        "trace_id": { "type": "string" },
-        "intent_id": { "type": "string" }
-      },
-      "required": ["kind", "observed_at", "trace_id", "intent_id"]
-    },
-    "toolBlocked": {
-      "type": "object",
-      "additionalProperties": false,
-      "properties": {
-        "kind": { "const": "tool_blocked" },
-        "observed_at": { "type": "string", "format": "date-time" },
-        "trace_id": { "type": "string" },
-        "intent_id": { "type": "string" },
-        "blocked_reason": { "type": "string" }
-      },
-      "required": [
-        "kind",
-        "observed_at",
-        "trace_id",
-        "intent_id",
-        "blocked_reason"
-      ]
-    },
-    "toolCompleted": {
-      "type": "object",
-      "additionalProperties": false,
-      "properties": {
-        "kind": { "const": "tool_completed" },
-        "observed_at": { "type": "string", "format": "date-time" },
-        "trace_id": { "type": "string" },
-        "intent_id": { "type": "string" }
-      },
-      "required": ["kind", "observed_at", "trace_id", "intent_id"]
-    },
     "audioBackpressure": {
       "type": "object",
       "additionalProperties": false,
@@ -155,6 +50,16 @@
         "cumulative_dropped_chunks",
         "cumulative_dropped_16k_chunks"
       ]
+    },
+    "audioCaptureFailed": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "kind": { "const": "audio_capture_failed" },
+        "observed_at": { "type": "string", "format": "date-time" },
+        "error": { "type": "string" }
+      },
+      "required": ["kind", "observed_at", "error"]
     }
   }
 }

@@ -8,6 +8,7 @@ import type { LogMessage } from "../../lib/transcript-dedup";
 import { useSessionStore } from "../../stores/sessionStore";
 import { useUiStore } from "../../stores/uiStore";
 import type {
+  ActionOutcomeEvent,
   AmbiguousRecipientEvent,
   AudioBackpressureEvent,
   FallbackEngagedEvent,
@@ -16,6 +17,7 @@ import type {
   ToolCompletedEvent,
   ToolDispatchedEvent,
   UxEvent,
+  VoiceSessionEvent,
 } from "../../types/ux-events";
 
 // ── Types ────────────────────────────────────────────────────────────────────
@@ -54,8 +56,12 @@ function formatTime(ts: number): string {
 
 // ── Converters: live events → TimelineEntry ───────────────────────────────
 
-// IDs assume uxEvents is append-only. If store prepends/rotates, idx-based IDs would shift.
-function uxEventToEntry(evt: UxEvent, idx: number): TimelineEntry | null {
+// IDs assume store event arrays are append-only. If store prepends/rotates,
+// idx-based IDs would shift.
+function voiceSessionEventToEntry(
+  evt: VoiceSessionEvent,
+  idx: number,
+): TimelineEntry | null {
   const ts = new Date(evt.observed_at).getTime();
   switch (evt.kind) {
     case "recognition_final": {
@@ -68,6 +74,7 @@ function uxEventToEntry(evt: UxEvent, idx: number): TimelineEntry | null {
         summary: e.intent_id
           ? `Matched: ${e.intent_id} — "${e.raw_transcript}"`
           : `No match — "${e.raw_transcript}"`,
+        traceId: e.trace_id ?? undefined,
         isHistorical: false,
         raw: evt,
       };
@@ -95,10 +102,26 @@ function uxEventToEntry(evt: UxEvent, idx: number): TimelineEntry | null {
         raw: evt,
       };
     }
+    case "recognition_partial":
+      return null;
+    case "ptt_session_begin":
+    case "ptt_session_end":
+      return null;
+    default:
+      return null;
+  }
+}
+
+function actionOutcomeEventToEntry(
+  evt: ActionOutcomeEvent,
+  idx: number,
+): TimelineEntry | null {
+  const ts = new Date(evt.observed_at).getTime();
+  switch (evt.kind) {
     case "tool_dispatched": {
       const e = evt as ToolDispatchedEvent;
       return {
-        id: `ux-${evt.kind}-${ts}-${idx}`,
+        id: `action-${evt.kind}-${ts}-${idx}`,
         timestamp: ts,
         category: "actions",
         kind: "tool_dispatched",
@@ -111,7 +134,7 @@ function uxEventToEntry(evt: UxEvent, idx: number): TimelineEntry | null {
     case "tool_completed": {
       const e = evt as ToolCompletedEvent;
       return {
-        id: `ux-${evt.kind}-${ts}-${idx}`,
+        id: `action-${evt.kind}-${ts}-${idx}`,
         timestamp: ts,
         category: "actions",
         kind: "tool_completed",
@@ -124,7 +147,7 @@ function uxEventToEntry(evt: UxEvent, idx: number): TimelineEntry | null {
     case "tool_blocked": {
       const e = evt as ToolBlockedEvent;
       return {
-        id: `ux-${evt.kind}-${ts}-${idx}`,
+        id: `action-${evt.kind}-${ts}-${idx}`,
         timestamp: ts,
         category: "actions",
         kind: "tool_blocked",
@@ -134,6 +157,14 @@ function uxEventToEntry(evt: UxEvent, idx: number): TimelineEntry | null {
         raw: evt,
       };
     }
+    default:
+      return null;
+  }
+}
+
+function uxEventToEntry(evt: UxEvent, idx: number): TimelineEntry | null {
+  const ts = new Date(evt.observed_at).getTime();
+  switch (evt.kind) {
     case "audio_backpressure": {
       return {
         id: `ux-${evt.kind}-${ts}-${idx}`,
@@ -145,6 +176,16 @@ function uxEventToEntry(evt: UxEvent, idx: number): TimelineEntry | null {
         raw: evt,
       };
     }
+    case "audio_capture_failed":
+      return {
+        id: `ux-${evt.kind}-${ts}-${idx}`,
+        timestamp: ts,
+        category: "system",
+        kind: "audio_capture_failed",
+        summary: `Audio capture failed — ${evt.error}`,
+        isHistorical: false,
+        raw: evt,
+      };
     default:
       return null;
   }
@@ -263,6 +304,8 @@ const DevPttControls: React.FC = () => {
 export const SessionTimelineView: React.FC = () => {
   // Live store subscriptions
   const messages = useSessionStore((s) => s.messages);
+  const voiceSessionEvents = useSessionStore((s) => s.voiceSessionEvents);
+  const actionOutcomeEvents = useSessionStore((s) => s.actionOutcomeEvents);
   const uxEvents = useSessionStore((s) => s.uxEvents);
   const pttSession = useSessionStore((s) => s.pttSession);
   const partialText = useSessionStore((s) => s.partialText);
@@ -343,11 +386,23 @@ export const SessionTimelineView: React.FC = () => {
     loadHistorical(0, true);
   }, [loadHistorical]);
 
-  // Convert live ux events to timeline entries
+  // Convert live session events to timeline entries.
+  const liveVoiceEntries = useMemo<TimelineEntry[]>(() => {
+    return voiceSessionEvents
+      .map((evt, idx) => voiceSessionEventToEntry(evt, idx))
+      .filter((e): e is TimelineEntry => e != null);
+  }, [voiceSessionEvents]);
+
+  const liveActionEntries = useMemo<TimelineEntry[]>(() => {
+    return actionOutcomeEvents
+      .map((evt, idx) => actionOutcomeEventToEntry(evt, idx))
+      .filter((e): e is TimelineEntry => e != null);
+  }, [actionOutcomeEvents]);
+
   const liveUxEntries = useMemo<TimelineEntry[]>(() => {
     return uxEvents
       .map((evt, idx) => uxEventToEntry(evt, idx))
-      .filter((e): e is TimelineEntry => e !== null);
+      .filter((e): e is TimelineEntry => e != null);
   }, [uxEvents]);
 
   // Convert messages to timeline entries
@@ -362,10 +417,22 @@ export const SessionTimelineView: React.FC = () => {
 
   // Merge and sort all entries
   const allEntries = useMemo<TimelineEntry[]>(() => {
-    const merged = [...liveUxEntries, ...messageEntries, ...historicalEntries];
+    const merged = [
+      ...liveVoiceEntries,
+      ...liveActionEntries,
+      ...liveUxEntries,
+      ...messageEntries,
+      ...historicalEntries,
+    ];
     merged.sort((a, b) => a.timestamp - b.timestamp);
     return merged;
-  }, [liveUxEntries, messageEntries, historicalEntries]);
+  }, [
+    liveVoiceEntries,
+    liveActionEntries,
+    liveUxEntries,
+    messageEntries,
+    historicalEntries,
+  ]);
 
   // Apply category filters and text search
   const filteredEntries = useMemo<TimelineEntry[]>(() => {

@@ -1,6 +1,7 @@
 use crate::audio::{AudioLane, SfxId};
 use crate::bridge::stream::BridgeClient;
-use crate::ux_events::{AudioCaptureFailedPayload, PttSessionBeginPayload, PttSessionState};
+use crate::ux_events::AudioCaptureFailedPayload;
+use crate::ux_events::PttSessionState;
 use crate::SessionOwner;
 
 use kiki_api::world_model::ActiveTx;
@@ -163,14 +164,12 @@ pub(crate) async fn handle_pressed(
                     .radio_name
                     .clone()
                     .unwrap_or_else(|| format!("{channel:?}"));
-                ctx.event_sink.emit_ux_event(
-                    "ptt-session",
-                    serde_json::to_value(PttSessionBeginPayload::new(
-                        &session_id,
-                        &channel_name,
-                        ptt_start_ms,
-                    ))
-                    .unwrap(),
+                ctx.session_event_coordinator
+                    .register_voice_trace(session_id.clone(), session_id.clone());
+                ctx.session_event_coordinator.emit_voice_session_begin(
+                    session_id.clone(),
+                    channel_name.clone(),
+                    ptt_start_ms,
                 );
 
                 let session_state = PttSessionState::new(session_id.clone(), channel_name);
@@ -180,6 +179,7 @@ pub(crate) async fn handle_pressed(
                 let partials_task = spawn_partials_task(
                     ctx.speech_handle.clone(),
                     ctx.event_sink.clone(),
+                    ctx.session_event_coordinator.clone(),
                     ctx.overlay_tx.clone(),
                     ctx.feedback_tx.clone(),
                     session_id.clone(),

@@ -10,7 +10,7 @@ import { SessionTimelineView } from "../components/views/SessionTimelineView";
 import type { LogMessage } from "../lib/transcript-dedup";
 import { useSessionStore } from "../stores/sessionStore";
 import { useUiStore } from "../stores/uiStore";
-import type { UxEvent } from "../types/ux-events";
+import type { ActionOutcomeEvent, VoiceSessionEvent } from "../types/ux-events";
 
 // ── Mocks ────────────────────────────────────────────────────────────────────
 
@@ -50,15 +50,26 @@ vi.mock("../core/audioApi", () => ({
 
 // ── Helpers ──────────────────────────────────────────────────────────────────
 
-function makeUxEvent(
+function makeVoiceEvent(
   kind: string,
   overrides: Record<string, unknown> = {},
-): UxEvent {
+): VoiceSessionEvent {
   return {
     kind,
     observed_at: new Date(1000).toISOString(),
     ...overrides,
-  } as unknown as UxEvent;
+  } as unknown as VoiceSessionEvent;
+}
+
+function makeActionEvent(
+  kind: string,
+  overrides: Record<string, unknown> = {},
+): ActionOutcomeEvent {
+  return {
+    kind,
+    observed_at: new Date(1000).toISOString(),
+    ...overrides,
+  } as unknown as ActionOutcomeEvent;
 }
 
 function makeMessage(
@@ -82,6 +93,8 @@ beforeEach(() => {
   cleanup();
   useSessionStore.setState({
     messages: [],
+    voiceSessionEvents: [],
+    actionOutcomeEvents: [],
     uxEvents: [],
     pttSession: {
       active: false,
@@ -129,71 +142,115 @@ describe("SessionTimelineView — rendering", () => {
 });
 
 describe("SessionTimelineView — live events", () => {
-  it("renders tool_dispatched event from uxEvents", async () => {
-    const evt = makeUxEvent("tool_dispatched", {
+  it("renders tool_dispatched event from actionOutcomeEvents", async () => {
+    const evt = makeActionEvent("tool_dispatched", {
       trace_id: "trace-001",
       intent_id: "COMMS.REQUEST_TAKEOFF",
     });
     await act(async () => {
-      useSessionStore.setState({ uxEvents: [evt] });
+      useSessionStore.setState({ actionOutcomeEvents: [evt] });
     });
     render(<SessionTimelineView />);
     expect(screen.getByText(/Dispatched: COMMS.REQUEST_TAKEOFF/)).toBeDefined();
   });
 
   it("renders tool_completed event", async () => {
-    const evt = makeUxEvent("tool_completed", {
+    const evt = makeActionEvent("tool_completed", {
       trace_id: "trace-002",
       intent_id: "COMMS.REQUEST_TAKEOFF",
     });
     await act(async () => {
-      useSessionStore.setState({ uxEvents: [evt] });
+      useSessionStore.setState({ actionOutcomeEvents: [evt] });
     });
     render(<SessionTimelineView />);
     expect(screen.getByText(/Completed: COMMS.REQUEST_TAKEOFF/)).toBeDefined();
   });
 
   it("renders tool_blocked event with reason", async () => {
-    const evt = makeUxEvent("tool_blocked", {
+    const evt = makeActionEvent("tool_blocked", {
       trace_id: "trace-003",
       intent_id: "COMMS.REQUEST_TAKEOFF",
       blocked_reason: "Not on ground",
     });
     await act(async () => {
-      useSessionStore.setState({ uxEvents: [evt] });
+      useSessionStore.setState({ actionOutcomeEvents: [evt] });
     });
     render(<SessionTimelineView />);
     expect(screen.getByText(/Blocked: COMMS.REQUEST_TAKEOFF/)).toBeDefined();
     expect(screen.getByText(/Not on ground/)).toBeDefined();
   });
 
+  it("drops unknown action-outcome kinds instead of crashing", async () => {
+    const evt = makeActionEvent("tool_future", {
+      trace_id: "trace-unknown",
+      intent_id: "COMMS.UNKNOWN",
+    });
+    await act(async () => {
+      useSessionStore.setState({ actionOutcomeEvents: [evt] });
+    });
+    render(<SessionTimelineView />);
+    await act(async () => {});
+    expect(screen.getByText("No session events yet.")).toBeDefined();
+  });
+
   it("renders recognition_final event", async () => {
-    const evt = makeUxEvent("recognition_final", {
+    const evt = makeVoiceEvent("recognition_final", {
       session_id: "sess-1",
       raw_transcript: "request takeoff",
       recipient_class: "ATC",
       intent_id: "COMMS.REQUEST_TAKEOFF",
+      trace_id: "trace-voice-1",
     });
     await act(async () => {
-      useSessionStore.setState({ uxEvents: [evt] });
+      useSessionStore.setState({ voiceSessionEvents: [evt] });
     });
     render(<SessionTimelineView />);
     expect(screen.getByText(/Matched: COMMS.REQUEST_TAKEOFF/)).toBeDefined();
     expect(screen.getByText(/request takeoff/)).toBeDefined();
+    expect(screen.getByTitle("trace: trace-voice-1")).toBeDefined();
   });
 
   it("renders fallback_engaged event", async () => {
-    const evt = makeUxEvent("fallback_engaged", {
+    const evt = makeVoiceEvent("fallback_engaged", {
       session_id: "sess-2",
       recipient_class: "ATC",
       reason: "No intent matched",
     });
     await act(async () => {
-      useSessionStore.setState({ uxEvents: [evt] });
+      useSessionStore.setState({ voiceSessionEvents: [evt] });
     });
     render(<SessionTimelineView />);
     expect(
       screen.getByText(/Fallback \(ATC\): No intent matched/),
+    ).toBeDefined();
+  });
+
+  it("renders warning ux events after the channel split", async () => {
+    await act(async () => {
+      useSessionStore.setState({
+        uxEvents: [
+          {
+            kind: "audio_backpressure",
+            observed_at: new Date(1000).toISOString(),
+            session_id: "sess-warn",
+            delta_dropped_chunks: 2,
+            delta_dropped_16k_chunks: 1,
+            delta_dropped_ms: 80,
+            cumulative_dropped_chunks: 2,
+            cumulative_dropped_16k_chunks: 1,
+          },
+          {
+            kind: "audio_capture_failed",
+            observed_at: new Date(2000).toISOString(),
+            error: "mic unavailable",
+          },
+        ],
+      });
+    });
+    render(<SessionTimelineView />);
+    expect(screen.getByText(/Audio backpressure — 80ms lost/)).toBeDefined();
+    expect(
+      screen.getByText(/Audio capture failed — mic unavailable/),
     ).toBeDefined();
   });
 
@@ -230,14 +287,14 @@ describe("SessionTimelineView — live events", () => {
 
 describe("SessionTimelineView — filter chips", () => {
   it("toggling voice filter hides voice events", async () => {
-    const evt = makeUxEvent("recognition_final", {
+    const evt = makeVoiceEvent("recognition_final", {
       session_id: "sess-3",
       raw_transcript: "request takeoff",
       recipient_class: "ATC",
       intent_id: "COMMS.REQUEST_TAKEOFF",
     });
     await act(async () => {
-      useSessionStore.setState({ uxEvents: [evt] });
+      useSessionStore.setState({ voiceSessionEvents: [evt] });
     });
     render(<SessionTimelineView />);
     expect(screen.getByText(/Matched: COMMS.REQUEST_TAKEOFF/)).toBeDefined();
@@ -247,12 +304,12 @@ describe("SessionTimelineView — filter chips", () => {
   });
 
   it("toggling actions filter hides action events", async () => {
-    const evt = makeUxEvent("tool_dispatched", {
+    const evt = makeActionEvent("tool_dispatched", {
       trace_id: "trace-010",
       intent_id: "COMMS.FOO",
     });
     await act(async () => {
-      useSessionStore.setState({ uxEvents: [evt] });
+      useSessionStore.setState({ actionOutcomeEvents: [evt] });
     });
     render(<SessionTimelineView />);
     expect(screen.getByText(/Dispatched: COMMS.FOO/)).toBeDefined();
@@ -274,12 +331,12 @@ describe("SessionTimelineView — filter chips", () => {
   });
 
   it("re-enabling filter shows events again", async () => {
-    const evt = makeUxEvent("tool_dispatched", {
+    const evt = makeActionEvent("tool_dispatched", {
       trace_id: "trace-011",
       intent_id: "COMMS.BAR",
     });
     await act(async () => {
-      useSessionStore.setState({ uxEvents: [evt] });
+      useSessionStore.setState({ actionOutcomeEvents: [evt] });
     });
     render(<SessionTimelineView />);
 
@@ -293,16 +350,16 @@ describe("SessionTimelineView — filter chips", () => {
 
 describe("SessionTimelineView — search", () => {
   it("filters events by search query", async () => {
-    const evt1 = makeUxEvent("tool_dispatched", {
+    const evt1 = makeActionEvent("tool_dispatched", {
       trace_id: "t1",
       intent_id: "COMMS.REQUEST_TAKEOFF",
     });
-    const evt2 = makeUxEvent("tool_dispatched", {
+    const evt2 = makeActionEvent("tool_dispatched", {
       trace_id: "t2",
       intent_id: "ATC.TAXI_TO_RUNWAY",
     });
     await act(async () => {
-      useSessionStore.setState({ uxEvents: [evt1, evt2] });
+      useSessionStore.setState({ actionOutcomeEvents: [evt1, evt2] });
     });
     render(<SessionTimelineView />);
 
@@ -319,12 +376,12 @@ describe("SessionTimelineView — search", () => {
   });
 
   it("shows no-results message when search matches nothing", async () => {
-    const evt = makeUxEvent("tool_dispatched", {
+    const evt = makeActionEvent("tool_dispatched", {
       trace_id: "t99",
       intent_id: "COMMS.FOO",
     });
     await act(async () => {
-      useSessionStore.setState({ uxEvents: [evt] });
+      useSessionStore.setState({ actionOutcomeEvents: [evt] });
     });
     render(<SessionTimelineView />);
     fireEvent.change(screen.getByPlaceholderText("Search timeline..."), {

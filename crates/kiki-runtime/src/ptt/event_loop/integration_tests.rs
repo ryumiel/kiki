@@ -23,7 +23,7 @@ async fn single_begin_emission_per_press_sequence() {
         .event_sink
         .events()
         .into_iter()
-        .filter(|(ch, _)| ch == "ptt-session")
+        .filter(|(ch, _)| ch == "voice-session")
         .collect();
 
     let begin_count = session_events
@@ -64,7 +64,7 @@ async fn no_duplicate_begin_under_coalesced_events() {
         .events()
         .into_iter()
         .filter(|(ch, payload)| {
-            ch == "ptt-session"
+            ch == "voice-session"
                 && payload.get("kind").and_then(|v| v.as_str()) == Some("ptt_session_begin")
         })
         .count();
@@ -73,7 +73,7 @@ async fn no_duplicate_begin_under_coalesced_events() {
         .events()
         .into_iter()
         .filter(|(ch, payload)| {
-            ch == "ptt-session"
+            ch == "voice-session"
                 && payload.get("kind").and_then(|v| v.as_str()) == Some("ptt_session_end")
         })
         .count();
@@ -114,7 +114,7 @@ async fn timeout_before_release_ordering() {
         .events()
         .into_iter()
         .filter(|(ch, payload)| {
-            ch == "ptt-session"
+            ch == "voice-session"
                 && payload.get("kind").and_then(|v| v.as_str()) == Some("ptt_session_end")
         })
         .collect();
@@ -155,7 +155,7 @@ async fn release_before_timeout_ordering() {
         .events()
         .into_iter()
         .filter(|(ch, payload)| {
-            ch == "ptt-session"
+            ch == "voice-session"
                 && payload.get("kind").and_then(|v| v.as_str()) == Some("ptt_session_end")
         })
         .collect();
@@ -185,7 +185,7 @@ async fn exactly_once_completion_semantics_under_repeated_release() {
         .events()
         .into_iter()
         .filter(|(ch, payload)| {
-            ch == "ptt-session"
+            ch == "voice-session"
                 && payload.get("kind").and_then(|v| v.as_str()) == Some("ptt_session_end")
         })
         .count();
@@ -194,7 +194,7 @@ async fn exactly_once_completion_semantics_under_repeated_release() {
 }
 
 #[tokio::test(flavor = "current_thread")]
-async fn blocked_dispatch_emits_tool_blocked() {
+async fn blocked_dispatch_emits_tool_blocked_on_action_outcome_channel() {
     let config = TestContextConfig {
         backend: Box::new(IntentReturningBackend::new(RecognitionOutcome::Intent {
             id: "JESTER.RADAR_TWS".to_string(),
@@ -215,11 +215,141 @@ async fn blocked_dispatch_emits_tool_blocked() {
     let blocked_events: Vec<_> = events
         .iter()
         .filter(|(ch, payload)| {
-            ch == "ux-event" && payload.get("kind").and_then(|v| v.as_str()) == Some("tool_blocked")
+            ch == "action-outcome"
+                && payload.get("kind").and_then(|v| v.as_str()) == Some("tool_blocked")
         })
         .collect();
     assert!(!blocked_events.is_empty());
     assert!(blocked_events[0].1.get("blocked_reason").is_some());
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn blocked_flow_orders_final_before_blocked() {
+    let config = TestContextConfig {
+        backend: Box::new(IntentReturningBackend::new(RecognitionOutcome::Intent {
+            id: "JESTER.RADAR_TWS".to_string(),
+            confidence: 1.0,
+            raw_text: "track while scan".to_string(),
+        })),
+        ..Default::default()
+    };
+    let (ctx, handles) = make_test_context_with_config(config);
+    setup_comms_for_jester(&ctx).await;
+    let dispatcher = make_dispatcher(&ctx);
+    let mut state = PttMutableState::default();
+
+    press::handle_pressed(&ctx, PttTxSlot::TX1, &mut state).await;
+    release::handle_released(&ctx, &dispatcher, PttTxSlot::TX1, &mut state).await;
+
+    let events = handles.event_sink.events();
+    let final_idx = events
+        .iter()
+        .position(|(ch, payload)| {
+            ch == "voice-session"
+                && payload.get("kind").and_then(|v| v.as_str()) == Some("recognition_final")
+        })
+        .expect("expected recognition_final");
+    let blocked_idx = events
+        .iter()
+        .position(|(ch, payload)| {
+            ch == "action-outcome"
+                && payload.get("kind").and_then(|v| v.as_str()) == Some("tool_blocked")
+        })
+        .expect("expected tool_blocked");
+
+    assert!(final_idx < blocked_idx);
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn emits_voice_session_channel_events_for_local_ptt_flow() {
+    let (ctx, handles) = make_test_context();
+    setup_comms_for_jester(&ctx).await;
+    let dispatcher = make_dispatcher(&ctx);
+    let mut state = PttMutableState::default();
+
+    press::handle_pressed(&ctx, PttTxSlot::TX1, &mut state).await;
+    release::handle_released(&ctx, &dispatcher, PttTxSlot::TX1, &mut state).await;
+
+    let events = handles.event_sink.events();
+    assert!(events.iter().any(|(ch, payload)| {
+        ch == "voice-session"
+            && payload.get("kind").and_then(|v| v.as_str()) == Some("ptt_session_begin")
+    }));
+    assert!(events.iter().any(|(ch, payload)| {
+        ch == "voice-session"
+            && payload.get("kind").and_then(|v| v.as_str()) == Some("ptt_session_end")
+    }));
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn recognition_final_precedes_action_outcome_on_new_channels() {
+    let config = TestContextConfig {
+        backend: Box::new(IntentReturningBackend::new(RecognitionOutcome::Intent {
+            id: "JESTER.RADAR_TWS".to_string(),
+            confidence: 1.0,
+            raw_text: "track while scan".to_string(),
+        })),
+        ..Default::default()
+    };
+    let (ctx, handles) = make_test_context_with_config(config);
+    setup_comms_for_jester(&ctx).await;
+    let dispatcher = make_dispatcher(&ctx);
+    let mut state = PttMutableState::default();
+
+    press::handle_pressed(&ctx, PttTxSlot::TX1, &mut state).await;
+    release::handle_released(&ctx, &dispatcher, PttTxSlot::TX1, &mut state).await;
+
+    let events = handles.event_sink.events();
+    let final_idx = events
+        .iter()
+        .position(|(ch, payload)| {
+            ch == "voice-session"
+                && payload.get("kind").and_then(|v| v.as_str()) == Some("recognition_final")
+        })
+        .expect("expected recognition_final on voice-session");
+    let action_idx = events
+        .iter()
+        .position(|(ch, payload)| {
+            ch == "action-outcome"
+                && payload.get("kind").and_then(|v| v.as_str()) == Some("tool_dispatched")
+        })
+        .expect("expected tool_dispatched on action-outcome");
+
+    assert!(final_idx < action_idx);
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn partials_emit_on_voice_session_channel() {
+    let config = TestContextConfig {
+        backend: Box::new(PartialEmittingBackend::new(vec![
+            "hello".to_string(),
+            "hello world".to_string(),
+        ])),
+        ..Default::default()
+    };
+    let (ctx, handles) = make_test_context_with_config(config);
+    setup_comms_for_jester(&ctx).await;
+    let dispatcher = make_dispatcher(&ctx);
+    let mut state = PttMutableState::default();
+
+    press::handle_pressed(&ctx, PttTxSlot::TX1, &mut state).await;
+    for _ in 0..4 {
+        let _ = handles.audio_chunk_16k_tx.send(vec![2000; 640]).await;
+    }
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    release::handle_released(&ctx, &dispatcher, PttTxSlot::TX1, &mut state).await;
+
+    let partial_events: Vec<_> = handles
+        .event_sink
+        .events()
+        .into_iter()
+        .filter(|(ch, payload)| {
+            ch == "voice-session"
+                && payload.get("kind").and_then(|v| v.as_str()) == Some("recognition_partial")
+        })
+        .collect();
+
+    assert!(!partial_events.is_empty());
 }
 
 #[tokio::test(flavor = "current_thread")]

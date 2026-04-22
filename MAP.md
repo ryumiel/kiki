@@ -64,7 +64,7 @@
 - How does VR shared memory IPC work? → [docs/ipc/vr-overlay-shmem.md](docs/ipc/vr-overlay-shmem.md)
 - Where is the unified world-model contract? → [contracts/unified-state.schema.json](contracts/unified-state.schema.json)
 - Where are tool request and response schemas? → [contracts/tool-request.schema.json](contracts/tool-request.schema.json)
-- Where are UI event schemas? → [contracts/ui-event-ux.schema.json](contracts/ui-event-ux.schema.json)
+- Where are UI event schemas? → [contracts/ui-event-voice-session.schema.json](contracts/ui-event-voice-session.schema.json), [contracts/ui-event-action-outcome.schema.json](contracts/ui-event-action-outcome.schema.json), [contracts/ui-event-ux.schema.json](contracts/ui-event-ux.schema.json)
 - Where are capability stream envelope schemas? → [contracts/capability-snapshot.schema.json](contracts/capability-snapshot.schema.json), [contracts/capability-delta.schema.json](contracts/capability-delta.schema.json), [contracts/capability-request.schema.json](contracts/capability-request.schema.json)
 - Where is the callability entry sub-schema? → [contracts/schemas/callability-entry.schema.json](contracts/schemas/callability-entry.schema.json)
 - Where is the telemetry payload sub-schema? → [contracts/schemas/telemetry-payload.schema.json](contracts/schemas/telemetry-payload.schema.json)

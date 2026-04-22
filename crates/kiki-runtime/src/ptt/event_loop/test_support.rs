@@ -2,6 +2,7 @@
 
 use crate::audio::{AudioMixer, AudioSource, SfxBank};
 use crate::bridge::stream::BridgeClient;
+use crate::session_events::SessionEventCoordinator;
 use crate::ux_events::{CollectingEventSink, UxEventSink};
 use crate::SessionOwner;
 use crate::{AudioError, RuntimeError};
@@ -382,6 +383,8 @@ impl RecognizerBackend for PartialEmittingBackend {
 pub(crate) struct TestHandles {
     #[allow(dead_code)]
     pub(crate) audio_chunk_tx: mpsc::Sender<Vec<i16>>,
+    #[allow(dead_code)]
+    pub(crate) audio_chunk_16k_tx: mpsc::Sender<Vec<i16>>,
     pub(crate) audio_source: Arc<MockAudioSource>,
     pub(crate) overlay_rx: broadcast::Receiver<OverlayPayload>,
     pub(crate) event_sink: Arc<CollectingEventSink>,
@@ -442,6 +445,13 @@ pub(crate) fn make_test_context_with_config(
         None,
         None,
     )));
+    let session_event_coordinator = Arc::new(SessionEventCoordinator::new(event_sink.clone()));
+    {
+        let mut runtime = core_runtime
+            .try_write()
+            .expect("test core_runtime lock should be uncontended");
+        runtime.set_session_event_coordinator(Some(session_event_coordinator.clone()));
+    }
 
     let catalog = Arc::new(
         IntentCatalog::load_default().expect("IntentCatalog::load_default failed in test"),
@@ -454,7 +464,7 @@ pub(crate) fn make_test_context_with_config(
         fallback_tx,
         grammar_manager.clone(),
     );
-    let (_audio_tx_16k, audio_rx_16k) = mpsc::channel::<Vec<i16>>(256);
+    let (audio_tx_16k, audio_rx_16k) = mpsc::channel::<Vec<i16>>(256);
     let speech_handle = Arc::new(SpeechHandle::new(
         orchestrator,
         grammar_manager,
@@ -472,6 +482,7 @@ pub(crate) fn make_test_context_with_config(
         audio_mixer,
         sfx_bank,
         event_sink: event_sink.clone(),
+        session_event_coordinator,
         world_model,
         core_runtime,
         active_tx_tx,
@@ -483,6 +494,7 @@ pub(crate) fn make_test_context_with_config(
 
     let handles = TestHandles {
         audio_chunk_tx,
+        audio_chunk_16k_tx: audio_tx_16k,
         audio_source,
         overlay_rx,
         event_sink,

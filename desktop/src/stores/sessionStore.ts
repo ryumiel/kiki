@@ -7,11 +7,17 @@ import {
   getNextMsgId,
   updateTranscriptMessages,
 } from "../lib/transcript-dedup";
-import type { PttSessionEvent, UxEvent } from "../types/ux-events";
+import type {
+  ActionOutcomeEvent,
+  UxEvent,
+  VoiceSessionEvent,
+} from "../types/ux-events";
 import {
-  PTT_SESSION_CHANNEL,
-  RECOGNITION_PARTIAL_CHANNEL,
+  ACTION_OUTCOME_CHANNEL,
+  isActionOutcomeEvent,
+  isVoiceSessionEvent,
   UX_EVENT_CHANNEL,
+  VOICE_SESSION_CHANNEL,
 } from "../types/ux-events";
 import { useToastStore } from "./toastStore";
 
@@ -19,14 +25,13 @@ const MAX_EVENTS = 1000;
 const MAX_MESSAGES = 1000;
 
 export interface SessionState {
-  // Event stream state
   messages: LogMessage[];
   rioStatus: "idle" | "listening" | "processing" | "responding";
+  voiceSessionEvents: VoiceSessionEvent[];
+  actionOutcomeEvents: ActionOutcomeEvent[];
   uxEvents: UxEvent[];
   pttSession: PttSessionState;
   partialText: string;
-
-  // Actions
   initialize: () => Promise<() => void>;
   addMessage: (msg: LogMessage) => void;
 }
@@ -41,6 +46,8 @@ const INITIAL_PTT_SESSION: PttSessionState = {
 export const useSessionStore = create<SessionState>((set) => ({
   messages: [],
   rioStatus: "idle",
+  voiceSessionEvents: [],
+  actionOutcomeEvents: [],
   uxEvents: [],
   pttSession: INITIAL_PTT_SESSION,
   partialText: "",
@@ -54,7 +61,6 @@ export const useSessionStore = create<SessionState>((set) => ({
   initialize: async () => {
     const unlisteners: (() => void)[] = [];
 
-    // overlay-trigger
     const unlistenOverlay = await listen<{
       message: string;
       duration?: number;
@@ -76,7 +82,6 @@ export const useSessionStore = create<SessionState>((set) => ({
     });
     unlisteners.push(unlistenOverlay);
 
-    // transcript-event
     const unlistenTranscript = await listen<TranscriptPayload>(
       "transcript-event",
       (event) => {
@@ -87,7 +92,6 @@ export const useSessionStore = create<SessionState>((set) => ({
     );
     unlisteners.push(unlistenTranscript);
 
-    // rio-status
     const unlistenRioStatus = await listen<{
       state: "idle" | "listening" | "processing" | "responding";
     }>("rio-status", (event) => {
@@ -95,7 +99,9 @@ export const useSessionStore = create<SessionState>((set) => ({
       set((prev) => {
         const updated = [...prev.messages];
         const lastMsg = updated[updated.length - 1];
-        if (lastMsg?.isStatus) updated.pop();
+        if (lastMsg?.isStatus) {
+          updated.pop();
+        }
 
         if (rioStatus === "listening") {
           updated.push({
@@ -142,7 +148,6 @@ export const useSessionStore = create<SessionState>((set) => ({
     });
     unlisteners.push(unlistenRioStatus);
 
-    // ux-event
     const unlistenUxEvent = await listen<UxEvent>(UX_EVENT_CHANNEL, (event) => {
       set((state) => ({
         uxEvents: pushToRing(state.uxEvents, event.payload, MAX_EVENTS),
@@ -150,42 +155,81 @@ export const useSessionStore = create<SessionState>((set) => ({
     });
     unlisteners.push(unlistenUxEvent);
 
-    // ptt-session
-    const unlistenPttSession = await listen<PttSessionEvent>(
-      PTT_SESSION_CHANNEL,
+    const unlistenVoiceSession = await listen(
+      VOICE_SESSION_CHANNEL,
       (event) => {
-        const payload = event.payload;
-        if (payload.kind === "ptt_session_begin") {
-          set({
-            pttSession: {
-              active: true,
-              sessionId: payload.session_id,
-              channel: payload.channel,
-              startMs: payload.ptt_start_ms,
-            },
-          });
-        } else if (payload.kind === "ptt_session_end") {
-          set({
-            pttSession: {
-              active: false,
-              sessionId: payload.session_id,
-              channel: payload.channel,
-              startMs: null,
-            },
-          });
+        if (!isVoiceSessionEvent(event.payload)) {
+          console.warn("Ignoring invalid voice-session payload", event.payload);
+          return;
         }
-      },
-    );
-    unlisteners.push(unlistenPttSession);
 
-    // recognition-partial
-    const unlistenPartial = await listen<{ text: string }>(
-      RECOGNITION_PARTIAL_CHANNEL,
-      (event) => {
-        set({ partialText: event.payload.text });
+        const payload = event.payload;
+        set((state) => {
+          const nextState: Partial<SessionState> = {
+            voiceSessionEvents: pushToRing(
+              state.voiceSessionEvents,
+              payload,
+              MAX_EVENTS,
+            ),
+          };
+
+          switch (payload.kind) {
+            case "ptt_session_begin":
+              nextState.pttSession = {
+                active: true,
+                sessionId: payload.session_id,
+                channel: payload.channel,
+                startMs: payload.ptt_start_ms,
+              };
+              nextState.partialText = "";
+              break;
+            case "ptt_session_end":
+              nextState.pttSession = {
+                active: false,
+                sessionId: payload.session_id,
+                channel: payload.channel,
+                startMs: null,
+              };
+              nextState.partialText = "";
+              break;
+            case "recognition_partial":
+              nextState.partialText = payload.text;
+              break;
+            case "recognition_final":
+            case "fallback_engaged":
+            case "ambiguous_recipient":
+              nextState.partialText = "";
+              break;
+          }
+
+          return nextState as Partial<SessionState>;
+        });
       },
     );
-    unlisteners.push(unlistenPartial);
+    unlisteners.push(unlistenVoiceSession);
+
+    const unlistenActionOutcome = await listen(
+      ACTION_OUTCOME_CHANNEL,
+      (event) => {
+        if (!isActionOutcomeEvent(event.payload)) {
+          console.warn(
+            "Ignoring invalid action-outcome payload",
+            event.payload,
+          );
+          return;
+        }
+
+        const payload = event.payload;
+        set((state) => ({
+          actionOutcomeEvents: pushToRing(
+            state.actionOutcomeEvents,
+            payload,
+            MAX_EVENTS,
+          ),
+        }));
+      },
+    );
+    unlisteners.push(unlistenActionOutcome);
 
     return () => {
       unlisteners.forEach((u) => {

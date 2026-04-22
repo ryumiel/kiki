@@ -1,0 +1,128 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "UiEventVoiceSession",
+  "description": "Pilot-facing voice session events emitted on the voice-session channel",
+  "oneOf": [
+    { "$ref": "#/$defs/pttSessionBegin" },
+    { "$ref": "#/$defs/pttSessionEnd" },
+    { "$ref": "#/$defs/recognitionPartial" },
+    { "$ref": "#/$defs/recognitionFinal" },
+    { "$ref": "#/$defs/fallbackEngaged" },
+    { "$ref": "#/$defs/ambiguousRecipient" }
+  ],
+  "$defs": {
+    "pttSessionBegin": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "kind": { "const": "ptt_session_begin" },
+        "observed_at": { "type": "string", "format": "date-time" },
+        "session_id": { "type": "string" },
+        "channel": { "type": "string" },
+        "ptt_start_ms": { "type": "integer", "minimum": 0 }
+      },
+      "required": [
+        "kind",
+        "observed_at",
+        "session_id",
+        "channel",
+        "ptt_start_ms"
+      ]
+    },
+    "pttSessionEnd": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "kind": { "const": "ptt_session_end" },
+        "observed_at": { "type": "string", "format": "date-time" },
+        "session_id": { "type": "string" },
+        "channel": { "type": "string" },
+        "ptt_end_ms": { "type": "integer", "minimum": 0 },
+        "timed_out": { "type": "boolean" },
+        "dropped_chunks": { "type": "integer", "minimum": 0 },
+        "dropped_16k_chunks": { "type": "integer", "minimum": 0 },
+        "release_to_completion_ms": { "type": "integer", "minimum": 0 },
+        "latency_budget_exceeded": { "type": "boolean" }
+      },
+      "required": [
+        "kind",
+        "observed_at",
+        "session_id",
+        "channel",
+        "ptt_end_ms",
+        "timed_out"
+      ]
+    },
+    "recognitionPartial": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "kind": { "const": "recognition_partial" },
+        "observed_at": { "type": "string", "format": "date-time" },
+        "session_id": { "type": "string" },
+        "text": { "type": "string" }
+      },
+      "required": ["kind", "observed_at", "session_id", "text"]
+    },
+    "recognitionFinal": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "kind": { "const": "recognition_final" },
+        "observed_at": { "type": "string", "format": "date-time" },
+        "session_id": { "type": "string" },
+        "raw_transcript": { "type": "string" },
+        "recipient_class": { "type": "string" },
+        "intent_id": { "type": ["string", "null"] },
+        "trace_id": { "type": ["string", "null"] }
+      },
+      "required": [
+        "kind",
+        "observed_at",
+        "session_id",
+        "raw_transcript",
+        "recipient_class"
+      ]
+    },
+    "fallbackEngaged": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "kind": { "const": "fallback_engaged" },
+        "observed_at": { "type": "string", "format": "date-time" },
+        "session_id": { "type": "string" },
+        "recipient_class": { "type": "string" },
+        "reason": { "type": "string" }
+      },
+      "required": [
+        "kind",
+        "observed_at",
+        "session_id",
+        "recipient_class",
+        "reason"
+      ]
+    },
+    "ambiguousRecipient": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "kind": { "const": "ambiguous_recipient" },
+        "observed_at": { "type": "string", "format": "date-time" },
+        "session_id": { "type": "string" },
+        "recipient_class": { "type": "string" },
+        "candidates": {
+          "type": "array",
+          "items": { "type": "string" },
+          "minItems": 2
+        }
+      },
+      "required": [
+        "kind",
+        "observed_at",
+        "session_id",
+        "recipient_class",
+        "candidates"
+      ]
+    }
+  }
+}
