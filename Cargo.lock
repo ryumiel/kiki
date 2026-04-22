@@ -3304,7 +3304,6 @@ dependencies = [
  "chrono",
  "cpal",
  "futures-util",
- "gilrs",
  "kiki-core",
  "kiki-runtime",
  "kiki-tools",
