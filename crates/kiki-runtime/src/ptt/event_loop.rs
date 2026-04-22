@@ -10,6 +10,7 @@ mod tasks;
 
 use crate::audio::{AudioMixer, AudioSource, SfxBank};
 use crate::bridge::stream::BridgeClient;
+use crate::session_events::SessionEventCoordinator;
 use crate::ux_events::UxEventSink;
 use crate::SessionOwner;
 
@@ -36,6 +37,7 @@ pub struct PttEventLoopContext {
     pub audio_mixer: Arc<Mutex<AudioMixer>>,
     pub sfx_bank: Arc<Mutex<SfxBank>>,
     pub event_sink: Arc<dyn UxEventSink>,
+    pub session_event_coordinator: Arc<SessionEventCoordinator>,
     pub world_model: Arc<RwLock<WorldModel>>,
     pub core_runtime: Arc<RwLock<CoreRuntime>>,
     pub active_tx_tx: watch::Sender<ActiveTx>,

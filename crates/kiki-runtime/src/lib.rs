@@ -14,6 +14,7 @@ pub mod headless;
 pub mod ptt;
 pub mod rio_audio_sender;
 pub mod runtime;
+pub mod session_events;
 pub mod settings;
 pub mod settings_accessor;
 pub(crate) mod settings_binding;

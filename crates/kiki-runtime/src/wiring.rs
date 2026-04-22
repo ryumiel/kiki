@@ -28,6 +28,7 @@ use crate::event_bus::{RuntimeEvent, RuntimeEventBus};
 use crate::ptt::{ptt_bindings_to_config, ptt_config_to_bindings, AircraftPttStore, PttHandler};
 use crate::rio_audio_sender::{RioAudioSender, DEFAULT_RIO_URL};
 use crate::runtime::{CoreRuntime, CoreRuntimeConfig};
+use crate::session_events::SessionEventCoordinator;
 use crate::supervisor::ProcessManager;
 use crate::ux_events::UxEventSink;
 use crate::SessionOwner;
@@ -861,6 +862,13 @@ impl RuntimeWiring {
             .lock()
             .take()
             .expect("start_services must be called exactly once");
+        let session_event_coordinator = Arc::new(SessionEventCoordinator::new(event_sink.clone()));
+        self.rt.block_on(async {
+            self.core_runtime
+                .write()
+                .await
+                .set_session_event_coordinator(Some(session_event_coordinator.clone()));
+        });
 
         let ptt_ctx = crate::ptt::event_loop::PttEventLoopContext {
             ptt_handler: self.ptt_handler.clone(),
@@ -869,6 +877,7 @@ impl RuntimeWiring {
             audio_mixer: self.audio_mixer.clone(),
             sfx_bank: self.sfx_bank.clone(),
             event_sink,
+            session_event_coordinator,
             world_model: self.world_model.clone(),
             core_runtime: self.core_runtime.clone(),
             active_tx_tx,

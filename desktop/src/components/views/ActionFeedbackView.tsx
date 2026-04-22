@@ -67,12 +67,12 @@ function actionReducer(state: ActionState, action: ActionAction): ActionState {
  * by traceId with timing display and status indicators.
  */
 export const ActionFeedbackView: React.FC = () => {
-  const uxEvents = useSessionStore((s) => s.uxEvents);
+  const actionOutcomeEvents = useSessionStore((s) => s.actionOutcomeEvents);
   const [actions, dispatch] = useReducer(actionReducer, []);
   const lastObservedAt = useRef<string>("");
 
   useEffect(() => {
-    const newEvents = uxEvents.filter(
+    const newEvents = actionOutcomeEvents.filter(
       (e) => e.observed_at > lastObservedAt.current,
     );
     if (newEvents.length > 0) {
@@ -101,7 +101,7 @@ export const ActionFeedbackView: React.FC = () => {
           break;
       }
     }
-  }, [uxEvents]);
+  }, [actionOutcomeEvents]);
 
   const formatDuration = (entry: ActionEntry): string => {
     if (entry.completedAt == null) return "in progress...";

@@ -393,12 +393,11 @@ impl AudioBackpressurePayload {
 /// Emit the appropriate UX events after PTT release based on recognition and
 /// dispatch outcomes.
 ///
-/// Event mapping per task 2.4 spec:
-/// - `Dispatched`  → recognition_final + tool_dispatched + tool_completed
-/// - `Blocked`     → recognition_final + tool_dispatched + tool_blocked
-/// - `NoMatch`/`Fallback` → fallback_engaged
-/// - `AmbiguousRecipient` → ambiguous_recipient (with candidates)
-/// - `Error`       → fallback_engaged (reason = error message)
+/// Legacy voice-event mirror used during the session-store migration.
+///
+/// This helper intentionally emits only the voice-facing `ux-event` variants.
+/// Action outcome events (`tool_*`) now belong to the execution seam and are
+/// emitted on the dedicated `action-outcome` channel via `SessionEventCoordinator`.
 pub fn emit_recognition_ux_events(
     sink: &dyn UxEventSink,
     result: &kiki_speech::RecognitionResult,
@@ -431,7 +430,6 @@ pub fn emit_recognition_ux_events(
 
     match outcome {
         DispatchOutcome::Dispatched { intent_id } => {
-            let trace_id = session_id.clone();
             sink.emit_ux_event(
                 "ux-event",
                 serde_json::to_value(RecognitionFinalPayload::new(
@@ -441,21 +439,12 @@ pub fn emit_recognition_ux_events(
                     Some(intent_id.clone()),
                 ))
                 .unwrap(),
-            );
-            sink.emit_ux_event(
-                "ux-event",
-                serde_json::to_value(ToolDispatchedPayload::new(&trace_id, intent_id)).unwrap(),
-            );
-            sink.emit_ux_event(
-                "ux-event",
-                serde_json::to_value(ToolCompletedPayload::new(&trace_id, intent_id)).unwrap(),
             );
         }
         DispatchOutcome::Blocked {
             intent_id,
-            blocked_reason,
+            blocked_reason: _,
         } => {
-            let trace_id = session_id.clone();
             sink.emit_ux_event(
                 "ux-event",
                 serde_json::to_value(RecognitionFinalPayload::new(
@@ -463,19 +452,6 @@ pub fn emit_recognition_ux_events(
                     &raw_transcript,
                     &recipient_class,
                     Some(intent_id.clone()),
-                ))
-                .unwrap(),
-            );
-            sink.emit_ux_event(
-                "ux-event",
-                serde_json::to_value(ToolDispatchedPayload::new(&trace_id, intent_id)).unwrap(),
-            );
-            sink.emit_ux_event(
-                "ux-event",
-                serde_json::to_value(ToolBlockedPayload::new(
-                    &trace_id,
-                    intent_id,
-                    blocked_reason,
                 ))
                 .unwrap(),
             );

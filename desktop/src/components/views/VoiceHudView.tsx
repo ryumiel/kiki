@@ -12,7 +12,7 @@ import type {
  * recognition results, and fallback indicators.
  */
 export const VoiceHudView: React.FC = () => {
-  const uxEvents = useSessionStore((s) => s.uxEvents);
+  const voiceSessionEvents = useSessionStore((s) => s.voiceSessionEvents);
   const pttSession = useSessionStore((s) => s.pttSession);
   const partialText = useSessionStore((s) => s.partialText);
   const ptt = pttSession;
@@ -46,28 +46,28 @@ export const VoiceHudView: React.FC = () => {
     };
   }, [ptt.active, ptt.startMs]);
 
-  // Filter recognition finals and fallbacks from ux events
+  // Filter recognition finals and fallbacks from voice-session events.
   const recognitionFinals = useMemo(
     () =>
-      uxEvents.filter(
+      voiceSessionEvents.filter(
         (e): e is RecognitionFinalEvent => e.kind === "recognition_final",
       ),
-    [uxEvents],
+    [voiceSessionEvents],
   );
   const fallbacks = useMemo(
     () =>
-      uxEvents.filter(
+      voiceSessionEvents.filter(
         (e): e is FallbackEngagedEvent => e.kind === "fallback_engaged",
       ),
-    [uxEvents],
+    [voiceSessionEvents],
   );
 
   const ambiguousRecipients = useMemo(
     () =>
-      uxEvents.filter(
+      voiceSessionEvents.filter(
         (e): e is AmbiguousRecipientEvent => e.kind === "ambiguous_recipient",
       ),
-    [uxEvents],
+    [voiceSessionEvents],
   );
   const lastAmbiguous =
     ambiguousRecipients[ambiguousRecipients.length - 1] ?? null;

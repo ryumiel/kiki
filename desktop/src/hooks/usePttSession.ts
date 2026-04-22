@@ -1,7 +1,7 @@
 import { listen } from "@tauri-apps/api/event";
 import { useEffect, useState } from "react";
-import type { PttSessionEvent } from "../types/ux-events";
-import { PTT_SESSION_CHANNEL } from "../types/ux-events";
+import type { VoiceSessionEvent } from "../types/ux-events";
+import { VOICE_SESSION_CHANNEL } from "../types/ux-events";
 
 export interface PttSessionState {
   active: boolean;
@@ -18,7 +18,7 @@ const INITIAL: PttSessionState = {
 };
 
 /**
- * Subscribes to the "ptt-session" Tauri channel and maintains
+ * Subscribes to the "voice-session" Tauri channel and maintains
  * the current PTT session state (active/inactive).
  */
 export function usePttSession(): PttSessionState {
@@ -27,25 +27,28 @@ export function usePttSession(): PttSessionState {
   useEffect(() => {
     let cancelled = false;
 
-    const unlisten = listen<PttSessionEvent>(PTT_SESSION_CHANNEL, (event) => {
-      if (cancelled) return;
-      const payload = event.payload;
-      if (payload.kind === "ptt_session_begin") {
-        setState({
-          active: true,
-          sessionId: payload.session_id,
-          channel: payload.channel,
-          startMs: payload.ptt_start_ms,
-        });
-      } else if (payload.kind === "ptt_session_end") {
-        setState({
-          active: false,
-          sessionId: payload.session_id,
-          channel: payload.channel,
-          startMs: null,
-        });
-      }
-    });
+    const unlisten = listen<VoiceSessionEvent>(
+      VOICE_SESSION_CHANNEL,
+      (event) => {
+        if (cancelled) return;
+        const payload = event.payload;
+        if (payload.kind === "ptt_session_begin") {
+          setState({
+            active: true,
+            sessionId: payload.session_id,
+            channel: payload.channel,
+            startMs: payload.ptt_start_ms,
+          });
+        } else if (payload.kind === "ptt_session_end") {
+          setState({
+            active: false,
+            sessionId: payload.session_id,
+            channel: payload.channel,
+            startMs: null,
+          });
+        }
+      },
+    );
 
     return () => {
       cancelled = true;

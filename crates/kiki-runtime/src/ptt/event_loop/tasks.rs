@@ -1,5 +1,6 @@
 use crate::audio::AudioSource;
-use crate::ux_events::{AudioBackpressurePayload, RecognitionPartialPayload, UxEventSink};
+use crate::session_events::SessionEventCoordinator;
+use crate::ux_events::{AudioBackpressurePayload, UxEventSink};
 
 use super::super::feedback_event::PttFeedbackEvent;
 
@@ -26,7 +27,8 @@ enum BackpressureMonitorSignal {
 
 pub(crate) fn spawn_partials_task(
     speech_handle: Arc<SpeechHandle>,
-    event_sink: Arc<dyn UxEventSink>,
+    _event_sink: Arc<dyn UxEventSink>,
+    session_event_coordinator: Arc<SessionEventCoordinator>,
     overlay_tx: broadcast::Sender<OverlayPayload>,
     feedback_tx: broadcast::Sender<PttFeedbackEvent>,
     session_id: String,
@@ -36,12 +38,8 @@ pub(crate) fn spawn_partials_task(
         while let Ok(()) = partial_rx.changed().await {
             let text_opt = partial_rx.borrow().clone();
             if let Some(text) = text_opt {
-                let payload: RecognitionPartialPayload =
-                    RecognitionPartialPayload::new(session_id.clone(), text.clone());
-                event_sink.emit_ux_event(
-                    "recognition-partial",
-                    serde_json::to_value(&payload).unwrap(),
-                );
+                session_event_coordinator
+                    .emit_voice_session_partial(session_id.clone(), text.clone());
                 let _ = overlay_tx.send(OverlayPayload::Subtitle {
                     version: CONTRACT_VERSION.to_string(),
                     text: format!("[Recognizing] {}", text),

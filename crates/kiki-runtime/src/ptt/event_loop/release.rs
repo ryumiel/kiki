@@ -1,12 +1,12 @@
 use crate::audio::{AudioLane, SfxId};
-use crate::ux_events::emit_recognition_ux_events;
+use crate::session_events::VoiceSessionEndPayload;
 
 use super::super::feedback_event::{DispatchOutcomeKind, PttFeedbackEvent};
 
 use kiki_api::world_model::ActiveTx;
 use kiki_core::contracts::{OverlayPayload, CONTRACT_VERSION};
 use kiki_speech::ptt_dispatcher::PttDispatcher;
-use kiki_speech::RecognitionResult;
+use kiki_speech::{ptt_dispatcher::DispatchOutcome, RecognitionResult};
 
 use std::time::Instant;
 
@@ -16,6 +16,78 @@ use super::session::{
     abort_all_session_tasks, derive_end_event_payload, mark_released, PttMutableState,
 };
 use super::{utc_timestamp_epoch_ms, utc_timestamp_ms, PttEventLoopContext, PttTxSlot};
+
+fn session_id_from_result(result: &RecognitionResult) -> Option<String> {
+    match result {
+        RecognitionResult::Dispatched { session_id, .. }
+        | RecognitionResult::DispatchedWithParameter { session_id, .. }
+        | RecognitionResult::DispatchedStructured { session_id, .. } => session_id.clone(),
+        RecognitionResult::Fallback | RecognitionResult::Error(_) => None,
+    }
+}
+
+fn raw_transcript_from_result(result: &RecognitionResult) -> String {
+    match result {
+        RecognitionResult::Dispatched { raw_transcript, .. } => raw_transcript.clone(),
+        RecognitionResult::DispatchedWithParameter { parameter, .. } => parameter.clone(),
+        RecognitionResult::DispatchedStructured { command, .. } => command.raw_text.clone(),
+        RecognitionResult::Fallback | RecognitionResult::Error(_) => String::new(),
+    }
+}
+
+fn emit_voice_session_channel_events(
+    ctx: &PttEventLoopContext,
+    result: &RecognitionResult,
+    outcome: &DispatchOutcome,
+    radio_ctx: &kiki_api::world_model::RadioContext,
+    fallback_session_id: Option<&str>,
+) {
+    let session_id = session_id_from_result(result)
+        .or_else(|| fallback_session_id.map(ToString::to_string))
+        .unwrap_or_default();
+    let recipient_class = radio_ctx
+        .recipient_category
+        .clone()
+        .unwrap_or_else(|| "unknown".to_string());
+
+    match outcome {
+        DispatchOutcome::Dispatched { intent_id } | DispatchOutcome::Blocked { intent_id, .. } => {
+            let trace_id = session_id_from_result(result);
+            ctx.session_event_coordinator.emit_voice_session_final(
+                session_id,
+                raw_transcript_from_result(result),
+                recipient_class,
+                Some(intent_id.clone()),
+                trace_id.clone(),
+            );
+            if let Some(trace_id) = trace_id.as_deref() {
+                ctx.session_event_coordinator
+                    .flush_action_outcomes(trace_id);
+            }
+        }
+        DispatchOutcome::NoMatch => {
+            ctx.session_event_coordinator.emit_voice_session_fallback(
+                session_id,
+                recipient_class,
+                "no_match",
+            );
+        }
+        DispatchOutcome::AmbiguousRecipient { candidates } => {
+            ctx.session_event_coordinator.emit_voice_session_ambiguous(
+                session_id,
+                recipient_class,
+                candidates.clone(),
+            );
+        }
+        DispatchOutcome::Error(message) => {
+            ctx.session_event_coordinator.emit_voice_session_fallback(
+                session_id,
+                recipient_class,
+                message,
+            );
+        }
+    }
+}
 
 pub(crate) async fn handle_released(
     ctx: &PttEventLoopContext,
@@ -93,6 +165,10 @@ pub(crate) async fn handle_released(
 
     let mut release_had_error = false;
     let total_release_ms = if let Some(radio_ctx) = release_ctx {
+        let active_session_id = state
+            .active_session
+            .as_ref()
+            .map(|session| session.session_state.session_id.clone());
         let capture_drops = ctx.audio_capture.dropped_drain_chunks();
         let capture_drops_16k = ctx.audio_capture.dropped_drain_chunks_16k();
         ctx.speech_handle
@@ -110,8 +186,13 @@ pub(crate) async fn handle_released(
             outcome
         );
 
-        emit_recognition_ux_events(ctx.event_sink.as_ref(), &result, &outcome, &radio_ctx);
-
+        emit_voice_session_channel_events(
+            ctx,
+            &result,
+            &outcome,
+            &radio_ctx,
+            active_session_id.as_deref(),
+        );
         let session_id_for_overlay = match &result {
             RecognitionResult::Dispatched { session_id, .. }
             | RecognitionResult::DispatchedWithParameter { session_id, .. }
@@ -177,8 +258,17 @@ pub(crate) async fn handle_released(
     if let Some(session) = state.active_session.take() {
         let payload =
             derive_end_event_payload(&session, ptt_end_ms, &ctx.audio_capture, total_release_ms);
-        ctx.event_sink
-            .emit_ux_event("ptt-session", serde_json::to_value(payload).unwrap());
+        ctx.session_event_coordinator
+            .emit_voice_session_end(VoiceSessionEndPayload::new(
+                payload.session_id.clone(),
+                payload.channel.clone(),
+                payload.ptt_end_ms,
+                payload.timed_out,
+                payload.dropped_chunks,
+                payload.dropped_16k_chunks,
+                payload.release_to_completion_ms,
+                payload.latency_budget_exceeded,
+            ));
     }
 
     let previous_active_tx = *ctx.active_tx_tx.borrow();
@@ -239,7 +329,7 @@ mod tests {
             .events()
             .into_iter()
             .filter(|(ch, payload)| {
-                ch == "ptt-session"
+                ch == "voice-session"
                     && payload.get("kind").and_then(|v| v.as_str()) == Some("ptt_session_end")
             })
             .count();

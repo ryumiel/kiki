@@ -37,7 +37,7 @@ UI state is intentionally split into three categories:
 | Category | Examples | Ownership |
 |----------|----------|-----------|
 | Server-authoritative snapshots | unified world state, process status, audio health, VR health | Core/runtime data exposed through typed Tauri commands and runtime-backed APIs |
-| Session event streams | `recognition-partial`, `ptt-session`, `ux-event`, transcript updates, agent status | Runtime and desktop event emitters |
+| Session event streams | `voice-session`, `action-outcome`, warning `ux-event`, transcript updates, agent status | Runtime and desktop event emitters |
 | Local UI state | active tab, drawers, modals, draft form state, copy feedback | Frontend-only state in React/stores |
 
 This split matches the launcher store structure under `desktop/src/stores/`:
@@ -58,9 +58,9 @@ Tauri IPC is the primary production surface for the desktop launcher.
 
 Current feedback/event channels include:
 
-- `recognition-partial` for high-frequency local recognition partials
-- `ptt-session` for begin/end PTT lifecycle events
-- `ux-event` for recognition final, fallback, dispatch, blocked, and completion outcomes
+- `voice-session` for PTT begin/end, recognition partials/finals, fallback, and ambiguous-recipient events
+- `action-outcome` for traced tool dispatch, blocking, and completion outcomes
+- `ux-event` for warning/system feedback that still does not belong on the session streams, including `audio_backpressure` and `audio_capture_failed`
 - `transcript-event`, `agent-status`, and `overlay-trigger` for existing transcript, agent, and
   desktop notification flows
 
@@ -107,8 +107,8 @@ need to share the Vosk session identifier.
 
 Field-level schema ownership stays in `contracts/`:
 
-- [../../contracts/ui-event-recognition-partial.schema.json](../../contracts/ui-event-recognition-partial.schema.json)
-- [../../contracts/ui-event-ptt-session.schema.json](../../contracts/ui-event-ptt-session.schema.json)
+- [../../contracts/ui-event-voice-session.schema.json](../../contracts/ui-event-voice-session.schema.json)
+- [../../contracts/ui-event-action-outcome.schema.json](../../contracts/ui-event-action-outcome.schema.json)
 - [../../contracts/ui-event-ux.schema.json](../../contracts/ui-event-ux.schema.json)
 - [../../contracts/unified-state.schema.json](../../contracts/unified-state.schema.json)
 - [../../contracts/stream-frame.schema.json](../../contracts/stream-frame.schema.json)
