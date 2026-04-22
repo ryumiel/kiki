@@ -1,0 +1,9 @@
+[advisories]
+# Linux-only GTK/WebKit transitive chain from Tauri/Wry. The patched line is
+# glib >=0.20, but our current Tauri stack still resolves gtk-rs 0.18 on Linux.
+ignore = [
+    "RUSTSEC-2024-0429",
+    # Transitive rand usage in Tauri tooling and tungstenite currently trips the
+    # unsound advisory. Revisit when those upstreams ship compatible fixes.
+    "RUSTSEC-2026-0097",
+]
