@@ -112,6 +112,6 @@ union).
 
 ## References
 
-- ADR-019 — wire-format snake_case.
-- ADR-020 — contract source-of-truth policy.
-- `MAP.md` — index of where types and pipelines live.
+- [ADR-019](../adr/adr-019-wire-format-naming-convention.md) — wire-format snake_case.
+- [ADR-020](../adr/adr-020-contract-source-of-truth.md) — contract source-of-truth policy.
+- [MAP.md](../../MAP.md) — index of where types and pipelines live.
