@@ -40,7 +40,6 @@ export type {
   StreamFrame,
   TelemetryFrame,
   TelemetryPayload,
-  TelemetryPhase,
   UnifiedState,
   WeaponStation,
 } from "../contracts/generated-types";
@@ -90,12 +89,11 @@ export function parseSseEvent(eventText: string): ParsedSseEvent {
 export function buildStateContextPrompt(state: Readonly<UnifiedState>): string {
   const parts: string[] = [];
 
-  const phase = state.derived?.phase ?? state.snapshot.phase;
-  const phaseConfidence =
-    state.derived?.phase_confidence ?? state.snapshot.phase_confidence;
-  if (phase !== "unknown") {
+  const phase = state.derived?.phase;
+  const phaseConfidence = state.derived?.phase_confidence;
+  if (phase) {
     parts.push(
-      `Flight phase: ${phase} (confidence: ${(phaseConfidence * 100).toFixed(0)}%)`,
+      `Flight phase: ${phase} (confidence: ${((phaseConfidence ?? 0) * 100).toFixed(0)}%)`,
     );
   }
 
@@ -252,14 +250,14 @@ export class CoreStateClient {
         rio: source(),
       },
       snapshot: {
-        phase: "unknown",
+        phase: "",
         phase_confidence: 0,
       },
       bios: {},
       lua: {},
       derived: {
         power_state: "unknown",
-        phase: "unknown",
+        phase: "",
         phase_confidence: 0,
       },
     };
@@ -604,8 +602,6 @@ export class CoreStateClient {
     this.state.bios = p.bios;
     this.state.lua = p.lua;
     this.state.derived = p.derived;
-    this.state.snapshot.phase = p.phase.name;
-    this.state.snapshot.phase_confidence = p.phase.confidence;
 
     this.state.revision++;
     this.notifyStateChange();
