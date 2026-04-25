@@ -182,6 +182,22 @@ export interface StatusFrame {
 }
 
 /**
+ * FlightPhase as serialized by serde (PascalCase).
+ *
+ * This interface was referenced by `UnifiedState`'s JSON-Schema
+ * via the `definition` "flightPhaseName".
+ */
+export type FlightPhaseName =
+  | "Startup"
+  | "Taxi"
+  | "Takeoff"
+  | "Enroute"
+  | "Bfm"
+  | "Refuel"
+  | "Approach"
+  | "Landing"
+  | "Shutdown";
+/**
  * This interface was referenced by `UnifiedState`'s JSON-Schema
  * via the `definition` "nonNullPowerState".
  */
@@ -230,7 +246,10 @@ export interface SourceStatus {
  * via the `definition` "snapshotState".
  */
 export interface SnapshotState {
-  phase: string;
+  /**
+   * PascalCase FlightPhaseName, or empty string sentinel meaning 'no phase yet' (used by frontend defaults for truthy gating).
+   */
+  phase: FlightPhaseName | "";
   phase_confidence: number;
 }
 /**
@@ -352,7 +371,10 @@ export interface WeaponStation {
  */
 export interface DerivedState {
   power_state: NonNullPowerState;
-  phase: string;
+  /**
+   * PascalCase FlightPhaseName, or empty string sentinel meaning 'no phase yet' (used by frontend defaults for truthy gating).
+   */
+  phase: FlightPhaseName | "";
   phase_confidence: number;
 }
 
@@ -361,22 +383,6 @@ export interface DerivedState {
  * via the `definition` "powerState".
  */
 export type PowerState = "unknown" | "unpowered" | "running";
-/**
- * FlightPhase as serialized by serde (PascalCase).
- *
- * This interface was referenced by `TelemetryPayload`'s JSON-Schema
- * via the `definition` "flightPhaseName".
- */
-export type FlightPhaseName =
-  | "Startup"
-  | "Taxi"
-  | "Takeoff"
-  | "Enroute"
-  | "Bfm"
-  | "Refuel"
-  | "Approach"
-  | "Landing"
-  | "Shutdown";
 
 /**
  * This interface was referenced by `DcsBiosDelta`'s JSON-Schema

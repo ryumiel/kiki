@@ -218,6 +218,8 @@ describe("CoreStateClient", () => {
       const state = client.getState();
       expect(state.snapshot.phase).toBe("Bfm");
       expect(state.derived.phase).toBe("Bfm");
+      expect(state.snapshot.phase_confidence).toBe(0.9);
+      expect(state.derived.phase_confidence).toBe(0.9);
     });
 
     it("each telemetry frame replaces state completely", () => {

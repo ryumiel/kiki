@@ -192,7 +192,7 @@ The stream is organized into **lanes** (SSE `event` types). Each event contains 
 Use the same `client_id` when calling `POST /v1/subscriptions` for incremental updates.
 
 #### Lanes
-- **telemetry**: High-frequency (4Hz) kinematic and flight phase updates. Payload is a flat `ContextSnapshotV2` serialization with an injected `phase` object; constrained by `urn:kiki:telemetry-payload`.
+- **telemetry**: High-frequency (4Hz) kinematic and flight phase updates. Payload is a flat `ContextSnapshotV2` serialization (`bios` / `lua` / `derived`); the `derived` object carries `phase` (PascalCase `FlightPhaseName`), `phase_confidence`, and `power_state`. Constrained by `urn:kiki:telemetry-payload`.
 - **state**: Differential updates to the cockpit state or communications context. Each payload carries a `kind` discriminator:
   - `kind: "comms"` — VAICOM communications context update (schema: `urn:kiki:state-comms-payload`)
   - `kind: "dcs_bios_delta"` — per-client DCS-BIOS subscription delta (schema: `urn:kiki:state-delta-payload`)

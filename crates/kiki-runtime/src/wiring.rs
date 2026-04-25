@@ -238,6 +238,9 @@ async fn watch_comms(
             build_comms_snapshot(&wm)
         };
         let Some(current) = current else {
+            // Reset baseline so a Some -> None -> Some(same) transition
+            // re-emits instead of silently matching the stale Some.
+            last = None;
             continue;
         };
         if last.as_ref() != Some(&current) {

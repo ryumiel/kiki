@@ -166,7 +166,13 @@
       "type": "object",
       "additionalProperties": false,
       "properties": {
-        "phase": { "type": "string" },
+        "phase": {
+          "anyOf": [
+            { "$ref": "#/$defs/flightPhaseName" },
+            { "type": "string", "const": "" }
+          ],
+          "description": "PascalCase FlightPhaseName, or empty string sentinel meaning 'no phase yet' (used by frontend defaults for truthy gating)."
+        },
         "phase_confidence": { "type": "number", "minimum": 0, "maximum": 1 }
       },
       "required": ["phase", "phase_confidence"]
@@ -211,7 +217,13 @@
       "additionalProperties": false,
       "properties": {
         "power_state": { "$ref": "#/$defs/nonNullPowerState" },
-        "phase": { "type": "string" },
+        "phase": {
+          "anyOf": [
+            { "$ref": "#/$defs/flightPhaseName" },
+            { "type": "string", "const": "" }
+          ],
+          "description": "PascalCase FlightPhaseName, or empty string sentinel meaning 'no phase yet' (used by frontend defaults for truthy gating)."
+        },
         "phase_confidence": { "type": "number", "minimum": 0, "maximum": 1 }
       },
       "required": ["power_state", "phase", "phase_confidence"]
@@ -229,6 +241,21 @@
     "nonNullPowerState": {
       "type": "string",
       "enum": ["unknown", "unpowered", "running"]
+    },
+    "flightPhaseName": {
+      "type": "string",
+      "description": "FlightPhase as serialized by serde (PascalCase).",
+      "enum": [
+        "Startup",
+        "Taxi",
+        "Takeoff",
+        "Enroute",
+        "Bfm",
+        "Refuel",
+        "Approach",
+        "Landing",
+        "Shutdown"
+      ]
     }
   }
 }
