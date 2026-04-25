@@ -151,6 +151,141 @@ async fn watch_audio_health(
     }
 }
 
+/// Builds a connectivity snapshot from the current world model. Caller
+/// holds the read guard; this fn does not lock.
+fn build_connectivity_snapshot(
+    world_model: &WorldModel,
+    rio_connected: bool,
+) -> crate::events::ConnectivitySnapshot {
+    use kiki_api::world_model::{
+        SOURCE_DCS_BIOS, SOURCE_DCS_LUA, SOURCE_VAICOM_EVENTS, SOURCE_VAICOM_STATE,
+    };
+    // Mirrors source_status_to_response in kiki-api/src/server.rs but
+    // is duplicated here because that fn is private to kiki-api. The
+    // staleness derivation is identical: realtime_stale() trumps the
+    // stored `stale` field.
+    let to_response = |status: Option<&kiki_api::world_model::SourceStatus>| match status {
+        Some(s) => {
+            let stale = s.realtime_stale();
+            kiki_api::SourceStatusResponse {
+                connected: s.connected && !stale,
+                stale,
+                epoch: s.epoch,
+            }
+        }
+        None => kiki_api::SourceStatusResponse {
+            connected: false,
+            stale: true,
+            epoch: 0,
+        },
+    };
+    crate::events::ConnectivitySnapshot {
+        dcs_bios: to_response(world_model.sources.get(SOURCE_DCS_BIOS)),
+        vaicom_state: to_response(world_model.sources.get(SOURCE_VAICOM_STATE)),
+        vaicom_events: to_response(world_model.sources.get(SOURCE_VAICOM_EVENTS)),
+        dcs_lua: to_response(world_model.sources.get(SOURCE_DCS_LUA)),
+        rio: kiki_api::SourceStatusResponse {
+            connected: rio_connected,
+            stale: !rio_connected,
+            epoch: 0,
+        },
+    }
+}
+
+/// Watches connectivity at 2Hz; emits when any `connected` or `stale`
+/// flips across the 5 sources. Ignores `epoch` (data-flow heartbeat).
+async fn watch_connectivity(
+    world_model: Arc<RwLock<WorldModel>>,
+    rio_connected: Arc<AtomicBool>,
+    tx: broadcast::Sender<crate::events::ConnectivitySnapshot>,
+) {
+    let mut last: Option<crate::events::ConnectivitySnapshot> = None;
+    loop {
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        let current = {
+            let wm = world_model.read().await;
+            let rio = rio_connected.load(std::sync::atomic::Ordering::SeqCst);
+            build_connectivity_snapshot(&wm, rio)
+        };
+        if crate::events::connectivity_trigger_fires(last.as_ref(), &current) {
+            let _ = tx.send(current.clone());
+            last = Some(current);
+        }
+    }
+}
+
+/// Builds a CommsResponseData snapshot from the current world model.
+/// Returns None when comms have never been populated (matches the
+/// HTTP /v1/state semantics).
+fn build_comms_snapshot(world_model: &WorldModel) -> Option<kiki_api::CommsResponseData> {
+    world_model
+        .comms
+        .as_ref()
+        .map(kiki_api::comms_response_data)
+}
+
+/// Watches comms at 2Hz; emits on any change in CommsResponseData
+/// (uses the derived PartialEq via `!=`).
+async fn watch_comms(
+    world_model: Arc<RwLock<WorldModel>>,
+    tx: broadcast::Sender<kiki_api::CommsResponseData>,
+) {
+    let mut last: Option<kiki_api::CommsResponseData> = None;
+    loop {
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        let current = {
+            let wm = world_model.read().await;
+            build_comms_snapshot(&wm)
+        };
+        let Some(current) = current else {
+            continue;
+        };
+        if last.as_ref() != Some(&current) {
+            let _ = tx.send(current.clone());
+            last = Some(current);
+        }
+    }
+}
+
+/// Builds a FlightContextSnapshot from the current world model. The
+/// f32 → f64 cast widens lua kinematics fields to match the public
+/// payload shape (which uses f64 for HTTP /v1/state parity).
+fn build_flight_context_snapshot(world_model: &WorldModel) -> crate::events::FlightContextSnapshot {
+    let snap = &world_model.snapshot_v2;
+    crate::events::FlightContextSnapshot {
+        phase: snap.derived.phase,
+        phase_confidence: snap.derived.phase_confidence,
+        power_state: snap.derived.power_state,
+        altitude_ft: snap.lua.altitude_ft.map(|v| v as f64),
+        ias_kts: snap.lua.ias_kts.map(|v| v as f64),
+        aircraft_type: snap.lua.aircraft_type.clone(),
+    }
+}
+
+/// Watches flight context at 2Hz; emits when the NaN-safe equivalent()
+/// returns false.
+async fn watch_flight_context(
+    world_model: Arc<RwLock<WorldModel>>,
+    tx: broadcast::Sender<crate::events::FlightContextSnapshot>,
+) {
+    let mut last: Option<crate::events::FlightContextSnapshot> = None;
+    loop {
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        let current = {
+            let wm = world_model.read().await;
+            build_flight_context_snapshot(&wm)
+        };
+        let changed = match &last {
+            None => true,
+            Some(prev) => !prev.equivalent(&current),
+        };
+        if changed {
+            let _ = tx.send(current.clone());
+            last = Some(current);
+        }
+    }
+}
+
 // ── Internal stage output structs ───────────────────────────────────────────
 
 struct BootstrapStageOutputs {
@@ -1078,6 +1213,50 @@ impl RuntimeWiring {
                 }
             });
         }
+
+        // ── Connectivity ──────────────────────────────────────────
+        {
+            let (connectivity_tx, mut connectivity_rx) =
+                broadcast::channel::<crate::events::ConnectivitySnapshot>(16);
+            self.rt.spawn(watch_connectivity(
+                self.world_model.clone(),
+                self.rio_connected.clone(),
+                connectivity_tx,
+            ));
+            let bus = event_bus.clone();
+            self.rt.spawn(async move {
+                while let Ok(snap) = connectivity_rx.recv().await {
+                    bus.on_event(RuntimeEvent::ConnectivityChanged(&snap));
+                }
+            });
+        }
+
+        // ── Comms ─────────────────────────────────────────────────
+        {
+            let (comms_tx, mut comms_rx) = broadcast::channel::<kiki_api::CommsResponseData>(16);
+            self.rt
+                .spawn(watch_comms(self.world_model.clone(), comms_tx));
+            let bus = event_bus.clone();
+            self.rt.spawn(async move {
+                while let Ok(data) = comms_rx.recv().await {
+                    bus.on_event(RuntimeEvent::CommsChanged(&data));
+                }
+            });
+        }
+
+        // ── Flight context ────────────────────────────────────────
+        {
+            let (flight_tx, mut flight_rx) =
+                broadcast::channel::<crate::events::FlightContextSnapshot>(16);
+            self.rt
+                .spawn(watch_flight_context(self.world_model.clone(), flight_tx));
+            let bus = event_bus.clone();
+            self.rt.spawn(async move {
+                while let Ok(snap) = flight_rx.recv().await {
+                    bus.on_event(RuntimeEvent::FlightContextChanged(&snap));
+                }
+            });
+        }
     }
 
     /// Sends the shutdown signal to all subsystems.
@@ -1463,6 +1642,61 @@ mod tests {
             "AudioCapture should not be running in test"
         );
         assert!(!payload.is_ptt_active, "PTT should not be active in test");
+
+        handle.abort();
+    }
+
+    #[tokio::test]
+    async fn watch_connectivity_emits_on_initial_state() {
+        let world_model = Arc::new(RwLock::new(WorldModel::default()));
+        let rio_connected = Arc::new(AtomicBool::new(false));
+        let (tx, mut rx) = broadcast::channel(16);
+
+        let handle = tokio::spawn(watch_connectivity(
+            world_model.clone(),
+            rio_connected.clone(),
+            tx,
+        ));
+
+        // First poll fires immediately (last == None).
+        let result = tokio::time::timeout(Duration::from_secs(2), rx.recv()).await;
+        assert!(
+            result.is_ok(),
+            "Should receive initial connectivity snapshot within 2s"
+        );
+
+        handle.abort();
+    }
+
+    #[tokio::test]
+    async fn watch_flight_context_emits_on_initial_state() {
+        let world_model = Arc::new(RwLock::new(WorldModel::default()));
+        let (tx, mut rx) = broadcast::channel(16);
+
+        let handle = tokio::spawn(watch_flight_context(world_model.clone(), tx));
+
+        let result = tokio::time::timeout(Duration::from_secs(2), rx.recv()).await;
+        assert!(
+            result.is_ok(),
+            "Should receive initial flight context snapshot within 2s"
+        );
+
+        handle.abort();
+    }
+
+    #[tokio::test]
+    async fn watch_comms_does_not_emit_when_comms_absent() {
+        let world_model = Arc::new(RwLock::new(WorldModel::default()));
+        // WorldModel::default() has comms = None; watch_comms must not emit.
+        let (tx, mut rx) = broadcast::channel(16);
+
+        let handle = tokio::spawn(watch_comms(world_model.clone(), tx));
+
+        let result = tokio::time::timeout(Duration::from_millis(700), rx.recv()).await;
+        assert!(
+            result.is_err(),
+            "watch_comms should not emit when comms is None"
+        );
 
         handle.abort();
     }
