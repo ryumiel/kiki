@@ -84,6 +84,6 @@ enums (`FlightPhase`, `PowerState`) and JSON-Schema types
   extends it.
 - [docs/arch/contracts.md](../arch/contracts.md) — operational detail
   (filenames, commands, identifier table).
-- Issue #80 — domain-scoped Tauri events (the implementation that
+- Issue [#80](https://github.com/ryumiel/kiki/issues/80) — domain-scoped Tauri events (the implementation that
   forced this decision).
-- Issue #79 — architectural precursor (ts-rs introduction).
+- Issue [#79](https://github.com/ryumiel/kiki/issues/79) — architectural precursor (ts-rs introduction).
