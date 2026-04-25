@@ -32,7 +32,6 @@ use crate::world_model::{
     SOURCE_VAICOM_STATE,
 };
 use kiki_core::audio_health::AudioHealthSnapshot;
-use kiki_core::context::FlightPhase;
 use kiki_core::contracts::{ToolRequest, ToolSchemaValidator, CONTRACT_VERSION};
 use kiki_core::intents::capabilities::CallabilityEntry;
 use kiki_core::intents::catalog::RecipientClass;
@@ -301,7 +300,7 @@ pub fn build_unified_state_typed(
     };
 
     let snapshot_response = SnapshotResponse {
-        phase: phase_label(snapshot.derived.phase).to_string(),
+        phase: kiki_core::context::phase_str(snapshot.derived.phase).to_string(),
         phase_confidence: snapshot.derived.phase_confidence as f64,
     };
 
@@ -722,20 +721,6 @@ async fn debug_metrics_handler(State(state): State<HttpServerState>) -> Json<Val
         "rio_connected": rio_connected,
         "stream_clients": stream_clients,
     }))
-}
-
-fn phase_label(phase: FlightPhase) -> &'static str {
-    match phase {
-        FlightPhase::Startup => "startup",
-        FlightPhase::Taxi => "taxi",
-        FlightPhase::Takeoff => "takeoff",
-        FlightPhase::Enroute => "enroute",
-        FlightPhase::Bfm => "bfm",
-        FlightPhase::Refuel => "refuel",
-        FlightPhase::Approach => "approach",
-        FlightPhase::Landing => "landing",
-        FlightPhase::Shutdown => "shutdown",
-    }
 }
 
 #[cfg(test)]

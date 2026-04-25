@@ -17,10 +17,11 @@ pub enum FlightPhase {
 /// PascalCase string representation of `FlightPhase`, matching serde's
 /// default Serialize output (`"Startup"`, …, `"Shutdown"`).
 ///
-/// Used at wire-format boundaries that need a borrowed `&'static str`
-/// without the `serde_json::to_value` round-trip cost. Exhaustive match
-/// — adding a new `FlightPhase` variant fails to compile until this is
-/// updated.
+/// Single canonical helper for borrowing the wire-format string of a
+/// `FlightPhase`. Replaces lowercase `phase_label` helpers previously
+/// duplicated in `kiki-api/src/server.rs` and `kiki-api/src/stream.rs`.
+/// Exhaustive match — adding a new `FlightPhase` variant fails to
+/// compile until this is updated.
 pub fn phase_str(p: FlightPhase) -> &'static str {
     match p {
         FlightPhase::Startup => "Startup",
