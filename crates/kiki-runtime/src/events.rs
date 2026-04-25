@@ -186,7 +186,7 @@ mod tests {
     }
 
     #[test]
-    fn connectivity_trigger_fires_on_no_change_returns_false() {
+    fn connectivity_trigger_silent_on_no_change() {
         let last = snap(
             src(true, false, 1),
             src(true, false, 1),
