@@ -77,6 +77,12 @@ impl RuntimeEventBus for TauriEventBus {
                     log::warn!("[TauriEventBus] Failed to emit 'ptt-state-changed': {e}");
                 }
             }
+            // Task 15 will wire these to `connectivity-changed`,
+            // `comms-changed`, and `flight-context-changed` events
+            // using the payload converters in `crate::events`.
+            RuntimeEvent::ConnectivityChanged(_)
+            | RuntimeEvent::CommsChanged(_)
+            | RuntimeEvent::FlightContextChanged(_) => {}
         }
     }
 }

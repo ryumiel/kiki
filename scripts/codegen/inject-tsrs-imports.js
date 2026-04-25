@@ -33,10 +33,13 @@ const IMPORT_MAP = {
   "DesktopErrorKind.ts": [],
   "DesktopErrorCode.ts": [],
   "ConnectivityChangedPayload.ts": ["SourceStatus"],
+  // Identifiers are sorted alphabetically to match Biome's
+  // organize-imports rule, so ts-rs output + injector + Biome
+  // produce stable committed files.
   "CommsChangedPayload.ts": [
+    "CommsRadio",
     "MissionContext",
     "PlayerInfo",
-    "CommsRadio",
     "RecipientInfo",
   ],
   "FlightContextChangedPayload.ts": ["FlightPhaseName", "PowerState"],
@@ -49,23 +52,23 @@ function inject(filePath, identifiers) {
   const original = fs.readFileSync(filePath, "utf8");
   const importLine = `import type { ${identifiers.join(", ")} } from "./generated-types";`;
 
-  // Idempotent: if a matching import line already exists at the top of
-  // the file (allowing for the ts-rs banner comment), skip.
-  //
-  // Note: the match is order-sensitive — it requires the existing
-  // identifier list to appear in the same order as the IMPORT_MAP
-  // entry. Reordering identifiers in IMPORT_MAP without re-injecting
-  // would prepend a duplicate. The map is static and rarely edited, so
-  // this is acceptable; if maintenance grows, switch to a set-based
-  // check that parses the existing import statement.
-  const importLineRegex = new RegExp(
-    `^import\\s+type\\s+\\{\\s*${identifiers
-      .map((id) => id.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"))
-      .join(",\\s*")}\\s*\\}\\s+from\\s+["']\\./generated-types["'];`,
-    "m",
-  );
-  if (importLineRegex.test(original)) {
-    return false;
+  // Idempotent: skip if the file already imports every required
+  // identifier from "./generated-types". Tolerates Biome reformatting
+  // (multi-line imports, trailing commas, varied whitespace) and
+  // identifier order: extracts existing imports from the file and does
+  // a set-membership check against `identifiers`.
+  for (const stmt of original.matchAll(
+    /import\s+type\s*\{([^}]*)\}\s*from\s*["']\.\/generated-types["']\s*;?/g,
+  )) {
+    const present = new Set(
+      stmt[1]
+        .split(",")
+        .map((s) => s.trim())
+        .filter(Boolean),
+    );
+    if (identifiers.every((id) => present.has(id))) {
+      return false;
+    }
   }
 
   // Insert after the ts-rs banner comment (line 1) and the trailing
