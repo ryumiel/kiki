@@ -32,7 +32,7 @@ export interface SourceEpoch {
   dcs_lua: number;
 }
 /**
- * Flat serialization of ContextSnapshotV2 (bios + lua + derived) with injected v1-compat phase object.
+ * Flat serialization of ContextSnapshotV2 (bios + lua + derived).
  */
 export interface TelemetryPayload {
   /**
@@ -96,22 +96,6 @@ export interface TelemetryPayload {
       | "Landing"
       | "Shutdown";
     phase_confidence: number;
-  };
-  /**
-   * V1-compat injected phase object at top level for backward compatibility.
-   */
-  phase: {
-    name:
-      | "startup"
-      | "taxi"
-      | "takeoff"
-      | "enroute"
-      | "bfm"
-      | "refuel"
-      | "approach"
-      | "landing"
-      | "shutdown";
-    confidence: number;
   };
 }
 export interface StateFrame {
@@ -381,9 +365,9 @@ export type PowerState = "unknown" | "unpowered" | "running";
  * FlightPhase as serialized by serde (PascalCase).
  *
  * This interface was referenced by `TelemetryPayload`'s JSON-Schema
- * via the `definition` "flightPhaseNameSerde".
+ * via the `definition` "flightPhaseName".
  */
-export type FlightPhaseNameSerde =
+export type FlightPhaseName =
   | "Startup"
   | "Taxi"
   | "Takeoff"
@@ -393,31 +377,6 @@ export type FlightPhaseNameSerde =
   | "Approach"
   | "Landing"
   | "Shutdown";
-/**
- * This interface was referenced by `TelemetryPayload`'s JSON-Schema
- * via the `definition` "flightPhaseName".
- */
-export type FlightPhaseName =
-  | "startup"
-  | "taxi"
-  | "takeoff"
-  | "enroute"
-  | "bfm"
-  | "refuel"
-  | "approach"
-  | "landing"
-  | "shutdown";
-
-/**
- * V1-compat injected phase object at top level for backward compatibility.
- *
- * This interface was referenced by `TelemetryPayload`'s JSON-Schema
- * via the `definition` "telemetryPhase".
- */
-export interface TelemetryPhase {
-  name: FlightPhaseName;
-  confidence: number;
-}
 
 /**
  * This interface was referenced by `DcsBiosDelta`'s JSON-Schema
