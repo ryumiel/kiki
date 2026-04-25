@@ -19,9 +19,9 @@ pub enum FlightPhase {
 ///
 /// Single canonical helper for borrowing the wire-format string of a
 /// `FlightPhase`. Replaces lowercase `phase_label` helpers previously
-/// duplicated in `kiki-api/src/server.rs` and `kiki-api/src/stream.rs`.
-/// Exhaustive match — adding a new `FlightPhase` variant fails to
-/// compile until this is updated.
+/// duplicated in `kiki-api/src/server.rs`, `kiki-api/src/stream.rs`,
+/// and `kiki-vr/src/vr_overlay.rs`. Exhaustive match — adding a new
+/// `FlightPhase` variant fails to compile until this is updated.
 pub fn phase_str(p: FlightPhase) -> &'static str {
     match p {
         FlightPhase::Startup => "Startup",

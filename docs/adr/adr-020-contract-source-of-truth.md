@@ -74,9 +74,11 @@ enums (`FlightPhase`, `PowerState`) and JSON-Schema types
   derive-based approach removes that drift cost where the source of
   truth is Rust.
 - **Auto-discovered import injection (TS compiler API):** deferred —
-  the static map in `scripts/codegen/inject-tsrs-imports.js` has 3
-  entries today; auto-discovery is more code than the problem
-  warrants. Revisit if the table grows past ~10 entries.
+  the static map in `scripts/codegen/inject-tsrs-imports.js` has 5
+  file keys today (3 with non-empty identifier lists, 2 reserved as
+  no-ops for ts-rs-emitted error envelopes that import nothing);
+  auto-discovery is more code than the problem warrants. Revisit if
+  the table grows past ~10 active entries.
 
 ## References
 

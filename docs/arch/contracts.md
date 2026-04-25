@@ -10,14 +10,15 @@ is the operational reference.
 
 - **Source of truth:** `contracts/*.schema.json`,
   `contracts/schemas/*.schema.json`.
-- **Generator:** `scripts/codegen/generate-types.js` (uses
-  [json-schema-to-typescript](https://github.com/bcherny/json-schema-to-typescript))
-  plus `scripts/codegen/generate-enums.js` for enum mirrors.
-- **Outputs:**
-  - `rio/src/contracts/generated-types.ts`
-  - `desktop/src/contracts/generated-types.ts`
-  - `rio/src/contracts/index.ts`
-  - `crates/kiki-core/src/contracts/mod.rs`
+- **Generators and their outputs:**
+  - `scripts/codegen/generate-types.js` (uses
+    [json-schema-to-typescript](https://github.com/bcherny/json-schema-to-typescript))
+    → `rio/src/contracts/generated-types.ts`,
+    `desktop/src/contracts/generated-types.ts`,
+    `rio/src/contracts/index.ts`.
+  - `scripts/codegen/generate-enums.js` (enum mirrors) →
+    `crates/kiki-core/src/contracts/mod.rs` plus enum const tables
+    appended into the same `generated-types.ts` files above.
 - **Run command:**
   ```bash
   node scripts/codegen/index.js
@@ -103,9 +104,14 @@ union).
    snapshot to the payload struct.
 4. Add the new filename and its identifier list to the static map in
    `scripts/codegen/inject-tsrs-imports.js`.
-5. Run `cargo test -p kiki-desktop` to trigger ts-rs export.
-6. Run `npm run codegen:tsrs-imports` to inject imports (or rely on
-   the next `node scripts/codegen/index.js` run).
+5. Run `cargo test -p kiki-desktop` to trigger ts-rs export. The
+   ts-rs banner-only file is emitted **without** the `import type`
+   line.
+6. Run `npm run codegen:tsrs-imports` (required) to prepend the
+   matching `import type` line. The next `node scripts/codegen/index.js`
+   run also performs the injection as a post-step, but for a same-PR
+   commit you must run the injector before staging — `tsc --noEmit`
+   in CI rejects the un-injected file.
 7. Run `npm run typecheck:desktop` to verify all referenced
    identifiers resolve.
 8. Commit the new payload `.ts` file together with the Rust source.

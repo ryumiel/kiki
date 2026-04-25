@@ -406,7 +406,7 @@ async fn subscriptions_handler(
 /// stored `stale` field (which is never reset to `true` when a source
 /// goes silent).  A source that was once connected but stopped sending
 /// data will correctly report `stale: true` and `connected: false`.
-fn source_status_to_response(status: Option<&SourceStatus>) -> SourceStatusResponse {
+pub fn source_status_to_response(status: Option<&SourceStatus>) -> SourceStatusResponse {
     match status {
         Some(s) => {
             let stale = s.realtime_stale();

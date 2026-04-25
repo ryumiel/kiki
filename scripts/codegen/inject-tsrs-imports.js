@@ -12,9 +12,10 @@
  *
  * See ADR-020 and docs/arch/contracts.md for the policy. The static
  * map duplicates the `#[ts(type = ...)]` strings in
- * crates/kiki-desktop/src/events.rs; with 3 active entries the
- * maintenance cost is trivial (auto-discovery via TS compiler API
- * deferred per ADR-020).
+ * crates/kiki-desktop/src/events.rs; with 3 active entries (plus 2
+ * reserved no-op keys for the error envelopes) the maintenance cost
+ * is trivial (auto-discovery via TS compiler API deferred per
+ * ADR-020).
  */
 import fs from "node:fs";
 import path from "node:path";
@@ -54,16 +55,16 @@ function inject(filePath, identifiers) {
 
   // Idempotent: skip if the file already imports every required
   // identifier from "./generated-types". Tolerates Biome reformatting
-  // (multi-line imports, trailing commas, varied whitespace) and
-  // identifier order: extracts existing imports from the file and does
-  // a set-membership check against `identifiers`.
+  // (multi-line imports, trailing commas, varied whitespace),
+  // identifier order, both top-level (`import type { X }`) and
+  // inline-modifier (`import { type X }`) forms.
   for (const stmt of original.matchAll(
-    /import\s+type\s*\{([^}]*)\}\s*from\s*["']\.\/generated-types["']\s*;?/g,
+    /import\s+(?:type\s+)?\{([^}]*)\}\s*from\s*["']\.\/generated-types["']\s*;?/g,
   )) {
     const present = new Set(
       stmt[1]
         .split(",")
-        .map((s) => s.trim())
+        .map((s) => s.trim().replace(/^type\s+/, ""))
         .filter(Boolean),
     );
     if (identifiers.every((id) => present.has(id))) {

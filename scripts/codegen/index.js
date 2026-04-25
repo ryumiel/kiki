@@ -67,12 +67,15 @@ async function main() {
 
     let driftDetected = false;
     try {
-      // Run codegen in place.
+      // Run codegen in place. Inject runs before format so Biome can
+      // reformat the prepended `import type` line into the committed
+      // multi-line shape, keeping ts-rs payload files stable across
+      // `cargo test` regeneration.
       generateEnums(rootDir);
       await generateTypes(rootDir);
-      formatTsOutputs(rootDir);
       formatRustOutputs(rootDir);
       injectTsRsImports();
+      formatTsOutputs(rootDir);
 
       // Compare outputs.
       for (const file of outputFiles) {
@@ -118,24 +121,50 @@ async function main() {
     process.exit(0);
   }
 
-  // Normal mode: generate in place.
+  // Normal mode: generate in place. Inject runs before format so
+  // Biome can reformat the prepended `import type` line.
   generateEnums(rootDir);
   await generateTypes(rootDir);
-  formatTsOutputs(rootDir);
   formatRustOutputs(rootDir);
   injectTsRsImports();
+  formatTsOutputs(rootDir);
   console.log("Codegen complete.");
 }
 
 /**
  * Run Biome format on the TypeScript output files so committed output is
  * always Biome-formatted and `npm run format:web:check` never flags drift.
+ *
+ * The ts-rs payload files are included because `cargo test` regenerates
+ * them with single-line imports while the committed shape is multi-line
+ * (Biome organize-imports + line-width). Without this step, a fresh
+ * `cargo test` run followed by codegen would produce committed-vs-output
+ * drift even when the contract is identical.
  */
 function formatTsOutputs(rootDir) {
   const tsFiles = [
     path.join(rootDir, "rio", "src", "contracts", "index.ts"),
     path.join(rootDir, "rio", "src", "contracts", "generated-types.ts"),
     path.join(rootDir, "desktop", "src", "contracts", "generated-types.ts"),
+    // ts-rs payload files (cargo test regenerates them as single-line;
+    // the committed shape is Biome-formatted multi-line).
+    path.join(rootDir, "desktop", "src", "contracts", "DesktopErrorCode.ts"),
+    path.join(rootDir, "desktop", "src", "contracts", "DesktopErrorKind.ts"),
+    path.join(rootDir, "desktop", "src", "contracts", "CommsChangedPayload.ts"),
+    path.join(
+      rootDir,
+      "desktop",
+      "src",
+      "contracts",
+      "ConnectivityChangedPayload.ts",
+    ),
+    path.join(
+      rootDir,
+      "desktop",
+      "src",
+      "contracts",
+      "FlightContextChangedPayload.ts",
+    ),
   ].filter((f) => fs.existsSync(f));
   if (tsFiles.length === 0) return;
   const biomeCli = fileURLToPath(
