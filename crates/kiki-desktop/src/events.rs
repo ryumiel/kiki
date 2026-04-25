@@ -12,15 +12,8 @@ use ts_rs::TS;
 use kiki_runtime::events::{ConnectivitySnapshot, FlightContextSnapshot};
 use kiki_runtime::{CommsResponseData, SourceStatusResponse};
 
-// `#[allow(dead_code)]` on each payload struct below is temporary:
-// Task 15 will wire them into the `TauriEventBus` match arms in
-// `wiring.rs`, removing the dead-code warnings. The structs are
-// exercised today via the unit tests at the bottom of this file
-// and via the auto-generated `export_bindings_*` ts-rs tests.
-
 // ── ConnectivityChangedPayload ────────────────────────────────────
 
-#[allow(dead_code)]
 #[derive(Debug, Clone, Serialize, TS)]
 #[ts(export)]
 #[ts(export_to = "../../../desktop/src/contracts/")]
@@ -58,7 +51,6 @@ impl From<&ConnectivitySnapshot> for ConnectivityChangedPayload {
 /// because those are already-serialized JSON blobs assembled in
 /// `state_contract.rs`; ts-rs cannot derive a TypeScript type from
 /// `Value`, so each field carries an explicit override.
-#[allow(dead_code)]
 #[derive(Debug, Clone, Serialize, TS)]
 #[ts(export)]
 #[ts(export_to = "../../../desktop/src/contracts/")]
@@ -86,7 +78,6 @@ impl From<&CommsResponseData> for CommsChangedPayload {
 
 // ── FlightContextChangedPayload ──────────────────────────────────
 
-#[allow(dead_code)]
 #[derive(Debug, Clone, Serialize, TS)]
 #[ts(export)]
 #[ts(export_to = "../../../desktop/src/contracts/")]
