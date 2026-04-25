@@ -174,8 +174,50 @@ describe("CoreStateClient", () => {
       const state = client.getState();
       expect(state.lua).toEqual({ altitude_ft: 15000, ias_kts: 350 });
       expect(state.derived.phase).toBe("Enroute");
+      expect(state.snapshot.phase).toBe("Enroute");
+      expect(state.snapshot.phase_confidence).toBe(0.95);
       expect(state.revision).toBe(1);
       expect(stateChanges).toHaveLength(1);
+    });
+
+    it("snapshot.phase tracks derived.phase across consecutive telemetry frames", () => {
+      asTestClient().handleFrame({
+        type: "telemetry",
+        schema_version: "1.0.0",
+        seq: 1,
+        snapshot_seq: null,
+        observed_at: null,
+        source_epoch: { dcs_bios: 1, vaicom: 0, dcs_lua: 0 },
+        payload: {
+          ...defaultPayload(),
+          derived: {
+            power_state: "running",
+            phase: "Takeoff",
+            phase_confidence: 0.8,
+          },
+        },
+      });
+      expect(client.getState().snapshot.phase).toBe("Takeoff");
+
+      asTestClient().handleFrame({
+        type: "telemetry",
+        schema_version: "1.0.0",
+        seq: 2,
+        snapshot_seq: null,
+        observed_at: null,
+        source_epoch: { dcs_bios: 2, vaicom: 0, dcs_lua: 0 },
+        payload: {
+          ...defaultPayload(),
+          derived: {
+            power_state: "running",
+            phase: "Bfm",
+            phase_confidence: 0.9,
+          },
+        },
+      });
+      const state = client.getState();
+      expect(state.snapshot.phase).toBe("Bfm");
+      expect(state.derived.phase).toBe("Bfm");
     });
 
     it("each telemetry frame replaces state completely", () => {

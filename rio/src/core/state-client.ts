@@ -602,6 +602,11 @@ export class CoreStateClient {
     this.state.bios = p.bios;
     this.state.lua = p.lua;
     this.state.derived = p.derived;
+    // Mirror derived.phase into snapshot.phase so the SnapshotResponse
+    // shape served by `/v1/state` stays in sync after streaming updates.
+    // Both fields hold the same PascalCase FlightPhaseName string.
+    this.state.snapshot.phase = p.derived.phase;
+    this.state.snapshot.phase_confidence = p.derived.phase_confidence;
 
     this.state.revision++;
     this.notifyStateChange();
