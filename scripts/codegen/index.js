@@ -14,12 +14,32 @@ const isCheck = process.argv.includes("--check");
 
 /**
  * Files that codegen writes to. Each entry is checked for drift in --check mode.
+ *
+ * The three ts-rs payload files are produced by `cargo test` (ts-rs export
+ * tests) and then mutated by `injectTsRsImports()`. Including them here lets
+ * --check guard against hand-edits or stale committed state diverging from
+ * what the injector's static map produces.
  */
 const outputFiles = [
   path.join(rootDir, "rio", "src", "contracts", "index.ts"),
   path.join(rootDir, "crates", "kiki-core", "src", "contracts", "mod.rs"),
   path.join(rootDir, "rio", "src", "contracts", "generated-types.ts"),
   path.join(rootDir, "desktop", "src", "contracts", "generated-types.ts"),
+  path.join(rootDir, "desktop", "src", "contracts", "CommsChangedPayload.ts"),
+  path.join(
+    rootDir,
+    "desktop",
+    "src",
+    "contracts",
+    "ConnectivityChangedPayload.ts",
+  ),
+  path.join(
+    rootDir,
+    "desktop",
+    "src",
+    "contracts",
+    "FlightContextChangedPayload.ts",
+  ),
 ];
 
 async function main() {
