@@ -51,6 +51,13 @@ function inject(filePath, identifiers) {
 
   // Idempotent: if a matching import line already exists at the top of
   // the file (allowing for the ts-rs banner comment), skip.
+  //
+  // Note: the match is order-sensitive — it requires the existing
+  // identifier list to appear in the same order as the IMPORT_MAP
+  // entry. Reordering identifiers in IMPORT_MAP without re-injecting
+  // would prepend a duplicate. The map is static and rarely edited, so
+  // this is acceptable; if maintenance grows, switch to a set-based
+  // check that parses the existing import statement.
   const importLineRegex = new RegExp(
     `^import\\s+type\\s+\\{\\s*${identifiers
       .map((id) => id.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"))
