@@ -52,6 +52,7 @@ async function main() {
       await generateTypes(rootDir);
       formatTsOutputs(rootDir);
       formatRustOutputs(rootDir);
+      injectTsRsImports();
 
       // Compare outputs.
       for (const file of outputFiles) {
@@ -102,6 +103,7 @@ async function main() {
   await generateTypes(rootDir);
   formatTsOutputs(rootDir);
   formatRustOutputs(rootDir);
+  injectTsRsImports();
   console.log("Codegen complete.");
 }
 
@@ -155,6 +157,18 @@ function formatRustOutputs(rootDir) {
       );
     }
   }
+}
+
+/**
+ * Run the post-codegen ts-rs import injector. ts-rs emits
+ * `#[ts(type = "...")]` override strings verbatim with no import; this
+ * step prepends `import type { ... } from './generated-types';` lines
+ * based on the static map in inject-tsrs-imports.js. Idempotent.
+ */
+function injectTsRsImports() {
+  const script = path.join(__dirname, "inject-tsrs-imports.js");
+  if (!fs.existsSync(script)) return;
+  execFileSync(process.execPath, [script], { cwd: rootDir, stdio: "inherit" });
 }
 
 main().catch((err) => {

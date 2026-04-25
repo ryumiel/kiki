@@ -45,11 +45,13 @@
 - Where is the ValidatedString FieldSpec decision documented? → [docs/adr/adr-017-validated-string-fieldspec.md](docs/adr/adr-017-validated-string-fieldspec.md)
 - Where is the single BIOS write path decision documented? → [docs/adr/adr-018-single-bios-write-path.md](docs/adr/adr-018-single-bios-write-path.md)
 - Where is the wire-format naming convention decision documented? → [docs/adr/adr-019-wire-format-naming-convention.md](docs/adr/adr-019-wire-format-naming-convention.md)
+- Where is the contract source-of-truth policy documented? → [docs/adr/adr-020-contract-source-of-truth.md](docs/adr/adr-020-contract-source-of-truth.md)
 - Where is known structural debt tracked? → [docs/tech-debt/README.md](docs/tech-debt/README.md)
 - Where is the plugin architecture RFC? → [docs/arch/plugin-architecture-rfc.md](docs/arch/plugin-architecture-rfc.md)
 
 ## Contracts and IPC
 
+- Where is the contracts surface operational guide (codegen pipelines, identifier governance)? → [docs/arch/contracts.md](docs/arch/contracts.md)
 - Where are the authoritative schemas? → [contracts/](contracts/)
 - Where are intent definitions and grammar data? → [contracts/intents/](contracts/intents/)
 - Where are per-aircraft data files? → [contracts/aircraft/](contracts/aircraft/)
@@ -116,6 +118,7 @@
 - Where is the contract codegen orchestrator? → [scripts/codegen/index.js](scripts/codegen/index.js) (run via `npm run generate:contracts` from `rio/`; requires root `npm ci` first for `json-schema-to-typescript`; supports `--check` for CI drift detection)
 - Where is the enum/const/Rust codegen module? → [scripts/codegen/generate-enums.js](scripts/codegen/generate-enums.js)
 - Where is the JSTS schema-to-TypeScript type generation module? → [scripts/codegen/generate-types.js](scripts/codegen/generate-types.js)
+- Where is the post-codegen ts-rs import injector? → [scripts/codegen/inject-tsrs-imports.js](scripts/codegen/inject-tsrs-imports.js) (run as final step of `node scripts/codegen/index.js`; manual entry via `npm run codegen:tsrs-imports`)
 - Where are the generated TypeScript state types for rio? → [rio/src/contracts/generated-types.ts](rio/src/contracts/generated-types.ts) (auto-generated from `contracts/` schemas; do not edit by hand)
 - Where are the generated TypeScript state types for desktop? → [desktop/src/contracts/generated-types.ts](desktop/src/contracts/generated-types.ts) (auto-generated from `contracts/` schemas; do not edit by hand)
 
