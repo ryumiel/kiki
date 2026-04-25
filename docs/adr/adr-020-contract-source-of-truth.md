@@ -80,8 +80,8 @@ enums (`FlightPhase`, `PowerState`) and JSON-Schema types
 
 ## References
 
-- ADR-019 (wire-format snake_case naming convention) — this ADR
-  extends it.
+- [ADR-019](adr-019-wire-format-naming-convention.md) — wire-format
+  snake_case naming convention. This ADR extends it.
 - [docs/arch/contracts.md](../arch/contracts.md) — operational detail
   (filenames, commands, identifier table).
 - Issue [#80](https://github.com/ryumiel/kiki/issues/80) — domain-scoped Tauri events (the implementation that
