@@ -3,7 +3,7 @@ use serde_json::{json, Map, Value};
 
 use crate::world_model::CommsState;
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct CommsResponseData {
     pub mission: Value,
     pub player: Value,
@@ -11,7 +11,7 @@ pub struct CommsResponseData {
     pub recipients: Value,
 }
 
-pub(crate) fn comms_response_data(comms: &CommsState) -> CommsResponseData {
+pub fn comms_response_data(comms: &CommsState) -> CommsResponseData {
     CommsResponseData {
         mission: serde_json::to_value(&comms.mission).unwrap_or_else(|e| {
             log::warn!("Failed to serialize comms mission: {}", e);

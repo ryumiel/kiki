@@ -50,7 +50,7 @@ struct HttpServerState {
     token: Option<Arc<str>>,
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct SourceStatusResponse {
     pub connected: bool,
     pub stale: bool,

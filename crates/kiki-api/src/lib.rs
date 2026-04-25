@@ -7,7 +7,8 @@ pub mod world_model;
 
 pub use runtime_trait::ApiRuntime;
 pub use server::{
-    build_unified_state, build_unified_state_typed, run_http_server, UnifiedStateResponse,
+    build_unified_state, build_unified_state_typed, run_http_server, SourceStatusResponse,
+    UnifiedStateResponse,
 };
-pub use state_contract::CommsResponseData;
+pub use state_contract::{comms_response_data, CommsResponseData};
 pub use stream::{sse_response, ReplayPlan, StreamBroadcaster, StreamFrame};
