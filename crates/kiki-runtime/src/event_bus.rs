@@ -52,8 +52,16 @@ impl RuntimeEventBus for LoggingEventBus {
             RuntimeEvent::RioStatus(state) => {
                 log::info!("[headless] rio status: {state}");
             }
-            // World model polls at 100ms — too noisy; silent drain.
-            _ => {}
+            // High-frequency state updates intentionally silent in headless mode.
+            // Listed explicitly so a future RuntimeEvent variant forces a
+            // deliberate routing choice at compile time.
+            RuntimeEvent::WorldModelChanged(_)
+            | RuntimeEvent::ProcessStatusChanged(_)
+            | RuntimeEvent::AudioHealth(_)
+            | RuntimeEvent::PttStateChanged(_)
+            | RuntimeEvent::ConnectivityChanged(_)
+            | RuntimeEvent::CommsChanged(_)
+            | RuntimeEvent::FlightContextChanged(_) => {}
         }
     }
 }
