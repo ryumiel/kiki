@@ -10,6 +10,7 @@ pub mod bridge;
 pub mod capabilities;
 pub mod error;
 pub mod event_bus;
+pub mod events;
 pub mod headless;
 pub mod ptt;
 pub mod rio_audio_sender;
