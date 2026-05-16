@@ -50,4 +50,5 @@ Medium
 ## Related Docs
 
 - [CI workflow](../../.github/workflows/ci.yml)
+- [Dependency Audit Guideline](../guidelines/dependency-audit-guideline.md)
 - [PR Title and Description Guideline](../guidelines/pr-guideline.md)

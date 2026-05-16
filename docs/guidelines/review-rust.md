@@ -129,3 +129,7 @@ New Rust crate dependencies need justification in the PR description,
 especially for Windows-specific crates. Consider: Is the crate maintained?
 Does it pull in a large transitive dependency tree? Could a simpler alternative
 or manual implementation suffice?
+
+For audit findings, transitive advisories, temporary ignores, and `Cargo.lock`
+review expectations, use the
+[Dependency Audit Guideline](dependency-audit-guideline.md).

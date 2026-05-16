@@ -14,6 +14,7 @@ This folder holds durable repository documentation. Start with [README.md](../RE
 - [Project Management Model](guidelines/project-management-model.md) — planning vocabulary, ownership, and system-of-record rules
 - [Initial Gardening Guide](guidelines/initial-gardening-guide.md) — migration playbook for legacy docs
 - [Documentation Checklists](guidelines/documentation-checklists.md) — quick review and gardening checklists
+- [Dependency Audit Guideline](guidelines/dependency-audit-guideline.md) — dependency audit, runtime exposure, and lockfile policy
 - [ADR Template](guidelines/adr-template.md) — standalone ADR template
 - [Module Doc Template](guidelines/module-doc-template.md) — standalone module README/architecture/tests templates
 

@@ -48,3 +48,7 @@ Review WebSocket code specifically for:
 
 New runtime dependencies need justification. Rio is intentionally
 lightweight. Prefer Node built-ins over adding packages for simple tasks.
+
+For npm audit findings, temporary ignores or overrides, runtime exposure, and
+`package-lock.json` review expectations across root tooling, Rio, and desktop,
+use the [Dependency Audit Guideline](dependency-audit-guideline.md).

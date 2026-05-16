@@ -18,6 +18,7 @@
 - Where is the tech debt template? → [docs/guidelines/tech-debt-template.md](docs/guidelines/tech-debt-template.md)
 - What are the PR title and description rules? → [docs/guidelines/pr-guideline.md](docs/guidelines/pr-guideline.md)
 - What are the code review expectations? → [docs/guidelines/code-review-guideline.md](docs/guidelines/code-review-guideline.md)
+- What is the dependency audit and lockfile policy? → [docs/guidelines/dependency-audit-guideline.md](docs/guidelines/dependency-audit-guideline.md)
 - Where are Rust-specific review checks? → [docs/guidelines/review-rust.md](docs/guidelines/review-rust.md)
 - Where are structured Rust error-boundary rules documented? → [docs/guidelines/error-handling.md](docs/guidelines/error-handling.md)
 - Where is the Rust error-handling policy (seams, thiserror, anyhow carve-outs, UI boundary)? → [docs/guidelines/error-handling.md](docs/guidelines/error-handling.md)
