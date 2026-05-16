@@ -117,7 +117,7 @@ fn print_unified_state(state: &serde_json::Value) {
 
     // Flight phase + kinematics
     let snap = &state["snapshot"];
-    let phase = snap["phase"].as_str().unwrap_or("unknown");
+    let phase = snap["phase"].as_str().unwrap_or("(unknown)");
     let confidence = snap["phase_confidence"].as_f64().unwrap_or(0.0);
     println!("\nFlight:");
     println!("  Phase: {} ({:.0}%)", phase, confidence * 100.0);

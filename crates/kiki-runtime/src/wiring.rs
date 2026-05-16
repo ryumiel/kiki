@@ -151,6 +151,132 @@ async fn watch_audio_health(
     }
 }
 
+/// Builds a connectivity snapshot from the current world model. Caller
+/// holds the read guard; this fn does not lock.
+fn build_connectivity_snapshot(
+    world_model: &WorldModel,
+    rio_connected: bool,
+) -> crate::events::ConnectivitySnapshot {
+    use kiki_api::world_model::{
+        SOURCE_DCS_BIOS, SOURCE_DCS_LUA, SOURCE_VAICOM_EVENTS, SOURCE_VAICOM_STATE,
+    };
+    let to_response = kiki_api::source_status_to_response;
+    crate::events::ConnectivitySnapshot {
+        dcs_bios: to_response(world_model.sources.get(SOURCE_DCS_BIOS)),
+        vaicom_state: to_response(world_model.sources.get(SOURCE_VAICOM_STATE)),
+        vaicom_events: to_response(world_model.sources.get(SOURCE_VAICOM_EVENTS)),
+        dcs_lua: to_response(world_model.sources.get(SOURCE_DCS_LUA)),
+        rio: kiki_api::SourceStatusResponse {
+            connected: rio_connected,
+            stale: !rio_connected,
+            epoch: 0,
+        },
+    }
+}
+
+/// Watches connectivity at 2Hz; emits when any `connected` or `stale`
+/// flips across the 5 sources. Ignores `epoch` (data-flow heartbeat).
+async fn watch_connectivity(
+    world_model: Arc<RwLock<WorldModel>>,
+    rio_connected: Arc<AtomicBool>,
+    tx: broadcast::Sender<crate::events::ConnectivitySnapshot>,
+) {
+    let mut last: Option<crate::events::ConnectivitySnapshot> = None;
+    loop {
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        let current = {
+            let wm = world_model.read().await;
+            let rio = rio_connected.load(std::sync::atomic::Ordering::SeqCst);
+            build_connectivity_snapshot(&wm, rio)
+        };
+        if crate::events::connectivity_trigger_fires(last.as_ref(), &current) {
+            let _ = tx.send(current.clone());
+            last = Some(current);
+        }
+    }
+}
+
+/// Builds a CommsResponseData snapshot from the current world model.
+/// Returns None when comms have never been populated (matches the
+/// HTTP /v1/state semantics).
+fn build_comms_snapshot(world_model: &WorldModel) -> Option<kiki_api::CommsResponseData> {
+    world_model
+        .comms
+        .as_ref()
+        .map(kiki_api::comms_response_data)
+}
+
+/// Watches comms at 2Hz; emits on any change in CommsResponseData
+/// (uses the derived PartialEq via `!=`).
+///
+/// Subscribers may observe the same snapshot twice in succession across
+/// an `Option::None` gap (e.g. mission cleared then re-loaded with the
+/// same comms): the baseline reset on `None` causes the next `Some(X)`
+/// to re-fire even when `X` matches the value that was last emitted
+/// before the gap. Consumers must be idempotent.
+async fn watch_comms(
+    world_model: Arc<RwLock<WorldModel>>,
+    tx: broadcast::Sender<kiki_api::CommsResponseData>,
+) {
+    let mut last: Option<kiki_api::CommsResponseData> = None;
+    loop {
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        let current = {
+            let wm = world_model.read().await;
+            build_comms_snapshot(&wm)
+        };
+        let Some(current) = current else {
+            // Reset baseline so a Some -> None -> Some(same) transition
+            // re-emits instead of silently matching the stale Some.
+            last = None;
+            continue;
+        };
+        if last.as_ref() != Some(&current) {
+            let _ = tx.send(current.clone());
+            last = Some(current);
+        }
+    }
+}
+
+/// Builds a FlightContextSnapshot from the current world model. The
+/// f32 → f64 cast widens lua kinematics fields to match the public
+/// payload shape (which uses f64 for HTTP /v1/state parity).
+fn build_flight_context_snapshot(world_model: &WorldModel) -> crate::events::FlightContextSnapshot {
+    let snap = &world_model.snapshot_v2;
+    crate::events::FlightContextSnapshot {
+        phase: snap.derived.phase,
+        phase_confidence: snap.derived.phase_confidence,
+        power_state: snap.derived.power_state,
+        altitude_ft: snap.lua.altitude_ft.map(|v| v as f64),
+        ias_kts: snap.lua.ias_kts.map(|v| v as f64),
+        aircraft_type: snap.lua.aircraft_type.clone(),
+    }
+}
+
+/// Watches flight context at 2Hz; emits when the NaN-safe equivalent()
+/// returns false.
+async fn watch_flight_context(
+    world_model: Arc<RwLock<WorldModel>>,
+    tx: broadcast::Sender<crate::events::FlightContextSnapshot>,
+) {
+    let mut last: Option<crate::events::FlightContextSnapshot> = None;
+    loop {
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        let current = {
+            let wm = world_model.read().await;
+            build_flight_context_snapshot(&wm)
+        };
+        let changed = match &last {
+            None => true,
+            Some(prev) => !prev.equivalent(&current),
+        };
+        if changed {
+            let _ = tx.send(current.clone());
+            last = Some(current);
+        }
+    }
+}
+
 // ── Internal stage output structs ───────────────────────────────────────────
 
 struct BootstrapStageOutputs {
@@ -997,17 +1123,27 @@ impl RuntimeWiring {
         {
             let world_tx = self.world_state_tx.clone();
             let mut world_rx = self.world_state_tx.subscribe();
-            self.rt.spawn(watch_world_model(
-                self.world_model.clone(),
-                self.rio_connected.clone(),
-                self.audio_capture.clone(),
-                self.audio_mixer.clone(),
-                world_tx,
-            ));
+            let world_model = self.world_model.clone();
+            let rio_connected = self.rio_connected.clone();
+            let audio_capture = self.audio_capture.clone();
+            let audio_mixer = self.audio_mixer.clone();
+            let mut shutdown_rx = self.shutdown_tx.subscribe();
+            self.rt.spawn(async move {
+                tokio::select! {
+                    _ = watch_world_model(world_model, rio_connected, audio_capture, audio_mixer, world_tx) => {}
+                    _ = shutdown_rx.recv() => {}
+                }
+            });
             let bus = event_bus.clone();
             self.rt.spawn(async move {
-                while let Ok(state) = world_rx.recv().await {
-                    bus.on_event(RuntimeEvent::WorldModelChanged(&state));
+                loop {
+                    match world_rx.recv().await {
+                        Ok(state) => bus.on_event(RuntimeEvent::WorldModelChanged(&state)),
+                        Err(broadcast::error::RecvError::Lagged(n)) => {
+                            log::warn!("[event-bus] world-model consumer lagged {n} messages");
+                        }
+                        Err(broadcast::error::RecvError::Closed) => break,
+                    }
                 }
             });
         }
@@ -1016,14 +1152,24 @@ impl RuntimeWiring {
         {
             let (process_tx, mut process_rx) =
                 broadcast::channel::<Vec<crate::supervisor::process::ProcessStatus>>(16);
-            self.rt.spawn(watch_process_status(
-                self.process_manager.clone(),
-                process_tx,
-            ));
+            let process_manager = self.process_manager.clone();
+            let mut shutdown_rx = self.shutdown_tx.subscribe();
+            self.rt.spawn(async move {
+                tokio::select! {
+                    _ = watch_process_status(process_manager, process_tx) => {}
+                    _ = shutdown_rx.recv() => {}
+                }
+            });
             let bus = event_bus.clone();
             self.rt.spawn(async move {
-                while let Ok(status) = process_rx.recv().await {
-                    bus.on_event(RuntimeEvent::ProcessStatusChanged(&status));
+                loop {
+                    match process_rx.recv().await {
+                        Ok(status) => bus.on_event(RuntimeEvent::ProcessStatusChanged(&status)),
+                        Err(broadcast::error::RecvError::Lagged(n)) => {
+                            log::warn!("[event-bus] process-status consumer lagged {n} messages");
+                        }
+                        Err(broadcast::error::RecvError::Closed) => break,
+                    }
                 }
             });
         }
@@ -1032,16 +1178,26 @@ impl RuntimeWiring {
         {
             let (audio_health_tx, mut audio_health_rx) =
                 broadcast::channel::<crate::audio::AudioHealthPayload>(16);
-            self.rt.spawn(watch_audio_health(
-                self.audio_capture.clone(),
-                self.audio_mixer.clone(),
-                self.ptt_handler.clone(),
-                audio_health_tx,
-            ));
+            let audio_capture = self.audio_capture.clone();
+            let audio_mixer = self.audio_mixer.clone();
+            let ptt_handler = self.ptt_handler.clone();
+            let mut shutdown_rx = self.shutdown_tx.subscribe();
+            self.rt.spawn(async move {
+                tokio::select! {
+                    _ = watch_audio_health(audio_capture, audio_mixer, ptt_handler, audio_health_tx) => {}
+                    _ = shutdown_rx.recv() => {}
+                }
+            });
             let bus = event_bus.clone();
             self.rt.spawn(async move {
-                while let Ok(payload) = audio_health_rx.recv().await {
-                    bus.on_event(RuntimeEvent::AudioHealth(&payload));
+                loop {
+                    match audio_health_rx.recv().await {
+                        Ok(payload) => bus.on_event(RuntimeEvent::AudioHealth(&payload)),
+                        Err(broadcast::error::RecvError::Lagged(n)) => {
+                            log::warn!("[event-bus] audio-health consumer lagged {n} messages");
+                        }
+                        Err(broadcast::error::RecvError::Closed) => break,
+                    }
                 }
             });
         }
@@ -1051,8 +1207,14 @@ impl RuntimeWiring {
             let mut transcript_rx = self.transcript_tx.subscribe();
             let bus = event_bus.clone();
             self.rt.spawn(async move {
-                while let Ok(event) = transcript_rx.recv().await {
-                    bus.on_event(RuntimeEvent::TranscriptEvent(&event));
+                loop {
+                    match transcript_rx.recv().await {
+                        Ok(event) => bus.on_event(RuntimeEvent::TranscriptEvent(&event)),
+                        Err(broadcast::error::RecvError::Lagged(n)) => {
+                            log::warn!("[event-bus] transcript consumer lagged {n} messages");
+                        }
+                        Err(broadcast::error::RecvError::Closed) => break,
+                    }
                 }
             });
         }
@@ -1062,8 +1224,14 @@ impl RuntimeWiring {
             let mut rio_status_rx = self.rio_status_tx.subscribe();
             let bus = event_bus.clone();
             self.rt.spawn(async move {
-                while let Ok(state) = rio_status_rx.recv().await {
-                    bus.on_event(RuntimeEvent::RioStatus(&state));
+                loop {
+                    match rio_status_rx.recv().await {
+                        Ok(state) => bus.on_event(RuntimeEvent::RioStatus(&state)),
+                        Err(broadcast::error::RecvError::Lagged(n)) => {
+                            log::warn!("[event-bus] rio-status consumer lagged {n} messages");
+                        }
+                        Err(broadcast::error::RecvError::Closed) => break,
+                    }
                 }
             });
         }
@@ -1073,8 +1241,92 @@ impl RuntimeWiring {
             let mut ptt_state_rx = self.ptt_handler.subscribe_state();
             let bus = event_bus.clone();
             self.rt.spawn(async move {
-                while let Ok(state) = ptt_state_rx.recv().await {
-                    bus.on_event(RuntimeEvent::PttStateChanged(&state));
+                loop {
+                    match ptt_state_rx.recv().await {
+                        Ok(state) => bus.on_event(RuntimeEvent::PttStateChanged(&state)),
+                        Err(broadcast::error::RecvError::Lagged(n)) => {
+                            log::warn!("[event-bus] ptt-state consumer lagged {n} messages");
+                        }
+                        Err(broadcast::error::RecvError::Closed) => break,
+                    }
+                }
+            });
+        }
+
+        // ── Connectivity ──────────────────────────────────────────
+        {
+            let (connectivity_tx, mut connectivity_rx) =
+                broadcast::channel::<crate::events::ConnectivitySnapshot>(16);
+            let world_model = self.world_model.clone();
+            let rio_connected = self.rio_connected.clone();
+            let mut shutdown_rx = self.shutdown_tx.subscribe();
+            self.rt.spawn(async move {
+                tokio::select! {
+                    _ = watch_connectivity(world_model, rio_connected, connectivity_tx) => {}
+                    _ = shutdown_rx.recv() => {}
+                }
+            });
+            let bus = event_bus.clone();
+            self.rt.spawn(async move {
+                loop {
+                    match connectivity_rx.recv().await {
+                        Ok(snap) => bus.on_event(RuntimeEvent::ConnectivityChanged(&snap)),
+                        Err(broadcast::error::RecvError::Lagged(n)) => {
+                            log::warn!("[event-bus] connectivity consumer lagged {n} messages");
+                        }
+                        Err(broadcast::error::RecvError::Closed) => break,
+                    }
+                }
+            });
+        }
+
+        // ── Comms ─────────────────────────────────────────────────
+        {
+            let (comms_tx, mut comms_rx) = broadcast::channel::<kiki_api::CommsResponseData>(16);
+            let world_model = self.world_model.clone();
+            let mut shutdown_rx = self.shutdown_tx.subscribe();
+            self.rt.spawn(async move {
+                tokio::select! {
+                    _ = watch_comms(world_model, comms_tx) => {}
+                    _ = shutdown_rx.recv() => {}
+                }
+            });
+            let bus = event_bus.clone();
+            self.rt.spawn(async move {
+                loop {
+                    match comms_rx.recv().await {
+                        Ok(data) => bus.on_event(RuntimeEvent::CommsChanged(&data)),
+                        Err(broadcast::error::RecvError::Lagged(n)) => {
+                            log::warn!("[event-bus] comms consumer lagged {n} messages");
+                        }
+                        Err(broadcast::error::RecvError::Closed) => break,
+                    }
+                }
+            });
+        }
+
+        // ── Flight context ────────────────────────────────────────
+        {
+            let (flight_tx, mut flight_rx) =
+                broadcast::channel::<crate::events::FlightContextSnapshot>(16);
+            let world_model = self.world_model.clone();
+            let mut shutdown_rx = self.shutdown_tx.subscribe();
+            self.rt.spawn(async move {
+                tokio::select! {
+                    _ = watch_flight_context(world_model, flight_tx) => {}
+                    _ = shutdown_rx.recv() => {}
+                }
+            });
+            let bus = event_bus.clone();
+            self.rt.spawn(async move {
+                loop {
+                    match flight_rx.recv().await {
+                        Ok(snap) => bus.on_event(RuntimeEvent::FlightContextChanged(&snap)),
+                        Err(broadcast::error::RecvError::Lagged(n)) => {
+                            log::warn!("[event-bus] flight-context consumer lagged {n} messages");
+                        }
+                        Err(broadcast::error::RecvError::Closed) => break,
+                    }
                 }
             });
         }
@@ -1463,6 +1715,61 @@ mod tests {
             "AudioCapture should not be running in test"
         );
         assert!(!payload.is_ptt_active, "PTT should not be active in test");
+
+        handle.abort();
+    }
+
+    #[tokio::test]
+    async fn watch_connectivity_emits_on_initial_state() {
+        let world_model = Arc::new(RwLock::new(WorldModel::default()));
+        let rio_connected = Arc::new(AtomicBool::new(false));
+        let (tx, mut rx) = broadcast::channel(16);
+
+        let handle = tokio::spawn(watch_connectivity(
+            world_model.clone(),
+            rio_connected.clone(),
+            tx,
+        ));
+
+        // First poll fires immediately (last == None).
+        let result = tokio::time::timeout(Duration::from_secs(2), rx.recv()).await;
+        assert!(
+            result.is_ok(),
+            "Should receive initial connectivity snapshot within 2s"
+        );
+
+        handle.abort();
+    }
+
+    #[tokio::test]
+    async fn watch_flight_context_emits_on_initial_state() {
+        let world_model = Arc::new(RwLock::new(WorldModel::default()));
+        let (tx, mut rx) = broadcast::channel(16);
+
+        let handle = tokio::spawn(watch_flight_context(world_model.clone(), tx));
+
+        let result = tokio::time::timeout(Duration::from_secs(2), rx.recv()).await;
+        assert!(
+            result.is_ok(),
+            "Should receive initial flight context snapshot within 2s"
+        );
+
+        handle.abort();
+    }
+
+    #[tokio::test]
+    async fn watch_comms_does_not_emit_when_comms_absent() {
+        let world_model = Arc::new(RwLock::new(WorldModel::default()));
+        // WorldModel::default() has comms = None; watch_comms must not emit.
+        let (tx, mut rx) = broadcast::channel(16);
+
+        let handle = tokio::spawn(watch_comms(world_model.clone(), tx));
+
+        let result = tokio::time::timeout(Duration::from_millis(700), rx.recv()).await;
+        assert!(
+            result.is_err(),
+            "watch_comms should not emit when comms is None"
+        );
 
         handle.abort();
     }

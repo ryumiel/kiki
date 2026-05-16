@@ -12,8 +12,13 @@ This crate exists so `kiki-desktop` and `kiki-headless` can share one runtime la
 - `runtime::RuntimeHandles` — task handles and shared state returned when the runtime starts.
 - `wiring::RuntimeWiring` — Tauri-free subsystem construction and staged startup for desktop and headless consumers.
 - `event_bus::RuntimeEventBus` — runtime event sink abstraction.
+- `events::{ConnectivitySnapshot, FlightContextSnapshot}` — borrowed-snapshot building blocks for the domain-scoped event channels (`connectivity-changed`, `flight-context-changed`); `kiki-desktop` converts them into ts-rs-derived owned wire payloads at emit time.
 - `ux_events::UxEventSink` — UI event abstraction for desktop and headless integrations.
 - `headless::NullUxEventSink` — no-op UX sink for headless mode.
+
+### Cross-crate facade
+
+`kiki-runtime` re-exports `CommsResponseData` and `SourceStatusResponse` from `kiki-api` so `kiki-desktop` references them as `kiki_runtime::…` rather than depending directly on `kiki-api`. This keeps the Tauri layer off a `kiki-api` direct dep per [ADR-020](../../docs/adr/adr-020-contract-source-of-truth.md).
 
 ## Key Subsystems
 

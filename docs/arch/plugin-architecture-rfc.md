@@ -1093,7 +1093,7 @@ Zero consumer breakage.
     },
     "rio": { "connected": true, "stale": false, "epoch": 0 }
   },
-  "snapshot": { "phase": "enroute", "phase_confidence": 0.95 },
+  "snapshot": { "phase": "Enroute", "phase_confidence": 0.95 },
 
   "plugins": {
     "dcs": {
@@ -1145,7 +1145,7 @@ Legacy top-level aliases removed. Consumers must read from `plugins`.
     },
     "rio": { "connected": true, "stale": false, "epoch": 0 }
   },
-  "snapshot": { "phase": "enroute", "phase_confidence": 0.95 },
+  "snapshot": { "phase": "Enroute", "phase_confidence": 0.95 },
 
   "plugins": {
     "dcs": {

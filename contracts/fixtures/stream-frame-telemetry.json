@@ -47,7 +47,6 @@
       "power_state": "running",
       "phase": "Enroute",
       "phase_confidence": 0.85
-    },
-    "phase": { "name": "enroute", "confidence": 0.85 }
+    }
   }
 }

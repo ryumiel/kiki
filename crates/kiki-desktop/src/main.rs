@@ -6,6 +6,7 @@ mod bridge;
 mod commands;
 mod env_config;
 mod error;
+mod events;
 mod overlay_bridge;
 mod platform;
 mod ptt;

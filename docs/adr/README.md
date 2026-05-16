@@ -21,6 +21,7 @@ Accepted architecture and design decisions live here. Use ADRs for durable choic
 | [ADR-017](adr-017-validated-string-fieldspec.md) | Accepted | Add `ValidatedString { kind: StringKind }` variant to `FieldSpec` for semantically-typed config keys with CLI-layer validation. |
 | [ADR-018](adr-018-single-bios-write-path.md) | Accepted | Eliminate `CoreRuntime.snapshot` and consolidate to a single authoritative write path through `WorldModel.snapshot_v2`. |
 | [ADR-019](adr-019-wire-format-naming-convention.md) | Accepted | Unify wire-format field naming to `snake_case` (Rust serde default). |
+| [ADR-020](adr-020-contract-source-of-truth.md) | Accepted | Rust `ts-rs` is authoritative for code-originated cross-boundary types; JSON Schema for data-originated. |
 
 ## Usage Rules
 

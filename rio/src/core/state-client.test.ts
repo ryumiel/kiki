@@ -44,7 +44,6 @@ const defaultPayload = (): TelemetryPayload => ({
   bios: {},
   lua: {},
   derived: { power_state: "unknown", phase: "Startup", phase_confidence: 0 },
-  phase: { name: "startup", confidence: 0 },
 });
 
 type TestableCoreStateClient = {
@@ -113,7 +112,7 @@ describe("CoreStateClient", () => {
       const state = CoreStateClient.defaultState();
       expect(state.version).toBe("1.0.0");
       expect(state.revision).toBe(0);
-      expect(state.snapshot.phase).toBe("unknown");
+      expect(state.snapshot.phase).toBe("");
       expect(state.derived.power_state).toBe("unknown");
       expect(state.comms).toBeUndefined();
       expect(state.status.dcs_bios.connected).toBe(false);
@@ -131,7 +130,7 @@ describe("CoreStateClient", () => {
   describe("initial state", () => {
     it("starts with default state", () => {
       expect(client.getState().revision).toBe(0);
-      expect(client.getState().snapshot.phase).toBe("unknown");
+      expect(client.getState().snapshot.phase).toBe("");
     });
 
     it("starts with empty event buffer", () => {
@@ -167,7 +166,6 @@ describe("CoreStateClient", () => {
             phase: "Enroute",
             phase_confidence: 0.95,
           },
-          phase: { name: "enroute", confidence: 0.95 },
         },
       };
 
@@ -176,10 +174,52 @@ describe("CoreStateClient", () => {
       const state = client.getState();
       expect(state.lua).toEqual({ altitude_ft: 15000, ias_kts: 350 });
       expect(state.derived.phase).toBe("Enroute");
-      expect(state.snapshot.phase).toBe("enroute");
+      expect(state.snapshot.phase).toBe("Enroute");
       expect(state.snapshot.phase_confidence).toBe(0.95);
       expect(state.revision).toBe(1);
       expect(stateChanges).toHaveLength(1);
+    });
+
+    it("snapshot.phase tracks derived.phase across consecutive telemetry frames", () => {
+      asTestClient().handleFrame({
+        type: "telemetry",
+        schema_version: "1.0.0",
+        seq: 1,
+        snapshot_seq: null,
+        observed_at: null,
+        source_epoch: { dcs_bios: 1, vaicom: 0, dcs_lua: 0 },
+        payload: {
+          ...defaultPayload(),
+          derived: {
+            power_state: "running",
+            phase: "Takeoff",
+            phase_confidence: 0.8,
+          },
+        },
+      });
+      expect(client.getState().snapshot.phase).toBe("Takeoff");
+
+      asTestClient().handleFrame({
+        type: "telemetry",
+        schema_version: "1.0.0",
+        seq: 2,
+        snapshot_seq: null,
+        observed_at: null,
+        source_epoch: { dcs_bios: 2, vaicom: 0, dcs_lua: 0 },
+        payload: {
+          ...defaultPayload(),
+          derived: {
+            power_state: "running",
+            phase: "Bfm",
+            phase_confidence: 0.9,
+          },
+        },
+      });
+      const state = client.getState();
+      expect(state.snapshot.phase).toBe("Bfm");
+      expect(state.derived.phase).toBe("Bfm");
+      expect(state.snapshot.phase_confidence).toBe(0.9);
+      expect(state.derived.phase_confidence).toBe(0.9);
     });
 
     it("each telemetry frame replaces state completely", () => {
@@ -192,7 +232,6 @@ describe("CoreStateClient", () => {
         source_epoch: { dcs_bios: 1, vaicom: 0, dcs_lua: 0 },
         payload: {
           ...defaultPayload(),
-          phase: { name: "taxi", confidence: 0.9 },
           lua: { altitude_ft: 0 },
         },
       });
@@ -206,12 +245,10 @@ describe("CoreStateClient", () => {
         source_epoch: { dcs_bios: 2, vaicom: 0, dcs_lua: 0 },
         payload: {
           ...defaultPayload(),
-          phase: { name: "takeoff", confidence: 0.85 },
           lua: { ias_kts: 120 },
         },
       });
 
-      expect(client.getState().snapshot.phase).toBe("takeoff");
       expect(client.getState().lua).toEqual({ ias_kts: 120 });
     });
   });
@@ -424,7 +461,6 @@ describe("CoreStateClient", () => {
         source_epoch: { dcs_bios: 1, vaicom: 0, dcs_lua: 0 },
         payload: {
           ...defaultPayload(),
-          phase: { name: "enroute", confidence: 0.9 },
         },
       };
 
@@ -456,7 +492,6 @@ describe("CoreStateClient", () => {
         source_epoch: { dcs_bios: 1, vaicom: 0, dcs_lua: 0 },
         payload: {
           ...defaultPayload(),
-          phase: { name: "taxi", confidence: 0.8 },
         },
       };
 
@@ -481,7 +516,6 @@ describe("CoreStateClient", () => {
         source_epoch: { dcs_bios: 1, vaicom: 0, dcs_lua: 0 },
         payload: {
           ...defaultPayload(),
-          phase: { name: "taxi", confidence: 0.8 },
         },
       };
       const frame2: TelemetryFrame = {
@@ -493,7 +527,6 @@ describe("CoreStateClient", () => {
         source_epoch: { dcs_bios: 2, vaicom: 0, dcs_lua: 0 },
         payload: {
           ...defaultPayload(),
-          phase: { name: "takeoff", confidence: 0.85 },
         },
       };
 
@@ -504,7 +537,6 @@ describe("CoreStateClient", () => {
       asTestClient().drainBuffer(raw);
 
       expect(frames).toHaveLength(2);
-      expect(client.getState().snapshot.phase).toBe("takeoff");
       expect(client.getLastSeq()).toBe(2);
     });
 
@@ -1040,7 +1072,6 @@ describe("CoreStateClient fatal error classification", () => {
             phase: "Startup",
             phase_confidence: 0,
           },
-          phase: { name: "startup", confidence: 0 },
         },
       };
       staleDataHandler?.(
@@ -1327,14 +1358,14 @@ describe("normalizeUnifiedState", () => {
         agent: { connected: false, stale: true, epoch: 0 },
       },
       snapshot: {
-        phase: "unknown",
+        phase: "",
         phase_confidence: 0,
       },
       bios: {},
       lua: {},
       derived: {
         power_state: "unknown",
-        phase: "unknown",
+        phase: "",
         phase_confidence: 0,
       },
     });
@@ -1350,11 +1381,11 @@ describe("buildStateContextPrompt", () => {
 
   it("includes flight phase when known", () => {
     const state = CoreStateClient.defaultState();
-    state.derived.phase = "cruise";
+    state.derived.phase = "Enroute";
     state.derived.phase_confidence = 0.9;
 
     const prompt = buildStateContextPrompt(state);
-    expect(prompt).toContain("cruise");
+    expect(prompt).toContain("Enroute");
     expect(prompt).toContain("90%");
   });
 
@@ -1397,7 +1428,7 @@ describe("buildStateContextPrompt", () => {
 
   it("starts with 'Current DCS state:' header when non-empty", () => {
     const state = CoreStateClient.defaultState();
-    state.derived.phase = "startup";
+    state.derived.phase = "Startup";
     state.derived.phase_confidence = 0.8;
 
     const prompt = buildStateContextPrompt(state);

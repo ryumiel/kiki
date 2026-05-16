@@ -81,8 +81,7 @@ describe("CoreStateClient real-server reconnect", () => {
     '"seq":1,"snapshot_seq":null,"observed_at":null,' +
     '"source_epoch":{"dcs_bios":1,"vaicom":0,"dcs_lua":0},' +
     '"payload":{"bios":{},"lua":{},"derived":{"power_state":"unknown",' +
-    '"phase":"startup","phase_confidence":0},' +
-    '"phase":{"name":"startup","confidence":0}}}\n\n';
+    '"phase":"Startup","phase_confidence":0}}}\n\n';
 
   beforeEach(async () => {
     requestCount = 0;

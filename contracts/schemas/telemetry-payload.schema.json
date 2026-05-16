@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "urn:kiki:telemetry-payload",
   "title": "TelemetryPayload",
-  "description": "Flat serialization of ContextSnapshotV2 (bios + lua + derived) with injected v1-compat phase object.",
+  "description": "Flat serialization of ContextSnapshotV2 (bios + lua + derived).",
   "type": "object",
   "additionalProperties": false,
   "properties": {
@@ -14,10 +14,9 @@
       }
     },
     "lua": { "$ref": "#/$defs/luaSnapshot" },
-    "derived": { "$ref": "#/$defs/derivedState" },
-    "phase": { "$ref": "#/$defs/telemetryPhase" }
+    "derived": { "$ref": "#/$defs/derivedState" }
   },
-  "required": ["bios", "lua", "derived", "phase"],
+  "required": ["bios", "lua", "derived"],
   "$defs": {
     "luaSnapshot": {
       "type": "object",
@@ -71,7 +70,7 @@
       "description": "Computed state derived from BIOS + Lua after merge.",
       "properties": {
         "power_state": { "$ref": "#/$defs/powerState" },
-        "phase": { "$ref": "#/$defs/flightPhaseNameSerde" },
+        "phase": { "$ref": "#/$defs/flightPhaseName" },
         "phase_confidence": { "type": "number", "minimum": 0, "maximum": 1 }
       },
       "required": ["power_state", "phase", "phase_confidence"]
@@ -81,20 +80,6 @@
       "enum": ["unknown", "unpowered", "running"]
     },
     "flightPhaseName": {
-      "type": "string",
-      "enum": [
-        "startup",
-        "taxi",
-        "takeoff",
-        "enroute",
-        "bfm",
-        "refuel",
-        "approach",
-        "landing",
-        "shutdown"
-      ]
-    },
-    "flightPhaseNameSerde": {
       "type": "string",
       "description": "FlightPhase as serialized by serde (PascalCase).",
       "enum": [
@@ -108,16 +93,6 @@
         "Landing",
         "Shutdown"
       ]
-    },
-    "telemetryPhase": {
-      "type": "object",
-      "additionalProperties": false,
-      "description": "V1-compat injected phase object at top level for backward compatibility.",
-      "properties": {
-        "name": { "$ref": "#/$defs/flightPhaseName" },
-        "confidence": { "type": "number", "minimum": 0, "maximum": 1 }
-      },
-      "required": ["name", "confidence"]
     }
   }
 }

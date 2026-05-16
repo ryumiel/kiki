@@ -7,7 +7,7 @@ use std::collections::VecDeque;
 
 use crate::vr_bridge::{VrBridge, VrHealthStatus};
 use crate::vr_settings::VrSettings;
-use kiki_core::context::FlightPhase;
+use kiki_core::context::{phase_str, FlightPhase};
 use kiki_core::contracts::{OverlayPayload, OverlaySeverity};
 
 /// Maximum number of payloads held in the DND queue.
@@ -100,7 +100,7 @@ impl VrOverlay {
     /// payloads will be queued rather than displayed.
     pub fn update_phase(&mut self, new_phase: FlightPhase) {
         let was_dnd = self.settings.is_dnd_phase(self.current_phase_str());
-        let will_be_dnd = self.settings.is_dnd_phase(phase_as_str(new_phase));
+        let will_be_dnd = self.settings.is_dnd_phase(phase_str(new_phase));
 
         self.current_phase = new_phase;
 
@@ -163,21 +163,7 @@ impl VrOverlay {
     }
 
     fn current_phase_str(&self) -> &str {
-        phase_as_str(self.current_phase)
-    }
-}
-
-fn phase_as_str(phase: FlightPhase) -> &'static str {
-    match phase {
-        FlightPhase::Startup => "Startup",
-        FlightPhase::Taxi => "Taxi",
-        FlightPhase::Takeoff => "Takeoff",
-        FlightPhase::Enroute => "Enroute",
-        FlightPhase::Bfm => "Bfm",
-        FlightPhase::Refuel => "Refuel",
-        FlightPhase::Approach => "Approach",
-        FlightPhase::Landing => "Landing",
-        FlightPhase::Shutdown => "Shutdown",
+        phase_str(self.current_phase)
     }
 }
 

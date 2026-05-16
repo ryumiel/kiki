@@ -3,7 +3,19 @@ use serde_json::{json, Map, Value};
 
 use crate::world_model::CommsState;
 
-#[derive(Debug, Clone, Serialize)]
+/// Shared exchange shape for comms state across kiki-api / kiki-runtime
+/// / kiki-desktop. The `serde_json::Value` payloads are pre-serialized
+/// once here so each consumer (HTTP `/v1/state`, SSE telemetry, the
+/// Tauri `comms-changed` event) ships the same byte-for-byte JSON
+/// without re-running the typed-to-Value conversion. `PartialEq` is
+/// structural over `Value`; not `Eq` because `Value` is not `Eq`.
+///
+/// The ts-rs wire payload that consumers see on the Tauri channel is
+/// `kiki_desktop::events::CommsChangedPayload`, which mirrors this
+/// shape with `#[ts(type = "…")]` overrides pointing at the
+/// JSON-Schema-generated identifiers (`MissionContext`, `PlayerInfo`,
+/// `CommsRadio`, `RecipientInfo`). See ADR-020.
+#[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct CommsResponseData {
     pub mission: Value,
     pub player: Value,
@@ -11,7 +23,7 @@ pub struct CommsResponseData {
     pub recipients: Value,
 }
 
-pub(crate) fn comms_response_data(comms: &CommsState) -> CommsResponseData {
+pub fn comms_response_data(comms: &CommsState) -> CommsResponseData {
     CommsResponseData {
         mission: serde_json::to_value(&comms.mission).unwrap_or_else(|e| {
             log::warn!("Failed to serialize comms mission: {}", e);

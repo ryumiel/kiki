@@ -21,7 +21,6 @@ use crate::world_model::{
     SourceStatus, SourceStatusMap, WorldModel, SOURCE_DCS_BIOS, SOURCE_DCS_LUA,
     SOURCE_VAICOM_EVENTS, SOURCE_VAICOM_STATE,
 };
-use kiki_core::context::FlightPhase;
 use kiki_core::context_v2::ContextSnapshotV2;
 use kiki_dcs::dcs_bios::ControlDef;
 
@@ -769,18 +768,7 @@ fn frame_to_event(frame: StreamFrame) -> Event {
 }
 
 fn telemetry_payload(snapshot_v2: &ContextSnapshotV2) -> Value {
-    let mut payload = serde_json::to_value(snapshot_v2).unwrap_or_default();
-    // Inject v1-compatible phase block at top level for backward compatibility
-    if let Value::Object(ref mut map) = payload {
-        map.insert(
-            "phase".to_string(),
-            json!({
-                "name": phase_label(snapshot_v2.derived.phase),
-                "confidence": snapshot_v2.derived.phase_confidence,
-            }),
-        );
-    }
-    payload
+    serde_json::to_value(snapshot_v2).unwrap_or_default()
 }
 
 fn status_payload(kind: &str, source: &str, message: Option<String>) -> Value {
@@ -870,20 +858,6 @@ fn utc_now_iso8601() -> String {
         "{:04}-{:02}-{:02}T{:02}:{:02}:{:02}Z",
         year, month, d, h, m, s
     )
-}
-
-fn phase_label(phase: FlightPhase) -> &'static str {
-    match phase {
-        FlightPhase::Startup => "startup",
-        FlightPhase::Taxi => "taxi",
-        FlightPhase::Takeoff => "takeoff",
-        FlightPhase::Enroute => "enroute",
-        FlightPhase::Bfm => "bfm",
-        FlightPhase::Refuel => "refuel",
-        FlightPhase::Approach => "approach",
-        FlightPhase::Landing => "landing",
-        FlightPhase::Shutdown => "shutdown",
-    }
 }
 
 #[cfg(test)]

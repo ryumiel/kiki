@@ -63,6 +63,12 @@ Current feedback/event channels include:
 - `ux-event` for warning/system feedback that still does not belong on the session streams, including `audio_backpressure` and `audio_capture_failed`
 - `transcript-event`, `agent-status`, and `overlay-trigger` for existing transcript, agent, and
   desktop notification flows
+- `world-model-changed` for full unified world-state replacement on any revision delta
+- `connectivity-changed`, `comms-changed`, and `flight-context-changed` for change-detected slices
+  of the world model — emitted alongside `world-model-changed` so consumers can subscribe to
+  focused payloads without the full-world churn (see
+  [../adr/adr-020-contract-source-of-truth.md](../adr/adr-020-contract-source-of-truth.md) and
+  the payload definitions in `crates/kiki-desktop/src/events.rs`)
 
 These channels are fire-and-forget. A closed or backgrounded desktop window must not back-pressure
 runtime execution.

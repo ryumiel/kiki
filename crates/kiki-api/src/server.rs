@@ -32,7 +32,6 @@ use crate::world_model::{
     SOURCE_VAICOM_STATE,
 };
 use kiki_core::audio_health::AudioHealthSnapshot;
-use kiki_core::context::FlightPhase;
 use kiki_core::contracts::{ToolRequest, ToolSchemaValidator, CONTRACT_VERSION};
 use kiki_core::intents::capabilities::CallabilityEntry;
 use kiki_core::intents::catalog::RecipientClass;
@@ -50,7 +49,7 @@ struct HttpServerState {
     token: Option<Arc<str>>,
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct SourceStatusResponse {
     pub connected: bool,
     pub stale: bool,
@@ -301,7 +300,7 @@ pub fn build_unified_state_typed(
     };
 
     let snapshot_response = SnapshotResponse {
-        phase: phase_label(snapshot.derived.phase).to_string(),
+        phase: kiki_core::context::phase_str(snapshot.derived.phase).to_string(),
         phase_confidence: snapshot.derived.phase_confidence as f64,
     };
 
@@ -407,7 +406,7 @@ async fn subscriptions_handler(
 /// stored `stale` field (which is never reset to `true` when a source
 /// goes silent).  A source that was once connected but stopped sending
 /// data will correctly report `stale: true` and `connected: false`.
-fn source_status_to_response(status: Option<&SourceStatus>) -> SourceStatusResponse {
+pub fn source_status_to_response(status: Option<&SourceStatus>) -> SourceStatusResponse {
     match status {
         Some(s) => {
             let stale = s.realtime_stale();
@@ -722,20 +721,6 @@ async fn debug_metrics_handler(State(state): State<HttpServerState>) -> Json<Val
         "rio_connected": rio_connected,
         "stream_clients": stream_clients,
     }))
-}
-
-fn phase_label(phase: FlightPhase) -> &'static str {
-    match phase {
-        FlightPhase::Startup => "startup",
-        FlightPhase::Taxi => "taxi",
-        FlightPhase::Takeoff => "takeoff",
-        FlightPhase::Enroute => "enroute",
-        FlightPhase::Bfm => "bfm",
-        FlightPhase::Refuel => "refuel",
-        FlightPhase::Approach => "approach",
-        FlightPhase::Landing => "landing",
-        FlightPhase::Shutdown => "shutdown",
-    }
 }
 
 #[cfg(test)]

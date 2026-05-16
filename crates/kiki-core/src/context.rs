@@ -14,6 +14,28 @@ pub enum FlightPhase {
     Shutdown,
 }
 
+/// PascalCase string representation of `FlightPhase`, matching serde's
+/// default Serialize output (`"Startup"`, …, `"Shutdown"`).
+///
+/// Single canonical helper for borrowing the wire-format string of a
+/// `FlightPhase`. Replaces lowercase `phase_label` helpers previously
+/// duplicated in `kiki-api/src/server.rs`, `kiki-api/src/stream.rs`,
+/// and `kiki-vr/src/vr_overlay.rs`. Exhaustive match — adding a new
+/// `FlightPhase` variant fails to compile until this is updated.
+pub fn phase_str(p: FlightPhase) -> &'static str {
+    match p {
+        FlightPhase::Startup => "Startup",
+        FlightPhase::Taxi => "Taxi",
+        FlightPhase::Takeoff => "Takeoff",
+        FlightPhase::Enroute => "Enroute",
+        FlightPhase::Bfm => "Bfm",
+        FlightPhase::Refuel => "Refuel",
+        FlightPhase::Approach => "Approach",
+        FlightPhase::Landing => "Landing",
+        FlightPhase::Shutdown => "Shutdown",
+    }
+}
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct Kinematics {
     pub indicated_airspeed_kt: Option<f32>,
@@ -506,5 +528,33 @@ mod tests {
             FlightPhase::Enroute,
             "IAS=None + flaps_extended should NOT be Approach (was false positive before fix)"
         );
+    }
+
+    #[test]
+    fn phase_str_round_trips_with_serde_serialize() {
+        // The wire format MUST match serde's default serialization of the
+        // enum so phase_str can stand in for `serde_json::to_value` at hot
+        // paths without changing the wire shape.
+        use serde_json::to_value;
+        let variants = [
+            FlightPhase::Startup,
+            FlightPhase::Taxi,
+            FlightPhase::Takeoff,
+            FlightPhase::Enroute,
+            FlightPhase::Bfm,
+            FlightPhase::Refuel,
+            FlightPhase::Approach,
+            FlightPhase::Landing,
+            FlightPhase::Shutdown,
+        ];
+        for variant in variants {
+            let serde_str = to_value(variant).unwrap();
+            let serde_str = serde_str.as_str().unwrap();
+            assert_eq!(
+                phase_str(variant),
+                serde_str,
+                "phase_str must match serde Serialize output"
+            );
+        }
     }
 }
