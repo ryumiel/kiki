@@ -102,9 +102,12 @@ the current milestone if the issue belongs to active delivery.
 1. **Title and description** must follow the
    [PR Guideline](docs/guidelines/pr-guideline.md).
 2. **Reference the issue:** include `Closes #N` or `Resolves #N`.
-3. **Run the PR checklist** from
+3. **Run the Documentation Impact Gate** from
+   [documentation-checklists.md](docs/guidelines/documentation-checklists.md#documentation-impact-gate)
+   before opening the PR.
+4. **Run the PR checklist** from
    [CONTRIBUTING.md § Pull Request Policy](CONTRIBUTING.md#pull-request-policy).
-4. **Milestone closing?** If your PR closes the last open issue in a
+5. **Milestone closing?** If your PR closes the last open issue in a
    milestone, update the `docs/roadmap/README.md` delivery sequencing
    narrative in the same PR to reflect the new baseline.
 
