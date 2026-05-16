@@ -16,6 +16,7 @@
     "typecheck:desktop": "cd desktop && npx tsc --noEmit",
     "typecheck:rio": "cd rio && npx tsc -p tsconfig.json --noEmit",
     "prepare": "git config core.hooksPath scripts/hooks",
+    "check:docs:conformance": "node scripts/check-doc-conformance.mjs",
     "validate:mermaid": "node scripts/validate-mermaid.mjs"
   },
   "lint-staged": {
