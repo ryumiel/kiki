@@ -6,6 +6,37 @@ Quick operational checklists that complement
 [code-review-guideline.md](code-review-guideline.md). Keep policy and
 rationale in those docs; use this file for fast review and migration lookup.
 
+## Documentation Impact Gate
+
+Run this gate before opening a PR and again when review changes alter scope.
+Every PR must choose either the update path or the no-update path.
+
+- **Update path:** update every durable owner touched by the change in the same
+  PR, then list the validation that proves the docs, contracts, examples, and
+  navigation stayed aligned.
+- **No-update path:** write `No doc/spec/contract update needed because...`
+  with a short rationale in the PR description.
+
+Check these Kiki-specific impact areas:
+
+- Core/Rio IPC or tool request flow: update `contracts/` and related
+  `docs/ipc/` material.
+- DCS-BIOS telemetry ingestion: update contracts, fixtures, architecture, or
+  `docs/knowledge/` when exported state, assumptions, or external behavior
+  changes.
+- Audio capture, recognition, or streaming: update
+  `docs/ipc/desktop-rio-audio.md`, architecture docs, or module docs.
+- Desktop Tauri commands or events: update desktop/module docs and any IPC
+  examples that describe the command boundary.
+- VR overlay shared memory: update `docs/ipc/vr-overlay-shmem.md`, module docs,
+  or shared-memory contract notes.
+- Specs, roadmap, ADRs, or tech debt: update the owning bucket when behavior,
+  planned outcomes, durable decisions, or structural debt changes.
+- Module docs: update the owning module `README.md`, `architecture.md`, or local
+  test docs when tricky logic, invariants, or setup paths change.
+- Navigation and discoverability: update `MAP.md` when docs or code move, or a
+  new major path appears.
+
 ## Change Review Checklist
 
 - Contracts or interfaces changed: update `contracts/`, related `docs/ipc/` material, and affected tests or e2e scenarios.

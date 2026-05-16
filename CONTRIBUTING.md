@@ -41,6 +41,11 @@ with domain-specific checks in [review-rust.md](docs/guidelines/review-rust.md),
 Keep durable docs, contracts, and verification aligned in the same PR when behavior,
 boundaries, or workflows change.
 
+Before opening a PR, run the
+[Documentation Impact Gate](docs/guidelines/documentation-checklists.md#documentation-impact-gate)
+and record either the docs/contracts updated or the no-update rationale in the
+PR description.
+
 Every PR should answer:
 
 - **Interface changed?**

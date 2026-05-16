@@ -109,6 +109,12 @@ It should **not** duplicate the diff.
 
 ## 3) Recommended PR Description Template
 
+The repository PR template is `.github/pull_request_template.md`. It is the
+default authoring surface for new pull requests and includes the
+[Documentation Impact Gate](documentation-checklists.md#documentation-impact-gate)
+prompts for Kiki-specific docs, contracts, IPC, and verification impact. Keep
+the template consistent with this durable policy when either one changes.
+
 ```md
 ## Summary
 
@@ -133,6 +139,8 @@ It should **not** duplicate the diff.
 
 - User-facing impact:
 - API/schema impact:
+- Documentation impact:
+- Contract or IPC impact:
 - Performance impact:
 - Operational or rollout impact:
 
@@ -273,6 +281,8 @@ Use this before opening or merging a PR.
 * [ ] Description explains why the change exists
 * [ ] Description summarizes changes by behavior or concern
 * [ ] Description does not contain a file-by-file changelog
+* [ ] Documentation Impact Gate is answered with updates or a no-update rationale
+* [ ] Contract or IPC impact is answered with updates or a no-update rationale
 * [ ] Impact or risk is stated when relevant
 * [ ] Testing is documented
 * [ ] Breaking changes are explicitly called out
