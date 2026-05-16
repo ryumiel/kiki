@@ -97,6 +97,10 @@ If a PR introduces a new message type or modifies an existing one, verify:
 - Serialization matches on both sides.
 - Both the Rust handler and TypeScript handler are updated.
 
+Dependency remediation that touches Core, Rio, desktop/Tauri, audio,
+WebSocket, IPC, or VR overlay surfaces must include the runtime exposure review
+defined in the [Dependency Audit Guideline](dependency-audit-guideline.md).
+
 ---
 
 ## 8) Crate responsibility — P1

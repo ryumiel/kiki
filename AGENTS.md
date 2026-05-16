@@ -31,7 +31,7 @@ Kiki is a Naval Aviation Voice Companion for DCS World (F-14 Tomcat). The worksp
 ## Contributing
 - See [CONTRIBUTING.md](CONTRIBUTING.md) for commit policy, pull request policy, and shared hook usage.
 - See [WORKFLOW.md](WORKFLOW.md) for step-by-step contribution workflow (picking work, creating issues, opening PRs, post-merge).
-- See [Code Review Guideline](docs/guidelines/code-review-guideline.md) for review priorities (P0–P3), with domain-specific checks in [review-rust.md](docs/guidelines/review-rust.md), [review-typescript.md](docs/guidelines/review-typescript.md), and [review-domain.md](docs/guidelines/review-domain.md).
+- See [Code Review Guideline](docs/guidelines/code-review-guideline.md) for review priorities (P0–P3), with domain-specific checks in [review-rust.md](docs/guidelines/review-rust.md), [review-typescript.md](docs/guidelines/review-typescript.md), [review-domain.md](docs/guidelines/review-domain.md), and [dependency-audit-guideline.md](docs/guidelines/dependency-audit-guideline.md).
 - This repository uses shared hooks from `scripts/hooks`; `npm install` configures them automatically via the `prepare` script.
 - If you already use a custom `core.hooksPath`, merge these hooks into that setup instead of overwriting it blindly.
 - Optional convenience: `git config commit.template .gitmessage.txt`.
@@ -102,6 +102,7 @@ Kiki is a Naval Aviation Voice Companion for DCS World (F-14 Tomcat). The worksp
 - [docs/guidelines/tech-debt-template.md](docs/guidelines/tech-debt-template.md)
 - [docs/guidelines/pr-guideline.md](docs/guidelines/pr-guideline.md)
 - [docs/guidelines/code-review-guideline.md](docs/guidelines/code-review-guideline.md)
+- [docs/guidelines/dependency-audit-guideline.md](docs/guidelines/dependency-audit-guideline.md)
 - [docs/guidelines/review-rust.md](docs/guidelines/review-rust.md)
 - [docs/guidelines/review-typescript.md](docs/guidelines/review-typescript.md)
 - [docs/guidelines/review-domain.md](docs/guidelines/review-domain.md)

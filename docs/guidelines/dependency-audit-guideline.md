@@ -1,0 +1,142 @@
+# Dependency Audit Guideline
+
+**Status:** Draft\
+**Applies to:** Cargo, root npm tooling, Rio, desktop/Tauri, dependency
+lockfiles, and dependency-audit findings in the Kiki repository\
+**Goal:** Keep dependency remediation scoped, reviewable, and tied to runtime
+exposure without hiding unrelated lockfile drift.
+
+---
+
+## 1) Scope
+
+Kiki has four dependency surfaces that must be reviewed independently:
+
+- **Rust workspace:** `Cargo.toml`, crate manifests, `Cargo.lock`, and
+  `cargo audit` findings.
+- **Root Node tooling:** root `package.json`, `package-lock.json`, and root
+  `npm audit` findings.
+- **Rio service:** `rio/package.json`, `rio/package-lock.json`, Rio tests,
+  WebSocket handling, and IPC-facing TypeScript.
+- **Desktop/Tauri package:** `desktop/package.json`,
+  `desktop/package-lock.json`, desktop frontend code, and Tauri integration.
+
+This guideline does not replace the repository rule that adding a new Rust
+crate or npm dependency is an ask-first action. Get approval before adding a
+dependency, even when an audit finding suggests one possible fix.
+
+---
+
+## 2) Audit finding triage
+
+For each finding, identify the affected dependency, whether it is direct or
+transitive, the consumers that reach it, and the runtime exposure. Then choose
+one of these outcomes.
+
+| Outcome | Use when | PR expectation |
+|---------|----------|----------------|
+| **Dependency update** | A compatible update removes the finding without expanding scope or breaking supported workflows. | Update only the relevant manifest and lockfile entries, explain the affected dependency surface, and run the matching audit plus normal validation. |
+| **Temporary ignore or override** | The finding is real, but no compatible low-risk update is available, or remediation depends on an upstream stack update. | Add or update the ignore with advisory id, affected dependency path, runtime exposure, rationale, owner-facing cleanup trigger, and expected review point. |
+| **Follow-up tech-debt entry** | Remediation needs broader design, a coordinated dependency refresh, CI or hook policy changes, or risk review outside the current issue. | Create or update `docs/tech-debt/` with affected modules, impact, why it exists, cleanup trigger, priority, and related docs. |
+| **No action** | The finding does not affect the checked dependency surface, is already fixed by the proposed change, is a false positive with evidence, or is unreachable in Kiki's supported runtime. | State the evidence in the PR description or review comment. Do not add ignores for findings that no longer apply. |
+
+Prefer a dependency update when it is narrow and compatible. Prefer a
+follow-up tech-debt entry over bundling a broad dependency refresh into an
+unrelated PR.
+
+---
+
+## 3) Lockfile policy
+
+Lockfiles are review evidence. Keep each lockfile diff scoped to the dependency
+work being proposed.
+
+- `Cargo.lock` changes must correspond to Rust manifest changes, cargo-audit
+  remediation, or a clearly named Rust lockfile refresh.
+- Root `package-lock.json` changes must correspond to root npm tooling changes
+  or root npm-audit remediation.
+- `rio/package-lock.json` changes must correspond to Rio dependency work.
+- `desktop/package-lock.json` changes must correspond to desktop or Tauri
+  package work.
+- Do not mix unrelated lockfile refreshes across Cargo, root npm, Rio, and
+  desktop in the same PR.
+- Do not commit lockfile churn produced by incidental installs, local platform
+  differences, or package-manager version drift.
+- If multiple lockfiles must change together, explain why the dependency graph
+  crosses those surfaces.
+
+When reviewing a lockfile-only change, verify that the new resolved versions
+and transitive paths match the stated audit or maintenance purpose.
+
+---
+
+## 4) Runtime exposure review
+
+Every audit remediation PR must call out which runtime consumers are exposed to
+the affected dependency and how. Use this as the minimum checklist:
+
+- **Core runtime:** telemetry ingestion, intent execution, state updates,
+  WebSocket or SSE servers, and file or network input.
+- **Rio:** WebSocket clients or servers, tool-request IPC payload handling,
+  speech or agent-side voice services, and JSON parsing.
+- **Desktop/Tauri:** frontend dependencies, Tauri commands, local filesystem
+  access, app settings, and desktop-to-Core or desktop-to-Rio IPC.
+- **Audio:** capture, playback, mixer paths, codecs, buffering, and any code
+  touched by real-time callbacks.
+- **IPC and WebSocket surfaces:** malformed input handling, authentication,
+  backpressure, reconnection, and contract-defined messages.
+- **VR overlay:** shared-memory writers or readers, overlay consumers, binary
+  layout handling, and Windows-specific integration.
+
+For each exposed consumer, state whether the affected code is runtime-reachable
+in Kiki, build-time only, test-only, platform-specific, or currently unreachable
+under supported workflows.
+
+---
+
+## 5) Temporary ignores and overrides
+
+Temporary audit ignores and dependency overrides must be narrow and removable.
+They are acceptable only when the PR records enough context for a later cleanup.
+
+Each ignore or override must include:
+
+- advisory id or audit finding identifier
+- affected dependency and the shortest known dependency path
+- affected dependency surface, such as Cargo, root npm, Rio, or desktop
+- runtime exposure assessment
+- rationale for why an immediate update is not appropriate
+- cleanup trigger, such as an upstream release, planned stack refresh, or
+  replacement of an affected runtime path
+- review point, such as the next planned dependency refresh or a named
+  tech-debt entry
+
+Do not leave permanent ignores for findings that can be resolved by a narrow,
+compatible update.
+
+---
+
+## 6) PR evidence
+
+Dependency remediation PRs should make review easy by including:
+
+- audit command output or a concise summary of the before and after findings
+- dependency surface affected: Cargo, root npm, Rio, desktop, or a combination
+- lockfiles changed and why each changed
+- runtime exposure for affected consumers
+- whether a new crate or npm dependency was proposed, and the approval context
+- any temporary ignores, overrides, or tech-debt entries created or updated
+- validation run, including relevant audits and normal repository checks
+
+Documentation-only policy changes do not need dependency audits unless they
+change dependency metadata, CI behavior, hooks, or lockfiles.
+
+---
+
+## 7) Existing transitive advisory debt
+
+Known transitive Cargo advisory debt is tracked in
+[cargo-audit-transitive-unsound-advisories.md](../tech-debt/cargo-audit-transitive-unsound-advisories.md).
+Use this guideline when updating that entry, removing resolved ignores, or
+deciding whether a future advisory belongs in a tech-debt entry instead of an
+unrelated dependency PR.

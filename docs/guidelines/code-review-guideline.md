@@ -18,6 +18,7 @@ Detailed review checks live in satellite docs:
 - [review-typescript.md](review-typescript.md) — TypeScript: type safety, contracts, WebSocket, deps
 - [review-domain.md](review-domain.md) — Domain: aviation safety, audio real-time, binary parsing, Tauri, VR, elevated helper, IPC boundary
 - [error-handling.md](error-handling.md) — Rust+TS: typed errors, seams per process, non_exhaustive policy, UI boundary shape, message style
+- [dependency-audit-guideline.md](dependency-audit-guideline.md) — Dependency audit findings, runtime exposure, temporary ignores, and lockfile scope
 
 Related process docs:
 

@@ -36,7 +36,8 @@ Optional convenience: `git config commit.template .gitmessage.txt`.
 PR titles and descriptions must follow the [PR Guideline](docs/guidelines/pr-guideline.md).
 Code review follows the priorities and workflow in the [Code Review Guideline](docs/guidelines/code-review-guideline.md),
 with domain-specific checks in [review-rust.md](docs/guidelines/review-rust.md),
-[review-typescript.md](docs/guidelines/review-typescript.md), and [review-domain.md](docs/guidelines/review-domain.md).
+[review-typescript.md](docs/guidelines/review-typescript.md), [review-domain.md](docs/guidelines/review-domain.md),
+and [Dependency Audit Guideline](docs/guidelines/dependency-audit-guideline.md).
 
 Keep durable docs, contracts, and verification aligned in the same PR when behavior,
 boundaries, or workflows change.
