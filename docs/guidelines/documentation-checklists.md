@@ -36,3 +36,26 @@ rationale in those docs; use this file for fast review and migration lookup.
 - `npx --yes -- markdownlint-cli2 --config .markdownlint.json <changed markdown files>`
 - `node scripts/validate-doc-paths.mjs`
 - `node scripts/validate-doc-ports.mjs` when architecture docs or port references change
+- `npm run check:docs:conformance` for advisory semantic documentation
+  conformance checks
+
+## Advisory Conformance Checks
+
+`npm run check:docs:conformance` reports likely semantic documentation
+governance issues without enforcing them. It currently checks for:
+
+- unresolved template placeholders or task markers in durable docs, skipping
+  guideline templates, fenced examples, and inline code
+- missing required headings for ADRs, roadmap items, tech-debt items, and
+  module documentation types
+- possible `MAP.md` coverage gaps for primary durable docs
+
+The command is advisory unless a separate issue explicitly promotes one of its
+rules into CI or hooks. Findings should be reviewed for intent before editing
+docs; some reports may identify historical template drift rather than work that
+belongs in the current PR.
+
+Initial trial on 2026-05-16 reported 49 advisory findings in the current repo.
+The known baseline is mostly older ADR/module docs missing newer template
+headings, plus possible `MAP.md` coverage candidates for supporting docs. Treat
+that count as trial evidence, not as an enforcement threshold.

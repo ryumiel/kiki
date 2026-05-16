@@ -1,0 +1,167 @@
+import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { afterEach, beforeEach, test } from "node:test";
+import { analyzeRepository } from "./check-doc-conformance.mjs";
+
+let tempRoot;
+
+beforeEach(() => {
+  tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), "kiki-doc-check-"));
+  fs.writeFileSync(path.join(tempRoot, "MAP.md"), "# MAP\n", "utf8");
+});
+
+afterEach(() => {
+  fs.rmSync(tempRoot, { recursive: true, force: true });
+});
+
+function write(relPath, content) {
+  const fullPath = path.join(tempRoot, relPath);
+  fs.mkdirSync(path.dirname(fullPath), { recursive: true });
+  fs.writeFileSync(fullPath, content, "utf8");
+}
+
+test("detects unresolved placeholders in durable docs while skipping examples", () => {
+  write(
+    "docs/arch/real-doc.md",
+    [
+      "# Real Doc",
+      "",
+      "This durable doc still has <fill me in> text.",
+      "",
+      "```md",
+      "# <Intentional Template Example>",
+      "```",
+      "",
+    ].join("\n"),
+  );
+  write(
+    "docs/guidelines/adr-template.md",
+    ["# ADR Template", "", "# ADR-<id>: <Title>", ""].join("\n"),
+  );
+
+  const findings = analyzeRepository({ root: tempRoot });
+
+  assert.deepEqual(
+    findings.map((finding) => finding.rule),
+    ["placeholder"],
+  );
+  assert.equal(findings[0].file, "docs/arch/real-doc.md");
+  assert.equal(findings[0].line, 3);
+  assert.match(findings[0].context, /<fill me in>/);
+});
+
+test("does not treat inline code generics as unresolved placeholders", () => {
+  write(
+    "docs/arch/generics.md",
+    [
+      "# Generics",
+      "",
+      "Use `Result<_, String>` only in examples, not public APIs.",
+      "The map stores `HashMap<String, ControlValue>` values.",
+      "",
+    ].join("\n"),
+  );
+
+  const findings = analyzeRepository({ root: tempRoot });
+
+  assert.equal(findings.length, 0);
+});
+
+test("checks required headings for ADR, roadmap, tech-debt, and module docs", () => {
+  write(
+    "docs/adr/adr-0001-example.md",
+    ["# ADR-0001: Example", "", "## Status", "", "Accepted", ""].join("\n"),
+  );
+  write(
+    "docs/roadmap/example.md",
+    [
+      "# Example Roadmap",
+      "",
+      "## Goal",
+      "## Why This Is A Roadmap Item",
+      "## Current Status",
+      "## Pilot-Visible Outcomes",
+      "## Technical Enablers",
+      "## Key Risks / Unknowns",
+      "## Dependencies",
+      "## Exit Criteria",
+      "## Non-Goals",
+      "## Closeout Rule",
+      "",
+    ].join("\n"),
+  );
+  write(
+    "docs/tech-debt/example.md",
+    [
+      "# Example Debt",
+      "",
+      "## Affected Modules",
+      "## Impact",
+      "## Why It Exists",
+      "",
+    ].join("\n"),
+  );
+  write(
+    "crates/example/src/README.md",
+    ["# Example Module", "", "## Purpose", ""].join("\n"),
+  );
+
+  const findings = analyzeRepository({
+    root: tempRoot,
+    includeMapCoverage: true,
+  });
+
+  assert.deepEqual(
+    findings.map((finding) => `${finding.file}:${finding.rule}`),
+    [
+      "crates/example/src/README.md:required_heading",
+      "docs/adr/adr-0001-example.md:required_heading",
+      "docs/tech-debt/example.md:required_heading",
+    ],
+  );
+  assert.match(findings[0].message, /Quickstart/);
+  assert.match(findings[1].message, /Context/);
+  assert.match(findings[2].message, /Suggested Cleanup Direction/);
+});
+
+test("reports possible MAP coverage gaps as advisory findings", () => {
+  write("docs/specs/new-capability.md", "# New Capability\n");
+  fs.writeFileSync(
+    path.join(tempRoot, "MAP.md"),
+    "# MAP\n\n- Existing docs only\n",
+    "utf8",
+  );
+
+  const findings = analyzeRepository({
+    root: tempRoot,
+    includeMapCoverage: true,
+  });
+
+  assert.deepEqual(
+    findings.map((finding) => finding.rule),
+    ["map_coverage"],
+  );
+  assert.equal(findings[0].file, "docs/specs/new-capability.md");
+  assert.match(findings[0].message, /possible MAP.md coverage gap/i);
+});
+
+test("CLI remains advisory and exits zero when findings are present", () => {
+  write("docs/arch/placeholder.md", "# Placeholder\n\nTODO: fill this in\n");
+
+  const result = spawnSync(
+    process.execPath,
+    [
+      path.join(import.meta.dirname, "check-doc-conformance.mjs"),
+      "--root",
+      tempRoot,
+    ],
+    { encoding: "utf8" },
+  );
+
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stdout, /Advisory findings/);
+  assert.match(result.stdout, /docs\/arch\/placeholder\.md:3/);
+});
