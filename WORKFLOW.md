@@ -64,7 +64,7 @@ reviewed as a single execution unit.
 For typo fixes and straightforward maintenance, a concise body is enough:
 state the target, the expected cleanup, and any path that should be touched.
 Use [project-management-model.md § 8.1](docs/guidelines/project-management-model.md#81-issue-model)
-for issue ownership guidance and
+for issue content guidance and
 [§ 3.4](docs/guidelines/project-management-model.md#34-issue) when deciding
 whether structural debt should be promoted to the tracker.
 
