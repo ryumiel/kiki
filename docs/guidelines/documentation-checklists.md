@@ -47,7 +47,7 @@ Check these Kiki-specific impact areas:
 - New or updated doc stored by scope: use `docs/arch/` for cross-module architecture, module docs for module-owned algorithms and internals, `docs/specs/` for intended behavior, `docs/knowledge/` only for external systems we do not own, `docs/harness/` for harness or environment assumptions, and `docs/roadmap/` only for forward-looking roadmap direction and target outcomes.
 - Legacy bucket file touched: reclassify or delete it; do not add new files to retirement buckets.
 - Structural debt discovered or resolved: update `docs/tech-debt/`.
-- Validation needed: run markdown lint, doc path validation, and doc port validation when applicable.
+- Validation needed: run `npm run validate:docs` for routine documentation validation; use the individual doc validators below for targeted checks.
 
 ## Gardening Review Checklist
 
@@ -64,7 +64,10 @@ Check these Kiki-specific impact areas:
 
 ## Validation Commands
 
-- `npx --yes -- markdownlint-cli2 --config .markdownlint.json <changed markdown files>`
+- `npm run validate:docs`
+- `npm run validate:local`
+- `npm run lint:markdown`
+- `npm run validate:mermaid`
 - `node scripts/validate-doc-paths.mjs`
 - `node scripts/validate-doc-ports.mjs` when architecture docs or port references change
 - `npm run check:docs:conformance` for advisory semantic documentation

@@ -17,16 +17,13 @@ Kiki is a Naval Aviation Voice Companion for DCS World (F-14 Tomcat). The worksp
 - Common environment variables: `CORE_BIND_ADDR` (IPv4 only), `CORE_WS_PORT`, `CORE_AUDIO_WS_PORT`, `CORE_ENABLE_CAPABILITY_STREAM`, `KIKI_DATA_DIR`, `KIKI_DEV`, `KIKI_IPC_TOKEN` — see [docs/getting-started.md#environment-variables](docs/getting-started.md#environment-variables) and `kiki config list` for the full set.
 
 ## How to test
-- `cargo fmt --all --check`
-- `cargo test --workspace`
-- `cargo clippy --workspace --all-targets -- -D warnings`
-- `npm run lint:markdown`
-- `npm run format:web:check`
-- `npm run lint:web`
-- `npm test` in `rio/`
-- `npm run validate:contracts` in `rio/`
-- `powershell scripts/run-ipc-smoke.ps1`
-- `node scripts/validate-doc-paths.mjs` and `node scripts/validate-doc-ports.mjs` when docs, file paths, or ports change
+- `npm run validate:docs` for documentation-only changes; this runs markdown lint, Mermaid validation, doc path validation, and doc port validation.
+- `npm run validate:local` for routine deterministic local validation before pushing; this includes docs, formatting, linting, Rust, desktop IPC boundary, Rio contract/codegen, intent contract, desktop, and Rio checks, while excluding environment-heavy smoke, e2e, audit, and live-system workflows.
+- `powershell scripts/run-ipc-smoke.ps1` for IPC smoke validation.
+- `npm run validate:contracts` in `rio/` for focused contract validation when iterating in Rio.
+- `npm test` in `rio/` for focused Rio tests.
+- `npm test` in `desktop/` for focused desktop unit tests.
+- `node scripts/validate-doc-paths.mjs` and `node scripts/validate-doc-ports.mjs` remain available for targeted doc path or port checks.
 
 ## Contributing
 - See [CONTRIBUTING.md](CONTRIBUTING.md) for commit policy, pull request policy, and shared hook usage.
