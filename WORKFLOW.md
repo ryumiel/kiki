@@ -40,9 +40,33 @@ promotion criteria.
 
 **Title:** Use the Conventional Commits prefix: `type(scope): short summary`.
 
-**Body:** Include a problem statement (what is wrong or missing), acceptance
-criteria (observable conditions that mean "done"), and affected modules
-(which crates or directories are involved).
+**Body:** For non-trivial work, include the fields below when they are
+relevant. Keep the issue focused on one concrete problem or task that can be
+reviewed as a single execution unit.
+
+- Problem statement: what is wrong, missing, confusing, or unsafe.
+- Affected Kiki surface: Core, Rio, desktop, headless runtime, VR overlay,
+  contracts, docs, installer, DCS patcher, or other involved area.
+- Environment and provenance: DCS version or mission context, aircraft/module,
+  DCS-BIOS signal or export context, Windows version, VR runtime, audio input
+  and output devices, and network bind or port configuration.
+- Evidence: logs, screenshots, telemetry samples, repro notes, or links to
+  relevant repo docs, specs, ADRs, roadmap items, or tech-debt records.
+- Reproduction steps: the smallest reliable manual or automated path that
+  demonstrates the problem.
+- Expected behavior: the observable result Kiki should produce instead.
+- Acceptance criteria: observable conditions that mean the issue is done.
+- Blockers: hard dependencies, unavailable hardware or runtime context, missing
+  logs, unanswered domain questions, or another issue that must close first.
+- Affected modules: crates, packages, contracts, docs, or directories likely to
+  change.
+
+For typo fixes and straightforward maintenance, a concise body is enough:
+state the target, the expected cleanup, and any path that should be touched.
+Use [project-management-model.md § 8.1](docs/guidelines/project-management-model.md#81-issue-model)
+for issue ownership guidance and
+[§ 3.4](docs/guidelines/project-management-model.md#34-issue) when deciding
+whether structural debt should be promoted to the tracker.
 
 **Dependencies:** If this issue cannot start until another closes, set a
 `blocked by` relationship in GitHub.
