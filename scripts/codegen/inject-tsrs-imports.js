@@ -12,8 +12,8 @@
  *
  * See ADR-020 and docs/arch/contracts.md for the policy. The static
  * map duplicates the `#[ts(type = ...)]` strings in
- * crates/kiki-desktop/src/events.rs; with 3 active entries (plus 2
- * reserved no-op keys for the error envelopes) the maintenance cost
+ * crates/kiki-desktop/src/events.rs; with 3 non-empty entries across
+ * 5 tracked files, the maintenance cost
  * is trivial (auto-discovery via TS compiler API deferred per
  * ADR-020).
  */
