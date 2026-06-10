@@ -4,7 +4,7 @@ use crate::AppState;
 use kiki_runtime::build_unified_state;
 use serde_json::{json, Value};
 use std::sync::atomic::Ordering;
-use tauri::State;
+use tauri::{AppHandle, Manager, State};
 
 #[derive(serde::Serialize)]
 pub struct DcsPathsResult {
@@ -94,21 +94,24 @@ pub fn flight_context_payload(
 }
 
 #[tauri::command]
-pub fn get_connectivity(state: State<'_, AppState>) -> ConnectivityChangedPayload {
-    let world_model = state.world_model.blocking_read();
+pub async fn get_connectivity(app: AppHandle) -> ConnectivityChangedPayload {
+    let state = app.state::<AppState>();
+    let world_model = state.world_model.read().await;
     let rio_connected = state.rio_connected.load(Ordering::SeqCst);
     connectivity_payload(&world_model, rio_connected)
 }
 
 #[tauri::command]
-pub fn get_comms(state: State<'_, AppState>) -> CommsChangedPayload {
-    let world_model = state.world_model.blocking_read();
+pub async fn get_comms(app: AppHandle) -> CommsChangedPayload {
+    let state = app.state::<AppState>();
+    let world_model = state.world_model.read().await;
     comms_payload(&world_model)
 }
 
 #[tauri::command]
-pub fn get_flight_context(state: State<'_, AppState>) -> FlightContextChangedPayload {
-    let world_model = state.world_model.blocking_read();
+pub async fn get_flight_context(app: AppHandle) -> FlightContextChangedPayload {
+    let state = app.state::<AppState>();
+    let world_model = state.world_model.read().await;
     flight_context_payload(&world_model)
 }
 
