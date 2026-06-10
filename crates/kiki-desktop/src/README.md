@@ -58,6 +58,9 @@ All `#[tauri::command]` functions are exported to the frontend via IPC:
 - `stop_core()` — Signal core shutdown
 - `get_core_health()` → JSON health status
 - `get_core_state()` → Unified world model snapshot
+- `get_connectivity()` -> `ConnectivityChangedPayload` — Current connectivity snapshot
+- `get_comms()` -> `CommsChangedPayload` — Current comms snapshot; returns an empty same-shaped payload when comms have not been populated
+- `get_flight_context()` -> `FlightContextChangedPayload` — Current flight context snapshot
 - `get_app_mode()` → "dev" | "installed" | "custom"
 
 ### Settings & Config
@@ -88,7 +91,7 @@ All `#[tauri::command]` functions are exported to the frontend via IPC:
 - **`commands/`** — desktop command handlers grouped by domain:
   - `audio.rs` — audio capture/playback and lane-volume commands
   - `ptt.rs` — PTT state, bindings, slot info, simulation, smoke test
-  - `status.rs` — embedded-core health/state, app mode, DCS path detection
+  - `status.rs` — embedded-core health/state, app mode, DCS path detection, and hydration snapshot commands
   - `process.rs` — window management and agent/core lifecycle commands
   - `vr.rs` — VR preview, profiles, and health commands
   - `test_recognition.rs` — recognition-fixture and intent-test commands
@@ -96,7 +99,7 @@ All `#[tauri::command]` functions are exported to the frontend via IPC:
 - **`wiring.rs`** — `wire_tauri()` adapter that attaches `kiki_runtime::wiring::RuntimeWiring` to Tauri.
 - **`ux_events.rs`** — Tauri implementation of the runtime UX event sink.
 - **`overlay_bridge.rs`** — helper for emitting overlay-trigger events to the frontend.
-- **`events.rs`** — ts-rs-derived wire-format payloads for the three domain-scoped Tauri events (`connectivity-changed`, `comms-changed`, `flight-context-changed`) emitted from `wiring.rs`. ts-rs derives are confined to this crate per [ADR-020](../../../docs/adr/adr-020-contract-source-of-truth.md).
+- **`events.rs`** — ts-rs-derived wire-format payloads for the three domain-scoped Tauri events (`connectivity-changed`, `comms-changed`, `flight-context-changed`) emitted from `wiring.rs` and returned by the matching hydration commands. ts-rs derives are confined to this crate per [ADR-020](../../../docs/adr/adr-020-contract-source-of-truth.md).
 - **`env_config.rs`** — Tauri environment/config editing layer backed by `kiki_core::config_registry`.
 - **`platform.rs`** — Linux/WSL and tray-behavior helpers.
 - **`main.rs`** — Tauri app bootstrap, tray setup, app state registration, and command wiring.
