@@ -151,29 +151,6 @@ async fn watch_audio_health(
     }
 }
 
-/// Builds a connectivity snapshot from the current world model. Caller
-/// holds the read guard; this fn does not lock.
-fn build_connectivity_snapshot(
-    world_model: &WorldModel,
-    rio_connected: bool,
-) -> crate::events::ConnectivitySnapshot {
-    use kiki_api::world_model::{
-        SOURCE_DCS_BIOS, SOURCE_DCS_LUA, SOURCE_VAICOM_EVENTS, SOURCE_VAICOM_STATE,
-    };
-    let to_response = kiki_api::source_status_to_response;
-    crate::events::ConnectivitySnapshot {
-        dcs_bios: to_response(world_model.sources.get(SOURCE_DCS_BIOS)),
-        vaicom_state: to_response(world_model.sources.get(SOURCE_VAICOM_STATE)),
-        vaicom_events: to_response(world_model.sources.get(SOURCE_VAICOM_EVENTS)),
-        dcs_lua: to_response(world_model.sources.get(SOURCE_DCS_LUA)),
-        rio: kiki_api::SourceStatusResponse {
-            connected: rio_connected,
-            stale: !rio_connected,
-            epoch: 0,
-        },
-    }
-}
-
 /// Watches connectivity at 2Hz; emits when any `connected` or `stale`
 /// flips across the 5 sources. Ignores `epoch` (data-flow heartbeat).
 async fn watch_connectivity(
@@ -187,23 +164,13 @@ async fn watch_connectivity(
         let current = {
             let wm = world_model.read().await;
             let rio = rio_connected.load(std::sync::atomic::Ordering::SeqCst);
-            build_connectivity_snapshot(&wm, rio)
+            crate::events::build_connectivity_snapshot(&wm, rio)
         };
         if crate::events::connectivity_trigger_fires(last.as_ref(), &current) {
             let _ = tx.send(current.clone());
             last = Some(current);
         }
     }
-}
-
-/// Builds a CommsResponseData snapshot from the current world model.
-/// Returns None when comms have never been populated (matches the
-/// HTTP /v1/state semantics).
-fn build_comms_snapshot(world_model: &WorldModel) -> Option<kiki_api::CommsResponseData> {
-    world_model
-        .comms
-        .as_ref()
-        .map(kiki_api::comms_response_data)
 }
 
 /// Watches comms at 2Hz; emits on any change in CommsResponseData
@@ -223,7 +190,7 @@ async fn watch_comms(
         tokio::time::sleep(Duration::from_millis(500)).await;
         let current = {
             let wm = world_model.read().await;
-            build_comms_snapshot(&wm)
+            crate::events::build_comms_snapshot(&wm)
         };
         let Some(current) = current else {
             // Reset baseline so a Some -> None -> Some(same) transition
@@ -238,21 +205,6 @@ async fn watch_comms(
     }
 }
 
-/// Builds a FlightContextSnapshot from the current world model. The
-/// f32 → f64 cast widens lua kinematics fields to match the public
-/// payload shape (which uses f64 for HTTP /v1/state parity).
-fn build_flight_context_snapshot(world_model: &WorldModel) -> crate::events::FlightContextSnapshot {
-    let snap = &world_model.snapshot_v2;
-    crate::events::FlightContextSnapshot {
-        phase: snap.derived.phase,
-        phase_confidence: snap.derived.phase_confidence,
-        power_state: snap.derived.power_state,
-        altitude_ft: snap.lua.altitude_ft.map(|v| v as f64),
-        ias_kts: snap.lua.ias_kts.map(|v| v as f64),
-        aircraft_type: snap.lua.aircraft_type.clone(),
-    }
-}
-
 /// Watches flight context at 2Hz; emits when the NaN-safe equivalent()
 /// returns false.
 async fn watch_flight_context(
@@ -264,7 +216,7 @@ async fn watch_flight_context(
         tokio::time::sleep(Duration::from_millis(500)).await;
         let current = {
             let wm = world_model.read().await;
-            build_flight_context_snapshot(&wm)
+            crate::events::build_flight_context_snapshot(&wm)
         };
         let changed = match &last {
             None => true,
