@@ -12,7 +12,7 @@ This crate exists so `kiki-desktop` and `kiki-headless` can share one runtime la
 - `runtime::RuntimeHandles` — task handles and shared state returned when the runtime starts.
 - `wiring::RuntimeWiring` — Tauri-free subsystem construction and staged startup for desktop and headless consumers.
 - `event_bus::RuntimeEventBus` — runtime event sink abstraction.
-- `events::{ConnectivitySnapshot, FlightContextSnapshot}` — borrowed-snapshot building blocks for the domain-scoped event channels (`connectivity-changed`, `flight-context-changed`); `kiki-desktop` converts them into ts-rs-derived owned wire payloads at emit time.
+- `events::{ConnectivitySnapshot, FlightContextSnapshot, build_*_snapshot}` — runtime-owned snapshot builders for the domain-scoped event channels (`connectivity-changed`, `comms-changed`, `flight-context-changed`) and matching desktop hydration commands; `kiki-desktop` converts them into ts-rs-derived owned wire payloads per ADR-020.
 - `ux_events::UxEventSink` — UI event abstraction for desktop and headless integrations.
 - `headless::NullUxEventSink` — no-op UX sink for headless mode.
 
