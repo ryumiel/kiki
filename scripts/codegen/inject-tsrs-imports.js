@@ -43,12 +43,75 @@ export const IMPORT_MAP = {
 
 const HARD_ERROR_OUTCOMES = new Set([
   "invalid-map-path",
+  "invalid-map-identifiers",
   "non-file-map-path",
   "missing-required-file",
   "unexpected-generated-types-import",
   "unsupported-generated-types-import",
 ]);
 const WRITE_OUTCOMES = new Set(["insert", "merge"]);
+const RESERVED_IDENTIFIER_WORDS = new Set([
+  "break",
+  "case",
+  "catch",
+  "class",
+  "const",
+  "continue",
+  "debugger",
+  "default",
+  "delete",
+  "do",
+  "else",
+  "enum",
+  "export",
+  "extends",
+  "false",
+  "finally",
+  "for",
+  "function",
+  "if",
+  "import",
+  "in",
+  "instanceof",
+  "new",
+  "null",
+  "return",
+  "super",
+  "switch",
+  "this",
+  "throw",
+  "true",
+  "try",
+  "typeof",
+  "var",
+  "void",
+  "while",
+  "with",
+  "as",
+  "implements",
+  "interface",
+  "let",
+  "package",
+  "private",
+  "protected",
+  "public",
+  "static",
+  "yield",
+  "any",
+  "boolean",
+  "constructor",
+  "declare",
+  "get",
+  "module",
+  "require",
+  "number",
+  "set",
+  "string",
+  "symbol",
+  "type",
+  "from",
+  "of",
+]);
 
 function canonicalImport(identifiers) {
   return `import type { ${identifiers.join(", ")} } from "./generated-types";`;
@@ -71,12 +134,38 @@ function validateMapPath(filename, contractsDir) {
   return fullPath;
 }
 
+function validateIdentifiers(identifiers) {
+  if (!Array.isArray(identifiers)) return false;
+  const seen = new Set();
+  for (const identifier of identifiers) {
+    if (
+      typeof identifier !== "string" ||
+      !/^[A-Za-z_$][A-Za-z0-9_$]*$/.test(identifier) ||
+      RESERVED_IDENTIFIER_WORDS.has(identifier) ||
+      seen.has(identifier)
+    ) {
+      return false;
+    }
+    seen.add(identifier);
+  }
+  return true;
+}
+
 function planMapEntry({
   contractsDir,
   filename,
   identifiers,
   readFileSync = fs.readFileSync,
 }) {
+  if (!validateIdentifiers(identifiers)) {
+    return {
+      filename,
+      outcome: "invalid-map-identifiers",
+      hardError: true,
+      message: "map value must be an array of unique TypeScript identifiers",
+    };
+  }
+
   const fullPath = validateMapPath(filename, contractsDir);
   if (!fullPath) {
     return {
@@ -367,6 +456,9 @@ function readImportDeclaration(source, start) {
 }
 
 function parseGeneratedTypeImportDeclaration(statement) {
+  if (/^import\s*["']\.\/generated-types["']\s*;?\s*$/.test(statement)) {
+    return { unsupported: true, identifiers: [] };
+  }
   if (!/\bfrom\s*["']\.\/generated-types["']/.test(statement)) return null;
 
   const supported = statement.match(
@@ -525,16 +617,8 @@ function formatSummary(summary) {
   return `[inject-tsrs-imports] summary: updated: ${summary.updated}, already-correct: ${summary.alreadyCorrect}, empty: ${summary.empty}, missing-empty: ${summary.missingEmpty}, drift: ${summary.drift}, hard-error: ${summary.hardError}, write-failure: ${summary.writeFailure}, restore-failure: ${summary.restoreFailure}`;
 }
 
-function envOverrideImportMap() {
-  if (!process.env.KIKI_TSRS_IMPORT_MAP_JSON) return IMPORT_MAP;
-  return JSON.parse(process.env.KIKI_TSRS_IMPORT_MAP_JSON);
-}
-
 function main() {
   const result = runInjector({
-    contractsDir:
-      process.env.KIKI_TSRS_IMPORT_CONTRACTS_DIR ?? defaultContractsDir,
-    importMap: envOverrideImportMap(),
     check: process.argv.includes("--check"),
   });
   process.exitCode = result.exitCode;
