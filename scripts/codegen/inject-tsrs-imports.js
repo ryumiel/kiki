@@ -584,9 +584,6 @@ function readRequireGeneratedTypesReference(source, start) {
   }
   if (source.slice(moduleStart, cursor) !== "./generated-types") return null;
 
-  cursor += 1;
-  while (/\s/.test(source[cursor] ?? "")) cursor += 1;
-  if (source[cursor] !== ")") return null;
   return { end: cursor + 1 };
 }
 
@@ -692,7 +689,7 @@ function parseGeneratedTypeImportDeclaration(statement) {
   if (
     !/\bfrom\s*["']\.\/generated-types["']/.test(statement) &&
     !/\brequire\s*\(\s*["']\.\/generated-types["']\s*\)/.test(statement) &&
-    !/\bimport\s*\(\s*["']\.\/generated-types["']\s*\)/.test(statement)
+    !/\bimport\s*\(\s*["']\.\/generated-types["']/.test(statement)
   ) {
     return null;
   }

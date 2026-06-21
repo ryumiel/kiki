@@ -400,6 +400,9 @@ test("unsupported generated-types syntax fails closed", () => {
     'const value = `${require("./generated-types")}`;',
     'export type Payload = `${import("./generated-types").A}`;',
     'const generatedTypes = require("./generated-types");',
+    'const generatedTypes = require("./generated-types" /* comment */);',
+    'const generatedTypes = require("./generated-types", extra);',
+    'const generatedTypes = import("./generated-types", options);',
     'import "./generated-types";',
     'import "./generated-types"\nexport const marker = true;',
   ];
