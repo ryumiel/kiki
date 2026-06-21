@@ -400,6 +400,16 @@ test("unsupported generated-types syntax fails closed", () => {
     'import("./generated-types").A',
     "}`;",
   ].join("");
+  const templateRequireSpecifier = [
+    "const generatedTypes = require(`",
+    "./generated-types",
+    "`);",
+  ].join("");
+  const templateImportSpecifier = [
+    "const generatedTypes = import(`",
+    "./generated-types",
+    "`);",
+  ].join("");
   const unsupportedImports = [
     'import GeneratedTypes from "./generated-types";',
     'import * as GeneratedTypes from "./generated-types";',
@@ -418,9 +428,11 @@ test("unsupported generated-types syntax fails closed", () => {
     'const generatedTypes = require( /* comment */ "./generated-types");',
     'const generatedTypes = require("./generated-types" /* comment */);',
     'const generatedTypes = require("./generated-types", extra);',
+    templateRequireSpecifier,
     'const generatedTypes = import /* comment */ ("./generated-types");',
     'const generatedTypes = import( /* comment */ "./generated-types", options);',
     'const generatedTypes = import("./generated-types", options);',
+    templateImportSpecifier,
     'import /* comment */ "./generated-types";',
     'import "./generated-types";',
     'import "./generated-types"\nexport const marker = true;',

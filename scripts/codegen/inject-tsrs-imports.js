@@ -615,7 +615,7 @@ function readCallGeneratedTypesReference(source, start, callee) {
   cursor = skipTrivia(source, cursor);
 
   const quote = source[cursor];
-  if (quote !== '"' && quote !== "'") return null;
+  if (quote !== '"' && quote !== "'" && quote !== "`") return null;
   cursor += 1;
 
   const moduleStart = cursor;
@@ -627,6 +627,9 @@ function readCallGeneratedTypesReference(source, start, callee) {
     }
     if (current === quote) break;
     cursor += 1;
+  }
+  if (quote === "`" && source.slice(moduleStart, cursor).includes("${")) {
+    return null;
   }
   if (source.slice(moduleStart, cursor) !== "./generated-types") return null;
 
