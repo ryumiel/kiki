@@ -359,7 +359,7 @@ export class CoreStateClient {
     }
 
     if (this.token) {
-      headers["Authorization"] = `Bearer ${this.token}`;
+      headers.Authorization = `Bearer ${this.token}`;
     }
 
     log.info(
@@ -681,7 +681,7 @@ export class CoreStateClient {
     const stateUrl = new URL("/v1/state", this.baseUrl);
     const fetchHeaders: Record<string, string> = {};
     if (this.token) {
-      fetchHeaders["Authorization"] = `Bearer ${this.token}`;
+      fetchHeaders.Authorization = `Bearer ${this.token}`;
     }
 
     return new Promise((resolve) => {
