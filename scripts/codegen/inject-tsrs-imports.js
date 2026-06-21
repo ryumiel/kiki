@@ -495,7 +495,12 @@ function parseGeneratedTypeImportDeclaration(statement) {
   if (/^import\s*["']\.\/generated-types["']\s*;?\s*$/.test(statement)) {
     return { unsupported: true, identifiers: [] };
   }
-  if (!/\bfrom\s*["']\.\/generated-types["']/.test(statement)) return null;
+  if (
+    !/\bfrom\s*["']\.\/generated-types["']/.test(statement) &&
+    !/\brequire\s*\(\s*["']\.\/generated-types["']\s*\)/.test(statement)
+  ) {
+    return null;
+  }
 
   const supported = statement.match(
     /^import\s+(type\s+)?\{\s*([\s\S]*?)\s*\}\s+from\s*["']\.\/generated-types["']\s*;?\s*$/,
