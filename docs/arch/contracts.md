@@ -107,6 +107,9 @@ union).
   performs the same planning without writing files. It exits non-zero
   when any file needs insertion or canonicalization, or when any
   hard-error case above is present.
+- **Test override:** `KIKI_TSRS_IMPORTS_CONTRACTS_DIR` points the
+  standalone injector at an alternate contracts directory for tests.
+  Normal mode writes to that directory; `--check` only plans against it.
 - **Focused tests:** `npm run test:codegen:tsrs-imports` covers the
   injector's planner, check-mode, canonicalization, and fail-closed
   edge cases.

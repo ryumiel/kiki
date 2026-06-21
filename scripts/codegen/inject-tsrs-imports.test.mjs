@@ -262,6 +262,7 @@ test("empty map entries still reject unsupported generated-types imports", () =>
   const unsupportedImports = [
     'import "./generated-types";',
     'export type Empty = import("./generated-types").Unexpected;',
+    'const generatedTypes = require("./generated-types");',
   ];
 
   for (const importDeclaration of unsupportedImports) {
@@ -394,6 +395,7 @@ test("unsupported generated-types syntax fails closed", () => {
     'import { A, type B } from "./generated-types";',
     'import GeneratedTypes = require("./generated-types");',
     'export type Payload = import("./generated-types").Unexpected;',
+    'const generatedTypes = require("./generated-types");',
     'import "./generated-types";',
     'import "./generated-types"\nexport const marker = true;',
   ];
@@ -415,6 +417,27 @@ test("unsupported generated-types syntax fails closed", () => {
       importDeclaration,
     );
   }
+});
+
+test("standalone generated-types require fails despite canonical import", () => {
+  const original = tsrsFile([
+    'import type { A, B } from "./generated-types";',
+    'const generatedTypes = require("./generated-types");',
+    "export type Payload = { a: A; b: B };",
+  ]);
+  writeContract("Payload.ts", original);
+
+  const result = run({ check: true });
+
+  assert.equal(result.exitCode, 1);
+  assert.equal(
+    result.diagnostics[0].outcome,
+    "unsupported-generated-types-import",
+  );
+  assert.equal(
+    fs.readFileSync(path.join(contractsDir, "Payload.ts"), "utf8"),
+    original,
+  );
 });
 
 test("comments inside generated-types imports fail closed", () => {
