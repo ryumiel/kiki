@@ -3,19 +3,14 @@
  * Post-codegen import injector for ts-rs-emitted files.
  *
  * ts-rs emits the string supplied to `#[ts(type = "…")]` verbatim into
- * the generated `.ts` file with no `import` line. This script prepends
- * `import type { … } from './generated-types';` to each ts-rs-emitted
- * file based on a static identifier table.
+ * the generated `.ts` file with no `import` line. This script plans and
+ * applies `import type { … } from "./generated-types";` declarations for
+ * each ts-rs-emitted file based on a static identifier table.
  *
- * Idempotent: skips any file that already contains a matching import
- * line.
- *
- * See ADR-020 and docs/arch/contracts.md for the policy. The static
- * map duplicates the `#[ts(type = ...)]` strings in
- * crates/kiki-desktop/src/events.rs; with 3 non-empty entries across
- * 5 tracked files, the maintenance cost
- * is trivial (auto-discovery via TS compiler API deferred per
- * ADR-020).
+ * See ADR-020 and docs/arch/contracts.md for the policy. The static map
+ * duplicates the `#[ts(type = ...)]` strings in
+ * crates/kiki-desktop/src/events.rs; auto-discovery via the TypeScript
+ * compiler API is deferred per ADR-020.
  */
 import fs from "node:fs";
 import path from "node:path";
@@ -24,13 +19,13 @@ import { fileURLToPath } from "node:url";
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const repoRoot = path.resolve(__dirname, "../..");
-const contractsDir = path.join(repoRoot, "desktop", "src", "contracts");
+const defaultContractsDir = path.join(repoRoot, "desktop", "src", "contracts");
 
 /**
- * Static map: filename (relative to contractsDir) → list of identifiers
+ * Static map: filename (relative to contractsDir) -> list of identifiers
  * to import from `./generated-types`. Files not in the map are skipped.
  */
-const IMPORT_MAP = {
+export const IMPORT_MAP = {
   "DesktopErrorKind.ts": [],
   "DesktopErrorCode.ts": [],
   "ConnectivityChangedPayload.ts": ["SourceStatus"],
@@ -46,63 +41,505 @@ const IMPORT_MAP = {
   "FlightContextChangedPayload.ts": ["FlightPhaseName", "PowerState"],
 };
 
-function inject(filePath, identifiers) {
-  if (identifiers.length === 0) return false;
-  if (!fs.existsSync(filePath)) return false;
+const HARD_ERROR_OUTCOMES = new Set([
+  "invalid-map-path",
+  "non-file-map-path",
+  "missing-required-file",
+  "unexpected-generated-types-import",
+  "unsupported-generated-types-import",
+]);
+const WRITE_OUTCOMES = new Set(["insert", "merge"]);
 
-  const original = fs.readFileSync(filePath, "utf8");
-  const importLine = `import type { ${identifiers.join(", ")} } from "./generated-types";`;
+function canonicalImport(identifiers) {
+  return `import type { ${identifiers.join(", ")} } from "./generated-types";`;
+}
 
-  // Idempotent: skip if the file already imports every required
-  // identifier from "./generated-types". Tolerates Biome reformatting
-  // (multi-line imports, trailing commas, varied whitespace),
-  // identifier order, both top-level (`import type { X }`) and
-  // inline-modifier (`import { type X }`) forms.
-  for (const stmt of original.matchAll(
-    /import\s+(?:type\s+)?\{([^}]*)\}\s*from\s*["']\.\/generated-types["']\s*;?/g,
-  )) {
-    const present = new Set(
-      stmt[1]
-        .split(",")
-        .map((s) => s.trim().replace(/^type\s+/, ""))
-        .filter(Boolean),
-    );
-    if (identifiers.every((id) => present.has(id))) {
-      return false;
-    }
+function validateMapPath(filename, contractsDir) {
+  if (
+    typeof filename !== "string" ||
+    filename.length === 0 ||
+    filename.includes("\0") ||
+    path.isAbsolute(filename) ||
+    filename !== path.basename(filename)
+  ) {
+    return null;
   }
 
-  // Insert after the ts-rs banner comment (line 1) and the trailing
-  // blank line that ts-rs emits. Preserve the banner.
+  const fullPath = path.resolve(contractsDir, filename);
+  const relative = path.relative(contractsDir, fullPath);
+  if (relative.startsWith("..") || path.isAbsolute(relative)) return null;
+  return fullPath;
+}
+
+function planMapEntry({
+  contractsDir,
+  filename,
+  identifiers,
+  readFileSync = fs.readFileSync,
+}) {
+  const fullPath = validateMapPath(filename, contractsDir);
+  if (!fullPath) {
+    return {
+      filename,
+      outcome: "invalid-map-path",
+      hardError: true,
+      message:
+        "mapped filename must be a direct child of the contracts directory",
+    };
+  }
+
+  const sortedIdentifiers = [...identifiers].sort();
+  let stat;
+  try {
+    stat = fs.statSync(fullPath);
+  } catch (err) {
+    if (err.code !== "ENOENT") throw err;
+  }
+
+  if (!stat) {
+    if (sortedIdentifiers.length === 0) {
+      return {
+        filename,
+        fullPath,
+        outcome: "missing-empty-map-entry",
+        hardError: false,
+      };
+    }
+    return {
+      filename,
+      fullPath,
+      outcome: "missing-required-file",
+      hardError: true,
+      message: "non-empty map entry points to a missing file",
+    };
+  }
+
+  if (!stat.isFile()) {
+    return {
+      filename,
+      fullPath,
+      outcome: "non-file-map-path",
+      hardError: true,
+      message: "mapped path exists but is not a regular file",
+    };
+  }
+
+  if (sortedIdentifiers.length === 0) {
+    return {
+      filename,
+      fullPath,
+      outcome: "empty-map-entry",
+      hardError: false,
+    };
+  }
+
+  const original = readFileSync(fullPath, "utf8");
+  const imports = parseGeneratedTypeImports(original);
+  if (imports.some((importDecl) => importDecl.unsupported)) {
+    return {
+      filename,
+      fullPath,
+      outcome: "unsupported-generated-types-import",
+      hardError: true,
+      original,
+      message: "unsupported ./generated-types import syntax",
+    };
+  }
+
+  const allowed = new Set(sortedIdentifiers);
+  const unexpected = imports
+    .flatMap((importDecl) => importDecl.identifiers)
+    .filter((identifier) => !allowed.has(identifier));
+  if (unexpected.length > 0) {
+    return {
+      filename,
+      fullPath,
+      outcome: "unexpected-generated-types-import",
+      hardError: true,
+      original,
+      message: `unexpected identifiers: ${[...new Set(unexpected)].sort().join(", ")}`,
+    };
+  }
+
+  if (
+    imports.length === 1 &&
+    sameIdentifierSet(imports[0].identifiers, sortedIdentifiers)
+  ) {
+    return {
+      filename,
+      fullPath,
+      outcome: "already-correct",
+      hardError: false,
+      original,
+    };
+  }
+
+  if (imports.length > 0) {
+    return {
+      filename,
+      fullPath,
+      outcome: "merge",
+      hardError: false,
+      original,
+      nextContent: mergeImports(original, imports, sortedIdentifiers),
+    };
+  }
+
+  return {
+    filename,
+    fullPath,
+    outcome: "insert",
+    hardError: false,
+    original,
+    nextContent: insertImport(original, sortedIdentifiers),
+  };
+}
+
+function sameIdentifierSet(actual, expected) {
+  if (actual.length !== expected.length) return false;
+  const actualSet = new Set(actual);
+  if (actualSet.size !== expected.length) return false;
+  return expected.every((identifier) => actualSet.has(identifier));
+}
+
+function insertImport(original, identifiers) {
   const lines = original.split("\n");
   let insertAt = 0;
   if (lines[0]?.startsWith("// This file was generated by [ts-rs]")) {
     insertAt = 1;
-    // Skip the trailing blank line after the banner if present.
     while (insertAt < lines.length && lines[insertAt].trim() === "") {
       insertAt++;
     }
   }
-  lines.splice(insertAt, 0, importLine, "");
-  fs.writeFileSync(filePath, lines.join("\n"), "utf8");
-  return true;
+  lines.splice(insertAt, 0, canonicalImport(identifiers), "");
+  return lines.join("\n");
+}
+
+function mergeImports(original, imports, identifiers) {
+  let next = "";
+  let cursor = 0;
+  const first = imports[0];
+  for (const importDecl of imports) {
+    next += original.slice(cursor, importDecl.start);
+    if (importDecl === first) {
+      next += canonicalImport(identifiers);
+    }
+    cursor = importDecl.end;
+    if (importDecl !== first && original[cursor] === "\n") {
+      cursor += 1;
+    }
+  }
+  next += original.slice(cursor);
+  return next;
+}
+
+function parseGeneratedTypeImports(source) {
+  const imports = [];
+  let state = "normal";
+  let quote = null;
+  let i = 0;
+
+  while (i < source.length) {
+    const current = source[i];
+    const next = source[i + 1];
+
+    if (state === "line-comment") {
+      if (current === "\n") state = "normal";
+      i += 1;
+      continue;
+    }
+    if (state === "block-comment") {
+      if (current === "*" && next === "/") {
+        state = "normal";
+        i += 2;
+      } else {
+        i += 1;
+      }
+      continue;
+    }
+    if (state === "string") {
+      if (current === "\\") {
+        i += 2;
+      } else if (current === quote) {
+        state = "normal";
+        quote = null;
+        i += 1;
+      } else {
+        i += 1;
+      }
+      continue;
+    }
+
+    if (current === "/" && next === "/") {
+      state = "line-comment";
+      i += 2;
+      continue;
+    }
+    if (current === "/" && next === "*") {
+      state = "block-comment";
+      i += 2;
+      continue;
+    }
+    if (current === '"' || current === "'" || current === "`") {
+      state = "string";
+      quote = current;
+      i += 1;
+      continue;
+    }
+
+    if (isWordAt(source, i, "import")) {
+      const declaration = readImportDeclaration(source, i);
+      if (declaration) {
+        const parsed = parseGeneratedTypeImportDeclaration(declaration.text);
+        if (parsed) {
+          imports.push({ ...parsed, start: i, end: declaration.end });
+        }
+        i = declaration.end;
+        continue;
+      }
+    }
+
+    i += 1;
+  }
+
+  return imports;
+}
+
+function isWordAt(source, index, word) {
+  if (source.slice(index, index + word.length) !== word) return false;
+  const before = source[index - 1];
+  const after = source[index + word.length];
+  return !isIdentifierChar(before) && !isIdentifierChar(after);
+}
+
+function isIdentifierChar(value) {
+  return typeof value === "string" && /[A-Za-z0-9_$]/.test(value);
+}
+
+function readImportDeclaration(source, start) {
+  let state = "normal";
+  let quote = null;
+  for (let i = start; i < source.length; i += 1) {
+    const current = source[i];
+    const next = source[i + 1];
+    if (state === "line-comment") {
+      if (current === "\n") {
+        state = "normal";
+      }
+      continue;
+    }
+    if (state === "block-comment") {
+      if (current === "*" && next === "/") {
+        state = "normal";
+        i += 1;
+      }
+      continue;
+    }
+    if (state === "string") {
+      if (current === "\\") {
+        i += 1;
+      } else if (current === quote) {
+        state = "normal";
+        quote = null;
+      }
+      continue;
+    }
+    if (current === "/" && next === "/") {
+      state = "line-comment";
+      i += 1;
+      continue;
+    }
+    if (current === "/" && next === "*") {
+      state = "block-comment";
+      i += 1;
+      continue;
+    }
+    if (current === '"' || current === "'") {
+      state = "string";
+      quote = current;
+      continue;
+    }
+    if (current === ";") {
+      return { text: source.slice(start, i + 1), end: i + 1 };
+    }
+  }
+  return { text: source.slice(start), end: source.length };
+}
+
+function parseGeneratedTypeImportDeclaration(statement) {
+  if (!/\bfrom\s*["']\.\/generated-types["']/.test(statement)) return null;
+
+  const supported = statement.match(
+    /^import\s+(type\s+)?\{\s*([\s\S]*?)\s*\}\s+from\s*["']\.\/generated-types["']\s*;?\s*$/,
+  );
+  if (!supported) return { unsupported: true, identifiers: [] };
+
+  const isTopLevelType = Boolean(supported[1]);
+  const specifiers = supported[2]
+    .split(",")
+    .map((specifier) => specifier.trim())
+    .filter(Boolean);
+  if (specifiers.length === 0) return { unsupported: true, identifiers: [] };
+
+  const identifiers = [];
+  for (const specifier of specifiers) {
+    if (
+      specifier.includes("//") ||
+      specifier.includes("/*") ||
+      specifier.includes("*/")
+    ) {
+      return { unsupported: true, identifiers: [] };
+    }
+    const match = isTopLevelType
+      ? specifier.match(/^([A-Za-z_$][A-Za-z0-9_$]*)$/)
+      : specifier.match(/^type\s+([A-Za-z_$][A-Za-z0-9_$]*)$/);
+    if (!match) return { unsupported: true, identifiers: [] };
+    identifiers.push(match[1]);
+  }
+
+  return { unsupported: false, identifiers };
+}
+
+export function planInjector({
+  contractsDir = defaultContractsDir,
+  importMap = IMPORT_MAP,
+  readFileSync = fs.readFileSync,
+} = {}) {
+  const resolvedContractsDir = path.resolve(contractsDir);
+  const diagnostics = Object.entries(importMap).map(([filename, identifiers]) =>
+    planMapEntry({
+      contractsDir: resolvedContractsDir,
+      filename,
+      identifiers,
+      readFileSync,
+    }),
+  );
+  return {
+    diagnostics,
+    summary: summarize(diagnostics),
+    hardErrors: diagnostics.filter((diagnostic) =>
+      HARD_ERROR_OUTCOMES.has(diagnostic.outcome),
+    ),
+    writes: diagnostics.filter((diagnostic) =>
+      WRITE_OUTCOMES.has(diagnostic.outcome),
+    ),
+  };
+}
+
+function summarize(diagnostics) {
+  const summary = {
+    updated: 0,
+    alreadyCorrect: 0,
+    empty: 0,
+    missingEmpty: 0,
+    drift: 0,
+    hardError: 0,
+    writeFailure: 0,
+    restoreFailure: 0,
+  };
+  for (const diagnostic of diagnostics) {
+    if (diagnostic.outcome === "already-correct") summary.alreadyCorrect += 1;
+    if (diagnostic.outcome === "empty-map-entry") summary.empty += 1;
+    if (diagnostic.outcome === "missing-empty-map-entry")
+      summary.missingEmpty += 1;
+    if (HARD_ERROR_OUTCOMES.has(diagnostic.outcome)) summary.hardError += 1;
+  }
+  return summary;
+}
+
+export function runInjector({
+  contractsDir = defaultContractsDir,
+  importMap = IMPORT_MAP,
+  check = false,
+  readFileSync = fs.readFileSync,
+  writeFileSync = fs.writeFileSync,
+  log = console.log,
+  error = console.error,
+} = {}) {
+  const plan = planInjector({ contractsDir, importMap, readFileSync });
+  const summary = { ...plan.summary };
+
+  for (const diagnostic of plan.diagnostics) {
+    log(formatDiagnostic(diagnostic));
+  }
+
+  if (plan.hardErrors.length > 0) {
+    log(formatSummary(summary));
+    return { ...plan, summary, exitCode: 1 };
+  }
+
+  if (check) {
+    summary.drift = plan.writes.length;
+    log(formatSummary(summary));
+    return { ...plan, summary, exitCode: plan.writes.length > 0 ? 1 : 0 };
+  }
+
+  const originals = new Map(
+    plan.writes.map((write) => [write.fullPath, write.original]),
+  );
+  try {
+    for (const write of plan.writes) {
+      writeFileSync(write.fullPath, write.nextContent, "utf8");
+    }
+  } catch (err) {
+    summary.writeFailure += 1;
+    const restoreFailures = [];
+    for (const [filePath, original] of originals) {
+      try {
+        writeFileSync(filePath, original, "utf8");
+      } catch (restoreErr) {
+        restoreFailures.push({
+          filePath,
+          message: restoreErr.message,
+        });
+      }
+    }
+    summary.restoreFailure = restoreFailures.length;
+    error(
+      `[inject-tsrs-imports] write-failure: ${err.message}${
+        restoreFailures.length > 0
+          ? `; restore-failure: ${restoreFailures
+              .map(
+                (failure) =>
+                  `${path.basename(failure.filePath)} (${failure.message})`,
+              )
+              .join(", ")}`
+          : ""
+      }`,
+    );
+    log(formatSummary(summary));
+    return { ...plan, summary, exitCode: 1, writeError: err, restoreFailures };
+  }
+
+  summary.updated = plan.writes.length;
+  log(formatSummary(summary));
+  return { ...plan, summary, exitCode: 0 };
+}
+
+function formatDiagnostic(diagnostic) {
+  const detail = diagnostic.message ? ` (${diagnostic.message})` : "";
+  return `[inject-tsrs-imports] ${diagnostic.filename}: ${diagnostic.outcome}${detail}`;
+}
+
+function formatSummary(summary) {
+  return `[inject-tsrs-imports] summary: updated: ${summary.updated}, already-correct: ${summary.alreadyCorrect}, empty: ${summary.empty}, missing-empty: ${summary.missingEmpty}, drift: ${summary.drift}, hard-error: ${summary.hardError}, write-failure: ${summary.writeFailure}, restore-failure: ${summary.restoreFailure}`;
+}
+
+function envOverrideImportMap() {
+  if (!process.env.KIKI_TSRS_IMPORT_MAP_JSON) return IMPORT_MAP;
+  return JSON.parse(process.env.KIKI_TSRS_IMPORT_MAP_JSON);
 }
 
 function main() {
-  let changed = 0;
-  let skipped = 0;
-  for (const [filename, identifiers] of Object.entries(IMPORT_MAP)) {
-    const fullPath = path.join(contractsDir, filename);
-    if (inject(fullPath, identifiers)) {
-      console.log(`[inject-tsrs-imports] injected into ${filename}`);
-      changed++;
-    } else {
-      skipped++;
-    }
-  }
-  console.log(
-    `[inject-tsrs-imports] complete: ${changed} updated, ${skipped} skipped (no-op or empty map entry).`,
-  );
+  const result = runInjector({
+    contractsDir:
+      process.env.KIKI_TSRS_IMPORT_CONTRACTS_DIR ?? defaultContractsDir,
+    importMap: envOverrideImportMap(),
+    check: process.argv.includes("--check"),
+  });
+  process.exitCode = result.exitCode;
 }
 
-main();
+if (process.argv[1] && path.resolve(process.argv[1]) === __filename) {
+  main();
+}
