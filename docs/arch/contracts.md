@@ -126,10 +126,10 @@ union).
 5. Run `cargo test -p kiki-desktop` to trigger ts-rs export. The
    ts-rs banner-only file is emitted **without** the `import type`
    line.
-6. Run `npm run codegen:tsrs-imports` (required) to prepend the
-   matching `import type` line. The injector may also canonicalize
-   an existing partial or duplicate `./generated-types` import to the
-   single import authorized by the static map. The next
+6. Run `npm run codegen:tsrs-imports` (required) to apply the
+   matching `import type` line after the ts-rs banner, or to
+   canonicalize an existing partial or duplicate `./generated-types`
+   import to the single import authorized by the static map. The next
    `node scripts/codegen/index.js` run also performs the injection as
    a post-step, but for a same-PR commit you must run the injector
    before staging.
