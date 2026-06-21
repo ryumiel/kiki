@@ -77,6 +77,38 @@ test("check mode reports real insert drift and writes nothing through the CLI", 
   }
 });
 
+test("unknown CLI flags fail without writing through the root script", () => {
+  const repoRoot = path.resolve(import.meta.dirname, "../..");
+  const contractPath = path.join(
+    repoRoot,
+    "desktop/src/contracts/ConnectivityChangedPayload.ts",
+  );
+  const original = fs.readFileSync(contractPath, "utf8");
+  const drifted = original.replace(
+    'import type { SourceStatus } from "./generated-types";\n\n',
+    "",
+  );
+
+  try {
+    fs.writeFileSync(contractPath, drifted, "utf8");
+    const result = spawnSync(
+      "npm",
+      ["run", "codegen:tsrs-imports", "--", "--chekc"],
+      {
+        cwd: repoRoot,
+        encoding: "utf8",
+      },
+    );
+
+    assert.equal(result.status, 1, result.stderr);
+    assert.match(result.stderr, /usage: npm run codegen:tsrs-imports/);
+    assert.doesNotMatch(result.stdout, /ConnectivityChangedPayload\.ts/);
+    assert.equal(fs.readFileSync(contractPath, "utf8"), drifted);
+  } finally {
+    fs.writeFileSync(contractPath, original, "utf8");
+  }
+});
+
 test("check mode reports insert drift and writes nothing", () => {
   const original = tsrsFile(["export type Payload = { a: A };"]);
   writeContract("Payload.ts", original);

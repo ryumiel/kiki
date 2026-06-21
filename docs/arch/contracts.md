@@ -107,6 +107,9 @@ union).
   performs the same planning without writing files. It exits non-zero
   when any file needs insertion or canonicalization, or when any
   hard-error case above is present.
+- **Focused tests:** `npm run test:codegen:tsrs-imports` covers the
+  injector's planner, check-mode, canonicalization, and fail-closed
+  edge cases.
 - **Adding a new identifier:** edit the static map in the script.
   The next injector run applies the canonical import, and the check
   route verifies that committed ts-rs outputs already match it.

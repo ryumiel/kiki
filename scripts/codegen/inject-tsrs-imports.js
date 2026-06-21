@@ -652,9 +652,31 @@ function formatSummary(summary) {
   return `[inject-tsrs-imports] summary: updated: ${summary.updated}, already-correct: ${summary.alreadyCorrect}, empty: ${summary.empty}, missing-empty: ${summary.missingEmpty}, drift: ${summary.drift}, hard-error: ${summary.hardError}, write-failure: ${summary.writeFailure}, restore-failure: ${summary.restoreFailure}`;
 }
 
+function parseArgs(argv) {
+  const args = argv.slice(2);
+  if (args.length === 0) {
+    return { check: false, exitCode: 0 };
+  }
+  if (args.length === 1 && args[0] === "--check") {
+    return { check: true, exitCode: 0 };
+  }
+  return {
+    check: false,
+    exitCode: 1,
+    message: "usage: npm run codegen:tsrs-imports -- [--check]",
+  };
+}
+
 function main() {
+  const args = parseArgs(process.argv);
+  if (args.exitCode !== 0) {
+    console.error(`[inject-tsrs-imports] ${args.message}`);
+    process.exitCode = args.exitCode;
+    return;
+  }
+
   const result = runInjector({
-    check: process.argv.includes("--check"),
+    check: args.check,
   });
   process.exitCode = result.exitCode;
 }
