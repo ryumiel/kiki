@@ -420,6 +420,22 @@ function parseGeneratedTypeImports(source) {
     }
 
     if (isWordAt(source, i, "import")) {
+      const dynamicImport = readCallGeneratedTypesReference(
+        source,
+        i,
+        "import",
+      );
+      if (dynamicImport) {
+        imports.push({
+          unsupported: true,
+          identifiers: [],
+          start: i,
+          end: dynamicImport.end,
+        });
+        i = dynamicImport.end;
+        continue;
+      }
+
       const declaration = readImportDeclaration(source, i);
       if (declaration) {
         const parsed = parseGeneratedTypeImportDeclaration(declaration.text);
@@ -539,9 +555,36 @@ function readTemplateExpression(source, start) {
   return { text: source.slice(start), end: source.length };
 }
 
+function skipTrivia(source, start) {
+  let cursor = start;
+  while (cursor < source.length) {
+    if (/\s/.test(source[cursor] ?? "")) {
+      cursor += 1;
+      continue;
+    }
+    if (source[cursor] === "/" && source[cursor + 1] === "/") {
+      cursor += 2;
+      while (cursor < source.length && source[cursor] !== "\n") cursor += 1;
+      continue;
+    }
+    if (source[cursor] === "/" && source[cursor + 1] === "*") {
+      cursor += 2;
+      while (
+        cursor < source.length &&
+        !(source[cursor] === "*" && source[cursor + 1] === "/")
+      ) {
+        cursor += 1;
+      }
+      if (cursor < source.length) cursor += 2;
+      continue;
+    }
+    break;
+  }
+  return cursor;
+}
+
 function readFromGeneratedTypesReference(source, start) {
-  let cursor = start + "from".length;
-  while (/\s/.test(source[cursor] ?? "")) cursor += 1;
+  let cursor = skipTrivia(source, start + "from".length);
   const quote = source[cursor];
   if (quote !== '"' && quote !== "'") return null;
   cursor += 1;
@@ -562,11 +605,14 @@ function readFromGeneratedTypesReference(source, start) {
 }
 
 function readRequireGeneratedTypesReference(source, start) {
-  let cursor = start + "require".length;
-  while (/\s/.test(source[cursor] ?? "")) cursor += 1;
+  return readCallGeneratedTypesReference(source, start, "require");
+}
+
+function readCallGeneratedTypesReference(source, start, callee) {
+  let cursor = skipTrivia(source, start + callee.length);
   if (source[cursor] !== "(") return null;
   cursor += 1;
-  while (/\s/.test(source[cursor] ?? "")) cursor += 1;
+  cursor = skipTrivia(source, cursor);
 
   const quote = source[cursor];
   if (quote !== '"' && quote !== "'") return null;
@@ -652,8 +698,7 @@ function readImportDeclaration(source, start) {
 }
 
 function readSideEffectImportDeclaration(source, start) {
-  let cursor = start + "import".length;
-  while (/\s/.test(source[cursor] ?? "")) cursor += 1;
+  let cursor = skipTrivia(source, start + "import".length);
   const quote = source[cursor];
   if (quote !== '"' && quote !== "'") return null;
 
@@ -686,11 +731,7 @@ function parseGeneratedTypeImportDeclaration(statement) {
   if (/^import\s*["']\.\/generated-types["']\s*;?\s*$/.test(statement)) {
     return { unsupported: true, identifiers: [] };
   }
-  if (
-    !/\bfrom\s*["']\.\/generated-types["']/.test(statement) &&
-    !/\brequire\s*\(\s*["']\.\/generated-types["']\s*\)/.test(statement) &&
-    !/\bimport\s*\(\s*["']\.\/generated-types["']/.test(statement)
-  ) {
+  if (!referencesGeneratedTypesModule(statement)) {
     return null;
   }
 
@@ -723,6 +764,85 @@ function parseGeneratedTypeImportDeclaration(statement) {
   }
 
   return { unsupported: false, identifiers };
+}
+
+function referencesGeneratedTypesModule(source) {
+  let state = "normal";
+  let quote = null;
+  let i = 0;
+
+  while (i < source.length) {
+    const current = source[i];
+    const next = source[i + 1];
+
+    if (state === "line-comment") {
+      if (current === "\n") state = "normal";
+      i += 1;
+      continue;
+    }
+    if (state === "block-comment") {
+      if (current === "*" && next === "/") {
+        state = "normal";
+        i += 2;
+      } else {
+        i += 1;
+      }
+      continue;
+    }
+    if (state === "string") {
+      if (current === "\\") {
+        i += 2;
+      } else if (current === quote) {
+        state = "normal";
+        quote = null;
+        i += 1;
+      } else {
+        i += 1;
+      }
+      continue;
+    }
+
+    if (current === "/" && next === "/") {
+      state = "line-comment";
+      i += 2;
+      continue;
+    }
+    if (current === "/" && next === "*") {
+      state = "block-comment";
+      i += 2;
+      continue;
+    }
+    if (current === '"' || current === "'") {
+      state = "string";
+      quote = current;
+      i += 1;
+      continue;
+    }
+    if (current === "`") {
+      const template = readTemplateLiteral(source, i);
+      if (template.unsupported) return true;
+      i = template.end;
+      continue;
+    }
+
+    if (
+      (isWordAt(source, i, "from") &&
+        readFromGeneratedTypesReference(source, i)) ||
+      (isWordAt(source, i, "require") &&
+        readRequireGeneratedTypesReference(source, i)) ||
+      (isWordAt(source, i, "import") &&
+        (readCallGeneratedTypesReference(source, i, "import") ||
+          readSideEffectImportDeclaration(source, i)?.text.includes(
+            "./generated-types",
+          )))
+    ) {
+      return true;
+    }
+
+    i += 1;
+  }
+
+  return false;
 }
 
 export function planInjector({

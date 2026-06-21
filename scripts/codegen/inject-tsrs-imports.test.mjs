@@ -388,21 +388,40 @@ test("unexpected generated-types identifiers fail before writes", () => {
 });
 
 test("unsupported generated-types syntax fails closed", () => {
+  const templateRequire = [
+    "const value = `",
+    "${",
+    'require("./generated-types")',
+    "}`;",
+  ].join("");
+  const templateImportType = [
+    "export type Payload = `",
+    "${",
+    'import("./generated-types").A',
+    "}`;",
+  ].join("");
   const unsupportedImports = [
     'import GeneratedTypes from "./generated-types";',
     'import * as GeneratedTypes from "./generated-types";',
     'import type { A as RenamedA } from "./generated-types";',
     'import { A, type B } from "./generated-types";',
     'import GeneratedTypes = require("./generated-types");',
+    'import GeneratedTypes = require("./generated-types" /* comment */);',
     'export type Payload = import("./generated-types").Unexpected;',
     'export type { A } from "./generated-types";',
+    'export type { A } from /* comment */ "./generated-types";',
     'export * from "./generated-types";',
-    'const value = `${require("./generated-types")}`;',
-    'export type Payload = `${import("./generated-types").A}`;',
+    templateRequire,
+    templateImportType,
     'const generatedTypes = require("./generated-types");',
+    'const generatedTypes = require /* comment */ ("./generated-types");',
+    'const generatedTypes = require( /* comment */ "./generated-types");',
     'const generatedTypes = require("./generated-types" /* comment */);',
     'const generatedTypes = require("./generated-types", extra);',
+    'const generatedTypes = import /* comment */ ("./generated-types");',
+    'const generatedTypes = import( /* comment */ "./generated-types", options);',
     'const generatedTypes = import("./generated-types", options);',
+    'import /* comment */ "./generated-types";',
     'import "./generated-types";',
     'import "./generated-types"\nexport const marker = true;',
   ];
@@ -427,11 +446,23 @@ test("unsupported generated-types syntax fails closed", () => {
 });
 
 test("standalone generated-types require fails despite canonical import", () => {
+  const templateRequire = [
+    "const value = `",
+    "${",
+    'require("./generated-types")',
+    "}`;",
+  ].join("");
+  const templateImportType = [
+    "export type Interpolated = `",
+    "${",
+    'import("./generated-types").A',
+    "}`;",
+  ].join("");
   const original = tsrsFile([
     'import type { A, B } from "./generated-types";',
     'const generatedTypes = require("./generated-types");',
-    'const value = `${require("./generated-types")}`;',
-    'export type Interpolated = `${import("./generated-types").A}`;',
+    templateRequire,
+    templateImportType,
     "export type Payload = { a: A; b: B };",
   ]);
   writeContract("Payload.ts", original);
