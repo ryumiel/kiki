@@ -38,8 +38,9 @@ is the operational reference.
   `DesktopErrorKind.ts`, `ConnectivityChangedPayload.ts`).
 - **Trigger:** any `cargo test -p kiki-desktop` run, or
   `cargo test -p kiki-desktop --no-run`.
-- **Post-step:** `scripts/codegen/inject-tsrs-imports.js` prepends
-  `import type { … } from './generated-types';` lines (see below).
+- **Post-step:** `scripts/codegen/inject-tsrs-imports.js` applies
+  the required `import type { … } from './generated-types';` lines
+  (see below).
 - **CI verification:** `npm run typecheck:desktop` fails if any
   `#[ts(type)]` references a missing identifier.
 
@@ -60,7 +61,7 @@ generated file states this.
 ts-rs structs reference JSON-Schema-pipeline identifiers via
 `#[ts(type = "Name")]`. The string is emitted verbatim into the
 generated `.ts` file with no `import`. The post-codegen import
-injector script prepends the matching `import type` line.
+injector script applies the matching `import type` line.
 
 ### Identifier governance rule
 
@@ -79,18 +80,36 @@ union).
 - **Script:** `scripts/codegen/inject-tsrs-imports.js`.
 - **Static identifier map:** the script holds a table mapping each
   ts-rs-emitted filename to the identifiers it references. ADR-020
-  documents the trade-off (deferred auto-discovery).
-- **Behavior:** for each entry, if the file exists and lacks a
-  matching `import type { … } from './generated-types';` line, the
-  script prepends one. Idempotent.
+  documents the trade-off (deferred auto-discovery). This map is the
+  import authority; generated files do not discover or preserve
+  additional `./generated-types` identifiers on their own.
+- **Behavior:** for each mapped file, the injector plans the required
+  `./generated-types` import from the static map. A non-empty mapped
+  file must exist; if it is missing, the injector fails. Empty map
+  entries require no import, and a missing empty entry is logged as a
+  distinct no-op instead of a hard failure.
+- **Canonicalization:** in normal mode, a file with no
+  `./generated-types` import gets one canonical import. Existing
+  partial or duplicate imports whose identifiers are all authorized
+  by that file's map entry are replaced with exactly one map-authorized
+  import. The canonical identifier list comes from the static map.
+- **Fail-closed cases:** an existing `./generated-types` import that
+  names an identifier outside the file's map entry fails as stale
+  generated-file drift. Unsupported `./generated-types` import syntax
+  also fails instead of being rewritten best-effort.
 - **When it runs:**
   - As the final step of `node scripts/codegen/index.js` (covers the
     common rio codegen path).
   - As a standalone `npm run codegen:tsrs-imports` (manual entry for
     the `cargo test -p kiki-desktop` flow that triggers ts-rs
     export).
+- **Standalone check:** `npm run codegen:tsrs-imports -- --check`
+  performs the same planning without writing files. It exits non-zero
+  when any file needs insertion or canonicalization, or when any
+  hard-error case above is present.
 - **Adding a new identifier:** edit the static map in the script.
-  The next codegen run prepends the new import.
+  The next injector run applies the canonical import, and the check
+  route verifies that committed ts-rs outputs already match it.
 
 ## Adding a new ts-rs event payload (checklist)
 
@@ -108,13 +127,20 @@ union).
    ts-rs banner-only file is emitted **without** the `import type`
    line.
 6. Run `npm run codegen:tsrs-imports` (required) to prepend the
-   matching `import type` line. The next `node scripts/codegen/index.js`
-   run also performs the injection as a post-step, but for a same-PR
-   commit you must run the injector before staging — `tsc --noEmit`
-   in CI rejects the un-injected file.
-7. Run `npm run typecheck:desktop` to verify all referenced
+   matching `import type` line. The injector may also canonicalize
+   an existing partial or duplicate `./generated-types` import to the
+   single import authorized by the static map. The next
+   `node scripts/codegen/index.js` run also performs the injection as
+   a post-step, but for a same-PR commit you must run the injector
+   before staging.
+7. Run `npm run codegen:tsrs-imports -- --check` to verify the
+   committed ts-rs outputs already match the static map. A missing
+   required mapped file, an unmapped `./generated-types` identifier,
+   unsupported `./generated-types` import syntax, or pending
+   insertion/canonicalization fails this check.
+8. Run `npm run typecheck:desktop` to verify all referenced
    identifiers resolve.
-8. Commit the new payload `.ts` file together with the Rust source.
+9. Commit the new payload `.ts` file together with the Rust source.
 
 ## References
 
