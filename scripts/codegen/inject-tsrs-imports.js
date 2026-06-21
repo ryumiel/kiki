@@ -180,7 +180,7 @@ function planMapEntry({
   const sortedIdentifiers = [...identifiers].sort();
   let stat;
   try {
-    stat = fs.statSync(fullPath);
+    stat = fs.lstatSync(fullPath);
   } catch (err) {
     if (err.code !== "ENOENT") throw err;
   }
@@ -203,22 +203,13 @@ function planMapEntry({
     };
   }
 
-  if (!stat.isFile()) {
+  if (stat.isSymbolicLink() || !stat.isFile()) {
     return {
       filename,
       fullPath,
       outcome: "non-file-map-path",
       hardError: true,
       message: "mapped path exists but is not a regular file",
-    };
-  }
-
-  if (sortedIdentifiers.length === 0) {
-    return {
-      filename,
-      fullPath,
-      outcome: "empty-map-entry",
-      hardError: false,
     };
   }
 
@@ -247,6 +238,16 @@ function planMapEntry({
       hardError: true,
       original,
       message: `unexpected identifiers: ${[...new Set(unexpected)].sort().join(", ")}`,
+    };
+  }
+
+  if (sortedIdentifiers.length === 0) {
+    return {
+      filename,
+      fullPath,
+      outcome: "empty-map-entry",
+      hardError: false,
+      original,
     };
   }
 
@@ -406,6 +407,9 @@ function isIdentifierChar(value) {
 }
 
 function readImportDeclaration(source, start) {
+  const sideEffectDeclaration = readSideEffectImportDeclaration(source, start);
+  if (sideEffectDeclaration) return sideEffectDeclaration;
+
   let state = "normal";
   let quote = null;
   for (let i = start; i < source.length; i += 1) {
@@ -453,6 +457,37 @@ function readImportDeclaration(source, start) {
     }
   }
   return { text: source.slice(start), end: source.length };
+}
+
+function readSideEffectImportDeclaration(source, start) {
+  let cursor = start + "import".length;
+  while (/\s/.test(source[cursor] ?? "")) cursor += 1;
+  const quote = source[cursor];
+  if (quote !== '"' && quote !== "'") return null;
+
+  cursor += 1;
+  while (cursor < source.length) {
+    const current = source[cursor];
+    if (current === "\\") {
+      cursor += 2;
+      continue;
+    }
+    if (current === quote) {
+      cursor += 1;
+      break;
+    }
+    cursor += 1;
+  }
+
+  while (
+    cursor < source.length &&
+    source[cursor] !== ";" &&
+    source[cursor] !== "\n"
+  ) {
+    cursor += 1;
+  }
+  if (source[cursor] === ";") cursor += 1;
+  return { text: source.slice(start, cursor), end: cursor };
 }
 
 function parseGeneratedTypeImportDeclaration(statement) {

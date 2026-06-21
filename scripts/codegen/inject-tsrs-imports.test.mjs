@@ -44,20 +44,37 @@ function run(options = {}) {
   });
 }
 
-test("check mode reports insert drift and writes nothing through the CLI", () => {
-  const result = spawnSync(
-    "npm",
-    ["run", "codegen:tsrs-imports", "--", "--check"],
-    {
-      cwd: path.resolve(import.meta.dirname, "../.."),
-      encoding: "utf8",
-    },
+test("check mode reports real insert drift and writes nothing through the CLI", () => {
+  const repoRoot = path.resolve(import.meta.dirname, "../..");
+  const contractPath = path.join(
+    repoRoot,
+    "desktop/src/contracts/ConnectivityChangedPayload.ts",
+  );
+  const original = fs.readFileSync(contractPath, "utf8");
+  const drifted = original.replace(
+    'import type { SourceStatus } from "./generated-types";\n\n',
+    "",
   );
 
-  assert.equal(result.status, 0, result.stderr);
-  assert.match(result.stdout, /codegen:tsrs-imports/);
-  assert.match(result.stdout, /summary:/);
-  assert.match(result.stdout, /drift: 0/);
+  try {
+    fs.writeFileSync(contractPath, drifted, "utf8");
+    const result = spawnSync(
+      "npm",
+      ["run", "codegen:tsrs-imports", "--", "--check"],
+      {
+        cwd: repoRoot,
+        encoding: "utf8",
+      },
+    );
+
+    assert.equal(result.status, 1, result.stderr);
+    assert.match(result.stdout, /codegen:tsrs-imports/);
+    assert.match(result.stdout, /ConnectivityChangedPayload\.ts: insert/);
+    assert.match(result.stdout, /drift: 1/);
+    assert.equal(fs.readFileSync(contractPath, "utf8"), drifted);
+  } finally {
+    fs.writeFileSync(contractPath, original, "utf8");
+  }
 });
 
 test("check mode reports insert drift and writes nothing", () => {
@@ -149,6 +166,29 @@ test("non-file mapped paths are hard errors", () => {
   assert.equal(result.diagnostics[0].outcome, "non-file-map-path");
 });
 
+test("symlink mapped paths are rejected without following the link", (t) => {
+  const targetPath = path.join(tempRoot, "outside-target.ts");
+  const original = tsrsFile(["export type Payload = { a: A; b: B };"]);
+  fs.writeFileSync(targetPath, original, "utf8");
+  const linkPath = path.join(contractsDir, "Payload.ts");
+
+  try {
+    fs.symlinkSync(targetPath, linkPath);
+  } catch (err) {
+    if (["EPERM", "EACCES", "ENOTSUP"].includes(err.code)) {
+      t.skip(`symlink creation unsupported: ${err.code}`);
+      return;
+    }
+    throw err;
+  }
+
+  const result = run();
+
+  assert.equal(result.exitCode, 1);
+  assert.equal(result.diagnostics[0].outcome, "non-file-map-path");
+  assert.equal(fs.readFileSync(targetPath, "utf8"), original);
+});
+
 test("empty map entries distinguish present and missing files without failing", () => {
   writeContract("Empty.ts", tsrsFile(["export type Empty = string;"]));
 
@@ -166,6 +206,21 @@ test("empty map entries distinguish present and missing files without failing", 
   );
   assert.equal(result.summary.empty, 1);
   assert.equal(result.summary.missingEmpty, 1);
+});
+
+test("empty map entries still reject unsupported generated-types imports", () => {
+  writeContract(
+    "Empty.ts",
+    tsrsFile(['import "./generated-types";', "export type Empty = string;"]),
+  );
+
+  const result = run({ importMap: { "Empty.ts": [] } });
+
+  assert.equal(result.exitCode, 1);
+  assert.equal(
+    result.diagnostics[0].outcome,
+    "unsupported-generated-types-import",
+  );
 });
 
 test("partial imports merge at the first generated-types import location", () => {
@@ -278,6 +333,7 @@ test("unsupported generated-types syntax fails closed", () => {
     'import type { A as RenamedA } from "./generated-types";',
     'import { A, type B } from "./generated-types";',
     'import "./generated-types";',
+    'import "./generated-types"\nexport const marker = true;',
   ];
 
   for (const importDeclaration of unsupportedImports) {
