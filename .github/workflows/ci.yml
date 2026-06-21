@@ -319,6 +319,10 @@ jobs:
         run: npm ci
         working-directory: .
 
+      - name: Test ts-rs import injector
+        run: npm run test:codegen:tsrs-imports
+        working-directory: .
+
       - name: Install dependencies
         run: npm ci
 
