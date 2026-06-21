@@ -39,7 +39,7 @@ is the operational reference.
 - **Trigger:** any `cargo test -p kiki-desktop` run, or
   `cargo test -p kiki-desktop --no-run`.
 - **Post-step:** `scripts/codegen/inject-tsrs-imports.js` applies
-  the required `import type { … } from './generated-types';` lines
+  the required `import type { … } from "./generated-types";` lines
   (see below).
 - **CI verification:** `npm run typecheck:desktop` fails if any
   `#[ts(type)]` references a missing identifier.
