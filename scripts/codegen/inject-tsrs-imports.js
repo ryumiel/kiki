@@ -392,6 +392,20 @@ function parseGeneratedTypeImports(source) {
       }
     }
 
+    if (isWordAt(source, i, "from")) {
+      const declaration = readFromGeneratedTypesReference(source, i);
+      if (declaration) {
+        imports.push({
+          unsupported: true,
+          identifiers: [],
+          start: i,
+          end: declaration.end,
+        });
+        i = declaration.end;
+        continue;
+      }
+    }
+
     if (isWordAt(source, i, "import")) {
       const declaration = readImportDeclaration(source, i);
       if (declaration) {
@@ -408,6 +422,28 @@ function parseGeneratedTypeImports(source) {
   }
 
   return imports;
+}
+
+function readFromGeneratedTypesReference(source, start) {
+  let cursor = start + "from".length;
+  while (/\s/.test(source[cursor] ?? "")) cursor += 1;
+  const quote = source[cursor];
+  if (quote !== '"' && quote !== "'") return null;
+  cursor += 1;
+
+  const moduleStart = cursor;
+  while (cursor < source.length) {
+    const current = source[cursor];
+    if (current === "\\") {
+      cursor += 2;
+      continue;
+    }
+    if (current === quote) break;
+    cursor += 1;
+  }
+  if (source.slice(moduleStart, cursor) !== "./generated-types") return null;
+
+  return { end: cursor + 1 };
 }
 
 function readRequireGeneratedTypesReference(source, start) {
