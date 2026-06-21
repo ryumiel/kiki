@@ -397,6 +397,8 @@ test("unsupported generated-types syntax fails closed", () => {
     'export type Payload = import("./generated-types").Unexpected;',
     'export type { A } from "./generated-types";',
     'export * from "./generated-types";',
+    'const value = `${require("./generated-types")}`;',
+    'export type Payload = `${import("./generated-types").A}`;',
     'const generatedTypes = require("./generated-types");',
     'import "./generated-types";',
     'import "./generated-types"\nexport const marker = true;',
@@ -425,6 +427,8 @@ test("standalone generated-types require fails despite canonical import", () => 
   const original = tsrsFile([
     'import type { A, B } from "./generated-types";',
     'const generatedTypes = require("./generated-types");',
+    'const value = `${require("./generated-types")}`;',
+    'export type Interpolated = `${import("./generated-types").A}`;',
     "export type Payload = { a: A; b: B };",
   ]);
   writeContract("Payload.ts", original);

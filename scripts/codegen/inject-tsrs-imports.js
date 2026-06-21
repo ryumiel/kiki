@@ -371,10 +371,23 @@ function parseGeneratedTypeImports(source) {
       i += 2;
       continue;
     }
-    if (current === '"' || current === "'" || current === "`") {
+    if (current === '"' || current === "'") {
       state = "string";
       quote = current;
       i += 1;
+      continue;
+    }
+    if (current === "`") {
+      const template = readTemplateLiteral(source, i);
+      if (template.unsupported) {
+        imports.push({
+          unsupported: true,
+          identifiers: [],
+          start: i,
+          end: template.end,
+        });
+      }
+      i = template.end;
       continue;
     }
 
@@ -422,6 +435,108 @@ function parseGeneratedTypeImports(source) {
   }
 
   return imports;
+}
+
+function readTemplateLiteral(source, start) {
+  let cursor = start + 1;
+  while (cursor < source.length) {
+    const current = source[cursor];
+    const next = source[cursor + 1];
+    if (current === "\\") {
+      cursor += 2;
+      continue;
+    }
+    if (current === "`") {
+      return { end: cursor + 1, unsupported: false };
+    }
+    if (current === "$" && next === "{") {
+      const expression = readTemplateExpression(source, cursor + 2);
+      if (parseGeneratedTypeImports(expression.text).length > 0) {
+        return { end: expression.end + 1, unsupported: true };
+      }
+      cursor = expression.end + 1;
+      continue;
+    }
+    cursor += 1;
+  }
+  return { end: source.length, unsupported: false };
+}
+
+function readTemplateExpression(source, start) {
+  let cursor = start;
+  let depth = 1;
+  let state = "normal";
+  let quote = null;
+
+  while (cursor < source.length) {
+    const current = source[cursor];
+    const next = source[cursor + 1];
+
+    if (state === "line-comment") {
+      if (current === "\n") state = "normal";
+      cursor += 1;
+      continue;
+    }
+    if (state === "block-comment") {
+      if (current === "*" && next === "/") {
+        state = "normal";
+        cursor += 2;
+      } else {
+        cursor += 1;
+      }
+      continue;
+    }
+    if (state === "string") {
+      if (current === "\\") {
+        cursor += 2;
+      } else if (current === quote) {
+        state = "normal";
+        quote = null;
+        cursor += 1;
+      } else {
+        cursor += 1;
+      }
+      continue;
+    }
+
+    if (current === "/" && next === "/") {
+      state = "line-comment";
+      cursor += 2;
+      continue;
+    }
+    if (current === "/" && next === "*") {
+      state = "block-comment";
+      cursor += 2;
+      continue;
+    }
+    if (current === '"' || current === "'") {
+      state = "string";
+      quote = current;
+      cursor += 1;
+      continue;
+    }
+    if (current === "`") {
+      cursor = readTemplateLiteral(source, cursor).end;
+      continue;
+    }
+    if (current === "{") {
+      depth += 1;
+      cursor += 1;
+      continue;
+    }
+    if (current === "}") {
+      depth -= 1;
+      if (depth === 0) {
+        return { text: source.slice(start, cursor), end: cursor };
+      }
+      cursor += 1;
+      continue;
+    }
+
+    cursor += 1;
+  }
+
+  return { text: source.slice(start), end: source.length };
 }
 
 function readFromGeneratedTypesReference(source, start) {
