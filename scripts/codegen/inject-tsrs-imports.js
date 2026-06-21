@@ -497,7 +497,8 @@ function parseGeneratedTypeImportDeclaration(statement) {
   }
   if (
     !/\bfrom\s*["']\.\/generated-types["']/.test(statement) &&
-    !/\brequire\s*\(\s*["']\.\/generated-types["']\s*\)/.test(statement)
+    !/\brequire\s*\(\s*["']\.\/generated-types["']\s*\)/.test(statement) &&
+    !/\bimport\s*\(\s*["']\.\/generated-types["']\s*\)/.test(statement)
   ) {
     return null;
   }

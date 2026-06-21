@@ -259,18 +259,28 @@ test("empty map entries distinguish present and missing files without failing", 
 });
 
 test("empty map entries still reject unsupported generated-types imports", () => {
-  writeContract(
-    "Empty.ts",
-    tsrsFile(['import "./generated-types";', "export type Empty = string;"]),
-  );
+  const unsupportedImports = [
+    'import "./generated-types";',
+    'export type Empty = import("./generated-types").Unexpected;',
+  ];
 
-  const result = run({ importMap: { "Empty.ts": [] } });
+  for (const importDeclaration of unsupportedImports) {
+    fs.rmSync(contractsDir, { recursive: true, force: true });
+    fs.mkdirSync(contractsDir, { recursive: true });
+    writeContract(
+      "Empty.ts",
+      tsrsFile([importDeclaration, "export type Empty = string;"]),
+    );
 
-  assert.equal(result.exitCode, 1);
-  assert.equal(
-    result.diagnostics[0].outcome,
-    "unsupported-generated-types-import",
-  );
+    const result = run({ importMap: { "Empty.ts": [] } });
+
+    assert.equal(result.exitCode, 1, importDeclaration);
+    assert.equal(
+      result.diagnostics[0].outcome,
+      "unsupported-generated-types-import",
+      importDeclaration,
+    );
+  }
 });
 
 test("partial imports merge at the first generated-types import location", () => {
@@ -383,6 +393,7 @@ test("unsupported generated-types syntax fails closed", () => {
     'import type { A as RenamedA } from "./generated-types";',
     'import { A, type B } from "./generated-types";',
     'import GeneratedTypes = require("./generated-types");',
+    'export type Payload = import("./generated-types").Unexpected;',
     'import "./generated-types";',
     'import "./generated-types"\nexport const marker = true;',
   ];
