@@ -33,6 +33,62 @@ function tsrsFile(lines) {
   return [banner, "", ...lines, ""].join("\n");
 }
 
+function writeCliContracts({ connectivityHasImport }) {
+  writeContract(
+    "DesktopErrorKind.ts",
+    tsrsFile(["export type Kind = string;"]),
+  );
+  writeContract(
+    "DesktopErrorCode.ts",
+    tsrsFile(["export type Code = string;"]),
+  );
+  writeContract(
+    "ConnectivityChangedPayload.ts",
+    tsrsFile([
+      ...(connectivityHasImport
+        ? ['import type { SourceStatus } from "./generated-types";', ""]
+        : []),
+      "export type ConnectivityChangedPayload = { sourceStatus: SourceStatus };",
+    ]),
+  );
+  writeContract(
+    "CommsChangedPayload.ts",
+    tsrsFile([
+      'import type { CommsRadio, MissionContext, PlayerInfo, RecipientInfo } from "./generated-types";',
+      "",
+      "export type CommsChangedPayload = {",
+      "  mission: MissionContext;",
+      "  player: PlayerInfo;",
+      "  radio: CommsRadio;",
+      "  recipient: RecipientInfo;",
+      "};",
+    ]),
+  );
+  writeContract(
+    "FlightContextChangedPayload.ts",
+    tsrsFile([
+      'import type { FlightPhaseName, PowerState } from "./generated-types";',
+      "",
+      "export type FlightContextChangedPayload = {",
+      "  flightPhase: FlightPhaseName;",
+      "  powerState: PowerState;",
+      "};",
+    ]),
+  );
+}
+
+function runCli(args) {
+  const repoRoot = path.resolve(import.meta.dirname, "../..");
+  return spawnSync("npm", ["run", "codegen:tsrs-imports", "--", ...args], {
+    cwd: repoRoot,
+    encoding: "utf8",
+    env: {
+      ...process.env,
+      KIKI_TSRS_IMPORTS_CONTRACTS_DIR: contractsDir,
+    },
+  });
+}
+
 function run(options = {}) {
   return runInjector({
     contractsDir,
@@ -45,68 +101,30 @@ function run(options = {}) {
 }
 
 test("check mode reports real insert drift and writes nothing through the CLI", () => {
-  const repoRoot = path.resolve(import.meta.dirname, "../..");
-  const contractPath = path.join(
-    repoRoot,
-    "desktop/src/contracts/ConnectivityChangedPayload.ts",
-  );
+  writeCliContracts({ connectivityHasImport: false });
+  const contractPath = path.join(contractsDir, "ConnectivityChangedPayload.ts");
   const original = fs.readFileSync(contractPath, "utf8");
-  const drifted = original.replace(
-    'import type { SourceStatus } from "./generated-types";\n\n',
-    "",
-  );
 
-  try {
-    fs.writeFileSync(contractPath, drifted, "utf8");
-    const result = spawnSync(
-      "npm",
-      ["run", "codegen:tsrs-imports", "--", "--check"],
-      {
-        cwd: repoRoot,
-        encoding: "utf8",
-      },
-    );
+  const result = runCli(["--check"]);
 
-    assert.equal(result.status, 1, result.stderr);
-    assert.match(result.stdout, /codegen:tsrs-imports/);
-    assert.match(result.stdout, /ConnectivityChangedPayload\.ts: insert/);
-    assert.match(result.stdout, /drift: 1/);
-    assert.equal(fs.readFileSync(contractPath, "utf8"), drifted);
-  } finally {
-    fs.writeFileSync(contractPath, original, "utf8");
-  }
+  assert.equal(result.status, 1, result.stderr);
+  assert.match(result.stdout, /codegen:tsrs-imports/);
+  assert.match(result.stdout, /ConnectivityChangedPayload\.ts: insert/);
+  assert.match(result.stdout, /drift: 1/);
+  assert.equal(fs.readFileSync(contractPath, "utf8"), original);
 });
 
 test("unknown CLI flags fail without writing through the root script", () => {
-  const repoRoot = path.resolve(import.meta.dirname, "../..");
-  const contractPath = path.join(
-    repoRoot,
-    "desktop/src/contracts/ConnectivityChangedPayload.ts",
-  );
+  writeCliContracts({ connectivityHasImport: false });
+  const contractPath = path.join(contractsDir, "ConnectivityChangedPayload.ts");
   const original = fs.readFileSync(contractPath, "utf8");
-  const drifted = original.replace(
-    'import type { SourceStatus } from "./generated-types";\n\n',
-    "",
-  );
 
-  try {
-    fs.writeFileSync(contractPath, drifted, "utf8");
-    const result = spawnSync(
-      "npm",
-      ["run", "codegen:tsrs-imports", "--", "--chekc"],
-      {
-        cwd: repoRoot,
-        encoding: "utf8",
-      },
-    );
+  const result = runCli(["--chekc"]);
 
-    assert.equal(result.status, 1, result.stderr);
-    assert.match(result.stderr, /usage: npm run codegen:tsrs-imports/);
-    assert.doesNotMatch(result.stdout, /ConnectivityChangedPayload\.ts/);
-    assert.equal(fs.readFileSync(contractPath, "utf8"), drifted);
-  } finally {
-    fs.writeFileSync(contractPath, original, "utf8");
-  }
+  assert.equal(result.status, 1, result.stderr);
+  assert.match(result.stderr, /usage: npm run codegen:tsrs-imports/);
+  assert.doesNotMatch(result.stdout, /ConnectivityChangedPayload\.ts/);
+  assert.equal(fs.readFileSync(contractPath, "utf8"), original);
 });
 
 test("check mode reports insert drift and writes nothing", () => {

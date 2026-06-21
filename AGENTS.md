@@ -21,6 +21,7 @@ Kiki is a Naval Aviation Voice Companion for DCS World (F-14 Tomcat). The worksp
 - `npm run validate:local` for routine deterministic local validation before pushing; this includes docs, formatting, linting, Rust, desktop IPC boundary, Rio contract/codegen, intent contract, desktop, and Rio checks, while excluding environment-heavy smoke, e2e, audit, and live-system workflows.
 - `powershell scripts/run-ipc-smoke.ps1` for IPC smoke validation.
 - `npm run validate:contracts` in `rio/` for focused contract validation when iterating in Rio.
+- `npm run test:codegen:tsrs-imports` for focused ts-rs generated-types import injector tests.
 - `npm test` in `rio/` for focused Rio tests.
 - `npm test` in `desktop/` for focused desktop unit tests.
 - `node scripts/validate-doc-paths.mjs` and `node scripts/validate-doc-ports.mjs` remain available for targeted doc path or port checks.

@@ -20,6 +20,7 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const repoRoot = path.resolve(__dirname, "../..");
 const defaultContractsDir = path.join(repoRoot, "desktop", "src", "contracts");
+const CONTRACTS_DIR_ENV = "KIKI_TSRS_IMPORTS_CONTRACTS_DIR";
 
 /**
  * Static map: filename (relative to contractsDir) -> list of identifiers
@@ -667,6 +668,15 @@ function parseArgs(argv) {
   };
 }
 
+function contractsDirFromEnv(env = process.env) {
+  const contractsDir = env[CONTRACTS_DIR_ENV];
+  if (contractsDir === undefined) return defaultContractsDir;
+  if (contractsDir.length === 0 || contractsDir.includes("\0")) {
+    throw new Error(`${CONTRACTS_DIR_ENV} must be a non-empty path`);
+  }
+  return path.resolve(contractsDir);
+}
+
 function main() {
   const args = parseArgs(process.argv);
   if (args.exitCode !== 0) {
@@ -675,7 +685,17 @@ function main() {
     return;
   }
 
+  let contractsDir;
+  try {
+    contractsDir = contractsDirFromEnv();
+  } catch (err) {
+    console.error(`[inject-tsrs-imports] ${err.message}`);
+    process.exitCode = 1;
+    return;
+  }
+
   const result = runInjector({
+    contractsDir,
     check: args.check,
   });
   process.exitCode = result.exitCode;
