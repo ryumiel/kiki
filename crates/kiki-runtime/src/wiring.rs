@@ -928,7 +928,7 @@ impl RuntimeWiring {
     }
 
     /// Spawn the PTT event loop, joystick listener, background WS connect,
-    /// and 6 event-bus consumer tasks.
+    /// and runtime event-bus watcher/consumer tasks.
     ///
     /// Must be called exactly once.
     pub fn start_services(
