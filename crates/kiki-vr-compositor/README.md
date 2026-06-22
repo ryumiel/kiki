@@ -38,9 +38,10 @@ cargo test -p kiki-vr-compositor
 
 # Launch preview in SHM consumer mode by default on Windows.
 # Requires VrBridge (via desktop) to be publishing.
-# Shows "Waiting for VR overlay producer..." if no producer is active.
-# On non-Windows hosts, SHM preview is unavailable and this falls back
-# to standalone mode with the same optional --config handling.
+# If the SHM mapping opens but no frame is published yet, the UI shows
+# "Waiting for VR overlay producer...".
+# If Windows cannot open the SHM mapping, or when running on non-Windows,
+# preview falls back to standalone mode with the same optional --config handling.
 cargo run -p kiki-vr-compositor --bin preview
 
 # Launch preview in standalone mode (local atlas build)
