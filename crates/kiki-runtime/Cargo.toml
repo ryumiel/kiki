@@ -15,7 +15,7 @@ kiki-core = { path = "../kiki-core" }
 kiki-speech = { path = "../kiki-speech" }
 kiki-dcs = { path = "../kiki-dcs" }
 kiki-api = { path = "../kiki-api" }
-tokio = { workspace = true, features = ["full", "test-util"] }
+tokio = { workspace = true, features = ["full"] }
 parking_lot = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
@@ -51,6 +51,7 @@ windows = { version = "0.58", features = [
 winapi = { version = "0.3", features = ["winuser"] }
 
 [dev-dependencies]
+tokio = { workspace = true, features = ["test-util"] }
 tempfile = "3"
 serial_test = { workspace = true }
 kiki-test-util = { workspace = true }
