@@ -27,11 +27,11 @@ Consumers
        - submits quads to the VR runtime
 ```
 
-The Preview binary supports three modes:
+The Preview binary supports three mode families:
 
-- **SHM consumer** (default): reads live data from `Local\KikiVROverlay` published by VrBridge.
-- **Standalone** (`--standalone`): builds a local atlas with sample data, no SHM dependency.
-- **Configured standalone/headless render** (`--config <path>` with `--standalone` or `--headless`): loads saved `settings.json`, renders realistic mock content using the real widget pipeline, and either shows the local preview or writes a PNG when used with `--headless --output <path>`.
+- **SHM consumer** (Windows default): reads live data from `Local\KikiVROverlay` published by VrBridge. If the SHM mapping opens but no frame is published yet, the UI waits for the producer.
+- **Standalone fallback** (non-Windows default, or Windows SHM-open failure): builds a local atlas with sample data and no SHM dependency. The fallback honors optional `--config <path>` the same way explicit standalone mode does.
+- **Explicit standalone/headless render** (`--standalone`, or `--headless --output <path>`): builds a local atlas from sample data or saved `settings.json` when `--config <path>` is supplied, then either shows the local preview or writes a PNG.
 
 ## Shared Memory Protocol
 
