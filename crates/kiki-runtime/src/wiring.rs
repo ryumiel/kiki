@@ -1306,7 +1306,13 @@ mod tests {
     };
     use super::*;
     use crate::ptt::PttTxSlot;
+    use kiki_speech::{
+        AudioChunk, RecognitionOutcome, RecognizerBackend, SessionConfig, SessionHandle,
+        SpeechError,
+    };
     use kiki_test_util::env::EnvVarGuard;
+    use std::sync::mpsc as std_mpsc;
+    use std::sync::Mutex as StdMutex;
 
     /// Helper: build a tokio runtime for tests.
     fn test_runtime() -> tokio::runtime::Runtime {
@@ -1314,6 +1320,196 @@ mod tests {
             .enable_all()
             .build()
             .expect("Failed to build tokio runtime for test")
+    }
+
+    fn unified_state_with_revision(revision: u64) -> kiki_api::UnifiedStateResponse {
+        let mut world_model = WorldModel::default();
+        world_model.revision = revision;
+        kiki_api::build_unified_state_typed(&world_model, false, None)
+    }
+
+    struct StubRecognizerBackend;
+
+    #[async_trait::async_trait]
+    impl RecognizerBackend for StubRecognizerBackend {
+        async fn start_session(
+            &self,
+            _config: SessionConfig,
+        ) -> Result<SessionHandle, SpeechError> {
+            Ok(SessionHandle::new(1))
+        }
+
+        fn push_audio(
+            &self,
+            _session: &SessionHandle,
+            _chunk: &AudioChunk,
+        ) -> Result<(), SpeechError> {
+            Ok(())
+        }
+
+        async fn swap_grammar(
+            &self,
+            _session: &SessionHandle,
+            _grammar_json: &str,
+        ) -> Result<(), SpeechError> {
+            Ok(())
+        }
+
+        async fn partial_result(&self, _session: &SessionHandle) -> Result<String, SpeechError> {
+            Ok(String::new())
+        }
+
+        async fn end_session(
+            &self,
+            _session: SessionHandle,
+        ) -> Result<RecognitionOutcome, SpeechError> {
+            Ok(RecognitionOutcome::Unknown {
+                raw_text: String::new(),
+            })
+        }
+    }
+
+    fn test_speech_handles() -> (Arc<SpeechHandle>, Arc<IntentCatalog>, Arc<GrammarManager>) {
+        let catalog = Arc::new(
+            IntentCatalog::load_default()
+                .expect("IntentCatalog::load_default should load from repo contracts"),
+        );
+        let grammar_manager = Arc::new(GrammarManager::new(catalog.clone()));
+        let (fallback_tx, _fallback_rx) = mpsc::channel::<FallbackRequest>(8);
+        let orchestrator = RecognitionOrchestrator::new(
+            catalog.clone(),
+            Box::new(StubRecognizerBackend),
+            fallback_tx,
+            grammar_manager.clone(),
+        );
+        let (_audio_tx_16k, audio_rx_16k) = mpsc::channel::<Vec<i16>>(8);
+        let speech_handle = Arc::new(SpeechHandle::new(
+            orchestrator,
+            grammar_manager.clone(),
+            Duration::from_secs(1),
+            audio_rx_16k,
+        ));
+        (speech_handle, catalog, grammar_manager)
+    }
+
+    fn test_workspace_path() -> PathBuf {
+        let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+        let mut candidate = cwd.as_path();
+        loop {
+            if candidate.join("rio").is_dir() {
+                return candidate.to_path_buf();
+            }
+            match candidate.parent() {
+                Some(parent) => candidate = parent,
+                None => return cwd,
+            }
+        }
+    }
+
+    fn event_bus_test_wiring(rt: &tokio::runtime::Runtime) -> RuntimeWiring {
+        let network = NetworkConfig::default();
+        let (shutdown_tx, shutdown_rx) = broadcast::channel(1);
+        let runtime_handles = rt.block_on(async {
+            CoreRuntime::start_with_runtime(
+                CoreRuntimeConfig {
+                    vaicom_mode: true,
+                    session_dir: None,
+                    data_dir: None,
+                    dcs_bios_dir: None,
+                    network: network.clone(),
+                },
+                shutdown_rx,
+            )
+            .await
+        });
+        let workspace_path = test_workspace_path();
+        let audio_capture = Arc::new(AudioCapture::new());
+        #[cfg(feature = "audio-hardware")]
+        let (audio_mixer, rio_write_state) = AudioMixer::new_test(48_000);
+        #[cfg(not(feature = "audio-hardware"))]
+        let audio_mixer = AudioMixer::new_test(48_000);
+        let audio_mixer = Arc::new(Mutex::new(audio_mixer));
+        #[cfg(feature = "audio-hardware")]
+        let mixer_handle = Arc::new(MixerHandle::new(rio_write_state));
+        #[cfg(feature = "audio-hardware")]
+        let sfx_bank = SfxBank::empty();
+        #[cfg(not(feature = "audio-hardware"))]
+        let sfx_bank = SfxBank::empty();
+        let (speech_handle, intent_catalog, grammar_manager) = test_speech_handles();
+        let (active_tx_tx, _active_tx_rx) = watch::channel(ActiveTx::None);
+        let (feedback_tx, _feedback_rx) =
+            broadcast::channel::<crate::ptt::feedback_event::PttFeedbackEvent>(16);
+        let (world_state_tx, _world_state_rx) =
+            broadcast::channel::<kiki_api::UnifiedStateResponse>(16);
+
+        RuntimeWiring {
+            rt: rt.handle().clone(),
+            process_manager: Arc::new(
+                ProcessManager::new(workspace_path.clone(), network)
+                    .expect("ProcessManager should construct for event-bus test wiring"),
+            ),
+            shutdown_tx,
+            audio_capture: audio_capture.clone(),
+            audio_mixer,
+            #[cfg(feature = "audio-hardware")]
+            mixer_handle,
+            sfx_bank: Arc::new(Mutex::new(sfx_bank)),
+            ptt_handler: Arc::new(PttHandler::new()),
+            bridge_client: Arc::new(TokioMutex::new(BridgeClient::new(
+                audio_capture as Arc<dyn AudioSource>,
+                None,
+            ))),
+            core_runtime: runtime_handles.core_runtime,
+            world_model: runtime_handles.world_model,
+            rio_connected: runtime_handles.rio_connected,
+            speech_handle,
+            intent_catalog,
+            session_owner: Arc::new(Mutex::new(SessionOwner::Idle)),
+            workspace_path,
+            overlay_tx: runtime_handles.overlay_tx,
+            transcript_tx: runtime_handles.transcript_tx,
+            rio_status_tx: runtime_handles.rio_status_tx,
+            active_tx_tx: Mutex::new(Some(active_tx_tx)),
+            grammar_manager,
+            startup_speech_error: None,
+            feedback_tx,
+            aircraft_ptt_store: Arc::new(AircraftPttStore::new(PathBuf::from(
+                "target/event-bus-test-aircraft-ptt",
+            ))),
+            world_state_tx,
+            ipc_token_dir: runtime_handles.ipc_token_dir,
+        }
+    }
+
+    struct BlockingWorldModelBus {
+        first_world_event_tx: std_mpsc::Sender<u64>,
+        release_first_world_event_rx: StdMutex<Option<std_mpsc::Receiver<()>>>,
+        observed_target_tx: std_mpsc::Sender<u64>,
+        target_revision: u64,
+    }
+
+    impl RuntimeEventBus for BlockingWorldModelBus {
+        fn on_event(&self, event: RuntimeEvent<'_>) {
+            let RuntimeEvent::WorldModelChanged(state) = event else {
+                return;
+            };
+
+            if let Some(release_rx) = self
+                .release_first_world_event_rx
+                .lock()
+                .expect("blocking bus release receiver mutex should not be poisoned")
+                .take()
+            {
+                let _ = self.first_world_event_tx.send(state.revision);
+                release_rx
+                    .recv()
+                    .expect("test should release the blocked first world-model event");
+            }
+
+            if state.revision == self.target_revision {
+                let _ = self.observed_target_tx.send(state.revision);
+            }
+        }
     }
 
     #[test]
@@ -1758,6 +1954,64 @@ mod tests {
         );
 
         handle.abort();
+    }
+
+    #[test]
+    fn event_bus_consumer_continues_after_forced_lag() {
+        const BLOCKING_REVISION: u64 = 1;
+        const FORCED_LAG_BURST_START: u64 = 1_000;
+        const FORCED_LAG_BURST_LEN: u64 = 32;
+        const POST_RELEASE_REVISION: u64 = 10_000;
+
+        assert!(
+            !(FORCED_LAG_BURST_START..FORCED_LAG_BURST_START + FORCED_LAG_BURST_LEN)
+                .contains(&POST_RELEASE_REVISION),
+            "post-release revision must be distinct from the forced-lag burst"
+        );
+
+        let rt = test_runtime();
+        let wiring = event_bus_test_wiring(&rt);
+
+        let (first_world_event_tx, first_world_event_rx) = std_mpsc::channel();
+        let (release_first_world_event_tx, release_first_world_event_rx) = std_mpsc::channel();
+        let (observed_target_tx, observed_target_rx) = std_mpsc::channel();
+        let event_bus: Arc<dyn RuntimeEventBus> = Arc::new(BlockingWorldModelBus {
+            first_world_event_tx,
+            release_first_world_event_rx: StdMutex::new(Some(release_first_world_event_rx)),
+            observed_target_tx,
+            target_revision: POST_RELEASE_REVISION,
+        });
+
+        wiring.spawn_event_bus_consumers(event_bus);
+        wiring
+            .world_state_tx
+            .send(unified_state_with_revision(BLOCKING_REVISION))
+            .expect("world-model consumer should be subscribed before the first send");
+
+        let _first_seen_revision = first_world_event_rx
+            .recv_timeout(Duration::from_secs(2))
+            .expect("event bus should block on the first world-model event");
+
+        for revision in FORCED_LAG_BURST_START..FORCED_LAG_BURST_START + FORCED_LAG_BURST_LEN {
+            let _ = wiring
+                .world_state_tx
+                .send(unified_state_with_revision(revision));
+        }
+
+        release_first_world_event_tx
+            .send(())
+            .expect("blocked event bus should still be waiting for release");
+        wiring
+            .world_state_tx
+            .send(unified_state_with_revision(POST_RELEASE_REVISION))
+            .expect("world-model consumer should survive lag and remain subscribed");
+
+        let observed_revision = observed_target_rx
+            .recv_timeout(Duration::from_secs(2))
+            .expect("event bus should observe the post-release world-model revision");
+        assert_eq!(observed_revision, POST_RELEASE_REVISION);
+
+        wiring.shutdown();
     }
 
     // Regression guard for ADR-016's single-resolve-per-process invariant.
