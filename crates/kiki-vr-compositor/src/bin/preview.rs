@@ -61,13 +61,8 @@ fn main() -> eframe::Result<()> {
 
     if args.standalone {
         info!("mode: standalone");
-        let preview_data = match args.config_path {
-            Some(path) => build_preview_data_from_config(&path)
-                .map_err(|err| eframe::Error::AppCreation(Box::new(err)))?,
-            None => {
-                build_preview_data().map_err(|err| eframe::Error::AppCreation(Box::new(err)))?
-            }
-        };
+        let preview_data = build_preview_data_for_config(args.config_path.as_deref())
+            .map_err(|err| eframe::Error::AppCreation(Box::new(err)))?;
         eframe::run_native(
             "VR Compositor Preview",
             options,
@@ -88,7 +83,7 @@ fn main() -> eframe::Result<()> {
                     // No producer running — show informative message and fall back to standalone
                     warn!("No SHM producer found. Run with --standalone for local preview.");
                     warn!("Waiting mode requires VrBridge to be publishing.");
-                    let preview_data = build_preview_data()
+                    let preview_data = build_preview_data_for_config(args.config_path.as_deref())
                         .map_err(|err| eframe::Error::AppCreation(Box::new(err)))?;
                     eframe::run_native(
                         "VR Compositor Preview (no SHM producer)",
@@ -103,8 +98,8 @@ fn main() -> eframe::Result<()> {
         #[cfg(not(windows))]
         {
             warn!("SHM preview mode is only available on Windows; using standalone preview.");
-            let preview_data =
-                build_preview_data().map_err(|err| eframe::Error::AppCreation(Box::new(err)))?;
+            let preview_data = build_preview_data_for_config(args.config_path.as_deref())
+                .map_err(|err| eframe::Error::AppCreation(Box::new(err)))?;
             eframe::run_native(
                 "VR Compositor Preview (standalone)",
                 options,
@@ -174,8 +169,17 @@ fn parse_args() -> PreviewArgs {
 
 fn print_help() {
     println!(
-        "VR Compositor Preview\n\nUSAGE:\n  preview [--config <path>]\n  preview --standalone [--config <path>]\n  preview --headless --output <path> [--config <path>]\n\nOPTIONS:\n  --config <path>     Load settings JSON and use vr section\n  --standalone        Use standalone mode (local atlas, no SHM). Default: shm-consumer mode.\n  --headless          Render atlas without opening a window\n  --output <path>     PNG output path for headless render\n  -h, --help          Show this help"
+        "VR Compositor Preview\n\nUSAGE:\n  preview [--config <path>]\n  preview --standalone [--config <path>]\n  preview --headless --output <path> [--config <path>]\n\nOPTIONS:\n  --config <path>     Load settings JSON and use vr section\n  --standalone        Use standalone mode (local atlas, no SHM). Default: Windows SHM consumer; non-Windows standalone fallback.\n  --headless          Render atlas without opening a window\n  --output <path>     PNG output path for headless render\n  -h, --help          Show this help"
     );
+}
+
+fn build_preview_data_for_config(
+    config_path: Option<&str>,
+) -> Result<PreviewData, PreviewBuildError> {
+    match config_path {
+        Some(path) => build_preview_data_from_config(path),
+        None => build_preview_data(),
+    }
 }
 
 fn build_headless_atlas(config_path: Option<&str>) -> Result<Atlas, PreviewBuildError> {
