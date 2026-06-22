@@ -1328,6 +1328,13 @@ mod tests {
         kiki_api::build_unified_state_typed(&world_model, false, None)
     }
 
+    const TEST_WORLD_STATE_CAPACITY: usize = 16;
+    const FORCED_LAG_BURST_LEN: usize = TEST_WORLD_STATE_CAPACITY + 1;
+    const _: () = assert!(
+        FORCED_LAG_BURST_LEN > TEST_WORLD_STATE_CAPACITY,
+        "forced burst must exceed world_state_tx capacity to trigger Lagged"
+    );
+
     struct StubRecognizerBackend;
 
     #[async_trait::async_trait]
@@ -1408,20 +1415,21 @@ mod tests {
 
     fn event_bus_test_wiring(rt: &tokio::runtime::Runtime) -> RuntimeWiring {
         let network = NetworkConfig::default();
-        let (shutdown_tx, shutdown_rx) = broadcast::channel(1);
-        let runtime_handles = rt.block_on(async {
-            CoreRuntime::start_with_runtime(
-                CoreRuntimeConfig {
-                    vaicom_mode: true,
-                    session_dir: None,
-                    data_dir: None,
-                    dcs_bios_dir: None,
-                    network: network.clone(),
-                },
-                shutdown_rx,
-            )
-            .await
-        });
+        let (shutdown_tx, _shutdown_rx) = broadcast::channel(1);
+        let (command_tx, _command_rx) = mpsc::channel::<kiki_dcs::dcs_lua::DcsCommand>(1);
+        let (overlay_tx, _overlay_rx) = broadcast::channel(1);
+        let (transcript_tx, _transcript_rx) = broadcast::channel(1);
+        let (rio_status_tx, _rio_status_rx) = broadcast::channel(1);
+        let core_runtime = Arc::new(RwLock::new(CoreRuntime::new(
+            command_tx,
+            true,
+            overlay_tx.clone(),
+            None,
+            None,
+            None,
+        )));
+        let world_model = Arc::new(RwLock::new(WorldModel::default()));
+        let rio_connected = Arc::new(AtomicBool::new(false));
         let workspace_path = test_workspace_path();
         let audio_capture = Arc::new(AudioCapture::new());
         #[cfg(feature = "audio-hardware")]
@@ -1440,7 +1448,7 @@ mod tests {
         let (feedback_tx, _feedback_rx) =
             broadcast::channel::<crate::ptt::feedback_event::PttFeedbackEvent>(16);
         let (world_state_tx, _world_state_rx) =
-            broadcast::channel::<kiki_api::UnifiedStateResponse>(16);
+            broadcast::channel::<kiki_api::UnifiedStateResponse>(TEST_WORLD_STATE_CAPACITY);
 
         RuntimeWiring {
             rt: rt.handle().clone(),
@@ -1459,16 +1467,16 @@ mod tests {
                 audio_capture as Arc<dyn AudioSource>,
                 None,
             ))),
-            core_runtime: runtime_handles.core_runtime,
-            world_model: runtime_handles.world_model,
-            rio_connected: runtime_handles.rio_connected,
+            core_runtime,
+            world_model,
+            rio_connected,
             speech_handle,
             intent_catalog,
             session_owner: Arc::new(Mutex::new(SessionOwner::Idle)),
             workspace_path,
-            overlay_tx: runtime_handles.overlay_tx,
-            transcript_tx: runtime_handles.transcript_tx,
-            rio_status_tx: runtime_handles.rio_status_tx,
+            overlay_tx,
+            transcript_tx,
+            rio_status_tx,
             active_tx_tx: Mutex::new(Some(active_tx_tx)),
             grammar_manager,
             startup_speech_error: None,
@@ -1477,7 +1485,7 @@ mod tests {
                 "target/event-bus-test-aircraft-ptt",
             ))),
             world_state_tx,
-            ipc_token_dir: runtime_handles.ipc_token_dir,
+            ipc_token_dir: None,
         }
     }
 
@@ -1960,11 +1968,10 @@ mod tests {
     fn event_bus_consumer_continues_after_forced_lag() {
         const BLOCKING_REVISION: u64 = 1;
         const FORCED_LAG_BURST_START: u64 = 1_000;
-        const FORCED_LAG_BURST_LEN: u64 = 32;
         const POST_RELEASE_REVISION: u64 = 10_000;
 
         assert!(
-            !(FORCED_LAG_BURST_START..FORCED_LAG_BURST_START + FORCED_LAG_BURST_LEN)
+            !(FORCED_LAG_BURST_START..FORCED_LAG_BURST_START + FORCED_LAG_BURST_LEN as u64)
                 .contains(&POST_RELEASE_REVISION),
             "post-release revision must be distinct from the forced-lag burst"
         );
@@ -1992,7 +1999,8 @@ mod tests {
             .recv_timeout(Duration::from_secs(2))
             .expect("event bus should block on the first world-model event");
 
-        for revision in FORCED_LAG_BURST_START..FORCED_LAG_BURST_START + FORCED_LAG_BURST_LEN {
+        for revision in FORCED_LAG_BURST_START..FORCED_LAG_BURST_START + FORCED_LAG_BURST_LEN as u64
+        {
             let _ = wiring
                 .world_state_tx
                 .send(unified_state_with_revision(revision));
