@@ -97,7 +97,7 @@ pub(crate) fn apply_ptt_binding_to_settings(
     }
 }
 
-// The tray is only wired on Windows builds; keep it type-checked on dev hosts.
+// Tray setup is wired on Linux and Windows; macOS builds keep it type-checked.
 #[allow(dead_code)]
 fn setup_tray(app: &AppHandle) -> tauri::Result<()> {
     let show_i = MenuItemBuilder::with_id("show", "Show").build(app)?;
