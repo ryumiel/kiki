@@ -1695,6 +1695,38 @@ mod tests {
         handle.abort();
     }
 
+    #[tokio::test(start_paused = true)]
+    async fn watch_connectivity_does_not_reemit_unchanged_second_poll() {
+        let world_model = Arc::new(RwLock::new(WorldModel::default()));
+        let rio_connected = Arc::new(AtomicBool::new(false));
+        let (tx, mut rx) = broadcast::channel(16);
+
+        let handle = tokio::spawn(watch_connectivity(world_model, rio_connected, tx));
+
+        tokio::task::yield_now().await;
+        tokio::time::advance(Duration::from_millis(500)).await;
+        tokio::task::yield_now().await;
+
+        let initial = rx
+            .try_recv()
+            .expect("watcher should emit the initial connectivity snapshot");
+        assert!(
+            !initial.dcs_bios.connected,
+            "default WorldModel should start disconnected"
+        );
+
+        tokio::time::advance(Duration::from_millis(500)).await;
+        tokio::task::yield_now().await;
+
+        assert_eq!(
+            rx.try_recv(),
+            Err(broadcast::error::TryRecvError::Empty),
+            "unchanged connectivity state should not emit after a second poll"
+        );
+
+        handle.abort();
+    }
+
     #[tokio::test]
     async fn watch_flight_context_emits_on_initial_state() {
         let world_model = Arc::new(RwLock::new(WorldModel::default()));
