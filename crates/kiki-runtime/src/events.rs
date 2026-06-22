@@ -251,6 +251,25 @@ mod tests {
     }
 
     #[test]
+    fn connectivity_trigger_fires_on_vaicom_state_connected_flip() {
+        let last = snap(
+            src(true, false, 1),
+            src(false, true, 0),
+            src(true, false, 1),
+            src(true, false, 1),
+            src(true, false, 1),
+        );
+        let current = snap(
+            src(true, false, 1),
+            src(true, false, 1), // vaicom_state connected: false -> true
+            src(true, false, 1),
+            src(true, false, 1),
+            src(true, false, 1),
+        );
+        assert!(connectivity_trigger_fires(Some(&last), &current));
+    }
+
+    #[test]
     fn connectivity_trigger_silent_on_no_change() {
         let last = snap(
             src(true, false, 1),
@@ -468,6 +487,51 @@ mod tests {
         );
         let mut b = a.clone();
         b.power_state = kiki_core::context_v2::PowerState::Unpowered;
+        assert!(!a.equivalent(&b));
+    }
+
+    #[test]
+    fn flight_context_equivalent_aircraft_type_change_is_false() {
+        let a = flight_ctx(
+            kiki_core::context::FlightPhase::Enroute,
+            0.9,
+            kiki_core::context_v2::PowerState::Running,
+            Some(15_000.0),
+            Some(350.0),
+            Some("F-14B"),
+        );
+        let mut b = a.clone();
+        b.aircraft_type = Some("F/A-18C".to_string());
+        assert!(!a.equivalent(&b));
+    }
+
+    #[test]
+    fn flight_context_equivalent_altitude_some_vs_none_is_false() {
+        let a = flight_ctx(
+            kiki_core::context::FlightPhase::Enroute,
+            0.9,
+            kiki_core::context_v2::PowerState::Running,
+            Some(15_000.0),
+            Some(350.0),
+            Some("F-14B"),
+        );
+        let mut b = a.clone();
+        b.altitude_ft = None;
+        assert!(!a.equivalent(&b));
+    }
+
+    #[test]
+    fn flight_context_equivalent_ias_some_vs_none_is_false() {
+        let a = flight_ctx(
+            kiki_core::context::FlightPhase::Enroute,
+            0.9,
+            kiki_core::context_v2::PowerState::Running,
+            Some(15_000.0),
+            Some(350.0),
+            Some("F-14B"),
+        );
+        let mut b = a.clone();
+        b.ias_kts = None;
         assert!(!a.equivalent(&b));
     }
 

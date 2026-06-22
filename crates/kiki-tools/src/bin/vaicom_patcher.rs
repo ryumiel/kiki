@@ -5,6 +5,7 @@ use kiki_tools::patcher::{
     RevertPreflight, RevertSafety, ScopeSelection,
 };
 use serde::{Deserialize, Serialize};
+#[cfg(windows)]
 use std::ffi::OsString;
 use std::fmt;
 use std::fs::File;
@@ -130,6 +131,7 @@ impl fmt::Display for PathValidationFault {
 }
 
 #[derive(Debug, thiserror::Error)]
+#[cfg_attr(not(windows), allow(dead_code))]
 enum ElevationHandoffError {
     #[error("elevated result file {fault}")]
     PathValidation { fault: PathValidationFault },
@@ -694,6 +696,7 @@ fn should_relaunch_elevated(
     }
     matches!(command, Commands::Apply | Commands::Revert)
 }
+#[cfg(windows)]
 fn forwarded_args_for_elevation(result_file: &Path) -> Vec<OsString> {
     let mut args = Vec::new();
     let mut skip_next_result_path = false;

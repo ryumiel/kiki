@@ -1,8 +1,14 @@
 use eframe::egui;
+#[cfg(windows)]
 use log::debug;
 
 use crate::layout::{compute_layout, CylinderConfig, LayoutWidget, WidgetPlacement};
-use crate::protocol::{LayoutDescriptor, WidgetEntry, ATLAS_HEIGHT, ATLAS_WIDTH};
+#[cfg(any(test, windows))]
+use crate::protocol::LayoutDescriptor;
+use crate::protocol::WidgetEntry;
+#[cfg(windows)]
+use crate::protocol::{ATLAS_HEIGHT, ATLAS_WIDTH};
+#[cfg(windows)]
 use crate::shmem::ShmConsumer;
 
 pub mod editor_2d;
@@ -53,8 +59,11 @@ pub struct PreviewApp {
     placements: Vec<WidgetPlacement>,
     slice_count: u8,
     fov_horizontal_rad: f32,
+    #[cfg(windows)]
     shm_consumer: Option<ShmConsumer>,
+    #[cfg(windows)]
     shm_atlas_scratch: Vec<u8>,
+    #[cfg(windows)]
     last_applied_frame_ref: u64,
 }
 
@@ -68,14 +77,18 @@ impl PreviewApp {
             placements: Vec::new(),
             slice_count: 12,
             fov_horizontal_rad: std::f32::consts::FRAC_PI_2,
+            #[cfg(windows)]
             shm_consumer: None,
+            #[cfg(windows)]
             shm_atlas_scratch: Vec::new(),
+            #[cfg(windows)]
             last_applied_frame_ref: 0,
         };
         app.recompute_layout();
         app
     }
 
+    #[cfg(windows)]
     pub fn new_shm(consumer: ShmConsumer) -> Self {
         Self {
             mode: PreviewMode::Atlas2d,
@@ -126,6 +139,7 @@ impl PreviewApp {
     }
 
     fn draw_controls(&mut self, ui: &mut egui::Ui) {
+        #[cfg(windows)]
         if self.shm_consumer.is_some() {
             return;
         }
@@ -150,6 +164,7 @@ impl PreviewApp {
         }
     }
 
+    #[cfg(any(test, windows))]
     fn layout_from_shm(layout: &LayoutDescriptor) -> (Vec<PreviewWidget>, Vec<WidgetPlacement>) {
         let radius = if layout.cylinder_radius_m > 0.0 {
             layout.cylinder_radius_m
@@ -181,6 +196,7 @@ impl PreviewApp {
 
 impl eframe::App for PreviewApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        #[cfg(windows)]
         if let Some(consumer) = self.shm_consumer.as_mut() {
             let heartbeat = consumer.heartbeat();
             if heartbeat != self.last_applied_frame_ref {
@@ -220,6 +236,7 @@ impl eframe::App for PreviewApp {
             ctx.request_repaint();
         }
 
+        #[cfg(windows)]
         if let Some(consumer) = self.shm_consumer.as_ref() {
             if !consumer.is_alive() {
                 egui::CentralPanel::default().show(ctx, |ui| {

@@ -139,9 +139,13 @@ Code: `crates/kiki-runtime/src/ptt/feedback_event.rs`, `crates/kiki-runtime/src/
 
 ### 8. Live Preview and Config
 
-The preview binary (`crates/kiki-vr-compositor/src/bin/preview.rs`) has three modes: default SHM consumer,
-`--standalone` (local atlas, no SHM), and `--headless --output <path>` (PNG export). The
-`--config-preview` mode was removed; unified to the single `KikiVROverlay` SHM segment.
+The preview binary (`crates/kiki-vr-compositor/src/bin/preview.rs`) has a Windows SHM-first default:
+it reads live data from `Local\KikiVROverlay` when the mapping opens, shows a waiting state when no
+frame has been published yet, and falls back to standalone preview if the mapping cannot be opened.
+Non-Windows hosts use the same standalone fallback by default. Explicit `--standalone` keeps the
+preview local, and `--headless --output <path>` exports a PNG. The fallback and explicit standalone
+paths both honor optional `--config <path>`. The `--config-preview` mode was removed; unified to the
+single `KikiVROverlay` SHM segment.
 
 - Config-driven path: JSON → `SettingsFile` → `VrPreviewConfig` → `StyleConfig` via
   `ThemePreset + StyleOverrides` → `render_*_styled()` → `compute_zone_placements()`.

@@ -311,8 +311,7 @@ impl ProcessManager {
         #[cfg(unix)]
         unsafe {
             cmd.pre_exec(|| {
-                setpgid(Pid::from_raw(0), Pid::from_raw(0))
-                    .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))?;
+                setpgid(Pid::from_raw(0), Pid::from_raw(0)).map_err(std::io::Error::other)?;
                 Ok(())
             });
         }
@@ -528,8 +527,7 @@ mod tests {
             Command::new("bash")
                 .args(["-c", "sleep 300"])
                 .pre_exec(|| {
-                    setpgid(Pid::from_raw(0), Pid::from_raw(0))
-                        .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))?;
+                    setpgid(Pid::from_raw(0), Pid::from_raw(0)).map_err(std::io::Error::other)?;
                     Ok(())
                 })
                 .spawn()
@@ -759,8 +757,7 @@ mod tests {
             Command::new("sleep")
                 .arg("60")
                 .pre_exec(|| {
-                    setpgid(Pid::from_raw(0), Pid::from_raw(0))
-                        .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))?;
+                    setpgid(Pid::from_raw(0), Pid::from_raw(0)).map_err(std::io::Error::other)?;
                     Ok(())
                 })
                 .spawn()
@@ -796,8 +793,7 @@ mod tests {
             Command::new("bash")
                 .args(["-c", "sleep 300 & sleep 300 & wait"])
                 .pre_exec(|| {
-                    setpgid(Pid::from_raw(0), Pid::from_raw(0))
-                        .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))?;
+                    setpgid(Pid::from_raw(0), Pid::from_raw(0)).map_err(std::io::Error::other)?;
                     Ok(())
                 })
                 .spawn()

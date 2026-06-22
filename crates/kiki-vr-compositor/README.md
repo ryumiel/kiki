@@ -36,9 +36,12 @@ This crate is intentionally **standalone** and does not depend on `kiki-core`. T
 # Build and run tests
 cargo test -p kiki-vr-compositor
 
-# Launch preview in SHM consumer mode (default)
+# Launch preview in SHM consumer mode by default on Windows.
 # Requires VrBridge (via desktop) to be publishing.
-# Shows "Waiting for VR overlay producer..." if no producer is active.
+# If the SHM mapping opens but no frame is published yet, the UI shows
+# "Waiting for VR overlay producer...".
+# If Windows cannot open the SHM mapping, or when running on non-Windows,
+# preview falls back to standalone mode with the same optional --config handling.
 cargo run -p kiki-vr-compositor --bin preview
 
 # Launch preview in standalone mode (local atlas build)
@@ -46,6 +49,8 @@ cargo run -p kiki-vr-compositor --bin preview -- --standalone
 
 # Preview saved VR overlay config with realistic mock content
 cargo run -p kiki-vr-compositor --bin preview -- --standalone --config path/to/settings.json
+# On non-Windows hosts, the default fallback also honors --config.
+cargo run -p kiki-vr-compositor --bin preview -- --config path/to/settings.json
 ```
 
 ## Integration (Launcher via kiki-vr)

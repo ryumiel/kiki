@@ -13,9 +13,10 @@ use crate::supervisor::ProcessStatus;
 /// Runtime events consumed from broadcast channels.
 ///
 /// **Lifetime invariant:** variants carry borrowed references. The
-/// consumer pattern in `wiring.rs::spawn_event_bus_consumers` is
-/// synchronous (`while let Ok(snap) = rx.recv().await { bus.on_event(
-/// RuntimeEvent::X(&snap)) }`) — the borrow ends within one statement
+/// consumer pattern in `wiring.rs::spawn_event_bus_consumers` awaits
+/// `rx.recv()`, explicitly matches `Ok`/`Lagged`/`Closed`, logs and
+/// continues after lag, and calls `bus.on_event(RuntimeEvent::X(&snap))`
+/// synchronously in the `Ok` arm. The borrow ends within that match arm,
 /// and `TauriEventBus` converts to an owned payload before calling
 /// `app.emit`. `RuntimeEventBus::on_event` MUST stay synchronous; an
 /// async-await across the borrow would hold the reference across the

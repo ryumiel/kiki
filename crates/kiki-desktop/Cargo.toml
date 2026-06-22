@@ -38,10 +38,8 @@ ogg = "0.9"
 kiki-core = { path = "../kiki-core" }
 kiki-runtime = { path = "../kiki-runtime" }
 kiki-tools = { path = "../kiki-tools" }
+kiki-vr = { path = "../kiki-vr" }
 ts-rs = "10"
-
-[target.'cfg(windows)'.dependencies.kiki-vr]
-path = "../kiki-vr"
 
 [target.'cfg(windows)'.dependencies]
 windows = { version = "0.58", features = [

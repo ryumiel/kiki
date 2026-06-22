@@ -173,6 +173,4 @@ mod windows_spike {
 
 #[cfg(not(windows))]
 #[test]
-fn directwrite_renders_hello_vr_png() {
-    assert!(true);
-}
+fn directwrite_renders_hello_vr_png() {}
