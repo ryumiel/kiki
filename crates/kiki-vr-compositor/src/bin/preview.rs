@@ -75,27 +75,41 @@ fn main() -> eframe::Result<()> {
         )
     } else {
         info!("mode: shm-consumer");
-        use kiki_vr_compositor::shmem::{ShmConsumer, DEFAULT_SHM_NAME};
-        match ShmConsumer::open_preview(DEFAULT_SHM_NAME) {
-            Ok(consumer) => eframe::run_native(
-                "VR Compositor Preview",
-                options,
-                Box::new(move |_cc| Ok(Box::new(PreviewApp::new_shm(consumer)))),
-            ),
-            Err(_) => {
-                // No producer running — show informative message and fall back to standalone
-                warn!("No SHM producer found. Run with --standalone for local preview.");
-                warn!("Waiting mode requires VrBridge to be publishing.");
-                let preview_data = build_preview_data()
-                    .map_err(|err| eframe::Error::AppCreation(Box::new(err)))?;
-                eframe::run_native(
-                    "VR Compositor Preview (no SHM producer)",
+        #[cfg(windows)]
+        {
+            use kiki_vr_compositor::shmem::{ShmConsumer, DEFAULT_SHM_NAME};
+            match ShmConsumer::open_preview(DEFAULT_SHM_NAME) {
+                Ok(consumer) => eframe::run_native(
+                    "VR Compositor Preview",
                     options,
-                    Box::new(move |_cc| {
-                        Ok(Box::new(PreviewApp::new_standalone(preview_data.clone())))
-                    }),
-                )
+                    Box::new(move |_cc| Ok(Box::new(PreviewApp::new_shm(consumer)))),
+                ),
+                Err(_) => {
+                    // No producer running — show informative message and fall back to standalone
+                    warn!("No SHM producer found. Run with --standalone for local preview.");
+                    warn!("Waiting mode requires VrBridge to be publishing.");
+                    let preview_data = build_preview_data()
+                        .map_err(|err| eframe::Error::AppCreation(Box::new(err)))?;
+                    eframe::run_native(
+                        "VR Compositor Preview (no SHM producer)",
+                        options,
+                        Box::new(move |_cc| {
+                            Ok(Box::new(PreviewApp::new_standalone(preview_data.clone())))
+                        }),
+                    )
+                }
             }
+        }
+        #[cfg(not(windows))]
+        {
+            warn!("SHM preview mode is only available on Windows; using standalone preview.");
+            let preview_data =
+                build_preview_data().map_err(|err| eframe::Error::AppCreation(Box::new(err)))?;
+            eframe::run_native(
+                "VR Compositor Preview (standalone)",
+                options,
+                Box::new(move |_cc| Ok(Box::new(PreviewApp::new_standalone(preview_data.clone())))),
+            )
         }
     }
 }

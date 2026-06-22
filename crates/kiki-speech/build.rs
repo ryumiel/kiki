@@ -1,30 +1,32 @@
-use std::path::{Path, PathBuf};
+#[cfg(target_os = "windows")]
+use std::path::Path;
+#[cfg(target_os = "windows")]
+use std::path::PathBuf;
 
 fn main() {
     println!("cargo:rerun-if-changed=build.rs");
 
-    if std::env::var_os("CARGO_FEATURE_VOSK_RECOGNITION").is_none() {
-        return;
-    }
+    if std::env::var_os("CARGO_FEATURE_VOSK_RECOGNITION").is_some() {
+        #[cfg(target_os = "windows")]
+        {
+            let vosk_dir = resolve_vosk_dir_windows();
+            println!("cargo:rustc-link-search=native={}", vosk_dir);
+            copy_vosk_dlls_to_target(&vosk_dir);
+        }
 
-    #[cfg(target_os = "windows")]
-    {
-        let vosk_dir = resolve_vosk_dir_windows();
-        println!("cargo:rustc-link-search=native={}", vosk_dir);
-        copy_vosk_dlls_to_target(&vosk_dir);
-    }
+        #[cfg(target_os = "linux")]
+        {
+            let vosk_dir =
+                std::env::var("VOSK_LIB_DIR").unwrap_or_else(|_| "/usr/local/lib".to_string());
 
-    #[cfg(target_os = "linux")]
-    {
-        let vosk_dir =
-            std::env::var("VOSK_LIB_DIR").unwrap_or_else(|_| "/usr/local/lib".to_string());
-
-        println!("cargo:rustc-link-search=native={}", vosk_dir);
-        println!("cargo:rustc-link-lib=dylib=vosk");
+            println!("cargo:rustc-link-search=native={}", vosk_dir);
+            println!("cargo:rustc-link-lib=dylib=vosk");
+        }
     }
 }
 
 /// Resolve workspace root from CARGO_MANIFEST_DIR (crates/kiki-speech → workspace root).
+#[cfg(target_os = "windows")]
 fn workspace_root() -> PathBuf {
     PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").unwrap())
         .join("../..")

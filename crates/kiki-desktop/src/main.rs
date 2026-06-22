@@ -97,6 +97,7 @@ pub(crate) fn apply_ptt_binding_to_settings(
     }
 }
 
+#[allow(dead_code)]
 fn setup_tray(app: &AppHandle) -> tauri::Result<()> {
     let show_i = MenuItemBuilder::with_id("show", "Show").build(app)?;
     let hide_i = MenuItemBuilder::with_id("hide", "Hide").build(app)?;

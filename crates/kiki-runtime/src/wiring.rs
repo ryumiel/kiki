@@ -19,9 +19,11 @@
 //! | SPEECH_HEALTH      | `RuntimeWiring::new`   |
 //! | INTEGRATION        | `RuntimeWiring::new`   |
 
+#[cfg(windows)]
+use crate::audio::SfxId;
 #[cfg(feature = "audio-hardware")]
 use crate::audio::{resolve_sfx_dir, MixerHandle};
-use crate::audio::{AudioCapture, AudioLane, AudioMixer, AudioSource, SfxBank, SfxId};
+use crate::audio::{AudioCapture, AudioLane, AudioMixer, AudioSource, SfxBank};
 use crate::bridge::stream::BridgeClient;
 use crate::error::ProcessError;
 use crate::event_bus::{RuntimeEvent, RuntimeEventBus};
