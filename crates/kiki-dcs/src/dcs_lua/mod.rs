@@ -10,6 +10,7 @@ pub use protocol::{
 };
 
 pub const DCS_LUA_DEFAULT_PORT: u16 = 44100;
+const MAX_AIRCRAFT_TYPE_LEN_BYTES: usize = 64;
 
 /// Convert a DCS Lua `TelemetryPayload` into the domain `LuaSnapshot` type.
 ///
@@ -60,7 +61,7 @@ pub fn lua_payload_to_snapshot(payload: &TelemetryPayload) -> kiki_core::context
 
         altitude_ft_fallback: payload.altitude_ft_fallback.map(|v| v as f32),
 
-        aircraft_type: payload.aircraft_type.clone(),
+        aircraft_type: payload.aircraft_type.as_deref().map(cap_aircraft_type_len),
         pilot_name: payload.pilot_name.clone(),
         mission_start_s: payload.mission_start_s,
 
@@ -72,5 +73,79 @@ pub fn lua_payload_to_snapshot(payload: &TelemetryPayload) -> kiki_core::context
         // - altitude_ft: derived from fallback during merge
         // - aoa_deg: not present in TelemetryPayload
         ..Default::default()
+    }
+}
+
+fn cap_aircraft_type_len(value: &str) -> String {
+    if value.len() <= MAX_AIRCRAFT_TYPE_LEN_BYTES {
+        return value.to_string();
+    }
+
+    let end = (0..=MAX_AIRCRAFT_TYPE_LEN_BYTES)
+        .rev()
+        .find(|index| value.is_char_boundary(*index))
+        .unwrap_or(0);
+    value[..end].to_string()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn preserves_short_aircraft_type() {
+        let payload = TelemetryPayload {
+            aircraft_type: Some("F-14B".to_string()),
+            ..Default::default()
+        };
+
+        let snapshot = lua_payload_to_snapshot(&payload);
+
+        assert_eq!(snapshot.aircraft_type.as_deref(), Some("F-14B"));
+    }
+
+    #[test]
+    fn preserves_aircraft_type_at_byte_limit() {
+        let aircraft_type = "A".repeat(MAX_AIRCRAFT_TYPE_LEN_BYTES);
+        let payload = TelemetryPayload {
+            aircraft_type: Some(aircraft_type.clone()),
+            ..Default::default()
+        };
+
+        let snapshot = lua_payload_to_snapshot(&payload);
+
+        assert_eq!(
+            snapshot.aircraft_type.as_deref(),
+            Some(aircraft_type.as_str())
+        );
+    }
+
+    #[test]
+    fn caps_oversized_ascii_aircraft_type() {
+        let payload = TelemetryPayload {
+            aircraft_type: Some("A".repeat(MAX_AIRCRAFT_TYPE_LEN_BYTES + 1)),
+            ..Default::default()
+        };
+
+        let snapshot = lua_payload_to_snapshot(&payload);
+
+        assert_eq!(
+            snapshot.aircraft_type.as_deref(),
+            Some("A".repeat(MAX_AIRCRAFT_TYPE_LEN_BYTES).as_str())
+        );
+    }
+
+    #[test]
+    fn caps_oversized_multibyte_aircraft_type_at_char_boundary() {
+        let payload = TelemetryPayload {
+            aircraft_type: Some("あ".repeat(22)),
+            ..Default::default()
+        };
+
+        let snapshot = lua_payload_to_snapshot(&payload);
+        let aircraft_type = snapshot.aircraft_type.expect("aircraft_type");
+
+        assert!(aircraft_type.len() <= MAX_AIRCRAFT_TYPE_LEN_BYTES);
+        assert_eq!(aircraft_type, "あ".repeat(21));
     }
 }
