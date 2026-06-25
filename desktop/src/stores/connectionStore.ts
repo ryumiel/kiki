@@ -184,6 +184,9 @@ export const useConnectionStore = create<ConnectionState>((set, get) => ({
     function resetHeartbeatTimer() {
       clearHeartbeatTimer();
       heartbeatTimer = setTimeout(() => {
+        if (!ownsSession()) {
+          return;
+        }
         heartbeatTimer = null;
         if (get().coreConnected) {
           generation++;

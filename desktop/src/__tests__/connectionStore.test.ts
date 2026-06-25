@@ -423,6 +423,37 @@ describe("connectionStore lifecycle and staged hydration", () => {
     cleanup = activeCleanup;
   });
 
+  it("ignores a stale heartbeat timeout after a newer initialize connects", async () => {
+    const firstState = deferred<UnifiedState>();
+    mockedGetState
+      .mockReturnValueOnce(firstState.promise)
+      .mockResolvedValue(makeUnifiedState(2));
+    mockedGetConnectivity.mockResolvedValue(makeConnectivity());
+    mockedGetProcessStatus.mockResolvedValue(makeProcessStatus());
+    mockedGetComms.mockResolvedValue(makeComms());
+    mockedGetFlightContext.mockResolvedValue(makeFlightContext());
+    mockedGetPttState.mockResolvedValue(makePttState());
+
+    const firstInitializing = useConnectionStore.getState().initialize();
+    await waitForListeners();
+    emitEvent("core-heartbeat", null);
+
+    const activeCleanup = await useConnectionStore.getState().initialize();
+    expect(useConnectionStore.getState().coreConnected).toBe(true);
+
+    await vi.advanceTimersByTimeAsync(30_000);
+
+    expect(useConnectionStore.getState().coreConnected).toBe(true);
+    expect(useConnectionStore.getState().reconnecting).toBe(false);
+    expect(useConnectionStore.getState().reconnectAttempt).toBe(0);
+
+    firstState.resolve(makeUnifiedState(1));
+    const staleCleanup = await firstInitializing;
+    staleCleanup();
+
+    cleanup = activeCleanup;
+  });
+
   it("stages snapshots and buffered events until the complete tuple succeeds", async () => {
     const ptt = deferred<PttState>();
     mockedGetState.mockResolvedValue(makeUnifiedState(1));
