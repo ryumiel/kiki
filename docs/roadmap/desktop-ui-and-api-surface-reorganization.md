@@ -23,9 +23,10 @@ treatment rather than a single PR.
 ### What exists today
 
 The desktop frontend has 11 views organized into three sidebar sections (Pre-Flight, In-Flight,
-Monitor & Debug), four Zustand stores (`worldStore`, `sessionStore`, `uiStore`, `toastStore`),
-and 53 Tauri commands registered in the backend. The backend pushes state through 13 Tauri event channels plus a
-separate HTTP/SSE surface on port 7201 for external consumers.
+Monitor & Debug), seven Zustand stores (`worldStore`, `connectionStore`, `connectivityStore`,
+`flightStore`, `sessionStore`, `uiStore`, `toastStore`), and 53 Tauri commands registered in the
+backend. The backend pushes state through 13 Tauri event channels plus a separate HTTP/SSE surface
+on port 7201 for external consumers.
 
 ### What the investigation found
 
@@ -72,7 +73,7 @@ callability, and transcript in one glance — instead they are spread across fiv
 | HTTP endpoints | 9 | External consumers (Rio, tooling) |
 | Contract schemas | 27 | Well-structured, no changes needed |
 | Frontend views | 11 | + 4 settings/overlay panels |
-| Zustand stores | 4 | worldStore, sessionStore, uiStore, toastStore |
+| Zustand stores | 7 | worldStore, connectionStore, connectivityStore, flightStore, sessionStore, uiStore, toastStore |
 
 ## Pilot-Visible Outcomes
 
@@ -139,21 +140,22 @@ Each domain-scoped event should have a matching hydration command that returns t
 
 ### Store split
 
-Split `worldStore` into two stores that match the event separation:
+The frontend state layer is split into raw state ownership plus focused stores that match the
+event separation:
 
+- `worldStore` — raw `UnifiedState` compatibility surface with revision-gated commits
+- `connectionStore` — reconnection lifecycle, heartbeat watchdog, exponential backoff, staged
+  hydration, and domain-store gating
 - `connectivityStore` — source health and process status (changes infrequently)
 - `flightStore` — comms, flight context, PTT, audio health (changes frequently during flight)
 
-`sessionStore`, `uiStore`, and `toastStore` remain unchanged, with `sessionStore` updated
-to consume the unified
-`voice-session` and `action-outcome` channels instead of four separate channels.
+`sessionStore`, `uiStore`, and `toastStore` remain independent, with `sessionStore` still owning
+voice-session and action-outcome history.
 
-The store split requires extracting the reconnection state machine (heartbeat watchdog,
-exponential backoff, revision gating, abort-controller-based retry) from the current
-monolithic `worldStore` into a dedicated `connectionStore` that gates all domain stores.
-An atomic hydration protocol must be defined so that reconnection hydrates all domain
-stores before setting the connected state. This design prerequisite should be resolved
-before the split implementation begins.
+The Phase A frontend split keeps existing backend event and hydration contracts in place while the
+focused stores subscribe to current domain events. Focused event payloads do not yet carry ordering
+tokens that can prove whether an event is newer than a hydration snapshot; that accepted follow-up
+is tracked in [focused-ui-events-lack-ordering-tokens.md](../tech-debt/focused-ui-events-lack-ordering-tokens.md).
 
 ### Command tier gating
 
@@ -203,9 +205,9 @@ IntentTestingTab, DashboardView, and dev PTT controls from TranscriptView.
   hierarchy.
 - **Review mode data volume.** Merging live ring-buffer events with persisted JSONL session events
   into one timeline may surface deduplication or ordering issues at scale.
-- **Store split overhead.** Moving from one `worldStore` to two stores (`connectivityStore` +
-  `flightStore`) adds subscription coordination. The benefit must outweigh the complexity for the
-  component set we actually have.
+- **Store split overhead.** The focused store layer adds subscription coordination across
+  `connectionStore`, `connectivityStore`, and `flightStore`. The benefit must continue to outweigh
+  the complexity for the component set we actually have.
 - **Plugin namespace evolution.** Domain event payloads are designed aware of the plugin
   architecture's `plugins.dcs.*` namespace (see
   [plugin-architecture-rfc.md § 11](../arch/plugin-architecture-rfc.md#11-unifiedstate-schema-evolution)).
