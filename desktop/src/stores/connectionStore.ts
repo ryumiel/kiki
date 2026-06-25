@@ -61,6 +61,8 @@ const initialState = {
   hydratedOnce: false,
 };
 
+let activeInitializeSession = 0;
+
 function commitHydration(snapshot: HydrationSnapshot) {
   useConnectivityStore
     .getState()
@@ -140,11 +142,13 @@ export const useConnectionStore = create<ConnectionState>((set, get) => ({
   },
 
   reset: () => {
+    activeInitializeSession++;
     get().retryController?.abort();
     set(initialState);
   },
 
   initialize: async () => {
+    const sessionId = ++activeInitializeSession;
     const unlisteners: (() => void)[] = [];
     let heartbeatTimer: ReturnType<typeof setTimeout> | null = null;
     let firstHeartbeatReceived = false;
@@ -153,6 +157,11 @@ export const useConnectionStore = create<ConnectionState>((set, get) => ({
     let generation = 0;
     let pendingEvents: PendingEvents | null = null;
     let retryLoopRunning = false;
+    let ownedRetryController: AbortController | null = null;
+
+    function ownsSession() {
+      return activeInitializeSession === sessionId && !disposed;
+    }
 
     function clearHeartbeatTimer() {
       if (heartbeatTimer !== null) {
@@ -195,11 +204,13 @@ export const useConnectionStore = create<ConnectionState>((set, get) => ({
       showRestoredToast: boolean,
     ): Promise<boolean> {
       phase = get().reconnecting ? "reconnecting" : "hydrating";
-      pendingEvents = { generation: activeGeneration };
+      if (!pendingEvents || pendingEvents.generation !== activeGeneration) {
+        pendingEvents = { generation: activeGeneration };
+      }
 
       try {
         const snapshot = await fetchHydrationSnapshot();
-        if (disposed || activeGeneration !== generation) {
+        if (!ownsSession() || activeGeneration !== generation) {
           return false;
         }
 
@@ -222,7 +233,7 @@ export const useConnectionStore = create<ConnectionState>((set, get) => ({
         }
         return true;
       } catch {
-        if (!disposed && activeGeneration === generation) {
+        if (ownsSession() && activeGeneration === generation) {
           phase = "reconnecting";
           set({
             coreConnected: false,
@@ -242,6 +253,10 @@ export const useConnectionStore = create<ConnectionState>((set, get) => ({
       const delay = baseDelay + Math.random() * baseDelay * 0.5;
 
       await new Promise<void>((resolve) => {
+        if (controller.signal.aborted) {
+          resolve();
+          return;
+        }
         const timer = setTimeout(resolve, delay);
         const onAbort = () => {
           clearTimeout(timer);
@@ -252,12 +267,13 @@ export const useConnectionStore = create<ConnectionState>((set, get) => ({
     }
 
     async function startReconnectionLoop() {
-      if (retryLoopRunning || disposed) {
+      if (retryLoopRunning || !ownsSession()) {
         return;
       }
       retryLoopRunning = true;
       phase = "reconnecting";
       let controller = new AbortController();
+      ownedRetryController = controller;
       let attempt = 0;
       set({
         reconnecting: true,
@@ -265,9 +281,10 @@ export const useConnectionStore = create<ConnectionState>((set, get) => ({
       });
 
       try {
-        while (!disposed && generation > 0) {
+        while (ownsSession() && generation > 0) {
           if (controller.signal.aborted) {
             controller = new AbortController();
+            ownedRetryController = controller;
             set({ retryController: controller });
           }
 
@@ -277,7 +294,7 @@ export const useConnectionStore = create<ConnectionState>((set, get) => ({
           if (connected) {
             return;
           }
-          if (disposed) {
+          if (!ownsSession()) {
             return;
           }
           await waitForRetryDelay(attempt, controller);
@@ -292,6 +309,9 @@ export const useConnectionStore = create<ConnectionState>((set, get) => ({
       buffer: (pending: PendingEvents, payload: T) => void,
       payload: T,
     ) {
+      if (!ownsSession()) {
+        return;
+      }
       if (phase === "connected" && get().coreConnected) {
         apply(payload);
       } else if (acceptingBufferedEvents()) {
@@ -301,6 +321,9 @@ export const useConnectionStore = create<ConnectionState>((set, get) => ({
 
     unlisteners.push(
       await listen<null>("core-heartbeat", () => {
+        if (!ownsSession()) {
+          return;
+        }
         if (!firstHeartbeatReceived) {
           firstHeartbeatReceived = true;
         }
@@ -413,13 +436,16 @@ export const useConnectionStore = create<ConnectionState>((set, get) => ({
 
     unlisteners.push(
       await listen<CapturedBinding>("ptt-binding-captured", (event) => {
+        if (!ownsSession()) {
+          return;
+        }
         void useFlightStore.getState().persistCapturedBinding(event.payload);
       }),
     );
 
     generation++;
     const connected = await hydrateActiveGeneration(generation, false);
-    if (!connected && !disposed) {
+    if (!connected && ownsSession()) {
       startReconnectionLoop();
     }
 
@@ -429,13 +455,18 @@ export const useConnectionStore = create<ConnectionState>((set, get) => ({
       phase = "idle";
       pendingEvents = null;
       clearHeartbeatTimer();
-      get().retryController?.abort();
-      set({
-        coreConnected: false,
-        reconnecting: false,
-        reconnectAttempt: 0,
-        retryController: null,
-      });
+      if (activeInitializeSession === sessionId) {
+        get().retryController?.abort();
+        activeInitializeSession++;
+        set({
+          coreConnected: false,
+          reconnecting: false,
+          reconnectAttempt: 0,
+          retryController: null,
+        });
+      } else {
+        ownedRetryController?.abort();
+      }
       unlisteners.forEach((unlisten) => {
         unlisten();
       });

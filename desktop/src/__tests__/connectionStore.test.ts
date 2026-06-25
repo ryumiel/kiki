@@ -334,6 +334,95 @@ describe("connectionStore lifecycle and staged hydration", () => {
     expect(mockedGetState).toHaveBeenCalledTimes(3);
   });
 
+  it("retryNow during in-flight reconnect skips the next backoff", async () => {
+    mockHydration(1);
+    cleanup = await useConnectionStore.getState().initialize();
+
+    const reconnect = deferred<UnifiedState>();
+    mockedGetState
+      .mockReturnValueOnce(reconnect.promise)
+      .mockResolvedValue(makeUnifiedState(2));
+
+    emitEvent("core-heartbeat", null);
+    await vi.advanceTimersByTimeAsync(30_000);
+    await flushPromises();
+
+    expect(useConnectionStore.getState().reconnectAttempt).toBe(1);
+    useConnectionStore.getState().retryNow();
+    reconnect.reject(new Error("still down"));
+    await vi.advanceTimersByTimeAsync(0);
+    await flushPromises();
+    await flushPromises();
+    await flushPromises();
+
+    expect(useConnectionStore.getState().coreConnected).toBe(true);
+    expect(mockedGetState).toHaveBeenCalledTimes(3);
+  });
+
+  it("keeps same-generation buffered events across failed reconnect attempts", async () => {
+    mockHydration(1);
+    cleanup = await useConnectionStore.getState().initialize();
+
+    mockedGetState
+      .mockRejectedValueOnce(new Error("down"))
+      .mockResolvedValue(makeUnifiedState(2));
+    mockedGetConnectivity.mockResolvedValue(makeConnectivity());
+    mockedGetProcessStatus.mockResolvedValue(makeProcessStatus());
+    mockedGetComms.mockResolvedValue(makeComms("Snapshot"));
+    mockedGetFlightContext.mockResolvedValue(makeFlightContext("Snapshot"));
+    mockedGetPttState.mockResolvedValue(makePttState());
+
+    emitEvent("core-heartbeat", null);
+    await vi.advanceTimersByTimeAsync(30_000);
+    await flushPromises();
+
+    emitEvent("world-model-changed", makeUnifiedState(3));
+    emitEvent("comms-changed", makeComms("Buffered"));
+    emitEvent("flight-context-changed", makeFlightContext("Cruise"));
+    await vi.advanceTimersByTimeAsync(1_000);
+    await flushPromises();
+
+    expect(useConnectionStore.getState().coreConnected).toBe(true);
+    expect(useWorldStore.getState().coreState?.revision).toBe(3);
+    expect(useFlightStore.getState().comms?.radios[0]?.name).toBe("Buffered");
+    expect(useFlightStore.getState().flightContext?.phase).toBe("Cruise");
+  });
+
+  it("prevents a stale overlapping initialize from committing or cleaning up the active session", async () => {
+    const firstState = deferred<UnifiedState>();
+    mockedGetState
+      .mockReturnValueOnce(firstState.promise)
+      .mockResolvedValue(makeUnifiedState(2));
+    mockedGetConnectivity.mockResolvedValue(makeConnectivity());
+    mockedGetProcessStatus.mockResolvedValue(makeProcessStatus());
+    mockedGetComms.mockResolvedValue(makeComms());
+    mockedGetFlightContext.mockResolvedValue(makeFlightContext());
+    mockedGetPttState.mockResolvedValue(makePttState());
+
+    const firstInitializing = useConnectionStore.getState().initialize();
+    await waitForListeners();
+
+    const activeCleanup = await useConnectionStore.getState().initialize();
+    expect(useConnectionStore.getState().coreConnected).toBe(true);
+    expect(useWorldStore.getState().coreState?.revision).toBe(2);
+
+    firstState.resolve(makeUnifiedState(1));
+    const staleCleanup = await firstInitializing;
+    await flushPromises();
+
+    expect(useConnectionStore.getState().coreConnected).toBe(true);
+    expect(useWorldStore.getState().coreState?.revision).toBe(2);
+
+    staleCleanup();
+    emitEvent("world-model-changed", makeUnifiedState(4));
+    await flushPromises();
+
+    expect(useConnectionStore.getState().coreConnected).toBe(true);
+    expect(useWorldStore.getState().coreState?.revision).toBe(4);
+
+    cleanup = activeCleanup;
+  });
+
   it("stages snapshots and buffered events until the complete tuple succeeds", async () => {
     const ptt = deferred<PttState>();
     mockedGetState.mockResolvedValue(makeUnifiedState(1));
