@@ -1,30 +1,11 @@
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { Sidebar } from "../components/layout/Sidebar";
-import type { UnifiedState } from "../core/coreApi";
-import { useWorldStore } from "../stores/worldStore";
-
-function makeCoreState(version: string): UnifiedState {
-  return {
-    version,
-    revision: 1,
-    status: {
-      dcs_bios: { connected: false, stale: false, epoch: 0 },
-      vaicom_state: { connected: false, stale: false, epoch: 0 },
-      vaicom_events: { connected: false, stale: false, epoch: 0 },
-      dcs_lua: { connected: false, stale: false, epoch: 0 },
-      rio: { connected: false, stale: false, epoch: 0 },
-    },
-    snapshot: { phase: "Startup", phase_confidence: 0 },
-    bios: {},
-    lua: {},
-    derived: { power_state: "unknown", phase: "Startup", phase_confidence: 0 },
-  };
-}
+import { useConnectionStore } from "../stores/connectionStore";
 
 beforeEach(() => {
   cleanup();
-  useWorldStore.setState({ coreState: null });
+  useConnectionStore.getState().reset();
 });
 
 describe("Sidebar — section rendering", () => {
@@ -112,12 +93,12 @@ describe("Sidebar — MONITOR section collapse/expand", () => {
     expect(screen.getByText("Action Feed")).toBeDefined();
   });
 
-  it("auto-collapses monitor section when coreState becomes non-null", async () => {
+  it("auto-collapses monitor section when connection hydrates", async () => {
     render(<Sidebar activeTab="dashboard" setActiveTab={() => {}} />);
     // Initially expanded
     expect(screen.getByText("Action Feed")).toBeDefined();
     // Simulate health data arriving
-    useWorldStore.setState({ coreState: makeCoreState("1.0") });
+    useConnectionStore.setState({ hydratedOnce: true });
     // After state update, MONITOR should collapse
     await new Promise((r) => setTimeout(r, 50));
     expect(screen.queryByText("Action Feed")).toBeNull();
@@ -126,14 +107,15 @@ describe("Sidebar — MONITOR section collapse/expand", () => {
   it("does NOT auto-collapse again after manual re-expand", async () => {
     render(<Sidebar activeTab="dashboard" setActiveTab={() => {}} />);
     // Trigger auto-collapse
-    useWorldStore.setState({ coreState: makeCoreState("1.0") });
+    useConnectionStore.setState({ hydratedOnce: true });
     await new Promise((r) => setTimeout(r, 50));
     // Manually expand
     const header = screen.getByText(/Monitor/);
     fireEvent.click(header);
     expect(screen.getByText("Action Feed")).toBeDefined();
     // Additional coreState updates should NOT collapse it again
-    useWorldStore.setState({ coreState: makeCoreState("1.1") });
+    useConnectionStore.setState({ hydratedOnce: false });
+    useConnectionStore.setState({ hydratedOnce: true });
     await new Promise((r) => setTimeout(r, 50));
     expect(screen.getByText("Action Feed")).toBeDefined();
   });

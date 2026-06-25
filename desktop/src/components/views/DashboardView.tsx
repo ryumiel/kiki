@@ -1,17 +1,22 @@
 import type React from "react";
 import * as processApi from "../../core/processApi";
 import { getNextMsgId } from "../../lib/transcript-dedup";
+import { useConnectionStore } from "../../stores/connectionStore";
+import { useConnectivityStore } from "../../stores/connectivityStore";
+import { useFlightStore } from "../../stores/flightStore";
 import { useSessionStore } from "../../stores/sessionStore";
 import { useWorldStore } from "../../stores/worldStore";
 
 export const DashboardView: React.FC = () => {
   const coreState = useWorldStore((s) => s.coreState);
-  const coreConnected = useWorldStore((s) => s.coreConnected);
-  const processStatus = useWorldStore((s) => s.processStatus);
+  const coreConnected = useConnectionStore((s) => s.coreConnected);
+  const connectivity = useConnectivityStore((s) => s.connectivity);
+  const processStatus = useConnectivityStore((s) => s.processStatus);
+  const flightContext = useFlightStore((s) => s.flightContext);
   const addMessage = useSessionStore((s) => s.addMessage);
 
-  const dcsConnected = coreState?.status?.dcs_bios?.connected ?? false;
-  const vaicomConnected = coreState?.status?.vaicom_state?.connected ?? false;
+  const dcsConnected = connectivity?.dcs_bios?.connected ?? false;
+  const vaicomConnected = connectivity?.vaicom_state?.connected ?? false;
   const dcsStatusLabel = coreConnected
     ? dcsConnected
       ? "Connected"
@@ -32,7 +37,7 @@ export const DashboardView: React.FC = () => {
       ? "ok"
       : "error"
     : "warning";
-  const rioConnected = coreState?.status?.rio?.connected ?? false;
+  const rioConnected = connectivity?.rio?.connected ?? false;
   const rioStatusLabel = coreConnected
     ? rioConnected
       ? "Connected"
@@ -130,39 +135,39 @@ export const DashboardView: React.FC = () => {
               {vaicomStatusLabel}
             </span>
           </div>
-          {coreState?.derived?.phase && (
+          {flightContext?.phase && (
             <div className="status-item">
               <span className="label">Flight Phase</span>
               <span className="value">
-                {coreState.derived.phase}
-                {coreState.derived.phase_confidence !== undefined &&
-                coreState.derived.phase_confidence !== null
-                  ? ` (${(coreState.derived.phase_confidence * 100).toFixed(0)}%)`
+                {flightContext.phase}
+                {flightContext.phase_confidence !== undefined &&
+                flightContext.phase_confidence !== null
+                  ? ` (${(flightContext.phase_confidence * 100).toFixed(0)}%)`
                   : ""}
               </span>
             </div>
           )}
-          {coreState?.lua?.ias_kts != null && (
+          {flightContext?.ias_kts != null && (
             <div className="status-item">
               <span className="label">Airspeed</span>
               <span className="value">
-                {coreState.lua.ias_kts?.toFixed(1)} kts
+                {flightContext.ias_kts.toFixed(1)} kts
               </span>
             </div>
           )}
-          {coreState?.lua?.altitude_ft != null && (
+          {flightContext?.altitude_ft != null && (
             <div className="status-item">
               <span className="label">Altitude</span>
               <span className="value">
-                {coreState.lua.altitude_ft?.toFixed(0)} ft
+                {flightContext.altitude_ft.toFixed(0)} ft
               </span>
             </div>
           )}
-          {coreState?.derived?.power_state &&
-            typeof coreState.derived.power_state === "string" && (
+          {flightContext?.power_state &&
+            typeof flightContext.power_state === "string" && (
               <div className="status-item">
                 <span className="label">Power State</span>
-                <span className="value">{coreState.derived.power_state}</span>
+                <span className="value">{flightContext.power_state}</span>
               </div>
             )}
           {weightOnWheels != null && (

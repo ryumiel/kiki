@@ -1,20 +1,21 @@
 import type React from "react";
 import { useRef } from "react";
+import { useConnectionStore } from "../../stores/connectionStore";
+import { useConnectivityStore } from "../../stores/connectivityStore";
 import { useUiStore } from "../../stores/uiStore";
-import { useWorldStore } from "../../stores/worldStore";
 
 export const GlobalHeader: React.FC = () => {
-  const coreState = useWorldStore((s) => s.coreState);
-  const coreConnected = useWorldStore((s) => s.coreConnected);
-  const reconnecting = useWorldStore((s) => s.reconnecting);
-  const reconnectAttempt = useWorldStore((s) => s.reconnectAttempt);
-  const retryNow = useWorldStore((s) => s.retryNow);
+  const coreConnected = useConnectionStore((s) => s.coreConnected);
+  const reconnecting = useConnectionStore((s) => s.reconnecting);
+  const reconnectAttempt = useConnectionStore((s) => s.reconnectAttempt);
+  const retryNow = useConnectionStore((s) => s.retryNow);
+  const connectivity = useConnectivityStore((s) => s.connectivity);
   const appVersion = useUiStore((s) => s.appVersion);
   const appMode = useUiStore((s) => s.appMode);
 
-  const dcsConnected = coreState?.status?.dcs_bios?.connected ?? false;
-  const vaicomConnected = coreState?.status?.vaicom_state?.connected ?? false;
-  const rioConnected = coreState?.status?.rio?.connected ?? false;
+  const dcsConnected = connectivity?.dcs_bios?.connected ?? false;
+  const vaicomConnected = connectivity?.vaicom_state?.connected ?? false;
+  const rioConnected = connectivity?.rio?.connected ?? false;
 
   const wasCoreSeen = useRef(false);
   const wasDcsSeen = useRef(false);

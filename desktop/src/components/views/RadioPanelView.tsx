@@ -1,12 +1,11 @@
 import type React from "react";
-import { useWorldStore } from "../../stores/worldStore";
+import { useFlightStore } from "../../stores/flightStore";
 
 /**
  * View B: Radio Panel — radio state grid, contact roster, and comms summary.
  */
 export const RadioPanelView: React.FC = () => {
-  const coreState = useWorldStore((s) => s.coreState);
-  const comms = coreState?.comms ?? null;
+  const comms = useFlightStore((s) => s.comms);
   const radios = comms?.radios ?? [];
   const recipients = comms?.recipients ?? {};
 

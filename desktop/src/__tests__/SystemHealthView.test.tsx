@@ -1,9 +1,12 @@
 import { cleanup, render, screen } from "@testing-library/react";
 import { beforeEach, describe, expect, it } from "vitest";
 import { SystemHealthView } from "../components/views/SystemHealthView";
+import type { ConnectivityChangedPayload } from "../contracts/ConnectivityChangedPayload";
 import type { AudioHealthSnapshot, UnifiedState } from "../core/coreApi";
+import { useConnectionStore } from "../stores/connectionStore";
+import { useConnectivityStore } from "../stores/connectivityStore";
+import { useFlightStore } from "../stores/flightStore";
 import type { AudioHealthPayload } from "../stores/types";
-import { useWorldStore } from "../stores/worldStore";
 
 // ── Helpers ────────────────────────────────────────────────────────────────
 
@@ -61,12 +64,32 @@ function audioHealthPayload(audio: AudioHealthSnapshot): AudioHealthPayload {
   };
 }
 
+function connectivityFromState(
+  coreState: UnifiedState | null,
+): ConnectivityChangedPayload | null {
+  if (!coreState) {
+    return null;
+  }
+  return {
+    dcs_bios: coreState.status.dcs_bios,
+    vaicom_state: coreState.status.vaicom_state,
+    vaicom_events: coreState.status.vaicom_events,
+    dcs_lua: coreState.status.dcs_lua,
+    rio: coreState.status.rio,
+  };
+}
+
 function setupDefaults(coreState: UnifiedState | null = null) {
   const audio = coreState?.audio;
-  useWorldStore.setState({
-    coreState,
+  useConnectionStore.setState({
     coreConnected: coreState != null,
+    hydratedOnce: coreState != null,
+  });
+  useConnectivityStore.setState({
+    connectivity: connectivityFromState(coreState),
     processStatus: [],
+  });
+  useFlightStore.setState({
     pttState: null,
     audioHealth: audio ? audioHealthPayload(audio) : null,
   });
@@ -77,13 +100,9 @@ function setupDefaults(coreState: UnifiedState | null = null) {
 describe("SystemHealthView — Audio Level check", () => {
   beforeEach(() => {
     cleanup();
-    useWorldStore.setState({
-      coreState: null,
-      coreConnected: false,
-      processStatus: [],
-      pttState: null,
-      audioHealth: null,
-    });
+    useConnectionStore.getState().reset();
+    useConnectivityStore.getState().reset();
+    useFlightStore.getState().reset();
   });
 
   it("shows Audio Level ok when capture inactive", () => {
@@ -146,13 +165,9 @@ describe("SystemHealthView — Audio Level check", () => {
 describe("SystemHealthView — Audio Drops check", () => {
   beforeEach(() => {
     cleanup();
-    useWorldStore.setState({
-      coreState: null,
-      coreConnected: false,
-      processStatus: [],
-      pttState: null,
-      audioHealth: null,
-    });
+    useConnectionStore.getState().reset();
+    useConnectivityStore.getState().reset();
+    useFlightStore.getState().reset();
   });
 
   it("shows Audio Drops ok when dropped_drain_chunks is 0", () => {

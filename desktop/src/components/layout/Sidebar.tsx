@@ -1,6 +1,6 @@
 import type React from "react";
 import { useEffect, useRef, useState } from "react";
-import { useWorldStore } from "../../stores/worldStore";
+import { useConnectionStore } from "../../stores/connectionStore";
 
 export type ViewTab =
   | "dashboard"
@@ -75,21 +75,20 @@ export const Sidebar: React.FC<SidebarProps> = ({
 }) => {
   const [monitorCollapsed, setMonitorCollapsed] = useState(false);
   const hasAutoCollapsed = useRef(false);
-  const coreState = useWorldStore((s) => s.coreState);
+  const hydratedOnce = useConnectionStore((s) => s.hydratedOnce);
 
   // Auto-collapse MONITOR section after first complete health data cycle if all green
   useEffect(() => {
     if (hasAutoCollapsed.current) return;
-    if (coreState === null) return;
+    if (!hydratedOnce) return;
 
-    // All green means coreState is present and no obvious errors
-    // We treat "coreState not null" as the first complete health data cycle
-    const allGreen = true; // presence of coreState means connection is healthy
+    // Hydration marks the first complete health data cycle.
+    const allGreen = true;
     if (allGreen) {
       setMonitorCollapsed(true);
       hasAutoCollapsed.current = true;
     }
-  }, [coreState]);
+  }, [hydratedOnce]);
 
   // Keyboard shortcuts
   useEffect(() => {

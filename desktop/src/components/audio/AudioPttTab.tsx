@@ -16,9 +16,9 @@ import type {
 import * as pttApi from "../../core/pttApi";
 import * as settingsApi from "../../core/settingsApi";
 import { useAutoSave } from "../../hooks/useAutoSave";
+import { useFlightStore } from "../../stores/flightStore";
 import { showToast } from "../../stores/toastStore";
 import { useUiStore } from "../../stores/uiStore";
-import { useWorldStore } from "../../stores/worldStore";
 
 interface Settings {
   audio: {
@@ -36,8 +36,8 @@ interface Settings {
 }
 
 export function AudioPttTab() {
-  const pttState = useWorldStore((s) => s.pttState);
-  const audioHealth = useWorldStore((s) => s.audioHealth);
+  const pttState = useFlightStore((s) => s.pttState);
+  const audioHealth = useFlightStore((s) => s.audioHealth);
   const inputDevices = useUiStore((s) => s.inputDevices);
   const outputDevices = useUiStore((s) => s.outputDevices);
   const selectedDevice = useUiStore((s) => s.selectedDevice);

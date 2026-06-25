@@ -2,15 +2,15 @@ import type React from "react";
 import { useEffect, useState } from "react";
 import type { PttSlotInfo, PttTxSlot } from "../../core/pttApi";
 import * as pttApi from "../../core/pttApi";
+import { useConnectivityStore } from "../../stores/connectivityStore";
 import { useSessionStore } from "../../stores/sessionStore";
 import { useUiStore } from "../../stores/uiStore";
-import { useWorldStore } from "../../stores/worldStore";
 
 export const TranscriptView: React.FC = () => {
   const messages = useSessionStore((s) => s.messages);
   const rioStatus = useSessionStore((s) => s.rioStatus);
-  const coreState = useWorldStore((s) => s.coreState);
-  const rioConnected = coreState?.status?.rio?.connected ?? false;
+  const rioConnected =
+    useConnectivityStore((s) => s.connectivity?.rio.connected) ?? false;
   const devPttOverrides = useUiStore((s) => s.devPttOverrides);
   const toggleDevPtt = useUiStore((s) => s.toggleDevPtt);
   const [showDevControls, setShowDevControls] = useState(false);
