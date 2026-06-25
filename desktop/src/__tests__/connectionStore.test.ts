@@ -1,0 +1,450 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+const eventHandlers: Record<string, ((event: { payload: unknown }) => void)[]> =
+  {};
+
+vi.mock("@tauri-apps/api/event", () => ({
+  listen: vi.fn(
+    (eventName: string, handler: (event: { payload: unknown }) => void) => {
+      if (!eventHandlers[eventName]) {
+        eventHandlers[eventName] = [];
+      }
+      eventHandlers[eventName].push(handler);
+      return Promise.resolve(() => {
+        eventHandlers[eventName] =
+          eventHandlers[eventName]?.filter((h) => h !== handler) ?? [];
+      });
+    },
+  ),
+}));
+
+vi.mock("../core/coreApi", () => ({
+  getState: vi.fn(),
+}));
+
+vi.mock("../core/statusApi", () => ({
+  getConnectivity: vi.fn(),
+  getComms: vi.fn(),
+  getFlightContext: vi.fn(),
+}));
+
+vi.mock("../core/processApi", () => ({
+  getProcessStatus: vi.fn(),
+}));
+
+vi.mock("../core/pttApi", () => ({
+  getPttState: vi.fn(),
+  setPttBinding: vi.fn(),
+}));
+
+vi.mock("../stores/toastStore", () => ({
+  showToast: vi.fn(),
+}));
+
+import type { CommsChangedPayload } from "../contracts/CommsChangedPayload";
+import type { ConnectivityChangedPayload } from "../contracts/ConnectivityChangedPayload";
+import type { FlightContextChangedPayload } from "../contracts/FlightContextChangedPayload";
+import type { UnifiedState } from "../core/coreApi";
+import * as coreApi from "../core/coreApi";
+import type { ProcessStatus } from "../core/processApi";
+import * as processApi from "../core/processApi";
+import type { PttBinding, PttState } from "../core/pttApi";
+import * as pttApi from "../core/pttApi";
+import * as statusApi from "../core/statusApi";
+import { useConnectionStore } from "../stores/connectionStore";
+import { useConnectivityStore } from "../stores/connectivityStore";
+import { useFlightStore } from "../stores/flightStore";
+import { showToast } from "../stores/toastStore";
+import type { AudioHealthPayload } from "../stores/types";
+import { useWorldStore } from "../stores/worldStore";
+
+const mockedGetState = vi.mocked(coreApi.getState);
+const mockedGetConnectivity = vi.mocked(statusApi.getConnectivity);
+const mockedGetProcessStatus = vi.mocked(processApi.getProcessStatus);
+const mockedGetComms = vi.mocked(statusApi.getComms);
+const mockedGetFlightContext = vi.mocked(statusApi.getFlightContext);
+const mockedGetPttState = vi.mocked(pttApi.getPttState);
+const mockedSetPttBinding = vi.mocked(pttApi.setPttBinding);
+const mockedShowToast = vi.mocked(showToast);
+
+function emitEvent(eventName: string, payload: unknown) {
+  (eventHandlers[eventName] ?? []).forEach((handler) => {
+    handler({ payload });
+  });
+}
+
+function clearHandlers() {
+  for (const key of Object.keys(eventHandlers)) {
+    delete eventHandlers[key];
+  }
+}
+
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  let reject!: (reason?: unknown) => void;
+  const promise = new Promise<T>((res, rej) => {
+    resolve = res;
+    reject = rej;
+  });
+  return { promise, resolve, reject };
+}
+
+function flushPromises() {
+  return Promise.resolve().then(() => Promise.resolve());
+}
+
+async function waitForListeners() {
+  for (let i = 0; i < 10; i++) {
+    if (
+      [
+        "core-heartbeat",
+        "world-model-changed",
+        "connectivity-changed",
+        "process-status-changed",
+        "comms-changed",
+        "flight-context-changed",
+        "ptt-state-changed",
+        "audio-health",
+        "ptt-binding-captured",
+      ].every((eventName) => (eventHandlers[eventName]?.length ?? 0) > 0)
+    ) {
+      return;
+    }
+    await flushPromises();
+  }
+}
+
+function makeUnifiedState(revision = 1): UnifiedState {
+  return {
+    version: "1.0",
+    revision,
+    status: {
+      dcs_bios: { connected: false, stale: false, epoch: 0 },
+      vaicom_state: { connected: false, stale: false, epoch: 0 },
+      vaicom_events: { connected: false, stale: false, epoch: 0 },
+      dcs_lua: { connected: false, stale: false, epoch: 0 },
+      rio: { connected: false, stale: false, epoch: 0 },
+    },
+    snapshot: { phase: "Startup", phase_confidence: 0 },
+    bios: {},
+    lua: {},
+    derived: { power_state: "unknown", phase: "Startup", phase_confidence: 0 },
+  };
+}
+
+function makeConnectivity(connected = true): ConnectivityChangedPayload {
+  return {
+    dcs_bios: { connected, stale: false, epoch: 1 },
+    vaicom_state: { connected, stale: false, epoch: 1 },
+    vaicom_events: { connected, stale: false, epoch: 1 },
+    dcs_lua: { connected, stale: false, epoch: 1 },
+    rio: { connected, stale: false, epoch: 1 },
+  };
+}
+
+function makeProcessStatus(name = "core"): ProcessStatus[] {
+  return [{ name, state: "Running", pid: 42, uptime_seconds: 10 }];
+}
+
+function makeComms(radioName = "ARC-159"): CommsChangedPayload {
+  return {
+    mission: {},
+    player: {},
+    radios: [{ name: radioName, frequency_mhz: 305, modulation: "AM" }],
+    recipients: {},
+  } as CommsChangedPayload;
+}
+
+function makeFlightContext(phase = "Startup"): FlightContextChangedPayload {
+  return {
+    phase,
+    phase_confidence: 0.75,
+    power_state: "unknown",
+    altitude_ft: null,
+    ias_kts: null,
+    aircraft_type: "F-14",
+  } as FlightContextChangedPayload;
+}
+
+function makePttState(active = false): PttState {
+  return {
+    active_channel: active ? "TX1" : null,
+    bindings: {
+      TX1: makeBinding("TX1"),
+      TX2: makeBinding("TX2"),
+      TX3: makeBinding("TX3"),
+      TX4: makeBinding("TX4"),
+    },
+    is_listening: false,
+    listening_channel: null,
+  };
+}
+
+function makeBinding(label: string): PttBinding {
+  return {
+    button: {
+      device_uuid: null,
+      device_name: "Stick",
+      button_code: label.length,
+    },
+    display_name: label,
+  };
+}
+
+function makeAudioHealth(rms = 0.5): AudioHealthPayload {
+  return {
+    is_running: true,
+    is_ptt_active: false,
+    device_name: "Mic",
+    rms_level: rms,
+    capture_active: true,
+    dropped_drain_chunks: 0,
+    dropped_drain_chunks_16k: 0,
+    error_flag: false,
+    last_error: null,
+    mixer_error_flag: false,
+    mixer_last_error: null,
+  };
+}
+
+function mockHydration(revision = 1) {
+  mockedGetState.mockResolvedValue(makeUnifiedState(revision));
+  mockedGetConnectivity.mockResolvedValue(makeConnectivity());
+  mockedGetProcessStatus.mockResolvedValue(makeProcessStatus());
+  mockedGetComms.mockResolvedValue(makeComms());
+  mockedGetFlightContext.mockResolvedValue(makeFlightContext());
+  mockedGetPttState.mockResolvedValue(makePttState());
+}
+
+describe("connectionStore lifecycle and staged hydration", () => {
+  let cleanup: (() => void) | null = null;
+
+  beforeEach(() => {
+    vi.useFakeTimers();
+    vi.spyOn(Math, "random").mockReturnValue(0);
+    clearHandlers();
+    useConnectionStore.getState().reset();
+    useConnectivityStore.getState().reset();
+    useFlightStore.getState().reset();
+    useWorldStore.getState().reset();
+    vi.clearAllMocks();
+    cleanup = null;
+  });
+
+  afterEach(() => {
+    cleanup?.();
+    useConnectionStore.getState().retryController?.abort();
+    vi.clearAllTimers();
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+  });
+
+  it("does not arm the heartbeat watchdog before the first heartbeat", async () => {
+    mockHydration();
+
+    cleanup = await useConnectionStore.getState().initialize();
+    await vi.advanceTimersByTimeAsync(31_000);
+
+    expect(useConnectionStore.getState().coreConnected).toBe(true);
+    expect(useConnectionStore.getState().reconnecting).toBe(false);
+  });
+
+  it("resets the heartbeat watchdog when heartbeats arrive within 30s", async () => {
+    mockHydration();
+
+    cleanup = await useConnectionStore.getState().initialize();
+    emitEvent("core-heartbeat", null);
+    await vi.advanceTimersByTimeAsync(25_000);
+    emitEvent("core-heartbeat", null);
+    await vi.advanceTimersByTimeAsync(25_000);
+
+    expect(useConnectionStore.getState().coreConnected).toBe(true);
+    expect(useConnectionStore.getState().reconnecting).toBe(false);
+  });
+
+  it("starts reconnecting after heartbeat timeout and ignores raw flicker events", async () => {
+    mockHydration(1);
+    mockedGetState.mockResolvedValueOnce(makeUnifiedState(1));
+    mockedGetConnectivity.mockResolvedValueOnce(makeConnectivity());
+    mockedGetProcessStatus.mockResolvedValueOnce(makeProcessStatus());
+    mockedGetComms.mockResolvedValueOnce(makeComms());
+    mockedGetFlightContext.mockResolvedValueOnce(makeFlightContext());
+    mockedGetPttState.mockResolvedValueOnce(makePttState());
+    mockedGetState.mockReturnValue(new Promise(() => {}));
+
+    cleanup = await useConnectionStore.getState().initialize();
+    emitEvent("core-heartbeat", null);
+    await vi.advanceTimersByTimeAsync(31_000);
+    emitEvent("world-model-changed", makeUnifiedState(2));
+
+    expect(useConnectionStore.getState().coreConnected).toBe(false);
+    expect(useConnectionStore.getState().reconnecting).toBe(true);
+    expect(useWorldStore.getState().coreState?.revision).toBe(1);
+  });
+
+  it("increments reconnect attempts and shows a success toast on reconnection", async () => {
+    mockHydration(1);
+    cleanup = await useConnectionStore.getState().initialize();
+
+    mockedGetState
+      .mockRejectedValueOnce(new Error("down"))
+      .mockResolvedValue(makeUnifiedState(2));
+    mockedGetConnectivity.mockResolvedValue(makeConnectivity());
+    mockedGetProcessStatus.mockResolvedValue(makeProcessStatus("rio"));
+    mockedGetComms.mockResolvedValue(makeComms("UHF"));
+    mockedGetFlightContext.mockResolvedValue(makeFlightContext("Taxi"));
+    mockedGetPttState.mockResolvedValue(makePttState(true));
+
+    emitEvent("core-heartbeat", null);
+    await vi.advanceTimersByTimeAsync(30_000);
+    await flushPromises();
+
+    expect(useConnectionStore.getState().reconnectAttempt).toBe(1);
+    await vi.advanceTimersByTimeAsync(1_000);
+    await flushPromises();
+
+    expect(useConnectionStore.getState().coreConnected).toBe(true);
+    expect(useConnectionStore.getState().reconnecting).toBe(false);
+    expect(useWorldStore.getState().coreState?.revision).toBe(2);
+    expect(mockedShowToast).toHaveBeenCalledWith(
+      "success",
+      "Connection restored",
+    );
+  });
+
+  it("retryNow aborts backoff and starts the next attempt immediately", async () => {
+    mockHydration(1);
+    cleanup = await useConnectionStore.getState().initialize();
+
+    mockedGetState
+      .mockRejectedValueOnce(new Error("down"))
+      .mockResolvedValue(makeUnifiedState(2));
+
+    emitEvent("core-heartbeat", null);
+    await vi.advanceTimersByTimeAsync(30_000);
+    await flushPromises();
+    expect(useConnectionStore.getState().reconnectAttempt).toBe(1);
+
+    useConnectionStore.getState().retryNow();
+    await vi.advanceTimersByTimeAsync(0);
+    await flushPromises();
+    await flushPromises();
+
+    expect(useConnectionStore.getState().coreConnected).toBe(true);
+    expect(mockedGetState).toHaveBeenCalledTimes(3);
+  });
+
+  it("stages snapshots and buffered events until the complete tuple succeeds", async () => {
+    const ptt = deferred<PttState>();
+    mockedGetState.mockResolvedValue(makeUnifiedState(1));
+    mockedGetConnectivity.mockResolvedValue(makeConnectivity());
+    mockedGetProcessStatus.mockResolvedValue(makeProcessStatus());
+    mockedGetComms.mockResolvedValue(makeComms());
+    mockedGetFlightContext.mockResolvedValue(makeFlightContext());
+    mockedGetPttState.mockReturnValue(ptt.promise);
+
+    const initializing = useConnectionStore.getState().initialize();
+    await waitForListeners();
+
+    emitEvent("connectivity-changed", makeConnectivity(false));
+    emitEvent("process-status-changed", makeProcessStatus("pending"));
+    emitEvent("comms-changed", makeComms("Buffered"));
+    emitEvent("flight-context-changed", makeFlightContext("Cruise"));
+    emitEvent("ptt-state-changed", makePttState(true));
+    emitEvent("audio-health", makeAudioHealth(0.9));
+    emitEvent("world-model-changed", makeUnifiedState(2));
+
+    expect(useWorldStore.getState().coreState).toBeNull();
+    expect(useConnectivityStore.getState().connectivity).toBeNull();
+    expect(useConnectivityStore.getState().processStatus).toEqual([]);
+    expect(useFlightStore.getState().comms).toBeNull();
+    expect(useFlightStore.getState().audioHealth).toBeNull();
+
+    ptt.resolve(makePttState());
+    cleanup = await initializing;
+
+    expect(useConnectionStore.getState().coreConnected).toBe(true);
+    expect(useWorldStore.getState().coreState?.revision).toBe(2);
+    expect(
+      useConnectivityStore.getState().connectivity?.dcs_bios.connected,
+    ).toBe(false);
+    expect(useConnectivityStore.getState().processStatus[0]?.name).toBe(
+      "pending",
+    );
+    expect(useFlightStore.getState().comms?.radios[0]?.name).toBe("Buffered");
+    expect(useFlightStore.getState().flightContext?.phase).toBe("Cruise");
+    expect(useFlightStore.getState().pttState?.active_channel).toBe("TX1");
+    expect(useFlightStore.getState().audioHealth?.rms_level).toBe(0.9);
+  });
+
+  it("does not partially commit domain or raw stores when required hydration fails", async () => {
+    mockedGetState.mockResolvedValue(makeUnifiedState(1));
+    mockedGetConnectivity.mockResolvedValue(makeConnectivity());
+    mockedGetProcessStatus.mockResolvedValue(makeProcessStatus());
+    mockedGetComms.mockRejectedValue(new Error("comms down"));
+    mockedGetFlightContext.mockResolvedValue(makeFlightContext());
+    mockedGetPttState.mockResolvedValue(makePttState());
+
+    cleanup = await useConnectionStore.getState().initialize();
+
+    expect(useConnectionStore.getState().coreConnected).toBe(false);
+    expect(useConnectionStore.getState().reconnecting).toBe(true);
+    expect(useWorldStore.getState().coreState).toBeNull();
+    expect(useConnectivityStore.getState().connectivity).toBeNull();
+    expect(useConnectivityStore.getState().processStatus).toEqual([]);
+    expect(useFlightStore.getState().comms).toBeNull();
+    expect(useFlightStore.getState().pttState).toBeNull();
+  });
+
+  it("applies events immediately while connected and routes captured bindings", async () => {
+    mockHydration();
+    cleanup = await useConnectionStore.getState().initialize();
+
+    emitEvent("connectivity-changed", makeConnectivity(false));
+    emitEvent("process-status-changed", makeProcessStatus("rio"));
+    emitEvent("comms-changed", makeComms("Immediate"));
+    emitEvent("flight-context-changed", makeFlightContext("Landing"));
+    emitEvent("ptt-state-changed", makePttState(true));
+    emitEvent("audio-health", makeAudioHealth(0.2));
+    emitEvent("world-model-changed", makeUnifiedState(3));
+    emitEvent("ptt-binding-captured", {
+      channel: "TX2",
+      binding: makeBinding("Capture"),
+    });
+    await flushPromises();
+
+    expect(
+      useConnectivityStore.getState().connectivity?.dcs_bios.connected,
+    ).toBe(false);
+    expect(useConnectivityStore.getState().processStatus[0]?.name).toBe("rio");
+    expect(useFlightStore.getState().comms?.radios[0]?.name).toBe("Immediate");
+    expect(useFlightStore.getState().flightContext?.phase).toBe("Landing");
+    expect(useFlightStore.getState().pttState?.active_channel).toBe("TX1");
+    expect(useFlightStore.getState().audioHealth?.rms_level).toBe(0.2);
+    expect(useWorldStore.getState().coreState?.revision).toBe(3);
+    expect(mockedSetPttBinding).toHaveBeenCalledWith(
+      "TX2",
+      makeBinding("Capture"),
+    );
+  });
+
+  it("cleanup removes listeners, heartbeat timer, and retry controller", async () => {
+    mockHydration();
+    cleanup = await useConnectionStore.getState().initialize();
+    emitEvent("core-heartbeat", null);
+
+    const controller = new AbortController();
+    const abortSpy = vi.spyOn(controller, "abort");
+    useConnectionStore.setState({ retryController: controller });
+    cleanup();
+    cleanup = null;
+
+    emitEvent("world-model-changed", makeUnifiedState(5));
+    await vi.advanceTimersByTimeAsync(31_000);
+
+    expect(abortSpy).toHaveBeenCalled();
+    expect(useConnectionStore.getState().coreConnected).toBe(false);
+    expect(useConnectionStore.getState().reconnecting).toBe(false);
+    expect(useWorldStore.getState().coreState?.revision).toBe(1);
+  });
+});

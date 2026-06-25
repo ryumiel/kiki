@@ -1,3 +1,5 @@
+export type { ConnectionState } from "./connectionStore";
+export { useConnectionStore } from "./connectionStore";
 export type { ConnectivityState } from "./connectivityStore";
 export { useConnectivityStore } from "./connectivityStore";
 export type { FlightState } from "./flightStore";

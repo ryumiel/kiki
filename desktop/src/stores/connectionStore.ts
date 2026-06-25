@@ -1,0 +1,444 @@
+import { listen } from "@tauri-apps/api/event";
+import { create } from "zustand";
+import type { CommsChangedPayload } from "../contracts/CommsChangedPayload";
+import type { ConnectivityChangedPayload } from "../contracts/ConnectivityChangedPayload";
+import type { FlightContextChangedPayload } from "../contracts/FlightContextChangedPayload";
+import type { UnifiedState } from "../core/coreApi";
+import * as coreApi from "../core/coreApi";
+import * as processApi from "../core/processApi";
+import type { CapturedBinding, PttState } from "../core/pttApi";
+import * as pttApi from "../core/pttApi";
+import * as statusApi from "../core/statusApi";
+import { useConnectivityStore } from "./connectivityStore";
+import { useFlightStore } from "./flightStore";
+import { showToast } from "./toastStore";
+import type { AudioHealthPayload } from "./types";
+import { useWorldStore } from "./worldStore";
+
+const HEARTBEAT_TIMEOUT_MS = 30_000;
+const BASE_RETRY_DELAY_MS = 1_000;
+const MAX_RETRY_DELAY_MS = 30_000;
+
+type Phase = "idle" | "hydrating" | "connected" | "reconnecting";
+
+interface PendingEvents {
+  generation: number;
+  rawState?: UnifiedState;
+  connectivity?: ConnectivityChangedPayload;
+  processStatus?: processApi.ProcessStatus[];
+  comms?: CommsChangedPayload;
+  flightContext?: FlightContextChangedPayload;
+  pttState?: PttState;
+  audioHealth?: AudioHealthPayload;
+}
+
+interface HydrationSnapshot {
+  rawState: UnifiedState;
+  connectivity: ConnectivityChangedPayload;
+  processStatus: processApi.ProcessStatus[];
+  comms: CommsChangedPayload;
+  flightContext: FlightContextChangedPayload;
+  pttState: PttState;
+}
+
+export interface ConnectionState {
+  coreConnected: boolean;
+  reconnecting: boolean;
+  reconnectAttempt: number;
+  retryController: AbortController | null;
+  hydratedOnce: boolean;
+
+  initialize: () => Promise<() => void>;
+  retryNow: () => void;
+  reset: () => void;
+}
+
+const initialState = {
+  coreConnected: false,
+  reconnecting: false,
+  reconnectAttempt: 0,
+  retryController: null,
+  hydratedOnce: false,
+};
+
+function commitHydration(snapshot: HydrationSnapshot) {
+  useConnectivityStore
+    .getState()
+    .commitHydratedConnectivity(snapshot.connectivity);
+  useConnectivityStore
+    .getState()
+    .commitHydratedProcessStatus(snapshot.processStatus);
+  useFlightStore.getState().commitHydratedComms(snapshot.comms);
+  useFlightStore.getState().commitHydratedFlightContext(snapshot.flightContext);
+  useFlightStore.getState().commitHydratedPttState(snapshot.pttState);
+  useWorldStore.getState().commitRawState(snapshot.rawState);
+}
+
+function applyPendingEvents(pending: PendingEvents | null, generation: number) {
+  if (!pending || pending.generation !== generation) {
+    return;
+  }
+
+  const connectivityStore = useConnectivityStore.getState();
+  const flightStore = useFlightStore.getState();
+
+  if (pending.connectivity) {
+    connectivityStore.applyConnectivityEvent(pending.connectivity, true);
+  }
+  if (pending.processStatus) {
+    connectivityStore.applyProcessStatusEvent(pending.processStatus, true);
+  }
+  if (pending.comms) {
+    flightStore.applyCommsEvent(pending.comms, true);
+  }
+  if (pending.flightContext) {
+    flightStore.applyFlightContextEvent(pending.flightContext, true);
+  }
+  if (pending.pttState) {
+    flightStore.applyPttStateEvent(pending.pttState, true);
+  }
+  if (pending.audioHealth) {
+    flightStore.applyAudioHealthEvent(pending.audioHealth);
+  }
+  if (pending.rawState) {
+    useWorldStore.getState().commitRawState(pending.rawState);
+  }
+}
+
+async function fetchHydrationSnapshot(): Promise<HydrationSnapshot> {
+  const [
+    rawState,
+    connectivity,
+    processStatus,
+    comms,
+    flightContext,
+    pttState,
+  ] = await Promise.all([
+    coreApi.getState(),
+    statusApi.getConnectivity(),
+    processApi.getProcessStatus(),
+    statusApi.getComms(),
+    statusApi.getFlightContext(),
+    pttApi.getPttState(),
+  ]);
+
+  return {
+    rawState,
+    connectivity,
+    processStatus,
+    comms,
+    flightContext,
+    pttState,
+  };
+}
+
+export const useConnectionStore = create<ConnectionState>((set, get) => ({
+  ...initialState,
+
+  retryNow: () => {
+    get().retryController?.abort();
+  },
+
+  reset: () => {
+    get().retryController?.abort();
+    set(initialState);
+  },
+
+  initialize: async () => {
+    const unlisteners: (() => void)[] = [];
+    let heartbeatTimer: ReturnType<typeof setTimeout> | null = null;
+    let firstHeartbeatReceived = false;
+    let disposed = false;
+    let phase: Phase = "idle";
+    let generation = 0;
+    let pendingEvents: PendingEvents | null = null;
+    let retryLoopRunning = false;
+
+    function clearHeartbeatTimer() {
+      if (heartbeatTimer !== null) {
+        clearTimeout(heartbeatTimer);
+        heartbeatTimer = null;
+      }
+    }
+
+    function ensurePending(): PendingEvents {
+      if (!pendingEvents || pendingEvents.generation !== generation) {
+        pendingEvents = { generation };
+      }
+      return pendingEvents;
+    }
+
+    function acceptingBufferedEvents() {
+      return phase === "hydrating" || phase === "reconnecting";
+    }
+
+    function resetHeartbeatTimer() {
+      clearHeartbeatTimer();
+      heartbeatTimer = setTimeout(() => {
+        heartbeatTimer = null;
+        if (get().coreConnected) {
+          generation++;
+          pendingEvents = { generation };
+          phase = "reconnecting";
+          set({
+            coreConnected: false,
+            reconnecting: true,
+            reconnectAttempt: 0,
+          });
+          startReconnectionLoop();
+        }
+      }, HEARTBEAT_TIMEOUT_MS);
+    }
+
+    async function hydrateActiveGeneration(
+      activeGeneration: number,
+      showRestoredToast: boolean,
+    ): Promise<boolean> {
+      phase = get().reconnecting ? "reconnecting" : "hydrating";
+      pendingEvents = { generation: activeGeneration };
+
+      try {
+        const snapshot = await fetchHydrationSnapshot();
+        if (disposed || activeGeneration !== generation) {
+          return false;
+        }
+
+        commitHydration(snapshot);
+        applyPendingEvents(pendingEvents, activeGeneration);
+        pendingEvents = null;
+        phase = "connected";
+        set({
+          coreConnected: true,
+          reconnecting: false,
+          reconnectAttempt: 0,
+          retryController: null,
+          hydratedOnce: true,
+        });
+        if (showRestoredToast) {
+          showToast("success", "Connection restored");
+        }
+        if (firstHeartbeatReceived) {
+          resetHeartbeatTimer();
+        }
+        return true;
+      } catch {
+        if (!disposed && activeGeneration === generation) {
+          phase = "reconnecting";
+          set({
+            coreConnected: false,
+            reconnecting: true,
+          });
+        }
+        return false;
+      }
+    }
+
+    async function waitForRetryDelay(
+      attempt: number,
+      controller: AbortController,
+    ) {
+      const exponential = BASE_RETRY_DELAY_MS * 2 ** (attempt - 1);
+      const baseDelay = Math.min(exponential, MAX_RETRY_DELAY_MS);
+      const delay = baseDelay + Math.random() * baseDelay * 0.5;
+
+      await new Promise<void>((resolve) => {
+        const timer = setTimeout(resolve, delay);
+        const onAbort = () => {
+          clearTimeout(timer);
+          resolve();
+        };
+        controller.signal.addEventListener("abort", onAbort, { once: true });
+      });
+    }
+
+    async function startReconnectionLoop() {
+      if (retryLoopRunning || disposed) {
+        return;
+      }
+      retryLoopRunning = true;
+      phase = "reconnecting";
+      let controller = new AbortController();
+      let attempt = 0;
+      set({
+        reconnecting: true,
+        retryController: controller,
+      });
+
+      try {
+        while (!disposed && generation > 0) {
+          if (controller.signal.aborted) {
+            controller = new AbortController();
+            set({ retryController: controller });
+          }
+
+          attempt++;
+          set({ reconnectAttempt: attempt });
+          const connected = await hydrateActiveGeneration(generation, true);
+          if (connected) {
+            return;
+          }
+          if (disposed) {
+            return;
+          }
+          await waitForRetryDelay(attempt, controller);
+        }
+      } finally {
+        retryLoopRunning = false;
+      }
+    }
+
+    function applyOrBuffer<T>(
+      apply: (payload: T) => void,
+      buffer: (pending: PendingEvents, payload: T) => void,
+      payload: T,
+    ) {
+      if (phase === "connected" && get().coreConnected) {
+        apply(payload);
+      } else if (acceptingBufferedEvents()) {
+        buffer(ensurePending(), payload);
+      }
+    }
+
+    unlisteners.push(
+      await listen<null>("core-heartbeat", () => {
+        if (!firstHeartbeatReceived) {
+          firstHeartbeatReceived = true;
+        }
+        resetHeartbeatTimer();
+      }),
+    );
+
+    unlisteners.push(
+      await listen<UnifiedState>("world-model-changed", (event) => {
+        applyOrBuffer(
+          (payload) => useWorldStore.getState().commitRawState(payload),
+          (pending, payload) => {
+            pending.rawState = payload;
+          },
+          event.payload,
+        );
+      }),
+    );
+
+    unlisteners.push(
+      await listen<ConnectivityChangedPayload>(
+        "connectivity-changed",
+        (event) => {
+          applyOrBuffer(
+            (payload) =>
+              useConnectivityStore
+                .getState()
+                .applyConnectivityEvent(payload, true),
+            (pending, payload) => {
+              pending.connectivity = payload;
+            },
+            event.payload,
+          );
+        },
+      ),
+    );
+
+    unlisteners.push(
+      await listen<processApi.ProcessStatus[]>(
+        "process-status-changed",
+        (event) => {
+          applyOrBuffer(
+            (payload) =>
+              useConnectivityStore
+                .getState()
+                .applyProcessStatusEvent(payload, true),
+            (pending, payload) => {
+              pending.processStatus = payload;
+            },
+            event.payload,
+          );
+        },
+      ),
+    );
+
+    unlisteners.push(
+      await listen<CommsChangedPayload>("comms-changed", (event) => {
+        applyOrBuffer(
+          (payload) => useFlightStore.getState().applyCommsEvent(payload, true),
+          (pending, payload) => {
+            pending.comms = payload;
+          },
+          event.payload,
+        );
+      }),
+    );
+
+    unlisteners.push(
+      await listen<FlightContextChangedPayload>(
+        "flight-context-changed",
+        (event) => {
+          applyOrBuffer(
+            (payload) =>
+              useFlightStore.getState().applyFlightContextEvent(payload, true),
+            (pending, payload) => {
+              pending.flightContext = payload;
+            },
+            event.payload,
+          );
+        },
+      ),
+    );
+
+    unlisteners.push(
+      await listen<PttState>("ptt-state-changed", (event) => {
+        applyOrBuffer(
+          (payload) =>
+            useFlightStore.getState().applyPttStateEvent(payload, true),
+          (pending, payload) => {
+            pending.pttState = payload;
+          },
+          event.payload,
+        );
+      }),
+    );
+
+    unlisteners.push(
+      await listen<AudioHealthPayload>("audio-health", (event) => {
+        // Audio is useful once connected but is not part of the required
+        // hydration tuple, so buffering it here must never gate Core lifecycle.
+        applyOrBuffer(
+          (payload) => useFlightStore.getState().applyAudioHealthEvent(payload),
+          (pending, payload) => {
+            pending.audioHealth = payload;
+          },
+          event.payload,
+        );
+      }),
+    );
+
+    unlisteners.push(
+      await listen<CapturedBinding>("ptt-binding-captured", (event) => {
+        void useFlightStore.getState().persistCapturedBinding(event.payload);
+      }),
+    );
+
+    generation++;
+    const connected = await hydrateActiveGeneration(generation, false);
+    if (!connected && !disposed) {
+      startReconnectionLoop();
+    }
+
+    return () => {
+      disposed = true;
+      generation++;
+      phase = "idle";
+      pendingEvents = null;
+      clearHeartbeatTimer();
+      get().retryController?.abort();
+      set({
+        coreConnected: false,
+        reconnecting: false,
+        reconnectAttempt: 0,
+        retryController: null,
+      });
+      unlisteners.forEach((unlisten) => {
+        unlisten();
+      });
+    };
+  },
+}));
