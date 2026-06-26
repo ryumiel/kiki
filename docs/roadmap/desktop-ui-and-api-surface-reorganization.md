@@ -24,7 +24,7 @@ treatment rather than a single PR.
 
 The desktop frontend has 11 views organized into three sidebar sections (Pre-Flight, In-Flight,
 Monitor & Debug), seven Zustand stores (`worldStore`, `connectionStore`, `connectivityStore`,
-`flightStore`, `sessionStore`, `uiStore`, `toastStore`), and 53 Tauri commands registered in the
+`flightStore`, `sessionStore`, `uiStore`, `toastStore`), and 57 Tauri commands registered in the
 backend. The backend pushes state through 13 Tauri event channels plus a separate HTTP/SSE surface
 on port 7201 for external consumers.
 
@@ -68,7 +68,7 @@ callability, and transcript in one glance — instead they are spread across fiv
 
 | Surface | Count | Notes |
 |---------|-------|-------|
-| Tauri commands | 53 | ~12 are dev/test only |
+| Tauri commands | 57 | ~12 are dev/test only |
 | Tauri event channels | 13 | 1 monolithic state + 12 domain events |
 | HTTP endpoints | 9 | External consumers (Rio, tooling) |
 | Contract schemas | 27 | Well-structured, no changes needed |
