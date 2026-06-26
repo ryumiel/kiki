@@ -54,6 +54,7 @@ This split matches the launcher store structure under `desktop/src/stores/`:
   correlation buffers.
 - `useUiStore` owns frontend-only UI state such as active navigation, device selections, state
   viewer controls, copy feedback, and developer PTT overrides.
+- `useToastStore` owns transient frontend notification messages and dismissal state.
 - `useWorldStore` owns raw `UnifiedState` compatibility only. It stores full snapshots from
   `get_core_state` and `world-model-changed` for Telemetry/raw state inspection and the temporary
   Dashboard weight-on-wheels BIOS exception. It is not synthesized from domain stores and is not the

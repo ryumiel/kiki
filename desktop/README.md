@@ -32,6 +32,7 @@ Lightweight VR-ready native desktop application for Kiki. It handles audio captu
     session correlation.
   - `useUiStore` owns local UI state such as active navigation, device selections, drawers, copy
     feedback, and developer PTT overrides.
+  - `useToastStore` owns transient frontend notification messages and dismissal state.
 - Cross-module signal ownership and event correlation live in
   [docs/arch/ui-observability.md](../docs/arch/ui-observability.md).
 - VR configuration exposes built-in overlay profiles (`Minimal`, `Standard`, `Full HUD`,
