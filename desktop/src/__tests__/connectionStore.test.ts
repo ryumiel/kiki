@@ -653,10 +653,22 @@ describe("connectionStore lifecycle and staged hydration", () => {
     emitEvent("comms-changed", makeComms("Buffered"));
     emitEvent("audio-health", makeAudioHealth(0.9));
 
+    let commsWhenRawRevisionNotified: CommsChangedPayload | null = null;
+    let audioWhenRawRevisionNotified: AudioHealthPayload | null = null;
+    const unsubscribe = useWorldStore.subscribe((state) => {
+      if (state.coreState?.revision === 2) {
+        commsWhenRawRevisionNotified = useFlightStore.getState().comms;
+        audioWhenRawRevisionNotified = useFlightStore.getState().audioHealth;
+      }
+    });
+
     ptt.resolve(makePttState());
     cleanup = await initializing;
+    unsubscribe();
 
     expect(useWorldStore.getState().coreState?.revision).toBe(2);
+    expect(commsWhenRawRevisionNotified?.radios[0]?.name).toBe("Buffered");
+    expect(audioWhenRawRevisionNotified?.rms_level).toBe(0.9);
     expect(useFlightStore.getState().comms?.radios[0]?.name).toBe("Buffered");
     expect(useFlightStore.getState().audioHealth?.rms_level).toBe(0.9);
   });

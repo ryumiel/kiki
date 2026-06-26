@@ -96,7 +96,10 @@ function adaptAudioHealthSnapshot(
   };
 }
 
-function commitRawStateWithFocusedEffects(rawState: UnifiedState) {
+function commitRawStateWithFocusedEffects(
+  rawState: UnifiedState,
+  beforeCommit?: () => void,
+) {
   return useWorldStore.getState().commitRawState(rawState, () => {
     const flightStore = useFlightStore.getState();
     if (!rawState.comms) {
@@ -107,6 +110,7 @@ function commitRawStateWithFocusedEffects(rawState: UnifiedState) {
         adaptAudioHealthSnapshot(rawState.audio),
       );
     }
+    beforeCommit?.();
   });
 }
 
@@ -117,9 +121,22 @@ function applyPendingEvents(pending: PendingEvents | null, generation: number) {
 
   const connectivityStore = useConnectivityStore.getState();
   const flightStore = useFlightStore.getState();
+  let pendingFocusedAppliedBeforeRawCommit = false;
+
+  const applyPendingRawFocusedEffects = () => {
+    if (pending.comms) {
+      flightStore.applyCommsEvent(pending.comms, true);
+    }
+    if (pending.audioHealth) {
+      flightStore.applyAudioHealthEvent(pending.audioHealth);
+    }
+  };
 
   if (pending.rawState) {
-    commitRawStateWithFocusedEffects(pending.rawState);
+    pendingFocusedAppliedBeforeRawCommit = commitRawStateWithFocusedEffects(
+      pending.rawState,
+      applyPendingRawFocusedEffects,
+    );
   }
   if (pending.connectivity) {
     connectivityStore.applyConnectivityEvent(pending.connectivity, true);
@@ -127,7 +144,7 @@ function applyPendingEvents(pending: PendingEvents | null, generation: number) {
   if (pending.processStatus) {
     connectivityStore.applyProcessStatusEvent(pending.processStatus, true);
   }
-  if (pending.comms) {
+  if (pending.comms && !pendingFocusedAppliedBeforeRawCommit) {
     flightStore.applyCommsEvent(pending.comms, true);
   }
   if (pending.flightContext) {
@@ -136,7 +153,7 @@ function applyPendingEvents(pending: PendingEvents | null, generation: number) {
   if (pending.pttState) {
     flightStore.applyPttStateEvent(pending.pttState, true);
   }
-  if (pending.audioHealth) {
+  if (pending.audioHealth && !pendingFocusedAppliedBeforeRawCommit) {
     flightStore.applyAudioHealthEvent(pending.audioHealth);
   }
 }
