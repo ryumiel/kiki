@@ -63,7 +63,10 @@ const initialState = {
 
 let activeInitializeSession = 0;
 
-function commitHydration(snapshot: HydrationSnapshot) {
+function commitHydration(
+  snapshot: HydrationSnapshot,
+  beforeRawCommit?: () => void,
+) {
   const flightStore = useFlightStore.getState();
 
   useConnectivityStore
@@ -75,7 +78,7 @@ function commitHydration(snapshot: HydrationSnapshot) {
   flightStore.commitHydratedComms(snapshot.comms);
   flightStore.commitHydratedFlightContext(snapshot.flightContext);
   flightStore.commitHydratedPttState(snapshot.pttState);
-  commitRawStateWithFocusedEffects(snapshot.rawState);
+  return commitRawStateWithFocusedEffects(snapshot.rawState, beforeRawCommit);
 }
 
 function adaptAudioHealthSnapshot(
@@ -114,14 +117,19 @@ function commitRawStateWithFocusedEffects(
   });
 }
 
-function applyPendingEvents(pending: PendingEvents | null, generation: number) {
+function applyPendingEvents(
+  pending: PendingEvents | null,
+  generation: number,
+  pendingFocusedAppliedDuringHydration = false,
+) {
   if (!pending || pending.generation !== generation) {
     return;
   }
 
   const connectivityStore = useConnectivityStore.getState();
   const flightStore = useFlightStore.getState();
-  let pendingFocusedAppliedBeforeRawCommit = false;
+  let pendingFocusedAppliedBeforeRawCommit =
+    pendingFocusedAppliedDuringHydration;
 
   const applyPendingRawFocusedEffects = () => {
     if (pending.comms) {
@@ -133,10 +141,11 @@ function applyPendingEvents(pending: PendingEvents | null, generation: number) {
   };
 
   if (pending.rawState) {
-    pendingFocusedAppliedBeforeRawCommit = commitRawStateWithFocusedEffects(
-      pending.rawState,
-      applyPendingRawFocusedEffects,
-    );
+    pendingFocusedAppliedBeforeRawCommit =
+      commitRawStateWithFocusedEffects(
+        pending.rawState,
+        applyPendingRawFocusedEffects,
+      ) || pendingFocusedAppliedBeforeRawCommit;
   }
   if (pending.connectivity) {
     connectivityStore.applyConnectivityEvent(pending.connectivity, true);
@@ -156,6 +165,20 @@ function applyPendingEvents(pending: PendingEvents | null, generation: number) {
   if (pending.audioHealth && !pendingFocusedAppliedBeforeRawCommit) {
     flightStore.applyAudioHealthEvent(pending.audioHealth);
   }
+}
+
+function applyPendingFocusedEvents(pending: PendingEvents) {
+  const flightStore = useFlightStore.getState();
+  if (pending.comms) {
+    flightStore.applyCommsEvent(pending.comms, true);
+  }
+  if (pending.audioHealth) {
+    flightStore.applyAudioHealthEvent(pending.audioHealth);
+  }
+}
+
+function hasPendingFocusedEvents(pending: PendingEvents | null) {
+  return Boolean(pending?.comms || pending?.audioHealth);
 }
 
 async function fetchHydrationSnapshot(): Promise<HydrationSnapshot> {
@@ -268,8 +291,17 @@ export const useConnectionStore = create<ConnectionState>((set, get) => ({
           return false;
         }
 
-        commitHydration(snapshot);
-        applyPendingEvents(pendingEvents, activeGeneration);
+        const pendingFocusedAppliedDuringHydration =
+          commitHydration(snapshot, () => {
+            if (pendingEvents?.generation === activeGeneration) {
+              applyPendingFocusedEvents(pendingEvents);
+            }
+          }) && hasPendingFocusedEvents(pendingEvents);
+        applyPendingEvents(
+          pendingEvents,
+          activeGeneration,
+          pendingFocusedAppliedDuringHydration,
+        );
         pendingEvents = null;
         phase = "connected";
         set({

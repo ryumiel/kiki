@@ -656,14 +656,25 @@ describe("connectionStore lifecycle and staged hydration", () => {
     emitEvent("comms-changed", makeComms("Buffered"));
     emitEvent("audio-health", makeAudioHealth(0.9));
 
-    const observedWhenRawRevisionNotified: {
+    const observedWhenHydrationRawRevisionNotified: {
+      comms: CommsChangedPayload | null;
+      audio: AudioHealthPayload | null;
+    } = { comms: null, audio: null };
+    const observedWhenPendingRawRevisionNotified: {
       comms: CommsChangedPayload | null;
       audio: AudioHealthPayload | null;
     } = { comms: null, audio: null };
     const unsubscribe = useWorldStore.subscribe((state) => {
+      if (state.coreState?.revision === 1) {
+        observedWhenHydrationRawRevisionNotified.comms =
+          useFlightStore.getState().comms;
+        observedWhenHydrationRawRevisionNotified.audio =
+          useFlightStore.getState().audioHealth;
+      }
       if (state.coreState?.revision === 2) {
-        observedWhenRawRevisionNotified.comms = useFlightStore.getState().comms;
-        observedWhenRawRevisionNotified.audio =
+        observedWhenPendingRawRevisionNotified.comms =
+          useFlightStore.getState().comms;
+        observedWhenPendingRawRevisionNotified.audio =
           useFlightStore.getState().audioHealth;
       }
     });
@@ -673,10 +684,14 @@ describe("connectionStore lifecycle and staged hydration", () => {
     unsubscribe();
 
     expect(useWorldStore.getState().coreState?.revision).toBe(2);
-    expect(observedWhenRawRevisionNotified.comms?.radios[0]?.name).toBe(
+    expect(
+      observedWhenHydrationRawRevisionNotified.comms?.radios[0]?.name,
+    ).toBe("Buffered");
+    expect(observedWhenHydrationRawRevisionNotified.audio?.rms_level).toBe(0.9);
+    expect(observedWhenPendingRawRevisionNotified.comms?.radios[0]?.name).toBe(
       "Buffered",
     );
-    expect(observedWhenRawRevisionNotified.audio?.rms_level).toBe(0.9);
+    expect(observedWhenPendingRawRevisionNotified.audio?.rms_level).toBe(0.9);
     expect(useFlightStore.getState().comms?.radios[0]?.name).toBe("Buffered");
     expect(useFlightStore.getState().audioHealth?.rms_level).toBe(0.9);
   });
