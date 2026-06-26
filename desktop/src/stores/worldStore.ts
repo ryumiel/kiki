@@ -5,7 +5,7 @@ export interface WorldState {
   coreState: UnifiedState | null;
   _worldRevision: number;
 
-  commitRawState: (coreState: UnifiedState) => void;
+  commitRawState: (coreState: UnifiedState) => boolean;
   reset: () => void;
 }
 
@@ -23,7 +23,9 @@ export const useWorldStore = create<WorldState>((set, get) => ({
         coreState,
         _worldRevision: coreState.revision,
       });
+      return true;
     }
+    return false;
   },
 
   reset: () => {

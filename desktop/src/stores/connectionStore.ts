@@ -3,7 +3,7 @@ import { create } from "zustand";
 import type { CommsChangedPayload } from "../contracts/CommsChangedPayload";
 import type { ConnectivityChangedPayload } from "../contracts/ConnectivityChangedPayload";
 import type { FlightContextChangedPayload } from "../contracts/FlightContextChangedPayload";
-import type { UnifiedState } from "../core/coreApi";
+import type { AudioHealthSnapshot, UnifiedState } from "../core/coreApi";
 import * as coreApi from "../core/coreApi";
 import * as processApi from "../core/processApi";
 import type { CapturedBinding, PttState } from "../core/pttApi";
@@ -64,16 +64,55 @@ const initialState = {
 let activeInitializeSession = 0;
 
 function commitHydration(snapshot: HydrationSnapshot) {
+  const flightStore = useFlightStore.getState();
+
   useConnectivityStore
     .getState()
     .commitHydratedConnectivity(snapshot.connectivity);
   useConnectivityStore
     .getState()
     .commitHydratedProcessStatus(snapshot.processStatus);
-  useFlightStore.getState().commitHydratedComms(snapshot.comms);
-  useFlightStore.getState().commitHydratedFlightContext(snapshot.flightContext);
-  useFlightStore.getState().commitHydratedPttState(snapshot.pttState);
-  useWorldStore.getState().commitRawState(snapshot.rawState);
+  flightStore.commitHydratedComms(snapshot.comms);
+  flightStore.commitHydratedFlightContext(snapshot.flightContext);
+  flightStore.commitHydratedPttState(snapshot.pttState);
+  commitRawStateWithFocusedEffects(snapshot.rawState);
+}
+
+function adaptAudioHealthSnapshot(
+  audio: AudioHealthSnapshot,
+): AudioHealthPayload {
+  return {
+    is_running: audio.capture_active,
+    is_ptt_active: audio.ptt_active,
+    device_name: audio.device_name ?? null,
+    rms_level: audio.rms_level,
+    capture_active: audio.capture_active,
+    dropped_drain_chunks: audio.dropped_drain_chunks,
+    dropped_drain_chunks_16k: audio.dropped_drain_chunks_16k,
+    error_flag: audio.error_flag,
+    last_error: audio.last_error ?? null,
+    mixer_error_flag: audio.mixer_error_flag,
+    mixer_last_error: audio.mixer_last_error ?? null,
+  };
+}
+
+function commitRawStateWithFocusedEffects(rawState: UnifiedState) {
+  const accepted = useWorldStore.getState().commitRawState(rawState);
+  if (!accepted) {
+    return false;
+  }
+
+  const flightStore = useFlightStore.getState();
+  if (!rawState.comms) {
+    flightStore.clearComms();
+  }
+  if (rawState.audio) {
+    flightStore.commitHydratedAudioHealth(
+      adaptAudioHealthSnapshot(rawState.audio),
+    );
+  }
+
+  return true;
 }
 
 function applyPendingEvents(pending: PendingEvents | null, generation: number) {
@@ -84,6 +123,9 @@ function applyPendingEvents(pending: PendingEvents | null, generation: number) {
   const connectivityStore = useConnectivityStore.getState();
   const flightStore = useFlightStore.getState();
 
+  if (pending.rawState) {
+    commitRawStateWithFocusedEffects(pending.rawState);
+  }
   if (pending.connectivity) {
     connectivityStore.applyConnectivityEvent(pending.connectivity, true);
   }
@@ -101,9 +143,6 @@ function applyPendingEvents(pending: PendingEvents | null, generation: number) {
   }
   if (pending.audioHealth) {
     flightStore.applyAudioHealthEvent(pending.audioHealth);
-  }
-  if (pending.rawState) {
-    useWorldStore.getState().commitRawState(pending.rawState);
   }
 }
 
@@ -337,7 +376,9 @@ export const useConnectionStore = create<ConnectionState>((set, get) => ({
     unlisteners.push(
       await listen<UnifiedState>("world-model-changed", (event) => {
         applyOrBuffer(
-          (payload) => useWorldStore.getState().commitRawState(payload),
+          (payload) => {
+            commitRawStateWithFocusedEffects(payload);
+          },
           (pending, payload) => {
             pending.rawState = payload;
           },

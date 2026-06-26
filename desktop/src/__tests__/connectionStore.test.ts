@@ -44,7 +44,7 @@ vi.mock("../stores/toastStore", () => ({
 import type { CommsChangedPayload } from "../contracts/CommsChangedPayload";
 import type { ConnectivityChangedPayload } from "../contracts/ConnectivityChangedPayload";
 import type { FlightContextChangedPayload } from "../contracts/FlightContextChangedPayload";
-import type { UnifiedState } from "../core/coreApi";
+import type { AudioHealthSnapshot, UnifiedState } from "../core/coreApi";
 import * as coreApi from "../core/coreApi";
 import type { ProcessStatus } from "../core/processApi";
 import * as processApi from "../core/processApi";
@@ -114,7 +114,10 @@ async function waitForListeners() {
   }
 }
 
-function makeUnifiedState(revision = 1): UnifiedState {
+function makeUnifiedState(
+  revision = 1,
+  overrides: Partial<Pick<UnifiedState, "audio" | "comms">> = {},
+): UnifiedState {
   return {
     version: "1.0",
     revision,
@@ -129,6 +132,7 @@ function makeUnifiedState(revision = 1): UnifiedState {
     bios: {},
     lua: {},
     derived: { power_state: "unknown", phase: "Startup", phase_confidence: 0 },
+    ...overrides,
   };
 }
 
@@ -153,6 +157,10 @@ function makeComms(radioName = "ARC-159"): CommsChangedPayload {
     radios: [{ name: radioName, frequency_mhz: 305, modulation: "AM" }],
     recipients: {},
   } as CommsChangedPayload;
+}
+
+function makeRawComms(radioName = "ARC-159"): UnifiedState["comms"] {
+  return makeComms(radioName) as UnifiedState["comms"];
 }
 
 function makeFlightContext(phase = "Startup"): FlightContextChangedPayload {
@@ -207,8 +215,29 @@ function makeAudioHealth(rms = 0.5): AudioHealthPayload {
   };
 }
 
+function makeRawAudio(
+  overrides: Partial<AudioHealthSnapshot> = {},
+): AudioHealthSnapshot {
+  return {
+    capture_active: true,
+    device_name: "Raw Mic",
+    rms_level: 0.7,
+    ptt_active: true,
+    dropped_spsc_samples: 123,
+    dropped_drain_chunks: 2,
+    dropped_drain_chunks_16k: 3,
+    error_flag: true,
+    last_error: "capture failed",
+    mixer_error_flag: true,
+    mixer_last_error: "mixer failed",
+    ...overrides,
+  };
+}
+
 function mockHydration(revision = 1) {
-  mockedGetState.mockResolvedValue(makeUnifiedState(revision));
+  mockedGetState.mockResolvedValue(
+    makeUnifiedState(revision, { comms: makeRawComms() }),
+  );
   mockedGetConnectivity.mockResolvedValue(makeConnectivity());
   mockedGetProcessStatus.mockResolvedValue(makeProcessStatus());
   mockedGetComms.mockResolvedValue(makeComms());
@@ -497,6 +526,115 @@ describe("connectionStore lifecycle and staged hydration", () => {
     expect(useFlightStore.getState().audioHealth?.rms_level).toBe(0.9);
   });
 
+  it("clears hydrated comms when the accepted raw snapshot lacks comms", async () => {
+    mockedGetState.mockResolvedValue(makeUnifiedState(1));
+    mockedGetConnectivity.mockResolvedValue(makeConnectivity());
+    mockedGetProcessStatus.mockResolvedValue(makeProcessStatus());
+    mockedGetComms.mockResolvedValue(makeComms("Hydrated"));
+    mockedGetFlightContext.mockResolvedValue(makeFlightContext());
+    mockedGetPttState.mockResolvedValue(makePttState());
+
+    cleanup = await useConnectionStore.getState().initialize();
+
+    expect(useConnectionStore.getState().coreConnected).toBe(true);
+    expect(useWorldStore.getState().coreState?.revision).toBe(1);
+    expect(useFlightStore.getState().comms).toBeNull();
+  });
+
+  it("seeds hydrated audio from accepted raw snapshots before connected readiness is observable", async () => {
+    const rawAudio = makeRawAudio({
+      device_name: undefined,
+      last_error: undefined,
+      mixer_last_error: undefined,
+    });
+    mockedGetState.mockResolvedValue(
+      makeUnifiedState(1, { audio: rawAudio, comms: makeRawComms() }),
+    );
+    mockedGetConnectivity.mockResolvedValue(makeConnectivity());
+    mockedGetProcessStatus.mockResolvedValue(makeProcessStatus());
+    mockedGetComms.mockResolvedValue(makeComms());
+    mockedGetFlightContext.mockResolvedValue(makeFlightContext());
+    mockedGetPttState.mockResolvedValue(makePttState());
+
+    let audioWhenConnected: AudioHealthPayload | null = null;
+    const unsubscribe = useConnectionStore.subscribe((state) => {
+      if (state.coreConnected) {
+        audioWhenConnected = useFlightStore.getState().audioHealth;
+      }
+    });
+
+    cleanup = await useConnectionStore.getState().initialize();
+    unsubscribe();
+
+    expect(audioWhenConnected).toEqual({
+      is_running: true,
+      is_ptt_active: true,
+      device_name: null,
+      rms_level: 0.7,
+      capture_active: true,
+      dropped_drain_chunks: 2,
+      dropped_drain_chunks_16k: 3,
+      error_flag: true,
+      last_error: null,
+      mixer_error_flag: true,
+      mixer_last_error: null,
+    });
+    expect(audioWhenConnected).not.toHaveProperty("dropped_spsc_samples");
+  });
+
+  it("clears populated comms on accepted connected raw snapshots without comms", async () => {
+    mockHydration();
+    cleanup = await useConnectionStore.getState().initialize();
+
+    emitEvent("comms-changed", makeComms("Focused"));
+    emitEvent("world-model-changed", makeUnifiedState(2));
+    await flushPromises();
+
+    expect(useWorldStore.getState().coreState?.revision).toBe(2);
+    expect(useFlightStore.getState().comms).toBeNull();
+  });
+
+  it("does not clear comms for stale connected raw snapshots without comms", async () => {
+    mockHydration(2);
+    cleanup = await useConnectionStore.getState().initialize();
+
+    emitEvent("comms-changed", makeComms("Focused"));
+    emitEvent("world-model-changed", makeUnifiedState(1));
+    await flushPromises();
+
+    expect(useWorldStore.getState().coreState?.revision).toBe(2);
+    expect(useFlightStore.getState().comms?.radios[0]?.name).toBe("Focused");
+  });
+
+  it("keeps same-generation buffered focused comms and audio ahead of raw hydration effects", async () => {
+    const ptt = deferred<PttState>();
+    mockedGetState.mockResolvedValue(
+      makeUnifiedState(1, { audio: makeRawAudio(), comms: undefined }),
+    );
+    mockedGetConnectivity.mockResolvedValue(makeConnectivity());
+    mockedGetProcessStatus.mockResolvedValue(makeProcessStatus());
+    mockedGetComms.mockResolvedValue(makeComms("Hydrated"));
+    mockedGetFlightContext.mockResolvedValue(makeFlightContext());
+    mockedGetPttState.mockReturnValue(ptt.promise);
+
+    const initializing = useConnectionStore.getState().initialize();
+    await waitForListeners();
+
+    emitEvent(
+      "world-model-changed",
+      makeUnifiedState(2, { audio: makeRawAudio({ rms_level: 0.1 }) }),
+    );
+    emitEvent("comms-changed", makeComms("Buffered"));
+    emitEvent("audio-health", makeAudioHealth(0.9));
+
+    ptt.resolve(makePttState());
+    cleanup = await initializing;
+
+    expect(useWorldStore.getState().coreState?.revision).toBe(2);
+    expect(useFlightStore.getState().comms?.radios[0]?.name).toBe("Buffered");
+    expect(useFlightStore.getState().audioHealth?.rms_level).toBe(0.9);
+  });
+
   it("does not partially commit domain or raw stores when required hydration fails", async () => {
     mockedGetState.mockResolvedValue(makeUnifiedState(1));
     mockedGetConnectivity.mockResolvedValue(makeConnectivity());
@@ -526,7 +664,10 @@ describe("connectionStore lifecycle and staged hydration", () => {
     emitEvent("flight-context-changed", makeFlightContext("Landing"));
     emitEvent("ptt-state-changed", makePttState(true));
     emitEvent("audio-health", makeAudioHealth(0.2));
-    emitEvent("world-model-changed", makeUnifiedState(3));
+    emitEvent(
+      "world-model-changed",
+      makeUnifiedState(3, { comms: makeRawComms() }),
+    );
     emitEvent("ptt-binding-captured", {
       channel: "TX2",
       binding: makeBinding("Capture"),

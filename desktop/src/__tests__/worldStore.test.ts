@@ -26,9 +26,15 @@ describe("worldStore raw state", () => {
   });
 
   it("commits raw state with revision gating", () => {
-    useWorldStore.getState().commitRawState(makeUnifiedState(2));
-    useWorldStore.getState().commitRawState(makeUnifiedState(1));
-    useWorldStore.getState().commitRawState(makeUnifiedState(3));
+    expect(useWorldStore.getState().commitRawState(makeUnifiedState(2))).toBe(
+      true,
+    );
+    expect(useWorldStore.getState().commitRawState(makeUnifiedState(1))).toBe(
+      false,
+    );
+    expect(useWorldStore.getState().commitRawState(makeUnifiedState(3))).toBe(
+      true,
+    );
 
     expect(useWorldStore.getState().coreState?.revision).toBe(3);
     expect(useWorldStore.getState()._worldRevision).toBe(3);
