@@ -47,9 +47,9 @@ This split matches the launcher store structure under `desktop/src/stores/`:
 - `useConnectionStore` owns Core lifecycle, heartbeat/reconnect behavior, staged hydration, retry
   state, and the initial subscription wiring for runtime events.
 - `useConnectivityStore` owns source connectivity and process status.
-- `useFlightStore` owns comms, flight context, PTT state, and nullable audio health. Audio health is
-  event-fed from the runtime and is non-gating: it can update after connection, but it is not part of
-  the required hydration tuple.
+- `useFlightStore` owns comms, flight context, PTT state, and nullable audio health. Audio health can
+  be seeded from raw `UnifiedState.audio` during connection hydration and then updated by live
+  `audio-health` events. It remains non-gating: it is not part of the required hydration tuple.
 - `useSessionStore` owns live session events, transcript messages, Rio status, and PTT session
   correlation buffers.
 - `useUiStore` owns frontend-only UI state such as active navigation, device selections, state
@@ -73,8 +73,10 @@ Tauri IPC is the primary production surface for the desktop launcher.
   and `get_ptt_state`.
 - Focused events keep domain stores current after hydration: `connectivity-changed`,
   `process-status-changed`, `comms-changed`, `flight-context-changed`, and `ptt-state-changed`.
-- `audio-health` feeds nullable audio health into `useFlightStore` as an event-only signal. It does
-  not gate Core connection or hydration and there is no separate snapshot command in this model.
+- Nullable audio health in `useFlightStore` can seed from raw `UnifiedState.audio` during connection
+  hydration and then stay current through live `audio-health` events. It does not gate Core
+  connection readiness or hydration and there is no separate audio-health snapshot command in this
+  model.
 - `world-model-changed` continues to replace the raw `UnifiedState` in `useWorldStore`; raw world
   state is not rebuilt from `useConnectivityStore` or `useFlightStore`.
 

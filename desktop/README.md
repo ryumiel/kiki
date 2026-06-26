@@ -23,7 +23,9 @@ Lightweight VR-ready native desktop application for Kiki. It handles audio captu
 - Frontend state is partitioned by ownership under `desktop/src/stores/`:
   - `useConnectionStore` owns Core lifecycle, heartbeat/reconnect handling, staged hydration, and retry state.
   - `useConnectivityStore` owns source connectivity and process status.
-  - `useFlightStore` owns comms, flight context, PTT state, and event-fed nullable audio health.
+  - `useFlightStore` owns comms, flight context, PTT state, and nullable audio health seeded from
+    raw `UnifiedState.audio` during connection hydration and then updated by live `audio-health`
+    events.
   - `useWorldStore` keeps raw `UnifiedState` compatibility for Telemetry/raw state inspection and
     the temporary Dashboard WOW BIOS exception; it is not the pilot-facing lifecycle or domain owner.
   - `useSessionStore` owns live session event streams, transcript messages, Rio status, and PTT
