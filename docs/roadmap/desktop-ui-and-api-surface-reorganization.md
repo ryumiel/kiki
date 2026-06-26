@@ -135,7 +135,7 @@ Each domain-scoped event should have a matching hydration command that returns t
 | `get_connectivity` | Same as `connectivity-changed` payload | Initial load for health views |
 | `get_comms` | Same as `comms-changed` payload | Initial load for radio context |
 | `get_flight_context` | Same as `flight-context-changed` payload | Initial load for status bar |
-| `get_audio_health` | Same as `audio-health` payload | Already exists |
+| `get_core_state` | Raw `UnifiedState.audio` snapshot when present | Seeds audio health before live `audio-health` updates; no separate `get_audio_health` command |
 | `get_ptt_state` | Same as `ptt-state-changed` payload | Already exists |
 
 ### Store split
