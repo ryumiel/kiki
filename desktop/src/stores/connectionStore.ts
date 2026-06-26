@@ -97,22 +97,17 @@ function adaptAudioHealthSnapshot(
 }
 
 function commitRawStateWithFocusedEffects(rawState: UnifiedState) {
-  const accepted = useWorldStore.getState().commitRawState(rawState);
-  if (!accepted) {
-    return false;
-  }
-
-  const flightStore = useFlightStore.getState();
-  if (!rawState.comms) {
-    flightStore.clearComms();
-  }
-  if (rawState.audio) {
-    flightStore.commitHydratedAudioHealth(
-      adaptAudioHealthSnapshot(rawState.audio),
-    );
-  }
-
-  return true;
+  return useWorldStore.getState().commitRawState(rawState, () => {
+    const flightStore = useFlightStore.getState();
+    if (!rawState.comms) {
+      flightStore.clearComms();
+    }
+    if (rawState.audio) {
+      flightStore.commitHydratedAudioHealth(
+        adaptAudioHealthSnapshot(rawState.audio),
+      );
+    }
+  });
 }
 
 function applyPendingEvents(pending: PendingEvents | null, generation: number) {

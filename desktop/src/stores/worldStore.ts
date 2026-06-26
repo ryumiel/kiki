@@ -5,7 +5,10 @@ export interface WorldState {
   coreState: UnifiedState | null;
   _worldRevision: number;
 
-  commitRawState: (coreState: UnifiedState) => boolean;
+  commitRawState: (
+    coreState: UnifiedState,
+    beforeCommit?: () => void,
+  ) => boolean;
   reset: () => void;
 }
 
@@ -17,8 +20,9 @@ const initialState = {
 export const useWorldStore = create<WorldState>((set, get) => ({
   ...initialState,
 
-  commitRawState: (coreState) => {
+  commitRawState: (coreState, beforeCommit) => {
     if (coreState.revision >= get()._worldRevision) {
+      beforeCommit?.();
       set({
         coreState,
         _worldRevision: coreState.revision,

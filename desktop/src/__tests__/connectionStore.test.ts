@@ -606,6 +606,32 @@ describe("connectionStore lifecycle and staged hydration", () => {
     expect(useFlightStore.getState().comms?.radios[0]?.name).toBe("Focused");
   });
 
+  it("applies accepted raw focused effects before raw state subscribers are notified", async () => {
+    mockHydration(1);
+    cleanup = await useConnectionStore.getState().initialize();
+
+    emitEvent("comms-changed", makeComms("Focused"));
+    emitEvent("audio-health", makeAudioHealth(0.2));
+
+    let commsWhenRawRevisionNotified: CommsChangedPayload | null = null;
+    let audioWhenRawRevisionNotified: AudioHealthPayload | null = null;
+    const unsubscribe = useWorldStore.subscribe((state) => {
+      if (state.coreState?.revision === 2) {
+        commsWhenRawRevisionNotified = useFlightStore.getState().comms;
+        audioWhenRawRevisionNotified = useFlightStore.getState().audioHealth;
+      }
+    });
+
+    emitEvent(
+      "world-model-changed",
+      makeUnifiedState(2, { audio: makeRawAudio({ rms_level: 0.8 }) }),
+    );
+    unsubscribe();
+
+    expect(commsWhenRawRevisionNotified).toBeNull();
+    expect(audioWhenRawRevisionNotified?.rms_level).toBe(0.8);
+  });
+
   it("keeps same-generation buffered focused comms and audio ahead of raw hydration effects", async () => {
     const ptt = deferred<PttState>();
     mockedGetState.mockResolvedValue(
