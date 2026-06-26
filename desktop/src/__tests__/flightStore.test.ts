@@ -155,6 +155,43 @@ describe("flightStore", () => {
     expect(useFlightStore.getState().pttState).toBe(pttState);
   });
 
+  it("clears comms without resetting flight context, PTT state, or audio", () => {
+    const comms = makeComms();
+    const flightContext = makeFlightContext();
+    const pttState = makePttState();
+    const audioHealth = makeAudioHealth();
+
+    useFlightStore.getState().commitHydratedComms(comms);
+    useFlightStore.getState().commitHydratedFlightContext(flightContext);
+    useFlightStore.getState().commitHydratedPttState(pttState);
+    useFlightStore.getState().applyAudioHealthEvent(audioHealth);
+
+    useFlightStore.getState().clearComms();
+
+    expect(useFlightStore.getState().comms).toBeNull();
+    expect(useFlightStore.getState().flightContext).toBe(flightContext);
+    expect(useFlightStore.getState().pttState).toBe(pttState);
+    expect(useFlightStore.getState().audioHealth).toBe(audioHealth);
+  });
+
+  it("commits hydrated audio health without resetting comms, flight context, or PTT state", () => {
+    const comms = makeComms();
+    const flightContext = makeFlightContext();
+    const pttState = makePttState();
+    const audioHealth = makeAudioHealth();
+
+    useFlightStore.getState().commitHydratedComms(comms);
+    useFlightStore.getState().commitHydratedFlightContext(flightContext);
+    useFlightStore.getState().commitHydratedPttState(pttState);
+
+    useFlightStore.getState().commitHydratedAudioHealth(audioHealth);
+
+    expect(useFlightStore.getState().audioHealth).toBe(audioHealth);
+    expect(useFlightStore.getState().comms).toBe(comms);
+    expect(useFlightStore.getState().flightContext).toBe(flightContext);
+    expect(useFlightStore.getState().pttState).toBe(pttState);
+  });
+
   it("applies gated comms, flight context, and PTT events only when allowed", () => {
     const initialComms = makeComms("Initial");
     const eventComms = makeComms("Event");
@@ -194,6 +231,20 @@ describe("flightStore", () => {
     useFlightStore.getState().applyAudioHealthEvent(audioHealth);
 
     expect(useFlightStore.getState().audioHealth).toBe(audioHealth);
+  });
+
+  it("resets focused flight fields to null defaults", () => {
+    useFlightStore.getState().commitHydratedComms(makeComms());
+    useFlightStore.getState().commitHydratedFlightContext(makeFlightContext());
+    useFlightStore.getState().commitHydratedPttState(makePttState());
+    useFlightStore.getState().commitHydratedAudioHealth(makeAudioHealth());
+
+    useFlightStore.getState().reset();
+
+    expect(useFlightStore.getState().comms).toBeNull();
+    expect(useFlightStore.getState().flightContext).toBeNull();
+    expect(useFlightStore.getState().pttState).toBeNull();
+    expect(useFlightStore.getState().audioHealth).toBeNull();
   });
 
   it("persists a captured binding with generic PTT binding API arguments", async () => {

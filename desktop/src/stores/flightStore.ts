@@ -13,10 +13,12 @@ export interface FlightState {
   audioHealth: AudioHealthPayload | null;
 
   commitHydratedComms: (comms: CommsChangedPayload) => void;
+  clearComms: () => void;
   commitHydratedFlightContext: (
     flightContext: FlightContextChangedPayload,
   ) => void;
   commitHydratedPttState: (pttState: PttState) => void;
+  commitHydratedAudioHealth: (audioHealth: AudioHealthPayload) => void;
   applyCommsEvent: (comms: CommsChangedPayload, shouldApply: boolean) => void;
   applyFlightContextEvent: (
     flightContext: FlightContextChangedPayload,
@@ -42,12 +44,20 @@ export const useFlightStore = create<FlightState>((set) => ({
     set({ comms });
   },
 
+  clearComms: () => {
+    set({ comms: null });
+  },
+
   commitHydratedFlightContext: (flightContext) => {
     set({ flightContext });
   },
 
   commitHydratedPttState: (pttState) => {
     set({ pttState });
+  },
+
+  commitHydratedAudioHealth: (audioHealth) => {
+    set({ audioHealth });
   },
 
   applyCommsEvent: (comms, shouldApply) => {
