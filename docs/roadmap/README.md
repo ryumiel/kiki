@@ -60,12 +60,9 @@ See [Delivery Sequencing](#delivery-sequencing) for the current milestone orderi
   [../../.github/workflows/ci.yml](../../.github/workflows/ci.yml),
   [../ipc/core-rio.md](../ipc/core-rio.md), and
   [../../CONTRIBUTING.md](../../CONTRIBUTING.md).
-- **Closeout note:** All seven exit criteria are closed. Unified-state schema validation (PR
-  #20), ToolSchemaValidator tests, capability stream schemas, stream-frame payload
-  constraining, TypeScript state type codegen (PR #24), cross-language fixture integration
-  test (PR #27), and speech integration test CI path resolution are all complete. The Vosk
-  model was already provisioned via Git LFS; 32 speech tests now execute against the real
-  model in CI with hard-fail on missing model.
+- **Closeout note:** Workspace tests, contract validation, generated Rio state types, stream-frame
+  schema constraints, cross-language fixtures, and speech integration tests are now covered by the
+  validation path.
 
 ### Operational Infrastructure Maturity
 
@@ -78,9 +75,8 @@ See [Delivery Sequencing](#delivery-sequencing) for the current milestone orderi
   [../ipc/core-rio.md](../ipc/core-rio.md),
   [../arch/rio-boundary.md](../arch/rio-boundary.md), and
   [../adr/adr-011-ipc-auth-token.md](../adr/adr-011-ipc-auth-token.md).
-- **Closeout note:** All eight exit criteria are closed: Rust logging migration (PRs #29-30),
-  TypeScript pino logging (PR #31), loopback-default binding (PR #32), CI auditing (PR #33),
-  IPC auth token (PR #35), and `/health` subsystem liveness with real-time staleness (PR #36).
+- **Closeout note:** Structured logging, loopback-default binding, dependency auditing, IPC auth,
+  and `/health` subsystem readiness live in their owning architecture, IPC, and module docs.
 
 ### Natural and Low-Latency Voice Control
 
@@ -90,8 +86,8 @@ See [Delivery Sequencing](#delivery-sequencing) for the current milestone orderi
 - **Roadmap doc:** [natural-and-low-latency-voice-control.md](natural-and-low-latency-voice-control.md)
 - **Current baseline:** local speech handling, structured command parsing, parameterized grammar
   swap, dynamic radio grammar, and the two-lane local-versus-agent model are already in place.
-- **Remaining follow-through:** flight phase filtering and recipient unit-type discrimination still
-  need to close important safety and realism gaps. See
+- **Remaining follow-through:** flight phase filtering still needs to close an important safety
+  gap. See
   [ADR-006](../adr/adr-006-channel-assignment-rules.md),
   [ADR-007](../adr/adr-007-intent-routing-radio-gating.md),
   [../arch/audio-and-ptt.md](../arch/audio-and-ptt.md), and
@@ -173,26 +169,28 @@ See [Delivery Sequencing](#delivery-sequencing) for the current milestone orderi
 
 ### Multi-Aircraft Support
 
-- **Status:** `Complete`
-- **Outcome:** The per-aircraft data architecture is fully in place — per-aircraft definition files
-  in `contracts/aircraft/`, externalized commands in `contracts/aircraft/f-14/commands.json`,
+- **Status:** `Active follow-through`
+- **Outcome:** The per-aircraft data architecture is in place: per-aircraft definition files in
+  `contracts/aircraft/`, externalized commands in `contracts/aircraft/f-14/commands.json`,
   aircraft-aware intent hierarchy in `contracts/intents/`, `AircraftDefinition` loader in
-  `kiki-core`, device-ID-based TX mapping, and per-aircraft PTT bindings in user config. Adding a
-  second aircraft type is now a data-driven exercise rather than an architectural fork.
+  `kiki-core`, device-ID-based TX mapping, and per-aircraft PTT bindings in user config.
+- **Remaining follow-through:** runtime aircraft selection still starts from a hardcoded F-14B
+  control-load path. See
+  [hardcoded-aircraft-and-json-path.md](../tech-debt/hardcoded-aircraft-and-json-path.md).
 - **Owning docs:** [ADR-009](../adr/adr-009-aircraft-data-architecture.md),
   [ADR-008 multi-aircraft concept](../adr/adr-008-dcs-source-selection.md#multi-aircraft-architecture-concept),
   [contracts/aircraft/](../../contracts/aircraft/), and [contracts/intents/](../../contracts/intents/).
 
 ### Desktop UI and API Surface Reorganization
 
-- **Status:** `Planned`
+- **Status:** `Active follow-through`
 - **Outcome:** Reorganize the desktop UI from data-category views into pilot-workflow
-  modes (Setup, Flying, Review), and split the monolithic state push into domain-scoped
-  event channels so each UI surface subscribes only to the data it needs.
+  modes (Setup, Flying, Review), now that domain-scoped events, hydration, and split stores are in
+  place.
 - **Roadmap doc:**
   [desktop-ui-and-api-surface-reorganization.md](desktop-ui-and-api-surface-reorganization.md)
-- **Current investigation:** complete — 57 Tauri commands, 13 event channels, 11 views,
-  and 7 stores inventoried with structural issues documented.
+- **Remaining follow-through:** mode-based navigation, composite pilot views, dev-mode gating, and
+  legacy event compatibility cleanup.
 - **Primary references:** [../arch/ui-observability.md](../arch/ui-observability.md),
   [../../desktop/README.md](../../desktop/README.md), and
   [ADR-015](../adr/adr-015-gauge-denormalization-tuning.md) (gauge tooling).
@@ -208,12 +206,9 @@ See [Delivery Sequencing](#delivery-sequencing) for the current milestone orderi
   [pluggable-platform-architecture.md](pluggable-platform-architecture.md)
 - **Architecture RFC:**
   [../arch/plugin-architecture-rfc.md](../arch/plugin-architecture-rfc.md)
-- **Key prerequisite:** ~~api-worldmodel-coupling tech debt~~ **RESOLVED**
-  (2026-03-31). Phase 0 gate is clear.
-- **Next step:** Current milestones (safety, then foundations) are sequenced
-  before Phase 0.5 typed relay (`kiki-relay` + `kiki-transport`) for
-  macOS/Windows split. Full plugin traits deferred until second use case
-  arrives. See [Delivery Sequencing](#delivery-sequencing).
+- **Next step:** Current milestones remain sequenced before Phase 0.5 typed relay
+  (`kiki-relay` + `kiki-transport`) for macOS/Windows split. Full plugin traits are deferred until
+  a second use case arrives. See [Delivery Sequencing](#delivery-sequencing).
 
 ## Delivery Sequencing
 
@@ -222,23 +217,19 @@ risk reduction. Voice safety (confidence gating, irreversible single-word comman
 release automation (zero CD pipeline today) are the most significant operational gaps.
 These gaps are addressed before new feature scope.
 
-**Safety and cleanup.** Close follow-through gaps and operational defects: xAI
-Realtime reconnection, voice confidence gating, carrier-vs-ATC recipient fix, and provider
-voice cleanup. These are prerequisites that de-risk everything after.
+**Safety and cleanup.** Close follow-through gaps and operational defects: voice confidence
+gating, flight-phase filtering, provider tool-catalog parity, and owning-doc cleanup. These are
+prerequisites that de-risk everything after.
 
 **Foundations (linearized: tech debt → gauge DX → event model).** Three sequential
 phases, each clearing the path for the next. First, resolve data pipeline tech debt
-([dual snapshot eliminated — ADR-018](../adr/adr-018-single-bios-write-path.md),
-subscription catalog reconnection — resolved in [#75](https://github.com/ryumiel/kiki/issues/75)) so
-the event model builds on a single authoritative write path. Then, deliver gauge denormalization tuning infrastructure
-([ADR-015](../adr/adr-015-gauge-denormalization-tuning.md) — runtime-loadable LUTs and
-standalone CLI tooling), which is self-contained in `kiki-dcs` and does not depend on the
-event model. Finally, build the domain-scoped event model: contract schemas, backend event
-emission alongside the existing `world-model-changed`, unified voice-session channel
-(merging the current four fragmented voice event channels into a single discriminated union),
-hydration commands, and frontend store restructuring (including extraction of the
-reconnection state machine into a dedicated store that manages connection lifecycle and gates
-all domain stores).
+([dual snapshot eliminated — ADR-018](../adr/adr-018-single-bios-write-path.md) and subscription
+catalog reconnection covered by the data-plane docs) so the event model builds on a single
+authoritative write path. Then, deliver gauge denormalization tuning infrastructure
+([ADR-015](../adr/adr-015-gauge-denormalization-tuning.md) — runtime-loadable LUTs and standalone
+CLI tooling), which is self-contained in `kiki-dcs` and does not depend on the event model.
+Finally, finish desktop follow-through on top of the domain-scoped event model: mode-based layout,
+dev-mode gating, and legacy compatibility cleanup.
 Domain event payloads are designed aware of the plugin architecture's `plugins.dcs.*`
 namespace ([RFC § 11](../arch/plugin-architecture-rfc.md#11-unifiedstate-schema-evolution))
 but implemented independently.

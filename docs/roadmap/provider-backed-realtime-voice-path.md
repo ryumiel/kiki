@@ -30,28 +30,14 @@ The current implementation already covers substantial groundwork:
 
 What is still incomplete or misleading:
 
-- ~~the LiveKit-specific client is still only a stub — 29 lines of no-op code~~ ✅ removed in #72;
-  `rio/src/livekit/` was renamed to `rio/src/realtime/` and the no-op stub + its `livekit.*`
-  config keys (Rust registry + env vars) were deleted. The directory is provider-agnostic so
-  future OpenAI-compatible Realtime providers can sit alongside `xai-realtime.ts`.
 - current docs still blur together the xAI Realtime reality and the broader provider transport story
 - the xAI tool surface is not yet a full mirror of the agent handler surface. The tool catalog
-  hard-codes 12 of 225 COMMS intents and 0 of 22 Jester intents. `execute_jester` is handled in
+  hard-codes 12 of 228 COMMS intents and 0 of 22 Jester intents. `execute_jester` is handled in
   the callback but is never registered as a tool.
 - the xAI Realtime WebSocket now reconnects automatically with exponential backoff (3 s base,
-  1.5× multiplier, 30 s cap), matching the `RioCoordinator` and `CoreStateClient` patterns.
-  Fatal-error classification has landed: handshake 400/401/403/410 and fatal WebSocket close codes
-  (1002/1003/1007/1009/1010) abandon the reconnect loop and surface a distinct pilot message
-  ("Voice AI connection failed. Check API key and restart Rio."). Follow-up work remains for
-  jitter and stability gating before backoff reset.
-- ~~the stale checklist enum includes `"taxi"` and `"shutdown"` which do not exist in the
-  `CHECKLIST_INTENTS` contract (only `startup`, `takeoff`, `landing`, and `refuel` are defined).
-  The enum uses unprefixed IDs (e.g., `"startup"`) while the contract uses the `CHK.` prefix
-  (e.g., `CHK.STARTUP`). The handler converts via `CHK.${id.toUpperCase()}`, which works for
-  the four valid types. However, `"taxi"` and `"shutdown"` convert to `CHK.TAXI` and
-  `CHK.SHUTDOWN` — neither of which exist in the contract — causing those invocations to fail
-  at runtime.~~ ✅ removed in #73; `checklist_id` and `action` enums now match the contract
-  and test client exactly.
+  1.5x multiplier, 30 s cap), jitter, a 10 s stability gate before delay reset, and fatal-error
+  classification. The durable behavior lives in [../../rio/README.md](../../rio/README.md) and
+  [../../rio/src/transport/reconnect-backoff.ts](../../rio/src/transport/reconnect-backoff.ts).
 
 ## Pilot-Visible Outcomes
 
@@ -64,23 +50,19 @@ When this roadmap item closes:
 
 ## Technical Enablers
 
-- ~~a clearly named and owned provider-transport layer instead of the current mix of xAI Realtime
-  implementation plus LiveKit placeholder surface~~ ✅ met in #72
 - explicit provider session lifecycle handling, health reporting, and reconnect behavior
 - parity review between the realtime tool catalog and the coordinator's supported handler surface
 - documentation that clearly separates the local lane, the current xAI-backed provider path, and
   any future OpenAI-compatible or other provider transport
-- reconnection with exponential backoff for the provider WebSocket, matching the pattern already
-  used by CoreStateClient
+- owning-doc cleanup for provider session lifecycle, health reporting, and current intentional
+  provider limitations
 
 ## Key Risks / Unknowns
 
 - provider abstraction may be over-designed unless the project is certain it wants more than the
   current xAI-specific path
-- full tool parity and safe failure handling need validation before the provider path can be
-  treated as complete rather than an augmentation path
-- DCS World sessions last hours; network interruptions during a session will permanently disable
-  the provider voice path without reconnection handling
+- full tool parity needs validation before the provider path can be treated as complete rather than
+  an augmentation path
 
 ## Dependencies
 
@@ -99,7 +81,6 @@ When this roadmap item closes:
 - the realtime tool catalog covers the intended supported handler surface or explicitly documents
   any intentional gaps
 - owning docs are updated so this roadmap item no longer carries durable implementation detail
-- ~~the provider transport reconnects automatically with backoff after transient failures~~ ✅ met
 
 ## Non-Goals
 

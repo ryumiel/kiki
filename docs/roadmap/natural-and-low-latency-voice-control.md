@@ -32,13 +32,14 @@ What remains open:
   the validation context does not carry `FlightPhase`, and no `PHASE_BLOCKED` reason code exists.
   The intent schema uses `additionalProperties: false`, so a schema change is required before
   any intent can be annotated. Phase filtering would be post-recognition validation only —
-  grammar selection is unaffected. 247 intents across 8 files need potential annotation; tier-1
-  scope is approximately 47 ground-crew and carrier intents.
-- recipient unit-type discrimination still needs refinement so carrier-only intents do not resolve
-  against shore ATC just because they share a broader category. Root cause: both carrier and ATC
-  routing categories map to the same VAICOM wire string, so the category compatibility check
-  loses the carrier-vs-ATC distinction. The fix is small: compare routing category enum values
-  directly instead of going through the wire string.
+  grammar selection is unaffected. The active intent files need category-by-category review before
+  annotations are added.
+
+Recently closed:
+
+- carrier-vs-shore-ATC recipient discrimination now compares typed routing categories before
+  dispatch while still sharing the VAICOM `ATC` wire category where required. The durable behavior
+  lives in [../../crates/kiki-core/src/intents/README.md](../../crates/kiki-core/src/intents/README.md).
 
 ## Pilot-Visible Outcomes
 
@@ -47,12 +48,11 @@ When this roadmap item closes:
 - pilots can speak naturally without memorizing rigid command lists
 - time-critical radio and system interactions remain fast enough for mission use
 - impossible or unsafe requests are rejected by flight context rather than executed optimistically
-- recipient resolution feels believable in mixed environments such as carrier versus shore ATC
+- recipient resolution stays believable in mixed environments such as carrier versus shore ATC
 
 ## Technical Enablers
 
 - complete phase-based validation rules for the relevant intent categories
-- tighter recipient compatibility rules that go beyond broad category matching
 - continued alignment between local PTT recognition, agent-originated requests, and the same
   Core-owned validation chain
 - clear blocked-reason behavior surfaced through the existing UX feedback path
@@ -62,8 +62,6 @@ When this roadmap item closes:
 - flight-phase rules can become too permissive or too strict without careful category-by-category
   tuning; the schema design (allow-list vs deny-list) and the phase confidence threshold both
   affect this balance
-- recipient discrimination can drift if compatibility rules are split across multiple layers
-  instead of staying Core-owned
 - improving realism must not weaken the current low-latency path or make successful phrases
   overly brittle
 
@@ -78,7 +76,6 @@ When this roadmap item closes:
 ## Exit Criteria
 
 - phase-based intent gating is encoded for the intended comms and system interaction categories
-- recipient compatibility distinguishes the cases that currently blur carrier and shore ATC
 - the same validation model governs desktop/PTT and agent-driven requests
 - owning docs are updated so this roadmap item no longer carries durable implementation detail
 
