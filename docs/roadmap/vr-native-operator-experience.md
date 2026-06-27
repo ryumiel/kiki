@@ -11,74 +11,57 @@ readiness, and debugging surface rather than a required second cockpit during no
 ## Why This Is A Roadmap Item
 
 This work crossed the desktop frontend, Tauri backend, runtime supervision, VR compositor,
-OpenXR layer, and operator workflow. The intended outcome was broad enough to require
-project-level sequencing, but it is now complete; this file remains only as a compact
-roadmap pointer until completed roadmap file retirement is approved.
+OpenXR layer, and operator workflow. It remains here only as a compact completed-roadmap
+pointer until completed roadmap file retirement is approved.
 
 ## Current Status
 
-Complete. Protocol v4 multi-consumer transport is implemented and tested in CI, the VR
-compositor architecture reflects Protocol v4, and the desktop/VR ownership model now lives
-in the owning architecture, IPC, and module docs.
+Complete. The durable Protocol v4 transport result is owned by
+[ADR-014](../adr/adr-014-vr-overlay-shm-multi-reader-protocol.md),
+[VR overlay shared memory IPC](../ipc/vr-overlay-shmem.md), and
+[vr-compositor architecture](../../crates/kiki-vr-compositor/architecture.md).
 
-The remaining first-run onboarding scope (mic selection, PTT binding, VR profile setup) is
-not active work in this completed roadmap item. It is absorbed by the Desktop UI Setup mode
-scope in [desktop-ui-and-api-surface-reorganization.md](desktop-ui-and-api-surface-reorganization.md).
+The remaining first-run onboarding scope is not active work in this completed item. It is
+absorbed by the Desktop UI Setup mode scope in
+[desktop-ui-and-api-surface-reorganization.md](desktop-ui-and-api-surface-reorganization.md).
 
 ## Pilot-Visible Outcomes
 
-- VR overlay rendering works through the Rust compositor and OpenXR layer without making the
-  desktop app the in-cockpit operating surface.
-- Desktop remains the setup, readiness, settings, preview, and debugging surface.
-- VR shared-memory behavior is covered by Protocol v4 producer/consumer tests and smoke
-  validation.
+Kiki is usable as a VR-first companion without requiring the desktop app as a second
+cockpit surface during normal operation.
 
 ## Technical Enablers
 
-- Protocol v4 shared memory uses four coherent frame slots with fixed OpenXR and Preview
-  consumer reservations.
-- The Rust compositor publishes atlas and layout data for the OpenXR layer and preview
-  consumer.
-- CI exercises both the C++ OpenXR `shmem_smoke` target and Rust conformance tests.
-- VR configuration, live preview, and built-in overlay profiles are documented in the
-  desktop and VR architecture docs.
+See the owning ADR, IPC, and module architecture docs linked in [Current Status](#current-status).
+Implementation details are intentionally not repeated in this completed roadmap item.
 
 ## Key Risks / Unknowns
 
-No active delivery risks remain for this roadmap item. Future VR protocol changes, setup
-flow work, or overlay UX refinements should be tracked in their owning docs or in a new
-roadmap item if they become project-level sequencing concerns.
+No active delivery risks remain for this roadmap item. Future setup flow work belongs to
+the Desktop UI Setup mode roadmap item; future VR protocol or overlay architecture work
+should live in its owning docs or a new roadmap item if it becomes project-level sequencing.
 
 ## Dependencies
 
 - [../../desktop/README.md](../../desktop/README.md)
 - [../arch/ui-observability.md](../arch/ui-observability.md)
-- [../arch/vr-system.md](../arch/vr-system.md)
 - [../ipc/vr-overlay-shmem.md](../ipc/vr-overlay-shmem.md)
 - [../adr/adr-014-vr-overlay-shm-multi-reader-protocol.md](../adr/adr-014-vr-overlay-shm-multi-reader-protocol.md)
-- [../adr/adr-005-headless-core-mode.md](../adr/adr-005-headless-core-mode.md)
 - [desktop-ui-and-api-surface-reorganization.md](desktop-ui-and-api-surface-reorganization.md)
+- [../../crates/kiki-vr-compositor/architecture.md](../../crates/kiki-vr-compositor/architecture.md)
 
 ## Exit Criteria
 
-All exit criteria are met or absorbed:
-
-- Protocol v4 multi-consumer transport is implemented and tested in CI
-  ([ADR-014](../adr/adr-014-vr-overlay-shm-multi-reader-protocol.md)). `SHM_VERSION = 4`
-  uses four frame slots and two fixed consumer reservations (OpenXR and Preview).
-- CI exercises both the C++ OpenXR `shmem_smoke` target and the Rust conformance tests.
-- `crates/kiki-vr-compositor/architecture.md` reflects Protocol v4.
-- First-run onboarding scope is absorbed by the Desktop UI Setup mode roadmap item.
+Met or absorbed. Durable results are represented by the owning docs linked above, and
+first-run onboarding follow-through is absorbed by Desktop UI Setup mode.
 
 ## Non-Goals
 
 - Tracking active Desktop UI Setup mode delivery.
-- Reopening Protocol v4 design decisions that now live in ADR-014 and the VR IPC docs.
-- Storing phase history, implementation logs, or issue-by-issue progress for completed VR
-  work.
+- Repeating Protocol v4 field counts, consumer roles, CI details, or implementation history.
+- Storing phase history, implementation logs, or issue-by-issue progress for completed VR work.
 
 ## Closeout Rule
 
-Durable results already live in the desktop, VR architecture, VR IPC, and ADR docs linked
-above. If completed roadmap file retirement is approved later, delete this file and keep the
+If completed roadmap file retirement is approved later, delete this file and keep the
 compact completion marker in [README.md](README.md#vr-native-operator-experience).
