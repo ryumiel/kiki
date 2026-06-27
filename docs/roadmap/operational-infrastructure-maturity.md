@@ -11,88 +11,68 @@ or adding ad-hoc instrumentation.
 
 ## Why This Is A Roadmap Item
 
-This work is cross-cutting across the Rust runtime, API server, Rio, CI pipeline, and
-desktop surfaces. It is roadmap-level rather than issue-level because no single area owns it and
-because other active roadmap work — including the provider voice path and any future telemetry
-expansion — depends on being able to observe and debug the system under real conditions. Without
-durable structured logging, reliable health signals, and loopback-by-default network bindings, the
-operational posture of a running Kiki instance remains too opaque to validate or support.
+This work crossed the Rust runtime, API server, Rio, CI pipeline, and desktop surfaces. Provider
+voice, telemetry expansion, and VR workflows all depend on reliable logging, health signals, and
+loopback-by-default network posture.
 
 ## Current Status
 
-**Logging** is complete: `init_logging()` includes timestamps, levels, and module paths. Rio (rio/) uses structured pino logging throughout. Workspace-wide Rust logging migration
-(PRs #29-30) and TypeScript migration (PR #31) are done.
+Complete. Durable operational behavior is now owned by the architecture, IPC, and module docs:
 
-**Network binding** is complete: all listeners default to `127.0.0.1` via `CORE_BIND_ADDR`, with
-visible log warnings on non-loopback (PRs #29, #32).
-
-**CI auditing** is complete: `cargo audit` and `npm audit` run in CI (PR #33).
-
-**IPC authentication** is complete: all IPC endpoints require a startup-generated auth token
-(`KIKI_IPC_TOKEN`), except `/health`. See [ADR-011](../adr/adr-011-ipc-auth-token.md).
-
-**Health endpoint** is complete: `/health` reports subsystem liveness including DCS-BIOS, DCS Lua,
-VAICOM State, VAICOM Events, and Agent connectivity with real-time staleness detection and a
-computed `ready` boolean for pre-mission readiness checks.
+- Rust and Rio runtime logging use structured, levelled output
+- Core/Rio IPC and HTTP listeners default to loopback through the shared network configuration path
+- non-loopback binds produce visible warnings where applicable
+- IPC endpoints require the startup auth token except explicitly public health checks
+- `/health` reports subsystem liveness and readiness
+- dependency auditing runs in the validation path
+- the VAICOM adapter's remaining listener-policy exception is tracked separately in
+  [VAICOM event listener wildcard bind](../tech-debt/vaicom-event-listener-wildcard-bind.md)
 
 ## Pilot-Visible Outcomes
 
-When this roadmap item closes:
-
-- failures are diagnosable from log output alone, without recompiling or inserting print statements
-- network services are not exposed to the local area network by default
-- the `/health` endpoint reflects real subsystem state, giving operators a reliable pre-mission
-  readiness signal for DCS-BIOS connectivity, the speech engine, and the agent process
-- operators can verify the system is working correctly before a mission begins
+- failures are diagnosable from logs without recompiling
+- Core/Rio network services are not exposed to the LAN by default
+- operators can use `/health` and desktop readiness surfaces before a mission
 
 ## Technical Enablers
 
-- migration of library and runtime Rust code from `println!`/`eprintln!` to `log::*` or `tracing`,
-  with CLI tools remaining exempt
-- log output that includes timestamp, level, and module path
-- adoption of a structured logging library in Rio (rio/)
-- all Node WebSocket listeners defaulting to loopback binding
-- a lightweight shared-secret auth token generated at startup and required by IPC endpoints
-- `/health` enriched with subsystem liveness derived from `WorldModel.sources` and agent connection
-  state
-- `cargo audit` and `npm audit` added to CI
-- a visible warning when `CORE_BIND_ADDR` is set to a non-loopback address
+Delivered enablers now owned elsewhere:
+
+- runtime topology and health posture in [../arch/overview.md](../arch/overview.md)
+- IPC auth and Core/Rio network binding behavior in [../ipc/core-rio.md](../ipc/core-rio.md)
+- Rio boundary and logging notes in [../arch/rio-boundary.md](../arch/rio-boundary.md)
+- IPC auth decision record in [../adr/adr-011-ipc-auth-token.md](../adr/adr-011-ipc-auth-token.md)
 
 ## Key Risks / Unknowns
 
-- the println! migration touches hundreds of call sites and must not introduce regressions in tools
-  whose output is consumed programmatically or by the user directly at the CLI
-- the startup-generated auth token adds IPC coordination complexity and must not break the
-  desktop-to-core-to-agent startup sequence
-- structured logging adoption in Rio must preserve the existing `KIKI_DEBUG` gating behavior
-  without introducing silent log suppression
+No active roadmap risks remain. Future observability or security gaps should be recorded in the
+owning architecture, IPC, module, or tech-debt docs.
 
 ## Dependencies
 
 - [../arch/overview.md](../arch/overview.md)
 - [../ipc/core-rio.md](../ipc/core-rio.md)
 - [../arch/rio-boundary.md](../arch/rio-boundary.md)
+- [../adr/adr-011-ipc-auth-token.md](../adr/adr-011-ipc-auth-token.md)
 
 ## Exit Criteria
 
-- library and runtime Rust code uses `log::*` or `tracing` exclusively; CLI tools are explicitly
-  exempt and documented as such
-- log output includes timestamp, level, and module path in all runtime contexts
-- Rio uses a structured logging library throughout
-- all network listeners default to loopback binding
+Complete:
+
+- library and runtime Rust code uses structured logging conventions
+- Rio uses structured logging
+- Core/Rio IPC and HTTP listeners default to loopback binding
 - IPC endpoints require a startup-generated auth token
 - `/health` reports subsystem liveness
-- CI runs `cargo audit` and `npm audit`
-- configuring a non-loopback bind address produces a visible log warning
+- CI runs dependency auditing
+- non-loopback bind configuration is visible to operators
 
 ## Non-Goals
 
 - full OpenTelemetry integration or distributed trace correlation across the voice pipeline
-- replacing `env_logger` with a full `tracing-subscriber` stack in this pass
 - a Prometheus or Grafana metrics pipeline
 
 ## Closeout Rule
 
-When this roadmap item is complete, move durable logging conventions, network security posture, and
-health contract definitions into [../arch/overview.md](../arch/overview.md) and the relevant module
-docs, then delete or reduce this file so it no longer carries implementation detail.
+No further progress should be tracked here. Update the owning architecture, IPC, module, or
+tech-debt docs when operational behavior changes.

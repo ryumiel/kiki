@@ -15,6 +15,7 @@ import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { pathToFileURL } from "node:url";
 
 const ROOT = path.resolve(import.meta.dirname, "..");
 const verbose = process.argv.includes("--verbose");
@@ -152,12 +153,70 @@ function buildMmdcInvocation(
   };
 }
 
+function buildMmdcVersionInvocation(npxPath) {
+  const cliArgs = ["--no-install", "mmdc", "--version"];
+
+  if (process.platform === "win32") {
+    return {
+      command: "cmd.exe",
+      args: ["/d", "/s", "/c", npxPath, ...cliArgs],
+    };
+  }
+
+  return {
+    command: npxPath,
+    args: cliArgs,
+  };
+}
+
 function compactOutput(output) {
   return output
     .split(/\r?\n/)
     .map((line) => line.trim())
     .filter(Boolean)
     .slice(-8)
+    .join("\n");
+}
+
+function checkMmdcAvailable(npxPath) {
+  const invocation = buildMmdcVersionInvocation(npxPath);
+  const result = spawnSync(invocation.command, invocation.args, {
+    cwd: ROOT,
+    encoding: "utf8",
+    windowsHide: true,
+  });
+
+  if (result.error) {
+    return {
+      ok: false,
+      details: result.error.message,
+    };
+  }
+
+  if (result.status !== 0) {
+    return {
+      ok: false,
+      details:
+        compactOutput(`${result.stdout || ""}\n${result.stderr || ""}`) ||
+        "mmdc was not found in local npm dependencies",
+    };
+  }
+
+  return {
+    ok: true,
+    details: compactOutput(`${result.stdout || ""}\n${result.stderr || ""}`),
+  };
+}
+
+function formatMissingMmdcMessage(details) {
+  return [
+    "❌ Mermaid validation requires the local Mermaid CLI (`mmdc`), but it is not available.",
+    "",
+    "Run `npm install` from the repository root, or restore `@mermaid-js/mermaid-cli` in devDependencies.",
+    "This validator intentionally uses `npx --no-install` and will not download packages during validation.",
+    details ? `Details: ${details.replace(/\n/g, "\n         ")}` : null,
+  ]
+    .filter(Boolean)
     .join("\n");
 }
 
@@ -239,6 +298,29 @@ function main() {
       : collectMarkdownFiles(ROOT);
 
   const npxPath = findNpxBinary();
+  const filesToValidate = [];
+  let blockCount = 0;
+
+  for (const file of files) {
+    const blocks = extractMermaidBlocks(file);
+    if (blocks.length === 0) continue;
+
+    filesToValidate.push({ file, blocks });
+    blockCount += blocks.length;
+  }
+
+  if (blockCount === 0) {
+    console.log(
+      `✅ No Mermaid blocks found in ${files.length} Markdown file(s).`,
+    );
+    return;
+  }
+
+  const mmdcCheck = checkMmdcAvailable(npxPath);
+  if (!mmdcCheck.ok) {
+    console.error(formatMissingMmdcMessage(mmdcCheck.details));
+    process.exit(1);
+  }
 
   const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "kiki-mermaid-"));
   const puppeteerConfigPath = path.join(tempDir, "puppeteer-config.json");
@@ -253,18 +335,13 @@ function main() {
   );
 
   let filesWithBlocks = 0;
-  let blockCount = 0;
   let failures = 0;
 
   try {
-    for (const file of files) {
+    for (const { file, blocks } of filesToValidate) {
       const relPath = path.relative(ROOT, file).replace(/\\/g, "/");
-      const blocks = extractMermaidBlocks(file);
-      if (blocks.length === 0) continue;
-
       filesWithBlocks++;
       for (let i = 0; i < blocks.length; i++) {
-        blockCount++;
         const ok = validateBlock(
           npxPath,
           puppeteerConfigPath,
@@ -288,16 +365,22 @@ function main() {
     process.exit(1);
   }
 
-  if (blockCount === 0) {
-    console.log(
-      `✅ No Mermaid blocks found in ${files.length} Markdown file(s).`,
-    );
-    return;
-  }
-
   console.log(
     `✅ All ${blockCount} Mermaid block(s) across ${filesWithBlocks} file(s) rendered successfully.`,
   );
 }
 
-main();
+if (
+  process.argv[1] &&
+  import.meta.url === pathToFileURL(process.argv[1]).href
+) {
+  main();
+}
+
+export {
+  buildMmdcInvocation,
+  buildMmdcVersionInvocation,
+  checkMmdcAvailable,
+  compactOutput,
+  formatMissingMmdcMessage,
+};
