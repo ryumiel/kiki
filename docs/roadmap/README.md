@@ -101,9 +101,10 @@ See [Delivery Sequencing](#delivery-sequencing) for the current milestone orderi
 - **Roadmap doc:** [vr-native-operator-experience.md](vr-native-operator-experience.md)
 - **Owning docs:** [../../desktop/README.md](../../desktop/README.md),
   [../arch/ui-observability.md](../arch/ui-observability.md),
-  [../arch/vr-system.md](../arch/vr-system.md), and
-  [../adr/adr-014-vr-overlay-shm-multi-reader-protocol.md](../adr/adr-014-vr-overlay-shm-multi-reader-protocol.md).
-- **Closeout note:** Protocol v4 multi-consumer transport is implemented and tested in CI.
+  [../ipc/vr-overlay-shmem.md](../ipc/vr-overlay-shmem.md),
+  [../adr/adr-014-vr-overlay-shm-multi-reader-protocol.md](../adr/adr-014-vr-overlay-shm-multi-reader-protocol.md),
+  and [../../crates/kiki-vr-compositor/architecture.md](../../crates/kiki-vr-compositor/architecture.md).
+- **Closeout note:** Protocol v4 transport is owned by the ADR, IPC, and compositor docs.
   The remaining first-run onboarding scope is absorbed by the Desktop UI Setup mode
   ([desktop-ui-and-api-surface-reorganization.md](desktop-ui-and-api-surface-reorganization.md)).
 
