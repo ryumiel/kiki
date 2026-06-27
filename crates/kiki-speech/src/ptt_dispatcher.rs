@@ -165,6 +165,7 @@ mod tests {
     use super::super::command_parser::StructuredCommand;
     use super::*;
     use crate::RecipientClass;
+    use kiki_core::context::FlightPhase;
     use kiki_core::contracts::{ToolRequest, ToolResponse, CONTRACT_VERSION};
     use kiki_core::world_model_types::{ActiveTx, ToolValidationContext};
     use std::sync::Arc;
@@ -182,6 +183,8 @@ mod tests {
                 all_recipients: vec![],
                 weight_on_wheels: None,
                 active_radio_is_intercom: false,
+                current_phase: FlightPhase::Startup,
+                phase_confidence: 0.0,
             }
         }
     }

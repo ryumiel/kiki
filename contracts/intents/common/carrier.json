@@ -24,7 +24,8 @@
       "vaicom_message_id": 4198,
       "key_sequence": [8, 4, 4],
       "cooldown_seconds": 10,
-      "recipient_type": "carrier"
+      "recipient_type": "carrier",
+      "allowed_phases": ["Approach", "Landing"]
     },
     {
       "id": "COMMS.CARRIER_ABORT_TAKEOFF",

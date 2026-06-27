@@ -66,6 +66,7 @@ pub fn dispatch_tool_request(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use kiki_core::context::FlightPhase;
     use kiki_core::world_model_types::ActiveTx;
 
     fn mock_validation_ctx() -> ToolValidationContext {
@@ -76,6 +77,8 @@ mod tests {
             all_recipients: vec![],
             weight_on_wheels: None,
             active_radio_is_intercom: false,
+            current_phase: FlightPhase::Startup,
+            phase_confidence: 0.0,
         }
     }
 

@@ -6,6 +6,7 @@
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
+use crate::context::FlightPhase;
 use crate::routing::RecipientClass;
 
 // ── Source status constants ──────────────────────────────────────────
@@ -127,6 +128,8 @@ pub struct ToolValidationContext {
     pub all_recipients: Vec<(String, String, Option<u32>)>,
     pub weight_on_wheels: Option<bool>,
     pub active_radio_is_intercom: bool,
+    pub current_phase: FlightPhase,
+    pub phase_confidence: f32,
 }
 
 impl ToolValidationContext {

@@ -1,6 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -10,6 +10,12 @@ const readJson = (filePath) => JSON.parse(fs.readFileSync(filePath, "utf8"));
 
 const contractsDir = path.join(rootDir, "contracts");
 const intentDefsDir = path.join(rootDir, "contracts", "intents");
+const approvedPhaseGatedIntentIds = new Set([
+  "COMMS.ATC_REQUEST_TAXI_TO_RUNWAY",
+  "COMMS.ATC_REQUEST_TAKEOFF",
+  "COMMS.ATC_REQUEST_LANDING",
+  "COMMS.BALL_CALL",
+]);
 
 /** Collect all non-underscore JSON files from dir and its immediate subdirectories. */
 const collectIntentFiles = (dir) => {
@@ -60,6 +66,331 @@ const collectCatalogIntents = () => {
   }
 
   return { ids, phrasesById };
+};
+
+export const createIntentDefinitionValidator = (schema) => {
+  const topLevelProps = schema.properties ?? {};
+  const intentSchema = topLevelProps.intents?.items ?? {};
+  const intentProps = intentSchema.properties ?? {};
+  const recipientClasses = new Set(topLevelProps.recipient_class?.enum ?? []);
+  const routingCategories = new Set(topLevelProps.routing_category?.enum ?? []);
+  const phaseNames = new Set(schema.definitions?.flightPhaseName?.enum ?? []);
+  const commandTypes = new Set(intentProps.command_type?.enum ?? []);
+  const phrasePattern = new RegExp(intentProps.phrases?.items?.pattern ?? ".*");
+
+  const requireString = (value, location, label) => {
+    if (typeof value !== "string" || value.length === 0) {
+      return `${location}/${label} must be a non-empty string`;
+    }
+    return null;
+  };
+
+  const validateStringArray = (
+    value,
+    location,
+    label,
+    { minItems = 0, pattern } = {},
+  ) => {
+    const findings = [];
+    if (!Array.isArray(value)) {
+      return [`${location}/${label} must be an array`];
+    }
+    if (value.length < minItems) {
+      findings.push(
+        `${location}/${label} must contain at least ${minItems} item(s)`,
+      );
+    }
+    value.forEach((item, index) => {
+      if (typeof item !== "string" || item.length === 0) {
+        findings.push(
+          `${location}/${label}/${index} must be a non-empty string`,
+        );
+      } else if (pattern && !pattern.test(item)) {
+        findings.push(`${location}/${label}/${index} must match ${pattern}`);
+      }
+    });
+    return findings;
+  };
+
+  const validateIntegerArray = (value, location, label) => {
+    const findings = [];
+    if (!Array.isArray(value)) {
+      return [`${location}/${label} must be an array`];
+    }
+    value.forEach((item, index) => {
+      if (!Number.isInteger(item) || item < 0 || item > 255) {
+        findings.push(
+          `${location}/${label}/${index} must be an integer from 0 to 255`,
+        );
+      }
+    });
+    return findings;
+  };
+
+  const validateDirectCommand = (value, location) => {
+    const findings = [];
+    if (!value || typeof value !== "object" || Array.isArray(value)) {
+      return [`${location}/direct_command must be an object`];
+    }
+    const allowed = new Set(["device", "command", "value"]);
+    for (const key of Object.keys(value)) {
+      if (!allowed.has(key)) {
+        findings.push(`${location}/direct_command/${key} is not allowed`);
+      }
+    }
+    for (const key of ["device", "command"]) {
+      if (!Number.isInteger(value[key])) {
+        findings.push(`${location}/direct_command/${key} must be an integer`);
+      }
+    }
+    if (typeof value.value !== "number" || !Number.isFinite(value.value)) {
+      findings.push(`${location}/direct_command/value must be a finite number`);
+    }
+    return findings;
+  };
+
+  const validateAllowedPhases = (value, location) => {
+    const findings = validateStringArray(value, location, "allowed_phases", {
+      minItems: 1,
+    });
+    if (findings.length > 0) {
+      return findings;
+    }
+    const seen = new Set();
+    value.forEach((phase, index) => {
+      if (!phaseNames.has(phase)) {
+        findings.push(
+          `${location}/allowed_phases/${index} must be one of ${[...phaseNames].join(", ")}`,
+        );
+      }
+      if (seen.has(phase)) {
+        findings.push(
+          `${location}/allowed_phases/${index} duplicates ${phase}`,
+        );
+      }
+      seen.add(phase);
+    });
+    return findings;
+  };
+
+  return (doc) => {
+    const findings = [];
+
+    for (const key of Object.keys(doc)) {
+      if (!Object.hasOwn(topLevelProps, key)) {
+        findings.push(`/${key} is not allowed`);
+      }
+    }
+    if (!recipientClasses.has(doc.recipient_class)) {
+      findings.push(
+        `/recipient_class must be one of ${[...recipientClasses].join(", ")}`,
+      );
+    }
+    if (
+      Object.hasOwn(doc, "routing_category") &&
+      !routingCategories.has(doc.routing_category)
+    ) {
+      findings.push(
+        `/routing_category must be one of ${[...routingCategories].join(", ")}`,
+      );
+    }
+    if (!Array.isArray(doc.intents)) {
+      findings.push("/intents must be an array");
+    }
+
+    (Array.isArray(doc.intents) ? doc.intents : []).forEach((intent, index) => {
+      const location = `/intents/${index}`;
+      if (!intent || typeof intent !== "object" || Array.isArray(intent)) {
+        findings.push(`${location} must be an object`);
+        return;
+      }
+
+      for (const key of Object.keys(intent)) {
+        if (!Object.hasOwn(intentProps, key)) {
+          findings.push(`${location}/${key} is not allowed`);
+        }
+      }
+
+      for (const [field, label] of [
+        ["id", "id"],
+        ["description", "description"],
+      ]) {
+        const finding = requireString(intent[field], location, label);
+        if (finding) findings.push(finding);
+      }
+
+      if (typeof intent.id === "string") {
+        const pattern =
+          doc.recipient_class === "Jester"
+            ? /^JESTER\.[A-Z0-9_]+$/
+            : /^COMMS\.[A-Z0-9_]+$/;
+        if (!pattern.test(intent.id)) {
+          findings.push(`${location}/id must match ${pattern}`);
+        }
+      }
+
+      findings.push(
+        ...validateStringArray(intent.phrases, location, "phrases", {
+          minItems: 1,
+          pattern: phrasePattern,
+        }),
+      );
+
+      for (const field of [
+        "vaicom_slug",
+        "vaicom_message_key",
+        "routing_category",
+        "recipient_type",
+        "command_type",
+        "voice_feedback",
+      ]) {
+        if (Object.hasOwn(intent, field) && typeof intent[field] !== "string") {
+          findings.push(`${location}/${field} must be a string`);
+        }
+      }
+
+      if (
+        Object.hasOwn(intent, "routing_category") &&
+        !routingCategories.has(intent.routing_category)
+      ) {
+        findings.push(
+          `${location}/routing_category must be one of ${[...routingCategories].join(", ")}`,
+        );
+      }
+      if (
+        Object.hasOwn(intent, "command_type") &&
+        !commandTypes.has(intent.command_type)
+      ) {
+        findings.push(
+          `${location}/command_type must be one of ${[...commandTypes].join(", ")}`,
+        );
+      }
+      if (
+        Object.hasOwn(intent, "vaicom_message_id") &&
+        !Number.isInteger(intent.vaicom_message_id)
+      ) {
+        findings.push(`${location}/vaicom_message_id must be an integer`);
+      }
+      if (
+        Object.hasOwn(intent, "cooldown_seconds") &&
+        !Number.isInteger(intent.cooldown_seconds)
+      ) {
+        findings.push(`${location}/cooldown_seconds must be an integer`);
+      }
+      if (Object.hasOwn(intent, "triggers")) {
+        findings.push(
+          ...validateStringArray(intent.triggers, location, "triggers"),
+        );
+      }
+      if (Object.hasOwn(intent, "parameter_grammar")) {
+        findings.push(
+          ...validateStringArray(
+            intent.parameter_grammar,
+            location,
+            "parameter_grammar",
+          ),
+        );
+      }
+      if (Object.hasOwn(intent, "keywords")) {
+        findings.push(
+          ...validateStringArray(intent.keywords, location, "keywords"),
+        );
+      }
+      if (Object.hasOwn(intent, "sequence")) {
+        findings.push(
+          ...validateIntegerArray(intent.sequence, location, "sequence"),
+        );
+      }
+      if (Object.hasOwn(intent, "key_sequence")) {
+        findings.push(
+          ...validateIntegerArray(
+            intent.key_sequence,
+            location,
+            "key_sequence",
+          ),
+        );
+      }
+      if (Object.hasOwn(intent, "direct_command")) {
+        findings.push(
+          ...validateDirectCommand(intent.direct_command, location),
+        );
+      }
+      if (Object.hasOwn(intent, "allowed_phases")) {
+        findings.push(
+          ...validateAllowedPhases(intent.allowed_phases, location),
+        );
+      }
+    });
+
+    return findings;
+  };
+};
+
+const validateIntentDefinitionSchemas = () => {
+  const schemaPath = path.join(contractsDir, "intent-definition.schema.json");
+  const schema = readJson(schemaPath);
+  const validateIntentDefinition = createIntentDefinitionValidator(schema);
+  const errors = [];
+
+  for (const file of collectIntentFiles(intentDefsDir)) {
+    const findings = validateIntentDefinition(readJson(file));
+    if (findings.length === 0) continue;
+    const relative = path.relative(rootDir, file);
+    errors.push(
+      `${relative} does not match intent-definition.schema.json:\n  ${findings.join("\n  ")}`,
+    );
+  }
+
+  return errors;
+};
+
+const collectPhaseGatingViolations = () => {
+  const violations = [];
+  const annotated = [];
+
+  for (const file of collectIntentFiles(intentDefsDir)) {
+    const doc = readJson(file);
+    if (!Array.isArray(doc.intents)) {
+      continue;
+    }
+    for (const intent of doc.intents) {
+      if (!intent || typeof intent.id !== "string") {
+        continue;
+      }
+      if (Object.hasOwn(intent, "allowed_phases")) {
+        annotated.push(intent.id);
+        if (!approvedPhaseGatedIntentIds.has(intent.id)) {
+          violations.push(
+            `${intent.id}: allowed_phases is outside the approved first rollout set`,
+          );
+        }
+        if (intent.id.startsWith("SYS.")) {
+          violations.push(
+            `${intent.id}: SYS.* intents must not carry allowed_phases`,
+          );
+        }
+      }
+    }
+  }
+
+  const annotatedSet = new Set(annotated);
+  for (const expected of approvedPhaseGatedIntentIds) {
+    if (!annotatedSet.has(expected)) {
+      violations.push(
+        `${expected}: missing required allowed_phases annotation`,
+      );
+    }
+  }
+
+  const sortedAnnotated = [...annotated].sort();
+  const sortedExpected = [...approvedPhaseGatedIntentIds].sort();
+  if (JSON.stringify(sortedAnnotated) !== JSON.stringify(sortedExpected)) {
+    violations.push(
+      `Expected exactly ${sortedExpected.length} phase-gated catalog intents:\n  expected ${sortedExpected.join(", ")}\n  found ${sortedAnnotated.join(", ")}`,
+    );
+  }
+
+  return violations;
 };
 
 const collectUxIntentIds = () => {
@@ -223,6 +554,15 @@ const run = () => {
   const uxIds = collectUxIntentIds();
   const commandsJsonIds = collectJesterCommandsJsonIds();
 
+  errors.push(...validateIntentDefinitionSchemas());
+
+  const phaseGatingViolations = collectPhaseGatingViolations();
+  if (phaseGatingViolations.length > 0) {
+    errors.push(
+      `Flight phase intent gating violations (${phaseGatingViolations.length}):\n  ${phaseGatingViolations.join("\n  ")}`,
+    );
+  }
+
   const jesterCoverageError = validateJesterCommandsCoverage(
     catalogIds,
     commandsJsonIds,
@@ -275,4 +615,9 @@ const run = () => {
   console.log("[intent-contracts] Validation passed");
 };
 
-run();
+if (
+  process.argv[1] &&
+  import.meta.url === pathToFileURL(process.argv[1]).href
+) {
+  run();
+}

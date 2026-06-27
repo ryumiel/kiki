@@ -101,6 +101,7 @@
       "key_sequence": [8, 3, 2],
       "cooldown_seconds": 20,
       "recipient_type": "atc",
+      "allowed_phases": ["Approach", "Landing"],
       "vaicom_message_key": "wMsgLeaderRequestLanding",
       "vaicom_message_id": 4107
     },
@@ -114,6 +115,7 @@
         "request takeoff"
       ],
       "vaicom_slug": "wMsgLeaderRequestTakeOff",
+      "allowed_phases": ["Taxi", "Takeoff"],
       "vaicom_message_key": "wMsgLeaderRequestTakeOff",
       "vaicom_message_id": 4102
     },
@@ -142,6 +144,7 @@
         "taxi clearance"
       ],
       "vaicom_slug": "wMsgLeaderRequestTaxiToRunway",
+      "allowed_phases": ["Startup", "Taxi"],
       "vaicom_message_key": "wMsgLeaderRequestTaxiToRunway",
       "vaicom_message_id": 4101
     },

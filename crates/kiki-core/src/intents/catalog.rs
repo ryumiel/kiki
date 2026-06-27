@@ -9,6 +9,7 @@ use std::collections::HashMap;
 use std::fs;
 use std::path::Path;
 
+use crate::context::FlightPhase;
 use crate::error::CoreError;
 pub use crate::routing::{RecipientClass, RoutingCategory};
 use serde::{Deserialize, Serialize};
@@ -32,6 +33,7 @@ pub struct IntentEntry {
     pub triggers: Option<Vec<String>>,
     pub cooldown_seconds: Option<u64>,
     pub recipient_type: Option<String>,
+    pub allowed_phases: Option<Vec<FlightPhase>>,
     /// Optional Vosk-format JSON grammar for the second recognition stage.
     ///
     /// When present, the orchestrator performs two-stage recognition: the trigger phrase
@@ -82,6 +84,8 @@ struct RawIntentEntry {
     cooldown_seconds: Option<u64>,
     #[serde(default)]
     recipient_type: Option<String>,
+    #[serde(default)]
+    allowed_phases: Option<Vec<FlightPhase>>,
     #[serde(default)]
     parameter_grammar: Option<Vec<String>>,
     #[serde(default)]
@@ -285,6 +289,7 @@ impl IntentCatalog {
                     triggers: raw.triggers,
                     cooldown_seconds: raw.cooldown_seconds,
                     recipient_type: raw.recipient_type,
+                    allowed_phases: raw.allowed_phases,
                     parameter_grammar: raw.parameter_grammar,
                     sequence: raw.sequence,
                     key_sequence: raw.key_sequence,
@@ -794,6 +799,25 @@ mod tests {
         assert!(entry.triggers.is_none());
         assert!(entry.cooldown_seconds.is_none());
         assert!(entry.recipient_type.is_none());
+        assert!(entry.allowed_phases.is_none());
+    }
+
+    #[test]
+    fn test_allowed_phases_load_from_catalog() {
+        let catalog = IntentCatalog::load_default().unwrap();
+
+        let taxi = catalog
+            .find_by_id("COMMS.ATC_REQUEST_TAXI_TO_RUNWAY")
+            .expect("taxi request intent should exist");
+        assert_eq!(
+            taxi.allowed_phases.as_deref(),
+            Some(&[FlightPhase::Startup, FlightPhase::Taxi][..])
+        );
+
+        let ungated = catalog
+            .find_by_id("COMMS.ATC_INBOUND")
+            .expect("inbound intent should exist");
+        assert!(ungated.allowed_phases.is_none());
     }
 
     #[test]

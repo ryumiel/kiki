@@ -73,6 +73,8 @@ impl WorldModel {
             all_recipients,
             weight_on_wheels: kiki_core::context_v2::wow_from_bios(&self.snapshot_v2.bios),
             active_radio_is_intercom,
+            current_phase: self.snapshot_v2.derived.phase,
+            phase_confidence: self.snapshot_v2.derived.phase_confidence,
         }
     }
 
@@ -265,6 +267,11 @@ mod tests {
             .recipients_on_active_freq
             .contains(&("Batumi Tower".to_string(), "ATC".to_string())));
         assert_eq!(context.weight_on_wheels, Some(false));
+        assert_eq!(
+            context.current_phase,
+            kiki_core::context::FlightPhase::Enroute
+        );
+        assert!(context.phase_confidence > 0.0);
         assert_eq!(context.all_recipients.len(), 5);
         assert!(context.any_radio_tuned_to_khz(132_550));
         assert!(!context.any_radio_tuned_to_khz(305_000));

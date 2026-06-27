@@ -27,16 +27,18 @@ The core voice-control baseline is already in place:
 
 What remains open:
 
-- flight phase filtering is still not encoded as a full intent-level rule set. The comms
-  validation pipeline is entirely phase-unaware: no intent JSON has an `allowed_phases` field,
-  the validation context does not carry `FlightPhase`, and no `PHASE_BLOCKED` reason code exists.
-  The intent schema uses `additionalProperties: false`, so a schema change is required before
-  any intent can be annotated. Phase filtering would be post-recognition validation only —
-  grammar selection is unaffected. The active intent files need category-by-category review before
-  annotations are added.
+- flight phase filtering now exists for the first reviewed catalog-backed rollout set
+  (`COMMS.ATC_REQUEST_TAXI_TO_RUNWAY`, `COMMS.ATC_REQUEST_TAKEOFF`,
+  `COMMS.ATC_REQUEST_LANDING`, and `COMMS.BALL_CALL`). Broader category-by-category
+  phase tuning remains open before the full comms catalog should be annotated.
 
 Recently closed:
 
+- Core-owned phase gating now lets catalog intents declare `allowed_phases`, carries
+  WorldModel `FlightPhase` and confidence into validation, and returns `PHASE_BLOCKED` through
+  the existing execution and capability paths. The durable behavior lives in
+  [../../contracts/intents/README.md](../../contracts/intents/README.md) and
+  [../ipc/core-rio.md](../ipc/core-rio.md).
 - carrier-vs-shore-ATC recipient discrimination now compares typed routing categories before
   dispatch while still sharing the VAICOM `ATC` wire category where required. The durable behavior
   lives in [../../crates/kiki-core/src/intents/README.md](../../crates/kiki-core/src/intents/README.md).

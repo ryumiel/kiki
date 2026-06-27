@@ -69,3 +69,75 @@ pub fn resolve_capabilities(
     entries.sort_by(|a, b| a.id.cmp(&b.id));
     entries
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use kiki_api::world_model::{ActiveTx, ToolValidationContext};
+    use kiki_core::context::FlightPhase;
+    use std::sync::Arc;
+
+    fn make_bridge() -> ToolBridge {
+        let manifest_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+        let catalog = Arc::new(
+            IntentCatalog::load(&manifest_dir.join("../../contracts/intents"))
+                .unwrap_or_else(|e| panic!("Failed to load intent catalog: {e}")),
+        );
+        ToolBridge::new(catalog)
+    }
+
+    fn validation_ctx(current_phase: FlightPhase) -> ToolValidationContext {
+        ToolValidationContext {
+            active_tx: ActiveTx::Radio(0),
+            radio_freqs_khz: vec![251_000, 308_000],
+            recipients_on_active_freq: vec![("Batumi Tower".to_string(), "ATC".to_string())],
+            all_recipients: vec![],
+            weight_on_wheels: Some(false),
+            active_radio_is_intercom: false,
+            current_phase,
+            phase_confidence: 0.8,
+        }
+    }
+
+    fn entry_reason(entries: &[CallabilityEntry], id: &str) -> (bool, Option<String>) {
+        let entry = entries
+            .iter()
+            .find(|entry| entry.id == id)
+            .unwrap_or_else(|| panic!("{id} should be present"));
+        (entry.callable, entry.blocked_reason.clone())
+    }
+
+    #[test]
+    fn capability_snapshot_reflects_phase_gating_from_tool_bridge() {
+        let bridge = make_bridge();
+        let catalog = bridge.catalog();
+
+        let allowed = resolve_capabilities(
+            catalog,
+            &validation_ctx(FlightPhase::Approach),
+            &bridge,
+            None,
+        );
+        assert_eq!(
+            entry_reason(&allowed, "COMMS.ATC_REQUEST_LANDING"),
+            (true, None)
+        );
+
+        let blocked = resolve_capabilities(
+            catalog,
+            &validation_ctx(FlightPhase::Startup),
+            &bridge,
+            None,
+        );
+        assert_eq!(
+            entry_reason(&blocked, "COMMS.ATC_REQUEST_LANDING"),
+            (false, Some("PHASE_BLOCKED".to_string()))
+        );
+
+        assert_eq!(entry_reason(&blocked, "COMMS.ATC_INBOUND"), (true, None));
+        assert_ne!(
+            entry_reason(&blocked, "SYS.RESET_SEAT_POSITION").1,
+            Some("PHASE_BLOCKED".to_string())
+        );
+    }
+}
