@@ -4,5 +4,6 @@ export * from "./invoke";
 export * from "./processApi";
 export * from "./pttApi";
 export * from "./settingsApi";
+export * from "./statusApi";
 export * from "./testRecognitionApi";
 export * from "./vrApi";

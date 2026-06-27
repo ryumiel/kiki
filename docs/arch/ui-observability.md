@@ -32,19 +32,33 @@ The current desktop view layout and ownership boundaries are documented in
 
 ## State Ownership Model
 
-UI state is intentionally split into three categories:
+UI state is intentionally split by transport ownership, domain ownership, and local UI concerns:
 
 | Category | Examples | Ownership |
 |----------|----------|-----------|
-| Server-authoritative snapshots | unified world state, process status, audio health, VR health | Core/runtime data exposed through typed Tauri commands and runtime-backed APIs |
+| Connection lifecycle | Core connection status, heartbeat timeout, reconnect attempts, staged hydration | `useConnectionStore`, backed by typed Tauri commands and runtime events |
+| Domain snapshots | source connectivity, process status, comms, flight context, PTT state | Focused stores hydrated from commands and then kept current by focused events |
+| Raw compatibility state | full `UnifiedState` replacement snapshots | `useWorldStore`, for Telemetry/raw state inspection and temporary compatibility consumers |
 | Session event streams | `voice-session`, `action-outcome`, warning `ux-event`, transcript updates, agent status | Runtime and desktop event emitters |
 | Local UI state | active tab, drawers, modals, draft form state, copy feedback | Frontend-only state in React/stores |
 
 This split matches the launcher store structure under `desktop/src/stores/`:
 
-- `useWorldStore` for server state
-- `useSessionStore` for live session events
-- `useUiStore` for purely local UI state
+- `useConnectionStore` owns Core lifecycle, heartbeat/reconnect behavior, staged hydration, retry
+  state, and the initial subscription wiring for runtime events.
+- `useConnectivityStore` owns source connectivity and process status.
+- `useFlightStore` owns comms, flight context, PTT state, and nullable audio health. Audio health can
+  be seeded or updated from accepted raw `UnifiedState.audio` snapshots, then maintained by live
+  `audio-health` events. It remains non-gating: it is not part of the required hydration tuple.
+- `useSessionStore` owns live session events, transcript messages, Rio status, and PTT session
+  correlation buffers.
+- `useUiStore` owns frontend-only UI state such as active navigation, device selections, state
+  viewer controls, copy feedback, and developer PTT overrides.
+- `useToastStore` owns transient frontend notification messages and dismissal state.
+- `useWorldStore` owns raw `UnifiedState` compatibility only. It stores full snapshots from
+  `get_core_state` and `world-model-changed` for Telemetry/raw state inspection and the temporary
+  Dashboard weight-on-wheels BIOS exception. It is not synthesized from domain stores and is not the
+  pilot-facing lifecycle or domain owner.
 
 ## Transport Surfaces
 
@@ -55,6 +69,17 @@ Tauri IPC is the primary production surface for the desktop launcher.
 - Commands provide current snapshots and operator actions through the typed API wrappers under
   `desktop/src/core/`.
 - Event channels provide live feedback without requiring the frontend to own backend state.
+- `useConnectionStore` hydrates connection-scoped state with the existing snapshot commands:
+  `get_core_state`, `get_connectivity`, `get_process_status`, `get_comms`, `get_flight_context`,
+  and `get_ptt_state`.
+- Focused events keep domain stores current after hydration: `connectivity-changed`,
+  `process-status-changed`, `comms-changed`, `flight-context-changed`, and `ptt-state-changed`.
+- Nullable audio health in `useFlightStore` can seed or update from accepted raw
+  `UnifiedState.audio` snapshots, then stay current through live `audio-health` events. It does not
+  gate Core connection readiness or hydration and there is no separate audio-health snapshot command
+  in this model.
+- `world-model-changed` continues to replace the raw `UnifiedState` in `useWorldStore`; raw world
+  state is not rebuilt from `useConnectivityStore` or `useFlightStore`.
 
 Current feedback/event channels include:
 
@@ -64,9 +89,10 @@ Current feedback/event channels include:
 - `transcript-event`, `agent-status`, and `overlay-trigger` for existing transcript, agent, and
   desktop notification flows
 - `world-model-changed` for full unified world-state replacement on any revision delta
-- `connectivity-changed`, `comms-changed`, and `flight-context-changed` for change-detected slices
-  of the world model — emitted alongside `world-model-changed` so consumers can subscribe to
-  focused payloads without the full-world churn (see
+- `connectivity-changed`, `process-status-changed`, `comms-changed`, `flight-context-changed`,
+  `ptt-state-changed`, and `audio-health` for focused lifecycle and domain payloads emitted
+  alongside broader state updates where applicable so consumers can subscribe without full-world
+  churn (see
   [../adr/adr-020-contract-source-of-truth.md](../adr/adr-020-contract-source-of-truth.md) and
   the payload definitions in `crates/kiki-desktop/src/events.rs`)
 

@@ -1,44 +1,29 @@
 import { cleanup, render, screen } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { GlobalHeader } from "../components/layout/GlobalHeader";
-import type { UnifiedState } from "../core/coreApi";
+import type { ConnectivityChangedPayload } from "../contracts/ConnectivityChangedPayload";
+import { useConnectionStore } from "../stores/connectionStore";
+import { useConnectivityStore } from "../stores/connectivityStore";
 import { useUiStore } from "../stores/uiStore";
-import { useWorldStore } from "../stores/worldStore";
 
-function makeState(
+function makeConnectivity(
   overrides: {
-    coreConnected?: boolean;
     dcsConnected?: boolean;
     vaicomConnected?: boolean;
     rioConnected?: boolean;
   } = {},
-): { coreConnected: boolean; coreState: UnifiedState } {
+): ConnectivityChangedPayload {
   const {
     dcsConnected = false,
     vaicomConnected = false,
     rioConnected = false,
   } = overrides;
   return {
-    coreConnected: overrides.coreConnected ?? false,
-    coreState: {
-      version: "1.0",
-      revision: 1,
-      status: {
-        dcs_bios: { connected: dcsConnected, stale: false, epoch: 0 },
-        vaicom_state: { connected: vaicomConnected, stale: false, epoch: 0 },
-        vaicom_events: { connected: false, stale: false, epoch: 0 },
-        dcs_lua: { connected: false, stale: false, epoch: 0 },
-        rio: { connected: rioConnected, stale: false, epoch: 0 },
-      },
-      snapshot: { phase: "Startup", phase_confidence: 0 },
-      bios: {},
-      lua: {},
-      derived: {
-        power_state: "unknown",
-        phase: "Startup",
-        phase_confidence: 0,
-      },
-    },
+    dcs_bios: { connected: dcsConnected, stale: false, epoch: 0 },
+    vaicom_state: { connected: vaicomConnected, stale: false, epoch: 0 },
+    vaicom_events: { connected: false, stale: false, epoch: 0 },
+    dcs_lua: { connected: false, stale: false, epoch: 0 },
+    rio: { connected: rioConnected, stale: false, epoch: 0 },
   };
 }
 
@@ -50,8 +35,8 @@ function seedStores(opts: {
   appVersion?: string;
   appMode?: string;
 }) {
-  const { coreConnected, coreState } = makeState(opts);
-  useWorldStore.setState({ coreConnected, coreState });
+  useConnectionStore.setState({ coreConnected: opts.coreConnected ?? false });
+  useConnectivityStore.setState({ connectivity: makeConnectivity(opts) });
   useUiStore.setState({
     appVersion: opts.appVersion ?? "1.0",
     appMode: opts.appMode ?? "prod",
@@ -71,8 +56,8 @@ function getPillEl(label: string): HTMLElement {
 describe("GlobalHeader status pills", () => {
   beforeEach(() => {
     cleanup();
-    // Reset stores to initial state
-    useWorldStore.setState({ coreConnected: false, coreState: null });
+    useConnectionStore.getState().reset();
+    useConnectivityStore.getState().reset();
     useUiStore.setState({ appVersion: "", appMode: "" });
   });
 
@@ -103,9 +88,8 @@ describe("GlobalHeader status pills", () => {
     seedStores({ coreConnected: true });
     const { rerender } = render(<GlobalHeader />);
     // Now disconnect core
-    useWorldStore.setState({
+    useConnectionStore.setState({
       coreConnected: false,
-      coreState: makeState().coreState,
     });
     rerender(<GlobalHeader />);
     expect(getPillEl("Core").classList.contains("error")).toBe(true);
@@ -118,10 +102,8 @@ describe("GlobalHeader status pills", () => {
     seedStores({ vaicomConnected: true });
     const { rerender } = render(<GlobalHeader />);
     // Now disconnect VAICOM
-    useWorldStore.setState({
-      coreConnected: false,
-      coreState: makeState().coreState,
-    });
+    useConnectionStore.setState({ coreConnected: false });
+    useConnectivityStore.setState({ connectivity: makeConnectivity() });
     rerender(<GlobalHeader />);
     const pill = getPillEl("VAICOM");
     expect(pill.classList.contains("warning")).toBe(true);
@@ -133,9 +115,10 @@ describe("GlobalHeader status pills", () => {
 describe("GlobalHeader reconnection banner", () => {
   beforeEach(() => {
     cleanup();
-    useWorldStore.setState({
+    useConnectionStore.getState().reset();
+    useConnectivityStore.getState().reset();
+    useConnectionStore.setState({
       coreConnected: false,
-      coreState: null,
       reconnecting: false,
       reconnectAttempt: 0,
       retryController: null,
@@ -144,14 +127,14 @@ describe("GlobalHeader reconnection banner", () => {
   });
 
   it("does not render banner when reconnecting=false", () => {
-    useWorldStore.setState({ reconnecting: false });
+    useConnectionStore.setState({ reconnecting: false });
     render(<GlobalHeader />);
     expect(screen.queryByRole("alert")).toBeNull();
     expect(screen.queryByText(/Reconnecting/)).toBeNull();
   });
 
   it("renders amber banner when reconnecting=true", () => {
-    useWorldStore.setState({ reconnecting: true, reconnectAttempt: 1 });
+    useConnectionStore.setState({ reconnecting: true, reconnectAttempt: 1 });
     render(<GlobalHeader />);
     const banner = screen.getByRole("alert");
     expect(banner).toBeTruthy();
@@ -160,20 +143,20 @@ describe("GlobalHeader reconnection banner", () => {
   });
 
   it("shows attempt count in banner", () => {
-    useWorldStore.setState({ reconnecting: true, reconnectAttempt: 5 });
+    useConnectionStore.setState({ reconnecting: true, reconnectAttempt: 5 });
     render(<GlobalHeader />);
     expect(screen.getByRole("alert").textContent).toContain("5");
   });
 
   it("renders Retry Now button when reconnecting=true", () => {
-    useWorldStore.setState({ reconnecting: true, reconnectAttempt: 1 });
+    useConnectionStore.setState({ reconnecting: true, reconnectAttempt: 1 });
     render(<GlobalHeader />);
     expect(screen.getByRole("button", { name: /retry now/i })).toBeTruthy();
   });
 
   it("Retry Now button calls retryNow action", async () => {
     const retryNow = vi.fn();
-    useWorldStore.setState((s) => ({
+    useConnectionStore.setState((s) => ({
       ...s,
       reconnecting: true,
       reconnectAttempt: 1,
@@ -186,17 +169,17 @@ describe("GlobalHeader reconnection banner", () => {
   });
 
   it("banner disappears when reconnecting transitions to false", () => {
-    useWorldStore.setState({ reconnecting: true, reconnectAttempt: 2 });
+    useConnectionStore.setState({ reconnecting: true, reconnectAttempt: 2 });
     const { rerender } = render(<GlobalHeader />);
     expect(screen.getByRole("alert")).toBeTruthy();
 
-    useWorldStore.setState({ reconnecting: false });
+    useConnectionStore.setState({ reconnecting: false });
     rerender(<GlobalHeader />);
     expect(screen.queryByRole("alert")).toBeNull();
   });
 
   it("banner is outside <header> DOM element", () => {
-    useWorldStore.setState({ reconnecting: true, reconnectAttempt: 1 });
+    useConnectionStore.setState({ reconnecting: true, reconnectAttempt: 1 });
     const { container } = render(<GlobalHeader />);
     const header = container.querySelector("header");
     const banner = screen.getByRole("alert");

@@ -1,3 +1,9 @@
+export type { ConnectionState } from "./connectionStore";
+export { useConnectionStore } from "./connectionStore";
+export type { ConnectivityState } from "./connectivityStore";
+export { useConnectivityStore } from "./connectivityStore";
+export type { FlightState } from "./flightStore";
+export { useFlightStore } from "./flightStore";
 export type { SessionState } from "./sessionStore";
 export { useSessionStore } from "./sessionStore";
 export type { AudioHealthPayload } from "./types";

@@ -19,6 +19,7 @@ import { TelemetryView } from "./components/views/TelemetryView";
 import { TranscriptView } from "./components/views/TranscriptView";
 import { VoiceHudView } from "./components/views/VoiceHudView";
 import * as processApi from "./core/processApi";
+import { useConnectionStore } from "./stores/connectionStore";
 import { useSessionStore } from "./stores/sessionStore";
 import { showToast } from "./stores/toastStore";
 import { useUiStore } from "./stores/uiStore";
@@ -26,7 +27,8 @@ import { useWorldStore } from "./stores/worldStore";
 import "./App.css";
 
 function App() {
-  const { initialize: initWorld, coreState } = useWorldStore();
+  const { initialize: initConnection } = useConnectionStore();
+  const { coreState } = useWorldStore();
   const { initialize: initSession } = useSessionStore();
   const {
     activeTab,
@@ -45,7 +47,7 @@ function App() {
     let cancelled = false;
     const unlisteners: (() => void)[] = [];
 
-    initWorld()
+    initConnection()
       .then((cleanup) => {
         if (cancelled) {
           cleanup();
@@ -54,8 +56,8 @@ function App() {
         }
       })
       .catch((e) => {
-        console.error("Failed to initialize world store:", e);
-        showToast("error", "Failed to initialize world store");
+        console.error("Failed to initialize connection store:", e);
+        showToast("error", "Failed to initialize connection store");
       });
     initSession()
       .then((cleanup) => {
@@ -77,7 +79,7 @@ function App() {
         u();
       });
     };
-  }, [initSession, initUi, initWorld]);
+  }, [initConnection, initSession, initUi]);
 
   const openStateViewer = () => {
     setStateViewerData(coreState as Record<string, unknown> | null);

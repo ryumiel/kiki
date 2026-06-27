@@ -20,8 +20,19 @@ Lightweight VR-ready native desktop application for Kiki. It handles audio captu
 - Settings surfaces cover **Audio & PTT**, **VR Overlay**, and general configuration.
 - Monitor and debugging surfaces include **Voice HUD**, **Radio Panel**, **Action Feedback**,
   **Session Timeline**, **Callability**, and **Intent Testing**.
-- Frontend state is partitioned into `useWorldStore`, `useSessionStore`, and `useUiStore` under
-  `desktop/src/stores/`.
+- Frontend state is partitioned by ownership under `desktop/src/stores/`:
+  - `useConnectionStore` owns Core lifecycle, heartbeat/reconnect handling, staged hydration, and retry state.
+  - `useConnectivityStore` owns source connectivity and process status.
+  - `useFlightStore` owns comms, flight context, PTT state, and nullable audio health seeded or
+    updated from accepted raw `UnifiedState.audio` snapshots, then maintained by live
+    `audio-health` events.
+  - `useWorldStore` keeps raw `UnifiedState` compatibility for Telemetry/raw state inspection and
+    the temporary Dashboard WOW BIOS exception; it is not the pilot-facing lifecycle or domain owner.
+  - `useSessionStore` owns live session event streams, transcript messages, Rio status, and PTT
+    session correlation.
+  - `useUiStore` owns local UI state such as active navigation, device selections, drawers, copy
+    feedback, and developer PTT overrides.
+  - `useToastStore` owns transient frontend notification messages and dismissal state.
 - Cross-module signal ownership and event correlation live in
   [docs/arch/ui-observability.md](../docs/arch/ui-observability.md).
 - VR configuration exposes built-in overlay profiles (`Minimal`, `Standard`, `Full HUD`,

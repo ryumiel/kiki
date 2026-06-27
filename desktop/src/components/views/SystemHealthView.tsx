@@ -1,7 +1,9 @@
 import type React from "react";
 import { useEffect, useMemo, useState } from "react";
 import { getVrHealth, type VrHealthStatus } from "../../core/vrApi";
-import { useWorldStore } from "../../stores/worldStore";
+import { useConnectionStore } from "../../stores/connectionStore";
+import { useConnectivityStore } from "../../stores/connectivityStore";
+import { useFlightStore } from "../../stores/flightStore";
 
 interface CheckItem {
   label: string;
@@ -14,11 +16,12 @@ interface CheckItem {
  * Uses push-event store data instead of polling.
  */
 export const SystemHealthView: React.FC = () => {
-  const coreState = useWorldStore((s) => s.coreState);
-  const coreConnected = useWorldStore((s) => s.coreConnected);
-  const processStatus = useWorldStore((s) => s.processStatus);
-  const pttState = useWorldStore((s) => s.pttState);
-  const audioHealth = useWorldStore((s) => s.audioHealth);
+  const coreConnected = useConnectionStore((s) => s.coreConnected);
+  const hydratedOnce = useConnectionStore((s) => s.hydratedOnce);
+  const connectivity = useConnectivityStore((s) => s.connectivity);
+  const processStatus = useConnectivityStore((s) => s.processStatus);
+  const pttState = useFlightStore((s) => s.pttState);
+  const audioHealth = useFlightStore((s) => s.audioHealth);
   const [vrHealth, setVrHealth] = useState<VrHealthStatus | null>(null);
 
   useEffect(() => {
@@ -50,7 +53,7 @@ export const SystemHealthView: React.FC = () => {
     });
 
     // DCS-BIOS connection
-    const dcsConnected = coreState?.status?.dcs_bios?.connected ?? false;
+    const dcsConnected = connectivity?.dcs_bios?.connected ?? false;
     items.push({
       label: "DCS-BIOS",
       ok: dcsConnected,
@@ -58,7 +61,7 @@ export const SystemHealthView: React.FC = () => {
     });
 
     // VAICOM connection
-    const vaicomConnected = coreState?.status?.vaicom_state?.connected ?? false;
+    const vaicomConnected = connectivity?.vaicom_state?.connected ?? false;
     items.push({
       label: "VAICOM",
       ok: vaicomConnected,
@@ -66,7 +69,7 @@ export const SystemHealthView: React.FC = () => {
     });
 
     // Rio
-    const rioConnected = coreState?.status?.rio?.connected ?? false;
+    const rioConnected = connectivity?.rio?.connected ?? false;
     items.push({
       label: "Rio",
       ok: rioConnected,
@@ -158,15 +161,15 @@ export const SystemHealthView: React.FC = () => {
 
     return items;
   }, [
-    coreState,
     coreConnected,
+    connectivity,
     processStatus,
     pttState,
     audioHealth,
     vrHealth,
   ]);
 
-  const loading = coreState === null && !coreConnected && audioHealth === null;
+  const loading = !hydratedOnce && !coreConnected;
   const allOk = checks.length > 0 && checks.every((c) => c.ok);
   const failCount = checks.filter((c) => !c.ok).length;
 

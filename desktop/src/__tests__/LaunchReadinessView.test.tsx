@@ -1,11 +1,14 @@
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { LaunchReadinessView } from "../components/views/LaunchReadinessView";
+import type { ConnectivityChangedPayload } from "../contracts/ConnectivityChangedPayload";
 import type { UnifiedState } from "../core/coreApi";
 import type { PttState } from "../core/pttApi";
+import { useConnectionStore } from "../stores/connectionStore";
+import { useConnectivityStore } from "../stores/connectivityStore";
+import { useFlightStore } from "../stores/flightStore";
 import type { AudioHealthPayload } from "../stores/types";
 import { useUiStore } from "../stores/uiStore";
-import { useWorldStore } from "../stores/worldStore";
 
 // Mock Tauri window API
 vi.mock("@tauri-apps/api/window", () => ({
@@ -141,14 +144,34 @@ function makePttState(overrides: Partial<PttState> = {}): PttState {
   };
 }
 
+function connectivityFromState(
+  coreState: UnifiedState | null,
+): ConnectivityChangedPayload | null {
+  if (!coreState) {
+    return null;
+  }
+  return {
+    dcs_bios: coreState.status.dcs_bios,
+    vaicom_state: coreState.status.vaicom_state,
+    vaicom_events: coreState.status.vaicom_events,
+    dcs_lua: coreState.status.dcs_lua,
+    rio: coreState.status.rio,
+  };
+}
+
 function setup(
   coreState: UnifiedState | null = null,
   audioHealth: AudioHealthPayload | null = null,
 ) {
-  useWorldStore.setState({
-    coreState,
+  useConnectionStore.setState({
     coreConnected: coreState !== null,
+    hydratedOnce: coreState !== null,
+  });
+  useConnectivityStore.setState({
+    connectivity: connectivityFromState(coreState),
     processStatus: [],
+  });
+  useFlightStore.setState({
     pttState: null,
     audioHealth,
   });
@@ -161,6 +184,9 @@ function setup(
 beforeEach(() => {
   cleanup();
   vi.clearAllMocks();
+  useConnectionStore.getState().reset();
+  useConnectivityStore.getState().reset();
+  useFlightStore.getState().reset();
 });
 
 describe("LaunchReadinessView — rendering", () => {
@@ -195,9 +221,7 @@ describe("LaunchReadinessView — rendering", () => {
         rms_level: 0.5,
       }),
     );
-    useWorldStore.setState({
-      pttState: makePttState(),
-    });
+    useFlightStore.setState({ pttState: makePttState() });
     render(<LaunchReadinessView />);
     expect(screen.getByText("All Systems Go")).toBeDefined();
   });
@@ -234,9 +258,7 @@ describe("LaunchReadinessView — Go Fly button", () => {
         rms_level: 0.5,
       }),
     );
-    useWorldStore.setState({
-      pttState: makePttState(),
-    });
+    useFlightStore.setState({ pttState: makePttState() });
     render(<LaunchReadinessView />);
     expect(screen.getByText(/Go Fly/)).toBeDefined();
   });

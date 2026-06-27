@@ -191,8 +191,8 @@ See [Delivery Sequencing](#delivery-sequencing) for the current milestone orderi
   event channels so each UI surface subscribes only to the data it needs.
 - **Roadmap doc:**
   [desktop-ui-and-api-surface-reorganization.md](desktop-ui-and-api-surface-reorganization.md)
-- **Current investigation:** complete — 53 Tauri commands, 13 event channels, 11 views,
-  and 4 stores inventoried with structural issues documented.
+- **Current investigation:** complete — 57 Tauri commands, 13 event channels, 11 views,
+  and 7 stores inventoried with structural issues documented.
 - **Primary references:** [../arch/ui-observability.md](../arch/ui-observability.md),
   [../../desktop/README.md](../../desktop/README.md), and
   [ADR-015](../adr/adr-015-gauge-denormalization-tuning.md) (gauge tooling).

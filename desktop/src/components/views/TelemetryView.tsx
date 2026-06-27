@@ -1,4 +1,5 @@
 import type React from "react";
+import { useConnectionStore } from "../../stores/connectionStore";
 import { useWorldStore } from "../../stores/worldStore";
 
 interface TelemetryViewProps {
@@ -13,7 +14,7 @@ export const TelemetryView: React.FC<TelemetryViewProps> = ({
   copyFeedback,
 }) => {
   const coreState = useWorldStore((s) => s.coreState);
-  const coreConnected = useWorldStore((s) => s.coreConnected);
+  const coreConnected = useConnectionStore((s) => s.coreConnected);
   return (
     <div className="tab-content status-tab">
       <div className="panel state-panel">

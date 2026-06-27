@@ -1,9 +1,9 @@
 import type React from "react";
+import { useFlightStore } from "../../stores/flightStore";
 import { useSessionStore } from "../../stores/sessionStore";
-import { useWorldStore } from "../../stores/worldStore";
 
 export const GlobalStatusBar: React.FC = () => {
-  const pttState = useWorldStore((s) => s.pttState);
+  const pttState = useFlightStore((s) => s.pttState);
   const rioStatus = useSessionStore((s) => s.rioStatus);
 
   const isTx = !!pttState?.active_channel;
