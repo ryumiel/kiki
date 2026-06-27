@@ -27,13 +27,9 @@ bespoke relay protocol.
 
 Kiki is a working DCS World voice companion for the F-14 Tomcat. The domain logic in
 `kiki-core` is conceptually generic in places (checklists, overlays, transcripts, rule
-engine) but practically DCS-bound in others (aircraft definitions, intent catalog with
+engine) but still DCS-bound in others (aircraft definitions, intent catalog with
 VAICOM execution metadata, closed `RecipientClass` enum, F-14-specific
-`ContextSnapshotV2`). The `ToolBridge` uses hardcoded intent-prefix dispatching.
-
-The `kiki-api::WorldModel` coupling to `kiki-dcs` was **resolved on 2026-03-31** —
-`WorldModel` now accepts `kiki-core` abstract types (`LuaSnapshot`, `VaicomSnapshot`,
-`BiosMemorySource` trait) and `kiki-dcs` is dev-dependency only in `kiki-api`.
+`ContextSnapshotV2`). The `ToolBridge` still uses hardcoded intent-prefix dispatching.
 
 No non-DCS integration exists today. No second aircraft has been added despite the
 multi-aircraft data architecture being declared complete.
@@ -87,9 +83,6 @@ full architectural exploration. The major capabilities that must exist:
   `RecipientClass`. Multi-plugin grammar composition introduces collision and
   disambiguation challenges. The Vosk recognizer requires all phrases at session start;
   dynamic grammar changes require recognizer re-initialization.
-- ~~**`kiki-api::WorldModel` coupling**~~ **RESOLVED (2026-03-31)**: the `WorldModel`
-  now accepts `kiki_core` abstract types (`LuaSnapshot`, `VaicomSnapshot`,
-  `BiosMemorySource` trait). `kiki-dcs` is dev-dependency only in `kiki-api`.
 - **Complexity cost**: plugin indirection adds dynamic dispatch, serialization
   boundaries, and debugging difficulty. The current codebase benefits from typed,
   direct access patterns.
@@ -99,9 +92,6 @@ full architectural exploration. The major capabilities that must exist:
 
 ## Dependencies
 
-- ~~api-worldmodel-coupling tech debt~~ **RESOLVED (2026-03-31)** -- was the only hard
-  sequential prerequisite; resolved by removing `kiki-dcs` production dependency from
-  `kiki-api`
 - [code-driven-rule-engine tech debt](../tech-debt/code-driven-rule-engine.md) --
   beneficial but not a hard gate; can proceed concurrently
 - [ADR-005 Headless Core Mode](../adr/adr-005-headless-core-mode.md) -- established
@@ -142,6 +132,7 @@ full architectural exploration. The major capabilities that must exist:
 
 ## Closeout Rule
 
-When complete, durable architectural results move to `docs/arch/plugin-architecture.md`
-(graduating from the RFC), relevant ADRs, and updated `contracts/`. This roadmap file
-is then deleted and a completion note is added to the roadmap README.
+When this item completes, durable architectural results should move to
+`docs/arch/plugin-architecture.md` (graduating from the RFC), relevant ADRs, and updated
+`contracts/`. Because roadmap items stay forward-looking, this file should then be
+retired or reduced to a roadmap index pointer once those owning docs exist.
