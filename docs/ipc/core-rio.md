@@ -56,6 +56,7 @@ Examples in this document are illustrative and non-authoritative; schema files i
 
 **Blocked Reasons:**
 If execution fails due to gating, the `tool_response` will include a `blocked_reason` code. See [Blocked Reasons](../../contracts/blocked-reasons.json) for the full list of canonical codes.
+Catalog-backed intents can also be blocked by Core-owned flight phase validation. When an intent definition declares `allowed_phases`, Core evaluates that allow-list after the existing input, radio, recipient, and ground gates. If the current WorldModel phase is confident enough to enforce and is outside the allow-list, Core returns `PHASE_BLOCKED`. Low-confidence phase data, stale DCS Lua source state, and missing or non-finite IAS in the latest DCS Lua update fail open for this gate; grammar selection and Rio request generation remain unchanged.
 
 **Example:**
 ```json
@@ -221,6 +222,7 @@ numbers become invalid.
 
 This stream is separate from the SSE state feed: it reflects command availability, not cockpit or
 telemetry state directly.
+Because capability entries use the same Core validation path as `tool_request`, an annotated catalog intent can appear with `callable: false` and `blocked_reason: "PHASE_BLOCKED"` when the current confident flight phase is outside its `allowed_phases`. Unannotated intents and `SYS.*` intents are not phase-blocked.
 
 ### Reconnection and History
 The Core maintains a small ring buffer of recent frames. Clients can reconnect without losing data by providing the `Last-Event-ID` HTTP header.

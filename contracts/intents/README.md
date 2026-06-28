@@ -115,8 +115,31 @@ All numbers in phrases **must be written as words, never as digits**. Vosk canno
 2. Add the intent with `id`, `description`, `phrases`, and `vaicom_slug`
 3. Use only words — **never digits** in phrases
 4. Check `_phonetic_dictionary.json` for known OOV word substitutes
-5. Run `node scripts/validate-vosk-grammar.mjs` to verify all phrase words are in the Vosk vocabulary
-6. If validation fails, find a phonetic substitute and add it to `_phonetic_dictionary.json`
+5. Run `node scripts/validate-intent-contracts.mjs` to verify schema shape and cross-contract coverage
+6. Run `node scripts/validate-vosk-grammar.mjs` to verify all phrase words are in the Vosk vocabulary
+7. If validation fails, find a phonetic substitute and add it to `_phonetic_dictionary.json`
+
+## Flight Phase Gating
+
+Catalog intents may declare an optional `allowed_phases` array. Values must be the canonical PascalCase flight phase names used by the Core `FlightPhase` contract:
+
+```json
+"allowed_phases": ["Approach", "Landing"]
+```
+
+Valid values are `Startup`, `Taxi`, `Takeoff`, `Enroute`, `Bfm`, `Refuel`, `Approach`, `Landing`, and `Shutdown`. Omit `allowed_phases` for intents that are unrestricted by phase; do not use an empty array, duplicate phases, `Unknown`, or an empty string.
+
+Phase gating is Core-owned post-recognition validation. Grammar selection does not change, and `SYS.*` intents are not part of this catalog metadata path. When an annotated catalog intent passes the existing input, radio, recipient, and ground gates but the current confident flight phase is outside the allow-list, Core returns `PHASE_BLOCKED`. Low-confidence phase data, stale DCS Lua source state, and missing or non-finite IAS in the latest DCS Lua update fail open for this gate.
+
+The first rollout is intentionally limited to:
+
+- `COMMS.ATC_REQUEST_TAXI_TO_RUNWAY`: `Startup`, `Taxi`
+- `COMMS.ATC_REQUEST_TAXI_FOR_TAKEOFF`: `Startup`, `Taxi`
+- `COMMS.ATC_REQUEST_TAKEOFF`: `Startup`, `Taxi`, `Takeoff`
+- `COMMS.ATC_TOWER_REQUEST_TAKEOFF`: `Startup`, `Taxi`, `Takeoff`
+- `COMMS.ATC_REQUEST_LANDING`: `Approach`, `Landing`
+- `COMMS.BALL_CALL`: `Approach`, `Landing`
+- `COMMS.CARRIER_CALL_BALL`: `Approach`, `Landing`
 
 ## Related
 

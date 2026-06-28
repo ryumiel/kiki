@@ -110,6 +110,13 @@
             },
             "description": "Optional Vosk-format JSON grammar for the second recognition stage"
           },
+          "allowed_phases": {
+            "type": "array",
+            "minItems": 1,
+            "uniqueItems": true,
+            "items": { "$ref": "#/definitions/flightPhaseName" },
+            "description": "Optional list of flight phases in which this catalog intent may execute. Omitted means unrestricted by phase."
+          },
           "command_type": {
             "type": "string",
             "enum": ["direct", "menu", "set"],
@@ -147,10 +154,34 @@
           "voice_feedback": {
             "type": "string",
             "description": "Voice feedback text from Jester"
+          },
+          "keywords": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Optional recognition or template keywords consumed by downstream intent helpers"
           }
         },
         "required": ["id", "description", "phrases"]
       }
+    }
+  },
+  "definitions": {
+    "flightPhaseName": {
+      "type": "string",
+      "description": "FlightPhase as serialized by serde (PascalCase).",
+      "enum": [
+        "Startup",
+        "Taxi",
+        "Takeoff",
+        "Enroute",
+        "Bfm",
+        "Refuel",
+        "Approach",
+        "Landing",
+        "Shutdown"
+      ]
     }
   },
   "required": ["recipient_class", "intents"],

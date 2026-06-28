@@ -176,10 +176,10 @@ impl ToolBridge {
             if ctx.weight_on_wheels != Some(true) {
                 return Some("GROUND_ONLY".to_string());
             }
-            return None;
+            return self.evaluate_phase_gate(ctx, intent);
         }
 
-        match input {
+        let blocked_reason = match input {
             InputSource::Radio => {
                 if let Some(recipient_name) = recipient_from_payload(request) {
                     self.validate_with_recipient(ctx, intent, recipient_name)
@@ -189,7 +189,9 @@ impl ToolBridge {
             }
             InputSource::Ics => Some("WRONG_INPUT".to_string()),
             InputSource::None => Some("RADIO_NOT_ACTIVE".to_string()),
-        }
+        };
+
+        blocked_reason.or_else(|| self.evaluate_phase_gate(ctx, intent))
     }
 
     fn validate_with_recipient(
@@ -287,7 +289,27 @@ impl ToolBridge {
             return Some("WRONG_INPUT".to_string());
         }
 
-        None
+        self.catalog
+            .find_by_id(&request.intent)
+            .and_then(|intent| self.evaluate_phase_gate(ctx, intent))
+    }
+
+    fn evaluate_phase_gate(
+        &self,
+        ctx: &ToolValidationContext,
+        intent: &IntentEntry,
+    ) -> Option<String> {
+        let allowed_phases = intent.allowed_phases.as_ref()?;
+        if !ctx.phase_confidence.is_finite() || ctx.phase_confidence < 0.5 {
+            return None;
+        }
+        if !ctx.phase_gate_has_finite_lua_ias {
+            return None;
+        }
+        if allowed_phases.contains(&ctx.current_phase) {
+            return None;
+        }
+        Some("PHASE_BLOCKED".to_string())
     }
 
     fn execute_seat_reset(&self) -> Option<String> {
@@ -407,6 +429,7 @@ fn is_category_compatible(
 mod tests {
     use super::*;
     use kiki_api::world_model::ActiveTx;
+    use kiki_core::context::FlightPhase;
 
     fn make_bridge() -> ToolBridge {
         let manifest_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
@@ -457,6 +480,31 @@ mod tests {
                 .collect(),
             weight_on_wheels: wow,
             active_radio_is_intercom: false,
+            current_phase: FlightPhase::Enroute,
+            phase_confidence: 0.8,
+            phase_gate_has_finite_lua_ias: true,
+        }
+    }
+
+    fn test_ctx_with_phase(
+        active_tx: ActiveTx,
+        radio_freqs: &[u32],
+        recipients_on_freq: &[(&str, &str)],
+        all_recipients: &[(&str, &str, Option<u32>)],
+        wow: Option<bool>,
+        current_phase: FlightPhase,
+        phase_confidence: f32,
+    ) -> ToolValidationContext {
+        ToolValidationContext {
+            current_phase,
+            phase_confidence,
+            ..test_ctx(
+                active_tx,
+                radio_freqs,
+                recipients_on_freq,
+                all_recipients,
+                wow,
+            )
         }
     }
 
@@ -742,17 +790,227 @@ mod tests {
         );
     }
 
+    #[test]
+    fn phase_gating_rollout_intents_allow_and_block_expected_phases() {
+        let mut bridge = make_bridge();
+
+        let cases = [
+            (
+                "COMMS.ATC_REQUEST_TAXI_TO_RUNWAY",
+                vec![FlightPhase::Startup, FlightPhase::Taxi],
+                FlightPhase::Enroute,
+                "ATC",
+                251_000,
+            ),
+            (
+                "COMMS.ATC_REQUEST_TAXI_FOR_TAKEOFF",
+                vec![FlightPhase::Startup, FlightPhase::Taxi],
+                FlightPhase::Enroute,
+                "ATC",
+                251_000,
+            ),
+            (
+                "COMMS.ATC_REQUEST_TAKEOFF",
+                vec![
+                    FlightPhase::Startup,
+                    FlightPhase::Taxi,
+                    FlightPhase::Takeoff,
+                ],
+                FlightPhase::Approach,
+                "ATC",
+                251_000,
+            ),
+            (
+                "COMMS.ATC_TOWER_REQUEST_TAKEOFF",
+                vec![
+                    FlightPhase::Startup,
+                    FlightPhase::Taxi,
+                    FlightPhase::Takeoff,
+                ],
+                FlightPhase::Approach,
+                "ATC",
+                251_000,
+            ),
+            (
+                "COMMS.ATC_REQUEST_LANDING",
+                vec![FlightPhase::Approach, FlightPhase::Landing],
+                FlightPhase::Startup,
+                "ATC",
+                251_000,
+            ),
+            (
+                "COMMS.BALL_CALL",
+                vec![FlightPhase::Approach, FlightPhase::Landing],
+                FlightPhase::Taxi,
+                "Carrier",
+                308_000,
+            ),
+            (
+                "COMMS.CARRIER_CALL_BALL",
+                vec![FlightPhase::Approach, FlightPhase::Landing],
+                FlightPhase::Taxi,
+                "Carrier",
+                308_000,
+            ),
+        ];
+
+        for (intent, allowed, blocked_phase, category, freq) in cases {
+            for allowed_phase in allowed {
+                let ctx = test_ctx_with_phase(
+                    ActiveTx::Radio(0),
+                    &[freq],
+                    &[("Recipient", category)],
+                    &[],
+                    Some(false),
+                    allowed_phase,
+                    0.8,
+                );
+                let response = bridge.execute(&ctx, make_request(intent));
+                assert!(
+                    response.executed,
+                    "{intent} should execute in {allowed_phase:?}, got {:?}",
+                    response.blocked_reason
+                );
+            }
+
+            let ctx = test_ctx_with_phase(
+                ActiveTx::Radio(0),
+                &[freq],
+                &[("Recipient", category)],
+                &[],
+                Some(false),
+                blocked_phase,
+                0.8,
+            );
+            let response = bridge.execute(&ctx, make_request(intent));
+            assert!(
+                !response.executed,
+                "{intent} should block in {blocked_phase:?}"
+            );
+            assert_eq!(response.blocked_reason, Some("PHASE_BLOCKED".to_string()));
+        }
+    }
+
+    #[test]
+    fn unannotated_catalog_intent_is_not_phase_gated() {
+        let mut bridge = make_bridge();
+        let ctx = test_ctx_with_phase(
+            ActiveTx::Radio(0),
+            &[251_000],
+            &[("Batumi Tower", "ATC")],
+            &[],
+            Some(false),
+            FlightPhase::Shutdown,
+            1.0,
+        );
+        let response = bridge.execute(&ctx, make_request("COMMS.ATC_INBOUND"));
+
+        assert!(response.executed);
+        assert!(response.blocked_reason.is_none());
+    }
+
+    #[test]
+    fn phase_gate_fails_open_for_default_low_and_non_finite_confidence() {
+        let mut bridge = make_bridge();
+        for confidence in [0.0, 0.3, f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            let ctx = test_ctx_with_phase(
+                ActiveTx::Radio(0),
+                &[308_000],
+                &[("Kennedy Tower", "Carrier")],
+                &[],
+                Some(false),
+                FlightPhase::Taxi,
+                confidence,
+            );
+            let response = bridge.execute(&ctx, make_request("COMMS.BALL_CALL"));
+            assert!(
+                response.executed,
+                "confidence {confidence:?} should fail open, got {:?}",
+                response.blocked_reason
+            );
+        }
+    }
+
+    #[test]
+    fn phase_gate_fails_open_without_latest_lua_ias_source() {
+        let mut bridge = make_bridge();
+        let mut ctx = test_ctx_with_phase(
+            ActiveTx::Radio(0),
+            &[308_000],
+            &[("Kennedy Tower", "Carrier")],
+            &[],
+            Some(false),
+            FlightPhase::Taxi,
+            0.8,
+        );
+        ctx.phase_gate_has_finite_lua_ias = false;
+
+        let response = bridge.execute(&ctx, make_request("COMMS.CARRIER_CALL_BALL"));
+
+        assert!(response.executed);
+        assert!(response.blocked_reason.is_none());
+    }
+
+    #[test]
+    fn existing_non_phase_blockers_precede_phase_blocked() {
+        let mut bridge = make_bridge();
+        let ctx = test_ctx_with_phase(
+            ActiveTx::None,
+            &[308_000],
+            &[],
+            &[],
+            Some(false),
+            FlightPhase::Taxi,
+            0.8,
+        );
+        let response = bridge.execute(&ctx, make_request("COMMS.BALL_CALL"));
+
+        assert_eq!(
+            response.blocked_reason,
+            Some("RADIO_NOT_ACTIVE".to_string())
+        );
+    }
+
+    #[test]
+    fn cli_and_system_intents_are_not_phase_blocked() {
+        let mut bridge = make_bridge();
+        let ctx = test_ctx_with_phase(
+            ActiveTx::None,
+            &[],
+            &[],
+            &[],
+            Some(false),
+            FlightPhase::Taxi,
+            0.8,
+        );
+
+        let mut comms_request = make_request_with_context("COMMS.BALL_CALL", "cli");
+        comms_request.payload = Some(serde_json::json!({ "input": "radio" }));
+        let comms_response = bridge.execute(&ctx, comms_request);
+        assert!(comms_response.executed);
+        assert!(comms_response.blocked_reason.is_none());
+
+        bridge.set_kill_switch(true);
+        let system_response = bridge.execute(&ctx, make_request("SYS.RESET_SEAT_POSITION"));
+        assert_eq!(
+            system_response.blocked_reason,
+            Some("KILL_SWITCH_ENABLED".to_string())
+        );
+    }
+
     // ── Carrier-vs-ATC discrimination (issue #71) ──────────────────────
 
     #[test]
     fn rio_carrier_intent_with_carrier_recipient_executes() {
         let mut bridge = make_bridge();
-        let ctx = test_ctx(
+        let ctx = test_ctx_with_phase(
             ActiveTx::None,
             &[308_000],
             &[],
             &[("Kennedy Tower", "Carrier", Some(308_000))],
             Some(false),
+            FlightPhase::Approach,
+            0.8,
         );
         let mut request = make_request("COMMS.BALL_CALL");
         request.payload =
@@ -833,12 +1091,14 @@ mod tests {
     #[test]
     fn ptt_carrier_intent_with_carrier_on_freq_executes() {
         let mut bridge = make_bridge();
-        let ctx = test_ctx(
+        let ctx = test_ctx_with_phase(
             ActiveTx::Radio(0),
             &[308_000],
             &[("Kennedy Tower", "Carrier")],
             &[],
             Some(false),
+            FlightPhase::Approach,
+            0.8,
         );
         let request = make_request("COMMS.BALL_CALL");
 

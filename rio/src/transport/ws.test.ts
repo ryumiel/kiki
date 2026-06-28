@@ -200,6 +200,7 @@ describe("IPC Protocol", () => {
         "RECIPIENT_MISMATCH",
         "WRONG_INPUT",
         "GROUND_ONLY",
+        "PHASE_BLOCKED",
         "COOLDOWN_ACTIVE",
         "KILL_SWITCH_ENABLED",
         "NOT_IMPLEMENTED",

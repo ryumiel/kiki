@@ -15,6 +15,9 @@ impl WorldModel {
     }
 
     pub(super) fn merge_lua(&mut self, incoming: &LuaSnapshot) {
+        self.latest_lua_has_finite_ias =
+            matches!(incoming.ias_kts, Some(value) if value.is_finite());
+
         let lua = &mut self.snapshot_v2.lua;
 
         if let Some(v) = incoming.engine_rpm_pct_l {
