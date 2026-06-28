@@ -64,6 +64,7 @@
       "description": "Call ball",
       "phrases": ["call the ball", "calling ball"],
       "vaicom_slug": "wMsgLeaderHornetBall",
+      "allowed_phases": ["Approach", "Landing"],
       "vaicom_message_key": "wMsgLeaderHornetBall",
       "vaicom_message_id": 4198
     },

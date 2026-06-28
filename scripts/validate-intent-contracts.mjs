@@ -10,11 +10,18 @@ const readJson = (filePath) => JSON.parse(fs.readFileSync(filePath, "utf8"));
 
 const contractsDir = path.join(rootDir, "contracts");
 const intentDefsDir = path.join(rootDir, "contracts", "intents");
+export const approvedPhaseGatedIntentPhases = new Map([
+  ["COMMS.ATC_REQUEST_TAXI_TO_RUNWAY", ["Startup", "Taxi"]],
+  ["COMMS.ATC_REQUEST_TAXI_FOR_TAKEOFF", ["Startup", "Taxi"]],
+  ["COMMS.ATC_REQUEST_TAKEOFF", ["Startup", "Taxi", "Takeoff"]],
+  ["COMMS.ATC_TOWER_REQUEST_TAKEOFF", ["Startup", "Taxi", "Takeoff"]],
+  ["COMMS.ATC_REQUEST_LANDING", ["Approach", "Landing"]],
+  ["COMMS.BALL_CALL", ["Approach", "Landing"]],
+  ["COMMS.CARRIER_CALL_BALL", ["Approach", "Landing"]],
+]);
+
 const approvedPhaseGatedIntentIds = new Set([
-  "COMMS.ATC_REQUEST_TAXI_TO_RUNWAY",
-  "COMMS.ATC_REQUEST_TAKEOFF",
-  "COMMS.ATC_REQUEST_LANDING",
-  "COMMS.BALL_CALL",
+  ...approvedPhaseGatedIntentPhases.keys(),
 ]);
 
 /** Collect all non-underscore JSON files from dir and its immediate subdirectories. */
@@ -344,12 +351,11 @@ const validateIntentDefinitionSchemas = () => {
   return errors;
 };
 
-const collectPhaseGatingViolations = () => {
+export const collectPhaseGatingViolationsForDocs = (docs) => {
   const violations = [];
   const annotated = [];
 
-  for (const file of collectIntentFiles(intentDefsDir)) {
-    const doc = readJson(file);
+  for (const doc of docs) {
     if (!Array.isArray(doc.intents)) {
       continue;
     }
@@ -363,6 +369,16 @@ const collectPhaseGatingViolations = () => {
           violations.push(
             `${intent.id}: allowed_phases is outside the approved first rollout set`,
           );
+        } else {
+          const expectedPhases = approvedPhaseGatedIntentPhases.get(intent.id);
+          if (
+            JSON.stringify(intent.allowed_phases) !==
+            JSON.stringify(expectedPhases)
+          ) {
+            violations.push(
+              `${intent.id}: allowed_phases must exactly match approved tuple ${expectedPhases.join(", ")}`,
+            );
+          }
         }
         if (intent.id.startsWith("SYS.")) {
           violations.push(
@@ -392,6 +408,11 @@ const collectPhaseGatingViolations = () => {
 
   return violations;
 };
+
+const collectPhaseGatingViolations = () =>
+  collectPhaseGatingViolationsForDocs(
+    collectIntentFiles(intentDefsDir).map((file) => readJson(file)),
+  );
 
 const collectUxIntentIds = () => {
   const sourcePath = path.join(contractsDir, "intent-ux.json");

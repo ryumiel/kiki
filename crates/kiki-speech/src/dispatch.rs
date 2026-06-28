@@ -79,6 +79,7 @@ mod tests {
             active_radio_is_intercom: false,
             current_phase: FlightPhase::Startup,
             phase_confidence: 0.0,
+            phase_gate_has_finite_lua_ias: false,
         }
     }
 

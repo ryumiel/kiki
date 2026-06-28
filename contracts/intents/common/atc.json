@@ -115,7 +115,7 @@
         "request takeoff"
       ],
       "vaicom_slug": "wMsgLeaderRequestTakeOff",
-      "allowed_phases": ["Taxi", "Takeoff"],
+      "allowed_phases": ["Startup", "Taxi", "Takeoff"],
       "vaicom_message_key": "wMsgLeaderRequestTakeOff",
       "vaicom_message_id": 4102
     },
@@ -124,6 +124,7 @@
       "description": "Request taxi for takeoff",
       "phrases": ["taxi for departure", "ready to taxi"],
       "vaicom_slug": "wMsgLeaderRequestTaxiForTakeoff",
+      "allowed_phases": ["Startup", "Taxi"],
       "vaicom_message_key": "wMsgLeaderRequestTaxiForTakeoff",
       "vaicom_message_id": 4108
     },
@@ -153,6 +154,7 @@
       "description": "Tower request takeoff clearance",
       "phrases": ["ready", "tower request takeoff"],
       "vaicom_slug": "wMsgLeaderTowerRequestTakeOff",
+      "allowed_phases": ["Startup", "Taxi", "Takeoff"],
       "vaicom_message_key": "wMsgLeaderTowerRequestTakeOff",
       "vaicom_message_id": 4110
     }

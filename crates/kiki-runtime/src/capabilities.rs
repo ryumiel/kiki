@@ -96,6 +96,7 @@ mod tests {
             active_radio_is_intercom: false,
             current_phase,
             phase_confidence: 0.8,
+            phase_gate_has_finite_lua_ias: true,
         }
     }
 
@@ -133,11 +134,21 @@ mod tests {
             entry_reason(&blocked, "COMMS.ATC_REQUEST_LANDING"),
             (false, Some("PHASE_BLOCKED".to_string()))
         );
-
         assert_eq!(entry_reason(&blocked, "COMMS.ATC_INBOUND"), (true, None));
         assert_ne!(
             entry_reason(&blocked, "SYS.RESET_SEAT_POSITION").1,
             Some("PHASE_BLOCKED".to_string())
+        );
+
+        let blocked_alias = resolve_capabilities(
+            catalog,
+            &validation_ctx(FlightPhase::Enroute),
+            &bridge,
+            None,
+        );
+        assert_eq!(
+            entry_reason(&blocked_alias, "COMMS.ATC_REQUEST_TAXI_FOR_TAKEOFF"),
+            (false, Some("PHASE_BLOCKED".to_string()))
         );
     }
 }

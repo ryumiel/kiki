@@ -129,14 +129,17 @@ Catalog intents may declare an optional `allowed_phases` array. Values must be t
 
 Valid values are `Startup`, `Taxi`, `Takeoff`, `Enroute`, `Bfm`, `Refuel`, `Approach`, `Landing`, and `Shutdown`. Omit `allowed_phases` for intents that are unrestricted by phase; do not use an empty array, duplicate phases, `Unknown`, or an empty string.
 
-Phase gating is Core-owned post-recognition validation. Grammar selection does not change, and `SYS.*` intents are not part of this catalog metadata path. When an annotated catalog intent passes the existing input, radio, recipient, and ground gates but the current confident flight phase is outside the allow-list, Core returns `PHASE_BLOCKED`.
+Phase gating is Core-owned post-recognition validation. Grammar selection does not change, and `SYS.*` intents are not part of this catalog metadata path. When an annotated catalog intent passes the existing input, radio, recipient, and ground gates but the current confident flight phase is outside the allow-list, Core returns `PHASE_BLOCKED`. Low-confidence phase data, stale DCS Lua source state, and missing or non-finite IAS in the latest DCS Lua update fail open for this gate.
 
 The first rollout is intentionally limited to:
 
 - `COMMS.ATC_REQUEST_TAXI_TO_RUNWAY`: `Startup`, `Taxi`
-- `COMMS.ATC_REQUEST_TAKEOFF`: `Taxi`, `Takeoff`
+- `COMMS.ATC_REQUEST_TAXI_FOR_TAKEOFF`: `Startup`, `Taxi`
+- `COMMS.ATC_REQUEST_TAKEOFF`: `Startup`, `Taxi`, `Takeoff`
+- `COMMS.ATC_TOWER_REQUEST_TAKEOFF`: `Startup`, `Taxi`, `Takeoff`
 - `COMMS.ATC_REQUEST_LANDING`: `Approach`, `Landing`
 - `COMMS.BALL_CALL`: `Approach`, `Landing`
+- `COMMS.CARRIER_CALL_BALL`: `Approach`, `Landing`
 
 ## Related
 

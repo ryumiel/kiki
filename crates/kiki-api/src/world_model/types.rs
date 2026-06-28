@@ -1,3 +1,4 @@
+use kiki_core::world_model_types::SOURCE_DCS_LUA;
 pub use kiki_core::world_model_types::{
     RadioContext, ToolValidationContext, ValidationContextProvider,
 };
@@ -66,6 +67,12 @@ impl WorldModel {
             _ => false,
         };
 
+        let phase_gate_has_finite_lua_ias = self.latest_lua_has_finite_ias
+            && self
+                .sources
+                .get(SOURCE_DCS_LUA)
+                .is_some_and(|source| !source.realtime_stale());
+
         ToolValidationContext {
             active_tx,
             radio_freqs_khz,
@@ -75,6 +82,7 @@ impl WorldModel {
             active_radio_is_intercom,
             current_phase: self.snapshot_v2.derived.phase,
             phase_confidence: self.snapshot_v2.derived.phase_confidence,
+            phase_gate_has_finite_lua_ias,
         }
     }
 
@@ -144,12 +152,13 @@ impl WorldModel {
 #[cfg(test)]
 mod tests {
     use std::collections::HashMap;
+    use std::time::{Duration, Instant};
 
     use super::*;
     use kiki_core::comms::{
         CommsRadio, CommsRecipient, MissionContext, PlayerInfo, VaicomSnapshot,
     };
-    use kiki_core::context_v2::ControlValue;
+    use kiki_core::context_v2::{ControlValue, LuaSnapshot};
     use tokio::sync::RwLock;
 
     fn make_bios_map(entries: &[(&str, ControlValue)]) -> HashMap<String, ControlValue> {
@@ -272,6 +281,7 @@ mod tests {
             kiki_core::context::FlightPhase::Enroute
         );
         assert!(context.phase_confidence > 0.0);
+        assert!(!context.phase_gate_has_finite_lua_ias);
         assert_eq!(context.all_recipients.len(), 5);
         assert!(context.any_radio_tuned_to_khz(132_550));
         assert!(!context.any_radio_tuned_to_khz(305_000));
@@ -300,6 +310,39 @@ mod tests {
             "AWACS".to_string(),
             Some(121_500)
         )));
+    }
+
+    #[test]
+    fn validation_context_uses_latest_lua_update_for_phase_gate_ias() {
+        let mut model = WorldModel::default();
+
+        model.update_from_lua(&LuaSnapshot {
+            ias_kts: Some(320.0),
+            ..Default::default()
+        });
+        assert!(model.validation_context().phase_gate_has_finite_lua_ias);
+
+        model.sources.get_mut(SOURCE_DCS_LUA).unwrap().last_seen_at =
+            Some(Instant::now() - Duration::from_secs(3));
+        assert!(!model.validation_context().phase_gate_has_finite_lua_ias);
+
+        model.update_from_lua(&LuaSnapshot {
+            ias_kts: Some(320.0),
+            ..Default::default()
+        });
+        assert!(model.validation_context().phase_gate_has_finite_lua_ias);
+
+        model.update_from_lua(&LuaSnapshot::default());
+        assert_eq!(model.snapshot_v2.lua.ias_kts, Some(320.0));
+        assert!(!model.validation_context().phase_gate_has_finite_lua_ias);
+
+        for ias_kts in [Some(f32::NAN), Some(f32::INFINITY), Some(f32::NEG_INFINITY)] {
+            model.update_from_lua(&LuaSnapshot {
+                ias_kts,
+                ..Default::default()
+            });
+            assert!(!model.validation_context().phase_gate_has_finite_lua_ias);
+        }
     }
 
     #[tokio::test]

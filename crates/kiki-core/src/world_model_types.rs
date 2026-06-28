@@ -130,6 +130,7 @@ pub struct ToolValidationContext {
     pub active_radio_is_intercom: bool,
     pub current_phase: FlightPhase,
     pub phase_confidence: f32,
+    pub phase_gate_has_finite_lua_ias: bool,
 }
 
 impl ToolValidationContext {

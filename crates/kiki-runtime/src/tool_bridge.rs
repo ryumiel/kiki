@@ -303,6 +303,9 @@ impl ToolBridge {
         if !ctx.phase_confidence.is_finite() || ctx.phase_confidence < 0.5 {
             return None;
         }
+        if !ctx.phase_gate_has_finite_lua_ias {
+            return None;
+        }
         if allowed_phases.contains(&ctx.current_phase) {
             return None;
         }
@@ -479,6 +482,7 @@ mod tests {
             active_radio_is_intercom: false,
             current_phase: FlightPhase::Enroute,
             phase_confidence: 0.8,
+            phase_gate_has_finite_lua_ias: true,
         }
     }
 
@@ -793,28 +797,57 @@ mod tests {
         let cases = [
             (
                 "COMMS.ATC_REQUEST_TAXI_TO_RUNWAY",
-                [FlightPhase::Startup, FlightPhase::Taxi],
+                vec![FlightPhase::Startup, FlightPhase::Taxi],
+                FlightPhase::Enroute,
+                "ATC",
+                251_000,
+            ),
+            (
+                "COMMS.ATC_REQUEST_TAXI_FOR_TAKEOFF",
+                vec![FlightPhase::Startup, FlightPhase::Taxi],
                 FlightPhase::Enroute,
                 "ATC",
                 251_000,
             ),
             (
                 "COMMS.ATC_REQUEST_TAKEOFF",
-                [FlightPhase::Taxi, FlightPhase::Takeoff],
+                vec![
+                    FlightPhase::Startup,
+                    FlightPhase::Taxi,
+                    FlightPhase::Takeoff,
+                ],
+                FlightPhase::Approach,
+                "ATC",
+                251_000,
+            ),
+            (
+                "COMMS.ATC_TOWER_REQUEST_TAKEOFF",
+                vec![
+                    FlightPhase::Startup,
+                    FlightPhase::Taxi,
+                    FlightPhase::Takeoff,
+                ],
                 FlightPhase::Approach,
                 "ATC",
                 251_000,
             ),
             (
                 "COMMS.ATC_REQUEST_LANDING",
-                [FlightPhase::Approach, FlightPhase::Landing],
+                vec![FlightPhase::Approach, FlightPhase::Landing],
                 FlightPhase::Startup,
                 "ATC",
                 251_000,
             ),
             (
                 "COMMS.BALL_CALL",
-                [FlightPhase::Approach, FlightPhase::Landing],
+                vec![FlightPhase::Approach, FlightPhase::Landing],
+                FlightPhase::Taxi,
+                "Carrier",
+                308_000,
+            ),
+            (
+                "COMMS.CARRIER_CALL_BALL",
+                vec![FlightPhase::Approach, FlightPhase::Landing],
                 FlightPhase::Taxi,
                 "Carrier",
                 308_000,
@@ -879,7 +912,7 @@ mod tests {
     #[test]
     fn phase_gate_fails_open_for_default_low_and_non_finite_confidence() {
         let mut bridge = make_bridge();
-        for confidence in [0.0, 0.3, f32::NAN, f32::INFINITY] {
+        for confidence in [0.0, 0.3, f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
             let ctx = test_ctx_with_phase(
                 ActiveTx::Radio(0),
                 &[308_000],
@@ -896,6 +929,26 @@ mod tests {
                 response.blocked_reason
             );
         }
+    }
+
+    #[test]
+    fn phase_gate_fails_open_without_latest_lua_ias_source() {
+        let mut bridge = make_bridge();
+        let mut ctx = test_ctx_with_phase(
+            ActiveTx::Radio(0),
+            &[308_000],
+            &[("Kennedy Tower", "Carrier")],
+            &[],
+            Some(false),
+            FlightPhase::Taxi,
+            0.8,
+        );
+        ctx.phase_gate_has_finite_lua_ias = false;
+
+        let response = bridge.execute(&ctx, make_request("COMMS.CARRIER_CALL_BALL"));
+
+        assert!(response.executed);
+        assert!(response.blocked_reason.is_none());
     }
 
     #[test]

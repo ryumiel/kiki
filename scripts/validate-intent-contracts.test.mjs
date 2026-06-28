@@ -3,7 +3,11 @@ import fs from "node:fs";
 import path from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
-import { createIntentDefinitionValidator } from "./validate-intent-contracts.mjs";
+import {
+  approvedPhaseGatedIntentPhases,
+  collectPhaseGatingViolationsForDocs,
+  createIntentDefinitionValidator,
+} from "./validate-intent-contracts.mjs";
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -74,5 +78,77 @@ test("intent-definition validation rejects unknown intent fields", () => {
       finding.includes("unsupported_field is not allowed"),
     ),
     findings.join("\n"),
+  );
+});
+
+const makePhaseGateDoc = (intents) => ({
+  recipient_class: "ATC",
+  routing_category: "atc",
+  intents,
+});
+
+const approvedPhaseGateIntents = () =>
+  [...approvedPhaseGatedIntentPhases].map(([id, allowed_phases]) => ({
+    id,
+    allowed_phases,
+  }));
+
+test("phase-gated rollout validation accepts the exact approved tuple set", () => {
+  const findings = collectPhaseGatingViolationsForDocs([
+    makePhaseGateDoc(approvedPhaseGateIntents()),
+  ]);
+
+  assert.deepEqual(findings, []);
+});
+
+test("phase-gated rollout validation rejects missing, extra, and mismatched tuples", () => {
+  const missing = approvedPhaseGateIntents().filter(
+    (intent) => intent.id !== "COMMS.CARRIER_CALL_BALL",
+  );
+  assert(
+    collectPhaseGatingViolationsForDocs([makePhaseGateDoc(missing)]).some(
+      (finding) =>
+        finding.includes(
+          "COMMS.CARRIER_CALL_BALL: missing required allowed_phases annotation",
+        ),
+    ),
+  );
+
+  const extra = [
+    ...approvedPhaseGateIntents(),
+    { id: "COMMS.ATC_INBOUND", allowed_phases: ["Approach"] },
+  ];
+  assert(
+    collectPhaseGatingViolationsForDocs([makePhaseGateDoc(extra)]).some(
+      (finding) =>
+        finding.includes(
+          "COMMS.ATC_INBOUND: allowed_phases is outside the approved first rollout set",
+        ),
+    ),
+  );
+
+  const mismatched = approvedPhaseGateIntents().map((intent) =>
+    intent.id === "COMMS.ATC_REQUEST_TAKEOFF"
+      ? { ...intent, allowed_phases: ["Taxi", "Takeoff"] }
+      : intent,
+  );
+  assert(
+    collectPhaseGatingViolationsForDocs([makePhaseGateDoc(mismatched)]).some(
+      (finding) =>
+        finding.includes(
+          "COMMS.ATC_REQUEST_TAKEOFF: allowed_phases must exactly match approved tuple Startup, Taxi, Takeoff",
+        ),
+    ),
+  );
+
+  const sysAnnotated = [
+    ...approvedPhaseGateIntents(),
+    { id: "SYS.TEST_ONLY", allowed_phases: ["Startup"] },
+  ];
+  assert(
+    collectPhaseGatingViolationsForDocs([makePhaseGateDoc(sysAnnotated)]).some(
+      (finding) =>
+        finding.includes("SYS.TEST_ONLY: SYS.* intents must not carry"),
+    ),
   );
 });

@@ -28,9 +28,11 @@ The core voice-control baseline is already in place:
 What remains open:
 
 - flight phase filtering now exists for the first reviewed catalog-backed rollout set
-  (`COMMS.ATC_REQUEST_TAXI_TO_RUNWAY`, `COMMS.ATC_REQUEST_TAKEOFF`,
-  `COMMS.ATC_REQUEST_LANDING`, and `COMMS.BALL_CALL`). Broader category-by-category
-  phase tuning remains open before the full comms catalog should be annotated.
+  (`COMMS.ATC_REQUEST_TAXI_TO_RUNWAY`, `COMMS.ATC_REQUEST_TAXI_FOR_TAKEOFF`,
+  `COMMS.ATC_REQUEST_TAKEOFF`, `COMMS.ATC_TOWER_REQUEST_TAKEOFF`,
+  `COMMS.ATC_REQUEST_LANDING`, `COMMS.BALL_CALL`, and
+  `COMMS.CARRIER_CALL_BALL`). Broader category-by-category phase tuning remains
+  open before the full comms catalog should be annotated.
 
 Recently closed:
 
