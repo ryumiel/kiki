@@ -239,7 +239,14 @@ The Vosk library path can be customized via the `VOSK_LIB_DIR` environment varia
 
 - **Default**: `third_party/vosk-win64-0.3.45` (Windows) or system library path (Linux)
 - **Custom path**: Set `VOSK_LIB_DIR` to override the default location
-- **Build integration**: `build.rs` reads `VOSK_LIB_DIR` and configures the linker accordingly
+- **Windows inputs**: `libvosk.dll`, `libgcc_s_seh-1.dll`, `libstdc++-6.dll`,
+  `libwinpthread-1.dll`, and `libvosk.lib` must be materialized regular files
+- **Build integration**: `build.rs` watches and validates all five Windows inputs,
+  configures the linker, and refreshes the four runtime DLL copies
+
+If a Windows input is missing or remains a Git LFS pointer, run `git lfs pull` or
+`scripts/download-vosk.ps1 -Force` before rebuilding. The build script reports the
+invalid path and does not download assets itself.
 
 This allows flexible deployment across different environments without modifying source code.
 
