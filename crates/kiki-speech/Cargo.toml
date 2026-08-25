@@ -16,6 +16,9 @@ tracing = { workspace = true }
 parking_lot = { workspace = true }
 vosk = { version = "0.3", optional = true }
 
+[build-dependencies]
+anyhow = { workspace = true }
+
 [dev-dependencies]
 serial_test = { workspace = true }
 proptest = "1"
