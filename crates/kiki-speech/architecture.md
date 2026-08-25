@@ -244,9 +244,11 @@ The Vosk library path can be customized via the `VOSK_LIB_DIR` environment varia
 - **Build integration**: `build.rs` watches and validates all five Windows inputs,
   configures the linker, and refreshes the four runtime DLL copies
 
-If a Windows input is missing or remains a Git LFS pointer, run `git lfs pull` or
-`scripts/download-vosk.ps1 -Force` before rebuilding. The build script reports the
-invalid path and does not download assets itself.
+For the default Windows path, materialize missing or Git LFS pointer inputs with
+`git lfs pull` or `scripts/download-vosk.ps1 -Force`. If `VOSK_LIB_DIR` is set,
+materialize all five files in that directory or unset the override before using the
+default assets. The build script reports the invalid path and does not download
+assets itself.
 
 This allows flexible deployment across different environments without modifying source code.
 

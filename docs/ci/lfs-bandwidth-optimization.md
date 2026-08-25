@@ -191,9 +191,11 @@ workflow topology simple.
 enabled and any required Vosk runtime or linker asset is missing, is not a regular
 file, or is still an unmaterialized Git LFS pointer. It watches all five inputs so
 materializing them can retrigger the build, then refreshes the runtime DLL copies
-whenever the build script runs. The error identifies the invalid path and directs
-developers to run `git lfs pull` or `scripts/download-vosk.ps1 -Force`; the build
-script never downloads assets itself.
+whenever the build script runs. The error identifies the invalid path, gives the
+default-path recovery commands (`git lfs pull` or
+`scripts/download-vosk.ps1 -Force`), and tells custom `VOSK_LIB_DIR` users to
+materialize that directory or unset the override. The build script never downloads
+assets itself.
 
 The workspace-root `build.rs` retains its independent graceful-copy behavior for a
 missing Vosk directory:

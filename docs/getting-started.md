@@ -18,14 +18,17 @@ Complete setup guide for running Kiki - Naval Aviation Voice Companion.
 
 ### Windows-Specific Requirements
 
-Before a default-feature Windows build, materialize the Vosk assets. If the
-checkout still contains Git LFS pointers, either recovery command is sufficient:
+Before a default-feature Windows build, materialize the Vosk assets in the default
+checkout path with either recovery command:
 
 ```powershell
 git lfs pull
 # Or refresh only the Vosk distribution:
 scripts/download-vosk.ps1 -Force
 ```
+
+If `VOSK_LIB_DIR` is set, materialize the five required files in that directory or
+unset the override before using the default assets.
 
 See [Vosk Library Configuration](../crates/kiki-speech/architecture.md#vosk-library-configuration)
 for the required files and `VOSK_LIB_DIR` override.

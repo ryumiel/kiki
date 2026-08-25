@@ -21,7 +21,8 @@ const VOSK_ASSETS: [VoskAsset; 5] = [
 
 #[cfg(target_os = "windows")]
 const VOSK_RECOVERY: &str =
-    "run `git lfs pull` or `scripts/download-vosk.ps1 -Force` to materialize Vosk";
+    "for the default checkout, run `git lfs pull` or `scripts/download-vosk.ps1 -Force`; \
+     if VOSK_LIB_DIR is set, materialize all five required files there or unset it";
 
 #[cfg(target_os = "windows")]
 struct VoskAsset {
