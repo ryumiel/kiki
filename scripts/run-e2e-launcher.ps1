@@ -103,9 +103,8 @@ function Stop-StaleLauncherViteIfOwned {
     exit 1
   }
 
-  Write-Host "Stopping stale launcher dev process on port $Port (PID $owningPid)..." -ForegroundColor Yellow
-  Stop-Process -Id $owningPid -Force -ErrorAction SilentlyContinue
-  Start-Sleep -Seconds 1
+  Write-Error "Port $Port is in use by matching repository-local process PID $owningPid ($($proc.Name)). Refusing to stop a process not owned by this invocation."
+  exit 1
 }
 
 function New-OwnedWebView2Profile {
@@ -129,6 +128,39 @@ function Test-ProcessExited {
   }
 }
 
+function Get-OwnedProcessTreeIds {
+  param([int]$RootProcessId)
+
+  $processes = @(Get-CimInstance Win32_Process -ErrorAction SilentlyContinue)
+  $pending = New-Object System.Collections.Queue
+  $pending.Enqueue($RootProcessId)
+  $seen = @{}
+
+  while ($pending.Count -gt 0) {
+    $processId = [int]$pending.Dequeue()
+    if ($seen.ContainsKey($processId)) {
+      continue
+    }
+    $seen[$processId] = $true
+    foreach ($child in $processes | Where-Object { $_.ParentProcessId -eq $processId }) {
+      $pending.Enqueue([int]$child.ProcessId)
+    }
+  }
+
+  return @($seen.Keys | ForEach-Object { [int]$_ })
+}
+
+function Test-ProcessTreeStopped {
+  param([int[]]$ProcessIds)
+
+  foreach ($processId in $ProcessIds) {
+    if ($null -ne (Get-Process -Id $processId -ErrorAction SilentlyContinue)) {
+      return $false
+    }
+  }
+  return $true
+}
+
 function Stop-OwnedProcessTree {
   param([System.Diagnostics.Process]$Process)
 
@@ -136,16 +168,35 @@ function Stop-OwnedProcessTree {
     return [pscustomobject]@{ Stopped = $true; Warning = $null }
   }
 
-  $taskkillOutput = ""
+  $ownedProcessIds = Get-OwnedProcessTreeIds -RootProcessId $Process.Id
+
+  $taskkill = New-Object System.Diagnostics.Process
+  $taskkill.StartInfo = New-Object System.Diagnostics.ProcessStartInfo
+  $taskkill.StartInfo.FileName = "taskkill.exe"
+  $taskkill.StartInfo.Arguments = "/PID $($Process.Id) /T /F"
+  $taskkill.StartInfo.UseShellExecute = $false
+  $taskkill.StartInfo.CreateNoWindow = $true
+  $taskkill.StartInfo.RedirectStandardOutput = $true
+  $taskkill.StartInfo.RedirectStandardError = $true
+
   try {
-    $taskkillOutput = (& taskkill.exe /PID $Process.Id /T /F 2>&1 | Out-String).Trim()
-    $taskkillExitCode = $LASTEXITCODE
+    if (-not $taskkill.Start()) {
+      throw "taskkill did not start"
+    }
   } catch {
     if (Test-ProcessExited -Process $Process) {
       return [pscustomobject]@{ Stopped = $true; Warning = "taskkill could not start for PID $($Process.Id): $($_.Exception.Message)" }
     }
     return [pscustomobject]@{ Stopped = $false; Warning = "taskkill could not start for PID $($Process.Id): $($_.Exception.Message)" }
   }
+
+  $stdoutTask = $taskkill.StandardOutput.ReadToEndAsync()
+  $stderrTask = $taskkill.StandardError.ReadToEndAsync()
+  $taskkill.WaitForExit()
+  $stdoutTask.Wait()
+  $stderrTask.Wait()
+  $taskkillExitCode = $taskkill.ExitCode
+  $taskkillOutput = ("$($stdoutTask.Result)$($stderrTask.Result)").Trim()
 
   if ($taskkillExitCode -eq 0) {
     return [pscustomobject]@{ Stopped = $true; Warning = $null }
@@ -155,10 +206,88 @@ function Stop-OwnedProcessTree {
   if ($taskkillOutput) {
     $detail += ": $($taskkillOutput -replace '\s+', ' ')"
   }
-  if (Test-ProcessExited -Process $Process) {
-    return [pscustomobject]@{ Stopped = $true; Warning = "$detail after the process had already exited." }
+  Start-Sleep -Milliseconds 250
+  if (Test-ProcessTreeStopped -ProcessIds $ownedProcessIds) {
+    return [pscustomobject]@{ Stopped = $true; Warning = "$detail after every owned process from the pre-stop tree had exited." }
   }
   return [pscustomobject]@{ Stopped = $false; Warning = $detail }
+}
+
+function Start-OwnedTauriProcess {
+  param(
+    [string]$Command,
+    [string]$WorkingDirectory,
+    [string]$ProfilePath,
+    [string]$StdoutPath,
+    [string]$StderrPath
+  )
+
+  $stdoutStream = $null
+  $stderrStream = $null
+  $tauriProcess = New-Object System.Diagnostics.Process
+  try {
+    $stdoutStream = [System.IO.File]::Open($StdoutPath, [System.IO.FileMode]::Create, [System.IO.FileAccess]::Write, [System.IO.FileShare]::Read)
+    $stderrStream = [System.IO.File]::Open($StderrPath, [System.IO.FileMode]::Create, [System.IO.FileAccess]::Write, [System.IO.FileShare]::Read)
+
+    $tauriProcess.StartInfo = New-Object System.Diagnostics.ProcessStartInfo
+    $tauriProcess.StartInfo.FileName = "cmd.exe"
+    $tauriProcess.StartInfo.Arguments = "/d /s /c `"$Command`""
+    $tauriProcess.StartInfo.WorkingDirectory = $WorkingDirectory
+    $tauriProcess.StartInfo.UseShellExecute = $false
+    $tauriProcess.StartInfo.CreateNoWindow = $true
+    $tauriProcess.StartInfo.RedirectStandardOutput = $true
+    $tauriProcess.StartInfo.RedirectStandardError = $true
+    $tauriProcess.StartInfo.EnvironmentVariables["WEBVIEW2_USER_DATA_FOLDER"] = $ProfilePath
+
+    if (-not $tauriProcess.Start()) {
+      throw "Tauri process did not start"
+    }
+
+    return [pscustomobject]@{
+      Process = $tauriProcess
+      StdoutStream = $stdoutStream
+      StderrStream = $stderrStream
+      StdoutPump = $tauriProcess.StandardOutput.BaseStream.CopyToAsync($stdoutStream)
+      StderrPump = $tauriProcess.StandardError.BaseStream.CopyToAsync($stderrStream)
+      Closed = $false
+    }
+  } catch {
+    if ($null -ne $stdoutStream) {
+      $stdoutStream.Dispose()
+    }
+    if ($null -ne $stderrStream) {
+      $stderrStream.Dispose()
+    }
+    $tauriProcess.Dispose()
+    throw
+  }
+}
+
+function Complete-TauriLogCapture {
+  param($Capture)
+
+  if ($null -eq $Capture -or $Capture.Closed) {
+    return
+  }
+
+  $captureErrors = @()
+  try {
+    $Capture.StdoutPump.Wait()
+    $Capture.StderrPump.Wait()
+  } catch {
+    $captureErrors += $_.Exception.Message
+  }
+  foreach ($stream in @($Capture.StdoutStream, $Capture.StderrStream)) {
+    try {
+      $stream.Dispose()
+    } catch {
+      $captureErrors += $_.Exception.Message
+    }
+  }
+  $Capture.Closed = $true
+  foreach ($captureError in $captureErrors) {
+    Write-Warning "E2E cleanup: could not finish Tauri log capture: $captureError"
+  }
 }
 
 function Remove-OwnedWebView2Profile {
@@ -188,7 +317,8 @@ function Remove-OwnedWebView2Profile {
 function Invoke-OwnedCleanup {
   param(
     [System.Diagnostics.Process]$Process,
-    [string]$ProfilePath
+    [string]$ProfilePath,
+    $LogCapture
   )
 
   $stopResult = Stop-OwnedProcessTree -Process $Process
@@ -200,6 +330,7 @@ function Invoke-OwnedCleanup {
     return
   }
 
+  Complete-TauriLogCapture -Capture $LogCapture
   $removeError = Remove-OwnedWebView2Profile -ProfilePath $ProfilePath
   if ($removeError) {
     Write-Warning "E2E cleanup: could not remove owned WebView2 profile '$ProfilePath': $removeError"
@@ -218,6 +349,7 @@ function Show-TauriLogs {
 }
 
 $tauriProcess = $null
+$tauriLogCapture = $null
 $ownedProfilePath = $null
 $testExit = 1
 $launchReady = $false
@@ -227,36 +359,42 @@ try {
     Write-Host "Tauri app already running (CDP on $cdpUrl). Skipping launch." -ForegroundColor Yellow
     $launchReady = $true
   } else {
-    Stop-StaleLauncherViteIfOwned -Port $vitePort -WorkspaceRoot $repoRoot
-    $ownedProfilePath = New-OwnedWebView2Profile
+    if ($SkipBuild) {
+      [Console]::Error.WriteLine("-SkipBuild requires an already-running CDP app at $cdpUrl; it cannot start Tauri on a cold path.")
+    } else {
+      Stop-StaleLauncherViteIfOwned -Port $vitePort -WorkspaceRoot $repoRoot
+      $ownedProfilePath = New-OwnedWebView2Profile
 
-    Write-Host "Starting Tauri dev server..." -ForegroundColor Cyan
-    $tauriCommand = if ($SkipBuild) { "npm run dev" } else { "cargo tauri dev" }
-    $tauriWorkDir = if ($SkipBuild) { $launcherDir } else { $repoRoot }
-    $tauriArgs = "/d /s /c `"set `"`"WEBVIEW2_USER_DATA_FOLDER=$ownedProfilePath`"`" && $tauriCommand`""
-    $tauriProcess = Start-Process -FilePath "cmd.exe" -ArgumentList $tauriArgs -WorkingDirectory $tauriWorkDir -RedirectStandardOutput $tauriLog -RedirectStandardError $tauriErrorLog -PassThru -NoNewWindow
-
-    $deadline = (Get-Date).AddSeconds($TimeoutSeconds)
-    Write-Host "Waiting for CDP endpoint ($cdpUrl)..." -ForegroundColor Gray
-
-    while ((Get-Date) -lt $deadline) {
-      if (Test-ProcessExited -Process $tauriProcess) {
-        $exitCode = if ($null -ne $tauriProcess.ExitCode) { $tauriProcess.ExitCode } else { "unknown" }
-        [Console]::Error.WriteLine("Tauri process exited unexpectedly (exit code: $exitCode).")
-        Show-TauriLogs
-        break
-      }
-      if (Test-CdpReady) {
-        Write-Host "CDP ready." -ForegroundColor Green
-        $launchReady = $true
-        break
-      }
-      Start-Sleep -Seconds 2
+      Write-Host "Starting Tauri dev server..." -ForegroundColor Cyan
+      $tauriCommand = "cargo tauri dev"
+      $tauriWorkDir = $repoRoot
+      $tauriLogCapture = Start-OwnedTauriProcess -Command $tauriCommand -WorkingDirectory $tauriWorkDir -ProfilePath $ownedProfilePath -StdoutPath $tauriLog -StderrPath $tauriErrorLog
+      $tauriProcess = $tauriLogCapture.Process
     }
 
-    if (-not $launchReady -and -not (Test-ProcessExited -Process $tauriProcess)) {
-      [Console]::Error.WriteLine("CDP endpoint not ready after ${TimeoutSeconds}s. Check $tauriErrorLog")
-      Show-TauriLogs
+    if ($null -ne $tauriProcess) {
+      $deadline = (Get-Date).AddSeconds($TimeoutSeconds)
+      Write-Host "Waiting for CDP endpoint ($cdpUrl)..." -ForegroundColor Gray
+
+      while ((Get-Date) -lt $deadline) {
+        if (Test-ProcessExited -Process $tauriProcess) {
+          $exitCode = if ($null -ne $tauriProcess.ExitCode) { $tauriProcess.ExitCode } else { "unknown" }
+          [Console]::Error.WriteLine("Tauri process exited unexpectedly (exit code: $exitCode).")
+          Show-TauriLogs
+          break
+        }
+        if (Test-CdpReady) {
+          Write-Host "CDP ready." -ForegroundColor Green
+          $launchReady = $true
+          break
+        }
+        Start-Sleep -Seconds 2
+      }
+
+      if (-not $launchReady -and -not (Test-ProcessExited -Process $tauriProcess)) {
+        [Console]::Error.WriteLine("CDP endpoint not ready after ${TimeoutSeconds}s. Check $tauriErrorLog")
+        Show-TauriLogs
+      }
     }
   }
 
@@ -290,7 +428,7 @@ try {
   $testExit = 1
 } finally {
   if ($null -ne $tauriProcess -or $null -ne $ownedProfilePath) {
-    Invoke-OwnedCleanup -Process $tauriProcess -ProfilePath $ownedProfilePath
+    Invoke-OwnedCleanup -Process $tauriProcess -ProfilePath $ownedProfilePath -LogCapture $tauriLogCapture
   }
 }
 
