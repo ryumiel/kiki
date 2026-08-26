@@ -345,7 +345,7 @@ powershell scripts/run-e2e-launcher.ps1
 npx playwright test --config e2e/playwright.config.ts
 ```
 
-`global-setup.ts` probes `http://127.0.0.1:9222/json/version`, auto-starts `cargo tauri dev` if needed, and tears down spawned processes after tests finish.
+Both paths reuse a pre-existing CDP endpoint without taking ownership of it. When either path starts Tauri, it gives only that child a unique temporary WebView2 profile, stops its exact process tree before removing that profile, and leaves cleanup failures visible as warnings. The direct Playwright path retains startup logs in `desktop/test-results/`; the PowerShell launcher retains its timestamped logs in `logs/`.
 
 ---
 

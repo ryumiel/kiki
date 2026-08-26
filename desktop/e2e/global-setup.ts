@@ -1,12 +1,5 @@
 import { type ChildProcess, spawn } from "node:child_process";
-import {
-  mkdir,
-  mkdtemp,
-  open,
-  readFile,
-  rm,
-  writeFile,
-} from "node:fs/promises";
+import { mkdir, mkdtemp, open, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 
@@ -27,6 +20,11 @@ type LaunchResources = {
 type TauriLaunch = LaunchResources & {
   process: ChildProcess;
   spawnError: Error | null;
+};
+
+type ProcessTreeStopResult = {
+  stopped: boolean;
+  warning?: string;
 };
 
 async function sleep(ms: number): Promise<void> {
@@ -59,57 +57,104 @@ async function createLaunchResources(): Promise<LaunchResources> {
 async function startTauriDev(resources: LaunchResources): Promise<TauriLaunch> {
   // Run from repo root (parent of desktop/) so cargo finds the Tauri workspace
   const repoRoot = resolve(process.cwd(), "..");
-  const [stdoutLog, stderrLog] = await Promise.all([
-    open(resources.stdoutLogPath, "w"),
-    open(resources.stderrLogPath, "w"),
-  ]);
+  const stdoutLog = await open(resources.stdoutLogPath, "w");
 
   try {
-    const tauriProcess = spawn("cmd.exe", ["/c", "cargo tauri dev"], {
-      cwd: repoRoot,
-      stdio: ["ignore", stdoutLog.fd, stderrLog.fd],
-      windowsHide: true,
-      env: {
-        ...process.env,
-        KIKI_DISABLE_JOYSTICK_LISTENER: "1",
-        WEBVIEW2_USER_DATA_FOLDER: resources.profileDir,
-      },
-    });
-    const launch: TauriLaunch = {
-      ...resources,
-      process: tauriProcess,
-      spawnError: null,
-    };
-    tauriProcess.once("error", (error) => {
-      launch.spawnError = error;
-    });
-    return launch;
+    const stderrLog = await open(resources.stderrLogPath, "w");
+    try {
+      const tauriProcess = spawn("cmd.exe", ["/c", "cargo tauri dev"], {
+        cwd: repoRoot,
+        stdio: ["ignore", stdoutLog.fd, stderrLog.fd],
+        windowsHide: true,
+        env: {
+          ...process.env,
+          KIKI_DISABLE_JOYSTICK_LISTENER: "1",
+          WEBVIEW2_USER_DATA_FOLDER: resources.profileDir,
+        },
+      });
+      const launch: TauriLaunch = {
+        ...resources,
+        process: tauriProcess,
+        spawnError: null,
+      };
+      tauriProcess.once("error", (error) => {
+        launch.spawnError = error;
+      });
+      return launch;
+    } finally {
+      try {
+        await stderrLog.close();
+      } catch (error) {
+        console.warn(`[e2e] log handle warning: ${errorMessage(error)}`);
+      }
+    }
   } finally {
-    await Promise.allSettled([stdoutLog.close(), stderrLog.close()]);
+    try {
+      await stdoutLog.close();
+    } catch (error) {
+      console.warn(`[e2e] log handle warning: ${errorMessage(error)}`);
+    }
   }
 }
 
-async function stopProcessTree(pid: number): Promise<void> {
-  if (!Number.isFinite(pid) || pid <= 0) {
-    return;
+async function stopProcessTree(
+  processToStop: ChildProcess,
+): Promise<ProcessTreeStopResult> {
+  const pid = processToStop.pid;
+  if (pid === undefined || !Number.isFinite(pid) || pid <= 0) {
+    return { stopped: true };
+  }
+
+  if (processToStop.exitCode !== null) {
+    return { stopped: true };
   }
 
   if (process.platform === "win32") {
-    await new Promise<void>((resolve) => {
-      const killer = spawn("taskkill", ["/PID", String(pid), "/T", "/F"], {
-        stdio: "ignore",
-        windowsHide: true,
+    return new Promise<ProcessTreeStopResult>((resolve) => {
+      let killer: ChildProcess;
+      try {
+        killer = spawn("taskkill", ["/PID", String(pid), "/T", "/F"], {
+          stdio: "ignore",
+          windowsHide: true,
+        });
+      } catch (error) {
+        resolve({
+          stopped: processToStop.exitCode !== null,
+          warning: `taskkill could not start for PID ${pid}: ${errorMessage(error)}`,
+        });
+        return;
+      }
+      killer.once("error", (error) => {
+        resolve({
+          stopped: processToStop.exitCode !== null,
+          warning: `taskkill failed for PID ${pid}: ${errorMessage(error)}`,
+        });
       });
-      killer.once("exit", () => resolve());
-      killer.once("error", () => resolve());
+      killer.once("exit", (code) => {
+        if (code === 0) {
+          resolve({ stopped: true });
+          return;
+        }
+        resolve({
+          stopped: processToStop.exitCode !== null,
+          warning:
+            `taskkill exited with code ${code ?? "unknown"} for PID ${pid}` +
+            (processToStop.exitCode !== null
+              ? " after the process had already exited."
+              : "."),
+        });
+      });
     });
-    return;
   }
 
   try {
     process.kill(pid, "SIGTERM");
+    return { stopped: true };
   } catch {
-    // Process already exited.
+    return {
+      stopped: processToStop.exitCode !== null,
+      warning: `could not stop PID ${pid}`,
+    };
   }
 }
 
@@ -127,14 +172,31 @@ function errorMessage(error: unknown): string {
 }
 
 async function tailLog(path: string): Promise<string> {
+  let logHandle: Awaited<ReturnType<typeof open>> | null = null;
   try {
-    const contents = await readFile(path);
-    const tail = contents.subarray(
-      Math.max(0, contents.length - LOG_TAIL_BYTES),
+    logHandle = await open(path, "r");
+    const { size } = await logHandle.stat();
+    const bytesToRead = Math.min(size, LOG_TAIL_BYTES);
+    if (bytesToRead === 0) {
+      return "(empty)";
+    }
+
+    const tail = Buffer.alloc(bytesToRead);
+    const { bytesRead } = await logHandle.read(
+      tail,
+      0,
+      bytesToRead,
+      size - bytesToRead,
     );
-    return tail.length === 0 ? "(empty)" : tail.toString("utf8");
+    return tail.toString("utf8", 0, bytesRead);
   } catch (error) {
     return `(unavailable: ${errorMessage(error)})`;
+  } finally {
+    try {
+      await logHandle?.close();
+    } catch (error) {
+      console.warn(`[e2e] log handle warning: ${errorMessage(error)}`);
+    }
   }
 }
 
@@ -156,10 +218,16 @@ async function startupFailure(
 async function cleanupLaunch(launch: TauriLaunch): Promise<void> {
   const cleanupErrors: string[] = [];
 
-  try {
-    await stopProcessTree(launch.process.pid ?? -1);
-  } catch (error) {
-    cleanupErrors.push(`process tree: ${errorMessage(error)}`);
+  const stopResult = await stopProcessTree(launch.process);
+  if (stopResult.warning) {
+    cleanupErrors.push(`process tree: ${stopResult.warning}`);
+  }
+  if (!stopResult.stopped) {
+    cleanupErrors.push(
+      "WebView2 profile retained because the process tree was not confirmed stopped",
+    );
+    console.warn(`[e2e] cleanup warning: ${cleanupErrors.join("; ")}`);
+    return;
   }
 
   try {
