@@ -211,6 +211,44 @@ async function snapshotOwnedProcessTree(launch: TauriLaunch): Promise<void> {
   }
 }
 
+async function rescanPostTerminationDescendants(
+  launch: TauriLaunch,
+  rootPid: number,
+): Promise<boolean> {
+  const script = [
+    `$root = ${rootPid}`,
+    "$processes = @(Get-CimInstance Win32_Process -ErrorAction Stop)",
+    "$pending = New-Object System.Collections.Queue",
+    "$pending.Enqueue($root)",
+    "$seen = @{}",
+    "while ($pending.Count -gt 0) {",
+    "  $parentProcessId = [int]$pending.Dequeue()",
+    "  foreach ($processInfo in $processes | Where-Object { $_.ParentProcessId -eq $parentProcessId }) {",
+    "    $processId = [int]$processInfo.ProcessId",
+    "    if ($seen.ContainsKey($processId)) { continue }",
+    "    $seen[$processId] = $processInfo",
+    "    $pending.Enqueue($processId)",
+    "  }",
+    "}",
+    'foreach ($processInfo in $seen.Values) { Write-Output "$($processInfo.ProcessId)|$($processInfo.CreationDate)" }',
+  ].join("; ");
+
+  try {
+    const output = await runPowerShell(script);
+    for (const line of output.split(/\r?\n/)) {
+      const [pidText, creationDate] = line.trim().split("|", 2);
+      const pid = Number(pidText);
+      if (Number.isInteger(pid) && pid > 0 && creationDate) {
+        launch.ownedProcesses.set(pid, creationDate);
+      }
+    }
+    return true;
+  } catch (error) {
+    launch.processTreeSnapshotError = errorMessage(error);
+    return false;
+  }
+}
+
 async function trackedProcessTreeStopped(
   launch: TauriLaunch,
 ): Promise<boolean> {
@@ -333,20 +371,28 @@ async function stopProcessTree(
         if (settled) {
           return;
         }
+        if (code !== 0) {
+          finish({
+            stopped: false,
+            warning: `taskkill exited with code ${code ?? "unknown"} for PID ${pid}; tracked owned processes could not be confirmed stopped.`,
+          });
+          return;
+        }
+        if (!(await rescanPostTerminationDescendants(launch, pid))) {
+          finish({
+            stopped: false,
+            warning: `post-termination process rescan was unavailable for PID ${pid}: ${launch.processTreeSnapshotError}`,
+          });
+          return;
+        }
         const stopped = await waitForTrackedProcessTreeToStop(launch);
-        if (code === 0 && stopped) {
+        if (stopped) {
           finish({ stopped: true });
           return;
         }
         finish({
           stopped: false,
-          warning:
-            (code === 0
-              ? `taskkill completed for PID ${pid}`
-              : `taskkill exited with code ${code ?? "unknown"} for PID ${pid}`) +
-            (code === 0 && stopped
-              ? " after every tracked owned process had exited."
-              : "; tracked owned processes could not be confirmed stopped."),
+          warning: `taskkill completed for PID ${pid}; tracked owned processes could not be confirmed stopped.`,
         });
       });
     });

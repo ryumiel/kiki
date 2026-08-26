@@ -167,11 +167,48 @@ function Merge-OwnedProcessTreeIdentities {
     [int]$RootProcessId
   )
 
+  return Merge-ProcessIdentities -KnownProcessIdentities $KnownProcessIdentities -AdditionalProcessIdentities (Get-OwnedProcessTreeIdentities -RootProcessId $RootProcessId)
+}
+
+function Merge-ProcessIdentities {
+  param(
+    [object[]]$KnownProcessIdentities,
+    [object[]]$AdditionalProcessIdentities
+  )
+
   return @(
-    $KnownProcessIdentities + (Get-OwnedProcessTreeIdentities -RootProcessId $RootProcessId) |
+    $KnownProcessIdentities + $AdditionalProcessIdentities |
       Group-Object { "$($_.ProcessId)|$($_.CreationDate)" } |
       ForEach-Object { $_.Group[0] }
   )
+}
+
+function Get-PostTerminationDescendantIdentities {
+  param([int]$RootProcessId)
+
+  $processes = @(Get-CimInstance Win32_Process -OperationTimeoutSec 5 -ErrorAction Stop)
+  $pending = New-Object System.Collections.Queue
+  $pending.Enqueue($RootProcessId)
+  $seen = @{}
+
+  while ($pending.Count -gt 0) {
+    $parentProcessId = [int]$pending.Dequeue()
+    foreach ($child in $processes | Where-Object { $_.ParentProcessId -eq $parentProcessId }) {
+      $processId = [int]$child.ProcessId
+      if ($seen.ContainsKey($processId)) {
+        continue
+      }
+      $seen[$processId] = $child
+      $pending.Enqueue($processId)
+    }
+  }
+
+  return @($seen.Values | ForEach-Object {
+    [pscustomobject]@{
+      ProcessId = [int]$_.ProcessId
+      CreationDate = [string]$_.CreationDate
+    }
+  })
 }
 
 function Test-ProcessTreeStopped {
@@ -278,7 +315,15 @@ function Stop-OwnedProcessTree {
   if ($taskkillOutput) {
     $detail += ": $($taskkillOutput -replace '\s+', ' ')"
   }
-  if ($taskkillExitCode -eq 0 -and (Wait-OwnedProcessTreeStopped -ProcessIdentities $trackedProcessIdentities)) {
+  if ($taskkillExitCode -ne 0) {
+    return [pscustomobject]@{ Stopped = $false; Warning = $detail }
+  }
+  try {
+    $trackedProcessIdentities = Merge-ProcessIdentities -KnownProcessIdentities $trackedProcessIdentities -AdditionalProcessIdentities (Get-PostTerminationDescendantIdentities -RootProcessId $Process.Id)
+  } catch {
+    return [pscustomobject]@{ Stopped = $false; Warning = "post-termination process rescan was unavailable for PID $($Process.Id): $($_.Exception.Message)" }
+  }
+  if (Wait-OwnedProcessTreeStopped -ProcessIdentities $trackedProcessIdentities) {
     return [pscustomobject]@{ Stopped = $true; Warning = $null }
   }
   return [pscustomobject]@{ Stopped = $false; Warning = $detail }
