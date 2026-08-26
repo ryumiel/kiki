@@ -132,6 +132,9 @@ function Get-OwnedProcessTreeIds {
   param([int]$RootProcessId)
 
   $processes = @(Get-CimInstance Win32_Process -ErrorAction SilentlyContinue)
+  if ($null -eq ($processes | Where-Object { $_.ProcessId -eq $RootProcessId } | Select-Object -First 1)) {
+    throw "root process PID $RootProcessId was not available for an owned-tree snapshot"
+  }
   $pending = New-Object System.Collections.Queue
   $pending.Enqueue($RootProcessId)
   $seen = @{}
@@ -150,6 +153,15 @@ function Get-OwnedProcessTreeIds {
   return @($seen.Keys | ForEach-Object { [int]$_ })
 }
 
+function Merge-OwnedProcessTreeIds {
+  param(
+    [int[]]$KnownProcessIds,
+    [int]$RootProcessId
+  )
+
+  return @($KnownProcessIds + (Get-OwnedProcessTreeIds -RootProcessId $RootProcessId) | Select-Object -Unique)
+}
+
 function Test-ProcessTreeStopped {
   param([int[]]$ProcessIds)
 
@@ -161,14 +173,49 @@ function Test-ProcessTreeStopped {
   return $true
 }
 
-function Stop-OwnedProcessTree {
-  param([System.Diagnostics.Process]$Process)
+function Wait-OwnedProcessTreeStopped {
+  param([int[]]$ProcessIds)
 
-  if ($null -eq $Process -or (Test-ProcessExited -Process $Process)) {
+  for ($attempt = 1; $attempt -le 10; $attempt++) {
+    if (Test-ProcessTreeStopped -ProcessIds $ProcessIds) {
+      return $true
+    }
+    if ($attempt -lt 10) {
+      Start-Sleep -Milliseconds 250
+    }
+  }
+  return $false
+}
+
+function Stop-OwnedProcessTree {
+  param(
+    [System.Diagnostics.Process]$Process,
+    [int[]]$OwnedProcessIds,
+    [bool]$ProcessTreeUncertain
+  )
+
+  if ($null -eq $Process) {
     return [pscustomobject]@{ Stopped = $true; Warning = $null }
   }
 
-  $ownedProcessIds = Get-OwnedProcessTreeIds -RootProcessId $Process.Id
+  $trackedProcessIds = @($OwnedProcessIds)
+  if (-not (Test-ProcessExited -Process $Process)) {
+    try {
+      $trackedProcessIds = Merge-OwnedProcessTreeIds -KnownProcessIds $trackedProcessIds -RootProcessId $Process.Id
+    } catch {
+      $ProcessTreeUncertain = $true
+    }
+  }
+  if ($trackedProcessIds.Count -eq 0) {
+    return [pscustomobject]@{ Stopped = $false; Warning = "owned process tree was never captured for PID $($Process.Id)" }
+  }
+
+  if (Test-ProcessExited -Process $Process) {
+    if (-not $ProcessTreeUncertain -and (Wait-OwnedProcessTreeStopped -ProcessIds $trackedProcessIds)) {
+      return [pscustomobject]@{ Stopped = $true; Warning = "root PID $($Process.Id) had already exited; every tracked owned process was gone." }
+    }
+    return [pscustomobject]@{ Stopped = $false; Warning = "root PID $($Process.Id) had already exited, but tracked owned processes remain." }
+  }
 
   $taskkill = New-Object System.Diagnostics.Process
   $taskkill.StartInfo = New-Object System.Diagnostics.ProcessStartInfo
@@ -184,8 +231,8 @@ function Stop-OwnedProcessTree {
       throw "taskkill did not start"
     }
   } catch {
-    if (Test-ProcessExited -Process $Process) {
-      return [pscustomobject]@{ Stopped = $true; Warning = "taskkill could not start for PID $($Process.Id): $($_.Exception.Message)" }
+    if (-not $ProcessTreeUncertain -and (Wait-OwnedProcessTreeStopped -ProcessIds $trackedProcessIds)) {
+      return [pscustomobject]@{ Stopped = $true; Warning = "taskkill could not start for PID $($Process.Id), but every tracked owned process was already gone: $($_.Exception.Message)" }
     }
     return [pscustomobject]@{ Stopped = $false; Warning = "taskkill could not start for PID $($Process.Id): $($_.Exception.Message)" }
   }
@@ -198,16 +245,18 @@ function Stop-OwnedProcessTree {
   $taskkillExitCode = $taskkill.ExitCode
   $taskkillOutput = ("$($stdoutTask.Result)$($stderrTask.Result)").Trim()
 
-  if ($taskkillExitCode -eq 0) {
-    return [pscustomobject]@{ Stopped = $true; Warning = $null }
+  $detail = if ($taskkillExitCode -eq 0) {
+    "taskkill completed for PID $($Process.Id)"
+  } else {
+    "taskkill exited with code $taskkillExitCode for PID $($Process.Id)"
   }
-
-  $detail = "taskkill exited with code $taskkillExitCode for PID $($Process.Id)"
   if ($taskkillOutput) {
     $detail += ": $($taskkillOutput -replace '\s+', ' ')"
   }
-  Start-Sleep -Milliseconds 250
-  if (Test-ProcessTreeStopped -ProcessIds $ownedProcessIds) {
+  if (-not $ProcessTreeUncertain -and (Wait-OwnedProcessTreeStopped -ProcessIds $trackedProcessIds)) {
+    if ($taskkillExitCode -eq 0) {
+      return [pscustomobject]@{ Stopped = $true; Warning = $null }
+    }
     return [pscustomobject]@{ Stopped = $true; Warning = "$detail after every owned process from the pre-stop tree had exited." }
   }
   return [pscustomobject]@{ Stopped = $false; Warning = $detail }
@@ -318,10 +367,12 @@ function Invoke-OwnedCleanup {
   param(
     [System.Diagnostics.Process]$Process,
     [string]$ProfilePath,
-    $LogCapture
+    $LogCapture,
+    [int[]]$OwnedProcessIds,
+    [bool]$ProcessTreeUncertain
   )
 
-  $stopResult = Stop-OwnedProcessTree -Process $Process
+  $stopResult = Stop-OwnedProcessTree -Process $Process -OwnedProcessIds $OwnedProcessIds -ProcessTreeUncertain $ProcessTreeUncertain
   if ($stopResult.Warning) {
     Write-Warning "E2E cleanup: $($stopResult.Warning)"
   }
@@ -351,6 +402,8 @@ function Show-TauriLogs {
 $tauriProcess = $null
 $tauriLogCapture = $null
 $ownedProfilePath = $null
+$ownedProcessIds = @()
+$ownedProcessTreeUncertain = $false
 $testExit = 1
 $launchReady = $false
 
@@ -370,6 +423,11 @@ try {
       $tauriWorkDir = $repoRoot
       $tauriLogCapture = Start-OwnedTauriProcess -Command $tauriCommand -WorkingDirectory $tauriWorkDir -ProfilePath $ownedProfilePath -StdoutPath $tauriLog -StderrPath $tauriErrorLog
       $tauriProcess = $tauriLogCapture.Process
+      try {
+        $ownedProcessIds = Merge-OwnedProcessTreeIds -KnownProcessIds $ownedProcessIds -RootProcessId $tauriProcess.Id
+      } catch {
+        $ownedProcessTreeUncertain = $true
+      }
     }
 
     if ($null -ne $tauriProcess) {
@@ -377,6 +435,13 @@ try {
       Write-Host "Waiting for CDP endpoint ($cdpUrl)..." -ForegroundColor Gray
 
       while ((Get-Date) -lt $deadline) {
+        if (-not (Test-ProcessExited -Process $tauriProcess)) {
+          try {
+            $ownedProcessIds = Merge-OwnedProcessTreeIds -KnownProcessIds $ownedProcessIds -RootProcessId $tauriProcess.Id
+          } catch {
+            $ownedProcessTreeUncertain = $true
+          }
+        }
         if (Test-ProcessExited -Process $tauriProcess) {
           $exitCode = if ($null -ne $tauriProcess.ExitCode) { $tauriProcess.ExitCode } else { "unknown" }
           [Console]::Error.WriteLine("Tauri process exited unexpectedly (exit code: $exitCode).")
@@ -428,7 +493,7 @@ try {
   $testExit = 1
 } finally {
   if ($null -ne $tauriProcess -or $null -ne $ownedProfilePath) {
-    Invoke-OwnedCleanup -Process $tauriProcess -ProfilePath $ownedProfilePath -LogCapture $tauriLogCapture
+    Invoke-OwnedCleanup -Process $tauriProcess -ProfilePath $ownedProfilePath -LogCapture $tauriLogCapture -OwnedProcessIds $ownedProcessIds -ProcessTreeUncertain $ownedProcessTreeUncertain
   }
 }
 

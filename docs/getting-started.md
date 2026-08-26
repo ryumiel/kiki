@@ -347,6 +347,8 @@ npx playwright test --config e2e/playwright.config.ts
 
 Both paths reuse a pre-existing CDP endpoint without taking ownership of it. When either path starts Tauri, it gives only that child a unique temporary WebView2 profile, stops its exact process tree before removing that profile, and leaves cleanup failures visible as warnings. The direct Playwright path retains startup logs in `desktop/test-results/`; the PowerShell launcher retains its timestamped logs in `logs/`.
 
+`-SkipBuild` is valid only when a CDP-enabled Tauri app is already ready at `http://localhost:9222`; on a cold path the launcher refuses immediately because Vite alone cannot provide CDP. If the launcher finds a repository-local Vite listener on its configured port, it refuses rather than stopping that unowned process; stop it yourself or use its ready CDP endpoint before retrying.
+
 ---
 
 ## Verification

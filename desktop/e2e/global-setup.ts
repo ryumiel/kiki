@@ -20,6 +20,8 @@ type LaunchResources = {
 type TauriLaunch = LaunchResources & {
   process: ChildProcess;
   spawnError: Error | null;
+  ownedProcesses: Map<number, string>;
+  processTreeSnapshotError: string | null;
 };
 
 type ProcessTreeStopResult = {
@@ -76,10 +78,13 @@ async function startTauriDev(resources: LaunchResources): Promise<TauriLaunch> {
         ...resources,
         process: tauriProcess,
         spawnError: null,
+        ownedProcesses: new Map(),
+        processTreeSnapshotError: null,
       };
       tauriProcess.once("error", (error) => {
         launch.spawnError = error;
       });
+      await snapshotOwnedProcessTree(launch);
       return launch;
     } finally {
       try {
@@ -97,16 +102,157 @@ async function startTauriDev(resources: LaunchResources): Promise<TauriLaunch> {
   }
 }
 
+async function runPowerShell(script: string): Promise<string> {
+  return new Promise((resolve, reject) => {
+    let stdout = "";
+    let stderr = "";
+    let query: ChildProcess;
+    try {
+      query = spawn(
+        "powershell.exe",
+        ["-NoProfile", "-NonInteractive", "-Command", script],
+        { stdio: ["ignore", "pipe", "pipe"], windowsHide: true },
+      );
+    } catch (error) {
+      reject(error);
+      return;
+    }
+    query.stdout?.on("data", (chunk: Buffer) => {
+      stdout += chunk.toString("utf8");
+    });
+    query.stderr?.on("data", (chunk: Buffer) => {
+      stderr += chunk.toString("utf8");
+    });
+    query.once("error", reject);
+    query.once("close", (code) => {
+      if (code === 0) {
+        resolve(stdout);
+        return;
+      }
+      reject(new Error(stderr.trim() || `PowerShell exited with code ${code}`));
+    });
+  });
+}
+
+async function snapshotOwnedProcessTree(launch: TauriLaunch): Promise<void> {
+  if (process.platform !== "win32" || launch.process.exitCode !== null) {
+    return;
+  }
+
+  const rootPid = launch.process.pid;
+  if (rootPid === undefined || rootPid <= 0) {
+    launch.processTreeSnapshotError = "spawned process did not report a PID";
+    return;
+  }
+
+  const script = [
+    `$root = ${rootPid}`,
+    "$processes = @(Get-CimInstance Win32_Process -ErrorAction Stop)",
+    "$byPid = @{}",
+    "foreach ($processInfo in $processes) { $byPid[[int]$processInfo.ProcessId] = $processInfo }",
+    "if (-not $byPid.ContainsKey($root)) { throw 'root process was not available for snapshot' }",
+    "$pending = New-Object System.Collections.Queue",
+    "$pending.Enqueue($root)",
+    "$seen = @{}",
+    "while ($pending.Count -gt 0) {",
+    "  $processId = [int]$pending.Dequeue()",
+    "  if ($seen.ContainsKey($processId)) { continue }",
+    "  $seen[$processId] = $true",
+    "  foreach ($processInfo in $processes | Where-Object { $_.ParentProcessId -eq $processId }) { $pending.Enqueue([int]$processInfo.ProcessId) }",
+    "}",
+    'foreach ($processId in $seen.Keys) { $processInfo = $byPid[$processId]; if ($null -ne $processInfo) { Write-Output "$processId|$($processInfo.CreationDate)" } }',
+  ].join("; ");
+
+  try {
+    const output = await runPowerShell(script);
+    for (const line of output.split(/\r?\n/)) {
+      const [pidText, creationDate] = line.trim().split("|", 2);
+      const pid = Number(pidText);
+      if (Number.isInteger(pid) && pid > 0 && creationDate) {
+        launch.ownedProcesses.set(pid, creationDate);
+      }
+    }
+    if (!launch.ownedProcesses.has(rootPid)) {
+      launch.processTreeSnapshotError =
+        "root process was missing from its snapshot";
+    }
+  } catch (error) {
+    launch.processTreeSnapshotError = errorMessage(error);
+  }
+}
+
+async function trackedProcessTreeStopped(
+  launch: TauriLaunch,
+): Promise<boolean> {
+  if (process.platform !== "win32" || launch.processTreeSnapshotError) {
+    return false;
+  }
+  if (launch.ownedProcesses.size === 0) {
+    return false;
+  }
+
+  const knownProcesses = JSON.stringify(
+    [...launch.ownedProcesses].map(([pid, creationDate]) => ({
+      pid,
+      creationDate,
+    })),
+  );
+  const script = [
+    `$known = ConvertFrom-Json '${knownProcesses}'`,
+    "$processes = @(Get-CimInstance Win32_Process -ErrorAction Stop)",
+    "foreach ($knownProcess in $known) {",
+    "  $currentProcess = $processes | Where-Object { $_.ProcessId -eq $knownProcess.pid } | Select-Object -First 1",
+    "  if ($null -ne $currentProcess -and [string]$currentProcess.CreationDate -eq [string]$knownProcess.creationDate) { Write-Output $knownProcess.pid }",
+    "}",
+  ].join("; ");
+
+  try {
+    return (await runPowerShell(script)).trim().length === 0;
+  } catch (error) {
+    launch.processTreeSnapshotError = errorMessage(error);
+    return false;
+  }
+}
+
+async function waitForTrackedProcessTreeToStop(
+  launch: TauriLaunch,
+): Promise<boolean> {
+  for (let attempt = 0; attempt < 10; attempt += 1) {
+    if (await trackedProcessTreeStopped(launch)) {
+      return true;
+    }
+    if (launch.processTreeSnapshotError || attempt === 9) {
+      break;
+    }
+    await sleep(250);
+  }
+  return false;
+}
+
 async function stopProcessTree(
-  processToStop: ChildProcess,
+  launch: TauriLaunch,
 ): Promise<ProcessTreeStopResult> {
+  const processToStop = launch.process;
   const pid = processToStop.pid;
   if (pid === undefined || !Number.isFinite(pid) || pid <= 0) {
     return { stopped: true };
   }
 
+  if (processToStop.exitCode === null) {
+    await snapshotOwnedProcessTree(launch);
+  }
+  if (launch.processTreeSnapshotError) {
+    return {
+      stopped: false,
+      warning: `owned process tree snapshot was unavailable: ${launch.processTreeSnapshotError}`,
+    };
+  }
+
   if (processToStop.exitCode !== null) {
-    return { stopped: true };
+    return {
+      stopped: await waitForTrackedProcessTreeToStop(launch),
+      warning: `root PID ${pid} had already exited; tracked descendants were checked before cleanup`,
+    };
   }
 
   if (process.platform === "win32") {
@@ -119,29 +265,32 @@ async function stopProcessTree(
         });
       } catch (error) {
         resolve({
-          stopped: processToStop.exitCode !== null,
+          stopped: false,
           warning: `taskkill could not start for PID ${pid}: ${errorMessage(error)}`,
         });
         return;
       }
       killer.once("error", (error) => {
         resolve({
-          stopped: processToStop.exitCode !== null,
+          stopped: false,
           warning: `taskkill failed for PID ${pid}: ${errorMessage(error)}`,
         });
       });
-      killer.once("exit", (code) => {
-        if (code === 0) {
+      killer.once("exit", async (code) => {
+        const stopped = await waitForTrackedProcessTreeToStop(launch);
+        if (code === 0 && stopped) {
           resolve({ stopped: true });
           return;
         }
         resolve({
-          stopped: processToStop.exitCode !== null,
+          stopped,
           warning:
-            `taskkill exited with code ${code ?? "unknown"} for PID ${pid}` +
-            (processToStop.exitCode !== null
-              ? " after the process had already exited."
-              : "."),
+            (code === 0
+              ? `taskkill completed for PID ${pid}`
+              : `taskkill exited with code ${code ?? "unknown"} for PID ${pid}`) +
+            (stopped
+              ? " after every tracked owned process had exited."
+              : "; tracked owned processes could not be confirmed stopped."),
         });
       });
     });
@@ -149,10 +298,13 @@ async function stopProcessTree(
 
   try {
     process.kill(pid, "SIGTERM");
-    return { stopped: true };
+    return {
+      stopped: false,
+      warning: `sent SIGTERM to PID ${pid}, but process-tree confirmation is unavailable`,
+    };
   } catch {
     return {
-      stopped: processToStop.exitCode !== null,
+      stopped: false,
       warning: `could not stop PID ${pid}`,
     };
   }
@@ -218,7 +370,7 @@ async function startupFailure(
 async function cleanupLaunch(launch: TauriLaunch): Promise<void> {
   const cleanupErrors: string[] = [];
 
-  const stopResult = await stopProcessTree(launch.process);
+  const stopResult = await stopProcessTree(launch);
   if (stopResult.warning) {
     cleanupErrors.push(`process tree: ${stopResult.warning}`);
   }
@@ -274,6 +426,9 @@ export default async function globalSetup() {
 
   const startedAt = Date.now();
   while (Date.now() - startedAt < STARTUP_TIMEOUT_MS) {
+    if (launch.process.exitCode === null) {
+      await snapshotOwnedProcessTree(launch);
+    }
     if (await isCdpReady()) {
       break;
     }
