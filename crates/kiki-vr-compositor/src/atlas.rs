@@ -388,7 +388,7 @@ fn fill_solid_bgra(width: u32, height: u32, color: [f32; 4]) -> Vec<u8> {
     let a = (color[3] * 255.0) as u8;
     let pixel_count = width as usize * height as usize;
     let mut buf = vec![0u8; pixel_count * 4];
-    for pixel in buf.chunks_exact_mut(4) {
+    for pixel in buf.as_chunks_mut::<4>().0 {
         pixel[0] = b;
         pixel[1] = g;
         pixel[2] = r;
@@ -968,7 +968,7 @@ mod windows_impl {
             }
 
             let mut bgra = rgba.to_vec();
-            for pixel in bgra.chunks_exact_mut(4) {
+            for pixel in bgra.as_chunks_mut::<4>().0 {
                 pixel.swap(0, 2);
             }
 

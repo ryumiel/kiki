@@ -82,7 +82,9 @@ impl RioWriteState {
         }
 
         let samples_i16: Vec<i16> = pcm16
-            .chunks_exact(2)
+            .as_chunks::<2>()
+            .0
+            .iter()
             .map(|chunk| i16::from_le_bytes([chunk[0], chunk[1]]))
             .collect();
 
@@ -120,7 +122,7 @@ impl RioWriteState {
             if !self.leftover.is_empty() {
                 let chunk_size = self.playback_chunk;
                 self.leftover.resize(chunk_size, 0.0);
-                let chunk: Vec<f64> = self.leftover.drain(..).collect();
+                let chunk = std::mem::take(&mut self.leftover);
                 if let Ok(resampled) = resampler.process(&[chunk], None) {
                     if let Some(channel) = resampled.first() {
                         result.extend(channel.iter().map(|&s| s as f32));

@@ -197,7 +197,9 @@ mod tests {
         assert_eq!(bytes.len(), samples.len() * 2);
 
         let recovered: Vec<i16> = bytes
-            .chunks_exact(2)
+            .as_chunks::<2>()
+            .0
+            .iter()
             .map(|c| i16::from_le_bytes([c[0], c[1]]))
             .collect();
         assert_eq!(recovered, samples);

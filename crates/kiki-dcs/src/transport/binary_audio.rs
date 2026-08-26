@@ -199,7 +199,9 @@ mod tests {
         // Verify exact sample recovery
         let recovered_samples: Vec<i16> = decoded
             .payload
-            .chunks_exact(2)
+            .as_chunks::<2>()
+            .0
+            .iter()
             .map(|chunk| i16::from_le_bytes([chunk[0], chunk[1]]))
             .collect();
         assert_eq!(recovered_samples, original_samples);
@@ -244,7 +246,9 @@ mod tests {
         // Verify exact sample recovery
         let recovered_samples: Vec<i16> = decoded
             .payload
-            .chunks_exact(2)
+            .as_chunks::<2>()
+            .0
+            .iter()
             .map(|chunk| i16::from_le_bytes([chunk[0], chunk[1]]))
             .collect();
         assert_eq!(recovered_samples, samples);
@@ -290,7 +294,9 @@ mod tests {
         // Verify exact sample values: [i16::MIN, 0, i16::MAX, 42]
         let samples: Vec<i16> = frame
             .payload
-            .chunks_exact(2)
+            .as_chunks::<2>()
+            .0
+            .iter()
             .map(|c| i16::from_le_bytes([c[0], c[1]]))
             .collect();
         assert_eq!(
@@ -369,7 +375,9 @@ mod tests {
 
         let samples: Vec<i16> = frame
             .payload
-            .chunks_exact(2)
+            .as_chunks::<2>()
+            .0
+            .iter()
             .map(|c| i16::from_le_bytes([c[0], c[1]]))
             .collect();
         assert_eq!(samples, vec![12345_i16], "sample value mismatch");

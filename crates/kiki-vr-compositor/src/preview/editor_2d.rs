@@ -64,7 +64,7 @@ fn draw_widget_boxes(ui: &mut egui::Ui, image_rect: Rect, data: &PreviewData) {
         painter.rect_stroke(
             rect,
             egui::CornerRadius::ZERO,
-            Stroke::new(2.0, color),
+            Stroke::new(2.0_f32, color),
             egui::StrokeKind::Outside,
         );
         painter.text(
