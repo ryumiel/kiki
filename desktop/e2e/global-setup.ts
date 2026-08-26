@@ -10,6 +10,8 @@ const RESULTS_DIR = resolve(process.cwd(), "test-results");
 const STDOUT_LOG_PATH = join(RESULTS_DIR, "tauri-e2e.stdout.log");
 const STDERR_LOG_PATH = join(RESULTS_DIR, "tauri-e2e.stderr.log");
 const LOG_TAIL_BYTES = 8 * 1024;
+const PROCESS_QUERY_TIMEOUT_MS = 5_000;
+const TASKKILL_TIMEOUT_MS = 10_000;
 
 type LaunchResources = {
   profileDir: string;
@@ -102,11 +104,35 @@ async function startTauriDev(resources: LaunchResources): Promise<TauriLaunch> {
   }
 }
 
-async function runPowerShell(script: string): Promise<string> {
+async function runPowerShell(
+  script: string,
+  timeoutMs = PROCESS_QUERY_TIMEOUT_MS,
+): Promise<string> {
   return new Promise((resolve, reject) => {
     let stdout = "";
     let stderr = "";
+    let settled = false;
     let query: ChildProcess;
+    const settle = (action: () => void): void => {
+      if (settled) {
+        return;
+      }
+      settled = true;
+      clearTimeout(timeout);
+      action();
+    };
+    const timeout = setTimeout(() => {
+      try {
+        query.kill();
+      } catch {
+        // The exact helper may already have exited.
+      }
+      settle(() =>
+        reject(
+          new Error(`PowerShell process query timed out after ${timeoutMs}ms`),
+        ),
+      );
+    }, timeoutMs);
     try {
       query = spawn(
         "powershell.exe",
@@ -114,7 +140,7 @@ async function runPowerShell(script: string): Promise<string> {
         { stdio: ["ignore", "pipe", "pipe"], windowsHide: true },
       );
     } catch (error) {
-      reject(error);
+      settle(() => reject(error));
       return;
     }
     query.stdout?.on("data", (chunk: Buffer) => {
@@ -123,13 +149,17 @@ async function runPowerShell(script: string): Promise<string> {
     query.stderr?.on("data", (chunk: Buffer) => {
       stderr += chunk.toString("utf8");
     });
-    query.once("error", reject);
+    query.once("error", (error) => settle(() => reject(error)));
     query.once("close", (code) => {
       if (code === 0) {
-        resolve(stdout);
+        settle(() => resolve(stdout));
         return;
       }
-      reject(new Error(stderr.trim() || `PowerShell exited with code ${code}`));
+      settle(() =>
+        reject(
+          new Error(stderr.trim() || `PowerShell exited with code ${code}`),
+        ),
+      );
     });
   });
 }
@@ -250,45 +280,71 @@ async function stopProcessTree(
 
   if (processToStop.exitCode !== null) {
     return {
-      stopped: await waitForTrackedProcessTreeToStop(launch),
-      warning: `root PID ${pid} had already exited; tracked descendants were checked before cleanup`,
+      stopped: false,
+      warning: `root PID ${pid} had already exited before termination; tree membership is unconfirmed`,
     };
   }
 
   if (process.platform === "win32") {
     return new Promise<ProcessTreeStopResult>((resolve) => {
       let killer: ChildProcess;
+      let settled = false;
+      let timeout: ReturnType<typeof setTimeout> | undefined;
+      const finish = (result: ProcessTreeStopResult): void => {
+        if (settled) {
+          return;
+        }
+        settled = true;
+        if (timeout) {
+          clearTimeout(timeout);
+        }
+        resolve(result);
+      };
       try {
         killer = spawn("taskkill", ["/PID", String(pid), "/T", "/F"], {
           stdio: "ignore",
           windowsHide: true,
         });
       } catch (error) {
-        resolve({
+        finish({
           stopped: false,
           warning: `taskkill could not start for PID ${pid}: ${errorMessage(error)}`,
         });
         return;
       }
       killer.once("error", (error) => {
-        resolve({
+        finish({
           stopped: false,
           warning: `taskkill failed for PID ${pid}: ${errorMessage(error)}`,
         });
       });
+      timeout = setTimeout(() => {
+        try {
+          killer.kill();
+        } catch {
+          // The exact taskkill helper may already have exited.
+        }
+        finish({
+          stopped: false,
+          warning: `taskkill timed out after ${TASKKILL_TIMEOUT_MS}ms for PID ${pid}`,
+        });
+      }, TASKKILL_TIMEOUT_MS);
       killer.once("exit", async (code) => {
-        const stopped = await waitForTrackedProcessTreeToStop(launch);
-        if (code === 0 && stopped) {
-          resolve({ stopped: true });
+        if (settled) {
           return;
         }
-        resolve({
-          stopped,
+        const stopped = await waitForTrackedProcessTreeToStop(launch);
+        if (code === 0 && stopped) {
+          finish({ stopped: true });
+          return;
+        }
+        finish({
+          stopped: false,
           warning:
             (code === 0
               ? `taskkill completed for PID ${pid}`
               : `taskkill exited with code ${code ?? "unknown"} for PID ${pid}`) +
-            (stopped
+            (code === 0 && stopped
               ? " after every tracked owned process had exited."
               : "; tracked owned processes could not be confirmed stopped."),
         });
@@ -376,7 +432,7 @@ async function cleanupLaunch(launch: TauriLaunch): Promise<void> {
   }
   if (!stopResult.stopped) {
     cleanupErrors.push(
-      "WebView2 profile retained because the process tree was not confirmed stopped",
+      `WebView2 profile retained because the process tree was not confirmed stopped: ${launch.profileDir}`,
     );
     console.warn(`[e2e] cleanup warning: ${cleanupErrors.join("; ")}`);
     return;
