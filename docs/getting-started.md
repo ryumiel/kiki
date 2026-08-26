@@ -341,6 +341,9 @@ cargo tauri dev
 # From repo root (automated lifecycle: start app -> test -> cleanup)
 powershell scripts/run-e2e-launcher.ps1
 
+# With a CDP-enabled Tauri app already running (reuse it without ownership)
+powershell scripts/run-e2e-launcher.ps1 -SkipBuild
+
 # From desktop/ (direct Playwright run; include config so global setup runs)
 npx playwright test --config e2e/playwright.config.ts
 ```
