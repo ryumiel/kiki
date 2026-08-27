@@ -12,6 +12,7 @@ $launcherDir = Join-Path $repoRoot "desktop"
 $logDir = Join-Path $repoRoot "logs"
 $timestamp = Get-Date -Format "yyyyMMdd-HHmmss"
 $cdpUrl = "http://localhost:9222"
+$webView2BrowserArguments = "--remote-debugging-port=9222 --disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection"
 
 function Get-LauncherVitePort {
   param(
@@ -385,6 +386,7 @@ function Start-OwnedTauriProcess {
     $tauriProcess.StartInfo.CreateNoWindow = $true
     $tauriProcess.StartInfo.RedirectStandardOutput = $true
     $tauriProcess.StartInfo.RedirectStandardError = $true
+    $tauriProcess.StartInfo.EnvironmentVariables["WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS"] = $webView2BrowserArguments
     $tauriProcess.StartInfo.EnvironmentVariables["WEBVIEW2_USER_DATA_FOLDER"] = $ProfilePath
 
     if (-not $tauriProcess.Start()) {
