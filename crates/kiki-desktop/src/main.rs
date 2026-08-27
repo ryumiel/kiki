@@ -169,6 +169,26 @@ fn ensure_tcp_port_available(host: &str, port: u16) -> Result<(), DesktopBootstr
     }
 }
 
+#[cfg(all(debug_assertions, windows))]
+const DEBUG_WEBVIEW2_BROWSER_ARGUMENTS: &str =
+    "--remote-debugging-port=9222 --disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection";
+
+fn desktop_context() -> tauri::Context<tauri::Wry> {
+    let context = tauri::generate_context!();
+
+    #[cfg(all(debug_assertions, windows))]
+    {
+        let mut context = context;
+        for window in &mut context.config_mut().app.windows {
+            window.additional_browser_args = Some(DEBUG_WEBVIEW2_BROWSER_ARGUMENTS.to_string());
+        }
+        context
+    }
+
+    #[cfg(not(all(debug_assertions, windows)))]
+    context
+}
+
 #[allow(dead_code)]
 fn coordinate_shutdown(app: &AppHandle) {
     let state = app.state::<AppState>();
@@ -185,14 +205,6 @@ fn main() {
     // async executor.  The guard keeps the context active for the app lifetime.
     let rt = tokio::runtime::Runtime::new().expect("Failed to create tokio runtime");
     let _rt_guard = rt.enter();
-
-    #[cfg(all(debug_assertions, windows))]
-    unsafe {
-        std::env::set_var(
-            "WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS",
-            "--remote-debugging-port=9222 --disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection",
-        );
-    }
 
     let app = tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
@@ -304,7 +316,7 @@ fn main() {
             commands::test_recognition::test_recognition_with_wav,
             commands::diagnostics::log_frontend_error,
         ])
-        .build(tauri::generate_context!())
+        .build(desktop_context())
         .expect("error while building tauri application");
 
     let shutdown_guard = Arc::clone(&speech_shutdown_started);
@@ -387,6 +399,18 @@ mod tests {
 
         assert!(!settings.ptt.bindings.contains_key(&PttTxSlot::TX2));
     }
+
+    #[cfg(all(debug_assertions, windows))]
+    #[test]
+    fn debug_context_configures_webview2_remote_debugging_programmatically() {
+        let context = desktop_context();
+
+        assert!(!context.config().app.windows.is_empty());
+        assert!(context.config().app.windows.iter().all(|window| {
+            window.additional_browser_args.as_deref() == Some(DEBUG_WEBVIEW2_BROWSER_ARGUMENTS)
+        }));
+    }
+
     const TEST_OPUS: &[u8] = include_bytes!("tests/fixtures/test_voice_sample.opus");
 
     #[test]

@@ -147,7 +147,7 @@ fn draw_wireframe(
         min_height -= 0.25;
     }
 
-    let stroke = Stroke::new(1.0, Color32::from_rgb(70, 80, 96));
+    let stroke = Stroke::new(1.0_f32, Color32::from_rgb(70, 80, 96));
     for level in 0..5 {
         let t = level as f32 / 4.0;
         let y = min_height + (max_height - min_height) * t;
@@ -210,7 +210,7 @@ fn draw_vertical_line(
 }
 
 fn draw_fov_gizmo(painter: &egui::Painter, rect: Rect, fov_horizontal_rad: f32) {
-    let stroke = Stroke::new(2.0, Color32::from_rgb(235, 120, 70));
+    let stroke = Stroke::new(2.0_f32, Color32::from_rgb(235, 120, 70));
     let center = rect.center_bottom() - egui::vec2(0.0, 26.0);
     let length = rect.width().min(rect.height()) * 0.17;
     let half = fov_horizontal_rad * 0.5;

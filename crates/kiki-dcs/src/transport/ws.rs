@@ -653,7 +653,9 @@ mod tests {
         // Verify PCM16 sample recovery
         let samples: Vec<i16> = decoded
             .payload
-            .chunks_exact(2)
+            .as_chunks::<2>()
+            .0
+            .iter()
             .map(|chunk| i16::from_le_bytes([chunk[0], chunk[1]]))
             .collect();
         assert_eq!(samples, vec![i16::MIN, i16::MAX]);
