@@ -379,7 +379,8 @@ function Stop-OwnedProcessTree {
     [System.Diagnostics.Process]$Process,
     [object[]]$OwnedProcessIdentities,
     [bool]$ProcessTreeUncertain,
-    [string]$TaskkillFileName = "taskkill.exe"
+    [string]$TaskkillFileName = "taskkill.exe",
+    [scriptblock]$WaitForTaskkillExit = $null
   )
 
   if ($null -eq $Process) {
@@ -439,13 +440,18 @@ function Stop-OwnedProcessTree {
 
   $stdoutTask = $taskkill.StandardOutput.ReadToEndAsync()
   $stderrTask = $taskkill.StandardError.ReadToEndAsync()
-  if (-not $taskkill.WaitForExit($taskkillTimeoutMs)) {
+  $taskkillExited = if ($null -ne $WaitForTaskkillExit) {
+    & $WaitForTaskkillExit $taskkill $taskkillTimeoutMs
+  } else {
+    $taskkill.WaitForExit($taskkillTimeoutMs)
+  }
+  if (-not $taskkillExited) {
     try {
       $taskkill.Kill()
     } catch {
       # The exact taskkill helper may already have exited.
     }
-    return [pscustomobject]@{ Stopped = $false; Warning = "taskkill timed out after ${taskkillTimeoutMs}ms for PID $($Process.Id)" }
+    return Get-TaskkillFailureFallbackResult -Process $Process -ProcessIdentities $trackedProcessIdentities -OriginalWarning "taskkill timed out after ${taskkillTimeoutMs}ms for PID $($Process.Id)"
   }
   $stdoutTask.Wait()
   $stderrTask.Wait()

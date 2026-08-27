@@ -5,6 +5,7 @@ import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   cleanupLaunch,
+  probeOwnedLaunchReadiness,
   snapshotOwnedProcessTree,
   stopProcessTree,
   type TauriLaunch,
@@ -203,6 +204,38 @@ describe("owned E2E process cleanup", () => {
     await expect(stopping).resolves.toEqual({ stopped: true });
   });
 
+  it("kills a timed-out taskkill helper and uses both owned fallbacks", async () => {
+    vi.useFakeTimers();
+    const launch = fakeLaunch();
+    launch.rootProcessIdentity = { pid: 4242, creationDate: "root-created" };
+    launch.ownedProcesses.set("4242|root-created", {
+      pid: 4242,
+      creationDate: "root-created",
+    });
+    const killer = new EventEmitter() as ChildProcess;
+    killer.kill = vi.fn(() => true);
+    const terminateValidatedTrackedProcesses = vi.fn(async () => undefined);
+
+    const stopping = stopProcessTree(launch, {
+      platform: "win32",
+      snapshotOwnedProcessTree: vi.fn(async () => undefined),
+      spawnTaskkill: vi.fn(
+        () => killer,
+      ) as unknown as typeof import("node:child_process").spawn,
+      terminateValidatedTrackedProcesses,
+    });
+    await vi.advanceTimersByTimeAsync(10_000);
+    const result = await stopping;
+
+    expect(killer.kill).toHaveBeenCalledOnce();
+    expect(launch.process.kill).toHaveBeenCalledOnce();
+    expect(terminateValidatedTrackedProcesses).toHaveBeenCalledWith(launch);
+    expect(result.stopped).toBe(false);
+    expect(result.warning).toContain("taskkill timed out");
+    expect(result.warning).toContain("directly terminated");
+    expect(result.warning).toContain("exact-identity termination");
+  });
+
   it("uses both owned fallbacks when taskkill cannot be spawned", async () => {
     const launch = fakeLaunch();
     launch.rootProcessIdentity = { pid: 4242, creationDate: "root-created" };
@@ -332,6 +365,58 @@ describe("owned E2E process cleanup", () => {
     );
     expect(exitedLaunch.ownedProcesses.size).toBe(0);
     expect(exitedLaunch.processTreeSnapshotError).toContain("exited during");
+  });
+
+  it("accepts readiness only while the owned launch remains healthy", async () => {
+    const healthyLaunch = fakeLaunch();
+    await expect(
+      probeOwnedLaunchReadiness(
+        healthyLaunch,
+        vi.fn(async () => true),
+      ),
+    ).resolves.toEqual({ ready: true, spawnError: null, exitCode: null });
+
+    const alreadyFailedLaunch = fakeLaunch();
+    alreadyFailedLaunch.spawnError = new Error("already failed");
+    const skippedProbe = vi.fn(async () => true);
+    const alreadyFailedReadiness = await probeOwnedLaunchReadiness(
+      alreadyFailedLaunch,
+      skippedProbe,
+    );
+    expect(skippedProbe).not.toHaveBeenCalled();
+    expect(alreadyFailedReadiness.ready).toBe(false);
+    expect(alreadyFailedReadiness.spawnError).toBe(
+      alreadyFailedLaunch.spawnError,
+    );
+
+    const spawnFailedLaunch = fakeLaunch();
+    const spawnFailure = new Error("spawn failed during probe");
+    const spawnFailedReadiness = await probeOwnedLaunchReadiness(
+      spawnFailedLaunch,
+      vi.fn(async () => {
+        spawnFailedLaunch.spawnError = spawnFailure;
+        return true;
+      }),
+    );
+    expect(spawnFailedReadiness).toEqual({
+      ready: false,
+      spawnError: spawnFailure,
+      exitCode: null,
+    });
+
+    const exitedLaunch = fakeLaunch();
+    const exitedReadiness = await probeOwnedLaunchReadiness(
+      exitedLaunch,
+      vi.fn(async () => {
+        Object.assign(exitedLaunch.process, { exitCode: 17 });
+        return true;
+      }),
+    );
+    expect(exitedReadiness).toEqual({
+      ready: false,
+      spawnError: null,
+      exitCode: 17,
+    });
   });
 
   it("removes a profile only after process-tree shutdown is confirmed", async () => {

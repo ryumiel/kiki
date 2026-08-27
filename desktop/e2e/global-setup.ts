@@ -587,10 +587,9 @@ export async function stopProcessTree(
         } catch {
           // The exact taskkill helper may already have exited.
         }
-        finish({
-          stopped: false,
-          warning: `taskkill timed out after ${TASKKILL_TIMEOUT_MS}ms for PID ${pid}`,
-        });
+        void finishTaskkillFailure(
+          `taskkill timed out after ${TASKKILL_TIMEOUT_MS}ms for PID ${pid}`,
+        );
       }, TASKKILL_TIMEOUT_MS);
       killer.once("exit", async (code) => {
         if (settled || fallbackStarted) {
@@ -740,6 +739,32 @@ async function cleanupResourcesAfterLaunchFailure(
   }
 }
 
+type OwnedLaunchReadiness = {
+  ready: boolean;
+  spawnError: Error | null;
+  exitCode: number | null;
+};
+
+export async function probeOwnedLaunchReadiness(
+  launch: TauriLaunch,
+  probeReadiness: typeof isCdpReady = isCdpReady,
+): Promise<OwnedLaunchReadiness> {
+  if (launch.spawnError || launch.process.exitCode !== null) {
+    return {
+      ready: false,
+      spawnError: launch.spawnError,
+      exitCode: launch.process.exitCode,
+    };
+  }
+
+  const ready = await probeReadiness();
+  return {
+    ready: ready && !launch.spawnError && launch.process.exitCode === null,
+    spawnError: launch.spawnError,
+    exitCode: launch.process.exitCode,
+  };
+}
+
 export default async function globalSetup() {
   process.env.CDP_ENDPOINT_URL = CDP_URL;
 
@@ -760,31 +785,34 @@ export default async function globalSetup() {
   }
 
   const startedAt = Date.now();
+  let ownedLaunchReady = false;
   while (Date.now() - startedAt < STARTUP_TIMEOUT_MS) {
     if (launch.process.exitCode === null) {
       await snapshotOwnedProcessTree(launch);
     }
-    if (await isCdpReady()) {
+    const readiness = await probeOwnedLaunchReadiness(launch);
+    if (readiness.spawnError) {
+      await cleanupLaunch(launch);
+      throw await startupFailure(
+        `Tauri dev failed to spawn: ${errorMessage(readiness.spawnError)}.`,
+        resources,
+      );
+    }
+    if (readiness.exitCode !== null) {
+      await cleanupLaunch(launch);
+      throw await startupFailure(
+        `Tauri dev exited early with code ${readiness.exitCode}.`,
+        resources,
+      );
+    }
+    if (readiness.ready) {
+      ownedLaunchReady = true;
       break;
-    }
-    if (launch.spawnError) {
-      await cleanupLaunch(launch);
-      throw await startupFailure(
-        `Tauri dev failed to spawn: ${errorMessage(launch.spawnError)}.`,
-        resources,
-      );
-    }
-    if (launch.process.exitCode !== null) {
-      await cleanupLaunch(launch);
-      throw await startupFailure(
-        `Tauri dev exited early with code ${launch.process.exitCode}.`,
-        resources,
-      );
     }
     await sleep(1000);
   }
 
-  if (!(await isCdpReady())) {
+  if (!ownedLaunchReady) {
     await cleanupLaunch(launch);
     throw await startupFailure(
       `CDP endpoint not ready at ${CDP_URL} within ${STARTUP_TIMEOUT_MS}ms. ` +

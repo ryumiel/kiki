@@ -39,6 +39,33 @@ try {
   $taskkillFailureCaptured.Dispose()
 }
 
+$taskkillTimeoutRoot = Start-Process powershell.exe -ArgumentList "-NoProfile", "-NonInteractive", "-Command", "Start-Sleep -Seconds 60" -PassThru -WindowStyle Hidden
+$taskkillTimeoutCaptured = Start-Process powershell.exe -ArgumentList "-NoProfile", "-NonInteractive", "-Command", "Start-Sleep -Seconds 60" -PassThru -WindowStyle Hidden
+try {
+  $capturedProcessInfo = Get-CimInstance Win32_Process -Filter "ProcessId = $($taskkillTimeoutCaptured.Id)" -ErrorAction Stop
+  $capturedIdentity = [pscustomobject]@{
+    ProcessId = $taskkillTimeoutCaptured.Id
+    CreationDate = [string]$capturedProcessInfo.CreationDate
+  }
+  $forceTaskkillTimeout = { param($TaskkillProcess, $TimeoutMs) return $false }
+  $taskkillTimeout = Stop-OwnedProcessTree -Process $taskkillTimeoutRoot -OwnedProcessIdentities @($capturedIdentity) -ProcessTreeUncertain $false -TaskkillFileName "powershell.exe" -WaitForTaskkillExit $forceTaskkillTimeout
+  Assert-True (-not $taskkillTimeout.Stopped) "taskkill timeout must retain the profile"
+  Assert-True ($taskkillTimeout.Warning.Contains("taskkill timed out")) "taskkill timeout must preserve its original warning"
+  Assert-True ($taskkillTimeout.Warning.Contains("directly terminated")) "taskkill timeout must attempt direct root termination"
+  Assert-True ($taskkillTimeout.Warning.Contains("exact-identity termination")) "taskkill timeout must attempt captured identity termination"
+  Assert-True ($taskkillTimeoutRoot.WaitForExit(5000)) "taskkill timeout must terminate the definitely owned root"
+  Assert-True ($taskkillTimeoutCaptured.WaitForExit(5000)) "taskkill timeout must terminate exact captured identities"
+} finally {
+  if (-not $taskkillTimeoutRoot.HasExited) {
+    $taskkillTimeoutRoot.Kill()
+  }
+  if (-not $taskkillTimeoutCaptured.HasExited) {
+    $taskkillTimeoutCaptured.Kill()
+  }
+  $taskkillTimeoutRoot.Dispose()
+  $taskkillTimeoutCaptured.Dispose()
+}
+
 $ownedRoot = Start-Process powershell.exe -ArgumentList "-NoProfile", "-NonInteractive", "-Command", "Start-Sleep -Seconds 60" -PassThru -WindowStyle Hidden
 $capturedDuringSnapshotFailure = Start-Process powershell.exe -ArgumentList "-NoProfile", "-NonInteractive", "-Command", "Start-Sleep -Seconds 60" -PassThru -WindowStyle Hidden
 try {
