@@ -22,8 +22,18 @@ type LaunchResources = {
 type TauriLaunch = LaunchResources & {
   process: ChildProcess;
   spawnError: Error | null;
-  ownedProcesses: Map<number, string>;
+  ownedProcesses: Map<string, ProcessIdentity>;
   processTreeSnapshotError: string | null;
+};
+
+type ProcessIdentity = {
+  pid: number;
+  creationDate: string;
+};
+
+type ProcessTreeQuiescenceSnapshot = {
+  newIdentityCount: number;
+  aliveIdentityCount: number;
 };
 
 type ProcessTreeStopResult = {
@@ -164,6 +174,22 @@ async function runPowerShell(
   });
 }
 
+function processIdentityKey(identity: ProcessIdentity): string {
+  return `${identity.pid}|${identity.creationDate}`;
+}
+
+function mergeOwnedProcessIdentity(
+  launch: TauriLaunch,
+  identity: ProcessIdentity,
+): boolean {
+  const key = processIdentityKey(identity);
+  if (launch.ownedProcesses.has(key)) {
+    return false;
+  }
+  launch.ownedProcesses.set(key, identity);
+  return true;
+}
+
 async function snapshotOwnedProcessTree(launch: TauriLaunch): Promise<void> {
   if (process.platform !== "win32" || launch.process.exitCode !== null) {
     return;
@@ -199,10 +225,12 @@ async function snapshotOwnedProcessTree(launch: TauriLaunch): Promise<void> {
       const [pidText, creationDate] = line.trim().split("|", 2);
       const pid = Number(pidText);
       if (Number.isInteger(pid) && pid > 0 && creationDate) {
-        launch.ownedProcesses.set(pid, creationDate);
+        mergeOwnedProcessIdentity(launch, { pid, creationDate });
       }
     }
-    if (!launch.ownedProcesses.has(rootPid)) {
+    if (
+      ![...launch.ownedProcesses.values()].some(({ pid }) => pid === rootPid)
+    ) {
       launch.processTreeSnapshotError =
         "root process was missing from its snapshot";
     }
@@ -211,46 +239,70 @@ async function snapshotOwnedProcessTree(launch: TauriLaunch): Promise<void> {
   }
 }
 
-async function rescanPostTerminationDescendants(
+async function scanPostTerminationProcessTree(
   launch: TauriLaunch,
   rootPid: number,
-): Promise<boolean> {
+  queryProcessTree: typeof runPowerShell = runPowerShell,
+): Promise<ProcessTreeQuiescenceSnapshot> {
+  const knownProcesses = JSON.stringify([
+    ...launch.ownedProcesses.values(),
+  ]).replaceAll("'", "''");
   const script = [
     `$root = ${rootPid}`,
+    `$known = @(ConvertFrom-Json '${knownProcesses}')`,
     "$processes = @(Get-CimInstance Win32_Process -ErrorAction Stop)",
+    "$byPid = @{}",
+    "foreach ($processInfo in $processes) { $byPid[[int]$processInfo.ProcessId] = $processInfo }",
     "$pending = New-Object System.Collections.Queue",
     "$pending.Enqueue($root)",
-    "$seen = @{}",
+    "foreach ($knownProcess in $known) { $pending.Enqueue([int]$knownProcess.pid) }",
+    "$visitedParents = @{}",
+    "$descendants = @{}",
     "while ($pending.Count -gt 0) {",
     "  $parentProcessId = [int]$pending.Dequeue()",
+    "  if ($visitedParents.ContainsKey($parentProcessId)) { continue }",
+    "  $visitedParents[$parentProcessId] = $true",
     "  foreach ($processInfo in $processes | Where-Object { $_.ParentProcessId -eq $parentProcessId }) {",
     "    $processId = [int]$processInfo.ProcessId",
-    "    if ($seen.ContainsKey($processId)) { continue }",
-    "    $seen[$processId] = $processInfo",
+    '    $identityKey = "$processId|$($processInfo.CreationDate)"',
+    "    if (-not $descendants.ContainsKey($identityKey)) {",
+    "      $descendants[$identityKey] = [pscustomobject]@{ pid = $processId; creationDate = [string]$processInfo.CreationDate }",
+    "    }",
     "    $pending.Enqueue($processId)",
     "  }",
     "}",
-    'foreach ($processInfo in $seen.Values) { Write-Output "$($processInfo.ProcessId)|$($processInfo.CreationDate)" }',
+    '$tracked = @($known) + @($descendants.Values) | Group-Object { "$($_.pid)|$($_.creationDate)" } | ForEach-Object { $_.Group[0] }',
+    'foreach ($identity in $descendants.Values) { Write-Output "D|$($identity.pid)|$($identity.creationDate)" }',
+    "foreach ($identity in $tracked) {",
+    "  $currentProcess = $byPid[[int]$identity.pid]",
+    '  if ($null -ne $currentProcess -and [string]$currentProcess.CreationDate -eq [string]$identity.creationDate) { Write-Output "A|$($identity.pid)|$($identity.creationDate)" }',
+    "}",
   ].join("; ");
 
-  try {
-    const output = await runPowerShell(script);
-    for (const line of output.split(/\r?\n/)) {
-      const [pidText, creationDate] = line.trim().split("|", 2);
-      const pid = Number(pidText);
-      if (Number.isInteger(pid) && pid > 0 && creationDate) {
-        launch.ownedProcesses.set(pid, creationDate);
-      }
+  const output = await queryProcessTree(script);
+  let newIdentityCount = 0;
+  const aliveIdentities = new Set<string>();
+  for (const line of output.split(/\r?\n/)) {
+    const [status, pidText, creationDate] = line.trim().split("|", 3);
+    const pid = Number(pidText);
+    if (!Number.isInteger(pid) || pid <= 0 || !creationDate) {
+      continue;
     }
-    return true;
-  } catch (error) {
-    launch.processTreeSnapshotError = errorMessage(error);
-    return false;
+    const identity = { pid, creationDate };
+    if (status === "D" && mergeOwnedProcessIdentity(launch, identity)) {
+      newIdentityCount += 1;
+    } else if (status === "A") {
+      aliveIdentities.add(processIdentityKey(identity));
+    }
   }
+  return { newIdentityCount, aliveIdentityCount: aliveIdentities.size };
 }
 
-async function trackedProcessTreeStopped(
+async function waitForTrackedProcessTreeToQuiesce(
   launch: TauriLaunch,
+  rootPid: number,
+  scanProcessTree: typeof scanPostTerminationProcessTree = scanPostTerminationProcessTree,
+  delay: typeof sleep = sleep,
 ): Promise<boolean> {
   if (process.platform !== "win32" || launch.processTreeSnapshotError) {
     return false;
@@ -259,40 +311,23 @@ async function trackedProcessTreeStopped(
     return false;
   }
 
-  const knownProcesses = JSON.stringify(
-    [...launch.ownedProcesses].map(([pid, creationDate]) => ({
-      pid,
-      creationDate,
-    })),
-  );
-  const script = [
-    `$known = ConvertFrom-Json '${knownProcesses}'`,
-    "$processes = @(Get-CimInstance Win32_Process -ErrorAction Stop)",
-    "foreach ($knownProcess in $known) {",
-    "  $currentProcess = $processes | Where-Object { $_.ProcessId -eq $knownProcess.pid } | Select-Object -First 1",
-    "  if ($null -ne $currentProcess -and [string]$currentProcess.CreationDate -eq [string]$knownProcess.creationDate) { Write-Output $knownProcess.pid }",
-    "}",
-  ].join("; ");
-
-  try {
-    return (await runPowerShell(script)).trim().length === 0;
-  } catch (error) {
-    launch.processTreeSnapshotError = errorMessage(error);
-    return false;
-  }
-}
-
-async function waitForTrackedProcessTreeToStop(
-  launch: TauriLaunch,
-): Promise<boolean> {
   for (let attempt = 0; attempt < 10; attempt += 1) {
-    if (await trackedProcessTreeStopped(launch)) {
-      return true;
+    try {
+      const snapshot = await scanProcessTree(launch, rootPid);
+      if (
+        snapshot.newIdentityCount === 0 &&
+        snapshot.aliveIdentityCount === 0
+      ) {
+        return true;
+      }
+    } catch (error) {
+      launch.processTreeSnapshotError = errorMessage(error);
+      return false;
     }
-    if (launch.processTreeSnapshotError || attempt === 9) {
+    if (attempt === 9) {
       break;
     }
-    await sleep(250);
+    await delay(250);
   }
   return false;
 }
@@ -378,21 +413,16 @@ async function stopProcessTree(
           });
           return;
         }
-        if (!(await rescanPostTerminationDescendants(launch, pid))) {
-          finish({
-            stopped: false,
-            warning: `post-termination process rescan was unavailable for PID ${pid}: ${launch.processTreeSnapshotError}`,
-          });
-          return;
-        }
-        const stopped = await waitForTrackedProcessTreeToStop(launch);
+        const stopped = await waitForTrackedProcessTreeToQuiesce(launch, pid);
         if (stopped) {
           finish({ stopped: true });
           return;
         }
         finish({
           stopped: false,
-          warning: `taskkill completed for PID ${pid}; tracked owned processes could not be confirmed stopped.`,
+          warning: launch.processTreeSnapshotError
+            ? `post-termination process rescan was unavailable for PID ${pid}: ${launch.processTreeSnapshotError}`
+            : `taskkill completed for PID ${pid}; tracked owned processes did not reach quiescence.`,
         });
       });
     });
