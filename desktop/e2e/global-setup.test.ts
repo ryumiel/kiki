@@ -293,6 +293,39 @@ describe("owned E2E process cleanup", () => {
     expect(result.warning).toContain("exact-identity termination");
   });
 
+  it("uses both owned fallbacks after taskkill exits unsuccessfully", async () => {
+    const launch = fakeLaunch();
+    launch.rootProcessIdentity = { pid: 4242, creationDate: "root-created" };
+    launch.ownedProcesses.set("4242|root-created", {
+      pid: 4242,
+      creationDate: "root-created",
+    });
+    const terminateValidatedTrackedProcesses = vi.fn(async () => undefined);
+    const killer = new EventEmitter() as ChildProcess;
+    killer.kill = vi.fn(() => true);
+
+    const stopping = stopProcessTree(launch, {
+      platform: "win32",
+      snapshotOwnedProcessTree: vi.fn(async () => undefined),
+      spawnTaskkill: vi.fn(
+        () => killer,
+      ) as unknown as typeof import("node:child_process").spawn,
+      terminateValidatedTrackedProcesses,
+    });
+    await Promise.resolve();
+    killer.emit("exit", 23);
+    const result = await stopping;
+
+    expect(killer.kill).not.toHaveBeenCalled();
+    expect(launch.process.kill).toHaveBeenCalledOnce();
+    expect(terminateValidatedTrackedProcesses).toHaveBeenCalledWith(launch);
+    expect(result.stopped).toBe(false);
+    expect(result.warning).toContain("taskkill exited with code 23");
+    expect(result.warning).toContain("tracked owned processes");
+    expect(result.warning).toContain("directly terminated");
+    expect(result.warning).toContain("exact-identity termination");
+  });
+
   it("discards a later snapshot when the root creation time changes", async () => {
     const launch = fakeLaunch();
     launch.rootProcessIdentity = { pid: 4242, creationDate: "original-root" };

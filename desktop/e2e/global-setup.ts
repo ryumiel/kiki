@@ -600,10 +600,9 @@ export async function stopProcessTree(
           timeout = undefined;
         }
         if (code !== 0) {
-          finish({
-            stopped: false,
-            warning: `taskkill exited with code ${code ?? "unknown"} for PID ${pid}; tracked owned processes could not be confirmed stopped.`,
-          });
+          await finishTaskkillFailure(
+            `taskkill exited with code ${code ?? "unknown"} for PID ${pid}; tracked owned processes could not be confirmed stopped.`,
+          );
           return;
         }
         const stopped = await operations.waitForTrackedProcessTreeToQuiesce(

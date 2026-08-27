@@ -380,6 +380,7 @@ function Stop-OwnedProcessTree {
     [object[]]$OwnedProcessIdentities,
     [bool]$ProcessTreeUncertain,
     [string]$TaskkillFileName = "taskkill.exe",
+    [string]$TaskkillArguments = "",
     [scriptblock]$WaitForTaskkillExit = $null
   )
 
@@ -424,7 +425,7 @@ function Stop-OwnedProcessTree {
   $taskkill = New-Object System.Diagnostics.Process
   $taskkill.StartInfo = New-Object System.Diagnostics.ProcessStartInfo
   $taskkill.StartInfo.FileName = $TaskkillFileName
-  $taskkill.StartInfo.Arguments = "/PID $($Process.Id) /T /F"
+  $taskkill.StartInfo.Arguments = if ($TaskkillArguments) { $TaskkillArguments } else { "/PID $($Process.Id) /T /F" }
   $taskkill.StartInfo.UseShellExecute = $false
   $taskkill.StartInfo.CreateNoWindow = $true
   $taskkill.StartInfo.RedirectStandardOutput = $true
@@ -467,7 +468,7 @@ function Stop-OwnedProcessTree {
     $detail += ": $($taskkillOutput -replace '\s+', ' ')"
   }
   if ($taskkillExitCode -ne 0) {
-    return [pscustomobject]@{ Stopped = $false; Warning = $detail }
+    return Get-TaskkillFailureFallbackResult -Process $Process -ProcessIdentities $trackedProcessIdentities -OriginalWarning $detail
   }
   $quiescence = Wait-OwnedProcessTreeQuiescent -RootProcessId $Process.Id -ProcessIdentities $trackedProcessIdentities
   if ($quiescence.Stopped) {

@@ -66,6 +66,34 @@ try {
   $taskkillTimeoutCaptured.Dispose()
 }
 
+$taskkillNonzeroRoot = Start-Process powershell.exe -ArgumentList "-NoProfile", "-NonInteractive", "-Command", "Start-Sleep -Seconds 60" -PassThru -WindowStyle Hidden
+$taskkillNonzeroCaptured = Start-Process powershell.exe -ArgumentList "-NoProfile", "-NonInteractive", "-Command", "Start-Sleep -Seconds 60" -PassThru -WindowStyle Hidden
+try {
+  $capturedProcessInfo = Get-CimInstance Win32_Process -Filter "ProcessId = $($taskkillNonzeroCaptured.Id)" -ErrorAction Stop
+  $capturedIdentity = [pscustomobject]@{
+    ProcessId = $taskkillNonzeroCaptured.Id
+    CreationDate = [string]$capturedProcessInfo.CreationDate
+  }
+  $nonzeroTaskkillArguments = '/d /s /c "echo preserved-taskkill-output & exit /b 23"'
+  $taskkillNonzero = Stop-OwnedProcessTree -Process $taskkillNonzeroRoot -OwnedProcessIdentities @($capturedIdentity) -ProcessTreeUncertain $false -TaskkillFileName "cmd.exe" -TaskkillArguments $nonzeroTaskkillArguments
+  Assert-True (-not $taskkillNonzero.Stopped) "nonzero taskkill exit must retain the profile"
+  Assert-True ($taskkillNonzero.Warning.Contains("taskkill exited with code 23")) "nonzero taskkill exit must preserve its exit code"
+  Assert-True ($taskkillNonzero.Warning.Contains("preserved-taskkill-output")) "nonzero taskkill exit must preserve helper output"
+  Assert-True ($taskkillNonzero.Warning.Contains("directly terminated")) "nonzero taskkill exit must attempt direct root termination"
+  Assert-True ($taskkillNonzero.Warning.Contains("exact-identity termination")) "nonzero taskkill exit must attempt captured identity termination"
+  Assert-True ($taskkillNonzeroRoot.WaitForExit(5000)) "nonzero taskkill exit must terminate the definitely owned root"
+  Assert-True ($taskkillNonzeroCaptured.WaitForExit(5000)) "nonzero taskkill exit must terminate exact captured identities"
+} finally {
+  if (-not $taskkillNonzeroRoot.HasExited) {
+    $taskkillNonzeroRoot.Kill()
+  }
+  if (-not $taskkillNonzeroCaptured.HasExited) {
+    $taskkillNonzeroCaptured.Kill()
+  }
+  $taskkillNonzeroRoot.Dispose()
+  $taskkillNonzeroCaptured.Dispose()
+}
+
 $ownedRoot = Start-Process powershell.exe -ArgumentList "-NoProfile", "-NonInteractive", "-Command", "Start-Sleep -Seconds 60" -PassThru -WindowStyle Hidden
 $capturedDuringSnapshotFailure = Start-Process powershell.exe -ArgumentList "-NoProfile", "-NonInteractive", "-Command", "Start-Sleep -Seconds 60" -PassThru -WindowStyle Hidden
 try {
