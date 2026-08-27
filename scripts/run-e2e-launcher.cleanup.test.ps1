@@ -14,19 +14,31 @@ function Assert-True {
 }
 
 $ownedRoot = Start-Process powershell.exe -ArgumentList "-NoProfile", "-NonInteractive", "-Command", "Start-Sleep -Seconds 60" -PassThru -WindowStyle Hidden
+$capturedDuringSnapshotFailure = Start-Process powershell.exe -ArgumentList "-NoProfile", "-NonInteractive", "-Command", "Start-Sleep -Seconds 60" -PassThru -WindowStyle Hidden
 try {
   function Test-ProcessExited { return $false }
   function Merge-OwnedProcessTreeIdentities { throw "CIM unavailable" }
 
-  $snapshotFailure = Stop-OwnedProcessTree -Process $ownedRoot -OwnedProcessIdentities @() -ProcessTreeUncertain $false
+  $capturedProcessInfo = Get-CimInstance Win32_Process -Filter "ProcessId = $($capturedDuringSnapshotFailure.Id)" -ErrorAction Stop
+  $capturedIdentity = [pscustomobject]@{
+    ProcessId = $capturedDuringSnapshotFailure.Id
+    CreationDate = [string]$capturedProcessInfo.CreationDate
+  }
+  $snapshotFailure = Stop-OwnedProcessTree -Process $ownedRoot -OwnedProcessIdentities @($capturedIdentity) -ProcessTreeUncertain $false
   Assert-True (-not $snapshotFailure.Stopped) "snapshot uncertainty must retain the profile"
   Assert-True ($snapshotFailure.Warning.Contains("directly terminated")) "snapshot uncertainty must report direct root termination"
+  Assert-True ($snapshotFailure.Warning.Contains("exact-identity termination")) "snapshot uncertainty must report captured identity termination"
   Assert-True ($ownedRoot.WaitForExit(5000)) "snapshot uncertainty must terminate the definitely owned launcher root"
+  Assert-True ($capturedDuringSnapshotFailure.WaitForExit(5000)) "snapshot uncertainty must terminate exact captured identities"
 } finally {
   if (-not $ownedRoot.HasExited) {
     $ownedRoot.Kill()
   }
+  if (-not $capturedDuringSnapshotFailure.HasExited) {
+    $capturedDuringSnapshotFailure.Kill()
+  }
   $ownedRoot.Dispose()
+  $capturedDuringSnapshotFailure.Dispose()
 }
 
 $exactIdentityProcess = Start-Process powershell.exe -ArgumentList "-NoProfile", "-NonInteractive", "-Command", "Start-Sleep -Seconds 60" -PassThru -WindowStyle Hidden

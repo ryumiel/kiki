@@ -423,13 +423,29 @@ export async function stopProcessTree(
   }
 
   if (launch.processTreeSnapshotError) {
+    const warningParts = [
+      `owned process tree snapshot was unavailable: ${launch.processTreeSnapshotError}`,
+    ];
     const rootTerminationWarning = terminateOwnedRoot(processToStop);
+    warningParts.push(
+      rootTerminationWarning ??
+        `directly terminated the definitely owned launcher root PID ${pid}`,
+    );
+    if (launch.ownedProcesses.size > 0) {
+      try {
+        await operations.terminateValidatedTrackedProcesses(launch);
+        warningParts.push(
+          `attempted exact-identity termination for ${launch.ownedProcesses.size} captured process(es)`,
+        );
+      } catch (error) {
+        warningParts.push(
+          `captured process termination was unavailable: ${errorMessage(error)}`,
+        );
+      }
+    }
     return {
       stopped: false,
-      warning:
-        `owned process tree snapshot was unavailable: ${launch.processTreeSnapshotError}; ` +
-        (rootTerminationWarning ??
-          `directly terminated the definitely owned launcher root PID ${pid}`),
+      warning: warningParts.join("; "),
     };
   }
 

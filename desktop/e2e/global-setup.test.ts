@@ -77,18 +77,54 @@ describe("owned E2E process cleanup", () => {
 
   it("terminates the owned root but retains the profile when snapshotting fails", async () => {
     const launch = fakeLaunch();
+    launch.ownedProcesses.set("4343|created", {
+      pid: 4343,
+      creationDate: "created",
+    });
     const snapshot = vi.fn(async () => {
       launch.processTreeSnapshotError = "CIM unavailable";
+    });
+    const terminateValidatedTrackedProcesses = vi.fn(async () => {
+      throw new Error("captured cleanup failure");
     });
 
     const result = await stopProcessTree(launch, {
       platform: "win32",
       snapshotOwnedProcessTree: snapshot,
+      terminateValidatedTrackedProcesses,
     });
 
     expect(result.stopped).toBe(false);
     expect(launch.process.kill).toHaveBeenCalledOnce();
+    expect(terminateValidatedTrackedProcesses).toHaveBeenCalledWith(launch);
     expect(result.warning).toContain("directly terminated");
+    expect(result.warning).toContain("captured cleanup failure");
+  });
+
+  it("attempts captured cleanup even when direct root termination fails", async () => {
+    const launch = fakeLaunch({
+      kill: vi.fn(() => {
+        throw new Error("root handle failure");
+      }),
+    });
+    launch.ownedProcesses.set("4343|created", {
+      pid: 4343,
+      creationDate: "created",
+    });
+    const terminateValidatedTrackedProcesses = vi.fn(async () => undefined);
+
+    const result = await stopProcessTree(launch, {
+      platform: "win32",
+      snapshotOwnedProcessTree: vi.fn(async () => {
+        launch.processTreeSnapshotError = "CIM unavailable";
+      }),
+      terminateValidatedTrackedProcesses,
+    });
+
+    expect(terminateValidatedTrackedProcesses).toHaveBeenCalledWith(launch);
+    expect(result.stopped).toBe(false);
+    expect(result.warning).toContain("root handle failure");
+    expect(result.warning).toContain("exact-identity termination");
   });
 
   it("terminates captured identities and confirms quiescence after the root exits", async () => {

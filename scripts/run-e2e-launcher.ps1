@@ -359,9 +359,16 @@ function Stop-OwnedProcessTree {
     return [pscustomobject]@{ Stopped = $false; Warning = "owned process tree was never captured for PID $($Process.Id); $detail" }
   }
   if ($ProcessTreeUncertain) {
+    $warningParts = @("owned process tree snapshot was unavailable for PID $($Process.Id)")
     $rootWarning = Stop-OwnedLauncherRootDirectly -Process $Process
-    $detail = if ($rootWarning) { $rootWarning } else { "directly terminated the definitely owned launcher root PID $($Process.Id)" }
-    return [pscustomobject]@{ Stopped = $false; Warning = "owned process tree snapshot was unavailable for PID $($Process.Id); $detail" }
+    $warningParts += if ($rootWarning) { $rootWarning } else { "directly terminated the definitely owned launcher root PID $($Process.Id)" }
+    try {
+      Stop-ValidatedTrackedProcesses -ProcessIdentities $trackedProcessIdentities
+      $warningParts += "attempted exact-identity termination for $($trackedProcessIdentities.Count) captured process(es)"
+    } catch {
+      $warningParts += "captured process termination was unavailable: $($_.Exception.Message)"
+    }
+    return [pscustomobject]@{ Stopped = $false; Warning = $warningParts -join "; " }
   }
 
   $taskkill = New-Object System.Diagnostics.Process
