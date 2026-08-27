@@ -278,6 +278,58 @@ function Wait-OwnedProcessTreeQuiescent {
   }
 }
 
+function Stop-ValidatedTrackedProcesses {
+  param([object[]]$ProcessIdentities)
+
+  $processes = @(Get-CimInstance Win32_Process -OperationTimeoutSec 5 -ErrorAction Stop)
+  foreach ($processIdentity in @($ProcessIdentities)) {
+    $matchingProcess = $processes | Where-Object {
+      $_.ProcessId -eq [int]$processIdentity.ProcessId -and
+      [string]$_.CreationDate -eq [string]$processIdentity.CreationDate
+    } | Select-Object -First 1
+    if ($null -ne $matchingProcess) {
+      Stop-Process -Id ([int]$matchingProcess.ProcessId) -Force -ErrorAction SilentlyContinue
+    }
+  }
+}
+
+function Stop-OwnedLauncherRootDirectly {
+  param([System.Diagnostics.Process]$Process)
+
+  try {
+    $Process.Kill()
+    return $null
+  } catch {
+    return "owned launcher root could not be terminated: $($_.Exception.Message)"
+  }
+}
+
+function Stop-CapturedProcessTreeAfterRootExit {
+  param(
+    [int]$RootProcessId,
+    [object[]]$ProcessIdentities,
+    [bool]$ProcessTreeUncertain
+  )
+
+  if (@($ProcessIdentities).Count -eq 0) {
+    return [pscustomobject]@{ Stopped = $false; Warning = "root PID $RootProcessId had already exited before termination; no captured process identities were available" }
+  }
+  try {
+    Stop-ValidatedTrackedProcesses -ProcessIdentities $ProcessIdentities
+  } catch {
+    return [pscustomobject]@{ Stopped = $false; Warning = "captured descendants of exited root PID ${RootProcessId} could not be terminated: $($_.Exception.Message)" }
+  }
+
+  $quiescence = Wait-OwnedProcessTreeQuiescent -RootProcessId $RootProcessId -ProcessIdentities $ProcessIdentities
+  if ($ProcessTreeUncertain) {
+    return [pscustomobject]@{ Stopped = $false; Warning = "captured descendants of exited root PID ${RootProcessId} were terminated, but tree confirmation was unavailable" }
+  }
+  if ($quiescence.Stopped) {
+    return [pscustomobject]@{ Stopped = $true; Warning = $null }
+  }
+  return [pscustomobject]@{ Stopped = $false; Warning = $quiescence.Warning }
+}
+
 function Stop-OwnedProcessTree {
   param(
     [System.Diagnostics.Process]$Process,
@@ -291,7 +343,7 @@ function Stop-OwnedProcessTree {
 
   $trackedProcessIdentities = @($OwnedProcessIdentities)
   if (Test-ProcessExited -Process $Process) {
-    return [pscustomobject]@{ Stopped = $false; Warning = "root PID $($Process.Id) had already exited before termination; tree membership is unconfirmed" }
+    return Stop-CapturedProcessTreeAfterRootExit -RootProcessId $Process.Id -ProcessIdentities $trackedProcessIdentities -ProcessTreeUncertain $ProcessTreeUncertain
   }
   try {
     $trackedProcessIdentities = Merge-OwnedProcessTreeIdentities -KnownProcessIdentities $trackedProcessIdentities -RootProcessId $Process.Id
@@ -299,13 +351,17 @@ function Stop-OwnedProcessTree {
     $ProcessTreeUncertain = $true
   }
   if (Test-ProcessExited -Process $Process) {
-    return [pscustomobject]@{ Stopped = $false; Warning = "root PID $($Process.Id) exited during the final tree snapshot; tree membership is unconfirmed" }
+    return Stop-CapturedProcessTreeAfterRootExit -RootProcessId $Process.Id -ProcessIdentities $trackedProcessIdentities -ProcessTreeUncertain $ProcessTreeUncertain
   }
   if ($trackedProcessIdentities.Count -eq 0) {
-    return [pscustomobject]@{ Stopped = $false; Warning = "owned process tree was never captured for PID $($Process.Id)" }
+    $rootWarning = Stop-OwnedLauncherRootDirectly -Process $Process
+    $detail = if ($rootWarning) { $rootWarning } else { "directly terminated the definitely owned launcher root PID $($Process.Id)" }
+    return [pscustomobject]@{ Stopped = $false; Warning = "owned process tree was never captured for PID $($Process.Id); $detail" }
   }
   if ($ProcessTreeUncertain) {
-    return [pscustomobject]@{ Stopped = $false; Warning = "owned process tree snapshot was unavailable for PID $($Process.Id)" }
+    $rootWarning = Stop-OwnedLauncherRootDirectly -Process $Process
+    $detail = if ($rootWarning) { $rootWarning } else { "directly terminated the definitely owned launcher root PID $($Process.Id)" }
+    return [pscustomobject]@{ Stopped = $false; Warning = "owned process tree snapshot was unavailable for PID $($Process.Id); $detail" }
   }
 
   $taskkill = New-Object System.Diagnostics.Process
@@ -496,6 +552,10 @@ function Show-TauriLogs {
     Write-Host "--- Tauri stdout ---" -ForegroundColor Red
     Get-Content $tauriLog -Tail 20
   }
+}
+
+if ($MyInvocation.InvocationName -eq '.') {
+  return
 }
 
 $tauriProcess = $null

@@ -1,0 +1,248 @@
+import { type ChildProcess, execFileSync, spawn } from "node:child_process";
+import { EventEmitter } from "node:events";
+import { dirname, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import {
+  cleanupLaunch,
+  stopProcessTree,
+  type TauriLaunch,
+  terminateValidatedTrackedProcesses,
+} from "./global-setup";
+
+function fakeLaunch(processOverrides: Partial<ChildProcess> = {}): TauriLaunch {
+  return {
+    profileDir: "C:\\temp\\owned-e2e-profile",
+    stdoutLogPath: "stdout.log",
+    stderrLogPath: "stderr.log",
+    process: {
+      pid: 4242,
+      exitCode: null,
+      kill: vi.fn(() => true),
+      ...processOverrides,
+    } as unknown as ChildProcess,
+    spawnError: null,
+    ownedProcesses: new Map(),
+    processTreeSnapshotError: null,
+  };
+}
+
+async function startSleepingProcess(): Promise<ChildProcess> {
+  const child = spawn(
+    "powershell.exe",
+    ["-NoProfile", "-NonInteractive", "-Command", "Start-Sleep -Seconds 60"],
+    { stdio: "ignore", windowsHide: true },
+  );
+  await new Promise<void>((resolve, reject) => {
+    child.once("spawn", resolve);
+    child.once("error", reject);
+  });
+  return child;
+}
+
+function getCreationDate(pid: number): string {
+  return execFileSync(
+    "powershell.exe",
+    [
+      "-NoProfile",
+      "-NonInteractive",
+      "-Command",
+      `$processInfo = Get-CimInstance Win32_Process -Filter 'ProcessId = ${pid}' -ErrorAction Stop; if ($null -eq $processInfo) { throw 'process not found' }; [Console]::Out.Write([string]$processInfo.CreationDate)`,
+    ],
+    { encoding: "utf8", windowsHide: true },
+  ).trim();
+}
+
+async function waitForExit(child: ChildProcess): Promise<void> {
+  if (child.exitCode !== null) {
+    return;
+  }
+  await new Promise<void>((resolve, reject) => {
+    const timeout = setTimeout(
+      () => reject(new Error(`PID ${child.pid} did not exit`)),
+      5_000,
+    );
+    child.once("exit", () => {
+      clearTimeout(timeout);
+      resolve();
+    });
+  });
+}
+
+describe("owned E2E process cleanup", () => {
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+  });
+
+  it("terminates the owned root but retains the profile when snapshotting fails", async () => {
+    const launch = fakeLaunch();
+    const snapshot = vi.fn(async () => {
+      launch.processTreeSnapshotError = "CIM unavailable";
+    });
+
+    const result = await stopProcessTree(launch, {
+      platform: "win32",
+      snapshotOwnedProcessTree: snapshot,
+    });
+
+    expect(result.stopped).toBe(false);
+    expect(launch.process.kill).toHaveBeenCalledOnce();
+    expect(result.warning).toContain("directly terminated");
+  });
+
+  it("terminates captured identities and confirms quiescence after the root exits", async () => {
+    const launch = fakeLaunch({ exitCode: 0 });
+    launch.ownedProcesses.set("4343|created", {
+      pid: 4343,
+      creationDate: "created",
+    });
+    const terminateValidatedTrackedProcesses = vi.fn(async () => undefined);
+    const waitForTrackedProcessTreeToQuiesce = vi.fn(async () => true);
+
+    const result = await stopProcessTree(launch, {
+      platform: "win32",
+      terminateValidatedTrackedProcesses,
+      waitForTrackedProcessTreeToQuiesce,
+    });
+
+    expect(terminateValidatedTrackedProcesses).toHaveBeenCalledWith(launch);
+    expect(waitForTrackedProcessTreeToQuiesce).toHaveBeenCalledWith(
+      launch,
+      4242,
+    );
+    expect(result).toEqual({ stopped: true });
+  });
+
+  it("retains the profile when an exited root has uncertain tree membership", async () => {
+    const launch = fakeLaunch({ exitCode: 0 });
+    launch.ownedProcesses.set("4343|created", {
+      pid: 4343,
+      creationDate: "created",
+    });
+    launch.processTreeSnapshotError = "earlier snapshot failed";
+    const terminateValidatedTrackedProcesses = vi.fn(async () => undefined);
+
+    const result = await stopProcessTree(launch, {
+      platform: "win32",
+      terminateValidatedTrackedProcesses,
+      waitForTrackedProcessTreeToQuiesce: vi.fn(async () => false),
+    });
+
+    expect(terminateValidatedTrackedProcesses).toHaveBeenCalledOnce();
+    expect(result.stopped).toBe(false);
+    expect(result.warning).toContain("tree confirmation was unavailable");
+  });
+
+  it("clears the taskkill timeout before waiting for process-tree quiescence", async () => {
+    vi.useFakeTimers();
+    const launch = fakeLaunch();
+    launch.ownedProcesses.set("4242|created", {
+      pid: 4242,
+      creationDate: "created",
+    });
+    const killer = new EventEmitter() as ChildProcess;
+    killer.kill = vi.fn(() => true);
+    let finishQuiescence!: (stopped: boolean) => void;
+    const quiescence = new Promise<boolean>((resolve) => {
+      finishQuiescence = resolve;
+    });
+
+    const stopping = stopProcessTree(launch, {
+      platform: "win32",
+      snapshotOwnedProcessTree: vi.fn(async () => undefined),
+      spawnTaskkill: vi.fn(
+        () => killer,
+      ) as unknown as typeof import("node:child_process").spawn,
+      waitForTrackedProcessTreeToQuiesce: vi.fn(() => quiescence),
+    });
+    await vi.advanceTimersByTimeAsync(0);
+    killer.emit("exit", 0);
+    await vi.advanceTimersByTimeAsync(10_001);
+
+    expect(killer.kill).not.toHaveBeenCalled();
+    finishQuiescence(true);
+    await expect(stopping).resolves.toEqual({ stopped: true });
+  });
+
+  it("removes a profile only after process-tree shutdown is confirmed", async () => {
+    const launch = fakeLaunch();
+    const removeOwnedProfile = vi.fn(async () => undefined);
+
+    await cleanupLaunch(launch, {
+      stopProcessTree: vi.fn(async () => ({ stopped: false })),
+      removeOwnedProfile,
+    });
+    expect(removeOwnedProfile).not.toHaveBeenCalled();
+
+    await cleanupLaunch(launch, {
+      stopProcessTree: vi.fn(async () => ({ stopped: true })),
+      removeOwnedProfile,
+    });
+    expect(removeOwnedProfile).toHaveBeenCalledWith(launch.profileDir);
+  });
+
+  it.runIf(process.platform === "win32")(
+    "terminates only exact PID and creation-time identities",
+    async () => {
+      const exactProcess = await startSleepingProcess();
+      const mismatchedProcess = await startSleepingProcess();
+      try {
+        const exactPid = exactProcess.pid;
+        const mismatchedPid = mismatchedProcess.pid;
+        if (exactPid === undefined || mismatchedPid === undefined) {
+          throw new Error("spawned cleanup fixture did not report a PID");
+        }
+
+        const exactCreationDate = getCreationDate(exactPid);
+        const exactLaunch = fakeLaunch({ exitCode: 0 });
+        exactLaunch.ownedProcesses.set(`${exactPid}|${exactCreationDate}`, {
+          pid: exactPid,
+          creationDate: exactCreationDate,
+        });
+        await terminateValidatedTrackedProcesses(exactLaunch);
+        await waitForExit(exactProcess);
+
+        const mismatchedLaunch = fakeLaunch({ exitCode: 0 });
+        mismatchedLaunch.ownedProcesses.set(
+          `${mismatchedPid}|mismatched-creation-date`,
+          {
+            pid: mismatchedPid,
+            creationDate: "mismatched-creation-date",
+          },
+        );
+        await terminateValidatedTrackedProcesses(mismatchedLaunch);
+        await new Promise((resolve) => setTimeout(resolve, 100));
+        expect(mismatchedProcess.exitCode).toBeNull();
+      } finally {
+        if (exactProcess.exitCode === null) {
+          exactProcess.kill();
+        }
+        if (mismatchedProcess.exitCode === null) {
+          mismatchedProcess.kill();
+        }
+      }
+    },
+    15_000,
+  );
+
+  it.runIf(process.platform === "win32")(
+    "passes the PowerShell launcher cleanup regression suite",
+    () => {
+      const repoRoot = resolve(
+        dirname(fileURLToPath(import.meta.url)),
+        "../..",
+      );
+      execFileSync(
+        "powershell.exe",
+        [
+          "-NoProfile",
+          "-NonInteractive",
+          "-File",
+          "scripts/run-e2e-launcher.cleanup.test.ps1",
+        ],
+        { cwd: repoRoot, stdio: "pipe" },
+      );
+    },
+  );
+});

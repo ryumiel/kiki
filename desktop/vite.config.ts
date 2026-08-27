@@ -9,7 +9,7 @@ export default defineConfig(async () => ({
   plugins: [react()],
 
   test: {
-    exclude: ["e2e/**", "node_modules/**"],
+    exclude: ["e2e/specs/**", "node_modules/**"],
     environment: "jsdom",
   },
 

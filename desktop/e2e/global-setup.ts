@@ -19,7 +19,7 @@ type LaunchResources = {
   stderrLogPath: string;
 };
 
-type TauriLaunch = LaunchResources & {
+export type TauriLaunch = LaunchResources & {
   process: ChildProcess;
   spawnError: Error | null;
   ownedProcesses: Map<string, ProcessIdentity>;
@@ -39,6 +39,14 @@ type ProcessTreeQuiescenceSnapshot = {
 type ProcessTreeStopResult = {
   stopped: boolean;
   warning?: string;
+};
+
+type ProcessTreeStopOperations = {
+  platform: NodeJS.Platform;
+  snapshotOwnedProcessTree: typeof snapshotOwnedProcessTree;
+  terminateValidatedTrackedProcesses: typeof terminateValidatedTrackedProcesses;
+  waitForTrackedProcessTreeToQuiesce: typeof waitForTrackedProcessTreeToQuiesce;
+  spawnTaskkill: typeof spawn;
 };
 
 async function sleep(ms: number): Promise<void> {
@@ -332,9 +340,48 @@ async function waitForTrackedProcessTreeToQuiesce(
   return false;
 }
 
-async function stopProcessTree(
+export async function terminateValidatedTrackedProcesses(
   launch: TauriLaunch,
+  queryProcesses: typeof runPowerShell = runPowerShell,
+): Promise<void> {
+  const knownProcesses = JSON.stringify([
+    ...launch.ownedProcesses.values(),
+  ]).replaceAll("'", "''");
+  const script = [
+    `$known = @(ConvertFrom-Json '${knownProcesses}')`,
+    "$processes = @(Get-CimInstance Win32_Process -ErrorAction Stop)",
+    "foreach ($identity in $known) {",
+    "  $matchingProcess = $processes | Where-Object { $_.ProcessId -eq [int]$identity.pid -and [string]$_.CreationDate -eq [string]$identity.creationDate } | Select-Object -First 1",
+    "  if ($null -ne $matchingProcess) { Stop-Process -Id ([int]$matchingProcess.ProcessId) -Force -ErrorAction SilentlyContinue }",
+    "}",
+  ].join("; ");
+
+  await queryProcesses(script);
+}
+
+function terminateOwnedRoot(processToStop: ChildProcess): string | undefined {
+  try {
+    if (processToStop.kill()) {
+      return undefined;
+    }
+    return "owned launcher root had already exited before direct termination";
+  } catch (error) {
+    return `owned launcher root could not be terminated: ${errorMessage(error)}`;
+  }
+}
+
+export async function stopProcessTree(
+  launch: TauriLaunch,
+  operationOverrides: Partial<ProcessTreeStopOperations> = {},
 ): Promise<ProcessTreeStopResult> {
+  const operations: ProcessTreeStopOperations = {
+    platform: process.platform,
+    snapshotOwnedProcessTree,
+    terminateValidatedTrackedProcesses,
+    waitForTrackedProcessTreeToQuiesce,
+    spawnTaskkill: spawn,
+    ...operationOverrides,
+  };
   const processToStop = launch.process;
   const pid = processToStop.pid;
   if (pid === undefined || !Number.isFinite(pid) || pid <= 0) {
@@ -342,23 +389,51 @@ async function stopProcessTree(
   }
 
   if (processToStop.exitCode === null) {
-    await snapshotOwnedProcessTree(launch);
-  }
-  if (launch.processTreeSnapshotError) {
-    return {
-      stopped: false,
-      warning: `owned process tree snapshot was unavailable: ${launch.processTreeSnapshotError}`,
-    };
+    await operations.snapshotOwnedProcessTree(launch);
   }
 
   if (processToStop.exitCode !== null) {
+    if (launch.ownedProcesses.size === 0) {
+      return {
+        stopped: false,
+        warning: `root PID ${pid} had already exited before termination; no captured process identities were available`,
+      };
+    }
+    try {
+      await operations.terminateValidatedTrackedProcesses(launch);
+    } catch (error) {
+      return {
+        stopped: false,
+        warning: `captured descendants of exited root PID ${pid} could not be terminated: ${errorMessage(error)}`,
+      };
+    }
+    const stopped = await operations.waitForTrackedProcessTreeToQuiesce(
+      launch,
+      pid,
+    );
+    if (stopped && !launch.processTreeSnapshotError) {
+      return { stopped: true };
+    }
     return {
       stopped: false,
-      warning: `root PID ${pid} had already exited before termination; tree membership is unconfirmed`,
+      warning: launch.processTreeSnapshotError
+        ? `captured descendants of exited root PID ${pid} were terminated, but tree confirmation was unavailable: ${launch.processTreeSnapshotError}`
+        : `captured descendants of exited root PID ${pid} did not reach quiescence`,
     };
   }
 
-  if (process.platform === "win32") {
+  if (launch.processTreeSnapshotError) {
+    const rootTerminationWarning = terminateOwnedRoot(processToStop);
+    return {
+      stopped: false,
+      warning:
+        `owned process tree snapshot was unavailable: ${launch.processTreeSnapshotError}; ` +
+        (rootTerminationWarning ??
+          `directly terminated the definitely owned launcher root PID ${pid}`),
+    };
+  }
+
+  if (operations.platform === "win32") {
     return new Promise<ProcessTreeStopResult>((resolve) => {
       let killer: ChildProcess;
       let settled = false;
@@ -374,10 +449,14 @@ async function stopProcessTree(
         resolve(result);
       };
       try {
-        killer = spawn("taskkill", ["/PID", String(pid), "/T", "/F"], {
-          stdio: "ignore",
-          windowsHide: true,
-        });
+        killer = operations.spawnTaskkill(
+          "taskkill",
+          ["/PID", String(pid), "/T", "/F"],
+          {
+            stdio: "ignore",
+            windowsHide: true,
+          },
+        );
       } catch (error) {
         finish({
           stopped: false,
@@ -406,6 +485,10 @@ async function stopProcessTree(
         if (settled) {
           return;
         }
+        if (timeout) {
+          clearTimeout(timeout);
+          timeout = undefined;
+        }
         if (code !== 0) {
           finish({
             stopped: false,
@@ -413,7 +496,10 @@ async function stopProcessTree(
           });
           return;
         }
-        const stopped = await waitForTrackedProcessTreeToQuiesce(launch, pid);
+        const stopped = await operations.waitForTrackedProcessTreeToQuiesce(
+          launch,
+          pid,
+        );
         if (stopped) {
           finish({ stopped: true });
           return;
@@ -499,10 +585,16 @@ async function startupFailure(
   );
 }
 
-async function cleanupLaunch(launch: TauriLaunch): Promise<void> {
+export async function cleanupLaunch(
+  launch: TauriLaunch,
+  operations: {
+    stopProcessTree: typeof stopProcessTree;
+    removeOwnedProfile: typeof removeOwnedProfile;
+  } = { stopProcessTree, removeOwnedProfile },
+): Promise<void> {
   const cleanupErrors: string[] = [];
 
-  const stopResult = await stopProcessTree(launch);
+  const stopResult = await operations.stopProcessTree(launch);
   if (stopResult.warning) {
     cleanupErrors.push(`process tree: ${stopResult.warning}`);
   }
@@ -515,7 +607,7 @@ async function cleanupLaunch(launch: TauriLaunch): Promise<void> {
   }
 
   try {
-    await removeOwnedProfile(launch.profileDir);
+    await operations.removeOwnedProfile(launch.profileDir);
   } catch (error) {
     cleanupErrors.push(`WebView2 profile: ${errorMessage(error)}`);
   }
