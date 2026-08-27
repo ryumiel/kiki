@@ -130,11 +130,18 @@ function Test-ProcessExited {
 }
 
 function Get-OwnedProcessTreeIdentities {
-  param([int]$RootProcessId)
+  param(
+    [int]$RootProcessId,
+    [string]$ExpectedRootCreationDate = ""
+  )
 
   $processes = @(Get-CimInstance Win32_Process -OperationTimeoutSec 5 -ErrorAction Stop)
-  if ($null -eq ($processes | Where-Object { $_.ProcessId -eq $RootProcessId } | Select-Object -First 1)) {
+  $rootProcess = $processes | Where-Object { $_.ProcessId -eq $RootProcessId } | Select-Object -First 1
+  if ($null -eq $rootProcess) {
     throw "root process PID $RootProcessId was not available for an owned-tree snapshot"
+  }
+  if ($ExpectedRootCreationDate -and [string]$rootProcess.CreationDate -ne $ExpectedRootCreationDate) {
+    throw "root process PID $RootProcessId changed identity before the owned-tree snapshot"
   }
   $pending = New-Object System.Collections.Queue
   $pending.Enqueue($RootProcessId)
@@ -167,7 +174,9 @@ function Merge-OwnedProcessTreeIdentities {
     [int]$RootProcessId
   )
 
-  return Merge-ProcessIdentities -KnownProcessIdentities $KnownProcessIdentities -AdditionalProcessIdentities (Get-OwnedProcessTreeIdentities -RootProcessId $RootProcessId)
+  $knownRoot = $KnownProcessIdentities | Where-Object { $_.ProcessId -eq $RootProcessId } | Select-Object -First 1
+  $expectedRootCreationDate = if ($null -ne $knownRoot) { [string]$knownRoot.CreationDate } else { "" }
+  return Merge-ProcessIdentities -KnownProcessIdentities $KnownProcessIdentities -AdditionalProcessIdentities (Get-OwnedProcessTreeIdentities -RootProcessId $RootProcessId -ExpectedRootCreationDate $expectedRootCreationDate)
 }
 
 function Merge-ProcessIdentities {
@@ -190,10 +199,24 @@ function Get-ProcessTreeQuiescenceSnapshot {
   )
 
   $processes = @(Get-CimInstance Win32_Process -OperationTimeoutSec 5 -ErrorAction Stop)
+  $rootIdentity = $ProcessIdentities | Where-Object { $_.ProcessId -eq $RootProcessId } | Select-Object -First 1
+  if ($null -eq $rootIdentity) {
+    throw "captured identity for root PID $RootProcessId was unavailable"
+  }
+  $currentRoot = $processes | Where-Object { $_.ProcessId -eq $RootProcessId } | Select-Object -First 1
+  if ($null -ne $currentRoot -and [string]$currentRoot.CreationDate -ne [string]$rootIdentity.CreationDate) {
+    throw "root process PID $RootProcessId changed identity before the quiescence snapshot"
+  }
   $pending = New-Object System.Collections.Queue
   $pending.Enqueue($RootProcessId)
   foreach ($processIdentity in @($ProcessIdentities)) {
-    $pending.Enqueue([int]$processIdentity.ProcessId)
+    $currentKnownProcess = $processes | Where-Object {
+      $_.ProcessId -eq $processIdentity.ProcessId -and
+      [string]$_.CreationDate -eq [string]$processIdentity.CreationDate
+    } | Select-Object -First 1
+    if ($null -ne $currentKnownProcess) {
+      $pending.Enqueue([int]$processIdentity.ProcessId)
+    }
   }
   $visitedParents = @{}
   $descendants = @{}
@@ -304,6 +327,27 @@ function Stop-OwnedLauncherRootDirectly {
   }
 }
 
+function Get-TaskkillFailureFallbackResult {
+  param(
+    [System.Diagnostics.Process]$Process,
+    [object[]]$ProcessIdentities,
+    [string]$OriginalWarning
+  )
+
+  $warningParts = @($OriginalWarning)
+  $rootWarning = Stop-OwnedLauncherRootDirectly -Process $Process
+  $warningParts += if ($rootWarning) { $rootWarning } else { "directly terminated the definitely owned launcher root PID $($Process.Id)" }
+  if (@($ProcessIdentities).Count -gt 0) {
+    try {
+      Stop-ValidatedTrackedProcesses -ProcessIdentities $ProcessIdentities
+      $warningParts += "attempted exact-identity termination for $(@($ProcessIdentities).Count) captured process(es)"
+    } catch {
+      $warningParts += "captured process termination was unavailable: $($_.Exception.Message)"
+    }
+  }
+  return [pscustomobject]@{ Stopped = $false; Warning = $warningParts -join "; " }
+}
+
 function Stop-CapturedProcessTreeAfterRootExit {
   param(
     [int]$RootProcessId,
@@ -334,7 +378,8 @@ function Stop-OwnedProcessTree {
   param(
     [System.Diagnostics.Process]$Process,
     [object[]]$OwnedProcessIdentities,
-    [bool]$ProcessTreeUncertain
+    [bool]$ProcessTreeUncertain,
+    [string]$TaskkillFileName = "taskkill.exe"
   )
 
   if ($null -eq $Process) {
@@ -346,7 +391,11 @@ function Stop-OwnedProcessTree {
     return Stop-CapturedProcessTreeAfterRootExit -RootProcessId $Process.Id -ProcessIdentities $trackedProcessIdentities -ProcessTreeUncertain $ProcessTreeUncertain
   }
   try {
-    $trackedProcessIdentities = Merge-OwnedProcessTreeIdentities -KnownProcessIdentities $trackedProcessIdentities -RootProcessId $Process.Id
+    $snapshotProcessIdentities = Merge-OwnedProcessTreeIdentities -KnownProcessIdentities $trackedProcessIdentities -RootProcessId $Process.Id
+    if (Test-ProcessExited -Process $Process) {
+      throw "root PID $($Process.Id) exited before its owned-tree snapshot was accepted"
+    }
+    $trackedProcessIdentities = @($snapshotProcessIdentities)
   } catch {
     $ProcessTreeUncertain = $true
   }
@@ -373,7 +422,7 @@ function Stop-OwnedProcessTree {
 
   $taskkill = New-Object System.Diagnostics.Process
   $taskkill.StartInfo = New-Object System.Diagnostics.ProcessStartInfo
-  $taskkill.StartInfo.FileName = "taskkill.exe"
+  $taskkill.StartInfo.FileName = $TaskkillFileName
   $taskkill.StartInfo.Arguments = "/PID $($Process.Id) /T /F"
   $taskkill.StartInfo.UseShellExecute = $false
   $taskkill.StartInfo.CreateNoWindow = $true
@@ -385,7 +434,7 @@ function Stop-OwnedProcessTree {
       throw "taskkill did not start"
     }
   } catch {
-    return [pscustomobject]@{ Stopped = $false; Warning = "taskkill could not start for PID $($Process.Id): $($_.Exception.Message)" }
+    return Get-TaskkillFailureFallbackResult -Process $Process -ProcessIdentities $trackedProcessIdentities -OriginalWarning "taskkill could not start for PID $($Process.Id): $($_.Exception.Message)"
   }
 
   $stdoutTask = $taskkill.StandardOutput.ReadToEndAsync()
@@ -424,6 +473,23 @@ function Stop-OwnedProcessTree {
   return [pscustomobject]@{ Stopped = $false; Warning = $detail }
 }
 
+function New-OwnedTauriLogCapture {
+  param(
+    [System.Diagnostics.Process]$Process,
+    [System.IO.Stream]$StdoutStream,
+    [System.IO.Stream]$StderrStream
+  )
+
+  return [pscustomobject]@{
+    Process = $Process
+    StdoutStream = $StdoutStream
+    StderrStream = $StderrStream
+    StdoutPump = $Process.StandardOutput.BaseStream.CopyToAsync($StdoutStream)
+    StderrPump = $Process.StandardError.BaseStream.CopyToAsync($StderrStream)
+    Closed = $false
+  }
+}
+
 function Start-OwnedTauriProcess {
   param(
     [string]$Command,
@@ -436,6 +502,7 @@ function Start-OwnedTauriProcess {
   $stdoutStream = $null
   $stderrStream = $null
   $tauriProcess = New-Object System.Diagnostics.Process
+  $processStarted = $false
   try {
     $stdoutStream = [System.IO.File]::Open($StdoutPath, [System.IO.FileMode]::Create, [System.IO.FileAccess]::Write, [System.IO.FileShare]::Read)
     $stderrStream = [System.IO.File]::Open($StderrPath, [System.IO.FileMode]::Create, [System.IO.FileAccess]::Write, [System.IO.FileShare]::Read)
@@ -453,24 +520,41 @@ function Start-OwnedTauriProcess {
     if (-not $tauriProcess.Start()) {
       throw "Tauri process did not start"
     }
+    $processStarted = $true
 
-    return [pscustomobject]@{
-      Process = $tauriProcess
-      StdoutStream = $stdoutStream
-      StderrStream = $stderrStream
-      StdoutPump = $tauriProcess.StandardOutput.BaseStream.CopyToAsync($stdoutStream)
-      StderrPump = $tauriProcess.StandardError.BaseStream.CopyToAsync($stderrStream)
-      Closed = $false
-    }
+    return New-OwnedTauriLogCapture -Process $tauriProcess -StdoutStream $stdoutStream -StderrStream $stderrStream
   } catch {
+    $startError = $_.Exception
+    $rootTerminationWarning = $null
+    $resourceWarnings = @()
+    if ($processStarted) {
+      $rootTerminationWarning = Stop-OwnedLauncherRootDirectly -Process $tauriProcess
+    }
     if ($null -ne $stdoutStream) {
-      $stdoutStream.Dispose()
+      try {
+        $stdoutStream.Dispose()
+      } catch {
+        $resourceWarnings += "stdout log stream cleanup failed: $($_.Exception.Message)"
+      }
     }
     if ($null -ne $stderrStream) {
-      $stderrStream.Dispose()
+      try {
+        $stderrStream.Dispose()
+      } catch {
+        $resourceWarnings += "stderr log stream cleanup failed: $($_.Exception.Message)"
+      }
     }
-    $tauriProcess.Dispose()
-    throw
+    if (-not $processStarted) {
+      $tauriProcess.Dispose()
+      throw
+    }
+
+    $ownershipWarning = if ($rootTerminationWarning) { $rootTerminationWarning } else { "directly terminated the definitely owned launcher root PID $($tauriProcess.Id)" }
+    $failureDetails = @("Tauri process started, but log capture setup failed: $($startError.Message)", $ownershipWarning) + $resourceWarnings
+    $ownedStartError = [System.InvalidOperationException]::new(($failureDetails -join "; "), $startError)
+    $ownedStartError.Data["OwnedProcess"] = $tauriProcess
+    $ownedStartError.Data["ProcessTreeUncertain"] = $true
+    throw $ownedStartError
   }
 }
 
@@ -587,10 +671,22 @@ try {
       Write-Host "Starting Tauri dev server..." -ForegroundColor Cyan
       $tauriCommand = "cargo tauri dev"
       $tauriWorkDir = $repoRoot
-      $tauriLogCapture = Start-OwnedTauriProcess -Command $tauriCommand -WorkingDirectory $tauriWorkDir -ProfilePath $ownedProfilePath -StdoutPath $tauriLog -StderrPath $tauriErrorLog
+      try {
+        $tauriLogCapture = Start-OwnedTauriProcess -Command $tauriCommand -WorkingDirectory $tauriWorkDir -ProfilePath $ownedProfilePath -StdoutPath $tauriLog -StderrPath $tauriErrorLog
+      } catch {
+        if ($null -ne $_.Exception.Data["OwnedProcess"]) {
+          $tauriProcess = $_.Exception.Data["OwnedProcess"]
+          $ownedProcessTreeUncertain = $true
+        }
+        throw
+      }
       $tauriProcess = $tauriLogCapture.Process
       try {
-        $ownedProcessIdentities = Merge-OwnedProcessTreeIdentities -KnownProcessIdentities $ownedProcessIdentities -RootProcessId $tauriProcess.Id
+        $snapshotProcessIdentities = Merge-OwnedProcessTreeIdentities -KnownProcessIdentities $ownedProcessIdentities -RootProcessId $tauriProcess.Id
+        if (Test-ProcessExited -Process $tauriProcess) {
+          throw "root PID $($tauriProcess.Id) exited before its initial owned-tree snapshot was accepted"
+        }
+        $ownedProcessIdentities = @($snapshotProcessIdentities)
       } catch {
         $ownedProcessTreeUncertain = $true
       }
@@ -603,7 +699,11 @@ try {
       while ((Get-Date) -lt $deadline) {
         if (-not (Test-ProcessExited -Process $tauriProcess)) {
           try {
-            $ownedProcessIdentities = Merge-OwnedProcessTreeIdentities -KnownProcessIdentities $ownedProcessIdentities -RootProcessId $tauriProcess.Id
+            $snapshotProcessIdentities = Merge-OwnedProcessTreeIdentities -KnownProcessIdentities $ownedProcessIdentities -RootProcessId $tauriProcess.Id
+            if (Test-ProcessExited -Process $tauriProcess) {
+              throw "root PID $($tauriProcess.Id) exited before its owned-tree snapshot was accepted"
+            }
+            $ownedProcessIdentities = @($snapshotProcessIdentities)
           } catch {
             $ownedProcessTreeUncertain = $true
           }

@@ -23,6 +23,7 @@ export type TauriLaunch = LaunchResources & {
   process: ChildProcess;
   spawnError: Error | null;
   ownedProcesses: Map<string, ProcessIdentity>;
+  rootProcessIdentity: ProcessIdentity | null;
   processTreeSnapshotError: string | null;
 };
 
@@ -99,6 +100,7 @@ async function startTauriDev(resources: LaunchResources): Promise<TauriLaunch> {
         process: tauriProcess,
         spawnError: null,
         ownedProcesses: new Map(),
+        rootProcessIdentity: null,
         processTreeSnapshotError: null,
       };
       tauriProcess.once("error", (error) => {
@@ -198,8 +200,12 @@ function mergeOwnedProcessIdentity(
   return true;
 }
 
-async function snapshotOwnedProcessTree(launch: TauriLaunch): Promise<void> {
-  if (process.platform !== "win32" || launch.process.exitCode !== null) {
+export async function snapshotOwnedProcessTree(
+  launch: TauriLaunch,
+  queryProcessTree: typeof runPowerShell = runPowerShell,
+  platform: NodeJS.Platform = process.platform,
+): Promise<void> {
+  if (platform !== "win32" || launch.process.exitCode !== null) {
     return;
   }
 
@@ -209,12 +215,19 @@ async function snapshotOwnedProcessTree(launch: TauriLaunch): Promise<void> {
     return;
   }
 
+  const expectedRootCreation = launch.rootProcessIdentity?.creationDate;
   const script = [
     `$root = ${rootPid}`,
     "$processes = @(Get-CimInstance Win32_Process -ErrorAction Stop)",
     "$byPid = @{}",
     "foreach ($processInfo in $processes) { $byPid[[int]$processInfo.ProcessId] = $processInfo }",
     "if (-not $byPid.ContainsKey($root)) { throw 'root process was not available for snapshot' }",
+    ...(expectedRootCreation
+      ? [
+          `$expectedRootCreation = '${expectedRootCreation.replaceAll("'", "''")}'`,
+          "if ([string]$byPid[$root].CreationDate -ne $expectedRootCreation) { throw 'root process identity changed before snapshot' }",
+        ]
+      : []),
     "$pending = New-Object System.Collections.Queue",
     "$pending.Enqueue($root)",
     "$seen = @{}",
@@ -228,19 +241,43 @@ async function snapshotOwnedProcessTree(launch: TauriLaunch): Promise<void> {
   ].join("; ");
 
   try {
-    const output = await runPowerShell(script);
+    const output = await queryProcessTree(script);
+    if (launch.process.exitCode !== null) {
+      launch.processTreeSnapshotError =
+        "root process exited during its process-tree snapshot";
+      return;
+    }
+    const capturedIdentities: ProcessIdentity[] = [];
     for (const line of output.split(/\r?\n/)) {
       const [pidText, creationDate] = line.trim().split("|", 2);
       const pid = Number(pidText);
       if (Number.isInteger(pid) && pid > 0 && creationDate) {
-        mergeOwnedProcessIdentity(launch, { pid, creationDate });
+        capturedIdentities.push({ pid, creationDate });
       }
     }
-    if (
-      ![...launch.ownedProcesses.values()].some(({ pid }) => pid === rootPid)
-    ) {
+    const capturedRoot = capturedIdentities.find(({ pid }) => pid === rootPid);
+    if (!capturedRoot) {
       launch.processTreeSnapshotError =
         "root process was missing from its snapshot";
+      return;
+    }
+    if (
+      launch.rootProcessIdentity &&
+      processIdentityKey(launch.rootProcessIdentity) !==
+        processIdentityKey(capturedRoot)
+    ) {
+      launch.processTreeSnapshotError =
+        "root process identity changed before snapshot results were accepted";
+      return;
+    }
+    if (launch.process.exitCode !== null) {
+      launch.processTreeSnapshotError =
+        "root process exited before its process-tree snapshot was accepted";
+      return;
+    }
+    launch.rootProcessIdentity ??= capturedRoot;
+    for (const identity of capturedIdentities) {
+      mergeOwnedProcessIdentity(launch, identity);
     }
   } catch (error) {
     launch.processTreeSnapshotError = errorMessage(error);
@@ -252,18 +289,32 @@ async function scanPostTerminationProcessTree(
   rootPid: number,
   queryProcessTree: typeof runPowerShell = runPowerShell,
 ): Promise<ProcessTreeQuiescenceSnapshot> {
+  const rootIdentity =
+    launch.rootProcessIdentity ??
+    [...launch.ownedProcesses.values()].find(({ pid }) => pid === rootPid);
+  if (!rootIdentity) {
+    throw new Error(
+      `captured identity for root PID ${rootPid} was unavailable`,
+    );
+  }
   const knownProcesses = JSON.stringify([
     ...launch.ownedProcesses.values(),
   ]).replaceAll("'", "''");
   const script = [
     `$root = ${rootPid}`,
+    `$rootCreation = '${rootIdentity.creationDate.replaceAll("'", "''")}'`,
     `$known = @(ConvertFrom-Json '${knownProcesses}')`,
     "$processes = @(Get-CimInstance Win32_Process -ErrorAction Stop)",
     "$byPid = @{}",
     "foreach ($processInfo in $processes) { $byPid[[int]$processInfo.ProcessId] = $processInfo }",
+    "$currentRoot = $byPid[$root]",
+    "if ($null -ne $currentRoot -and [string]$currentRoot.CreationDate -ne $rootCreation) { throw 'root process identity changed before post-termination snapshot' }",
     "$pending = New-Object System.Collections.Queue",
     "$pending.Enqueue($root)",
-    "foreach ($knownProcess in $known) { $pending.Enqueue([int]$knownProcess.pid) }",
+    "foreach ($knownProcess in $known) {",
+    "  $currentKnownProcess = $byPid[[int]$knownProcess.pid]",
+    "  if ($null -ne $currentKnownProcess -and [string]$currentKnownProcess.CreationDate -eq [string]$knownProcess.creationDate) { $pending.Enqueue([int]$knownProcess.pid) }",
+    "}",
     "$visitedParents = @{}",
     "$descendants = @{}",
     "while ($pending.Count -gt 0) {",
@@ -370,6 +421,33 @@ function terminateOwnedRoot(processToStop: ChildProcess): string | undefined {
   }
 }
 
+async function taskkillFailureFallback(
+  launch: TauriLaunch,
+  pid: number,
+  originalWarning: string,
+  terminateTrackedProcesses: typeof terminateValidatedTrackedProcesses,
+): Promise<ProcessTreeStopResult> {
+  const warningParts = [originalWarning];
+  const rootTerminationWarning = terminateOwnedRoot(launch.process);
+  warningParts.push(
+    rootTerminationWarning ??
+      `directly terminated the definitely owned launcher root PID ${pid}`,
+  );
+  if (launch.ownedProcesses.size > 0) {
+    try {
+      await terminateTrackedProcesses(launch);
+      warningParts.push(
+        `attempted exact-identity termination for ${launch.ownedProcesses.size} captured process(es)`,
+      );
+    } catch (error) {
+      warningParts.push(
+        `captured process termination was unavailable: ${errorMessage(error)}`,
+      );
+    }
+  }
+  return { stopped: false, warning: warningParts.join("; ") };
+}
+
 export async function stopProcessTree(
   launch: TauriLaunch,
   operationOverrides: Partial<ProcessTreeStopOperations> = {},
@@ -453,6 +531,7 @@ export async function stopProcessTree(
     return new Promise<ProcessTreeStopResult>((resolve) => {
       let killer: ChildProcess;
       let settled = false;
+      let fallbackStarted = false;
       let timeout: ReturnType<typeof setTimeout> | undefined;
       const finish = (result: ProcessTreeStopResult): void => {
         if (settled) {
@@ -464,6 +543,24 @@ export async function stopProcessTree(
         }
         resolve(result);
       };
+      const finishTaskkillFailure = async (warning: string): Promise<void> => {
+        if (settled || fallbackStarted) {
+          return;
+        }
+        fallbackStarted = true;
+        if (timeout) {
+          clearTimeout(timeout);
+          timeout = undefined;
+        }
+        finish(
+          await taskkillFailureFallback(
+            launch,
+            pid,
+            warning,
+            operations.terminateValidatedTrackedProcesses,
+          ),
+        );
+      };
       try {
         killer = operations.spawnTaskkill(
           "taskkill",
@@ -474,17 +571,15 @@ export async function stopProcessTree(
           },
         );
       } catch (error) {
-        finish({
-          stopped: false,
-          warning: `taskkill could not start for PID ${pid}: ${errorMessage(error)}`,
-        });
+        void finishTaskkillFailure(
+          `taskkill could not start for PID ${pid}: ${errorMessage(error)}`,
+        );
         return;
       }
       killer.once("error", (error) => {
-        finish({
-          stopped: false,
-          warning: `taskkill failed for PID ${pid}: ${errorMessage(error)}`,
-        });
+        void finishTaskkillFailure(
+          `taskkill failed for PID ${pid}: ${errorMessage(error)}`,
+        );
       });
       timeout = setTimeout(() => {
         try {
@@ -498,7 +593,7 @@ export async function stopProcessTree(
         });
       }, TASKKILL_TIMEOUT_MS);
       killer.once("exit", async (code) => {
-        if (settled) {
+        if (settled || fallbackStarted) {
           return;
         }
         if (timeout) {
