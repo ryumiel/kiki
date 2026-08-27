@@ -341,11 +341,16 @@ cargo tauri dev
 # From repo root (automated lifecycle: start app -> test -> cleanup)
 powershell scripts/run-e2e-launcher.ps1
 
+# With a CDP-enabled Tauri app already running (reuse it without ownership)
+powershell scripts/run-e2e-launcher.ps1 -SkipBuild
+
 # From desktop/ (direct Playwright run; include config so global setup runs)
 npx playwright test --config e2e/playwright.config.ts
 ```
 
-`global-setup.ts` probes `http://127.0.0.1:9222/json/version`, auto-starts `cargo tauri dev` if needed, and tears down spawned processes after tests finish.
+Both paths reuse a pre-existing CDP endpoint without taking ownership of it. When either path starts Tauri, it gives only that child a unique temporary WebView2 profile and removes it only after confirming its exact process tree stopped. Shutdown uncertainty retains the exact profile and emits a warning with its path; manually remove it only after confirming the related processes have stopped. The direct Playwright path retains startup logs in `desktop/test-results/`; the PowerShell launcher retains its timestamped logs in `logs/`.
+
+`-SkipBuild` is valid only when a CDP-enabled Tauri app is already ready at `http://localhost:9222`; on a cold path the launcher refuses immediately because Vite alone cannot provide CDP. If the launcher finds a repository-local Vite listener on its configured port, it refuses rather than stopping that unowned process; stop it yourself or use its ready CDP endpoint before retrying.
 
 ---
 

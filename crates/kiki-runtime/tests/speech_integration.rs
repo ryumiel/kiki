@@ -181,7 +181,9 @@ mod vosk_integration {
         assert_eq!(&data[0..4], b"RIFF", "not a RIFF file: {}", path.display());
         assert_eq!(&data[8..12], b"WAVE", "not a WAVE file: {}", path.display());
         data[44..]
-            .chunks_exact(2)
+            .as_chunks::<2>()
+            .0
+            .iter()
             .map(|pair| i16::from_le_bytes([pair[0], pair[1]]))
             .collect()
     }

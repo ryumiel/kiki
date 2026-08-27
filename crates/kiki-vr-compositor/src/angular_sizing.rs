@@ -190,7 +190,7 @@ mod tests {
         let size = 32u32;
         let buf = render_circle_bgra(size, [255, 255, 255, 255]);
         let total = (size * size) as usize;
-        let filled = buf.chunks_exact(4).filter(|p| p[3] > 0).count();
+        let filled = buf.as_chunks::<4>().0.iter().filter(|p| p[3] > 0).count();
         // Circle area = π/4 * size², so filled/total ≈ 0.785
         let ratio = filled as f32 / total as f32;
         assert!(
@@ -206,7 +206,7 @@ mod tests {
         let size = 32u32;
         let buf = render_triangle_bgra(size, [255, 255, 255, 255]);
         let total = (size * size) as usize;
-        let filled = buf.chunks_exact(4).filter(|p| p[3] > 0).count();
+        let filled = buf.as_chunks::<4>().0.iter().filter(|p| p[3] > 0).count();
         let ratio = filled as f32 / total as f32;
         assert!(
             ratio > 0.35 && ratio < 0.65,
@@ -221,7 +221,7 @@ mod tests {
         let size = 32u32;
         let buf = render_xmark_bgra(size, [255, 255, 255, 255]);
         let total = (size * size) as usize;
-        let filled = buf.chunks_exact(4).filter(|p| p[3] > 0).count();
+        let filled = buf.as_chunks::<4>().0.iter().filter(|p| p[3] > 0).count();
         let ratio = filled as f32 / total as f32;
         // X with ~20% stroke width covers roughly 30–50% of the square
         assert!(

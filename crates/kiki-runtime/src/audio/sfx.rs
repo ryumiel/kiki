@@ -170,7 +170,7 @@ impl SfxBank {
 pub fn resample_to_device_rate(pcm16: &[u8], source_rate: u32, target_rate: u32) -> Vec<f32> {
     // Convert PCM16 bytes to f32 samples
     let mut f32_samples = Vec::new();
-    for chunk in pcm16.chunks_exact(2) {
+    for chunk in pcm16.as_chunks::<2>().0 {
         let sample_i16 = i16::from_le_bytes([chunk[0], chunk[1]]);
         let sample_f32 = sample_i16 as f32 / 32768.0;
         f32_samples.push(sample_f32);

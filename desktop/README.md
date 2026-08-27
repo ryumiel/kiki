@@ -70,9 +70,11 @@ npx playwright test --config e2e/playwright.config.ts e2e/specs/ptt-smoke.spec.t
 ```
 
 Notes:
+
 - `global-setup.ts` probes `http://127.0.0.1:9222/json/version`.
-- If CDP is unavailable, it auto-starts `cargo tauri dev` and waits for readiness.
-- If setup started Tauri, teardown kills the spawned process tree after tests finish.
+- If CDP is unavailable, it auto-starts `cargo tauri dev`; the Windows debug build applies the CDP browser arguments programmatically, while the harness supplies a unique temporary WebView2 profile to that child only, then waits for readiness.
+- Startup stdout and stderr are retained at `desktop/test-results/tauri-e2e.stdout.log` and `desktop/test-results/tauri-e2e.stderr.log`; startup failures include bounded log tails and their paths.
+- If setup started Tauri, teardown removes only its temporary profile after confirming the spawned process tree stopped. If shutdown is uncertain, it retains that exact profile and warns with its path; manually remove it only after confirming the related processes have stopped. A pre-existing CDP endpoint is reused and is not owned or cleaned by the harness.
 
 ## Troubleshooting
 

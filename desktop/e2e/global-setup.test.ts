@@ -1,0 +1,535 @@
+import { type ChildProcess, execFileSync, spawn } from "node:child_process";
+import { EventEmitter } from "node:events";
+import { dirname, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import {
+  cleanupLaunch,
+  probeOwnedLaunchReadiness,
+  snapshotOwnedProcessTree,
+  stopProcessTree,
+  type TauriLaunch,
+  terminateValidatedTrackedProcesses,
+} from "./global-setup";
+
+function fakeLaunch(processOverrides: Partial<ChildProcess> = {}): TauriLaunch {
+  return {
+    profileDir: "C:\\temp\\owned-e2e-profile",
+    stdoutLogPath: "stdout.log",
+    stderrLogPath: "stderr.log",
+    process: {
+      pid: 4242,
+      exitCode: null,
+      kill: vi.fn(() => true),
+      ...processOverrides,
+    } as unknown as ChildProcess,
+    spawnError: null,
+    ownedProcesses: new Map(),
+    rootProcessIdentity: null,
+    processTreeSnapshotError: null,
+  };
+}
+
+async function startSleepingProcess(): Promise<ChildProcess> {
+  const child = spawn(
+    "powershell.exe",
+    ["-NoProfile", "-NonInteractive", "-Command", "Start-Sleep -Seconds 60"],
+    { stdio: "ignore", windowsHide: true },
+  );
+  await new Promise<void>((resolve, reject) => {
+    child.once("spawn", resolve);
+    child.once("error", reject);
+  });
+  return child;
+}
+
+function getCreationDate(pid: number): string {
+  return execFileSync(
+    "powershell.exe",
+    [
+      "-NoProfile",
+      "-NonInteractive",
+      "-Command",
+      `$processInfo = Get-CimInstance Win32_Process -Filter 'ProcessId = ${pid}' -ErrorAction Stop; if ($null -eq $processInfo) { throw 'process not found' }; [Console]::Out.Write([string]$processInfo.CreationDate)`,
+    ],
+    { encoding: "utf8", windowsHide: true },
+  ).trim();
+}
+
+async function waitForExit(child: ChildProcess): Promise<void> {
+  if (child.exitCode !== null) {
+    return;
+  }
+  await new Promise<void>((resolve, reject) => {
+    const timeout = setTimeout(
+      () => reject(new Error(`PID ${child.pid} did not exit`)),
+      5_000,
+    );
+    child.once("exit", () => {
+      clearTimeout(timeout);
+      resolve();
+    });
+  });
+}
+
+describe("owned E2E process cleanup", () => {
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+  });
+
+  it("terminates the owned root but retains the profile when snapshotting fails", async () => {
+    const launch = fakeLaunch();
+    launch.ownedProcesses.set("4343|created", {
+      pid: 4343,
+      creationDate: "created",
+    });
+    const snapshot = vi.fn(async () => {
+      launch.processTreeSnapshotError = "CIM unavailable";
+    });
+    const terminateValidatedTrackedProcesses = vi.fn(async () => {
+      throw new Error("captured cleanup failure");
+    });
+
+    const result = await stopProcessTree(launch, {
+      platform: "win32",
+      snapshotOwnedProcessTree: snapshot,
+      terminateValidatedTrackedProcesses,
+    });
+
+    expect(result.stopped).toBe(false);
+    expect(launch.process.kill).toHaveBeenCalledOnce();
+    expect(terminateValidatedTrackedProcesses).toHaveBeenCalledWith(launch);
+    expect(result.warning).toContain("directly terminated");
+    expect(result.warning).toContain("captured cleanup failure");
+  });
+
+  it("attempts captured cleanup even when direct root termination fails", async () => {
+    const launch = fakeLaunch({
+      kill: vi.fn(() => {
+        throw new Error("root handle failure");
+      }),
+    });
+    launch.ownedProcesses.set("4343|created", {
+      pid: 4343,
+      creationDate: "created",
+    });
+    const terminateValidatedTrackedProcesses = vi.fn(async () => undefined);
+
+    const result = await stopProcessTree(launch, {
+      platform: "win32",
+      snapshotOwnedProcessTree: vi.fn(async () => {
+        launch.processTreeSnapshotError = "CIM unavailable";
+      }),
+      terminateValidatedTrackedProcesses,
+    });
+
+    expect(terminateValidatedTrackedProcesses).toHaveBeenCalledWith(launch);
+    expect(result.stopped).toBe(false);
+    expect(result.warning).toContain("root handle failure");
+    expect(result.warning).toContain("exact-identity termination");
+  });
+
+  it("terminates captured identities and confirms quiescence after the root exits", async () => {
+    const launch = fakeLaunch({ exitCode: 0 });
+    launch.ownedProcesses.set("4343|created", {
+      pid: 4343,
+      creationDate: "created",
+    });
+    const terminateValidatedTrackedProcesses = vi.fn(async () => undefined);
+    const waitForTrackedProcessTreeToQuiesce = vi.fn(async () => true);
+
+    const result = await stopProcessTree(launch, {
+      platform: "win32",
+      terminateValidatedTrackedProcesses,
+      waitForTrackedProcessTreeToQuiesce,
+    });
+
+    expect(terminateValidatedTrackedProcesses).toHaveBeenCalledWith(launch);
+    expect(waitForTrackedProcessTreeToQuiesce).toHaveBeenCalledWith(
+      launch,
+      4242,
+    );
+    expect(result).toEqual({ stopped: true });
+  });
+
+  it("retains the profile when an exited root has uncertain tree membership", async () => {
+    const launch = fakeLaunch({ exitCode: 0 });
+    launch.ownedProcesses.set("4343|created", {
+      pid: 4343,
+      creationDate: "created",
+    });
+    launch.processTreeSnapshotError = "earlier snapshot failed";
+    const terminateValidatedTrackedProcesses = vi.fn(async () => undefined);
+
+    const result = await stopProcessTree(launch, {
+      platform: "win32",
+      terminateValidatedTrackedProcesses,
+      waitForTrackedProcessTreeToQuiesce: vi.fn(async () => false),
+    });
+
+    expect(terminateValidatedTrackedProcesses).toHaveBeenCalledOnce();
+    expect(result.stopped).toBe(false);
+    expect(result.warning).toContain("tree confirmation was unavailable");
+  });
+
+  it("clears the taskkill timeout before waiting for process-tree quiescence", async () => {
+    vi.useFakeTimers();
+    const launch = fakeLaunch();
+    launch.ownedProcesses.set("4242|created", {
+      pid: 4242,
+      creationDate: "created",
+    });
+    const killer = new EventEmitter() as ChildProcess;
+    killer.kill = vi.fn(() => true);
+    let finishQuiescence!: (stopped: boolean) => void;
+    const quiescence = new Promise<boolean>((resolve) => {
+      finishQuiescence = resolve;
+    });
+
+    const stopping = stopProcessTree(launch, {
+      platform: "win32",
+      snapshotOwnedProcessTree: vi.fn(async () => undefined),
+      spawnTaskkill: vi.fn(
+        () => killer,
+      ) as unknown as typeof import("node:child_process").spawn,
+      waitForTrackedProcessTreeToQuiesce: vi.fn(() => quiescence),
+    });
+    await vi.advanceTimersByTimeAsync(0);
+    killer.emit("exit", 0);
+    await vi.advanceTimersByTimeAsync(10_001);
+
+    expect(killer.kill).not.toHaveBeenCalled();
+    finishQuiescence(true);
+    await expect(stopping).resolves.toEqual({ stopped: true });
+  });
+
+  it("kills a timed-out taskkill helper and uses both owned fallbacks", async () => {
+    vi.useFakeTimers();
+    const launch = fakeLaunch();
+    launch.rootProcessIdentity = { pid: 4242, creationDate: "root-created" };
+    launch.ownedProcesses.set("4242|root-created", {
+      pid: 4242,
+      creationDate: "root-created",
+    });
+    const killer = new EventEmitter() as ChildProcess;
+    killer.kill = vi.fn(() => true);
+    const terminateValidatedTrackedProcesses = vi.fn(async () => undefined);
+
+    const stopping = stopProcessTree(launch, {
+      platform: "win32",
+      snapshotOwnedProcessTree: vi.fn(async () => undefined),
+      spawnTaskkill: vi.fn(
+        () => killer,
+      ) as unknown as typeof import("node:child_process").spawn,
+      terminateValidatedTrackedProcesses,
+    });
+    await vi.advanceTimersByTimeAsync(10_000);
+    const result = await stopping;
+
+    expect(killer.kill).toHaveBeenCalledOnce();
+    expect(launch.process.kill).toHaveBeenCalledOnce();
+    expect(terminateValidatedTrackedProcesses).toHaveBeenCalledWith(launch);
+    expect(result.stopped).toBe(false);
+    expect(result.warning).toContain("taskkill timed out");
+    expect(result.warning).toContain("directly terminated");
+    expect(result.warning).toContain("exact-identity termination");
+  });
+
+  it("uses both owned fallbacks when taskkill cannot be spawned", async () => {
+    const launch = fakeLaunch();
+    launch.rootProcessIdentity = { pid: 4242, creationDate: "root-created" };
+    launch.ownedProcesses.set("4242|root-created", {
+      pid: 4242,
+      creationDate: "root-created",
+    });
+    const terminateValidatedTrackedProcesses = vi.fn(async () => undefined);
+
+    const result = await stopProcessTree(launch, {
+      platform: "win32",
+      snapshotOwnedProcessTree: vi.fn(async () => undefined),
+      spawnTaskkill: vi.fn(() => {
+        throw new Error("spawn failed");
+      }),
+      terminateValidatedTrackedProcesses,
+    });
+
+    expect(launch.process.kill).toHaveBeenCalledOnce();
+    expect(terminateValidatedTrackedProcesses).toHaveBeenCalledWith(launch);
+    expect(result.stopped).toBe(false);
+    expect(result.warning).toContain("taskkill could not start");
+    expect(result.warning).toContain("directly terminated");
+    expect(result.warning).toContain("exact-identity termination");
+  });
+
+  it("uses both owned fallbacks after an asynchronous taskkill error", async () => {
+    const launch = fakeLaunch();
+    launch.rootProcessIdentity = { pid: 4242, creationDate: "root-created" };
+    launch.ownedProcesses.set("4242|root-created", {
+      pid: 4242,
+      creationDate: "root-created",
+    });
+    const terminateValidatedTrackedProcesses = vi.fn(async () => undefined);
+    const killer = new EventEmitter() as ChildProcess;
+    killer.kill = vi.fn(() => true);
+
+    const stopping = stopProcessTree(launch, {
+      platform: "win32",
+      snapshotOwnedProcessTree: vi.fn(async () => undefined),
+      spawnTaskkill: vi.fn(
+        () => killer,
+      ) as unknown as typeof import("node:child_process").spawn,
+      terminateValidatedTrackedProcesses,
+    });
+    await Promise.resolve();
+    killer.emit("error", new Error("async taskkill failure"));
+    const result = await stopping;
+
+    expect(launch.process.kill).toHaveBeenCalledOnce();
+    expect(terminateValidatedTrackedProcesses).toHaveBeenCalledWith(launch);
+    expect(result.stopped).toBe(false);
+    expect(result.warning).toContain("taskkill failed");
+    expect(result.warning).toContain("async taskkill failure");
+    expect(result.warning).toContain("exact-identity termination");
+  });
+
+  it("uses both owned fallbacks after taskkill exits unsuccessfully", async () => {
+    const launch = fakeLaunch();
+    launch.rootProcessIdentity = { pid: 4242, creationDate: "root-created" };
+    launch.ownedProcesses.set("4242|root-created", {
+      pid: 4242,
+      creationDate: "root-created",
+    });
+    const terminateValidatedTrackedProcesses = vi.fn(async () => undefined);
+    const killer = new EventEmitter() as ChildProcess;
+    killer.kill = vi.fn(() => true);
+
+    const stopping = stopProcessTree(launch, {
+      platform: "win32",
+      snapshotOwnedProcessTree: vi.fn(async () => undefined),
+      spawnTaskkill: vi.fn(
+        () => killer,
+      ) as unknown as typeof import("node:child_process").spawn,
+      terminateValidatedTrackedProcesses,
+    });
+    await Promise.resolve();
+    killer.emit("exit", 23);
+    const result = await stopping;
+
+    expect(killer.kill).not.toHaveBeenCalled();
+    expect(launch.process.kill).toHaveBeenCalledOnce();
+    expect(terminateValidatedTrackedProcesses).toHaveBeenCalledWith(launch);
+    expect(result.stopped).toBe(false);
+    expect(result.warning).toContain("taskkill exited with code 23");
+    expect(result.warning).toContain("tracked owned processes");
+    expect(result.warning).toContain("directly terminated");
+    expect(result.warning).toContain("exact-identity termination");
+  });
+
+  it("discards a later snapshot when the root creation time changes", async () => {
+    const launch = fakeLaunch();
+    launch.rootProcessIdentity = { pid: 4242, creationDate: "original-root" };
+    launch.ownedProcesses.set("4242|original-root", {
+      pid: 4242,
+      creationDate: "original-root",
+    });
+
+    await snapshotOwnedProcessTree(
+      launch,
+      vi.fn(async () => "4242|replacement-root\n4343|replacement-child"),
+      "win32",
+    );
+
+    expect(launch.processTreeSnapshotError).toContain(
+      "root process identity changed",
+    );
+    expect(launch.ownedProcesses.has("4343|replacement-child")).toBe(false);
+    const terminateValidatedTrackedProcesses = vi.fn(
+      async (trackedLaunch: TauriLaunch) => {
+        expect(trackedLaunch.ownedProcesses.has("4343|replacement-child")).toBe(
+          false,
+        );
+      },
+    );
+    const stopResult = await stopProcessTree(launch, {
+      platform: "win32",
+      snapshotOwnedProcessTree: vi.fn(async () => undefined),
+      terminateValidatedTrackedProcesses,
+    });
+    expect(terminateValidatedTrackedProcesses).toHaveBeenCalledOnce();
+    expect(stopResult.stopped).toBe(false);
+  });
+
+  it("accepts a matching root snapshot only while the owned root stays alive", async () => {
+    const initialLaunch = fakeLaunch();
+    await snapshotOwnedProcessTree(
+      initialLaunch,
+      vi.fn(async () => "4242|initial-root\n4342|initial-child"),
+      "win32",
+    );
+    expect(initialLaunch.rootProcessIdentity).toEqual({
+      pid: 4242,
+      creationDate: "initial-root",
+    });
+    expect(initialLaunch.ownedProcesses.has("4342|initial-child")).toBe(true);
+
+    const launch = fakeLaunch();
+    launch.rootProcessIdentity = { pid: 4242, creationDate: "original-root" };
+    launch.ownedProcesses.set("4242|original-root", {
+      pid: 4242,
+      creationDate: "original-root",
+    });
+
+    await snapshotOwnedProcessTree(
+      launch,
+      vi.fn(async () => "4242|original-root\n4343|owned-child"),
+      "win32",
+    );
+    expect(launch.ownedProcesses.has("4343|owned-child")).toBe(true);
+
+    const exitedLaunch = fakeLaunch();
+    await snapshotOwnedProcessTree(
+      exitedLaunch,
+      vi.fn(async () => {
+        Object.assign(exitedLaunch.process, { exitCode: 0 });
+        return "4242|root-created\n4444|unaccepted-child";
+      }),
+      "win32",
+    );
+    expect(exitedLaunch.ownedProcesses.size).toBe(0);
+    expect(exitedLaunch.processTreeSnapshotError).toContain("exited during");
+  });
+
+  it("accepts readiness only while the owned launch remains healthy", async () => {
+    const healthyLaunch = fakeLaunch();
+    await expect(
+      probeOwnedLaunchReadiness(
+        healthyLaunch,
+        vi.fn(async () => true),
+      ),
+    ).resolves.toEqual({ ready: true, spawnError: null, exitCode: null });
+
+    const alreadyFailedLaunch = fakeLaunch();
+    alreadyFailedLaunch.spawnError = new Error("already failed");
+    const skippedProbe = vi.fn(async () => true);
+    const alreadyFailedReadiness = await probeOwnedLaunchReadiness(
+      alreadyFailedLaunch,
+      skippedProbe,
+    );
+    expect(skippedProbe).not.toHaveBeenCalled();
+    expect(alreadyFailedReadiness.ready).toBe(false);
+    expect(alreadyFailedReadiness.spawnError).toBe(
+      alreadyFailedLaunch.spawnError,
+    );
+
+    const spawnFailedLaunch = fakeLaunch();
+    const spawnFailure = new Error("spawn failed during probe");
+    const spawnFailedReadiness = await probeOwnedLaunchReadiness(
+      spawnFailedLaunch,
+      vi.fn(async () => {
+        spawnFailedLaunch.spawnError = spawnFailure;
+        return true;
+      }),
+    );
+    expect(spawnFailedReadiness).toEqual({
+      ready: false,
+      spawnError: spawnFailure,
+      exitCode: null,
+    });
+
+    const exitedLaunch = fakeLaunch();
+    const exitedReadiness = await probeOwnedLaunchReadiness(
+      exitedLaunch,
+      vi.fn(async () => {
+        Object.assign(exitedLaunch.process, { exitCode: 17 });
+        return true;
+      }),
+    );
+    expect(exitedReadiness).toEqual({
+      ready: false,
+      spawnError: null,
+      exitCode: 17,
+    });
+  });
+
+  it("removes a profile only after process-tree shutdown is confirmed", async () => {
+    const launch = fakeLaunch();
+    const removeOwnedProfile = vi.fn(async () => undefined);
+
+    await cleanupLaunch(launch, {
+      stopProcessTree: vi.fn(async () => ({ stopped: false })),
+      removeOwnedProfile,
+    });
+    expect(removeOwnedProfile).not.toHaveBeenCalled();
+
+    await cleanupLaunch(launch, {
+      stopProcessTree: vi.fn(async () => ({ stopped: true })),
+      removeOwnedProfile,
+    });
+    expect(removeOwnedProfile).toHaveBeenCalledWith(launch.profileDir);
+  });
+
+  it.runIf(process.platform === "win32")(
+    "terminates only exact PID and creation-time identities",
+    async () => {
+      const exactProcess = await startSleepingProcess();
+      const mismatchedProcess = await startSleepingProcess();
+      try {
+        const exactPid = exactProcess.pid;
+        const mismatchedPid = mismatchedProcess.pid;
+        if (exactPid === undefined || mismatchedPid === undefined) {
+          throw new Error("spawned cleanup fixture did not report a PID");
+        }
+
+        const exactCreationDate = getCreationDate(exactPid);
+        const exactLaunch = fakeLaunch({ exitCode: 0 });
+        exactLaunch.ownedProcesses.set(`${exactPid}|${exactCreationDate}`, {
+          pid: exactPid,
+          creationDate: exactCreationDate,
+        });
+        await terminateValidatedTrackedProcesses(exactLaunch);
+        await waitForExit(exactProcess);
+
+        const mismatchedLaunch = fakeLaunch({ exitCode: 0 });
+        mismatchedLaunch.ownedProcesses.set(
+          `${mismatchedPid}|mismatched-creation-date`,
+          {
+            pid: mismatchedPid,
+            creationDate: "mismatched-creation-date",
+          },
+        );
+        await terminateValidatedTrackedProcesses(mismatchedLaunch);
+        await new Promise((resolve) => setTimeout(resolve, 100));
+        expect(mismatchedProcess.exitCode).toBeNull();
+      } finally {
+        if (exactProcess.exitCode === null) {
+          exactProcess.kill();
+        }
+        if (mismatchedProcess.exitCode === null) {
+          mismatchedProcess.kill();
+        }
+      }
+    },
+    15_000,
+  );
+
+  it.runIf(process.platform === "win32")(
+    "passes the PowerShell launcher cleanup regression suite",
+    () => {
+      const repoRoot = resolve(
+        dirname(fileURLToPath(import.meta.url)),
+        "../..",
+      );
+      execFileSync(
+        "powershell.exe",
+        [
+          "-NoProfile",
+          "-NonInteractive",
+          "-File",
+          "scripts/run-e2e-launcher.cleanup.test.ps1",
+        ],
+        { cwd: repoRoot, stdio: "pipe" },
+      );
+    },
+  );
+});
