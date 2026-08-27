@@ -12,8 +12,6 @@ const STDERR_LOG_PATH = join(RESULTS_DIR, "tauri-e2e.stderr.log");
 const LOG_TAIL_BYTES = 8 * 1024;
 const PROCESS_QUERY_TIMEOUT_MS = 5_000;
 const TASKKILL_TIMEOUT_MS = 10_000;
-const WEBVIEW2_BROWSER_ARGUMENTS =
-  "--remote-debugging-port=9222 --disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection";
 
 type LaunchResources = {
   profileDir: string;
@@ -85,7 +83,6 @@ async function startTauriDev(resources: LaunchResources): Promise<TauriLaunch> {
         env: {
           ...process.env,
           KIKI_DISABLE_JOYSTICK_LISTENER: "1",
-          WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: WEBVIEW2_BROWSER_ARGUMENTS,
           WEBVIEW2_USER_DATA_FOLDER: resources.profileDir,
         },
       });
