@@ -185,10 +185,20 @@ workflow topology simple.
 - **No impact on artifact storage**: this uses `actions/cache`, not
   `actions/upload-artifact`.
 
-## How the build.rs handles missing vosk
+## How build scripts handle missing vosk
 
-Both `build.rs` (workspace root) and `crates/kiki-speech/build.rs` gracefully handle
-a missing vosk directory:
+`crates/kiki-speech/build.rs` fails fast on Windows when `vosk-recognition` is
+enabled and any required Vosk runtime or linker asset is missing, is not a regular
+file, or is still an unmaterialized Git LFS pointer. It watches all five inputs so
+materializing them can retrigger the build, then refreshes the runtime DLL copies
+whenever the build script runs. The error identifies the invalid path, gives the
+default-path recovery commands (`git lfs pull` or
+`scripts/download-vosk.ps1 -Force`), and tells custom `VOSK_LIB_DIR` users to
+materialize that directory or unset the override. The build script never downloads
+assets itself.
+
+The workspace-root `build.rs` retains its independent graceful-copy behavior for a
+missing Vosk directory:
 
 ```rust
 fn copy_vosk_dlls_to_target(vosk_dir: &str) {
@@ -200,10 +210,9 @@ fn copy_vosk_dlls_to_target(vosk_dir: &str) {
 }
 ```
 
-This means if the LFS cache fails for any reason, the build.rs will not panic -- it
-simply skips the DLL copy step. The build itself may still succeed if the linker can
-find the import library through other means, or fail gracefully with a clear linker
-error.
+That root behavior does not make `kiki-speech` tolerant of an incomplete checkout.
+An LFS cache or checkout failure must be corrected before the Vosk-enabled speech
+build can proceed.
 
 ## Future optimization opportunities
 

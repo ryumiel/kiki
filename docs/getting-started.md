@@ -13,9 +13,25 @@ Complete setup guide for running Kiki - Naval Aviation Voice Companion.
 | [Node.js](https://nodejs.org/) | 18+ | Rio runtime |
 | [Rust](https://rustup.rs/) | Latest stable | Core service build |
 | [cmake](https://cmake.org/) | 3.20+ | Build tool for C/C++ dependencies |
+| Git LFS | Latest | Vosk runtime and test asset materialization |
 
 
 ### Windows-Specific Requirements
+
+Before a default-feature Windows build, materialize the Vosk assets in the default
+checkout path with either recovery command:
+
+```powershell
+git lfs pull
+# Or refresh only the Vosk distribution:
+scripts/download-vosk.ps1 -Force
+```
+
+If `VOSK_LIB_DIR` is set, materialize the five required files in that directory or
+unset the override before using the default assets.
+
+See [Vosk Library Configuration](../crates/kiki-speech/architecture.md#vosk-library-configuration)
+for the required files and `VOSK_LIB_DIR` override.
 
 The project uses `rust-lld` linker (configured in `.cargo/config.toml`), so **no VS Developer Shell is required**. You can build from any terminal:
 
