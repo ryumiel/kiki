@@ -5,8 +5,9 @@
 The Kiki desktop app is a Tauri 2 application (`desktop/` frontend, `crates/kiki-desktop/` backend) that embeds the Rust Core as an in-process
 library (`Arc<RwLock<CoreRuntime>>`), manages child processes (Rio), handles PTT/audio
 input, and publishes settings via a unified config registry backed by `.env` and `settings.json`.
-The Windows toolchain uses `rust-lld` (configured in `.cargo/config.toml`) to eliminate any
-dependency on a VS Developer Shell for all Rust builds and CI jobs.
+The repository configures `lld-link` for the Windows MSVC target in `.cargo/config.toml`.
+Self-hosted Windows CI overrides that default with `link.exe` and initializes the MSVC build
+environment explicitly.
 
 ## Key Learnings
 
@@ -72,18 +73,20 @@ dependency on a VS Developer Shell for all Rust builds and CI jobs.
    `UpdateSettings(VrSettings)`. `VrBridge::update_settings()` mutates in-place (preserves
    `ShmProducer`); reconstruction would drop the handle and disconnect consumers.
 
-10. **`rust-lld` eliminates the VS Developer Shell requirement.**
-    `.cargo/config.toml` at repo root sets `linker = "rust-lld"` for the MSVC target. This means
-    `cargo build` works from any terminal (PowerShell, Git Bash, WSL). The fallback (VS Dev Shell
-    via `vswhere.exe`) is documented in `AGENTS.md` but is rarely needed. CI simplified: no
-    `vswhere` detection, no shell initialization step.
+10. **Local and CI linker selection differ.**
+    `.cargo/config.toml` at the repository root sets `linker = "lld-link"` for the Windows MSVC
+    target. The self-hosted Windows jobs override it with
+    `CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER=link.exe` and run
+    `ilammy/msvc-dev-cmd@v1` to initialize the Visual Studio build environment. Do not assume that
+    the repository default removes CI's MSVC environment requirement.
 
-11. **CI caches: `Swatinem/rust-cache@v2` with `shared-key: "windows-ci"`.**
-    The old cache pointed at `core/target/` (non-existent path). Correct workspace artifacts go to
-    `./target/`. Key pattern: `save-if: ${{ github.ref == 'refs/heads/main' }}` prevents PR cache
-    thrashing; `ipc-smoke` job uses `save-if: "false"` (restore-only) to share the cache without
-    overwriting it. The pre-built `kiki-cli.exe` artifact (1-day retention) is uploaded
-    from `rust-tests` and downloaded in `ipc-smoke` to skip recompilation (~3-4 min saving).
+11. **Rust CI reuses a persistent local `target/` directory.**
+    The self-hosted `rust` job preserves `target/` during checkout and workspace cleanup rather
+    than using `Swatinem/rust-cache` or another remote Rust target cache. It runs Rust tests, the
+    CLI build, and the IPC smoke test in the same job, with tests and the CLI build sharing
+    `target/dev`. A separate self-hosted `e2e` job runs after `rust` and is currently non-blocking.
+    See [CI Pipeline Architecture](../../../docs/ci/pipeline-architecture.md) for the canonical job
+    topology, cache lifecycle, and measured migration results.
 
 12. **Doc validation is enforced by two zero-dependency Node scripts.**
     - `scripts/validate-doc-ports.mjs` — extracts port constants from Rust/TS source and checks
@@ -100,9 +103,12 @@ dependency on a VS Developer Shell for all Rust builds and CI jobs.
     `tauri-specta` for auto-generated bindings.
 
 14. **E2E tests connect to the Tauri app via CDP on port 9222.**
-    Playwright config uses `baseURL: 'http://tauri.localhost'`. Tests require `cargo tauri dev`
-    running from the repo root. All E2E specs live in `desktop/e2e/specs/`. When CDP is unavailable,
-    code-level verification (build + grep) is sufficient for structural assertions.
+    Playwright config uses `baseURL: 'http://tauri.localhost'`. Global setup connects to an
+    existing CDP endpoint or starts `cargo tauri dev` from the repo root. All E2E specs live in
+    `desktop/e2e/specs/`. CI runs them in the
+    separate self-hosted Windows `e2e` job after `rust`; the job currently uses
+    `continue-on-error: true`. Build and source checks can verify structure when CDP is
+    unavailable, but do not verify the running application's E2E behavior.
 
 ## Common Pitfalls
 
@@ -117,8 +123,9 @@ dependency on a VS Developer Shell for all Rust builds and CI jobs.
   channel (`AudioCommand::Send(bytes)`, `AudioCommand::Stop`).
 - **Volume units inconsistency**: Rust/Tauri `audio.input-volume` config key is 0.0-1.0; old UI
   code saved 0-100. Always apply the migration guard when reading saved settings.
-- **Stale CI cache path**: Using `core/target/` in `actions/cache@v4` caches nothing. Use
-  `Swatinem/rust-cache@v2` which handles workspace target automatically.
+- **Adding a remote Rust cache to CI**: Current self-hosted CI deliberately retains the workspace
+  `target/` directory on local disk. Reintroducing a remote cache changes the measured strategy
+  and must be evaluated against [CI Pipeline Architecture](../../../docs/ci/pipeline-architecture.md).
 - **`cargo check` before `cargo test` is redundant**: `cargo test` compiles everything `check`
   would; having both wastes ~2-3 minutes per CI run.
 - **Docs link checking is strict in CI**: `lychee` runs in strict mode on PRs. Broken markdown
@@ -129,5 +136,6 @@ dependency on a VS Developer Shell for all Rust builds and CI jobs.
 - [Architecture Overview](../../../docs/arch/overview.md)
 - [Desktop Frontend README](../../../desktop/README.md)
 - [Getting Started Guide](../../../docs/getting-started.md)
+- [CI Pipeline Architecture](../../../docs/ci/pipeline-architecture.md)
 - [Documentation Standard](../../../docs/guidelines/documentation-standard.md)
 - [VR Overlay SHM Protocol](../../../docs/ipc/vr-overlay-shmem.md)

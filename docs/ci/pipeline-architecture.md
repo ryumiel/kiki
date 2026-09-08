@@ -2,135 +2,167 @@
 
 ## Overview
 
-The CI pipeline validates every push to `main` and every pull request. It runs
-Rust static analysis, tests, and binary builds on Windows (the target platform),
-TypeScript tests and contract validation on Linux, and a cross-language IPC smoke
-test inside the Windows Rust job that exercises the full Core ↔ Agent handshake.
+The CI workflow runs for pushes to `main` and `master` and for pull requests,
+except when all changed paths match `docs/**` or root-level `*.md`. It validates Rust
+on the target Windows platform, runs TypeScript and contract checks on Linux,
+and exercises both the OpenXR shared-memory boundary and the Core ↔ Rio IPC
+handshake.
 
 **Workflow file:** [`.github/workflows/ci.yml`](../../.github/workflows/ci.yml)
+
+Documentation checks run separately in
+[`.github/workflows/docs.yml`](../../.github/workflows/docs.yml), including for
+Markdown changes below module directories.
 
 ---
 
 ## Job Topology
 
-```
-           rust (clippy+test+build+ipc-smoke)   typescript-tests  contract-validation  desktop-ipc-boundary
-              [windows, 50 min]                 [ubuntu, 10 min]   [ubuntu, 10 min]     [ubuntu, 5 min]
+```text
+hydrate-lfs (Ubuntu, 5 min)
+  ├── rust (self-hosted Windows, 50 min)
+  │     ├── contract-validation (Ubuntu, 10 min)
+  │     └── e2e (self-hosted Windows, 30 min, non-blocking)
+  ├── typescript-tests (Ubuntu, 10 min)
+  └── desktop-tests (Ubuntu, 10 min)
+
+style (Ubuntu, 10 min)
+desktop-ipc-boundary (Ubuntu, 5 min)
 ```
 
-- `rust` runs all Windows-dependent work in a single job to minimize billable
-  minutes, avoid a second LFS restore, and keep the smoke test on the same VM
-  as the built CLI.
-- `typescript-tests`, `contract-validation`, and `desktop-ipc-boundary` run on
-  Ubuntu with no LFS dependency.
+- `hydrate-lfs` populates the shared LFS cache before every LFS-consuming job.
+- `rust` runs audit, Clippy, Rust tests, the OpenXR smoke test, the CLI build,
+  and the Core ↔ Rio IPC smoke test in one job.
+- `contract-validation` consumes a fixture produced by `rust`, so it runs after
+  `rust` as well as transitively after `hydrate-lfs`.
+- `e2e` runs after `rust` on the self-hosted Windows runner and is currently
+  non-blocking through `continue-on-error: true`.
+- `style` and `desktop-ipc-boundary` are independent and do not restore LFS.
 
 ---
 
-## Design Decisions and Rationale
+## Current Windows Build Strategy
 
-### Why one consolidated Rust job instead of three parallel jobs
+### Why Rust validation stays in one job
 
-Windows runners bill at a **2x multiplier** on GitHub Actions. The previous
-multi-job Windows layout paid repeated overhead for checkout, LFS restore, mtime
-restore, toolchain install, and cache download. Consolidating those steps into a
-single Windows job reduces duplicated setup and avoids a second VM just to run
-the IPC smoke test.
+Clippy, tests, the CLI build, OpenXR verification, and IPC verification all
+need the Windows build environment or outputs from earlier Rust steps. Keeping
+them in one job avoids transferring build artifacts between jobs and lets later
+steps reuse the same local Cargo output.
 
-`cargo clippy` uses its own `CARGO_TARGET_DIR` (`target/clippy`) because clippy
-artifacts do not meaningfully reuse normal build outputs. `cargo test` and the
-later CLI build share `target/dev` so the build step can reuse the test step's
-compiled dependencies instead of rebuilding them in a second tree. These are set
-as step-level `env:` variables rather than job-level.
+`cargo clippy` uses `target/clippy`. `cargo test` and the later CLI build share
+`target/dev`, allowing the build to reuse compatible dependencies produced by
+the test step. These `CARGO_TARGET_DIR` values are step-scoped. If an earlier
+required step fails, later build and test steps are skipped; failure-reporting
+steps with `always()` can still run.
 
-If clippy fails, the job stops before test and build — no wasted compute.
+### Why `target/` persists locally
 
-### Why `git-restore-mtime` is required
+The `rust` job runs on `[self-hosted, Windows, X64]`. Its checkout sets
+`clean: false`, then an explicit cleanup removes stale untracked files while
+preserving Cargo output:
 
-Cargo uses **mtime-based fingerprinting** to decide whether to recompile.
-`actions/checkout` sets all file timestamps to "now", making every source file
-appear newer than cached artifacts. Without mtime restoration, cargo recompiles
-the entire workspace despite a cache hit.
+```powershell
+git clean -ffdx -e target
+```
 
-`chetan/git-restore-mtime-action` (SHA-pinned to `d186aca54f8760da4dec55313195e51ed3ebb0b3`)
-restores file modification times from git commit history. This requires
-`fetch-depth: 0` on checkout.
+This keeps `target/` on the runner's local disk between workflow runs instead of
+downloading it from GitHub's cache service. The workflow bounds disk growth by
+running `cargo clean` when `target/` exceeds 10 GiB. When the job reaches its
+final cleanup step, it removes all `.pdb` debug-symbol files under `target/` on a best-effort
+basis; an earlier required-step failure skips that cleanup. The workflow records
+a post-clean-build baseline of approximately 6.6 GB (`target/clippy` about
+1.2 GB and `target/dev` about 5.5 GB) from the self-hosted transition
+measurements.
 
-### Why cargo deps are bundled into the target cache
+The `e2e` job also preserves `target/` during checkout and runs `git clean` on whichever matching
+self-hosted runner executes it. Its dependency on `rust` prevents the two jobs
+from racing during the same workflow run; the labels alone do not guarantee that
+both jobs use the same physical runner. The size check and `.pdb` cleanup belong
+only to `rust`.
 
-Earlier CI versions used a separate `cargo-deps-cache` for `~/.cargo/registry`
-and `~/.cargo/git`. This caused **cross-VM mtime mismatch**: dependencies
-cached on one runner had source timestamps that didn't match the target
-directory fingerprints restored on a different runner, triggering full
-recompilation.
+### Why source mtime restoration is no longer used
 
-Bundling `~/.cargo/registry/index`, `~/.cargo/registry/src`, and `~/.cargo/git`
-into the same cache entry as `target/` ensures timestamps stay consistent.
+`git-restore-mtime` addressed a hosted-runner problem: a fresh checkout gave
+source files new timestamps while Cargo artifacts came from a different VM.
+The self-hosted runner instead retains both the workspace and `target/` locally.
+Commit [`011ff0a`](https://github.com/ryumiel/kiki/commit/011ff0a1d15f42add7c2251bf8084b49405067f2)
+removed the action during the self-hosted migration, citing the persistent
+workspace and the action's Python requirement. Reassess mtime restoration if
+Rust CI returns to disposable runners.
 
-### Why `registry/cache/` is excluded from cache paths
+### Why there is no remote Rust target cache
 
-The `~/.cargo/registry/cache/` directory contains downloaded `.crate` tarballs
-(~80 MB). These are re-downloadable and already extracted into `registry/src/`.
-Excluding them from cache save paths reduces cache size. A safety-net step also
-explicitly deletes them before save in case paths change in the future.
+The first self-hosted version still downloaded the hosted Rust target cache.
+The change recorded in [PR #34](https://github.com/ryumiel/kiki/pull/34) found
+that restoring approximately 1.8 GB took 3m48s, or 63% of that measured Rust
+job. Removing the transfer and retaining `target/` locally reduced the observed
+warm Rust job from approximately 6 minutes to approximately 1m11s. These are
+measurements from the cited transition runs, not a general benchmark for every
+runner or revision.
 
-### Why `.pdb` files are stripped before cache save
-
-Windows Rust builds produce `.pdb` debug symbol files (~400 MB total across
-three target directories). These are not needed for CI test or clippy runs.
-Stripping them before cache save reduces cache size by roughly 30%.
-
-### Why the unified target cache keeps both clippy and shared dev artifacts
-
-The reviewer considered stripping `target/clippy` or the shared `target/dev`
-artifacts before saving. This was **rejected** because:
-
-- `target/clippy` materially reduces clippy warm-run time.
-- `target/dev` is shared by both test and CLI build, so stripping it would force
-  the later build step to redo work the test step already paid for.
-- The `.pdb` strip already addresses the majority of cache size overhead.
-- The unified cache (~1.7-2.5 GB after stripping) is well within GitHub's
-  10 GB per-repo cache limit.
+No `actions/cache` restore or save step currently handles Rust `target/` or
+Cargo dependency directories. `actions/cache` remains in the workflow for the
+separate LFS object cache.
 
 ---
 
 ## Cache Strategy
 
-### Cache key design
+### Local Rust build state
 
-```
-{runner.os}-rust-target-v6-main-{rust-version}-{cargo-manifests}-{toolchain-config}
-```
+The Rust cache is the retained `target/` directory on the self-hosted Windows
+runner. Its lifecycle is:
 
-Components:
-- **`runner.os`**: Prevents cross-OS cache restoration.
-- **`v6`**: Manual version bump to invalidate stale caches when the cache
-  structure changes. History: v2 (initial), v3 (bundled deps), v4 (added mtime),
-  v5 (consolidated jobs + stripping), v6 (shared `target/dev` for test + build).
-- **`rust-version`**: Full `release-commit-host` from `rustc -Vv`. Invalidates
-  on toolchain updates.
-- **`cargo-manifests`**: Hash of all `Cargo.toml` and `Cargo.lock` files.
-  Invalidates when dependencies change.
-- **`toolchain-config`**: Hash of toolchain and cargo config files. Invalidates
-  on build configuration changes.
+1. Preserve `target/` during checkout and workspace cleanup.
+2. Run `cargo clean` before validation only when the directory is over 10 GiB.
+3. Use separate `target/clippy` and shared `target/dev` trees.
+4. On the successful job path, remove all `.pdb` files under `target/` on a
+   best-effort basis.
 
-### Cache save policy
-
-- **Only on `main`**: PR branches never save caches, preventing cache pollution.
-- **Only on miss**: If the exact key was restored, no save occurs (GitHub caches
-  are immutable).
-- **Prefix fallback**: `restore-keys: {runner.os}-rust-target-v6-main-` allows
-  partial cache hits when only manifests or configs change.
+There is no remote key, branch-specific save policy, or Cargo registry bundle
+in the current Rust strategy.
 
 ### LFS cache
 
-Documented separately in [lfs-bandwidth-optimization.md](lfs-bandwidth-optimization.md).
-Key points: cross-run cache with `enableCrossOsArchive: true`, content-addressed
-key from `git lfs ls-files`, restore-or-pull in the Windows Rust job, and save on
-`main` cache miss.
+The LFS object cache remains remote and is independent of Rust build output.
+`hydrate-lfs` restores it or downloads missing objects, then saves on a cache
+miss. Downstream LFS consumers restore the content-addressed cache and check out
+the files locally on an exact hit; they also fall back to `git lfs pull` on a
+miss. The behavior and key design are documented in
+[lfs-bandwidth-optimization.md](lfs-bandwidth-optimization.md).
+
+### Historical hosted-runner strategy
+
+Before the self-hosted transition, disposable Windows runners restored Rust
+build output and Cargo dependencies from GitHub Actions cache. The final hosted
+design used this key shape:
+
+```text
+{runner.os}-rust-target-v6-main-{rust-version}-{cargo-manifests}-{toolchain-config}
+```
+
+That design evolved as follows:
+
+- `v3` bundled `~/.cargo/registry/index`, `~/.cargo/registry/src`, and
+  `~/.cargo/git` with `target/` to keep dependency source timestamps aligned
+  with Cargo fingerprints restored from another VM.
+- `v4` restored source mtimes after checkout to prevent fresh checkout
+  timestamps from invalidating restored workspace artifacts.
+- `v5` consolidated three Windows jobs and removed `.pdb` files and downloaded
+  `.crate` archives before saving.
+- `v6` kept `target/clippy` and shared `target/dev` output in one cache so tests
+  and the later CLI build could reuse work.
+
+Only `main` saved that Rust cache, exact hits were not saved again, and a
+`Windows-rust-target-v6-main-` prefix allowed fallback restores. The resulting
+cache was approximately 1.7–2.5 GB after stripping in the measurements recorded
+at the time. All of these details are historical; they do not describe the
+current workflow.
 
 ---
 
-## Security Hardening
+## Security and Operational Guardrails
 
 ### Least-privilege permissions
 
@@ -139,8 +171,8 @@ permissions:
   contents: read
 ```
 
-The workflow only needs read access to repository contents. Cache operations use
-a separate Actions Runtime Token, not the `GITHUB_TOKEN` contents scope.
+The workflow needs read access to repository contents. Cache operations use the
+Actions runtime token rather than the `GITHUB_TOKEN` contents permission.
 
 ### Concurrency control
 
@@ -150,116 +182,103 @@ concurrency:
   cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 ```
 
-- **PR branches**: Rapid pushes cancel stale runs, saving Windows runner minutes.
-- **`main` branch**: Runs complete to preserve cache-save opportunities and full
-  CI signal. GitHub Actions caches are atomic (partial writes never persist), so
-  cancellation cannot corrupt caches.
+- Pull-request and non-`main` branch runs cancel stale runs for the same ref.
+- `main` runs complete to preserve the full CI signal and allow LFS cache
+  population to finish.
 
-### Action pinning
+### Action version policy
 
-- **Third-party actions** (`chetan/git-restore-mtime-action`): Pinned to full
-  commit SHA for supply-chain safety.
-- **GitHub first-party actions** (`actions/checkout`, `actions/cache`, etc.):
-  Pinned to major version tags. These are maintained by GitHub and auto-updated
-  by Dependabot.
-- **`dtolnay/rust-toolchain@stable`**: Uses `@stable` as the idiomatic ref per
-  the action's documentation — it derives the toolchain channel from the ref
-  name.
+The workflow currently uses major-version refs for GitHub actions such as
+`actions/checkout@v6`, `actions/cache/*@v5`, and `actions/upload-artifact@v4`.
+It uses the conventional `dtolnay/rust-toolchain@stable` channel ref and
+`ilammy/msvc-dev-cmd@v1`. These refs are not pinned to commit SHAs.
 
 ### Job timeouts
 
-Every job has an explicit `timeout-minutes` to prevent hung processes from
-burning runner minutes (default GitHub timeout is 6 hours):
+Every job has an explicit timeout to prevent a hung process from consuming the
+runner indefinitely:
 
-| Job | Timeout |
-|-----|---------|
-| `rust` | 50 min |
-| `typescript-tests` | 10 min |
-| `contract-validation` | 10 min |
-| `desktop-ipc-boundary` | 5 min |
+| Job | Runner | Timeout |
+|-----|--------|---------|
+| `hydrate-lfs` | Ubuntu | 5 min |
+| `style` | Ubuntu | 10 min |
+| `rust` | Self-hosted Windows | 50 min |
+| `typescript-tests` | Ubuntu | 10 min |
+| `desktop-tests` | Ubuntu | 10 min |
+| `contract-validation` | Ubuntu | 10 min |
+| `e2e` | Self-hosted Windows | 30 min |
+| `desktop-ipc-boundary` | Ubuntu | 5 min |
 
 ---
 
 ## IPC Smoke Test Retry
 
-The IPC smoke test runs at the end of the `rust` job and exercises the full
-Core ↔ Agent WebSocket handshake on Windows. This test can be flaky due to
-process startup timing on CI runners.
+The IPC smoke test runs at the end of `rust` and exercises the Core ↔ Rio
+WebSocket handshake on Windows. Process startup timing can be transient, so the
+workflow uses three steps:
 
-The retry pattern uses three steps:
+1. The first smoke attempt has `continue-on-error: true`, recording failure
+   without immediately ending the job.
+2. A retry runs only when the first attempt failed.
+3. An `always()` gate fails when both recorded outcomes are failures.
 
-1. **Smoke test** (`continue-on-error: true`): Runs the test. If it fails,
-   `outcome` is `failure` but the job continues.
-2. **Retry** (`if: steps.smoke.outcome == 'failure'`): Runs only if the first
-   attempt failed.
-3. **Gate** (`if: smoke failed && retry failed`): Fails the job only if both
-   attempts failed. This prevents a single transient failure from blocking the
-   pipeline while still catching real breakages.
-
-Without `continue-on-error: true` on the first step, GitHub Actions would skip
-the retry step entirely (the default `if:` has an implicit `success()` wrapper).
+Without `continue-on-error: true` on the first attempt, the retry condition
+would be suppressed by GitHub Actions' default success condition.
 
 ## VR Verification Expansion
 
-The Protocol v4 VR shared-memory rollout adds one cross-language boundary that the current CI job
-graph does not exercise directly: the checked-in C ABI plus the OpenXR reader's snapshot-copy
-logic.
+Protocol v4 adds a checked-in C ABI and an OpenXR reader whose snapshot-copy
+logic crosses the Rust/C++ boundary. CI covers that boundary as follows:
 
-The implemented follow-through is:
-
-1. Keep Rust-side VR SHM tests in the existing `rust` job. Those tests already belong beside the
-  producer implementation and should continue to run as part of the workspace `cargo test`
-  surface.
-2. A targeted OpenXR smoke phase now runs in the same Windows `rust` job after Rust tests pass.
-  The phase configures `openxr-layer/`, builds `shmem_smoke`, and runs `ctest -R shmem_smoke`.
-  Keeping this in the existing Windows job avoids provisioning a second Windows runner only to
-  validate the consumer-side protocol seam.
-3. Preserve the current `contract-validation` and desktop checks as the enforcement point for
-  schema drift and the desktop health contract. The VR rollout's frontend surface is small enough
-  that a dedicated VR-only TypeScript job would add complexity without better signal.
-4. If the OpenXR smoke build proves too expensive for every PR, keep the compile-and-smoke path on
-  normal PR CI and move any heavier contention or soak variants into either a nightly workflow or
-  a manually triggered workflow. The merge gate should still cover the fast smoke path.
-5. Treat the local verification guide as part of CI design. Any command added to CI for the VR
-  rollout should also be listed in [../getting-started.md](../getting-started.md) so failures are
-  reproducible without reconstructing the workflow from YAML.
-
-This keeps the verification model modular:
-
-- Rust correctness and conformance stay with the producer crate
-- C or C++ ABI and consumer smoke stay with the OpenXR layer
-- schema and desktop contract checks stay with the existing contract and frontend lanes
-- docs remain the operator-facing source for reproducing the same verification locally
+1. Rust-side VR shared-memory tests stay in the `rust` job beside the producer.
+2. The same job configures `openxr-layer/`, builds `shmem_smoke`, and runs
+   `ctest -R shmem_smoke`. A failure uploads diagnostic logs and then fails the
+   job.
+3. `contract-validation` and desktop checks enforce schema drift and the
+   desktop health contract.
+4. Heavier contention or soak variants belong in a nightly or manually
+   triggered workflow if the fast merge-gate smoke test becomes insufficient.
+5. Commands added to CI should also appear in
+   [getting-started.md](../getting-started.md) so failures are reproducible
+   locally.
 
 ---
 
-## Cost Profile
+## Measured Self-Hosted Transition
 
-| Metric | Before (v4, 3 parallel jobs) | After (v6, consolidated) |
-|--------|------------------------------|--------------------------|
-| Windows jobs | 3 parallel + ipc-smoke | 1 sequential job |
-| LFS restores per warm run | 4 Windows checkouts | 1 Windows checkout |
-| Billable minutes | High repeated Windows overhead | Lower repeated Windows overhead |
-| Cache entries | 3 separate (clippy/test/build) | 1 unified (`clippy` + shared `dev`) |
-| Cache size | ~1.2 GB × 3 | ~1.7-2.5 GB × 1 |
+The self-hosted transition happened in two stages. Commit
+[`011ff0a`](https://github.com/ryumiel/kiki/commit/011ff0a1d15f42add7c2251bf8084b49405067f2)
+recorded a 4m36s Rust job against an approximately 6.5-minute hosted-runner
+baseline. [PR #34](https://github.com/ryumiel/kiki/pull/34) then removed the
+remaining remote Rust target-cache transfer and recorded these warm-run results:
 
-The trade-off: less isolation between build and smoke phases in exchange for
-lower LFS and VM overhead.
+| Step | Before removal | After, warm | Observed change |
+|------|----------------|-------------|-----------------|
+| Rust cache restore | 3m48s | 0s | -3m48s |
+| Cargo clippy | 16s | 1s | -15s |
+| Cargo test | 50s | 16s | -34s |
+| Build CLI binary | 14s | 5s | -9s |
+| Total Rust job | ~6m | ~1m11s | ~-80% |
+
+These figures document the cited CI runs during the migration. They should not
+be treated as guaranteed timings for later code, hardware, or cold builds.
 
 ---
 
 ## Optimization History
 
-| Date | Change | Impact |
-|------|--------|--------|
-| 2026-03 | Restore/save LFS cache in consolidated Rust job | Single Windows LFS restore per run |
-| 2026-03-15 | Bundle deps with target cache (v3 keys) | Eliminated cross-VM mtime mismatch recompilation |
-| 2026-03-15 | Fix `vaicom_live_test` `CARGO_BIN_EXE_` | 440s → 0.01s (removed nested `cargo run`) |
-| 2026-03-15 | Add `git-restore-mtime` (v4 keys) | Eliminated workspace crate recompilation |
-| 2026-03-15 | Consolidate 3 Rust jobs + cache strip (v5 keys) | ~42% billable minute reduction |
-| 2026-03-16 | Fold IPC smoke into `rust` job | Removed extra Windows VM, artifact hop, and duplicate LFS restore |
-| 2026-03-16 | Share `target/dev` across test + CLI build (v6 keys) | Reuses test outputs in the later CLI build step |
-| 2026-03-15 | Add concurrency, permissions, timeouts, smoke retry fix | Security hardening + cost guardrails |
+| Date | Change | Impact at the time |
+|------|--------|--------------------|
+| 2026-03-15 | Bundle dependencies with hosted target cache (`v3`) | Avoided cross-VM dependency mtime mismatch recompilation |
+| 2026-03-15 | Fix `vaicom_live_test` `CARGO_BIN_EXE_` | 440s → 0.01s by removing nested `cargo run` |
+| 2026-03-15 | Add `git-restore-mtime` (`v4`) | Avoided workspace recompilation with the hosted cache |
+| 2026-03-15 | Consolidate three Rust jobs and strip cache (`v5`) | Estimated approximately 42% billable-minute reduction |
+| 2026-03-15 | Add concurrency, permissions, timeouts, and smoke retry | Added operational and security guardrails |
+| 2026-03-16 | Fold IPC smoke into `rust` | Removed a Windows job, artifact hop, and duplicate LFS restore |
+| 2026-03-16 | Share `target/dev` across tests and CLI build (`v6`) | Let the later build reuse compatible test output |
+| 2026-03-19 | Move Rust to self-hosted Windows ([`011ff0a`](https://github.com/ryumiel/kiki/commit/011ff0a1d15f42add7c2251bf8084b49405067f2)) | Recorded 4m36s versus an approximately 6.5-minute hosted baseline |
+| 2026-03-21 | Remove remote Rust target cache ([PR #34](https://github.com/ryumiel/kiki/pull/34)) | Eliminated a 3m48s restore; recorded a warm total of approximately 1m11s |
+| 2026-03-27 | Restore dedicated LFS hydration ([PR #52](https://github.com/ryumiel/kiki/pull/52)) | Centralized cache saving for all five LFS-consuming jobs |
 
 ---
 
@@ -267,9 +286,10 @@ lower LFS and VM overhead.
 
 ### `.github/actions/restore-lfs-cache`
 
-Reusable composite action used by the `rust` job. It generates a deterministic
-LFS object ID list, attempts cache restore, and falls back to `git lfs pull` on
-miss or `git lfs checkout` on hit (local-only, no network). See
+The reusable composite action generates a deterministic LFS object ID list,
+attempts to restore `.git/lfs`, and falls back to `git lfs pull` on a miss or
+`git lfs checkout` on a hit. `hydrate-lfs` is the only job that saves the cache;
+LFS-consuming jobs restore it. See
 [lfs-bandwidth-optimization.md](lfs-bandwidth-optimization.md).
 
 ---
@@ -278,8 +298,7 @@ miss or `git lfs checkout` on hit (local-only, no network). See
 
 | Alternative | Why rejected |
 |-------------|-------------|
-| `sccache` for Rust compilation caching | [Mozilla/sccache#238](https://github.com/Mozilla-Actions/sccache-action/issues/238): config-only mode broken, forced downloads on every run |
-| Strip `target/clippy` or shared `target/dev` from cache | Forces warm-run recompilation in the most expensive Windows steps |
-| SHA-pin GitHub first-party actions | Maintenance cost outweighs risk for GitHub-maintained actions; Dependabot handles version updates |
-| Keep standalone `ipc-smoke` Windows job | Extra LFS restore and artifact hop outweighed the isolation benefit |
-| Merge `typescript-tests` and `contract-validation` | Parallel execution is more valuable than saving one `npm ci` |
+| `sccache` for Rust compilation caching | The historical review rejected it without recording a Kiki benchmark. The upstream concerns are distinct: [issue #218](https://github.com/Mozilla-Actions/sccache-action/issues/218) requests skipping the action's binary download; [issue #238](https://github.com/Mozilla-Actions/sccache-action/issues/238) reports cache upload-rate limits and cache thrashing. Neither issue measures Kiki's performance. |
+| Strip `target/clippy` or shared `target/dev` from the hosted cache | Rejected under the historical hosted strategy because it forced warm-run recompilation in the most expensive Windows steps. |
+| Keep a standalone IPC smoke Windows job | The extra LFS restore and artifact hop outweighed the isolation benefit. |
+| Merge `typescript-tests` and `contract-validation` | Their dependency graph differs: contract validation consumes Rust output, while TypeScript tests can run after LFS hydration without waiting for Rust. |
