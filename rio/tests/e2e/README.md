@@ -43,14 +43,13 @@ is not evidence that the implemented Kiki conversation path works.
 
 **What it tests**:
 - xAI Realtime API connectivity and session management
-- Function call generation for the experiment’s twelve COMMS intent strings (Jester excluded)
-- Negative test: xAI rejects non-tool utterances with text response
-- Parameter extraction (`recipient`, `callsign`, `position`, `fuel_state`)
+- Function call generation for two COMMS cases, one checklist case, and one system action
+- Expected arguments for those cases (`intent`, `checklist_id`, `action`)
+- A negative prompt that must produce no function call; the test does not assert a text response
 
 **Prerequisites**:
 - `XAI_API_KEY` environment variable set
 - Network access to xAI API
-- Rust Core running (for context isolation)
 
 **Known Limitations**:
 - **Historical catalog**: The client and fixtures retain an independent, historical intent
