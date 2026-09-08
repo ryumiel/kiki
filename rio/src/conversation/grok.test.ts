@@ -329,3 +329,30 @@ it("a missing response.done recycles the connection without cancellation or queu
     sockets[1].sent.some((v) => JSON.parse(v).type === "response.create"),
   ).toBe(false);
 });
+
+it("the Grok held-input deadline notifies the status owner exactly once", async () => {
+  vi.useFakeTimers();
+  const inputEnded = vi.fn();
+  const done = vi.fn();
+  session = new ConversationSession(
+    { sendToolRequest: vi.fn() },
+    { inputEnded, done },
+  );
+  const connecting = session.replace(
+    GrokProvider.create({ apiKey: "fixture-only" }),
+  );
+  await Promise.resolve();
+  await Promise.resolve();
+  sockets[0].emit("open");
+  await connecting;
+  expect(session.press({ channel: null })).toBe(true);
+  await vi.advanceTimersByTimeAsync(20_000);
+  expect(session.isPressed()).toBe(false);
+  expect(inputEnded).toHaveBeenCalledTimes(1);
+  expect(done).not.toHaveBeenCalled();
+  session.release();
+  expect(inputEnded).toHaveBeenCalledTimes(1);
+  expect(session.press({ channel: null })).toBe(true);
+  session.cancelInput();
+  expect(inputEnded).toHaveBeenCalledTimes(2);
+});

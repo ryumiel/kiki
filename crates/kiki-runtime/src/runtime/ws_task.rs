@@ -97,6 +97,8 @@ pub async fn run_ws_server(
                             rio_connected: rio_connected.clone(),
                             expected_token: expected_token.clone(),
                             audio_ws_bound: audio_ws_bound.clone(),
+                            #[cfg(test)]
+                            response_failure: None,
                             network: network.clone(),
                         };
                         tokio::spawn(async move {

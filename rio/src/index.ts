@@ -58,6 +58,10 @@ const conversation = new ConversationSession(
     },
     done: () => {
       pcmOutput.reset();
+      if (!conversation.isPressed()) coordinator.sendRioStatus("idle");
+    },
+    inputEnded: () => {
+      fallback = false;
       coordinator.sendRioStatus("idle");
     },
   },

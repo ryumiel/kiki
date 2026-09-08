@@ -57,7 +57,7 @@ qualification work. OAuth feasibility is not a prerequisite for this offline pre
 |-----------|----------------------------------|
 | Logical conversation | `ConversationSession`; replacement detaches the old provider and settles pending delivery without replay |
 | Provider connection | Adapter; Grok retains its backoff/fatal-error policy, native test double uses explicit recovery |
-| PTT utterance | `ConversationSession`; first press wins, release submits one nonempty PCM turn (or native PTT turn), 20 s deadline clears held state |
+| PTT utterance | `ConversationSession`; first press wins, release submits one nonempty PCM turn (or native PTT turn), 20 s deadline clears held state and notifies the composition to release fallback ownership and publish idle |
 | Response | Adapter; interruption suppresses subsequent output and disables continuation for already pending tool results; wire cancellation is capability-specific |
 | Tool invocation | Shared session; one dispatch per provider call ID, with a separate Core trace ID |
 | Execution outcome | Core; speech interruption does not cancel or undo a dispatched action |

@@ -32,6 +32,11 @@ pub(super) struct WsConnectionDeps {
     pub(super) rio_status_tx: broadcast::Sender<String>,
     pub(super) rio_connected: Arc<AtomicBool>,
     pub(super) expected_token: Option<Arc<str>>,
+    /// Test-only fault: close the response receiver after authentication while
+    /// retaining the writer, so the read loop must handle failed response egress.
+    #[cfg(test)]
+    pub(super) response_failure:
+        Option<tokio::sync::oneshot::Receiver<tokio::sync::oneshot::Sender<()>>>,
     pub(super) audio_ws_bound: Arc<AtomicBool>,
     /// Resolved network config snapshot — source of truth for the handshake
     /// `audio_ws_port` and `capability_stream_v1` fields emitted to Rio.
@@ -154,6 +159,8 @@ pub(super) async fn handle_rio_connection(stream: TcpStream, deps: WsConnectionD
         rio_status_tx,
         rio_connected,
         expected_token,
+        #[cfg(test)]
+        response_failure,
         audio_ws_bound,
         network,
     } = deps;
@@ -194,6 +201,14 @@ pub(super) async fn handle_rio_connection(stream: TcpStream, deps: WsConnectionD
     let capability_peer_supported = Arc::new(AtomicBool::new(false));
 
     let write_task = tokio::spawn(async move {
+        #[cfg(test)]
+        if let Some(failure) = response_failure {
+            if let Ok(ack) = failure.await {
+                response_rx.close();
+                let _ = ack.send(());
+                std::future::pending::<()>().await;
+            }
+        }
         loop {
             tokio::select! {
                 msg = response_rx.recv() => {
@@ -373,6 +388,9 @@ pub(super) async fn handle_rio_connection(stream: TcpStream, deps: WsConnectionD
         }
     }
 
+    // Every terminal read-loop path releases the connection's liveness state,
+    // including server-side response failure and authentication deadline expiry.
+    rio_connected.store(false, Ordering::SeqCst);
     drop(response_tx);
     drop(capability_request_tx);
     capability_task.abort();
@@ -440,6 +458,8 @@ mod tests {
                     rio_connected,
                     expected_token: None,
                     audio_ws_bound: Arc::new(AtomicBool::new(false)),
+                    #[cfg(test)]
+                    response_failure: None,
                     network: Arc::new(NetworkConfig::default()),
                 },
             )
@@ -484,6 +504,99 @@ mod tests {
         })
         .await
         .expect("rio_connected was not set true in time");
+    }
+
+    #[tokio::test]
+    async fn failed_response_egress_clears_authenticated_connection_state() {
+        let (runtime, world_model) = test_runtime_and_world_model();
+        let (_shutdown_tx, shutdown) = broadcast::channel(8);
+        let (_overlay_tx, overlay_rx) = broadcast::channel(8);
+        let (transcript_tx, _) = broadcast::channel(8);
+        let (rio_status_tx, _) = broadcast::channel(8);
+        let rio_connected = Arc::new(AtomicBool::new(false));
+        let flag = rio_connected.clone();
+        let (fault_tx, fault_rx) = tokio::sync::oneshot::channel();
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.unwrap();
+            handle_rio_connection(
+                stream,
+                WsConnectionDeps {
+                    runtime,
+                    world_model,
+                    shutdown,
+                    overlay_rx,
+                    transcript_tx,
+                    rio_status_tx,
+                    rio_connected: flag,
+                    expected_token: Some(Arc::from("egress-test-token")),
+                    audio_ws_bound: Arc::new(AtomicBool::new(false)),
+                    response_failure: Some(fault_rx),
+                    network: Arc::new(NetworkConfig::default()),
+                },
+            )
+            .await;
+        });
+        let (mut client, _) = connect_async(format!("ws://{addr}")).await.unwrap();
+        timeout(Duration::from_secs(1), client.next())
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        client
+            .send(Message::Text(
+                serde_json::json!({
+                    "type": "handshake", "role": "rio", "version": CONTRACT_VERSION,
+                    "auth_token": "egress-test-token"
+                })
+                .to_string(),
+            ))
+            .await
+            .unwrap();
+        wait_for_rio_connected(&rio_connected).await;
+        let (ack_tx, ack_rx) = tokio::sync::oneshot::channel();
+        fault_tx.send(ack_tx).unwrap();
+        timeout(Duration::from_secs(1), ack_rx)
+            .await
+            .unwrap()
+            .unwrap();
+        client
+            .send(Message::Text(
+                serde_json::json!({
+                    "type": "tool_request", "payload": {
+                        "version": CONTRACT_VERSION, "intent": "COMMS.TANKER_REQUEST_REFUEL",
+                        "payload": {"input": "radio", "recipient": "Texaco"},
+                        "context_id": "egress-regression",
+                "trace_id": "egress-failure", "timestamp": "2026-09-08T00:00:00Z"
+                    }
+                })
+                .to_string(),
+            ))
+            .await
+            .unwrap();
+        timeout(Duration::from_secs(1), async {
+            while rio_connected.load(Ordering::SeqCst) {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("egress closure must clear authenticated liveness");
+        timeout(Duration::from_secs(3), server)
+            .await
+            .unwrap()
+            .unwrap();
+        while let Some(Ok(message)) = timeout(Duration::from_secs(1), client.next())
+            .await
+            .unwrap()
+        {
+            if let Message::Text(text) = message {
+                assert_ne!(
+                    serde_json::from_str::<serde_json::Value>(&text).unwrap()["type"],
+                    "shutdown"
+                );
+            }
+        }
     }
 
     #[tokio::test]
@@ -773,6 +886,7 @@ mod tests {
                     rio_connected,
                     expected_token: None,
                     audio_ws_bound,
+                    response_failure: None,
                     network,
                 },
             )
@@ -847,6 +961,7 @@ mod tests {
                     rio_connected,
                     expected_token: None,
                     audio_ws_bound,
+                    response_failure: None,
                     network,
                 },
             )
@@ -942,6 +1057,8 @@ mod tests {
                     rio_connected,
                     expected_token: Some(expected_token),
                     audio_ws_bound: Arc::new(AtomicBool::new(false)),
+                    #[cfg(test)]
+                    response_failure: None,
                     network: Arc::new(NetworkConfig::default()),
                 },
             )

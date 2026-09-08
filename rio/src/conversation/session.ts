@@ -20,6 +20,7 @@ export interface ConversationObserver {
   ) => void;
   health?: (ready: boolean) => void;
   done?: () => void;
+  inputEnded?: () => void;
 }
 
 /** One conversation owner. No command replay, even after timeout or reconnection. */
@@ -205,10 +206,12 @@ export class ConversationSession {
       this.provider.interrupt();
   }
   private resetPress(): void {
+    const wasPressed = this.pressed;
     if (this.pressTimer) clearTimeout(this.pressTimer);
     this.pressTimer = null;
     this.pressed = false;
     this.hasAudio = false;
+    if (wasPressed) this.observer.inputEnded?.();
   }
   async close(): Promise<void> {
     ++this.generation;
