@@ -165,7 +165,10 @@ export class XaiRealtimeClient {
   }
 
   getIsResponding(): boolean {
-    return this.isResponding;
+    return (
+      this.state === "connected" &&
+      (this.isResponding || this.toolsPending > 0 || this.pendingContinuation)
+    );
   }
 
   async connect(): Promise<void> {
@@ -597,12 +600,9 @@ export class XaiRealtimeClient {
 
         case "error":
           log.error({ err: event.error }, "Error event");
-          this.isResponding = false;
-          this.pendingCommit = false;
-          this.clearResponseTimer();
-          if (this.responseDoneCallback) {
-            this.responseDoneCallback();
-          }
+          // A protocol error need not identify the failed response. Recover on
+          // a new generation rather than admitting stale response/input state.
+          this.recycleConnection();
           break;
 
         default:
@@ -675,6 +675,7 @@ export class XaiRealtimeClient {
       if (generation === this.generation) {
         --this.toolsPending;
         this.flushContinuation();
+        if (!this.getIsResponding()) this.responseDoneCallback?.();
       }
     }
   }
@@ -758,6 +759,8 @@ export class XaiRealtimeClient {
   }
 
   private forceResetResponseState(): void {
+    this.activeResponseId = null;
+    this.toolsPending = 0;
     this.isResponding = false;
     this.pendingCommit = false;
     this.pendingText = null;

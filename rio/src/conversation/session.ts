@@ -20,7 +20,7 @@ export interface ConversationObserver {
   ) => void;
   health?: (ready: boolean) => void;
   done?: () => void;
-  inputEnded?: () => void;
+  inputEnded?: (submitted: boolean) => void;
 }
 
 /** One conversation owner. No command replay, even after timeout or reconnection. */
@@ -204,7 +204,7 @@ export class ConversationSession {
     if (!this.pressed) return false;
     const submit =
       this.hasAudio || this.provider?.capabilities.media === "native";
-    this.resetPress();
+    this.resetPress(submit);
     if (submit) this.provider?.submitTurn();
     return submit;
   }
@@ -216,13 +216,13 @@ export class ConversationSession {
     )
       this.provider.interrupt();
   }
-  private resetPress(): void {
+  private resetPress(submitted = false): void {
     const wasPressed = this.pressed;
     if (this.pressTimer) clearTimeout(this.pressTimer);
     this.pressTimer = null;
     this.pressed = false;
     this.hasAudio = false;
-    if (wasPressed) this.observer.inputEnded?.();
+    if (wasPressed) this.observer.inputEnded?.(submitted);
   }
   async close(): Promise<void> {
     ++this.generation;

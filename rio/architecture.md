@@ -79,7 +79,11 @@ uses the distinct provider input-abort operation. Grok cannot clear its input bu
 so it recycles the connection and rejects new input until reconnection; no abandoned
 audio is replayed. Superseding a queued PCM commit uses the same recovery. Empty
 PCM release stays idle rather than publishing processing. Response completion
-keeps processing status when the adapter immediately starts a queued turn.
+keeps processing status while tool results are pending or the adapter starts a
+queued turn. Successful nonempty release transitions directly from listening to
+processing; input cancellation or empty release returns idle. A Grok protocol
+error recycles the connection and discards queued work because its failed response
+may not be safely correlated.
 
 A completed tool can still return an executed result after interruption, but
 cannot start a new spoken continuation for the interrupted turn. Provider disconnect or shutdown

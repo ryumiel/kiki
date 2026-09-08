@@ -88,25 +88,12 @@ npm test -- xai-intent.test.ts
 - DCS World active
 - `XAI_API_KEY` optional (tests skip xAI phase if unavailable)
 
-**Scenario Format (YAML)**:
-```yaml
-# tests/e2e/scenarios/example.yaml
-- name: "Tanker refuel request"
-  transcript: "Texaco, Sniper 3, request refuel"
-  modes: ["xai", "ipc"]  # Run both phases
-  expected_intent: "COMMS.TANKER_REQUEST_REFUEL"
-  expected_function: "execute_comm"  # xAI function name
-  slots:
-    recipient: "Texaco"
-    callsign: "Sniper 3"
-
-- name: "Jester radar TWS"
-  transcript: null  # No xAI phase for Jester
-  modes: ["ipc"]    # IPC-only
-  expected_intent: "JESTER.RADAR_TWS"
-  expected_function: null  # No xAI function
-  skip_reason: null
-```
+**Scenario format**: the loader parses one JSON `TestScenario` object with
+`metadata` and `test_cases`, even when an existing fixture uses a `.yaml` suffix.
+Cases use `input_text` and `expected_args`. The harness selects cases containing
+`regression` in `modes`; `xai` additionally enables the provider phase.
+See [adding regression scenarios](#for-mode-3-regression) for the complete format
+and loading example.
 
 **Run individually**:
 ```bash

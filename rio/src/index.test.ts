@@ -394,7 +394,9 @@ vi.mock("./conversation/config", async () => {
       provider.capabilities.media = "pcm24";
       provider.submitTurn = fixture.submit;
       provider.getIsResponding = () => fixture.responding;
-      fixture.complete = () => provider.interrupt();
+      fixture.complete = provider.interrupt.bind(provider);
+      // PCM interruption suppresses output without inventing response completion.
+      provider.interrupt = () => {};
       return Object.assign(provider, {
         pcm: { append: vi.fn(), onAudio: vi.fn(), onAudioDone: vi.fn() },
       });
@@ -456,14 +458,17 @@ it("empty final audio remains idle, while a nonempty turn enters processing", as
   audio.onAudio!(Buffer.alloc(0), channel, true);
   expect(fixture.submit).not.toHaveBeenCalled();
   expect(fixture.status.mock.calls.map(([status]) => status)).toEqual([
-    "idle",
     "listening",
     "idle",
   ]);
+  fixture.status.mockClear();
   expect(audio.onStart?.(channel)).toBe(true);
   audio.onAudio!(Buffer.from([1, 2]), channel, true);
   expect(fixture.submit).toHaveBeenCalledTimes(1);
-  expect(fixture.status).toHaveBeenLastCalledWith("processing");
+  expect(fixture.status.mock.calls.map(([status]) => status)).toEqual([
+    "listening",
+    "processing",
+  ]);
 });
 
 it("queued response completion preserves processing until the provider is idle", async () => {

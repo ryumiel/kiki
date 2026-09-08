@@ -61,9 +61,9 @@ const conversation = new ConversationSession(
       if (!conversation.isPressed() && !conversation.isResponding())
         coordinator.sendRioStatus("idle");
     },
-    inputEnded: () => {
+    inputEnded: (submitted) => {
       fallback = false;
-      coordinator.sendRioStatus("idle");
+      if (!submitted) coordinator.sendRioStatus("idle");
     },
   },
 );
