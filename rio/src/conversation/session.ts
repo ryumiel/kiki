@@ -168,6 +168,9 @@ export class ConversationSession {
       throw new Error("Provider is recovering abandoned input");
     this.provider.submitTurn(text);
   }
+  isResponding(): boolean {
+    return this.provider?.getIsResponding() ?? false;
+  }
   isPressed(): boolean {
     return this.pressed;
   }

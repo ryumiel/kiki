@@ -75,7 +75,8 @@ Abandoning a partial PCM utterance (deadline, capture disconnect or Core disconn
 uses the distinct provider input-abort operation. Grok cannot clear its input buffer,
 so it recycles the connection and rejects new input until reconnection; no abandoned
 audio is replayed. Superseding a queued PCM commit uses the same recovery. Empty
-PCM release stays idle rather than publishing processing.
+PCM release stays idle rather than publishing processing. Response completion
+keeps processing status when the adapter immediately starts a queued turn.
 
 A completed tool can still return an executed result after interruption, but
 cannot start a new spoken continuation for the interrupted turn. Provider disconnect or shutdown

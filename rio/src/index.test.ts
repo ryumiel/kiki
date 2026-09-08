@@ -381,6 +381,8 @@ const fixture = vi.hoisted(() => ({
     | null,
   status: vi.fn(),
   submit: vi.fn(),
+  responding: false,
+  complete: () => {},
 }));
 vi.mock("./conversation/config", async () => {
   const { DeterministicProvider } = await import(
@@ -391,6 +393,8 @@ vi.mock("./conversation/config", async () => {
       const provider = new DeterministicProvider();
       provider.capabilities.media = "pcm24";
       provider.submitTurn = fixture.submit;
+      provider.getIsResponding = () => fixture.responding;
+      fixture.complete = () => provider.interrupt();
       return Object.assign(provider, {
         pcm: { append: vi.fn(), onAudio: vi.fn(), onAudioDone: vi.fn() },
       });
@@ -437,6 +441,7 @@ afterEach(() => {
     for (const listener of process.listeners(signal))
       if (!original.includes(listener))
         process.removeListener(signal, listener);
+  fixture.responding = false;
   vi.resetModules();
   vi.clearAllMocks();
 });
@@ -459,4 +464,22 @@ it("empty final audio remains idle, while a nonempty turn enters processing", as
   audio.onAudio!(Buffer.from([1, 2]), channel, true);
   expect(fixture.submit).toHaveBeenCalledTimes(1);
   expect(fixture.status).toHaveBeenLastCalledWith("processing");
+});
+
+it("queued response completion preserves processing until the provider is idle", async () => {
+  await import("./index");
+  const audio = fixture.audio!;
+  const channel = { recipient_type: "SystemAgent" } as NonNullable<
+    Parameters<NonNullable<typeof audio.onStart>>[0]
+  >;
+  await vi.waitFor(() => expect(audio.onStart?.(channel)).toBe(true));
+  audio.onAudio!(Buffer.from([1, 2]), channel, true);
+  expect(fixture.status).toHaveBeenLastCalledWith("processing");
+  fixture.status.mockClear();
+  fixture.responding = true;
+  fixture.complete();
+  expect(fixture.status).not.toHaveBeenCalled();
+  fixture.responding = false;
+  fixture.complete();
+  expect(fixture.status).toHaveBeenLastCalledWith("idle");
 });

@@ -405,3 +405,34 @@ it.each([
     { type: "input_audio_buffer.commit" },
   ]);
 });
+
+it("completion observes a queued PCM response before publishing terminal idle", async () => {
+  const states: boolean[] = [];
+  session = new ConversationSession(
+    { sendToolRequest: vi.fn() },
+    {
+      done: () => states.push(session.isResponding()),
+    },
+  );
+  const connecting = session.replace(
+    GrokProvider.create({ apiKey: "fixture-only" }),
+  );
+  await Promise.resolve();
+  await Promise.resolve();
+  const socket = sockets[0];
+  socket.emit("open");
+  await connecting;
+  session.submitText("first");
+  session.press({ channel: null });
+  session.appendAudio(Buffer.from("queued"));
+  session.release();
+  socket.emit("message", JSON.stringify({ type: "response.done" }));
+  expect(states).toEqual([true]);
+  expect(
+    socket.sent.filter(
+      (v) => JSON.parse(v).type === "input_audio_buffer.commit",
+    ),
+  ).toHaveLength(1);
+  socket.emit("message", JSON.stringify({ type: "response.done" }));
+  expect(states).toEqual([true, false]);
+});

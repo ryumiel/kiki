@@ -33,7 +33,8 @@ const regressionCases = scenario.test_cases.filter((tc) =>
   tc.modes.includes("regression"),
 );
 
-const JESTER_SKIP_REASON = "No Jester tool in NAVAL_AVIATION_TOOLS — IPC only";
+const JESTER_SKIP_REASON =
+  "No Jester tool in historical experiment catalog — IPC only";
 
 type PhaseResult = {
   caseName: string;

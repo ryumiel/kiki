@@ -152,30 +152,43 @@ it("should recognize 'your new utterance'", async () => {
     "your new utterance",
     30000
   );
-  expect(result.function.name).toBe("execute_comm");
-  expect(result.function.arguments.intent).toBe("COMMS.EXPECTED_INTENT");
+  expect(result.name).toBe("execute_comm");
+  expect(result.args.intent).toBe("COMMS.EXPECTED_INTENT");
 });
 ```
 
 ### For Mode 3 (Regression)
-Create a new YAML file in `tests/e2e/scenarios/`:
-```yaml
-- name: "Descriptive test name"
-  transcript: "Pilot utterance"
-  modes: ["xai", "ipc"]
-  expected_intent: "COMMS.INTENT_NAME"
-  expected_function: "execute_comm"
-  slots:
-    recipient: "Callsign"
-    callsign: "Pilot"
+Create `your-new-file.json` in `tests/e2e/scenarios/`. The compatibility-named
+`yaml-loader` parses JSON and returns one `TestScenario` object:
+```json
+{
+  "metadata": {
+    "name": "Tanker example",
+    "description": "Refuel request regression",
+    "version": "0.1.0"
+  },
+  "test_cases": [
+    {
+      "name": "Tanker refuel request",
+      "input_text": "Texaco, request refuel",
+      "expected_function": "execute_comm",
+      "expected_intent": "COMMS.TANKER_REQUEST_REFUEL",
+      "expected_args": { "intent": "COMMS.TANKER_REQUEST_REFUEL" },
+      "modes": ["ipc", "xai", "regression"],
+      "ipc_payload": { "intent": "COMMS.TANKER_REQUEST_REFUEL" }
+    }
+  ]
+}
 ```
 
-Then load it in `regression.test.ts`:
+Select it with `SCENARIO_FILE` in `regression.test.ts`; filenames are relative to
+`scenarios/`, and the harness includes only cases with the `regression` mode:
 ```typescript
-const scenarios = [
-  ...loadScenario("scenarios/existing.yaml"),
-  ...loadScenario("scenarios/your-new-file.yaml"),
-];
+const SCENARIO_FILE = "your-new-file.json";
+const scenario = loadScenario(SCENARIO_FILE);
+const regressionCases = scenario.test_cases.filter((tc) =>
+  tc.modes.includes("regression"),
+);
 ```
 
 ---

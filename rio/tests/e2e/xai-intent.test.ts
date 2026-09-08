@@ -65,12 +65,12 @@ const SKIPPED_JESTER_CASES: SkippedTestCase[] = [
   {
     label: "JESTER.RADAR_TWS",
     intent: "JESTER.RADAR_TWS",
-    skipReason: "No Jester tool in NAVAL_AVIATION_TOOLS",
+    skipReason: "No Jester tool in historical experiment catalog",
   },
   {
     label: "JESTER.WEAPON_PHOENIX",
     intent: "JESTER.WEAPON_PHOENIX",
-    skipReason: "No Jester tool in NAVAL_AVIATION_TOOLS",
+    skipReason: "No Jester tool in historical experiment catalog",
   },
 ];
 

@@ -581,9 +581,6 @@ export class XaiRealtimeClient {
             return;
           }
           this.isResponding = false;
-          if (this.responseDoneCallback) {
-            this.responseDoneCallback();
-          }
           if (this.pendingText !== null) {
             const text = this.pendingText;
             this.pendingText = null;
@@ -592,6 +589,9 @@ export class XaiRealtimeClient {
             this.pendingCommit = false;
             this.commitAndRespond();
           } else this.flushContinuation();
+          // Publish completion after the next queued response has acquired state,
+          // so consumers can distinguish continued processing from terminal idle.
+          this.responseDoneCallback?.();
           break;
         }
 
