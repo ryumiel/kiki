@@ -1,5 +1,8 @@
 # Rio Architecture
 
+The accepted boundary and simulation decisions are recorded in
+[ADR-021](../docs/adr/adr-021-provider-neutral-conversations.md).
+
 ## Ownership and flow
 
 Rio owns conversation policy, context selection, provider-call correlation and tool mapping.

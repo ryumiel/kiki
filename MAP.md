@@ -47,6 +47,7 @@
 - Where is the single BIOS write path decision documented? → [docs/adr/adr-018-single-bios-write-path.md](docs/adr/adr-018-single-bios-write-path.md)
 - Where is the wire-format naming convention decision documented? → [docs/adr/adr-019-wire-format-naming-convention.md](docs/adr/adr-019-wire-format-naming-convention.md)
 - Where is the contract source-of-truth policy documented? → [docs/adr/adr-020-contract-source-of-truth.md](docs/adr/adr-020-contract-source-of-truth.md)
+- Where are provider ownership and explicit Core simulation decisions recorded? → [docs/adr/adr-021-provider-neutral-conversations.md](docs/adr/adr-021-provider-neutral-conversations.md)
 - Where is known structural debt tracked? → [docs/tech-debt/README.md](docs/tech-debt/README.md)
 - Where is the plugin architecture RFC? → [docs/arch/plugin-architecture-rfc.md](docs/arch/plugin-architecture-rfc.md)
 

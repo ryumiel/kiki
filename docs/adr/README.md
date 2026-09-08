@@ -22,6 +22,7 @@ Accepted architecture and design decisions live here. Use ADRs for durable choic
 | [ADR-018](adr-018-single-bios-write-path.md) | Accepted | Eliminate `CoreRuntime.snapshot` and consolidate to a single authoritative write path through `WorldModel.snapshot_v2`. |
 | [ADR-019](adr-019-wire-format-naming-convention.md) | Accepted | Unify wire-format field naming to `snake_case` (Rust serde default). |
 | [ADR-020](adr-020-contract-source-of-truth.md) | Accepted | Rust `ts-rs` is authoritative for code-originated cross-boundary types; JSON Schema for data-originated. |
+| [ADR-021](adr-021-provider-neutral-conversations.md) | Accepted | Separate Rio provider ownership and select explicit Core simulation while preserving Core authority and normal defaults. |
 
 ## Usage Rules
 
