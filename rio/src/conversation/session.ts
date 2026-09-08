@@ -153,7 +153,9 @@ export class ConversationSession {
     this.provider?.updateContext(context);
   }
   updateState(state: string): void {
-    this.updateContext({ ...this.context, state });
+    // Telemetry updates the next turn's context without mutating an active
+    // provider response or sending configuration traffic while idle.
+    this.context = { ...this.context, state };
   }
   submitText(text: string): void {
     if (this.pressed) this.cancelInput();
@@ -166,6 +168,7 @@ export class ConversationSession {
     this.interrupt();
     if (this.provider.getStatus().state !== "connected")
       throw new Error("Provider is recovering abandoned input");
+    this.provider.updateContext(this.context);
     this.provider.submitTurn(text);
   }
   isResponding(): boolean {

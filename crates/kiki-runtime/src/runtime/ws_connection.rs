@@ -65,11 +65,11 @@ pub(super) struct WsConnectionDeps {
     pub(super) rio_status_tx: broadcast::Sender<String>,
     pub(super) rio_connections: Arc<RioConnections>,
     pub(super) expected_token: Option<Arc<str>>,
-    /// Test-only fault: close the response receiver after authentication while
-    /// retaining the writer, so the read loop must handle failed response egress.
+    /// Test-only fault: close response egress, then either exit the writer or
+    /// retain it to exercise read-loop handling of a failed response channel.
     #[cfg(test)]
     pub(super) response_failure:
-        Option<tokio::sync::oneshot::Receiver<tokio::sync::oneshot::Sender<()>>>,
+        Option<tokio::sync::oneshot::Receiver<(tokio::sync::oneshot::Sender<()>, bool)>>,
     pub(super) audio_ws_bound: Arc<AtomicBool>,
     /// Resolved network config snapshot — source of truth for the handshake
     /// `audio_ws_port` and `capability_stream_v1` fields emitted to Rio.
@@ -233,12 +233,15 @@ pub(super) async fn handle_rio_connection(stream: TcpStream, deps: WsConnectionD
     let (capability_request_tx, capability_request_rx) = mpsc::channel::<String>(8);
     let capability_peer_supported = Arc::new(AtomicBool::new(false));
 
-    let write_task = tokio::spawn(async move {
+    let mut write_task = tokio::spawn(async move {
         #[cfg(test)]
         if let Some(failure) = response_failure {
-            if let Ok(ack) = failure.await {
+            if let Ok((ack, exit_writer)) = failure.await {
                 response_rx.close();
                 let _ = ack.send(());
+                if exit_writer {
+                    return;
+                }
                 std::future::pending::<()>().await;
             }
         }
@@ -294,8 +297,16 @@ pub(super) async fn handle_rio_connection(stream: TcpStream, deps: WsConnectionD
     let mut binary_warned = false;
     let auth_deadline = tokio::time::sleep(std::time::Duration::from_secs(5));
     tokio::pin!(auth_deadline);
+    let mut writer_finished = false;
     loop {
         tokio::select! {
+            result = &mut write_task => {
+                if let Err(error) = result {
+                    error!("Writer task failed: {}", error);
+                }
+                writer_finished = true;
+                break;
+            }
             _ = &mut auth_deadline, if !authenticated => { break; }
             msg = read.next() => {
                 match msg {
@@ -436,10 +447,10 @@ pub(super) async fn handle_rio_connection(stream: TcpStream, deps: WsConnectionD
             error!("Capability task join error: {}", error);
         }
     }
-    let mut write_task = write_task;
-    if tokio::time::timeout(std::time::Duration::from_secs(2), &mut write_task)
-        .await
-        .is_err()
+    if !writer_finished
+        && tokio::time::timeout(std::time::Duration::from_secs(2), &mut write_task)
+            .await
+            .is_err()
     {
         write_task.abort();
         let _ = write_task.await;
@@ -632,6 +643,15 @@ mod tests {
 
     #[tokio::test]
     async fn failed_response_egress_clears_authenticated_connection_state() {
+        response_egress_failure(false).await;
+    }
+
+    #[tokio::test]
+    async fn writer_exit_releases_passive_peer_lease_and_connection_permit() {
+        response_egress_failure(true).await;
+    }
+
+    async fn response_egress_failure(exit_writer: bool) {
         let (runtime, world_model) = test_runtime_and_world_model();
         let (_shutdown_tx, shutdown) = broadcast::channel(8);
         let (_overlay_tx, overlay_rx) = broadcast::channel(8);
@@ -642,7 +662,10 @@ mod tests {
         let (fault_tx, fault_rx) = tokio::sync::oneshot::channel();
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
+        let permits = Arc::new(tokio::sync::Semaphore::new(1));
+        let server_permits = permits.clone();
         let server = tokio::spawn(async move {
+            let _permit = server_permits.acquire().await.unwrap();
             let (stream, _) = listener.accept().await.unwrap();
             handle_rio_connection(
                 stream,
@@ -680,25 +703,27 @@ mod tests {
             .unwrap();
         wait_for_rio_connected(&rio_connected).await;
         let (ack_tx, ack_rx) = tokio::sync::oneshot::channel();
-        fault_tx.send(ack_tx).unwrap();
+        fault_tx.send((ack_tx, exit_writer)).unwrap();
         timeout(Duration::from_secs(1), ack_rx)
             .await
             .unwrap()
             .unwrap();
-        client
-            .send(Message::Text(
-                serde_json::json!({
-                    "type": "tool_request", "payload": {
-                        "version": CONTRACT_VERSION, "intent": "COMMS.TANKER_REQUEST_REFUEL",
-                        "payload": {"input": "radio", "recipient": "Texaco"},
-                        "context_id": "egress-regression",
-                "trace_id": "egress-failure", "timestamp": "2026-09-08T00:00:00Z"
-                    }
-                })
-                .to_string(),
-            ))
-            .await
-            .unwrap();
+        if !exit_writer {
+            client
+                .send(Message::Text(
+                    serde_json::json!({
+                        "type": "tool_request", "payload": {
+                            "version": CONTRACT_VERSION, "intent": "COMMS.TANKER_REQUEST_REFUEL",
+                            "payload": {"input": "radio", "recipient": "Texaco"},
+                            "context_id": "egress-regression",
+                    "trace_id": "egress-failure", "timestamp": "2026-09-08T00:00:00Z"
+                        }
+                    })
+                    .to_string(),
+                ))
+                .await
+                .unwrap();
+        }
         timeout(Duration::from_secs(1), async {
             while rio_connected.load(Ordering::SeqCst) {
                 tokio::task::yield_now().await;
@@ -710,6 +735,7 @@ mod tests {
             .await
             .unwrap()
             .unwrap();
+        assert_eq!(permits.available_permits(), 1);
         while let Some(Ok(message)) = timeout(Duration::from_secs(1), client.next())
             .await
             .unwrap()

@@ -46,6 +46,75 @@ afterEach(async () => {
 });
 
 describe("Grok adapter through shared conversation dispatch", () => {
+  it("reconnects after retiring 129 responses and accepts fresh PTT input", async () => {
+    vi.useFakeTimers();
+    const health = vi.fn();
+    session = new ConversationSession({ sendToolRequest: vi.fn() }, { health });
+    const connecting = session.replace(
+      GrokProvider.create({ apiKey: "fixture-only" }),
+    );
+    await Promise.resolve();
+    await Promise.resolve();
+    const old = sockets[0];
+    old.emit("open");
+    await connecting;
+    health.mockClear();
+    for (let i = 0; i < 129; i++) {
+      const response = { id: `response-${i}`, status: "completed" };
+      old.emit(
+        "message",
+        JSON.stringify({ type: "response.created", response }),
+      );
+      old.emit("message", JSON.stringify({ type: "response.done", response }));
+    }
+    expect(health).toHaveBeenCalledWith(false);
+    expect(session.press({ channel: null })).toBe(false);
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(sockets).toHaveLength(2);
+    const fresh = sockets[1];
+    fresh.emit("open");
+    await vi.advanceTimersByTimeAsync(0);
+    expect(health).toHaveBeenLastCalledWith(true);
+    expect(session.press({ channel: null })).toBe(true);
+    session.appendAudio(Buffer.from("fresh input"));
+    expect(session.release()).toBe(true);
+    expect(fresh.sent.map((v) => JSON.parse(v).type)).toContain(
+      "response.create",
+    );
+    expect(old.readyState).toBe(3);
+  });
+
+  it("caches telemetry while idle and responding, then configures the next turn", async () => {
+    session = new ConversationSession({ sendToolRequest: vi.fn() });
+    const connecting = session.replace(
+      GrokProvider.create({ apiKey: "fixture-only" }),
+    );
+    await Promise.resolve();
+    await Promise.resolve();
+    const socket = sockets[0];
+    socket.emit("open");
+    await connecting;
+    socket.sent.length = 0;
+    for (let i = 0; i < 20; i++) session.updateState(`idle snapshot ${i}`);
+    expect(socket.sent).toEqual([]);
+    session.submitText("first turn");
+    const updates = () =>
+      socket.sent
+        .map((v) => JSON.parse(v))
+        .filter((v) => v.type === "session.update");
+    expect(updates()).toHaveLength(1);
+    expect(updates()[0].session.instructions).toContain("idle snapshot 19");
+    for (let i = 0; i < 20; i++)
+      session.updateState(`responding snapshot ${i}`);
+    expect(updates()).toHaveLength(1);
+    socket.emit("message", JSON.stringify({ type: "response.done" }));
+    session.submitText("next turn");
+    expect(updates()).toHaveLength(2);
+    expect(updates()[1].session.instructions).toContain(
+      "responding snapshot 19",
+    );
+  });
+
   it("preserves session preferences and PCM while using the validated tool/result path", async () => {
     const core = {
       sendToolRequest: vi.fn(async () => ({

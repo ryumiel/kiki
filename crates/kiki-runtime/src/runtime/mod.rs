@@ -299,16 +299,24 @@ impl CoreRuntime {
         } else {
             validation_ctx
         };
-        let mut response = self.tool_bridge.execute(validation_ctx, request);
+        // ToolBridge executes system actions itself. Reject unsupported
+        // simulation intents before that side-effecting boundary is reached.
+        let mut response = if self.simulation.is_some() && !intent.starts_with("COMMS.") {
+            ToolResponse {
+                version: request.version,
+                executed: false,
+                blocked_reason: Some("NOT_IMPLEMENTED".into()),
+                suggestions: Some(vec!["SIMULATION: only COMMS execution is supported".into()]),
+                trace_id: request.trace_id,
+                timestamp: request.timestamp,
+            }
+        } else {
+            self.tool_bridge.execute(validation_ctx, request)
+        };
 
         if let Some(sim) = &mut self.simulation {
             if response.executed {
-                if intent.starts_with("COMMS.") {
-                    sim.apply(&mut response, &intent);
-                } else {
-                    response.executed = false;
-                    response.blocked_reason = Some("NOT_IMPLEMENTED".into());
-                }
+                sim.apply(&mut response, &intent);
             }
             if let Some(trace) = response.trace_id.clone() {
                 sim.results.insert(trace, (fingerprint, response.clone()));

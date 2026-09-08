@@ -214,7 +214,8 @@ export class CoreStateClient {
   private request: http.ClientRequest | null = null;
   private synchronized = false;
   private snapshotRequest: http.ClientRequest | null = null;
-  private bufferedFrames: StreamFrame[] = [];
+  private bufferedFrames: { frame: StreamFrame; sequence: number | null }[] =
+    [];
   private explicitToken = false;
   private connected = false;
   private readonly backoff = new ReconnectBackoff({
@@ -574,10 +575,11 @@ export class CoreStateClient {
     const parsed = parseSseEvent(eventText);
     if (!parsed.data) return;
 
+    let sequence: number | null = null;
     if (parsed.id !== undefined) {
       const seq = parseInt(parsed.id, 10);
       if (!Number.isNaN(seq)) {
-        this.lastSeq = seq;
+        sequence = seq;
       }
     }
 
@@ -598,8 +600,11 @@ export class CoreStateClient {
         this.request?.destroy(new Error("State resync backlog limit"));
         return;
       }
-      this.bufferedFrames.push(frame);
-    } else this.handleFrame(frame);
+      this.bufferedFrames.push({ frame, sequence });
+    } else {
+      this.handleFrame(frame);
+      if (sequence !== null) this.lastSeq = sequence;
+    }
   }
 
   private handleFrame(frame: StreamFrame): void {
@@ -738,13 +743,23 @@ export class CoreStateClient {
               const frames = this.bufferedFrames;
               this.bufferedFrames = [];
               this.synchronized = true;
-              for (const frame of frames) {
+              for (const entry of frames) {
+                // A buffered resync status may start another snapshot. Keep
+                // subsequent events unacknowledged until that barrier passes.
+                if (this.snapshotRequest) {
+                  this.bufferedFrames.push(entry);
+                  continue;
+                }
+                const { frame, sequence } = entry;
                 if (
                   frame.type === "event" ||
                   frame.type === "status" ||
                   (frame.snapshot_seq ?? 0) > this.state.revision
                 )
                   this.handleFrame(frame);
+                // Older state frames are already represented by the snapshot;
+                // transient events are acknowledged only after delivery.
+                if (sequence !== null) this.lastSeq = sequence;
               }
               this.notifyStateChange();
             } catch (error) {

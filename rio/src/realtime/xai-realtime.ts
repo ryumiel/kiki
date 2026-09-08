@@ -580,7 +580,7 @@ export class XaiRealtimeClient {
             this.retiredResponses.add(this.activeResponseId);
           this.activeResponseId = null;
           if (this.retiredResponses.size > 128) {
-            void this.disconnect();
+            this.recycleConnection();
             return;
           }
           this.isResponding = false;

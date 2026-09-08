@@ -721,6 +721,63 @@ describe("CoreStateClient fatal error classification", () => {
 
   describe("snapshot failure recovery", () => {
     it.each([
+      "snapshot",
+      "stream",
+    ])("replays buffered transient events after a failed %s without skipping their IDs", (failure) => {
+      vi.useFakeTimers();
+      const h = installHttpHarness();
+      const received = vi.fn();
+      h.client.onEventReceived(received);
+      const event = (seq: number) =>
+        `id: ${seq}\nevent: event\ndata: ${JSON.stringify({
+          type: "event",
+          seq,
+          schema_version: "1.0.0",
+          snapshot_seq: null,
+          observed_at: null,
+          source_epoch: { dcs_bios: 1, vaicom: 0, dcs_lua: 0 },
+          payload: { kind: "test_event" },
+        })}\n\n`;
+      const completeSnapshot = () => {
+        const response = h.fireSnapshotResponse();
+        response.handlers.data?.(
+          JSON.stringify(CoreStateClient.defaultState()),
+        );
+        response.handlers.end?.();
+      };
+      h.client.connect();
+      const first = h.fireResponse(200);
+      completeSnapshot();
+      first.handlers.data?.(event(1));
+      expect(h.client.getLastSeq()).toBe(1);
+      first.handlers.end?.();
+      vi.advanceTimersByTime(10_000);
+      const buffering = h.fireResponse(200);
+      const failedSnapshot = h.fireSnapshotResponse();
+      buffering.handlers.data?.(event(2));
+      expect(received).toHaveBeenCalledTimes(1);
+      expect(h.client.getLastSeq()).toBe(1);
+      if (failure === "snapshot")
+        failedSnapshot.handlers.error?.(new Error("interrupted"));
+      else buffering.handlers.end?.();
+      vi.advanceTimersByTime(10_000);
+      const streamCall = vi.mocked(http.get).mock.calls.at(-1);
+      expect(streamCall?.[1]).toMatchObject({
+        headers: { "Last-Event-ID": "1" },
+      });
+      const recovered = h.fireResponse(200);
+      recovered.handlers.data?.(event(2));
+      completeSnapshot();
+      expect(received).toHaveBeenCalledTimes(2);
+      expect(h.client.getRecentEvents().map((e) => e.frame.seq)).toEqual([
+        1, 2,
+      ]);
+      expect(h.client.getLastSeq()).toBe(2);
+      expect(h.client.isSynchronized()).toBe(true);
+      h.client.disconnect();
+    });
+
+    it.each([
       "error",
       "aborted",
       "close",

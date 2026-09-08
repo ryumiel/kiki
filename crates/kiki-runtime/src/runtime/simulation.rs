@@ -261,6 +261,34 @@ mod tests {
         }
     }
     #[test]
+    fn system_actions_are_rejected_before_entering_the_live_bridge() {
+        let mut core = runtime(SimulationScenario::Ready);
+        let ctx = simulated_world(SimulationScenario::Ready).validation_context();
+        // The live bridge would return KILL_SWITCH_ENABLED. Requiring the
+        // simulation rejection proves we never enter that bridge, even on
+        // Windows, without risking a real keypress if this regression returns.
+        core.tool_bridge.set_kill_switch(true);
+        for intent in ["SYS.RESET_SEAT_POSITION", "SYS.TOGGLE_PERF_OVERLAY"] {
+            let mut req = request(intent);
+            req.intent = intent.into();
+            let response = core.process_tool_request(&ctx, req);
+            assert!(!response.executed);
+            assert_eq!(response.blocked_reason.as_deref(), Some("NOT_IMPLEMENTED"));
+        }
+        assert_eq!(core.simulation.as_ref().unwrap().executions, 0);
+        core.tool_bridge.set_kill_switch(false);
+        let mut req = request("overlay");
+        req.intent = "SYS.TOGGLE_PERF_OVERLAY".into();
+        assert!(!core.process_tool_request(&ctx, req.clone()).executed);
+        // Successful live execution would have recorded a cooldown even on
+        // macOS; simulation must leave that execution state untouched.
+        assert_eq!(
+            core.tool_bridge.blocked_reason_for_request(&ctx, &req),
+            None
+        );
+    }
+
+    #[test]
     fn duplicate_trace_does_not_execute_twice_or_accept_conflicting_payload() {
         let mut core = runtime(SimulationScenario::Ready);
         let ctx = simulated_world(SimulationScenario::Ready).validation_context();

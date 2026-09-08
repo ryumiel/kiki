@@ -85,6 +85,9 @@ processing; input cancellation or empty release returns idle. A Grok protocol
 error recycles the connection and discards queued work because its failed response
 may not be safely correlated.
 
+Telemetry updates are cached locally for the next turn. Provider instructions
+are updated at PTT or text-turn boundaries, rather than on each telemetry frame.
+
 A completed tool can still return an executed result after interruption, but
 cannot start a new spoken continuation for the interrupted turn. Provider disconnect or shutdown
 settles pending deliveries even when no UI consumes events.
@@ -104,7 +107,10 @@ tokens are retained across reconnects; only the file-discovery path reloads them
 Snapshot reads have a 5 s timeout and a 4 MiB limit. Resync buffers at most 512 frames;
 unfinished SSE text is limited to 1 MiB. Snapshot callbacks are guarded against session
 replacement. Tools stay blocked until both authenticated control and state synchronization
-are ready. Source freshness and recipient gating remain Core decisions.
+are ready. The SSE replay cursor advances only after buffered frames are applied
+(or their persistent state is covered by the snapshot), so failed synchronization
+does not acknowledge undelivered transient events. Source freshness and recipient
+gating remain Core decisions.
 
 ## Coverage and qualification
 
