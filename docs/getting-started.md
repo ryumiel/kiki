@@ -33,13 +33,17 @@ unset the override before using the default assets.
 See [Vosk Library Configuration](../crates/kiki-speech/architecture.md#vosk-library-configuration)
 for the required files and `VOSK_LIB_DIR` override.
 
-The project uses `rust-lld` linker (configured in `.cargo/config.toml`), so **no VS Developer Shell is required**. You can build from any terminal:
+The repository configures `lld-link` for the Windows MSVC target in
+`.cargo/config.toml`. Build from the repository root so Cargo applies that
+configuration:
 
 ```powershell
 cargo build --workspace
 ```
 
-**Note**: MSVC build tools are still required for the Rust toolchain, but the `link.exe` conflict is avoided by using `rust-lld`.
+**Note**: MSVC build tools are still required. Self-hosted Windows CI uses a
+distinct setup: it overrides the configured linker with `link.exe` and
+initializes the MSVC build environment explicitly.
 
 ### Linux/WSL Prerequisites
 
@@ -132,7 +136,7 @@ npm install
 ### 3. Build the Rust Workspace
 
 ```bash
-# Windows: Works from any terminal (uses rust-lld linker)
+# Windows: Repository config selects lld-link for the MSVC target
 # Linux: Ensure prerequisites above are installed
 cargo build --workspace --release
 ```
@@ -415,7 +419,10 @@ With xAI configured, try these voice commands:
 
 **Symptom:** `link.exe` errors
 
-**Fix:** The project uses `rust-lld` linker, which should avoid this. If issues persist, check `.cargo/config.toml` exists with the linker configuration.
+**Fix:** From the repository root, confirm `.cargo/config.toml` still selects
+`lld-link` for `x86_64-pc-windows-msvc` and that the required MSVC build tools
+are installed. CI is configured separately to use `link.exe` in an initialized
+MSVC environment.
 
 ### DCS-BIOS Not Receiving Data
 

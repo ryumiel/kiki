@@ -77,7 +77,9 @@ For Arco11 test scenario:
 
 ### Build Release Binary
 
-The project uses `rust-lld` linker (configured in `.cargo/config.toml`), so no VS Developer Shell is required. Build from any terminal:
+The repository configures `lld-link` for the Windows MSVC target in
+`.cargo/config.toml`. Build from the repository root so Cargo applies that
+configuration:
 
 ```powershell
 cargo build -p kiki-tools --features scenario-yaml --bin vaicom-live-test --release
