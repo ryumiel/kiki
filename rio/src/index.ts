@@ -40,16 +40,17 @@ const conversation = new ConversationSession(
   {
     transcript: (text, speaker, final) =>
       coordinator.sendTranscript(text, speaker, final),
-    health: (ready) => {
+    health: (ready, terminalReason) => {
       log.info({ provider: provider?.id, ready }, "Provider health");
       if (!ready) {
         pcmOutput.reset();
         fallback = false;
         coordinator.sendRioStatus("idle");
         coordinator.sendTranscript(
-          provider?.getStatus().fatal
-            ? "Voice AI connection failed. Check provider settings and restart Rio."
-            : "Voice connection lost, reconnecting.",
+          terminalReason ??
+            (provider?.getStatus().fatal
+              ? "Voice AI connection failed. Check provider settings and restart Rio."
+              : "Voice connection lost, reconnecting."),
           "kiki",
           true,
         );

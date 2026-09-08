@@ -94,7 +94,9 @@ settles pending deliveries even when no UI consumes events.
 
 Duplicate suppression is in-memory and bounded: 1,024 provider call IDs per logical provider
 attachment, and 32 pending tools. At the call-ID limit the session closes instead of evicting
-IDs and allowing replay. Replacement starts a new scope; it is not cross-restart idempotency.
+IDs and allowing replay. It reports a terminal health reason directly to the composition,
+which tells the operator to restart Rio even when the provider has no fatal status.
+Replacement starts a new scope; it is not cross-restart idempotency.
 The Grok wire adapter also suppresses duplicate call events and bounds retired response IDs
 at 128 before requiring a fresh connection. Its call-ID capacity shutdown reports a fatal
 health transition requiring Rio restart, closes the socket, and discards pending deliveries

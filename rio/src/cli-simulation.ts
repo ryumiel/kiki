@@ -43,6 +43,9 @@ const conversation = new ConversationSession(
   {
     transcript: (text, speaker, final) =>
       output({ event: "transcript", text, speaker, final }),
+    health: (_ready, terminalReason) => {
+      if (terminalReason) output({ event: "failure", error: terminalReason });
+    },
   },
 );
 core.onConnectionChanged((ready) => {

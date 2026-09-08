@@ -18,7 +18,7 @@ export interface ConversationObserver {
     speaker: "pilot" | "kiki",
     final: boolean,
   ) => void;
-  health?: (ready: boolean) => void;
+  health?: (ready: boolean, terminalReason?: string) => void;
   done?: () => void;
   inputEnded?: (submitted: boolean) => void;
 }
@@ -83,6 +83,12 @@ export class ConversationSession {
       // Never evict and then dispatch a repeated call. Capacity ends this session.
       if (this.calls.size >= 1024) {
         void this.close();
+        // Teardown suppresses provider callbacks. Report the session-owned
+        // failure directly, after input and pending deliveries are stopped.
+        this.observer.health?.(
+          false,
+          "Conversation call-ID capacity exhausted; restart Rio",
+        );
         return null;
       }
       this.calls.add(proposal.callId);

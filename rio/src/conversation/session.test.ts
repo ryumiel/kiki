@@ -42,6 +42,54 @@ afterEach(async () => {
 });
 
 describe("provider-independent conversation and native endpoint test double", () => {
+  it("reports session call-ID exhaustion and recovers only after replacement", async () => {
+    vi.useFakeTimers();
+    let complete!: (response: InternalToolResponse) => void;
+    const pending = new Promise<InternalToolResponse>((resolve) => {
+      complete = resolve;
+    });
+    const send = vi.fn(() => pending);
+    const health = vi.fn();
+    const transcript = vi.fn();
+    const provider = new DeterministicProvider(true);
+    const session = new ConversationSession(
+      { sendToolRequest: send },
+      { health, transcript },
+    );
+    sessions.push(session);
+    await session.replace(provider);
+    health.mockClear();
+    expect(session.press({ channel: null })).toBe(true);
+    const calls = Array.from({ length: 1024 }, (_, id) =>
+      provider.propose(proposal(`capacity-${id}`)),
+    );
+    expect(send).toHaveBeenCalledTimes(32);
+    expect(await provider.propose(proposal("overflow"))).toBeNull();
+    expect(health).toHaveBeenCalledExactlyOnceWith(
+      false,
+      "Conversation call-ID capacity exhausted; restart Rio",
+    );
+    expect(provider.getStatus().state).toBe("idle");
+    expect(session.isPressed()).toBe(false);
+    expect(session.press({ channel: null })).toBe(false);
+    expect(() => session.submitText("next turn")).toThrow("Provider not ready");
+    complete(success);
+    await Promise.all(calls);
+    await vi.advanceTimersByTimeAsync(60_000);
+    provider.emitTranscript("stale transcript");
+    expect(await provider.propose(proposal("after-close"))).toBeNull();
+    expect(send).toHaveBeenCalledTimes(32);
+    expect(provider.results).toHaveLength(0);
+    expect(transcript).not.toHaveBeenCalled();
+    expect(health).toHaveBeenCalledTimes(1);
+    const replacement = new DeterministicProvider(true);
+    await session.replace(replacement);
+    expect(health).toHaveBeenLastCalledWith(true);
+    expect(session.press({ channel: null })).toBe(true);
+    expect(await replacement.propose(proposal("capacity-0"))).not.toBeNull();
+    expect(send).toHaveBeenCalledTimes(33);
+  });
+
   it("delivers configuration, context, transcript and correlated Core result without PCM", async () => {
     const { session, provider, send, transcript } = await setup();
     expect(provider.configuration?.profile).toEqual(INITIAL_AIRBRIDGE_PROFILE);
