@@ -629,7 +629,18 @@ export class XaiRealtimeClient {
     )
       return;
     if (this.calls.size >= 1024) {
-      await this.disconnect();
+      // Preserve the fatal status for the health observer and stop admitting
+      // work until explicit replacement. disconnect() clears that evidence.
+      ++this.generation;
+      this.markFatal("Provider call-ID capacity exhausted; restart Rio");
+      this.forceResetResponseState();
+      const socket = this.ws;
+      this.ws = null;
+      if (socket) {
+        socket.removeAllListeners();
+        socket.on("error", () => {});
+        socket.terminate();
+      }
       return;
     }
     this.calls.add(callId);

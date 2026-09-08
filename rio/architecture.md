@@ -96,7 +96,9 @@ Duplicate suppression is in-memory and bounded: 1,024 provider call IDs per logi
 attachment, and 32 pending tools. At the call-ID limit the session closes instead of evicting
 IDs and allowing replay. Replacement starts a new scope; it is not cross-restart idempotency.
 The Grok wire adapter also suppresses duplicate call events and bounds retired response IDs
-at 128 before requiring a fresh connection. Reconnect never replays an uncertain command.
+at 128 before requiring a fresh connection. Its call-ID capacity shutdown reports a fatal
+health transition requiring Rio restart, closes the socket, and discards pending deliveries
+without automatic reconnect. Reconnect never replays an uncertain command.
 
 Core requests time out after 10 s (500 ms in the fault-injection CLI); the conversation also
 has an independent 10 s delivery deadline. Late Core results have no pending correlation and

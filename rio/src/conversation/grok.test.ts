@@ -46,6 +46,67 @@ afterEach(async () => {
 });
 
 describe("Grok adapter through shared conversation dispatch", () => {
+  it("reports call-ID exhaustion as fatal and requires explicit replacement", async () => {
+    vi.useFakeTimers();
+    let complete!: (result: { version: string; executed: boolean }) => void;
+    const pending = new Promise<{ version: string; executed: boolean }>(
+      (resolve) => {
+        complete = resolve;
+      },
+    );
+    const core = { sendToolRequest: vi.fn(() => pending) };
+    const grok = GrokProvider.create({ apiKey: "fixture-only" });
+    const health = vi.fn((ready: boolean) => ({ ready, ...grok.getStatus() }));
+    session = new ConversationSession(core, { health });
+    const connecting = session.replace(grok);
+    await Promise.resolve();
+    await Promise.resolve();
+    const old = sockets[0];
+    old.emit("open");
+    await connecting;
+    health.mockClear();
+    const call = (id: number) =>
+      JSON.stringify({
+        type: "response.function_call_arguments.done",
+        name: "execute_comm",
+        call_id: `capacity-${id}`,
+        arguments: JSON.stringify({ intent: "COMMS.TANKER_REQUEST_REFUEL" }),
+      });
+    for (let id = 0; id < 1024; id++) old.emit("message", call(id));
+    expect(core.sendToolRequest).toHaveBeenCalledTimes(32);
+    expect(grok.getStatus().state).toBe("connected");
+    old.emit("message", call(1024));
+    expect(health).toHaveBeenCalledTimes(1);
+    expect(health.mock.results[0].value).toMatchObject({
+      ready: false,
+      state: "error",
+      fatal: true,
+      error: expect.stringContaining("restart Rio"),
+    });
+    expect(session.press({ channel: null })).toBe(false);
+    expect(session.isResponding()).toBe(false);
+    expect(old.readyState).toBe(3);
+    const sent = old.sent.length;
+    complete({ version: CONTRACT_VERSION, executed: true });
+    old.emit("message", call(1025));
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(old.sent).toHaveLength(sent);
+    expect(sockets).toHaveLength(1);
+    expect(core.sendToolRequest).toHaveBeenCalledTimes(32);
+    expect(grok.getStatus().fatal).toBe(true);
+    const replacement = session.replace(grok);
+    await Promise.resolve();
+    await Promise.resolve();
+    sockets[1].emit("open");
+    await replacement;
+    expect(grok.getStatus()).toEqual({
+      state: "connected",
+      error: null,
+      fatal: false,
+    });
+    expect(session.press({ channel: null })).toBe(true);
+  });
+
   it("reconnects after retiring 129 responses and accepts fresh PTT input", async () => {
     vi.useFakeTimers();
     const health = vi.fn();
