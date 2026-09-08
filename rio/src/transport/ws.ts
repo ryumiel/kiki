@@ -69,7 +69,10 @@ const isToolResponse = (
 ): message is RioEnvelope & { type: "tool_response" } =>
   message.type === "tool_response";
 
-export const startRioServer = ({ port, token }: RioServerOptions): void => {
+export const startRioServer = ({
+  port,
+  token,
+}: RioServerOptions): WebSocketServer => {
   const host = resolveBindHost();
   const server = new WebSocketServer({ host, port });
   const validator = createToolSchemaValidator();
@@ -232,4 +235,5 @@ export const startRioServer = ({ port, token }: RioServerOptions): void => {
   });
 
   log.info({ host, port }, "Rio WS server listening");
+  return server;
 };

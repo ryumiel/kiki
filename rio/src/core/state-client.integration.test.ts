@@ -87,6 +87,11 @@ describe("CoreStateClient real-server reconnect", () => {
     requestCount = 0;
     client = null;
     server = http.createServer((req, res) => {
+      if (req.url?.startsWith("/v1/state")) {
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(JSON.stringify(CoreStateClient.defaultState()));
+        return;
+      }
       requestCount++;
       if (!req.url?.startsWith("/v1/stream")) {
         res.writeHead(404);
@@ -157,4 +162,67 @@ describe("CoreStateClient real-server reconnect", () => {
     // short-circuit into the same scheduleStreamRetry path).
     expect(connectionEvents).toContain(false);
   }, 15_000);
+});
+
+describe("authoritative snapshot barrier", () => {
+  it("blocks readiness during resync and rejects an old connection's delayed snapshot", async () => {
+    let snapshots = 0;
+    let oldResponse: http.ServerResponse | null = null;
+    const server = http.createServer((req, res) => {
+      if (req.url?.startsWith("/v1/stream")) {
+        res.writeHead(200, { "Content-Type": "text/event-stream" });
+        res.write(": connected\n\n");
+      } else if (req.url === "/v1/state") {
+        snapshots++;
+        if (snapshots === 1) oldResponse = res;
+        else {
+          res.writeHead(200);
+          res.end(
+            JSON.stringify({
+              ...CoreStateClient.defaultState(),
+              revision: snapshots,
+            }),
+          );
+        }
+      } else {
+        res.writeHead(404);
+        res.end();
+      }
+    });
+    await new Promise<void>((resolve) =>
+      server.listen(0, "127.0.0.1", resolve),
+    );
+    const client = new CoreStateClient(
+      `http://127.0.0.1:${(server.address() as AddressInfo).port}`,
+      { token: "fixture-token" },
+    );
+    const until = async (predicate: () => boolean) => {
+      const deadline = Date.now() + 2000;
+      while (!predicate() && Date.now() < deadline)
+        await new Promise((resolve) => setTimeout(resolve, 5));
+      expect(predicate()).toBe(true);
+    };
+    try {
+      client.connect();
+      await until(() => snapshots === 1);
+      expect(client.isSynchronized()).toBe(false);
+      client.disconnect();
+      client.connect();
+      await until(() => client.isSynchronized());
+      expect(client.getState().revision).toBe(2);
+      // The old HTTP response was deliberately retained by the server.
+      const previous = oldResponse as http.ServerResponse | null;
+      previous?.end(
+        JSON.stringify({ ...CoreStateClient.defaultState(), revision: 999 }),
+      );
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      expect(client.getState().revision).toBe(2);
+      client.disconnect();
+      expect(client.isSynchronized()).toBe(false);
+    } finally {
+      client.disconnect();
+      server.closeAllConnections();
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
+  });
 });

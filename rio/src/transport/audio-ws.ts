@@ -9,6 +9,8 @@ const log = createLogger("rio:transport-audio");
 type AudioServerOptions = {
   port: number;
   token?: string | null;
+  onStart?: (channel: PttChannelContext | null) => boolean | undefined;
+  onEnd?: () => void;
   onAudio?: (
     audioBuffer: Buffer,
     channel: PttChannelContext | null,
@@ -111,7 +113,9 @@ export const buildChannelSystemPrompt = (ctx: PttChannelContext): string => {
 let currentSessionId: number | string | null = null;
 let currentPttStartMs: number | null = null;
 
-export const startAudioServer = (options: AudioServerOptions): void => {
+export const startAudioServer = (
+  options: AudioServerOptions,
+): WebSocketServer => {
   const { port, token } = options;
   const host = resolveBindHost();
   const server = new WebSocketServer({ host, port });
@@ -143,10 +147,35 @@ export const startAudioServer = (options: AudioServerOptions): void => {
     }
 
     let currentChannel: PttChannelContext | null = null;
+    let sessionStarted = false;
+    let ownsInput = false;
+    const sessionOptions: AudioServerOptions = {
+      ...options,
+      onStart: (channel) => {
+        sessionStarted = true;
+        ownsInput = options.onStart?.(channel) !== false;
+        return ownsInput;
+      },
+      onAudio: (bytes, channel, final) => {
+        // Legacy JSON input can begin on its first chunk; current binary input
+        // normally starts with metadata. A timed-out stream cannot restart
+        // itself until its final frame or new session metadata.
+        if (!sessionStarted && (!final || bytes.length > 0))
+          sessionOptions.onStart?.(channel);
+        if (ownsInput) options.onAudio?.(bytes, channel, final);
+        if (final) {
+          sessionStarted = false;
+          ownsInput = false;
+        }
+      },
+    };
+    socket.on("close", () => {
+      if (ownsInput) options.onEnd?.();
+    });
 
     socket.on("message", (data) => {
       if (typeof data === "string") {
-        handleTextMessage(data, options, (ch) => {
+        handleTextMessage(data, sessionOptions, (ch) => {
           currentChannel = ch;
         });
         return;
@@ -157,7 +186,7 @@ export const startAudioServer = (options: AudioServerOptions): void => {
         : Buffer.from(data as ArrayBuffer);
 
       if (isJsonBuffer(buf)) {
-        handleTextMessage(buf.toString(), options, (ch) => {
+        handleTextMessage(buf.toString(), sessionOptions, (ch) => {
           currentChannel = ch;
         });
         return;
@@ -173,13 +202,16 @@ export const startAudioServer = (options: AudioServerOptions): void => {
         "Received samples (binary)",
       );
 
-      if (options.onAudio) {
-        options.onAudio(decoded.payload, currentChannel, decoded.isFinal);
-      }
+      sessionOptions.onAudio?.(
+        decoded.payload,
+        currentChannel,
+        decoded.isFinal,
+      );
     });
   });
 
   log.info({ host, port }, "Audio WS server listening");
+  return server;
 };
 
 function isJsonBuffer(buf: Buffer): boolean {
@@ -215,6 +247,7 @@ function handleTextMessage(
     currentSessionId = pttMsg.session_id ?? null;
     currentPttStartMs = pttMsg.ptt_start_ms ?? null;
     setChannel(channel);
+    options.onStart?.(channel);
     const latencyMs = Date.now() - (currentPttStartMs ?? Date.now());
     log.info({ sid: currentSessionId, latencyMs }, "PTT start received");
     if (channel) {
@@ -240,6 +273,7 @@ function handleTextMessage(
     };
     setSessionContext(fallbackMsg.session_id, Date.now());
     setChannel(synthesizedChannel);
+    options.onStart?.(synthesizedChannel);
     log.info(
       { session: fallbackMsg.session_id, class: fallbackMsg.recipient_class },
       "Vosk miss, routing to cloud STT",

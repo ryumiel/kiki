@@ -1,4 +1,9 @@
 import WebSocket from "ws";
+import type {
+  ProviderSessionConfig,
+  ProviderToolResult,
+} from "../conversation/provider";
+import { CONVERSATION_TOOLS } from "../conversation/tools";
 import { createLogger } from "../logging";
 import type { PttChannelContext } from "../transport/audio-ws";
 import { buildChannelSystemPrompt } from "../transport/audio-ws";
@@ -55,7 +60,7 @@ export type FunctionCallCallback = (
   name: string,
   args: Record<string, unknown>,
   callId: string,
-) => Promise<string>;
+) => Promise<string | ProviderToolResult | null>;
 export type AudioCallback = (audioBase64: string) => void;
 export type AudioDoneCallback = () => void;
 export type ResponseTextCallback = (text: string, isFinal: boolean) => void;
@@ -94,95 +99,21 @@ For system commands like resetting seat position, use the system function.`,
   },
 };
 
-const NAVAL_AVIATION_TOOLS: XaiTool[] = [
-  {
-    type: "function",
-    name: "execute_comm",
-    description:
-      "Execute a radio communication in DCS. Use when pilot wants to make a radio call.",
-    parameters: {
-      type: "object",
-      properties: {
-        intent: {
-          type: "string",
-          enum: [
-            "COMMS.TANKER_REQUEST_REFUEL",
-            "COMMS.TANKER_REJOIN",
-            "COMMS.AWACS_DECLARE",
-            "COMMS.AWACS_BOGEY_DOPE",
-            "COMMS.AWACS_PICTURE",
-            "COMMS.BALL_CALL",
-            "COMMS.MARSHAL_CHECKIN",
-            "COMMS.TOWER_INBOUND",
-            "COMMS.TOWER_GEAR_CHECK",
-            "COMMS.WINGMAN_TALLY",
-            "COMMS.WINGMAN_VISUAL",
-            "COMMS.GROUND_POWER_ON",
-          ],
-          description: "The communication intent to execute",
-        },
-        recipient: {
-          type: "string",
-          description:
-            "The callsign of the recipient (e.g., Texaco, Overlord, Stennis)",
-        },
-        callsign: {
-          type: "string",
-          description: "The pilot's callsign (e.g., Sniper 3-1)",
-        },
-        position: {
-          type: "string",
-          description: "Position relative to recipient if relevant",
-        },
-        fuel_state: {
-          type: "string",
-          description: "Fuel state in thousands of pounds if relevant",
-        },
-      },
-      required: ["intent"],
-    },
-  },
-  {
-    type: "function",
-    name: "run_checklist",
-    description: "Start, advance, or abort a checklist",
-    parameters: {
-      type: "object",
-      properties: {
-        checklist_id: {
-          type: "string",
-          enum: ["startup", "takeoff", "landing", "refuel"],
-          description: "The checklist to operate on",
-        },
-        action: {
-          type: "string",
-          enum: ["start", "advance", "abort"],
-          description: "The action to take on the checklist",
-        },
-      },
-      required: ["checklist_id", "action"],
-    },
-  },
-  {
-    type: "function",
-    name: "system_action",
-    description: "Execute a system action like resetting VR seat position",
-    parameters: {
-      type: "object",
-      properties: {
-        action: {
-          type: "string",
-          enum: ["reset_seat", "toggle_overlay"],
-          description: "The system action to execute",
-        },
-      },
-      required: ["action"],
-    },
-  },
-];
-
 export class XaiRealtimeClient {
   private ws: WebSocket | null = null;
+  private sessionConfig: ProviderSessionConfig | null = null;
+  configure(config: ProviderSessionConfig): void {
+    this.sessionConfig = config;
+  }
+  private generation = 0;
+  private interruption = 0;
+  private activeResponseId: string | null = null;
+  private cancelling = false;
+  private pendingText: string | null = null;
+  private pendingContinuation = false;
+  private toolsPending = 0;
+  private retiredResponses = new Set<string>();
+  private readonly calls = new Set<string>();
   private config: XaiRealtimeConfig;
   private state: XaiClientState = "idle";
   private lastError: string | null = null;
@@ -238,6 +169,14 @@ export class XaiRealtimeClient {
   }
 
   async connect(): Promise<void> {
+    const generation = ++this.generation;
+    this.calls.clear();
+    this.retiredResponses.clear();
+    this.activeResponseId = null;
+    this.cancelling = false;
+    this.pendingText = null;
+    this.pendingContinuation = false;
+    this.toolsPending = 0;
     const url = "wss://api.x.ai/v1/realtime";
 
     // Use backoff.resume() (not stop) so a caller-driven connect() mid-cycle
@@ -257,6 +196,7 @@ export class XaiRealtimeClient {
 
     if (this.ws) {
       this.ws.removeAllListeners();
+      this.ws.on("error", () => {});
       this.ws.close();
       this.ws = null;
     }
@@ -265,6 +205,8 @@ export class XaiRealtimeClient {
 
     return new Promise((resolve, reject) => {
       this.ws = new WebSocket(url, {
+        handshakeTimeout: 5000,
+        maxPayload: 1024 * 1024,
         headers: {
           Authorization: `Bearer ${this.config.apiKey}`,
         },
@@ -416,6 +358,7 @@ export class XaiRealtimeClient {
       });
 
       this.ws.on("message", (data) => {
+        if (generation !== this.generation) return;
         this.handleMessage(data.toString());
       });
     });
@@ -444,6 +387,12 @@ export class XaiRealtimeClient {
   }
 
   async disconnect(): Promise<void> {
+    ++this.generation;
+    this.calls.clear();
+    this.pendingContinuation = false;
+    this.pendingText = null;
+    this.toolsPending = 0;
+    this.cancelling = false;
     this.backoff.stop();
     this.clearResponseTimer();
     this.isResponding = false;
@@ -453,6 +402,7 @@ export class XaiRealtimeClient {
     }
     if (this.ws) {
       this.ws.removeAllListeners();
+      this.ws.on("error", () => {});
       this.ws.close();
       this.ws = null;
     }
@@ -498,7 +448,9 @@ export class XaiRealtimeClient {
       ...DEFAULT_SESSION_CONFIG,
       model,
       voice,
-      tools: NAVAL_AVIATION_TOOLS,
+      instructions:
+        this.sessionConfig?.instructions ?? DEFAULT_SESSION_CONFIG.instructions,
+      tools: [...(this.sessionConfig?.tools ?? CONVERSATION_TOOLS)],
     };
 
     this.send({
@@ -526,6 +478,22 @@ export class XaiRealtimeClient {
     try {
       const event = JSON.parse(data) as Record<string, unknown>;
       const eventType = event.type as string;
+      const responseId =
+        typeof event.response_id === "string"
+          ? event.response_id
+          : (event.response as { id?: string } | undefined)?.id;
+      if (eventType === "response.created") {
+        if (responseId && this.retiredResponses.has(responseId)) return;
+        this.activeResponseId = responseId ?? null;
+        this.isResponding = true;
+        return;
+      }
+      if (
+        eventType.startsWith("response.") &&
+        ((this.cancelling && eventType !== "response.done") ||
+          (responseId && this.retiredResponses.has(responseId)))
+      )
+        return;
 
       switch (eventType) {
         case "session.created":
@@ -583,19 +551,31 @@ export class XaiRealtimeClient {
 
         case "response.done": {
           this.clearResponseTimer();
+          this.cancelling = false;
           const responseDone = event as ResponseDoneEvent;
           log.info(
             { status: responseDone.response?.status ?? "unknown" },
             "response.done",
           );
+          if (this.activeResponseId)
+            this.retiredResponses.add(this.activeResponseId);
+          this.activeResponseId = null;
+          if (this.retiredResponses.size > 128) {
+            void this.disconnect();
+            return;
+          }
           this.isResponding = false;
           if (this.responseDoneCallback) {
             this.responseDoneCallback();
           }
-          if (this.pendingCommit) {
+          if (this.pendingText !== null) {
+            const text = this.pendingText;
+            this.pendingText = null;
+            this.sendText(text);
+          } else if (this.pendingCommit) {
             this.pendingCommit = false;
             this.commitAndRespond();
-          }
+          } else this.flushContinuation();
           break;
         }
 
@@ -625,27 +605,96 @@ export class XaiRealtimeClient {
     const name = event.name as string;
     const callId = event.call_id as string;
     const argsStr = event.arguments as string;
+    if (
+      typeof callId !== "string" ||
+      !callId ||
+      callId.length > 256 ||
+      this.calls.has(callId)
+    )
+      return;
+    if (this.calls.size >= 1024) {
+      await this.disconnect();
+      return;
+    }
+    this.calls.add(callId);
+    const generation = this.generation;
+    ++this.toolsPending;
+    const interruption = this.interruption;
 
     try {
-      const args = JSON.parse(argsStr) as Record<string, unknown>;
+      let args: Record<string, unknown>;
+      try {
+        args = JSON.parse(argsStr) as Record<string, unknown>;
+      } catch {
+        args = { malformed_arguments: true };
+      }
       log.info({ name, args }, "Function call");
 
       const result = await this.functionCallCallback(name, args, callId);
 
+      if (
+        generation !== this.generation ||
+        result === null ||
+        this.state !== "connected"
+      )
+        return;
       this.send({
         type: "conversation.item.create",
         item: {
           type: "function_call_output",
           call_id: callId,
-          output: result,
+          output: typeof result === "string" ? result : result.output,
         },
       });
 
-      this.isResponding = true;
-      this.startResponseTimer();
-      this.send({ type: "response.create" });
+      if (
+        interruption === this.interruption &&
+        (typeof result === "string" || result.continueResponse)
+      ) {
+        this.pendingContinuation = true;
+      }
     } catch (error) {
       log.error({ err: error }, "Function call error");
+    } finally {
+      if (generation === this.generation) {
+        --this.toolsPending;
+        this.flushContinuation();
+      }
+    }
+  }
+
+  private flushContinuation(): void {
+    if (
+      !this.pendingContinuation ||
+      this.toolsPending > 0 ||
+      this.isResponding ||
+      this.cancelling ||
+      this.state !== "connected"
+    )
+      return;
+    this.pendingContinuation = false;
+    this.isResponding = true;
+    this.startResponseTimer();
+    this.send({ type: "response.create" });
+  }
+
+  interrupt(): void {
+    ++this.interruption;
+    this.pendingCommit = false;
+    this.pendingText = null;
+    this.pendingContinuation = false;
+    if (this.isResponding && !this.cancelling) {
+      this.cancelling = true;
+      this.clearResponseTimer();
+      this.send({ type: "response.cancel" });
+      // Wait for the cancelled response's terminal event before a new create.
+      // Missing cancellation acknowledgement recycles the connection, dropping
+      // the pending utterance rather than leaking old media into a new response.
+      this.responseTimer = setTimeout(() => {
+        ++this.generation;
+        this.forceResetResponseState();
+        this.ws?.terminate();
+      }, 2000);
     }
   }
 
@@ -690,6 +739,9 @@ export class XaiRealtimeClient {
   private forceResetResponseState(): void {
     this.isResponding = false;
     this.pendingCommit = false;
+    this.pendingText = null;
+    this.pendingContinuation = false;
+    this.cancelling = false;
     this.clearResponseTimer();
     if (this.responseDoneCallback) {
       this.responseDoneCallback();
@@ -721,7 +773,8 @@ export class XaiRealtimeClient {
       ? buildChannelSystemPrompt(channelContext)
       : "";
 
-    let instructions = DEFAULT_SESSION_CONFIG.instructions;
+    let instructions =
+      this.sessionConfig?.instructions ?? DEFAULT_SESSION_CONFIG.instructions;
     if (channelPrompt) instructions += `\n\n${channelPrompt}`;
     if (dcsContext) instructions += `\n\n${dcsContext}`;
 
@@ -734,6 +787,12 @@ export class XaiRealtimeClient {
   }
 
   sendText(text: string): void {
+    if (this.isResponding) {
+      if (this.pendingText !== null)
+        throw new Error("A text turn is already pending");
+      this.pendingText = text;
+      return;
+    }
     this.send({
       type: "conversation.item.create",
       item: {
@@ -743,6 +802,7 @@ export class XaiRealtimeClient {
       },
     });
     this.isResponding = true;
+    this.startResponseTimer();
     this.send({ type: "response.create" });
   }
 

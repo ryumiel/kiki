@@ -665,3 +665,56 @@ describe("audio-ws", () => {
     expect(messageHandlers.message).toBeTypeOf("function");
   });
 });
+
+describe("PTT input ownership", () => {
+  it("starts once from metadata and ends the owning input on socket close", async () => {
+    const { startAudioServer } = await import("./audio-ws");
+    const onStart = vi.fn(() => true);
+    const onEnd = vi.fn();
+    const onAudio = vi.fn();
+    startAudioServer({ port: 8080, onStart, onEnd, onAudio });
+    const handlers: Record<string, (data: Buffer | string) => void> = {};
+    mockState.connectionHandler?.({
+      on: (event, handler) => {
+        handlers[event] = handler;
+      },
+    });
+    handlers.message(JSON.stringify({ type: "ptt_start", session_id: 1 }));
+    handlers.message(
+      encodeBinaryAudioFrame(
+        MSG_TYPE_AUDIO_CAPTURE,
+        24000,
+        false,
+        Buffer.alloc(2),
+      ),
+    );
+    expect(onStart).toHaveBeenCalledTimes(1);
+    expect(onAudio).toHaveBeenCalledTimes(1);
+    handlers.close("");
+    expect(onEnd).toHaveBeenCalledTimes(1);
+  });
+  it("drops chunks from a rejected input without cancelling the current owner", async () => {
+    const { startAudioServer } = await import("./audio-ws");
+    const onAudio = vi.fn();
+    const onEnd = vi.fn();
+    startAudioServer({ port: 8080, onStart: () => false, onAudio, onEnd });
+    const handlers: Record<string, (data: Buffer | string) => void> = {};
+    mockState.connectionHandler?.({
+      on: (event, handler) => {
+        handlers[event] = handler;
+      },
+    });
+    handlers.message(JSON.stringify({ type: "ptt_start", session_id: 2 }));
+    handlers.message(
+      encodeBinaryAudioFrame(
+        MSG_TYPE_AUDIO_CAPTURE,
+        24000,
+        false,
+        Buffer.alloc(2),
+      ),
+    );
+    handlers.close("");
+    expect(onAudio).not.toHaveBeenCalled();
+    expect(onEnd).not.toHaveBeenCalled();
+  });
+});

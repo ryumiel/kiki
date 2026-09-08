@@ -39,7 +39,7 @@ pub(super) struct WsConnectionDeps {
 }
 
 fn log_invalid_inbound_text(classification: &InboundTextClassification, text: &str) {
-    let preview = sanitize_log_preview(&text[..text.len().min(200)]);
+    let preview = sanitize_log_preview(&text.chars().take(200).collect::<String>());
 
     match invalid_inbound_branch_label(classification) {
         Some("invalid_json") => {
@@ -158,10 +158,15 @@ pub(super) async fn handle_rio_connection(stream: TcpStream, deps: WsConnectionD
         network,
     } = deps;
 
-    let ws_stream = match tokio_tungstenite::accept_async(stream).await {
-        Ok(ws) => ws,
-        Err(e) => {
-            error!("Handshake failed: {}", e);
+    let ws_stream = match tokio::time::timeout(
+        std::time::Duration::from_secs(5),
+        tokio_tungstenite::accept_async(stream),
+    )
+    .await
+    {
+        Ok(Ok(ws)) => ws,
+        e => {
+            error!("Handshake failed: {:?}", e);
             return;
         }
     };
@@ -194,7 +199,7 @@ pub(super) async fn handle_rio_connection(stream: TcpStream, deps: WsConnectionD
                 msg = response_rx.recv() => {
                     match msg {
                         Some(msg) => {
-                            if write.send(Message::Text(msg)).await.is_err() {
+                            if !matches!(tokio::time::timeout(std::time::Duration::from_secs(2), write.send(Message::Text(msg))).await, Ok(Ok(()))) {
                                 break;
                             }
                         }
@@ -215,7 +220,7 @@ pub(super) async fn handle_rio_connection(stream: TcpStream, deps: WsConnectionD
                 Ok(overlay_payload) = overlay_rx.recv() => {
                     let envelope = RioEnvelope::Overlay { payload: overlay_payload };
                     if let Ok(json) = serde_json::to_string(&envelope) {
-                        if write.send(Message::Text(json)).await.is_err() {
+                        if !matches!(tokio::time::timeout(std::time::Duration::from_secs(2), write.send(Message::Text(json))).await, Ok(Ok(()))) {
                             break;
                         }
                     }
@@ -237,8 +242,11 @@ pub(super) async fn handle_rio_connection(stream: TcpStream, deps: WsConnectionD
     let mut inbound_counters = InboundCounters::default();
     let mut authenticated = expected_token.is_none(); // pre-authenticated if no token configured
     let mut binary_warned = false;
+    let auth_deadline = tokio::time::sleep(std::time::Duration::from_secs(5));
+    tokio::pin!(auth_deadline);
     loop {
         tokio::select! {
+            _ = &mut auth_deadline, if !authenticated => { break; }
             msg = read.next() => {
                 match msg {
                     Some(Ok(Message::Text(text))) => {
@@ -369,8 +377,13 @@ pub(super) async fn handle_rio_connection(stream: TcpStream, deps: WsConnectionD
             error!("Capability task join error: {}", error);
         }
     }
-    if let Err(error) = write_task.await {
-        error!("Writer task join error: {}", error);
+    let mut write_task = write_task;
+    if tokio::time::timeout(std::time::Duration::from_secs(2), &mut write_task)
+        .await
+        .is_err()
+    {
+        write_task.abort();
+        let _ = write_task.await;
     }
 }
 

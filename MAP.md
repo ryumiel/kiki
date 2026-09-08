@@ -103,6 +103,7 @@
 - Where is the desktop backend documented? → [crates/kiki-desktop/src/README.md](crates/kiki-desktop/src/README.md)
 - Where is the runtime services crate documented? → [crates/kiki-runtime/README.md](crates/kiki-runtime/README.md)
 - Where is the HTTP API layer documented? → [crates/kiki-api/README.md](crates/kiki-api/README.md)
+- Where are the offline macOS simulation and provider lifecycle? → [rio/README.md](rio/README.md), [rio/architecture.md](rio/architecture.md), [rio/src/conversation/](rio/src/conversation/), and [crates/kiki-runtime/src/runtime/simulation.rs](crates/kiki-runtime/src/runtime/simulation.rs)
 - Where is the headless runtime wrapper documented? → [crates/kiki-headless/README.md](crates/kiki-headless/README.md)
 - Where is the VR runtime wrapper documented? → [crates/kiki-vr/README.md](crates/kiki-vr/README.md)
 - Where is the desktop frontend documented? → [desktop/README.md](desktop/README.md)

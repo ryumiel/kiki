@@ -216,14 +216,37 @@ pub(super) async fn handle_inbound_envelope(
         RioEnvelope::ToolRequest { payload } => {
             let validation_ctx = {
                 let wm = ctx.world_model.read().await;
-                wm.validation_context()
+                let mut validation = wm.validation_context();
+                // Simulation feeds the same Core-owned freshness calculation.
+                // Stale comms must not retain executable recipient authority.
+                if ctx.runtime.read().await.simulation.is_some()
+                    && wm
+                        .sources
+                        .get(kiki_core::world_model_types::SOURCE_VAICOM_STATE)
+                        .is_none_or(|source| source.realtime_stale())
+                {
+                    validation.all_recipients.clear();
+                    validation.recipients_on_active_freq.clear();
+                }
+                validation
             };
             let mut rt = ctx.runtime.write().await;
             let response = rt.process_tool_request(&validation_ctx, payload);
+            drop(rt);
             let response_envelope = RioEnvelope::ToolResponse { payload: response };
             match serde_json::to_string(&response_envelope) {
                 Ok(response_json) => {
-                    let _ = ctx.response_tx.send(response_json).await;
+                    if tokio::time::timeout(
+                        std::time::Duration::from_secs(2),
+                        ctx.response_tx.send(response_json),
+                    )
+                    .await
+                    .is_err()
+                    {
+                        return DispatchOutcome::Disconnect {
+                            reason: DisconnectReason::InvalidFrame,
+                        };
+                    }
                 }
                 Err(error) => {
                     error!("Failed to serialize tool_response envelope: {}", error);
@@ -234,7 +257,7 @@ pub(super) async fn handle_inbound_envelope(
             let ack = RioEnvelope::HealthAck { timestamp };
             match serde_json::to_string(&ack) {
                 Ok(ack_json) => {
-                    let _ = ctx.response_tx.send(ack_json).await;
+                    let _ = ctx.response_tx.try_send(ack_json);
                 }
                 Err(error) => {
                     error!("Failed to serialize health_ack envelope: {}", error);

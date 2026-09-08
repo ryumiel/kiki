@@ -1,43 +1,140 @@
 # Rio
 
-Rio is the "AI Lane" of the Kiki system. It orchestrates voice interaction, intent recognition, and system tool execution via the Rust Core.
+Rio owns Kiki conversation policy and maps provider tool proposals to Core-owned execution.
+See [architecture.md](architecture.md) for lifecycle ownership and the provider boundary.
 
-## Purpose
-- **Voice Orchestration**: Captures pilot audio and interacts with xAI Grok Realtime API.
-- **Intent Recognition**: Extracts structured intents (comms, checklists, system actions) from transcripts.
-- **Core Coordination**: Dispatches validated tool requests to the Core and handles responses.
+## Provider selection
 
-## Public API
-Rio acts primarily as a WebSocket client to the Core.
-- **Target**: `ws://127.0.0.1:7200` (Canonical Core Port)
-- **Protocol**: JSON IPC with `{ type, payload }` envelope.
-- **Contracts**: Governed by [contracts/](../contracts/).
+`RIO_PROVIDER=grok` is the default. Existing `XAI_API_KEY`, settings-file voice/model preferences
+and Grok reconnect/fatal-error handling remain supported. The adapter retains WebSocket PCM
+media; failures never switch provider, credentials or billing route.
 
-## Servers
-Rio runs two WebSocket servers:
-- **Rio WS** (port 7210): Receives tool requests and state updates from the Core.
-- **Audio WS** (port 8080): Streams PTT-gated audio from the Launcher for voice processing.
+```bash
+cd rio
+npm ci
+npm run dev
+```
 
-## Dependencies
-- **Runtime**: Node.js 18+
-- **Key Packages**: `ws` (IPC), `ajv` (Validation).
-- **External**: xAI API Key (for Grok Realtime).
+`RIO_PROVIDER=deterministic` selects the offline adapter without reading provider credential
+files. For deterministic text/tool input and a device-free deployment, use the simulation CLI
+below. The native-media variant is an Airbridge boundary test double, not a live integration.
 
-## Resilience
-- **Core connection**: `RioCoordinator` reconnects with exponential backoff (3 s base, 30 s cap).
-- **xAI Realtime**: Automatic reconnection with exponential backoff on transient WebSocket failures. Pilots see synthetic transcript feedback ("Voice connection lost/restored").
-- **Fatal error classification**: On fatal handshake errors (HTTP 400, 401, 403, 410) or fatal WebSocket close codes (1002, 1003, 1007, 1009, 1010), the xAI Realtime client abandons the reconnect loop after logging the reason. Pilots hear "Voice AI connection failed. Check API key and restart Rio." instead of the transient reconnect message. Manual recovery: calling `client.connect()` again (e.g., after Rio restart or API key rotation) resets the fatal flag and re-enables reconnection.
+Core endpoints default to command WS `7200` and state HTTP/SSE `7201`, configurable with
+`CORE_WS_URL` and `CORE_HTTP_URL`. Normal service composition also exposes the legacy Rio WS
+on `7210` and PCM input on `8080`; the simulation CLI exposes neither media endpoint.
 
-## Quickstart
-1. Ensure the Core is running on port `7200`.
-2. Configure the xAI API key via the Core config (writes `<app-data>/config/.env`):
-   - `cargo run --bin kiki-cli -- config set xai.api-key sk-your-key`
-   - The Launcher injects `XAI_API_KEY` into Rio on startup.
-3. Configure xAI preferences in `<app-data>/config/settings.json`:
-   - `xai.voice` (e.g., `"Ara"`)
-   - `xai.model` (optional — if set, sent via `session.update`; if omitted, the API uses its default)
-4. Run:
-   ```bash
-   npm install
-   npm run dev
-   ```
+## Supported conversation tools
+
+`execute_comm` is shared by every adapter. Its enum is selected from canonical generated
+intent identifiers and its arguments are validated before Core dispatch:
+
+- `COMMS.TANKER_REQUEST_REFUEL`
+- `COMMS.AWACS_DECLARE`
+- `COMMS.AWACS_PICTURE`
+- `COMMS.BALL_CALL`
+- `COMMS.MARSHAL_CHECKIN`
+- `COMMS.GROUND_POWER_ON`
+- `COMMS.ATC_INBOUND`
+
+Core remains responsible for radio units, recipient availability/category, input eligibility
+and flight-phase rules. Unsupported names, incomplete arguments and unknown intents are
+rejected before dispatch. Full COMMS/Jester coverage is not implemented. Checklist and system
+tools are not advertised because the old realtime path did not establish their actual handler
+completion. The previous hard-coded catalog also contained noncanonical intent IDs; these are
+no longer advertised. This deliberately narrows the advertised surface while preserving Grok
+connection configuration and media behavior.
+
+## Offline macOS two-process simulation
+
+From the repository root, build with existing dependencies and no native audio/gamepad/Vosk
+features:
+
+```bash
+npm --prefix rio ci
+cargo build -p kiki-headless --no-default-features
+```
+
+Terminal 1, from the repository root:
+
+```bash
+KIKI_IPC_TOKEN=kiki-local-simulation-test-token \
+  cargo run -p kiki-headless --no-default-features -- --simulate ready
+```
+
+Terminal 2, from the repository root:
+
+```bash
+KIKI_IPC_TOKEN=kiki-local-simulation-test-token \
+  npm --prefix rio run simulation
+```
+
+The token above is a public fixture for local testing, not a deployment secret. Both endpoints
+bind loopback; the CLI only accepts `127.0.0.1`. No OpenAI/xAI credentials, microphone, DCS,
+Vosk, HOTAS, VR headset or native Airbridge installation is needed. The simulated mission,
+startup log and execution results explicitly identify `SIMULATION`. The simulation starts no
+DCS transports, device services or provider supervisor and cannot fall through to live actuation.
+
+After Rio prints `"event":"ready"`, enter one JSON object per line:
+
+```json
+{"op":"tool","proposal":{"callId":"demo-1","name":"execute_comm","arguments":{"intent":"COMMS.TANKER_REQUEST_REFUEL","recipient":"Texaco"}}}
+{"op":"reconnect"}
+{"op":"replace"}
+{"op":"shutdown"}
+```
+
+`text` accepts a JSON-encoded complete proposal in its `text` field; it is deterministic input,
+not natural-language recognition. `interrupt` requests speech interruption. Core stops with
+Ctrl+C. A duplicate `callId` in the same session produces a suppressed (`null`) result.
+An executed result includes a Core trace ID and confirmation from the in-memory executor.
+
+Core scenarios are `ready`, `unavailable`, `stale`, `rejected` and `execution-timeout`.
+The latter injects an execution endpoint that never acknowledges its 50 ms deadline; it applies
+no action and returns `NOT_IMPLEMENTED` with an explicit simulation explanation using the
+existing response contract. Stale state uses Core source age and recipient gating; rejection
+uses an untuned radio. The fixture only supplies Texaco on 265 MHz, so other tools require
+suitable Core state and can correctly reject in this fixture.
+
+Use `CORE_WS_PORT`/`CORE_HTTP_PORT` on Core and matching URLs on Rio for distinct endpoints.
+The automated suite allocates separate ephemeral loopback endpoints and a control fault proxy:
+
+```bash
+cargo build -p kiki-headless --no-default-features
+npm --prefix rio run test:simulation
+npm --prefix rio test
+cargo test -p kiki-runtime --no-default-features simulation
+```
+
+From the repository root, `npm run validate:macos-preparation` runs the aggregate preparation
+checks, including documentation, formatting/lint, Rust without native features, the two-process
+harness, desktop/Rio tests, and contract/codegen validation. Install root and desktop npm
+dependencies as well as Rio dependencies before running that aggregate. The existing
+`validate:local` remains the default-feature suite and still requires the platform's Vosk
+library to link its Rust tests; lack of that library does not prevent the explicit simulation.
+
+The bounded harness verifies authorization, protocol mismatch, a valid action, unavailable
+recipient, stale state, rejection, execution deadline, duplicate Core traces/provider events,
+late results, uncertain connection loss, reconnect/resync and provider replacement. Child
+processes and ports are closed in cleanup. Provider unit tests additionally cover interruption,
+old-session events, pending limits and shutdown without a consuming UI.
+
+## Deployment boundary
+
+One explicitly launched Rio CLI owns the conversation in this simulation deployment; do not
+also start the desktop or default runtime supervisor. The control path carries no media or
+provider credentials. An IPC token authorizes the local peer; a health ACK after handshake
+establishes that the server accepted it. Trace IDs correlate results and are not universal
+idempotency keys. Simulation retains at most 1,024 trace fingerprints for its process lifetime;
+conflicting duplicates reject, and capacity requires an explicit restart. Nothing automatically
+replays a command after timeout, reconnect, session replacement or process restart.
+
+For a future cross-host deployment, keep listeners on loopback and use an operator-managed
+authenticated, encrypted tunnel (for example SSH with verified host keys) for both control and
+state endpoints, with a privately paired IPC token. Plain WebSocket/HTTP is **not** transport
+protection on a LAN. This task adds no TLS gateway and qualifies no LAN, firewall or Windows
+behavior. See [Core-Rio IPC](../docs/ipc/core-rio.md) for protocol and security ownership.
+
+The next native integration step is agreement on a tool-capable Airbridge transport implementing
+[provider.ts](src/conversation/provider.ts), then a separately authorized live tool round trip
+against this same simulated Core. Native capture/playback, OAuth renewal, WebRTC reconnection,
+Windows hardware and real-provider qualification remain subsequent work.

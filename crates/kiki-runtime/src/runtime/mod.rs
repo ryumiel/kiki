@@ -1,5 +1,6 @@
 mod lua_task;
 mod monitor_tasks;
+pub mod simulation;
 mod udp_task;
 mod vaicom_task;
 mod ws_audio_task;
@@ -84,6 +85,7 @@ pub struct RuntimeHandles {
 }
 
 pub struct CoreRuntime {
+    simulation: Option<simulation::SimulatedExecutor>,
     pub(crate) ingest: IngestCoordinator,
     rules: RuleEngine,
     tool_bridge: ToolBridge,
@@ -173,6 +175,7 @@ impl CoreRuntime {
         };
 
         Self {
+            simulation: None,
             ingest,
             rules: RuleEngine::new(),
             tool_bridge: ToolBridge::new(catalog.clone()),
@@ -244,6 +247,34 @@ impl CoreRuntime {
         validation_ctx: &ToolValidationContext,
         request: ToolRequest,
     ) -> ToolResponse {
+        if let Some(sim) = &self.simulation {
+            if let Some(trace) = request.trace_id.as_ref() {
+                if let Some((fingerprint, response)) = sim.results.get(trace) {
+                    if fingerprint == &serde_json::to_string(&request).unwrap_or_default() {
+                        return response.clone();
+                    }
+                    return ToolResponse {
+                        executed: false,
+                        blocked_reason: Some("INTENT_UNKNOWN".into()),
+                        suggestions: Some(vec!["SIMULATION: conflicting duplicate trace".into()]),
+                        ..response.clone()
+                    };
+                }
+            }
+            if sim.results.len() >= 1024 {
+                return ToolResponse {
+                    version: request.version,
+                    executed: false,
+                    blocked_reason: Some("NOT_IMPLEMENTED".into()),
+                    suggestions: Some(vec![
+                        "SIMULATION: deduplication capacity reached; restart explicitly".into(),
+                    ]),
+                    trace_id: request.trace_id,
+                    timestamp: request.timestamp,
+                };
+            }
+        }
+        let fingerprint = serde_json::to_string(&request).unwrap_or_default();
         let intent = request.intent.clone();
         let payload = request.payload.clone();
         let trace_id = request.trace_id.clone();
@@ -255,9 +286,34 @@ impl CoreRuntime {
             coordinator.queue_action_dispatched(trace_id, &intent);
         }
 
+        let mut simulated_context;
+        let validation_ctx = if self
+            .simulation
+            .as_ref()
+            .is_some_and(|sim| sim.scenario == simulation::SimulationScenario::Stale)
+        {
+            simulated_context = validation_ctx.clone();
+            simulated_context.all_recipients.clear();
+            simulated_context.recipients_on_active_freq.clear();
+            &simulated_context
+        } else {
+            validation_ctx
+        };
         let mut response = self.tool_bridge.execute(validation_ctx, request);
 
-        if response.executed {
+        if let Some(sim) = &mut self.simulation {
+            if response.executed {
+                if intent.starts_with("COMMS.") {
+                    sim.apply(&mut response, &intent);
+                } else {
+                    response.executed = false;
+                    response.blocked_reason = Some("NOT_IMPLEMENTED".into());
+                }
+            }
+            if let Some(trace) = response.trace_id.clone() {
+                sim.results.insert(trace, (fingerprint, response.clone()));
+            }
+        } else if response.executed {
             if intent.starts_with("COMMS.") {
                 let cmd =
                     kiki_dcs::dcs_lua::commands::DcsCommandBuilder::comm_send_intent(&intent, None);

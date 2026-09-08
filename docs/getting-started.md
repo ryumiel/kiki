@@ -2,6 +2,15 @@
 
 Complete setup guide for running Kiki - Naval Aviation Voice Companion.
 
+## Offline macOS preparation
+
+For device-free development, start with [Rio's two-process simulation](../rio/README.md#offline-macos-two-process-simulation).
+This path needs Rust, Node.js and the repository dependencies. DCS, Windows, Vosk, HOTAS, VR,
+cloud credentials and microphone access are not required. It runs real Core validation against
+explicit simulated state/execution and does not qualify live devices or providers.
+Use `npm run validate:macos-preparation` for aggregate offline preparation checks; the default
+`validate:local` continues to include native-feature tests that require a Vosk library.
+
 ## Prerequisites
 
 ### Required Software
@@ -320,14 +329,19 @@ The headless binary provides:
 - HTTP API on port 7201 (override via `CORE_HTTP_PORT` in `.env`) and WebSocket server on port 7200
 - Graceful shutdown via Ctrl+C
 
-**Feature flags** (`kiki-runtime`):
+**Feature flags** (`kiki-headless` forwards these to `kiki-runtime`):
 - `audio-hardware` (default): Enables cpal/opus audio capture and playback
 - `gamepad` (default): Enables gilrs joystick/gamepad PTT input
+- `vosk-recognition` (default): Enables local Vosk recognition
 
-Build without audio hardware (e.g., for testing):
+Build without audio hardware, gamepad and Vosk (features are disabled transitively):
 ```bash
 cargo build -p kiki-headless --no-default-features
 ```
+
+For explicit simulation, use `-- --simulate ready` with an IPC test token. See
+[the exact two-terminal commands](../rio/README.md#offline-macos-two-process-simulation).
+The default binary without `--simulate` retains the normal runtime composition.
 
 ### Terminal 2: Rio
 

@@ -30,3 +30,13 @@ export const createToolSchemaValidator = (): ToolSchemaValidator => {
     responseErrors: () => formatErrors(responseValidator.errors),
   };
 };
+
+/** Core state baseline validation uses the same canonical schema loader. */
+export const createStateSchemaValidator = (): ((
+  payload: unknown,
+) => boolean) => {
+  const ajv = new Ajv2020({ allErrors: true });
+  addFormats(ajv);
+  const validate = ajv.compile(loadSchema("unified-state.schema.json"));
+  return (payload: unknown) => validate(payload) as boolean;
+};

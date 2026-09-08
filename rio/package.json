@@ -13,7 +13,9 @@
     "generate:contracts": "node ../scripts/codegen/index.js",
     "validate:contracts": "node scripts/validate-contracts.js",
     "simulate:transcripts": "node -r ts-node/register tests/sim/transcript.ts",
-    "text-test": "npx tsx src/cli-text.ts"
+    "text-test": "npx tsx src/cli-text.ts",
+    "simulation": "node -r ts-node/register src/cli-simulation.ts",
+    "test:simulation": "node -r ts-node/register tests/sim/control-loop.ts"
   },
   "dependencies": {
     "dotenv": "^16.4.0",

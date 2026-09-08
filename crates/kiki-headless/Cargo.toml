@@ -7,9 +7,15 @@ edition = "2021"
 name = "kiki-headless"
 path = "src/main.rs"
 
+[features]
+default = ["audio-hardware", "gamepad", "vosk-recognition"]
+audio-hardware = ["kiki-runtime/audio-hardware"]
+gamepad = ["kiki-runtime/gamepad"]
+vosk-recognition = ["kiki-runtime/vosk-recognition"]
+
 [dependencies]
 kiki-core = { path = "../kiki-core" }
-kiki-runtime = { path = "../kiki-runtime" }
+kiki-runtime = { path = "../kiki-runtime", default-features = false }
 tokio = { workspace = true, features = ["full"] }
 log = { workspace = true }
 anyhow = { workspace = true }

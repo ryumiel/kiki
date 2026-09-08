@@ -1,0 +1,266 @@
+import { EventEmitter } from "node:events";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { CONTRACT_VERSION } from "../contracts/index";
+
+const sockets = vi.hoisted(
+  () =>
+    [] as Array<{
+      emit: (event: string, ...args: unknown[]) => void;
+      sent: string[];
+    }>,
+);
+vi.mock("ws", () => ({
+  default: class extends EventEmitter {
+    static OPEN = 1;
+    readyState = 1;
+    sent: string[] = [];
+    constructor() {
+      super();
+      sockets.push(this);
+    }
+    send(value: string) {
+      this.sent.push(value);
+    }
+    close() {
+      this.readyState = 3;
+    }
+  },
+}));
+
+import { GrokProvider } from "./grok";
+import { ConversationSession } from "./session";
+
+let session: ConversationSession;
+afterEach(async () => {
+  await session?.close();
+  sockets.length = 0;
+  vi.useRealTimers();
+});
+
+describe("Grok adapter through shared conversation dispatch", () => {
+  it("preserves session preferences and PCM while using the validated tool/result path", async () => {
+    const core = {
+      sendToolRequest: vi.fn(async () => ({
+        version: CONTRACT_VERSION,
+        executed: true,
+        trace_id: "core-id",
+      })),
+    };
+    const grok = GrokProvider.create({
+      apiKey: "fixture-only",
+      model: "test-model",
+      voice: "Ara",
+    });
+    session = new ConversationSession(core);
+    const connected = session.replace(grok);
+    await Promise.resolve();
+    await Promise.resolve();
+    const socket = sockets[0];
+    socket.emit("open");
+    await connected;
+    const config = socket.sent
+      .map((v) => JSON.parse(v))
+      .find((v) => v.type === "session.update").session;
+    expect(config).toMatchObject({
+      model: "test-model",
+      voice: "Ara",
+      turn_detection: { type: null },
+    });
+    expect(config.tools[0].name).toBe("execute_comm");
+    grok.pcm.append("AA==");
+    expect(JSON.parse(socket.sent.at(-1) ?? "{}")).toEqual({
+      type: "input_audio_buffer.append",
+      audio: "AA==",
+    });
+    const event = {
+      type: "response.function_call_arguments.done",
+      name: "execute_comm",
+      call_id: "grok-call",
+      arguments: JSON.stringify({
+        intent: "COMMS.TANKER_REQUEST_REFUEL",
+        recipient: "Texaco",
+      }),
+    };
+    socket.emit("message", JSON.stringify(event));
+    socket.emit("message", JSON.stringify(event));
+    await vi.waitFor(() =>
+      expect(core.sendToolRequest).toHaveBeenCalledTimes(1),
+    );
+    await vi.waitFor(() =>
+      expect(
+        socket.sent.some(
+          (v) => JSON.parse(v).item?.type === "function_call_output",
+        ),
+      ).toBe(true),
+    );
+    const outputs = socket.sent
+      .map((v) => JSON.parse(v))
+      .filter((v) => v.item?.type === "function_call_output");
+    expect(outputs).toHaveLength(1);
+    expect(outputs[0].item.call_id).toBe("grok-call");
+    expect(JSON.parse(outputs[0].item.output)).toMatchObject({
+      success: true,
+      trace_id: "core-id",
+    });
+  });
+  it("disconnect prevents a pending Grok tool result from leaking to a new socket", async () => {
+    let resolve!: (value: { version: string; executed: boolean }) => void;
+    session = new ConversationSession({
+      sendToolRequest: vi.fn(
+        () =>
+          new Promise<{ version: string; executed: boolean }>((r) => {
+            resolve = r;
+          }),
+      ),
+    });
+    const grok = GrokProvider.create({ apiKey: "fixture-only" });
+    const connected = session.replace(grok);
+    await Promise.resolve();
+    await Promise.resolve();
+    sockets[0].emit("open");
+    await connected;
+    sockets[0].emit(
+      "message",
+      JSON.stringify({
+        type: "response.function_call_arguments.done",
+        name: "execute_comm",
+        call_id: "old-call",
+        arguments: JSON.stringify({ intent: "COMMS.TANKER_REQUEST_REFUEL" }),
+      }),
+    );
+    await session.close();
+    resolve({ version: CONTRACT_VERSION, executed: true });
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(
+      sockets[0].sent.some(
+        (value) => JSON.parse(value).item?.type === "function_call_output",
+      ),
+    ).toBe(false);
+  });
+});
+
+it("waits for response completion and all tool results before one continuation", async () => {
+  const resolvers: Array<
+    (value: { version: string; executed: boolean }) => void
+  > = [];
+  session = new ConversationSession({
+    sendToolRequest: vi.fn(
+      () =>
+        new Promise<{ version: string; executed: boolean }>((resolve) =>
+          resolvers.push(resolve),
+        ),
+    ),
+  });
+  const grok = GrokProvider.create({ apiKey: "fixture-only" });
+  const connecting = session.replace(grok);
+  await Promise.resolve();
+  await Promise.resolve();
+  const socket = sockets[0];
+  socket.emit("open");
+  await connecting;
+  session.submitText("request refuel");
+  socket.emit(
+    "message",
+    JSON.stringify({ type: "response.created", response: { id: "r1" } }),
+  );
+  for (const call of ["a", "b"])
+    socket.emit(
+      "message",
+      JSON.stringify({
+        type: "response.function_call_arguments.done",
+        response_id: "r1",
+        name: "execute_comm",
+        call_id: call,
+        arguments: JSON.stringify({ intent: "COMMS.TANKER_REQUEST_REFUEL" }),
+      }),
+    );
+  for (const resolve of resolvers)
+    resolve({ version: CONTRACT_VERSION, executed: true });
+  await vi.waitFor(() =>
+    expect(
+      socket.sent.filter(
+        (v) => JSON.parse(v).item?.type === "function_call_output",
+      ),
+    ).toHaveLength(2),
+  );
+  expect(
+    socket.sent.filter((v) => JSON.parse(v).type === "response.create"),
+  ).toHaveLength(1);
+  socket.emit(
+    "message",
+    JSON.stringify({ type: "response.done", response: { id: "r1" } }),
+  );
+  expect(
+    socket.sent.filter((v) => JSON.parse(v).type === "response.create"),
+  ).toHaveLength(2);
+  socket.emit(
+    "message",
+    JSON.stringify({ type: "response.done", response: { id: "r1" } }),
+  );
+  expect(grok.getIsResponding()).toBe(true);
+});
+
+it("PTT interruption drops cancelled audio and waits for terminal acknowledgement", async () => {
+  session = new ConversationSession({ sendToolRequest: vi.fn() });
+  const grok = GrokProvider.create({ apiKey: "fixture-only" });
+  const audio = vi.fn();
+  grok.pcm.onAudio(audio);
+  const connecting = session.replace(grok);
+  await Promise.resolve();
+  await Promise.resolve();
+  const socket = sockets[0];
+  socket.emit("open");
+  await connecting;
+  session.submitText("speak");
+  socket.emit(
+    "message",
+    JSON.stringify({ type: "response.created", response: { id: "old" } }),
+  );
+  session.press({ channel: null });
+  session.appendAudio(Buffer.from([0, 0]));
+  session.release();
+  expect(
+    socket.sent.filter((v) => JSON.parse(v).type === "response.cancel"),
+  ).toHaveLength(1);
+  expect(
+    socket.sent.filter((v) => JSON.parse(v).type === "response.create"),
+  ).toHaveLength(1);
+  socket.emit(
+    "message",
+    JSON.stringify({
+      type: "response.output_audio.delta",
+      response_id: "old",
+      delta: "AA==",
+    }),
+  );
+  expect(audio).not.toHaveBeenCalled();
+  socket.emit(
+    "message",
+    JSON.stringify({ type: "response.done", response: { id: "old" } }),
+  );
+  expect(
+    socket.sent.filter((v) => JSON.parse(v).type === "response.create"),
+  ).toHaveLength(2);
+  socket.emit(
+    "message",
+    JSON.stringify({ type: "response.created", response: { id: "new" } }),
+  );
+  socket.emit(
+    "message",
+    JSON.stringify({
+      type: "response.output_audio.delta",
+      response_id: "old",
+      delta: "AA==",
+    }),
+  );
+  socket.emit(
+    "message",
+    JSON.stringify({
+      type: "response.output_audio.delta",
+      response_id: "new",
+      delta: "BB==",
+    }),
+  );
+  expect(audio).toHaveBeenCalledExactlyOnceWith("BB==");
+});

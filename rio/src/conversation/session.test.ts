@@ -1,0 +1,227 @@
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { CONTRACT_VERSION } from "../contracts/index";
+import type { InternalToolResponse } from "../coordinator/coordinator";
+import { DeterministicProvider } from "./deterministic";
+import { CONVERSATION_INSTRUCTIONS, INITIAL_AIRBRIDGE_PROFILE } from "./policy";
+import { ConversationSession } from "./session";
+import { CONVERSATION_TOOLS } from "./tools";
+
+const proposal = (callId = "call-1") => ({
+  callId,
+  name: "execute_comm",
+  arguments: { intent: "COMMS.TANKER_REQUEST_REFUEL", recipient: "Texaco" },
+});
+const success = {
+  version: CONTRACT_VERSION,
+  executed: true,
+  trace_id: "core-trace",
+};
+const sessions: ConversationSession[] = [];
+async function setup(
+  send = vi.fn(async (): Promise<InternalToolResponse> => success),
+  native = true,
+) {
+  const transcript = vi.fn();
+  const provider = new DeterministicProvider(native);
+  const session = new ConversationSession(
+    { sendToolRequest: send },
+    { transcript },
+    100,
+  );
+  sessions.push(session);
+  await session.replace(provider, {
+    instructions: CONVERSATION_INSTRUCTIONS,
+    tools: CONVERSATION_TOOLS,
+    profile: INITIAL_AIRBRIDGE_PROFILE,
+  });
+  return { session, provider, send, transcript };
+}
+afterEach(async () => {
+  for (const session of sessions.splice(0)) await session.close();
+  vi.useRealTimers();
+});
+
+describe("provider-independent conversation and native endpoint test double", () => {
+  it("delivers configuration, context, transcript and correlated Core result without PCM", async () => {
+    const { session, provider, send, transcript } = await setup();
+    expect(provider.configuration?.profile).toEqual(INITIAL_AIRBRIDGE_PROFILE);
+    expect(provider.capabilities.media).toBe("native");
+    session.updateContext({ channel: null, state: "Core snapshot" });
+    expect(provider.context?.state).toBe("Core snapshot");
+    provider.emitTranscript("Texaco, request refuel");
+    const result = await provider.propose(proposal());
+    expect(send).toHaveBeenCalledWith("COMMS.TANKER_REQUEST_REFUEL", {
+      recipient: "Texaco",
+    });
+    expect(JSON.parse(result?.output ?? "{}")).toMatchObject({
+      success: true,
+      outcome: "executed",
+      trace_id: "core-trace",
+    });
+    expect(transcript).toHaveBeenCalledWith(
+      "Texaco, request refuel",
+      "pilot",
+      true,
+    );
+    expect(provider.results[0].callId).toBe("call-1");
+  });
+  it("validates malformed, unsupported and incomplete proposals before dispatch", async () => {
+    const { provider, send } = await setup();
+    for (const [i, p] of [
+      { ...proposal(), name: "system_action" },
+      { ...proposal(), arguments: { intent: "COMMS.DOES_NOT_EXIST" } },
+      { ...proposal(), arguments: null },
+      { ...proposal(), arguments: {} },
+      {
+        ...proposal(),
+        arguments: { intent: "COMMS.TANKER_REQUEST_REFUEL", recipient: 42 },
+      },
+    ].entries()) {
+      const result = await provider.propose({ ...p, callId: String(i) });
+      expect(JSON.parse(result?.output ?? "{}").success).toBe(false);
+    }
+    expect(send).not.toHaveBeenCalled();
+  });
+  it("suppresses duplicate calls while pending and after completion", async () => {
+    let resolve!: (response: InternalToolResponse) => void;
+    const { provider, send } = await setup(
+      vi.fn(
+        () =>
+          new Promise((r) => {
+            resolve = r;
+          }),
+      ),
+    );
+    const pending = provider.propose(proposal());
+    expect(await provider.propose(proposal())).toBeNull();
+    resolve(success);
+    await pending;
+    expect(await provider.propose(proposal())).toBeNull();
+    expect(send).toHaveBeenCalledTimes(1);
+  });
+  it("reports Core rejection and uncertain execution separately without replay", async () => {
+    const { provider, send } = await setup(
+      vi.fn(async () => ({
+        version: CONTRACT_VERSION,
+        executed: false,
+        blocked_reason: "TIMEOUT",
+        outcome: "unknown",
+      })),
+    );
+    expect(
+      JSON.parse((await provider.propose(proposal()))?.output ?? "{}"),
+    ).toMatchObject({ success: false, outcome: "unknown" });
+    await provider.propose(proposal());
+    expect(send).toHaveBeenCalledTimes(1);
+  });
+  it("times out a silent dispatcher and ignores its late result", async () => {
+    vi.useFakeTimers();
+    let resolve!: (response: InternalToolResponse) => void;
+    const { provider } = await setup(
+      vi.fn(
+        () =>
+          new Promise((r) => {
+            resolve = r;
+          }),
+      ),
+    );
+    const pending = provider.propose(proposal());
+    await vi.advanceTimersByTimeAsync(101);
+    expect(JSON.parse((await pending)?.output ?? "{}").outcome).toBe("unknown");
+    resolve(success);
+    await Promise.resolve();
+    expect(provider.results).toHaveLength(1);
+    expect(await provider.propose(proposal())).toBeNull();
+  });
+  it("interrupts speech without claiming to cancel a dispatched command", async () => {
+    let resolve!: (response: InternalToolResponse) => void;
+    const { session, provider, transcript } = await setup(
+      vi.fn(
+        () =>
+          new Promise((r) => {
+            resolve = r;
+          }),
+      ),
+    );
+    const pending = provider.propose(proposal());
+    session.interrupt();
+    resolve(success);
+    const result = await pending;
+    expect(result?.continueResponse).toBe(false);
+    expect(JSON.parse(result?.output ?? "{}").success).toBe(true);
+    expect(transcript).not.toHaveBeenCalled();
+  });
+  it("replacement discards old proposals, transcripts and late dispatched results", async () => {
+    let resolve!: (response: InternalToolResponse) => void;
+    const { session, provider, transcript, send } = await setup(
+      vi.fn(
+        () =>
+          new Promise((r) => {
+            resolve = r;
+          }),
+      ),
+    );
+    const pending = provider.propose(proposal());
+    const replacement = new DeterministicProvider(true);
+    await session.replace(replacement);
+    expect(await pending).toBeNull();
+    provider.emitTranscript("late old transcript");
+    expect(await provider.propose(proposal("late"))).toBeNull();
+    resolve(success);
+    await Promise.resolve();
+    expect(provider.results).toHaveLength(0);
+    expect(transcript).not.toHaveBeenCalled();
+    expect(send).toHaveBeenCalledTimes(1);
+  });
+  it("provider failure and shutdown settle pending work without event consumers", async () => {
+    const { provider, session } = await setup(
+      vi.fn(() => new Promise(() => {})),
+    );
+    const pending = provider.propose(proposal());
+    provider.fail();
+    expect(await pending).toBeNull();
+    await session.close();
+    expect(await provider.propose(proposal("late"))).toBeNull();
+  });
+  it("bounds concurrent work and cleans up held PTT on its deadline", async () => {
+    vi.useFakeTimers();
+    const { provider, send, session } = await setup(
+      vi.fn(() => new Promise(() => {})),
+    );
+    const pending = Array.from({ length: 32 }, (_, i) =>
+      provider.propose(proposal(String(i))),
+    );
+    const busy = await provider.propose(proposal("overflow"));
+    expect(JSON.parse(busy?.output ?? "{}").reason).toBe("BUSY");
+    expect(send).toHaveBeenCalledTimes(32);
+    expect(session.press({ channel: null })).toBe(true);
+    expect(session.press({ channel: null })).toBe(false);
+    await vi.advanceTimersByTimeAsync(20_001);
+    expect(session.press({ channel: null })).toBe(true);
+    await session.close();
+    await Promise.all(pending);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+});
+
+it("PTT release submits once and native failure has terminal cleanup", async () => {
+  const { provider, session } = await setup();
+  const submit = vi.spyOn(provider, "submitTurn");
+  expect(session.press({ channel: null })).toBe(true);
+  session.release();
+  session.release();
+  expect(submit).toHaveBeenCalledTimes(1);
+  provider.fail();
+  expect(session.press({ channel: null })).toBe(false);
+  expect(() => session.submitText("text")).toThrow("Provider not ready");
+});
+
+it("a provider readiness failure closes its native endpoint", async () => {
+  const { session } = await setup();
+  const failed = new DeterministicProvider(true);
+  vi.spyOn(failed, "connect").mockRejectedValue(new Error("not ready"));
+  const close = vi.spyOn(failed, "disconnect");
+  await expect(session.replace(failed)).rejects.toThrow("not ready");
+  expect(close).toHaveBeenCalledTimes(1);
+  expect(await failed.propose(proposal())).toBeNull();
+});

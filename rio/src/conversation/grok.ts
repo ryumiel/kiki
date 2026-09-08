@@ -1,0 +1,80 @@
+import {
+  XaiRealtimeClient,
+  type XaiRealtimeConfig,
+} from "../realtime/xai-realtime";
+import type {
+  ConversationProvider,
+  ProviderContext,
+  ProviderSessionConfig,
+  ProviderToolProposal,
+  ProviderToolResult,
+} from "./provider";
+
+/** Existing Grok wire client, including its reconnect/error policy and PCM path. */
+export class GrokProvider implements ConversationProvider {
+  readonly id = "grok";
+  readonly capabilities = {
+    media: "pcm24",
+    text: true,
+    tools: true,
+    reconnect: "automatic",
+    interruption: "cancel-response",
+  } as const;
+  readonly pcm;
+  private health: (ready: boolean) => void = () => {};
+  constructor(private readonly client: XaiRealtimeClient) {
+    this.pcm = {
+      append: (audio: string) => client.sendAudio(audio),
+      onAudio: (cb: (audio: string) => void) => client.onAudio(cb),
+      onAudioDone: (cb: () => void) => client.onAudioDone(cb),
+    };
+  }
+  static create(config: XaiRealtimeConfig): GrokProvider {
+    return new GrokProvider(new XaiRealtimeClient(config));
+  }
+  configure(config: ProviderSessionConfig) {
+    this.client.configure(config);
+  }
+  connect() {
+    return this.client.connect().then(() => this.health(true));
+  }
+  disconnect() {
+    return this.client.disconnect();
+  }
+  getStatus() {
+    return this.client.getStatus();
+  }
+  getIsResponding() {
+    return this.client.getIsResponding();
+  }
+  updateContext(context: ProviderContext) {
+    this.client.updateChannelContext(context.channel, context.state);
+  }
+  submitTurn(text?: string) {
+    if (text !== undefined) this.client.sendText(text);
+    else this.client.commitAndRespond();
+  }
+  interrupt() {
+    this.client.interrupt();
+  }
+  onHealth(cb: (connected: boolean) => void) {
+    this.health = cb;
+    this.client.onConnectionChanged(cb);
+  }
+  onTranscript(cb: (text: string, final: boolean) => void) {
+    this.client.onTranscript(cb);
+  }
+  onResponseText(cb: (text: string, final: boolean) => void) {
+    this.client.onResponseText(cb);
+  }
+  onResponseDone(cb: () => void) {
+    this.client.onResponseDone(cb);
+  }
+  onToolProposal(
+    cb: (proposal: ProviderToolProposal) => Promise<ProviderToolResult | null>,
+  ) {
+    this.client.onFunctionCall((name, args, callId) =>
+      cb({ name, arguments: args, callId }),
+    );
+  }
+}

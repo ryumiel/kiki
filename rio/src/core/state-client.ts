@@ -12,6 +12,7 @@ import { createLogger } from "../logging";
 import { classifyConnectionFailure } from "../realtime/connection-error";
 import { ReconnectBackoff } from "../transport/reconnect-backoff";
 import { reloadIpcToken } from "../transport/token";
+import { createStateSchemaValidator } from "../validation/tool-schema";
 
 /** Flat map of DCS-BIOS control values (matches UnifiedState["bios"]). */
 export type BiosMap = { [k: string]: (boolean | number | string) | undefined };
@@ -57,6 +58,7 @@ export type ConnectionCallback = (connected: boolean) => void;
 const log = createLogger("rio:state-client");
 
 const MAX_BUFFERED_EVENTS = 50;
+const validateSnapshot = createStateSchemaValidator();
 
 interface ParsedSseEvent {
   id?: string;
@@ -210,6 +212,10 @@ export class CoreStateClient {
   private eventBuffer: BufferedEvent[] = [];
   private lastSeq: number | null = null;
   private request: http.ClientRequest | null = null;
+  private synchronized = false;
+  private snapshotRequest: http.ClientRequest | null = null;
+  private bufferedFrames: StreamFrame[] = [];
+  private explicitToken = false;
   private connected = false;
   private readonly backoff = new ReconnectBackoff({
     logger: log,
@@ -230,6 +236,7 @@ export class CoreStateClient {
   constructor(baseUrl: string, options?: { token?: string | null }) {
     this.baseUrl = baseUrl;
     this.token = options?.token ?? null;
+    this.explicitToken = options?.token != null;
     this.state = CoreStateClient.defaultState();
   }
 
@@ -275,6 +282,10 @@ export class CoreStateClient {
 
   isConnected(): boolean {
     return this.connected;
+  }
+
+  isSynchronized(): boolean {
+    return this.connected && this.synchronized;
   }
 
   getStatus(): {
@@ -442,6 +453,7 @@ export class CoreStateClient {
       }
 
       this.setConnected(true);
+      void this.fetchFullState();
       // Capture the 200-received timestamp in closure scope so end/error/
       // close handlers on this response can compute `connectedDurationMs`.
       // Closure (not instance field) survives the stale-lifecycle guard
@@ -457,6 +469,10 @@ export class CoreStateClient {
       res.on("data", (chunk: string) => {
         if (req !== this.request) return;
         buffer += chunk;
+        if (buffer.length > 1024 * 1024) {
+          req.destroy(new Error("SSE buffer limit"));
+          return;
+        }
         buffer = this.drainBuffer(buffer);
       });
 
@@ -572,7 +588,13 @@ export class CoreStateClient {
       this.frameCallback(frame);
     }
 
-    this.handleFrame(frame);
+    if (this.snapshotRequest) {
+      if (this.bufferedFrames.length >= 512) {
+        this.request?.destroy(new Error("State resync backlog limit"));
+        return;
+      }
+      this.bufferedFrames.push(frame);
+    } else this.handleFrame(frame);
   }
 
   private handleFrame(frame: StreamFrame): void {
@@ -678,48 +700,70 @@ export class CoreStateClient {
   }
 
   private fetchFullState(): Promise<void> {
-    const stateUrl = new URL("/v1/state", this.baseUrl);
-    const fetchHeaders: Record<string, string> = {};
-    if (this.token) {
-      fetchHeaders.Authorization = `Bearer ${this.token}`;
-    }
-
+    if (this.snapshotRequest) return Promise.resolve();
+    this.synchronized = false;
+    const stream = this.request;
+    const headers: Record<string, string> = {};
+    if (this.token) headers.Authorization = `Bearer ${this.token}`;
     return new Promise((resolve) => {
-      http
-        .get(stateUrl, { headers: fetchHeaders }, (res) => {
-          if (res.statusCode !== 200) {
-            log.error(
-              { statusCode: res.statusCode },
-              "GET /v1/state returned HTTP error",
-            );
-            resolve();
-            return;
-          }
-
+      const req = http.get(
+        new URL("/v1/state", this.baseUrl),
+        { headers },
+        (res) => {
           let body = "";
           res.setEncoding("utf-8");
           res.on("data", (chunk: string) => {
             body += chunk;
+            if (body.length > 4 * 1024 * 1024)
+              req.destroy(new Error("Snapshot limit exceeded"));
           });
           res.on("end", () => {
+            if (req !== this.snapshotRequest || stream !== this.request) {
+              resolve();
+              return;
+            }
+            this.snapshotRequest = null;
             try {
-              const fullState = normalizeUnifiedState(
-                JSON.parse(body) as Record<string, unknown>,
-              );
-              this.state = fullState;
+              if (res.statusCode !== 200)
+                throw new Error(`Snapshot HTTP ${res.statusCode}`);
+              const raw = JSON.parse(body) as Record<string, unknown>;
+              if (!validateSnapshot(raw))
+                throw new Error("Invalid Core snapshot");
+              this.state = normalizeUnifiedState(raw);
+              const frames = this.bufferedFrames;
+              this.bufferedFrames = [];
+              this.synchronized = true;
+              for (const frame of frames) {
+                if (
+                  frame.type === "event" ||
+                  frame.type === "status" ||
+                  (frame.snapshot_seq ?? 0) > this.state.revision
+                )
+                  this.handleFrame(frame);
+              }
               this.notifyStateChange();
-              log.info({ revision: fullState.revision }, "Full state synced");
-            } catch (err) {
-              log.error({ err }, "Failed to parse /v1/state response");
+            } catch (error) {
+              log.error({ err: error }, "State resync failed");
+              this.request?.destroy(new Error("State resync failed"));
             }
             resolve();
           });
-          res.on("error", () => resolve());
-        })
-        .on("error", (err) => {
-          log.error({ err }, "Error fetching /v1/state");
-          resolve();
-        });
+          res.on("error", () => {
+            req.destroy();
+            resolve();
+          });
+        },
+      );
+      this.snapshotRequest = req;
+      req.setTimeout(5000, () => req.destroy(new Error("Snapshot timeout")));
+      req.on("error", (error) => {
+        if (this.snapshotRequest === req) {
+          this.snapshotRequest = null;
+          this.request?.destroy(error);
+        }
+        resolve();
+      });
+      req.on("close", resolve);
     });
   }
 
@@ -737,12 +781,17 @@ export class CoreStateClient {
       // reloadIpcToken() can throw on a transient file-read failure; the
       // backoff's try/catch around fn absorbs the throw and reschedules
       // with the already-escalated delay.
-      this.token = reloadIpcToken();
+      if (!this.explicitToken) this.token = reloadIpcToken();
       this.startStream();
     });
   }
 
   private abortRequest(): void {
+    this.synchronized = false;
+    this.bufferedFrames = [];
+    const snapshot = this.snapshotRequest;
+    this.snapshotRequest = null;
+    snapshot?.destroy();
     if (this.request) {
       // Detach all listeners BEFORE destroy so any deferred 'error'/'close'
       // emitted by the destroyed ClientRequest cannot re-enter scheduleStreamRetry
@@ -772,6 +821,7 @@ export class CoreStateClient {
     // "connected" to consumers. Fatal → false is still allowed for cleanup.
     if (this.lastErrorFatal && value === true) return;
     if (this.connected === value) return;
+    if (!value) this.synchronized = false;
     this.connected = value;
     if (this.connectionCallback) {
       this.connectionCallback(value);

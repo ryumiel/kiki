@@ -578,6 +578,7 @@ describe("CoreStateClient fatal error classification", () => {
   };
 
   type MockRequest = {
+    setTimeout: ReturnType<typeof vi.fn>;
     destroy: ReturnType<typeof vi.fn>;
     on: ReturnType<typeof vi.fn>;
     removeAllListeners: ReturnType<typeof vi.fn>;
@@ -586,6 +587,7 @@ describe("CoreStateClient fatal error classification", () => {
 
   function createMockReq(): MockRequest {
     const req: MockRequest = {
+      setTimeout: vi.fn(),
       destroy: vi.fn(),
       handlers: {},
       on: vi.fn(),
@@ -638,6 +640,9 @@ describe("CoreStateClient fatal error classification", () => {
         typeof optsOrCb === "function"
           ? (optsOrCb as (res: http.IncomingMessage) => void)
           : (maybeCb as (res: http.IncomingMessage) => void);
+      if (String(_url).includes("/v1/state")) {
+        return createMockReq() as unknown as http.ClientRequest;
+      }
       currentReq = createMockReq();
       currentCallback = cb;
       return currentReq as unknown as http.ClientRequest;

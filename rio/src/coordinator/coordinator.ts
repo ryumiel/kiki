@@ -15,6 +15,7 @@ import {
 } from "../transport/binary-audio";
 import { ReconnectBackoff } from "../transport/reconnect-backoff";
 import { reloadIpcToken } from "../transport/token";
+import { createToolSchemaValidator } from "../validation/tool-schema";
 
 const log = createLogger("rio:coordinator");
 
@@ -33,7 +34,8 @@ export type ToolResponseHandler = (response: ToolResponse) => void;
  */
 export type FatalLatchCallback = (reason: string) => void;
 
-type InternalToolResponse = Omit<ToolResponse, "blocked_reason"> & {
+export type InternalToolResponse = Omit<ToolResponse, "blocked_reason"> & {
+  outcome?: "rejected" | "unknown";
   blocked_reason?:
     | BlockedReason
     | "CORE_UNAVAILABLE"
@@ -51,6 +53,17 @@ type PendingRequest = {
 };
 
 export class RioCoordinator {
+  private readonly validator = createToolSchemaValidator();
+  private authenticated = false;
+  private connectionGeneration = 0;
+  private handshakeResolve: (() => void) | null = null;
+  private healthNonce = "";
+  private compatible = false;
+  private heartbeat: NodeJS.Timeout | null = null;
+  private lastHealthAck = 0;
+  private connectionCallback: (ready: boolean) => void = () => {};
+  private explicitToken = false;
+  private requestTimeoutMs = 10_000;
   private coreSocket: WebSocket | null = null;
   private audioSocket: WebSocket | null = null;
   private audioWsPort: number | null = null;
@@ -105,11 +118,17 @@ export class RioCoordinator {
 
   constructor(
     coreUrl: string = "ws://127.0.0.1:7200",
-    options?: { token?: string | null; audioUrl?: string | null },
+    options?: {
+      token?: string | null;
+      audioUrl?: string | null;
+      requestTimeoutMs?: number;
+    },
   ) {
     this.coreUrl = coreUrl;
     this.audioUrl = options?.audioUrl ?? null;
     this.token = options?.token ?? null;
+    this.explicitToken = options?.token != null;
+    this.requestTimeoutMs = options?.requestTimeoutMs ?? 10_000;
     const flag = process.env.RIO_ENABLE_CAPABILITY_STREAM;
     this.capabilityStreamEnabled =
       !!flag && ["1", "true", "yes", "on"].includes(flag.toLowerCase());
@@ -118,19 +137,44 @@ export class RioCoordinator {
   async connectToCore(): Promise<void> {
     // Reset fatal latch on every entry so a manual reconnect after a fatal
     // works cleanly. Matches the pattern in xai-realtime.ts:connect().
+    const generation = ++this.connectionGeneration;
+    if (this.coreSocket) {
+      this.coreSocket.close();
+      this.coreSocket = null;
+    }
+    this.failPending();
+    this.stopHeartbeat();
+    this.authenticated = false;
+    this.compatible = false;
+    this.capabilityStale = true;
     this.fatalLatched = false;
     this.controlBackoff.resume();
     // Reset the open-timestamp so a pre-handshake failure in this cycle
     // cannot synthesize a duration from a prior session's `open`.
     this.controlConnectedAtMs = null;
     return new Promise((resolve, reject) => {
-      this.coreSocket = new WebSocket(this.coreUrl);
+      const socket = new WebSocket(this.coreUrl, {
+        maxPayload: 256 * 1024,
+        handshakeTimeout: 5000,
+      });
+      this.coreSocket = socket;
+      const timer = setTimeout(() => {
+        socket.terminate();
+        reject(new Error("Core authentication timeout"));
+      }, 5000);
+      this.handshakeResolve = () => {
+        clearTimeout(timer);
+        resolve();
+      };
+      socket.once("close", () => {
+        clearTimeout(timer);
+        reject(new Error("Core closed before authentication"));
+      });
 
       this.coreSocket.on("open", () => {
         this.controlConnectedAtMs = Date.now();
         log.info("Connected to core");
         this.sendHandshake();
-        resolve();
       });
 
       this.coreSocket.on("error", (error) => {
@@ -139,6 +183,12 @@ export class RioCoordinator {
       });
 
       this.coreSocket.on("close", () => {
+        if (generation !== this.connectionGeneration) return;
+        this.authenticated = false;
+        this.stopHeartbeat();
+        this.capabilityStale = true;
+        this.failPending();
+        this.connectionCallback(false);
         const connectedDurationMs =
           this.controlConnectedAtMs !== null
             ? Date.now() - this.controlConnectedAtMs
@@ -181,7 +231,8 @@ export class RioCoordinator {
       });
 
       this.coreSocket.on("message", (data) => {
-        this.handleCoreMessage(data.toString());
+        if (generation === this.connectionGeneration)
+          this.handleCoreMessage(data.toString());
       });
     });
   }
@@ -199,9 +250,10 @@ export class RioCoordinator {
       }
       this.coreSocket.send(JSON.stringify(msg));
 
-      if (this.capabilityStreamEnabled) {
-        this.requestCapabilitySnapshot("session_start");
-      }
+      this.healthNonce = new Date().toISOString();
+      this.coreSocket.send(
+        JSON.stringify({ type: "health", timestamp: this.healthNonce }),
+      );
     }
   }
 
@@ -218,7 +270,7 @@ export class RioCoordinator {
       // Re-read token in case it was written after initial startup.
       // reloadIpcToken() can throw on a transient file-read failure; the
       // backoff's try/catch around fn absorbs the throw and reschedules.
-      this.token = reloadIpcToken();
+      if (!this.explicitToken) this.token = reloadIpcToken();
       this.connectToCore()
         .then(() => {
           this.controlBackoff.markStable();
@@ -254,6 +306,10 @@ export class RioCoordinator {
   private latchReconnect(reason: string): void {
     if (this.fatalLatched) return;
     this.fatalLatched = true;
+    this.stopHeartbeat();
+    this.authenticated = false;
+    this.failPending();
+    this.connectionCallback(false);
 
     // backoff.stop() cancels timers AND resets the stored delay to base.
     // INTENTIONAL BEHAVIORAL NORMALIZATION: pre-refactor latchReconnect
@@ -467,8 +523,35 @@ export class RioCoordinator {
         role?: string;
         version?: string;
         reason?: string;
+        timestamp?: string;
       };
 
+      if (
+        message.type === "health_ack" &&
+        this.compatible &&
+        message.timestamp === this.healthNonce
+      ) {
+        this.lastHealthAck = Date.now();
+        if (this.authenticated) return;
+        this.authenticated = true;
+        this.heartbeat = setInterval(() => {
+          if (Date.now() - this.lastHealthAck > 15_000) {
+            this.coreSocket?.terminate();
+            return;
+          }
+          this.healthNonce = new Date().toISOString();
+          if (this.coreSocket?.readyState === WebSocket.OPEN)
+            this.coreSocket.send(
+              JSON.stringify({ type: "health", timestamp: this.healthNonce }),
+            );
+        }, 5000);
+        this.handshakeResolve?.();
+        this.handshakeResolve = null;
+        this.connectionCallback(true);
+        if (this.capabilityStreamEnabled)
+          this.requestCapabilitySnapshot("session_start");
+        return;
+      }
       if (message.type === "shutdown") {
         this.handleShutdownEnvelope(
           typeof message.reason === "string" ? message.reason : "unknown",
@@ -500,15 +583,19 @@ export class RioCoordinator {
             return;
           }
         } else if (message.version !== undefined) {
-          // Core handshake carried a non-string `version` field. This is
-          // either a malformed server or an unexpected protocol shift;
-          // log a warning so the anomaly is visible but proceed, because
-          // a fatal latch on malformed-but-present data is worse than
-          // letting the handshake machinery try anyway.
+          // A malformed version cannot establish protocol compatibility.
           log.warn(
             { version: message.version },
-            "Core handshake version field is not a string; proceeding without defensive check",
+            "Core handshake version field is not a string; control and audio remain disabled",
           );
+        }
+        this.compatible = message.version === CONTRACT_VERSION;
+        if (!this.compatible) {
+          this.authenticated = false;
+          this.stopHeartbeat();
+          this.failPending();
+          this.connectionCallback(false);
+          return;
         }
         if (typeof message.audio_ws_port === "number") {
           this.audioWsPort = message.audio_ws_port;
@@ -526,6 +613,11 @@ export class RioCoordinator {
       }
 
       if (message.type === "tool_response" && message.payload) {
+        if (
+          !this.validator.validateResponse(message.payload) ||
+          message.payload.version !== CONTRACT_VERSION
+        )
+          return;
         const traceId = message.payload.trace_id;
         if (traceId && this.pendingRequests.has(traceId)) {
           const pending = this.pendingRequests.get(traceId);
@@ -647,7 +739,13 @@ export class RioCoordinator {
     intent: Intent,
     args: Record<string, unknown>,
   ): Promise<InternalToolResponse> {
-    if (!this.coreSocket || this.coreSocket.readyState !== WebSocket.OPEN) {
+    if (
+      !this.authenticated ||
+      !this.coreSocket ||
+      this.coreSocket.readyState !== WebSocket.OPEN ||
+      this.pendingRequests.size >= 32 ||
+      this.coreSocket.bufferedAmount > 256 * 1024
+    ) {
       return {
         version: CONTRACT_VERSION,
         executed: false,
@@ -685,7 +783,10 @@ export class RioCoordinator {
     }
 
     const traceId = randomUUID();
-    const inputSource = this.resolveInputSource(intent);
+    const inputSource =
+      intent === "COMMS.GROUND_POWER_ON"
+        ? "ics"
+        : this.resolveInputSource(intent);
     const payload = {
       ...args,
       input: inputSource,
@@ -695,11 +796,15 @@ export class RioCoordinator {
       version: CONTRACT_VERSION,
       intent,
       payload,
-      context_id: "xai-voice",
+      context_id: "rio-conversation",
       trace_id: traceId,
       timestamp: new Date().toISOString(),
     };
 
+    if (!this.validator.validateRequest(request))
+      throw new Error(
+        `Invalid Core request: ${this.validator.requestErrors().join(", ")}`,
+      );
     return new Promise((resolve, reject) => {
       const timeout = setTimeout(() => {
         this.pendingRequests.delete(traceId);
@@ -707,10 +812,11 @@ export class RioCoordinator {
           version: CONTRACT_VERSION,
           executed: false,
           blocked_reason: "TIMEOUT",
+          outcome: "unknown",
           trace_id: traceId,
           timestamp: new Date().toISOString(),
         });
-      }, 10000);
+      }, this.requestTimeoutMs);
 
       this.pendingRequests.set(traceId, { resolve, reject, timeout });
 
@@ -772,7 +878,36 @@ export class RioCoordinator {
     );
   }
 
+  private stopHeartbeat(): void {
+    if (this.heartbeat) clearInterval(this.heartbeat);
+    this.heartbeat = null;
+  }
+  isReady(): boolean {
+    return this.authenticated;
+  }
+  onConnectionChanged(callback: (ready: boolean) => void): void {
+    this.connectionCallback = callback;
+  }
+  private failPending(): void {
+    for (const [traceId, pending] of this.pendingRequests) {
+      clearTimeout(pending.timeout);
+      pending.resolve({
+        version: CONTRACT_VERSION,
+        executed: false,
+        blocked_reason: "CORE_UNAVAILABLE",
+        outcome: "unknown",
+        trace_id: traceId,
+      });
+    }
+    this.pendingRequests.clear();
+  }
+
   disconnect(): void {
+    ++this.connectionGeneration;
+    this.stopHeartbeat();
+    this.authenticated = false;
+    this.failPending();
+    this.connectionCallback(false);
     this.controlBackoff.stop();
     this.audioBackoff.stop();
     if (this.audioSocket) {

@@ -76,13 +76,18 @@ pub async fn run_ws_server(
 
     info!("Server listening on ws://{}", addr);
 
+    // Simulation admits one control peer, preventing competing Rio owners.
+    // Pending unauthenticated connections have a bounded lifetime below.
+    let simulation = runtime.read().await.simulation.is_some();
+    let permits = Arc::new(tokio::sync::Semaphore::new(if simulation { 1 } else { 64 }));
     loop {
         tokio::select! {
             result = listener.accept() => {
                 match result {
                     Ok((stream, peer)) => {
                         info!("Client connected from {}", peer);
-                        tokio::spawn(handle_rio_connection(stream, WsConnectionDeps {
+                        let Ok(permit) = permits.clone().try_acquire_owned() else { drop(stream); continue; };
+                        let deps = WsConnectionDeps {
                             runtime: runtime.clone(),
                             world_model: world_model.clone(),
                             shutdown: shutdown.resubscribe(),
@@ -93,7 +98,11 @@ pub async fn run_ws_server(
                             expected_token: expected_token.clone(),
                             audio_ws_bound: audio_ws_bound.clone(),
                             network: network.clone(),
-                        }));
+                        };
+                        tokio::spawn(async move {
+                            let _permit = permit;
+                            handle_rio_connection(stream, deps).await;
+                        });
                     }
                     Err(e) => {
                         error!("Accept error: {}", e);
