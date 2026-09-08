@@ -124,10 +124,9 @@ pub async fn run_simulation(
     if token.trim().is_empty() {
         return Err("Simulation requires a non-empty KIKI_IPC_TOKEN".into());
     }
-    // Fail at startup for occupied endpoints instead of announcing readiness.
-    let control_probe = std::net::TcpListener::bind((ip, network.ws_port))?;
-    let http_probe = std::net::TcpListener::bind((ip, network.http_port))?;
-    drop((control_probe, http_probe));
+    // These are the actual server listeners: retain ownership through startup.
+    let control_listener = tokio::net::TcpListener::bind((ip, network.ws_port)).await?;
+    let http_listener = tokio::net::TcpListener::bind((ip, network.http_port)).await?;
     let (shutdown, shutdown_rx) = broadcast::channel(1);
     let (command_tx, command_rx) = mpsc::channel(1);
     drop(command_rx); // No live execution receiver exists in this composition.
@@ -152,7 +151,8 @@ pub async fn run_simulation(
     let token: Option<Arc<str>> = Some(Arc::from(token));
     let (ready_tx, ready_rx) = tokio::sync::oneshot::channel();
     let _ = ready_tx.send(());
-    let control = tokio::spawn(run_ws_server(
+    let control = tokio::spawn(super::ws_task::serve_ws_listener(
+        control_listener,
         runtime.clone(),
         world.clone(),
         shutdown_rx,
@@ -166,21 +166,50 @@ pub async fn run_simulation(
         network.clone(),
     ));
     let http_runtime: Arc<RwLock<dyn ApiRuntime>> = runtime;
-    let http = tokio::spawn(run_http_server(
+    let http = tokio::spawn(kiki_api::server::serve_http_listener(
+        http_listener,
         http_runtime,
         world.clone(),
         broadcaster.clone(),
         connected,
         shutdown.subscribe(),
         token,
-        network.clone(),
     ));
-    let mut interval = tokio::time::interval(Duration::from_millis(250));
-    let mut stop = Box::pin(tokio::signal::ctrl_c());
     info!("SIMULATION ready: scenario={scenario:?}, control={}, state={}; no DCS, devices or provider supervisor", network.ws_port, network.http_port);
-    loop {
+    supervise_simulation(
+        world,
+        broadcaster,
+        scenario,
+        shutdown,
+        [control, http],
+        tokio::signal::ctrl_c(),
+    )
+    .await
+}
+
+async fn supervise_simulation(
+    world: Arc<RwLock<WorldModel>>,
+    broadcaster: Arc<StreamBroadcaster>,
+    scenario: SimulationScenario,
+    shutdown: broadcast::Sender<()>,
+    mut tasks: [JoinHandle<()>; 2],
+    stop: impl std::future::Future<Output = std::io::Result<()>>,
+) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+    let mut interval = tokio::time::interval(Duration::from_millis(250));
+    let mut stop = Box::pin(stop);
+    let [control, http] = &mut tasks;
+    let mut finished = [false; 2];
+    let outcome = loop {
         tokio::select! {
-            result = &mut stop => { result?; break; }
+            result = &mut stop => { break result.map_err(Into::into); }
+            result = &mut *control => {
+                finished[0] = true;
+                break Err(format!("Required simulation control server exited: {result:?}").into());
+            }
+            result = &mut *http => {
+                finished[1] = true;
+                break Err(format!("Required simulation HTTP server exited: {result:?}").into());
+            }
             _ = interval.tick() => {
                 let mut wm = world.write().await;
                 if scenario != SimulationScenario::Stale {
@@ -192,9 +221,12 @@ pub async fn run_simulation(
                 broadcaster.emit_telemetry(&wm);
             }
         }
-    }
+    };
     let _ = shutdown.send(());
-    for mut task in [control, http] {
+    for (mut task, already_finished) in tasks.into_iter().zip(finished) {
+        if already_finished {
+            continue;
+        }
         if tokio::time::timeout(Duration::from_secs(2), &mut task)
             .await
             .is_err()
@@ -204,12 +236,87 @@ pub async fn run_simulation(
         }
     }
     info!("SIMULATION stopped");
-    Ok(())
+    outcome
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn required_server_exit_stops_its_sibling_and_fails_simulation() {
+        for failed_server in 0..2 {
+            for panic in [false, true] {
+                let (shutdown, mut sibling_stop) = broadcast::channel(1);
+                let sibling_stopped = Arc::new(AtomicBool::new(false));
+                let stopped = sibling_stopped.clone();
+                let failed = tokio::spawn(async move {
+                    assert!(!panic, "injected required server panic");
+                });
+                let sibling = tokio::spawn(async move {
+                    let _ = sibling_stop.recv().await;
+                    stopped.store(true, std::sync::atomic::Ordering::SeqCst);
+                });
+                let tasks = if failed_server == 0 {
+                    [failed, sibling]
+                } else {
+                    [sibling, failed]
+                };
+                let result = tokio::time::timeout(
+                    Duration::from_secs(1),
+                    supervise_simulation(
+                        Arc::new(RwLock::new(simulated_world(SimulationScenario::Ready))),
+                        StreamBroadcaster::new(
+                            Box::new(kiki_dcs::dcs_bios::DcsBiosParser::new()),
+                            "F-14B".into(),
+                            HashMap::new(),
+                        ),
+                        SimulationScenario::Ready,
+                        shutdown,
+                        tasks,
+                        std::future::pending(),
+                    ),
+                )
+                .await
+                .expect("server exit must be observed without Ctrl+C");
+                let message = result.unwrap_err().to_string();
+                assert!(message.contains(if failed_server == 0 {
+                    "control"
+                } else {
+                    "HTTP"
+                }));
+                assert!(sibling_stopped.load(std::sync::atomic::Ordering::SeqCst));
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn signal_failure_still_stops_both_servers() {
+        let (shutdown, _) = broadcast::channel(1);
+        let tasks = std::array::from_fn(|_| {
+            let mut stop = shutdown.subscribe();
+            tokio::spawn(async move {
+                let _ = stop.recv().await;
+            })
+        });
+        let handles: Vec<_> = tasks.iter().map(|task| task.abort_handle()).collect();
+        let result = supervise_simulation(
+            Arc::new(RwLock::new(simulated_world(SimulationScenario::Ready))),
+            StreamBroadcaster::new(
+                Box::new(kiki_dcs::dcs_bios::DcsBiosParser::new()),
+                "F-14B".into(),
+                HashMap::new(),
+            ),
+            SimulationScenario::Ready,
+            shutdown,
+            tasks,
+            async { Err(std::io::Error::other("injected signal failure")) },
+        )
+        .await;
+        assert!(result.unwrap_err().to_string().contains("signal failure"));
+        assert!(handles.iter().all(|handle| handle.is_finished()));
+    }
+
     fn runtime(scenario: SimulationScenario) -> CoreRuntime {
         let (tx, rx) = mpsc::channel(1);
         drop(rx);

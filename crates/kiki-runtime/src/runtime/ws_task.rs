@@ -19,7 +19,7 @@ use super::{CoreRuntime, TranscriptEvent};
 pub async fn run_ws_server(
     runtime: Arc<RwLock<CoreRuntime>>,
     world_model: Arc<RwLock<WorldModel>>,
-    mut shutdown: broadcast::Receiver<()>,
+    shutdown: broadcast::Receiver<()>,
     overlay_tx: broadcast::Sender<OverlayPayload>,
     transcript_tx: broadcast::Sender<TranscriptEvent>,
     rio_status_tx: broadcast::Sender<String>,
@@ -61,6 +61,40 @@ pub async fn run_ws_server(
         }
     };
 
+    serve_ws_listener(
+        listener,
+        runtime,
+        world_model,
+        shutdown,
+        overlay_tx,
+        transcript_tx,
+        rio_status_tx,
+        rio_connected,
+        expected_token,
+        audio_ws_bound,
+        audio_bind_resolved,
+        network,
+    )
+    .await;
+}
+
+/// Serve the listener owned by the composition without releasing its port.
+#[allow(clippy::too_many_arguments)]
+pub(super) async fn serve_ws_listener(
+    listener: TcpListener,
+    runtime: Arc<RwLock<CoreRuntime>>,
+    world_model: Arc<RwLock<WorldModel>>,
+    mut shutdown: broadcast::Receiver<()>,
+    overlay_tx: broadcast::Sender<OverlayPayload>,
+    transcript_tx: broadcast::Sender<TranscriptEvent>,
+    rio_status_tx: broadcast::Sender<String>,
+    rio_connected: Arc<AtomicBool>,
+    expected_token: Option<Arc<str>>,
+    audio_ws_bound: Arc<AtomicBool>,
+    audio_bind_resolved: oneshot::Receiver<()>,
+    network: Arc<NetworkConfig>,
+) {
+    let addr = listener.local_addr().ok();
     // Startup barrier: wait for the audio WS task to have resolved its
     // bind attempt before we accept any clients. `Err` means the sender
     // was dropped without signalling (audio task panicked or was aborted
@@ -74,7 +108,7 @@ pub async fn run_ws_server(
         );
     }
 
-    info!("Server listening on ws://{}", addr);
+    info!("Control WS server listening on {:?}", addr);
 
     // Simulation admits one control peer, preventing competing Rio owners.
     // Pending unauthenticated connections have a bounded lifetime below.

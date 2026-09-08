@@ -125,7 +125,7 @@ pub async fn run_http_server(
     world_model: Arc<RwLock<WorldModel>>,
     stream_broadcaster: Arc<StreamBroadcaster>,
     rio_connected: Arc<AtomicBool>,
-    mut shutdown: broadcast::Receiver<()>,
+    shutdown: broadcast::Receiver<()>,
     token: Option<Arc<str>>,
     network: Arc<NetworkConfig>,
 ) {
@@ -155,6 +155,30 @@ pub async fn run_http_server(
         }
     };
 
+    serve_http_listener(
+        listener,
+        runtime,
+        world_model,
+        stream_broadcaster,
+        rio_connected,
+        shutdown,
+        token,
+    )
+    .await;
+}
+
+/// Serve an already-bound listener, transferring endpoint ownership to this task.
+/// Compositions that require HTTP readiness must retain and supervise this future.
+pub async fn serve_http_listener(
+    listener: TcpListener,
+    runtime: Arc<RwLock<dyn ApiRuntime>>,
+    world_model: Arc<RwLock<WorldModel>>,
+    stream_broadcaster: Arc<StreamBroadcaster>,
+    rio_connected: Arc<AtomicBool>,
+    mut shutdown: broadcast::Receiver<()>,
+    token: Option<Arc<str>>,
+) {
+    let addr = listener.local_addr().ok();
     let state = HttpServerState {
         runtime,
         world_model,
@@ -189,7 +213,7 @@ pub async fn run_http_server(
         .merge(authed)
         .layer(CorsLayer::new())
         .with_state(state);
-    info!("Server listening on http://{} (CORS: deny-all)", addr);
+    info!("HTTP server listening on {:?} (CORS: deny-all)", addr);
 
     let server = axum::serve(listener, app).with_graceful_shutdown(async move {
         let _ = shutdown.recv().await;
@@ -1012,6 +1036,50 @@ mod tests {
         ) -> Vec<kiki_core::intents::capabilities::CallabilityEntry> {
             vec![]
         }
+    }
+
+    #[tokio::test]
+    async fn bound_listener_stays_reserved_through_server_handoff() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let (world, _tx) = WorldModel::new_with_active_tx_sender();
+        let (shutdown, stop) = broadcast::channel(1);
+        let server = serve_http_listener(
+            listener,
+            Arc::new(RwLock::new(StubRuntime)),
+            Arc::new(RwLock::new(world)),
+            StreamBroadcaster::new(
+                Box::new(DcsBiosParser::new()),
+                String::new(),
+                Default::default(),
+            ),
+            Arc::new(AtomicBool::new(false)),
+            stop,
+            None,
+        );
+        // The server future has not been polled; its endpoint is already owned.
+        assert!(TcpListener::bind(addr).await.is_err());
+        let task = tokio::spawn(server);
+        let response = tokio::time::timeout(std::time::Duration::from_secs(2), async {
+            let mut client = tokio::net::TcpStream::connect(addr).await.unwrap();
+            client
+                .write_all(b"GET /health HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
+                .await
+                .unwrap();
+            let mut response = String::new();
+            client.read_to_string(&mut response).await.unwrap();
+            response
+        })
+        .await
+        .unwrap();
+        assert!(response.starts_with("HTTP/1.1 200"));
+        shutdown.send(()).unwrap();
+        tokio::time::timeout(std::time::Duration::from_secs(2), task)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(TcpListener::bind(addr).await.is_ok());
     }
 
     /// Build a minimal router that mirrors the auth split in run_http_server:

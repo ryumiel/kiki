@@ -667,6 +667,128 @@ describe("audio-ws", () => {
 });
 
 describe("PTT input ownership", () => {
+  it("prevents a timed-out socket from affecting a new socket owner", async () => {
+    vi.useFakeTimers();
+    const { startAudioServer } = await import("./audio-ws");
+    const { ConversationSession } = await import("../conversation/session");
+    const { DeterministicProvider } = await import(
+      "../conversation/deterministic"
+    );
+    const session = new ConversationSession({ sendToolRequest: vi.fn() });
+    await session.replace(new DeterministicProvider(true));
+    const onEnd = vi.fn(() => session.cancelInput());
+    const onAudio = vi.fn((_bytes, _channel, final) => {
+      if (final) session.release();
+    });
+    startAudioServer({
+      port: 8080,
+      onEnd,
+      onAudio,
+      onStart: () => session.press({ channel: null }),
+    });
+    const attach = () => {
+      const handlers: Record<string, (data: Buffer | string) => void> = {};
+      mockState.connectionHandler?.({
+        on: (event, handler) => {
+          handlers[event] = handler;
+        },
+      });
+      return handlers;
+    };
+    const old = attach();
+    const fresh = attach();
+    try {
+      old.message(JSON.stringify({ type: "ptt_start", session_id: 1 }));
+      await vi.advanceTimersByTimeAsync(20_000);
+      expect(session.isPressed()).toBe(false);
+      fresh.message(JSON.stringify({ type: "ptt_start", session_id: 2 }));
+      expect(session.isPressed()).toBe(true);
+      old.message(
+        encodeBinaryAudioFrame(
+          MSG_TYPE_AUDIO_CAPTURE,
+          24000,
+          true,
+          Buffer.alloc(2),
+        ),
+      );
+      old.message(JSON.stringify({ type: "ptt_start", session_id: 3 }));
+      old.close("");
+      expect(onAudio).not.toHaveBeenCalled();
+      expect(onEnd).not.toHaveBeenCalled();
+      expect(session.isPressed()).toBe(true);
+      fresh.message(
+        encodeBinaryAudioFrame(
+          MSG_TYPE_AUDIO_CAPTURE,
+          24000,
+          false,
+          Buffer.alloc(2),
+        ),
+      );
+      expect(onAudio).toHaveBeenCalledTimes(1);
+      fresh.close("");
+      expect(onEnd).toHaveBeenCalledTimes(1);
+      expect(session.isPressed()).toBe(false);
+    } finally {
+      await session.close();
+      vi.useRealTimers();
+    }
+  });
+
+  it.each([
+    true,
+    false,
+  ])("releases the prior owner before replacement (accepted=%s)", async (acceptReplacement) => {
+    const { startAudioServer } = await import("./audio-ws");
+    const { ConversationSession } = await import("../conversation/session");
+    const { DeterministicProvider } = await import(
+      "../conversation/deterministic"
+    );
+    const session = new ConversationSession({ sendToolRequest: vi.fn() });
+    await session.replace(new DeterministicProvider(true));
+    const onEnd = vi.fn(() => session.cancelInput());
+    const onAudio = vi.fn((_bytes, _channel, final) => {
+      if (final) session.release();
+    });
+    let starts = 0;
+    const onStart = vi.fn(() => {
+      starts++;
+      if (starts === 2) {
+        expect(onEnd).toHaveBeenCalledTimes(1);
+        expect(session.isPressed()).toBe(false);
+        if (!acceptReplacement) return false;
+      }
+      return session.press({ channel: null });
+    });
+    startAudioServer({ port: 8080, onStart, onEnd, onAudio });
+    const handlers: Record<string, (data: Buffer | string) => void> = {};
+    mockState.connectionHandler?.({
+      on: (event, handler) => {
+        handlers[event] = handler;
+      },
+    });
+    try {
+      handlers.message(JSON.stringify({ type: "ptt_start", session_id: 1 }));
+      expect(session.isPressed()).toBe(true);
+      handlers.message(JSON.stringify({ type: "ptt_start", session_id: 2 }));
+      expect(session.isPressed()).toBe(acceptReplacement);
+      handlers.message(
+        encodeBinaryAudioFrame(
+          MSG_TYPE_AUDIO_CAPTURE,
+          24000,
+          false,
+          Buffer.alloc(2),
+        ),
+      );
+      expect(onAudio).toHaveBeenCalledTimes(acceptReplacement ? 1 : 0);
+      handlers.close("");
+      handlers.close("");
+      expect(session.isPressed()).toBe(false);
+      expect(onEnd).toHaveBeenCalledTimes(acceptReplacement ? 2 : 1);
+    } finally {
+      await session.close();
+    }
+  });
+
   it("starts once from metadata and ends the owning input on socket close", async () => {
     const { startAudioServer } = await import("./audio-ws");
     const onStart = vi.fn(() => true);

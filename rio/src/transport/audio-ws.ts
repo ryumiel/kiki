@@ -119,6 +119,7 @@ export const startAudioServer = (
   const { port, token } = options;
   const host = resolveBindHost();
   const server = new WebSocketServer({ host, port });
+  let inputOwner: object | null = null;
 
   server.on("connection", (socket, req) => {
     if (token) {
@@ -149,11 +150,21 @@ export const startAudioServer = (
     let currentChannel: PttChannelContext | null = null;
     let sessionStarted = false;
     let ownsInput = false;
+    const owner = {};
+    const releaseInput = () => {
+      const owned = ownsInput && inputOwner === owner;
+      ownsInput = false;
+      sessionStarted = false;
+      if (inputOwner === owner) inputOwner = null;
+      if (owned) options.onEnd?.();
+    };
     const sessionOptions: AudioServerOptions = {
       ...options,
       onStart: (channel) => {
+        releaseInput();
         sessionStarted = true;
         ownsInput = options.onStart?.(channel) !== false;
+        if (ownsInput) inputOwner = owner;
         return ownsInput;
       },
       onAudio: (bytes, channel, final) => {
@@ -162,16 +173,16 @@ export const startAudioServer = (
         // itself until its final frame or new session metadata.
         if (!sessionStarted && (!final || bytes.length > 0))
           sessionOptions.onStart?.(channel);
-        if (ownsInput) options.onAudio?.(bytes, channel, final);
+        if (ownsInput && inputOwner === owner)
+          options.onAudio?.(bytes, channel, final);
         if (final) {
           sessionStarted = false;
           ownsInput = false;
+          if (inputOwner === owner) inputOwner = null;
         }
       },
     };
-    socket.on("close", () => {
-      if (ownsInput) options.onEnd?.();
-    });
+    socket.on("close", releaseInput);
 
     socket.on("message", (data) => {
       if (typeof data === "string") {

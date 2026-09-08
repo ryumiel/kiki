@@ -77,7 +77,10 @@ already queued in Core playback. Native playback interruption belongs to the nat
 Abandoning a partial PCM utterance (deadline, capture disconnect or Core disconnect)
 uses the distinct provider input-abort operation. Grok cannot clear its input buffer,
 so it recycles the connection and rejects new input until reconnection; no abandoned
-audio is replayed. Superseding a queued PCM commit uses the same recovery. Empty
+audio is replayed. A replacement audio start on the owning socket first abandons
+its old input; a rejected replacement cannot retain that ownership. Other sockets
+cannot cancel that input. Replacement during Grok recovery requires a fresh PTT
+after reconnection. Superseding a queued PCM commit uses the same recovery. Empty
 PCM release stays idle rather than publishing processing. Response completion
 keeps processing status while tool results are pending or the adapter starts a
 queued turn. Successful nonempty release transitions directly from listening to
