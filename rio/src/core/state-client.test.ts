@@ -624,11 +624,15 @@ describe("CoreStateClient fatal error classification", () => {
     connectionCb: ReturnType<typeof vi.fn>;
     getCurrentReq(): MockRequest;
     fireResponse(statusCode: number): MockResponse;
+    getSnapshotReq(): MockRequest;
+    fireSnapshotResponse(): MockResponse;
   }
 
   function installHttpHarness(opts?: { token?: string | null }): HttpHarness {
     let currentReq: MockRequest | null = null;
     let currentCallback: ((res: http.IncomingMessage) => void) | null = null;
+    let snapshotReq: MockRequest | null = null;
+    let snapshotCallback: ((res: http.IncomingMessage) => void) | null = null;
 
     const mockGet = vi.mocked(http.get);
     mockGet.mockImplementation(((
@@ -641,7 +645,9 @@ describe("CoreStateClient fatal error classification", () => {
           ? (optsOrCb as (res: http.IncomingMessage) => void)
           : (maybeCb as (res: http.IncomingMessage) => void);
       if (String(_url).includes("/v1/state")) {
-        return createMockReq() as unknown as http.ClientRequest;
+        snapshotReq = createMockReq();
+        snapshotCallback = cb;
+        return snapshotReq as unknown as http.ClientRequest;
       }
       currentReq = createMockReq();
       currentCallback = cb;
@@ -664,6 +670,16 @@ describe("CoreStateClient fatal error classification", () => {
         if (!currentCallback) throw new Error("no pending http.get callback");
         const res = createMockRes(statusCode);
         currentCallback(res as unknown as http.IncomingMessage);
+        return res;
+      },
+      getSnapshotReq: () => {
+        if (!snapshotReq) throw new Error("no snapshot request");
+        return snapshotReq;
+      },
+      fireSnapshotResponse: () => {
+        if (!snapshotCallback) throw new Error("no snapshot callback");
+        const res = createMockRes(200);
+        snapshotCallback(res as unknown as http.IncomingMessage);
         return res;
       },
     };
@@ -701,6 +717,79 @@ describe("CoreStateClient fatal error classification", () => {
 
   afterEach(() => {
     vi.useRealTimers();
+  });
+
+  describe("snapshot failure recovery", () => {
+    it.each([
+      "error",
+      "aborted",
+      "close",
+      "request-close",
+    ])("recovers from snapshot %s without a request error event", (event) => {
+      vi.useFakeTimers();
+      const h = installHttpHarness();
+      h.client.connect();
+      h.fireResponse(200);
+      const stream = h.getCurrentReq();
+      const snapshot = h.getSnapshotReq();
+      const response = h.fireSnapshotResponse();
+      response.handlers.data?.('{"revision":');
+      if (event === "request-close") snapshot.handlers.close?.();
+      else response.handlers[event]?.(new Error("response interrupted"));
+
+      // destroy() is deliberately inert in this mock: no request error
+      // is emitted to provide cleanup or trigger reconnect on our behalf.
+      expect(stream.destroy).toHaveBeenCalled();
+      expect(h.client.isSynchronized()).toBe(false);
+      vi.advanceTimersByTime(10_000);
+      h.fireResponse(200);
+      expect(h.getSnapshotReq()).not.toBe(snapshot);
+      const recovered = h.fireSnapshotResponse();
+      recovered.handlers.data?.(
+        JSON.stringify({ ...CoreStateClient.defaultState(), revision: 42 }),
+      );
+      recovered.handlers.end?.();
+      recovered.handlers.close?.();
+      expect(h.client.isSynchronized()).toBe(true);
+      expect(h.client.getState().revision).toBe(42);
+
+      // Old terminal events cannot tear down the recovered generation.
+      response.handlers.error?.(new Error("late error"));
+      response.handlers.close?.();
+      snapshot.handlers.close?.();
+      expect(h.getCurrentReq().destroy).not.toHaveBeenCalled();
+      expect(h.client.isSynchronized()).toBe(true);
+      h.client.disconnect();
+    });
+
+    it("replaces an unfinished snapshot when its SSE stream reconnects", () => {
+      vi.useFakeTimers();
+      const h = installHttpHarness();
+      h.client.connect();
+      const stream = h.fireResponse(200);
+      const snapshot = h.getSnapshotReq();
+      const oldResponse = h.fireSnapshotResponse();
+      stream.handlers.end?.();
+      vi.advanceTimersByTime(10_000);
+      h.fireResponse(200);
+      expect(snapshot.destroy).toHaveBeenCalled();
+      expect(h.getSnapshotReq()).not.toBe(snapshot);
+      const fresh = h.fireSnapshotResponse();
+      oldResponse.handlers.data?.(
+        JSON.stringify({ ...CoreStateClient.defaultState(), revision: 999 }),
+      );
+      oldResponse.handlers.end?.();
+      oldResponse.handlers.error?.(new Error("stale snapshot"));
+      expect(h.client.isSynchronized()).toBe(false);
+      expect(h.getCurrentReq().destroy).not.toHaveBeenCalled();
+      fresh.handlers.data?.(
+        JSON.stringify({ ...CoreStateClient.defaultState(), revision: 2 }),
+      );
+      fresh.handlers.end?.();
+      expect(h.client.isSynchronized()).toBe(true);
+      expect(h.client.getState().revision).toBe(2);
+      h.client.disconnect();
+    });
   });
 
   describe("fatal branch (401/403)", () => {

@@ -360,6 +360,10 @@ export class CoreStateClient {
     // fire — but a future code path change could regress it.
     if (this.lastErrorFatal) return;
 
+    // Each stream owns its snapshot and buffered frames. Automatic retries
+    // must discard an unfinished snapshot just like an explicit reconnect.
+    this.abortRequest();
+
     const streamUrl = new URL("/v1/stream", this.baseUrl);
     const headers: Record<string, string> = {
       Accept: "text/event-stream",
@@ -749,22 +753,38 @@ export class CoreStateClient {
             }
             resolve();
           });
-          res.on("error", () => {
-            req.destroy();
-            resolve();
-          });
+          res.on("error", failSnapshot);
+          res.on("aborted", () =>
+            failSnapshot(new Error("Snapshot response aborted")),
+          );
+          res.on("close", () =>
+            failSnapshot(
+              new Error("Snapshot response closed before completion"),
+            ),
+          );
         },
       );
-      this.snapshotRequest = req;
-      req.setTimeout(5000, () => req.destroy(new Error("Snapshot timeout")));
-      req.on("error", (error) => {
+      const failSnapshot = (error: Error): void => {
+        // A successful end or a replacement stream has already released
+        // ownership. Late close/error events must not invalidate its state.
         if (this.snapshotRequest === req) {
           this.snapshotRequest = null;
-          this.request?.destroy(error);
+          req.destroy();
+          if (stream === this.request) {
+            this.bufferedFrames = [];
+            this.setConnected(false);
+            stream?.destroy(error);
+            this.scheduleStreamRetry();
+          }
         }
         resolve();
-      });
-      req.on("close", resolve);
+      };
+      this.snapshotRequest = req;
+      req.setTimeout(5000, () => failSnapshot(new Error("Snapshot timeout")));
+      req.on("error", failSnapshot);
+      req.on("close", () =>
+        failSnapshot(new Error("Snapshot request closed before completion")),
+      );
     });
   }
 

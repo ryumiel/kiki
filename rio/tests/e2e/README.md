@@ -74,14 +74,14 @@ npm test -- xai-intent.test.ts
 **When to use**:
 - Test complete workflows: voice input → intent recognition → IPC execution
 - Validate Jester intents (IPC-only, no xAI phase)
-- Regression testing against YAML scenario definitions
+- Regression testing against JSON scenario definitions
 - Measure latency and success rates across phases
 
 **What it tests**:
 - xAI intent recognition phase (skipped if `XAI_API_KEY` unavailable)
 - IPC execution phase (requires Core running)
 - Per-scenario result recording (success/skip/fail)
-- Scenario filtering by mode (`modes: ["xai", "ipc"]`)
+- Scenario filtering by mode (`modes: ["regression", "xai", "ipc"]`)
 
 **Prerequisites**:
 - Rust Core running on `ws://127.0.0.1:7200`
