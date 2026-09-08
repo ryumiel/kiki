@@ -129,9 +129,9 @@ const audioServer = startAudioServer({
     if (channel?.is_fallback && !fallback) return;
     conversation.appendAudio(audio);
     if (final) {
-      conversation.release();
+      const submitted = conversation.release();
       fallback = false;
-      coordinator.sendRioStatus("processing");
+      if (submitted) coordinator.sendRioStatus("processing");
     }
   },
 });

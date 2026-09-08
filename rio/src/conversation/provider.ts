@@ -57,6 +57,8 @@ export interface ConversationProvider {
   updateContext(context: ProviderContext): void;
   submitTurn(text?: string): void;
   interrupt(): void;
+  /** Discard unsubmitted input; reject new turns until this is safe. */
+  abortInput(): void;
   onHealth(callback: (connected: boolean) => void): void;
   onTranscript(callback: (text: string, final: boolean) => void): void;
   onResponseText(callback: (text: string, final: boolean) => void): void;

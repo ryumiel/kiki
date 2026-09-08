@@ -695,6 +695,12 @@ export class XaiRealtimeClient {
   }
 
   interrupt(): void {
+    // A queued commit is still unsubmitted provider-side input. Superseding it
+    // must discard the connection, since xAI cannot clear its input buffer.
+    if (this.pendingCommit) {
+      this.abortInput();
+      return;
+    }
     ++this.interruption;
     this.pendingCommit = false;
     this.pendingText = null;
@@ -721,19 +727,27 @@ export class XaiRealtimeClient {
       log.warn("Response timeout (30s) - recycling provider connection");
       // Never create a second response while the server may still be producing
       // the first one. Drop queued turns and recover on a fresh connection.
-      ++this.generation;
-      this.forceResetResponseState();
-      const socket = this.ws;
-      this.ws = null;
-      if (socket) {
-        socket.removeAllListeners();
-        socket.on("error", () => {});
-        socket.terminate();
-      }
-      this.state = "idle";
-      this.connectionCallback?.(false);
-      this.scheduleReconnectRetry();
+      this.recycleConnection();
     }, 30000);
+  }
+
+  abortInput(): void {
+    this.recycleConnection();
+  }
+
+  private recycleConnection(): void {
+    ++this.generation;
+    this.forceResetResponseState();
+    const socket = this.ws;
+    this.ws = null;
+    if (socket) {
+      socket.removeAllListeners();
+      socket.on("error", () => {});
+      socket.terminate();
+    }
+    this.state = "idle";
+    this.connectionCallback?.(false);
+    this.scheduleReconnectRetry();
   }
 
   private clearResponseTimer(): void {

@@ -156,6 +156,7 @@ export class ConversationSession {
     this.updateContext({ ...this.context, state });
   }
   submitText(text: string): void {
+    if (this.pressed) this.cancelInput();
     if (
       !this.provider?.capabilities.text ||
       this.provider.getStatus().state !== "connected"
@@ -163,25 +164,31 @@ export class ConversationSession {
       throw new Error("Provider not ready for text");
     if (!text || text.length > 16_384) throw new Error("Invalid text turn");
     this.interrupt();
+    if (this.provider.getStatus().state !== "connected")
+      throw new Error("Provider is recovering abandoned input");
     this.provider.submitTurn(text);
   }
   isPressed(): boolean {
     return this.pressed;
   }
   cancelInput(): void {
+    const abandon =
+      this.pressed &&
+      (this.hasAudio || this.provider?.capabilities.media === "native");
     this.resetPress();
     this.interrupt();
+    if (abandon) this.provider?.abortInput();
   }
   press(context: ProviderContext): boolean {
     if (this.pressed || this.provider?.getStatus().state !== "connected")
       return false;
     this.interrupt();
+    if (this.provider?.getStatus().state !== "connected") return false;
     this.pressed = true;
     this.hasAudio = false;
     this.updateContext(context);
     this.pressTimer = setTimeout(() => {
-      this.resetPress();
-      this.interrupt();
+      this.cancelInput();
     }, 20_000);
     return true;
   }
@@ -190,12 +197,13 @@ export class ConversationSession {
     this.hasAudio = true;
     this.provider.pcm.append(audio.toString("base64"));
   }
-  release(): void {
-    if (!this.pressed) return;
+  release(): boolean {
+    if (!this.pressed) return false;
     const submit =
       this.hasAudio || this.provider?.capabilities.media === "native";
     this.resetPress();
     if (submit) this.provider?.submitTurn();
+    return submit;
   }
   interrupt(): void {
     ++this.interruption;

@@ -57,7 +57,7 @@ qualification work. OAuth feasibility is not a prerequisite for this offline pre
 |-----------|----------------------------------|
 | Logical conversation | `ConversationSession`; replacement detaches the old provider and settles pending delivery without replay |
 | Provider connection | Adapter; Grok retains its backoff/fatal-error policy, native test double uses explicit recovery |
-| PTT utterance | `ConversationSession`; first press wins, release submits one nonempty PCM turn (or native PTT turn), 20 s deadline clears held state and notifies the composition to release fallback ownership and publish idle |
+| PTT utterance | `ConversationSession`; first press wins, release submits one nonempty PCM turn (or native PTT turn), 20 s deadline aborts unsubmitted input and notifies the composition to release fallback ownership and publish idle |
 | Response | Adapter; interruption suppresses subsequent output and disables continuation for already pending tool results; wire cancellation is capability-specific |
 | Tool invocation | Shared session; one dispatch per provider call ID, with a separate Core trace ID |
 | Execution outcome | Core; speech interruption does not cancel or undo a dispatched action |
@@ -71,6 +71,12 @@ missing `response.done` at the 30 s response deadline recycles the provider conn
 discards the pending utterance. Grok advertises local suppression, sends no `response.cancel`,
 and queues the next turn until `response.done`. Interruption suppresses subsequent old-response events; it does not truncate PCM
 already queued in Core playback. Native playback interruption belongs to the native adapter.
+Abandoning a partial PCM utterance (deadline, capture disconnect or Core disconnect)
+uses the distinct provider input-abort operation. Grok cannot clear its input buffer,
+so it recycles the connection and rejects new input until reconnection; no abandoned
+audio is replayed. Superseding a queued PCM commit uses the same recovery. Empty
+PCM release stays idle rather than publishing processing.
+
 A completed tool can still return an executed result after interruption, but
 cannot start a new spoken continuation for the interrupted turn. Provider disconnect or shutdown
 settles pending deliveries even when no UI consumes events.

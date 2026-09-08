@@ -356,3 +356,52 @@ it("the Grok held-input deadline notifies the status owner exactly once", async 
   session.cancelInput();
   expect(inputEnded).toHaveBeenCalledTimes(2);
 });
+
+it.each([
+  "deadline",
+  "capture-close",
+  "queued-turn",
+])("%s discards abandoned PCM before another turn", async (cause) => {
+  vi.useFakeTimers();
+  vi.spyOn(Math, "random").mockReturnValue(0.5);
+  session = new ConversationSession({ sendToolRequest: vi.fn() });
+  const grok = GrokProvider.create({ apiKey: "fixture-only" });
+  const connecting = session.replace(grok);
+  await Promise.resolve();
+  await Promise.resolve();
+  const old = sockets[0];
+  old.emit("open");
+  await connecting;
+  if (cause === "queued-turn") session.submitText("previous response");
+  expect(session.press({ channel: null })).toBe(true);
+  session.appendAudio(Buffer.from("abandoned"));
+  if (cause === "deadline") await vi.advanceTimersByTimeAsync(20_000);
+  else if (cause === "capture-close") session.cancelInput();
+  else {
+    session.release();
+    expect(session.press({ channel: null })).toBe(false);
+  }
+  expect(old.readyState).toBe(3);
+  expect(session.press({ channel: null })).toBe(false);
+  expect(old.sent.map((v) => JSON.parse(v).type)).not.toContain(
+    "input_audio_buffer.commit",
+  );
+  await vi.advanceTimersByTimeAsync(4000);
+  expect(sockets).toHaveLength(2);
+  const next = sockets[1];
+  next.emit("open");
+  await Promise.resolve();
+  expect(session.press({ channel: null })).toBe(true);
+  session.appendAudio(Buffer.from("fresh"));
+  expect(session.release()).toBe(true);
+  const media = next.sent
+    .map((v) => JSON.parse(v))
+    .filter((v) => v.type.startsWith("input_audio_buffer."));
+  expect(media).toEqual([
+    {
+      type: "input_audio_buffer.append",
+      audio: Buffer.from("fresh").toString("base64"),
+    },
+    { type: "input_audio_buffer.commit" },
+  ]);
+});

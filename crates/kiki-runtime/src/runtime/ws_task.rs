@@ -9,7 +9,7 @@ use kiki_api::world_model::WorldModel;
 use kiki_core::config_registry::NetworkConfig;
 use kiki_core::contracts::OverlayPayload;
 
-use super::ws_connection::{handle_rio_connection, WsConnectionDeps};
+use super::ws_connection::{handle_rio_connection, RioConnections, WsConnectionDeps};
 use super::{CoreRuntime, TranscriptEvent};
 
 // Each argument is a distinct channel/handle with a different type; grouping
@@ -79,6 +79,7 @@ pub async fn run_ws_server(
     // Simulation admits one control peer, preventing competing Rio owners.
     // Pending unauthenticated connections have a bounded lifetime below.
     let simulation = runtime.read().await.simulation.is_some();
+    let rio_connections = Arc::new(RioConnections::new(rio_connected));
     let permits = Arc::new(tokio::sync::Semaphore::new(if simulation { 1 } else { 64 }));
     loop {
         tokio::select! {
@@ -94,7 +95,7 @@ pub async fn run_ws_server(
                             overlay_rx: overlay_tx.subscribe(),
                             transcript_tx: transcript_tx.clone(),
                             rio_status_tx: rio_status_tx.clone(),
-                            rio_connected: rio_connected.clone(),
+                            rio_connections: rio_connections.clone(),
                             expected_token: expected_token.clone(),
                             audio_ws_bound: audio_ws_bound.clone(),
                             #[cfg(test)]

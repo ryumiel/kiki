@@ -57,6 +57,9 @@ export class GrokProvider implements ConversationProvider {
   interrupt() {
     this.client.interrupt();
   }
+  abortInput() {
+    this.client.abortInput();
+  }
   onHealth(cb: (connected: boolean) => void) {
     this.health = cb;
     this.client.onConnectionChanged(cb);

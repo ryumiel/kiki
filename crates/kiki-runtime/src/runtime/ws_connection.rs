@@ -1,6 +1,6 @@
 use std::sync::{
     atomic::{AtomicBool, Ordering},
-    Arc,
+    Arc, Mutex,
 };
 
 use futures_util::{SinkExt, StreamExt};
@@ -23,6 +23,39 @@ use super::ws_inbound::{
 };
 use super::{CoreRuntime, TranscriptEvent};
 
+/// Aggregates authenticated Rio handlers without letting one socket clear another.
+/// The mutex serializes count and published-flag updates; no lock spans an await.
+pub(super) struct RioConnections {
+    count: Mutex<usize>,
+    connected: Arc<AtomicBool>,
+}
+
+impl RioConnections {
+    pub(super) fn new(connected: Arc<AtomicBool>) -> Self {
+        Self {
+            count: Mutex::new(0),
+            connected,
+        }
+    }
+
+    fn acquire(self: &Arc<Self>) -> RioConnectionLease {
+        let mut count = self.count.lock().unwrap_or_else(|e| e.into_inner());
+        *count += 1;
+        self.connected.store(true, Ordering::SeqCst);
+        RioConnectionLease(self.clone())
+    }
+}
+
+struct RioConnectionLease(Arc<RioConnections>);
+
+impl Drop for RioConnectionLease {
+    fn drop(&mut self) {
+        let mut count = self.0.count.lock().unwrap_or_else(|e| e.into_inner());
+        *count -= 1;
+        self.0.connected.store(*count != 0, Ordering::SeqCst);
+    }
+}
+
 pub(super) struct WsConnectionDeps {
     pub(super) runtime: Arc<RwLock<CoreRuntime>>,
     pub(super) world_model: Arc<RwLock<WorldModel>>,
@@ -30,7 +63,7 @@ pub(super) struct WsConnectionDeps {
     pub(super) overlay_rx: broadcast::Receiver<OverlayPayload>,
     pub(super) transcript_tx: broadcast::Sender<TranscriptEvent>,
     pub(super) rio_status_tx: broadcast::Sender<String>,
-    pub(super) rio_connected: Arc<AtomicBool>,
+    pub(super) rio_connections: Arc<RioConnections>,
     pub(super) expected_token: Option<Arc<str>>,
     /// Test-only fault: close the response receiver after authentication while
     /// retaining the writer, so the read loop must handle failed response egress.
@@ -157,7 +190,7 @@ pub(super) async fn handle_rio_connection(stream: TcpStream, deps: WsConnectionD
         mut overlay_rx,
         transcript_tx,
         rio_status_tx,
-        rio_connected,
+        rio_connections,
         expected_token,
         #[cfg(test)]
         response_failure,
@@ -254,6 +287,8 @@ pub(super) async fn handle_rio_connection(stream: TcpStream, deps: WsConnectionD
         network.capability_stream_enabled,
     );
 
+    let rio_connected = Arc::new(AtomicBool::new(false));
+    let mut rio_lease = None;
     let mut inbound_counters = InboundCounters::default();
     let mut authenticated = expected_token.is_none(); // pre-authenticated if no token configured
     let mut binary_warned = false;
@@ -295,6 +330,9 @@ pub(super) async fn handle_rio_connection(stream: TcpStream, deps: WsConnectionD
 
                                 let outcome =
                                     handle_inbound_envelope(&mut dispatch_ctx, envelope).await;
+                                if rio_lease.is_none() && rio_connected.load(Ordering::SeqCst) {
+                                    rio_lease = Some(rio_connections.acquire());
+                                }
                                 match outcome {
                                     DispatchOutcome::Disconnect { reason } => {
                                         enqueue_shutdown_envelope(&response_tx, reason);
@@ -388,9 +426,8 @@ pub(super) async fn handle_rio_connection(stream: TcpStream, deps: WsConnectionD
         }
     }
 
-    // Every terminal read-loop path releases the connection's liveness state,
-    // including server-side response failure and authentication deadline expiry.
-    rio_connected.store(false, Ordering::SeqCst);
+    // Release only this authenticated socket's ownership, on every exit.
+    drop(rio_lease);
     drop(response_tx);
     drop(capability_request_tx);
     capability_task.abort();
@@ -455,7 +492,7 @@ mod tests {
                     overlay_rx,
                     transcript_tx,
                     rio_status_tx,
-                    rio_connected,
+                    rio_connections: Arc::new(RioConnections::new(rio_connected)),
                     expected_token: None,
                     audio_ws_bound: Arc::new(AtomicBool::new(false)),
                     #[cfg(test)]
@@ -468,6 +505,93 @@ mod tests {
 
         let (client, _) = connect_async(format!("ws://{}", addr)).await.unwrap();
         (client, server_task)
+    }
+
+    #[tokio::test]
+    async fn concurrent_handlers_preserve_authenticated_rio_liveness() {
+        let (runtime, world_model) = test_runtime_and_world_model();
+        let flag = Arc::new(AtomicBool::new(false));
+        let connections = Arc::new(RioConnections::new(flag.clone()));
+        let (shutdown_tx, _) = broadcast::channel(8);
+        let (overlay_tx, _) = broadcast::channel(8);
+        let (transcript_tx, _) = broadcast::channel(8);
+        let (status_tx, _) = broadcast::channel(8);
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let server_connections = connections.clone();
+        let server = tokio::spawn(async move {
+            let mut tasks = Vec::new();
+            for _ in 0..3 {
+                let (stream, _) = listener.accept().await.unwrap();
+                let deps = WsConnectionDeps {
+                    runtime: runtime.clone(),
+                    world_model: world_model.clone(),
+                    shutdown: shutdown_tx.subscribe(),
+                    overlay_rx: overlay_tx.subscribe(),
+                    transcript_tx: transcript_tx.clone(),
+                    rio_status_tx: status_tx.clone(),
+                    rio_connections: server_connections.clone(),
+                    expected_token: Some(Arc::from("fixture-token")),
+                    audio_ws_bound: Arc::new(AtomicBool::new(false)),
+                    response_failure: None,
+                    network: Arc::new(NetworkConfig::default()),
+                };
+                tasks.push(tokio::spawn(handle_rio_connection(stream, deps)));
+            }
+            for task in tasks {
+                task.await.unwrap();
+            }
+        });
+        let connect = || connect_async(format!("ws://{}", address));
+        let handshake = serde_json::to_string(&RioEnvelope::Handshake {
+            version: CONTRACT_VERSION.to_string(),
+            role: "rio".to_string(),
+            capability_stream_v1: Some(false),
+            auth_token: Some("fixture-token".to_string()),
+            audio_ws_port: None,
+        })
+        .unwrap();
+        let (mut first, _) = connect().await.unwrap();
+        first.next().await.unwrap().unwrap();
+        first.send(Message::Text(handshake.clone())).await.unwrap();
+        wait_for_rio_connected(&flag).await;
+        let (mut unauthenticated, _) = connect().await.unwrap();
+        unauthenticated.next().await.unwrap().unwrap();
+        timeout(Duration::from_secs(6), unauthenticated.next())
+            .await
+            .unwrap();
+        assert!(
+            flag.load(Ordering::SeqCst),
+            "unauthenticated timeout cleared Rio"
+        );
+        let (mut replacement, _) = connect().await.unwrap();
+        replacement.next().await.unwrap().unwrap();
+        replacement.send(Message::Text(handshake)).await.unwrap();
+        timeout(Duration::from_secs(1), async {
+            while *connections.count.lock().unwrap() != 2 {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap();
+        first.close(None).await.unwrap();
+        timeout(Duration::from_secs(1), async {
+            while *connections.count.lock().unwrap() != 1 {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap();
+        assert!(
+            flag.load(Ordering::SeqCst),
+            "old socket cleared replacement Rio"
+        );
+        replacement.close(None).await.unwrap();
+        timeout(Duration::from_secs(3), server)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(!flag.load(Ordering::SeqCst));
     }
 
     async fn complete_rio_handshake(
@@ -529,7 +653,7 @@ mod tests {
                     overlay_rx,
                     transcript_tx,
                     rio_status_tx,
-                    rio_connected: flag,
+                    rio_connections: Arc::new(RioConnections::new(flag)),
                     expected_token: Some(Arc::from("egress-test-token")),
                     audio_ws_bound: Arc::new(AtomicBool::new(false)),
                     response_failure: Some(fault_rx),
@@ -883,7 +1007,7 @@ mod tests {
                     overlay_rx,
                     transcript_tx,
                     rio_status_tx,
-                    rio_connected,
+                    rio_connections: Arc::new(RioConnections::new(rio_connected)),
                     expected_token: None,
                     audio_ws_bound,
                     response_failure: None,
@@ -958,7 +1082,7 @@ mod tests {
                     overlay_rx,
                     transcript_tx,
                     rio_status_tx,
-                    rio_connected,
+                    rio_connections: Arc::new(RioConnections::new(rio_connected)),
                     expected_token: None,
                     audio_ws_bound,
                     response_failure: None,
@@ -1054,7 +1178,7 @@ mod tests {
                     overlay_rx,
                     transcript_tx,
                     rio_status_tx,
-                    rio_connected,
+                    rio_connections: Arc::new(RioConnections::new(rio_connected)),
                     expected_token: Some(expected_token),
                     audio_ws_bound: Arc::new(AtomicBool::new(false)),
                     #[cfg(test)]

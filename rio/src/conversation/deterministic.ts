@@ -64,6 +64,10 @@ export class DeterministicProvider implements ConversationProvider {
   interrupt() {
     this.done();
   }
+  abortInput() {
+    // This native-media test double retains no audio.
+    this.interrupt();
+  }
   onHealth(cb: (ready: boolean) => void) {
     this.health = cb;
   }
