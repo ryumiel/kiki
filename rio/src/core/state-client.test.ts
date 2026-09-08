@@ -759,12 +759,24 @@ describe("CoreStateClient fatal error classification", () => {
   });
 
   describe("token rotation carve-out", () => {
+    it("401 never replaces a caller-owned explicit token", async () => {
+      const h = installHttpHarness({ token: "fixture-token" });
+      vi.mocked(reloadIpcToken).mockClear();
+      vi.mocked(reloadIpcToken).mockReturnValue("different-file-token");
+      h.client.connect();
+      h.fireResponse(401);
+      await flushAsync();
+      expect(reloadIpcToken).not.toHaveBeenCalled();
+      expect(asFatalClient(h.client).token).toBe("fixture-token");
+      expect(h.client.getStatus().fatal).toBe(true);
+    });
+
     it("401 with rotated token reloads and schedules transient reconnect", async () => {
       vi.useFakeTimers();
-      const h = installHttpHarness({ token: "old-token" });
-      vi.mocked(reloadIpcToken).mockReturnValue("new-token");
-
+      const h = installHttpHarness({ token: null });
+      vi.mocked(reloadIpcToken).mockReturnValue("old-token");
       h.client.connect();
+      vi.mocked(reloadIpcToken).mockReturnValue("new-token");
       h.fireResponse(401);
       await flushAsync();
 

@@ -58,7 +58,7 @@ qualification work. OAuth feasibility is not a prerequisite for this offline pre
 | Logical conversation | `ConversationSession`; replacement detaches the old provider and settles pending delivery without replay |
 | Provider connection | Adapter; Grok retains its backoff/fatal-error policy, native test double uses explicit recovery |
 | PTT utterance | `ConversationSession`; first press wins, release submits one nonempty PCM turn (or native PTT turn), 20 s deadline clears held state |
-| Response | Adapter; interruption cancels speech, suppresses stale response events and disables continuation for already pending tool results |
+| Response | Adapter; interruption suppresses subsequent output and disables continuation for already pending tool results; wire cancellation is capability-specific |
 | Tool invocation | Shared session; one dispatch per provider call ID, with a separate Core trace ID |
 | Execution outcome | Core; speech interruption does not cancel or undo a dispatched action |
 | State cache | `CoreStateClient`; every stream connection and resync request fetches a new authoritative snapshot |
@@ -67,8 +67,9 @@ A replacement session ignores callbacks retained by the previous provider. Adapt
 reject events from previous transport generations; Grok checks socket generations and retired
 response IDs. Grok serializes continuation until the proposing response and all outstanding tool results
 finish. PTT interruption waits for response termination before another response-create; a
-missing cancellation ACK after 2 s recycles the provider connection and discards the pending
-utterance. Cancellation suppresses subsequent old-response events; it does not truncate PCM
+missing `response.done` at the 30 s response deadline recycles the provider connection and
+discards the pending utterance. Grok advertises local suppression, sends no `response.cancel`,
+and queues the next turn until `response.done`. Interruption suppresses subsequent old-response events; it does not truncate PCM
 already queued in Core playback. Native playback interruption belongs to the native adapter.
 A completed tool can still return an executed result after interruption, but
 cannot start a new spoken continuation for the interrupted turn. Provider disconnect or shutdown

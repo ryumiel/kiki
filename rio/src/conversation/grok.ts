@@ -18,7 +18,7 @@ export class GrokProvider implements ConversationProvider {
     text: true,
     tools: true,
     reconnect: "automatic",
-    interruption: "cancel-response",
+    interruption: "suppress-response",
   } as const;
   readonly pcm;
   private health: (ready: boolean) => void = () => {};

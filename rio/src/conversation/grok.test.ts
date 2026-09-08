@@ -7,6 +7,8 @@ const sockets = vi.hoisted(
     [] as Array<{
       emit: (event: string, ...args: unknown[]) => void;
       sent: string[];
+      readyState: number;
+      terminate: () => void;
     }>,
 );
 vi.mock("ws", () => ({
@@ -23,6 +25,11 @@ vi.mock("ws", () => ({
     }
     close() {
       this.readyState = 3;
+      this.emit("error", new Error("Handshake aborted"));
+      this.emit("close", 1006, Buffer.alloc(0));
+    }
+    terminate() {
+      this.close();
     }
   },
 }));
@@ -35,6 +42,7 @@ afterEach(async () => {
   await session?.close();
   sockets.length = 0;
   vi.useRealTimers();
+  vi.restoreAllMocks();
 });
 
 describe("Grok adapter through shared conversation dispatch", () => {
@@ -201,7 +209,7 @@ it("waits for response completion and all tool results before one continuation",
   expect(grok.getIsResponding()).toBe(true);
 });
 
-it("PTT interruption drops cancelled audio and waits for terminal acknowledgement", async () => {
+it("PTT interruption suppresses audio locally and queues one turn without wire cancellation", async () => {
   session = new ConversationSession({ sendToolRequest: vi.fn() });
   const grok = GrokProvider.create({ apiKey: "fixture-only" });
   const audio = vi.fn();
@@ -222,7 +230,7 @@ it("PTT interruption drops cancelled audio and waits for terminal acknowledgemen
   session.release();
   expect(
     socket.sent.filter((v) => JSON.parse(v).type === "response.cancel"),
-  ).toHaveLength(1);
+  ).toHaveLength(0);
   expect(
     socket.sent.filter((v) => JSON.parse(v).type === "response.create"),
   ).toHaveLength(1);
@@ -263,4 +271,61 @@ it("PTT interruption drops cancelled audio and waits for terminal acknowledgemen
     }),
   );
   expect(audio).toHaveBeenCalledExactlyOnceWith("BB==");
+});
+
+it.each([
+  "close",
+  "replace",
+])("%s settles an in-flight provider connection", async (action) => {
+  session = new ConversationSession({ sendToolRequest: vi.fn() });
+  const initial = session.replace(
+    GrokProvider.create({ apiKey: "fixture-only" }),
+  );
+  const rejected = expect(initial).rejects.toThrow(
+    "Provider connection cancelled",
+  );
+  await Promise.resolve();
+  await Promise.resolve();
+  expect(sockets).toHaveLength(1);
+  if (action === "close") await session.close();
+  else {
+    const replacement = session.replace(
+      GrokProvider.create({ apiKey: "fixture-only" }),
+    );
+    await Promise.resolve();
+    await Promise.resolve();
+    sockets[1].emit("open");
+    await replacement;
+  }
+  await rejected;
+});
+
+it("a missing response.done recycles the connection without cancellation or queued replay", async () => {
+  vi.useFakeTimers();
+  vi.spyOn(Math, "random").mockReturnValue(0.5);
+  session = new ConversationSession({ sendToolRequest: vi.fn() });
+  const grok = GrokProvider.create({ apiKey: "fixture-only" });
+  const connecting = session.replace(grok);
+  await Promise.resolve();
+  await Promise.resolve();
+  const socket = sockets[0];
+  socket.emit("open");
+  await connecting;
+  session.submitText("first");
+  session.submitText("queued");
+  await vi.advanceTimersByTimeAsync(30_000);
+  expect(socket.readyState).toBe(3);
+  expect(
+    socket.sent.filter((v) => JSON.parse(v).type === "response.cancel"),
+  ).toHaveLength(0);
+  expect(
+    socket.sent.filter((v) => JSON.parse(v).type === "response.create"),
+  ).toHaveLength(1);
+  await vi.advanceTimersByTimeAsync(4000);
+  expect(sockets).toHaveLength(2);
+  sockets[1].emit("open");
+  await Promise.resolve();
+  expect(
+    sockets[1].sent.some((v) => JSON.parse(v).type === "response.create"),
+  ).toBe(false);
 });

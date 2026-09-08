@@ -30,16 +30,20 @@ npm test -- ipc-chain.test.ts
 ---
 
 ### Mode 2: xAI Intent Recognition Test (`xai-intent.test.ts`)
-**Purpose**: Validate xAI Grok Realtime API intent recognition and function call generation.
+**Purpose**: Run an isolated xAI provider experiment using the historical catalog in
+`utils/xai-test-client.ts`. This client supplies twelve COMMS intent strings plus checklist
+and system tools. It does **not** use the production seven-intent `CONVERSATION_TOOLS`
+catalog, shared Rio dispatch, or production provider lifecycle. Passing this experiment
+is not evidence that the implemented Kiki conversation path works.
 
 **When to use**:
-- Verify that xAI correctly maps pilot utterances to `NAVAL_AVIATION_TOOLS` functions
+- Verify that xAI correctly maps pilot utterances to the experiment’s local tool catalog functions
 - Test positive cases (valid intents) and negative cases (out-of-scope utterances)
 - Validate function call parameter extraction
 
 **What it tests**:
 - xAI Realtime API connectivity and session management
-- Function call generation for 12 comm intents (Jester intents excluded)
+- Function call generation for the experiment’s twelve COMMS intent strings (Jester excluded)
 - Negative test: xAI rejects non-tool utterances with text response
 - Parameter extraction (`recipient`, `callsign`, `position`, `fuel_state`)
 
@@ -49,27 +53,13 @@ npm test -- ipc-chain.test.ts
 - Rust Core running (for context isolation)
 
 **Known Limitations**:
-- **xAI Enum Drift**: xAI's training data includes 6 phantom intents not in the generated Agent contract intents (`rio/src/contracts/index.ts`):
-  - `COMMS.TANKER_REJOIN` (phantom)
-  - `COMMS.AWACS_BOGEY_DOPE` (phantom)
-  - `COMMS.MARSHAL_CHECKIN` (phantom)
-  - `COMMS.TOWER_INBOUND` (phantom)
-  - `COMMS.TOWER_GEAR_CHECK` (phantom)
-  - `COMMS.WINGMAN_TALLY` (phantom)
-  - `COMMS.WINGMAN_VISUAL` (phantom)
-  
-  Additionally, 7 generated Agent contract intents are missing from xAI's enum:
-  - `COMMS.TANKER_READY_PRECONTACT`
-  - `COMMS.ATC_INBOUND`
-  - `COMMS.CASE_I_INITIAL`
-  - `COMMS.TOWER_TAKEOFF_REQUEST`
-  - `COMMS.WINGMAN_REJOIN`
-  - `COMMS.WINGMAN_ENGAGE_BANDITS`
-  - `COMMS.GROUND_POWER_ON`
-  
-  **Mitigation**: The test suite only validates the 12 intents that xAI can reliably produce. Enum drift is expected and will require periodic retraining or prompt engineering to resolve.
-
-- **Jester Intents Untestable**: xAI has no Jester functions in `NAVAL_AVIATION_TOOLS`, so Jester intents (`JESTER.*`) cannot be tested via xAI Mode 2. Use Mode 3 (regression harness) with IPC-only phases for Jester validation.
+- **Historical catalog**: The client and fixtures retain an independent, historical intent
+  list, including identifiers absent from the canonical production catalog. Results describe
+  that experiment only; they do not establish model training-data properties or production
+  coverage. Use the offline conversation adapter tests and simulation harness for the shared
+  production catalog. Live qualification of that path remains separate work.
+- **Jester coverage**: Neither this experiment nor the production conversation catalog
+  advertises Jester tools. IPC-only tests exercise a separate Core surface.
 
 **Run individually**:
 ```bash
@@ -192,13 +182,13 @@ const scenarios = [
 
 ## Known Limitations
 
-### xAI Enum Drift
-The xAI Grok Realtime API's training data includes intents not in the generated Agent contract list and vice versa. This is expected and documented above. The test suite validates only the 12 intents that xAI reliably produces.
+### Historical provider experiment
+Mode 2 uses the separate twelve-intent catalog described above. Its results do not qualify
+production `CONVERSATION_TOOLS`, shared orchestration, or live Kiki tool round trips.
 
 ### Jester Intents
-Jester intents (RWR, radar, weapons, navigation, datalink, countermeasures) are not available in xAI's `NAVAL_AVIATION_TOOLS`. These intents can only be tested via:
-1. **Mode 3 (IPC-only)**: Define scenarios with `modes: ["ipc"]` and `expected_function: null`
-2. **Manual testing**: Use the Kiki App or CLI to send Jester intents directly to the Core
+Jester tools are absent from the experiment and production conversation catalogs. Core IPC
+scenarios and manual device qualification are separate from provider tool coverage.
 
 ### CI/CD Runnability
 - **Mode 1 (IPC Chain)**: Requires Core running; not suitable for headless CI without Docker/container setup

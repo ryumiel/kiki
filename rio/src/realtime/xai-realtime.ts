@@ -120,7 +120,7 @@ export class XaiRealtimeClient {
   private isResponding = false;
   private pendingCommit = false;
   private responseTimer: ReturnType<typeof setTimeout> | null = null;
-  private cancelSent = false;
+  private cancelConnect: ((error: Error) => void) | null = null;
 
   private transcriptCallback: TranscriptCallback | null = null;
   private functionCallCallback: FunctionCallCallback | null = null;
@@ -169,6 +169,7 @@ export class XaiRealtimeClient {
   }
 
   async connect(): Promise<void> {
+    this.cancelConnect?.(new Error("Connection attempt replaced"));
     const generation = ++this.generation;
     this.calls.clear();
     this.retiredResponses.clear();
@@ -203,7 +204,16 @@ export class XaiRealtimeClient {
 
     this.state = "connecting";
 
-    return new Promise((resolve, reject) => {
+    return new Promise((resolveConnection, rejectConnection) => {
+      const reject = (error: Error) => {
+        if (this.cancelConnect === reject) this.cancelConnect = null;
+        rejectConnection(error);
+      };
+      const resolve = () => {
+        if (this.cancelConnect === reject) this.cancelConnect = null;
+        resolveConnection();
+      };
+      this.cancelConnect = reject;
       this.ws = new WebSocket(url, {
         handshakeTimeout: 5000,
         maxPayload: 1024 * 1024,
@@ -217,6 +227,7 @@ export class XaiRealtimeClient {
       // ("Unexpected server response: NNN"). With it, the error event is suppressed, so we must
       // explicitly tear down the socket and settle the connect promise here.
       this.ws.on("unexpected-response", (_req, res) => {
+        if (generation !== this.generation) return;
         const status = res.statusCode ?? 0;
         // Drain the body so the underlying socket can be released.
         res.resume();
@@ -251,6 +262,7 @@ export class XaiRealtimeClient {
       });
 
       this.ws.on("open", () => {
+        if (generation !== this.generation) return;
         this.state = "connected";
         this.lastError = null;
         this.lastErrorFatal = false;
@@ -264,6 +276,7 @@ export class XaiRealtimeClient {
       });
 
       this.ws.on("error", (error) => {
+        if (generation !== this.generation) return;
         // Idempotency: once fatal, trailing events must not overwrite
         // lastError, state, or re-run side effects. First fatal wins.
         if (this.lastErrorFatal) {
@@ -307,6 +320,8 @@ export class XaiRealtimeClient {
       });
 
       this.ws.on("close", (code, reason) => {
+        if (generation !== this.generation) return;
+        reject(new Error("Provider connection closed"));
         // Idempotency: once fatal, trailing close events (e.g., from a
         // stray terminate or a racing server-side close) must not clobber
         // the fatal state="error" or re-fire callbacks. First fatal wins.
@@ -387,6 +402,7 @@ export class XaiRealtimeClient {
   }
 
   async disconnect(): Promise<void> {
+    this.cancelConnect?.(new Error("Provider connection cancelled"));
     ++this.generation;
     this.calls.clear();
     this.pendingContinuation = false;
@@ -683,19 +699,9 @@ export class XaiRealtimeClient {
     this.pendingCommit = false;
     this.pendingText = null;
     this.pendingContinuation = false;
-    if (this.isResponding && !this.cancelling) {
-      this.cancelling = true;
-      this.clearResponseTimer();
-      this.send({ type: "response.cancel" });
-      // Wait for the cancelled response's terminal event before a new create.
-      // Missing cancellation acknowledgement recycles the connection, dropping
-      // the pending utterance rather than leaking old media into a new response.
-      this.responseTimer = setTimeout(() => {
-        ++this.generation;
-        this.forceResetResponseState();
-        this.ws?.terminate();
-      }, 2000);
-    }
+    // xAI does not support wire cancellation. Suppress subsequent output locally
+    // and serialize the next turn after response.done. Keep the normal deadline.
+    if (this.isResponding) this.cancelling = true;
   }
 
   sendAudio(audioBase64: string): void {
@@ -711,20 +717,22 @@ export class XaiRealtimeClient {
 
   private startResponseTimer(): void {
     this.clearResponseTimer();
-    this.cancelSent = false;
     this.responseTimer = setTimeout(() => {
-      if (this.cancelSent) {
-        return;
+      log.warn("Response timeout (30s) - recycling provider connection");
+      // Never create a second response while the server may still be producing
+      // the first one. Drop queued turns and recover on a fresh connection.
+      ++this.generation;
+      this.forceResetResponseState();
+      const socket = this.ws;
+      this.ws = null;
+      if (socket) {
+        socket.removeAllListeners();
+        socket.on("error", () => {});
+        socket.terminate();
       }
-
-      log.warn("Response timeout (30s) - sending response.cancel");
-      this.send({ type: "response.cancel" });
-      this.cancelSent = true;
-
-      this.responseTimer = setTimeout(() => {
-        log.warn("Grace period expired - force resetting response state");
-        this.forceResetResponseState();
-      }, 2000);
+      this.state = "idle";
+      this.connectionCallback?.(false);
+      this.scheduleReconnectRetry();
     }, 30000);
   }
 
@@ -733,7 +741,6 @@ export class XaiRealtimeClient {
       clearTimeout(this.responseTimer);
       this.responseTimer = null;
     }
-    this.cancelSent = false;
   }
 
   private forceResetResponseState(): void {

@@ -198,7 +198,10 @@ export class ConversationSession {
   }
   interrupt(): void {
     ++this.interruption;
-    if (this.provider?.capabilities.interruption === "cancel-response")
+    if (
+      this.provider &&
+      this.provider.capabilities.interruption !== "unsupported"
+    )
       this.provider.interrupt();
   }
   private resetPress(): void {

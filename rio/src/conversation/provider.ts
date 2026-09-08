@@ -20,7 +20,7 @@ export interface ProviderCapabilities {
   text: boolean;
   tools: boolean;
   reconnect: "automatic" | "manual";
-  interruption: "cancel-response" | "unsupported";
+  interruption: "cancel-response" | "suppress-response" | "unsupported";
 }
 export interface ProviderContext {
   channel: PttChannelContext | null;

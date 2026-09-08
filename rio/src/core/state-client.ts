@@ -321,6 +321,7 @@ export class CoreStateClient {
   }
 
   connect(): void {
+    if (!this.explicitToken) this.token = reloadIpcToken();
     // Tear down any in-flight request from a prior lifecycle before starting
     // a new stream. Without this, a racing abortRequest could leak a
     // concurrent startStream() response when the prior request eventually
@@ -411,7 +412,7 @@ export class CoreStateClient {
         // disk will differ from this.token — adopt the new value and retry
         // transiently rather than latching fatal. Only mark fatal when the
         // token is unchanged (genuine auth mismatch).
-        if (fatal && status === 401) {
+        if (fatal && status === 401 && !this.explicitToken) {
           const freshToken = reloadIpcToken();
           if (freshToken !== this.token) {
             log.warn(

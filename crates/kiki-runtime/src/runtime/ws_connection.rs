@@ -280,9 +280,13 @@ pub(super) async fn handle_rio_connection(stream: TcpStream, deps: WsConnectionD
 
                                 let outcome =
                                     handle_inbound_envelope(&mut dispatch_ctx, envelope).await;
-                                if let DispatchOutcome::Disconnect { reason } = outcome {
-                                    enqueue_shutdown_envelope(&response_tx, reason);
-                                    break;
+                                match outcome {
+                                    DispatchOutcome::Disconnect { reason } => {
+                                        enqueue_shutdown_envelope(&response_tx, reason);
+                                        break;
+                                    }
+                                    DispatchOutcome::Close => break,
+                                    DispatchOutcome::Continue => {}
                                 }
                                 // Persist authenticated state across messages
                                 authenticated = dispatch_ctx.authenticated;

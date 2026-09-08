@@ -135,6 +135,7 @@ export class RioCoordinator {
   }
 
   async connectToCore(): Promise<void> {
+    if (!this.explicitToken) this.token = reloadIpcToken();
     // Reset fatal latch on every entry so a manual reconnect after a fatal
     // works cleanly. Matches the pattern in xai-realtime.ts:connect().
     const generation = ++this.connectionGeneration;

@@ -14,13 +14,11 @@ const ipcToken = loadIpcToken();
 const coordinator = new RioCoordinator(
   process.env.CORE_WS_URL ?? "ws://127.0.0.1:7200",
   {
-    token: ipcToken,
     audioUrl: process.env.CORE_AUDIO_WS_URL ?? null,
   },
 );
 const stateClient = new CoreStateClient(
   process.env.CORE_HTTP_URL ?? "http://127.0.0.1:7201",
-  { token: ipcToken },
 );
 const provider = configuredProvider();
 const pcmOutput = new PcmOutput((bytes, final) =>
