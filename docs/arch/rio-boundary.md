@@ -11,6 +11,19 @@ Rio is the orchestration layer of the system. It handles high-level intelligence
 - Rio owns conversational UX, transcription/orchestration, and tool-selection logic.
 - Rio is not allowed to bypass Core contracts or recreate simulation semantics inside `rio/`.
 
+## Conversation and media providers
+
+Rio's internal [conversation provider boundary](../../rio/src/conversation/provider.ts)
+separates orchestration from provider wire payloads, authentication and media. Grok remains
+an adapter; a deterministic native-media test double exercises the future Airbridge-facing
+surface. Airbridge will own native macOS audio, OpenAI credentials, WebRTC and provider-session
+transport. Its current transport is not tool-capable, and live integration remains separate.
+
+The shared validated tool path, lifecycle owners, supported subset and retry limits are
+specified in [Rio architecture](../../rio/architecture.md) and [Rio README](../../rio/README.md).
+The explicit macOS simulation uses real Core validation and a simulated execution boundary.
+It changes no canonical Core schemas and grants Rio no simulation authority.
+
 ## Strict Boundaries
 To maintain system modularity and prevent tight coupling with simulation-specific protocols, the following boundary rules are enforced:
 

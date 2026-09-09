@@ -423,7 +423,10 @@ pub(crate) fn make_test_context_with_config(
         None,
     )));
 
+    #[cfg(feature = "audio-hardware")]
     let (test_mixer, _rio_state) = AudioMixer::new_test(48000);
+    #[cfg(not(feature = "audio-hardware"))]
+    let test_mixer = AudioMixer::new_test(48000);
     let audio_mixer = Arc::new(ParkingMutex::new(test_mixer));
     let sfx_bank = Arc::new(ParkingMutex::new(SfxBank::empty()));
 

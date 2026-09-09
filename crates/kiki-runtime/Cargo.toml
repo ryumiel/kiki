@@ -12,7 +12,7 @@ vosk-recognition = ["kiki-speech/vosk-recognition"]
 [dependencies]
 # Always included (no native C libs)
 kiki-core = { path = "../kiki-core" }
-kiki-speech = { path = "../kiki-speech" }
+kiki-speech = { path = "../kiki-speech", default-features = false }
 kiki-dcs = { path = "../kiki-dcs" }
 kiki-api = { path = "../kiki-api" }
 tokio = { workspace = true, features = ["full"] }

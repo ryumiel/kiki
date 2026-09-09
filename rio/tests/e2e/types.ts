@@ -1,5 +1,5 @@
 /**
- * TypeScript types for YAML test scenarios
+ * TypeScript types for JSON scenario definitions
  * Defines the structure for e2e test cases and scenarios
  */
 
@@ -64,7 +64,7 @@ export type TestCase = {
 
 /**
  * Complete test scenario with metadata and test cases
- * Represents a YAML test file structure
+ * Represents the JSON scenario definition structure
  */
 export type TestScenario = {
   /** Scenario metadata */

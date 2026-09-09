@@ -9,6 +9,25 @@ use kiki_runtime::wiring::RuntimeWiring;
 async fn main() -> anyhow::Result<()> {
     kiki_core::logging::init_logging();
 
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.first().map(String::as_str) == Some("--simulate") {
+        let scenario = kiki_runtime::runtime::simulation::SimulationScenario::parse(
+            args.get(1).map(String::as_str).unwrap_or("ready"),
+        )
+        .map_err(anyhow::Error::msg)?;
+        return kiki_runtime::runtime::simulation::run_simulation(
+            kiki_core::config_registry::NetworkConfig::from_env(None),
+            scenario,
+        )
+        .await
+        .map_err(anyhow::Error::from_boxed);
+    }
+    if !args.is_empty() {
+        anyhow::bail!(
+            "Usage: kiki-headless [--simulate ready|unavailable|stale|rejected|execution-timeout]"
+        );
+    }
+
     // Resolve the single process-scoped NetworkConfig at the edge.
     // Threaded into `RuntimeWiring::new` so every listener and handshake
     // in this headless process observes the same bind address and ports.

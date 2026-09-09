@@ -25,6 +25,22 @@ shutdown.
 cargo run -p kiki-headless
 ```
 
+## Explicit macOS simulation
+
+`--simulate ready` selects the device-free Core composition instead of `RuntimeWiring`.
+It starts the existing authenticated command/state services and a simulated world/executor,
+with no DCS sockets, audio devices, Vosk, gamepad, VR or Rio supervisor. The default features
+and ordinary headless startup remain unchanged. `--no-default-features` now disables the
+native runtime/speech features transitively.
+
+Simulation binds and retains both required listeners before announcing readiness.
+It supervises the control and HTTP server tasks; either task exiting unexpectedly
+shuts down its sibling and returns a startup/runtime error instead of leaving a
+partially available simulation running.
+
+See [the simulation runbook](../../rio/README.md#offline-macos-two-process-simulation)
+for fixture tokens, scenario selection, two-process startup and bounded verification.
+
 ## Related Docs
 
 - [../kiki-runtime/README.md](../kiki-runtime/README.md)

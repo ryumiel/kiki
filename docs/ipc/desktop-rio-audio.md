@@ -155,6 +155,18 @@ Rio uses `PttChannelContext` to build a system prompt for the AI:
 - **Single Writer**: Only one task sends frames to the WS. No shared mutex on the socket.
 - **Non-blocking Stop**: PTT release handler never blocks on WS operations (uses `try_send` on control channel).
 
+## Conversation control boundary
+
+Rio now forwards accepted PCM through the optional media surface of its selected provider
+adapter. `ConversationSession` owns first-press/release handling, a bounded held-PTT deadline,
+and interruption requests; the provider adapter owns wire response creation and cancellation.
+The existing fallback/SystemAgent routing remains in the service composition.
+
+A future native Airbridge endpoint keeps microphone, playback and WebRTC media on macOS.
+It need not implement this PCM transport, and the offline simulation CLI carries no audio.
+See [Rio architecture](../../rio/architecture.md) for tool correlation and the tested native
+boundary. Cancelling speech does not imply cancellation or undo of a Core command.
+
 ## Related
 
 - [Core-Rio IPC](core-rio.md) — Tool execution and telemetry (port 7200)

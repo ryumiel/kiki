@@ -18,26 +18,18 @@ and not yet generalized into a clearly owned transport strategy.
 
 ## Current Status
 
-The current implementation already covers substantial groundwork:
+The macOS preparation foundation provides provider-independent conversation control,
+a Grok adapter retaining existing connection/media configuration, a deterministic native-media
+test double, and a shared validated COMMS tool subset. An explicit headless simulation runs
+real Core validation against simulated state/execution without DCS, Vosk or device hardware.
+The authenticated two-process loopback harness exercises execution, rejection, duplicate
+suppression, timeouts, uncertain outcomes, reconnect/resync and provider replacement.
 
-- Rio has a real xAI Realtime client with session configuration, transcript events,
-  audio response handling, function-call handling, response lifecycle guards, and channel-context
-  prompt updates
-- desktop/runtime audio already reaches the agent over the dedicated audio WebSocket documented in
-  [../ipc/desktop-rio-audio.md](../ipc/desktop-rio-audio.md)
-- xAI model and voice are configurable through runtime settings and environment injection
-- there is existing test coverage for xAI session behavior and xAI-backed intent paths
-
-What is still incomplete or misleading:
-
-- current docs still blur together the xAI Realtime reality and the broader provider transport story
-- the xAI tool surface is not yet a full mirror of the agent handler surface. The tool catalog
-  hard-codes 12 of 228 COMMS intents and 0 of 22 Jester intents. `execute_jester` is handled in
-  the callback but is never registered as a tool.
-- the xAI Realtime WebSocket now reconnects automatically with exponential backoff (3 s base,
-  1.5x multiplier, 30 s cap), jitter, a 10 s stability gate before delay reset, and fatal-error
-  classification. The durable behavior lives in [../../rio/README.md](../../rio/README.md) and
-  [../../rio/src/transport/reconnect-backoff.ts](../../rio/src/transport/reconnect-backoff.ts).
+Durable behavior and commands are owned by [Rio architecture](../../rio/architecture.md),
+[Rio README](../../rio/README.md) and [Core-Rio IPC](../ipc/core-rio.md).
+This roadmap remains active for actual tool-capable Airbridge integration and live-provider,
+Windows/DCS hardware and real-network qualification. The existing Airbridge experiment is
+account/model/condition-specific evidence; it does not remove those qualification needs.
 
 ## Pilot-Visible Outcomes
 
@@ -48,21 +40,20 @@ When this roadmap item closes:
 - model or voice selection is configurable without code edits
 - failures in the provider path are observable and do not compromise the local low-latency lane
 
-## Technical Enablers
+## Remaining Technical Enablers
 
-- explicit provider session lifecycle handling, health reporting, and reconnect behavior
-- parity review between the realtime tool catalog and the coordinator's supported handler surface
-- documentation that clearly separates the local lane, the current xAI-backed provider path, and
-  any future OpenAI-compatible or other provider transport
-- owning-doc cleanup for provider session lifecycle, health reporting, and current intentional
-  provider limitations
+- Agree a tool-capable Airbridge transport implementing the tested Kiki provider boundary.
+- With explicit live authorization, qualify native voice through Rio and simulated Core first.
+- Qualify credential renewal, interruption, playback and reconnect behavior on the native endpoint.
+- Qualify distributed Windows/Core/DCS deployment with authenticated protected transport.
+- Expand supported tool coverage only after confirming handlers and correlated execution results.
 
 ## Key Risks / Unknowns
 
-- provider abstraction may be over-designed unless the project is certain it wants more than the
-  current xAI-specific path
-- full tool parity needs validation before the provider path can be treated as complete rather than
-  an augmentation path
+- The deterministic native adapter does not prove production Airbridge or OpenAI behavior.
+- The current Airbridge transport rejects tool/function events and cannot be treated as integrated.
+- Loopback evidence does not establish LAN, firewall, Windows or device behavior.
+- Full COMMS/Jester parity remains outside the preparation scope.
 
 ## Dependencies
 

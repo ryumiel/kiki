@@ -47,6 +47,7 @@
 - Where is the single BIOS write path decision documented? → [docs/adr/adr-018-single-bios-write-path.md](docs/adr/adr-018-single-bios-write-path.md)
 - Where is the wire-format naming convention decision documented? → [docs/adr/adr-019-wire-format-naming-convention.md](docs/adr/adr-019-wire-format-naming-convention.md)
 - Where is the contract source-of-truth policy documented? → [docs/adr/adr-020-contract-source-of-truth.md](docs/adr/adr-020-contract-source-of-truth.md)
+- Where are provider ownership and explicit Core simulation decisions recorded? → [docs/adr/adr-021-provider-neutral-conversations.md](docs/adr/adr-021-provider-neutral-conversations.md)
 - Where is known structural debt tracked? → [docs/tech-debt/README.md](docs/tech-debt/README.md)
 - Where is the plugin architecture RFC? → [docs/arch/plugin-architecture-rfc.md](docs/arch/plugin-architecture-rfc.md)
 
@@ -103,6 +104,7 @@
 - Where is the desktop backend documented? → [crates/kiki-desktop/src/README.md](crates/kiki-desktop/src/README.md)
 - Where is the runtime services crate documented? → [crates/kiki-runtime/README.md](crates/kiki-runtime/README.md)
 - Where is the HTTP API layer documented? → [crates/kiki-api/README.md](crates/kiki-api/README.md)
+- Where are the offline macOS simulation and provider lifecycle? → [rio/README.md](rio/README.md), [rio/architecture.md](rio/architecture.md), [rio/src/conversation/](rio/src/conversation/), and [crates/kiki-runtime/src/runtime/simulation.rs](crates/kiki-runtime/src/runtime/simulation.rs)
 - Where is the headless runtime wrapper documented? → [crates/kiki-headless/README.md](crates/kiki-headless/README.md)
 - Where is the VR runtime wrapper documented? → [crates/kiki-vr/README.md](crates/kiki-vr/README.md)
 - Where is the desktop frontend documented? → [desktop/README.md](desktop/README.md)

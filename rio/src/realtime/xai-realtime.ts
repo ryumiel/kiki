@@ -1,4 +1,9 @@
 import WebSocket from "ws";
+import type {
+  ProviderSessionConfig,
+  ProviderToolResult,
+} from "../conversation/provider";
+import { CONVERSATION_TOOLS } from "../conversation/tools";
 import { createLogger } from "../logging";
 import type { PttChannelContext } from "../transport/audio-ws";
 import { buildChannelSystemPrompt } from "../transport/audio-ws";
@@ -55,7 +60,7 @@ export type FunctionCallCallback = (
   name: string,
   args: Record<string, unknown>,
   callId: string,
-) => Promise<string>;
+) => Promise<string | ProviderToolResult | null>;
 export type AudioCallback = (audioBase64: string) => void;
 export type AudioDoneCallback = () => void;
 export type ResponseTextCallback = (text: string, isFinal: boolean) => void;
@@ -94,102 +99,28 @@ For system commands like resetting seat position, use the system function.`,
   },
 };
 
-const NAVAL_AVIATION_TOOLS: XaiTool[] = [
-  {
-    type: "function",
-    name: "execute_comm",
-    description:
-      "Execute a radio communication in DCS. Use when pilot wants to make a radio call.",
-    parameters: {
-      type: "object",
-      properties: {
-        intent: {
-          type: "string",
-          enum: [
-            "COMMS.TANKER_REQUEST_REFUEL",
-            "COMMS.TANKER_REJOIN",
-            "COMMS.AWACS_DECLARE",
-            "COMMS.AWACS_BOGEY_DOPE",
-            "COMMS.AWACS_PICTURE",
-            "COMMS.BALL_CALL",
-            "COMMS.MARSHAL_CHECKIN",
-            "COMMS.TOWER_INBOUND",
-            "COMMS.TOWER_GEAR_CHECK",
-            "COMMS.WINGMAN_TALLY",
-            "COMMS.WINGMAN_VISUAL",
-            "COMMS.GROUND_POWER_ON",
-          ],
-          description: "The communication intent to execute",
-        },
-        recipient: {
-          type: "string",
-          description:
-            "The callsign of the recipient (e.g., Texaco, Overlord, Stennis)",
-        },
-        callsign: {
-          type: "string",
-          description: "The pilot's callsign (e.g., Sniper 3-1)",
-        },
-        position: {
-          type: "string",
-          description: "Position relative to recipient if relevant",
-        },
-        fuel_state: {
-          type: "string",
-          description: "Fuel state in thousands of pounds if relevant",
-        },
-      },
-      required: ["intent"],
-    },
-  },
-  {
-    type: "function",
-    name: "run_checklist",
-    description: "Start, advance, or abort a checklist",
-    parameters: {
-      type: "object",
-      properties: {
-        checklist_id: {
-          type: "string",
-          enum: ["startup", "takeoff", "landing", "refuel"],
-          description: "The checklist to operate on",
-        },
-        action: {
-          type: "string",
-          enum: ["start", "advance", "abort"],
-          description: "The action to take on the checklist",
-        },
-      },
-      required: ["checklist_id", "action"],
-    },
-  },
-  {
-    type: "function",
-    name: "system_action",
-    description: "Execute a system action like resetting VR seat position",
-    parameters: {
-      type: "object",
-      properties: {
-        action: {
-          type: "string",
-          enum: ["reset_seat", "toggle_overlay"],
-          description: "The system action to execute",
-        },
-      },
-      required: ["action"],
-    },
-  },
-];
-
 export class XaiRealtimeClient {
   private ws: WebSocket | null = null;
+  private sessionConfig: ProviderSessionConfig | null = null;
+  configure(config: ProviderSessionConfig): void {
+    this.sessionConfig = config;
+  }
+  private generation = 0;
+  private interruption = 0;
+  private activeResponseId: string | null = null;
+  private cancelling = false;
+  private pendingText: string | null = null;
+  private pendingContinuation = false;
+  private toolsPending = 0;
+  private retiredResponses = new Set<string>();
+  private readonly calls = new Set<string>();
   private config: XaiRealtimeConfig;
   private state: XaiClientState = "idle";
   private lastError: string | null = null;
   private isResponding = false;
   private pendingCommit = false;
   private responseTimer: ReturnType<typeof setTimeout> | null = null;
-  private cancelSent = false;
+  private cancelConnect: ((error: Error) => void) | null = null;
 
   private transcriptCallback: TranscriptCallback | null = null;
   private functionCallCallback: FunctionCallCallback | null = null;
@@ -234,10 +165,22 @@ export class XaiRealtimeClient {
   }
 
   getIsResponding(): boolean {
-    return this.isResponding;
+    return (
+      this.state === "connected" &&
+      (this.isResponding || this.toolsPending > 0 || this.pendingContinuation)
+    );
   }
 
   async connect(): Promise<void> {
+    this.cancelConnect?.(new Error("Connection attempt replaced"));
+    const generation = ++this.generation;
+    this.calls.clear();
+    this.retiredResponses.clear();
+    this.activeResponseId = null;
+    this.cancelling = false;
+    this.pendingText = null;
+    this.pendingContinuation = false;
+    this.toolsPending = 0;
     const url = "wss://api.x.ai/v1/realtime";
 
     // Use backoff.resume() (not stop) so a caller-driven connect() mid-cycle
@@ -257,14 +200,26 @@ export class XaiRealtimeClient {
 
     if (this.ws) {
       this.ws.removeAllListeners();
+      this.ws.on("error", () => {});
       this.ws.close();
       this.ws = null;
     }
 
     this.state = "connecting";
 
-    return new Promise((resolve, reject) => {
+    return new Promise((resolveConnection, rejectConnection) => {
+      const reject = (error: Error) => {
+        if (this.cancelConnect === reject) this.cancelConnect = null;
+        rejectConnection(error);
+      };
+      const resolve = () => {
+        if (this.cancelConnect === reject) this.cancelConnect = null;
+        resolveConnection();
+      };
+      this.cancelConnect = reject;
       this.ws = new WebSocket(url, {
+        handshakeTimeout: 5000,
+        maxPayload: 1024 * 1024,
         headers: {
           Authorization: `Bearer ${this.config.apiKey}`,
         },
@@ -275,6 +230,7 @@ export class XaiRealtimeClient {
       // ("Unexpected server response: NNN"). With it, the error event is suppressed, so we must
       // explicitly tear down the socket and settle the connect promise here.
       this.ws.on("unexpected-response", (_req, res) => {
+        if (generation !== this.generation) return;
         const status = res.statusCode ?? 0;
         // Drain the body so the underlying socket can be released.
         res.resume();
@@ -309,6 +265,7 @@ export class XaiRealtimeClient {
       });
 
       this.ws.on("open", () => {
+        if (generation !== this.generation) return;
         this.state = "connected";
         this.lastError = null;
         this.lastErrorFatal = false;
@@ -322,6 +279,7 @@ export class XaiRealtimeClient {
       });
 
       this.ws.on("error", (error) => {
+        if (generation !== this.generation) return;
         // Idempotency: once fatal, trailing events must not overwrite
         // lastError, state, or re-run side effects. First fatal wins.
         if (this.lastErrorFatal) {
@@ -365,6 +323,8 @@ export class XaiRealtimeClient {
       });
 
       this.ws.on("close", (code, reason) => {
+        if (generation !== this.generation) return;
+        reject(new Error("Provider connection closed"));
         // Idempotency: once fatal, trailing close events (e.g., from a
         // stray terminate or a racing server-side close) must not clobber
         // the fatal state="error" or re-fire callbacks. First fatal wins.
@@ -416,6 +376,7 @@ export class XaiRealtimeClient {
       });
 
       this.ws.on("message", (data) => {
+        if (generation !== this.generation) return;
         this.handleMessage(data.toString());
       });
     });
@@ -444,6 +405,13 @@ export class XaiRealtimeClient {
   }
 
   async disconnect(): Promise<void> {
+    this.cancelConnect?.(new Error("Provider connection cancelled"));
+    ++this.generation;
+    this.calls.clear();
+    this.pendingContinuation = false;
+    this.pendingText = null;
+    this.toolsPending = 0;
+    this.cancelling = false;
     this.backoff.stop();
     this.clearResponseTimer();
     this.isResponding = false;
@@ -453,6 +421,7 @@ export class XaiRealtimeClient {
     }
     if (this.ws) {
       this.ws.removeAllListeners();
+      this.ws.on("error", () => {});
       this.ws.close();
       this.ws = null;
     }
@@ -498,7 +467,9 @@ export class XaiRealtimeClient {
       ...DEFAULT_SESSION_CONFIG,
       model,
       voice,
-      tools: NAVAL_AVIATION_TOOLS,
+      instructions:
+        this.sessionConfig?.instructions ?? DEFAULT_SESSION_CONFIG.instructions,
+      tools: [...(this.sessionConfig?.tools ?? CONVERSATION_TOOLS)],
     };
 
     this.send({
@@ -526,6 +497,22 @@ export class XaiRealtimeClient {
     try {
       const event = JSON.parse(data) as Record<string, unknown>;
       const eventType = event.type as string;
+      const responseId =
+        typeof event.response_id === "string"
+          ? event.response_id
+          : (event.response as { id?: string } | undefined)?.id;
+      if (eventType === "response.created") {
+        if (responseId && this.retiredResponses.has(responseId)) return;
+        this.activeResponseId = responseId ?? null;
+        this.isResponding = true;
+        return;
+      }
+      if (
+        eventType.startsWith("response.") &&
+        ((this.cancelling && eventType !== "response.done") ||
+          (responseId && this.retiredResponses.has(responseId)))
+      )
+        return;
 
       switch (eventType) {
         case "session.created":
@@ -583,30 +570,39 @@ export class XaiRealtimeClient {
 
         case "response.done": {
           this.clearResponseTimer();
+          this.cancelling = false;
           const responseDone = event as ResponseDoneEvent;
           log.info(
             { status: responseDone.response?.status ?? "unknown" },
             "response.done",
           );
-          this.isResponding = false;
-          if (this.responseDoneCallback) {
-            this.responseDoneCallback();
+          if (this.activeResponseId)
+            this.retiredResponses.add(this.activeResponseId);
+          this.activeResponseId = null;
+          if (this.retiredResponses.size > 128) {
+            this.recycleConnection();
+            return;
           }
-          if (this.pendingCommit) {
+          this.isResponding = false;
+          if (this.pendingText !== null) {
+            const text = this.pendingText;
+            this.pendingText = null;
+            this.sendText(text);
+          } else if (this.pendingCommit) {
             this.pendingCommit = false;
             this.commitAndRespond();
-          }
+          } else this.flushContinuation();
+          // Publish completion after the next queued response has acquired state,
+          // so consumers can distinguish continued processing from terminal idle.
+          this.responseDoneCallback?.();
           break;
         }
 
         case "error":
           log.error({ err: event.error }, "Error event");
-          this.isResponding = false;
-          this.pendingCommit = false;
-          this.clearResponseTimer();
-          if (this.responseDoneCallback) {
-            this.responseDoneCallback();
-          }
+          // A protocol error need not identify the failed response. Recover on
+          // a new generation rather than admitting stale response/input state.
+          this.recycleConnection();
           break;
 
         default:
@@ -625,28 +621,105 @@ export class XaiRealtimeClient {
     const name = event.name as string;
     const callId = event.call_id as string;
     const argsStr = event.arguments as string;
+    if (
+      typeof callId !== "string" ||
+      !callId ||
+      callId.length > 256 ||
+      this.calls.has(callId)
+    )
+      return;
+    if (this.calls.size >= 1024) {
+      // Preserve the fatal status for the health observer and stop admitting
+      // work until explicit replacement. disconnect() clears that evidence.
+      ++this.generation;
+      this.markFatal("Provider call-ID capacity exhausted; restart Rio");
+      this.forceResetResponseState();
+      const socket = this.ws;
+      this.ws = null;
+      if (socket) {
+        socket.removeAllListeners();
+        socket.on("error", () => {});
+        socket.terminate();
+      }
+      return;
+    }
+    this.calls.add(callId);
+    const generation = this.generation;
+    ++this.toolsPending;
+    const interruption = this.interruption;
 
     try {
-      const args = JSON.parse(argsStr) as Record<string, unknown>;
+      let args: Record<string, unknown>;
+      try {
+        args = JSON.parse(argsStr) as Record<string, unknown>;
+      } catch {
+        args = { malformed_arguments: true };
+      }
       log.info({ name, args }, "Function call");
 
       const result = await this.functionCallCallback(name, args, callId);
 
+      if (
+        generation !== this.generation ||
+        result === null ||
+        this.state !== "connected"
+      )
+        return;
       this.send({
         type: "conversation.item.create",
         item: {
           type: "function_call_output",
           call_id: callId,
-          output: result,
+          output: typeof result === "string" ? result : result.output,
         },
       });
 
-      this.isResponding = true;
-      this.startResponseTimer();
-      this.send({ type: "response.create" });
+      if (
+        interruption === this.interruption &&
+        (typeof result === "string" || result.continueResponse)
+      ) {
+        this.pendingContinuation = true;
+      }
     } catch (error) {
       log.error({ err: error }, "Function call error");
+    } finally {
+      if (generation === this.generation) {
+        --this.toolsPending;
+        this.flushContinuation();
+        if (!this.getIsResponding()) this.responseDoneCallback?.();
+      }
     }
+  }
+
+  private flushContinuation(): void {
+    if (
+      !this.pendingContinuation ||
+      this.toolsPending > 0 ||
+      this.isResponding ||
+      this.cancelling ||
+      this.state !== "connected"
+    )
+      return;
+    this.pendingContinuation = false;
+    this.isResponding = true;
+    this.startResponseTimer();
+    this.send({ type: "response.create" });
+  }
+
+  interrupt(): void {
+    // A queued commit is still unsubmitted provider-side input. Superseding it
+    // must discard the connection, since xAI cannot clear its input buffer.
+    if (this.pendingCommit) {
+      this.abortInput();
+      return;
+    }
+    ++this.interruption;
+    this.pendingCommit = false;
+    this.pendingText = null;
+    this.pendingContinuation = false;
+    // xAI does not support wire cancellation. Suppress subsequent output locally
+    // and serialize the next turn after response.done. Keep the normal deadline.
+    if (this.isResponding) this.cancelling = true;
   }
 
   sendAudio(audioBase64: string): void {
@@ -662,21 +735,31 @@ export class XaiRealtimeClient {
 
   private startResponseTimer(): void {
     this.clearResponseTimer();
-    this.cancelSent = false;
     this.responseTimer = setTimeout(() => {
-      if (this.cancelSent) {
-        return;
-      }
-
-      log.warn("Response timeout (30s) - sending response.cancel");
-      this.send({ type: "response.cancel" });
-      this.cancelSent = true;
-
-      this.responseTimer = setTimeout(() => {
-        log.warn("Grace period expired - force resetting response state");
-        this.forceResetResponseState();
-      }, 2000);
+      log.warn("Response timeout (30s) - recycling provider connection");
+      // Never create a second response while the server may still be producing
+      // the first one. Drop queued turns and recover on a fresh connection.
+      this.recycleConnection();
     }, 30000);
+  }
+
+  abortInput(): void {
+    this.recycleConnection();
+  }
+
+  private recycleConnection(): void {
+    ++this.generation;
+    this.forceResetResponseState();
+    const socket = this.ws;
+    this.ws = null;
+    if (socket) {
+      socket.removeAllListeners();
+      socket.on("error", () => {});
+      socket.terminate();
+    }
+    this.state = "idle";
+    this.connectionCallback?.(false);
+    this.scheduleReconnectRetry();
   }
 
   private clearResponseTimer(): void {
@@ -684,12 +767,16 @@ export class XaiRealtimeClient {
       clearTimeout(this.responseTimer);
       this.responseTimer = null;
     }
-    this.cancelSent = false;
   }
 
   private forceResetResponseState(): void {
+    this.activeResponseId = null;
+    this.toolsPending = 0;
     this.isResponding = false;
     this.pendingCommit = false;
+    this.pendingText = null;
+    this.pendingContinuation = false;
+    this.cancelling = false;
     this.clearResponseTimer();
     if (this.responseDoneCallback) {
       this.responseDoneCallback();
@@ -721,7 +808,8 @@ export class XaiRealtimeClient {
       ? buildChannelSystemPrompt(channelContext)
       : "";
 
-    let instructions = DEFAULT_SESSION_CONFIG.instructions;
+    let instructions =
+      this.sessionConfig?.instructions ?? DEFAULT_SESSION_CONFIG.instructions;
     if (channelPrompt) instructions += `\n\n${channelPrompt}`;
     if (dcsContext) instructions += `\n\n${dcsContext}`;
 
@@ -734,6 +822,12 @@ export class XaiRealtimeClient {
   }
 
   sendText(text: string): void {
+    if (this.isResponding) {
+      if (this.pendingText !== null)
+        throw new Error("A text turn is already pending");
+      this.pendingText = text;
+      return;
+    }
     this.send({
       type: "conversation.item.create",
       item: {
@@ -743,6 +837,7 @@ export class XaiRealtimeClient {
       },
     });
     this.isResponding = true;
+    this.startResponseTimer();
     this.send({ type: "response.create" });
   }
 

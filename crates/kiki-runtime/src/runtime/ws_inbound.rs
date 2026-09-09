@@ -96,7 +96,11 @@ impl DisconnectReason {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum DispatchOutcome {
     Continue,
-    Disconnect { reason: DisconnectReason },
+    /// Server-side delivery failure: close without a fatal client-fault envelope.
+    Close,
+    Disconnect {
+        reason: DisconnectReason,
+    },
 }
 
 pub(super) struct InboundDispatchCtx<'a> {
@@ -216,14 +220,27 @@ pub(super) async fn handle_inbound_envelope(
         RioEnvelope::ToolRequest { payload } => {
             let validation_ctx = {
                 let wm = ctx.world_model.read().await;
-                wm.validation_context()
+                let mut validation = wm.validation_context();
+                // Simulation feeds the same Core-owned freshness calculation.
+                // Stale comms must not retain executable recipient authority.
+                if ctx.runtime.read().await.simulation.is_some()
+                    && wm
+                        .sources
+                        .get(kiki_core::world_model_types::SOURCE_VAICOM_STATE)
+                        .is_none_or(|source| source.realtime_stale())
+                {
+                    validation.all_recipients.clear();
+                    validation.recipients_on_active_freq.clear();
+                }
+                validation
             };
             let mut rt = ctx.runtime.write().await;
             let response = rt.process_tool_request(&validation_ctx, payload);
+            drop(rt);
             let response_envelope = RioEnvelope::ToolResponse { payload: response };
             match serde_json::to_string(&response_envelope) {
                 Ok(response_json) => {
-                    let _ = ctx.response_tx.send(response_json).await;
+                    return send_tool_response(ctx.response_tx, response_json).await;
                 }
                 Err(error) => {
                     error!("Failed to serialize tool_response envelope: {}", error);
@@ -234,7 +251,7 @@ pub(super) async fn handle_inbound_envelope(
             let ack = RioEnvelope::HealthAck { timestamp };
             match serde_json::to_string(&ack) {
                 Ok(ack_json) => {
-                    let _ = ctx.response_tx.send(ack_json).await;
+                    let _ = ctx.response_tx.try_send(ack_json);
                 }
                 Err(error) => {
                     error!("Failed to serialize health_ack envelope: {}", error);
@@ -329,11 +346,37 @@ pub(super) async fn handle_inbound_envelope(
     DispatchOutcome::Continue
 }
 
+async fn send_tool_response(tx: &mpsc::Sender<String>, response: String) -> DispatchOutcome {
+    match tokio::time::timeout(std::time::Duration::from_secs(2), tx.send(response)).await {
+        Ok(Ok(())) => DispatchOutcome::Continue,
+        // Execution may already have happened. Rio must treat the lost response
+        // as uncertain and reconnect, never latch a fabricated client fault.
+        Ok(Err(_)) | Err(_) => DispatchOutcome::Close,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use kiki_api::world_model::CommsState;
     use kiki_core::contracts::{OverlayPayload, ToolRequest, ToolResponse};
+
+    #[tokio::test]
+    async fn response_backpressure_closes_without_a_fatal_shutdown_reason() {
+        let (tx, mut rx) = mpsc::channel(1);
+        tx.send("occupied".into()).await.unwrap();
+        assert_eq!(
+            send_tool_response(&tx, "result".into()).await,
+            DispatchOutcome::Close
+        );
+        assert_eq!(rx.recv().await.as_deref(), Some("occupied"));
+        assert!(rx.try_recv().is_err());
+        drop(rx);
+        assert_eq!(
+            send_tool_response(&tx, "result".into()).await,
+            DispatchOutcome::Close
+        );
+    }
 
     fn test_runtime_and_world_model() -> (Arc<RwLock<CoreRuntime>>, Arc<RwLock<WorldModel>>) {
         let (command_tx, _command_rx) = mpsc::channel(8);

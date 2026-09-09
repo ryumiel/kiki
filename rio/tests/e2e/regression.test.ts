@@ -2,7 +2,7 @@
  * Mode 3: Regression Harness
  *
  * Combines Mode 1 (IPC chain) and Mode 2 (xAI intent recognition) into
- * a single data-driven test suite loaded from YAML scenario files.
+ * a single data-driven test suite loaded from JSON scenario definitions.
  *
  * For each test case:
  *   1. IPC phase — validates tool_request → tool_response round-trip
@@ -33,7 +33,8 @@ const regressionCases = scenario.test_cases.filter((tc) =>
   tc.modes.includes("regression"),
 );
 
-const JESTER_SKIP_REASON = "No Jester tool in NAVAL_AVIATION_TOOLS — IPC only";
+const JESTER_SKIP_REASON =
+  "No Jester tool in historical experiment catalog — IPC only";
 
 type PhaseResult = {
   caseName: string;

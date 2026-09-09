@@ -111,9 +111,9 @@ See [Delivery Sequencing](#delivery-sequencing) for the current milestone orderi
 ### Provider-Backed Realtime Voice Path
 
 - **Status:** `Active follow-through`
-- **Outcome:** The xAI-backed realtime path already exists, but the broader provider transport,
-  naming, tooling parity, and operability story still need follow-through before this capability is
-  cleanly complete.
+- **Outcome:** The provider boundary, shared tool path and offline macOS two-process simulation
+  are implemented. Tool-capable Airbridge integration, expanded tool coverage, live-provider,
+  Windows/DCS and real-network qualification remain active follow-through.
 - **Roadmap doc:** [provider-backed-realtime-voice-path.md](provider-backed-realtime-voice-path.md)
 - **Primary dependencies:** [../ipc/desktop-rio-audio.md](../ipc/desktop-rio-audio.md),
   [../ipc/core-rio.md](../ipc/core-rio.md), and

@@ -578,6 +578,7 @@ describe("CoreStateClient fatal error classification", () => {
   };
 
   type MockRequest = {
+    setTimeout: ReturnType<typeof vi.fn>;
     destroy: ReturnType<typeof vi.fn>;
     on: ReturnType<typeof vi.fn>;
     removeAllListeners: ReturnType<typeof vi.fn>;
@@ -586,6 +587,7 @@ describe("CoreStateClient fatal error classification", () => {
 
   function createMockReq(): MockRequest {
     const req: MockRequest = {
+      setTimeout: vi.fn(),
       destroy: vi.fn(),
       handlers: {},
       on: vi.fn(),
@@ -622,11 +624,15 @@ describe("CoreStateClient fatal error classification", () => {
     connectionCb: ReturnType<typeof vi.fn>;
     getCurrentReq(): MockRequest;
     fireResponse(statusCode: number): MockResponse;
+    getSnapshotReq(): MockRequest;
+    fireSnapshotResponse(): MockResponse;
   }
 
   function installHttpHarness(opts?: { token?: string | null }): HttpHarness {
     let currentReq: MockRequest | null = null;
     let currentCallback: ((res: http.IncomingMessage) => void) | null = null;
+    let snapshotReq: MockRequest | null = null;
+    let snapshotCallback: ((res: http.IncomingMessage) => void) | null = null;
 
     const mockGet = vi.mocked(http.get);
     mockGet.mockImplementation(((
@@ -638,6 +644,11 @@ describe("CoreStateClient fatal error classification", () => {
         typeof optsOrCb === "function"
           ? (optsOrCb as (res: http.IncomingMessage) => void)
           : (maybeCb as (res: http.IncomingMessage) => void);
+      if (String(_url).includes("/v1/state")) {
+        snapshotReq = createMockReq();
+        snapshotCallback = cb;
+        return snapshotReq as unknown as http.ClientRequest;
+      }
       currentReq = createMockReq();
       currentCallback = cb;
       return currentReq as unknown as http.ClientRequest;
@@ -659,6 +670,16 @@ describe("CoreStateClient fatal error classification", () => {
         if (!currentCallback) throw new Error("no pending http.get callback");
         const res = createMockRes(statusCode);
         currentCallback(res as unknown as http.IncomingMessage);
+        return res;
+      },
+      getSnapshotReq: () => {
+        if (!snapshotReq) throw new Error("no snapshot request");
+        return snapshotReq;
+      },
+      fireSnapshotResponse: () => {
+        if (!snapshotCallback) throw new Error("no snapshot callback");
+        const res = createMockRes(200);
+        snapshotCallback(res as unknown as http.IncomingMessage);
         return res;
       },
     };
@@ -696,6 +717,136 @@ describe("CoreStateClient fatal error classification", () => {
 
   afterEach(() => {
     vi.useRealTimers();
+  });
+
+  describe("snapshot failure recovery", () => {
+    it.each([
+      "snapshot",
+      "stream",
+    ])("replays buffered transient events after a failed %s without skipping their IDs", (failure) => {
+      vi.useFakeTimers();
+      const h = installHttpHarness();
+      const received = vi.fn();
+      h.client.onEventReceived(received);
+      const event = (seq: number) =>
+        `id: ${seq}\nevent: event\ndata: ${JSON.stringify({
+          type: "event",
+          seq,
+          schema_version: "1.0.0",
+          snapshot_seq: null,
+          observed_at: null,
+          source_epoch: { dcs_bios: 1, vaicom: 0, dcs_lua: 0 },
+          payload: { kind: "test_event" },
+        })}\n\n`;
+      const completeSnapshot = () => {
+        const response = h.fireSnapshotResponse();
+        response.handlers.data?.(
+          JSON.stringify(CoreStateClient.defaultState()),
+        );
+        response.handlers.end?.();
+      };
+      h.client.connect();
+      const first = h.fireResponse(200);
+      completeSnapshot();
+      first.handlers.data?.(event(1));
+      expect(h.client.getLastSeq()).toBe(1);
+      first.handlers.end?.();
+      vi.advanceTimersByTime(10_000);
+      const buffering = h.fireResponse(200);
+      const failedSnapshot = h.fireSnapshotResponse();
+      buffering.handlers.data?.(event(2));
+      expect(received).toHaveBeenCalledTimes(1);
+      expect(h.client.getLastSeq()).toBe(1);
+      if (failure === "snapshot")
+        failedSnapshot.handlers.error?.(new Error("interrupted"));
+      else buffering.handlers.end?.();
+      vi.advanceTimersByTime(10_000);
+      const streamCall = vi.mocked(http.get).mock.calls.at(-1);
+      expect(streamCall?.[1]).toMatchObject({
+        headers: { "Last-Event-ID": "1" },
+      });
+      const recovered = h.fireResponse(200);
+      recovered.handlers.data?.(event(2));
+      completeSnapshot();
+      expect(received).toHaveBeenCalledTimes(2);
+      expect(h.client.getRecentEvents().map((e) => e.frame.seq)).toEqual([
+        1, 2,
+      ]);
+      expect(h.client.getLastSeq()).toBe(2);
+      expect(h.client.isSynchronized()).toBe(true);
+      h.client.disconnect();
+    });
+
+    it.each([
+      "error",
+      "aborted",
+      "close",
+      "request-close",
+    ])("recovers from snapshot %s without a request error event", (event) => {
+      vi.useFakeTimers();
+      const h = installHttpHarness();
+      h.client.connect();
+      h.fireResponse(200);
+      const stream = h.getCurrentReq();
+      const snapshot = h.getSnapshotReq();
+      const response = h.fireSnapshotResponse();
+      response.handlers.data?.('{"revision":');
+      if (event === "request-close") snapshot.handlers.close?.();
+      else response.handlers[event]?.(new Error("response interrupted"));
+
+      // destroy() is deliberately inert in this mock: no request error
+      // is emitted to provide cleanup or trigger reconnect on our behalf.
+      expect(stream.destroy).toHaveBeenCalled();
+      expect(h.client.isSynchronized()).toBe(false);
+      vi.advanceTimersByTime(10_000);
+      h.fireResponse(200);
+      expect(h.getSnapshotReq()).not.toBe(snapshot);
+      const recovered = h.fireSnapshotResponse();
+      recovered.handlers.data?.(
+        JSON.stringify({ ...CoreStateClient.defaultState(), revision: 42 }),
+      );
+      recovered.handlers.end?.();
+      recovered.handlers.close?.();
+      expect(h.client.isSynchronized()).toBe(true);
+      expect(h.client.getState().revision).toBe(42);
+
+      // Old terminal events cannot tear down the recovered generation.
+      response.handlers.error?.(new Error("late error"));
+      response.handlers.close?.();
+      snapshot.handlers.close?.();
+      expect(h.getCurrentReq().destroy).not.toHaveBeenCalled();
+      expect(h.client.isSynchronized()).toBe(true);
+      h.client.disconnect();
+    });
+
+    it("replaces an unfinished snapshot when its SSE stream reconnects", () => {
+      vi.useFakeTimers();
+      const h = installHttpHarness();
+      h.client.connect();
+      const stream = h.fireResponse(200);
+      const snapshot = h.getSnapshotReq();
+      const oldResponse = h.fireSnapshotResponse();
+      stream.handlers.end?.();
+      vi.advanceTimersByTime(10_000);
+      h.fireResponse(200);
+      expect(snapshot.destroy).toHaveBeenCalled();
+      expect(h.getSnapshotReq()).not.toBe(snapshot);
+      const fresh = h.fireSnapshotResponse();
+      oldResponse.handlers.data?.(
+        JSON.stringify({ ...CoreStateClient.defaultState(), revision: 999 }),
+      );
+      oldResponse.handlers.end?.();
+      oldResponse.handlers.error?.(new Error("stale snapshot"));
+      expect(h.client.isSynchronized()).toBe(false);
+      expect(h.getCurrentReq().destroy).not.toHaveBeenCalled();
+      fresh.handlers.data?.(
+        JSON.stringify({ ...CoreStateClient.defaultState(), revision: 2 }),
+      );
+      fresh.handlers.end?.();
+      expect(h.client.isSynchronized()).toBe(true);
+      expect(h.client.getState().revision).toBe(2);
+      h.client.disconnect();
+    });
   });
 
   describe("fatal branch (401/403)", () => {
@@ -754,12 +905,24 @@ describe("CoreStateClient fatal error classification", () => {
   });
 
   describe("token rotation carve-out", () => {
+    it("401 never replaces a caller-owned explicit token", async () => {
+      const h = installHttpHarness({ token: "fixture-token" });
+      vi.mocked(reloadIpcToken).mockClear();
+      vi.mocked(reloadIpcToken).mockReturnValue("different-file-token");
+      h.client.connect();
+      h.fireResponse(401);
+      await flushAsync();
+      expect(reloadIpcToken).not.toHaveBeenCalled();
+      expect(asFatalClient(h.client).token).toBe("fixture-token");
+      expect(h.client.getStatus().fatal).toBe(true);
+    });
+
     it("401 with rotated token reloads and schedules transient reconnect", async () => {
       vi.useFakeTimers();
-      const h = installHttpHarness({ token: "old-token" });
-      vi.mocked(reloadIpcToken).mockReturnValue("new-token");
-
+      const h = installHttpHarness({ token: null });
+      vi.mocked(reloadIpcToken).mockReturnValue("old-token");
       h.client.connect();
+      vi.mocked(reloadIpcToken).mockReturnValue("new-token");
       h.fireResponse(401);
       await flushAsync();
 

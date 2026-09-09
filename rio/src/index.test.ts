@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 describe("Audio PTT Deduplication", () => {
   it("calls updateChannelContext exactly once per PTT press (multiple chunks)", () => {
@@ -373,4 +373,118 @@ describe("Audio Fallback Path", () => {
     expect(mocks.setAgentState).toHaveBeenCalledWith("idle");
     expect(getState().pttActive).toBe(false);
   });
+});
+
+const fixture = vi.hoisted(() => ({
+  audio: null as
+    | Parameters<typeof import("./transport/audio-ws").startAudioServer>[0]
+    | null,
+  status: vi.fn(),
+  submit: vi.fn(),
+  responding: false,
+  complete: () => {},
+}));
+vi.mock("./conversation/config", async () => {
+  const { DeterministicProvider } = await import(
+    "./conversation/deterministic"
+  );
+  return {
+    configuredProvider: () => {
+      const provider = new DeterministicProvider();
+      provider.capabilities.media = "pcm24";
+      provider.submitTurn = fixture.submit;
+      provider.getIsResponding = () => fixture.responding;
+      fixture.complete = provider.interrupt.bind(provider);
+      // PCM interruption suppresses output without inventing response completion.
+      provider.interrupt = () => {};
+      return Object.assign(provider, {
+        pcm: { append: vi.fn(), onAudio: vi.fn(), onAudioDone: vi.fn() },
+      });
+    },
+  };
+});
+vi.mock("./coordinator/coordinator", () => ({
+  RioCoordinator: class {
+    sendRioStatus = fixture.status;
+    sendTranscript = vi.fn();
+    onConnectionChanged = vi.fn();
+    onFatalLatch = vi.fn();
+    connectToCore = vi.fn(async () => {});
+    disconnect = vi.fn();
+  },
+}));
+vi.mock("./core/state-client", () => ({
+  buildStateContextPrompt: () => "",
+  CoreStateClient: class {
+    onStateChanged = vi.fn();
+    getState = () => null;
+    disconnect = vi.fn();
+  },
+}));
+vi.mock("./transport/token", () => ({ loadIpcToken: () => "fixture-only" }));
+vi.mock("./transport/ws", () => ({
+  startRioServer: () => ({ clients: new Set(), close: vi.fn() }),
+}));
+vi.mock("./transport/audio-ws", () => ({
+  startAudioServer: (options: NonNullable<typeof fixture.audio>) => {
+    fixture.audio = options;
+    return { clients: new Set(), close: vi.fn() };
+  },
+}));
+
+const originalSignals = new Map(
+  (["SIGINT", "SIGTERM"] as const).map((signal) => [
+    signal,
+    process.listeners(signal),
+  ]),
+);
+afterEach(() => {
+  for (const [signal, original] of originalSignals)
+    for (const listener of process.listeners(signal))
+      if (!original.includes(listener))
+        process.removeListener(signal, listener);
+  fixture.responding = false;
+  vi.resetModules();
+  vi.clearAllMocks();
+});
+
+it("empty final audio remains idle, while a nonempty turn enters processing", async () => {
+  await import("./index");
+  const audio = fixture.audio!;
+  const channel = { recipient_type: "SystemAgent" } as NonNullable<
+    Parameters<NonNullable<typeof audio.onStart>>[0]
+  >;
+  await vi.waitFor(() => expect(audio.onStart?.(channel)).toBe(true));
+  audio.onAudio!(Buffer.alloc(0), channel, true);
+  expect(fixture.submit).not.toHaveBeenCalled();
+  expect(fixture.status.mock.calls.map(([status]) => status)).toEqual([
+    "listening",
+    "idle",
+  ]);
+  fixture.status.mockClear();
+  expect(audio.onStart?.(channel)).toBe(true);
+  audio.onAudio!(Buffer.from([1, 2]), channel, true);
+  expect(fixture.submit).toHaveBeenCalledTimes(1);
+  expect(fixture.status.mock.calls.map(([status]) => status)).toEqual([
+    "listening",
+    "processing",
+  ]);
+});
+
+it("queued response completion preserves processing until the provider is idle", async () => {
+  await import("./index");
+  const audio = fixture.audio!;
+  const channel = { recipient_type: "SystemAgent" } as NonNullable<
+    Parameters<NonNullable<typeof audio.onStart>>[0]
+  >;
+  await vi.waitFor(() => expect(audio.onStart?.(channel)).toBe(true));
+  audio.onAudio!(Buffer.from([1, 2]), channel, true);
+  expect(fixture.status).toHaveBeenLastCalledWith("processing");
+  fixture.status.mockClear();
+  fixture.responding = true;
+  fixture.complete();
+  expect(fixture.status).not.toHaveBeenCalled();
+  fixture.responding = false;
+  fixture.complete();
+  expect(fixture.status).toHaveBeenLastCalledWith("idle");
 });

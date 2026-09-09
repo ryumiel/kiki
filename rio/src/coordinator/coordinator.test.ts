@@ -34,6 +34,7 @@ type MockSocket = WebSocket & {
   send: ReturnType<typeof vi.fn>;
 };
 type CoordinatorInternals = {
+  authenticated: boolean;
   coreSocket: MockSocket | null;
   audioSocket: MockSocket | null;
   audioWsPort: number | null;
@@ -76,6 +77,7 @@ function createConnectedCoordinator(): {
   mockWs.send = mockSend;
 
   asInternals(coordinator).coreSocket = mockWs;
+  asInternals(coordinator).authenticated = true;
 
   return { coordinator, mockSend };
 }
@@ -1006,7 +1008,7 @@ describe("RioCoordinator", () => {
       expect(mockLogger.error).not.toHaveBeenCalled();
     });
 
-    it("server handshake without version field proceeds (old Core forward compat)", () => {
+    it("server handshake without version cannot enable control or audio", () => {
       const { coordinator } = createConnectedCoordinator();
       const internals = asInternals(coordinator);
 
@@ -1018,19 +1020,17 @@ describe("RioCoordinator", () => {
         }),
       );
 
-      expect(internals.audioWsPort).toBe(7202);
+      expect(internals.audioWsPort).toBeNull();
+      expect(coordinator.isReady()).toBe(false);
       expect(mockLogger.error).not.toHaveBeenCalled();
     });
 
-    it("server handshake with non-string version logs a warning but proceeds", () => {
+    it("server handshake with non-string version remains unavailable", () => {
       const { coordinator } = createConnectedCoordinator();
       const internals = asInternals(coordinator);
       mockLogger.warn.mockClear();
 
-      // Malformed server: `version` is present but not a string. We would
-      // rather surface the anomaly as a warning than silently drop or
-      // latch — fatal on malformed-but-present is worse than letting the
-      // handshake proceed.
+      // A malformed version is observable and cannot establish readiness.
       internals.handleCoreMessage(
         JSON.stringify({
           type: "handshake",
@@ -1040,7 +1040,8 @@ describe("RioCoordinator", () => {
         }),
       );
 
-      expect(internals.audioWsPort).toBe(7202);
+      expect(internals.audioWsPort).toBeNull();
+      expect(coordinator.isReady()).toBe(false);
       expect(internals.fatalLatched).toBe(false);
       expect(mockLogger.warn).toHaveBeenCalledWith(
         expect.objectContaining({ version: 123 }),

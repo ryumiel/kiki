@@ -50,7 +50,7 @@ Examples in this document are illustrative and non-authoritative; schema files i
 3. Core returns a `tool_response` with the matching `trace_id`.
 
 **Bypass & Contexts:**
-- `context_id: "xai-voice"`: Current `rio` coordinator path for live Rio-driven intents; undergoes full gating (radio selection, frequency, recipient availability).
+- `context_id: "rio-conversation"`: Current `rio` coordinator path for live Rio-driven intents; undergoes full gating (radio selection, frequency, recipient availability).
 - `context_id: "voice"`: Legacy or test-server path still used by simpler `rio` transport examples and tests.
 - `context_id: "cli"`: Bypass path used by the Core CLI; skips most gating checks for debugging.
 
@@ -66,12 +66,12 @@ Catalog-backed intents can also be blocked by Core-owned flight phase validation
   "payload": {
     "version": "1.0.0",
     "intent": "COMMS.TANKER_REQUEST_REFUEL",
-    "context_id": "xai-voice",
+    "context_id": "rio-conversation",
     "trace_id": "550e8400-e29b-41d4-a716-446655440000",
     "timestamp": "2026-02-05T12:00:00.000Z",
     "payload": {
       "recipient": "Texaco",
-      "input": "1"
+      "input": "radio"
     }
   }
 }
@@ -316,7 +316,7 @@ After a successful handshake the channel is binary-only and does not carry a
 `shutdown` envelope. On auth-handshake failure (missing/invalid token,
 mismatched version, malformed frame) the Core sends a graceful WebSocket
 Close frame and drops the connection — Rio's audio socket close handler
-retries via `scheduleAudioReconnect()`, subordinate to the control socket.
+retries through the audio backoff, subordinate to the control socket.
 
 > Rio's cloud-speech audio endpoint (`ws://localhost:8080/audio`) is a
 > **separate** server inside Rio and is not part of the Core↔Rio IPC — it
@@ -339,9 +339,13 @@ Current reason vocabulary (source of truth: `DisconnectReason` in
 | Reason                  | Rio disposition | Meaning |
 |-------------------------|-----------------|---------|
 | `version_mismatch`      | **FATAL** (latch) | Client contract version does not match Core's. Permanent until one side is upgraded. |
-| `auth_failed`           | **TRANSIENT** (retry) | Token missing or did not verify. Retried to cover the **startup race**: Rio can be launched before Core writes `$KIKI_DATA_DIR/ipc-token`, so Rio's initial `loadIpcToken()` returns null and the first handshake fails. `scheduleReconnect()` re-reads the token file on each retry and picks it up once Core has written it. The Core token itself is one-shot per process lifetime per [ADR-011](../adr/adr-011-ipc-auth-token.md); a statically-wrong token will never self-correct and will burn retries until the operator restarts. |
+| `auth_failed`           | **TRANSIENT** (retry) | Token missing or did not verify. Retried to cover the **startup race**: Rio can be launched before Core writes `$KIKI_DATA_DIR/ipc-token`, so Rio's initial `loadIpcToken()` returns null and the first handshake fails. File-discovery connections re-read the token on each retry and pick it up once Core has written it; explicitly supplied tokens remain fixed. The Core token itself is one-shot per process lifetime per [ADR-011](../adr/adr-011-ipc-auth-token.md); a statically-wrong token will never self-correct and will burn retries until the operator restarts. |
 | `pre_handshake_message` | **FATAL** (latch) | Client sent a non-handshake envelope before authenticating. Indicates a Rio bug — no recovery without a code change. |
 | `invalid_frame`         | **FATAL** (latch) | Client sent a structurally-invalid frame that Core could not process: oversized text (> `MAX_INBOUND_TEXT_BYTES`, any auth state), or one of the following **pre-auth only** conditions — invalid JSON, unknown envelope `type`, envelope schema mismatch, or a binary frame on the control port. Authenticated invalid-JSON/schema and unknown-type frames are silently logged-and-ignored (forward-compat for additive envelopes). Consolidated umbrella reason; the specific cause is logged Core-side. A compatible Rio build never produces any of these, so Rio latches to surface the bug rather than burn reconnect cycles. |
+
+Server-side response backpressure or a closed response channel closes the connection without
+a client-fault shutdown reason. Rio reconnects and treats pending execution as uncertain; it
+does not replay the request.
 
 Forward compatibility: Rio treats any unknown reason string as **transient**
 (safe default). New reasons MUST be added to both this table and the
@@ -409,3 +413,32 @@ in `rio/tests/e2e/README.md`.
 - **Port Conflicts**: If the configured control WS port is occupied, the Core will log an error and exit; it does not automatically hunt for open ports to ensure predictability.
 
 For field-level validation, always defer to schemas in [contracts/](../../contracts/).
+
+
+## Offline two-process preparation
+
+The explicit headless simulation reuses these command and HTTP/SSE state contracts. See
+[the startup and verification commands](../../rio/README.md#offline-macos-two-process-simulation).
+It requires an explicit fixture IPC token, loopback listeners and one control peer; it does
+not launch DCS transports, device services or a competing Rio supervisor.
+
+Rio waits for a compatible Core handshake plus a correlated `health_ack` after its authenticated
+handshake before accepting control readiness. Every new state stream fetches an authoritative
+snapshot; tool dispatch remains unavailable until synchronization completes. Health probes and
+bounded request/snapshot deadlines detect stalled connections. Explicitly paired tokens are
+not replaced by credentials discovered on disk during reconnect.
+
+The simulated executor records completed actions and caches trace fingerprints in memory
+(up to 1,024 per Core process). Matching duplicate traces return the original response;
+conflicting requests with the same trace reject. This is a simulation-specific duplicate scope,
+not a new durable idempotency promise for the existing live DCS adapters. Rio also suppresses
+provider call duplicates within a session and never replays uncertain executions. Timeout or
+connection loss after dispatch means the outcome is unknown, including when simulation already
+applied the action. Speech cancellation does not undo execution. See
+[session limits and ownership](../../rio/architecture.md#lifecycle-and-recovery).
+
+The local fixture token authorizes the peer; it does not encrypt transport. Cross-host use
+requires an operator-managed authenticated encrypted tunnel for both existing endpoints,
+verified remote-host identity and a privately paired IPC token. Keep the listeners on loopback.
+OpenAI credentials and media stay outside this control path. Loopback tests establish local
+process/protocol behavior only; LAN, firewall, Windows and real-network qualification are deferred.

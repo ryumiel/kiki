@@ -10,6 +10,7 @@ vi.mock("ws", () => {
   MockWebSocket.prototype.readyState = 1;
   MockWebSocket.prototype.send = vi.fn();
   MockWebSocket.prototype.close = vi.fn();
+  MockWebSocket.prototype.terminate = vi.fn();
   MockWebSocket.prototype.on = vi.fn();
   MockWebSocket.prototype.removeAllListeners = vi.fn();
   return { default: MockWebSocket };
@@ -34,6 +35,12 @@ function asInternals(client: XaiRealtimeClient): RealtimeClientInternals {
   return client as unknown as RealtimeClientInternals;
 }
 
+const clients: XaiRealtimeClient[] = [];
+afterEach(async () => {
+  for (const client of clients.splice(0)) await client.disconnect();
+  vi.useRealTimers();
+});
+
 function createConnectedClient(): {
   client: XaiRealtimeClient;
   mockSend: ReturnType<typeof vi.fn>;
@@ -53,6 +60,7 @@ function createConnectedClient(): {
   internals.ws = mockWs;
   internals.state = "connected";
 
+  clients.push(client);
   return { client, mockSend };
 }
 
@@ -127,7 +135,7 @@ describe("XaiRealtimeClient response lifecycle", () => {
     expect(responseCreate.type).toBe("response.create");
   });
 
-  it("sends response.cancel on 30s timeout then force resets after 2s grace", () => {
+  it("recycles the connection at the response deadline without wire cancellation", () => {
     vi.useFakeTimers();
     const { client, mockSend } = createConnectedClient();
     const forceResetSpy = vi.spyOn(
@@ -144,11 +152,9 @@ describe("XaiRealtimeClient response lifecycle", () => {
       const event = JSON.parse(call[0]);
       return event.type === "response.cancel";
     });
-    expect(timeoutCancel).toBeTruthy();
-    expect(client.getIsResponding()).toBe(true);
-
-    vi.advanceTimersByTime(2000);
-
+    expect(timeoutCancel).toBeUndefined();
+    expect(asInternals(client).ws).toBeNull();
+    expect(client.getStatus().state).toBe("idle");
     expect(forceResetSpy).toHaveBeenCalledTimes(1);
     expect(client.getIsResponding()).toBe(false);
     expect(asInternals(client).pendingCommit).toBe(false);
@@ -251,7 +257,7 @@ describe("XaiRealtimeClient response lifecycle", () => {
       return event.type === "response.cancel";
     });
 
-    expect(timeoutCancel).toBeTruthy();
+    expect(timeoutCancel).toBeUndefined();
     expect(client.getIsResponding()).toBe(false);
     expect(asInternals(client).pendingCommit).toBe(false);
     vi.useRealTimers();
