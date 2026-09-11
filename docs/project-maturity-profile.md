@@ -7,6 +7,7 @@
 > **Method:** Full zero-base refresh of all 13 perspectives using parallel analysis agents against the current repository state, grounded in source code, documentation, workflows, configuration, and git-history evidence. This pass incorporated the API-WorldModel decoupling (3 refactor commits), generic DCS-BIOS loader (#56), marker-based patcher append management (#57), VAICOM Lua internalization (#64), DCS hook chaining and multicast fixes (#60), DCS-BIOS path resolution (#59), and per-source stale thresholds (#65). Ratings use simple unweighted average for the composite. See [Rating Scale](#rating-scale) for anchor definitions and the Confidence column for evidence basis.
 > **Scope:** Full repository — 10 Rust crates, Tauri desktop app, Rio (rio/), VR overlay, contracts, CI, docs
 > **Caveat:** Quantitative claims (line counts, test counts) reflect the codebase at the commit above and decay with each subsequent commit. Re-run to refresh.
+> **Refreshed:** 2026-09-11 — the documentation-governance statements changed by the AFDS v3 adoption (Roles & Responsibilities bullets, the `contracts/README.md` gap) were updated in place; scores and all other figures are still the 2026-04-03 snapshot.
 
 ---
 
@@ -25,7 +26,7 @@
 | **5. Security** | Security | 4.1 / 5 | +0.1 | HIGH | Marker-based SHA-256 integrity verification; VAICOM Lua internalization shifts supply-chain risk model (update-time → shipping-time); main WS role enforcement and VAICOM 0.0.0.0 binding still open |
 | **6. Domain & Safety** | Voice Accuracy & Safety | 2.6 / 5 | — | MEDIUM | 247 intents; confidence score captured but NEVER gated; 71 single-word phrases across 47 intents trigger irreversible actions with no undo; zero safety improvements in 16 commits |
 | **7. Governance** | Traceability | 4.8 / 5 | +0.1 | HIGH | Highest-risk tech debt (api-worldmodel-coupling) retired; 11 active items tracked; 1,023 commits at 100% conventional compliance |
-| | Roles & Responsibilities | 4.2 / 5 | — | HIGH | 9/10 crates documented; kiki-dcs and contracts/README.md still missing |
+| | Roles & Responsibilities | 4.2 / 5 | — | HIGH | 9/10 crates documented; kiki-dcs entry docs still missing; contracts/README.md added 2026-09-11 as the contract tier registry |
 | **8. Experience** | Usability | 4.0 / 5 | — | HIGH | Per-source stale thresholds stabilize VAICOM status pill; broken clone URL, three-terminal startup, and no VR passive degradation all unchanged |
 
 **Composite: 3.8 / 5** (unweighted average of 13 perspectives, up from 3.7; driven by Architecture +0.3 and Expandability +0.6 from API-WorldModel decoupling and generic DCS-BIOS loader)
@@ -391,7 +392,7 @@ Speech finalization remains the only path with active timing and budget enforcem
 - **PR guideline remains a strong contributor asset:** 348-line document covering title format, description rules, template sections, writing guidance, and pre-merge checklist
 - **Boundary documentation is strong**: Core-Runtime invariant in 3 places, Rio has 4 strict rules with verification commands
 - **9/10 crates have entry documentation** (README.md, src/README.md, and/or architecture.md). Gap: `kiki-dcs`
-- **No `contracts/README.md`** defining schema naming, versioning, or addition process
+- **`contracts/README.md` added 2026-09-11** as the registry of contract authority tiers with the addition rule (register a new artifact under its tier, reconcile duplicate shapes); schema file naming and versioning conventions are still not written down
 - **Port allocation**: Automated validation via `scripts/validate-doc-ports.mjs` (superior to static table); 10 port constants verified in CI
 
 ---
@@ -468,7 +469,7 @@ radar-beta
 7. **Unify version numbers** — `workspace.package.version` + sync check; all 10 crates still independently declare `0.1.0`. *Carried forward.*
 8. **Create release CI workflow** — `cargo tauri build` + packaged artifact verification + GitHub Releases. *Carried forward.*
 9. **Add `kiki-dcs` entry documentation** — only crate without README.md or src/README.md. *Carried forward.*
-10. **Create `contracts/README.md`** — 28 schemas and 41 data files with no navigation document. *Carried forward.*
+10. **Create `contracts/README.md`** — 28 schemas and 41 data files with no navigation document. *Done 2026-09-11: the tier registry landed with the AFDS v3 adoption.*
 11. **Resolve hardcoded aircraft name** — `CoreRuntime::new()` hardcodes `"F-14B"`; detect from mission/config for multi-aircraft. *New.*
 
 ### This Sprint (small items)

@@ -273,7 +273,7 @@ The rationale for the split between code-originated and data-originated sources 
 - Contracts are machine-readable. Cross-module interfaces belong here. *(Reviewed: documentation checklist "contracts changed")*
 - Every registered contract names its tier in `contracts/README.md`; a new contract artifact is registered in the PR that adds it. *(Reviewed: documentation checklist "contracts changed")*
 - Machine-readable beats companion Markdown for the shape it covers. A local mirror that disagrees with its upstream is the defect. Two local artifacts that claim the same shape are reconciled in the same PR. *(Reviewed: documentation checklist "contracts changed")*
-- Contract changes update related docs, examples, generated code, and tests in the same PR. *(Enforced by: the contract and codegen checks in `.github/workflows/ci.yml` (`generate:contracts -- --check`, `validate:contracts`, `validate-intent-contracts.mjs`, and the ts-rs binding drift diff), also run locally by `npm run validate:local`; prose reviewed under documentation checklist "contracts changed")*
+- Contract changes update related docs, examples, generated code, and tests in the same PR. *(Enforced by: the contract and codegen checks in `.github/workflows/ci.yml` (`generate:contracts -- --check`, `validate:contracts`, `validate-intent-contracts.mjs`, and the ts-rs binding drift diff over the committed exports in `desktop/src/contracts/`), also run locally by `npm run validate:local`; prose reviewed under documentation checklist "contracts changed")*
 - Prose documents link to contracts instead of duplicating them (§7.1). *(Reviewed: documentation checklist "contracts changed")*
 
 ---
@@ -598,7 +598,7 @@ A **binding rule** is a rule whose violation a reviewer would require changed be
 - `(Advisory)` — judgment guidance with no check. An advisory rule must not appear in a Never-do or hard-rules list.
 - `(Unenforced until YYYY-MM-DD: <owner role>)` — a binding rule whose verification is not yet in place. The date is at most 90 days from the marker's introduction, or the release cycle the repository declares in `CONTRIBUTING.md` (§11). After the date, gardening (§10.1) gives it a check or checklist item, or rewords it as advisory and moves it out of the binding list.
 
-Non-binding guidance needs no marker. This standard is bound by this section: §7.4 names the verification families, the companion checklist holds the `Reviewed:` items used here, and each binding rule in §3 through §11 carries a marker; the §2 principles are implemented by those rules and carry a marker only where a principle is itself a rule (principles 9 to 11). A marker says `Enforced by:` only when the named mechanical check exists; a family name alone is not an enforcement target. *(Reviewed: documentation checklist "rule changed"; automation per §7.4)*
+Non-binding guidance needs no marker. A sentence in a guideline or template that restates a rule marked elsewhere and cites the section that owns it needs no marker of its own; the owning rule's marker covers it. Items in the companion checklist are verification targets, not rules, and carry none. This standard is bound by this section: §7.4 names the verification families, the companion checklist holds the `Reviewed:` items used here, and each binding rule in §3 through §11 carries a marker; the §2 principles are implemented by those rules and carry a marker only where a principle is itself a rule (principles 9 to 11). A marker says `Enforced by:` only when the named mechanical check exists; a family name alone is not an enforcement target. *(Reviewed: documentation checklist "rule changed"; automation per §7.4)*
 
 ---
 
@@ -683,7 +683,7 @@ Use numeric prefixes only when ordering carries meaning a reader acts on and the
 
 A decision record's filename is its identity. A slug is two to eight lowercase hyphen-separated segments; no dates; no version marker for the record itself (a version that is part of a subject's proper name, such as a protocol's `v2`, is allowed); no release-phase or milestone vocabulary (product and subsystem names are allowed). *(Reviewed: documentation checklist "decision-records"; automation per §7.4)* A slug names the decision *topic* rather than its outcome, so the file survives the decision changing: the filename should stay accurate after replacing `## Decision` with any alternative listed in `## Rejected alternatives`. Prefer `ipc-authentication` over `ipc-auth-token`, and `core-rio-audio-transport` over `dedicated-audio-websocket`. *(Advisory)*
 
-A slug is stable. When a record needs a new name, rename it with `git mv` in a dedicated PR that repoints every reference and appends a history line `renamed from <old slug>`; `git log --follow` recovers the old name. Deleting a record and recreating it under a new name is not a rename and is not allowed; a rename never resets `## Decision history`. *(Reviewed: documentation checklist "decision record deleted or renamed")*
+A slug is stable. When a record needs a new name, rename it with `git mv` in a dedicated PR that repoints every reference, appends a history line `renamed from <old slug>`, and changes nothing else in the record. Git stores no rename metadata: `git log --follow` recovers the old name only while the renamed file stays above Git's default similarity threshold, and this repository squash-merges, so a rewrite in the same PR lands in the same commit as the rename and breaks the trail. Content changes follow in their own PR. Deleting a record and recreating it under a new name is not a rename and is not allowed; a rename never resets `## Decision history`. *(Reviewed: documentation checklist "decision record deleted or renamed")*
 
 #### Dates in filenames
 
@@ -748,6 +748,7 @@ That migration work lands in pull requests; the list below is the tracked record
 - no verification family's target check covers its full definition: `links-and-paths` checks Markdown links only, `decision-records` and `structure` have an advisory target that expects the pre-v3 heading set and matches records by their numeric prefix, and `index-completeness`, `harness-boundary`, and `read-set` have no check; the uncovered parts are reviewed by checklist (§7.4)
 - `docs/guidelines/initial-gardening-guide.md` names AFDS v2 as its authority and prescribes numeric record prefixes; it is kept as the historical migration companion until it is rewritten or deleted (§5.10, §8.1)
 - `contracts/fixtures/unified-state-full.json` is a committed generated output that no check diffs, and `.gitignore` lists it as not committed (§5.6)
+- `docs/guidelines/module-doc-template.md` and `docs/guidelines/roadmap-item-template.md` restate rules without citing the owning section or carrying a marker (§7.7)
 
 This list is deleted item by item as the PRs land; the last deletion closes the migration.
 
@@ -826,8 +827,8 @@ One line per change to the standard, newest version first and sorted by section 
 | 3.0 | 2026-09-11 | §7.3 | the checklist document holds every item a `Reviewed:` marker cites |
 | 3.0 | 2026-09-11 | §7.4 | "Mechanical validation (recommended)" replaced by six verification families with target checks (warn-first, failing after one release cycle) and declared coverage in `CONTRIBUTING.md` |
 | 3.0 | 2026-09-11 | §7.5, §7.6 | `MAP.md` entry cap; read-set budget of 20,000 words |
-| 3.0 | 2026-09-11 | §7.7 | rule enforcement declaration and the four markers |
-| 3.0 | 2026-09-11 | §8, §8.1 | writing rules 9 (language) and 10 (state layers); root-level names gain `WORKFLOW.md` and `CONTRIBUTING.md`; `MAP.md` root-only; numbered sequences narrowed; decision record slugs and rename procedure; examples updated |
+| 3.0 | 2026-09-11 | §7.7 | rule enforcement declaration and the four markers; a restatement that cites its owning marked rule needs no marker |
+| 3.0 | 2026-09-11 | §8, §8.1 | writing rules 9 (language) and 10 (state layers); root-level names gain `WORKFLOW.md` and `CONTRIBUTING.md`; `MAP.md` root-only; numbered sequences narrowed; decision record slugs and rename procedure (a rename PR changes nothing else in the record); examples updated |
 | 3.0 | 2026-09-11 | §9 | `adr-template.md` replaced by `decision-record-template.md` |
 | 3.0 | 2026-09-11 | §10, §10.1 | migration pass and Kiki's migration state at adoption described; unenforced-rule sweep, coverage review, deviation review, obsolete-record deletion, quarterly pruning added |
 | 3.0 | 2026-09-11 | §11, §11.1 | changelog-touch rule; release cycle defined; this changelog added |

@@ -8,10 +8,14 @@ is the operational reference.
 
 ### Pipeline 1 — JSON-Schema → TypeScript
 
-- **Inputs:** the schemas registered under the consumer-facing data-contract
-  tier in [contracts/README.md](../../contracts/README.md):
-  `contracts/*.schema.json` except `intent-ux.schema.json`, and
-  `contracts/schemas/*.schema.json`.
+- **Inputs:** a subset of the consumer-facing data-contract tier registered
+  in [contracts/README.md](../../contracts/README.md).
+  `scripts/codegen/generate-types.js` compiles only the schemas its own file
+  list names (eight today), and `scripts/codegen/generate-enums.js` reads the
+  intent catalog under `contracts/intents/` plus the data files it names. A
+  schema outside those lists (for example `tool-request.schema.json`) has no
+  generated mirror from this pipeline, and the drift check below does not
+  cover it.
 - **Generators and their outputs:**
   - `scripts/codegen/generate-types.js` (uses
     [json-schema-to-typescript](https://github.com/bcherny/json-schema-to-typescript))

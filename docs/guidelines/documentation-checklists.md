@@ -112,8 +112,9 @@ Check these Kiki-specific impact areas:
 - **Decision record deleted or renamed:** deleted: the PR names it first in the
   summary, adds the Deleted records line (slug, title, date, PR, why,
   successor), and any absorbing record appends `absorbed <slug>`; renamed:
-  `git mv` in a dedicated PR, every reference repointed, a
-  `renamed from <old slug>` history line, history not reset (AFDS §5.7, §8.1).
+  `git mv` in a dedicated PR that changes nothing else in the record, every
+  reference repointed, a `renamed from <old slug>` history line, history not
+  reset (AFDS §5.7, §8.1).
 - **Record change disclosed:** a record change riding on a code PR is causally
   required by that code change, is named first in the PR summary, and is ticked
   in Documentation Impact; any other record change is its own PR (AFDS §7.2).
@@ -122,9 +123,9 @@ Check these Kiki-specific impact areas:
   scope and first summary item), or is not in the PR (AFDS §7.2).
 - **Rule changed:** a binding rule was added, loosened, or removed: its check
   or checklist item is updated in the same PR, or its §7.7 marker says why none
-  exists; every new or changed binding rule ends with one marker, and a
-  `Reviewed:` marker names a bold label or section heading that exists in this
-  file (AFDS §7.2, §7.7).
+  exists; every new or changed binding rule ends with one marker or cites the
+  section whose marked rule it restates, and a `Reviewed:` marker names a bold
+  label or section heading that exists in this file (AFDS §7.2, §7.7).
 - **Links-and-paths:** every Markdown link resolves relative to its file
   (`npm run validate:docs`, which still accepts root-relative and
   `../`-stripped resolutions; strict resolution is reviewed); every path in

@@ -145,8 +145,9 @@ jobs:
 
       - name: Check ts-rs binding drift
         run: |
-          npx @biomejs/biome format --write desktop/src/contracts/DesktopErrorCode.ts desktop/src/contracts/DesktopErrorKind.ts
-          git diff --exit-code -- desktop/src/contracts/DesktopErrorCode.ts desktop/src/contracts/DesktopErrorKind.ts
+          node scripts/codegen/inject-tsrs-imports.js
+          npx @biomejs/biome format --write desktop/src/contracts/DesktopErrorCode.ts desktop/src/contracts/DesktopErrorKind.ts desktop/src/contracts/CommsChangedPayload.ts desktop/src/contracts/ConnectivityChangedPayload.ts desktop/src/contracts/FlightContextChangedPayload.ts
+          git diff --exit-code -- desktop/src/contracts/DesktopErrorCode.ts desktop/src/contracts/DesktopErrorKind.ts desktop/src/contracts/CommsChangedPayload.ts desktop/src/contracts/ConnectivityChangedPayload.ts desktop/src/contracts/FlightContextChangedPayload.ts
 
       - name: OpenXR shared-memory smoke test
         id: openxr-smoke
