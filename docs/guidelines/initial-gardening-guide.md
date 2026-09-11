@@ -1,26 +1,20 @@
 # AFDS Initial Gardening Guide
 
-**Status:** Companion guide to AFDS v2  
-**Audience:** Maintainers adopting AFDS v2 in an existing repository with already-accumulated documentation  
-**Purpose:** Provide a practical migration playbook for bringing a repo into AFDS shape without confusing migration work with the steady-state documentation standard.
+Migration playbook for bringing a repository with accumulated documentation under the Agent-Friendly Documentation Standard ([documentation-standard.md](documentation-standard.md), AFDS). The standard defines the target and the steady-state gardening rules (AFDS §10.1); this guide covers how to get there: inventory, classification, ordering, and exit criteria.
+
+This guide is migration advice, not policy. Every rule it leans on is AFDS's and is cited by section; nothing here adds a rule or relaxes one. Kiki's own remaining migration items are listed in AFDS §10, not here.
 
 ---
 
 ## 1) What this guide is for
 
-AFDS v2 defines the **target documentation standard** and the **steady-state gardening rules**.
-
-This guide covers something different:
-
-- how to migrate an existing repo toward AFDS v2
+- how to migrate an existing repository toward the current AFDS
 - how to inventory and classify current docs
 - how to reduce duplication and drift
 - how to reorganize without destabilizing the repo
-- how to decide what to keep, split, move, merge, or delete
+- how to decide what to keep, split, move, merge, delete, or defer
 
-This is a **migration guide**, not an enduring policy document.
-
-**Important boundary:** triage in this guide is allowed only for sequencing migration work. It does not weaken AFDS v2 requirements or redefine the target steady-state standard.
+**Boundary:** triage in this guide only sequences migration work. Deferring an item does not weaken an AFDS requirement; a deferred gap is written into the standard's migration-state list (AFDS §10), which is deleted item by item as the work lands.
 
 ---
 
@@ -31,19 +25,19 @@ This is a **migration guide**, not an enduring policy document.
 2. **Move before rewriting when possible.**
    A document in the right place but imperfect is often better than a perfect rewrite delayed for weeks.
 3. **Reduce duplicate truth early.**
-   The biggest source of doc rot is multiple competing explanations.
+   The biggest source of doc rot is multiple competing explanations (AFDS §7.1).
 4. **Shrink the root first.**
    `AGENTS.md` and root-level sprawl create the most confusion.
 5. **Make ownership explicit.**
-   Each important document should have a clear reason to exist.
+   Each important document should have a clear reason to exist and one owning bucket (AFDS §5).
 6. **Prioritize high-traffic, high-authority docs first.**
    Fix the documents most likely to shape navigation, architecture understanding, and agent behavior before spending time on low-impact cleanup.
 7. **Prefer merge-and-delete over historical side buckets.**
-   Old, ownerless, duplicated docs are liabilities; preserve durable conclusions in owned docs, then delete stale standalone files.
+   Old, ownerless, duplicated docs are liabilities; preserve durable conclusions in owned docs, then delete the standalone files. Git history keeps the old text; retained files and lifecycle labels do not (AFDS §2 principle 10).
 8. **Add validation early.**
-   Even basic link/path checks help stop regression during migration.
+   The six verification families in AFDS §7.4 name what to check; the coverage table in `CONTRIBUTING.md` records what a script checks and what a reviewer checks. Even the link and path checks stop regression during migration.
 9. **Use triage only for order of work, not for lowering the standard.**
-   Canonical entry docs, source-of-truth docs, duplicate-truth conflicts, and major navigation failures should not be indefinitely deferred.
+   Canonical entry docs, source-of-truth docs, duplicate-truth conflicts, and major navigation failures are not deferred.
 
 ---
 
@@ -51,14 +45,15 @@ This is a **migration guide**, not an enduring policy document.
 
 By the end of an initial gardening pass, the repo should have:
 
-- a short navigational `AGENTS.md`
-- a reliable `MAP.md`
-- a clear destination for architecture, specs, contracts, ADRs, guidelines, and tech debt
+- a short navigational `AGENTS.md` whose required-reading block is marked and within the declared read-set budget (AFDS §5.1, §7.6)
+- a reliable `MAP.md` that links each bucket's index (AFDS §5.2)
+- a clear destination for architecture, specs, contracts, decision records, guidelines, and tech debt, each bucket with an index that lists exactly its files
+- every artifact under `contracts/` registered under an authority tier in `contracts/README.md` (AFDS §5.6)
 - a clear separation between system-wide docs and local/module docs
 - a clear rule that tricky material lives in owning docs rather than in side buckets
 - reduced duplication
-- explicit handling of stale or legacy docs
-- at least minimal automated doc validation
+- explicit handling of stale or legacy docs: deleted, or listed as migration state in AFDS §10
+- a declared method, owner role, and cadence for each AFDS §7.4 verification family
 
 It is acceptable if some documents are still rough, as long as:
 
@@ -73,14 +68,14 @@ It is acceptable if some documents are still rough, as long as:
 
 ### Phase 0 — Define target structure
 
-Before touching individual files, define the target structure for the repo.
+Before touching individual files, define the target structure for the repo. Start from the must, should, and may lists in AFDS §4.
 
 At minimum, decide:
 
-- what stays at root
-- whether `docs/specs/`, `docs/adr/`, `docs/guidelines/`, `docs/roadmap/`, `docs/tech-debt/`, and `docs/harness/` will exist
-- which modules count as “major modules” and therefore need local docs
-- what validation can be added immediately
+- what stays at root: the fixed root names are in AFDS §8.1
+- which "should" paths the repository will not have, listed under "Accepted deviations" in `MAP.md` with the reason and a revisit trigger (AFDS §4)
+- which modules count as "major modules" and therefore need local docs (AFDS §5.13)
+- which AFDS §7.4 checks can run immediately and which are reviewed by checklist until a script exists
 
 **Deliverable:** a simple target tree and ownership map.
 
@@ -94,7 +89,7 @@ Create an inventory of current material, including:
 - `docs/` contents
 - module-level docs
 - generated docs
-- ADR-like historical notes
+- decision-like historical notes
 - architecture notes hidden in README files
 - troubleshooting files
 - migration notes
@@ -156,8 +151,9 @@ Move if the document is valid but misplaced.
 Examples:
 
 - system architecture notes inside `AGENTS.md` → `docs/arch/`
-- schema descriptions in prose docs → `contracts/` plus links
+- schema descriptions in prose docs → `contracts/` plus links (AFDS §5.5)
 - stable coding rules in random notes → `docs/guidelines/`
+- copied vendor or upstream material → `docs/knowledge/references/` (AFDS §5.11A)
 
 #### Split
 
@@ -183,6 +179,7 @@ Delete if the document:
 - has no owner or consumer
 - contains only transient task context
 - has only historical wording that can be recovered from version control if needed
+- is a decision record whose decision no longer applies; the deleting PR lists it under Deleted records in `docs/adr/README.md` (AFDS §5.7)
 
 #### Defer
 
@@ -191,13 +188,13 @@ Defer if the document:
 - is not high-priority for the initial pass
 - is not actively causing confusion or duplicate-truth risk
 - may still need cleanup later, but does not justify migration effort now
-- can be clearly tracked for follow-up gardening without pretending it is resolved
+- can be listed in the standard's migration-state list (AFDS §10) so the deferral is visible in the standard rather than in a side list
 
-Do **not** defer:
+These are not deferrable, because the standard's canonical roles depend on them:
 
-- `AGENTS.md` or `MAP.md` when they fail their canonical role
-- source-of-truth ownership for important interfaces
-- obvious duplicate-truth conflicts
+- `AGENTS.md` or `MAP.md` failing their canonical role (AFDS §5.1, §5.2)
+- source-of-truth ownership for important interfaces (AFDS §5.6)
+- duplicate-truth conflicts (AFDS §7.1)
 - major navigation breakage
 - documentation gaps that materially confuse module or system boundaries
 
@@ -205,59 +202,59 @@ Do **not** defer:
 
 ### Phase 2.5 — Rename documentation intentionally
 
-Renaming is often part of initial gardening, and filename normalization to match AFDS conventions is usually worth doing when handled cleanly.
+Renaming is often part of initial gardening, and filename normalization to match AFDS §8.1 is usually worth doing when handled cleanly.
 
 Treat renaming as part of improving **clarity, consistency, and stability**, not only as a content rewrite concern.
 
 Rename a document when:
 
-- the current filename does not reflect the document’s real role or topic
-- the filename uses ambiguous labels like `final`, `misc`, `notes-v2`, or `temp`
+- the current filename does not reflect the document's real role or topic
+- the filename uses a label from the AFDS §8.1 avoid list, such as `final`, `misc`, `notes-v2`, or `temp`
 - the file is being moved into a canonical bucket and should match AFDS naming conventions
 - multiple similar files need clearer distinction
 - a canonical document name is required, such as `AGENTS.md`, `MAP.md`, `README.md`, or `architecture.md`
 
-Do **not** rename a document when:
+Do not rename a document when:
 
 - the current name is already clear and stable **and** the rename does not improve AFDS consistency, discoverability, or canonicality
-- the rename would create unnecessary review churn without improving discoverability or naming consistency
+- the rename would create review churn without improving discoverability or naming consistency
 - the document is likely to be deleted or merged soon anyway
 
 #### Renaming rules during migration
 
 1. Prefer **rename + move** in the same change when both are needed.
-2. Prefer stable semantic names over status/history names.
+2. Prefer stable semantic names over status or history names.
 3. Prefer bringing active docs into AFDS naming conventions during the initial gardening pass, even when the change is mostly filename cleanup.
-4. Avoid version markers like `v2`, `final`, or `new` in active canonical docs.
-5. Avoid dates in filenames unless time is part of the document’s identity.
+4. Avoid version markers like `v2`, `final`, or `new` in active canonical docs (AFDS §8.1).
+5. Avoid dates in filenames unless time is part of the document's identity (AFDS §8.1).
 6. Follow AFDS naming conventions for the destination directory.
-7. Update inbound references in the same PR whenever possible.
-8. Update `MAP.md` and `AGENTS.md` if the renamed document is linked there.
-9. When practical, keep pure rename-only changes separate from content rewrites so `git mv` history stays easy to review.
+7. Update inbound references in the same PR (AFDS §5.2).
+8. Update `MAP.md`, the owning bucket index, and `AGENTS.md` if the renamed document is linked there.
+9. Keep rename-only changes separate from content rewrites so Git's rename detection and `git log --follow` keep working. For decision records this is the rule, not a preference: the rename PR changes nothing else in the record (AFDS §8.1).
 10. If the rename is large or risky, isolate it from unrelated content rewrites.
 
 #### Recommended rename patterns
 
 - `design-notes-final.md` → `architecture.md`
 - `ipc-new.md` → `docs/ipc/voice-pipeline.md`
-- `roadmap-v2.md` → `docs/roadmap/01-foundation.md` or `docs/roadmap/overview.md`
+- `roadmap-v2.md` → `docs/roadmap/01-foundation.md` or `docs/roadmap/overview.md` (numbered prefixes are for author-ordered sequences such as roadmap phases, AFDS §8.1)
 - `module_notes.md` → `<module>/README.md` or `<module>/architecture.md`
-- `decision-log.md` → `docs/adr/adr-0001-<title>.md` and follow-on ADR files
+- `decision-log.md` → one `docs/adr/<topic-slug>.md` per topic; the slug names the topic, not the outcome, and carries no number, date, or status (AFDS §5.7, §8.1)
+- `docs/references/` → `docs/knowledge/references/` for copied material; Kiki-authored knowledge stays in `docs/knowledge/` (AFDS §5.11A)
 
 #### Safety check after renaming
 
 After renaming documentation files, verify:
 
-- links still resolve
-- `MAP.md` still points to the best destination
+- links still resolve (`npm run validate:docs`)
+- `MAP.md` and the owning bucket index point to the new name
 - root navigation still works
+- no file named `MAP.md` exists outside the repository root (AFDS §8.1)
 - generated indices or validation scripts still pass
 - no stale shadow copy remains under the old name
-- well-known old filenames are still easy to rediscover during the transition
+- a well-known old name is still easy to rediscover: list it beside the new name in the owning bucket index for one release cycle rather than in `MAP.md`, whose per-bucket entries are capped (AFDS §7.5)
 
-If a renamed document was previously well known, consider adding a temporary note in `MAP.md` or another obvious navigation point so people can find the new location quickly.
-
-**Rule:** Rename documentation whenever the new name materially improves discoverability, ownership clarity, or consistency with AFDS conventions. During the initial gardening pass, convention-alignment renames are encouraged when they can be done cleanly.
+**Guidance:** rename documentation whenever the new name materially improves discoverability, ownership clarity, or consistency with AFDS conventions. During the initial gardening pass, convention-alignment renames are encouraged when they can be done cleanly.
 
 ---
 
@@ -267,23 +264,19 @@ Start with the root because it shapes first impressions and agent behavior.
 
 #### 3.1 `AGENTS.md`
 
-Reduce `AGENTS.md` into a navigator.
+Reduce `AGENTS.md` to the navigator AFDS §5.1 describes. It carries the five must-include items:
 
-It should contain only:
+- a one-paragraph repo overview
+- the golden path
+- the minimum run, test, and debug commands (the one hand-kept command list, updated in the same PR as the command)
+- the top-level repo map: one line per bucket, with "where is X?" left to `MAP.md`
+- links to `MAP.md` and the most-used docs in a block marked as required reading, with the read-set budget declared (AFDS §7.6)
 
-- repo overview
-- golden path
-- minimum run/test/debug commands
-- top-level repo map
-- links to canonical deeper docs
-
-Move detailed material out.
+Move everything on the must-not list out. Contribution flow goes to `WORKFLOW.md` and repository rules go to `CONTRIBUTING.md` (AFDS §4); subsystem detail goes to the owning bucket.
 
 #### 3.2 `MAP.md`
 
-Create or tighten `MAP.md` so it answers “where do I find X?” with minimal ambiguity.
-
-Treat this as the canonical file-discovery index.
+Create or tighten `MAP.md` so it answers "where do I find X?" with minimal ambiguity. It links each bucket's index, names at most ten entries per bucket, and never carries a full listing (AFDS §5.2, §7.5). It is the only question-to-file index, and `MAP.md` is a root-only filename (AFDS §8.1). Its "Accepted deviations" heading lists the "should" paths the repository intentionally lacks (AFDS §4).
 
 #### 3.3 Remove root clutter
 
@@ -291,7 +284,7 @@ Move or delete root files that do not belong there.
 
 Root should stay reserved for:
 
-- entrypoint/navigation
+- the fixed root names in AFDS §8.1: `AGENTS.md`, `MAP.md`, `README.md`, `WORKFLOW.md`, `CONTRIBUTING.md`
 - essential repo metadata
 - a very small number of top-level operational docs
 
@@ -299,37 +292,48 @@ Root should stay reserved for:
 
 ### Phase 4 — Establish canonical buckets
 
-Move durable material into the right ownership buckets.
+Move durable material into the ownership buckets AFDS §4 and §5 define, and give each bucket an index that lists exactly its files (AFDS §5.2).
 
 #### `docs/arch/`
-Use for system shape, runtime topology, module responsibilities, dependency direction, and invariants.
+System shape, runtime topology, module responsibilities, dependency direction, and invariants.
 
 #### `docs/specs/`
-Use for product/domain behavior, acceptance criteria, and user-facing semantics.
+Product and domain behavior, acceptance criteria, and user-facing semantics.
 
 #### `docs/ipc/`
-Use for integration narratives, examples, sequences, and links to contracts.
+Integration narratives, examples, sequences, and links to contracts.
 
 #### `contracts/`
-Use for authoritative machine-readable interface definitions.
+Authoritative machine-readable interface definitions, each registered under an authority tier in `contracts/README.md` (AFDS §5.6).
 
 #### `docs/adr/`
-Use for durable decisions and tradeoffs.
+Decision records: one living record per topic, edited in place, slug filename, no status field; `docs/adr/README.md` is the registry and carries the Deleted records list (AFDS §5.7).
 
 #### `docs/guidelines/`
-Use for stable repo/team norms that are too detailed for `AGENTS.md`.
+Stable repo and team norms too detailed for `AGENTS.md`; no lifecycle status line, because a guideline on the default branch is in force (AFDS §5.10).
+
+#### `docs/roadmap/`
+Forward-looking direction and sequencing only (AFDS §5.8).
 
 #### `docs/tech-debt/`
-Use for structural debt worth tracking beyond a single task.
+Structural debt worth tracking beyond a single task; resolved items are deleted, not archived (AFDS §5.9).
 
 #### `docs/harness/`
-Use when execution is externally orchestrated and the repo needs a clear harness boundary.
+The external harness boundary and the declared harness working directories, each gitignored (AFDS §3).
+
+#### `docs/knowledge/`
+Kiki-authored knowledge about external systems the repo does not own; copied upstream or vendor material sits under `docs/knowledge/references/` (AFDS §5.11A).
+
+#### `docs/tools/` and `docs/ci/`
+Operator guides for shipped command-line tools, and the CI pipeline's architecture and operating notes (AFDS §5.12).
+
+Legacy buckets such as `docs/design/`, `docs/archive/`, `docs/references/`, or `.context/` retire: add nothing new to them, and reclassify or delete what they hold (AFDS §4).
 
 ---
 
 ### Phase 5 — Add local/module docs where justified
 
-Identify major modules and add breadcrumb docs where needed.
+Identify major modules and add breadcrumb docs where needed (AFDS §5.13, templates in [module-doc-template.md](module-doc-template.md)).
 
 Good candidates are modules with:
 
@@ -344,7 +348,7 @@ For each major module, add or tighten:
 - `architecture.md`
 - `tests/README.md` if needed
 
-Do **not** force these onto tiny helper modules.
+Do not force these onto tiny helper modules.
 
 ---
 
@@ -359,30 +363,22 @@ Route tricky material by ownership:
 - external-system quirks we do not own → `docs/knowledge/`
 - harness or environment assumptions → `docs/harness/`
 
-If a narrow investigation does not justify a durable owned doc, extract the
-important result into the right destination and delete the standalone note.
+If a narrow investigation does not justify a durable owned doc, extract the important result into the right destination and delete the standalone note.
 
 ---
 
 ### Phase 7 — Wire in validation and ownership enforcement
 
-Add as much mechanical validation as is practical early in the process.
+Work through the six verification families in AFDS §7.4: `links-and-paths`, `index-completeness`, `harness-boundary`, `decision-records`, `read-set`, and `structure`. For each family, reuse the checks the repository already runs, then declare the method, owner role, and cadence in the coverage table in `CONTRIBUTING.md`. A family without a script is reviewed by the named checklist item until the script lands; a new check runs warn-first and fails after one release cycle.
 
-At minimum, consider:
-
-- broken link checks
-- markdown linting
-- validation that referenced paths exist
-- checks that canonical docs are present
-- checks that generated indices are refreshed when applicable
+As you touch a binding rule, give it its AFDS §7.7 marker: `Enforced by:` a tracked check, `Reviewed:` a named checklist item, `Advisory`, or `Unenforced until` a date with an owner role.
 
 Later, if practical, add:
 
-- contract/doc cross-reference validation
+- contract and doc cross-reference validation
 - architecture boundary checks
 - required-doc checks for major modules
-- checks that major-module entry docs are referenced from the right navigation surfaces when appropriate
-- checks that remaining deferred docs are still tracked intentionally, if you maintain a defer list
+- checks that major-module entry docs are referenced from the right navigation surfaces
 
 ---
 
@@ -398,6 +394,8 @@ Look for:
 - prose docs restating contracts
 - abandoned troubleshooting notes
 - historical files still discoverable but no longer correct
+- guideline documents with lifecycle status lines: remove the line or delete the document (AFDS §5.10)
+- decision records that no longer apply: delete and list under Deleted records (AFDS §5.7)
 
 This phase is important: moving docs without removing shadow copies often preserves the confusion.
 
@@ -410,18 +408,18 @@ A practical order for most repos is:
 1. Define target structure
 2. Inventory docs
 3. Trim `AGENTS.md`
-4. Create/tighten `MAP.md`
-5. Create missing canonical buckets
-6. Move architecture and contract truth first
-7. Move guidelines and decisions
+4. Create or tighten `MAP.md`
+5. Create missing canonical buckets and their indices
+6. Move architecture and contract truth first, and register contracts under tiers
+7. Move guidelines and decision records
 8. Add module docs for major modules
 9. Capture tricky ownership in module docs, `docs/arch/`, `docs/knowledge/`, or `docs/harness/`
-10. Add validation
-11. Remove/delete shadow docs
+10. Declare verification coverage and add checks
+11. Remove or delete shadow docs
 
 This order tends to reduce confusion early while deferring polish.
 
-Triage during this order should be applied to lower-risk supporting docs and polish work, not to canonical repo entrypoints or source-of-truth responsibilities.
+Triage during this order applies to lower-risk supporting docs and polish work, not to canonical repo entrypoints or source-of-truth responsibilities.
 
 ---
 
@@ -430,13 +428,14 @@ Triage during this order should be applied to lower-risk supporting docs and pol
 Avoid these traps:
 
 - rewriting everything before deciding ownership
-- leaving duplicate truth “temporarily” for too long
+- leaving duplicate truth "temporarily" for too long
 - creating many new folders without clear responsibility
 - forcing module docs onto every package
 - creating a new appendix or deep-dive side bucket instead of documenting the owning subsystem
 - mixing roadmap, architecture, and task history into one file
-- keeping large root documents because “they still contain useful info”
-- delaying validation until after migration is “fully done”
+- keeping large root documents because "they still contain useful info"
+- delaying validation until after migration is "fully done"
+- carrying deferred work in a side list, a status label, or a document outside the repository instead of the standard's migration-state list (AFDS §10)
 
 ---
 
@@ -449,22 +448,22 @@ Split the initial gardening into multiple PRs when:
 - a large doc move would obscure unrelated code changes
 - validation or CI changes need isolated review
 - deleting historical docs could be controversial
+- a rule in `AGENTS.md`, `CONTRIBUTING.md`, or `docs/guidelines/` changes, which is a PR subject of its own (AFDS §7.2)
+- decision records are renamed, which is a rename-only PR separate from any section rewrite (AFDS §8.1)
 
 A reasonable split is:
 
 - PR 1: root cleanup (`AGENTS.md`, `MAP.md`, target tree)
-- PR 2: architecture/contracts move
-- PR 3: guidelines/ADRs/tech debt/harness buckets
+- PR 2: architecture and contracts move, tier registry
+- PR 3: guidelines, decision records, tech debt, and harness buckets
 - PR 4+: module docs and tricky-ownership cleanup
-- final PR: validation and cleanup of shadow docs
+- final PR: validation coverage and cleanup of shadow docs
 
 ---
 
 ## 8) Suggested audit questions
 
-Use the gardening review checklist in
-[documentation-checklists.md](documentation-checklists.md) during migration
-reviews.
+Use the Gardening Review Checklist in [documentation-checklists.md](documentation-checklists.md) during migration reviews.
 
 ---
 
@@ -472,15 +471,16 @@ reviews.
 
 The initial gardening pass is complete when:
 
-- `AGENTS.md` is short and navigational
-- `MAP.md` is accurate and useful
-- architecture, contracts, and integration docs have clear homes
+- `AGENTS.md` is short and navigational, with its required-reading block marked and within budget
+- `MAP.md` is accurate, links every bucket index, and lists its accepted deviations
+- every bucket index lists exactly the bucket's files
+- architecture, contracts, and integration docs have clear homes, and contracts are registered under tiers
 - major modules have local docs where justified
 - tricky material lives in owning docs rather than in side buckets
 - stale shadow docs have been deleted after useful content was merged upward
-- every remaining active doc has a clear owner/bucket or is explicitly deferred for later gardening
-- at least minimal validation is running
-- ongoing doc maintenance can realistically happen within normal PR flow
+- every remaining gap is either fixed or listed in AFDS §10
+- the coverage table declares a method, owner role, and cadence for every AFDS §7.4 family
+- ongoing doc maintenance can realistically happen within normal PR flow (AFDS §10.1)
 
 Perfection is not required.
 
@@ -488,14 +488,13 @@ The real success condition is that the repo can now be maintained through **ongo
 
 ---
 
-## 10) Relationship to AFDS v2
+## 10) Relationship to AFDS
 
-This guide is subordinate to AFDS v2.
+This guide is subordinate to the current version of AFDS.
 
-- **AFDS v2** defines the enduring documentation standard.
+- **AFDS** defines the enduring documentation standard and the steady-state gardening policy (§10.1).
 - **This guide** explains how to migrate an existing repo toward that standard.
 
-If the two ever seem to conflict, AFDS v2 should be treated as the target state and this guide as migration advice.
+If the two ever seem to conflict, the standard is the target state and this guide is migration advice. A PR that bumps the AFDS version checks this guide's section citations in the same PR.
 
-In particular, triage and deferral in this guide are migration tactics only. They are not exceptions to AFDS v2 and must not be used to indefinitely postpone canonical ownership, source-of-truth cleanup, or core navigation fixes.
-
+Triage and deferral in this guide are migration tactics only. They are not exceptions to AFDS and are not a way to postpone canonical ownership, source-of-truth cleanup, or core navigation fixes indefinitely.

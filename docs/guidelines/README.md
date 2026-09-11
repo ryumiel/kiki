@@ -10,7 +10,7 @@ Bucket index for `docs/guidelines/`: reusable engineering and documentation rule
 | [documentation-checklists.md](documentation-checklists.md) | Documentation Impact Gate, change review and gardening checklists, validation commands |
 | [documentation-standard.md](documentation-standard.md) | Agent-Friendly Documentation Standard (AFDS v3): layout, ownership, governance, verification coverage |
 | [error-handling.md](error-handling.md) | Rust error-handling policy: seams, `thiserror`, `anyhow` carve-outs, UI boundary |
-| [initial-gardening-guide.md](initial-gardening-guide.md) | Migration playbook that brought legacy docs under AFDS v2; kept as the historical companion |
+| [initial-gardening-guide.md](initial-gardening-guide.md) | Migration playbook for bringing legacy documentation under AFDS: inventory, classification, ordering, exit criteria |
 | [module-doc-template.md](module-doc-template.md) | Module `README.md`, `architecture.md`, and tests templates |
 | [pr-guideline.md](pr-guideline.md) | PR title and description rules |
 | [project-management-model.md](project-management-model.md) | Planning vocabulary, artifact ownership, and system-of-record rules |

@@ -4,8 +4,8 @@ Quick operational checklists that complement
 [documentation-standard.md](documentation-standard.md) (AFDS v3) and
 [code-review-guideline.md](code-review-guideline.md). Keep policy and
 rationale in those docs; use this file for fast review and migration lookup.
-[initial-gardening-guide.md](initial-gardening-guide.md) is the historical
-companion that migrated legacy docs under AFDS v2.
+[initial-gardening-guide.md](initial-gardening-guide.md) is the migration
+playbook for bringing legacy documentation under AFDS.
 
 Every item that a `Reviewed:` marker in AFDS cites is here, under the label in
 bold or, where the marker names a section, under that section heading. The

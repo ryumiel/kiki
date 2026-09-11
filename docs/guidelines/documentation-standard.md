@@ -740,13 +740,12 @@ That migration work lands in pull requests; the list below is the tracked record
 **Kiki's migration state at adoption (2026-09-11).** The rules of this standard are in force; the repository-side migration for each item below is pending in dedicated PRs. Until an item lands, the gap is migration work, not a finding against a PR that does not touch the affected files, and the corresponding checklist item reports it as pending:
 
 - decision records carry numeric prefixes, status markers, pre-v3 heading sets (no `## Rationale`, `## Rejected alternatives`, or `## Decision history`), and one amendment block; `scripts/check-doc-conformance.mjs` still expects the pre-v3 headings (§5.7, §8.1)
-- eight `docs/guidelines/` documents carry `**Status:**` lines (§5.10)
+- seven `docs/guidelines/` documents carry `**Status:**` lines (§5.10)
 - `MAP.md` exceeds ten entries for several buckets and lists `docs/guidelines/` and most of `docs/adr/` in full, and `AGENTS.md` lists `docs/guidelines/` in full; `docs/arch/`, `docs/harness/`, `docs/tools/`, and `docs/ci/` have no bucket index; `MAP.md` does not link `docs/ipc/README.md` (§5.2)
 - `.kiki-dev/dcs-backups/MAP.md` is tracked (§8.1)
 - `AGENTS.md` declares no read-set budget and marks no required-reading block, and the documents it indexes exceed the budget (§5.1, §7.6)
 - `docs/harness/external-harness-boundary.md` declares no glob list (§3)
 - no verification family's target check covers its full definition: `links-and-paths` checks Markdown links only, `decision-records` and `structure` have an advisory target that expects the pre-v3 heading set and matches records by their numeric prefix, and `index-completeness`, `harness-boundary`, and `read-set` have no check; the uncovered parts are reviewed by checklist (§7.4)
-- `docs/guidelines/initial-gardening-guide.md` names AFDS v2 as its authority and prescribes numeric record prefixes; it is kept as the historical migration companion until it is rewritten or deleted (§5.10, §8.1)
 - `contracts/fixtures/unified-state-full.json` is a committed generated output that no check diffs, and `.gitignore` lists it as not committed (§5.6)
 - `docs/guidelines/module-doc-template.md` and `docs/guidelines/roadmap-item-template.md` restate rules without citing the owning section or carrying a marker (§7.7)
 - the `AGENTS.md` Decision Matrix lists carry no §7.7 markers except the entry changed at adoption; they are marked when the file is rebuilt to §5.1 (§7.7)
