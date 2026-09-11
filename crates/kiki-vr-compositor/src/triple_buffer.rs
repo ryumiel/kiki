@@ -53,7 +53,8 @@ unsafe impl<T: Send + Sync> Sync for TripleBuffer<T> {}
 #[cfg(test)]
 mod tests {
     use super::TripleBuffer;
-    use std::sync::mpsc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::mpsc::{self, RecvTimeoutError};
     use std::sync::Arc;
     use std::thread;
     use std::time::Duration;
@@ -115,37 +116,76 @@ mod tests {
 
     #[test]
     fn triple_buffer_concurrent_stress_has_zero_torn_reads() {
+        // Hang guard only. The producer is lock-free and finishes in
+        // microseconds; this bounds how long the test waits for it and trips
+        // solely if it never completes, so it must stay far above any
+        // plausible scheduler starvation on CI.
+        const PRODUCER_DEADLINE: Duration = Duration::from_secs(60);
         let iterations = 10_000_u64;
         // Initialize with a valid frame (sequence=0 is valid)
         let buffer = Arc::new(TripleBuffer::new(Frame::from_sequence(0)));
+        let producer_done = Arc::new(AtomicBool::new(false));
+        let (producer_tx, producer_rx) = mpsc::channel();
 
-        let producer = Arc::clone(&buffer);
-        let producer_thread = thread::spawn(move || {
-            for sequence in 1..=iterations {
-                *producer.producer_begin_write() = Frame::from_sequence(sequence);
-                producer.producer_publish();
+        let producer_thread = thread::spawn({
+            let buffer = Arc::clone(&buffer);
+            let producer_done = Arc::clone(&producer_done);
+            move || {
+                for sequence in 1..=iterations {
+                    *buffer.producer_begin_write() = Frame::from_sequence(sequence);
+                    buffer.producer_publish();
+                }
+                producer_done.store(true, Ordering::Release);
+                // The receiver is gone only if the test has already failed.
+                let _ = producer_tx.send(());
             }
         });
 
-        let consumer = Arc::clone(&buffer);
-        let consumer_thread = thread::spawn(move || {
-            let mut max_sequence = 0_u64;
+        let consumer_thread = thread::spawn({
+            let buffer = Arc::clone(&buffer);
+            let producer_done = Arc::clone(&producer_done);
+            move || {
+                let mut max_sequence = 0_u64;
 
-            for _ in 0..(iterations * 4) {
-                let frame = *consumer.consumer_acquire();
-                assert!(frame.is_valid(), "torn read detected: {frame:?}");
-                max_sequence = max_sequence.max(frame.sequence);
+                loop {
+                    // Sample the flag before acquiring. It is set only after
+                    // the final publish, so once it reads true that publish
+                    // happens-before this acquire. The producer swaps
+                    // `ready_index` no further, so this acquire, or an earlier
+                    // one on this thread, has returned the final frame.
+                    let producer_finished = producer_done.load(Ordering::Acquire);
 
-                if max_sequence == iterations {
-                    break;
+                    let frame = *buffer.consumer_acquire();
+                    assert!(frame.is_valid(), "torn read detected: {frame:?}");
+                    max_sequence = max_sequence.max(frame.sequence);
+
+                    if producer_finished {
+                        break max_sequence;
+                    }
                 }
             }
-
-            assert_eq!(max_sequence, iterations);
         });
 
+        let producer_result = producer_rx.recv_timeout(PRODUCER_DEADLINE);
+        // Release the consumer before asserting so it cannot spin past the
+        // test when the producer fails.
+        producer_done.store(true, Ordering::Release);
+        match producer_result {
+            Ok(()) => {}
+            Err(RecvTimeoutError::Timeout) => {
+                panic!("producer did not finish within {PRODUCER_DEADLINE:?}")
+            }
+            Err(RecvTimeoutError::Disconnected) => {
+                panic!("producer stopped before publishing every frame")
+            }
+        }
         producer_thread.join().unwrap();
-        consumer_thread.join().unwrap();
+        let max_sequence = consumer_thread.join().unwrap();
+
+        assert_eq!(
+            max_sequence, iterations,
+            "consumer never observed the final published frame"
+        );
     }
 
     #[test]
