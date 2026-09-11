@@ -10,10 +10,11 @@ is the operational reference.
 
 - **Inputs:** a subset of the consumer-facing data-contract tier registered
   in [contracts/README.md](../../contracts/README.md).
-  `scripts/codegen/generate-types.js` compiles only the schemas its own file
-  list names (eight today), and `scripts/codegen/generate-enums.js` reads the
-  intent catalog under `contracts/intents/` plus the data files it names. A
-  schema outside those lists (for example `tool-request.schema.json`) has no
+  `scripts/codegen/generate-types.js` compiles only the schemas its own two
+  lists name: the URN schemas it loads for `$ref` resolution and the
+  generation entries. `scripts/codegen/generate-enums.js` reads the intent
+  catalog under `contracts/intents/` plus the data files it names. A schema
+  outside those lists (for example `tool-request.schema.json`) has no
   generated mirror from this pipeline, and the drift check below does not
   cover it.
 - **Generators and their outputs:**
