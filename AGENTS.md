@@ -50,7 +50,7 @@ Kiki is a Naval Aviation Voice Companion for DCS World (F-14 Tomcat). The worksp
 - Add a new dependency (crate or npm package)
 - Move, rename, or delete existing files
 - Modify CI pipeline or hook behavior
-- Create a new roadmap item or ADR
+- Create a new roadmap item or decision record
 - Change the scope of an existing issue mid-implementation
 
 ### Do not do
@@ -71,7 +71,7 @@ Kiki is a Naval Aviation Voice Companion for DCS World (F-14 Tomcat). The worksp
 
 ## Where to find things
 - `docs/arch/` — system architecture, runtime topology, invariants
-- `docs/adr/` — accepted architecture and design decisions
+- `docs/adr/` — decision records for cross-module or long-lived choices
 - `docs/ipc/` — protocol narratives and message sequences
 - `contracts/` — authoritative schemas and shared data files
 - `docs/specs/` — domain behavior and intent specifications
@@ -80,7 +80,7 @@ Kiki is a Naval Aviation Voice Companion for DCS World (F-14 Tomcat). The worksp
 - `docs/tech-debt/` — active structural debt register
 - `docs/harness/` — external harness boundary and assumptions
 - `docs/guidelines/` — documentation and engineering rules
-- `docs/references/` — external and vendor reference material
+- `docs/knowledge/references/` — copied upstream or vendor reference material, not Kiki-owned truth
 - `crates/*/src/README.md` and `architecture.md` — module-local entry points
 
 ## Index
@@ -95,7 +95,7 @@ Kiki is a Naval Aviation Voice Companion for DCS World (F-14 Tomcat). The worksp
 - [docs/guidelines/documentation-standard.md](docs/guidelines/documentation-standard.md)
 - [docs/guidelines/project-management-model.md](docs/guidelines/project-management-model.md)
 - [docs/guidelines/documentation-checklists.md](docs/guidelines/documentation-checklists.md)
-- [docs/guidelines/adr-template.md](docs/guidelines/adr-template.md)
+- [docs/guidelines/decision-record-template.md](docs/guidelines/decision-record-template.md)
 - [docs/guidelines/module-doc-template.md](docs/guidelines/module-doc-template.md)
 - [docs/guidelines/roadmap-item-template.md](docs/guidelines/roadmap-item-template.md)
 - [docs/guidelines/tech-debt-template.md](docs/guidelines/tech-debt-template.md)

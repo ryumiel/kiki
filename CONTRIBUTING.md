@@ -20,6 +20,31 @@ them automatically via the `prepare` script. If hooks stop running after local G
 re-run `git config core.hooksPath scripts/hooks`.
 Optional convenience: `git config commit.template .gitmessage.txt`.
 
+## Repository Declarations
+
+The values the [Documentation Standard](docs/guidelines/documentation-standard.md) (AFDS v3) asks the repository-rules document to declare.
+
+- **Language:** durable documents are written in English (AFDS §8 rule 9).
+- **Documentation release cycle:** 90 days, the AFDS default (AFDS §11). It bounds `Unenforced until` markers and the life of transitional tables such as the decision-record "Formerly" map once it lands.
+- **Issue tracker:** GitHub Issues in this repository.
+- **Harness working directories:** [docs/harness/external-harness-boundary.md](docs/harness/external-harness-boundary.md) is the declaring document (AFDS §3); its glob list is pending migration work listed in AFDS §10.
+- **Read-set budget:** 20,000 words (AFDS §7.6); [AGENTS.md](AGENTS.md) marks the required-reading block, pending the same migration.
+
+### Documentation verification coverage
+
+How each AFDS §7.4 verification family is covered today. "Reviewed" names the bold item in the [Change Review Checklist](docs/guidelines/documentation-checklists.md#change-review-checklist). Target checks per family are named in AFDS §7.4; each ships warn-only and is promoted to failing one release cycle after it lands. A requirement is not waived because its method is manual.
+
+| Family | Method today | Owner | When |
+|---|---|---|---|
+| `links-and-paths` | Markdown links: `node scripts/validate-doc-paths.mjs`, run by `npm run validate:docs`, by `scripts/hooks/pre-commit` on every commit, and by the Documentation Validation workflow on PRs matching its path filter. Inline-code paths and decision-record citations outside Markdown: reviewed ("Links-and-paths") until the script scans them | PR reviewer | every commit (hook); PRs touching docs, Markdown, contracts, or Rust/TS sources (CI); review |
+| `index-completeness` | Reviewed ("Index-completeness", "MAP.md changed"); `npm run check:docs:conformance` reports likely `MAP.md` coverage gaps, advisory; target script pending | PR reviewer; maintainers at gardening | review; gardening |
+| `harness-boundary` | Reviewed ("Harness-boundary") with `git ls-files -- <glob>` per declared glob; the glob list itself is pending (AFDS §10) | PR reviewer; maintainers at gardening | review; gardening |
+| `decision-records` | Reviewed ("Decision-records", "Decision record changed", "Decision record deleted or renamed"); `npm run check:docs:conformance` checks record headings, advisory, and still expects the pre-v3 set (`Status`, `Alternatives considered`) until the record migration updates it | PR reviewer | review |
+| `read-set` | Reviewed ("Read-set") with `wc -w` over the marked required-reading block; the block and the budget declaration in `AGENTS.md` are pending (AFDS §10) | PR reviewer; maintainers at gardening | review; gardening |
+| `structure` | `npm run lint:markdown` for Markdown shape, run by the pre-commit hook when Markdown is staged and by CI on matching PRs; reviewed ("Structure", "Rule changed") for paths, status lines, `MAP.md` placement, and §7.7 markers; `npm run check:docs:conformance` placeholder and heading checks, advisory; known pre-existing gaps are listed in AFDS §10 | PR reviewer | every commit with Markdown (hook); CI on matching PRs; review |
+
+Automation beyond this is added when recurring misses or repository growth justify it (AFDS §7.4). A PR that adds, removes, or renames a check updates this table in the same PR.
+
 ## Commit Policy
 
 - Use Conventional Commits with `type(scope): subject` or `type: subject`; scope is optional but recommended when it adds signal.
@@ -52,21 +77,27 @@ Every PR should answer:
 - **Interface changed?**
   - Update authoritative JSON schemas in `contracts/`.
   - Update related `docs/ipc/` examples and explanations.
-  - Update relevant end-to-end tests in `tests/e2e/`.
+  - Update the affected end-to-end tests (`desktop/e2e/`, `rio/tests/e2e/`).
+  - Register a new contract artifact under its tier in [contracts/README.md](contracts/README.md).
 - **Docs/code moved or new major path added?**
-  - Update [MAP.md](MAP.md).
+  - Update [MAP.md](MAP.md) and the owning bucket index.
 - **Root workflow changed?**
   - Update [AGENTS.md](AGENTS.md).
 - **Major module added or reshaped?**
   - Add or update breadcrumb documentation in the module's parent directory or relevant overview file.
-- **New durable design decision made?**
-  - Add or update an Architecture Decision Record (ADR) in `docs/adr/`.
+- **Durable decision made or changed?**
+  - Add or update the decision record for the topic in `docs/adr/` (AFDS §5.7).
+  - A record change this PR's code makes necessary is named first in the PR summary; any other record change is its own PR (AFDS §7.2).
 - **New structural debt discovered?**
   - Update `docs/tech-debt/`.
 - **New tricky logic introduced?**
   - Add or update the owning module doc or canonical architecture/IPC/spec doc, then link it from the primary documentation if discoverability would otherwise suffer.
 - **Harness boundary changed?**
   - Update `docs/harness/` to reflect any external orchestration or harness-assumption changes.
+- **Shipped tool or CI workflow changed?**
+  - Update `docs/tools/` when a tool's subcommands, flags, defaults, or safety behavior change; update `docs/ci/` when a workflow's shape changes.
+- **Rule changed in [AGENTS.md](AGENTS.md), this file, or `docs/guidelines/`?**
+  - The rule change is this PR's subject; its check, checklist item, or §7.7 marker is updated in the same PR; a change to AFDS §4–§7 appends a §11.1 line (AFDS §7.2, §11).
 
 ## Post-Merge
 

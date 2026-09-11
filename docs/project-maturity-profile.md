@@ -387,7 +387,7 @@ Speech finalization remains the only path with active timing and budget enforcem
 
 ### Roles & Responsibilities (4.2 / 5)
 
-- **Documentation governance is exceptional**: AFDS v2 standard, 6 templates (ADR, module, roadmap, tech-debt, PR, code-review), PR triggers, review gates. 13 guideline documents covering review, commit policy, documentation, and project management.
+- **Documentation governance is heavily specified**: AFDS v3 plus the templates and checklists indexed in [docs/guidelines/README.md](guidelines/README.md), with PR triggers and review gates covering review, commit policy, documentation, and project management.
 - **PR guideline remains a strong contributor asset:** 348-line document covering title format, description rules, template sections, writing guidance, and pre-merge checklist
 - **Boundary documentation is strong**: Core-Runtime invariant in 3 places, Rio has 4 strict rules with verification commands
 - **9/10 crates have entry documentation** (README.md, src/README.md, and/or architecture.md). Gap: `kiki-dcs`
@@ -579,7 +579,7 @@ The 13-perspective framework does not assess: accessibility (a11y), internationa
 - [Roadmap](roadmap/README.md)
 - [Tech Debt Register](tech-debt/README.md)
 - [ADR Index](adr/README.md)
-- [Documentation Standard (AFDS v2)](guidelines/documentation-standard.md)
+- [Documentation Standard (AFDS v3)](guidelines/documentation-standard.md)
 - [CI Pipeline Architecture](ci/pipeline-architecture.md)
 - [Operational Infrastructure Maturity Roadmap](roadmap/operational-infrastructure-maturity.md)
 - [Release and Distribution Pipeline Roadmap](roadmap/release-and-distribution-pipeline.md)

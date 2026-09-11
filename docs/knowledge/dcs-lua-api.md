@@ -832,4 +832,4 @@ These shapes are inferred from stock DCS UI scripts plus local VAICOM usage rath
 - [../ipc/vaicom-dcs-udp.md](../ipc/vaicom-dcs-udp.md)
 - [../arch/dcs-data-source-implementation.md](../arch/dcs-data-source-implementation.md)
 - [../../scripts/dcs/KikiExport.lua](../../scripts/dcs/KikiExport.lua)
-- [../references/README.md](../references/README.md)
+- [references/README.md](references/README.md)

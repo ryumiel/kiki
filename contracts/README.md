@@ -1,0 +1,37 @@
+# Contracts
+
+Registry of which artifact is authoritative for each shape that crosses a boundary in this repository. [AFDS §5.6](../docs/guidelines/documentation-standard.md) defines the tiers and the rules; [adr-020-contract-source-of-truth.md](../docs/adr/adr-020-contract-source-of-truth.md) records why code-originated types and data-originated shapes have different sources of truth. Operational detail (codegen pipelines, identifier governance) is in [docs/arch/contracts.md](../docs/arch/contracts.md).
+
+Every artifact under `contracts/` belongs to exactly one tier below. A PR that adds an artifact registers it here; if two artifacts claim the same shape, the PR reconciles them.
+
+## Tiers
+
+### Code-originated cross-boundary types
+
+Authoritative artifact: the Rust type. Types with `#[derive(TS)]` are exported by `ts-rs` into `desktop/src/contracts/` when `cargo test -p kiki-desktop` runs; the generated TypeScript is a build output, never edited by hand. `npm run validate:tsrs` post-processes and diffs the committed files, so the export list is the file set that script names (see `package.json`). Wire-format field naming follows [adr-019-wire-format-naming-convention.md](../docs/adr/adr-019-wire-format-naming-convention.md).
+
+### Consumer-facing data contracts
+
+Authoritative artifact: the JSON Schema or data file in this directory. Members: every `*.schema.json` at this level except `intent-ux.schema.json` (see the fixture tier below), every schema under `schemas/`, the intent catalog and grammar data under `intents/` (see [intents/README.md](intents/README.md)), per-aircraft definitions under `aircraft/`, terrain data under `terrain/`, `checklists.json`, `blocked-reasons.json`, `intent-export-metadata.json`, and `tool-contract.json`. Generated Rust and TypeScript enums and types come from `scripts/codegen/` and are build outputs. Where a Rust type also implements one of these shapes, the schema is the contract and the Rust type conforms to it.
+
+### Generated verification artifacts
+
+Authoritative artifact: the generator or the schema the artifact instantiates. `fixtures/` holds binary wire fixtures regenerated from the Rust codec and consumed by both test suites (see [fixtures/README.md](fixtures/README.md)) together with sample JSON payloads used by the same tests; `fallback-audio-example.json` is a hand-maintained instance of `fallback-audio.schema.json`, checked by Rio's `validate:contracts`. These verify agreement between implementations and are never edited to make a test pass.
+
+### Test fixtures that are not contracts
+
+`intent-ux.json` and `intent-ux.schema.json` are a curated subset of gold utterances for simulation and the end-to-end harness. They are not the intent catalog: `intents/` is the source of truth for intent ids, and the subset has no one-to-one relationship with Rio's supported comms set. Changing the catalog does not require changing this file unless a fixture stops resolving.
+
+### External data-contract mirrors
+
+Authoritative artifact: the upstream project. DCS-BIOS control definitions are loaded at runtime from the user's DCS installation (`crates/kiki-dcs/src/dcs_bios/resolve.rs`) and are not copied here; the `third_party/dcs-bios` submodule supplies the same upstream JSON for tests and developer tooling; VAICOM protocol descriptions live in [docs/knowledge/](../docs/knowledge/README.md) and the [VAICOM adapter docs](../crates/kiki-dcs/src/vaicom/README.md) as Kiki-authored knowledge about an external system. Mirrors are updated by pulling upstream, never by local edits.
+
+### Repository-internal boundaries
+
+Not contracts. Crate public APIs, the `WorldModel`, and the `ControlCatalog` trait are internal boundaries owned by their module docs and `docs/arch/`. They are listed here only so that nobody registers them as contracts.
+
+## Rules
+
+- One authoritative artifact per shape. Consumers, generated code, and prose link to it and do not restate its fields.
+- Generated outputs are committed only where a repository check regenerates and diffs them (`generate:contracts -- --check` under `rio/`, `npm run validate:tsrs`); the committed copy is a convenience, not a source of truth.
+- A shape that moves between tiers (for example from a hand-written schema to a `ts-rs` export) updates this registry, `docs/arch/contracts.md`, and the decision record for the topic in the same PR.
