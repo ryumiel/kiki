@@ -50,7 +50,7 @@ Kiki is a Naval Aviation Voice Companion for DCS World (F-14 Tomcat). The worksp
 - Add a new dependency (crate or npm package)
 - Move, rename, or delete existing files
 - Modify CI pipeline or hook behavior
-- Create a new roadmap item or decision record
+- Create a new roadmap item or decision record *(Reviewed: documentation checklist, Documentation Impact Gate)*
 - Change the scope of an existing issue mid-implementation
 
 ### Do not do

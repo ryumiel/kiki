@@ -574,7 +574,7 @@ Reuse existing checks first, and automate a recurring, concrete failure when the
 
 For changed files, the affected families are checked before merge; the pre-existing gaps listed in §10 are migration work, not findings against a PR that does not touch them. Gardening (§10.1) reviews continuing coverage and whether recurring misses or repository growth now justify promoting a check or adding one. Using a reviewer checklist does not make a failed requirement acceptable. *(Reviewed: documentation checklist "verification coverage")*
 
-**Existing checks to reuse:** the link, path, port, and Markdown checks in `npm run validate:docs` and the Documentation Validation workflow; the pre-commit hook in `scripts/hooks/pre-commit`, which runs the path and port checks on commits that stage Markdown, Rust, or web sources; the advisory heading and placeholder checks in `npm run check:docs:conformance`. Directory comparisons and `git ls-files` cover indices and harness paths without new infrastructure until the scripts land.
+**Existing checks to reuse:** the link, path, port, and Markdown checks in `npm run validate:docs` and the Documentation Validation workflow; the pre-commit hook in `scripts/hooks/pre-commit`, which runs the path and port checks on commits that stage `.md`, `.rs`, or `.ts` files; the advisory heading and placeholder checks in `npm run check:docs:conformance`. Directory comparisons and `git ls-files` cover indices and harness paths without new infrastructure until the scripts land.
 
 **Further automation candidates,** chosen on the same benefit-against-cost basis: schema/doc cross-reference validation; architecture boundary validation; a check that a diff touching a rule document has a PR title naming the docs or guidelines area; a check that each binding-list line carries a §7.7 marker; a check that a diff touching §4–§7 of this standard also touches §11.1.
 
@@ -749,6 +749,7 @@ That migration work lands in pull requests; the list below is the tracked record
 - `docs/guidelines/initial-gardening-guide.md` names AFDS v2 as its authority and prescribes numeric record prefixes; it is kept as the historical migration companion until it is rewritten or deleted (§5.10, §8.1)
 - `contracts/fixtures/unified-state-full.json` is a committed generated output that no check diffs, and `.gitignore` lists it as not committed (§5.6)
 - `docs/guidelines/module-doc-template.md` and `docs/guidelines/roadmap-item-template.md` restate rules without citing the owning section or carrying a marker (§7.7)
+- the `AGENTS.md` Decision Matrix lists carry no §7.7 markers except the entry changed at adoption; they are marked when the file is rebuilt to §5.1 (§7.7)
 
 This list is deleted item by item as the PRs land; the last deletion closes the migration.
 
