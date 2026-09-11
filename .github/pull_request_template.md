@@ -28,7 +28,7 @@
 - [ ] Decision record edited, deleted, or replaced because this change required it (named first in Summary): `docs/adr/`
 - [ ] Tech debt: `docs/tech-debt/`
 - [ ] Shipped tool or CI workflow docs: `docs/tools/`, `docs/ci/`
-- [ ] Rule change in `AGENTS.md`, `CONTRIBUTING.md`, or `docs/guidelines/` (this PR's subject; verification or the AFDS enforcement marker updated, see [AFDS §7.7](../docs/guidelines/documentation-standard.md))
+- [ ] Rule change in `AGENTS.md`, `CONTRIBUTING.md`, or `docs/guidelines/` (this PR's subject; verification or the AFDS enforcement marker updated, see [AFDS §7.7](https://github.com/ryumiel/kiki/blob/main/docs/guidelines/documentation-standard.md#77-rule-enforcement-declaration))
 - [ ] DCS-BIOS telemetry or external knowledge: `docs/knowledge/`
 - [ ] Desktop, audio, or VR overlay docs: `desktop/README.md`, `docs/ipc/desktop-rio-audio.md`, `docs/ipc/vr-overlay-shmem.md`
 - [ ] Repository navigation: `MAP.md` and the owning bucket index
