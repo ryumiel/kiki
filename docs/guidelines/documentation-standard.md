@@ -273,7 +273,7 @@ The rationale for the split between code-originated and data-originated sources 
 - Contracts are machine-readable. Cross-module interfaces belong here. *(Reviewed: documentation checklist "contracts changed")*
 - Every registered contract names its tier in `contracts/README.md`; a new contract artifact is registered in the PR that adds it. *(Reviewed: documentation checklist "contracts changed")*
 - Machine-readable beats companion Markdown for the shape it covers. A local mirror that disagrees with its upstream is the defect. Two local artifacts that claim the same shape are reconciled in the same PR. *(Reviewed: documentation checklist "contracts changed")*
-- Contract changes update related docs, examples, generated code, and tests in the same PR. *(Enforced by: the contract and codegen checks in `.github/workflows/ci.yml` (`generate:contracts -- --check`, `validate:contracts`, `validate-intent-contracts.mjs`, and the ts-rs binding drift diff over the committed exports in `desktop/src/contracts/`), also run locally by `npm run validate:local`; prose reviewed under documentation checklist "contracts changed")*
+- Contract changes update related docs, examples, generated code, and tests in the same PR. *(Enforced by: the contract and codegen checks in `.github/workflows/ci.yml` (`generate:contracts -- --check`, `validate:contracts`, `validate-intent-contracts.mjs`, and the ts-rs binding drift diff over the committed exports in `desktop/src/contracts/`), also run locally by `npm run validate:local`, for the artifacts those checks name in their own input lists and the schemas a Rust or Rio test compiles; every other artifact, and all prose and examples, reviewed under documentation checklist "contracts changed")*
 - Prose documents link to contracts instead of duplicating them (§7.1). *(Reviewed: documentation checklist "contracts changed")*
 
 ---
@@ -816,7 +816,7 @@ One line per change to the standard, newest version first and sorted by section 
 | 3.0 | 2026-09-11 | §5.3 | transition state inside the document is not a lifecycle label |
 | 3.0 | 2026-09-11 | §5.4 | decision clarification scoped to cross-module or long-lived consequence |
 | 3.0 | 2026-09-11 | §5.5, §5.8, §5.9, §5.13 | enforcement markers added to the must-lists and rules; §5.5 rule line restates its list |
-| 3.0 | 2026-09-11 | §5.6 | authority tiers and the `contracts/README.md` registry; mirror and reconciliation rules |
+| 3.0 | 2026-09-11 | §5.6 | authority tiers and the `contracts/README.md` registry; mirror and reconciliation rules; the same-PR rule is mechanically enforced only for the artifacts the named checks read, the rest by review |
 | 3.0 | 2026-09-11 | §5.7 | one living record per topic; slug identity; no status field; required sections; replacement, deletion, split, history-line, append-only, citation-form, and registry rules; relocating records amend this standard |
 | 3.0 | 2026-09-11 | §5.10 | no lifecycle status line on guideline documents; bucket index named |
 | 3.0 | 2026-09-11 | §5.11, §5.11A | declared harness directories listed; `references/` subfolder for copied material |

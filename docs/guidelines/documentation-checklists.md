@@ -55,7 +55,10 @@ Check these Kiki-specific impact areas:
   generated code, and affected tests in the same PR; register a new artifact
   under its tier in `contracts/README.md`; if two artifacts claim the same
   shape, reconcile them here; prose links to the contract instead of restating
-  fields (AFDS §5.5, §5.6).
+  fields; for an artifact that no check or test loads (the registry's Rules
+  section names the check lists and the command that shows its readers),
+  confirm by reading the diff that its consumers, examples, and tests changed
+  with it (AFDS §5.5, §5.6).
 - **MAP.md changed:** docs or code moved, or a new major path was added: update
   `MAP.md` and the owning bucket index. `MAP.md` links each bucket's index,
   names at most ten entries per bucket, and never carries a full listing; no
