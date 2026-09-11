@@ -35,7 +35,7 @@ This guide is migration advice, not policy. Every rule it leans on is AFDS's and
 7. **Prefer merge-and-delete over historical side buckets.**
    Old, ownerless, duplicated docs are liabilities; preserve durable conclusions in owned docs, then delete the standalone files. Git history keeps the old text; retained files and lifecycle labels do not (AFDS §2 principle 10).
 8. **Add validation early.**
-   The six verification families in AFDS §7.4 name what to check; the coverage table in `CONTRIBUTING.md` records what a script checks and what a reviewer checks. Even the link and path checks stop regression during migration.
+   The six verification families in AFDS §7.4 name what to check, and its family list records what a script checks and what a reviewer checks. Even the link and path checks stop regression during migration.
 9. **Use triage only for order of work, not for lowering the standard.**
    Canonical entry docs, source-of-truth docs, duplicate-truth conflicts, and major navigation failures are not deferred.
 
@@ -53,7 +53,7 @@ By the end of an initial gardening pass, the repo should have:
 - a clear rule that tricky material lives in owning docs rather than in side buckets
 - reduced duplication
 - explicit handling of stale or legacy docs: deleted, or listed as migration state in AFDS §10
-- a declared method, owner role, and cadence for each AFDS §7.4 verification family
+- a target check recorded for each AFDS §7.4 verification family, a checklist item of the same name, and the reviewing role declared in `CONTRIBUTING.md`
 
 It is acceptable if some documents are still rough, as long as:
 
@@ -369,7 +369,7 @@ If a narrow investigation does not justify a durable owned doc, extract the impo
 
 ### Phase 7 — Wire in validation and ownership enforcement
 
-Work through the six verification families in AFDS §7.4: `links-and-paths`, `index-completeness`, `harness-boundary`, `decision-records`, `read-set`, and `structure`. For each family, reuse the checks the repository already runs, then declare the method, owner role, and cadence in the coverage table in `CONTRIBUTING.md`. A family without a script is reviewed by the named checklist item until the script lands; a new check runs warn-first and fails after one release cycle.
+Work through the six verification families in AFDS §7.4: `links-and-paths`, `index-completeness`, `harness-boundary`, `decision-records`, `read-set`, and `structure`. For each family, reuse the checks the repository already runs, then record in the standard's family list which check covers the family and what it does not yet cover, keep a checklist item of the family's name for the rest, and declare the reviewing role in `CONTRIBUTING.md`. A family without a script is reviewed by the named checklist item until the script lands; a new check runs warn-first and fails after one release cycle.
 
 As you touch a binding rule, give it its AFDS §7.7 marker: `Enforced by:` a tracked check, `Reviewed:` a named checklist item, `Advisory`, or `Unenforced until` a date with an owner role.
 
@@ -479,7 +479,7 @@ The initial gardening pass is complete when:
 - tricky material lives in owning docs rather than in side buckets
 - stale shadow docs have been deleted after useful content was merged upward
 - every remaining gap is either fixed or listed in AFDS §10
-- the coverage table declares a method, owner role, and cadence for every AFDS §7.4 family
+- the AFDS §7.4 family list names a target check for every family, the checklist has an item of each family's name, and `CONTRIBUTING.md` names who reviews
 - ongoing doc maintenance can realistically happen within normal PR flow (AFDS §10.1)
 
 Perfection is not required.

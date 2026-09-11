@@ -29,21 +29,7 @@ The values the [Documentation Standard](docs/guidelines/documentation-standard.m
 - **Issue tracker:** GitHub Issues in this repository.
 - **Harness working directories:** [docs/harness/external-harness-boundary.md](docs/harness/external-harness-boundary.md) is the declaring document (AFDS §3); its glob list is pending migration work listed in AFDS §10.
 - **Read-set budget:** 20,000 words (AFDS §7.6); [AGENTS.md](AGENTS.md) marks the required-reading block, pending the same migration.
-
-### Documentation verification coverage
-
-How each AFDS §7.4 verification family is covered today. "Reviewed" names the bold item in the [Change Review Checklist](docs/guidelines/documentation-checklists.md#change-review-checklist). Target checks per family are named in AFDS §7.4; each ships warn-only and is promoted to failing one release cycle after it lands. A requirement is not waived because its method is manual.
-
-| Family | Method today | Owner | When |
-|---|---|---|---|
-| `links-and-paths` | Markdown links: `node scripts/validate-doc-paths.mjs`, run by `npm run validate:docs`, by `scripts/hooks/pre-commit` (its staged-file filter), and by the Documentation Validation workflow (its `paths` filter in `.github/workflows/docs.yml`). Strict file-relative resolution, inline-code paths, and decision-record citations outside Markdown: reviewed ("Links-and-paths") until the script covers them | PR reviewer | commits matching the hook filter; PRs matching the docs workflow path filter (CI); review |
-| `index-completeness` | Reviewed ("Index-completeness", "MAP.md changed"); `npm run check:docs:conformance` reports likely `MAP.md` coverage gaps, advisory; target script pending | PR reviewer; maintainers at gardening | review; gardening |
-| `harness-boundary` | Reviewed ("Harness-boundary") with `git ls-files -- <glob>` per declared glob; the glob list itself is pending (AFDS §10) | PR reviewer; maintainers at gardening | review; gardening |
-| `decision-records` | Reviewed ("Decision-records", "Decision record changed", "Decision record deleted or renamed"); `npm run check:docs:conformance` checks record headings, advisory, and still expects the pre-v3 set (`Status`, `Alternatives considered`) until the record migration updates it | PR reviewer | review |
-| `read-set` | Reviewed ("Read-set") with `wc -w` over the marked required-reading block; the block and the budget declaration in `AGENTS.md` are pending (AFDS §10) | PR reviewer; maintainers at gardening | review; gardening |
-| `structure` | `npm run lint:markdown` for Markdown shape, run by the pre-commit hook (its staged-file filter) and by CI on matching PRs; reviewed ("Structure", "Rule changed") for paths, status lines, `MAP.md` placement, and §7.7 markers; `npm run check:docs:conformance` placeholder and heading checks, advisory; known pre-existing gaps are listed in AFDS §10 | PR reviewer | commits matching the hook filter; CI on matching PRs; review |
-
-Automation beyond this is added when recurring misses or repository growth justify it (AFDS §7.4). A PR that adds, removes, or renames a check updates this table in the same PR.
+- **Documentation verification:** [AFDS §7.4](docs/guidelines/documentation-standard.md) names each verification family's target check and what stays reviewed until the check covers it. The PR reviewer applies the [Change Review Checklist](docs/guidelines/documentation-checklists.md#change-review-checklist) items the families name; maintainers review continuing coverage at gardening (AFDS §10.1). The checks run when `scripts/hooks/pre-commit` and `.github/workflows/docs.yml` say they do. A requirement is not waived because its method is manual.
 
 ## Commit Policy
 

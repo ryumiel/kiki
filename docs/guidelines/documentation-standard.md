@@ -41,7 +41,7 @@ AFDS v3 is a **repository legibility standard**, not a task-planning standard. T
    - Decisions / rationale → `docs/adr/`
    - Tech debt register → `docs/tech-debt/`
    - Contribution flow → `WORKFLOW.md`
-   - Repository rules and declarations (commit and PR policy, language, release cycle, issue tracker, verification coverage) → `CONTRIBUTING.md`
+   - Repository rules and declarations (commit and PR policy, language, release cycle, issue tracker, verification reviewer) → `CONTRIBUTING.md`
 4. **Contract-first interfaces:** cross-module interfaces are authoritative and machine-readable, and each is registered under the tier that says which artifact wins (§5.6).
 5. **Progressive disclosure:** agents should start from a small stable entry point, then load deeper docs only when needed.
 6. **Docs close to change:** local/module-specific knowledge should live near the module when possible.
@@ -94,7 +94,7 @@ Your repository **should** have:
 - `docs/tech-debt/` — known debt and cleanup backlog
 - `docs/harness/` — external harness boundary, assumptions, and the declared harness working directories (§3)
 - `WORKFLOW.md` — the contribution-flow document: how to pick work, open an issue, implement, open a PR, and follow through after merge
-- `CONTRIBUTING.md` — the repository-rules document: commit and PR policy, hook usage, and the repository's declarations (language, release cycle, issue tracker, verification coverage)
+- `CONTRIBUTING.md` — the repository-rules document: commit and PR policy, hook usage, and the repository's declarations (language, release cycle, issue tracker, verification reviewer)
 
 Your repository **may** have:
 
@@ -441,7 +441,7 @@ Kiki defines two buckets the generic layout does not. Each takes one complete in
 
 - **Purpose:** how the CI workflows are structured, why, and what to do when a job misbehaves.
 - **Use for:** pipeline topology and job dependencies; caching and bandwidth strategy; failure triage notes.
-- **Must not include:** the workflow definitions themselves (`.github/workflows/`, which the docs link to); repository-wide verification policy (`CONTRIBUTING.md`, §7.4). *(Reviewed: documentation checklist "storage by scope")*
+- **Must not include:** the workflow definitions themselves (`.github/workflows/`, which the docs link to); repository-wide verification policy (§7.4, with the reviewer declared in `CONTRIBUTING.md`). *(Reviewed: documentation checklist "storage by scope")*
 - **Rules:** when a workflow changes shape (jobs added, removed, reordered, or re-gated), `docs/ci/` changes in the same PR (§7.2). *(Reviewed: documentation checklist "tool or CI doc changed")*
 
 A bucket for deployment runbooks (`docs/ops/`) is not defined here: Kiki ships desktop and command-line binaries and operates no deployment. If a deployment runbook is ever needed, add the bucket with its own §5 section and a §11.1 line.
@@ -531,7 +531,7 @@ At minimum:
 
 **Link enumerable code facts; do not restate them.** Lists of commands, subcommands, event channels, environment variables, config keys, enum variants, struct fields, ports, and crate or package dependencies are enumerable from the code. A document links to the owning source file, to the generated index, or to the command that prints the list; it does not hand-copy the list. A short representative subset is allowed when the sentence says it is a subset and links to the full set. *(Reviewed: documentation checklist "enumerable facts linked")*
 
-**Checks are code.** A script, hook, workflow, or lint is code for this section: what it checks is defined by its own source, file list, or path filter. A §7.7 marker, a coverage row in `CONTRIBUTING.md`, a registry entry in `contracts/README.md`, or a §10 item names the check or artifact that holds the authority and does not copy its file list, path filter, or accepted inputs; where the sentence needs the scope, it links to the list that defines it. It may state which part of a requirement the check does not verify and how that part is reviewed, because that gap is the document's own fact. When no artifact holds the authority for a fact a document needs (an artifact with no tier, a fixture with no stated generator, a check that is itself wrong), the PR decides or fixes it in the owning place instead of describing around the gap. *(Reviewed: documentation checklist "code is the fact")*
+**Checks are code.** A script, hook, workflow, or lint is code for this section: what it checks is defined by its own source, file list, or path filter. A §7.7 marker, a registry entry in `contracts/README.md`, or a §10 item names the check or artifact that holds the authority and does not copy its file list, path filter, or accepted inputs; where the sentence needs the scope, it links to the list that defines it. It may state which part of a requirement the check does not verify and how that part is reviewed, because that gap is the document's own fact. When no artifact holds the authority for a fact a document needs (an artifact with no tier, a fixture with no stated generator, a check that is itself wrong), the PR decides or fixes it in the owning place instead of describing around the gap. *(Reviewed: documentation checklist "code is the fact")*
 
 ### 7.2 Same-PR update rules
 
@@ -559,9 +559,9 @@ Use [documentation-checklists.md](documentation-checklists.md) for the quick rev
 
 ### 7.4 Verification coverage
 
-Six verification families name what must be checked. Each family has a target check in this repository's scripts, listed below; a check ships warn-only and is promoted to failing one release cycle (§11) after it lands. Until a family's check lands, its coverage is the named checklist item, and `CONTRIBUTING.md` says so. *(Reviewed: documentation checklist "verification coverage")*
+Six verification families name what must be checked. Each family has a target check in this repository's scripts, listed below; a check ships warn-only and is promoted to failing one release cycle (§11) after it lands. Until a family's check covers a requirement, the documentation checklist item of the same name covers it. *(Reviewed: documentation checklist "verification coverage")*
 
-**Declared coverage.** This repository declares how it verifies each family in `CONTRIBUTING.md`, under "Documentation verification coverage": the check or tracked checklist item in use today, the owner role, and when it runs or is reviewed. A family that does not apply states why and what change would make it apply. A short table is sufficient; no registry tool is required. *(Reviewed: documentation checklist "verification coverage")*
+**Declared coverage.** The family list below is this repository's declaration of how each family is verified: each entry names the target check and what that check does not yet cover, and the checklist item of the same name covers the rest. `CONTRIBUTING.md` declares who reviews; when a check runs is defined by the hook and workflow that run it. A family that does not apply states why and what change would make it apply. No table or registry elsewhere duplicates this list. *(Reviewed: documentation checklist "verification coverage")*
 
 Reuse existing checks first, and automate a recurring, concrete failure when the review work and errors it avoids justify implementing, tuning, and maintaining the check. A tracked reviewer checklist is a valid verification method while a check is pending or where automation costs more than it saves; it has no automatic expiry merely because it is manual. A binding rule with neither a mechanical check nor a tracked checklist item needs the time-limited §7.7 marker. An advisory label cannot waive a requirement of this standard. *(Reviewed: documentation checklist "verification coverage")*
 
@@ -827,7 +827,7 @@ One line per change to the standard, newest version first and sorted by section 
 | 3.0 | 2026-09-11 | §7.1 | tier registry, decision records, `WORKFLOW.md`, and `CONTRIBUTING.md` added to the list; code is the fact; link enumerable code facts; checks are code: governance statements name the authority and do not copy its configuration |
 | 3.0 | 2026-09-11 | §7.2 | tier registry, durable decisions, root commands, tool and CI docs, and decision records added to the same-PR list; rule changes are their own subject; record changes disclosed; rule changes update their verification |
 | 3.0 | 2026-09-11 | §7.3 | the checklist document holds every item a `Reviewed:` marker cites |
-| 3.0 | 2026-09-11 | §7.4 | "Mechanical validation (recommended)" replaced by six verification families with target checks (warn-first, failing after one release cycle) and declared coverage in `CONTRIBUTING.md` |
+| 3.0 | 2026-09-11 | §7.4 | "Mechanical validation (recommended)" replaced by six verification families with target checks (warn-first, failing after one release cycle); the family list is the coverage declaration and `CONTRIBUTING.md` declares who reviews |
 | 3.0 | 2026-09-11 | §7.5, §7.6 | `MAP.md` entry cap; read-set budget of 20,000 words |
 | 3.0 | 2026-09-11 | §7.7 | rule enforcement declaration and the four markers; a restatement that cites its owning marked rule needs no marker |
 | 3.0 | 2026-09-11 | §8, §8.1 | writing rules 9 (language) and 10 (state layers); root-level names gain `WORKFLOW.md` and `CONTRIBUTING.md`; `MAP.md` root-only; numbered sequences narrowed; decision record slugs and rename procedure (a rename PR changes nothing else in the record); examples updated |

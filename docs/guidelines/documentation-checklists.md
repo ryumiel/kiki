@@ -9,8 +9,8 @@ playbook for bringing legacy documentation under AFDS.
 
 Every item that a `Reviewed:` marker in AFDS cites is here, under the label in
 bold or, where the marker names a section, under that section heading. The
-labels are stable so that AFDS §7.7 markers and the verification
-coverage table in [CONTRIBUTING.md](../../CONTRIBUTING.md) can name them.
+labels are stable so that AFDS §7.7 markers and the §7.4 family list can
+name them.
 
 ## Documentation Impact Gate
 
@@ -138,8 +138,7 @@ Check these Kiki-specific impact areas:
   the script covers them) (AFDS §5.7, §7.4).
 - **Code is the fact:** where the PR found a document and the code disagreeing,
   the document was fixed, or the PR says why the code changes instead; a
-  marker, coverage row, registry entry, or §10 item names the check or
-  artifact and does not copy its file list, path filter, or accepted inputs;
+  marker, registry entry, or §10 item names the check or artifact and does not copy its file list, path filter, or accepted inputs;
   an authority gap the PR met (no tier, no stated generator, a wrong check)
   was decided or fixed in the owning place, not described around (AFDS §7.1).
 - **Enumerable facts linked:** no new hand-copied list of commands,
@@ -160,10 +159,11 @@ Check these Kiki-specific impact areas:
 - **AFDS changed:** a change to AFDS §4–§7 appends a §11.1 line in the same
   PR; a decision record that relocates a documentation source of truth amends
   AFDS in the same PR (AFDS §2 principle 11, §11).
-- **Verification coverage:** a check was added, removed, or renamed: the
-  coverage table in `CONTRIBUTING.md` still names a method, owner role, and
-  cadence for every §7.4 family, and a failed requirement was not waved through
-  because its method is manual (AFDS §7.4).
+- **Verification coverage:** a check was added, removed, or renamed: the §7.4
+  family list still names a target check for every family and what it does not
+  yet cover, this checklist still has an item of each family's name, and a
+  failed requirement was not waved through because its method is manual
+  (AFDS §7.4).
 - **Validation needed:** run `npm run validate:docs` for routine documentation
   validation; use the individual doc validators below for targeted checks.
 
@@ -180,7 +180,7 @@ Check these Kiki-specific impact areas:
 - Does cross-module tricky behavior live in `docs/arch/`?
 - Has any decision record stopped applying without being deleted and listed under Deleted records?
 - Has every binding rule whose `Unenforced until` date has passed been given a check or checklist item, or been reworded as advisory and moved out of the binding list?
-- Does the `CONTRIBUTING.md` coverage table still match the checks that exist, and do recurring misses or repository growth now justify more automation?
+- Does the AFDS §7.4 family list still match the checks that exist, and do recurring misses or repository growth now justify more automation?
 - Has the "Accepted deviations" list been reviewed, and has any listed condition been met?
 - Have root documents been pruned this quarter, with detail moved downward rather than deleted?
 - Have stale shadow docs been deleted after useful content was extracted?
