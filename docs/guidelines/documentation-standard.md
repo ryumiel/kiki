@@ -13,7 +13,7 @@ AFDS v2 and the project management model were accepted for this repository on 20
 - Hand-copied lists of commands, environment variables, event channels, and config keys had drifted from the code across the architecture, desktop, tools, and roadmap documents. Nothing said whether the document or the code was the fact, and nothing said such lists should be links.
 - `docs/adr/README.md` and `MAP.md` both listed decision records by hand. One record said `Accepted` in its body and `Proposed` in the index. No script read either status.
 - Guideline documents carry `Status: Proposed` or `Status: Draft` lines with no vocabulary and no promotion step; the v2 standard itself said `Proposed` while CI enforced its path checks.
-- `AGENTS.md` was inside its 400 to 900 word budget, and the documents it tells every reader to load first total about 31,000 words by `wc -w` (the documents its index links, measured at adoption).
+- `AGENTS.md` was inside its 400 to 900 word budget, and the documents it tells every reader to load first total about 31,000 words by `wc -w` (the documents its index links, measured before this standard landed; about 40,000 once this standard and its companions grew).
 - The harness boundary document names a harness directory that no longer exists and declares none of the directories in use.
 - One decision record moved a documentation source of truth (Rust types for code-originated contract shapes) without §5.6 saying so; a reader of §5.6 could not find the exception.
 - Every binding rule was enforced by reviewer attention alone, and the audit could not tell an enforced rule from a stated one.
@@ -47,9 +47,9 @@ AFDS v3 is a **repository legibility standard**, not a task-planning standard. T
 6. **Docs close to change:** local/module-specific knowledge should live near the module when possible.
 7. **Mechanical anti-rot:** wherever possible, correctness of docs and structure should be enforced by scripts, CI, or lint rules.
 8. **Durable repo knowledge only:** the repository stores durable knowledge, not ephemeral run-state owned by an external harness.
-9. **Enforce or declare:** every binding rule names its verification, or is explicitly advisory (§7.7). This standard's own rules are marked the same way. *(Reviewed: documentation checklist \"rule changed\")*
-10. **In force only:** every rule and decision on the default branch is in force. Proposals, drafts, and replaced text live in pull requests and git history, not in lifecycle labels on guideline documents or decision records, and not in retained files. A priority field in a tech-debt entry, a roadmap item's status in `docs/roadmap/`, a specification's status marker in `docs/specs/`, and transition state described in an architecture document are not lifecycle labels. *(Reviewed: documentation checklist \"structure\"; automation per §7.4)*
-11. **Documentation process is governed here; system decisions are governed in `docs/adr/`.** This standard governs documentation structure and process, including the decision-record process (§5.7). Decision records govern decisions about the system. A decision record that relocates a documentation source of truth amends this standard in the same PR (§11), so the exception is stated where a reader looks for the rule. *(Reviewed: documentation checklist \"AFDS changed\")*
+9. **Enforce or declare:** every binding rule names its verification, or is explicitly advisory (§7.7). This standard's own rules are marked the same way. *(Reviewed: documentation checklist "rule changed")*
+10. **In force only:** every rule and decision on the default branch is in force. Proposals, drafts, and replaced text live in pull requests and git history, not in lifecycle labels on guideline documents or decision records, and not in retained files. A priority field in a tech-debt entry, a roadmap item's status in `docs/roadmap/`, a specification's status marker in `docs/specs/`, and transition state described in an architecture document are not lifecycle labels. *(Reviewed: documentation checklist "structure"; automation per §7.4)*
+11. **Documentation process is governed here; system decisions are governed in `docs/adr/`.** This standard governs documentation structure and process, including the decision-record process (§5.7). Decision records govern decisions about the system. A decision record that relocates a documentation source of truth amends this standard in the same PR (§11), so the exception is stated where a reader looks for the rule. *(Reviewed: documentation checklist "AFDS changed")*
 
 ---
 
@@ -187,7 +187,7 @@ Your repository **may** have:
 - `MAP.md` is the canonical index. Any other question-to-file index in the repository is a duplicate source of truth (§7.1). *(Reviewed: documentation checklist "MAP.md changed")*
 - `MAP.md` links to each bucket's index and names at most ten entries per bucket that a reader most often needs. It never carries a bucket's full listing. *(Reviewed: documentation checklist "MAP.md changed")*
 - A **bucket** is a top-level directory under `docs/` that §4 or §5 names. A bucket index (`docs/adr/README.md`, `docs/specs/README.md`, `docs/guidelines/README.md`, and similar) is a committed, hand-maintained file that lists exactly the bucket's files other than itself. Verification compares the listing with the directory; nothing generates the index in CI, because a commit must be complete on its own. *(Reviewed: documentation checklist "index-completeness"; automation per §7.4)*
-- A local script may write the committed file: the committed file is the artifact, and the check reads it rather than regenerating it. "No generated artifacts" in this standard means no reliance on uncommitted or CI-produced output as a source of truth; a check that regenerates committed files and fails on a diff (`npm run validate:tsrs`, `generate:contracts -- --check`) is the accepted pattern.
+- A local script may write the committed file: the committed file is the artifact, and the check reads it rather than regenerating it. "No generated artifacts" in this standard means no reliance on uncommitted or CI-produced output as a source of truth; a check that regenerates committed files and fails on a diff (`npm run validate:tsrs`, `generate:contracts -- --check`) is the accepted pattern. *(Reviewed: documentation checklist "contracts changed")*
 - A second listing of the same bucket anywhere in the repository is not allowed. `contracts/README.md` is a tier registry that names members by pattern, not a bucket index; §5.6 governs it. *(Reviewed: documentation checklist "index-completeness"; automation per §7.4)*
 - `MAP.md` carries the "Accepted deviations" list (§4). *(Reviewed: documentation checklist "accepted deviation listed")*
 - `MAP.md` is a root-only filename (§8.1).
@@ -266,14 +266,14 @@ Your repository **may** have:
 - **External data-contract mirrors.** An upstream project owns the shape; local descriptions are mirrors updated when upstream changes.
 - **Repository-internal boundaries.** Crate-to-crate APIs and in-process traits are owned by code and tests and have no contract artifact.
 
-The rationale for the tiers is the decision record [adr-020-contract-source-of-truth.md](../adr/adr-020-contract-source-of-truth.md); the registry holds the current assignment of artifacts to tiers.
+The rationale for the split between code-originated and data-originated sources of truth is the decision record [adr-020-contract-source-of-truth.md](../adr/adr-020-contract-source-of-truth.md); the remaining tiers are documentation classifications defined here, and the registry holds the current assignment of artifacts to tiers.
 
 **Rules:**
 
 - Contracts are machine-readable. Cross-module interfaces belong here. *(Reviewed: documentation checklist "contracts changed")*
 - Every registered contract names its tier in `contracts/README.md`; a new contract artifact is registered in the PR that adds it. *(Reviewed: documentation checklist "contracts changed")*
 - Machine-readable beats companion Markdown for the shape it covers. A local mirror that disagrees with its upstream is the defect. Two local artifacts that claim the same shape are reconciled in the same PR. *(Reviewed: documentation checklist "contracts changed")*
-- Contract changes update related docs, examples, generated code, and tests in the same PR. *(Enforced by: the contract, codegen, and ts-rs checks inside `npm run validate:local`; prose reviewed under documentation checklist "contracts changed")*
+- Contract changes update related docs, examples, generated code, and tests in the same PR. *(Enforced by: the contract and codegen checks in `.github/workflows/ci.yml` (`generate:contracts -- --check`, `validate:contracts`, `validate-intent-contracts.mjs`, and the ts-rs binding drift diff), also run locally by `npm run validate:local`; prose reviewed under documentation checklist "contracts changed")*
 - Prose documents link to contracts instead of duplicating them (§7.1). *(Reviewed: documentation checklist "contracts changed")*
 
 ---
@@ -565,7 +565,7 @@ Reuse existing checks first, and automate a recurring, concrete failure when the
 
 **Verification families and target checks:**
 
-- `links-and-paths` — every Markdown link resolves relative to its file, with no root-relative or `../`-stripping fallback; every path in inline code in any tracked text file resolves, subject to a declared ignore-prefix list; every `docs/adr/<slug>.md` citation resolves. Target: `scripts/validate-doc-paths.mjs`, which today checks Markdown links only.
+- `links-and-paths` — every Markdown link resolves relative to its file, with no root-relative or `../`-stripping fallback; every path in inline code in any tracked text file resolves, subject to a declared ignore-prefix list and excluding a path the sentence marks as illustrative or absent; every `docs/adr/<slug>.md` citation resolves. Target: `scripts/validate-doc-paths.mjs`, which today checks Markdown links only and still accepts root-relative and `../`-stripped resolutions.
 - `index-completeness` — every bucket index lists exactly the bucket's files other than itself and every entry resolves; the decision-record registry's Deleted records list has an entry for every file deleted under `docs/adr/` in history (rename detection on); committed files are verified, never regenerated as a replacement. Target: a new script.
 - `harness-boundary` — every declared harness glob is gitignored and `git ls-files` returns nothing under it. Target: a new script over the declared list.
 - `decision-records` — slug format (§8.1); required sections present in order; no `## Status` or `## Amendment` heading; a non-empty `## Decision history` matching the template grammar and the change-summary rule with its provenance exception; `## Rejected alternatives` append-only with its link-repair exception. Target: `scripts/check-doc-conformance.mjs`, which today expects the pre-v3 heading set and is advisory.
@@ -574,7 +574,7 @@ Reuse existing checks first, and automate a recurring, concrete failure when the
 
 For changed files, the affected families are checked before merge; the pre-existing gaps listed in §10 are migration work, not findings against a PR that does not touch them. Gardening (§10.1) reviews continuing coverage and whether recurring misses or repository growth now justify promoting a check or adding one. Using a reviewer checklist does not make a failed requirement acceptable. *(Reviewed: documentation checklist "verification coverage")*
 
-**Existing checks to reuse:** the link, path, port, and Markdown checks in `npm run validate:docs` and the Documentation Validation workflow; the pre-commit hook in `scripts/hooks/pre-commit`, which runs the path and port checks on every commit; the advisory heading and placeholder checks in `npm run check:docs:conformance`. Directory comparisons and `git ls-files` cover indices and harness paths without new infrastructure until the scripts land.
+**Existing checks to reuse:** the link, path, port, and Markdown checks in `npm run validate:docs` and the Documentation Validation workflow; the pre-commit hook in `scripts/hooks/pre-commit`, which runs the path and port checks on commits that stage Markdown, Rust, or web sources; the advisory heading and placeholder checks in `npm run check:docs:conformance`. Directory comparisons and `git ls-files` cover indices and harness paths without new infrastructure until the scripts land.
 
 **Further automation candidates,** chosen on the same benefit-against-cost basis: schema/doc cross-reference validation; architecture boundary validation; a check that a diff touching a rule document has a PR title naming the docs or guidelines area; a check that each binding-list line carries a §7.7 marker; a check that a diff touching §4–§7 of this standard also touches §11.1.
 
@@ -598,7 +598,7 @@ A **binding rule** is a rule whose violation a reviewer would require changed be
 - `(Advisory)` — judgment guidance with no check. An advisory rule must not appear in a Never-do or hard-rules list.
 - `(Unenforced until YYYY-MM-DD: <owner role>)` — a binding rule whose verification is not yet in place. The date is at most 90 days from the marker's introduction, or the release cycle the repository declares in `CONTRIBUTING.md` (§11). After the date, gardening (§10.1) gives it a check or checklist item, or rewords it as advisory and moves it out of the binding list.
 
-Non-binding guidance needs no marker. This standard is bound by this section: §7.4 names the verification families, the companion checklist holds the `Reviewed:` items used here, and each binding rule in §2 through §11 carries a marker. A marker says `Enforced by:` only when the named mechanical check exists; a family name alone is not an enforcement target. *(Reviewed: documentation checklist "rule changed"; automation per §7.4)*
+Non-binding guidance needs no marker. This standard is bound by this section: §7.4 names the verification families, the companion checklist holds the `Reviewed:` items used here, and each binding rule in §3 through §11 carries a marker; the §2 principles are implemented by those rules and carry a marker only where a principle is itself a rule (principles 9 to 11). A marker says `Enforced by:` only when the named mechanical check exists; a family name alone is not an enforcement target. *(Reviewed: documentation checklist "rule changed"; automation per §7.4)*
 
 ---
 
@@ -677,7 +677,7 @@ Use these conventional names consistently when they match intent:
 
 #### Numbered sequences
 
-Use numeric prefixes only when ordering carries meaning a reader acts on and the sequence is allocated by one author at a time (for example roadmap phases: `01-foundation.md`, `02-integration.md`). Do not use them for records created by many authors in parallel; a dense counter allocated in branches collides. Do not use numeric prefixes when files are just topic buckets with no meaningful sequence.
+Use numeric prefixes only when ordering carries meaning a reader acts on and the sequence is allocated by one author at a time (for example roadmap phases: `01-foundation.md`, `02-integration.md`). Do not use them for records created by many authors in parallel; a dense counter allocated in branches collides. Do not use numeric prefixes when files are just topic buckets with no meaningful sequence. *(Reviewed: documentation checklist "structure")*
 
 #### Decision record slugs
 
@@ -741,11 +741,13 @@ That migration work lands in pull requests; the list below is the tracked record
 
 - decision records carry numeric prefixes, status markers, pre-v3 heading sets (no `## Rationale`, `## Rejected alternatives`, or `## Decision history`), and one amendment block; `scripts/check-doc-conformance.mjs` still expects the pre-v3 headings (§5.7, §8.1)
 - eight `docs/guidelines/` documents carry `**Status:**` lines (§5.10)
-- `MAP.md` exceeds ten entries for several buckets and lists `docs/guidelines/` and most of `docs/adr/` in full; `docs/arch/`, `docs/tools/`, and `docs/ci/` have no bucket index; `MAP.md` does not link `docs/ipc/README.md` (§5.2)
+- `MAP.md` exceeds ten entries for several buckets and lists `docs/guidelines/` and most of `docs/adr/` in full, and `AGENTS.md` lists `docs/guidelines/` in full; `docs/arch/`, `docs/harness/`, `docs/tools/`, and `docs/ci/` have no bucket index; `MAP.md` does not link `docs/ipc/README.md` (§5.2)
 - `.kiki-dev/dcs-backups/MAP.md` is tracked (§8.1)
 - `AGENTS.md` declares no read-set budget and marks no required-reading block, and the documents it indexes exceed the budget (§5.1, §7.6)
 - `docs/harness/external-harness-boundary.md` declares no glob list (§3)
-- no verification family has its target check yet; coverage is the checklist (§7.4)
+- no verification family's target check covers its full definition: `links-and-paths` checks Markdown links only, `decision-records` and `structure` have an advisory target that expects the pre-v3 heading set and matches records by their numeric prefix, and `index-completeness`, `harness-boundary`, and `read-set` have no check; the uncovered parts are reviewed by checklist (§7.4)
+- `docs/guidelines/initial-gardening-guide.md` names AFDS v2 as its authority and prescribes numeric record prefixes; it is kept as the historical migration companion until it is rewritten or deleted (§5.10, §8.1)
+- `contracts/fixtures/unified-state-full.json` is a committed generated output that no check diffs, and `.gitignore` lists it as not committed (§5.6)
 
 This list is deleted item by item as the PRs land; the last deletion closes the migration.
 
@@ -790,6 +792,8 @@ Do not bump major version for:
 - wording improvements
 - extra examples
 - template refinements that do not change policy
+
+The two lists are judgment guidance for the version bump. *(Advisory)*
 
 Any change to §4, §5, §6, or §7 appends a line to §11.1 in the same PR, whether or not it bumps the version. *(Reviewed: documentation checklist "AFDS changed"; automation per §7.4)*
 

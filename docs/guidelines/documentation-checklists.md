@@ -1,13 +1,15 @@
 # Documentation Checklists
 
 Quick operational checklists that complement
-[documentation-standard.md](documentation-standard.md) (AFDS v3),
-[initial-gardening-guide.md](initial-gardening-guide.md), and
+[documentation-standard.md](documentation-standard.md) (AFDS v3) and
 [code-review-guideline.md](code-review-guideline.md). Keep policy and
 rationale in those docs; use this file for fast review and migration lookup.
+[initial-gardening-guide.md](initial-gardening-guide.md) is the historical
+companion that migrated legacy docs under AFDS v2.
 
-Every item that a `Reviewed:` marker in AFDS cites is here under the label in
-bold. The labels are stable so that AFDS §7.7 markers and the verification
+Every item that a `Reviewed:` marker in AFDS cites is here, under the label in
+bold or, where the marker names a section, under that section heading. The
+labels are stable so that AFDS §7.7 markers and the verification
 coverage table in [CONTRIBUTING.md](../../CONTRIBUTING.md) can name them.
 
 ## Documentation Impact Gate
@@ -121,12 +123,15 @@ Check these Kiki-specific impact areas:
 - **Rule changed:** a binding rule was added, loosened, or removed: its check
   or checklist item is updated in the same PR, or its §7.7 marker says why none
   exists; every new or changed binding rule ends with one marker, and a
-  `Reviewed:` marker names a label that exists in this file (AFDS §7.2, §7.7).
+  `Reviewed:` marker names a bold label or section heading that exists in this
+  file (AFDS §7.2, §7.7).
 - **Links-and-paths:** every Markdown link resolves relative to its file
-  (`npm run validate:docs`); every path in inline code in any tracked text
-  file resolves, subject to the declared ignore-prefix list, and every
-  `docs/adr/<slug>.md` citation resolves (reviewed until the script covers
-  them) (AFDS §5.7, §7.4).
+  (`npm run validate:docs`, which still accepts root-relative and
+  `../`-stripped resolutions; strict resolution is reviewed); every path in
+  inline code in any tracked text file resolves, subject to the declared
+  ignore-prefix list and excluding a path the sentence marks as illustrative
+  or absent, and every `docs/adr/<slug>.md` citation resolves (reviewed until
+  the script covers them) (AFDS §5.7, §7.4).
 - **Code is the fact:** where the PR found a document and the code disagreeing,
   the document was fixed, or the PR says why the code changes instead
   (AFDS §7.1).

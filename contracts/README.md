@@ -33,5 +33,5 @@ Not contracts. Crate public APIs, the `WorldModel`, and the `ControlCatalog` tra
 ## Rules
 
 - One authoritative artifact per shape. Consumers, generated code, and prose link to it and do not restate its fields.
-- Generated outputs are committed only where a repository check regenerates and diffs them (`generate:contracts -- --check` under `rio/`, `npm run validate:tsrs`); the committed copy is a convenience, not a source of truth.
+- Generated outputs are committed only where a repository check regenerates and diffs them (`generate:contracts -- --check` under `rio/`, `npm run validate:tsrs`); the committed copy is a convenience, not a source of truth. The one exception today is `fixtures/unified-state-full.json`: `cargo test` regenerates it and CI rebuilds it before use, but no check diffs the committed copy and `.gitignore` lists it as not committed; reconciling that is listed in AFDS §10.
 - A shape that moves between tiers (for example from a hand-written schema to a `ts-rs` export) updates this registry, `docs/arch/contracts.md`, and the decision record for the topic in the same PR.

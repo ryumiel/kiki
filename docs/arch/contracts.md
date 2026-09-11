@@ -8,7 +8,9 @@ is the operational reference.
 
 ### Pipeline 1 — JSON-Schema → TypeScript
 
-- **Source of truth:** `contracts/*.schema.json`,
+- **Inputs:** the schemas registered under the consumer-facing data-contract
+  tier in [contracts/README.md](../../contracts/README.md):
+  `contracts/*.schema.json` except `intent-ux.schema.json`, and
   `contracts/schemas/*.schema.json`.
 - **Generators and their outputs:**
   - `scripts/codegen/generate-types.js` (uses
