@@ -132,9 +132,8 @@ Check these Kiki-specific impact areas:
 - **Links-and-paths:** every Markdown link resolves relative to its file
   (`npm run validate:docs`, which still accepts root-relative and
   `../`-stripped resolutions; strict resolution is reviewed); every path in
-  inline code in any tracked text file resolves, subject to the declared
-  ignore-prefix list and excluding a path the sentence marks as illustrative
-  or absent, and every `docs/adr/<slug>.md` citation resolves (reviewed until
+  inline code in any tracked text file resolves, excluding a path the sentence
+  marks as illustrative, external, or absent, and every `docs/adr/<slug>.md` citation resolves (reviewed until
   the script covers them) (AFDS §5.7, §7.4).
 - **Code is the fact:** where the PR found a document and the code disagreeing,
   the document was fixed, or the PR says why the code changes instead; a

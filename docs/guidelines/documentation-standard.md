@@ -567,7 +567,7 @@ Reuse existing checks first, and automate a recurring, concrete failure when the
 
 **Verification families and target checks:**
 
-- `links-and-paths` — every Markdown link resolves relative to its file, with no root-relative or `../`-stripping fallback; every path in inline code in any tracked text file resolves, subject to a declared ignore-prefix list and excluding a path the sentence marks as illustrative or absent; every `docs/adr/<slug>.md` citation resolves. Target: `scripts/validate-doc-paths.mjs`, which today checks Markdown links only and still accepts root-relative and `../`-stripped resolutions.
+- `links-and-paths` — every Markdown link resolves relative to its file, with no root-relative or `../`-stripping fallback; every path in inline code in any tracked text file resolves, excluding a path the sentence marks as illustrative, external, or absent; every `docs/adr/<slug>.md` citation resolves. Target: `scripts/validate-doc-paths.mjs`, which today checks Markdown links only and still accepts root-relative and `../`-stripped resolutions.
 - `index-completeness` — every bucket index lists exactly the bucket's files other than itself and every entry resolves; the decision-record registry's Deleted records list has an entry for every file deleted under `docs/adr/` in history (rename detection on); committed files are verified, never regenerated as a replacement. Target: a new script.
 - `harness-boundary` — every declared harness glob is gitignored and `git ls-files` returns nothing under it. Target: a new script over the declared list.
 - `decision-records` — slug format (§8.1); required sections present in order; no `## Status` or `## Amendment` heading; a non-empty `## Decision history` matching the template grammar and the change-summary rule with its provenance exception; `## Rejected alternatives` append-only with its link-repair exception. Target: `scripts/check-doc-conformance.mjs`, which today expects the pre-v3 heading set and is advisory.
@@ -749,8 +749,7 @@ That migration work lands in pull requests; the list below is the tracked record
 - `docs/harness/external-harness-boundary.md` declares no glob list (§3)
 - no verification family's target check covers its full definition: `links-and-paths` checks Markdown links only, `decision-records` and `structure` have an advisory target that expects the pre-v3 heading set and matches records by their numeric prefix, and `index-completeness`, `harness-boundary`, and `read-set` have no check; the uncovered parts are reviewed by checklist (§7.4)
 - `contracts/fixtures/unified-state-full.json` is a committed generated output that no check diffs, and `.gitignore` lists it as not committed (§5.6)
-- `docs/guidelines/module-doc-template.md` and `docs/guidelines/roadmap-item-template.md` restate rules without citing the owning section or carrying a marker (§7.7)
-- the `AGENTS.md` Decision Matrix lists carry no §7.7 markers except the entry changed at adoption; they are marked when the file is rebuilt to §5.1 (§7.7)
+- binding rules outside this standard carry no §7.7 markers: the hard-rules lists in `CONTRIBUTING.md` and `WORKFLOW.md`, the `AGENTS.md` Decision Matrix except the entry changed at adoption, and the directives in every `docs/guidelines/` document other than this standard and its companion checklist; `module-doc-template.md` and `roadmap-item-template.md` also restate rules without citing the owning section; a file is marked when it is rebuilt to its §5 shape or when a rule in it changes (§7.7)
 
 This list is deleted item by item as the PRs land; the last deletion closes the migration.
 

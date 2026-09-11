@@ -144,10 +144,7 @@ jobs:
           node-version: 20
 
       - name: Check ts-rs binding drift
-        run: |
-          node scripts/codegen/inject-tsrs-imports.js
-          npx @biomejs/biome format --write desktop/src/contracts/DesktopErrorCode.ts desktop/src/contracts/DesktopErrorKind.ts desktop/src/contracts/CommsChangedPayload.ts desktop/src/contracts/ConnectivityChangedPayload.ts desktop/src/contracts/FlightContextChangedPayload.ts
-          git diff --exit-code -- desktop/src/contracts/DesktopErrorCode.ts desktop/src/contracts/DesktopErrorKind.ts desktop/src/contracts/CommsChangedPayload.ts desktop/src/contracts/ConnectivityChangedPayload.ts desktop/src/contracts/FlightContextChangedPayload.ts
+        run: npm run validate:tsrs
 
       - name: OpenXR shared-memory smoke test
         id: openxr-smoke
