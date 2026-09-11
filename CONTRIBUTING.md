@@ -61,8 +61,8 @@ PR description.
 Every PR should answer:
 
 - **Interface changed?**
-  - Update authoritative JSON schemas in `contracts/`.
-  - Update related `docs/ipc/` examples and explanations.
+  - Update the authoritative artifact for the interface's tier as registered in [contracts/README.md](contracts/README.md): the Rust type for a code-originated type, the JSON schema or data file for a consumer-facing data contract.
+  - Regenerate the generated mirrors that tier's registry entry names, and update related `docs/ipc/` examples and explanations.
   - Update the affected end-to-end tests (`desktop/e2e/`, `rio/tests/e2e/`).
   - Register a new contract artifact under its tier in [contracts/README.md](contracts/README.md).
 - **Docs/code moved or new major path added?**

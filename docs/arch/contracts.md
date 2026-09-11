@@ -55,8 +55,7 @@ is the operational reference.
 
 | File pattern | Owner pipeline |
 |---|---|
-| `contracts/*.schema.json` | Pipeline 1 input |
-| `contracts/schemas/*.schema.json` | Pipeline 1 input |
+| `contracts/*.schema.json`, `contracts/schemas/*.schema.json` | Pipeline 1 input only when `scripts/codegen/generate-types.js` names the file in its lists; otherwise no codegen pipeline, and [contracts/README.md](../../contracts/README.md) names the tier and readers |
 | `{desktop,rio}/src/contracts/generated-types.ts` | Pipeline 1 output |
 | `desktop/src/contracts/<Name>.ts` (single struct per file) | Pipeline 2 output |
 
