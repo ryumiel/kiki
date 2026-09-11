@@ -137,8 +137,11 @@ Check these Kiki-specific impact areas:
   or absent, and every `docs/adr/<slug>.md` citation resolves (reviewed until
   the script covers them) (AFDS §5.7, §7.4).
 - **Code is the fact:** where the PR found a document and the code disagreeing,
-  the document was fixed, or the PR says why the code changes instead
-  (AFDS §7.1).
+  the document was fixed, or the PR says why the code changes instead; a
+  marker, coverage row, registry entry, or §10 item names the check or
+  artifact and does not copy its file list, path filter, or accepted inputs;
+  an authority gap the PR met (no tier, no stated generator, a wrong check)
+  was decided or fixed in the owning place, not described around (AFDS §7.1).
 - **Enumerable facts linked:** no new hand-copied list of commands,
   subcommands, event channels, environment variables, config keys, enum
   variants, struct fields, ports, or dependencies; such lists link to the

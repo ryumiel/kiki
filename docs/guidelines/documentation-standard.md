@@ -531,6 +531,8 @@ At minimum:
 
 **Link enumerable code facts; do not restate them.** Lists of commands, subcommands, event channels, environment variables, config keys, enum variants, struct fields, ports, and crate or package dependencies are enumerable from the code. A document links to the owning source file, to the generated index, or to the command that prints the list; it does not hand-copy the list. A short representative subset is allowed when the sentence says it is a subset and links to the full set. *(Reviewed: documentation checklist "enumerable facts linked")*
 
+**Checks are code.** A script, hook, workflow, or lint is code for this section: what it checks is defined by its own source, file list, or path filter. A §7.7 marker, a coverage row in `CONTRIBUTING.md`, a registry entry in `contracts/README.md`, or a §10 item names the check or artifact that holds the authority and does not copy its file list, path filter, or accepted inputs; where the sentence needs the scope, it links to the list that defines it. It may state which part of a requirement the check does not verify and how that part is reviewed, because that gap is the document's own fact. When no artifact holds the authority for a fact a document needs (an artifact with no tier, a fixture with no stated generator, a check that is itself wrong), the PR decides or fixes it in the owning place instead of describing around the gap. *(Reviewed: documentation checklist "code is the fact")*
+
 ### 7.2 Same-PR update rules
 
 A PR must update docs when it changes: *(Reviewed: documentation checklist, Documentation Impact Gate)*
@@ -574,7 +576,7 @@ Reuse existing checks first, and automate a recurring, concrete failure when the
 
 For changed files, the affected families are checked before merge; the pre-existing gaps listed in §10 are migration work, not findings against a PR that does not touch them. Gardening (§10.1) reviews continuing coverage and whether recurring misses or repository growth now justify promoting a check or adding one. Using a reviewer checklist does not make a failed requirement acceptable. *(Reviewed: documentation checklist "verification coverage")*
 
-**Existing checks to reuse:** the link, path, port, and Markdown checks in `npm run validate:docs` and the Documentation Validation workflow; the pre-commit hook in `scripts/hooks/pre-commit`, which runs the path and port checks on commits that stage `.md`, `.rs`, or `.ts` files; the advisory heading and placeholder checks in `npm run check:docs:conformance`. Directory comparisons and `git ls-files` cover indices and harness paths without new infrastructure until the scripts land.
+**Existing checks to reuse:** the link, path, port, and Markdown checks in `npm run validate:docs` and the Documentation Validation workflow; the pre-commit hook in `scripts/hooks/pre-commit`, which runs the path and port checks on commits matching its staged-file filter; the advisory heading and placeholder checks in `npm run check:docs:conformance`. Directory comparisons and `git ls-files` cover indices and harness paths without new infrastructure until the scripts land.
 
 **Further automation candidates,** chosen on the same benefit-against-cost basis: schema/doc cross-reference validation; architecture boundary validation; a check that a diff touching a rule document has a PR title naming the docs or guidelines area; a check that each binding-list line carries a §7.7 marker; a check that a diff touching §4–§7 of this standard also touches §11.1.
 
@@ -822,7 +824,7 @@ One line per change to the standard, newest version first and sorted by section 
 | 3.0 | 2026-09-11 | §5.11, §5.11A | declared harness directories listed; `references/` subfolder for copied material |
 | 3.0 | 2026-09-11 | §5.12 | `docs/references/` section replaced by the Kiki-defined `docs/tools/` and `docs/ci/` buckets |
 | 3.0 | 2026-09-11 | §6 | rows for `WORKFLOW.md`, `CONTRIBUTING.md`, `contracts/README.md`, `docs/knowledge/references/`, `docs/tools/`, `docs/ci/`; decision row rewritten; `docs/references/` row removed |
-| 3.0 | 2026-09-11 | §7.1 | tier registry, decision records, `WORKFLOW.md`, and `CONTRIBUTING.md` added to the list; code is the fact; link enumerable code facts |
+| 3.0 | 2026-09-11 | §7.1 | tier registry, decision records, `WORKFLOW.md`, and `CONTRIBUTING.md` added to the list; code is the fact; link enumerable code facts; checks are code: governance statements name the authority and do not copy its configuration |
 | 3.0 | 2026-09-11 | §7.2 | tier registry, durable decisions, root commands, tool and CI docs, and decision records added to the same-PR list; rule changes are their own subject; record changes disclosed; rule changes update their verification |
 | 3.0 | 2026-09-11 | §7.3 | the checklist document holds every item a `Reviewed:` marker cites |
 | 3.0 | 2026-09-11 | §7.4 | "Mechanical validation (recommended)" replaced by six verification families with target checks (warn-first, failing after one release cycle) and declared coverage in `CONTRIBUTING.md` |
