@@ -23,17 +23,17 @@ This folder holds durable repository documentation. Start with [README.md](../RE
 
 | Bucket | Responsibility | Entry point |
 |--------|----------------|-------------|
-| `docs/arch/` | System architecture, topology, and stable boundaries | [arch/overview.md](arch/overview.md) |
+| `docs/arch/` | System architecture, topology, and stable boundaries | [arch/README.md](arch/README.md) |
 | `docs/adr/` | Decision records for cross-module or long-lived choices | [adr/README.md](adr/README.md) |
 | `docs/ipc/` | Human-readable protocol docs, examples, and sequences | [ipc/README.md](ipc/README.md) |
 | `contracts/` | Authoritative machine-readable schemas and shared data files | [../contracts/](../contracts/) |
 | `docs/specs/` | Product and domain behavior | [specs/README.md](specs/README.md) |
 | `docs/roadmap/` | Roadmap direction, target outcomes, and sequencing | [roadmap/README.md](roadmap/README.md) |
 | `docs/tech-debt/` | Structural debt that should survive individual tasks | [tech-debt/README.md](tech-debt/README.md) |
-| `docs/harness/` | External harness assumptions and integration boundary | [harness/external-harness-boundary.md](harness/external-harness-boundary.md) |
+| `docs/harness/` | External harness assumptions and integration boundary | [harness/README.md](harness/README.md) |
 | `docs/guidelines/` | Stable repo guidance and process rules | [guidelines/README.md](guidelines/README.md) |
-| `docs/tools/` | Runbooks for shipped tools | [tools/](tools/) |
-| `docs/ci/` | CI pipeline notes | [ci/](ci/) |
+| `docs/tools/` | Runbooks for shipped tools | [tools/README.md](tools/README.md) |
+| `docs/ci/` | CI pipeline notes | [ci/README.md](ci/README.md) |
 
 ## Supporting Docs
 

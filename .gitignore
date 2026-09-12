@@ -46,9 +46,6 @@ openxr-layer/src/compile_flags.txt
 # Lock files (optional - team decision)
 # package-lock.json
 
-# Working notes (local-only, not for version control)
-docs/notes/
-
 # Claude Code
 .claude
 
@@ -57,6 +54,9 @@ docs/notes/
 
 # Ephemeral working documents (designs, plans)
 .ephemeral/
+
+# Harness-specific working state
+.omc/
 
 # CI-generated files
 .lfs-assets-id

@@ -1,6 +1,5 @@
 # Kiki Domain Review Checks
 
-**Status:** Draft\
 **Applies to:** Changes touching Kiki-specific domain logic, boundaries, and safety-critical paths\
 **Parent:** [code-review-guideline.md](code-review-guideline.md)
 

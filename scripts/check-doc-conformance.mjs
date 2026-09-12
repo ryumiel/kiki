@@ -296,11 +296,27 @@ function findRequiredHeadingFindings(root, files) {
   return findings;
 }
 
+function readOwningIndexText(root, rel, cache) {
+  // AFDS 5.2: MAP.md links a bucket's index and names at most ten entries per
+  // bucket, so a file is discoverable through MAP.md or through the index of
+  // the directory that owns it.
+  const indexRel = `${path.posix.dirname(rel)}/README.md`;
+  if (!cache.has(indexRel)) {
+    const indexPath = path.join(root, indexRel);
+    cache.set(
+      indexRel,
+      fs.existsSync(indexPath) ? fs.readFileSync(indexPath, "utf8") : null,
+    );
+  }
+  return cache.get(indexRel);
+}
+
 function findMapCoverageFindings(root, files) {
   const mapPath = path.join(root, "MAP.md");
   if (!fs.existsSync(mapPath)) return [];
 
   const mapText = fs.readFileSync(mapPath, "utf8");
+  const indexCache = new Map();
   const findings = [];
 
   for (const file of files) {
@@ -309,15 +325,18 @@ function findMapCoverageFindings(root, files) {
     if (isReadme(rel) || isTemplateOrGuidelineExample(rel)) continue;
     if (mapText.includes(rel)) continue;
 
+    const indexText = readOwningIndexText(root, rel, indexCache);
+    if (indexText?.includes(path.posix.basename(rel))) continue;
+
     findings.push({
       rule: "map_coverage",
       severity: "advisory",
       file: rel,
       line: 1,
       message:
-        "possible MAP.md coverage gap; major durable docs should be discoverable from MAP.md when they are primary entry points",
+        "possible discoverability gap; a durable doc should be reachable from MAP.md or from the index of the directory that owns it",
       context:
-        "Review intent before adding a MAP.md link; not every supporting note needs one.",
+        "Review intent before adding a link; MAP.md caps entries per bucket, so the owning index is usually the right place.",
     });
   }
 

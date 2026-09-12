@@ -4,34 +4,29 @@
 
 - What is this project at a glance? → [README.md](README.md)
 - What is the contribution workflow? → [WORKFLOW.md](WORKFLOW.md)
-- Where are product and domain specs indexed? → [docs/specs/README.md](docs/specs/README.md)
-- Where is the deeper product interaction model? → [docs/specs/interaction-model.md](docs/specs/interaction-model.md)
 - How do I run the system locally? → [docs/getting-started.md](docs/getting-started.md)
 - How do I verify the workspace? → [docs/getting-started.md#verification](docs/getting-started.md#verification)
 - Where is the docs hub? → [docs/README.md](docs/README.md)
-- What is the documentation standard for this repo? → [docs/guidelines/documentation-standard.md](docs/guidelines/documentation-standard.md)
-- Where is the planning vocabulary and artifact ownership model? → [docs/guidelines/project-management-model.md](docs/guidelines/project-management-model.md)
-- Where are the documentation review and gardening checklists? → [docs/guidelines/documentation-checklists.md](docs/guidelines/documentation-checklists.md)
+- Where are product and domain specs indexed? → [docs/specs/README.md](docs/specs/README.md)
 - Where is the guidelines bucket index? → [docs/guidelines/README.md](docs/guidelines/README.md)
-- Where is the decision record template? → [docs/guidelines/decision-record-template.md](docs/guidelines/decision-record-template.md)
-- Where is the module-doc template? → [docs/guidelines/module-doc-template.md](docs/guidelines/module-doc-template.md)
-- Where is the roadmap item template? → [docs/guidelines/roadmap-item-template.md](docs/guidelines/roadmap-item-template.md)
-- Where is the tech debt template? → [docs/guidelines/tech-debt-template.md](docs/guidelines/tech-debt-template.md)
+- What is the documentation standard for this repo? → [docs/guidelines/documentation-standard.md](docs/guidelines/documentation-standard.md)
+- Where are the documentation review and gardening checklists? → [docs/guidelines/documentation-checklists.md](docs/guidelines/documentation-checklists.md)
+- Where is the planning vocabulary and artifact ownership model? → [docs/guidelines/project-management-model.md](docs/guidelines/project-management-model.md)
 - What are the PR title and description rules? → [docs/guidelines/pr-guideline.md](docs/guidelines/pr-guideline.md)
 - What are the code review expectations? → [docs/guidelines/code-review-guideline.md](docs/guidelines/code-review-guideline.md)
 - What is the dependency audit and lockfile policy? → [docs/guidelines/dependency-audit-guideline.md](docs/guidelines/dependency-audit-guideline.md)
-- Where are Rust-specific review checks? → [docs/guidelines/review-rust.md](docs/guidelines/review-rust.md)
-- Where are structured Rust error-boundary rules documented? → [docs/guidelines/error-handling.md](docs/guidelines/error-handling.md)
 - Where is the Rust error-handling policy (seams, thiserror, anyhow carve-outs, UI boundary)? → [docs/guidelines/error-handling.md](docs/guidelines/error-handling.md)
+- Where are Rust-specific review checks? → [docs/guidelines/review-rust.md](docs/guidelines/review-rust.md)
 - Where are TypeScript-specific review checks? → [docs/guidelines/review-typescript.md](docs/guidelines/review-typescript.md)
 - Where are Kiki domain-specific review checks? → [docs/guidelines/review-domain.md](docs/guidelines/review-domain.md)
-- How are we migrating legacy docs? → [docs/guidelines/initial-gardening-guide.md](docs/guidelines/initial-gardening-guide.md)
 
 ## Architecture, Boundaries, Decisions
 
+- Where is the architecture bucket index? → [docs/arch/README.md](docs/arch/README.md)
 - What is the overall system architecture? → [docs/arch/overview.md](docs/arch/overview.md)
 - Where is the unified DCS data plane architecture? → [docs/arch/unified-dcs-data-plane.md](docs/arch/unified-dcs-data-plane.md)
 - Where is the Core vs Rio boundary? → [docs/arch/rio-boundary.md](docs/arch/rio-boundary.md)
+- Where is the plugin architecture RFC? → [docs/arch/plugin-architecture-rfc.md](docs/arch/plugin-architecture-rfc.md)
 - Where are decision records indexed? → [docs/adr/README.md](docs/adr/README.md)
 - Why does headless mode live in `kiki-runtime` + `kiki-headless`? → [docs/adr/adr-005-headless-core-mode.md](docs/adr/adr-005-headless-core-mode.md)
 - What are the normative PTT channel assignment rules? → [docs/adr/adr-006-channel-assignment-rules.md](docs/adr/adr-006-channel-assignment-rules.md)
@@ -39,18 +34,12 @@
 - Where is the DCS source-selection policy documented? → [docs/adr/adr-008-dcs-source-selection.md](docs/adr/adr-008-dcs-source-selection.md)
 - Where is the aircraft data architecture decision documented? → [docs/adr/adr-009-aircraft-data-architecture.md](docs/adr/adr-009-aircraft-data-architecture.md)
 - Where is the IPC auth token decision documented? → [docs/adr/adr-011-ipc-auth-token.md](docs/adr/adr-011-ipc-auth-token.md)
-- Where is external harness integration documented? → [docs/harness/external-harness-boundary.md](docs/harness/external-harness-boundary.md)
-- Where is the dedicated audio WebSocket decision documented? → [docs/adr/adr-013-dedicated-audio-websocket.md](docs/adr/adr-013-dedicated-audio-websocket.md)
 - Where is the approved VR overlay SHM multi-reader decision documented? → [docs/adr/adr-014-vr-overlay-shm-multi-reader-protocol.md](docs/adr/adr-014-vr-overlay-shm-multi-reader-protocol.md)
-- Where is the gauge denormalization tuning decision documented? → [docs/adr/adr-015-gauge-denormalization-tuning.md](docs/adr/adr-015-gauge-denormalization-tuning.md)
-- Where is the network config single-resolve decision documented? → [docs/adr/adr-016-network-config-single-resolve.md](docs/adr/adr-016-network-config-single-resolve.md)
-- Where is the ValidatedString FieldSpec decision documented? → [docs/adr/adr-017-validated-string-fieldspec.md](docs/adr/adr-017-validated-string-fieldspec.md)
-- Where is the single BIOS write path decision documented? → [docs/adr/adr-018-single-bios-write-path.md](docs/adr/adr-018-single-bios-write-path.md)
 - Where is the wire-format naming convention decision documented? → [docs/adr/adr-019-wire-format-naming-convention.md](docs/adr/adr-019-wire-format-naming-convention.md)
 - Where is the contract source-of-truth policy documented? → [docs/adr/adr-020-contract-source-of-truth.md](docs/adr/adr-020-contract-source-of-truth.md)
 - Where are provider ownership and explicit Core simulation decisions recorded? → [docs/adr/adr-021-provider-neutral-conversations.md](docs/adr/adr-021-provider-neutral-conversations.md)
+- Where is external harness integration documented? → [docs/harness/README.md](docs/harness/README.md)
 - Where is known structural debt tracked? → [docs/tech-debt/README.md](docs/tech-debt/README.md)
-- Where is the plugin architecture RFC? → [docs/arch/plugin-architecture-rfc.md](docs/arch/plugin-architecture-rfc.md)
 
 ## Contracts and IPC
 
@@ -64,9 +53,9 @@
 - Where are F-14 gauge denormalization LUTs? → [contracts/aircraft/f-14/gauge-luts.json](contracts/aircraft/f-14/gauge-luts.json)
 - Where is the aircraft definition schema? → [contracts/schemas/aircraft-definition.schema.json](contracts/schemas/aircraft-definition.schema.json)
 - Where is the aircraft commands schema? → [contracts/schemas/aircraft-commands.schema.json](contracts/schemas/aircraft-commands.schema.json)
+- Where are protocol narratives indexed? → [docs/ipc/README.md](docs/ipc/README.md)
 - How do the Core and Rio communicate? → [docs/ipc/core-rio.md](docs/ipc/core-rio.md)
 - How does desktop-to-Rio audio streaming work? → [docs/ipc/desktop-rio-audio.md](docs/ipc/desktop-rio-audio.md)
-- Where is the VAICOM <-> DCS UDP transport documented? → [docs/ipc/vaicom-dcs-udp.md](docs/ipc/vaicom-dcs-udp.md)
 - How does VR shared memory IPC work? → [docs/ipc/vr-overlay-shmem.md](docs/ipc/vr-overlay-shmem.md)
 - Where is the unified world-model contract? → [contracts/unified-state.schema.json](contracts/unified-state.schema.json)
 - Where are tool request and response schemas? → [contracts/tool-request.schema.json](contracts/tool-request.schema.json)
@@ -79,22 +68,19 @@
 
 ## Product, Domain, and Planning
 
-- Where is the specs bucket entry point? → [docs/specs/README.md](docs/specs/README.md)
 - Where are the Fast Lane and Smart Lane interaction rules documented? → [docs/specs/interaction-model.md](docs/specs/interaction-model.md)
 - Where are radio realism modes documented? → [docs/specs/radio-realism.md](docs/specs/radio-realism.md)
-- Where are persona boundaries documented? → [docs/specs/persona-boundaries.md](docs/specs/persona-boundaries.md)
 - Where are comm intent specs? → [docs/specs/comms-intents.md](docs/specs/comms-intents.md)
 - Where is the system actions behavior spec? → [docs/specs/system-actions.md](docs/specs/system-actions.md)
 - Where is the VAICOM adapter documented? → [crates/kiki-dcs/src/vaicom/README.md](crates/kiki-dcs/src/vaicom/README.md)
+- Where are tool runbooks indexed? → [docs/tools/README.md](docs/tools/README.md)
 - Where is the DCS patcher runbook? → [docs/tools/dcs-patcher-cli.md](docs/tools/dcs-patcher-cli.md)
+- Where is the DCS backup and restore runbook? → [docs/tools/dcs-backup-cli.md](docs/tools/dcs-backup-cli.md)
 - Where are the embedded VAICOM Lua sources? → [scripts/vaicom-lua/](scripts/vaicom-lua/) (compile-time embedded into patcher binary; see [README](scripts/vaicom-lua/README.md) for provenance and sync)
-- Where is the VAICOM live-test guide? → [docs/tools/vaicom-live-test.md](docs/tools/vaicom-live-test.md)
 - Where is the desktop UI reorganization roadmap doc? → [docs/roadmap/desktop-ui-and-api-surface-reorganization.md](docs/roadmap/desktop-ui-and-api-surface-reorganization.md)
 - Where is the roadmap for major target outcomes? → [docs/roadmap/README.md](docs/roadmap/README.md)
-- Where is the project management model? → [docs/guidelines/project-management-model.md](docs/guidelines/project-management-model.md)
 - Where is the Kiki-owned DCS Lua API guide? → [docs/knowledge/dcs-lua-api.md](docs/knowledge/dcs-lua-api.md)
 - Where is copied upstream or vendor reference material? → [docs/knowledge/references/README.md](docs/knowledge/references/README.md)
-- Where are CLI tool docs? → [docs/tools/dcs-backup-cli.md](docs/tools/dcs-backup-cli.md)
 
 ## Major Modules
 
@@ -130,13 +116,12 @@
 
 ## CI and Infrastructure
 
+- Where are CI pipeline notes indexed? → [docs/ci/README.md](docs/ci/README.md)
 - Where is the CI pipeline architecture documented? → [docs/ci/pipeline-architecture.md](docs/ci/pipeline-architecture.md)
-- Where is the CI LFS caching strategy documented? → [docs/ci/lfs-bandwidth-optimization.md](docs/ci/lfs-bandwidth-optimization.md)
 - Where is the documentation validation CI workflow? → [.github/workflows/docs.yml](.github/workflows/docs.yml)
 
 ## Supporting References
 
-- Where is the docs hub? → [docs/README.md](docs/README.md)
 - Where is the speech audio pipeline deep dive? → [crates/kiki-speech/audio-pipeline.md](crates/kiki-speech/audio-pipeline.md)
 - Where is the radio-session grammar deep dive? → [crates/kiki-speech/radio-session-grammar.md](crates/kiki-speech/radio-session-grammar.md)
 - Where is the natural and low-latency voice control roadmap doc? → [docs/roadmap/natural-and-low-latency-voice-control.md](docs/roadmap/natural-and-low-latency-voice-control.md)
@@ -146,10 +131,7 @@
 - Where is the pluggable platform architecture roadmap doc? → [docs/roadmap/pluggable-platform-architecture.md](docs/roadmap/pluggable-platform-architecture.md)
 - Where is the Jester execution architecture documented? → [crates/kiki-dcs/src/vaicom/jester/architecture.md](crates/kiki-dcs/src/vaicom/jester/architecture.md)
 - Where is Kiki-authored external integration knowledge collected? → [docs/knowledge/README.md](docs/knowledge/README.md)
-- Where is the owned DCS Lua API reference? → [docs/knowledge/dcs-lua-api.md](docs/knowledge/dcs-lua-api.md)
-- Where is the DCS source-selection decision documented? → [docs/adr/adr-008-dcs-source-selection.md](docs/adr/adr-008-dcs-source-selection.md)
 - Where are DCS data source implementation notes? → [docs/arch/dcs-data-source-implementation.md](docs/arch/dcs-data-source-implementation.md)
-- Where is the intent routing and radio gating decision documented? → [docs/adr/adr-007-intent-routing-radio-gating.md](docs/adr/adr-007-intent-routing-radio-gating.md)
 - Where is the audio and PTT architecture note? → [docs/arch/audio-and-ptt.md](docs/arch/audio-and-ptt.md)
 - Where are desktop UI signal and pilot-feedback surfaces documented? → [docs/arch/ui-observability.md](docs/arch/ui-observability.md)
 - Where is the speech module architecture documented? → [crates/kiki-speech/architecture.md](crates/kiki-speech/architecture.md)

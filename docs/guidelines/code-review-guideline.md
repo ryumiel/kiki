@@ -1,6 +1,5 @@
 # Code Review Guideline
 
-**Status:** Draft\
 **Applies to:** All code and documentation changes in the Kiki repository\
 **Goal:** Catch correctness, safety, boundary, and maintainability issues before they land on `main`, while keeping reviews fast and focused.
 

@@ -1,6 +1,5 @@
 # Project Management Model
 
-**Status:** Draft  
 **Applies to:** Kiki repository planning, delivery, and artifact ownership  
 **Goal:** Keep project direction, problem tracking, shipped changes, and temporary execution state clearly separated so humans and agents can collaborate without duplicating or blurring responsibility.
 

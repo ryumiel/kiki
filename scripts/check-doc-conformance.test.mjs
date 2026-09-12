@@ -127,7 +127,7 @@ test("checks required headings for ADR, roadmap, tech-debt, and module docs", ()
   assert.match(findings[2].message, /Suggested Cleanup Direction/);
 });
 
-test("reports possible MAP coverage gaps as advisory findings", () => {
+test("reports possible discoverability gaps as advisory findings", () => {
   write("docs/specs/new-capability.md", "# New Capability\n");
   fs.writeFileSync(
     path.join(tempRoot, "MAP.md"),
@@ -145,7 +145,27 @@ test("reports possible MAP coverage gaps as advisory findings", () => {
     ["map_coverage"],
   );
   assert.equal(findings[0].file, "docs/specs/new-capability.md");
-  assert.match(findings[0].message, /possible MAP.md coverage gap/i);
+  assert.match(findings[0].message, /possible discoverability gap/i);
+});
+
+test("treats the owning directory index as discoverability coverage", () => {
+  write("docs/specs/new-capability.md", "# New Capability\n");
+  write(
+    "docs/specs/README.md",
+    "# Specs\n\n- [new-capability.md](new-capability.md)\n",
+  );
+  fs.writeFileSync(
+    path.join(tempRoot, "MAP.md"),
+    "# MAP\n\n- [docs/specs/README.md](docs/specs/README.md)\n",
+    "utf8",
+  );
+
+  const findings = analyzeRepository({
+    root: tempRoot,
+    includeMapCoverage: true,
+  });
+
+  assert.deepEqual(findings, []);
 });
 
 test("CLI remains advisory and exits zero when findings are present", () => {

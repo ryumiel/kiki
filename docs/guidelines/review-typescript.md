@@ -1,6 +1,5 @@
 # TypeScript Review Checks
 
-**Status:** Draft\
 **Applies to:** All TypeScript code changes in the Kiki repository (primarily `rio/`)\
 **Parent:** [code-review-guideline.md](code-review-guideline.md)
 
