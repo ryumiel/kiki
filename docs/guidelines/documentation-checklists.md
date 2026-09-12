@@ -1,10 +1,16 @@
 # Documentation Checklists
 
 Quick operational checklists that complement
-[documentation-standard.md](documentation-standard.md),
-[initial-gardening-guide.md](initial-gardening-guide.md), and
+[documentation-standard.md](documentation-standard.md) (AFDS v3) and
 [code-review-guideline.md](code-review-guideline.md). Keep policy and
 rationale in those docs; use this file for fast review and migration lookup.
+[initial-gardening-guide.md](initial-gardening-guide.md) is the migration
+playbook for bringing legacy documentation under AFDS.
+
+Every item that a `Reviewed:` marker in AFDS cites is here, under the label in
+bold or, where the marker names a section, under that section heading. The
+labels are stable so that AFDS §7.7 markers and the §7.4 family list can
+name them.
 
 ## Documentation Impact Gate
 
@@ -16,6 +22,9 @@ Every PR must choose either the update path or the no-update path.
   navigation stayed aligned.
 - **No-update path:** write `No doc/spec/contract update needed because...`
   with a short rationale in the PR description.
+- **Disclosure:** if the PR edits, deletes, or replaces a decision record
+  because its code change requires it, name the record first in the PR summary
+  and tick the decision-record line in the Documentation Impact section.
 
 Check these Kiki-specific impact areas:
 
@@ -30,48 +39,159 @@ Check these Kiki-specific impact areas:
   examples that describe the command boundary.
 - VR overlay shared memory: update `docs/ipc/vr-overlay-shmem.md`, module docs,
   or shared-memory contract notes.
-- Specs, roadmap, ADRs, or tech debt: update the owning bucket when behavior,
-  planned outcomes, durable decisions, or structural debt changes.
+- Specs, roadmap, decision records, or tech debt: update the owning bucket when
+  behavior, planned outcomes, durable decisions, or structural debt changes.
+- Shipped tools or CI workflows: update `docs/tools/` when a tool's
+  subcommands, flags, defaults, or safety behavior change; update `docs/ci/`
+  when a workflow's shape changes.
 - Module docs: update the owning module `README.md`, `architecture.md`, or local
   test docs when tricky logic, invariants, or setup paths change.
-- Navigation and discoverability: update `MAP.md` when docs or code move, or a
-  new major path appears.
+- Navigation and discoverability: update `MAP.md` and the owning bucket index
+  when docs or code move, or a new major path appears.
 
 ## Change Review Checklist
 
-- Contracts or interfaces changed: update `contracts/`, related `docs/ipc/` material, and affected tests or e2e scenarios.
-- Docs or code moved, or a new major path was added: update `MAP.md`.
-- Root workflow changed: update `AGENTS.md`.
-- Major module added or reshaped: add or update the module `README.md`, `architecture.md`, and local test docs when needed.
-- Durable design decision changed: add or update an ADR.
-- New or updated doc stored by scope: use `docs/arch/` for cross-module architecture, module docs for module-owned algorithms and internals, `docs/specs/` for intended behavior, `docs/knowledge/` only for external systems we do not own, `docs/harness/` for harness or environment assumptions, and `docs/roadmap/` only for forward-looking roadmap direction and target outcomes.
-- Legacy bucket file touched: reclassify or delete it; do not add new files to retirement buckets.
-- Structural debt discovered or resolved: update `docs/tech-debt/`.
-- Validation needed: run `npm run validate:docs` for routine documentation validation; use the individual doc validators below for targeted checks.
+- **Contracts changed:** update `contracts/`, related `docs/ipc/` material,
+  generated code, and affected tests in the same PR; register a new artifact
+  under its tier in `contracts/README.md`; if two artifacts claim the same
+  shape, reconcile them here; prose links to the contract instead of restating
+  fields; for an artifact that no check or test loads (the registry's Rules
+  section names the check lists and the command that shows its readers),
+  confirm by reading the diff that its consumers, examples, and tests changed
+  with it (AFDS §5.5, §5.6).
+- **MAP.md changed:** docs or code moved, or a new major path was added: update
+  `MAP.md` and the owning bucket index. `MAP.md` links each bucket's index,
+  names at most ten entries per bucket, and never carries a full listing; no
+  other question-to-file index exists (AFDS §5.2).
+- **Index-completeness:** a bucket index lists exactly the bucket's files
+  other than itself and every entry resolves; `docs/adr/README.md` has a Deleted records entry for
+  every record deleted in history; no second listing of the same bucket exists
+  anywhere (AFDS §5.2, §5.7).
+- **Accepted deviation listed:** a "should" path this PR removes or
+  intentionally leaves absent is listed under "Accepted deviations" in
+  `MAP.md` with the reason and a revisit trigger (AFDS §4).
+- **Structure:** must paths present; every should path present or listed as a
+  deviation; no `**Status:**` or other lifecycle line in a `docs/guidelines/`
+  document (template placeholder lines excepted); no file named `MAP.md`
+  outside the repository root; no filename from the AFDS §8.1 avoid list;
+  pre-existing gaps listed in AFDS §10 are migration work, not findings
+  against an unrelated PR (AFDS §4, §5.10, §8.1, §10).
+- **Root workflow changed:** `AGENTS.md` still carries its five must-include
+  items and none of the must-not items (AFDS §5.1).
+- **Root command changed:** a root-level run, test, or debug command was added,
+  removed, or renamed: the `AGENTS.md` command lists say so (AFDS §5.1).
+- **Read-set:** `AGENTS.md` declares its budget and marks its required-reading
+  block; the marked set, followed only through marked blocks, is within budget
+  by `wc -w`; domain documents are linked with a trigger sentence (AFDS §7.6).
+- **Harness-boundary:** every glob declared in
+  `docs/harness/external-harness-boundary.md` is gitignored and
+  `git ls-files -- <glob>` prints nothing; a new harness directory is declared
+  before it is used (AFDS §3).
+- **Storage by scope:** a new or updated doc lives with its owner: `docs/arch/`
+  for cross-module architecture, module docs for module-owned algorithms and
+  internals, `docs/specs/` for intended behavior, `docs/adr/` for decisions
+  with cross-module or long-lived consequence, `docs/knowledge/` only for
+  external systems we do not own (copied material under `references/`),
+  `docs/harness/` for harness or environment assumptions, `docs/roadmap/` only
+  for forward-looking direction, `docs/tools/` for shipped-tool runbooks, and
+  `docs/ci/` for CI pipeline notes; nothing authoritative lives in two places
+  (AFDS §5, §6, §7.1).
+- **Module docs:** major module added or reshaped: add or update the module
+  `README.md`, `architecture.md`, and local test docs when needed (AFDS §5.13).
+- **Decision-records:** a record has an H1 topic and the six required
+  sections in order (`Context`, `Decision`, `Rationale`,
+  `Rejected alternatives`, `Consequences`, `Decision history`), with
+  `## Related` permitted last; no `## Status`
+  or `## Amendment`; the slug is two to eight lowercase hyphenated segments
+  with no date, version marker, or milestone word; `## Decision history` is
+  non-empty and each line matches the template grammar (AFDS §5.7, §8.1).
+- **Decision record changed:** `## Decision`, `## Rationale`, or
+  `## Rejected alternatives` was edited: exactly one new change-summary history
+  line (date, what, why, PR link); an abandoned decision appended to Rejected
+  alternatives with date and reason; no existing rejected entry edited except a
+  link destination whose target was renamed or deleted; a partially replaced
+  decision split into its own record with each history line naming the other
+  (AFDS §5.7).
+- **Decision record deleted or renamed:** deleted: the PR names it first in the
+  summary, adds the Deleted records line (slug, title, date, PR, why,
+  successor), and any absorbing record appends `absorbed <slug>`; renamed:
+  `git mv` in a dedicated PR that changes nothing else in the record, every
+  reference repointed, a `renamed from <old slug>` history line, history not
+  reset (AFDS §5.7, §8.1).
+- **Record change disclosed:** a record change riding on a code PR is causally
+  required by that code change, is named first in the PR summary, and is ticked
+  in Documentation Impact; any other record change is its own PR (AFDS §7.2).
+- **Rule change is the PR subject:** a change to a rule in `AGENTS.md`,
+  `CONTRIBUTING.md`, or `docs/guidelines/` is the PR's stated subject (title
+  scope and first summary item), or is not in the PR (AFDS §7.2).
+- **Rule changed:** a binding rule was added, loosened, or removed: its check
+  or checklist item is updated in the same PR, or its §7.7 marker says why none
+  exists; every new or changed binding rule ends with one marker or cites the
+  section whose marked rule it restates, and a `Reviewed:` marker names a bold
+  label or section heading that exists in this file (AFDS §7.2, §7.7).
+- **Links-and-paths:** every Markdown link resolves relative to its file
+  (`npm run validate:docs`, which still accepts root-relative and
+  `../`-stripped resolutions; strict resolution is reviewed); every path in
+  inline code in any tracked text file resolves, excluding a path the sentence
+  marks as illustrative, external, or absent, and every `docs/adr/<slug>.md` citation resolves (reviewed until
+  the script covers them) (AFDS §5.7, §7.4).
+- **Code is the fact:** where the PR found a document and the code disagreeing,
+  the document was fixed, or the PR says why the code changes instead; a
+  marker, registry entry, or §10 item names the check or artifact and does not copy its file list, path filter, or accepted inputs;
+  an authority gap the PR met (no tier, no stated generator, a wrong check)
+  was decided or fixed in the owning place, not described around (AFDS §7.1).
+- **Enumerable facts linked:** no new hand-copied list of commands,
+  subcommands, event channels, environment variables, config keys, enum
+  variants, struct fields, ports, or dependencies; such lists link to the
+  owning source, a generated index, or the command that prints them, and a
+  stated subset links to the full set (AFDS §7.1).
+- **Tool or CI doc changed:** a shipped tool's subcommands, flags, defaults, or
+  safety behavior changed: `docs/tools/` updated, with enumerable facts linked;
+  a CI workflow's shape changed: `docs/ci/` updated (AFDS §5.12).
+- **Tech debt:** structural debt discovered, reprioritized, or resolved:
+  `docs/tech-debt/` updated; a resolved item is deleted, not archived, and its
+  durable results moved to the owning docs (AFDS §5.9).
+- **Legacy bucket file touched:** reclassify or delete it; do not add new files
+  to retirement buckets (AFDS §4).
+- **Language:** durable documents are written in English, the language
+  `CONTRIBUTING.md` declares (AFDS §8 rule 9).
+- **AFDS changed:** a change to AFDS §4–§7 appends a §11.1 line in the same
+  PR; a decision record that relocates a documentation source of truth amends
+  AFDS in the same PR (AFDS §2 principle 11, §11).
+- **Verification coverage:** a check was added, removed, or renamed: the §7.4
+  family list still names a target check for every family and what it does not
+  yet cover, this checklist still has an item of each family's name, and a
+  failed requirement was not waved through because its method is manual
+  (AFDS §7.4).
+- **Validation needed:** run `npm run validate:docs` for routine documentation
+  validation; use the individual doc validators below for targeted checks.
 
 ## Gardening Review Checklist
 
 - Can a newcomer find the root overview, `MAP.md`, and the main architecture doc quickly?
-- Is every important interface owned by `contracts/`?
+- Is every important interface owned by `contracts/` and registered under a tier in `contracts/README.md`?
 - Does every active doc have one clear owning bucket?
+- Does every bucket index list exactly its directory, and does `MAP.md` link the index rather than the listing?
 - Has durable content been merged into owned docs instead of parked in a side bucket?
-- Are external-system quirks in `docs/knowledge/` rather than internal design docs?
-- Are harness and environment assumptions in `docs/harness/` rather than knowledge or roadmap docs?
+- Are external-system quirks in `docs/knowledge/` rather than internal design docs, and is copied material under `references/`?
+- Are harness and environment assumptions in `docs/harness/` rather than knowledge or roadmap docs, and does `git ls-files` show nothing under a declared harness glob?
 - Does module-specific tricky logic live in module docs?
 - Does cross-module tricky behavior live in `docs/arch/`?
+- Has any decision record stopped applying without being deleted and listed under Deleted records?
+- Has every binding rule whose `Unenforced until` date has passed been given a check or checklist item, or been reworded as advisory and moved out of the binding list?
+- Does the AFDS §7.4 family list still match the checks that exist, and do recurring misses or repository growth now justify more automation?
+- Has the "Accepted deviations" list been reviewed, and has any listed condition been met?
+- Have root documents been pruned this quarter, with detail moved downward rather than deleted?
 - Have stale shadow docs been deleted after useful content was extracted?
 - Do validation checks catch obvious link or path drift?
 
 ## Validation Commands
 
-- `npm run validate:docs`
-- `npm run validate:local`
-- `npm run lint:markdown`
-- `npm run validate:mermaid`
-- `node scripts/validate-doc-paths.mjs`
-- `node scripts/validate-doc-ports.mjs` when architecture docs or port references change
-- `npm run check:docs:conformance` for advisory semantic documentation
-  conformance checks
+Run `npm run validate:docs` for routine documentation validation and
+`npm run validate:local` before pushing. `npm run check:docs:conformance` is
+the advisory semantic check described below. The full script list is the
+`scripts` block of [package.json](../../package.json); the individual doc
+validators live in `scripts/` and are named there.
 
 ## Advisory Conformance Checks
 
@@ -80,8 +200,10 @@ governance issues without enforcing them. It currently checks for:
 
 - unresolved template placeholders or task markers in durable docs, skipping
   guideline templates, fenced examples, and inline code
-- missing required headings for ADRs, roadmap items, tech-debt items, and
-  module documentation types
+- missing required headings for decision records, roadmap items, tech-debt
+  items, and module documentation types (its decision-record heading set still
+  expects the pre-v3 `Status` and `Alternatives considered` headings until the
+  record migration updates it)
 - possible `MAP.md` coverage gaps for primary durable docs
 
 The command is advisory unless a separate issue explicitly promotes one of its
@@ -89,7 +211,8 @@ rules into CI or hooks. Findings should be reviewed for intent before editing
 docs; some reports may identify historical template drift rather than work that
 belongs in the current PR.
 
-Initial trial on 2026-05-16 reported 49 advisory findings in the current repo.
-The known baseline is mostly older ADR/module docs missing newer template
-headings, plus possible `MAP.md` coverage candidates for supporting docs. Treat
-that count as trial evidence, not as an enforcement threshold.
+The trial on 2026-05-16 reported 49 advisory findings; at AFDS v3 adoption
+(2026-09-11) the count was 48, mostly older decision records and module docs
+missing newer template headings, plus possible `MAP.md` coverage candidates
+for supporting docs. Treat the count as evidence, not as an enforcement
+threshold.

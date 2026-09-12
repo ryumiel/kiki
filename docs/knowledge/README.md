@@ -16,9 +16,9 @@ Route narrow tricky internal topics to module docs or [../arch/overview.md](../a
 route harness or environment assumptions to [../harness/external-harness-boundary.md](../harness/external-harness-boundary.md),
 distill durable architecture or decision evidence into owned docs, and delete
 stale investigations once their important result has been merged upward.
-Upstream or vendor reference material lives in
-[docs/references/README.md](../references/README.md) so we do not mix
-Kiki-authored integration guidance with external reference snapshots.
+Copied upstream or vendor reference material lives in
+[references/README.md](references/README.md), labeled as copied, so we do
+not mix Kiki-authored integration guidance with external reference snapshots.
 
 ## Current Docs
 
@@ -44,7 +44,7 @@ Kiki-authored integration guidance with external reference snapshots.
 - [Getting Started](../getting-started.md)
 - [VAICOM Adapter](../../crates/kiki-dcs/src/vaicom/README.md)
 - [DCS-BIOS Adapter](../../crates/kiki-dcs/src/dcs_bios/README.md)
-- [External References](../references/README.md)
+- [Copied References](references/README.md)
 - [Core-Rio IPC](../ipc/core-rio.md)
 - [VR Overlay SHM](../ipc/vr-overlay-shmem.md)
 - [Roadmap](../roadmap/README.md)

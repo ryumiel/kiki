@@ -12,7 +12,8 @@
 - What is the documentation standard for this repo? → [docs/guidelines/documentation-standard.md](docs/guidelines/documentation-standard.md)
 - Where is the planning vocabulary and artifact ownership model? → [docs/guidelines/project-management-model.md](docs/guidelines/project-management-model.md)
 - Where are the documentation review and gardening checklists? → [docs/guidelines/documentation-checklists.md](docs/guidelines/documentation-checklists.md)
-- Where is the ADR template? → [docs/guidelines/adr-template.md](docs/guidelines/adr-template.md)
+- Where is the guidelines bucket index? → [docs/guidelines/README.md](docs/guidelines/README.md)
+- Where is the decision record template? → [docs/guidelines/decision-record-template.md](docs/guidelines/decision-record-template.md)
 - Where is the module-doc template? → [docs/guidelines/module-doc-template.md](docs/guidelines/module-doc-template.md)
 - Where is the roadmap item template? → [docs/guidelines/roadmap-item-template.md](docs/guidelines/roadmap-item-template.md)
 - Where is the tech debt template? → [docs/guidelines/tech-debt-template.md](docs/guidelines/tech-debt-template.md)
@@ -31,7 +32,7 @@
 - What is the overall system architecture? → [docs/arch/overview.md](docs/arch/overview.md)
 - Where is the unified DCS data plane architecture? → [docs/arch/unified-dcs-data-plane.md](docs/arch/unified-dcs-data-plane.md)
 - Where is the Core vs Rio boundary? → [docs/arch/rio-boundary.md](docs/arch/rio-boundary.md)
-- Where are accepted architecture decisions? → [docs/adr/README.md](docs/adr/README.md)
+- Where are decision records indexed? → [docs/adr/README.md](docs/adr/README.md)
 - Why does headless mode live in `kiki-runtime` + `kiki-headless`? → [docs/adr/adr-005-headless-core-mode.md](docs/adr/adr-005-headless-core-mode.md)
 - What are the normative PTT channel assignment rules? → [docs/adr/adr-006-channel-assignment-rules.md](docs/adr/adr-006-channel-assignment-rules.md)
 - Where are intent routing and radio gating rules documented? → [docs/adr/adr-007-intent-routing-radio-gating.md](docs/adr/adr-007-intent-routing-radio-gating.md)
@@ -55,6 +56,7 @@
 
 - Where is the contracts surface operational guide (codegen pipelines, identifier governance)? → [docs/arch/contracts.md](docs/arch/contracts.md)
 - Where are the authoritative schemas? → [contracts/](contracts/)
+- Which artifact is authoritative for each contract (tier registry)? → [contracts/README.md](contracts/README.md)
 - Where are intent definitions and grammar data? → [contracts/intents/](contracts/intents/)
 - Where are per-aircraft data files? → [contracts/aircraft/](contracts/aircraft/)
 - Where is the F-14 aircraft definition? → [contracts/aircraft/f-14/definition.json](contracts/aircraft/f-14/definition.json)
@@ -91,7 +93,7 @@
 - Where is the roadmap for major target outcomes? → [docs/roadmap/README.md](docs/roadmap/README.md)
 - Where is the project management model? → [docs/guidelines/project-management-model.md](docs/guidelines/project-management-model.md)
 - Where is the Kiki-owned DCS Lua API guide? → [docs/knowledge/dcs-lua-api.md](docs/knowledge/dcs-lua-api.md)
-- Where are external or vendor reference docs? → [docs/references/README.md](docs/references/README.md)
+- Where is copied upstream or vendor reference material? → [docs/knowledge/references/README.md](docs/knowledge/references/README.md)
 - Where are CLI tool docs? → [docs/tools/dcs-backup-cli.md](docs/tools/dcs-backup-cli.md)
 
 ## Major Modules
@@ -162,4 +164,7 @@
 - Where is the VR widget zone layout note? → [crates/kiki-vr/vr-widget-zone-layout.md](crates/kiki-vr/vr-widget-zone-layout.md)
 - Where are system actions implementation notes? → [docs/arch/system-actions-flow.md](docs/arch/system-actions-flow.md)
 - Where are VAICOM debugging case studies? → [docs/knowledge/vaicom-debugging-case-studies.md](docs/knowledge/vaicom-debugging-case-studies.md)
-- Where are external reference materials collected? → [docs/references/README.md](docs/references/README.md)
+
+## Accepted deviations
+
+None. Every AFDS §4 "should" path is present (AFDS §4).

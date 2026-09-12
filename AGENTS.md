@@ -1,7 +1,7 @@
 # AGENTS
 
 ## What this repo is
-Kiki is a Naval Aviation Voice Companion for DCS World (F-14 Tomcat). The workspace combines a Rust core/runtime, a Tauri desktop app, a headless runtime, a Node/TypeScript Rio service, and VR overlay components. Root docs stay navigational; durable truth lives in `contracts/` and the canonical buckets under `docs/`.
+Kiki is a Naval Aviation Voice Companion for DCS World (F-14 Tomcat). The workspace combines a Rust core/runtime, a Tauri desktop app, a headless runtime, a Node/TypeScript Rio service, and VR overlay components. Root docs stay navigational, with two exceptions that own their subject: `CONTRIBUTING.md` owns repository rules and declarations, and `WORKFLOW.md` owns the contribution flow. Other durable truth lives in `contracts/` and the canonical buckets under `docs/`.
 
 ## Golden Path
 1. **Telemetry ingestion**: DCS-BIOS exports cockpit state over UDP multicast to the Core runtime. See [docs/arch/overview.md](docs/arch/overview.md).
@@ -50,7 +50,7 @@ Kiki is a Naval Aviation Voice Companion for DCS World (F-14 Tomcat). The worksp
 - Add a new dependency (crate or npm package)
 - Move, rename, or delete existing files
 - Modify CI pipeline or hook behavior
-- Create a new roadmap item or ADR
+- Create a new roadmap item or decision record *(Reviewed: documentation checklist, Documentation Impact Gate)*
 - Change the scope of an existing issue mid-implementation
 
 ### Do not do
@@ -66,12 +66,12 @@ Kiki is a Naval Aviation Voice Companion for DCS World (F-14 Tomcat). The worksp
 - `contracts/` is authoritative for cross-module interfaces; `docs/ipc/` explains sequences and examples.
 - `docs/arch/` owns system shape, `docs/adr/` owns durable decisions, and `docs/tech-debt/` owns known structural debt.
 - `docs/harness/` documents external orchestration assumptions; do not store live plan state in repo docs.
-- New durable docs should land by scope in `docs/arch/`, `docs/specs/`, `docs/adr/`, `docs/roadmap/`, module docs, `docs/knowledge/`, or `docs/harness/` based on ownership. Update [docs/roadmap/README.md](docs/roadmap/README.md) when roadmap item status changes.
+- New durable docs should land by scope in `docs/arch/`, `docs/specs/`, `docs/adr/`, `docs/roadmap/`, module docs, `docs/knowledge/`, `docs/harness/`, `docs/tools/`, or `docs/ci/` based on ownership. Update [docs/roadmap/README.md](docs/roadmap/README.md) when roadmap item status changes.
 - Update `MAP.md` in the same PR when docs or code paths move.
 
 ## Where to find things
 - `docs/arch/` — system architecture, runtime topology, invariants
-- `docs/adr/` — accepted architecture and design decisions
+- `docs/adr/` — decision records for cross-module or long-lived choices
 - `docs/ipc/` — protocol narratives and message sequences
 - `contracts/` — authoritative schemas and shared data files
 - `docs/specs/` — domain behavior and intent specifications
@@ -79,8 +79,10 @@ Kiki is a Naval Aviation Voice Companion for DCS World (F-14 Tomcat). The worksp
 - `docs/roadmap/` — roadmap direction and target outcomes
 - `docs/tech-debt/` — active structural debt register
 - `docs/harness/` — external harness boundary and assumptions
+- `docs/tools/` — operator guides for the command-line tools this repository ships
+- `docs/ci/` — CI pipeline architecture and operating notes
 - `docs/guidelines/` — documentation and engineering rules
-- `docs/references/` — external and vendor reference material
+- `docs/knowledge/references/` — copied upstream or vendor reference material, not Kiki-owned truth
 - `crates/*/src/README.md` and `architecture.md` — module-local entry points
 
 ## Index
@@ -95,7 +97,7 @@ Kiki is a Naval Aviation Voice Companion for DCS World (F-14 Tomcat). The worksp
 - [docs/guidelines/documentation-standard.md](docs/guidelines/documentation-standard.md)
 - [docs/guidelines/project-management-model.md](docs/guidelines/project-management-model.md)
 - [docs/guidelines/documentation-checklists.md](docs/guidelines/documentation-checklists.md)
-- [docs/guidelines/adr-template.md](docs/guidelines/adr-template.md)
+- [docs/guidelines/decision-record-template.md](docs/guidelines/decision-record-template.md)
 - [docs/guidelines/module-doc-template.md](docs/guidelines/module-doc-template.md)
 - [docs/guidelines/roadmap-item-template.md](docs/guidelines/roadmap-item-template.md)
 - [docs/guidelines/tech-debt-template.md](docs/guidelines/tech-debt-template.md)

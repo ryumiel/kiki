@@ -20,6 +20,17 @@ them automatically via the `prepare` script. If hooks stop running after local G
 re-run `git config core.hooksPath scripts/hooks`.
 Optional convenience: `git config commit.template .gitmessage.txt`.
 
+## Repository Declarations
+
+The values the [Documentation Standard](docs/guidelines/documentation-standard.md) (AFDS v3) asks the repository-rules document to declare.
+
+- **Language:** durable documents are written in English (AFDS §8 rule 9).
+- **Documentation release cycle:** 90 days, the AFDS default (AFDS §11). It bounds `Unenforced until` markers and the life of transitional tables such as the decision-record "Formerly" map once it lands.
+- **Issue tracker:** GitHub Issues in this repository.
+- **Harness working directories:** [docs/harness/external-harness-boundary.md](docs/harness/external-harness-boundary.md) is the declaring document (AFDS §3); its glob list is pending migration work listed in AFDS §10.
+- **Read-set budget:** 20,000 words (AFDS §7.6); [AGENTS.md](AGENTS.md) marks the required-reading block, pending the same migration.
+- **Documentation verification:** [AFDS §7.4](docs/guidelines/documentation-standard.md) names each verification family's target check and what stays reviewed until the check covers it. The PR reviewer applies the [Change Review Checklist](docs/guidelines/documentation-checklists.md#change-review-checklist) items the families name; maintainers review continuing coverage at gardening (AFDS §10.1). The checks run when `scripts/hooks/pre-commit` and `.github/workflows/docs.yml` say they do. A requirement is not waived because its method is manual.
+
 ## Commit Policy
 
 - Use Conventional Commits with `type(scope): subject` or `type: subject`; scope is optional but recommended when it adds signal.
@@ -50,23 +61,29 @@ PR description.
 Every PR should answer:
 
 - **Interface changed?**
-  - Update authoritative JSON schemas in `contracts/`.
-  - Update related `docs/ipc/` examples and explanations.
-  - Update relevant end-to-end tests in `tests/e2e/`.
+  - Update the authoritative artifact for the interface's tier as registered in [contracts/README.md](contracts/README.md): the Rust type for a code-originated type, the JSON schema or data file for a consumer-facing data contract.
+  - Regenerate the generated mirrors that tier's registry entry names, and update related `docs/ipc/` examples and explanations.
+  - Update the affected end-to-end tests (`desktop/e2e/`, `rio/tests/e2e/`).
+  - Register a new contract artifact under its tier in [contracts/README.md](contracts/README.md).
 - **Docs/code moved or new major path added?**
-  - Update [MAP.md](MAP.md).
+  - Update [MAP.md](MAP.md) and the owning bucket index.
 - **Root workflow changed?**
   - Update [AGENTS.md](AGENTS.md).
 - **Major module added or reshaped?**
   - Add or update breadcrumb documentation in the module's parent directory or relevant overview file.
-- **New durable design decision made?**
-  - Add or update an Architecture Decision Record (ADR) in `docs/adr/`.
+- **Durable decision made or changed?**
+  - Add or update the decision record for the topic in `docs/adr/` (AFDS §5.7).
+  - A record change this PR's code makes necessary is named first in the PR summary; any other record change is its own PR (AFDS §7.2).
 - **New structural debt discovered?**
   - Update `docs/tech-debt/`.
 - **New tricky logic introduced?**
   - Add or update the owning module doc or canonical architecture/IPC/spec doc, then link it from the primary documentation if discoverability would otherwise suffer.
 - **Harness boundary changed?**
   - Update `docs/harness/` to reflect any external orchestration or harness-assumption changes.
+- **Shipped tool or CI workflow changed?**
+  - Update `docs/tools/` when a tool's subcommands, flags, defaults, or safety behavior change; update `docs/ci/` when a workflow's shape changes.
+- **Rule changed in [AGENTS.md](AGENTS.md), this file, or `docs/guidelines/`?**
+  - The rule change is this PR's subject; its check, checklist item, or §7.7 marker is updated in the same PR; a change to AFDS §4–§7 appends a §11.1 line (AFDS §7.2, §11).
 
 ## Post-Merge
 

@@ -1,0 +1,40 @@
+# Contracts
+
+Registry of which artifact is authoritative for each shape that crosses a boundary in this repository. [AFDS §5.6](../docs/guidelines/documentation-standard.md) defines the tiers and the rules; [adr-020-contract-source-of-truth.md](../docs/adr/adr-020-contract-source-of-truth.md) records why code-originated types and data-originated shapes have different sources of truth. Operational detail (codegen pipelines, identifier governance) is in [docs/arch/contracts.md](../docs/arch/contracts.md).
+
+Every artifact under `contracts/` belongs to exactly one tier below. Two kinds of file here are not artifacts: the `README.md` files, which are this registry and the folder guides, and `intents/_example.json`, the authoring template that [intents/README.md](intents/README.md) owns; every loader skips it (`scripts/codegen/generate-enums.js`, `scripts/validate-intent-contracts.mjs`, and `IntentCatalog::load` in `crates/kiki-core/src/intents/catalog.rs`) and it defines nothing. A PR that adds an artifact registers it here; if two artifacts claim the same shape, the PR reconciles them.
+
+## Tiers
+
+### Code-originated cross-boundary types
+
+Authoritative artifact: the Rust type. Types with `#[derive(TS)]` are exported by `ts-rs` into `desktop/src/contracts/` when `cargo test -p kiki-desktop` runs; the generated TypeScript is a build output, never edited by hand. `cargo test -p kiki-desktop` regenerates the exports and `npm run validate:tsrs` then post-processes and diffs the committed files, in that order in CI's Rust job and in `npm run validate:local`; `validate:tsrs` alone does not regenerate. The export set is the file list that script names (see `package.json`): a new or removed export changes the set rather than a listed file, which the diff does not see, so additions and removals are confirmed by review under documentation checklist "contracts changed". Wire-format field naming follows [adr-019-wire-format-naming-convention.md](../docs/adr/adr-019-wire-format-naming-convention.md).
+
+### Consumer-facing data contracts
+
+Authoritative artifact: the JSON Schema or data file in this directory. Members: every `*.schema.json` at this level, every schema under `schemas/`, the intent catalog and grammar data under `intents/` other than the `_example.json` template (see [intents/README.md](intents/README.md)), per-aircraft definitions under `aircraft/`, terrain data under `terrain/`, and the data files `checklists.json`, `blocked-reasons.json`, `intent-export-metadata.json`, `intent-ux.json`, and `tool-contract.json`. Where a schema and a data file are paired (`checklists`, `intent-ux`, `fallback-audio`), the schema is authoritative for the shape and the data file for the content; Rio's `validate:contracts` checks each pair. Generated Rust and TypeScript enums and types come from `scripts/codegen/` and are build outputs. Where a Rust type also implements one of these shapes, the schema is the contract and the Rust type conforms to it.
+
+`intent-ux.json` is the recognition data, not the intent catalog. It holds the curated utterances (triggers and gold lines) that Rio's recognizer loads at startup (`rio/src/data/intent-definitions.ts`, reached from `rio/src/coordinator/intent.ts` and the WebSocket transport) and that the simulation and end-to-end harness reuse; it is a runtime input of Rio, so packaging and cleanup keep it, and a change to it changes recognition behavior and is reviewed as such. `intents/` is authoritative for intent ids: `scripts/validate-intent-contracts.mjs` cross-checks this file's ids and triggers against the catalog, the subset has no one-to-one relationship with Rio's supported comms set, and changing the catalog does not require changing this file unless an entry stops resolving.
+
+### Generated verification artifacts
+
+Authoritative artifact: the generator or the schema the artifact instantiates. `fixtures/` holds the binary wire fixtures and the fallback metadata frame that `fixtures/gen_fixtures.ps1` writes from the wire format recorded in [fixtures/README.md](fixtures/README.md) and `fixtures/manifest.json`; neither codec writes them, and the Rust and TypeScript codec tests read them to prove byte-for-byte agreement, so a wire-format change updates the script, the fixtures, and both codecs in one PR. The same folder holds the sample JSON payloads (`capabilities-catalog.json`, `capability-*.json`, `stream-frame-*.json`) that Rio's `validate:contracts` checks against their schemas, and `unified-state-full.json`, which the Rust test in `crates/kiki-api/src/server.rs` regenerates and Rio's state-client integration test reads. `fallback-audio-example.json` at the top level is a hand-maintained instance of `fallback-audio.schema.json` checked the same way. These verify agreement between implementations and are never edited to make a test pass.
+
+### Test fixtures that are not contracts
+
+No artifact under `contracts/` is in this tier. Test-only inputs that define no surface stay beside the tests that use them (for example `crates/kiki-desktop/src/tests/fixtures/`) and are not registered. The tier is listed so that such a file, if it is ever placed under `contracts/`, is classified here rather than mistaken for a contract.
+
+### External data-contract mirrors
+
+Authoritative artifact: the upstream project. DCS-BIOS control definitions are loaded at runtime from the user's DCS installation (`crates/kiki-dcs/src/dcs_bios/resolve.rs`) and are not copied here; the `third_party/dcs-bios` submodule supplies the same upstream JSON for tests and developer tooling; VAICOM protocol descriptions live in [docs/knowledge/](../docs/knowledge/README.md) and the [VAICOM adapter docs](../crates/kiki-dcs/src/vaicom/README.md) as Kiki-authored knowledge about an external system. Mirrors are updated by pulling upstream, never by local edits.
+
+### Repository-internal boundaries
+
+Not contracts. Crate public APIs, the `WorldModel`, and the `ControlCatalog` trait are internal boundaries owned by their module docs and `docs/arch/`. They are listed here only so that nobody registers them as contracts.
+
+## Rules
+
+- One authoritative artifact per shape. Consumers, generated code, and prose link to it and do not restate its fields.
+- Generated outputs are committed only where a repository check diffs them against a fresh generation: `generate:contracts -- --check` under `rio/` regenerates and diffs the JSON-schema outputs, and `npm run validate:tsrs` diffs the ts-rs exports after `cargo test -p kiki-desktop` has regenerated them (the code-originated tier states the sequence); the committed copy is a convenience, not a source of truth. The one exception today is `fixtures/unified-state-full.json`: `cargo test` regenerates it and CI rebuilds it before use, but no check diffs the committed copy and `.gitignore` lists it as not committed; reconciling that is listed in AFDS §10.
+- A shape that moves between tiers (for example from a hand-written schema to a `ts-rs` export) updates this registry, `docs/arch/contracts.md`, and the decision record for the topic in the same PR.
+- The checks enforce the same-PR update rule only for the artifacts their own input lists name: the schema list in `scripts/codegen/generate-types.js`, the data files `scripts/codegen/generate-enums.js` reads, the schema and instance pairs in `rio/scripts/validate-contracts.js`, the catalog and `intent-ux.json` in `scripts/validate-intent-contracts.mjs`, the `validate:tsrs` file list in `package.json`, and the schemas a Rust or Rio test compiles. Any other artifact is verified by review under the documentation checklist. To see what loads an artifact, run `git grep -l <filename> -- ':!contracts' ':!*.md'` from the repository root; a result that is only a comment is not a reader.

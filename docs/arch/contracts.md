@@ -8,8 +8,15 @@ is the operational reference.
 
 ### Pipeline 1 — JSON-Schema → TypeScript
 
-- **Source of truth:** `contracts/*.schema.json`,
-  `contracts/schemas/*.schema.json`.
+- **Inputs:** a subset of the consumer-facing data-contract tier registered
+  in [contracts/README.md](../../contracts/README.md).
+  `scripts/codegen/generate-types.js` compiles only the schemas its own two
+  lists name: the URN schemas it loads for `$ref` resolution and the
+  generation entries. `scripts/codegen/generate-enums.js` reads the intent
+  catalog under `contracts/intents/` plus the data files it names. A schema
+  outside those lists (for example `tool-request.schema.json`) has no
+  generated mirror from this pipeline, and the drift check below does not
+  cover it.
 - **Generators and their outputs:**
   - `scripts/codegen/generate-types.js` (uses
     [json-schema-to-typescript](https://github.com/bcherny/json-schema-to-typescript))
@@ -48,8 +55,7 @@ is the operational reference.
 
 | File pattern | Owner pipeline |
 |---|---|
-| `contracts/*.schema.json` | Pipeline 1 input |
-| `contracts/schemas/*.schema.json` | Pipeline 1 input |
+| `contracts/*.schema.json`, `contracts/schemas/*.schema.json` | Pipeline 1 input only when `scripts/codegen/generate-types.js` names the file in its lists; otherwise no codegen pipeline, and [contracts/README.md](../../contracts/README.md) names the tier and readers |
 | `{desktop,rio}/src/contracts/generated-types.ts` | Pipeline 1 output |
 | `desktop/src/contracts/<Name>.ts` (single struct per file) | Pipeline 2 output |
 
