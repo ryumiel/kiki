@@ -1,0 +1,9 @@
+# Tools
+
+Bucket index for `docs/tools/`: operator guides for the command-line tools this repository ships — how to run one, what it changes, and how to recover ([AFDS §5.12](../guidelines/documentation-standard.md)). This file lists exactly the bucket's files, alphabetically by filename. The owning implementation notes live with the code under [crates/kiki-tools/](../../crates/kiki-tools/README.md).
+
+| Document | What it covers |
+|---|---|
+| [dcs-backup-cli.md](dcs-backup-cli.md) | `dcs-backup`: versioned backup and restore of DCS World Lua scripts, with state detection and safety checks |
+| [dcs-patcher-cli.md](dcs-patcher-cli.md) | `dcs-patcher`: runbook for the patcher CLI backed by `kiki-tools::patcher` |
+| [vaicom-live-test.md](vaicom-live-test.md) | `vaicom-live-test`: running the VAICOM runtime-backed CLI stack against live DCS World |

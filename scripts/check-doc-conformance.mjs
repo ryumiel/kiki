@@ -296,11 +296,52 @@ function findRequiredHeadingFindings(root, files) {
   return findings;
 }
 
+const MARKDOWN_LINK_PATTERN = /\[[^\]]*\]\(([^)\s]+)\)/g;
+
+function readIndexLinkTargets(root, indexRel, cache) {
+  if (!cache.has(indexRel)) {
+    const targets = new Set();
+    const indexPath = path.join(root, indexRel);
+
+    if (fs.existsSync(indexPath)) {
+      const indexDir = path.posix.dirname(indexRel);
+      const indexText = fs.readFileSync(indexPath, "utf8");
+
+      for (const match of indexText.matchAll(MARKDOWN_LINK_PATTERN)) {
+        const destination = match[1].split("#")[0];
+        if (!destination || /^[a-z][a-z0-9+.-]*:/i.test(destination)) continue;
+        targets.add(
+          path.posix.normalize(path.posix.join(indexDir, destination)),
+        );
+      }
+    }
+
+    cache.set(indexRel, targets);
+  }
+
+  return cache.get(indexRel);
+}
+
+// AFDS 5.2: MAP.md links a bucket's index and names at most ten entries per
+// bucket, so a file is discoverable through MAP.md or through a real link in
+// the index of the directory that owns it. A bucket index carries that
+// discoverability only when MAP.md links the index itself; a deeper index
+// reached through its own entry document is left to the owning bucket.
+function isCoveredByOwningIndex(root, rel, mapText, cache) {
+  const indexRel = `${path.posix.dirname(rel)}/README.md`;
+  const isBucketIndex = indexRel.split("/").length === 3;
+
+  if (isBucketIndex && !mapText.includes(indexRel)) return false;
+
+  return readIndexLinkTargets(root, indexRel, cache).has(rel);
+}
+
 function findMapCoverageFindings(root, files) {
   const mapPath = path.join(root, "MAP.md");
   if (!fs.existsSync(mapPath)) return [];
 
   const mapText = fs.readFileSync(mapPath, "utf8");
+  const indexCache = new Map();
   const findings = [];
 
   for (const file of files) {
@@ -309,15 +350,17 @@ function findMapCoverageFindings(root, files) {
     if (isReadme(rel) || isTemplateOrGuidelineExample(rel)) continue;
     if (mapText.includes(rel)) continue;
 
+    if (isCoveredByOwningIndex(root, rel, mapText, indexCache)) continue;
+
     findings.push({
       rule: "map_coverage",
       severity: "advisory",
       file: rel,
       line: 1,
       message:
-        "possible MAP.md coverage gap; major durable docs should be discoverable from MAP.md when they are primary entry points",
+        "possible discoverability gap; a durable doc should be reachable from MAP.md or from the index of the directory that owns it",
       context:
-        "Review intent before adding a MAP.md link; not every supporting note needs one.",
+        "Review intent before adding a link; MAP.md caps entries per bucket, so the owning index is usually the right place.",
     });
   }
 

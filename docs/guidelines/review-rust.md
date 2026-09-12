@@ -1,6 +1,5 @@
 # Rust Review Checks
 
-**Status:** Draft\
 **Applies to:** All Rust code changes in the Kiki repository\
 **Parent:** [code-review-guideline.md](code-review-guideline.md)
 

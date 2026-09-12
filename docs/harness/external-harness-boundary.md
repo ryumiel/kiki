@@ -27,6 +27,19 @@ Old scratch directories and recreated side buckets are non-canonical and should 
 - scratch prompts or intermediate reasoning artifacts
 - session-only context that does not belong in durable repo docs
 
+## Declared Harness Working Directories
+
+This repository declares the following harness working directories, as the gitignore globs that name them (AFDS §3):
+
+| Glob | What it holds |
+|------|---------------|
+| `.claude` | Claude Code's local configuration and its worktrees |
+| `.ephemeral/` | Ephemeral working documents: designs, plans, and per-run state |
+| `.omc/` | Harness-specific working state |
+| `.worktrees/` | Git worktrees created for parallel work |
+
+Every declared path is gitignored, and nothing under it is ever tracked; the `harness-boundary` verification family owns verifying both properties against this list (AFDS §7.4). A harness that needs another working directory adds the glob here and to [.gitignore](../../.gitignore) in the same PR, rather than writing into a tracked bucket.
+
 ## Expected Inputs From a Harness
 
 - a clean or intentionally dirty workspace checkout with file history intact
@@ -46,7 +59,7 @@ Old scratch directories and recreated side buckets are non-canonical and should 
 - Run `npx --yes -- markdownlint-cli2 --config .markdownlint.json <changed markdown files>` when markdown changes.
 - Run `node scripts/validate-doc-paths.mjs` when docs, paths, or links change.
 - Run `node scripts/validate-doc-ports.mjs` when architecture docs or port references change.
-- Treat `.omc/` or any other harness-specific working state as non-canonical unless it is explicitly promoted into the documented buckets above.
+- Treat anything under a declared harness working directory, and any other harness-specific working state, as non-canonical unless it is explicitly promoted into the documented buckets above.
 
 ## Non-Goals
 

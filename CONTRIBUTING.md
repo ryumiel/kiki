@@ -27,8 +27,8 @@ The values the [Documentation Standard](docs/guidelines/documentation-standard.m
 - **Language:** durable documents are written in English (AFDS §8 rule 9).
 - **Documentation release cycle:** 90 days, the AFDS default (AFDS §11). It bounds `Unenforced until` markers and the life of transitional tables such as the decision-record "Formerly" map once it lands.
 - **Issue tracker:** GitHub Issues in this repository.
-- **Harness working directories:** [docs/harness/external-harness-boundary.md](docs/harness/external-harness-boundary.md) is the declaring document (AFDS §3); its glob list is pending migration work listed in AFDS §10.
-- **Read-set budget:** 20,000 words (AFDS §7.6); [AGENTS.md](AGENTS.md) marks the required-reading block, pending the same migration.
+- **Harness working directories:** [docs/harness/external-harness-boundary.md](docs/harness/external-harness-boundary.md) is the declaring document (AFDS §3); its "Declared Harness Working Directories" table is the glob list.
+- **Read-set budget:** 20,000 words (AFDS §7.6); [AGENTS.md](AGENTS.md) marks the required-reading block, pending migration work listed in AFDS §10.
 - **Documentation verification:** [AFDS §7.4](docs/guidelines/documentation-standard.md) names each verification family's target check and what stays reviewed until the check covers it. The PR reviewer applies the [Change Review Checklist](docs/guidelines/documentation-checklists.md#change-review-checklist) items the families name; maintainers review continuing coverage at gardening (AFDS §10.1). The checks run when `scripts/hooks/pre-commit` and `.github/workflows/docs.yml` say they do. A requirement is not waived because its method is manual.
 
 ## Commit Policy

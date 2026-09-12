@@ -1,6 +1,5 @@
 # Dependency Audit Guideline
 
-**Status:** Draft\
 **Applies to:** Cargo, root npm tooling, Rio, desktop/Tauri, dependency
 lockfiles, and dependency-audit findings in the Kiki repository\
 **Goal:** Keep dependency remediation scoped, reviewable, and tied to runtime
