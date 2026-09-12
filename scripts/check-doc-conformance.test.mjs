@@ -168,6 +168,55 @@ test("treats the owning directory index as discoverability coverage", () => {
   assert.deepEqual(findings, []);
 });
 
+test("requires a real index link rather than a bare filename mention", () => {
+  write("docs/specs/new-capability.md", "# New Capability\n");
+  write(
+    "docs/specs/README.md",
+    [
+      "# Specs",
+      "",
+      "Superseded by new-capability.md; see the link below.",
+      "",
+      "- [legacy-new-capability.md](legacy-new-capability.md)",
+      "",
+    ].join("\n"),
+  );
+  fs.writeFileSync(
+    path.join(tempRoot, "MAP.md"),
+    "# MAP\n\n- [docs/specs/README.md](docs/specs/README.md)\n",
+    "utf8",
+  );
+
+  const findings = analyzeRepository({
+    root: tempRoot,
+    includeMapCoverage: true,
+  });
+
+  assert.deepEqual(
+    findings.map((finding) => finding.file),
+    ["docs/specs/new-capability.md"],
+  );
+});
+
+test("does not let a bucket index MAP.md never links suppress findings", () => {
+  write("docs/specs/new-capability.md", "# New Capability\n");
+  write(
+    "docs/specs/README.md",
+    "# Specs\n\n- [new-capability.md](new-capability.md)\n",
+  );
+  fs.writeFileSync(path.join(tempRoot, "MAP.md"), "# MAP\n", "utf8");
+
+  const findings = analyzeRepository({
+    root: tempRoot,
+    includeMapCoverage: true,
+  });
+
+  assert.deepEqual(
+    findings.map((finding) => finding.file),
+    ["docs/specs/new-capability.md"],
+  );
+});
+
 test("CLI remains advisory and exits zero when findings are present", () => {
   write("docs/arch/placeholder.md", "# Placeholder\n\nTODO: fill this in\n");
 
