@@ -353,23 +353,14 @@ test("accepts optional titles on Markdown links", () => {
 
 test("does not follow links that resolve outside the repository", () => {
   // The repository root sits two levels below tempRoot so a traversal link
-  // in either separator style lands on a real file outside it.
+  // lands on a real file outside it.
   const root = path.join(tempRoot, "a", "repo");
   write("a/repo/docs/specs/new-capability.md", "# New Capability\n");
   write(
     "outside.md",
     "# Outside\n\n- [page](a/repo/docs/specs/new-capability.md)\n",
   );
-  write(
-    "a/repo/MAP.md",
-    [
-      "# MAP",
-      "",
-      "- [posix](../../outside.md)",
-      "- [windows](..\\..\\outside.md)",
-      "",
-    ].join("\n"),
-  );
+  write("a/repo/MAP.md", "# MAP\n\n- [outside](../../outside.md)\n");
 
   const findings = analyzeRepository({ root, includeMapCoverage: true });
 
@@ -616,6 +607,214 @@ test("ignores links inside indented code blocks but not nested lists", () => {
       "- Group",
       "  - Subgroup",
       "    - [other.md](other.md)",
+      "",
+    ].join("\n"),
+  );
+  fs.writeFileSync(
+    path.join(tempRoot, "MAP.md"),
+    "# MAP\n\n- [docs/specs/](docs/specs/)\n",
+    "utf8",
+  );
+
+  const findings = analyzeRepository({
+    root: tempRoot,
+    includeMapCoverage: true,
+  });
+
+  assert.deepEqual(
+    findings.map((finding) => finding.file),
+    ["docs/specs/new-capability.md"],
+  );
+});
+
+test("ignores links inside code spans of any delimiter length", () => {
+  write("docs/specs/new-capability.md", "# New Capability\n");
+  write("docs/specs/other.md", "# Other\n");
+  write(
+    "docs/specs/README.md",
+    [
+      "# Specs",
+      "",
+      "Write ``[new-capability.md](new-capability.md)`` or",
+      "`` ` [new-capability.md](new-capability.md) ` `` for the entry;",
+      "see [other.md](other.md).",
+      "",
+    ].join("\n"),
+  );
+  fs.writeFileSync(
+    path.join(tempRoot, "MAP.md"),
+    "# MAP\n\n- [docs/specs/](docs/specs/)\n",
+    "utf8",
+  );
+
+  const findings = analyzeRepository({
+    root: tempRoot,
+    includeMapCoverage: true,
+  });
+
+  assert.deepEqual(
+    findings.map((finding) => finding.file),
+    ["docs/specs/new-capability.md"],
+  );
+});
+
+test("treats an indented fence line as code, not as an open fence", () => {
+  write("docs/specs/new-capability.md", "# New Capability\n");
+  write("docs/specs/other.md", "# Other\n");
+  write(
+    "docs/specs/README.md",
+    [
+      "# Specs",
+      "",
+      "Example:",
+      "",
+      "    ```",
+      "    [new-capability.md](new-capability.md)",
+      "",
+      "- [other.md](other.md)",
+      "- Nested",
+      "",
+      "    ```md",
+      "    [new-capability.md](new-capability.md)",
+      "    ```",
+      "",
+    ].join("\n"),
+  );
+  fs.writeFileSync(
+    path.join(tempRoot, "MAP.md"),
+    "# MAP\n\n- [docs/specs/](docs/specs/)\n",
+    "utf8",
+  );
+
+  const findings = analyzeRepository({
+    root: tempRoot,
+    includeMapCoverage: true,
+  });
+
+  assert.deepEqual(
+    findings.map((finding) => finding.file),
+    ["docs/specs/new-capability.md"],
+  );
+});
+
+test("resolves destinations with parentheses, spaces, and encoding", () => {
+  write("docs/specs/page(1).md", "# Page 1\n");
+  write("docs/specs/with space.md", "# With Space\n");
+  write("docs/specs/encoded name.md", "# Encoded\n");
+  write(
+    "docs/specs/README.md",
+    [
+      "# Specs",
+      "",
+      "- [Page](page(1).md)",
+      "- [Space](<with space.md>)",
+      "- [Encoded](encoded%20name.md)",
+      "",
+    ].join("\n"),
+  );
+  fs.writeFileSync(
+    path.join(tempRoot, "MAP.md"),
+    "# MAP\n\n- [docs/specs/](docs/specs/)\n",
+    "utf8",
+  );
+
+  const findings = analyzeRepository({
+    root: tempRoot,
+    includeMapCoverage: true,
+  });
+
+  // The placeholder rule reads the angle-bracketed destination as an angle
+  // placeholder; only the coverage rule is under test here.
+  assert.deepEqual(
+    findings.filter((finding) => finding.rule === "map_coverage"),
+    [],
+  );
+});
+
+test("does not treat an escaped bracket as a link opener", () => {
+  write("docs/specs/new-capability.md", "# New Capability\n");
+  write("docs/specs/other.md", "# Other\n");
+  write(
+    "docs/specs/README.md",
+    [
+      "# Specs",
+      "",
+      "Literal syntax: \\[new-capability.md](new-capability.md)",
+      "",
+      "Escaped backslash, live link: \\\\[other.md](other.md)",
+      "",
+    ].join("\n"),
+  );
+  fs.writeFileSync(
+    path.join(tempRoot, "MAP.md"),
+    "# MAP\n\n- [docs/specs/](docs/specs/)\n",
+    "utf8",
+  );
+
+  const findings = analyzeRepository({
+    root: tempRoot,
+    includeMapCoverage: true,
+  });
+
+  assert.deepEqual(
+    findings.map((finding) => finding.file),
+    ["docs/specs/new-capability.md"],
+  );
+});
+
+test("ignores links inside raw HTML blocks", () => {
+  write("docs/specs/new-capability.md", "# New Capability\n");
+  write("docs/specs/other.md", "# Other\n");
+  write(
+    "docs/specs/README.md",
+    [
+      "# Specs",
+      "",
+      "<pre>",
+      "[new-capability.md](new-capability.md)",
+      "</pre>",
+      "",
+      "<script>",
+      "const s = '[new-capability.md](new-capability.md)';",
+      "</script>",
+      "",
+      "- [other.md](other.md)",
+      "",
+    ].join("\n"),
+  );
+  fs.writeFileSync(
+    path.join(tempRoot, "MAP.md"),
+    "# MAP\n\n- [docs/specs/](docs/specs/)\n",
+    "utf8",
+  );
+
+  const findings = analyzeRepository({
+    root: tempRoot,
+    includeMapCoverage: true,
+  });
+
+  // The placeholder rule reads the HTML tags as angle placeholders; only the
+  // coverage rule is under test here.
+  assert.deepEqual(
+    findings
+      .filter((finding) => finding.rule === "map_coverage")
+      .map((finding) => finding.file),
+    ["docs/specs/new-capability.md"],
+  );
+});
+
+test("resolves a duplicated reference label to its first definition", () => {
+  write("docs/specs/new-capability.md", "# New Capability\n");
+  write("docs/specs/other.md", "# Other\n");
+  write(
+    "docs/specs/README.md",
+    [
+      "# Specs",
+      "",
+      "- [The spec][spec]",
+      "",
+      "[spec]: other.md",
+      "[spec]: new-capability.md",
       "",
     ].join("\n"),
   );

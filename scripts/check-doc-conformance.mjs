@@ -12,6 +12,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { fromMarkdown } from "mdast-util-from-markdown";
 
 const SCRIPT_DIR = path.dirname(fileURLToPath(import.meta.url));
 const DEFAULT_ROOT = path.resolve(SCRIPT_DIR, "..");
@@ -179,69 +180,24 @@ function collectMarkdownFiles(root) {
   );
 }
 
-const LIST_ITEM_PATTERN = /^\s*(?:[-*+]|\d+[.)])\s/;
+// Every node of an mdast tree, depth first.
+function* walkTree(node) {
+  yield node;
+  for (const child of node.children ?? []) yield* walkTree(child);
+}
 
-// Marks the lines inside code blocks. A fence opens with three or more
-// backticks or tildes and closes only with a bare fence of the same character
-// at least as long, so a shorter or different fence inside stays literal.
-// An indented code block is a run of lines indented four spaces or a tab that
-// follows a blank line; it is recognized only at the top level, because inside
-// a list item that indentation is ordinary continuation text and telling the
-// two apart needs the container structure a Markdown parser tracks.
-function buildCodeBlockMap(lines) {
-  const inBlock = new Array(lines.length).fill(false);
-  let fence = null;
-  let indented = false;
-  let lastNonBlank = null;
-
-  for (let i = 0; i < lines.length; i++) {
-    const line = lines[i];
-    const match = line.match(/^\s*(`{3,}|~{3,})(.*)$/);
-
-    if (fence !== null) {
-      inBlock[i] = true;
-      if (
-        match &&
-        match[1][0] === fence.char &&
-        match[1].length >= fence.length &&
-        match[2].trim() === ""
-      ) {
-        fence = null;
-        lastNonBlank = line;
-      }
-      continue;
+// `content` with every code block and code span replaced by spaces. Line
+// breaks are kept, so the result splits into the same lines as the original.
+function blankCode(content) {
+  const chars = content.split("");
+  for (const node of walkTree(fromMarkdown(content))) {
+    if (node.type !== "code" && node.type !== "inlineCode") continue;
+    const { start, end } = node.position;
+    for (let i = start.offset; i < end.offset; i++) {
+      if (chars[i] !== "\n" && chars[i] !== "\r") chars[i] = " ";
     }
-
-    const isBlank = line.trim() === "";
-    const isIndented = /^( {4}|\t)/.test(line);
-
-    if (indented && (isIndented || isBlank)) {
-      inBlock[i] = isIndented;
-      continue;
-    }
-    indented = false;
-
-    if (match && !(match[1][0] === "`" && match[2].includes("`"))) {
-      fence = { char: match[1][0], length: match[1].length };
-      inBlock[i] = true;
-      lastNonBlank = line;
-      continue;
-    }
-
-    const afterBlank = i === 0 || lines[i - 1].trim() === "";
-    const topLevelBefore =
-      lastNonBlank === null ||
-      (!/^\s/.test(lastNonBlank) && !LIST_ITEM_PATTERN.test(lastNonBlank));
-    if (isIndented && afterBlank && topLevelBefore) {
-      indented = true;
-      inBlock[i] = true;
-      continue;
-    }
-
-    if (!isBlank) lastNonBlank = line;
   }
-
-  return inBlock;
+  return chars.join("");
 }
 
 function normalizedHeading(heading) {
@@ -255,10 +211,6 @@ function extractHeadings(content) {
     if (match) headings.add(normalizedHeading(match[1]));
   }
   return headings;
-}
-
-function stripInlineCodeSpans(line) {
-  return line.replace(/`[^`]*`/g, "");
 }
 
 function hasAnglePlaceholder(line) {
@@ -287,13 +239,13 @@ function findPlaceholderFindings(root, files) {
     if (!isUnder(rel, PLACEHOLDER_DOC_ROOTS) && !isModuleDoc(rel)) continue;
     if (isTemplateOrGuidelineExample(rel)) continue;
 
-    const lines = fs.readFileSync(file, "utf8").split(/\r?\n/);
-    const inCodeBlock = buildCodeBlockMap(lines);
+    const content = fs.readFileSync(file, "utf8");
+    const lines = content.split(/\r?\n/);
+    const proseLines = blankCode(content).split(/\r?\n/);
 
     for (let i = 0; i < lines.length; i++) {
-      if (inCodeBlock[i]) continue;
       const context = lines[i].trim();
-      const searchable = stripInlineCodeSpans(context);
+      const searchable = proseLines[i].trim();
       const markerMatch = searchable.match(/\b(TODO|TBD|FIXME)\b:?/i);
       const angleMatch = hasAnglePlaceholder(searchable);
 
@@ -345,31 +297,6 @@ function findRequiredHeadingFindings(root, files) {
   return findings;
 }
 
-// Link text may break across lines but not across a blank line.
-const LINK_TEXT = String.raw`(?:[^\]\n]|\n(?![ \t]*\n))`;
-// Inline link with an optional title: [text](destination "title"). Up to one
-// line ending may separate the text from the destination.
-const INLINE_LINK_PATTERN = new RegExp(
-  String.raw`\[${LINK_TEXT}*\]\([ \t]*\n?[ \t]*([^)\s]+)(?:\s+(?:"[^"]*"|'[^']*'|\([^)]*\)))?\s*\)`,
-  "g",
-);
-// Reference-style link in full, collapsed, or shortcut form: [text][label],
-// [label][], or [label]. The label resolves through a definition line.
-const REFERENCE_LINK_PATTERN = new RegExp(
-  String.raw`\[(${LINK_TEXT}+)\](?:\[([^\]\n]*)\])?(?![(\[])`,
-  "g",
-);
-// Link reference definition: [label]: destination "title".
-const LINK_DEFINITION_PATTERN = /^ {0,3}\[([^\]\n]+)\]:\s*<?([^\s>]+)>?/gm;
-// Renders without a navigable link: an HTML comment, or an image in inline,
-// reference, or shortcut form.
-const HTML_COMMENT_PATTERN = /<!--[\s\S]*?-->/g;
-const IMAGE_PATTERN = /!\[[^\]]*\](?:\([^)]*\)|\[[^\]]*\])?/g;
-
-function normalizeLinkLabel(label) {
-  return label.trim().toLowerCase().replace(/\s+/g, " ");
-}
-
 // Physical path of `absolute` when it exists and lies below `realRoot`, so
 // neither a Windows-style `..\` traversal nor a symlink escapes containment.
 function containedRealPath(realRoot, absolute) {
@@ -395,8 +322,13 @@ function containedRealPath(realRoot, absolute) {
 // when it points at nothing inside the repository. A link to a directory
 // reaches that directory's README.md, as a browser does.
 function resolveLinkTarget(realRoot, dir, rawDestination) {
-  const destination = rawDestination.split("#")[0];
+  let destination = rawDestination.split("#")[0];
   if (!destination || /^[a-z][a-z0-9+.-]*:/i.test(destination)) return null;
+  try {
+    destination = decodeURIComponent(destination);
+  } catch {
+    // Not percent-encoded; use the destination as written.
+  }
 
   let real = containedRealPath(
     realRoot,
@@ -411,43 +343,30 @@ function resolveLinkTarget(realRoot, dir, rawDestination) {
   return toRepoPath(realRoot, real);
 }
 
-// Repo-relative targets of the Markdown links in `rel`: inline links, and
-// reference-style links whose label a definition in the same file resolves.
-// Code blocks, inline code spans, HTML comments, and images contribute none.
+// Repo-relative targets of the navigable links in `rel`, read from its mdast
+// tree: inline links, and reference-style links resolved through the
+// document's definitions, where the first definition of a label wins. Code,
+// raw HTML, and images are distinct node types and so contribute nothing.
 function readLinkTargets(realRoot, rel) {
-  const lines = fs
-    .readFileSync(path.join(realRoot, rel), "utf8")
-    .split(/\r?\n/);
-  const inCodeBlock = buildCodeBlockMap(lines);
+  const tree = fromMarkdown(fs.readFileSync(path.join(realRoot, rel), "utf8"));
   const dir = path.posix.dirname(rel);
 
-  // Blank out code line by line, then scan the remaining prose as one text so
-  // a link that breaks across lines is still seen whole.
-  const prose = lines
-    .map((line, i) => (inCodeBlock[i] ? "" : stripInlineCodeSpans(line)))
-    .join("\n")
-    .replace(HTML_COMMENT_PATTERN, "")
-    .replace(IMAGE_PATTERN, "");
-
   const definitions = new Map();
-  for (const match of prose.matchAll(LINK_DEFINITION_PATTERN)) {
-    definitions.set(normalizeLinkLabel(match[1]), match[2]);
-  }
-  const usages = prose.replace(LINK_DEFINITION_PATTERN, "");
-
-  const destinations = [];
-  for (const match of usages.matchAll(INLINE_LINK_PATTERN)) {
-    destinations.push(match[1]);
-  }
-  for (const match of usages.matchAll(REFERENCE_LINK_PATTERN)) {
-    const destination = definitions.get(
-      normalizeLinkLabel(match[2] || match[1]),
-    );
-    if (destination) destinations.push(destination);
+  for (const node of walkTree(tree)) {
+    if (node.type === "definition" && !definitions.has(node.identifier)) {
+      definitions.set(node.identifier, node.url);
+    }
   }
 
   const targets = new Set();
-  for (const destination of destinations) {
+  for (const node of walkTree(tree)) {
+    let destination = null;
+    if (node.type === "link") destination = node.url;
+    if (node.type === "linkReference") {
+      destination = definitions.get(node.identifier) ?? null;
+    }
+    if (destination === null) continue;
+
     const target = resolveLinkTarget(realRoot, dir, destination);
     if (target) targets.add(target);
   }
