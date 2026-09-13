@@ -179,33 +179,66 @@ function collectMarkdownFiles(root) {
   );
 }
 
-// Marks the lines inside fenced code blocks. A fence opens with three or more
+const LIST_ITEM_PATTERN = /^\s*(?:[-*+]|\d+[.)])\s/;
+
+// Marks the lines inside code blocks. A fence opens with three or more
 // backticks or tildes and closes only with a bare fence of the same character
 // at least as long, so a shorter or different fence inside stays literal.
+// An indented code block is a run of lines indented four spaces or a tab that
+// follows a blank line; it is recognized only at the top level, because inside
+// a list item that indentation is ordinary continuation text and telling the
+// two apart needs the container structure a Markdown parser tracks.
 function buildCodeBlockMap(lines) {
   const inBlock = new Array(lines.length).fill(false);
   let fence = null;
+  let indented = false;
+  let lastNonBlank = null;
 
   for (let i = 0; i < lines.length; i++) {
-    const match = lines[i].match(/^\s*(`{3,}|~{3,})(.*)$/);
+    const line = lines[i];
+    const match = line.match(/^\s*(`{3,}|~{3,})(.*)$/);
 
-    if (fence === null) {
-      if (match && !(match[1][0] === "`" && match[2].includes("`"))) {
-        fence = { char: match[1][0], length: match[1].length };
-        inBlock[i] = true;
+    if (fence !== null) {
+      inBlock[i] = true;
+      if (
+        match &&
+        match[1][0] === fence.char &&
+        match[1].length >= fence.length &&
+        match[2].trim() === ""
+      ) {
+        fence = null;
+        lastNonBlank = line;
       }
       continue;
     }
 
-    inBlock[i] = true;
-    if (
-      match &&
-      match[1][0] === fence.char &&
-      match[1].length >= fence.length &&
-      match[2].trim() === ""
-    ) {
-      fence = null;
+    const isBlank = line.trim() === "";
+    const isIndented = /^( {4}|\t)/.test(line);
+
+    if (indented && (isIndented || isBlank)) {
+      inBlock[i] = isIndented;
+      continue;
     }
+    indented = false;
+
+    if (match && !(match[1][0] === "`" && match[2].includes("`"))) {
+      fence = { char: match[1][0], length: match[1].length };
+      inBlock[i] = true;
+      lastNonBlank = line;
+      continue;
+    }
+
+    const afterBlank = i === 0 || lines[i - 1].trim() === "";
+    const topLevelBefore =
+      lastNonBlank === null ||
+      (!/^\s/.test(lastNonBlank) && !LIST_ITEM_PATTERN.test(lastNonBlank));
+    if (isIndented && afterBlank && topLevelBefore) {
+      indented = true;
+      inBlock[i] = true;
+      continue;
+    }
+
+    if (!isBlank) lastNonBlank = line;
   }
 
   return inBlock;
@@ -312,15 +345,26 @@ function findRequiredHeadingFindings(root, files) {
   return findings;
 }
 
-// Inline link with an optional title: [text](destination "title"). The
-// lookbehind excludes images, which render without a navigable link.
-const INLINE_LINK_PATTERN =
-  /(?<!!)\[[^\]]*\]\(\s*([^)\s]+)(?:\s+(?:"[^"]*"|'[^']*'|\([^)]*\)))?\s*\)/g;
+// Link text may break across lines but not across a blank line.
+const LINK_TEXT = String.raw`(?:[^\]\n]|\n(?![ \t]*\n))`;
+// Inline link with an optional title: [text](destination "title"). Up to one
+// line ending may separate the text from the destination.
+const INLINE_LINK_PATTERN = new RegExp(
+  String.raw`\[${LINK_TEXT}*\]\([ \t]*\n?[ \t]*([^)\s]+)(?:\s+(?:"[^"]*"|'[^']*'|\([^)]*\)))?\s*\)`,
+  "g",
+);
 // Reference-style link in full, collapsed, or shortcut form: [text][label],
 // [label][], or [label]. The label resolves through a definition line.
-const REFERENCE_LINK_PATTERN = /(?<!!)\[([^\]]+)\](?:\[([^\]]*)\])?(?![(\[])/g;
+const REFERENCE_LINK_PATTERN = new RegExp(
+  String.raw`\[(${LINK_TEXT}+)\](?:\[([^\]\n]*)\])?(?![(\[])`,
+  "g",
+);
 // Link reference definition: [label]: destination "title".
-const LINK_DEFINITION_PATTERN = /^\s{0,3}\[([^\]]+)\]:\s*<?([^\s>]+)>?/;
+const LINK_DEFINITION_PATTERN = /^ {0,3}\[([^\]\n]+)\]:\s*<?([^\s>]+)>?/gm;
+// Renders without a navigable link: an HTML comment, or an image in inline,
+// reference, or shortcut form.
+const HTML_COMMENT_PATTERN = /<!--[\s\S]*?-->/g;
+const IMAGE_PATTERN = /!\[[^\]]*\](?:\([^)]*\)|\[[^\]]*\])?/g;
 
 function normalizeLinkLabel(label) {
   return label.trim().toLowerCase().replace(/\s+/g, " ");
@@ -367,9 +411,9 @@ function resolveLinkTarget(realRoot, dir, rawDestination) {
   return toRepoPath(realRoot, real);
 }
 
-// Repo-relative targets of the Markdown links in `rel`, outside fenced code
-// blocks and inline code spans: inline links, and reference-style links whose
-// label a definition line in the same file resolves. Images do not count.
+// Repo-relative targets of the Markdown links in `rel`: inline links, and
+// reference-style links whose label a definition in the same file resolves.
+// Code blocks, inline code spans, HTML comments, and images contribute none.
 function readLinkTargets(realRoot, rel) {
   const lines = fs
     .readFileSync(path.join(realRoot, rel), "utf8")
@@ -377,37 +421,36 @@ function readLinkTargets(realRoot, rel) {
   const inCodeBlock = buildCodeBlockMap(lines);
   const dir = path.posix.dirname(rel);
 
+  // Blank out code line by line, then scan the remaining prose as one text so
+  // a link that breaks across lines is still seen whole.
+  const prose = lines
+    .map((line, i) => (inCodeBlock[i] ? "" : stripInlineCodeSpans(line)))
+    .join("\n")
+    .replace(HTML_COMMENT_PATTERN, "")
+    .replace(IMAGE_PATTERN, "");
+
   const definitions = new Map();
-  for (let i = 0; i < lines.length; i++) {
-    if (inCodeBlock[i]) continue;
-    const definition = lines[i].match(LINK_DEFINITION_PATTERN);
-    if (definition) {
-      definitions.set(normalizeLinkLabel(definition[1]), definition[2]);
-    }
+  for (const match of prose.matchAll(LINK_DEFINITION_PATTERN)) {
+    definitions.set(normalizeLinkLabel(match[1]), match[2]);
+  }
+  const usages = prose.replace(LINK_DEFINITION_PATTERN, "");
+
+  const destinations = [];
+  for (const match of usages.matchAll(INLINE_LINK_PATTERN)) {
+    destinations.push(match[1]);
+  }
+  for (const match of usages.matchAll(REFERENCE_LINK_PATTERN)) {
+    const destination = definitions.get(
+      normalizeLinkLabel(match[2] || match[1]),
+    );
+    if (destination) destinations.push(destination);
   }
 
   const targets = new Set();
-  for (let i = 0; i < lines.length; i++) {
-    if (inCodeBlock[i] || LINK_DEFINITION_PATTERN.test(lines[i])) continue;
-
-    const searchable = stripInlineCodeSpans(lines[i]);
-    const destinations = [];
-    for (const match of searchable.matchAll(INLINE_LINK_PATTERN)) {
-      destinations.push(match[1]);
-    }
-    for (const match of searchable.matchAll(REFERENCE_LINK_PATTERN)) {
-      const destination = definitions.get(
-        normalizeLinkLabel(match[2] || match[1]),
-      );
-      if (destination) destinations.push(destination);
-    }
-
-    for (const destination of destinations) {
-      const target = resolveLinkTarget(realRoot, dir, destination);
-      if (target) targets.add(target);
-    }
+  for (const destination of destinations) {
+    const target = resolveLinkTarget(realRoot, dir, destination);
+    if (target) targets.add(target);
   }
-
   return targets;
 }
 
