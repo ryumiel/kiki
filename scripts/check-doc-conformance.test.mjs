@@ -731,6 +731,35 @@ test("resolves destinations with parentheses, spaces, and encoding", () => {
   );
 });
 
+test("ignores query strings and fragments on destinations", () => {
+  write("docs/specs/new-capability.md", "# New Capability\n");
+  write("docs/specs/other.md", "# Other\n");
+  write("docs/specs/what?.md", "# Literal Question Mark\n");
+  write(
+    "docs/specs/README.md",
+    [
+      "# Specs",
+      "",
+      "- [Plain view](new-capability.md?plain=1)",
+      "- [Section](other.md?plain=1#top)",
+      "- [Encoded](what%3F.md)",
+      "",
+    ].join("\n"),
+  );
+  fs.writeFileSync(
+    path.join(tempRoot, "MAP.md"),
+    "# MAP\n\n- [docs/specs/](docs/specs/)\n",
+    "utf8",
+  );
+
+  const findings = analyzeRepository({
+    root: tempRoot,
+    includeMapCoverage: true,
+  });
+
+  assert.deepEqual(findings, []);
+});
+
 test("does not treat an escaped bracket as a link opener", () => {
   write("docs/specs/new-capability.md", "# New Capability\n");
   write("docs/specs/other.md", "# Other\n");

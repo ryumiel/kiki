@@ -322,7 +322,9 @@ function containedRealPath(realRoot, absolute) {
 // when it points at nothing inside the repository. A link to a directory
 // reaches that directory's README.md, as a browser does.
 function resolveLinkTarget(realRoot, dir, rawDestination) {
-  let destination = rawDestination.split("#")[0];
+  // Drop the query and fragment first; a percent-encoded `?` or `#` in a
+  // filename survives because decoding happens afterwards.
+  let destination = rawDestination.split(/[?#]/)[0];
   if (!destination || /^[a-z][a-z0-9+.-]*:/i.test(destination)) return null;
   try {
     destination = decodeURIComponent(destination);
