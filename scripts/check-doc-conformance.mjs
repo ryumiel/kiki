@@ -179,17 +179,33 @@ function collectMarkdownFiles(root) {
   );
 }
 
+// Marks the lines inside fenced code blocks. A fence opens with three or more
+// backticks or tildes and closes only with a bare fence of the same character
+// at least as long, so a shorter or different fence inside stays literal.
 function buildCodeBlockMap(lines) {
   const inBlock = new Array(lines.length).fill(false);
-  let inside = false;
+  let fence = null;
 
   for (let i = 0; i < lines.length; i++) {
-    if (/^\s*```/.test(lines[i])) {
-      inside = !inside;
-      inBlock[i] = true;
+    const match = lines[i].match(/^\s*(`{3,}|~{3,})(.*)$/);
+
+    if (fence === null) {
+      if (match && !(match[1][0] === "`" && match[2].includes("`"))) {
+        fence = { char: match[1][0], length: match[1].length };
+        inBlock[i] = true;
+      }
       continue;
     }
-    inBlock[i] = inside;
+
+    inBlock[i] = true;
+    if (
+      match &&
+      match[1][0] === fence.char &&
+      match[1].length >= fence.length &&
+      match[2].trim() === ""
+    ) {
+      fence = null;
+    }
   }
 
   return inBlock;
@@ -296,53 +312,99 @@ function findRequiredHeadingFindings(root, files) {
   return findings;
 }
 
-// Inline link with an optional title: [text](destination "title").
-const MARKDOWN_LINK_PATTERN =
-  /\[[^\]]*\]\(\s*([^)\s]+)(?:\s+(?:"[^"]*"|'[^']*'|\([^)]*\)))?\s*\)/g;
+// Inline link with an optional title: [text](destination "title"). The
+// lookbehind excludes images, which render without a navigable link.
+const INLINE_LINK_PATTERN =
+  /(?<!!)\[[^\]]*\]\(\s*([^)\s]+)(?:\s+(?:"[^"]*"|'[^']*'|\([^)]*\)))?\s*\)/g;
+// Reference-style link in full, collapsed, or shortcut form: [text][label],
+// [label][], or [label]. The label resolves through a definition line.
+const REFERENCE_LINK_PATTERN = /(?<!!)\[([^\]]+)\](?:\[([^\]]*)\])?(?![(\[])/g;
+// Link reference definition: [label]: destination "title".
+const LINK_DEFINITION_PATTERN = /^\s{0,3}\[([^\]]+)\]:\s*<?([^\s>]+)>?/;
 
-// Repo-relative targets of the inline Markdown links in `rel`, outside fenced
-// code blocks and inline code spans. External URLs and links that resolve
-// outside the repository are dropped; a link to a directory reaches that
-// directory's README.md, as a browser does.
-function readLinkTargets(root, rel) {
-  const lines = fs.readFileSync(path.join(root, rel), "utf8").split(/\r?\n/);
+function normalizeLinkLabel(label) {
+  return label.trim().toLowerCase().replace(/\s+/g, " ");
+}
+
+// Physical path of `absolute` when it exists and lies below `realRoot`, so
+// neither a Windows-style `..\` traversal nor a symlink escapes containment.
+function containedRealPath(realRoot, absolute) {
+  let real;
+  try {
+    real = fs.realpathSync(absolute);
+  } catch {
+    return null;
+  }
+
+  const relative = path.relative(realRoot, real);
+  if (
+    relative === ".." ||
+    relative.startsWith(`..${path.sep}`) ||
+    path.isAbsolute(relative)
+  ) {
+    return null;
+  }
+  return real;
+}
+
+// Repo-relative path a link destination in directory `dir` reaches, or null
+// when it points at nothing inside the repository. A link to a directory
+// reaches that directory's README.md, as a browser does.
+function resolveLinkTarget(realRoot, dir, rawDestination) {
+  const destination = rawDestination.split("#")[0];
+  if (!destination || /^[a-z][a-z0-9+.-]*:/i.test(destination)) return null;
+
+  let real = containedRealPath(
+    realRoot,
+    path.resolve(realRoot, dir, destination),
+  );
+  if (real === null) return null;
+
+  if (fs.statSync(real).isDirectory()) {
+    real = containedRealPath(realRoot, path.join(real, "README.md"));
+    if (real === null || !fs.statSync(real).isFile()) return null;
+  }
+  return toRepoPath(realRoot, real);
+}
+
+// Repo-relative targets of the Markdown links in `rel`, outside fenced code
+// blocks and inline code spans: inline links, and reference-style links whose
+// label a definition line in the same file resolves. Images do not count.
+function readLinkTargets(realRoot, rel) {
+  const lines = fs
+    .readFileSync(path.join(realRoot, rel), "utf8")
+    .split(/\r?\n/);
   const inCodeBlock = buildCodeBlockMap(lines);
   const dir = path.posix.dirname(rel);
-  const targets = new Set();
 
+  const definitions = new Map();
   for (let i = 0; i < lines.length; i++) {
     if (inCodeBlock[i]) continue;
+    const definition = lines[i].match(LINK_DEFINITION_PATTERN);
+    if (definition) {
+      definitions.set(normalizeLinkLabel(definition[1]), definition[2]);
+    }
+  }
+
+  const targets = new Set();
+  for (let i = 0; i < lines.length; i++) {
+    if (inCodeBlock[i] || LINK_DEFINITION_PATTERN.test(lines[i])) continue;
 
     const searchable = stripInlineCodeSpans(lines[i]);
-    for (const match of searchable.matchAll(MARKDOWN_LINK_PATTERN)) {
-      const destination = match[1].split("#")[0];
-      if (!destination || /^[a-z][a-z0-9+.-]*:/i.test(destination)) continue;
+    const destinations = [];
+    for (const match of searchable.matchAll(INLINE_LINK_PATTERN)) {
+      destinations.push(match[1]);
+    }
+    for (const match of searchable.matchAll(REFERENCE_LINK_PATTERN)) {
+      const destination = definitions.get(
+        normalizeLinkLabel(match[2] || match[1]),
+      );
+      if (destination) destinations.push(destination);
+    }
 
-      // Resolve with native path semantics so a Windows-style `..\` escapes
-      // the same containment check as `../`; only the resolved path is read.
-      const absolute = path.resolve(root, dir, destination);
-      const relative = path.relative(root, absolute);
-      if (
-        relative === ".." ||
-        relative.startsWith(`..${path.sep}`) ||
-        path.isAbsolute(relative)
-      ) {
-        continue;
-      }
-
-      let stat;
-      try {
-        stat = fs.statSync(absolute);
-      } catch {
-        continue;
-      }
-      let target = toRepoPath(root, absolute);
-      if (stat.isDirectory()) {
-        target = target ? `${target}/README.md` : "README.md";
-        if (!fs.existsSync(path.join(root, target))) continue;
-      }
-
-      targets.add(target);
+    for (const destination of destinations) {
+      const target = resolveLinkTarget(realRoot, dir, destination);
+      if (target) targets.add(target);
     }
   }
 
@@ -354,12 +416,13 @@ function readLinkTargets(root, rel) {
 // that starts at MAP.md. Follow that chain through every Markdown file it
 // reaches; an index or entry document that nothing links contributes nothing.
 function collectReachableFromMap(root, mapRel) {
+  const realRoot = fs.realpathSync(root);
   const reachable = new Set([mapRel]);
   const queue = [mapRel];
 
   while (queue.length > 0) {
     const current = queue.shift();
-    for (const target of readLinkTargets(root, current)) {
+    for (const target of readLinkTargets(realRoot, current)) {
       if (reachable.has(target)) continue;
       reachable.add(target);
       if (target.endsWith(".md")) queue.push(target);

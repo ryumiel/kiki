@@ -379,6 +379,122 @@ test("does not follow links that resolve outside the repository", () => {
   );
 });
 
+test("does not treat an image as a navigable link", () => {
+  write("docs/specs/new-capability.md", "# New Capability\n");
+  write(
+    "docs/specs/README.md",
+    "# Specs\n\n![rendered inline](new-capability.md)\n",
+  );
+  fs.writeFileSync(
+    path.join(tempRoot, "MAP.md"),
+    "# MAP\n\n- [docs/specs/](docs/specs/)\n",
+    "utf8",
+  );
+
+  const findings = analyzeRepository({
+    root: tempRoot,
+    includeMapCoverage: true,
+  });
+
+  assert.deepEqual(
+    findings.map((finding) => finding.file),
+    ["docs/specs/new-capability.md"],
+  );
+});
+
+test("follows reference-style links through their definitions", () => {
+  write("docs/specs/full.md", "# Full\n");
+  write("docs/specs/collapsed.md", "# Collapsed\n");
+  write("docs/specs/shortcut.md", "# Shortcut\n");
+  write(
+    "docs/specs/README.md",
+    [
+      "# Specs",
+      "",
+      "- Full form: [the full spec][Full Spec]",
+      "- Collapsed form: [collapsed][]",
+      "- Shortcut form: [shortcut]",
+      "",
+      '[full spec]: full.md "Full"',
+      "[collapsed]: collapsed.md",
+      "  [shortcut]: shortcut.md 'Shortcut'",
+      "",
+    ].join("\n"),
+  );
+  fs.writeFileSync(
+    path.join(tempRoot, "MAP.md"),
+    "# MAP\n\n- [Specs][specs]\n\n[specs]: docs/specs/\n",
+    "utf8",
+  );
+
+  const findings = analyzeRepository({
+    root: tempRoot,
+    includeMapCoverage: true,
+  });
+
+  assert.deepEqual(findings, []);
+});
+
+test("ignores links inside tilde fences and shorter nested fences", () => {
+  write("docs/specs/new-capability.md", "# New Capability\n");
+  write(
+    "docs/specs/README.md",
+    [
+      "# Specs",
+      "",
+      "~~~md",
+      "- [new-capability.md](new-capability.md)",
+      "~~~",
+      "",
+      "````md",
+      "```",
+      "- [new-capability.md](new-capability.md)",
+      "```",
+      "````",
+      "",
+    ].join("\n"),
+  );
+  fs.writeFileSync(
+    path.join(tempRoot, "MAP.md"),
+    "# MAP\n\n- [docs/specs/](docs/specs/)\n",
+    "utf8",
+  );
+
+  const findings = analyzeRepository({
+    root: tempRoot,
+    includeMapCoverage: true,
+  });
+
+  assert.deepEqual(
+    findings.map((finding) => finding.file),
+    ["docs/specs/new-capability.md"],
+  );
+});
+
+test("does not follow a symlink that resolves outside the repository", (t) => {
+  const root = path.join(tempRoot, "a", "repo");
+  write("a/repo/docs/specs/new-capability.md", "# New Capability\n");
+  // Resolved from the symlink's own directory this link would reach the page.
+  write("outside.md", "# Outside\n\n- [page](new-capability.md)\n");
+  write("a/repo/MAP.md", "# MAP\n\n- [link](docs/specs/link.md)\n");
+  try {
+    fs.symlinkSync(
+      path.join("..", "..", "..", "..", "outside.md"),
+      path.join(root, "docs", "specs", "link.md"),
+    );
+  } catch (error) {
+    if (error.code === "EPERM") return t.skip("symlinks unavailable");
+    throw error;
+  }
+
+  const findings = analyzeRepository({ root, includeMapCoverage: true });
+
+  assert.deepEqual(
+    findings.map((finding) => finding.file),
+    ["docs/specs/new-capability.md"],
+  );
+});
+
 test("CLI remains advisory and exits zero when findings are present", () => {
   write("docs/arch/placeholder.md", "# Placeholder\n\nTODO: fill this in\n");
 
