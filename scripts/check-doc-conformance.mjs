@@ -298,59 +298,75 @@ function findRequiredHeadingFindings(root, files) {
 
 const MARKDOWN_LINK_PATTERN = /\[[^\]]*\]\(([^)\s]+)\)/g;
 
-function readIndexLinkTargets(root, indexRel, cache) {
-  if (!cache.has(indexRel)) {
-    const targets = new Set();
-    const indexPath = path.join(root, indexRel);
+// Repo-relative targets of the inline Markdown links in `rel`, outside fenced
+// code blocks. External URLs and links that escape the repository are dropped;
+// a link to a directory reaches that directory's README.md, as a browser does.
+function readLinkTargets(root, rel) {
+  const lines = fs.readFileSync(path.join(root, rel), "utf8").split(/\r?\n/);
+  const inCodeBlock = buildCodeBlockMap(lines);
+  const dir = path.posix.dirname(rel);
+  const targets = new Set();
 
-    if (fs.existsSync(indexPath)) {
-      const indexDir = path.posix.dirname(indexRel);
-      const indexText = fs.readFileSync(indexPath, "utf8");
+  for (let i = 0; i < lines.length; i++) {
+    if (inCodeBlock[i]) continue;
 
-      for (const match of indexText.matchAll(MARKDOWN_LINK_PATTERN)) {
-        const destination = match[1].split("#")[0];
-        if (!destination || /^[a-z][a-z0-9+.-]*:/i.test(destination)) continue;
-        targets.add(
-          path.posix.normalize(path.posix.join(indexDir, destination)),
-        );
+    for (const match of lines[i].matchAll(MARKDOWN_LINK_PATTERN)) {
+      const destination = match[1].split("#")[0];
+      if (!destination || /^[a-z][a-z0-9+.-]*:/i.test(destination)) continue;
+
+      let target = path.posix.normalize(path.posix.join(dir, destination));
+      if (target === ".." || target.startsWith("../")) continue;
+
+      let stat;
+      try {
+        stat = fs.statSync(path.join(root, target));
+      } catch {
+        continue;
       }
-    }
+      if (stat.isDirectory()) {
+        target = `${target.replace(/\/+$/, "")}/README.md`;
+        if (!fs.existsSync(path.join(root, target))) continue;
+      }
 
-    cache.set(indexRel, targets);
+      targets.add(target);
+    }
   }
 
-  return cache.get(indexRel);
+  return targets;
 }
 
 // AFDS 5.2: MAP.md links a bucket's index and names at most ten entries per
-// bucket, so a file is discoverable through MAP.md or through a real link in
-// the index of the directory that owns it. A bucket index carries that
-// discoverability only when MAP.md links the index itself; a deeper index
-// reached through its own entry document is left to the owning bucket.
-function isCoveredByOwningIndex(root, rel, mapText, cache) {
-  const indexRel = `${path.posix.dirname(rel)}/README.md`;
-  const isBucketIndex = indexRel.split("/").length === 3;
+// bucket, so most durable docs are discoverable only through a chain of links
+// that starts at MAP.md. Follow that chain through every Markdown file it
+// reaches; an index or entry document that nothing links contributes nothing.
+function collectReachableFromMap(root, mapRel) {
+  const reachable = new Set([mapRel]);
+  const queue = [mapRel];
 
-  if (isBucketIndex && !mapText.includes(indexRel)) return false;
+  while (queue.length > 0) {
+    const current = queue.shift();
+    for (const target of readLinkTargets(root, current)) {
+      if (reachable.has(target)) continue;
+      reachable.add(target);
+      if (target.endsWith(".md")) queue.push(target);
+    }
+  }
 
-  return readIndexLinkTargets(root, indexRel, cache).has(rel);
+  return reachable;
 }
 
 function findMapCoverageFindings(root, files) {
-  const mapPath = path.join(root, "MAP.md");
-  if (!fs.existsSync(mapPath)) return [];
+  const mapRel = "MAP.md";
+  if (!fs.existsSync(path.join(root, mapRel))) return [];
 
-  const mapText = fs.readFileSync(mapPath, "utf8");
-  const indexCache = new Map();
+  const reachable = collectReachableFromMap(root, mapRel);
   const findings = [];
 
   for (const file of files) {
     const rel = toRepoPath(root, file);
     if (!isUnder(rel, MAP_COVERAGE_ROOTS)) continue;
     if (isReadme(rel) || isTemplateOrGuidelineExample(rel)) continue;
-    if (mapText.includes(rel)) continue;
-
-    if (isCoveredByOwningIndex(root, rel, mapText, indexCache)) continue;
+    if (reachable.has(rel)) continue;
 
     findings.push({
       rule: "map_coverage",
@@ -358,9 +374,9 @@ function findMapCoverageFindings(root, files) {
       file: rel,
       line: 1,
       message:
-        "possible discoverability gap; a durable doc should be reachable from MAP.md or from the index of the directory that owns it",
+        "possible discoverability gap; no chain of Markdown links from MAP.md reaches this durable doc",
       context:
-        "Review intent before adding a link; MAP.md caps entries per bucket, so the owning index is usually the right place.",
+        "Review intent before adding a link; MAP.md caps entries per bucket, so the owning bucket index or its entry document is usually the right place.",
     });
   }
 

@@ -217,6 +217,80 @@ test("does not let a bucket index MAP.md never links suppress findings", () => {
   );
 });
 
+test("does not let an orphan nested index suppress findings", () => {
+  write("docs/specs/new-set/page.md", "# Page\n");
+  write("docs/specs/new-set/README.md", "# New Set\n\n- [page.md](page.md)\n");
+  write("docs/specs/README.md", "# Specs\n\nNothing links the new set.\n");
+  fs.writeFileSync(
+    path.join(tempRoot, "MAP.md"),
+    "# MAP\n\n- [docs/specs/README.md](docs/specs/README.md)\n",
+    "utf8",
+  );
+
+  const findings = analyzeRepository({
+    root: tempRoot,
+    includeMapCoverage: true,
+  });
+
+  assert.deepEqual(
+    findings.map((finding) => finding.file),
+    ["docs/specs/new-set/page.md"],
+  );
+});
+
+test("follows links through an entry document to a nested index", () => {
+  write("docs/specs/new-set/page.md", "# Page\n");
+  write("docs/specs/new-set/README.md", "# New Set\n\n- [page.md](page.md)\n");
+  write(
+    "docs/specs/new-set.md",
+    "# New Set Entry\n\n- Index: [new-set/README.md](new-set/README.md)\n",
+  );
+  write("docs/specs/README.md", "# Specs\n\n- [new-set.md](new-set.md)\n");
+  // A directory link reaches that directory's README.md.
+  fs.writeFileSync(
+    path.join(tempRoot, "MAP.md"),
+    "# MAP\n\n- [docs/specs/](docs/specs/)\n",
+    "utf8",
+  );
+
+  const findings = analyzeRepository({
+    root: tempRoot,
+    includeMapCoverage: true,
+  });
+
+  assert.deepEqual(findings, []);
+});
+
+test("ignores links inside fenced code blocks when following the chain", () => {
+  write("docs/specs/new-capability.md", "# New Capability\n");
+  write(
+    "docs/specs/README.md",
+    [
+      "# Specs",
+      "",
+      "```md",
+      "- [new-capability.md](new-capability.md)",
+      "```",
+      "",
+    ].join("\n"),
+  );
+  fs.writeFileSync(
+    path.join(tempRoot, "MAP.md"),
+    "# MAP\n\n- [docs/specs/](docs/specs/)\n",
+    "utf8",
+  );
+
+  const findings = analyzeRepository({
+    root: tempRoot,
+    includeMapCoverage: true,
+  });
+
+  assert.deepEqual(
+    findings.map((finding) => finding.file),
+    ["docs/specs/new-capability.md"],
+  );
+});
+
 test("CLI remains advisory and exits zero when findings are present", () => {
   write("docs/arch/placeholder.md", "# Placeholder\n\nTODO: fill this in\n");
 
