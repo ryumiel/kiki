@@ -296,11 +296,14 @@ function findRequiredHeadingFindings(root, files) {
   return findings;
 }
 
-const MARKDOWN_LINK_PATTERN = /\[[^\]]*\]\(([^)\s]+)\)/g;
+// Inline link with an optional title: [text](destination "title").
+const MARKDOWN_LINK_PATTERN =
+  /\[[^\]]*\]\(\s*([^)\s]+)(?:\s+(?:"[^"]*"|'[^']*'|\([^)]*\)))?\s*\)/g;
 
 // Repo-relative targets of the inline Markdown links in `rel`, outside fenced
-// code blocks. External URLs and links that escape the repository are dropped;
-// a link to a directory reaches that directory's README.md, as a browser does.
+// code blocks and inline code spans. External URLs and links that resolve
+// outside the repository are dropped; a link to a directory reaches that
+// directory's README.md, as a browser does.
 function readLinkTargets(root, rel) {
   const lines = fs.readFileSync(path.join(root, rel), "utf8").split(/\r?\n/);
   const inCodeBlock = buildCodeBlockMap(lines);
@@ -310,21 +313,32 @@ function readLinkTargets(root, rel) {
   for (let i = 0; i < lines.length; i++) {
     if (inCodeBlock[i]) continue;
 
-    for (const match of lines[i].matchAll(MARKDOWN_LINK_PATTERN)) {
+    const searchable = stripInlineCodeSpans(lines[i]);
+    for (const match of searchable.matchAll(MARKDOWN_LINK_PATTERN)) {
       const destination = match[1].split("#")[0];
       if (!destination || /^[a-z][a-z0-9+.-]*:/i.test(destination)) continue;
 
-      let target = path.posix.normalize(path.posix.join(dir, destination));
-      if (target === ".." || target.startsWith("../")) continue;
+      // Resolve with native path semantics so a Windows-style `..\` escapes
+      // the same containment check as `../`; only the resolved path is read.
+      const absolute = path.resolve(root, dir, destination);
+      const relative = path.relative(root, absolute);
+      if (
+        relative === ".." ||
+        relative.startsWith(`..${path.sep}`) ||
+        path.isAbsolute(relative)
+      ) {
+        continue;
+      }
 
       let stat;
       try {
-        stat = fs.statSync(path.join(root, target));
+        stat = fs.statSync(absolute);
       } catch {
         continue;
       }
+      let target = toRepoPath(root, absolute);
       if (stat.isDirectory()) {
-        target = `${target.replace(/\/+$/, "")}/README.md`;
+        target = target ? `${target}/README.md` : "README.md";
         if (!fs.existsSync(path.join(root, target))) continue;
       }
 

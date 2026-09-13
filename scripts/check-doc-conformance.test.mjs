@@ -291,6 +291,94 @@ test("ignores links inside fenced code blocks when following the chain", () => {
   );
 });
 
+test("ignores links inside inline code spans when following the chain", () => {
+  write("docs/specs/new-capability.md", "# New Capability\n");
+  write("docs/specs/other.md", "# Other\n");
+  write(
+    "docs/specs/README.md",
+    [
+      "# Specs",
+      "",
+      "Write the entry as `[new-capability.md](new-capability.md)`.",
+      "",
+      "- Run `make docs`, then read [other.md](other.md) for the `Other` flow.",
+      "",
+    ].join("\n"),
+  );
+  fs.writeFileSync(
+    path.join(tempRoot, "MAP.md"),
+    "# MAP\n\n- [docs/specs/](docs/specs/)\n",
+    "utf8",
+  );
+
+  const findings = analyzeRepository({
+    root: tempRoot,
+    includeMapCoverage: true,
+  });
+
+  assert.deepEqual(
+    findings.map((finding) => finding.file),
+    ["docs/specs/new-capability.md"],
+  );
+});
+
+test("accepts optional titles on Markdown links", () => {
+  write("docs/specs/quoted.md", "# Quoted\n");
+  write("docs/specs/single.md", "# Single\n");
+  write("docs/specs/parenthesized.md", "# Parenthesized\n");
+  write(
+    "docs/specs/README.md",
+    [
+      "# Specs",
+      "",
+      '- [quoted.md](quoted.md "Quoted title")',
+      "- [single.md](single.md 'Single-quoted title')",
+      "- [parenthesized.md](parenthesized.md (Parenthesized title))",
+      "",
+    ].join("\n"),
+  );
+  fs.writeFileSync(
+    path.join(tempRoot, "MAP.md"),
+    '# MAP\n\n- [docs/specs/](docs/specs/ "Specs bucket")\n',
+    "utf8",
+  );
+
+  const findings = analyzeRepository({
+    root: tempRoot,
+    includeMapCoverage: true,
+  });
+
+  assert.deepEqual(findings, []);
+});
+
+test("does not follow links that resolve outside the repository", () => {
+  // The repository root sits two levels below tempRoot so a traversal link
+  // in either separator style lands on a real file outside it.
+  const root = path.join(tempRoot, "a", "repo");
+  write("a/repo/docs/specs/new-capability.md", "# New Capability\n");
+  write(
+    "outside.md",
+    "# Outside\n\n- [page](a/repo/docs/specs/new-capability.md)\n",
+  );
+  write(
+    "a/repo/MAP.md",
+    [
+      "# MAP",
+      "",
+      "- [posix](../../outside.md)",
+      "- [windows](..\\..\\outside.md)",
+      "",
+    ].join("\n"),
+  );
+
+  const findings = analyzeRepository({ root, includeMapCoverage: true });
+
+  assert.deepEqual(
+    findings.map((finding) => finding.file),
+    ["docs/specs/new-capability.md"],
+  );
+});
+
 test("CLI remains advisory and exits zero when findings are present", () => {
   write("docs/arch/placeholder.md", "# Placeholder\n\nTODO: fill this in\n");
 
