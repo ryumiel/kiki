@@ -217,6 +217,653 @@ test("does not let a bucket index MAP.md never links suppress findings", () => {
   );
 });
 
+test("does not let an orphan nested index suppress findings", () => {
+  write("docs/specs/new-set/page.md", "# Page\n");
+  write("docs/specs/new-set/README.md", "# New Set\n\n- [page.md](page.md)\n");
+  write("docs/specs/README.md", "# Specs\n\nNothing links the new set.\n");
+  fs.writeFileSync(
+    path.join(tempRoot, "MAP.md"),
+    "# MAP\n\n- [docs/specs/README.md](docs/specs/README.md)\n",
+    "utf8",
+  );
+
+  const findings = analyzeRepository({
+    root: tempRoot,
+    includeMapCoverage: true,
+  });
+
+  assert.deepEqual(
+    findings.map((finding) => finding.file),
+    ["docs/specs/new-set/page.md"],
+  );
+});
+
+test("follows links through an entry document to a nested index", () => {
+  write("docs/specs/new-set/page.md", "# Page\n");
+  write("docs/specs/new-set/README.md", "# New Set\n\n- [page.md](page.md)\n");
+  write(
+    "docs/specs/new-set.md",
+    "# New Set Entry\n\n- Index: [new-set/README.md](new-set/README.md)\n",
+  );
+  write("docs/specs/README.md", "# Specs\n\n- [new-set.md](new-set.md)\n");
+  // A directory link reaches that directory's README.md.
+  fs.writeFileSync(
+    path.join(tempRoot, "MAP.md"),
+    "# MAP\n\n- [docs/specs/](docs/specs/)\n",
+    "utf8",
+  );
+
+  const findings = analyzeRepository({
+    root: tempRoot,
+    includeMapCoverage: true,
+  });
+
+  assert.deepEqual(findings, []);
+});
+
+test("ignores links inside fenced code blocks when following the chain", () => {
+  write("docs/specs/new-capability.md", "# New Capability\n");
+  write(
+    "docs/specs/README.md",
+    [
+      "# Specs",
+      "",
+      "```md",
+      "- [new-capability.md](new-capability.md)",
+      "```",
+      "",
+    ].join("\n"),
+  );
+  fs.writeFileSync(
+    path.join(tempRoot, "MAP.md"),
+    "# MAP\n\n- [docs/specs/](docs/specs/)\n",
+    "utf8",
+  );
+
+  const findings = analyzeRepository({
+    root: tempRoot,
+    includeMapCoverage: true,
+  });
+
+  assert.deepEqual(
+    findings.map((finding) => finding.file),
+    ["docs/specs/new-capability.md"],
+  );
+});
+
+test("ignores links inside inline code spans when following the chain", () => {
+  write("docs/specs/new-capability.md", "# New Capability\n");
+  write("docs/specs/other.md", "# Other\n");
+  write(
+    "docs/specs/README.md",
+    [
+      "# Specs",
+      "",
+      "Write the entry as `[new-capability.md](new-capability.md)`.",
+      "",
+      "- Run `make docs`, then read [other.md](other.md) for the `Other` flow.",
+      "",
+    ].join("\n"),
+  );
+  fs.writeFileSync(
+    path.join(tempRoot, "MAP.md"),
+    "# MAP\n\n- [docs/specs/](docs/specs/)\n",
+    "utf8",
+  );
+
+  const findings = analyzeRepository({
+    root: tempRoot,
+    includeMapCoverage: true,
+  });
+
+  assert.deepEqual(
+    findings.map((finding) => finding.file),
+    ["docs/specs/new-capability.md"],
+  );
+});
+
+test("accepts optional titles on Markdown links", () => {
+  write("docs/specs/quoted.md", "# Quoted\n");
+  write("docs/specs/single.md", "# Single\n");
+  write("docs/specs/parenthesized.md", "# Parenthesized\n");
+  write(
+    "docs/specs/README.md",
+    [
+      "# Specs",
+      "",
+      '- [quoted.md](quoted.md "Quoted title")',
+      "- [single.md](single.md 'Single-quoted title')",
+      "- [parenthesized.md](parenthesized.md (Parenthesized title))",
+      "",
+    ].join("\n"),
+  );
+  fs.writeFileSync(
+    path.join(tempRoot, "MAP.md"),
+    '# MAP\n\n- [docs/specs/](docs/specs/ "Specs bucket")\n',
+    "utf8",
+  );
+
+  const findings = analyzeRepository({
+    root: tempRoot,
+    includeMapCoverage: true,
+  });
+
+  assert.deepEqual(findings, []);
+});
+
+test("does not follow links that resolve outside the repository", () => {
+  // The repository root sits two levels below tempRoot so a traversal link
+  // lands on a real file outside it.
+  const root = path.join(tempRoot, "a", "repo");
+  write("a/repo/docs/specs/new-capability.md", "# New Capability\n");
+  write(
+    "outside.md",
+    "# Outside\n\n- [page](a/repo/docs/specs/new-capability.md)\n",
+  );
+  write("a/repo/MAP.md", "# MAP\n\n- [outside](../../outside.md)\n");
+
+  const findings = analyzeRepository({ root, includeMapCoverage: true });
+
+  assert.deepEqual(
+    findings.map((finding) => finding.file),
+    ["docs/specs/new-capability.md"],
+  );
+});
+
+test("does not treat an image as a navigable link", () => {
+  write("docs/specs/new-capability.md", "# New Capability\n");
+  write(
+    "docs/specs/README.md",
+    "# Specs\n\n![rendered inline](new-capability.md)\n",
+  );
+  fs.writeFileSync(
+    path.join(tempRoot, "MAP.md"),
+    "# MAP\n\n- [docs/specs/](docs/specs/)\n",
+    "utf8",
+  );
+
+  const findings = analyzeRepository({
+    root: tempRoot,
+    includeMapCoverage: true,
+  });
+
+  assert.deepEqual(
+    findings.map((finding) => finding.file),
+    ["docs/specs/new-capability.md"],
+  );
+});
+
+test("follows reference-style links through their definitions", () => {
+  write("docs/specs/full.md", "# Full\n");
+  write("docs/specs/collapsed.md", "# Collapsed\n");
+  write("docs/specs/shortcut.md", "# Shortcut\n");
+  write(
+    "docs/specs/README.md",
+    [
+      "# Specs",
+      "",
+      "- Full form: [the full spec][Full Spec]",
+      "- Collapsed form: [collapsed][]",
+      "- Shortcut form: [shortcut]",
+      "",
+      '[full spec]: full.md "Full"',
+      "[collapsed]: collapsed.md",
+      "  [shortcut]: shortcut.md 'Shortcut'",
+      "",
+    ].join("\n"),
+  );
+  fs.writeFileSync(
+    path.join(tempRoot, "MAP.md"),
+    "# MAP\n\n- [Specs][specs]\n\n[specs]: docs/specs/\n",
+    "utf8",
+  );
+
+  const findings = analyzeRepository({
+    root: tempRoot,
+    includeMapCoverage: true,
+  });
+
+  assert.deepEqual(findings, []);
+});
+
+test("ignores links inside tilde fences and shorter nested fences", () => {
+  write("docs/specs/new-capability.md", "# New Capability\n");
+  write(
+    "docs/specs/README.md",
+    [
+      "# Specs",
+      "",
+      "~~~md",
+      "- [new-capability.md](new-capability.md)",
+      "~~~",
+      "",
+      "````md",
+      "```",
+      "- [new-capability.md](new-capability.md)",
+      "```",
+      "````",
+      "",
+    ].join("\n"),
+  );
+  fs.writeFileSync(
+    path.join(tempRoot, "MAP.md"),
+    "# MAP\n\n- [docs/specs/](docs/specs/)\n",
+    "utf8",
+  );
+
+  const findings = analyzeRepository({
+    root: tempRoot,
+    includeMapCoverage: true,
+  });
+
+  assert.deepEqual(
+    findings.map((finding) => finding.file),
+    ["docs/specs/new-capability.md"],
+  );
+});
+
+test("does not follow a symlink that resolves outside the repository", (t) => {
+  const root = path.join(tempRoot, "a", "repo");
+  write("a/repo/docs/specs/new-capability.md", "# New Capability\n");
+  // Resolved from the symlink's own directory this link would reach the page.
+  write("outside.md", "# Outside\n\n- [page](new-capability.md)\n");
+  write("a/repo/MAP.md", "# MAP\n\n- [link](docs/specs/link.md)\n");
+  try {
+    fs.symlinkSync(
+      path.join("..", "..", "..", "..", "outside.md"),
+      path.join(root, "docs", "specs", "link.md"),
+    );
+  } catch (error) {
+    if (error.code === "EPERM") return t.skip("symlinks unavailable");
+    throw error;
+  }
+
+  const findings = analyzeRepository({ root, includeMapCoverage: true });
+
+  assert.deepEqual(
+    findings.map((finding) => finding.file),
+    ["docs/specs/new-capability.md"],
+  );
+});
+
+test("ignores links inside HTML comments", () => {
+  write("docs/specs/new-capability.md", "# New Capability\n");
+  write("docs/specs/other.md", "# Other\n");
+  write(
+    "docs/specs/README.md",
+    [
+      "# Specs",
+      "",
+      "<!-- [new-capability.md](new-capability.md) -->",
+      "",
+      "<!--",
+      "- [New capability][cap]",
+      "-->",
+      "",
+      "- [other.md](other.md) <!-- keep --> stays navigable",
+      "",
+      "[cap]: new-capability.md",
+      "",
+    ].join("\n"),
+  );
+  fs.writeFileSync(
+    path.join(tempRoot, "MAP.md"),
+    "# MAP\n\n- [docs/specs/](docs/specs/)\n",
+    "utf8",
+  );
+
+  const findings = analyzeRepository({
+    root: tempRoot,
+    includeMapCoverage: true,
+  });
+
+  // The placeholder rule reads the comment markers as angle placeholders;
+  // only the coverage rule is under test here.
+  assert.deepEqual(
+    findings
+      .filter((finding) => finding.rule === "map_coverage")
+      .map((finding) => finding.file),
+    ["docs/specs/new-capability.md"],
+  );
+});
+
+test("does not treat a reference-style image as a link", () => {
+  write("docs/specs/new-capability.md", "# New Capability\n");
+  write("docs/specs/other.md", "# Other\n");
+  write(
+    "docs/specs/README.md",
+    [
+      "# Specs",
+      "",
+      "![diagram][cap]",
+      "",
+      "![shortcut image]",
+      "",
+      "- [![badge](badge.svg)](other.md)",
+      "",
+      "[cap]: new-capability.md",
+      "[shortcut image]: new-capability.md",
+      "",
+    ].join("\n"),
+  );
+  fs.writeFileSync(
+    path.join(tempRoot, "MAP.md"),
+    "# MAP\n\n- [docs/specs/](docs/specs/)\n",
+    "utf8",
+  );
+
+  const findings = analyzeRepository({
+    root: tempRoot,
+    includeMapCoverage: true,
+  });
+
+  assert.deepEqual(
+    findings.map((finding) => finding.file),
+    ["docs/specs/new-capability.md"],
+  );
+});
+
+test("parses an inline link that breaks across lines", () => {
+  write("docs/specs/new-capability.md", "# New Capability\n");
+  write(
+    "docs/specs/README.md",
+    [
+      "# Specs",
+      "",
+      "- [New",
+      "  capability](",
+      "  new-capability.md)",
+      "",
+    ].join("\n"),
+  );
+  fs.writeFileSync(
+    path.join(tempRoot, "MAP.md"),
+    "# MAP\n\n- [docs/specs/](docs/specs/)\n",
+    "utf8",
+  );
+
+  const findings = analyzeRepository({
+    root: tempRoot,
+    includeMapCoverage: true,
+  });
+
+  assert.deepEqual(findings, []);
+});
+
+test("ignores links inside indented code blocks but not nested lists", () => {
+  write("docs/specs/new-capability.md", "# New Capability\n");
+  write("docs/specs/other.md", "# Other\n");
+  write(
+    "docs/specs/README.md",
+    [
+      "# Specs",
+      "",
+      "Write an entry as:",
+      "",
+      "    - [new-capability.md](new-capability.md)",
+      "",
+      "\t[new-capability.md](new-capability.md)",
+      "",
+      "- Group",
+      "  - Subgroup",
+      "    - [other.md](other.md)",
+      "",
+    ].join("\n"),
+  );
+  fs.writeFileSync(
+    path.join(tempRoot, "MAP.md"),
+    "# MAP\n\n- [docs/specs/](docs/specs/)\n",
+    "utf8",
+  );
+
+  const findings = analyzeRepository({
+    root: tempRoot,
+    includeMapCoverage: true,
+  });
+
+  assert.deepEqual(
+    findings.map((finding) => finding.file),
+    ["docs/specs/new-capability.md"],
+  );
+});
+
+test("ignores links inside code spans of any delimiter length", () => {
+  write("docs/specs/new-capability.md", "# New Capability\n");
+  write("docs/specs/other.md", "# Other\n");
+  write(
+    "docs/specs/README.md",
+    [
+      "# Specs",
+      "",
+      "Write ``[new-capability.md](new-capability.md)`` or",
+      "`` ` [new-capability.md](new-capability.md) ` `` for the entry;",
+      "see [other.md](other.md).",
+      "",
+    ].join("\n"),
+  );
+  fs.writeFileSync(
+    path.join(tempRoot, "MAP.md"),
+    "# MAP\n\n- [docs/specs/](docs/specs/)\n",
+    "utf8",
+  );
+
+  const findings = analyzeRepository({
+    root: tempRoot,
+    includeMapCoverage: true,
+  });
+
+  assert.deepEqual(
+    findings.map((finding) => finding.file),
+    ["docs/specs/new-capability.md"],
+  );
+});
+
+test("treats an indented fence line as code, not as an open fence", () => {
+  write("docs/specs/new-capability.md", "# New Capability\n");
+  write("docs/specs/other.md", "# Other\n");
+  write(
+    "docs/specs/README.md",
+    [
+      "# Specs",
+      "",
+      "Example:",
+      "",
+      "    ```",
+      "    [new-capability.md](new-capability.md)",
+      "",
+      "- [other.md](other.md)",
+      "- Nested",
+      "",
+      "    ```md",
+      "    [new-capability.md](new-capability.md)",
+      "    ```",
+      "",
+    ].join("\n"),
+  );
+  fs.writeFileSync(
+    path.join(tempRoot, "MAP.md"),
+    "# MAP\n\n- [docs/specs/](docs/specs/)\n",
+    "utf8",
+  );
+
+  const findings = analyzeRepository({
+    root: tempRoot,
+    includeMapCoverage: true,
+  });
+
+  assert.deepEqual(
+    findings.map((finding) => finding.file),
+    ["docs/specs/new-capability.md"],
+  );
+});
+
+test("resolves destinations with parentheses, spaces, and encoding", () => {
+  write("docs/specs/page(1).md", "# Page 1\n");
+  write("docs/specs/with space.md", "# With Space\n");
+  write("docs/specs/encoded name.md", "# Encoded\n");
+  write(
+    "docs/specs/README.md",
+    [
+      "# Specs",
+      "",
+      "- [Page](page(1).md)",
+      "- [Space](<with space.md>)",
+      "- [Encoded](encoded%20name.md)",
+      "",
+    ].join("\n"),
+  );
+  fs.writeFileSync(
+    path.join(tempRoot, "MAP.md"),
+    "# MAP\n\n- [docs/specs/](docs/specs/)\n",
+    "utf8",
+  );
+
+  const findings = analyzeRepository({
+    root: tempRoot,
+    includeMapCoverage: true,
+  });
+
+  // The placeholder rule reads the angle-bracketed destination as an angle
+  // placeholder; only the coverage rule is under test here.
+  assert.deepEqual(
+    findings.filter((finding) => finding.rule === "map_coverage"),
+    [],
+  );
+});
+
+test("ignores query strings and fragments on destinations", () => {
+  write("docs/specs/new-capability.md", "# New Capability\n");
+  write("docs/specs/other.md", "# Other\n");
+  write("docs/specs/what?.md", "# Literal Question Mark\n");
+  write(
+    "docs/specs/README.md",
+    [
+      "# Specs",
+      "",
+      "- [Plain view](new-capability.md?plain=1)",
+      "- [Section](other.md?plain=1#top)",
+      "- [Encoded](what%3F.md)",
+      "",
+    ].join("\n"),
+  );
+  fs.writeFileSync(
+    path.join(tempRoot, "MAP.md"),
+    "# MAP\n\n- [docs/specs/](docs/specs/)\n",
+    "utf8",
+  );
+
+  const findings = analyzeRepository({
+    root: tempRoot,
+    includeMapCoverage: true,
+  });
+
+  assert.deepEqual(findings, []);
+});
+
+test("does not treat an escaped bracket as a link opener", () => {
+  write("docs/specs/new-capability.md", "# New Capability\n");
+  write("docs/specs/other.md", "# Other\n");
+  write(
+    "docs/specs/README.md",
+    [
+      "# Specs",
+      "",
+      "Literal syntax: \\[new-capability.md](new-capability.md)",
+      "",
+      "Escaped backslash, live link: \\\\[other.md](other.md)",
+      "",
+    ].join("\n"),
+  );
+  fs.writeFileSync(
+    path.join(tempRoot, "MAP.md"),
+    "# MAP\n\n- [docs/specs/](docs/specs/)\n",
+    "utf8",
+  );
+
+  const findings = analyzeRepository({
+    root: tempRoot,
+    includeMapCoverage: true,
+  });
+
+  assert.deepEqual(
+    findings.map((finding) => finding.file),
+    ["docs/specs/new-capability.md"],
+  );
+});
+
+test("ignores links inside raw HTML blocks", () => {
+  write("docs/specs/new-capability.md", "# New Capability\n");
+  write("docs/specs/other.md", "# Other\n");
+  write(
+    "docs/specs/README.md",
+    [
+      "# Specs",
+      "",
+      "<pre>",
+      "[new-capability.md](new-capability.md)",
+      "</pre>",
+      "",
+      "<script>",
+      "const s = '[new-capability.md](new-capability.md)';",
+      "</script>",
+      "",
+      "- [other.md](other.md)",
+      "",
+    ].join("\n"),
+  );
+  fs.writeFileSync(
+    path.join(tempRoot, "MAP.md"),
+    "# MAP\n\n- [docs/specs/](docs/specs/)\n",
+    "utf8",
+  );
+
+  const findings = analyzeRepository({
+    root: tempRoot,
+    includeMapCoverage: true,
+  });
+
+  // The placeholder rule reads the HTML tags as angle placeholders; only the
+  // coverage rule is under test here.
+  assert.deepEqual(
+    findings
+      .filter((finding) => finding.rule === "map_coverage")
+      .map((finding) => finding.file),
+    ["docs/specs/new-capability.md"],
+  );
+});
+
+test("resolves a duplicated reference label to its first definition", () => {
+  write("docs/specs/new-capability.md", "# New Capability\n");
+  write("docs/specs/other.md", "# Other\n");
+  write(
+    "docs/specs/README.md",
+    [
+      "# Specs",
+      "",
+      "- [The spec][spec]",
+      "",
+      "[spec]: other.md",
+      "[spec]: new-capability.md",
+      "",
+    ].join("\n"),
+  );
+  fs.writeFileSync(
+    path.join(tempRoot, "MAP.md"),
+    "# MAP\n\n- [docs/specs/](docs/specs/)\n",
+    "utf8",
+  );
+
+  const findings = analyzeRepository({
+    root: tempRoot,
+    includeMapCoverage: true,
+  });
+
+  assert.deepEqual(
+    findings.map((finding) => finding.file),
+    ["docs/specs/new-capability.md"],
+  );
+});
+
 test("CLI remains advisory and exits zero when findings are present", () => {
   write("docs/arch/placeholder.md", "# Placeholder\n\nTODO: fill this in\n");
 

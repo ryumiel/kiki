@@ -12,6 +12,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { fromMarkdown } from "mdast-util-from-markdown";
 
 const SCRIPT_DIR = path.dirname(fileURLToPath(import.meta.url));
 const DEFAULT_ROOT = path.resolve(SCRIPT_DIR, "..");
@@ -179,20 +180,24 @@ function collectMarkdownFiles(root) {
   );
 }
 
-function buildCodeBlockMap(lines) {
-  const inBlock = new Array(lines.length).fill(false);
-  let inside = false;
+// Every node of an mdast tree, depth first.
+function* walkTree(node) {
+  yield node;
+  for (const child of node.children ?? []) yield* walkTree(child);
+}
 
-  for (let i = 0; i < lines.length; i++) {
-    if (/^\s*```/.test(lines[i])) {
-      inside = !inside;
-      inBlock[i] = true;
-      continue;
+// `content` with every code block and code span replaced by spaces. Line
+// breaks are kept, so the result splits into the same lines as the original.
+function blankCode(content) {
+  const chars = content.split("");
+  for (const node of walkTree(fromMarkdown(content))) {
+    if (node.type !== "code" && node.type !== "inlineCode") continue;
+    const { start, end } = node.position;
+    for (let i = start.offset; i < end.offset; i++) {
+      if (chars[i] !== "\n" && chars[i] !== "\r") chars[i] = " ";
     }
-    inBlock[i] = inside;
   }
-
-  return inBlock;
+  return chars.join("");
 }
 
 function normalizedHeading(heading) {
@@ -206,10 +211,6 @@ function extractHeadings(content) {
     if (match) headings.add(normalizedHeading(match[1]));
   }
   return headings;
-}
-
-function stripInlineCodeSpans(line) {
-  return line.replace(/`[^`]*`/g, "");
 }
 
 function hasAnglePlaceholder(line) {
@@ -238,13 +239,13 @@ function findPlaceholderFindings(root, files) {
     if (!isUnder(rel, PLACEHOLDER_DOC_ROOTS) && !isModuleDoc(rel)) continue;
     if (isTemplateOrGuidelineExample(rel)) continue;
 
-    const lines = fs.readFileSync(file, "utf8").split(/\r?\n/);
-    const inCodeBlock = buildCodeBlockMap(lines);
+    const content = fs.readFileSync(file, "utf8");
+    const lines = content.split(/\r?\n/);
+    const proseLines = blankCode(content).split(/\r?\n/);
 
     for (let i = 0; i < lines.length; i++) {
-      if (inCodeBlock[i]) continue;
       const context = lines[i].trim();
-      const searchable = stripInlineCodeSpans(context);
+      const searchable = proseLines[i].trim();
       const markerMatch = searchable.match(/\b(TODO|TBD|FIXME)\b:?/i);
       const angleMatch = hasAnglePlaceholder(searchable);
 
@@ -296,61 +297,117 @@ function findRequiredHeadingFindings(root, files) {
   return findings;
 }
 
-const MARKDOWN_LINK_PATTERN = /\[[^\]]*\]\(([^)\s]+)\)/g;
-
-function readIndexLinkTargets(root, indexRel, cache) {
-  if (!cache.has(indexRel)) {
-    const targets = new Set();
-    const indexPath = path.join(root, indexRel);
-
-    if (fs.existsSync(indexPath)) {
-      const indexDir = path.posix.dirname(indexRel);
-      const indexText = fs.readFileSync(indexPath, "utf8");
-
-      for (const match of indexText.matchAll(MARKDOWN_LINK_PATTERN)) {
-        const destination = match[1].split("#")[0];
-        if (!destination || /^[a-z][a-z0-9+.-]*:/i.test(destination)) continue;
-        targets.add(
-          path.posix.normalize(path.posix.join(indexDir, destination)),
-        );
-      }
-    }
-
-    cache.set(indexRel, targets);
+// Physical path of `absolute` when it exists and lies below `realRoot`, so
+// neither a Windows-style `..\` traversal nor a symlink escapes containment.
+function containedRealPath(realRoot, absolute) {
+  let real;
+  try {
+    real = fs.realpathSync(absolute);
+  } catch {
+    return null;
   }
 
-  return cache.get(indexRel);
+  const relative = path.relative(realRoot, real);
+  if (
+    relative === ".." ||
+    relative.startsWith(`..${path.sep}`) ||
+    path.isAbsolute(relative)
+  ) {
+    return null;
+  }
+  return real;
+}
+
+// Repo-relative path a link destination in directory `dir` reaches, or null
+// when it points at nothing inside the repository. A link to a directory
+// reaches that directory's README.md, as a browser does.
+function resolveLinkTarget(realRoot, dir, rawDestination) {
+  // Drop the query and fragment first; a percent-encoded `?` or `#` in a
+  // filename survives because decoding happens afterwards.
+  let destination = rawDestination.split(/[?#]/)[0];
+  if (!destination || /^[a-z][a-z0-9+.-]*:/i.test(destination)) return null;
+  try {
+    destination = decodeURIComponent(destination);
+  } catch {
+    // Not percent-encoded; use the destination as written.
+  }
+
+  let real = containedRealPath(
+    realRoot,
+    path.resolve(realRoot, dir, destination),
+  );
+  if (real === null) return null;
+
+  if (fs.statSync(real).isDirectory()) {
+    real = containedRealPath(realRoot, path.join(real, "README.md"));
+    if (real === null || !fs.statSync(real).isFile()) return null;
+  }
+  return toRepoPath(realRoot, real);
+}
+
+// Repo-relative targets of the navigable links in `rel`, read from its mdast
+// tree: inline links, and reference-style links resolved through the
+// document's definitions, where the first definition of a label wins. Code,
+// raw HTML, and images are distinct node types and so contribute nothing.
+function readLinkTargets(realRoot, rel) {
+  const tree = fromMarkdown(fs.readFileSync(path.join(realRoot, rel), "utf8"));
+  const dir = path.posix.dirname(rel);
+
+  const definitions = new Map();
+  for (const node of walkTree(tree)) {
+    if (node.type === "definition" && !definitions.has(node.identifier)) {
+      definitions.set(node.identifier, node.url);
+    }
+  }
+
+  const targets = new Set();
+  for (const node of walkTree(tree)) {
+    let destination = null;
+    if (node.type === "link") destination = node.url;
+    if (node.type === "linkReference") {
+      destination = definitions.get(node.identifier) ?? null;
+    }
+    if (destination === null) continue;
+
+    const target = resolveLinkTarget(realRoot, dir, destination);
+    if (target) targets.add(target);
+  }
+  return targets;
 }
 
 // AFDS 5.2: MAP.md links a bucket's index and names at most ten entries per
-// bucket, so a file is discoverable through MAP.md or through a real link in
-// the index of the directory that owns it. A bucket index carries that
-// discoverability only when MAP.md links the index itself; a deeper index
-// reached through its own entry document is left to the owning bucket.
-function isCoveredByOwningIndex(root, rel, mapText, cache) {
-  const indexRel = `${path.posix.dirname(rel)}/README.md`;
-  const isBucketIndex = indexRel.split("/").length === 3;
+// bucket, so most durable docs are discoverable only through a chain of links
+// that starts at MAP.md. Follow that chain through every Markdown file it
+// reaches; an index or entry document that nothing links contributes nothing.
+function collectReachableFromMap(root, mapRel) {
+  const realRoot = fs.realpathSync(root);
+  const reachable = new Set([mapRel]);
+  const queue = [mapRel];
 
-  if (isBucketIndex && !mapText.includes(indexRel)) return false;
+  while (queue.length > 0) {
+    const current = queue.shift();
+    for (const target of readLinkTargets(realRoot, current)) {
+      if (reachable.has(target)) continue;
+      reachable.add(target);
+      if (target.endsWith(".md")) queue.push(target);
+    }
+  }
 
-  return readIndexLinkTargets(root, indexRel, cache).has(rel);
+  return reachable;
 }
 
 function findMapCoverageFindings(root, files) {
-  const mapPath = path.join(root, "MAP.md");
-  if (!fs.existsSync(mapPath)) return [];
+  const mapRel = "MAP.md";
+  if (!fs.existsSync(path.join(root, mapRel))) return [];
 
-  const mapText = fs.readFileSync(mapPath, "utf8");
-  const indexCache = new Map();
+  const reachable = collectReachableFromMap(root, mapRel);
   const findings = [];
 
   for (const file of files) {
     const rel = toRepoPath(root, file);
     if (!isUnder(rel, MAP_COVERAGE_ROOTS)) continue;
     if (isReadme(rel) || isTemplateOrGuidelineExample(rel)) continue;
-    if (mapText.includes(rel)) continue;
-
-    if (isCoveredByOwningIndex(root, rel, mapText, indexCache)) continue;
+    if (reachable.has(rel)) continue;
 
     findings.push({
       rule: "map_coverage",
@@ -358,9 +415,9 @@ function findMapCoverageFindings(root, files) {
       file: rel,
       line: 1,
       message:
-        "possible discoverability gap; a durable doc should be reachable from MAP.md or from the index of the directory that owns it",
+        "possible discoverability gap; no chain of Markdown links from MAP.md reaches this durable doc",
       context:
-        "Review intent before adding a link; MAP.md caps entries per bucket, so the owning index is usually the right place.",
+        "Review intent before adding a link; MAP.md caps entries per bucket, so the owning bucket index or its entry document is usually the right place.",
     });
   }
 
