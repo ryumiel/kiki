@@ -96,5 +96,6 @@ jobs:
         run: node scripts/validate-doc-paths.mjs
 
       - name: Documentation conformance (advisory)
+        if: ${{ !cancelled() }}
         run: npm run check:docs:conformance
         continue-on-error: true
