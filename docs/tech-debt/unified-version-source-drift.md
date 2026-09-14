@@ -13,7 +13,11 @@
 Version fields are not consistently derived from one source of truth. Generated Core/Rio contract
 constants use the contract version, while some unified-state defaults and IPC examples still carry
 independent literal versions. That makes it easy for docs, fixtures, and fallback state to drift
-from the authoritative contract version.
+from the authoritative contract version. Two constants govern the wire surfaces today:
+`CONTRACT_VERSION`, generated into `crates/kiki-core/src/contracts/mod.rs` and
+`rio/src/contracts/index.ts` by `scripts/codegen/generate-enums.js`, stamps the WebSocket handshake
+and tool envelopes, while `STREAM_SCHEMA_VERSION` in `crates/kiki-api/src/stream.rs` stamps SSE
+stream frames.
 
 ## Why It Exists
 

@@ -2,11 +2,13 @@
 
 This directory contains shared binary fixture files consumed by both the Rust and TypeScript test suites to verify byte-for-byte wire format agreement between the two codec implementations.
 
+The directory also holds JSON instance fixtures (`capabilities-catalog.json`, the `capability-*.json` set, the `stream-frame-*.json` set, and `unified-state-full.json`); `rio/scripts/validate-contracts.js` pairs each with its schema. The rest of this document covers the binary audio fixtures only.
+
 ## What These Fixtures Are
 
 The Rust `RioAudioSender` sends binary WebSocket frames to the TypeScript rio service. Both sides have independent codec implementations:
 
-- **Rust**: `crates/kiki-dcs/src/adapters/transport/binary_audio.rs` — `encode()` / `decode()`
+- **Rust**: `crates/kiki-dcs/src/transport/binary_audio.rs` — `encode()` / `decode()`
 - **TS**: `rio/src/transport/binary-audio.ts` — `encodeBinaryAudioFrame()` / `decodeBinaryAudioFrame()`
 
 These fixtures ensure that the two codecs agree on the exact byte layout of every frame type. Any drift in encoding (byte order, flag positions, header size) will cause a test failure in whichever side diverged.
@@ -54,7 +56,7 @@ Commit the regenerated `.bin` and `.json` files.
 
 ## How Both Sides Consume Fixtures
 
-**Rust** (`crates/kiki-dcs/src/adapters/transport/binary_audio.rs`):
+**Rust** (`crates/kiki-dcs/src/transport/binary_audio.rs`):
 - Tests use `env!("CARGO_MANIFEST_DIR")` to locate `contracts/fixtures/`
 - Each test reads a `.bin` file, calls `decode()`, asserts all fields match `manifest.json`
 - Also re-encodes from expected values and asserts byte-for-byte equality

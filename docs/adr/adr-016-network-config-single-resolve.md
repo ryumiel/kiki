@@ -23,7 +23,7 @@ One resolve per process, at the edge, threaded inward.
 
 1. **`NetworkConfig::from_env(env_file: Option<&Path>)`** replaces the `&Path` signature. `None` skips the `.env` layer entirely; `Some(path)` preserves today's "read if exists, empty if not" behavior. The `Path::new("")` sentinel is deleted at every callsite.
 
-2. **New `kiki_core::bootstrap` module** owns exactly one public function, `resolve_network_config() -> NetworkConfig`. It calls `AppPaths::resolve()`. On success it delegates to `from_env(Some(&paths.env_file()))`. On failure it emits one canonical `log::warn!` and delegates to `from_env(None)`. Every former resolve callsite collapses to one call to this function. The module scope is intentionally narrow — one helper, one responsibility.
+2. **New `kiki_core::bootstrap` module** owns exactly one public function, `resolve_network_config() -> NetworkConfig`. It calls `AppPaths::resolve()`. On success it delegates to `from_env(Some(&paths.env_file()))`. On failure it emits one canonical `log::warn!` and delegates to `from_env(None)`. Every former resolve callsite collapses to one call to this function, except the `--simulate` entry in `crates/kiki-headless/src/main.rs`, which calls `NetworkConfig::from_env(None)` directly. The module scope is intentionally narrow — one helper, one responsibility.
 
 3. **Both runtime entry points accept a caller-resolved `NetworkConfig`.** `RuntimeWiring::new(rt, network)` and `runtime::run(network)`. The internal `NetworkConfig::from_env` calls inside `RuntimeWiring::new`'s BOOTSTRAP stage and inside `runtime::run` are deleted. The caller — desktop preflight for the GUI path, kiki-tools for the headless path — is the single authority for the resolved value that every subsystem below it observes.
 

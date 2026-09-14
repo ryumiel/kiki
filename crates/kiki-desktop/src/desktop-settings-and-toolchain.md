@@ -15,10 +15,10 @@ environment explicitly.
    Tauri backend source lives at `crates/kiki-desktop/src/` (e.g., `crates/kiki-desktop/src/main.rs`).
    The frontend lives at `desktop/src/`. References to `launcher/src-tauri/` or `src/ui-desktop/` are stale.
 
-2. **Config registry has 36 keys across eight top-level namespaces.**
+2. **The config registry is the single inventory of keys and defaults.**
    The authoritative registry is at `crates/kiki-core/src/config_registry.rs`
    (namespaces: `xai`, `rio`, `core`, `audio`, `dcs`, `services`, `speech`, `vr`).
-   Roughly 21 keys carry meaningful defaults — notably `rio.ws-port` -> `"7210"`,
+   Many keys carry defaults — notably `rio.ws-port` -> `"7210"`,
    `rio.audio-port` -> `"8080"`, `core.ws-url` -> `"ws://127.0.0.1:7200"`, plus the
    VR widget anchor/dismiss/stack defaults; see the registry for the full list.
    Secrets (`xai.api-key`) always get `None` defaults. The `ConfigKey` struct holds

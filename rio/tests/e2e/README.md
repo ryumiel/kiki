@@ -1,6 +1,6 @@
 # End-to-End Testing Guide
 
-This directory contains three complementary test modes for validating Rio's voice orchestration, intent recognition, and IPC integration with the Rust Core.
+This directory contains four complementary test modes for validating Rio's voice orchestration, intent recognition, and IPC integration with the Rust Core.
 
 ## Test Modes Overview
 
@@ -101,10 +101,29 @@ npm test -- regression.test.ts
 
 ---
 
+### Mode 4: Audio Pipeline Test (`audio-pipeline.test.ts`)
+**Purpose**: Validate the audio feedback pipeline from a WAV fixture to the xAI client.
+
+**What it tests**:
+- `rio/test-data/ready_to_takeoff.wav` split into PCM16 chunks and streamed to `ws://localhost:8080/audio`
+- The xAI event sequence the audio server produces: `input_audio_buffer.*` append and commit events, then one `response.create`
+- `session.update` is sent once, not per chunk
+
+**Prerequisites**:
+- `XAI_API_KEY` environment variable set
+- Rio's audio WebSocket reachable on `ws://localhost:8080/audio` (the preflight in `utils/preflight.ts` skips the suite otherwise)
+
+**Run individually**:
+```bash
+npm test -- audio-pipeline.test.ts
+```
+
+---
+
 ## Running All Tests
 
 ```bash
-# Run all three modes
+# Run all four modes
 npm test
 
 # Run with watch mode
@@ -114,6 +133,7 @@ npm run test:watch
 npm test -- ipc-chain.test.ts
 npm test -- xai-intent.test.ts
 npm test -- regression.test.ts
+npm test -- audio-pipeline.test.ts
 ```
 
 ---
@@ -193,6 +213,7 @@ scenarios and manual device qualification are separate from provider tool covera
 - **Mode 1 (IPC Chain)**: Requires Core running; not suitable for headless CI without Docker/container setup
 - **Mode 2 (xAI Intent)**: Requires `XAI_API_KEY` and network access; skipped in CI by default
 - **Mode 3 (Regression)**: Phases are skipped gracefully if prerequisites unavailable; safe for CI with partial results
+- **Mode 4 (Audio Pipeline)**: Requires `XAI_API_KEY` and a running Rio audio server; skipped otherwise
 
 For CI pipelines, use `describe.skipIf()` wrappers to conditionally skip modes based on environment:
 ```typescript
@@ -207,7 +228,7 @@ describe.skipIf(!process.env.XAI_API_KEY)("xAI Intent Recognition", () => {
 
 | Variable | Required | Purpose |
 |----------|----------|---------|
-| `XAI_API_KEY` | Mode 2 only | xAI Grok Realtime API authentication |
+| `XAI_API_KEY` | Modes 2 and 4 | xAI Grok Realtime API authentication |
 | `CORE_WS_URL` | Optional | Override Core WebSocket URL (default: `ws://127.0.0.1:7200`) |
 | `CORE_BIND_ADDR` | Optional | Override bind address for the Rust Core and rio WebSocket servers (Agent WS, Audio WS). **IPv4 only** (e.g. `127.0.0.1`, `0.0.0.0`). IPv6 is not supported. Default: `127.0.0.1`. Set to `0.0.0.0` for WSL ↔ Windows cross-network access. |
 

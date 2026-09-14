@@ -86,11 +86,12 @@ Current feedback/event channels include:
 - `voice-session` for PTT begin/end, recognition partials/finals, fallback, and ambiguous-recipient events
 - `action-outcome` for traced tool dispatch, blocking, and completion outcomes
 - `ux-event` for warning/system feedback that still does not belong on the session streams, including `audio_backpressure` and `audio_capture_failed`
-- `transcript-event`, `agent-status`, and `overlay-trigger` for existing transcript, agent, and
+- `transcript-event`, `rio-status`, and `overlay-trigger` for existing transcript, Rio status, and
   desktop notification flows
 - `world-model-changed` for full unified world-state replacement on any revision delta
 - `connectivity-changed`, `process-status-changed`, `comms-changed`, `flight-context-changed`,
-  `ptt-state-changed`, and `audio-health` for focused lifecycle and domain payloads emitted
+  `ptt-state-changed`, `ptt-binding-captured`, `audio-health`, `core-heartbeat`, `env-changed`, and
+  `test-recognition-partial` for focused lifecycle and domain payloads emitted
   alongside broader state updates where applicable so consumers can subscribe without full-world
   churn (see
   [../adr/adr-020-contract-source-of-truth.md](../adr/adr-020-contract-source-of-truth.md) and

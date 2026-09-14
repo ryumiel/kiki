@@ -51,7 +51,7 @@ The `vaicom-live-test` harness validates:
 |-----------|---------|--------------|
 | DCS World | Any | Running with mission loaded |
 | VAICOM Pro Lua Scripts | 3.0.8.1+ | Installed in DCS (via VAICOM Pro installer) |
-| Rust Toolchain | 1.70+ | `rustc --version` |
+| Rust Toolchain | stable (pinned by `rust-toolchain.toml`) | `rustc --version` |
 
 **Important**: The VAICOM Pro **Application** must NOT be running. The `kiki-tools` CLIs replace it during testing and communicate directly with the VAICOM Lua scripts in DCS.
 
@@ -60,7 +60,7 @@ The `vaicom-live-test` harness validates:
 For Arco11 test scenario:
 - Mission: F-14 + S-3B Refueling Practice (Caucasus)
 - Player callsign: "Colt11"
-- Tanker: "Arco11" on 242.0 MHz
+- Tanker: "Arco1-1" on 242.0 MHz
 
 ### Pre-Flight Checklist
 
@@ -174,11 +174,19 @@ The `kiki-cli` binary includes built-in VAICOM commands — the single source of
 kiki-cli vaicom <COMMAND>
 
 Commands:
-  send-intent <INTENT_ID>    Send a comm intent to DCS via VAICOM
-  list-intents               List all available comm intents
-  status [--timeout-ms N]    Show current VAICOM state (theatre, callsign, radios, recipients)
-  recipients [--category C] [--raw] List mission recipients
+  send-intent <INTENT_ID> [--recipient <CALLSIGN>] [--unit-id <ID>]
+                                          Send a comm intent to DCS via VAICOM
+  list-intents                            List all available comm intents
+  status [--timeout-ms N]                 Show current VAICOM state (theatre, callsign, radios, recipients)
+  recipients [--category C] [--raw] [--timeout-ms N]
+                                          List mission recipients
+  jester tune-radio <CHANNEL>             Tune the ARC-182 radio to a preset channel
+  jester tune-tacan <CHANNEL> [--mode T|A] [--aa]
+                                          Tune TACAN to a channel
+  presets [--timeout-ms N]                Show terrain channel presets for the current theatre
 ```
+
+Run `kiki-cli vaicom --help` for the authoritative option list.
 
 **Examples**:
 
@@ -186,7 +194,7 @@ Commands:
 # Send ground power command
 cargo run --bin kiki-cli -- vaicom send-intent COMMS.GROUND_POWER_ON
 
-# List all 24 intents with DCS IDs
+# List all intents with DCS IDs
 cargo run --bin kiki-cli -- vaicom list-intents
 
 # Check VAICOM connection status
@@ -235,14 +243,14 @@ metadata:
 expected_theatre: "Caucasus"
 expected_player_callsign: "Colt11"
 expected_recipients:
-  - "Arco11"
-  - "Texaco21"
+  - "Arco1-1"
+  - "Texaco2-1"
 expected_radio_freq: 242.0
 
 command_tests:
   - name: "Request Refuel from Arco"
     intent: "COMMS.TANKER_REQUEST_REFUEL"
-    recipient: "Arco11"
+    recipient: "Arco1-1"
     expected_result: "Executed"  # or "Blocked"
     expected_reason: null        # optional, for Blocked results
 ```

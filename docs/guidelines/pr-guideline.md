@@ -115,55 +115,6 @@ default authoring surface for new pull requests and includes the
 prompts for Kiki-specific docs, contracts, IPC, and verification impact. Keep
 the template consistent with this durable policy when either one changes.
 
-```md
-## Summary
-
--
--
--
-
-## Why
-
-<!-- What problem does this solve? Why is this needed? -->
-
-## Changes
-
-<!-- Summarize by behavior, subsystem, or reviewer concern. -->
-<!-- Do not provide a file-by-file list unless file location is essential. -->
-
--
--
--
-
-## Impact
-
-- User-facing impact:
-- API/schema impact:
-- Documentation impact:
-- Contract or IPC impact:
-- Performance impact:
-- Operational or rollout impact:
-
-## Testing
-
-- [ ] Unit tests
-- [ ] Integration tests
-- [ ] Manual testing
-
-### Test details
-
--
-
-## Breaking Changes
-
-- None
-
-## Related Issues
-
-- Resolves #
-- Related to #
-```
-
 ---
 
 ## 4) Writing Guidance

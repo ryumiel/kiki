@@ -1,6 +1,6 @@
 # System Actions
 
-> Status: implemented
+> Status: partially implemented (kill switch, cooldowns, and the seat-reset keypress exist; voice triggers, confirmation, and the overlay toggle are planned)
 > Scope: intended pilot-facing behavior for allowlisted system actions
 
 This spec defines the pilot-facing behavior for Kiki's allowlisted `SYS.*`
@@ -15,12 +15,12 @@ OS automation surface.
 |-------|-------|
 | Intent ID | `SYS.RESET_SEAT_POSITION` |
 | Purpose | Recenter the pilot view to correct VR headset drift |
-| Trigger phrases | "reset seat", "recenter", "reset position" |
-| Confirmation | Required by default; implementation may make this configurable |
+| Trigger phrases | Planned: "reset seat", "recenter", "reset position" (no voice path is wired today) |
+| Confirmation | Planned: required by default; not implemented (the runtime has no confirmation state) |
 | Cooldown | 5 seconds |
 | User-visible outcome | Kiki recenters the current seat or headset view |
 
-Expected interaction:
+Planned interaction (not implemented):
 
 ```text
 Pilot: "Reset seat position"
@@ -36,12 +36,12 @@ AI: "Done"
 |-------|-------|
 | Intent ID | `SYS.TOGGLE_PERF_OVERLAY` |
 | Purpose | Show or hide the performance overlay |
-| Trigger phrases | "hide overlay", "show overlay", "toggle overlay" |
+| Trigger phrases | Planned: "hide overlay", "show overlay", "toggle overlay" (no voice path is wired today) |
 | Confirmation | Not required by default |
 | Cooldown | 1 second |
-| User-visible outcome | The performance overlay toggles and Kiki confirms the new state |
+| User-visible outcome | Planned: the performance overlay toggles and Kiki confirms the new state. Today the runtime handler is a placeholder that logs and returns success without desktop IPC |
 
-Expected interaction:
+Planned interaction (not implemented):
 
 ```text
 Pilot: "Hide overlay"
@@ -53,12 +53,12 @@ AI: "Overlay hidden"
 - Only explicitly allowlisted `SYS.*` actions may execute.
 - A global kill switch must be able to block all `SYS.*` actions.
 - Cooldowns apply per action to prevent spam or repeated accidental triggers.
-- Actions requiring confirmation must not execute until the pilot confirms.
+- Actions requiring confirmation must not execute until the pilot confirms (planned; no action requires confirmation at runtime today).
 - These actions do not imply a general-purpose command or scripting interface.
 
 ## Confirmation Rules
 
-Confirmation is part of the product behavior, not a UI-only embellishment.
+Confirmation is part of the intended product behavior, not a UI-only embellishment. It is not implemented yet: the runtime has no pending-confirmation state, so the rules below are planned behavior.
 
 - `SYS.RESET_SEAT_POSITION` requires an explicit confirm or cancel step by default.
 - `SYS.TOGGLE_PERF_OVERLAY` executes immediately by default.
@@ -81,6 +81,8 @@ When the kill switch is enabled:
 - disabling the kill switch is a separate control path from normal action execution
 
 ## Verification Expectations
+
+Planned acceptance behavior; only the cooldown and kill-switch expectations are testable against the current runtime.
 
 - "Reset seat" recenters the current view when the kill switch is off.
 - "Toggle overlay" changes the performance overlay visibility when the kill switch is off.

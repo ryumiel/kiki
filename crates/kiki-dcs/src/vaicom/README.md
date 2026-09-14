@@ -16,7 +16,7 @@ specific execution layer used by the CLI and the runtime tool bridge.
 - `execute_comm_intent` and `send_intent_direct` for comm-intent execution.
 - `RecipientRegistry` and `VaicomRadioState` for runtime-facing normalized
   recipient and radio views.
-- `execute_jester_command`, `execute_jester`, `IntentMatcher`, `JesterCommand`,
+- `execute_jester_command`, `IntentMatcher`, `JesterCommand`,
   and `JesterState` for the F-14 Jester execution path.
 
 ## Quick Reference

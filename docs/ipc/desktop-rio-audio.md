@@ -150,6 +150,7 @@ Rio uses `PttChannelContext` to build a system prompt for the AI:
 
 - **No-Listener Gating**: If `has_listener()` returns false for the resolved channel, audio is NOT streamed. An overlay notification is shown instead.
 - **Lazy Connection**: The desktop app attempts connection to Rio's audio server on first PTT press if not already connected.
+- **Token on Upgrade**: When Rio runs with an IPC token, the desktop client appends it as the `token` query parameter on the upgrade URL (`kiki_core::ipc_token::append_token_query`); Rio's audio server closes an upgrade without a valid token with code 1008 (`rio/src/transport/audio-ws.ts`).
 - **First-Press-Wins**: Only one PTT channel can be active at a time. If a button is already held, subsequent presses are ignored.
 - **Pre-roll**: Audio capture runs continuously with a 500ms ring buffer. On PTT press, the buffer is drained as the first audio chunk to avoid clipping the first syllable.
 - **Single Writer**: Only one task sends frames to the WS. No shared mutex on the socket.

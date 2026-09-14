@@ -37,7 +37,7 @@ Files starting with `_` (e.g., `_example.json`) are skipped during loading.
 
 Each JSON file must conform to the authoritative schema:
 
-- [Intent Definition Schema](../../../contracts/intent-definition.schema.json)
+- [Intent Definition Schema](../../../../contracts/intent-definition.schema.json)
 
 Do not restate schema fields here; refer to the contract for field definitions and validation rules.
 
@@ -91,7 +91,7 @@ The module includes tests to ensure the `IntentCatalog` meets completeness requi
 
 ## Related
 
-- **Schema**: [contracts/intent-definition.schema.json](../../../contracts/intent-definition.schema.json)
+- **Schema**: [contracts/intent-definition.schema.json](../../../../contracts/intent-definition.schema.json)
 - **Speech Module**: [kiki-speech](../../../kiki-speech/README.md) (primary consumer)
 - **VAICOM Adapter**: [kiki-dcs/src/vaicom/README.md](../../../kiki-dcs/src/vaicom/README.md)
 - **Intent Definitions**: `contracts/intents/` (JSON source files)

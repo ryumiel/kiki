@@ -25,10 +25,11 @@ The source-quality baseline is already implemented:
 
 What remains open:
 
-- **Group A publication gap (resolved):** fuel totals and fuel warnings now flow through the V2
-  snapshot to the published API. `fuel_lbs` maps to `snapshot.fuel.total_lbs` and is present in
-  the `/v1/state` response. `warn_bingo`, `warn_fuel_low_l`, and `warn_fuel_low_r` flow through
-  `InstrumentPanel` to published state.
+- **Group A publication gap (resolved):** fuel quantities and fuel warnings flow through the V2
+  snapshot to the published API. KikiExport supplies `fuel_internal_kg` and `fuel_external_kg` in
+  the `lua` section of the unified state (`contracts/unified-state.schema.json`), and the fuel
+  warning lights (`PLT_WARN_BINGO`, `PLT_WARN_LFUELLOW`, `PLT_WARN_RFUELLOW`) are published as
+  DCS-BIOS control values in the `bios` section.
 - the DCS-BIOS catalog has 1,041 controls; 53 are in the verified required set today. Five
   `PLT_WARN_*` controls are already mapped and published (`PLT_WARN_BINGO`, `PLT_WARN_LGEN`,
   `PLT_WARN_RGEN`, `PLT_WARN_LFUELLOW`, `PLT_WARN_RFUELLOW`). Approximately 40 additional

@@ -64,7 +64,7 @@ Catalog-backed intents can also be blocked by Core-owned flight phase validation
 {
   "type": "tool_request",
   "payload": {
-    "version": "1.0.0",
+    "version": "0.1.0",
     "intent": "COMMS.TANKER_REQUEST_REFUEL",
     "context_id": "rio-conversation",
     "trace_id": "550e8400-e29b-41d4-a716-446655440000",
@@ -80,7 +80,7 @@ Catalog-backed intents can also be blocked by Core-owned flight phase validation
 {
   "type": "tool_response",
   "payload": {
-    "version": "1.0.0",
+    "version": "0.1.0",
     "executed": true,
     "trace_id": "550e8400-e29b-41d4-a716-446655440000",
     "timestamp": "2026-02-05T12:00:01.000Z"
@@ -99,7 +99,7 @@ outside the Rio WebSocket loop.
 {
   "type": "overlay",
   "payload": {
-    "version": "1.0.0",
+    "version": "0.1.0",
     "kind": "subtitle",
     "text": "Kiki, contact the tanker",
     "severity": "info",
@@ -275,7 +275,7 @@ Requests without a valid token receive HTTP 401:
 {"error":{"code":"AUTH_REQUIRED","message":"Valid Authorization: Bearer <token> header required"}}
 ```
 
-### WebSocket Authentication (Ports 7200, 7210)
+### WebSocket Authentication (Port 7200)
 
 The `auth_token` field is an additive optional field on the existing
 `RioEnvelope::Handshake` message. Clients include it; servers validate it.
@@ -285,8 +285,8 @@ only).
 ```json
 {
   "type": "handshake",
-  "version": "1.0.0",
-  "role": "agent",
+  "version": "0.1.0",
+  "role": "rio",
   "capability_stream_v1": true,
   "auth_token": "<token>"
 }
@@ -306,7 +306,7 @@ frame**, which must be a `rio_audio` handshake envelope carrying `auth_token`
 ```json
 {
   "type": "handshake",
-  "version": "1.0.0",
+  "version": "0.1.0",
   "role": "rio_audio",
   "auth_token": "<token>"
 }

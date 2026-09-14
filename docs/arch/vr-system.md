@@ -13,14 +13,15 @@ This note complements the canonical protocol and architecture docs in [../ipc/vr
 
 ## Key Learnings
 
-### 1. Triple-Buffer Shared-Memory Protocol
+### 1. Shared-Memory Protocol
 
-The SHM segment `Local\KikiVROverlay` uses a lock-free SPSC triple-buffer. The producer
-(VrBridge) atomically swaps the ready index with `AcqRel`; the consumer (OpenXR layer preview)
-swaps `read_index` back on acquire.
+The SHM segment `Local\KikiVROverlay` uses the four-slot frame buffer with per-role consumer
+reservations defined as protocol v4; the publish and acquire steps are specified in
+[../ipc/vr-overlay-shmem.md](../ipc/vr-overlay-shmem.md). Consumers store their frame
+reservation into the shared header, which drives the mapping requirement below.
 
 - **Critical**: the consumer must map with `FILE_MAP_ALL_ACCESS`, not `FILE_MAP_READ`. The
-  triple-buffer swap writes `read_index` back into shared memory; a read-only mapping causes
+  consumer stores its frame reservation back into shared memory; a read-only mapping causes
   an access violation on the atomic store.
 - Use `std::ptr::read_volatile` / `write_volatile` for the heartbeat counter so the compiler
   cannot optimize away cross-process reads.
@@ -41,7 +42,6 @@ cards/checklists; `AtlasRect::default()` is a non-panicking out-of-space sentine
 - `IWICBitmapSource::CopyPixels` takes `&mut [u8]`; `IWICBitmapFrameEncode::WritePixels`
   takes `&[u8]` — no explicit buffer-size argument in windows 0.58 bindings.
 - `windows = 0.58` coexists with `egui/eframe 0.33` without compile conflicts.
-- `crates/kiki-vr-compositor/Cargo.toml` does NOT use workspace deps; specify versions inline.
 - Code: `crates/kiki-vr-compositor/src/atlas.rs`, `crates/kiki-vr-compositor/src/theme.rs`
 
 ### 3. Zone Layout and Cylinder Math
@@ -100,7 +100,7 @@ The layer DLL implements `xrNegotiateLoaderApiLayerInterface` and intercepts `xr
 inject overlay quad layers in VIEW space.
 
 - `static_assert(std::atomic_ref<uint8_t>::is_always_lock_free)` compiles and passes on MSVC
-  x64; confirms single-byte atomics are lock-free for the triple-buffer consumer.
+  x64; confirms single-byte atomics are lock-free for the shared-memory consumer.
 - Protocol struct sizes verified via `static_assert` in C++: ShmHeader=48, WidgetEntry=40,
   LayoutDescriptor=1288, AtlasHeader=16.
 - MSVC `cl.exe` does not support `_Static_assert` in C mode without `/C11`. Use the
@@ -175,8 +175,8 @@ single `KikiVROverlay` SHM segment.
 
 ## Common Pitfalls
 
-1. **Read-only SHM mapping** — always use `FILE_MAP_ALL_ACCESS` for the triple-buffer consumer
-   because it writes `read_index` back to shared memory. Read-only mapping causes a segfault
+1. **Read-only SHM mapping** — always use `FILE_MAP_ALL_ACCESS` for the shared-memory consumer
+   because it writes its frame reservation back to shared memory. Read-only mapping causes a segfault
    on the atomic store, not a clean error.
 
 2. **COM objects are `!Send`** — never move `VrOverlay` or any `IWICImagingFactory` handle

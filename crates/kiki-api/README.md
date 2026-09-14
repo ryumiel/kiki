@@ -19,7 +19,7 @@ This crate exists so the host runtime can offer a stable API boundary without mi
 - `kiki-api` depends on `kiki-core` for contracts, capability resolution, validation types, and domain DTOs (telemetry snapshots, comms types, `BiosMemorySource` trait).
 - The HTTP server binds to `core.bind-addr:core.http-port` (defaults `127.0.0.1:7201`); bind failure disables the server instead of crashing the host runtime.
 - SSE delivery is intentionally bounded: up to 8 active clients, a 1024-frame replay ring buffer, and telemetry coalescing at 250 ms.
-- DCS-BIOS delta subscriptions are validated against the F-14 catalog and capped at 256 subscribed control IDs per client.
+- DCS-BIOS delta subscriptions are validated against the control catalog the runtime supplies for the active aircraft (`SubscriptionManager::from_controls`) and capped at `MAX_SUBSCRIBED_IDS` control IDs per client.
 - Public API failures in this crate use typed errors rather than `Result<_, String>`; the HTTP and SSE layers convert those errors to wire or presentation responses only at the boundary.
 
 ## Quickstart

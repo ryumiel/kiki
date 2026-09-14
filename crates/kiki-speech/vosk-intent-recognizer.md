@@ -39,17 +39,9 @@ values rather than `Result<_, String>`.
 
 ### Implementation Details
 
-```rust
-pub enum RecipientClass {
-    ATC,
-    Carrier,
-    AWACS,
-    Tanker,
-    Flight,
-    Crew,
-    JTAC,
-}
+`RecipientClass` is defined in `crates/kiki-core/src/routing.rs` and is not restated here.
 
+```rust
 pub enum RecognitionOutcome {
     Intent { id: String, confidence: f32, raw_text: String },
     Unknown { raw_text: String },
