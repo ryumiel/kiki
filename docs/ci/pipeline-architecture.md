@@ -12,7 +12,8 @@ handshake.
 
 Documentation checks run separately in
 [`.github/workflows/docs.yml`](../../.github/workflows/docs.yml), including for
-Markdown changes below module directories.
+Markdown changes below module directories; see Documentation Validation
+Workflow below.
 
 ---
 
@@ -38,6 +39,34 @@ desktop-ipc-boundary (Ubuntu, 5 min)
 - `e2e` runs after `rust` on the self-hosted Windows runner and is currently
   non-blocking through `continue-on-error: true`.
 - `style` and `desktop-ipc-boundary` are independent and do not restore LFS.
+
+---
+
+## Documentation Validation Workflow
+
+[`.github/workflows/docs.yml`](../../.github/workflows/docs.yml) runs three
+independent Ubuntu jobs on manual dispatch, on pushes to `main` and `master`,
+and on pull requests, filtered to the documentation, Markdown, contract, and
+validator paths the workflow file lists; the workflow file is authoritative for
+that filter and for the exact commands.
+
+- `link-check` (shown as "Link Check") runs lychee over every Markdown file.
+- `markdown-lint` (shown as "Markdown Lint") runs the tracked-Markdown lint.
+- `validate-docs` (shown as "Validate Documentation") runs the Mermaid, doc
+  port, and doc path validators, each of which fails the job, and then the
+  documentation conformance check (`npm run check:docs:conformance`) as an
+  advisory step.
+
+The advisory step is non-blocking in both directions. It runs whenever the job
+was not cancelled, so its findings appear even after an earlier validator has
+already failed the job, and its own result never changes the job's result. Its
+findings are printed to the step log and are advisory, as described under
+Advisory Conformance Checks in the
+[documentation checklists](../guidelines/documentation-checklists.md); a failed
+advisory step inside a passing job means the script itself did not complete,
+not that the documentation failed a gate. Promoting one of its rules to a
+blocking check is a separate change under
+[AFDS §7.4](../guidelines/documentation-standard.md).
 
 ---
 

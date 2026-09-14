@@ -5,4 +5,4 @@ Bucket index for `docs/ci/`: the CI pipeline's architecture and operating notes 
 | Document | What it covers |
 |---|---|
 | [lfs-bandwidth-optimization.md](lfs-bandwidth-optimization.md) | How the pipeline seeds and reuses the Git LFS cache instead of pulling objects in every job |
-| [pipeline-architecture.md](pipeline-architecture.md) | The jobs the CI workflow runs, what triggers them, and how they are gated |
+| [pipeline-architecture.md](pipeline-architecture.md) | The jobs the CI and documentation workflows run, what triggers them, and how they are gated |

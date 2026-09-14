@@ -13,6 +13,7 @@ on:
       - 'contracts/**'
       - 'scripts/validate-doc-*.mjs'
       - 'scripts/validate-mermaid.mjs'
+      - 'scripts/check-doc-conformance.mjs'
       - 'package.json'
       - 'package-lock.json'
       - 'lychee.toml'
@@ -27,6 +28,7 @@ on:
       - 'contracts/**'
       - 'scripts/validate-doc-*.mjs'
       - 'scripts/validate-mermaid.mjs'
+      - 'scripts/check-doc-conformance.mjs'
       - 'package.json'
       - 'package-lock.json'
       - 'lychee.toml'
@@ -92,3 +94,8 @@ jobs:
 
       - name: Validate doc paths
         run: node scripts/validate-doc-paths.mjs
+
+      - name: Documentation conformance (advisory)
+        if: ${{ !cancelled() }}
+        run: npm run check:docs:conformance
+        continue-on-error: true

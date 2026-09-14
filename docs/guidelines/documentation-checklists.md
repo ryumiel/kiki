@@ -206,10 +206,10 @@ governance issues without enforcing them. It currently checks for:
   record migration updates it)
 - possible `MAP.md` coverage gaps for primary durable docs
 
-The command is advisory unless a separate issue explicitly promotes one of its
-rules into CI or hooks. Findings should be reviewed for intent before editing
-docs; some reports may identify historical template drift rather than work that
-belongs in the current PR.
+The command is advisory: its findings fail no hook or workflow until a separate
+issue explicitly promotes one of its rules. Findings should be reviewed for
+intent before editing docs; some reports may identify historical template
+drift rather than work that belongs in the current PR.
 
 The trial on 2026-05-16 reported 49 advisory findings; at AFDS v3 adoption
 (2026-09-11) the count was 48, mostly older decision records and module docs
