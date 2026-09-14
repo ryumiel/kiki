@@ -228,7 +228,7 @@ function parseDocument(text, file, root, diagnostics) {
     );
     malformed = true;
   }
-  return { edges: items?.filter((item) => item.required) ?? [], malformed };
+  return { edges: items ?? [], malformed };
 }
 
 function budgetFrom(text, diagnostics) {
@@ -341,6 +341,7 @@ function targetFrom({ rootReal, from, fromFile, item, diagnostics }) {
     );
     return null;
   }
+  if (!item.required) return null;
   let real;
   try {
     real = fs.realpathSync(normal);

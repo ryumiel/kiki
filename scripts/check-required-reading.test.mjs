@@ -430,3 +430,44 @@ test("keeps normal findings advisory while CLI argument errors exit two", () => 
     assert.match(missingRoot.stderr, /requires one non-empty value/);
   }
 });
+
+test("validates excluded destination syntax without opening excluded files", () => {
+  write("required.md", "one");
+  for (const prefix of ["Navigation", "Reference", "If editing code"]) {
+    for (const target of [
+      "https://example.com/MAP.md",
+      "../outside.md",
+      "docs/%ZZ.md",
+      "/outside/MAP.md",
+      "MAP.txt",
+      "MAP.md?view=all",
+    ]) {
+      write(
+        "AGENTS.md",
+        declaration([
+          "- [Required](required.md)",
+          `- ${prefix}: [Excluded](${target})`,
+        ]),
+      );
+      const report = analyzeRequiredReading({ root: tempRoot });
+      assert.equal(report.status, "INCOMPLETE", `${prefix}: ${target}`);
+      assert.ok(
+        report.diagnostics.some(
+          (item) => item.code === "READ_SET_TARGET_INVALID",
+        ),
+      );
+      assert.equal(report.totalWords, 1);
+    }
+    write(
+      "AGENTS.md",
+      declaration([
+        "- [Required](required.md)",
+        `- ${prefix}: [Missing but excluded](missing.md)`,
+      ]),
+    );
+    const report = analyzeRequiredReading({ root: tempRoot });
+    assert.equal(report.status, "PASS");
+    assert.equal(report.totalWords, 1);
+    assert.deepEqual(report.diagnostics, []);
+  }
+});
