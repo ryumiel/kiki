@@ -80,9 +80,17 @@ Check these Kiki-specific impact areas:
   items and none of the must-not items (AFDS §5.1).
 - **Root command changed:** a root-level run, test, or debug command was added,
   removed, or renamed: the `AGENTS.md` command lists say so (AFDS §5.1).
-- **Read-set:** `AGENTS.md` declares its budget and marks its required-reading
-  block; the marked set, followed only through marked blocks, is within budget
-  by `wc -w`; domain documents are linked with a trigger sentence (AFDS §7.6).
+- **Read-set:** `AGENTS.md` has one valid budget declaration and one valid
+  required-reading block; run `npm run test:docs:read-set` and
+  `npm run check:docs:read-set`, inspect the sorted inventory and status, and
+  review that conditional routes are meaningful and the CONTRIBUTING ceiling
+  matches the selected budget (AFDS §7.6).
+- **Permission matrix:** AGENTS.md preserves each Decision Matrix category and
+  prohibition; CONTRIBUTING.md continues to own commit, PR, and hook policy.
+  Mechanical checks are not claimed for reviewer judgment or secret handling.
+- **Contribution policy:** CONTRIBUTING.md's commit, pull-request, and hook
+  rules remain aligned with their cited source and preserve custom
+  `core.hooksPath` setups (AFDS §7.7).
 - **Harness-boundary:** every glob declared in
   `docs/harness/external-harness-boundary.md` is gitignored and
   `git ls-files -- <glob>` prints nothing; a new harness directory is declared

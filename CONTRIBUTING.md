@@ -16,8 +16,10 @@ Start with [AGENTS.md](AGENTS.md) for:
 - Repository map and documentation process
 
 This repository uses shared hooks from `scripts/hooks`; `npm install` at the repo root configures
-them automatically via the `prepare` script. If hooks stop running after local Git config changes,
-re-run `git config core.hooksPath scripts/hooks`.
+them automatically via the `prepare` script. If you already use a custom
+`core.hooksPath`, merge these hooks into that setup instead of overwriting it
+blindly. If hooks stop running after local Git config changes, re-run
+`git config core.hooksPath scripts/hooks` only when it is the intended setup.
 Optional convenience: `git config commit.template .gitmessage.txt`.
 
 ## Repository Declarations
@@ -28,10 +30,13 @@ The values the [Documentation Standard](docs/guidelines/documentation-standard.m
 - **Documentation release cycle:** 90 days, the AFDS default (AFDS §11). It bounds `Unenforced until` markers and the life of transitional tables such as the decision-record "Formerly" map once it lands.
 - **Issue tracker:** GitHub Issues in this repository.
 - **Harness working directories:** [docs/harness/external-harness-boundary.md](docs/harness/external-harness-boundary.md) is the declaring document (AFDS §3); its "Declared Harness Working Directories" table is the glob list.
-- **Read-set budget:** 20,000 words (AFDS §7.6); [AGENTS.md](AGENTS.md) marks the required-reading block, pending migration work listed in AFDS §10.
+- **Read-set budget:** 20,000 words (AFDS §7.6); [AGENTS.md](AGENTS.md) selects its bounded required-reading graph. `npm run check:docs:read-set` reports its raw-byte count and graph findings advisory; the [Read-set checklist item](docs/guidelines/documentation-checklists.md#change-review-checklist) retains review of meaningful conditional routes and declaration alignment.
 - **Documentation verification:** [AFDS §7.4](docs/guidelines/documentation-standard.md) names each verification family's target check and what stays reviewed until the check covers it. The PR reviewer applies the [Change Review Checklist](docs/guidelines/documentation-checklists.md#change-review-checklist) items the families name; maintainers review continuing coverage at gardening (AFDS §10.1). The checks run when `scripts/hooks/pre-commit` and `.github/workflows/docs.yml` say they do. A requirement is not waived because its method is manual.
 
 ## Commit Policy
+
+The contribution rules in this section are reviewed under the
+[Contribution policy checklist item](docs/guidelines/documentation-checklists.md#change-review-checklist).
 
 - Use Conventional Commits with `type(scope): subject` or `type: subject`; scope is optional but recommended when it adds signal.
 - Allowed types: `feat`, `fix`, `refactor`, `perf`, `style`, `test`, `docs`, `build`, `ops`, `chore`.
@@ -43,6 +48,9 @@ The values the [Documentation Standard](docs/guidelines/documentation-standard.m
 - The shared `commit-msg` hook enforces the header format, the no-trailing-period rule, the 80-character subject cap, the blank line after the subject, and 80-character body wrapping. It does not require a body because triviality is a judgment call.
 
 ## Pull Request Policy
+
+The contribution rules in this section are reviewed under the
+[Contribution policy checklist item](docs/guidelines/documentation-checklists.md#change-review-checklist).
 
 PR titles and descriptions must follow the [PR Guideline](docs/guidelines/pr-guideline.md).
 Code review follows the priorities and workflow in the [Code Review Guideline](docs/guidelines/code-review-guideline.md),
