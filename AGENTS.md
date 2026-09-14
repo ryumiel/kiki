@@ -21,7 +21,7 @@ Read-set budget: 20000 words.
 5. **Pilot feedback**: desktop UI and Windows VR overlay consumers render results and health feedback. See [docs/ipc/vr-overlay-shmem.md](docs/ipc/vr-overlay-shmem.md) and [desktop/README.md](desktop/README.md).
 
 ## How to run
-- GUI/Core runtime: `cargo run --bin kiki-cli`; headless runtime: `cargo run --bin kiki-headless`; start Rio separately with `cd rio && npm run dev`. See [getting started](docs/getting-started.md#running-the-system).
+- GUI: `cargo tauri dev`; Core CLI: `cargo run --bin kiki-cli`; headless runtime: `cargo run --bin kiki-headless`; start Rio separately with `cd rio && npm run dev`. See [getting started](docs/getting-started.md#running-the-system).
 
 ## How to test
 - Run `npm run validate:docs` for documentation work and `npm run validate:local` before pushing. Focused module commands are listed in [getting started](docs/getting-started.md#verification).

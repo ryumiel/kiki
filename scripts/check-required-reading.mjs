@@ -37,6 +37,7 @@ function itemFrom(line) {
       list[1],
     );
   if (!matched) return null;
+  if (matched[2] && !matched[2].trim()) return null;
   return { target: matched[4], required: !matched[1] && !matched[2] };
 }
 
@@ -79,7 +80,23 @@ function itemsFrom(block, text, file, diagnostics) {
       );
       return null;
     }
-    const source = sourceFor(text, listItem).split(/\r?\n/, 1)[0];
+    let inlineLinks = 0;
+    let referenceLink = false;
+    walk(listItem.children[0], (node) => {
+      if (node.type === "link") inlineLinks += 1;
+      if (node.type === "linkReference") referenceLink = true;
+    });
+    if (inlineLinks !== 1 || referenceLink) {
+      add(
+        diagnostics,
+        "READ_SET_ITEM_INVALID",
+        file,
+        listItem.position.start.line,
+        "list item must contain exactly one inline Markdown link",
+      );
+      return null;
+    }
+    const source = sourceFor(text, listItem);
     const item = itemFrom(source);
     if (!item) {
       add(
@@ -179,6 +196,16 @@ function parseDocument(text, file, root, diagnostics) {
       "AGENTS.md needs one required-reading block",
     );
   const selected = blocks[0];
+  if (selected && selected.nodes.length === 0) {
+    add(
+      diagnostics,
+      "READ_SET_BLOCK_MALFORMED",
+      file,
+      selected.start,
+      "required-reading block is empty",
+    );
+    return { edges: [], malformed: true };
+  }
   const items = selected ? itemsFrom(selected, text, file, diagnostics) : [];
   if (selected && items?.length === 0) {
     add(
@@ -244,7 +271,7 @@ function targetFrom({ rootReal, from, fromFile, item, diagnostics }) {
     raw.includes("?") ||
     /^[a-z][a-z0-9+.-]*:/i.test(raw) ||
     raw.startsWith("/") ||
-    raw.startsWith("\\")
+    raw.includes("\\")
   ) {
     add(
       diagnostics,
@@ -276,6 +303,20 @@ function targetFrom({ rootReal, from, fromFile, item, diagnostics }) {
       fromFile,
       item.line,
       `malformed percent escape in ${raw}`,
+    );
+    return null;
+  }
+  if (
+    decoded.startsWith("/") ||
+    decoded.startsWith("\\") ||
+    /^[a-z]:[\\/]/i.test(decoded)
+  ) {
+    add(
+      diagnostics,
+      "READ_SET_TARGET_INVALID",
+      fromFile,
+      item.line,
+      `unsupported target ${raw}`,
     );
     return null;
   }
@@ -518,18 +559,16 @@ export function formatRequiredReadingReport(report) {
 
 function parseArgs(argv) {
   const options = { root: DEFAULT_ROOT };
+  let seenRoot = false;
   for (let index = 0; index < argv.length; index += 1) {
     const arg = argv[index];
     if (arg === "--help" || arg === "-h") options.help = true;
     else if (arg === "--root") {
-      if (
-        options.root !== DEFAULT_ROOT ||
-        index + 1 === argv.length ||
-        !argv[index + 1]
-      )
+      if (seenRoot || index + 1 === argv.length || !argv[index + 1])
         throw new Error(
           "--root requires one non-empty value and may appear once",
         );
+      seenRoot = true;
       options.root = path.resolve(process.cwd(), argv[++index]);
     } else throw new Error(`Unknown argument: ${arg}`);
   }

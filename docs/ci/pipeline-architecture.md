@@ -69,6 +69,14 @@ not that the documentation failed a gate. Promoting one of its rules to a
 blocking check is a separate change under
 [AFDS §7.4](../guidelines/documentation-standard.md).
 
+The read-set command is `node scripts/check-required-reading.mjs [--root
+<repo-root>] [--help]`; without `--root`, it uses the repository parent of the
+script, and an explicit root is resolved from the invocation directory. It
+accepts each option at most once. Findings exit zero for the advisory report;
+invalid options or unusable roots and entry files exit two. The workflow owns
+the non-blocking treatment, so a command exit code alone is not acceptance
+evidence.
+
 ---
 
 ## Current Windows Build Strategy

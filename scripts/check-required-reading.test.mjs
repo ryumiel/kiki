@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -71,6 +71,42 @@ test("accepts an exact budget and reports one word of excess", () => {
   assert.match(report.diagnostics.at(-1).reason, /1 words over budget/);
 });
 
+test("enforces the actual 20,000-word boundary", () => {
+  write("AGENTS.md", declaration(["- [Required](required.md)"], 20000));
+  write("required.md", Array.from({ length: 20000 }, () => "word").join(" "));
+  assert.equal(analyzeRequiredReading({ root: tempRoot }).status, "PASS");
+
+  write("required.md", Array.from({ length: 20001 }, () => "word").join(" "));
+  assert.equal(
+    analyzeRequiredReading({ root: tempRoot }).status,
+    "OVER_BUDGET",
+  );
+});
+
+test("rejects missing, duplicate, zero, negative, and over-limit budgets", () => {
+  const cases = [
+    "# Agent\n",
+    "Read-set budget: 1 words.\n\nRead-set budget: 2 words.\n",
+    "Read-set budget: 0 words.\n",
+    "Read-set budget: -1 words.\n",
+    "Read-set budget: 20001 words.\n",
+  ];
+  for (const budget of cases) {
+    write(
+      "AGENTS.md",
+      `${budget}\n<!-- required-reading:start -->\n- [Required](required.md)\n<!-- required-reading:end -->\n`,
+    );
+    write("required.md", "one");
+    const report = analyzeRequiredReading({ root: tempRoot });
+    assert.equal(report.status, "INCOMPLETE");
+    assert.ok(
+      report.diagnostics.some(
+        (entry) => entry.code === "READ_SET_BUDGET_INVALID",
+      ),
+    );
+  }
+});
+
 test("makes invalid declarations and malformed root blocks incomplete", () => {
   write("AGENTS.md", "# Agent\n\nRead-set budget: 020 words.\n");
   let report = analyzeRequiredReading({ root: tempRoot });
@@ -87,6 +123,67 @@ test("makes invalid declarations and malformed root blocks incomplete", () => {
   report = analyzeRequiredReading({ root: tempRoot });
   assert.equal(report.status, "INCOMPLETE");
   assert.equal(report.diagnostics[0].code, "READ_SET_ITEM_INVALID");
+});
+
+test("rejects a multi-line list item that contains unsupported content", () => {
+  write(
+    "AGENTS.md",
+    declaration(["- [Required](required.md)\n  unsupported continuation"]),
+  );
+  write("required.md", "one");
+  const report = analyzeRequiredReading({ root: tempRoot });
+  assert.equal(report.status, "INCOMPLETE");
+  assert.equal(report.diagnostics.at(-1).code, "READ_SET_ITEM_INVALID");
+});
+
+test("requires one parsed inline link and a nonblank conditional trigger", () => {
+  const invalidItems = [
+    "- [Plain text](has space.md)",
+    "- If    : [Conditional](required.md)",
+  ];
+  for (const item of invalidItems) {
+    write("AGENTS.md", declaration([item]));
+    write("required.md", "one");
+    const report = analyzeRequiredReading({ root: tempRoot });
+    assert.equal(report.status, "INCOMPLETE");
+    assert.equal(report.diagnostics.at(-1).code, "READ_SET_ITEM_INVALID");
+  }
+
+  write("AGENTS.md", declaration(["- [Encoded](has%20space.md)"]));
+  write("has space.md", "one");
+  assert.equal(analyzeRequiredReading({ root: tempRoot }).status, "PASS");
+});
+
+test("diagnoses empty, unbalanced, multiple, and transitive malformed blocks", () => {
+  const malformedRoots = [
+    "Read-set budget: 20 words.\n\n<!-- required-reading:start -->\n<!-- required-reading:end -->\n",
+    "Read-set budget: 20 words.\n\n<!-- required-reading:start -->\n- [Required](required.md)\n",
+    "Read-set budget: 20 words.\n\n<!-- required-reading:start -->\n- [Required](required.md)\n<!-- required-reading:end -->\n<!-- required-reading:start -->\n- [Again](required.md)\n<!-- required-reading:end -->\n",
+  ];
+  for (const content of malformedRoots) {
+    write("AGENTS.md", content);
+    write("required.md", "one");
+    const report = analyzeRequiredReading({ root: tempRoot });
+    assert.equal(report.status, "INCOMPLETE");
+    assert.ok(
+      report.diagnostics.some(
+        (entry) => entry.code === "READ_SET_BLOCK_MALFORMED",
+      ),
+    );
+  }
+
+  write("AGENTS.md", declaration(["- [Required](required.md)"]));
+  write(
+    "required.md",
+    "<!-- required-reading:start -->\n- [Broken](other.md)\n",
+  );
+  const transitive = analyzeRequiredReading({ root: tempRoot });
+  assert.equal(transitive.status, "INCOMPLETE");
+  assert.ok(
+    transitive.diagnostics.some(
+      (entry) => entry.code === "READ_SET_BLOCK_MALFORMED",
+    ),
+  );
 });
 
 test("rejects unsafe and missing required targets without reading excluded targets", () => {
@@ -112,6 +209,37 @@ test("reports a non-file Markdown target as unreadable", () => {
   const report = analyzeRequiredReading({ root: tempRoot });
   assert.equal(report.status, "INCOMPLETE");
   assert.equal(report.diagnostics.at(-1).code, "READ_SET_TARGET_UNREADABLE");
+});
+
+test("allows in-root aliases but rejects escaped, query, scheme, and absolute targets", () => {
+  write("docs/required.md", "one");
+  fs.symlinkSync("required.md", path.join(tempRoot, "docs", "alias.md"));
+  write("AGENTS.md", declaration(["- [Alias](docs/alias.md)"]));
+  assert.equal(analyzeRequiredReading({ root: tempRoot }).status, "PASS");
+
+  const invalidTargets = [
+    "docs/%ZZ.md",
+    "docs/required.md?section=one",
+    "https://example.com/required.md",
+    "/tmp/required.md",
+    "../outside.md",
+    "docs\\required.md",
+    encodeURIComponent(path.join(tempRoot, "docs", "required.md")),
+  ];
+  for (const target of invalidTargets) {
+    write("AGENTS.md", declaration([`- [Invalid](${target})`]));
+    const report = analyzeRequiredReading({ root: tempRoot });
+    assert.equal(report.status, "INCOMPLETE");
+    assert.equal(report.diagnostics.at(-1).code, "READ_SET_TARGET_INVALID");
+  }
+});
+
+test("rejects an out-of-root symlink without opening it", () => {
+  fs.symlinkSync("/etc/hosts", path.join(tempRoot, "outside.md"));
+  write("AGENTS.md", declaration(["- [Outside](outside.md)"]));
+  const report = analyzeRequiredReading({ root: tempRoot });
+  assert.equal(report.status, "INCOMPLETE");
+  assert.equal(report.diagnostics.at(-1).code, "READ_SET_TARGET_INVALID");
 });
 
 test("deduplicates aliases and terminates self and multi-file cycles", () => {
@@ -253,6 +381,23 @@ test("uses only the six declared delimiter bytes", () => {
   assert.equal(analyzeRequiredReading({ root: tempRoot }).totalWords, 1);
 });
 
+test("matches the pinned C-locale wc reference for raw bytes", () => {
+  write("AGENTS.md", declaration(["- [Required](bytes.md)"]));
+  write(
+    "bytes.md",
+    Buffer.from([0x61, 0x09, 0x62, 0xc2, 0xa0, 0x63, 0x20, 0x64]),
+  );
+  const expected = Number(
+    execFileSync("wc", ["-w", path.join(tempRoot, "bytes.md")], {
+      encoding: "utf8",
+      env: { ...process.env, LC_ALL: "C", POSIXLY_CORRECT: "1" },
+    })
+      .trim()
+      .split(/\s+/, 1)[0],
+  );
+  assert.equal(analyzeRequiredReading({ root: tempRoot }).totalWords, expected);
+});
+
 test("keeps normal findings advisory while CLI argument errors exit two", () => {
   write("AGENTS.md", "# Agent\n");
   const checker = path.join(import.meta.dirname, "check-required-reading.mjs");
@@ -267,4 +412,21 @@ test("keeps normal findings advisory while CLI argument errors exit two", () => 
   });
   assert.equal(invalidArgs.status, 2);
   assert.match(invalidArgs.stderr, /operational failure/);
+
+  const defaultRoot = path.resolve(import.meta.dirname, "..");
+  const duplicateRoot = spawnSync(
+    process.execPath,
+    [checker, "--root", defaultRoot, "--root", tempRoot],
+    { encoding: "utf8" },
+  );
+  assert.equal(duplicateRoot.status, 2);
+  assert.match(duplicateRoot.stderr, /may appear once/);
+
+  for (const args of [["--root"], ["--root", ""]]) {
+    const missingRoot = spawnSync(process.execPath, [checker, ...args], {
+      encoding: "utf8",
+    });
+    assert.equal(missingRoot.status, 2);
+    assert.match(missingRoot.stderr, /requires one non-empty value/);
+  }
 });
