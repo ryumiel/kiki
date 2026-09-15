@@ -82,13 +82,22 @@ When the kill switch is enabled:
 
 ## Verification Expectations
 
-Planned acceptance behavior; only the cooldown and kill-switch expectations are testable against the current runtime.
+Current qualification can exercise cooldowns and the kill switch through direct requests.
+On Windows, direct seat-reset requests can also be qualified using the normal runtime; see
+[the implemented action path](../arch/system-actions-flow.md#core-execution-path).
+Verify actual recentering in DCS separately from a successful request response.
 
-- "Reset seat" recenters the current view when the kill switch is off.
-- "Toggle overlay" changes the performance overlay visibility when the kill switch is off.
-- Confirmation is enforced for seat reset.
+Current direct-request expectations:
+
+- Seat reset recenters the current view when the kill switch is off (manual Windows qualification).
 - Cooldowns block repeated rapid invocations.
 - Kill switch blocks both supported actions.
+
+Planned voice and interaction acceptance:
+
+- "Reset seat" invokes recentering through voice.
+- "Toggle overlay" changes the performance overlay visibility when the kill switch is off.
+- Confirmation is enforced for seat reset.
 
 ## Related Docs
 

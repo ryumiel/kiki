@@ -5,24 +5,26 @@ This directory contains tests and provider experiments for Rio voice orchestrati
 ## Test Modes Overview
 
 ### Mode 1: IPC Chain Test (`ipc-chain.test.ts`)
-**Purpose**: Validate Core ↔ Agent IPC transport and tool execution.
+**Purpose**: Exercise representative tool-request/tool-response round trips across intent families.
 
-**When to use**: 
-- Verify that `tool_request` payloads are correctly formatted and validated
-- Test round-trip latency and response handling
-- Ensure all 13 comm intents and 4 checklists execute without errors
+**Coverage**:
+- The [case list and assertions](ipc-chain.test.ts) cover a subset of COMMS, CHK, SYS, and JESTER requests.
+- Requests are correlated with responses; assertions check the trace ID type, contract version,
+  execution-result type, and a recognized blocked reason when execution is false.
+- A valid blocked response passes. Successful DCS execution is not required.
+- Round-trip latency is logged; there is no performance acceptance threshold beyond the request timeout.
 
-**What it tests**:
-- JSON schema validation against `contracts/tool-request.schema.json`
-- IPC message framing and WebSocket transport
-- Per-intent execution (parameterized test with `test.each()`)
-- Response parsing and error handling
+The [test client](utils/ws-test-client.ts) logs response-schema validation failures as warnings
+and still returns the response. Passing therefore does not establish full request/response schema
+conformance or exhaustive intent/checklist execution.
 
-**Prerequisites**:
-- Rust Core running on `ws://127.0.0.1:7200`
-- DCS World active (for telemetry context)
+**Execution limits**:
+The suite targets a Core WebSocket endpoint, but its client currently sends a tokenless handshake
+and its [preflight helper](utils/preflight.ts) passes an unresolved Promise to `describe.skipIf`.
+Core reachability alone does not establish that an authenticated test body executes. Treat skipped
+runs as no coverage; DCS execution requires separate qualification even when the assertions run.
 
-**Run individually**:
+**Targeted invocation** (subject to those limits):
 ```bash
 npm test -- ipc-chain.test.ts
 ```

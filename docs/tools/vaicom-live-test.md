@@ -168,25 +168,16 @@ cargo run -p kiki-tools --features scenario-yaml --bin vaicom-live-test
 
 ### Core CLI (recommended for quick testing)
 
-The `kiki-cli` binary includes built-in VAICOM commands — the single source of truth for intent tables and command logic:
+The `kiki-cli` binary provides the shared VAICOM command path. Use its help output for
+available subcommands and each subcommand's options:
 
-```
-kiki-cli vaicom <COMMAND>
-
-Commands:
-  send-intent <INTENT_ID> [--recipient <CALLSIGN>] [--unit-id <ID>]
-                                          Send a comm intent to DCS via VAICOM
-  list-intents                            List all available comm intents
-  status [--timeout-ms N]                 Show current VAICOM state (theatre, callsign, radios, recipients)
-  recipients [--category C] [--raw] [--timeout-ms N]
-                                          List mission recipients
-  jester tune-radio <CHANNEL>             Tune the ARC-182 radio to a preset channel
-  jester tune-tacan <CHANNEL> [--mode T|A] [--aa]
-                                          Tune TACAN to a channel
-  presets [--timeout-ms N]                Show terrain channel presets for the current theatre
+```powershell
+cargo run --bin kiki-cli -- vaicom --help
+cargo run --bin kiki-cli -- vaicom send-intent --help
 ```
 
-Run `kiki-cli vaicom --help` for the authoritative option list.
+For other nested options, use `kiki-cli vaicom <COMMAND> --help`, continuing through
+nested subcommands as needed. The examples below are representative workflows.
 
 **Examples**:
 
@@ -203,23 +194,14 @@ cargo run --bin kiki-cli -- vaicom status --timeout-ms 5000
 
 ### Live Test CLI (batch/REPL/expectations)
 
-The `vaicom-live-test` binary provides batch testing with YAML expectations and interactive REPL:
+The `vaicom-live-test` binary provides batch testing with YAML expectations and an interactive
+REPL. Its help output owns the options and defaults:
 
+```powershell
+cargo run -p kiki-tools --features scenario-yaml --bin vaicom-live-test -- --help
 ```
-vaicom-live-test [OPTIONS]
 
-Options:
-  --batch                    Run in batch mode (no interactive prompts)
-  --timeout-ms <TIMEOUT_MS>  Timeout in milliseconds [default: 5000]
-  --expect <EXPECT>          Path to expectations YAML file
-  --bind-ip <BIND_IP>        IP address to bind to [default: 127.0.0.1]
-  --send-intent <INTENT>     Send a comm intent directly
-  --list-intents             List all available intents
-  --status                   Show current VAICOM state
-  --debug                    Enable debug output
-  -h, --help                 Print help
-  -V, --version              Print version
-```
+The workflow examples elsewhere in this guide show representative uses of those options.
 
 > **Note**: Both CLIs use the same workspace intent table and VAICOM command path. `vaicom-live-test --send-intent` delegates to the shared Rust `send_intent_direct()` flow rather than duplicating logic.
 
