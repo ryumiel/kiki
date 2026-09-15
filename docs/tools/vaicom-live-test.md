@@ -51,7 +51,7 @@ The `vaicom-live-test` harness validates:
 |-----------|---------|--------------|
 | DCS World | Any | Running with mission loaded |
 | VAICOM Pro Lua Scripts | 3.0.8.1+ | Installed in DCS (via VAICOM Pro installer) |
-| Rust Toolchain | stable (pinned by `rust-toolchain.toml`) | `rustc --version` |
+| Rust Toolchain | stable channel (selected by [rust-toolchain.toml](../../rust-toolchain.toml)) | `rustc --version` |
 
 **Important**: The VAICOM Pro **Application** must NOT be running. The `kiki-tools` CLIs replace it during testing and communicate directly with the VAICOM Lua scripts in DCS.
 
