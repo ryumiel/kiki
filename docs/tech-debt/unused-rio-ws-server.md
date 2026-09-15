@@ -53,6 +53,8 @@ Low
 
 ## Related Docs
 
+- [Implementation follow-up](https://github.com/ryumiel/kiki/issues/268)
+
 - [Core-Rio IPC](../ipc/core-rio.md)
 - [Rio boundary](../arch/rio-boundary.md)
 - [ADR-013: Dedicated Audio WebSocket](../adr/adr-013-dedicated-audio-websocket.md)

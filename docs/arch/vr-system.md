@@ -23,8 +23,9 @@ reservation into the shared header, which drives the mapping requirement below.
 - **Critical**: the consumer must map with `FILE_MAP_ALL_ACCESS`, not `FILE_MAP_READ`. The
   consumer stores its frame reservation back into shared memory; a read-only mapping causes
   an access violation on the atomic store.
-- Use `std::ptr::read_volatile` / `write_volatile` for the heartbeat counter so the compiler
-  cannot optimize away cross-process reads.
+- Protocol v4 correctness fields use 64-bit atomics with sequentially consistent loads and
+  stores. Volatile access is not synchronization. Consumer liveness is separate observability
+  state; v4 has no acquisition heartbeat.
 - Protocol structs must be `#[repr(C)]`; use `offset_of!` tests to catch ABI drift immediately.
   `WidgetEntry` is always 40 bytes; `LayoutDescriptor` is 1288 bytes (v2: added
   `cylinder_radius_m: f32` at offset 4). A compile-time size assertion lives in `protocol.rs`.
@@ -64,7 +65,7 @@ structs.
 
 `VrBridge` (`crates/kiki-vr/src/vr_bridge.rs`) holds per-widget-kind `ZoneState` with FIFO
 eviction and auto-dismiss. On every update it calls `full_render()`: clear atlas → render
-widgets → compute zone placements → publish to SHM + bump heartbeat.
+widgets → compute zone placements → publish a coherent SHM frame when a slot is available.
 
 - The borrow checker prevents simultaneous `&self` (zone iteration) + `&mut self` (atlas
   render). Fix: extract `render_widget_to_atlas(atlas, widget, style)` as a free function.
@@ -99,14 +100,17 @@ widgets → compute zone placements → publish to SHM + bump heartbeat.
 The layer DLL implements `xrNegotiateLoaderApiLayerInterface` and intercepts `xrEndFrame` to
 inject overlay quad layers in VIEW space.
 
-- `static_assert(std::atomic_ref<uint8_t>::is_always_lock_free)` compiles and passes on MSVC
-  x64; confirms single-byte atomics are lock-free for the shared-memory consumer.
-- Protocol struct sizes verified via `static_assert` in C++: ShmHeader=48, WidgetEntry=40,
-  LayoutDescriptor=1288, AtlasHeader=16.
+- The [reader header](../../openxr-layer/src/shmem_reader.h) asserts that
+  `std::atomic_ref<uint64_t>` is always lock-free; the
+  [reader implementation](../../openxr-layer/src/shmem_reader.cpp) uses sequentially consistent
+  access to protocol v4 synchronization fields.
+- Protocol layout assertions live in the
+  [Rust protocol](../../crates/kiki-vr-compositor/src/protocol.rs) and C++ reader header.
 - MSVC `cl.exe` does not support `_Static_assert` in C mode without `/C11`. Use the
   `typedef char` trick: `typedef char size_check[(sizeof(S) == N) ? 1 : -1];`
-- `cbindgen` cannot generate `AtomicU8` bindings; replace with `uint8_t` in the header
-  manually with a comment explaining volatile read/write semantics.
+- Follow the [header-generation configuration](../../crates/kiki-vr-compositor/cbindgen.toml)
+  and canonical IPC document for bindings. Rust `AtomicU64` storage corresponds to the C++
+  64-bit fields accessed through `atomic_ref`; preserve alignment and atomic ordering.
 - Atlas upload in `xrEndFrame` follows: Acquire → Wait → `UpdateSubresource` → Release using
   session-resolved function pointers (not direct OpenXR imports, to avoid unresolved symbols).
 - The combined-layer array is pre-allocated at session init (`maxLayerCount` bounded) so
@@ -190,9 +194,9 @@ single `KikiVROverlay` SHM segment.
    `widgets` array offset. Always bump `SHM_VERSION`, update `cbindgen.toml` size comment,
    update the JSON schema, and recompile both producer and consumer.
 
-5. **cbindgen warnings** — non-pub constants and string literals produce warnings; they are
-   harmless. `AtomicU8` fields must be manually replaced with `uint8_t` in the generated
-   header.
+5. **Generated-header drift** — verify the generated C layout against the Rust protocol and
+   C++ reader assertions. Protocol v4 requires 64-bit atomic access with sequential consistency;
+   replacing it with byte atomics or volatile reads does not preserve the protocol.
 
 6. **`crates/kiki-vr-compositor` has no `kiki-core` dependency** — keep it strictly standalone.
    Duplicate `VrPreviewConfig` / `anchor_from_str` / `theme_preset_from_str` rather than

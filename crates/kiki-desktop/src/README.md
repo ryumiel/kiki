@@ -58,7 +58,7 @@ All `#[tauri::command]` functions are exported to the frontend via IPC:
 - `list_vr_profiles()` → `Vec<ProfileInfo>` — Available VR overlay profiles
 - `get_active_vr_profile(settings: VrSettings)` → `ActiveProfile` — Profile that best matches the given settings
 - `apply_vr_profile(profile_id: ProfileId, settings: VrSettings)` → `VrSettings` — Settings with the profile applied; the caller persists them
-- `get_vr_health()` → `VrHealthStatus` — Producer and consumer liveness of the VR overlay
+- `get_vr_health()` → `VrHealthStatus` — Historical producer activity and consumer-observation availability; producer activity does not expire, and protocol v4 reports consumer liveness as unknown. See [health semantics](../../kiki-vr/src/vr_bridge.rs).
 
 ### Core Runtime
 - `start_core()` — N/A (core auto-starts in setup)

@@ -1,6 +1,6 @@
 # End-to-End Testing Guide
 
-This directory contains four complementary test modes for validating Rio's voice orchestration, intent recognition, and IPC integration with the Rust Core.
+This directory contains tests and provider experiments for Rio voice orchestration and IPC integration. The audio-pipeline suite is currently unsupported; each section states its coverage limits.
 
 ## Test Modes Overview
 
@@ -101,29 +101,27 @@ npm test -- regression.test.ts
 
 ---
 
-### Mode 4: Audio Pipeline Test (`audio-pipeline.test.ts`)
-**Purpose**: Validate the audio feedback pipeline from a WAV fixture to the xAI client.
+### Mode 4: Audio Pipeline Test (`audio-pipeline.test.ts`) — Unsupported
 
-**What it tests**:
-- `rio/test-data/ready_to_takeoff.wav` split into PCM16 chunks and streamed to `ws://localhost:8080/audio`
-- The xAI event sequence the audio server produces: `input_audio_buffer.*` append and commit events, then one `response.create`
-- `session.update` is sent once, not per chunk
+This suite does not currently provide reliable audio-pipeline validation. Its client sends
+an obsolete message shape and omits the required authentication token, while its local WebSocket spy
+cannot observe provider traffic from the separately running Rio server. The async preflight
+also passes an unresolved Promise to `describe.skipIf`; enabling credentials and opening the
+port does not establish that the integration body runs.
 
-**Prerequisites**:
-- `XAI_API_KEY` environment variable set
-- Rio's audio WebSocket reachable on `ws://localhost:8080/audio` (the preflight in `utils/preflight.ts` skips the suite otherwise)
-
-**Run individually**:
-```bash
-npm test -- audio-pipeline.test.ts
-```
+The current protocol is owned by the
+[audio server](../../src/transport/audio-ws.ts) and described in
+[desktop-Rio audio IPC](../../../docs/ipc/desktop-rio-audio.md).
+Treat a skipped or passing invocation of this suite as insufficient evidence of working
+production audio. Repair requires a protocol-valid authenticated client and a test-owned
+provider observation boundary. See [follow-up #266](https://github.com/ryumiel/kiki/issues/266).
 
 ---
 
 ## Running All Tests
 
 ```bash
-# Run all four modes
+# Discover all suites (audio-pipeline coverage is currently unsupported)
 npm test
 
 # Run with watch mode
@@ -133,7 +131,6 @@ npm run test:watch
 npm test -- ipc-chain.test.ts
 npm test -- xai-intent.test.ts
 npm test -- regression.test.ts
-npm test -- audio-pipeline.test.ts
 ```
 
 ---

@@ -20,10 +20,11 @@ Device 62 (`JESTERAI`) takes the direct radar and silence commands and the wheel
 sequences; device 1 (`PROXY`) takes the SET commands for radio and TACAN tuning. The device table and
 command ranges live in
 [../../crates/kiki-dcs/src/vaicom/jester/architecture.md](../../crates/kiki-dcs/src/vaicom/jester/architecture.md)
-(Device ID Assignments, PROXY Command Range). In code, direct and menu commands carry their
-`device_id` in `contracts/aircraft/f-14/commands.json`, the wheel sequences use device 62 in
-`crates/kiki-dcs/src/vaicom/jester/sequences.rs`, and SET commands are sent to device 1 in
-`crates/kiki-dcs/src/vaicom/jester/mod.rs`.
+(Device ID Assignments, PROXY Command Range). Direct commands carry their `device_id` in the
+[command catalog](../../contracts/aircraft/f-14/commands.json). Menu entries have a null
+`device_id`: the catalog supplies menu paths, while the
+[sequence implementation](../../crates/kiki-dcs/src/vaicom/jester/sequences.rs) supplies device 62.
+[SET execution](../../crates/kiki-dcs/src/vaicom/jester/mod.rs) supplies device 1.
 
 Sending a SET command to device 62 or a Direct command to device 1 produces **no error** — DCS
 silently drops the command. This was the root cause of broken radio tuning before the PROXY device
