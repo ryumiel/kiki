@@ -16,6 +16,6 @@
 ## Behavioral boundaries
 
 - Runtime checklist lifecycle is expected to move through `Inactive`, `Active`, `Completed`, or `Aborted` states.
-- Telemetry-assisted steps may auto-verify only when runtime telemetry can confirm the required state; missing or ambiguous telemetry should fall back to explicit pilot progression (planned; no runtime progression path exists yet).
+- Telemetry-assisted steps may auto-verify only when runtime telemetry can confirm the required state; missing or ambiguous telemetry should fall back to explicit pilot progression (step-specific verification and explicit pilot progression are not implemented; see [the progression gap](../../tech-debt/checklist-step-verification-gap.md)).
 - Telemetry mismatches should hold the current checklist step and surface corrective feedback rather than silently advancing.
 - Phase-based checklist suggestions are implementation heuristics and do not redefine the canonical checklist content in [../../../contracts/checklists.json](../../../contracts/checklists.json).

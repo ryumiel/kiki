@@ -10,8 +10,8 @@
 >
 > **Evaluation summary (2026-04-03):**
 > - All 9 coupling points in kiki-core verified as accurate against the codebase.
-> - Phase 0 prerequisite (api-worldmodel-coupling) was resolved on 2026-03-31 and has since
->   regressed; see §8.1 item 1 and §9.1.
+> - Phase 0 remains open for
+>   [API control-catalog coupling](../tech-debt/api-control-catalog-coupling.md); see §9.1.
 > - RecipientClass (34 files across 6 crates) confirmed as the highest-leverage
 >   coupling point.
 > - All 8 open questions have been investigated and resolved with concrete
@@ -303,7 +303,7 @@ For `kiki-core` to become the generic platform kernel, the following must be ext
 | `kiki-core::world_model_types` | `SOURCE_DCS_BIOS` etc. constants | `kiki-dcs`; core uses `source: String` |
 | `kiki-core::frequency` | Radio frequency handling | `kiki-dcs` |
 | `kiki-core::mission` | DCS mission context | `kiki-dcs` |
-| `kiki-api::world_model` | `WorldModel` with `update_from_telemetry`, direct `kiki-dcs` imports | Generic `WorldModel` accepts `ContextUpdate` from any plugin; DCS-specific reconciliation moves to `kiki-dcs` |
+| `kiki-api::world_model` | `WorldModel` reconciliation using core snapshot types; adapter-type imports now belong to [stream subscriptions](../tech-debt/api-control-catalog-coupling.md) | Generic `WorldModel` accepts `ContextUpdate` from any plugin; DCS-specific reconciliation moves to `kiki-dcs` |
 | `kiki-runtime::tool_bridge` | Hardcoded `COMMS.`/`JESTER.`/`SYS.`/`CHK.` prefix dispatch | Plugin-delegated: each plugin validates and executes its own namespace |
 | `kiki-runtime::runtime` | `CoreRuntime` creates `IngestCoordinator`, `VaicomClient` directly | Plugin registry: `DcsPlugin` brings its own IO tasks |
 
@@ -481,15 +481,10 @@ throughout this RFC.
 
 The following coupling surfaces must be addressed, roughly in order of difficulty:
 
-1. **`kiki-api`** depends on `kiki-dcs` in production. The `WorldModel` imports were
-   removed on 2026-03-31 through three refactors: `update_from_lua()` accepts
-   `kiki_core::context_v2::LuaSnapshot`, `update_from_vaicom()` accepts
-   `kiki_core::comms::VaicomSnapshot`, and DCS-BIOS parsing uses the
-   `kiki_core::comms::BiosMemorySource` trait. The dependency has since returned:
-   `crates/kiki-api/Cargo.toml` lists `kiki-dcs` under `[dependencies]` because
-   `stream.rs` and `subscriptions.rs` import `kiki_dcs::dcs_bios::{ControlDef, OutputDef}`
-   for delta subscriptions. The planned fix is a control-catalog trait owned by
-   `kiki-core`; until it lands, this gate is open.
+1. **`kiki-api`** remains coupled to the DCS adapter through stream delta subscriptions.
+   The [control-catalog coupling record](../tech-debt/api-control-catalog-coupling.md)
+   owns the current dependency, its history, and the cleanup direction. This remains an
+   open decoupling prerequisite.
 2. **`RecipientClass`** is a closed 8-variant enum used as HashMap keys, grammar
    partition keys, session mode selectors, and API serialization boundaries across 6
    crates.
@@ -574,9 +569,9 @@ the same person. The threat model is defense-in-depth, not internet-facing secur
   need full `AppPlugin` implementations. Rio tool calls through the existing AI lane
   can handle "play jazz" or "show the merge" without core changes. Graduate to
   `AppPlugin` only when real-time state ingestion is needed.
-- **Hard prerequisite**: resolve api-worldmodel-coupling tech debt before beginning
-  Phase 1. The gate was met on 2026-03-31 and has since regressed (§8.1 item 1); it is
-  open again.
+- **Hard prerequisite**: resolve the
+  [API control-catalog coupling](../tech-debt/api-control-catalog-coupling.md) before
+  beginning Phase 1; the gate remains open.
 
 ### 8.6 Strategic assessment: typed relay stepping stone
 
@@ -609,11 +604,9 @@ the high-level phase ordering rationale and the typed relay stepping stone strat
 
 ### 9.1 Phased delivery
 
-**Phase 0 (hard gate): OPEN.** The api-worldmodel-coupling work landed on 2026-03-31
-(`WorldModel` consumes `kiki-core` snapshot types and the `BiosMemorySource` trait, and
-`kiki-dcs` dropped to a dev-dependency), but `kiki-api` has since re-acquired a production
-`kiki-dcs` dependency for stream delta subscriptions. The gate stays open until a
-`kiki-core`-owned control-catalog trait replaces that import.
+**Phase 0 (hard gate): OPEN.** Resolve the
+[API control-catalog coupling](../tech-debt/api-control-catalog-coupling.md) before
+closing this gate. The debt record owns the implementation gap and cleanup direction.
 
 **Phase 0.5 (typed relay -- after foundation work):** Ship the macOS/Windows split
 without the full plugin system. Foundation work (data pipeline tech debt, gauge DX,

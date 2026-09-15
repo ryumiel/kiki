@@ -39,7 +39,7 @@ AI: "Done"
 | Trigger phrases | Planned: "hide overlay", "show overlay", "toggle overlay" (no voice path is wired today) |
 | Confirmation | Not required by default |
 | Cooldown | 1 second |
-| User-visible outcome | Planned: the performance overlay toggles and Kiki confirms the new state. Today the runtime handler is a placeholder that logs and returns success without desktop IPC |
+| User-visible outcome | Planned: the performance overlay toggles and Kiki confirms the new state (not implemented; see [runtime flow](../arch/system-actions-flow.md#core-execution-path)) |
 
 Planned interaction (not implemented):
 
