@@ -29,16 +29,29 @@ function words(buffer) {
   return count;
 }
 
-function itemFrom(line) {
-  const list = /^- (.*)$/.exec(line);
-  if (!list) return null;
-  const matched =
-    /^(?:(Navigation|Reference): |If ([^:\n]+): )?\[([^\]]+)\]\(([^)]+)\)\.?$/.exec(
-      list[1],
-    );
-  if (!matched) return null;
-  if (matched[2] && !matched[2].trim()) return null;
-  return { target: matched[4], required: !matched[1] && !matched[2] };
+function itemFrom(text, listItem, link) {
+  const prefix = text.slice(
+    listItem.position.start.offset,
+    link.position.start.offset,
+  );
+  const suffix = text.slice(
+    link.position.end.offset,
+    listItem.position.end.offset,
+  );
+  const matched = /^- (?:(Navigation|Reference): |If ([^:\r\n]+): )?$/.exec(
+    prefix,
+  );
+  if (
+    !matched ||
+    (matched[2] && !matched[2].trim()) ||
+    !/^\.?$/.test(suffix) ||
+    listItem.position.start.line !== listItem.position.end.line ||
+    link.title !== null ||
+    link.children.length === 0 ||
+    !sourceFor(text, link).startsWith("[")
+  )
+    return null;
+  return { target: link.url, required: !matched[1] && !matched[2] };
 }
 
 function sourceFor(text, node) {
@@ -80,13 +93,13 @@ function itemsFrom(block, text, file, diagnostics) {
       );
       return null;
     }
-    let inlineLinks = 0;
+    const inlineLinks = [];
     let referenceLink = false;
     walk(listItem.children[0], (node) => {
-      if (node.type === "link") inlineLinks += 1;
+      if (node.type === "link") inlineLinks.push(node);
       if (node.type === "linkReference") referenceLink = true;
     });
-    if (inlineLinks !== 1 || referenceLink) {
+    if (inlineLinks.length !== 1 || referenceLink) {
       add(
         diagnostics,
         "READ_SET_ITEM_INVALID",
@@ -96,8 +109,7 @@ function itemsFrom(block, text, file, diagnostics) {
       );
       return null;
     }
-    const source = sourceFor(text, listItem);
-    const item = itemFrom(source);
+    const item = itemFrom(text, listItem, inlineLinks[0]);
     if (!item) {
       add(
         diagnostics,
@@ -308,7 +320,7 @@ function targetFrom({ rootReal, from, fromFile, item, diagnostics }) {
   }
   if (
     decoded.startsWith("/") ||
-    decoded.startsWith("\\") ||
+    decoded.includes("\\") ||
     /^[a-z]:[\\/]/i.test(decoded)
   ) {
     add(
@@ -344,6 +356,20 @@ function targetFrom({ rootReal, from, fromFile, item, diagnostics }) {
   if (!item.required) return null;
   let real;
   try {
+    let componentPath = path.dirname(from);
+    for (const component of decoded.split(path.sep).join("/").split("/")) {
+      componentPath = path.resolve(componentPath, component);
+      if (fs.lstatSync(componentPath).isSymbolicLink()) {
+        add(
+          diagnostics,
+          "READ_SET_TARGET_INVALID",
+          fromFile,
+          item.line,
+          `symlinks are not supported in required-reading paths: ${raw}`,
+        );
+        return null;
+      }
+    }
     real = fs.realpathSync(normal);
   } catch {
     add(
@@ -402,6 +428,8 @@ export function analyzeRequiredReading({ root = DEFAULT_ROOT } = {}) {
   const agents = path.join(rootReal, "AGENTS.md");
   let agentsBuffer;
   try {
+    if (fs.lstatSync(agents).isSymbolicLink())
+      throw new Error("AGENTS.md must not be a symlink");
     agentsBuffer = fs.readFileSync(agents);
   } catch (error) {
     throw new Error(`Unable to read AGENTS.md: ${error.message}`);

@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { execFileSync, spawnSync } from "node:child_process";
+import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -20,6 +20,22 @@ function write(relativePath, content) {
   const fullPath = path.join(tempRoot, relativePath);
   fs.mkdirSync(path.dirname(fullPath), { recursive: true });
   fs.writeFileSync(fullPath, content);
+}
+
+function symlink(t, target, link, type = "file") {
+  try {
+    fs.symlinkSync(target, link, type);
+    return true;
+  } catch (error) {
+    if (
+      process.platform === "win32" &&
+      ["EPERM", "EACCES", "ENOSYS", "ENOTSUP"].includes(error.code)
+    ) {
+      t.skip(`symlink capability unavailable: ${error.code}`);
+      return false;
+    }
+    throw error;
+  }
 }
 
 function declaration(items, budget = 20) {
@@ -154,6 +170,81 @@ test("requires one parsed inline link and a nonblank conditional trigger", () =>
   assert.equal(analyzeRequiredReading({ root: tempRoot }).status, "PASS");
 });
 
+test("uses parsed Markdown destinations for every supported route", () => {
+  const cases = [
+    ["<docs/has space.md>", "docs/has space.md"],
+    ["docs/a&amp;b.md", "docs/a&b.md"],
+    [String.raw`docs/a\(b\).md`, "docs/a(b).md"],
+    ["docs/a(b(c)).md", "docs/a(b(c)).md"],
+  ];
+  write("required.md", "one");
+  for (const [destination, file] of cases) {
+    write(file, "two three");
+    for (const prefix of ["", "Navigation: ", "Reference: ", "If needed: "]) {
+      write(
+        "AGENTS.md",
+        declaration([
+          "- [Required](required.md)",
+          `- ${prefix}[Target](${destination}).`,
+        ]),
+      );
+      const report = analyzeRequiredReading({ root: tempRoot });
+      assert.equal(report.status, "PASS", `${prefix}${destination}`);
+      assert.equal(report.totalWords, prefix ? 1 : 3);
+    }
+  }
+});
+
+test("preserves the constrained item grammar around parsed links", () => {
+  write("required.md", "one");
+  for (const item of [
+    "* [Required](required.md)",
+    "-  [Required](required.md)",
+    "- Before [Required](required.md)",
+    "- [Required](required.md) after",
+    "- [Required](required.md)..",
+    '- [Required](required.md "title")',
+    "- [](required.md)",
+    "- **[Required](required.md)**",
+    "- [Required](required.md) [Other](required.md)",
+    "- [Required][ref]",
+    "- [Required](<required.md>\n)",
+  ]) {
+    write("AGENTS.md", declaration([item]));
+    const report = analyzeRequiredReading({ root: tempRoot });
+    assert.equal(report.status, "INCOMPLETE", item);
+    assert.ok(
+      report.diagnostics.some(
+        (entry) => entry.code === "READ_SET_ITEM_INVALID",
+      ),
+      item,
+    );
+  }
+});
+
+test("rejects decoded backslashes on required and excluded routes", () => {
+  write("required.md", "one");
+  for (const prefix of ["", "Navigation: ", "Reference: ", "If needed: "]) {
+    for (const target of [
+      "docs%5Crequired.md",
+      "docs%5crequired.md",
+      "docs&#92;required.md",
+    ]) {
+      write(
+        "AGENTS.md",
+        declaration([
+          "- [Required](required.md)",
+          `- ${prefix}[Invalid](${target})`,
+        ]),
+      );
+      const report = analyzeRequiredReading({ root: tempRoot });
+      assert.equal(report.status, "INCOMPLETE", `${prefix}${target}`);
+      assert.equal(report.diagnostics.at(-1).code, "READ_SET_TARGET_INVALID");
+      assert.equal(report.totalWords, 1);
+    }
+  }
+});
+
 test("diagnoses empty, unbalanced, multiple, and transitive malformed blocks", () => {
   const malformedRoots = [
     "Read-set budget: 20 words.\n\n<!-- required-reading:start -->\n<!-- required-reading:end -->\n",
@@ -211,11 +302,8 @@ test("reports a non-file Markdown target as unreadable", () => {
   assert.equal(report.diagnostics.at(-1).code, "READ_SET_TARGET_UNREADABLE");
 });
 
-test("allows in-root aliases but rejects escaped, query, scheme, and absolute targets", () => {
+test("rejects escaped, query, scheme, and absolute targets", () => {
   write("docs/required.md", "one");
-  fs.symlinkSync("required.md", path.join(tempRoot, "docs", "alias.md"));
-  write("AGENTS.md", declaration(["- [Alias](docs/alias.md)"]));
-  assert.equal(analyzeRequiredReading({ root: tempRoot }).status, "PASS");
 
   const invalidTargets = [
     "docs/%ZZ.md",
@@ -234,12 +322,53 @@ test("allows in-root aliases but rejects escaped, query, scheme, and absolute ta
   }
 });
 
-test("rejects an out-of-root symlink without opening it", () => {
-  fs.symlinkSync("/etc/hosts", path.join(tempRoot, "outside.md"));
-  write("AGENTS.md", declaration(["- [Outside](outside.md)"]));
-  const report = analyzeRequiredReading({ root: tempRoot });
-  assert.equal(report.status, "INCOMPLETE");
-  assert.equal(report.diagnostics.at(-1).code, "READ_SET_TARGET_INVALID");
+test("rejects file, directory, dangling, and outside symlinks before reading", (t) => {
+  write("docs/required.md", "one");
+  if (!symlink(t, "required.md", path.join(tempRoot, "docs", "alias.md")))
+    return;
+  if (!symlink(t, "docs", path.join(tempRoot, "linked"), "dir")) return;
+  if (!symlink(t, "missing.md", path.join(tempRoot, "dangling.md"))) return;
+  if (!symlink(t, "../outside.md", path.join(tempRoot, "outside.md"))) return;
+  for (const target of [
+    "docs/alias.md",
+    "linked/required.md",
+    "linked/../docs/required.md",
+    "dangling.md",
+    "outside.md",
+  ]) {
+    write("AGENTS.md", declaration([`- [Required](${target})`]));
+    const report = analyzeRequiredReading({ root: tempRoot });
+    assert.equal(report.status, "INCOMPLETE", target);
+    assert.equal(report.diagnostics.at(-1).code, "READ_SET_TARGET_INVALID");
+    assert.match(
+      report.diagnostics.at(-1).reason,
+      /symlinks are not supported/,
+    );
+    assert.deepEqual(report.inventory, []);
+  }
+});
+
+test("rejects a symlink entry point as an unusable input", (t) => {
+  write("entry.md", declaration(["- [Required](required.md)"]));
+  if (!symlink(t, "entry.md", path.join(tempRoot, "AGENTS.md"))) return;
+  assert.throws(
+    () => analyzeRequiredReading({ root: tempRoot }),
+    /AGENTS.md must not be a symlink/,
+  );
+});
+
+test("does not inspect symlinks on excluded routes", (t) => {
+  write("required.md", "one");
+  if (!symlink(t, "missing.md", path.join(tempRoot, "alias.md"))) return;
+  write(
+    "AGENTS.md",
+    declaration([
+      "- [Required](required.md)",
+      "- Navigation: [Alias](alias.md)",
+      "- If needed: [Alias](alias.md)",
+    ]),
+  );
+  assert.equal(analyzeRequiredReading({ root: tempRoot }).status, "PASS");
 });
 
 test("deduplicates aliases and terminates self and multi-file cycles", () => {
@@ -381,20 +510,33 @@ test("uses only the six declared delimiter bytes", () => {
   assert.equal(analyzeRequiredReading({ root: tempRoot }).totalWords, 1);
 });
 
-test("matches the pinned C-locale wc reference for raw bytes", () => {
+test("counts mixed raw bytes without external tools", () => {
   write("AGENTS.md", declaration(["- [Required](bytes.md)"]));
   write(
     "bytes.md",
     Buffer.from([0x61, 0x09, 0x62, 0xc2, 0xa0, 0x63, 0x20, 0x64]),
   );
-  const expected = Number(
-    execFileSync("wc", ["-w", path.join(tempRoot, "bytes.md")], {
-      encoding: "utf8",
-      env: { ...process.env, LC_ALL: "C", POSIXLY_CORRECT: "1" },
-    })
-      .trim()
-      .split(/\s+/, 1)[0],
+  assert.equal(analyzeRequiredReading({ root: tempRoot }).totalWords, 3);
+});
+
+test("matches the optional pinned C-locale wc reference", (t) => {
+  write("AGENTS.md", declaration(["- [Required](bytes.md)"]));
+  write(
+    "bytes.md",
+    Buffer.from([0x61, 0x09, 0x62, 0xc2, 0xa0, 0x63, 0x20, 0x64]),
   );
+  const reference = spawnSync("wc", ["-w", path.join(tempRoot, "bytes.md")], {
+    encoding: "utf8",
+    env: { ...process.env, LC_ALL: "C", POSIXLY_CORRECT: "1" },
+  });
+  if (reference.error?.code === "ENOENT") {
+    t.skip("optional wc parity check: executable unavailable");
+    return;
+  }
+  assert.ifError(reference.error);
+  assert.equal(reference.status, 0, reference.stderr);
+  const expected = Number(reference.stdout.trim().split(/\s+/, 1)[0]);
+  assert.equal(expected, 3);
   assert.equal(analyzeRequiredReading({ root: tempRoot }).totalWords, expected);
 });
 

@@ -12,8 +12,10 @@ obligations), see [WORKFLOW.md](WORKFLOW.md).
 
 Start with [AGENTS.md](AGENTS.md) for:
 - Golden Path (end-to-end flow)
-- Setup, run, and test commands
 - Repository map and documentation process
+
+Use [getting started](docs/getting-started.md) for setup and run instructions
+and [Running Tests](docs/getting-started.md#running-tests) for test guidance.
 
 This repository uses shared hooks from `scripts/hooks`; `npm install` at the repo root configures
 them automatically via the `prepare` script. If you already use a custom

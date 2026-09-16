@@ -23,7 +23,7 @@ Related process docs:
 
 - [CONTRIBUTING.md](../../CONTRIBUTING.md) — commit and PR policy
 - [documentation-checklists.md](documentation-checklists.md) — doc-update triggers
-- [AGENTS.md](../../AGENTS.md#how-to-test) — full test command list
+- [Getting started](../getting-started.md#running-tests) — test guidance; [package.json](../../package.json) owns the full root script list
 
 ---
 

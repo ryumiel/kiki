@@ -24,7 +24,7 @@ Read-set budget: 20000 words.
 - GUI: `cargo tauri dev`; Core CLI: `cargo run --bin kiki-cli`; headless runtime: `cargo run --bin kiki-headless`; start Rio separately with `cd rio && npm run dev`. See [getting started](docs/getting-started.md#running-the-system).
 
 ## How to test
-- Run `npm run validate:docs` for documentation work and `npm run validate:local` before pushing. Focused module commands are listed in [getting started](docs/getting-started.md#verification).
+- Run `npm run validate:docs` for documentation work and `npm run validate:local` before pushing. Focused module commands are listed in [getting started](docs/getting-started.md#running-tests).
 
 ## Debugging
 - Debug connection problems with `curl http://127.0.0.1:7201/health`; see [troubleshooting](docs/getting-started.md#troubleshooting).
