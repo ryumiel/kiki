@@ -76,8 +76,10 @@ Check these Kiki-specific impact areas:
   outside the repository root; no filename from the AFDS §8.1 avoid list;
   pre-existing gaps listed in AFDS §10 are migration work, not findings
   against an unrelated PR (AFDS §4, §5.10, §8.1, §10).
-- **Root workflow changed:** `AGENTS.md` still carries its five must-include
-  items and none of the must-not items (AFDS §5.1).
+- **Root workflow changed:** `AGENTS.md` carries the overview, golden path,
+  minimum run/test/debug commands, and marked reading block, with a navigation
+  link to `MAP.md` rather than a duplicate directory inventory. It contains
+  none of the must-not items (AFDS §5.1).
 - **Root command changed:** a root-level run, test, or debug command was added,
   removed, or renamed: the `AGENTS.md` command lists say so (AFDS §5.1).
 - **Read-set:** `AGENTS.md` declares a budget and marks its required-reading

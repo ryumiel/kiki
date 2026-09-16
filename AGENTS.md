@@ -30,21 +30,6 @@ Read-set budget: 20000 words.
 - Debug connection problems with `curl http://127.0.0.1:7201/health`; see [troubleshooting](docs/getting-started.md#troubleshooting).
 - If editing Core–Rio messages, read [Core–Rio IPC](docs/ipc/core-rio.md); if editing VR shared memory, read [the VR overlay IPC guide](docs/ipc/vr-overlay-shmem.md).
 
-## Repository map
-- `docs/arch/` — system shape.
-- `docs/ipc/` — protocol narratives.
-- `contracts/` — authoritative interfaces.
-- `docs/specs/` — behavior.
-- `docs/adr/` — durable decisions.
-- `docs/roadmap/` — target outcomes.
-- `docs/tech-debt/` — structural debt.
-- `docs/harness/` — external harness boundary.
-- `docs/knowledge/` — external-system knowledge.
-- `docs/tools/` — operator guides.
-- `docs/ci/` — pipeline notes.
-- `docs/guidelines/` — repository rules.
-- [MAP.md](MAP.md) is the canonical index. Start with [getting started](docs/getting-started.md), [CONTRIBUTING.md](CONTRIBUTING.md), and [WORKFLOW.md](WORKFLOW.md) for frequently needed procedures.
-
 ## Decision Matrix
 
 ### Do without asking

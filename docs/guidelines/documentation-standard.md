@@ -124,8 +124,7 @@ Your repository **may** have:
 - one-paragraph repo overview
 - golden path / end-to-end flow
 - minimum run / test / debug commands
-- top-level repo map: the top-level buckets with one line each; the answer to "where is X?" stays in `MAP.md`
-- links to `MAP.md` and the most-used docs, in a block marked as required reading (§7.6)
+- a marked reading block with required documents and an explicitly navigational link to `MAP.md`, the canonical repository map (§7.6)
 
 **Must not include:** *(Reviewed: documentation checklist "root workflow changed")*
 
@@ -134,7 +133,7 @@ Your repository **may** have:
 - deep implementation notes
 - duplicated contract descriptions
 - historical planning logs
-- a second question-to-file index that competes with `MAP.md`
+- a directory or bucket inventory, or a question-to-file index, that duplicates `MAP.md`
 
 **Rules:**
 
@@ -807,6 +806,7 @@ One line per change to the standard, newest version first and sorted by section 
 
 | Version | Date | Section | Change |
 |---|---|---|---|
+| 3.0 | 2026-09-17 | §5.1 | keep repository navigation in MAP.md; AGENTS links to it without a duplicate directory inventory |
 | 3.0 | 2026-09-17 | §7.4, §7.6 | explicit required-reading list and manual budget verification through the Read-set checklist |
 | 3.0 | 2026-09-11 | header, §1 | `Status` line removed; version and changelog lines added; §1 rewritten as this repository's reasons for v3 |
 | 3.0 | 2026-09-11 | §2 | principle 2 amended (`MAP.md` links bucket indices); principles 9 (enforce or declare), 10 (in force only), 11 (documentation process here, system decisions in `docs/adr/`; a relocating record amends this standard) added; principles 3 and 4 name the tier registry, `WORKFLOW.md`, and `CONTRIBUTING.md` |

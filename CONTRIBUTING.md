@@ -12,7 +12,7 @@ obligations), see [WORKFLOW.md](WORKFLOW.md).
 
 Start with [AGENTS.md](AGENTS.md) for:
 - Golden Path (end-to-end flow)
-- Repository map and documentation process
+- Required reading and documentation process
 
 Use [getting started](docs/getting-started.md) for setup and run instructions
 and [Running Tests](docs/getting-started.md#running-tests) for test guidance.
