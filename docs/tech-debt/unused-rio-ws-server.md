@@ -39,7 +39,8 @@ integration ever materialized to use the :7210 endpoint.
   and its `dot_key_to_env_var` mapping.
 - Remove or relocate unit tests in `rio/src/transport/ws.test.ts` that only
   exercise the server (keep any tests that cover shared message-parsing logic).
-- Update `rio/README.md` and `docs/arch/overview.md` where they name :7210.
+- Update `rio/README.md` and `docs/arch/overview.md` where they name :7210, and remove
+  the legacy listener authentication section from [Core-Rio IPC](../ipc/core-rio.md).
 - Update the desktop settings UI if it displays `rio.ws-port` to the user.
 
 ## Cleanup Trigger

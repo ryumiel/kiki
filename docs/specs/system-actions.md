@@ -1,6 +1,6 @@
 # System Actions
 
-> Status: partially implemented (kill switch, cooldowns, and the seat-reset keypress exist; voice triggers, confirmation, and the overlay toggle are planned)
+> Status: partially implemented (direct cooldown and Windows seat-reset paths exist; kill-switch rejection has component coverage but no production control; voice triggers, confirmation, and the overlay toggle are planned)
 > Scope: intended pilot-facing behavior for allowlisted system actions
 
 This spec defines the pilot-facing behavior for Kiki's allowlisted `SYS.*`
@@ -82,7 +82,7 @@ When the kill switch is enabled:
 
 ## Verification Expectations
 
-Current qualification can exercise cooldowns and the kill switch through direct requests.
+Current normal-runtime qualification can exercise cooldowns through direct requests.
 On Windows, direct seat-reset requests can also be qualified using the normal runtime; see
 [the implemented action path](../arch/system-actions-flow.md#core-execution-path).
 Verify actual recentering in DCS separately from a successful request response.
@@ -91,10 +91,15 @@ Current direct-request expectations:
 
 - Seat reset recenters the current view when the kill switch is off (manual Windows qualification).
 - Cooldowns block repeated rapid invocations.
-- Kill switch blocks both supported actions.
 
-Planned voice and interaction acceptance:
+Component qualification:
 
+- Kill-switch rejection is implemented and tested at the `ToolBridge` boundary, but no production
+  control currently enables it; see [runtime qualification limits](../arch/system-actions-flow.md#known-gaps-vs-spec).
+
+Planned runtime, voice, and interaction acceptance:
+
+- An exposed kill-switch control blocks both supported actions when enabled.
 - "Reset seat" invokes recentering through voice.
 - "Toggle overlay" changes the performance overlay visibility when the kill switch is off.
 - Confirmation is enforced for seat reset.

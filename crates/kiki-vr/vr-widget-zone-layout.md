@@ -84,9 +84,12 @@ Users can override specific colors and font sizes in `settings.json`.
 
 ## Data Model
 
-The configuration is stored in the `vr` section of `settings.json`. The persisted types
-(`VrSettings`, `ZoneConfig`, the anchor and style fields, and their defaults) are defined in
-`crates/kiki-vr/src/vr_settings.rs`; the shared-memory layout they drive is described by
+Configuration is persisted in `Settings.vr` as `VrSettingsCompat`. The compatibility types,
+serialization behavior, and persisted defaults are owned by
+[runtime settings](../kiki-runtime/src/settings.rs). On Windows,
+[runtime wiring](../kiki-runtime/src/wiring.rs) converts that representation to the overlay-facing
+`VrSettings` and `ZoneConfig` types in [VR settings](src/vr_settings.rs).
+The shared-memory layout is described by
 [../../contracts/vr-overlay-shmem.schema.json](../../contracts/vr-overlay-shmem.schema.json).
 
 ## Data Flow

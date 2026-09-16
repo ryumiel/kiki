@@ -57,6 +57,10 @@ Implemented action paths:
 
 ## Known Gaps vs Spec
 
+- Normal runtime construction initializes the kill switch to disabled and exposes no control to
+  change it. The [ToolBridge component](../../crates/kiki-runtime/src/tool_bridge.rs) has a setter
+  and rejection tests, but ordinary HTTP/WebSocket requests cannot qualify the enabled branch.
+
 - Seat-reset confirmation is defined in the spec but not implemented in the runtime.
 - The runtime does not currently expose configurable key bindings for system actions.
 - Overlay toggle is still a placeholder implementation, so pilot-facing overlay control remains incomplete.
