@@ -20,8 +20,6 @@
     "test:validate-mermaid": "node --test scripts/validate-mermaid.test.mjs",
     "prepare": "git config core.hooksPath scripts/hooks",
     "check:docs:conformance": "node scripts/check-doc-conformance.mjs",
-    "check:docs:read-set": "node scripts/check-required-reading.mjs",
-    "test:docs:read-set": "node --test scripts/check-required-reading.test.mjs",
     "validate:docs": "npm run lint:markdown && npm run test:validate-mermaid && npm run validate:mermaid && node scripts/validate-doc-ports.mjs && node scripts/validate-doc-paths.mjs",
     "validate:local": "npm run validate:docs && npm run format:check && npm run lint:web && npm run lint:rust && cargo test --workspace && npm run validate:tsrs && npm run test:codegen:tsrs-imports && node scripts/check-desktop-ipc-boundary.mjs && npm run typecheck:desktop && npm --prefix desktop test && npm run typecheck:rio && npm --prefix rio test && npm --prefix rio run generate:contracts -- --check && npm --prefix rio run validate:contracts && node scripts/validate-intent-contracts.mjs",
     "validate:tsrs": "npm run codegen:tsrs-imports && npx @biomejs/biome format --write desktop/src/contracts/DesktopErrorCode.ts desktop/src/contracts/DesktopErrorKind.ts desktop/src/contracts/CommsChangedPayload.ts desktop/src/contracts/ConnectivityChangedPayload.ts desktop/src/contracts/FlightContextChangedPayload.ts && git diff --exit-code -- desktop/src/contracts/DesktopErrorCode.ts desktop/src/contracts/DesktopErrorKind.ts desktop/src/contracts/CommsChangedPayload.ts desktop/src/contracts/ConnectivityChangedPayload.ts desktop/src/contracts/FlightContextChangedPayload.ts",

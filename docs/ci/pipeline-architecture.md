@@ -54,27 +54,19 @@ that filter and for the exact commands.
 - `markdown-lint` (shown as "Markdown Lint") runs the tracked-Markdown lint.
 - `validate-docs` (shown as "Validate Documentation") runs the Mermaid, doc
   port, and doc path validators, each of which fails the job, and then the
-  documentation conformance check (`npm run check:docs:conformance`) and the
-  focused required-reading tests plus check (`npm run test:docs:read-set` and
-  `npm run check:docs:read-set`) as advisory steps.
+  documentation conformance check (`npm run check:docs:conformance`) as an
+  advisory step.
 
-The advisory steps are non-blocking in both directions. They run whenever the
-job was not cancelled, so their findings appear even after an earlier validator
-has already failed the job, and their own results never change the job's
-result. Their findings are printed to the step log and are advisory, as
-described under Advisory Conformance Checks in the
+The advisory step is non-blocking in both directions. It runs whenever the job
+was not cancelled, so its findings appear even after an earlier validator has
+already failed the job, and its own result never changes the job's result. Its
+findings are printed to the step log and are advisory, as described under
+Advisory Conformance Checks in the
 [documentation checklists](../guidelines/documentation-checklists.md); a failed
 advisory step inside a passing job means the script itself did not complete,
 not that the documentation failed a gate. Promoting one of its rules to a
 blocking check is a separate change under
 [AFDS §7.4](../guidelines/documentation-standard.md).
-
-The read-set command is `node scripts/check-required-reading.mjs [--root
-<repo-root>] [--help]`; without `--root`, it uses the repository parent of the
-script, and an explicit root is resolved from the invocation directory. The `--root` option may appear at most once. Findings exit zero for the advisory report;
-invalid options or unusable roots and entry files exit two. The workflow owns
-the non-blocking treatment, so a command exit code alone is not acceptance
-evidence.
 
 ---
 

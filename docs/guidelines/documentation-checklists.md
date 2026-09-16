@@ -80,11 +80,12 @@ Check these Kiki-specific impact areas:
   items and none of the must-not items (AFDS §5.1).
 - **Root command changed:** a root-level run, test, or debug command was added,
   removed, or renamed: the `AGENTS.md` command lists say so (AFDS §5.1).
-- **Read-set:** `AGENTS.md` has one valid budget declaration and one valid
-  required-reading block; run `npm run test:docs:read-set` and
-  `npm run check:docs:read-set`, inspect the sorted inventory and status, and
-  review that conditional routes are meaningful and the CONTRIBUTING ceiling
-  matches the selected budget (AFDS §7.6).
+- **Read-set:** `AGENTS.md` declares a budget and marks its required-reading
+  list. Collect the unconditional documents, including any further explicit
+  required reading, and count each file once using the manual procedure in
+  AFDS §7.6. Record the file inventory, count, and budget comparison in the PR;
+  check that links resolve, conditional routes are meaningful, and the
+  CONTRIBUTING ceiling matches the selected budget.
 - **Permission matrix:** AGENTS.md preserves each Decision Matrix category and
   prohibition; CONTRIBUTING.md continues to own commit, PR, and hook policy.
   Mechanical checks are not claimed for reviewer judgment or secret handling.
@@ -167,8 +168,8 @@ Check these Kiki-specific impact areas:
   PR; a decision record that relocates a documentation source of truth amends
   AFDS in the same PR (AFDS §2 principle 11, §11).
 - **Verification coverage:** a check was added, removed, or renamed: the §7.4
-  family list still names a target check for every family and what it does not
-  yet cover, this checklist still has an item of each family's name, and a
+  family list still names an automated check or manual procedure for every
+  family, this checklist still has an item of each family's name, and a
   failed requirement was not waved through because its method is manual
   (AFDS §7.4).
 - **Validation needed:** run `npm run validate:docs` for routine documentation
