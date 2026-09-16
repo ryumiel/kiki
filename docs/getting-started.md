@@ -21,7 +21,7 @@ Use `npm run validate:macos-preparation` for aggregate offline preparation check
 | [DCS-BIOS](https://github.com/DCS-Skunkworks/dcs-bios) | Latest | Cockpit telemetry export |
 | [Node.js](https://nodejs.org/) | 18+ | Rio runtime |
 | [Rust](https://rustup.rs/) | Latest stable | Core service build |
-| [cmake](https://cmake.org/) | 3.20+ | Build tool for C/C++ dependencies |
+| [cmake](https://github.com/Kitware/CMake/releases) | 3.20+ | Build tool for C/C++ dependencies |
 | Git LFS | Latest | Vosk runtime and test asset materialization |
 
 
