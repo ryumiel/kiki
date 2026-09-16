@@ -1,28 +1,30 @@
 # End-to-End Testing Guide
 
-This directory contains three complementary test modes for validating Rio's voice orchestration, intent recognition, and IPC integration with the Rust Core.
+This directory contains tests and provider experiments for Rio voice orchestration and IPC integration. The audio-pipeline suite is currently unsupported; each section states its coverage limits.
 
 ## Test Modes Overview
 
 ### Mode 1: IPC Chain Test (`ipc-chain.test.ts`)
-**Purpose**: Validate Core ↔ Agent IPC transport and tool execution.
+**Purpose**: Exercise representative tool-request/tool-response round trips across intent families.
 
-**When to use**: 
-- Verify that `tool_request` payloads are correctly formatted and validated
-- Test round-trip latency and response handling
-- Ensure all 13 comm intents and 4 checklists execute without errors
+**Coverage**:
+- The [case list and assertions](ipc-chain.test.ts) cover a subset of COMMS, CHK, SYS, and JESTER requests.
+- Requests are correlated with responses; assertions check the trace ID type, contract version,
+  execution-result type, and a recognized blocked reason when execution is false.
+- A valid blocked response passes. Successful DCS execution is not required.
+- Round-trip latency is logged; there is no performance acceptance threshold beyond the request timeout.
 
-**What it tests**:
-- JSON schema validation against `contracts/tool-request.schema.json`
-- IPC message framing and WebSocket transport
-- Per-intent execution (parameterized test with `test.each()`)
-- Response parsing and error handling
+The [test client](utils/ws-test-client.ts) logs response-schema validation failures as warnings
+and still returns the response. Passing therefore does not establish full request/response schema
+conformance or exhaustive intent/checklist execution.
 
-**Prerequisites**:
-- Rust Core running on `ws://127.0.0.1:7200`
-- DCS World active (for telemetry context)
+**Execution limits**:
+The suite targets a Core WebSocket endpoint, but its client currently sends a tokenless handshake
+and its [preflight helper](utils/preflight.ts) passes an unresolved Promise to `describe.skipIf`.
+Core reachability alone does not establish that an authenticated test body executes. Treat skipped
+runs as no coverage; DCS execution requires separate qualification even when the assertions run.
 
-**Run individually**:
+**Targeted invocation** (subject to those limits):
 ```bash
 npm test -- ipc-chain.test.ts
 ```
@@ -101,10 +103,27 @@ npm test -- regression.test.ts
 
 ---
 
+### Mode 4: Audio Pipeline Test (`audio-pipeline.test.ts`) — Unsupported
+
+This suite does not currently provide reliable audio-pipeline validation. Its client sends
+an obsolete message shape and omits the required authentication token, while its local WebSocket spy
+cannot observe provider traffic from the separately running Rio server. The async preflight
+also passes an unresolved Promise to `describe.skipIf`; enabling credentials and opening the
+port does not establish that the integration body runs.
+
+The current protocol is owned by the
+[audio server](../../src/transport/audio-ws.ts) and described in
+[desktop-Rio audio IPC](../../../docs/ipc/desktop-rio-audio.md).
+Treat a skipped or passing invocation of this suite as insufficient evidence of working
+production audio. Repair requires a protocol-valid authenticated client and a test-owned
+provider observation boundary. See [follow-up #266](https://github.com/ryumiel/kiki/issues/266).
+
+---
+
 ## Running All Tests
 
 ```bash
-# Run all three modes
+# Discover all suites (audio-pipeline coverage is currently unsupported)
 npm test
 
 # Run with watch mode
@@ -193,6 +212,7 @@ scenarios and manual device qualification are separate from provider tool covera
 - **Mode 1 (IPC Chain)**: Requires Core running; not suitable for headless CI without Docker/container setup
 - **Mode 2 (xAI Intent)**: Requires `XAI_API_KEY` and network access; skipped in CI by default
 - **Mode 3 (Regression)**: Phases are skipped gracefully if prerequisites unavailable; safe for CI with partial results
+- **Mode 4 (Audio Pipeline)**: Requires `XAI_API_KEY` and a running Rio audio server; skipped otherwise
 
 For CI pipelines, use `describe.skipIf()` wrappers to conditionally skip modes based on environment:
 ```typescript
@@ -207,7 +227,7 @@ describe.skipIf(!process.env.XAI_API_KEY)("xAI Intent Recognition", () => {
 
 | Variable | Required | Purpose |
 |----------|----------|---------|
-| `XAI_API_KEY` | Mode 2 only | xAI Grok Realtime API authentication |
+| `XAI_API_KEY` | Modes 2 and 4 | xAI Grok Realtime API authentication |
 | `CORE_WS_URL` | Optional | Override Core WebSocket URL (default: `ws://127.0.0.1:7200`) |
 | `CORE_BIND_ADDR` | Optional | Override bind address for the Rust Core and rio WebSocket servers (Agent WS, Audio WS). **IPv4 only** (e.g. `127.0.0.1`, `0.0.0.0`). IPv6 is not supported. Default: `127.0.0.1`. Set to `0.0.0.0` for WSL ↔ Windows cross-network access. |
 

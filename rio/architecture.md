@@ -15,6 +15,14 @@ adapters. `GrokProvider` wraps the existing xAI WebSocket implementation; the ex
 selected `DeterministicProvider` is an offline test double. No routing or automatic provider
 failover exists. Selection changes require session replacement or process restart.
 
+Source layout under `rio/src/`: `conversation/` (session, providers, tool mapping), `coordinator/`
+(`RioCoordinator` as the Core WS client, plus the intent recognition, templates, slots, and grading
+modules kept for the simulation harness), `core/` (`CoreStateClient`, the HTTP/SSE unified-state
+subscription), `data/` (checklist and intent-definition loaders), `realtime/` (the xAI realtime
+WebSocket client), `transport/` (the audio and legacy Rio WS servers, the binary audio codec, and
+bind/token helpers), `validation/` (tool request and response schema validation), and `contracts/`
+(generated types and constants).
+
 The shared tool path is:
 
 1. A complete provider proposal carries its provider call ID.

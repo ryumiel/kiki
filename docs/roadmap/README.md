@@ -137,8 +137,8 @@ See [Delivery Sequencing](#delivery-sequencing) for the current milestone orderi
 - **Outcome:** Expand the world-model baseline beyond the current telemetry coverage so slow
   systems and other still-missing fields become reliable inputs for voice, rules, and UX.
 - **Roadmap doc:** [telemetry-completeness-and-source-quality.md](telemetry-completeness-and-source-quality.md)
-- **Current boundary:** Group A telemetry publication is now complete, including `fuel.total_lbs`
-  flowing through the V2 snapshot to the published API. The next major expansion is Group B slow
+- **Current boundary:** Group A telemetry publication is now complete, including fuel quantities
+  (`lua.fuel_internal_kg`, `lua.fuel_external_kg`) flowing through the V2 snapshot to the published API. The next major expansion is Group B slow
   systems such as electrical, hydraulics, caution lights, and similar gaps.
 - **Primary references:** [ADR-008](../adr/adr-008-dcs-source-selection.md),
   [../arch/dcs-data-source-implementation.md](../arch/dcs-data-source-implementation.md),

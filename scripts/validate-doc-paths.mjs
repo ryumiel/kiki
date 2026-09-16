@@ -6,7 +6,9 @@
  *
  * Validates:
  *   - Markdown links: [text](relative/path.md)
- *   - Inline code paths: `src/some/file.rs` (tries file-relative, then root-relative)
+ *
+ * Inline code paths (`src/some/file.rs`) are intentionally not validated; see the
+ * note in the reference extractor below.
  *
  * Usage:
  *   node scripts/validate-doc-paths.mjs [--verbose]

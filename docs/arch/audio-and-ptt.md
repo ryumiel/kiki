@@ -232,10 +232,6 @@ writer side (before the intermediate `VecDeque` push), not inside the CPAL callb
    requires atomic updates to all three files: `runtime.rs` (trait def), `main.rs`
    (PlaybackHandle wrapper), and the implementation file. Partial updates break compilation.
 
-8. **vr-compositor inline deps** — `vr-compositor/Cargo.toml` does not use workspace deps;
-   specify `serde = "1.0"`, `serde_json = "1.0"` etc. inline. Workspace dep macros will fail
-   to resolve.
-
 ## Related Docs
 
 - [Audio Mixer Design](../../crates/kiki-runtime/audio-mixer.md)

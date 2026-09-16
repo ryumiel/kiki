@@ -124,9 +124,9 @@ Detailed DCS Lua surface coverage, return shapes, capability gates, and cockpit/
 ## Implementation References
 
 - `crates/kiki-core/src/context_v2.rs` — ContextSnapshotV2 and all sub-structs
-- `crates/kiki-core/src/world_model/bios_mapping.rs` — per-section merge, update_bios_sections(), update_lua_sections()
-- `crates/kiki-core/src/ingest.rs` — ingest_snapshot_v2()
-- `crates/kiki-dcs/src/dcs_bios/telemetry.rs` — F14Telemetry with engine/systems/warnings
+- `crates/kiki-api/src/world_model/bios_mapping.rs` — per-section merge, `update_bios_sections()`, `merge_lua()`
+- `crates/kiki-dcs/src/ingest.rs` — `IngestCoordinator` (`process_dcs_bios_packet()`, `extract_bios_map()`)
+- `crates/kiki-dcs/src/dcs_bios/json_loader.rs` — control catalog loader and the required control set
 - `crates/kiki-dcs/src/dcs_lua/protocol.rs` — extended TelemetryPayload
 - `crates/kiki-api/src/stream.rs` — serde-derived v2 SSE emission
 - `scripts/dcs/KikiExport.lua` — wall-clock throttle + engine/kinematics/identity groups

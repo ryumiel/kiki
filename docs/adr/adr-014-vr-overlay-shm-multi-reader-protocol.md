@@ -128,8 +128,8 @@ Follow-on consequences:
 
 - Protocol v4 requires coordinated updates to the Rust producer, Rust preview,
   generated C header, and C++ OpenXR reader.
-- Current v3 docs remain the source of truth for implemented behavior until the
-  protocol change lands.
+- Protocol v4 is the implemented behavior; [../ipc/vr-overlay-shmem.md](../ipc/vr-overlay-shmem.md)
+  documents it and keeps v3 as historical reference.
 - Health reporting in the VR bridge can no longer treat acquisition semantics as
   a proxy for consumer liveness.
 - The protocol now treats atomic ordering as part of conformance rather than as

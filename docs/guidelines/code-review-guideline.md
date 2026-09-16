@@ -39,8 +39,9 @@ continuing deeper.
 | **P2** | Tests and verification | Yes | New logic has tests, bug fixes have regression tests, all CI gates green. |
 | **P3** | Maintainability | Nit | Naming, nesting depth, dead code, comments only for non-obvious invariants. |
 
-CI must pass. CI tests `kiki-core` only — workspace-wide `cargo test` is a
-local step. If CI fails, re-run once; if it fails again, treat it as real.
+CI must pass. The job layout and what each job runs are described in
+[../ci/pipeline-architecture.md](../ci/pipeline-architecture.md). If CI fails,
+re-run once; if it fails again, treat it as real.
 
 ---
 

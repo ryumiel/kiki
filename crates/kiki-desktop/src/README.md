@@ -40,6 +40,9 @@ All `#[tauri::command]` functions are exported to the frontend via IPC:
 - `poll_captured_binding()` → `Option<CapturedBinding>` — Get captured button
 - `simulate_ptt(channel: PttTxSlot, pressed: bool)` — Test PTT (dev)
 - `run_ptt_smoke(channel: PttTxSlot, hold_ms: Option<u64>)` → `PttSmokeResult` — Automated PTT press/release cycle for testing
+- `get_available_aircraft()` → `Vec<AircraftSummary>` — Aircraft definitions that carry per-aircraft PTT slots
+- `get_aircraft_tx_slots(aircraft_id: String)` → `Vec<AircraftTxSlotDef>` — TX slot definitions for one aircraft
+- `get_aircraft_ptt_bindings(aircraft_id: String)` → `HashMap<PttTxSlot, PttBinding>` — Persisted per-aircraft bindings
 
 ### Process Management
 - `start_rio()` — Launch Rio subprocess
@@ -52,6 +55,10 @@ All `#[tauri::command]` functions are exported to the frontend via IPC:
 - `update_vr_preview(settings: VrSettings)` — Send overlay config
 - `launch_preview()` — Start vr-compositor preview
 - `stop_preview()` — Terminate preview
+- `list_vr_profiles()` → `Vec<ProfileInfo>` — Available VR overlay profiles
+- `get_active_vr_profile(settings: VrSettings)` → `ActiveProfile` — Profile that best matches the given settings
+- `apply_vr_profile(profile_id: ProfileId, settings: VrSettings)` → `VrSettings` — Settings with the profile applied; the caller persists them
+- `get_vr_health()` → `VrHealthStatus` — Historical producer activity and consumer-observation availability; producer activity does not expire, and protocol v4 reports consumer liveness as unknown. See [health semantics](../../kiki-vr/src/vr_bridge.rs).
 
 ### Core Runtime
 - `start_core()` — N/A (core auto-starts in setup)
@@ -80,6 +87,13 @@ All `#[tauri::command]` functions are exported to the frontend via IPC:
 - `stop_test_recognition()` → `TestRecognitionResult` — Stop and get matched intent
 - `list_wav_fixtures(class: RecipientClass)` → `Vec<WavFixture>` — Available WAV test files
 - `test_recognition_with_wav(class: RecipientClass, fixture_name: String)` → `TestRecognitionResult` — Test recognition with a WAV file
+- `list_capabilities(class: Option<RecipientClass>)` → `Vec<CallabilityEntry>` — Intent callability against the current world model
+
+### Session Events
+- `get_session_events(filter: Option<String>, search: Option<String>, offset: u32, limit: u32, session_id: Option<String>)` → `Vec<SessionEventDto>` — Historical event query (limit capped at 500); currently disconnected from the runtime's persisted session directory. See [the storage gap](../../../docs/tech-debt/session-history-storage-gap.md). Live timeline events are separate.
+
+### Diagnostics
+- `log_frontend_error(message: String, source: Option<String>, component_stack: Option<String>)` — Record a frontend error in the desktop log
 
 ## Sub-Modules
 
@@ -96,6 +110,7 @@ All `#[tauri::command]` functions are exported to the frontend via IPC:
   - `vr.rs` — VR preview, profiles, and health commands
   - `test_recognition.rs` — recognition-fixture and intent-test commands
   - `session_events.rs` — session event surfaces for the frontend
+  - `diagnostics.rs` — frontend error logging command
 - **`wiring.rs`** — `wire_tauri()` adapter that attaches `kiki_runtime::wiring::RuntimeWiring` to Tauri.
 - **`ux_events.rs`** — Tauri implementation of the runtime UX event sink.
 - **`overlay_bridge.rs`** — helper for emitting overlay-trigger events to the frontend.

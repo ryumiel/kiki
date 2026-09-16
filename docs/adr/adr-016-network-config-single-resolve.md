@@ -23,7 +23,7 @@ One resolve per process, at the edge, threaded inward.
 
 1. **`NetworkConfig::from_env(env_file: Option<&Path>)`** replaces the `&Path` signature. `None` skips the `.env` layer entirely; `Some(path)` preserves today's "read if exists, empty if not" behavior. The `Path::new("")` sentinel is deleted at every callsite.
 
-2. **New `kiki_core::bootstrap` module** owns exactly one public function, `resolve_network_config() -> NetworkConfig`. It calls `AppPaths::resolve()`. On success it delegates to `from_env(Some(&paths.env_file()))`. On failure it emits one canonical `log::warn!` and delegates to `from_env(None)`. Every former resolve callsite collapses to one call to this function. The module scope is intentionally narrow — one helper, one responsibility.
+2. **New `kiki_core::bootstrap` module** owns exactly one public function, `resolve_network_config() -> NetworkConfig`. It calls `AppPaths::resolve()`. On success it delegates to `from_env(Some(&paths.env_file()))`. On failure it emits one canonical `log::warn!` and delegates to `from_env(None)`. Every former resolve callsite collapses to one call to this function, except the `--simulate` entry in [the headless entry point](../../crates/kiki-headless/src/main.rs), which calls `NetworkConfig::from_env(None)` directly. This existing simulation path deliberately skips the application `.env` layer while retaining process-environment overrides and registered defaults. It resolves once before entering simulation and returns before normal bootstrap, so the exception concerns the resolver helper, not the one-resolve-per-process invariant. The module scope is intentionally narrow — one helper, one responsibility.
 
 3. **Both runtime entry points accept a caller-resolved `NetworkConfig`.** `RuntimeWiring::new(rt, network)` and `runtime::run(network)`. The internal `NetworkConfig::from_env` calls inside `RuntimeWiring::new`'s BOOTSTRAP stage and inside `runtime::run` are deleted. The caller — desktop preflight for the GUI path, kiki-tools for the headless path — is the single authority for the resolved value that every subsystem below it observes.
 
@@ -52,6 +52,10 @@ One resolve per process, at the edge, threaded inward.
 - **Separate PRs for (a) signature change and (b) entry-point threading.** Rejected because every production callsite needs both changes atomically — a signature-first PR would require temporary `from_env_compat(&Path)` adapters that the threading PR deletes. Pure churn.
 
 - **Defer the headless-entry (`runtime::run`) threading to a follow-up issue.** Rejected because it would leave the single-resolve-per-process invariant half-applied and the design's mental model inconsistent across the two entry points.
+
+## Decision history
+
+- 2026-09-15 — Documented the existing simulation-only direct resolve as an exception to the shared helper — Simulation skips the application `.env` layer while preserving one network configuration snapshot per process — [PR #251](https://github.com/ryumiel/kiki/pull/251)
 
 ## References
 

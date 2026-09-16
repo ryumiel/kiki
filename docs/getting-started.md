@@ -21,7 +21,7 @@ Use `npm run validate:macos-preparation` for aggregate offline preparation check
 | [DCS-BIOS](https://github.com/DCS-Skunkworks/dcs-bios) | Latest | Cockpit telemetry export |
 | [Node.js](https://nodejs.org/) | 18+ | Rio runtime |
 | [Rust](https://rustup.rs/) | Latest stable | Core service build |
-| [cmake](https://cmake.org/) | 3.20+ | Build tool for C/C++ dependencies |
+| [cmake](https://github.com/Kitware/CMake/releases) | 3.20+ | Build tool for C/C++ dependencies |
 | Git LFS | Latest | Vosk runtime and test asset materialization |
 
 
@@ -40,7 +40,9 @@ If `VOSK_LIB_DIR` is set, materialize the five required files in that directory 
 unset the override before using the default assets.
 
 See [Vosk Library Configuration](../crates/kiki-speech/architecture.md#vosk-library-configuration)
-for the required files and `VOSK_LIB_DIR` override.
+for the required files and `VOSK_LIB_DIR` override. The recognizer model directory is
+`VOSK_MODEL_PATH` (registry key `speech.vosk-model-path`, default
+`third_party/vosk-model-small-en-us-0.15`).
 
 The repository configures `lld-link` for the Windows MSVC target in
 `.cargo/config.toml`. Build from the repository root so Cargo applies that
@@ -421,8 +423,6 @@ With xAI configured, try these voice commands:
 
 | Command | Expected Result |
 |---------|-----------------|
-| "Landing checklist" | Checklist widget appears |
-| "Reset seat position" | F12 key sent to reset VR view |
 | "Texaco, Sniper 3, approaching for refuel" | Comm card with grading |
 
 ---

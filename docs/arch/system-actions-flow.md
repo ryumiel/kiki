@@ -12,8 +12,7 @@ behind system actions. The pilot-facing behavior is defined in
 
 ```mermaid
 flowchart LR
-  Pilot[Voice or external caller] --> Rio[Rio or direct ToolRequest client]
-  Rio --> Request[SYS.* ToolRequest]
+  Caller["ToolRequest caller: POST /v1/command on kiki-api, or a tool_request envelope on the Core WS"] --> Request[SYS.* ToolRequest]
   Request --> Bridge[ToolBridge in kiki-runtime]
   Config[SystemConfig<br/>kill switch + cooldowns] --> Bridge
   Bridge -->|SYS.RESET_SEAT_POSITION| Seat[Windows F12 keypress path]
@@ -38,7 +37,7 @@ Implementation responsibilities today:
 
 - enforce the kill switch before execution
 - enforce per-action cooldowns
-- keep execution limited to the allowlisted `SYS.*` intents from `kiki_core::contracts::SYSTEM_INTENTS`
+- keep execution limited to the allowlisted `SYS.*` intents from `kiki_core::contracts::SYSTEM_INTENTS`, generated from the `system` list in `contracts/intent-export-metadata.json`
 - route reset-seat and overlay-toggle actions through separate platform paths
 
 Implemented action paths:
@@ -48,7 +47,7 @@ Implemented action paths:
 
 ## Rio Recognition Surface
 
-`rio` no longer exposes system actions as a regex-owned intent table. The current Rio surface is the `system_action` realtime function definition, which accepts the enum values `reset_seat` and `toggle_overlay` and maps them to `SYS.RESET_SEAT_POSITION` and `SYS.TOGGLE_PERF_OVERLAY` before sending a `ToolRequest` to Core.
+`rio` does not expose system actions. Its only advertised conversation tool is `execute_comm` (`rio/src/conversation/tools.ts`), so no voice path reaches `SYS.*` today; the callers in the diagram above are the only entry points.
 
 ## Platform Notes
 
@@ -57,6 +56,10 @@ Implemented action paths:
 - The implementation remains intentionally narrow so `SYS.*` does not become a general-purpose automation channel.
 
 ## Known Gaps vs Spec
+
+- Normal runtime construction initializes the kill switch to disabled and exposes no control to
+  change it. The [ToolBridge component](../../crates/kiki-runtime/src/tool_bridge.rs) has a setter
+  and rejection tests, but ordinary HTTP/WebSocket requests cannot qualify the enabled branch.
 
 - Seat-reset confirmation is defined in the spec but not implemented in the runtime.
 - The runtime does not currently expose configurable key bindings for system actions.

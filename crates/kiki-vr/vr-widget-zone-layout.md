@@ -84,40 +84,13 @@ Users can override specific colors and font sizes in `settings.json`.
 
 ## Data Model
 
-The configuration is stored in the `vr` section of `settings.json`.
-
-### AnchorZone (Enum)
-- `TopLeft`, `TopCenter`, `TopRight`
-- `MiddleLeft`, `Center`, `MiddleRight`
-- `BottomLeft`, `BottomCenter`, `BottomRight`
-
-### ZoneConfig (Struct)
-
-| Field | Type | Default | Description |
-|-------|------|---------|-------------|
-| `anchor` | `AnchorZone` | (Varies) | The 3x3 grid position |
-| `max_stack` | `u32` | 3 | Max widgets allowed in this zone |
-| `dismiss_ms` | `u32` | 5000 | Auto-hide timer for widgets in this zone |
-| `width_m` | `f32` | 0.5 | Physical width on the virtual cylinder |
-| `depth_m` | `f32` | 0.2 | Physical height per widget in this zone |
-
-### StyleConfig (Struct)
-- `font_size_px`: Default 32
-- `padding_px`: Default 10
-- `bg_color`: Hex string (e.g., "#000000CC")
-- `text_color`: Hex string (e.g., "#FFFFFF")
-
-### VrSettings (Struct)
-- `safe_zone_deg`: `f32` (Default 90.0) - Total horizontal span of the 3x3 grid
-- `cylinder_radius`: `f32` (Default 1.5) - Distance from eyes to overlay
-- `cylinder_vertical_offset`: `f32` (Default 0.0) - Global height adjustment
-- `theme_preset`: `ThemePreset` (Dark, Cockpit, HighContrast)
-- `subtitle_zone`: `ZoneConfig`
-- `comms_zone`: `ZoneConfig`
-- `checklist_zone`: `ZoneConfig`
-- `style_overrides`: `Option<StyleConfig>`
-
-For full field definitions and types, see [../../contracts/vr-overlay-shmem.schema.json](../../contracts/vr-overlay-shmem.schema.json).
+Configuration is persisted in `Settings.vr` as `VrSettingsCompat`. The compatibility types,
+serialization behavior, and persisted defaults are owned by
+[runtime settings](../kiki-runtime/src/settings.rs). On Windows,
+[runtime wiring](../kiki-runtime/src/wiring.rs) converts that representation to the overlay-facing
+`VrSettings` and `ZoneConfig` types in [VR settings](src/vr_settings.rs).
+The shared-memory layout is described by
+[../../contracts/vr-overlay-shmem.schema.json](../../contracts/vr-overlay-shmem.schema.json).
 
 ## Data Flow
 

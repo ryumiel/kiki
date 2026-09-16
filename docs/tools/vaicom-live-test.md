@@ -51,7 +51,7 @@ The `vaicom-live-test` harness validates:
 |-----------|---------|--------------|
 | DCS World | Any | Running with mission loaded |
 | VAICOM Pro Lua Scripts | 3.0.8.1+ | Installed in DCS (via VAICOM Pro installer) |
-| Rust Toolchain | 1.70+ | `rustc --version` |
+| Rust Toolchain | stable channel (selected by [rust-toolchain.toml](../../rust-toolchain.toml)) | `rustc --version` |
 
 **Important**: The VAICOM Pro **Application** must NOT be running. The `kiki-tools` CLIs replace it during testing and communicate directly with the VAICOM Lua scripts in DCS.
 
@@ -60,7 +60,7 @@ The `vaicom-live-test` harness validates:
 For Arco11 test scenario:
 - Mission: F-14 + S-3B Refueling Practice (Caucasus)
 - Player callsign: "Colt11"
-- Tanker: "Arco11" on 242.0 MHz
+- Tanker: "Arco1-1" on 242.0 MHz
 
 ### Pre-Flight Checklist
 
@@ -168,17 +168,16 @@ cargo run -p kiki-tools --features scenario-yaml --bin vaicom-live-test
 
 ### Core CLI (recommended for quick testing)
 
-The `kiki-cli` binary includes built-in VAICOM commands — the single source of truth for intent tables and command logic:
+The `kiki-cli` binary provides the shared VAICOM command path. Use its help output for
+available subcommands and each subcommand's options:
 
+```powershell
+cargo run --bin kiki-cli -- vaicom --help
+cargo run --bin kiki-cli -- vaicom send-intent --help
 ```
-kiki-cli vaicom <COMMAND>
 
-Commands:
-  send-intent <INTENT_ID>    Send a comm intent to DCS via VAICOM
-  list-intents               List all available comm intents
-  status [--timeout-ms N]    Show current VAICOM state (theatre, callsign, radios, recipients)
-  recipients [--category C] [--raw] List mission recipients
-```
+For other nested options, use `kiki-cli vaicom <COMMAND> --help`, continuing through
+nested subcommands as needed. The examples below are representative workflows.
 
 **Examples**:
 
@@ -186,7 +185,7 @@ Commands:
 # Send ground power command
 cargo run --bin kiki-cli -- vaicom send-intent COMMS.GROUND_POWER_ON
 
-# List all 24 intents with DCS IDs
+# List all intents with DCS IDs
 cargo run --bin kiki-cli -- vaicom list-intents
 
 # Check VAICOM connection status
@@ -195,23 +194,14 @@ cargo run --bin kiki-cli -- vaicom status --timeout-ms 5000
 
 ### Live Test CLI (batch/REPL/expectations)
 
-The `vaicom-live-test` binary provides batch testing with YAML expectations and interactive REPL:
+The `vaicom-live-test` binary provides batch testing with YAML expectations and an interactive
+REPL. Its help output owns the options and defaults:
 
+```powershell
+cargo run -p kiki-tools --features scenario-yaml --bin vaicom-live-test -- --help
 ```
-vaicom-live-test [OPTIONS]
 
-Options:
-  --batch                    Run in batch mode (no interactive prompts)
-  --timeout-ms <TIMEOUT_MS>  Timeout in milliseconds [default: 5000]
-  --expect <EXPECT>          Path to expectations YAML file
-  --bind-ip <BIND_IP>        IP address to bind to [default: 127.0.0.1]
-  --send-intent <INTENT>     Send a comm intent directly
-  --list-intents             List all available intents
-  --status                   Show current VAICOM state
-  --debug                    Enable debug output
-  -h, --help                 Print help
-  -V, --version              Print version
-```
+The workflow examples elsewhere in this guide show representative uses of those options.
 
 > **Note**: Both CLIs use the same workspace intent table and VAICOM command path. `vaicom-live-test --send-intent` delegates to the shared Rust `send_intent_direct()` flow rather than duplicating logic.
 
@@ -235,14 +225,14 @@ metadata:
 expected_theatre: "Caucasus"
 expected_player_callsign: "Colt11"
 expected_recipients:
-  - "Arco11"
-  - "Texaco21"
+  - "Arco1-1"
+  - "Texaco2-1"
 expected_radio_freq: 242.0
 
 command_tests:
   - name: "Request Refuel from Arco"
     intent: "COMMS.TANKER_REQUEST_REFUEL"
-    recipient: "Arco11"
+    recipient: "Arco1-1"
     expected_result: "Executed"  # or "Blocked"
     expected_reason: null        # optional, for Blocked results
 ```

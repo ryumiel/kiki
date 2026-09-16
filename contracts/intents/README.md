@@ -14,6 +14,8 @@ JSON intent definition files for the speech recognition grammar system. Each fil
 
 Files prefixed with `_` are metadata files loaded by specific subsystems, **not** by the IntentCatalog scanner.
 
+Recognition data outside this directory (for example `../intent-ux.json`) is not part of the catalog; the contracts registry in [../README.md](../README.md) states which surface owns each file.
+
 ## Vosk Vocabulary Constraint
 
 The Vosk small English model (`vosk-model-small-en-us-0.15`) can **only recognize words present in its ~152K-word vocabulary**. When grammar-constrained decoding is active, any phrase containing an out-of-vocabulary (OOV) word becomes a dead entry — it can never be recognized, silently breaking that voice command.

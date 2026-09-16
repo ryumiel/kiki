@@ -16,23 +16,19 @@ This note complements the canonical routing decision in [../adr/adr-007-intent-r
 
 ### 1. The Two Device IDs and What Each Handles
 
-```
-JESTERAI (device=62):
-  - Direct commands: 3550–3725 (RadarTws, RadarRws, RadarBreakLock, Silence, Unsilence)
-  - Menu navigation: wheel open (command 3550, value 1.0) + option select
-
-PROXY (device=1):
-  - SET commands: 10000–10099 (radio channel tuning, TACAN tuning)
-```
-
-Constants: `crates/kiki-dcs/src/vaicom/jester/commands.rs`
-- `JESTER_DEVICE_ID = 62`
-- `PROXY_DEVICE_ID = 1`
-- `JESTER_BASE_COMMAND = 3550`
+Device 62 (`JESTERAI`) takes the direct radar and silence commands and the wheel-menu navigation
+sequences; device 1 (`PROXY`) takes the SET commands for radio and TACAN tuning. The device table and
+command ranges live in
+[../../crates/kiki-dcs/src/vaicom/jester/architecture.md](../../crates/kiki-dcs/src/vaicom/jester/architecture.md)
+(Device ID Assignments, PROXY Command Range). Direct commands carry their `device_id` in the
+[command catalog](../../contracts/aircraft/f-14/commands.json). Menu entries have a null
+`device_id`: the catalog supplies menu paths, while the
+[sequence implementation](../../crates/kiki-dcs/src/vaicom/jester/sequences.rs) supplies device 62.
+[SET execution](../../crates/kiki-dcs/src/vaicom/jester/mod.rs) supplies device 1.
 
 Sending a SET command to device 62 or a Direct command to device 1 produces **no error** — DCS
-silently drops the command. This was the root cause of broken radio tuning before `PROXY_DEVICE_ID`
-was introduced.
+silently drops the command. This was the root cause of broken radio tuning before the PROXY device
+path was introduced.
 
 ### 2. Wheel Menu Sequences: Paths Are Nested Option Numbers
 

@@ -1,7 +1,7 @@
 # System Architecture Overview
 
 > **Status:** Living document reflecting current implementation state.
-> **Last Updated:** March 31, 2026 (kiki-api production dependency on kiki-dcs removed)
+> **Last Updated:** September 14, 2026
 
 This document describes the high-level architecture of the Naval Aviation Voice Companion for DCS (VR), codename "Kiki".
 
@@ -28,7 +28,7 @@ Selected crates with cross-module architectural significance:
 
 | Crate | Role | Key Dependencies |
 |-------|------|-----------------|
-| `kiki-api` | HTTP/SSE API layer, unified state shaping, `WorldModel` | `kiki-core` |
+| `kiki-api` | HTTP/SSE API layer, unified state shaping, `WorldModel` | `kiki-core`, `kiki-dcs` |
 | `kiki-core` | Domain logic, rules, contracts, intent catalog, overlay abstractions | None from platform layer |
 | `kiki-dcs` | DCS-BIOS, DCS Lua, and VAICOM domain adapters and protocol types | `kiki-core` |
 | `kiki-speech` | Speech actor, grammars, recipient resolution, recognizer orchestration | `kiki-core` |
@@ -62,6 +62,7 @@ flowchart TD
     KD --> KC
     KS --> KC
     KA --> KC
+    KA --> KD
 
     KR --> KC
     KR --> KD
@@ -182,7 +183,7 @@ flowchart LR
     RT[kiki-runtime ingest tasks]
     WM[kiki-api::WorldModel]
     SNAP[kiki-core::ContextSnapshotV2]
-    CORE["kiki-core::CoreRuntime (rules, checklists, tool bridge)"]
+    CORE["kiki-runtime::CoreRuntime (rules, checklists, tool bridge)"]
     API[HTTP/SSE publication and radio context]
 
     BIOS --> RT
@@ -198,7 +199,7 @@ flowchart LR
 - **DCS Lua TCP (port 44100)**: Optional high-fidelity telemetry/events feed from a DCS export script. The Core connects as a TCP **client** to `127.0.0.1:44100` (DCS hosts the TCP server). **Legacy note**: Older iterations used this channel for comm/Jester command control; current `vaicom_mode` uses VAICOM UDP for comm automation and Jester execution.
 - **Lua Telemetry Data Flow**: 
   - **Source**: DCS Lua TCP adapter → `TelemetryPayload` (`crates/kiki-dcs/src/dcs_lua/protocol.rs`).
-  - **Path**: `WorldModel::update_from_lua_telemetry()` → `update_lua_sections()` → `ContextSnapshotV2` fields.
+  - **Path**: `TelemetryPayload` → `lua_payload_to_snapshot()` (`crates/kiki-dcs/src/dcs_lua/mod.rs`) → `WorldModel::update_from_lua()` → `merge_lua()` → `ContextSnapshotV2` fields.
   - **Source Mapping & Priority**:
 
     | Field Category | Source Priority | Notes |
@@ -304,7 +305,7 @@ flowchart TD
     THREAD[Dedicated VR thread]
     UPDATE[VrOverlay::update and tick]
     BRIDGE["VrBridge: zone layout, FIFO eviction, atlas render"]
-    SHM["Shared memory Local\\KikiVROverlay (triple-buffered)"]
+    SHM["Shared memory Local\\KikiVROverlay (four-slot, protocol v4)"]
     OXR[openxr-layer consumer]
     HEALTH["250 ms tick: auto-dismiss and health refresh"]
 
@@ -317,7 +318,7 @@ Key design decisions:
 - **kiki-vr crate** (`crates/kiki-vr/`): Standalone workspace crate containing `VrOverlayHandle`, `VrOverlay`, `VrBridge`, and `VrSettings`. Windows-only VR code is `cfg(windows)`-gated.
 - **VrOverlayHandle**: Send+Sync wrapper that spawns a dedicated thread for `VrOverlay` (which is `!Send` due to COM). Uses bounded `sync_channel(64)` with backpressure (drops on full). Implements `Drop` for graceful shutdown via channel disconnect + thread join.
 - **VrBridge**: Translates `OverlayPayload` into `VrWidget` entries, manages zone-based layout (9-anchor grid), enforces FIFO eviction and global widget caps, renders to a 2048x2048 RGBA atlas via DirectWrite, and publishes to shared memory.
-- **Shared memory**: Triple-buffered lock-free SPSC protocol at `Local\KikiVROverlay`. See [VR overlay SHM IPC](../ipc/vr-overlay-shmem.md).
+- **Shared memory**: Four-slot frame buffer with per-role consumer reservations (protocol v4) at `Local\KikiVROverlay`. See [VR overlay SHM IPC](../ipc/vr-overlay-shmem.md).
 
 See [VR Widget Zone Layout](../../crates/kiki-vr/vr-widget-zone-layout.md) for zone configuration and [kiki-vr-compositor](../../crates/kiki-vr-compositor/README.md) for atlas rendering internals.
 

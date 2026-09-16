@@ -147,12 +147,12 @@ The `LoIsOwnshipExportAllowed` capability check has a subtle Lua pitfall:
 (deprecated) and the authoritative `ContextSnapshotV2` (`snapshot_v2`). Updates are split by
 source:
 
-- `update_bios_sections(&F14Telemetry)` — populates systems, controls, warnings, BIOS kinematics
-- `update_lua_sections(&TelemetryPayload)` — populates engine actuals, fuel, extended kinematics, identity, armament
+- `update_bios_sections(&HashMap<String, ControlValue>)` — replaces the `bios` control map and re-derives power state and flight phase
+- `merge_lua(&LuaSnapshot)` — merges engine actuals, fuel, extended kinematics, identity, armament into the `lua` section
 
-A critical bug: `update_from_telemetry()` previously called `update_bios_sections(&F14Telemetry::default())`,
-which silently zeroed all v2 BIOS sections at runtime. The fix passes live telemetry from
-`IngestCoordinator::current_telemetry()`.
+A critical bug: `update_from_telemetry()` previously passed a default telemetry struct to
+`update_bios_sections()`, which silently zeroed all v2 BIOS sections at runtime. The fix passes
+the live control map that `IngestCoordinator::extract_bios_map()` returns.
 
 ### 12. ContextSnapshotV2 and the `_meta` Fields
 
@@ -235,9 +235,9 @@ were current.
   "if no data, assume speed OK for Approach" — this triggers false Approach at altitude when
   DCS Lua is disconnected. Always use `unwrap_or(false)` for approach gate speed checks.
 
-- **v2 BIOS sections zeroed at runtime**: Passing `&F14Telemetry::default()` to
-  `update_bios_sections` silently zeroes all BIOS v2 data. Always pass live telemetry from
-  `IngestCoordinator::current_telemetry()`.
+- **v2 BIOS sections zeroed at runtime**: Passing an empty control map to
+  `update_bios_sections` silently zeroes all BIOS v2 data. Always pass the live map from
+  `IngestCoordinator::extract_bios_map()`.
 
 ## Related Docs
 

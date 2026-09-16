@@ -81,20 +81,28 @@ Tauri IPC is the primary production surface for the desktop launcher.
 - `world-model-changed` continues to replace the raw `UnifiedState` in `useWorldStore`; raw world
   state is not rebuilt from `useConnectivityStore` or `useFlightStore`.
 
-Current feedback/event channels include:
+Representative feedback/event channels include:
 
 - `voice-session` for PTT begin/end, recognition partials/finals, fallback, and ambiguous-recipient events
 - `action-outcome` for traced tool dispatch, blocking, and completion outcomes
 - `ux-event` for warning/system feedback that still does not belong on the session streams, including `audio_backpressure` and `audio_capture_failed`
-- `transcript-event`, `agent-status`, and `overlay-trigger` for existing transcript, agent, and
+- `transcript-event`, `rio-status`, and `overlay-trigger` for existing transcript, Rio status, and
   desktop notification flows
 - `world-model-changed` for full unified world-state replacement on any revision delta
-- `connectivity-changed`, `process-status-changed`, `comms-changed`, `flight-context-changed`,
-  `ptt-state-changed`, and `audio-health` for focused lifecycle and domain payloads emitted
-  alongside broader state updates where applicable so consumers can subscribe without full-world
-  churn (see
-  [../adr/adr-020-contract-source-of-truth.md](../adr/adr-020-contract-source-of-truth.md) and
-  the payload definitions in `crates/kiki-desktop/src/events.rs`)
+- `connectivity-changed`, `comms-changed`, and `flight-context-changed` for focused domain
+  updates, with payload wrappers defined in [desktop events](../../crates/kiki-desktop/src/events.rs)
+- `process-status-changed`, `ptt-state-changed`, and `audio-health` for runtime status forwarded
+  by [desktop wiring](../../crates/kiki-desktop/src/wiring.rs), using types from the
+  [runtime event bus](../../crates/kiki-runtime/src/event_bus.rs)
+- `ptt-binding-captured` and `core-heartbeat`, also emitted by desktop wiring; the captured-binding
+  type is defined in the [runtime PTT handler](../../crates/kiki-runtime/src/ptt/handler.rs)
+- `env-changed`, emitted by [environment configuration](../../crates/kiki-desktop/src/env_config.rs)
+- `test-recognition-partial`, emitted by the
+  [test-recognition commands](../../crates/kiki-desktop/src/commands/test_recognition.rs)
+
+These focused channels let consumers subscribe without full-world churn. The linked types and
+emission sites own their payloads; [ADR-020](../adr/adr-020-contract-source-of-truth.md) explains
+the type-authority policy.
 
 These channels are fire-and-forget. A closed or backgrounded desktop window must not back-pressure
 runtime execution.

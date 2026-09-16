@@ -5,6 +5,10 @@
 - `rio/src/transport/ws.ts` (`startRioServer()` implementation)
 - `rio/src/index.ts` (server startup)
 - `crates/kiki-core/src/config_registry.rs` (`rio.ws-port` config key)
+- `rio/src/coordinator/message-handler.ts` (no importer and no test)
+- `rio/src/coordinator/jester.ts` and `rio/src/coordinator/jester-handler.ts` (import only each
+  other; unit-tested)
+- `rio/src/coordinator/slot-resolver.ts` (test-only)
 
 ## Impact
 
@@ -13,6 +17,10 @@ production callers. This adds a listening port that nothing connects to, an
 unused config key (`rio.ws-port` / `RIO_WS_PORT`), unit tests that exercise
 dead code, and developer confusion about which ports are actually part of the
 Core-Rio communication path.
+
+The neighbouring coordinator modules `intent.ts`, `templates.ts`, `slots.ts`, `grading.ts`, and
+`rio/src/data/intent-definitions.ts` are not dead code: `rio/tests/sim/transcript.ts` exercises
+them through `npm run simulate:transcripts` in CI.
 
 ## Why It Exists
 
@@ -31,8 +39,8 @@ integration ever materialized to use the :7210 endpoint.
   and its `dot_key_to_env_var` mapping.
 - Remove or relocate unit tests in `rio/src/transport/ws.test.ts` that only
   exercise the server (keep any tests that cover shared message-parsing logic).
-- Update `rio/README.md` server list, `docs/ipc/core-rio.md` port table, and
-  `MAP.md` if they reference :7210.
+- Update `rio/README.md` and `docs/arch/overview.md` where they name :7210, and remove
+  the legacy listener authentication section from [Core-Rio IPC](../ipc/core-rio.md).
 - Update the desktop settings UI if it displays `rio.ws-port` to the user.
 
 ## Cleanup Trigger
@@ -45,6 +53,8 @@ since that work already touches the port layout and documentation.
 Low
 
 ## Related Docs
+
+- [Implementation follow-up](https://github.com/ryumiel/kiki/issues/268)
 
 - [Core-Rio IPC](../ipc/core-rio.md)
 - [Rio boundary](../arch/rio-boundary.md)

@@ -83,8 +83,8 @@ The PROXY device uses the DCS Lua `listen_command` system. When a command in its
 When implementing new Jester or RIO features in Kiki, developers must choose
 the correct Device ID based on the command range:
 
-* **Use `PROXY_DEVICE_ID` (1)** for any command ≥ 10000. These are generally faster and more reliable as they don't depend on the state of the radial menu.
-* **Use `JESTER_DEVICE_ID` (62)** for radial menu navigation (sequences) or direct radar commands (e.g., 3589 for TWS mode).
+* **Use device 1 (`PROXY`)** for any command ≥ 10000. These are generally faster and more reliable as they don't depend on the state of the radial menu.
+* **Use device 62 (`JESTERAI`)** for radial menu navigation (sequences) or direct radar commands (e.g., 3589 for TWS mode).
 
 **Note**: Sending a PROXY command to the JESTER device (or vice versa) results in a silent failure where DCS ignores the command without logging an error.
 
