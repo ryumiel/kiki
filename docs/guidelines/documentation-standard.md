@@ -124,7 +124,7 @@ Your repository **may** have:
 - one-paragraph repo overview
 - golden path / end-to-end flow
 - minimum run / test / debug commands
-- a marked reading block with required documents and an explicitly navigational link to `MAP.md`, the canonical repository map (§7.6)
+- task-based links to relevant guidance and `MAP.md`, the canonical repository map (§7.6)
 
 **Must not include:** *(Reviewed: documentation checklist "root workflow changed")*
 
@@ -139,13 +139,13 @@ Your repository **may** have:
 
 - `AGENTS.md` is a navigator, not a knowledge dump; the lists above are the rule.
 - Its run, test, and debug command lists are the repository's representative command table. A PR that adds, removes, or renames a root-level command those lists carry updates them in the same PR (§7.2). This is the one hand-kept enumerable list that §7.1 exempts from the subset sentence, because this same-PR rule keeps it current. *(Reviewed: documentation checklist "root command changed")*
-- It declares the read-set budget and marks its required-reading block (§7.6). *(Reviewed: documentation checklist "read-set")*
+- It stays within the entry-point size limit and guides readers to documents when their task needs them (§7.6). *(Reviewed: documentation checklist "entry-point")*
 
 **Soft constraint:** `AGENTS.md` should be scannable in under 2 minutes.
 
 **Concrete structural limits (recommended):**
 
-- roughly 400–900 words
+- aim for roughly 400–900 words; the upper limit is defined in §7.6
 - 5–8 top-level sections
 - keep sections short; if a section starts carrying subsystem detail, move that detail to a lower-level doc
 - prefer links outward over embedded detail
@@ -570,7 +570,7 @@ Reuse existing checks first, and automate a recurring, concrete failure when the
 - `index-completeness` — every bucket index lists exactly the bucket's files other than itself and every entry resolves; the decision-record registry's Deleted records list has an entry for every file deleted under `docs/adr/` in history (rename detection on); committed files are verified, never regenerated as a replacement. Target: a new script.
 - `harness-boundary` — every declared harness glob is gitignored and `git ls-files` returns nothing under it. Target: a new script over the declared list.
 - `decision-records` — slug format (§8.1); required sections present in order; no `## Status` or `## Amendment` heading; a non-empty `## Decision history` matching the template grammar and the change-summary rule with its provenance exception; `## Rejected alternatives` append-only with its link-repair exception. Target: `scripts/check-doc-conformance.mjs`, which today expects the pre-v3 heading set and is advisory.
-- `read-set` — the marked required-reading set from `AGENTS.md` is within the declared budget (§7.6). Method: the Read-set checklist item and manual word-count procedure in §7.6. A dedicated checker is not warranted for the small required-reading list; gardening revisits automation if recurring errors or growth justify it.
+- `entry-point` — `AGENTS.md` stays within its size limit and routes readers by task (§7.6). Method: the Entry-point checklist item and manual count of that file. Linked documents are not counted or loaded unconditionally.
 - `structure` — must paths present; each should path present or listed under "Accepted deviations"; no lifecycle status line in `docs/guidelines/` documents (template placeholder lines excepted); no file named `MAP.md` outside the repository root; no filename from the §8.1 avoid list. Target: `scripts/check-doc-conformance.mjs`.
 
 For changed files, the affected families are checked before merge; the pre-existing gaps listed in §10 are migration work, not findings against a PR that does not touch them. Gardening (§10.1) reviews continuing coverage and whether recurring misses or repository growth now justify promoting a check or adding one. Using a reviewer checklist does not make a failed requirement acceptable. *(Reviewed: documentation checklist "verification coverage")*
@@ -581,18 +581,18 @@ For changed files, the affected families are checked before merge; the pre-exist
 
 ### 7.5 Soft size and scan limits (recommended)
 
-- `AGENTS.md`: scannable in under 2 minutes; roughly 400–900 words; 5–8 top-level sections
+- `AGENTS.md`: scannable in under 2 minutes; size limit in §7.6; 5–8 top-level sections
 - `MAP.md`: compact but useful; at most ten entries per bucket (§5.2)
 - module `README.md`: short, operational, local
 - module `architecture.md`: focused on ownership, data flow, tricky constraints, and failure modes
 
-### 7.6 Read-set budget
+### 7.6 Agent entry-point budget
 
-The reading budget limits the documentation every contributor or agent must load before working. `AGENTS.md` declares a budget of at most 20,000 words and marks its required-reading list with `<!-- required-reading:start -->` and `<!-- required-reading:end -->` comments. Unqualified links in that list are required; label navigation and reference links explicitly, and give task-specific reading a clear condition. Keep the list concise and link to canonical documents. *(Reviewed: documentation checklist "read-set")*
+`AGENTS.md` must stay at or below 900 words, counting the complete file. This budget applies only to the entry point; it does not include linked documents. Keep immediate orientation and operating constraints concise, and link to canonical guidance for detail. *(Reviewed: documentation checklist "entry-point")*
 
-When the list or a required document changes, collect the unconditional documents and any further reading they explicitly require. Count each document once; do not follow ordinary citations, navigation, or conditional links. Count `AGENTS.md` only if a required link points back to it. Required documents and their directory components must not be symlinks. *(Reviewed: documentation checklist "read-set")*
+Links must state when their guidance is relevant, such as locating code, changing documentation, preparing a commit, or managing a PR. Agents load the sections needed for their current task; there is no unconditional reading list, transitive reading requirement, or aggregate documentation budget. Repository navigation remains in `MAP.md`. *(Reviewed: documentation checklist "entry-point")*
 
-Verify the budget manually: pass the deduplicated file list to `LC_ALL=C POSIXLY_CORRECT=1 wc -w` and compare its total with the declared budget. Count complete raw files, including Markdown and comments. This C-locale metric separates words only at ASCII whitespace; Unicode spaces do not split words. Use a shell with `wc` available, such as macOS, Linux, or WSL. Record the file inventory, total, and budget comparison in the PR. Reviewers also verify that required links resolve and conditional routes make sense. There is no dedicated reading-budget script or CI check. *(Reviewed: documentation checklist "read-set")*
+When `AGENTS.md` changes, run `LC_ALL=C POSIXLY_CORRECT=1 wc -w AGENTS.md` in a shell with `wc` available, such as macOS, Linux, or WSL, and record the count in the PR. The C-locale metric counts the whole raw file, including Markdown and comments, with ASCII whitespace separating words. Reviewers also check that task guidance is clear and links resolve. There is no dedicated budget script or CI check. *(Reviewed: documentation checklist "entry-point")*
 
 ### 7.7 Rule enforcement declaration
 
@@ -807,7 +807,7 @@ One line per change to the standard, newest version first and sorted by section 
 | Version | Date | Section | Change |
 |---|---|---|---|
 | 3.0 | 2026-09-17 | §5.1 | keep repository navigation in MAP.md; AGENTS links to it without a duplicate directory inventory |
-| 3.0 | 2026-09-17 | §7.4, §7.6 | explicit required-reading list and manual budget verification through the Read-set checklist |
+| 3.0 | 2026-09-17 | §5.1, §7.4–§7.6 | task-based documentation guidance and a 900-word budget for AGENTS.md alone, verified by the Entry-point checklist |
 | 3.0 | 2026-09-11 | header, §1 | `Status` line removed; version and changelog lines added; §1 rewritten as this repository's reasons for v3 |
 | 3.0 | 2026-09-11 | §2 | principle 2 amended (`MAP.md` links bucket indices); principles 9 (enforce or declare), 10 (in force only), 11 (documentation process here, system decisions in `docs/adr/`; a relocating record amends this standard) added; principles 3 and 4 name the tier registry, `WORKFLOW.md`, and `CONTRIBUTING.md` |
 | 3.0 | 2026-09-11 | §3 | declared harness working directories in `docs/harness/external-harness-boundary.md` |

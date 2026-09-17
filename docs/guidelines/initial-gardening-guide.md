@@ -45,7 +45,7 @@ This guide is migration advice, not policy. Every rule it leans on is AFDS's and
 
 By the end of an initial gardening pass, the repo should have:
 
-- a short navigational `AGENTS.md` whose required-reading block is marked and within the declared read-set budget (AFDS §5.1, §7.6)
+- a short navigational `AGENTS.md` that routes readers by task and stays within its entry-point size limit (AFDS §5.1, §7.6)
 - a reliable `MAP.md` that links each bucket's index (AFDS §5.2)
 - a clear destination for architecture, specs, contracts, decision records, guidelines, and tech debt, each bucket with an index that lists exactly its files
 - every artifact under `contracts/` registered under an authority tier in `contracts/README.md` (AFDS §5.6)
@@ -264,13 +264,12 @@ Start with the root because it shapes first impressions and agent behavior.
 
 #### 3.1 `AGENTS.md`
 
-Reduce `AGENTS.md` to the navigator AFDS §5.1 describes. It carries the five must-include items:
+Reduce `AGENTS.md` to the navigator AFDS §5.1 describes. It carries the must-include items:
 
 - a one-paragraph repo overview
 - the golden path
 - the minimum run, test, and debug commands (the one hand-kept command list, updated in the same PR as the command)
-- the top-level repo map: one line per bucket, with "where is X?" left to `MAP.md`
-- links to `MAP.md` and the most-used docs in a block marked as required reading, with the read-set budget declared (AFDS §7.6)
+- task-based links to relevant guidance and `MAP.md`, without a duplicate directory inventory; only `AGENTS.md` is subject to the entry-point budget (AFDS §7.6)
 
 Move everything on the must-not list out. Contribution flow goes to `WORKFLOW.md` and repository rules go to `CONTRIBUTING.md` (AFDS §4); subsystem detail goes to the owning bucket.
 
@@ -369,7 +368,7 @@ If a narrow investigation does not justify a durable owned doc, extract the impo
 
 ### Phase 7 — Wire in validation and ownership enforcement
 
-Work through the six verification families in AFDS §7.4: `links-and-paths`, `index-completeness`, `harness-boundary`, `decision-records`, `read-set`, and `structure`. For each family, reuse the checks the repository already runs, then record in the standard's family list which check covers the family and what it does not yet cover, keep a checklist item of the family's name for the rest, and declare the reviewing role in `CONTRIBUTING.md`. A family without a script is reviewed by the named checklist item until the script lands; a new check runs warn-first and fails after one release cycle.
+Work through the six verification families in AFDS §7.4: `links-and-paths`, `index-completeness`, `harness-boundary`, `decision-records`, `entry-point`, and `structure`. For each family, reuse the checks the repository already runs, then record in the standard's family list which check covers the family and what it does not yet cover, keep a checklist item of the family's name for the rest, and declare the reviewing role in `CONTRIBUTING.md`. A family without a script is reviewed by its named checklist item; manual verification remains appropriate where automation costs more than it saves; a new check runs warn-first and fails after one release cycle.
 
 As you touch a binding rule, give it its AFDS §7.7 marker: `Enforced by:` a tracked check, `Reviewed:` a named checklist item, `Advisory`, or `Unenforced until` a date with an owner role.
 
@@ -471,7 +470,7 @@ Use the Gardening Review Checklist in [documentation-checklists.md](documentatio
 
 The initial gardening pass is complete when:
 
-- `AGENTS.md` is short and navigational, with its required-reading block marked and within budget
+- `AGENTS.md` is short and navigational, with task-based guidance and within its entry-point budget
 - `MAP.md` is accurate, links every bucket index, and lists its accepted deviations
 - every bucket index lists exactly the bucket's files
 - architecture, contracts, and integration docs have clear homes, and contracts are registered under tiers

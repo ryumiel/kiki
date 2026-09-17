@@ -12,7 +12,7 @@ obligations), see [WORKFLOW.md](WORKFLOW.md).
 
 Start with [AGENTS.md](AGENTS.md) for:
 - Golden Path (end-to-end flow)
-- Required reading and documentation process
+- Task-based documentation guidance
 
 Use [getting started](docs/getting-started.md) for setup and run instructions
 and [Running Tests](docs/getting-started.md#running-tests) for test guidance.
@@ -33,7 +33,7 @@ The values the [Documentation Standard](docs/guidelines/documentation-standard.m
 - **Documentation release cycle:** 90 days, the AFDS default (AFDS §11). It bounds `Unenforced until` markers and the life of transitional tables such as the decision-record "Formerly" map once it lands.
 - **Issue tracker:** GitHub Issues in this repository.
 - **Harness working directories:** [docs/harness/external-harness-boundary.md](docs/harness/external-harness-boundary.md) is the declaring document (AFDS §3); its "Declared Harness Working Directories" table is the glob list.
-- **Read-set budget:** 20,000 words (AFDS §7.6); [AGENTS.md](AGENTS.md) lists the required documents. The [Read-set checklist item](docs/guidelines/documentation-checklists.md#change-review-checklist) covers a manual word count, meaningful conditional routes, and declaration alignment.
+- **Agent entry-point budget:** [AFDS §7.6](docs/guidelines/documentation-standard.md#76-agent-entry-point-budget) defines the size limit for `AGENTS.md` itself. The [Entry-point checklist item](docs/guidelines/documentation-checklists.md#change-review-checklist) verifies its size and task-based guidance; linked documents are read as needed.
 - **Documentation verification:** [AFDS §7.4](docs/guidelines/documentation-standard.md) names each verification family's automated check or manual review procedure. The PR reviewer applies the [Change Review Checklist](docs/guidelines/documentation-checklists.md#change-review-checklist) items the families name; maintainers review continuing coverage at gardening (AFDS §10.1). The checks run when `scripts/hooks/pre-commit` and `.github/workflows/docs.yml` say they do. A requirement is not waived because its method is manual.
 
 ## Commit Policy

@@ -77,17 +77,15 @@ Check these Kiki-specific impact areas:
   pre-existing gaps listed in AFDS §10 are migration work, not findings
   against an unrelated PR (AFDS §4, §5.10, §8.1, §10).
 - **Root workflow changed:** `AGENTS.md` carries the overview, golden path,
-  minimum run/test/debug commands, and marked reading block, with a navigation
-  link to `MAP.md` rather than a duplicate directory inventory. It contains
+  minimum run/test/debug commands, and task-based reading guidance, with a
+  navigation link to `MAP.md` rather than a duplicate directory inventory. It contains
   none of the must-not items (AFDS §5.1).
 - **Root command changed:** a root-level run, test, or debug command was added,
   removed, or renamed: the `AGENTS.md` command lists say so (AFDS §5.1).
-- **Read-set:** `AGENTS.md` declares a budget and marks its required-reading
-  list. Collect the unconditional documents, including any further explicit
-  required reading, and count each file once using the manual procedure in
-  AFDS §7.6. Record the file inventory, count, and budget comparison in the PR;
-  check that links resolve, conditional routes are meaningful, and the
-  CONTRIBUTING ceiling matches the selected budget.
+- **Entry-point:** when `AGENTS.md` changes, count that file alone using
+  the procedure in AFDS §7.6 and record the result in the PR. Check that it
+  stays within the size limit, routes readers by task, and does not require
+  loading all linked documents. Linked documentation is outside this budget.
 - **Permission matrix:** AGENTS.md preserves each Decision Matrix category and
   prohibition; CONTRIBUTING.md continues to own commit, PR, and hook policy.
   Mechanical checks are not claimed for reviewer judgment or secret handling.

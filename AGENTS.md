@@ -3,15 +3,14 @@
 ## What this repo is
 Kiki is a Naval Aviation Voice Companion for DCS World (F-14 Tomcat). The workspace combines a Rust core/runtime, a Tauri desktop app, a headless runtime, a Node/TypeScript Rio service, and VR overlay components. Root docs stay navigational, with two exceptions that own their subject: `CONTRIBUTING.md` owns repository rules and declarations, and `WORKFLOW.md` owns the contribution flow. Other durable truth lives in `contracts/` and the canonical buckets under `docs/`.
 
-Read-set budget: 20000 words.
+## Read for your task
+Load the guidance relevant to the work you are doing; these links are not a mandatory reading sequence.
 
-<!-- required-reading:start -->
-- [Repository rules](CONTRIBUTING.md)
-- [Contribution workflow](WORKFLOW.md)
-- [Documentation standard](docs/guidelines/documentation-standard.md)
-- [Documentation checklists](docs/guidelines/documentation-checklists.md)
-- Navigation: [Repository map](MAP.md)
-<!-- required-reading:end -->
+- To locate code or documentation, use [MAP.md](MAP.md).
+- For contribution policies, commits, or PR requirements, read [CONTRIBUTING.md](CONTRIBUTING.md).
+- When choosing work, managing an issue, or opening or merging a PR, use [WORKFLOW.md](WORKFLOW.md).
+- When creating or changing documentation, consult the relevant sections of the [documentation standard](docs/guidelines/documentation-standard.md) and [documentation checklists](docs/guidelines/documentation-checklists.md).
+- For setup or local execution, use [getting started](docs/getting-started.md).
 
 ## Golden Path
 1. **Telemetry ingestion**: DCS-BIOS exports cockpit state over UDP multicast to the Core runtime. See [docs/arch/overview.md](docs/arch/overview.md).
@@ -24,7 +23,9 @@ Read-set budget: 20000 words.
 - GUI: `cargo tauri dev`; Core CLI: `cargo run --bin kiki-cli`; headless runtime: `cargo run --bin kiki-headless`; start Rio separately with `cd rio && npm run dev`. See [getting started](docs/getting-started.md#running-the-system).
 
 ## How to test
-- Run `npm run validate:docs` for documentation work and `npm run validate:local` before pushing. Focused module commands are listed in [getting started](docs/getting-started.md#running-tests).
+- For documentation work, run `npm run validate:docs`.
+- For full local validation before pushing, run `npm run validate:local`; for offline macOS preparation, use `npm run validate:macos-preparation` as described in [the macOS guide](docs/getting-started.md#offline-macos-preparation).
+- Focused module commands are listed in [getting started](docs/getting-started.md#running-tests).
 
 ## Debugging
 - Debug connection problems with `curl http://127.0.0.1:7201/health`; see [troubleshooting](docs/getting-started.md#troubleshooting).
