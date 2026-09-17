@@ -370,7 +370,7 @@ If a narrow investigation does not justify a durable owned doc, extract the impo
 
 Work through the six verification families in AFDS §7.4: `links-and-paths`, `index-completeness`, `harness-boundary`, `decision-records`, `entry-point`, and `structure`. For each family, reuse the checks the repository already runs, then record in the standard's family list which check covers the family and what it does not yet cover, keep a checklist item of the family's name for the rest, and declare the reviewing role in `CONTRIBUTING.md`. A family without a script is reviewed by its named checklist item; manual verification remains appropriate where automation costs more than it saves; a new check runs warn-first and fails after one release cycle.
 
-As you touch a binding rule, give it its AFDS §7.7 marker: `Enforced by:` a tracked check, `Reviewed:` a named checklist item, `Advisory`, or `Unenforced until` a date with an owner role.
+As you touch a mandatory rule, give it its AFDS §7.7 marker: `Enforced by:` a tracked check, `Reviewed:` a named checklist item, `Advisory`, or `Unenforced until` a date with an owner role.
 
 Later, if practical, add:
 

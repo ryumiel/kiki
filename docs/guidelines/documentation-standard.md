@@ -16,7 +16,7 @@ AFDS v2 and the project management model were accepted for this repository on 20
 - `AGENTS.md` was inside its 400 to 900 word budget, and the documents it tells every reader to load first total about 31,000 words by `wc -w` (the documents its index links, measured before this standard landed; about 40,000 once this standard and its companions grew).
 - The harness boundary document names a harness directory that no longer exists and declares none of the directories in use.
 - One decision record moved a documentation source of truth (Rust types for code-originated contract shapes) without §5.6 saying so; a reader of §5.6 could not find the exception.
-- Every binding rule was enforced by reviewer attention alone, and the audit could not tell an enforced rule from a stated one.
+- Every mandatory rule was enforced by reviewer attention alone, and the audit could not tell an enforced rule from a stated one.
 
 v3 answers each of these; §11.1 records what changed, section by section. The bucket set, the core principles, and the document structure of v2 stay.
 
@@ -47,7 +47,7 @@ AFDS v3 is a **repository legibility standard**, not a task-planning standard. T
 6. **Docs close to change:** local/module-specific knowledge should live near the module when possible.
 7. **Mechanical anti-rot:** wherever possible, correctness of docs and structure should be enforced by scripts, CI, or lint rules.
 8. **Durable repo knowledge only:** the repository stores durable knowledge, not ephemeral run-state owned by an external harness.
-9. **Enforce or declare:** every binding rule names its verification, or is explicitly advisory (§7.7). This standard's own rules are marked the same way. *(Reviewed: documentation checklist "rule changed")*
+9. **Enforce or declare:** every mandatory rule names its verification, or is explicitly advisory (§7.7). This standard's own rules are marked the same way. *(Reviewed: documentation checklist "rule changed")*
 10. **In force only:** every rule and decision on the default branch is in force. Proposals, drafts, and replaced text live in pull requests and git history, not in lifecycle labels on guideline documents or decision records, and not in retained files. A priority field in a tech-debt entry, a roadmap item's status in `docs/roadmap/`, a specification's status marker in `docs/specs/`, and transition state described in an architecture document are not lifecycle labels. *(Reviewed: documentation checklist "structure"; automation per §7.4)*
 11. **Documentation process is governed here; system decisions are governed in `docs/adr/`.** This standard governs documentation structure and process, including the decision-record process (§5.7). Decision records govern decisions about the system. A decision record that relocates a documentation source of truth amends this standard in the same PR (§11), so the exception is stated where a reader looks for the rule. *(Reviewed: documentation checklist "AFDS changed")*
 
@@ -107,7 +107,7 @@ Your repository **may** have:
 - `tests/e2e/` — when the repo keeps end-to-end scenarios at the root rather than beside the component they exercise
 - `INDEX.json` or similar — only if generated from the buckets it indexes
 
-**Accepted deviations.** A repository lists, under an "Accepted deviations" heading in `MAP.md`, any "should" path it intentionally does not have. Each entry states why the path is absent and the condition under which it is revisited (a trigger, not a date). A listed deviation is not a gardening finding. An unlisted missing "should" path is a finding, and so is a listed deviation whose revisit condition has been met. A "should" path that a binding rule elsewhere in this standard requires (`docs/adr/` for §5.7, `docs/harness/` for §3, `CONTRIBUTING.md` for §7.4, §8, and §11) cannot be listed as a deviation. A repository with no deviations says so under the heading. The quarterly pruning pass (§10.1) reviews the list. A repository missing a **must** path is not conformant. *(Reviewed: documentation checklist "structure"; automation per §7.4)*
+**Accepted deviations.** A repository lists, under an "Accepted deviations" heading in `MAP.md`, any "should" path it intentionally does not have. Each entry states why the path is absent and the condition under which it is revisited (a trigger, not a date). A listed deviation is not a gardening finding. An unlisted missing "should" path is a finding, and so is a listed deviation whose revisit condition has been met. A "should" path that a mandatory rule elsewhere in this standard requires (`docs/adr/` for §5.7, `docs/harness/` for §3, `CONTRIBUTING.md` for §7.4, §8, and §11) cannot be listed as a deviation. A repository with no deviations says so under the heading. The quarterly pruning pass (§10.1) reviews the list. A repository missing a **must** path is not conformant. *(Reviewed: documentation checklist "structure"; automation per §7.4)*
 
 **Legacy note:** AFDS v3 does not define generic `docs/design/`, `docs/archive/`, `docs/references/`, or `/.context/` buckets. If a repo already has them, treat them as retiring migration leftovers: do not add new entries, and reclassify or delete contents until the buckets disappear. Copied reference material belongs under `docs/knowledge/references/`. *(Reviewed: documentation checklist "legacy bucket file touched")*
 
@@ -550,7 +550,7 @@ A PR must update docs when it changes: *(Reviewed: documentation checklist, Docu
 
 **Record changes are disclosed.** A decision-record edit or deletion follows the same rule unless the PR's own code change makes it necessary under the list above. A causally required record change rides in that PR and is disclosed first in the summary and in the PR template's Documentation Impact section, naming the record and whether it was edited, deleted, or replaced. A record change with no such cause is its own PR. *(Reviewed: documentation checklist "record change disclosed")*
 
-**A rule change updates its verification.** A PR that adds, loosens, or removes a binding rule updates the rule's check or checklist item in the same PR, or updates the rule's §7.7 marker to say why no check exists. *(Reviewed: documentation checklist "rule changed")*
+**A rule change updates its verification.** A PR that adds, loosens, or removes a mandatory rule updates the rule's check or checklist item in the same PR, or updates the rule's §7.7 marker to say why no check exists. *(Reviewed: documentation checklist "rule changed")*
 
 ### 7.3 Review checklists
 
@@ -562,7 +562,7 @@ Six verification families name what must be checked. Each family names its verif
 
 **Declared coverage.** The family list below is this repository's declaration of how each family is verified: each entry names its script or manual procedure; the checklist item of the same name covers requirements not covered by automation. `CONTRIBUTING.md` declares who reviews; when a check runs is defined by the hook and workflow that run it. A family that does not apply states why and what change would make it apply. No table or registry elsewhere duplicates this list. *(Reviewed: documentation checklist "verification coverage")*
 
-Reuse existing checks first, and automate a recurring, concrete failure when the review work and errors it avoids justify implementing, tuning, and maintaining the check. A tracked reviewer checklist is a valid verification method while a check is pending or where automation costs more than it saves; it has no automatic expiry merely because it is manual. A binding rule with neither a mechanical check nor a tracked checklist item needs the time-limited §7.7 marker. An advisory label cannot waive a requirement of this standard. *(Reviewed: documentation checklist "verification coverage")*
+Reuse existing checks first, and automate a recurring, concrete failure when the review work and errors it avoids justify implementing, tuning, and maintaining the check. A tracked reviewer checklist is a valid verification method while a check is pending or where automation costs more than it saves; it has no automatic expiry merely because it is manual. A mandatory rule with neither a mechanical check nor a tracked checklist item needs the time-limited §7.7 marker. An advisory label cannot waive a requirement of this standard. *(Reviewed: documentation checklist "verification coverage")*
 
 **Verification families and methods:**
 
@@ -577,7 +577,7 @@ For changed files, the affected families are checked before merge; the pre-exist
 
 **Existing checks to reuse:** the link, path, port, and Markdown checks in `npm run validate:docs` and the Documentation Validation workflow; the pre-commit hook in `scripts/hooks/pre-commit`, which runs the path and port checks on commits matching its staged-file filter; and the advisory heading and placeholder checks in `npm run check:docs:conformance`. Directory comparisons and `git ls-files` cover indices and harness paths without new infrastructure until the scripts land.
 
-**Further automation candidates,** chosen on the same benefit-against-cost basis: schema/doc cross-reference validation; architecture boundary validation; a check that a diff touching a rule document has a PR title naming the docs or guidelines area; a check that each binding-list line carries a §7.7 marker; a check that a diff touching §4–§7 of this standard also touches §11.1.
+**Further automation candidates,** chosen on the same benefit-against-cost basis: schema/doc cross-reference validation; architecture boundary validation; a check that a diff touching a rule document has a PR title naming the docs or guidelines area; a check that each line in a mandatory-rule list carries a §7.7 marker; a check that a diff touching §4–§7 of this standard also touches §11.1.
 
 ### 7.5 Soft size and scan limits (recommended)
 
@@ -596,14 +596,16 @@ When `AGENTS.md` changes, run `LC_ALL=C POSIXLY_CORRECT=1 wc -w AGENTS.md` in a 
 
 ### 7.7 Rule enforcement declaration
 
-A **binding rule** is a rule whose violation a reviewer would require changed before merge. It appears in the agent entry point's decision lists, in a root hard-rules list, or as a directive in a `docs/guidelines/` document; the modal verbs Must, Must not, Never, and Always are a lint heuristic for finding them, not the definition. Each binding rule ends with one marker, in parentheses:
+A **mandatory rule** is a requirement that must be satisfied before a change can merge. Recommendations guide judgment but do not block merging.
+
+Mandatory rules appear in the agent entry point's decision lists, in a root hard-rules list, or as a directive in a `docs/guidelines/` document; the modal verbs Must, Must not, Never, and Always are a lint heuristic for finding them, not the definition. Each mandatory rule ends with one marker, in parentheses:
 
 - `(Enforced by: <target>)` — a script, hook, CI job, lint, or branch-protection setting. The target is tracked in the repository, or is a branch-protection setting whose configuration is exported to a tracked file. A hook that runs only inside one author's harness does not qualify on its own; it may be listed in addition to a repository-level check.
 - `(Reviewed: <checklist item>)` — a reviewer checks it; the named item exists in a tracked checklist. Every rule the audit found unenforced was reviewer-enforced in name; prefer `Enforced by:` where a check is cheap. A marker may add "automation per §7.4" to say the family is a candidate for a check.
 - `(Advisory)` — judgment guidance with no check. An advisory rule must not appear in a Never-do or hard-rules list.
-- `(Unenforced until YYYY-MM-DD: <owner role>)` — a binding rule whose verification is not yet in place. The date is at most 90 days from the marker's introduction, or the release cycle the repository declares in `CONTRIBUTING.md` (§11). After the date, gardening (§10.1) gives it a check or checklist item, or rewords it as advisory and moves it out of the binding list.
+- `(Unenforced until YYYY-MM-DD: <owner role>)` — a mandatory rule whose verification is not yet in place. The date is at most 90 days from the marker's introduction, or the release cycle the repository declares in `CONTRIBUTING.md` (§11). After the date, gardening (§10.1) gives it a check or checklist item, or rewords it as advisory and moves it out of the list of mandatory rules.
 
-Non-binding guidance needs no marker. A sentence in a guideline or template that restates a rule marked elsewhere and cites the section that owns it needs no marker of its own; the owning rule's marker covers it. Items in the companion checklist are verification targets, not rules, and carry none. This standard is bound by this section: §7.4 names the verification families, the companion checklist holds the `Reviewed:` items used here, and each binding rule in §3 through §11 carries a marker; the §2 principles are implemented by those rules and carry a marker only where a principle is itself a rule (principles 9 to 11). A marker says `Enforced by:` only when the named mechanical check exists; a family name alone is not an enforcement target. *(Reviewed: documentation checklist "rule changed"; automation per §7.4)*
+Recommendations need no marker. A sentence in a guideline or template that restates a rule marked elsewhere and cites the section that owns it needs no marker of its own; the owning rule's marker covers it. Items in the companion checklist are verification targets, not rules, and carry none. This standard follows this section: §7.4 names the verification families, the companion checklist holds the `Reviewed:` items used here, and each mandatory rule in §3 through §11 carries a marker; the §2 principles are implemented by those rules and carry a marker only where a principle is itself a rule (principles 9 to 11). A marker says `Enforced by:` only when the named mechanical check exists; a family name alone is not an enforcement target. *(Reviewed: documentation checklist "rule changed"; automation per §7.4)*
 
 ---
 
@@ -738,7 +740,7 @@ Use standalone reference documents instead of copying template blocks out of AFD
 
 ## 10) Gardening policy for existing repos
 
-Repositories adopting AFDS v3 from an already-populated codebase may require a dedicated **migration pass**: renaming decision records to slugs, removing status fields and guideline status lines, building bucket indices, declaring harness directories and verification coverage, and marking binding rules.
+Repositories adopting AFDS v3 from an already-populated codebase may require a dedicated **migration pass**: renaming decision records to slugs, removing status fields and guideline status lines, building bucket indices, declaring harness directories and verification coverage, and marking mandatory rules.
 
 That migration work lands in pull requests; the list below is the tracked record of what remains. This document states the target; §11.1 records when each rule took effect.
 
@@ -748,7 +750,7 @@ That migration work lands in pull requests; the list below is the tracked record
 - `.kiki-dev/dcs-backups/MAP.md` is tracked (§8.1)
 - automated verification coverage remains incomplete: `links-and-paths` checks Markdown links only, `decision-records` and `structure` have an advisory target that expects the pre-v3 heading set and matches records by their numeric prefix, and `index-completeness` and `harness-boundary` have no check; the uncovered parts are reviewed by checklist (§7.4)
 - `contracts/fixtures/unified-state-full.json` is a committed generated output that no check diffs, and `.gitignore` lists it as not committed (§5.6)
-- binding rules outside this standard still lack §7.7 markers in the hard-rules list in `WORKFLOW.md` and directives in `docs/guidelines/` other than this standard and its companion checklist; `module-doc-template.md` and `roadmap-item-template.md` also restate rules without citing the owning section; a file is marked when it is rebuilt to its §5 shape or when a rule in it changes (§7.7)
+- mandatory rules outside this standard still lack §7.7 markers in the hard-rules list in `WORKFLOW.md` and directives in `docs/guidelines/` other than this standard and its companion checklist; `module-doc-template.md` and `roadmap-item-template.md` also restate rules without citing the owning section; a file is marked when it is rebuilt to its §5 shape or when a rule in it changes (§7.7)
 
 This list is deleted item by item as the PRs land; the last deletion closes the migration.
 
@@ -764,7 +766,7 @@ Recommended ongoing gardening activities:
 - update `MAP.md` and the owning bucket index whenever files or directories move
 - add or update the decision record for the topic when a durable decision is made or changes
 - delete any decision record that no longer applies. Normally the PR that makes a decision obsolete deletes its record; this gardening step is the fallback for records that were missed *(Reviewed: documentation checklist, Gardening Review Checklist)*
-- give a check or checklist item to, or reword as advisory and move out of the binding list, any binding rule whose `Unenforced until` date has passed or whose verification was removed *(Reviewed: documentation checklist, Gardening Review Checklist)*
+- give a check or checklist item to, or reword as advisory and move out of the list of mandatory rules, any mandatory rule whose `Unenforced until` date has passed or whose verification was removed *(Reviewed: documentation checklist, Gardening Review Checklist)*
 - review §7.4 coverage quarterly: recurring misses, review effort, or repository growth may justify new automation, and a check that no longer pays for itself may be retired while preserving coverage *(Reviewed: documentation checklist, Gardening Review Checklist)*
 - review the "Accepted deviations" list quarterly; a deviation whose condition has been met is a finding *(Reviewed: documentation checklist, Gardening Review Checklist)*
 - update `docs/tech-debt/` when structural debt is discovered, reprioritized, or removed after resolution
@@ -808,6 +810,7 @@ One line per change to the standard, newest version first and sorted by section 
 |---|---|---|---|
 | 3.0 | 2026-09-17 | §5.1 | keep repository navigation in MAP.md; AGENTS links to it without a duplicate directory inventory |
 | 3.0 | 2026-09-17 | §5.1, §7.4–§7.6 | task-based documentation guidance and a 900-word budget for AGENTS.md alone, verified by the Entry-point checklist |
+| 3.0 | 2026-09-17 | §7.7 | use mandatory rule terminology and distinguish requirements from recommendations without changing enforcement |
 | 3.0 | 2026-09-11 | header, §1 | `Status` line removed; version and changelog lines added; §1 rewritten as this repository's reasons for v3 |
 | 3.0 | 2026-09-11 | §2 | principle 2 amended (`MAP.md` links bucket indices); principles 9 (enforce or declare), 10 (in force only), 11 (documentation process here, system decisions in `docs/adr/`; a relocating record amends this standard) added; principles 3 and 4 name the tier registry, `WORKFLOW.md`, and `CONTRIBUTING.md` |
 | 3.0 | 2026-09-11 | §3 | declared harness working directories in `docs/harness/external-harness-boundary.md` |
@@ -840,4 +843,4 @@ One line per change to the standard, newest version first and sorted by section 
 
 ## 12) Summary
 
-AFDS v3 treats the repository as a durable, navigable system of record. Every bucket has one index, every interface has one authoritative artifact, and every decision topic has one living record. Every binding rule names how it is verified, and the code is the fact when a document disagrees with it.
+AFDS v3 treats the repository as a durable, navigable system of record. Every bucket has one index, every interface has one authoritative artifact, and every decision topic has one living record. Every mandatory rule names how it is verified, and the code is the fact when a document disagrees with it.

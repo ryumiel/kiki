@@ -89,9 +89,9 @@ Check these Kiki-specific impact areas:
 - **Permission matrix:** AGENTS.md preserves each Decision Matrix category and
   prohibition; CONTRIBUTING.md continues to own commit, PR, and hook policy.
   Mechanical checks are not claimed for reviewer judgment or secret handling.
-- **Contribution policy:** CONTRIBUTING.md's commit, pull-request, and hook
-  rules remain aligned with their cited source and preserve custom
-  `core.hooksPath` setups (AFDS §7.7).
+- **Contribution policy:** review the contribution policies affected by this
+  change, using [CONTRIBUTING.md](../../CONTRIBUTING.md) as the source of truth
+  (AFDS §7.7).
 - **Harness-boundary:** every glob declared in
   `docs/harness/external-harness-boundary.md` is gitignored and
   `git ls-files -- <glob>` prints nothing; a new harness directory is declared
@@ -133,9 +133,9 @@ Check these Kiki-specific impact areas:
 - **Rule change is the PR subject:** a change to a rule in `AGENTS.md`,
   `CONTRIBUTING.md`, or `docs/guidelines/` is the PR's stated subject (title
   scope and first summary item), or is not in the PR (AFDS §7.2).
-- **Rule changed:** a binding rule was added, loosened, or removed: its check
+- **Rule changed:** a mandatory rule was added, loosened, or removed: its check
   or checklist item is updated in the same PR, or its §7.7 marker says why none
-  exists; every new or changed binding rule ends with one marker or cites the
+  exists; every new or changed mandatory rule ends with one marker or cites the
   section whose marked rule it restates, and a `Reviewed:` marker names a bold
   label or section heading that exists in this file (AFDS §7.2, §7.7).
 - **Links-and-paths:** every Markdown link resolves relative to its file
@@ -187,7 +187,7 @@ Check these Kiki-specific impact areas:
 - Does module-specific tricky logic live in module docs?
 - Does cross-module tricky behavior live in `docs/arch/`?
 - Has any decision record stopped applying without being deleted and listed under Deleted records?
-- Has every binding rule whose `Unenforced until` date has passed been given a check or checklist item, or been reworded as advisory and moved out of the binding list?
+- Has every mandatory rule whose `Unenforced until` date has passed been given a check or checklist item, or been reworded as advisory and moved out of the list of mandatory rules?
 - Does the AFDS §7.4 family list still match the checks that exist, and do recurring misses or repository growth now justify more automation?
 - Has the "Accepted deviations" list been reviewed, and has any listed condition been met?
 - Have root documents been pruned this quarter, with detail moved downward rather than deleted?
