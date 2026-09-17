@@ -1,16 +1,11 @@
 # Documentation Checklists
 
 Quick operational checklists that complement
-[documentation-standard.md](documentation-standard.md) (AFDS v3) and
+[documentation-standard.md](documentation-standard.md) (AFDS) and
 [code-review-guideline.md](code-review-guideline.md). Keep policy and
 rationale in those docs; use this file for fast review and migration lookup.
 [initial-gardening-guide.md](initial-gardening-guide.md) is the migration
 playbook for bringing legacy documentation under AFDS.
-
-Every item that a `Reviewed:` marker in AFDS cites is here, under the label in
-bold or, where the marker names a section, under that section heading. The
-labels are stable so that AFDS §7.7 markers and the §7.4 family list can
-name them.
 
 ## Documentation Impact Gate
 
@@ -76,13 +71,23 @@ Check these Kiki-specific impact areas:
   outside the repository root; no filename from the AFDS §8.1 avoid list;
   pre-existing gaps listed in AFDS §10 are migration work, not findings
   against an unrelated PR (AFDS §4, §5.10, §8.1, §10).
-- **Root workflow changed:** `AGENTS.md` still carries its five must-include
-  items and none of the must-not items (AFDS §5.1).
+- **Root workflow changed:** `AGENTS.md` carries the overview, golden path,
+  minimum run/test/debug commands, and task-based reading guidance, with a
+  navigation link to `MAP.md` rather than a duplicate directory inventory. It contains
+  none of the must-not items (AFDS §5.1).
 - **Root command changed:** a root-level run, test, or debug command was added,
   removed, or renamed: the `AGENTS.md` command lists say so (AFDS §5.1).
-- **Read-set:** `AGENTS.md` declares its budget and marks its required-reading
-  block; the marked set, followed only through marked blocks, is within budget
-  by `wc -w`; domain documents are linked with a trigger sentence (AFDS §7.6).
+- **Entry-point:** when `AGENTS.md` changes, count that file alone using
+  the procedure in AFDS §7.6 and record the result in the PR. Check that it
+  stays within the size limit, routes readers by task, and does not require
+  loading all linked documents. Linked documentation is outside this budget.
+- **Decision matrix:** review every AGENTS.md Decision Matrix entry and its
+  assigned category, including approval requirements and prohibitions. Any
+  addition, removal, or reassignment matches the explicitly approved policy change; CONTRIBUTING.md continues to own commit, PR, and hook policy.
+  Mechanical checks are not claimed for reviewer judgment or secret handling.
+- **Contribution policy:** review the contribution policies affected by this
+  change, using [CONTRIBUTING.md](../../CONTRIBUTING.md) as the source of truth
+  (AFDS §7.7).
 - **Harness-boundary:** every glob declared in
   `docs/harness/external-harness-boundary.md` is gitignored and
   `git ls-files -- <glob>` prints nothing; a new harness directory is declared
@@ -124,11 +129,9 @@ Check these Kiki-specific impact areas:
 - **Rule change is the PR subject:** a change to a rule in `AGENTS.md`,
   `CONTRIBUTING.md`, or `docs/guidelines/` is the PR's stated subject (title
   scope and first summary item), or is not in the PR (AFDS §7.2).
-- **Rule changed:** a binding rule was added, loosened, or removed: its check
-  or checklist item is updated in the same PR, or its §7.7 marker says why none
-  exists; every new or changed binding rule ends with one marker or cites the
-  section whose marked rule it restates, and a `Reviewed:` marker names a bold
-  label or section heading that exists in this file (AFDS §7.2, §7.7).
+- **Rule changed:** a mandatory rule was added, loosened, or removed: its check
+  or checklist item is updated in the same PR (AFDS §7.2). Requirements and
+  recommendations are stated plainly (AFDS §7.7).
 - **Links-and-paths:** every Markdown link resolves relative to its file
   (`npm run validate:docs`, which still accepts root-relative and
   `../`-stripped resolutions; strict resolution is reviewed); every path in
@@ -137,7 +140,7 @@ Check these Kiki-specific impact areas:
   the script covers them) (AFDS §5.7, §7.4).
 - **Code is the fact:** where the PR found a document and the code disagreeing,
   the document was fixed, or the PR says why the code changes instead; a
-  marker, registry entry, or §10 item names the check or artifact and does not copy its file list, path filter, or accepted inputs;
+  reference to a check, registry entry, or §10 item names the check or artifact and does not copy its file list, path filter, or accepted inputs;
   an authority gap the PR met (no tier, no stated generator, a wrong check)
   was decided or fixed in the owning place, not described around (AFDS §7.1).
 - **Enumerable facts linked:** no new hand-copied list of commands,
@@ -155,12 +158,13 @@ Check these Kiki-specific impact areas:
   to retirement buckets (AFDS §4).
 - **Language:** durable documents are written in English, the language
   `CONTRIBUTING.md` declares (AFDS §8 rule 9).
-- **AFDS changed:** a change to AFDS §4–§7 appends a §11.1 line in the same
-  PR; a decision record that relocates a documentation source of truth amends
-  AFDS in the same PR (AFDS §2 principle 11, §11).
+- **AFDS changed:** affected guidance and verification references remain
+  aligned with the current policy; a decision record that relocates a
+  documentation source of truth amends AFDS in the same PR
+  (AFDS §2 principle 11, §7.2).
 - **Verification coverage:** a check was added, removed, or renamed: the §7.4
-  family list still names a target check for every family and what it does not
-  yet cover, this checklist still has an item of each family's name, and a
+  family list still names an automated check or manual procedure for every
+  family, this checklist still has an item of each family's name, and a
   failed requirement was not waved through because its method is manual
   (AFDS §7.4).
 - **Validation needed:** run `npm run validate:docs` for routine documentation
@@ -178,10 +182,10 @@ Check these Kiki-specific impact areas:
 - Does module-specific tricky logic live in module docs?
 - Does cross-module tricky behavior live in `docs/arch/`?
 - Has any decision record stopped applying without being deleted and listed under Deleted records?
-- Has every binding rule whose `Unenforced until` date has passed been given a check or checklist item, or been reworded as advisory and moved out of the binding list?
+- Does each affected mandatory rule have a check or tracked reviewer checklist, and does deferred verification work have an owner and a concrete completion condition?
 - Does the AFDS §7.4 family list still match the checks that exist, and do recurring misses or repository growth now justify more automation?
 - Has the "Accepted deviations" list been reviewed, and has any listed condition been met?
-- Have root documents been pruned this quarter, with detail moved downward rather than deleted?
+- When root documents grow or their purpose changes, has detail been moved to the appropriate owner?
 - Have stale shadow docs been deleted after useful content was extracted?
 - Do validation checks catch obvious link or path drift?
 
@@ -211,8 +215,8 @@ issue explicitly promotes one of its rules. Findings should be reviewed for
 intent before editing docs; some reports may identify historical template
 drift rather than work that belongs in the current PR.
 
-The trial on 2026-05-16 reported 49 advisory findings; at AFDS v3 adoption
-(2026-09-11) the count was 48, mostly older decision records and module docs
+The trial on 2026-05-16 reported 49 advisory findings; at the documentation-standard
+update (2026-09-11) the count was 48, mostly older decision records and module docs
 missing newer template headings, plus possible `MAP.md` coverage candidates
 for supporting docs. Treat the count as evidence, not as an enforcement
 threshold.

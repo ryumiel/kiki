@@ -54,7 +54,7 @@ Lightweight VR-ready native desktop application for Kiki. It handles audio captu
 npm install
 
 # Run in development mode (from repo root)
-cargo tauri dev
+npm exec --prefix desktop -- tauri dev
 ```
 
 ## Testing

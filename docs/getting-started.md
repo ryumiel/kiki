@@ -364,7 +364,7 @@ npm run dev
 
 ```bash
 # From repo root
-cargo tauri dev
+npm exec --prefix desktop -- tauri dev
 ```
 
 **Expected output:**

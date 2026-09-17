@@ -12,26 +12,33 @@ obligations), see [WORKFLOW.md](WORKFLOW.md).
 
 Start with [AGENTS.md](AGENTS.md) for:
 - Golden Path (end-to-end flow)
-- Setup, run, and test commands
-- Repository map and documentation process
+- Task-based documentation guidance
+
+Use [getting started](docs/getting-started.md) for setup and run instructions
+and [Running Tests](docs/getting-started.md#running-tests) for test guidance.
 
 This repository uses shared hooks from `scripts/hooks`; `npm install` at the repo root configures
-them automatically via the `prepare` script. If hooks stop running after local Git config changes,
-re-run `git config core.hooksPath scripts/hooks`.
+them automatically via the `prepare` script. If you already use a custom
+`core.hooksPath`, merge these hooks into that setup instead of overwriting it
+blindly. If hooks stop running after local Git config changes, re-run
+`git config core.hooksPath scripts/hooks` only when it is the intended setup.
+
 Optional convenience: `git config commit.template .gitmessage.txt`.
 
 ## Repository Declarations
 
-The values the [Documentation Standard](docs/guidelines/documentation-standard.md) (AFDS v3) asks the repository-rules document to declare.
+The values the [Documentation Standard](docs/guidelines/documentation-standard.md) (AFDS) asks the repository-rules document to declare.
 
 - **Language:** durable documents are written in English (AFDS §8 rule 9).
-- **Documentation release cycle:** 90 days, the AFDS default (AFDS §11). It bounds `Unenforced until` markers and the life of transitional tables such as the decision-record "Formerly" map once it lands.
 - **Issue tracker:** GitHub Issues in this repository.
 - **Harness working directories:** [docs/harness/external-harness-boundary.md](docs/harness/external-harness-boundary.md) is the declaring document (AFDS §3); its "Declared Harness Working Directories" table is the glob list.
-- **Read-set budget:** 20,000 words (AFDS §7.6); [AGENTS.md](AGENTS.md) marks the required-reading block, pending migration work listed in AFDS §10.
-- **Documentation verification:** [AFDS §7.4](docs/guidelines/documentation-standard.md) names each verification family's target check and what stays reviewed until the check covers it. The PR reviewer applies the [Change Review Checklist](docs/guidelines/documentation-checklists.md#change-review-checklist) items the families name; maintainers review continuing coverage at gardening (AFDS §10.1). The checks run when `scripts/hooks/pre-commit` and `.github/workflows/docs.yml` say they do. A requirement is not waived because its method is manual.
+- **Agent entry-point budget:** [AFDS §7.6](docs/guidelines/documentation-standard.md#76-agent-entry-point-budget) defines the size limit for `AGENTS.md` itself. The [Entry-point checklist item](docs/guidelines/documentation-checklists.md#change-review-checklist) verifies its size and task-based guidance; linked documents are read as needed.
+- **Documentation verification:** [AFDS §7.4](docs/guidelines/documentation-standard.md) names each verification family's automated check or manual review procedure. The PR reviewer applies the [Change Review Checklist](docs/guidelines/documentation-checklists.md#change-review-checklist) items the families name; maintainers review continuing coverage at gardening (AFDS §10.1). The checks run when `scripts/hooks/pre-commit` and `.github/workflows/docs.yml` say they do. A requirement is not waived because its method is manual.
 
 ## Commit Policy
+
+The contribution rules in this section are reviewed under the
+[Contribution policy checklist item](docs/guidelines/documentation-checklists.md#change-review-checklist).
 
 - Use Conventional Commits with `type(scope): subject` or `type: subject`; scope is optional but recommended when it adds signal.
 - Allowed types: `feat`, `fix`, `refactor`, `perf`, `style`, `test`, `docs`, `build`, `ops`, `chore`.
@@ -40,9 +47,12 @@ The values the [Documentation Standard](docs/guidelines/documentation-standard.m
 - A blank body is only acceptable when the change is too trivial to need extra context. If the reader might ask why, what changed behavior, or what follow-up is implied, add a body.
 - Use the body for intent, behavior changes, follow-up context, or migration notes. Explain why the change exists and any behavior shifts; do not just restate file moves.
 - If you add footers, separate them from the body with one blank line. Use footers for issue links, follow-ups, or breaking-change notes.
-- The shared `commit-msg` hook enforces the header format, the no-trailing-period rule, the 80-character subject cap, the blank line after the subject, and 80-character body wrapping. It does not require a body because triviality is a judgment call.
+- The shared [`commit-msg` hook](scripts/hooks/commit-msg) enforces the header format, the no-trailing-period rule, the 80-character subject cap, the blank line after the subject, and 80-character body wrapping. It does not require a body because triviality is a judgment call.
 
 ## Pull Request Policy
+
+The contribution rules in this section are reviewed under the
+[Contribution policy checklist item](docs/guidelines/documentation-checklists.md#change-review-checklist).
 
 PR titles and descriptions must follow the [PR Guideline](docs/guidelines/pr-guideline.md).
 Code review follows the priorities and workflow in the [Code Review Guideline](docs/guidelines/code-review-guideline.md),
@@ -83,7 +93,7 @@ Every PR should answer:
 - **Shipped tool or CI workflow changed?**
   - Update `docs/tools/` when a tool's subcommands, flags, defaults, or safety behavior change; update `docs/ci/` when a workflow's shape changes.
 - **Rule changed in [AGENTS.md](AGENTS.md), this file, or `docs/guidelines/`?**
-  - The rule change is this PR's subject; its check, checklist item, or §7.7 marker is updated in the same PR; a change to AFDS §4–§7 appends a §11.1 line (AFDS §7.2, §11).
+  - The rule change is this PR's subject; its check or checklist item is updated in the same PR (AFDS §7.2).
 
 ## Post-Merge
 

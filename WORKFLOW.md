@@ -89,7 +89,8 @@ the current milestone if the issue belongs to active delivery.
 2. **Read relevant docs first.** Check the issue body, linked roadmap items,
    and related architecture docs before writing code.
 3. **Run local validation before committing.** See
-   [AGENTS.md § How to test](AGENTS.md#how-to-test) for the full command list.
+   [Getting started § Running Tests](docs/getting-started.md#running-tests)
+   for test guidance and [package.json](package.json) for the full root script list.
    The pre-commit hook enforces most checks automatically.
 4. **Commit using Conventional Commits.** See
    [CONTRIBUTING.md § Commit Policy](CONTRIBUTING.md#commit-policy).
