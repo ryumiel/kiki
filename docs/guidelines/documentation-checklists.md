@@ -7,11 +7,6 @@ rationale in those docs; use this file for fast review and migration lookup.
 [initial-gardening-guide.md](initial-gardening-guide.md) is the migration
 playbook for bringing legacy documentation under AFDS.
 
-Every item that a `Reviewed:` marker in AFDS cites is here, under the label in
-bold or, where the marker names a section, under that section heading. The
-labels are stable so that AFDS §7.7 markers and the §7.4 family list can
-name them.
-
 ## Documentation Impact Gate
 
 Run this gate before opening a PR and again when review changes alter scope.
@@ -86,8 +81,9 @@ Check these Kiki-specific impact areas:
   the procedure in AFDS §7.6 and record the result in the PR. Check that it
   stays within the size limit, routes readers by task, and does not require
   loading all linked documents. Linked documentation is outside this budget.
-- **Permission matrix:** AGENTS.md preserves each Decision Matrix category and
-  prohibition; CONTRIBUTING.md continues to own commit, PR, and hook policy.
+- **Decision matrix:** review every AGENTS.md Decision Matrix entry and its
+  assigned category, including approval requirements and prohibitions. Any
+  addition, removal, or reassignment matches the explicitly approved policy change; CONTRIBUTING.md continues to own commit, PR, and hook policy.
   Mechanical checks are not claimed for reviewer judgment or secret handling.
 - **Contribution policy:** review the contribution policies affected by this
   change, using [CONTRIBUTING.md](../../CONTRIBUTING.md) as the source of truth
@@ -134,10 +130,8 @@ Check these Kiki-specific impact areas:
   `CONTRIBUTING.md`, or `docs/guidelines/` is the PR's stated subject (title
   scope and first summary item), or is not in the PR (AFDS §7.2).
 - **Rule changed:** a mandatory rule was added, loosened, or removed: its check
-  or checklist item is updated in the same PR, or its §7.7 marker says why none
-  exists; every new or changed mandatory rule ends with one marker or cites the
-  section whose marked rule it restates, and a `Reviewed:` marker names a bold
-  label or section heading that exists in this file (AFDS §7.2, §7.7).
+  or checklist item is updated in the same PR (AFDS §7.2). Requirements and
+  recommendations are stated plainly (AFDS §7.7).
 - **Links-and-paths:** every Markdown link resolves relative to its file
   (`npm run validate:docs`, which still accepts root-relative and
   `../`-stripped resolutions; strict resolution is reviewed); every path in
@@ -146,7 +140,7 @@ Check these Kiki-specific impact areas:
   the script covers them) (AFDS §5.7, §7.4).
 - **Code is the fact:** where the PR found a document and the code disagreeing,
   the document was fixed, or the PR says why the code changes instead; a
-  marker, registry entry, or §10 item names the check or artifact and does not copy its file list, path filter, or accepted inputs;
+  reference to a check, registry entry, or §10 item names the check or artifact and does not copy its file list, path filter, or accepted inputs;
   an authority gap the PR met (no tier, no stated generator, a wrong check)
   was decided or fixed in the owning place, not described around (AFDS §7.1).
 - **Enumerable facts linked:** no new hand-copied list of commands,

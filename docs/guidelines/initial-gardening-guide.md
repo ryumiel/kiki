@@ -53,7 +53,7 @@ By the end of an initial gardening pass, the repo should have:
 - a clear rule that tricky material lives in owning docs rather than in side buckets
 - reduced duplication
 - explicit handling of stale or legacy docs: deleted, or listed as migration state in AFDS §10
-- a target check recorded for each AFDS §7.4 verification family, a checklist item of the same name, and the reviewing role declared in `CONTRIBUTING.md`
+- an automated check or manual procedure recorded for each AFDS §7.4 verification family, a checklist item of the same name, and the reviewing role declared in `CONTRIBUTING.md`
 
 It is acceptable if some documents are still rough, as long as:
 
@@ -368,9 +368,9 @@ If a narrow investigation does not justify a durable owned doc, extract the impo
 
 ### Phase 7 — Wire in validation and ownership enforcement
 
-Work through the six verification families in AFDS §7.4: `links-and-paths`, `index-completeness`, `harness-boundary`, `decision-records`, `entry-point`, and `structure`. For each family, reuse the checks the repository already runs, then record in the standard's family list which check covers the family and what it does not yet cover, keep a checklist item of the family's name for the rest, and declare the reviewing role in `CONTRIBUTING.md`. A family without a script is reviewed by its named checklist item; manual verification remains appropriate where automation costs more than it saves; a new check runs warn-first and becomes blocking only through an explicit, evidence-backed change.
+Work through the six verification families in AFDS §7.4: `links-and-paths`, `index-completeness`, `harness-boundary`, `decision-records`, `entry-point`, and `structure`. For each family, reuse the checks the repository already runs, then record in the standard's family list which automated check or manual procedure covers the family and what it does not yet cover, keep a checklist item of the family's name for the rest, and declare the reviewing role in `CONTRIBUTING.md`. A family without a script is reviewed by its named checklist item; manual verification remains appropriate where automation costs more than it saves; a new check runs warn-first and becomes blocking only through an explicit, evidence-backed change.
 
-As you touch a mandatory rule, give it its AFDS §7.7 marker: `Enforced by:` a tracked check or `Reviewed:` a named checklist item. Recommendations may be marked `Advisory`. Track deferred automation with an owner and a concrete completion condition, keeping manual review in place.
+When a rule changes, update its automated check or owning reviewer checklist in the same PR. State requirements and recommendations plainly (AFDS §7.7). Track deferred automation with an owner and a concrete completion condition, keeping manual review in place.
 
 Later, if practical, add:
 
@@ -478,7 +478,7 @@ The initial gardening pass is complete when:
 - tricky material lives in owning docs rather than in side buckets
 - stale shadow docs have been deleted after useful content was merged upward
 - every remaining gap is either fixed or listed in AFDS §10
-- the AFDS §7.4 family list names a target check for every family, the checklist has an item of each family's name, and `CONTRIBUTING.md` names who reviews
+- the AFDS §7.4 family list names an automated check or manual procedure for every family, the checklist has an item of each family's name, and `CONTRIBUTING.md` names who reviews
 - ongoing doc maintenance can realistically happen within normal PR flow (AFDS §10.1)
 
 Perfection is not required.

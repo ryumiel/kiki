@@ -36,9 +36,9 @@ AFDS governs repository documentation rather than task planning. Migration work 
 6. **Docs close to change:** local/module-specific knowledge should live near the module when possible.
 7. **Mechanical anti-rot:** wherever possible, correctness of docs and structure should be enforced by scripts, CI, or lint rules.
 8. **Durable repo knowledge only:** the repository stores durable knowledge, not ephemeral run-state owned by an external harness.
-9. **Enforce or declare:** every mandatory rule names its verification, or is explicitly advisory (§7.7). This standard's own rules are marked the same way. *(Reviewed: documentation checklist "rule changed")*
-10. **In force only:** every rule and decision on the default branch is in force. Proposals, drafts, and replaced text live in pull requests and git history, not in lifecycle labels on guideline documents or decision records, and not in retained files. A priority field in a tech-debt entry, a roadmap item's status in `docs/roadmap/`, a specification's status marker in `docs/specs/`, and transition state described in an architecture document are not lifecycle labels. *(Reviewed: documentation checklist "structure"; automation per §7.4)*
-11. **Documentation process is governed here; system decisions are governed in `docs/adr/`.** This standard governs documentation structure and process, including the decision-record process (§5.7). Decision records govern decisions about the system. A decision record that relocates a documentation source of truth amends this standard in the same PR (§11), so the exception is stated where a reader looks for the rule. *(Reviewed: documentation checklist "AFDS changed")*
+9. **Verify requirements:** use automated checks or the owning reviewer checklists to verify mandatory rules (§7.4). State requirements and recommendations plainly (§7.7).
+10. **In force only:** every rule and decision on the default branch is in force. Proposals, drafts, and replaced text live in pull requests and git history, not in lifecycle labels on guideline documents or decision records, and not in retained files. A priority field in a tech-debt entry, a roadmap item's status in `docs/roadmap/`, a specification's status marker in `docs/specs/`, and transition state described in an architecture document are not lifecycle labels.
+11. **Documentation process is governed here; system decisions are governed in `docs/adr/`.** This standard governs documentation structure and process, including the decision-record process (§5.7). Decision records govern decisions about the system. A decision record that relocates a documentation source of truth amends this standard in the same PR (§5.7), so the exception is stated where a reader looks for the rule.
 
 ---
 
@@ -60,7 +60,7 @@ In short:
 - **Repo owns durable truth**
 - **Harness owns active execution state**
 
-The repository declares its harness working directories as an explicit list of gitignore globs in [docs/harness/external-harness-boundary.md](../harness/external-harness-boundary.md) (for example `.ephemeral/`). Declared paths are never tracked. *(Reviewed: documentation checklist "harness-boundary"; automation per §7.4)*
+The repository declares its harness working directories as an explicit list of gitignore globs in [docs/harness/external-harness-boundary.md](../harness/external-harness-boundary.md) (for example `.ephemeral/`). Declared paths are never tracked.
 
 ---
 
@@ -96,9 +96,9 @@ Your repository **may** have:
 - `tests/e2e/` — when the repo keeps end-to-end scenarios at the root rather than beside the component they exercise
 - `INDEX.json` or similar — only if generated from the buckets it indexes
 
-**Accepted deviations.** A repository lists, under an "Accepted deviations" heading in `MAP.md`, any "should" path it intentionally does not have. Each entry states why the path is absent and the condition under which it is revisited (a trigger, not a date). A listed deviation is not a gardening finding. An unlisted missing "should" path is a finding, and so is a listed deviation whose revisit condition has been met. A "should" path that a mandatory rule elsewhere in this standard requires (`docs/adr/` for §5.7, `docs/harness/` for §3, `CONTRIBUTING.md` for §7.4 and §8) cannot be listed as a deviation. A repository with no deviations says so under the heading. Review affected deviations when their assumptions or revisit conditions change (§10.1). A repository missing a **must** path is not conformant. *(Reviewed: documentation checklist "structure"; automation per §7.4)*
+**Accepted deviations.** A repository lists, under an "Accepted deviations" heading in `MAP.md`, any "should" path it intentionally does not have. Each entry states why the path is absent and the condition under which it is revisited (a trigger, not a date). A listed deviation is not a gardening finding. An unlisted missing "should" path is a finding, and so is a listed deviation whose revisit condition has been met. A "should" path that a mandatory rule elsewhere in this standard requires (`docs/adr/` for §5.7, `docs/harness/` for §3, `CONTRIBUTING.md` for §7.4 and §8) cannot be listed as a deviation. A repository with no deviations says so under the heading. Review affected deviations when their assumptions or revisit conditions change (§10.1). A repository missing a **must** path is not conformant.
 
-**Legacy note:** AFDS does not define generic `docs/design/`, `docs/archive/`, `docs/references/`, or `/.context/` buckets. If a repo already has them, treat them as retiring migration leftovers: do not add new entries, and reclassify or delete contents until the buckets disappear. Copied reference material belongs under `docs/knowledge/references/`. *(Reviewed: documentation checklist "legacy bucket file touched")*
+**Legacy note:** AFDS does not define generic `docs/design/`, `docs/archive/`, `docs/references/`, or `/.context/` buckets. If a repo already has them, treat them as retiring migration leftovers: do not add new entries, and reclassify or delete contents until the buckets disappear. Copied reference material belongs under `docs/knowledge/references/`.
 
 ---
 
@@ -108,14 +108,14 @@ Your repository **may** have:
 
 **Purpose:** Let an agent or new engineer orient within minutes.
 
-**Must include:** *(Reviewed: documentation checklist "root workflow changed")*
+**Must include:**
 
 - one-paragraph repo overview
 - golden path / end-to-end flow
 - minimum run / test / debug commands
 - task-based links to relevant guidance and `MAP.md`, the canonical repository map (§7.6)
 
-**Must not include:** *(Reviewed: documentation checklist "root workflow changed")*
+**Must not include:**
 
 - exhaustive subsystem detail
 - long troubleshooting sections
@@ -127,8 +127,8 @@ Your repository **may** have:
 **Rules:**
 
 - `AGENTS.md` is a navigator, not a knowledge dump; the lists above are the rule.
-- Its run, test, and debug command lists are the repository's representative command table. A PR that adds, removes, or renames a root-level command those lists carry updates them in the same PR (§7.2). This is the one hand-kept enumerable list that §7.1 exempts from the subset sentence, because this same-PR rule keeps it current. *(Reviewed: documentation checklist "root command changed")*
-- It stays within the entry-point size limit and guides readers to documents when their task needs them (§7.6). *(Reviewed: documentation checklist "entry-point")*
+- Its run, test, and debug command lists are the repository's representative command table. A PR that adds, removes, or renames a root-level command those lists carry updates them in the same PR (§7.2). This is the one hand-kept enumerable list that §7.1 exempts from the subset sentence, because this same-PR rule keeps it current.
+- It stays within the entry-point size limit and guides readers to documents when their task needs them (§7.6).
 
 **Soft constraint:** `AGENTS.md` should be scannable in under 2 minutes.
 
@@ -152,7 +152,7 @@ Your repository **may** have:
 - a short statement of user value or problem framing
 - links outward to canonical docs
 
-**Must not include:** *(Reviewed: documentation checklist "storage by scope")*
+**Must not include:**
 
 - canonical navigation rules that compete with `MAP.md`
 - contributor workflow details that belong in `WORKFLOW.md` or `CONTRIBUTING.md`
@@ -171,13 +171,13 @@ Your repository **may** have:
 
 **Rules:**
 
-- If files move, `MAP.md` and the owning bucket index are updated in the same PR. Stale Markdown links fail `npm run validate:docs`; missing entries are reviewed. *(Reviewed: documentation checklist "MAP.md changed")*
-- `MAP.md` is the canonical index. Any other question-to-file index in the repository is a duplicate source of truth (§7.1). *(Reviewed: documentation checklist "MAP.md changed")*
-- `MAP.md` links to each bucket's index and names at most ten entries per bucket that a reader most often needs. It never carries a bucket's full listing. *(Reviewed: documentation checklist "MAP.md changed")*
-- A **bucket** is a top-level directory under `docs/` that §4 or §5 names. A bucket index (`docs/adr/README.md`, `docs/specs/README.md`, `docs/guidelines/README.md`, and similar) is a committed, hand-maintained file that lists exactly the bucket's files other than itself. Verification compares the listing with the directory; nothing generates the index in CI, because a commit must be complete on its own. *(Reviewed: documentation checklist "index-completeness"; automation per §7.4)*
-- A local script may write the committed file: the committed file is the artifact, and the check reads it rather than regenerating it. "No generated artifacts" in this standard means no reliance on uncommitted or CI-produced output as a source of truth; a check that regenerates committed files and fails on a diff (`npm run validate:tsrs`, `generate:contracts -- --check`) is the accepted pattern. *(Reviewed: documentation checklist "contracts changed")*
-- A second listing of the same bucket anywhere in the repository is not allowed. `contracts/README.md` is a tier registry that names members by pattern, not a bucket index; §5.6 governs it. *(Reviewed: documentation checklist "index-completeness"; automation per §7.4)*
-- `MAP.md` carries the "Accepted deviations" list (§4). *(Reviewed: documentation checklist "accepted deviation listed")*
+- If files move, `MAP.md` and the owning bucket index are updated in the same PR. Stale Markdown links fail `npm run validate:docs`; missing entries are reviewed.
+- `MAP.md` is the canonical index. Any other question-to-file index in the repository is a duplicate source of truth (§7.1).
+- `MAP.md` links to each bucket's index and names at most ten entries per bucket that a reader most often needs. It never carries a bucket's full listing.
+- A **bucket** is a top-level directory under `docs/` that §4 or §5 names. A bucket index (`docs/adr/README.md`, `docs/specs/README.md`, `docs/guidelines/README.md`, and similar) is a committed, hand-maintained file that lists exactly the bucket's files other than itself. Verification compares the listing with the directory; nothing generates the index in CI, because a commit must be complete on its own.
+- A local script may write the committed file: the committed file is the artifact, and the check reads it rather than regenerating it. "No generated artifacts" in this standard means no reliance on uncommitted or CI-produced output as a source of truth; a check that regenerates committed files and fails on a diff (`npm run validate:tsrs`, `generate:contracts -- --check`) is the accepted pattern.
+- A second listing of the same bucket anywhere in the repository is not allowed. `contracts/README.md` is a tier registry that names members by pattern, not a bucket index; §5.6 governs it.
+- `MAP.md` carries the "Accepted deviations" list (§4).
 - `MAP.md` is a root-only filename (§8.1).
 
 ---
@@ -196,7 +196,7 @@ Your repository **may** have:
 - reliability, observability, and failure domains
 - cross-module architecture deep dives when they document the current chosen architecture
 
-**Rule:** System-wide structure belongs here, not in `AGENTS.md`. *(Reviewed: documentation checklist "storage by scope")*
+**Rule:** System-wide structure belongs here, not in `AGENTS.md`.
 
 **Clarification:** Architecture docs may describe the current state, intended direction, active transitions, and in-progress seams. They do not need to pretend the system is fixed. Transition state belongs inside the document and is not a lifecycle label (§2 principle 10); folder choice follows scope.
 
@@ -215,7 +215,7 @@ Your repository **may** have:
 - grading rubrics
 - terminology
 
-**Rule:** Specs describe intended behavior, not implementation detail. *(Reviewed: documentation checklist "storage by scope")*
+**Rule:** Specs describe intended behavior, not implementation detail.
 
 **Clarification:** If a document defines intended behavior, goals, constraints, or success criteria, it belongs in `docs/specs/`. If it describes current system shape or module boundaries, it belongs in `docs/arch/`. If it records a decision with cross-module or long-lived consequence and its rationale, it belongs in `docs/adr/`; a module-local decision belongs in that module's docs.
 
@@ -225,7 +225,7 @@ Your repository **may** have:
 
 **Purpose:** Make cross-module communication unambiguous.
 
-**Must include:** *(Reviewed: documentation checklist "contracts changed")*
+**Must include:**
 
 - human-readable overview
 - links to authoritative contracts
@@ -233,7 +233,7 @@ Your repository **may** have:
 - request/response or event sequences
 - invariants and compatibility notes
 
-**Must not do:** *(Reviewed: documentation checklist "contracts changed")*
+**Must not do:**
 
 - restate every contract field in prose
 
@@ -258,11 +258,11 @@ The rationale for the split between code-originated and data-originated sources 
 
 **Rules:**
 
-- Contracts are machine-readable. Cross-module interfaces belong here. *(Reviewed: documentation checklist "contracts changed")*
-- Every registered contract names its tier in `contracts/README.md`; a new contract artifact is registered in the PR that adds it. *(Reviewed: documentation checklist "contracts changed")*
-- Machine-readable beats companion Markdown for the shape it covers. A local mirror that disagrees with its upstream is the defect. Two local artifacts that claim the same shape are reconciled in the same PR. *(Reviewed: documentation checklist "contracts changed")*
-- Contract changes update related docs, examples, generated code, and tests in the same PR. *(Enforced by: the contract and codegen checks in `.github/workflows/ci.yml` (`generate:contracts -- --check`, `validate:contracts`, `validate-intent-contracts.mjs`, and the ts-rs binding drift diff over the committed exports in `desktop/src/contracts/`), also run locally by `npm run validate:local`, for the artifacts those checks name in their own input lists and the schemas a Rust or Rio test compiles; every other artifact, and all prose and examples, reviewed under documentation checklist "contracts changed")*
-- Prose documents link to contracts instead of duplicating them (§7.1). *(Reviewed: documentation checklist "contracts changed")*
+- Contracts are machine-readable. Cross-module interfaces belong here.
+- Every registered contract names its tier in `contracts/README.md`; a new contract artifact is registered in the PR that adds it.
+- Machine-readable beats companion Markdown for the shape it covers. A local mirror that disagrees with its upstream is the defect. Two local artifacts that claim the same shape are reconciled in the same PR.
+- Contract changes update related docs, examples, generated code, and tests in the same PR.
+- Prose documents link to contracts instead of duplicating them (§7.1).
 
 ---
 
@@ -272,7 +272,7 @@ The rationale for the split between code-originated and data-originated sources 
 
 **Model:** one living record per decision topic. The body is always the current decision. When the decision changes, the record changes in place, the change is logged in one line inside the record, and the option it abandoned is appended to the rejected list. Git history holds the diff; the record holds the narrative.
 
-**Should this record exist?** Two tests, both *(Advisory)*: someone outside the owning module has to live with the choice; and a newcomer would plausibly re-propose a rejected option. Two "no" answers mean no record.
+**Should this record exist?** Two tests, both: someone outside the owning module has to live with the choice; and a newcomer would plausibly re-propose a rejected option. Two "no" answers mean no record.
 
 **Use for:**
 
@@ -281,30 +281,30 @@ The rationale for the split between code-originated and data-originated sources 
 - schema evolution policy
 - tradeoffs whose rejected alternatives a future reader must know
 
-**Do not use for:** *(Reviewed: documentation checklist "storage by scope")*
+**Do not use for:**
 
 - implementation choices owned by one module (crate or type names, file layout, internal APIs); these belong in module docs
 - anything a spec or contract owns; the record links to it and never restates it
 - task notes, brainstorming without an outcome, execution status
 
-**Required sections,** in this order: an H1 naming the topic as a noun phrase, `## Context`, `## Decision`, `## Rationale`, `## Rejected alternatives`, `## Consequences`, `## Decision history`. No other H2 is required; `## Related` is permitted as the last section. The template is [decision-record-template.md](decision-record-template.md). *(Reviewed: documentation checklist "decision-records"; automation per §7.4)*
+**Required sections,** in this order: an H1 naming the topic as a noun phrase, `## Context`, `## Decision`, `## Rationale`, `## Rejected alternatives`, `## Consequences`, `## Decision history`. No other H2 is required; `## Related` is permitted as the last section. The template is [decision-record-template.md](decision-record-template.md).
 
 **Rules:**
 
-- **Identity is the slug.** Files are named `docs/adr/<slug>.md` with no numeric prefix (§8.1). A slug is stable; a rename follows §8.1. *(Reviewed: documentation checklist "decision-records"; automation per §7.4)*
-- **One topic per record.** Two records share a topic if either `## Decision` cannot be applied without reading the other; decisions that can change independently are separate records. *(Advisory)*
-- **Absorption.** When one record absorbs another, the absorbing record appends the absorbed record's history lines verbatim plus one provenance line `absorbed <slug>`, and the absorbed record is deleted and listed in the same PR (below). Copied and provenance lines do not count against the one change-summary line the edit rule below requires. *(Reviewed: documentation checklist "decision record deleted or renamed")*
-- **No status field.** A record on the default branch is in force (§2 principle 10). A record may merge ahead of the code that implements it; `## Consequences` states what is not yet true and the implementing PR removes that clause. There is no `Proposed` (proposals are PRs), no `Superseded` (a replaced decision is an edit to its topic record), and no `Retired` (an obsolete record is deleted). *(Reviewed: documentation checklist "decision-records"; automation per §7.4)*
-- **Replacing a decision.** If the new decision answers the same question the record already answers, edit the record in place: the decision it held moves to `## Rejected alternatives` with the date and the reason it was abandoned, the body states the new decision, and one history line is appended. If the question itself has changed, or another record absorbs the topic, delete the record and list it (next rule). The topic test above decides between the two. *(Reviewed: documentation checklist "decision record changed")*
-- **Obsolete records are deleted and listed.** When a decision stops applying or its record is replaced, the PR that makes it obsolete deletes the record and discloses the deletion first in its summary (§7.2). The same PR adds one line to the "Deleted records" list in `docs/adr/README.md`: slug, title, date, PR, why, and the successor slug or "none". If another record absorbs the decision, that record also appends a history line containing the deleted slug verbatim. Git history keeps the deleted text; the README explains how to reach it. Gardening deletes and lists any obsolete record that was missed (§10.1). *(Reviewed: documentation checklist "decision record deleted or renamed"; dangling Markdown links fail `npm run validate:docs`, and citations outside Markdown are reviewed under `links-and-paths`)*
-- **Partial replacement splits the record.** When only part of a decision is replaced, the surviving part moves to its own topic record in the same PR, and each record's history line names the other slug. *(Reviewed: documentation checklist "decision record changed")*
-- **Edit in place; log structural edits.** A PR that edits `## Decision`, `## Rationale`, or `## Rejected alternatives` appends exactly one new change-summary line to `## Decision history`: date, what changed, why, and the PR link. Provenance lines (`absorbed <slug>`, `renamed from <slug>`) and history copied from an absorbed record are additional and exempt from the count. Edits confined to `## Context`, `## Consequences`, links, or formatting need no line. The body already reflects the change; the line is a log entry, not a patch. The intent is that any change to what a reader concludes leaves a line; the section rule is the checkable proxy. *(Reviewed: documentation checklist "decision record changed"; automation per §7.4)*
-- **Rejected alternatives are append-only.** Each entry names the option, why it was rejected or abandoned, and the date. Entries are never edited or removed, with one exception: when a linked record is renamed or deleted, the link destination is repointed (§8.1 rename procedure) while the option, reason, and date stay as written. When a rejected option is adopted again, its entry stays, the option it displaces gets a new entry, and the history line records the reversal. This is what lets a reader reconstruct a reversal from one file. *(Reviewed: documentation checklist "decision record changed")*
-- **No amendment blocks.** The body is never a base plus patches a reader must apply mentally. *(Reviewed: documentation checklist "decision-records"; automation per §7.4)*
+- **Identity is the slug.** Files are named `docs/adr/<slug>.md` with no numeric prefix (§8.1). A slug is stable; a rename follows §8.1.
+- **One topic per record.** Two records share a topic if either `## Decision` cannot be applied without reading the other; decisions that can change independently are separate records.
+- **Absorption.** When one record absorbs another, the absorbing record appends the absorbed record's history lines verbatim plus one provenance line `absorbed <slug>`, and the absorbed record is deleted and listed in the same PR (below). Copied and provenance lines do not count against the one change-summary line the edit rule below requires.
+- **No status field.** A record on the default branch is in force (§2 principle 10). A record may merge ahead of the code that implements it; `## Consequences` states what is not yet true and the implementing PR removes that clause. There is no `Proposed` (proposals are PRs), no `Superseded` (a replaced decision is an edit to its topic record), and no `Retired` (an obsolete record is deleted).
+- **Replacing a decision.** If the new decision answers the same question the record already answers, edit the record in place: the decision it held moves to `## Rejected alternatives` with the date and the reason it was abandoned, the body states the new decision, and one history line is appended. If the question itself has changed, or another record absorbs the topic, delete the record and list it (next rule). The topic test above decides between the two.
+- **Obsolete records are deleted and listed.** When a decision stops applying or its record is replaced, the PR that makes it obsolete deletes the record and discloses the deletion first in its summary (§7.2). The same PR adds one line to the "Deleted records" list in `docs/adr/README.md`: slug, title, date, PR, why, and the successor slug or "none". If another record absorbs the decision, that record also appends a history line containing the deleted slug verbatim. Git history keeps the deleted text; the README explains how to reach it. Gardening deletes and lists any obsolete record that was missed (§10.1).
+- **Partial replacement splits the record.** When only part of a decision is replaced, the surviving part moves to its own topic record in the same PR, and each record's history line names the other slug.
+- **Edit in place; log structural edits.** A PR that edits `## Decision`, `## Rationale`, or `## Rejected alternatives` appends exactly one new change-summary line to `## Decision history`: date, what changed, why, and the PR link. Provenance lines (`absorbed <slug>`, `renamed from <slug>`) and history copied from an absorbed record are additional and exempt from the count. Edits confined to `## Context`, `## Consequences`, links, or formatting need no line. The body already reflects the change; the line is a log entry, not a patch. The intent is that any change to what a reader concludes leaves a line; the section rule is the checkable proxy.
+- **Rejected alternatives are append-only.** Each entry names the option, why it was rejected or abandoned, and the date. Entries are never edited or removed, with one exception: when a linked record is renamed or deleted, the link destination is repointed (§8.1 rename procedure) while the option, reason, and date stay as written. When a rejected option is adopted again, its entry stays, the option it displaces gets a new entry, and the history line records the reversal. This is what lets a reader reconstruct a reversal from one file.
+- **No amendment blocks.** The body is never a base plus patches a reader must apply mentally.
 - **Link, never restate.** Shape and behavior live in `contracts/` and `docs/specs/`; the record cites them. *(Advisory; litmus test in the template)*
-- **Citation form.** Inside Markdown, link the file. Outside Markdown (source comments, configuration, scripts), cite the record by its repository path `docs/adr/<slug>.md`. Because the record is edited in place, a citation stays correct when the decision changes. *(Reviewed: documentation checklist "links-and-paths"; automation per §7.4)*
-- **A record that relocates a documentation source of truth amends this standard in the same PR** (§2 principle 11). The record holds the system rationale; this standard holds the documentation rule. *(Reviewed: documentation checklist "AFDS changed")*
-- **Registry.** `docs/adr/README.md` is hand-maintained and complete. It holds the listing of every record with its title or a one-line summary, alphabetically by slug; a "Deleted records" list (slug, title, date, PR, why, successor or "none"); and a short "Finding deleted or renamed records" guide giving the git commands that list deletions under the folder, follow a file through renames, and print a deleted file's last content from its parent commit. Recency needs no list; `git log -- docs/adr/` answers it. Nothing generates the file. *(Reviewed: documentation checklist "index-completeness"; automation per §7.4)*
+- **Citation form.** Inside Markdown, link the file. Outside Markdown (source comments, configuration, scripts), cite the record by its repository path `docs/adr/<slug>.md`. Because the record is edited in place, a citation stays correct when the decision changes.
+- **A record that relocates a documentation source of truth amends this standard in the same PR** (§2 principle 11). The record holds the system rationale; this standard holds the documentation rule.
+- **Registry.** `docs/adr/README.md` is hand-maintained and complete. It holds the listing of every record with its title or a one-line summary, alphabetically by slug; a "Deleted records" list (slug, title, date, PR, why, successor or "none"); and a short "Finding deleted or renamed records" guide giving the git commands that list deletions under the folder, follow a file through renames, and print a deleted file's last content from its parent commit. Recency needs no list; `git log -- docs/adr/` answers it. Nothing generates the file.
 
 ---
 
@@ -319,13 +319,13 @@ The rationale for the split between code-originated and data-originated sources 
 - dependencies between roadmap items
 - exit criteria for major stages
 
-**Must not become:** *(Reviewed: documentation checklist "storage by scope")*
+**Must not become:**
 
 - a live task tracker
 - a duplicate of external harness plans
 - a storage area for completed phase history or retired planning docs
 
-**Rule:** `docs/roadmap/` stays forward-looking. Once a roadmap item stops guiding active work, fold any durable conclusion into owned docs and delete the stale standalone plan. *(Reviewed: documentation checklist "storage by scope")*
+**Rule:** `docs/roadmap/` stays forward-looking. Once a roadmap item stops guiding active work, fold any durable conclusion into owned docs and delete the stale standalone plan.
 
 ---
 
@@ -344,7 +344,7 @@ The rationale for the split between code-originated and data-originated sources 
 - cleanup trigger or suggested fix
 - priority
 
-**Rule:** Keep debt explicit and discoverable while it is active. When debt is resolved, delete the debt record rather than keeping a resolved-debt archive in `docs/tech-debt/`. If the resolution produced durable decisions, behavior changes, constraints, or maintenance guidance that are not obvious from code alone, update the owning docs in the same change. *(Reviewed: documentation checklist "tech debt")*
+**Rule:** Keep debt explicit and discoverable while it is active. When debt is resolved, delete the debt record rather than keeping a resolved-debt archive in `docs/tech-debt/`. If the resolution produced durable decisions, behavior changes, constraints, or maintenance guidance that are not obvious from code alone, update the owning docs in the same change.
 
 ---
 
@@ -363,8 +363,8 @@ The rationale for the split between code-originated and data-originated sources 
 
 **Rules:**
 
-- Move stable guidance here when `AGENTS.md` starts getting crowded. *(Advisory)*
-- Guideline documents carry no lifecycle status line. A guideline is in force once merged; drafts live in pull requests. A placeholder status line inside a template for another bucket's documents (the roadmap item template, for example) is part of the template, not a lifecycle line of the guideline. *(Reviewed: documentation checklist "structure"; automation per §7.4)*
+- Move stable guidance here when `AGENTS.md` starts getting crowded.
+- Guideline documents carry no lifecycle status line. A guideline is in force once merged; drafts live in pull requests. A placeholder status line inside a template for another bucket's documents (the roadmap item template, for example) is part of the template, not a lifecycle line of the guideline.
 - The bucket index is [docs/guidelines/README.md](README.md) (§5.2).
 
 ---
@@ -382,7 +382,7 @@ The rationale for the split between code-originated and data-originated sources 
 - limitations and non-goals
 - the declared list of harness working directories (§3)
 
-**Must not include:** *(Reviewed: documentation checklist "storage by scope")*
+**Must not include:**
 
 - live task state
 - active progress notes
@@ -400,9 +400,9 @@ The rationale for the split between code-originated and data-originated sources 
 - field-proven integration quirks, pitfalls, and debugging guidance
 - Kiki-authored usage guidance for vendor or proprietary ecosystems when module docs would be overloaded
 
-**Copied reference material.** Copied upstream or vendor material (API references, protocol snapshots) may be kept under `docs/knowledge/references/`. It is never canonical for repository behavior; the subfolder's `README.md` labels it as copied. Kiki-authored knowledge about the same system stays at the bucket's top level. *(Reviewed: documentation checklist "storage by scope")*
+**Copied reference material.** Copied upstream or vendor material (API references, protocol snapshots) may be kept under `docs/knowledge/references/`. It is never canonical for repository behavior; the subfolder's `README.md` labels it as copied. Kiki-authored knowledge about the same system stays at the bucket's top level.
 
-**Must not become:** *(Reviewed: documentation checklist "storage by scope")*
+**Must not become:**
 
 - a shadow architecture tree
 - a shadow specs tree
@@ -410,7 +410,7 @@ The rationale for the split between code-originated and data-originated sources 
 - a generic appendix bucket for internal design work
 - an archive of decision-shaping research once the important result has been merged into owned docs
 
-**Rule:** Use `docs/knowledge/` only for Kiki-authored external integration knowledge and, under `references/`, copied material about those systems. Internal tricky logic belongs in module docs if one module owns it, in `docs/arch/` if it crosses module boundaries, and in `docs/harness/` when it is really a harness or environment assumption. Stale or superseded investigations should be merged upward and the standalone note deleted once its durable result lives in owned docs. *(Reviewed: documentation checklist "storage by scope")*
+**Rule:** Use `docs/knowledge/` only for Kiki-authored external integration knowledge and, under `references/`, copied material about those systems. Internal tricky logic belongs in module docs if one module owns it, in `docs/arch/` if it crosses module boundaries, and in `docs/harness/` when it is really a harness or environment assumption. Stale or superseded investigations should be merged upward and the standalone note deleted once its durable result lives in owned docs.
 
 ---
 
@@ -422,15 +422,15 @@ Kiki defines two buckets the generic layout does not. Each takes one complete in
 
 - **Purpose:** how a person or agent runs a tool this repository ships: invocation, preconditions, safety checks, and recovery.
 - **Use for:** per-tool runbooks; live-test procedures that drive an external system from a shipped tool.
-- **Must not include:** the tool's architecture (module docs); contributor flow (`WORKFLOW.md`); knowledge about the external system itself (`docs/knowledge/`). *(Reviewed: documentation checklist "storage by scope")*
-- **Rules:** a tool doc states trigger, preconditions, steps, verification, and recovery, in that order *(Advisory)*. When a tool's subcommands, flags, defaults, or safety behavior change, its doc changes in the same PR (§7.2). Enumerable facts (subcommands, flags) are linked to the source or to the tool's help output rather than restated (§7.1). *(Reviewed: documentation checklist "tool or CI doc changed")*
+- **Must not include:** the tool's architecture (module docs); contributor flow (`WORKFLOW.md`); knowledge about the external system itself (`docs/knowledge/`).
+- **Rules:** a tool doc states trigger, preconditions, steps, verification, and recovery, in that order. When a tool's subcommands, flags, defaults, or safety behavior change, its doc changes in the same PR (§7.2). Enumerable facts (subcommands, flags) are linked to the source or to the tool's help output rather than restated (§7.1).
 
 **`docs/ci/` — CI pipeline architecture and operating notes.**
 
 - **Purpose:** how the CI workflows are structured, why, and what to do when a job misbehaves.
 - **Use for:** pipeline topology and job dependencies; caching and bandwidth strategy; failure triage notes.
-- **Must not include:** the workflow definitions themselves (`.github/workflows/`, which the docs link to); repository-wide verification policy (§7.4, with the reviewer declared in `CONTRIBUTING.md`). *(Reviewed: documentation checklist "storage by scope")*
-- **Rules:** when a workflow changes shape (jobs added, removed, reordered, or re-gated), `docs/ci/` changes in the same PR (§7.2). *(Reviewed: documentation checklist "tool or CI doc changed")*
+- **Must not include:** the workflow definitions themselves (`.github/workflows/`, which the docs link to); repository-wide verification policy (§7.4, with the reviewer declared in `CONTRIBUTING.md`).
+- **Rules:** when a workflow changes shape (jobs added, removed, reordered, or re-gated), `docs/ci/` changes in the same PR (§7.2).
 
 A bucket for deployment runbooks (`docs/ops/`) is not defined here: Kiki ships desktop and command-line binaries and operates no deployment. If a deployment runbook is ever needed, add the bucket with its own §5 section and update the affected navigation and verification guidance (§7.2).
 
@@ -449,7 +449,7 @@ Each **major module** should include:
 - `<module>/tests/README.md` or equivalent
   - how to run local tests, fixtures, env vars, scenario notes
 
-**Rules:** *(Reviewed: documentation checklist "module docs")*
+**Rules:**
 
 - Use these for major modules, not every tiny helper package.
 - Keep them local and scoped.
@@ -503,7 +503,7 @@ Use this routing table when deciding where to put documentation:
 
 ### 7.1 No duplicate sources of truth
 
-If something is authoritative, it must live in exactly one place. *(Reviewed: documentation checklist "storage by scope")*
+If something is authoritative, it must live in exactly one place.
 
 At minimum:
 
@@ -515,15 +515,15 @@ At minimum:
 - contribution flow → `WORKFLOW.md`
 - repository rules and declarations → `CONTRIBUTING.md`
 
-**Code is the fact.** When a document and the code disagree about what the system does, the document is the defect: fix the document, or fix the code and say in the PR that the document was right. A document never wins by being older or more detailed. *(Reviewed: documentation checklist "code is the fact")*
+**Code is the fact.** When a document and the code disagree about what the system does, the document is the defect: fix the document, or fix the code and say in the PR that the document was right. A document never wins by being older or more detailed.
 
-**Link enumerable code facts; do not restate them.** Lists of commands, subcommands, event channels, environment variables, config keys, enum variants, struct fields, ports, and crate or package dependencies are enumerable from the code. A document links to the owning source file, to the generated index, or to the command that prints the list; it does not hand-copy the list. A short representative subset is allowed when the sentence says it is a subset and links to the full set. *(Reviewed: documentation checklist "enumerable facts linked")*
+**Link enumerable code facts; do not restate them.** Lists of commands, subcommands, event channels, environment variables, config keys, enum variants, struct fields, ports, and crate or package dependencies are enumerable from the code. A document links to the owning source file, to the generated index, or to the command that prints the list; it does not hand-copy the list. A short representative subset is allowed when the sentence says it is a subset and links to the full set.
 
-**Checks are code.** A script, hook, workflow, or lint is code for this section: what it checks is defined by its own source, file list, or path filter. A §7.7 marker, a registry entry in `contracts/README.md`, or a §10 item names the check or artifact that holds the authority and does not copy its file list, path filter, or accepted inputs; where the sentence needs the scope, it links to the list that defines it. It may state which part of a requirement the check does not verify and how that part is reviewed, because that gap is the document's own fact. When no artifact holds the authority for a fact a document needs (an artifact with no tier, a fixture with no stated generator, a check that is itself wrong), the PR decides or fixes it in the owning place instead of describing around the gap. *(Reviewed: documentation checklist "code is the fact")*
+**Checks are code.** A script, hook, workflow, or lint is code for this section: what it checks is defined by its own source, file list, or path filter. A reference to a check, a registry entry in `contracts/README.md`, or a §10 item names the check or artifact that holds the authority and does not copy its file list, path filter, or accepted inputs; where the sentence needs the scope, it links to the list that defines it. It may state which part of a requirement the check does not verify and how that part is reviewed, because that gap is the document's own fact. When no artifact holds the authority for a fact a document needs (an artifact with no tier, a fixture with no stated generator, a check that is itself wrong), the PR decides or fixes it in the owning place instead of describing around the gap.
 
 ### 7.2 Same-PR update rules
 
-A PR must update docs when it changes: *(Reviewed: documentation checklist, Documentation Impact Gate)*
+A PR must update docs when it changes:
 
 - interfaces or contracts, and the tier registry when an artifact is added or reclassified
 - a decision with cross-module or long-lived consequence, made or changed: the topic record is added or edited (§5.7)
@@ -535,23 +535,23 @@ A PR must update docs when it changes: *(Reviewed: documentation checklist, Docu
 - a shipped tool's subcommands, flags, defaults, or safety behavior, or a CI workflow's shape (`docs/tools/`, `docs/ci/`)
 - anything that makes a decision record's `## Decision` or `## Consequences` untrue: if the decision's subject is preserved, edit in place with a history line; if the subject itself is replaced, delete the record, list it under Deleted records, and create the new topic record in the same PR
 
-**Rule changes are their own subject.** A PR that changes a rule in `AGENTS.md`, `CONTRIBUTING.md`, or `docs/guidelines/` states that change as its subject, or leaves it out. Stating it means a title scope naming the docs or guidelines area, with the change listed first in the summary. Rule changes do not ride on feature PRs. *(Reviewed: documentation checklist "rule change is the PR subject")*
+**Rule changes are their own subject.** A PR that changes a rule in `AGENTS.md`, `CONTRIBUTING.md`, or `docs/guidelines/` states that change as its subject, or leaves it out. Stating it means a title scope naming the docs or guidelines area, with the change listed first in the summary. Rule changes do not ride on feature PRs.
 
-**Record changes are disclosed.** A decision-record edit or deletion follows the same rule unless the PR's own code change makes it necessary under the list above. A causally required record change rides in that PR and is disclosed first in the summary and in the PR template's Documentation Impact section, naming the record and whether it was edited, deleted, or replaced. A record change with no such cause is its own PR. *(Reviewed: documentation checklist "record change disclosed")*
+**Record changes are disclosed.** A decision-record edit or deletion follows the same rule unless the PR's own code change makes it necessary under the list above. A causally required record change rides in that PR and is disclosed first in the summary and in the PR template's Documentation Impact section, naming the record and whether it was edited, deleted, or replaced. A record change with no such cause is its own PR.
 
-**A rule change updates its verification.** A PR that adds, loosens, or removes a mandatory rule updates the rule's check or checklist item in the same PR, or updates the rule's §7.7 marker to say why no check exists. *(Reviewed: documentation checklist "rule changed")*
+**A rule change updates its verification.** A PR that adds, loosens, or removes a mandatory rule updates the rule's check or checklist item in the same PR.
 
 ### 7.3 Review checklists
 
-Use [documentation-checklists.md](documentation-checklists.md) for the quick review checklist and gardening checklist. AFDS defines the policy; the checklist doc is the fast operational lookup, and it holds every item a `Reviewed:` marker in this document cites.
+Use [documentation-checklists.md](documentation-checklists.md) for the quick review checklist and gardening checklist. AFDS defines the policy; the checklist doc is the fast operational lookup.
 
 ### 7.4 Verification coverage
 
-Six verification families name what must be checked. Each family names its verification method below: a script or a tracked reviewer checklist. A new automated check ships warn-only; promotion to a failing check requires an explicit change supported by evidence that its results are reliable and actionable. Until a family's check covers a requirement, the documentation checklist item of the same name covers it. *(Reviewed: documentation checklist "verification coverage")*
+Six verification families name what must be checked. Each family names its verification method below: a script or a tracked reviewer checklist. A new automated check ships warn-only; promotion to a failing check requires an explicit change supported by evidence that its results are reliable and actionable. Until a family's check covers a requirement, the documentation checklist item of the same name covers it.
 
-**Declared coverage.** The family list below is this repository's declaration of how each family is verified: each entry names its script or manual procedure; the checklist item of the same name covers requirements not covered by automation. `CONTRIBUTING.md` declares who reviews; when a check runs is defined by the hook and workflow that run it. A family that does not apply states why and what change would make it apply. No table or registry elsewhere duplicates this list. *(Reviewed: documentation checklist "verification coverage")*
+**Declared coverage.** The family list below is this repository's declaration of how each family is verified: each entry names its script or manual procedure; the checklist item of the same name covers requirements not covered by automation. `CONTRIBUTING.md` declares who reviews; when a check runs is defined by the hook and workflow that run it. A family that does not apply states why and what change would make it apply. No table or registry elsewhere duplicates this list.
 
-Reuse existing checks first, and automate a recurring, concrete failure when the review work and errors it avoids justify implementing, tuning, and maintaining the check. A tracked reviewer checklist is a valid verification method while a check is pending or where automation costs more than it saves; it has no automatic expiry merely because it is manual. A mandatory rule needs a mechanical check or a tracked reviewer checklist. Deferred automation is tracked with an owner and a concrete completion condition; manual review covers the rule in the meantime. An advisory label cannot waive a requirement of this standard. *(Reviewed: documentation checklist "verification coverage")*
+Reuse existing checks first, and automate a recurring, concrete failure when the review work and errors it avoids justify implementing, tuning, and maintaining the check. A tracked reviewer checklist is a valid verification method while a check is pending or where automation costs more than it saves; it has no automatic expiry merely because it is manual. A mandatory rule needs a mechanical check or a tracked reviewer checklist. Deferred automation is tracked with an owner and a concrete completion condition; manual review covers the rule in the meantime. Recommendations do not waive requirements of this standard.
 
 **Verification families and methods:**
 
@@ -562,11 +562,11 @@ Reuse existing checks first, and automate a recurring, concrete failure when the
 - `entry-point` — `AGENTS.md` stays within its size limit and routes readers by task (§7.6). Method: the Entry-point checklist item and manual count of that file. Linked documents are not counted or loaded unconditionally.
 - `structure` — must paths present; each should path present or listed under "Accepted deviations"; no lifecycle status line in `docs/guidelines/` documents (template placeholder lines excepted); no file named `MAP.md` outside the repository root; no filename from the §8.1 avoid list. Target: `scripts/check-doc-conformance.mjs`.
 
-For changed files, the affected families are checked before merge; the pre-existing gaps listed in §10 are migration work, not findings against a PR that does not touch them. Gardening (§10.1) reviews continuing coverage and whether recurring misses or repository growth now justify promoting a check or adding one. Using a reviewer checklist does not make a failed requirement acceptable. *(Reviewed: documentation checklist "verification coverage")*
+For changed files, the affected families are checked before merge; the pre-existing gaps listed in §10 are migration work, not findings against a PR that does not touch them. Gardening (§10.1) reviews continuing coverage and whether recurring misses or repository growth now justify promoting a check or adding one. Using a reviewer checklist does not make a failed requirement acceptable.
 
 **Existing checks to reuse:** the link, path, port, and Markdown checks in `npm run validate:docs` and the Documentation Validation workflow; the pre-commit hook in `scripts/hooks/pre-commit`, which runs the path and port checks on commits matching its staged-file filter; and the advisory heading and placeholder checks in `npm run check:docs:conformance`. Directory comparisons and `git ls-files` cover indices and harness paths without new infrastructure until the scripts land.
 
-**Further automation candidates,** chosen on the same benefit-against-cost basis: schema/doc cross-reference validation; architecture boundary validation; a check that a diff touching a rule document has a PR title naming the docs or guidelines area; a check that each line in a mandatory-rule list carries a §7.7 marker.
+**Further automation candidates,** chosen on the same benefit-against-cost basis: schema/doc cross-reference validation; architecture boundary validation; a check that a diff touching a rule document has a PR title naming the docs or guidelines area.
 
 ### 7.5 Soft size and scan limits (recommended)
 
@@ -577,23 +577,17 @@ For changed files, the affected families are checked before merge; the pre-exist
 
 ### 7.6 Agent entry-point budget
 
-`AGENTS.md` must stay at or below 900 words, counting the complete file. This budget applies only to the entry point; it does not include linked documents. Keep immediate orientation and operating constraints concise, and link to canonical guidance for detail. *(Reviewed: documentation checklist "entry-point")*
+`AGENTS.md` must stay at or below 900 words, counting the complete file. This budget applies only to the entry point; it does not include linked documents. Keep immediate orientation and operating constraints concise, and link to canonical guidance for detail.
 
-Links must state when their guidance is relevant, such as locating code, changing documentation, preparing a commit, or managing a PR. Agents load the sections needed for their current task; there is no unconditional reading list, transitive reading requirement, or aggregate documentation budget. Repository navigation remains in `MAP.md`. *(Reviewed: documentation checklist "entry-point")*
+Links must state when their guidance is relevant, such as locating code, changing documentation, preparing a commit, or managing a PR. Agents load the sections needed for their current task; there is no unconditional reading list, transitive reading requirement, or aggregate documentation budget. Repository navigation remains in `MAP.md`.
 
-When `AGENTS.md` changes, run `LC_ALL=C POSIXLY_CORRECT=1 wc -w AGENTS.md` in a shell with `wc` available, such as macOS, Linux, or WSL, and record the count in the PR. The C-locale metric counts the whole raw file, including Markdown and comments, with ASCII whitespace separating words. Reviewers also check that task guidance is clear and links resolve. There is no dedicated budget script or CI check. *(Reviewed: documentation checklist "entry-point")*
+When `AGENTS.md` changes, run `LC_ALL=C POSIXLY_CORRECT=1 wc -w AGENTS.md` in a shell with `wc` available, such as macOS, Linux, or WSL, and record the count in the PR. The C-locale metric counts the whole raw file, including Markdown and comments, with ASCII whitespace separating words. Reviewers also check that task guidance is clear and links resolve. There is no dedicated budget script or CI check.
 
-### 7.7 Rule enforcement declaration
+### 7.7 Requirements and recommendations
 
 A **mandatory rule** is a requirement that must be satisfied before a change can merge. Recommendations guide judgment but do not block merging.
 
-Mandatory rules appear in the agent entry point's decision lists, in a root hard-rules list, or as a directive in a `docs/guidelines/` document; the modal verbs Must, Must not, Never, and Always are a lint heuristic for finding them, not the definition. Each mandatory rule ends with one marker, in parentheses:
-
-- `(Enforced by: <target>)` — a script, hook, CI job, lint, or branch-protection setting. The target is tracked in the repository, or is a branch-protection setting whose configuration is exported to a tracked file. A hook that runs only inside one author's harness does not qualify on its own; it may be listed in addition to a repository-level check.
-- `(Reviewed: <checklist item>)` — a reviewer checks it; the named item exists in a tracked checklist. Every rule the audit found unenforced was reviewer-enforced in name; prefer `Enforced by:` where a check is cheap. A marker may add "automation per §7.4" to say the family is a candidate for a check.
-- `(Advisory)` — judgment guidance with no check. An advisory rule must not appear in a Never-do or hard-rules list.
-
-Recommendations need no marker. A sentence in a guideline or template that restates a rule marked elsewhere and cites the section that owns it needs no marker of its own; the owning rule's marker covers it. Items in the companion checklist are verification targets, not rules, and carry none. This standard follows this section: §7.4 names the verification families, the companion checklist holds the `Reviewed:` items used here, and each mandatory rule in §3 through §11 carries a marker; the §2 principles are implemented by those rules and carry a marker only where a principle is itself a rule (principles 9 to 11). A marker says `Enforced by:` only when the named mechanical check exists; a family name alone is not an enforcement target. *(Reviewed: documentation checklist "rule changed"; automation per §7.4)*
+State requirements and recommendations plainly. Keep human verification procedures in the owning checklists and link to real automated checks where useful (§7.4). Do not duplicate their verification inventories beside individual rules.
 
 ---
 
@@ -607,8 +601,8 @@ Recommendations need no marker. A sentence in a guideline or template that resta
 6. Prefer narrow docs with clear ownership.
 7. Prefer durable decisions over transient chatter.
 8. Prefer documentation that helps verification, not just explanation.
-9. Durable documents are written in the repository's declared language, named in `CONTRIBUTING.md`. Rules 1 to 8 are preferences; this one is a requirement. *(Reviewed: documentation checklist "language")*
-10. When a document describes more than one state layer (persisted lifecycle, transaction or history, runtime lock or executor; in Kiki, the world-model snapshot, unified state, and comms state), name the document that owns each layer before expanding the prose, and use one term per layer. *(Advisory)*
+9. Durable documents are written in the repository's declared language, named in `CONTRIBUTING.md`. Rules 1 to 8 are preferences; this one is a requirement.
+10. When a document describes more than one state layer (persisted lifecycle, transaction or history, runtime lock or executor; in Kiki, the world-model snapshot, unified state, and comms state), name the document that owns each layer before expanding the prose, and use one term per layer.
 
 ---
 
@@ -628,7 +622,7 @@ Use fixed conventional names for globally important root entry documents when th
 
 `AGENTS.md` and `MAP.md` are canonical root entry documents. `README.md` is optional and, if present, serves as a landing page rather than a canonical source of truth.
 
-`MAP.md` is a root-only filename: no tracked file outside the repository root may be named `MAP.md`, so that the name always means the canonical index. *(Reviewed: documentation checklist "structure"; automation per §7.4)*
+`MAP.md` is a root-only filename: no tracked file outside the repository root may be named `MAP.md`, so that the name always means the canonical index.
 
 Use uppercase only for repo-wide entrypoint files that are intentionally special.
 
@@ -651,7 +645,7 @@ Examples:
 
 #### Avoid ambiguous or churn-heavy names
 
-Do not use names like the following: *(Reviewed: documentation checklist "structure")*
+Do not use names like the following:
 
 - `final.md`
 - `new-plan.md`
@@ -672,13 +666,13 @@ Use these conventional names consistently when they match intent:
 
 #### Numbered sequences
 
-Use numeric prefixes only when ordering carries meaning a reader acts on and the sequence is allocated by one author at a time (for example roadmap phases: `01-foundation.md`, `02-integration.md`). Do not use them for records created by many authors in parallel; a dense counter allocated in branches collides. Do not use numeric prefixes when files are just topic buckets with no meaningful sequence. *(Reviewed: documentation checklist "structure")*
+Use numeric prefixes only when ordering carries meaning a reader acts on and the sequence is allocated by one author at a time (for example roadmap phases: `01-foundation.md`, `02-integration.md`). Do not use them for records created by many authors in parallel; a dense counter allocated in branches collides. Do not use numeric prefixes when files are just topic buckets with no meaningful sequence.
 
 #### Decision record slugs
 
-A decision record's filename is its identity. A slug is two to eight lowercase hyphen-separated segments; no dates; no version marker for the record itself (a version that is part of a subject's proper name, such as a protocol's `v2`, is allowed); no release-phase or milestone vocabulary (product and subsystem names are allowed). *(Reviewed: documentation checklist "decision-records"; automation per §7.4)* A slug names the decision *topic* rather than its outcome, so the file survives the decision changing: the filename should stay accurate after replacing `## Decision` with any alternative listed in `## Rejected alternatives`. Prefer `ipc-authentication` over `ipc-auth-token`, and `core-rio-audio-transport` over `dedicated-audio-websocket`. *(Advisory)*
+A decision record's filename is its identity. A slug is two to eight lowercase hyphen-separated segments; no dates; no version marker for the record itself (a version that is part of a subject's proper name, such as a protocol's `v2`, is allowed); no release-phase or milestone vocabulary (product and subsystem names are allowed). A slug names the decision *topic* rather than its outcome, so the file survives the decision changing: the filename should stay accurate after replacing `## Decision` with any alternative listed in `## Rejected alternatives`. Prefer `ipc-authentication` over `ipc-auth-token`, and `core-rio-audio-transport` over `dedicated-audio-websocket`.
 
-A slug is stable. When a record needs a new name, rename it with `git mv` in a dedicated PR that repoints every reference, appends a history line `renamed from <old slug>`, and changes nothing else in the record. Git stores no rename metadata: `git log --follow` recovers the old name only while the renamed file stays above Git's default similarity threshold, and this repository squash-merges, so a rewrite in the same PR lands in the same commit as the rename and breaks the trail. Content changes follow in their own PR. Deleting a record and recreating it under a new name is not a rename and is not allowed; a rename never resets `## Decision history`. *(Reviewed: documentation checklist "decision record deleted or renamed")*
+A slug is stable. When a record needs a new name, rename it with `git mv` in a dedicated PR that repoints every reference, appends a history line `renamed from <old slug>`, and changes nothing else in the record. Git stores no rename metadata: `git log --follow` recovers the old name only while the renamed file stays above Git's default similarity threshold, and this repository squash-merges, so a rewrite in the same PR lands in the same commit as the rename and breaks the trail. Content changes follow in their own PR. Deleting a record and recreating it under a new name is not a rename and is not allowed; a rename never resets `## Decision history`.
 
 #### Dates in filenames
 
@@ -691,11 +685,11 @@ Good uses:
 - incident reports
 - meeting records if your repo intentionally stores them
 
-Do not use dates for enduring architecture/spec/guideline documents that should remain stable over time. *(Reviewed: documentation checklist "structure")*
+Do not use dates for enduring architecture/spec/guideline documents that should remain stable over time.
 
 #### Version markers in filenames
 
-Avoid `v2`, `v3`, `final`, or similar filename suffixes for active canonical docs. *(Reviewed: documentation checklist "structure")*
+Avoid `v2`, `v3`, `final`, or similar filename suffixes for active canonical docs.
 
 Use Git history, decision records, or explicit version fields inside the document instead.
 
@@ -710,7 +704,7 @@ For example:
 - `docs/adr/contract-source-of-truth.md`
 - `crates/example-module/architecture.md`
 
-**Rule:** Prefer names that help a reader predict the file's purpose before opening it. *(Advisory)*
+**Rule:** Prefer names that help a reader predict the file's purpose before opening it.
 
 ---
 
@@ -738,7 +732,6 @@ That migration work lands in pull requests; the list below is the tracked record
 - `.kiki-dev/dcs-backups/MAP.md` is tracked (§8.1)
 - automated verification coverage remains incomplete: `links-and-paths` checks Markdown links only, `decision-records` and `structure` have an advisory target that expects the pre-v3 heading set and matches records by their numeric prefix, and `index-completeness` and `harness-boundary` have no check; the uncovered parts are reviewed by checklist (§7.4)
 - `contracts/fixtures/unified-state-full.json` is a committed generated output that no check diffs, and `.gitignore` lists it as not committed (§5.6)
-- mandatory rules outside this standard still lack §7.7 markers in the hard-rules list in `WORKFLOW.md` and directives in `docs/guidelines/` other than this standard and its companion checklist; `module-doc-template.md` and `roadmap-item-template.md` also restate rules without citing the owning section; a file is marked when it is rebuilt to its §5 shape or when a rule in it changes (§7.7)
 
 This list is deleted item by item as the PRs land; the last deletion closes the migration.
 
@@ -750,13 +743,13 @@ After adoption, documentation should be maintained through continuous small main
 
 Recommended ongoing gardening activities:
 
-- keep `AGENTS.md` small and navigational; prune root documents when they grow or their purpose changes, moving detail downward rather than deleting it *(Advisory)*
+- keep `AGENTS.md` small and navigational; prune root documents when they grow or their purpose changes, moving detail downward rather than deleting it
 - update `MAP.md` and the owning bucket index whenever files or directories move
 - add or update the decision record for the topic when a durable decision is made or changes
-- delete any decision record that no longer applies. Normally the PR that makes a decision obsolete deletes its record; this gardening step is the fallback for records that were missed *(Reviewed: documentation checklist, Gardening Review Checklist)*
-- when a mandatory rule lacks verification, provide a check or tracked reviewer checklist; track deferred automation with an owner and a concrete completion condition *(Reviewed: documentation checklist, Gardening Review Checklist)*
-- review affected §7.4 coverage when rules or checks change: recurring misses, review effort, or repository growth may justify new automation, and a check that no longer pays for itself may be retired while preserving coverage *(Reviewed: documentation checklist, Gardening Review Checklist)*
-- review affected "Accepted deviations" when their assumptions or revisit conditions change; a deviation whose condition has been met is a finding *(Reviewed: documentation checklist, Gardening Review Checklist)*
+- delete any decision record that no longer applies. Normally the PR that makes a decision obsolete deletes its record; this gardening step is the fallback for records that were missed
+- when a mandatory rule lacks verification, provide a check or tracked reviewer checklist; track deferred automation with an owner and a concrete completion condition
+- review affected §7.4 coverage when rules or checks change: recurring misses, review effort, or repository growth may justify new automation, and a check that no longer pays for itself may be retired while preserving coverage
+- review affected "Accepted deviations" when their assumptions or revisit conditions change; a deviation whose condition has been met is a finding
 - update `docs/tech-debt/` when structural debt is discovered, reprioritized, or removed after resolution
 - add module docs only when a module becomes complex enough to justify them
 - capture tricky behavior in module docs, `docs/arch/`, `docs/knowledge/`, or `docs/harness/` based on ownership
@@ -765,7 +758,7 @@ Recommended ongoing gardening activities:
 - keep examples, contracts, and tests aligned in the same PR
 - periodically run and fix doc validation checks
 
-**Rule:** After adoption, gardening should happen incrementally in normal feature and refactor PRs rather than through repeated large cleanup projects. *(Advisory)*
+**Rule:** After adoption, gardening should happen incrementally in normal feature and refactor PRs rather than through repeated large cleanup projects.
 
 ---
 
@@ -773,7 +766,7 @@ Recommended ongoing gardening activities:
 
 This document states the current repository policy. Git history and associated pull requests record changes and their rationale; AFDS has no separate release version or embedded changelog. Policy changes follow the same-PR documentation and verification requirements in §7.2.
 
-Review affected guidance when implementation, policy, or operating assumptions change. Track deferred work with an owner and a concrete completion condition. Set a deadline only when a specific risk or dependency calls for one; there is no default review interval or automatic expiry. *(Reviewed: documentation checklist "AFDS changed")*
+Review affected guidance when implementation, policy, or operating assumptions change. Track deferred work with an owner and a concrete completion condition. Set a deadline only when a specific risk or dependency calls for one; there is no default review interval or automatic expiry.
 
 ---
 

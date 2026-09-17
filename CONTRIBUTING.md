@@ -22,7 +22,7 @@ them automatically via the `prepare` script. If you already use a custom
 `core.hooksPath`, merge these hooks into that setup instead of overwriting it
 blindly. If hooks stop running after local Git config changes, re-run
 `git config core.hooksPath scripts/hooks` only when it is the intended setup.
-*(Reviewed: documentation checklist "contribution policy")*
+
 Optional convenience: `git config commit.template .gitmessage.txt`.
 
 ## Repository Declarations
@@ -40,68 +40,66 @@ The values the [Documentation Standard](docs/guidelines/documentation-standard.m
 The contribution rules in this section are reviewed under the
 [Contribution policy checklist item](docs/guidelines/documentation-checklists.md#change-review-checklist).
 
-- Use Conventional Commits with `type(scope): subject` or `type: subject`; scope is optional but recommended when it adds signal. *(Reviewed: documentation checklist "contribution policy")*
-- Allowed types: `feat`, `fix`, `refactor`, `perf`, `style`, `test`, `docs`, `build`, `ops`, `chore`. *(Reviewed: documentation checklist "contribution policy")*
-- Keep the subject imperative, do not end it with a period, and keep it at or under 80 characters. *(Reviewed: documentation checklist "contribution policy")*
-- If you add a body, leave one blank line after the subject and wrap each body line at 80 characters. *(Enforced by: `scripts/hooks/commit-msg`)*
-- A blank body is only acceptable when the change is too trivial to need extra context. If the reader might ask why, what changed behavior, or what follow-up is implied, add a body. *(Reviewed: documentation checklist "contribution policy")*
-- Use the body for intent, behavior changes, follow-up context, or migration notes. Explain why the change exists and any behavior shifts; do not just restate file moves. *(Reviewed: documentation checklist "contribution policy")*
-- If you add footers, separate them from the body with one blank line. Use footers for issue links, follow-ups, or breaking-change notes. *(Reviewed: documentation checklist "contribution policy")*
-- The shared `commit-msg` hook enforces the header format, the no-trailing-period rule, the 80-character subject cap, the blank line after the subject, and 80-character body wrapping. It does not require a body because triviality is a judgment call. *(Enforced by: `scripts/hooks/commit-msg`)*
+- Use Conventional Commits with `type(scope): subject` or `type: subject`; scope is optional but recommended when it adds signal.
+- Allowed types: `feat`, `fix`, `refactor`, `perf`, `style`, `test`, `docs`, `build`, `ops`, `chore`.
+- Keep the subject imperative, do not end it with a period, and keep it at or under 80 characters.
+- If you add a body, leave one blank line after the subject and wrap each body line at 80 characters.
+- A blank body is only acceptable when the change is too trivial to need extra context. If the reader might ask why, what changed behavior, or what follow-up is implied, add a body.
+- Use the body for intent, behavior changes, follow-up context, or migration notes. Explain why the change exists and any behavior shifts; do not just restate file moves.
+- If you add footers, separate them from the body with one blank line. Use footers for issue links, follow-ups, or breaking-change notes.
+- The shared [`commit-msg` hook](scripts/hooks/commit-msg) enforces the header format, the no-trailing-period rule, the 80-character subject cap, the blank line after the subject, and 80-character body wrapping. It does not require a body because triviality is a judgment call.
 
 ## Pull Request Policy
 
 The contribution rules in this section are reviewed under the
 [Contribution policy checklist item](docs/guidelines/documentation-checklists.md#change-review-checklist).
 
-PR titles and descriptions must follow the [PR Guideline](docs/guidelines/pr-guideline.md). *(Reviewed: documentation checklist "contribution policy")*
+PR titles and descriptions must follow the [PR Guideline](docs/guidelines/pr-guideline.md).
 Code review follows the priorities and workflow in the [Code Review Guideline](docs/guidelines/code-review-guideline.md),
 with domain-specific checks in [review-rust.md](docs/guidelines/review-rust.md),
 [review-typescript.md](docs/guidelines/review-typescript.md), [review-domain.md](docs/guidelines/review-domain.md),
-and [Dependency Audit Guideline](docs/guidelines/dependency-audit-guideline.md). *(Reviewed: documentation checklist "contribution policy")*
+and [Dependency Audit Guideline](docs/guidelines/dependency-audit-guideline.md).
 
 Keep durable docs, contracts, and verification aligned in the same PR when behavior,
-boundaries, or workflows change. *(Reviewed: documentation checklist "contribution policy")*
+boundaries, or workflows change.
 
 Before opening a PR, run the
 [Documentation Impact Gate](docs/guidelines/documentation-checklists.md#documentation-impact-gate)
 and record either the docs/contracts updated or the no-update rationale in the
-PR description. *(Reviewed: documentation checklist "contribution policy")*
+PR description.
 
-Every PR should answer: *(Reviewed: documentation checklist "contribution policy")*
+Every PR should answer:
 
 - **Interface changed?**
-  - Update the authoritative artifact for the interface's tier as registered in [contracts/README.md](contracts/README.md): the Rust type for a code-originated type, the JSON schema or data file for a consumer-facing data contract. *(Reviewed: documentation checklist "contribution policy")*
-  - Regenerate the generated mirrors that tier's registry entry names, and update related `docs/ipc/` examples and explanations. *(Reviewed: documentation checklist "contribution policy")*
-  - Update the affected end-to-end tests (`desktop/e2e/`, `rio/tests/e2e/`). *(Reviewed: documentation checklist "contribution policy")*
-  - Register a new contract artifact under its tier in [contracts/README.md](contracts/README.md). *(Reviewed: documentation checklist "contribution policy")*
+  - Update the authoritative artifact for the interface's tier as registered in [contracts/README.md](contracts/README.md): the Rust type for a code-originated type, the JSON schema or data file for a consumer-facing data contract.
+  - Regenerate the generated mirrors that tier's registry entry names, and update related `docs/ipc/` examples and explanations.
+  - Update the affected end-to-end tests (`desktop/e2e/`, `rio/tests/e2e/`).
+  - Register a new contract artifact under its tier in [contracts/README.md](contracts/README.md).
 - **Docs/code moved or new major path added?**
-  - Update [MAP.md](MAP.md) and the owning bucket index. *(Reviewed: documentation checklist "contribution policy")*
+  - Update [MAP.md](MAP.md) and the owning bucket index.
 - **Root workflow changed?**
-  - Update [AGENTS.md](AGENTS.md). *(Reviewed: documentation checklist "contribution policy")*
+  - Update [AGENTS.md](AGENTS.md).
 - **Major module added or reshaped?**
-  - Add or update breadcrumb documentation in the module's parent directory or relevant overview file. *(Reviewed: documentation checklist "contribution policy")*
+  - Add or update breadcrumb documentation in the module's parent directory or relevant overview file.
 - **Durable decision made or changed?**
-  - Add or update the decision record for the topic in `docs/adr/` (AFDS §5.7). *(Reviewed: documentation checklist "contribution policy")*
-  - A record change this PR's code makes necessary is named first in the PR summary; any other record change is its own PR (AFDS §7.2). *(Reviewed: documentation checklist "contribution policy")*
+  - Add or update the decision record for the topic in `docs/adr/` (AFDS §5.7).
+  - A record change this PR's code makes necessary is named first in the PR summary; any other record change is its own PR (AFDS §7.2).
 - **New structural debt discovered?**
-  - Update `docs/tech-debt/`. *(Reviewed: documentation checklist "contribution policy")*
+  - Update `docs/tech-debt/`.
 - **New tricky logic introduced?**
-  - Add or update the owning module doc or canonical architecture/IPC/spec doc, then link it from the primary documentation if discoverability would otherwise suffer. *(Reviewed: documentation checklist "contribution policy")*
+  - Add or update the owning module doc or canonical architecture/IPC/spec doc, then link it from the primary documentation if discoverability would otherwise suffer.
 - **Harness boundary changed?**
-  - Update `docs/harness/` to reflect any external orchestration or harness-assumption changes. *(Reviewed: documentation checklist "contribution policy")*
+  - Update `docs/harness/` to reflect any external orchestration or harness-assumption changes.
 - **Shipped tool or CI workflow changed?**
-  - Update `docs/tools/` when a tool's subcommands, flags, defaults, or safety behavior change; update `docs/ci/` when a workflow's shape changes. *(Reviewed: documentation checklist "contribution policy")*
+  - Update `docs/tools/` when a tool's subcommands, flags, defaults, or safety behavior change; update `docs/ci/` when a workflow's shape changes.
 - **Rule changed in [AGENTS.md](AGENTS.md), this file, or `docs/guidelines/`?**
-  - The rule change is this PR's subject; its check, checklist item, or §7.7 marker is updated in the same PR (AFDS §7.2). *(Reviewed: documentation checklist "contribution policy")*
+  - The rule change is this PR's subject; its check or checklist item is updated in the same PR (AFDS §7.2).
 
 ## Post-Merge
 
 After a PR is merged, verify the linked issue is closed and handle any
 follow-through. See [WORKFLOW.md § Post-Merge](WORKFLOW.md#post-merge) for the full checklist.
-*(Reviewed: documentation checklist "contribution policy")*
 
 ## Third-Party Code
 
 The `third_party/` directory contains submodules (e.g., `dcs-bios`) which have their own contributing guides. Do not apply these project rules to those submodules; follow their respective upstream guidelines.
-*(Reviewed: documentation checklist "contribution policy")*

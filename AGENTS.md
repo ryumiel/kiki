@@ -20,7 +20,7 @@ Load the guidance relevant to the work you are doing; these links are not a mand
 5. **Pilot feedback**: desktop UI and Windows VR overlay consumers render results and health feedback. See [docs/ipc/vr-overlay-shmem.md](docs/ipc/vr-overlay-shmem.md) and [desktop/README.md](desktop/README.md).
 
 ## How to run
-- GUI: `cargo tauri dev`; Core CLI: `cargo run --bin kiki-cli`; headless runtime: `cargo run --bin kiki-headless`; start Rio separately with `cd rio && npm run dev`. See [getting started](docs/getting-started.md#running-the-system).
+- GUI: `npm exec --prefix desktop -- tauri dev`; Core CLI: `cargo run --bin kiki-cli`; headless runtime: `cargo run --bin kiki-headless`; start Rio separately with `cd rio && npm run dev`. See [getting started](docs/getting-started.md#running-the-system).
 
 ## How to test
 - For documentation work, run `npm run validate:docs`.
@@ -34,25 +34,25 @@ Load the guidance relevant to the work you are doing; these links are not a mand
 ## Decision Matrix
 
 ### Do without asking
-- Fix typos, formatting, and lint violations *(Reviewed: documentation checklist "permission matrix")*
-- Add or update tests for code you changed *(Reviewed: documentation checklist "permission matrix")*
-- Update docs that your change makes stale *(Reviewed: documentation checklist "permission matrix")*
-- Create or update tech-debt entries in `docs/tech-debt/` *(Reviewed: documentation checklist "permission matrix")*
-- Create follow-up issues from review or implementation findings *(Reviewed: documentation checklist "permission matrix")*
-- Run the full local validation suite before pushing *(Reviewed: documentation checklist "permission matrix")*
+- Fix typos, formatting, and lint violations
+- Add or update tests for code you changed
+- Update docs that your change makes stale
+- Create or update tech-debt entries in `docs/tech-debt/`
+- Create follow-up issues from review or implementation findings
+- Run the full local validation suite before pushing
 
 ### Ask first
-- Change a contract schema or cross-module interface *(Reviewed: documentation checklist "permission matrix")*
-- Add a new dependency (crate or npm package) *(Reviewed: documentation checklist "permission matrix")*
-- Move, rename, or delete existing files *(Reviewed: documentation checklist "permission matrix")*
-- Modify CI pipeline or hook behavior *(Reviewed: documentation checklist "permission matrix")*
-- Create a new roadmap item or decision record *(Reviewed: documentation checklist, Documentation Impact Gate)*
-- Change the scope of an existing issue mid-implementation *(Reviewed: documentation checklist "permission matrix")*
+- Change a contract schema or cross-module interface
+- Add a new dependency (crate or npm package)
+- Move, rename, or delete existing files
+- Modify CI pipeline or hook behavior
+- Create a new roadmap item or decision record
+- Change the scope of an existing issue mid-implementation
 
 ### Do not do
-- Push directly to `main` *(Reviewed: documentation checklist "permission matrix")*
-- Merge your own PR without review *(Reviewed: documentation checklist "permission matrix")*
-- Skip pre-commit hooks (`--no-verify`) *(Reviewed: documentation checklist "permission matrix")*
-- Commit secrets, credentials, or API keys *(Reviewed: documentation checklist "permission matrix")*
-- Expand PR scope beyond the linked issue *(Reviewed: documentation checklist "permission matrix")*
-- Duplicate information that belongs in an existing canonical doc *(Reviewed: documentation checklist "permission matrix")*
+- Push directly to `main`
+- Merge your own PR without review
+- Skip pre-commit hooks (`--no-verify`)
+- Commit secrets, credentials, or API keys
+- Expand PR scope beyond the linked issue
+- Duplicate information that belongs in an existing canonical doc
