@@ -27,7 +27,7 @@ Optional convenience: `git config commit.template .gitmessage.txt`.
 
 ## Repository Declarations
 
-The values the [Documentation Standard](docs/guidelines/documentation-standard.md) (AFDS v3) asks the repository-rules document to declare.
+The values the [Documentation Standard](docs/guidelines/documentation-standard.md) (AFDS) asks the repository-rules document to declare.
 
 - **Language:** durable documents are written in English (AFDS §8 rule 9).
 - **Documentation release cycle:** 90 days, the AFDS default (AFDS §11). It bounds `Unenforced until` markers and the life of transitional tables such as the decision-record "Formerly" map once it lands.
@@ -94,7 +94,7 @@ Every PR should answer: *(Reviewed: documentation checklist "contribution policy
 - **Shipped tool or CI workflow changed?**
   - Update `docs/tools/` when a tool's subcommands, flags, defaults, or safety behavior change; update `docs/ci/` when a workflow's shape changes. *(Reviewed: documentation checklist "contribution policy")*
 - **Rule changed in [AGENTS.md](AGENTS.md), this file, or `docs/guidelines/`?**
-  - The rule change is this PR's subject; its check, checklist item, or §7.7 marker is updated in the same PR; a change to AFDS §4–§7 appends a §11.1 line (AFDS §7.2, §11). *(Reviewed: documentation checklist "contribution policy")*
+  - The rule change is this PR's subject; its check, checklist item, or §7.7 marker is updated in the same PR (AFDS §7.2). *(Reviewed: documentation checklist "contribution policy")*
 
 ## Post-Merge
 

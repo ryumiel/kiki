@@ -494,6 +494,6 @@ This guide is subordinate to the current version of AFDS.
 - **AFDS** defines the enduring documentation standard and the steady-state gardening policy (§10.1).
 - **This guide** explains how to migrate an existing repo toward that standard.
 
-If the two ever seem to conflict, the standard is the target state and this guide is migration advice. A PR that bumps the AFDS version checks this guide's section citations in the same PR.
+If the two ever seem to conflict, the standard is the target state and this guide is migration advice. A PR that changes AFDS sections or policy checks the affected guidance and section citations here in the same PR.
 
 Triage and deferral in this guide are migration tactics only. They are not exceptions to AFDS and are not a way to postpone canonical ownership, source-of-truth cleanup, or core navigation fixes indefinitely.

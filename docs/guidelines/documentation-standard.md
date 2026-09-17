@@ -1,28 +1,17 @@
-# Agent-Friendly Documentation Standard (AFDS v3)
+# Agent-Friendly Documentation Standard (AFDS)
 
-**Version:** 3.0 · **Changelog:** §11.1\
 **Applies to:** Any code repository where AI agents and humans must reliably discover architecture, contracts, operating constraints, and verification paths. This copy is Kiki's: where a rule needs a repository-specific value, the value given is Kiki's.\
 **Goal:** Make repository knowledge discoverable, durable, low-rot, and legible to both humans and agents.
 
 ---
 
-## 1) Why AFDS v3 exists
+## 1) Purpose
 
-AFDS v2 and the project management model were accepted for this repository on 2026-09-10. A documentation audit run the same day and reconciled the next found that most of the drift it recorded came from rules v2 did not state, or stated without saying how they were checked:
+This standard keeps repository documentation discoverable, consistent with code, and clear about ownership. Canonical documents hold current rules and decisions; navigation points readers to those owners without duplicating their contents.
 
-- Hand-copied lists of commands, environment variables, event channels, and config keys had drifted from the code across the architecture, desktop, tools, and roadmap documents. Nothing said whether the document or the code was the fact, and nothing said such lists should be links.
-- `docs/adr/README.md` and `MAP.md` both listed decision records by hand. One record said `Accepted` in its body and `Proposed` in the index. No script read either status.
-- Guideline documents carry `Status: Proposed` or `Status: Draft` lines with no vocabulary and no promotion step; the v2 standard itself said `Proposed` while CI enforced its path checks.
-- `AGENTS.md` was inside its 400 to 900 word budget, and the documents it tells every reader to load first total about 31,000 words by `wc -w` (the documents its index links, measured before this standard landed; about 40,000 once this standard and its companions grew).
-- The harness boundary document names a harness directory that no longer exists and declares none of the directories in use.
-- One decision record moved a documentation source of truth (Rust types for code-originated contract shapes) without §5.6 saying so; a reader of §5.6 could not find the exception.
-- Every mandatory rule was enforced by reviewer attention alone, and the audit could not tell an enforced rule from a stated one.
+Documentation checks and focused review prevent stale commands, broken links, conflicting rules, and unclear verification claims. Agents start with a concise entry point and load further guidance when their task needs it.
 
-v3 answers each of these; §11.1 records what changed, section by section. The bucket set, the core principles, and the document structure of v2 stay.
-
-This version adapts lessons from a sibling repository's operation of v2, read item by item; the rules below are Kiki's own, and this document is not pinned to that repository's standard.
-
-AFDS v3 is a **repository legibility standard**, not a task-planning standard. The migration of existing files to v3 is planned outside this document (§10).
+AFDS governs repository documentation rather than task planning. Migration work is tracked separately from current policy (§10); Git history and pull requests record how the policy changed.
 
 ---
 
@@ -53,9 +42,9 @@ AFDS v3 is a **repository legibility standard**, not a task-planning standard. T
 
 ---
 
-## 3) What AFDS v3 explicitly does **not** do
+## 3) What AFDS explicitly does **not** do
 
-AFDS v3 does **not** require in-repository task plans.
+AFDS does **not** require in-repository task plans.
 
 If execution plans, task state, progress tracking, or orchestration are managed by an external harness, the repo should not duplicate that live state. Instead, the repo should document:
 
@@ -109,7 +98,7 @@ Your repository **may** have:
 
 **Accepted deviations.** A repository lists, under an "Accepted deviations" heading in `MAP.md`, any "should" path it intentionally does not have. Each entry states why the path is absent and the condition under which it is revisited (a trigger, not a date). A listed deviation is not a gardening finding. An unlisted missing "should" path is a finding, and so is a listed deviation whose revisit condition has been met. A "should" path that a mandatory rule elsewhere in this standard requires (`docs/adr/` for §5.7, `docs/harness/` for §3, `CONTRIBUTING.md` for §7.4, §8, and §11) cannot be listed as a deviation. A repository with no deviations says so under the heading. The quarterly pruning pass (§10.1) reviews the list. A repository missing a **must** path is not conformant. *(Reviewed: documentation checklist "structure"; automation per §7.4)*
 
-**Legacy note:** AFDS v3 does not define generic `docs/design/`, `docs/archive/`, `docs/references/`, or `/.context/` buckets. If a repo already has them, treat them as retiring migration leftovers: do not add new entries, and reclassify or delete contents until the buckets disappear. Copied reference material belongs under `docs/knowledge/references/`. *(Reviewed: documentation checklist "legacy bucket file touched")*
+**Legacy note:** AFDS does not define generic `docs/design/`, `docs/archive/`, `docs/references/`, or `/.context/` buckets. If a repo already has them, treat them as retiring migration leftovers: do not add new entries, and reclassify or delete contents until the buckets disappear. Copied reference material belongs under `docs/knowledge/references/`. *(Reviewed: documentation checklist "legacy bucket file touched")*
 
 ---
 
@@ -443,7 +432,7 @@ Kiki defines two buckets the generic layout does not. Each takes one complete in
 - **Must not include:** the workflow definitions themselves (`.github/workflows/`, which the docs link to); repository-wide verification policy (§7.4, with the reviewer declared in `CONTRIBUTING.md`). *(Reviewed: documentation checklist "storage by scope")*
 - **Rules:** when a workflow changes shape (jobs added, removed, reordered, or re-gated), `docs/ci/` changes in the same PR (§7.2). *(Reviewed: documentation checklist "tool or CI doc changed")*
 
-A bucket for deployment runbooks (`docs/ops/`) is not defined here: Kiki ships desktop and command-line binaries and operates no deployment. If a deployment runbook is ever needed, add the bucket with its own §5 section and a §11.1 line.
+A bucket for deployment runbooks (`docs/ops/`) is not defined here: Kiki ships desktop and command-line binaries and operates no deployment. If a deployment runbook is ever needed, add the bucket with its own §5 section and update the affected navigation and verification guidance (§7.2).
 
 ---
 
@@ -577,7 +566,7 @@ For changed files, the affected families are checked before merge; the pre-exist
 
 **Existing checks to reuse:** the link, path, port, and Markdown checks in `npm run validate:docs` and the Documentation Validation workflow; the pre-commit hook in `scripts/hooks/pre-commit`, which runs the path and port checks on commits matching its staged-file filter; and the advisory heading and placeholder checks in `npm run check:docs:conformance`. Directory comparisons and `git ls-files` cover indices and harness paths without new infrastructure until the scripts land.
 
-**Further automation candidates,** chosen on the same benefit-against-cost basis: schema/doc cross-reference validation; architecture boundary validation; a check that a diff touching a rule document has a PR title naming the docs or guidelines area; a check that each line in a mandatory-rule list carries a §7.7 marker; a check that a diff touching §4–§7 of this standard also touches §11.1.
+**Further automation candidates,** chosen on the same benefit-against-cost basis: schema/doc cross-reference validation; architecture boundary validation; a check that a diff touching a rule document has a PR title naming the docs or guidelines area; a check that each line in a mandatory-rule list carries a §7.7 marker.
 
 ### 7.5 Soft size and scan limits (recommended)
 
@@ -626,7 +615,7 @@ Recommendations need no marker. A sentence in a guideline or template that resta
 
 ### 8.1 File naming conventions
 
-AFDS v3 recommends predictable, low-ambiguity naming for documentation files.
+AFDS recommends predictable, low-ambiguity naming for documentation files.
 
 #### Root-level canonical docs
 
@@ -740,9 +729,9 @@ Use standalone reference documents instead of copying template blocks out of AFD
 
 ## 10) Gardening policy for existing repos
 
-Repositories adopting AFDS v3 from an already-populated codebase may require a dedicated **migration pass**: renaming decision records to slugs, removing status fields and guideline status lines, building bucket indices, declaring harness directories and verification coverage, and marking mandatory rules.
+Repositories adopting AFDS from an already-populated codebase may require a dedicated **migration pass**: renaming decision records to slugs, removing status fields and guideline status lines, building bucket indices, declaring harness directories and verification coverage, and marking mandatory rules.
 
-That migration work lands in pull requests; the list below is the tracked record of what remains. This document states the target; §11.1 records when each rule took effect.
+That migration work lands in pull requests; the list below is the tracked record of what remains. This document states the target; Git history and the associated pull requests record policy changes.
 
 **Kiki's migration state at adoption (2026-09-11).** The rules of this standard are in force; the repository-side migration for each item below is pending in dedicated PRs. Until an item lands, the gap is migration work, not a finding against a PR that does not touch the affected files, and the corresponding checklist item reports it as pending:
 
@@ -754,7 +743,7 @@ That migration work lands in pull requests; the list below is the tracked record
 
 This list is deleted item by item as the PRs land; the last deletion closes the migration.
 
-AFDS v3 defines the **target steady-state standard** and the **ongoing gardening expectations** after adoption, not the full migration playbook.
+AFDS defines the **target steady-state standard** and the **ongoing gardening expectations** after adoption, not the full migration playbook.
 
 ### 10.1 Ongoing gardening policy
 
@@ -781,66 +770,14 @@ Recommended ongoing gardening activities:
 
 ---
 
-## 11) Versioning policy
+## 11) Maintenance and review cycle
 
-Bump AFDS major version when any of the following changes materially:
+This document states the current repository policy. Git history and associated pull requests record changes and their rationale; AFDS has no separate release version or embedded changelog. Policy changes follow the same-PR documentation and verification requirements in §7.2.
 
-- required file/folder set
-- canonical ownership rules
-- governance / PR update rules
-- document boundary model
-
-Do not bump major version for:
-
-- wording improvements
-- extra examples
-- template refinements that do not change policy
-
-The two lists are judgment guidance for the version bump. *(Advisory)*
-
-Any change to §4, §5, §6, or §7 appends a line to §11.1 in the same PR, whether or not it bumps the version. *(Reviewed: documentation checklist "AFDS changed"; automation per §7.4)*
-
-A **release cycle**, where this standard uses the term, is the period `CONTRIBUTING.md` declares, or 90 days if none is declared.
-
-### 11.1 Changelog
-
-One line per change to the standard, newest version first and sorted by section within a version. Edits this repository made to §5.1A, §5.11, and §5.12 while on v2 (the `README.md`, `docs/knowledge/`, and `docs/references/` sections, the "Kiki-authored" wording) are the v2 baseline and are not listed; their v3 changes are.
-
-| Version | Date | Section | Change |
-|---|---|---|---|
-| 3.0 | 2026-09-17 | §5.1 | keep repository navigation in MAP.md; AGENTS links to it without a duplicate directory inventory |
-| 3.0 | 2026-09-17 | §5.1, §7.4–§7.6 | task-based documentation guidance and a 900-word budget for AGENTS.md alone, verified by the Entry-point checklist |
-| 3.0 | 2026-09-17 | §7.7 | use mandatory rule terminology and distinguish requirements from recommendations without changing enforcement |
-| 3.0 | 2026-09-11 | header, §1 | `Status` line removed; version and changelog lines added; §1 rewritten as this repository's reasons for v3 |
-| 3.0 | 2026-09-11 | §2 | principle 2 amended (`MAP.md` links bucket indices); principles 9 (enforce or declare), 10 (in force only), 11 (documentation process here, system decisions in `docs/adr/`; a relocating record amends this standard) added; principles 3 and 4 name the tier registry, `WORKFLOW.md`, and `CONTRIBUTING.md` |
-| 3.0 | 2026-09-11 | §3 | declared harness working directories in `docs/harness/external-harness-boundary.md` |
-| 3.0 | 2026-09-11 | §4 | `contracts/README.md` named in the `contracts/` must item; `docs/ipc/` keeps must with the message-boundary criterion (message shape consumed outside the owning module); `WORKFLOW.md` and `CONTRIBUTING.md` listed as should; `docs/generated/` and `tests/e2e/` moved to may with conditions; `docs/tools/` and `docs/ci/` added as may; `docs/references/` removed (folded into `docs/knowledge/references/`); Accepted deviations added |
-| 3.0 | 2026-09-11 | §5.1 | repo map defined as buckets with one line each; required-reading block; representative command table with its same-PR rule and §7.1 exemption |
-| 3.0 | 2026-09-11 | §5.1A | workflow details routed to `WORKFLOW.md` or `CONTRIBUTING.md` instead of `AGENTS.md` |
-| 3.0 | 2026-09-11 | §5.2 | bucket defined; bucket indices behind `MAP.md`; ten entries per bucket; no full listing; committed-index rule with the regenerate-and-diff pattern as the reading of "generated"; `contracts/README.md` excluded as a registry; Accepted deviations location; root-only filename |
-| 3.0 | 2026-09-11 | §5.3 | transition state inside the document is not a lifecycle label |
-| 3.0 | 2026-09-11 | §5.4 | decision clarification scoped to cross-module or long-lived consequence |
-| 3.0 | 2026-09-11 | §5.5, §5.8, §5.9, §5.13 | enforcement markers added to the must-lists and rules; §5.5 rule line restates its list |
-| 3.0 | 2026-09-11 | §5.6 | authority tiers and the `contracts/README.md` registry; mirror and reconciliation rules; the same-PR rule is mechanically enforced only for the artifacts the named checks read, the rest by review |
-| 3.0 | 2026-09-11 | §5.7 | one living record per topic; slug identity; no status field; required sections; replacement, deletion, split, history-line, append-only, citation-form, and registry rules; relocating records amend this standard |
-| 3.0 | 2026-09-11 | §5.10 | no lifecycle status line on guideline documents; bucket index named |
-| 3.0 | 2026-09-11 | §5.11, §5.11A | declared harness directories listed; `references/` subfolder for copied material |
-| 3.0 | 2026-09-11 | §5.12 | `docs/references/` section replaced by the Kiki-defined `docs/tools/` and `docs/ci/` buckets |
-| 3.0 | 2026-09-11 | §6 | rows for `WORKFLOW.md`, `CONTRIBUTING.md`, `contracts/README.md`, `docs/knowledge/references/`, `docs/tools/`, `docs/ci/`; decision row rewritten; `docs/references/` row removed |
-| 3.0 | 2026-09-11 | §7.1 | tier registry, decision records, `WORKFLOW.md`, and `CONTRIBUTING.md` added to the list; code is the fact; link enumerable code facts; checks are code: governance statements name the authority and do not copy its configuration |
-| 3.0 | 2026-09-11 | §7.2 | tier registry, durable decisions, root commands, tool and CI docs, and decision records added to the same-PR list; rule changes are their own subject; record changes disclosed; rule changes update their verification |
-| 3.0 | 2026-09-11 | §7.3 | the checklist document holds every item a `Reviewed:` marker cites |
-| 3.0 | 2026-09-11 | §7.4 | "Mechanical validation (recommended)" replaced by six verification families with target checks (warn-first, failing after one release cycle); the family list is the coverage declaration and `CONTRIBUTING.md` declares who reviews |
-| 3.0 | 2026-09-11 | §7.5, §7.6 | `MAP.md` entry cap; read-set budget of 20,000 words |
-| 3.0 | 2026-09-11 | §7.7 | rule enforcement declaration and the four markers; a restatement that cites its owning marked rule needs no marker |
-| 3.0 | 2026-09-11 | §8, §8.1 | writing rules 9 (language) and 10 (state layers); root-level names gain `WORKFLOW.md` and `CONTRIBUTING.md`; `MAP.md` root-only; numbered sequences narrowed; decision record slugs and rename procedure (a rename PR changes nothing else in the record); examples updated |
-| 3.0 | 2026-09-11 | §9 | `adr-template.md` replaced by `decision-record-template.md` |
-| 3.0 | 2026-09-11 | §10, §10.1 | migration pass and Kiki's migration state at adoption described; unenforced-rule sweep, coverage review, deviation review, obsolete-record deletion, quarterly pruning added |
-| 3.0 | 2026-09-11 | §11, §11.1 | changelog-touch rule; release cycle defined; this changelog added |
-| 3.0 | 2026-09-11 | §12 | summary shortened |
+A **release cycle**, where this standard uses the term, is the period `CONTRIBUTING.md` declares, or 90 days if none is declared. This review period bounds temporary verification gaps and transitional documentation; it is not an AFDS release schedule.
 
 ---
 
 ## 12) Summary
 
-AFDS v3 treats the repository as a durable, navigable system of record. Every bucket has one index, every interface has one authoritative artifact, and every decision topic has one living record. Every mandatory rule names how it is verified, and the code is the fact when a document disagrees with it.
+AFDS treats the repository as a durable, navigable system of record. Every bucket has one index, every interface has one authoritative artifact, and every decision topic has one living record. Every mandatory rule names how it is verified, and the code is the fact when a document disagrees with it.

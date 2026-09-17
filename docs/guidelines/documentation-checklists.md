@@ -1,7 +1,7 @@
 # Documentation Checklists
 
 Quick operational checklists that complement
-[documentation-standard.md](documentation-standard.md) (AFDS v3) and
+[documentation-standard.md](documentation-standard.md) (AFDS) and
 [code-review-guideline.md](code-review-guideline.md). Keep policy and
 rationale in those docs; use this file for fast review and migration lookup.
 [initial-gardening-guide.md](initial-gardening-guide.md) is the migration
@@ -164,9 +164,10 @@ Check these Kiki-specific impact areas:
   to retirement buckets (AFDS §4).
 - **Language:** durable documents are written in English, the language
   `CONTRIBUTING.md` declares (AFDS §8 rule 9).
-- **AFDS changed:** a change to AFDS §4–§7 appends a §11.1 line in the same
-  PR; a decision record that relocates a documentation source of truth amends
-  AFDS in the same PR (AFDS §2 principle 11, §11).
+- **AFDS changed:** affected guidance and verification references remain
+  aligned with the current policy; a decision record that relocates a
+  documentation source of truth amends AFDS in the same PR
+  (AFDS §2 principle 11, §7.2).
 - **Verification coverage:** a check was added, removed, or renamed: the §7.4
   family list still names an automated check or manual procedure for every
   family, this checklist still has an item of each family's name, and a
@@ -220,8 +221,8 @@ issue explicitly promotes one of its rules. Findings should be reviewed for
 intent before editing docs; some reports may identify historical template
 drift rather than work that belongs in the current PR.
 
-The trial on 2026-05-16 reported 49 advisory findings; at AFDS v3 adoption
-(2026-09-11) the count was 48, mostly older decision records and module docs
+The trial on 2026-05-16 reported 49 advisory findings; at the documentation-standard
+update (2026-09-11) the count was 48, mostly older decision records and module docs
 missing newer template headings, plus possible `MAP.md` coverage candidates
 for supporting docs. Treat the count as evidence, not as an enforcement
 threshold.

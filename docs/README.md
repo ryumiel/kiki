@@ -10,7 +10,7 @@ This folder holds durable repository documentation. Start with [README.md](../RE
 - [Getting Started](getting-started.md) — setup, run modes, verification, troubleshooting
 - [Specs Index](specs/README.md) — local entry point for product and domain specs
 - [Architecture Overview](arch/overview.md) — system shape, topology, and data flow
-- [Documentation Standard](guidelines/documentation-standard.md) — AFDS v3 rules for steady-state docs
+- [Documentation Standard](guidelines/documentation-standard.md) — AFDS rules for steady-state docs
 - [Guidelines Index](guidelines/README.md) — bucket index for `docs/guidelines/`
 - [Project Management Model](guidelines/project-management-model.md) — planning vocabulary, ownership, and system-of-record rules
 - [Initial Gardening Guide](guidelines/initial-gardening-guide.md) — migration playbook for legacy docs
