@@ -30,7 +30,6 @@ Optional convenience: `git config commit.template .gitmessage.txt`.
 The values the [Documentation Standard](docs/guidelines/documentation-standard.md) (AFDS) asks the repository-rules document to declare.
 
 - **Language:** durable documents are written in English (AFDS §8 rule 9).
-- **Documentation release cycle:** 90 days, the AFDS default (AFDS §11). It bounds `Unenforced until` markers and the life of transitional tables such as the decision-record "Formerly" map once it lands.
 - **Issue tracker:** GitHub Issues in this repository.
 - **Harness working directories:** [docs/harness/external-harness-boundary.md](docs/harness/external-harness-boundary.md) is the declaring document (AFDS §3); its "Declared Harness Working Directories" table is the glob list.
 - **Agent entry-point budget:** [AFDS §7.6](docs/guidelines/documentation-standard.md#76-agent-entry-point-budget) defines the size limit for `AGENTS.md` itself. The [Entry-point checklist item](docs/guidelines/documentation-checklists.md#change-review-checklist) verifies its size and task-based guidance; linked documents are read as needed.

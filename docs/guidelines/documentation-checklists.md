@@ -188,10 +188,10 @@ Check these Kiki-specific impact areas:
 - Does module-specific tricky logic live in module docs?
 - Does cross-module tricky behavior live in `docs/arch/`?
 - Has any decision record stopped applying without being deleted and listed under Deleted records?
-- Has every mandatory rule whose `Unenforced until` date has passed been given a check or checklist item, or been reworded as advisory and moved out of the list of mandatory rules?
+- Does each affected mandatory rule have a check or tracked reviewer checklist, and does deferred verification work have an owner and a concrete completion condition?
 - Does the AFDS §7.4 family list still match the checks that exist, and do recurring misses or repository growth now justify more automation?
 - Has the "Accepted deviations" list been reviewed, and has any listed condition been met?
-- Have root documents been pruned this quarter, with detail moved downward rather than deleted?
+- When root documents grow or their purpose changes, has detail been moved to the appropriate owner?
 - Have stale shadow docs been deleted after useful content was extracted?
 - Do validation checks catch obvious link or path drift?
 

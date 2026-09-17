@@ -252,7 +252,7 @@ After renaming documentation files, verify:
 - no file named `MAP.md` exists outside the repository root (AFDS §8.1)
 - generated indices or validation scripts still pass
 - no stale shadow copy remains under the old name
-- a well-known old name is still easy to rediscover: list it beside the new name in the owning bucket index for one release cycle rather than in `MAP.md`, whose per-bucket entries are capped (AFDS §7.5)
+- a well-known old name is still easy to rediscover: if needed for migration, list it beside the new name in the owning bucket index rather than in `MAP.md`, and track who will remove that aid and what completes the migration (AFDS §11)
 
 **Guidance:** rename documentation whenever the new name materially improves discoverability, ownership clarity, or consistency with AFDS conventions. During the initial gardening pass, convention-alignment renames are encouraged when they can be done cleanly.
 
@@ -368,9 +368,9 @@ If a narrow investigation does not justify a durable owned doc, extract the impo
 
 ### Phase 7 — Wire in validation and ownership enforcement
 
-Work through the six verification families in AFDS §7.4: `links-and-paths`, `index-completeness`, `harness-boundary`, `decision-records`, `entry-point`, and `structure`. For each family, reuse the checks the repository already runs, then record in the standard's family list which check covers the family and what it does not yet cover, keep a checklist item of the family's name for the rest, and declare the reviewing role in `CONTRIBUTING.md`. A family without a script is reviewed by its named checklist item; manual verification remains appropriate where automation costs more than it saves; a new check runs warn-first and fails after one release cycle.
+Work through the six verification families in AFDS §7.4: `links-and-paths`, `index-completeness`, `harness-boundary`, `decision-records`, `entry-point`, and `structure`. For each family, reuse the checks the repository already runs, then record in the standard's family list which check covers the family and what it does not yet cover, keep a checklist item of the family's name for the rest, and declare the reviewing role in `CONTRIBUTING.md`. A family without a script is reviewed by its named checklist item; manual verification remains appropriate where automation costs more than it saves; a new check runs warn-first and becomes blocking only through an explicit, evidence-backed change.
 
-As you touch a mandatory rule, give it its AFDS §7.7 marker: `Enforced by:` a tracked check, `Reviewed:` a named checklist item, `Advisory`, or `Unenforced until` a date with an owner role.
+As you touch a mandatory rule, give it its AFDS §7.7 marker: `Enforced by:` a tracked check or `Reviewed:` a named checklist item. Recommendations may be marked `Advisory`. Track deferred automation with an owner and a concrete completion condition, keeping manual review in place.
 
 Later, if practical, add:
 
