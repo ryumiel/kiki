@@ -66,7 +66,7 @@ async function runFixture(
     throw new Error("Audio preflight fixture escaped its owned directory");
   await writeFile(
     configPath,
-    `export default { test: { include: [${JSON.stringify(fixturePath)}], setupFiles: [] } };\n`,
+    `export default { test: { include: [${JSON.stringify(relative(rioRoot, fixturePath).split(sep).join("/"))}], setupFiles: [] } };\n`,
     { flag: "wx" },
   );
   const output = await new Promise<{ code: number | null; stderr: string }>(
