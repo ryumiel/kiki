@@ -125,6 +125,20 @@ test("reports ADR snapshot structure, lifecycle, and history grammar gaps", () =
   assert.ok(rules.includes("temporal_coverage"));
 });
 
+test("rejects formatted lifecycle fields and blank history summary fields", () => {
+  write(
+    "docs/adr/topic.md",
+    validAdr({
+      history:
+        "- 2026-09-01 —    — meaningful reason — [commit](https://github.com/example/kiki/commit/abcdef)",
+    }).replace("The context.", "**Status:** Accepted"),
+  );
+
+  const rules = adrFindings().map((finding) => finding.rule);
+  assert.ok(rules.includes("decision_record_lifecycle"));
+  assert.ok(rules.includes("decision_record_history"));
+});
+
 test("uses an explicit local base for append-only and summary checks", () => {
   initializeGitRepository();
   write("docs/adr/topic.md", validAdr());
@@ -153,6 +167,109 @@ test("uses an explicit local base for append-only and summary checks", () => {
   assert.ok(
     adrFindings({ baseRef: base }).some(
       (finding) => finding.rule === "temporal_summary",
+    ),
+  );
+});
+
+test("treats final Related records as canonical and preserves code identifiers", () => {
+  initializeGitRepository();
+  const baseRecord = `${validAdr().replace("Use the selected approach.", "Use `old_api`.")}\n## Related\n[Spec](../specs/example.md)\n`;
+  write("docs/adr/topic.md", baseRecord);
+  const base = commit("base Related ADR");
+
+  write("docs/adr/topic.md", baseRecord.replace("`old_api`", "`oldapi`"));
+  const changed = adrFindings({ baseRef: base });
+  assert.ok(changed.some((finding) => finding.rule === "temporal_summary"));
+
+  write(
+    "docs/adr/topic.md",
+    baseRecord.replace("Use `old_api`.", "Use **`old_api`**."),
+  );
+  assert.deepEqual(adrFindings({ baseRef: base }), []);
+});
+
+test("preserves legacy history and requires exactly one newly appended migration summary", () => {
+  initializeGitRepository();
+  const prior =
+    "- 2026-09-01 — prior migration — existing reason — [PR #1](https://github.com/example/kiki/pull/1)";
+  write(
+    "docs/adr/topic.md",
+    [
+      "# Topic",
+      "",
+      "## Decision",
+      "Old",
+      "",
+      "## Decision history",
+      prior,
+      "",
+    ].join("\n"),
+  );
+  const base = commit("legacy history");
+  const migration =
+    "- 2026-09-02 — migrated record structure — AFDS v3 requires current sections — [PR #2](https://github.com/example/kiki/pull/2)";
+  write("docs/adr/topic.md", validAdr({ history: `${prior}\n${migration}` }));
+  assert.ok(
+    !adrFindings({ baseRef: base }).some((finding) =>
+      ["temporal_history", "temporal_summary"].includes(finding.rule),
+    ),
+  );
+
+  write("docs/adr/topic.md", validAdr({ history: migration }));
+  assert.ok(
+    adrFindings({ baseRef: base }).some(
+      (finding) => finding.rule === "temporal_history",
+    ),
+  );
+});
+
+test("keeps history and rejected entries append-only while allowing appended alternatives", () => {
+  initializeGitRepository();
+  const prior =
+    "- 2026-09-01 — created — [PR #1](https://github.com/example/kiki/pull/1)\n- 2026-09-02 — guard added — it protects callers — [PR #2](https://github.com/example/kiki/pull/2)";
+  write("docs/adr/topic.md", validAdr({ history: prior }));
+  const base = commit("canonical history");
+
+  write(
+    "docs/adr/topic.md",
+    validAdr({
+      history: `${prior}\n- 2026-09-03 — context clarified — reader feedback — [PR #3](https://github.com/example/kiki/pull/3)`,
+    }).replace(
+      "- Other approach — adds complexity — 2026-09-01",
+      "- Other approach — adds complexity — 2026-09-01\n- Linked alternative — adds cost — 2026-09-03",
+    ),
+  );
+  assert.deepEqual(adrFindings({ baseRef: base }), []);
+
+  write(
+    "docs/adr/topic.md",
+    validAdr({ history: prior.split("\n").reverse().join("\n") }),
+  );
+  assert.ok(
+    adrFindings({ baseRef: base }).some(
+      (finding) => finding.rule === "temporal_history",
+    ),
+  );
+
+  write(
+    "docs/adr/topic.md",
+    validAdr({
+      history: `${prior}\n- 2026-09-03 — one — why — [PR #3](https://github.com/example/kiki/pull/3)\n- 2026-09-04 — two — why — [PR #4](https://github.com/example/kiki/pull/4)`,
+    }).replace("Use the selected approach.", "Use the guarded approach."),
+  );
+  assert.ok(
+    adrFindings({ baseRef: base }).some(
+      (finding) => finding.rule === "temporal_summary",
+    ),
+  );
+
+  write(
+    "docs/adr/topic.md",
+    validAdr({ history: prior }).replace("adds complexity", "adds cost"),
+  );
+  assert.ok(
+    adrFindings({ baseRef: base }).some(
+      (finding) => finding.rule === "temporal_rejected_alternatives",
     ),
   );
 });
@@ -208,7 +325,30 @@ test("rejects unevidenced alternative repairs and provenance claims", () => {
   write("docs/adr/other.md", validAdr({ topic: "Other approach" }));
   const base = commit("base alternatives");
 
-  write("docs/adr/replacement.md", validAdr({ topic: "Replacement" }));
+  write(
+    "docs/adr/replacement.md",
+    validAdr({ topic: "Replacement" })
+      .replace(
+        "The context.",
+        Array.from(
+          { length: 40 },
+          (_, index) => `Replacement context ${index} is unrelated.`,
+        ).join("\n"),
+      )
+      .replace("Use the selected approach.", "Use replacement machinery.")
+      .replace(
+        "It fits the constraints.",
+        "Replacement has distinct rationale.",
+      )
+      .replace(
+        "Other approach — adds complexity",
+        "Different option — differs entirely",
+      )
+      .replace(
+        "The implementation follows this record.",
+        "Replacement has separate consequences.",
+      ),
+  );
   write(
     "docs/adr/topic.md",
     validAdr({
@@ -227,11 +367,12 @@ test("rejects unevidenced alternative repairs and provenance claims", () => {
 
 test("accepts locally evidenced ADR rename repairs and absorbed history", () => {
   initializeGitRepository();
-  const sourceHistory =
+  const ownHistory =
     "- 2026-09-01 — created — [PR #1](https://github.com/example/kiki/pull/1)";
+  const sourceHistory = `${ownHistory}\n- 2026-09-02 — source guard added — it protects the absorbed path — [PR #2](https://github.com/example/kiki/pull/2)`;
   write(
     "docs/adr/topic.md",
-    validAdr().replace(
+    validAdr({ history: ownHistory }).replace(
       "Other approach — adds complexity — 2026-09-01",
       "[Other approach](other.md) — adds complexity — 2026-09-01",
     ),
@@ -254,20 +395,145 @@ test("accepts locally evidenced ADR rename repairs and absorbed history", () => 
   write(
     "docs/adr/topic.md",
     validAdr({
-      history: `${sourceHistory}\n${sourceHistory}\n- 2026-09-02 — absorbed absorbed — [PR #2](https://github.com/example/kiki/pull/2)`,
-    }).replace(
-      "Other approach — adds complexity — 2026-09-01",
-      "[Other approach](renamed-other.md) — adds complexity — 2026-09-01",
-    ),
+      history: `${ownHistory}\n${sourceHistory}\n- 2026-09-03 — topic decision now includes the source guard — it protects callers — [PR #3](https://github.com/example/kiki/pull/3)\n- 2026-09-03 — absorbed absorbed — [PR #3](https://github.com/example/kiki/pull/3)`,
+    })
+      .replace(
+        "Use the selected approach.",
+        "Use the selected approach with the source guard.",
+      )
+      .replace(
+        "Other approach — adds complexity — 2026-09-01",
+        "[Other approach](renamed-other.md) — adds complexity — 2026-09-01",
+      ),
   );
   runGit(["add", "-A"]);
 
   const findings = adrFindings({ baseRef: base });
   assert.ok(
     !findings.some((finding) =>
-      ["temporal_rejected_alternatives", "temporal_provenance"].includes(
-        finding.rule,
-      ),
+      [
+        "temporal_rejected_alternatives",
+        "temporal_provenance",
+        "temporal_summary",
+      ].includes(finding.rule),
+    ),
+  );
+
+  write(
+    "docs/adr/topic.md",
+    validAdr({
+      history: `${ownHistory}\n${sourceHistory
+        .split("\n")
+        .reverse()
+        .join(
+          "\n",
+        )}\n- 2026-09-03 — topic decision now includes the source guard — it protects callers — [PR #3](https://github.com/example/kiki/pull/3)\n- 2026-09-03 — absorbed absorbed — [PR #3](https://github.com/example/kiki/pull/3)`,
+    }).replace(
+      "Use the selected approach.",
+      "Use the selected approach with the source guard.",
+    ),
+  );
+  assert.ok(
+    adrFindings({ baseRef: base }).some(
+      (finding) => finding.rule === "temporal_provenance",
+    ),
+  );
+});
+
+test("compares renamed records and rejects fabricated new-record provenance", () => {
+  initializeGitRepository();
+  const created =
+    "- 2026-09-01 — created — [PR #1](https://github.com/example/kiki/pull/1)";
+  write("docs/adr/old-topic.md", validAdr({ history: created }));
+  write("docs/adr/source.md", validAdr({ topic: "Source", history: created }));
+  const base = commit("base renamed record");
+
+  fs.renameSync(
+    path.join(tempRoot, "docs/adr/old-topic.md"),
+    path.join(tempRoot, "docs/adr/new-topic.md"),
+  );
+  write(
+    "docs/adr/new-topic.md",
+    validAdr({
+      history: `${created}\n- 2026-09-02 — renamed from old-topic — [PR #2](https://github.com/example/kiki/pull/2)`,
+    }),
+  );
+  write(
+    "docs/adr/new-record.md",
+    validAdr({
+      topic: "New record",
+      history: `${created}\n- 2026-09-02 — absorbed source — [PR #2](https://github.com/example/kiki/pull/2)`,
+    }),
+  );
+  runGit(["add", "-A"]);
+
+  const findings = adrFindings({ baseRef: base });
+  assert.ok(
+    !findings.some(
+      (finding) =>
+        finding.file === "docs/adr/new-topic.md" &&
+        finding.rule === "temporal_coverage",
+    ),
+  );
+  assert.ok(
+    findings.some(
+      (finding) =>
+        finding.file === "docs/adr/new-record.md" &&
+        finding.rule === "temporal_provenance",
+    ),
+  );
+});
+
+test("requires the registry's actual successor for deleted-link repairs", () => {
+  initializeGitRepository();
+  write(
+    "docs/adr/topic.md",
+    validAdr().replace(
+      "Other approach — adds complexity — 2026-09-01",
+      "[Other approach](old.md) — adds complexity — 2026-09-01",
+    ),
+  );
+  write(
+    "docs/adr/old.md",
+    validAdr({ topic: "Old record" }).replace(
+      "The context.",
+      Array.from(
+        { length: 40 },
+        (_, index) => `Old record context ${index} differs.`,
+      ).join("\n"),
+    ),
+  );
+  const base = commit("base deleted link");
+
+  fs.rmSync(path.join(tempRoot, "docs/adr/old.md"));
+  write("docs/adr/replacement.md", validAdr({ topic: "Replacement" }));
+  write(
+    "docs/adr/topic.md",
+    validAdr().replace(
+      "Other approach — adds complexity — 2026-09-01",
+      "[Other approach](replacement.md) — adds complexity — 2026-09-01",
+    ),
+  );
+  write(
+    "docs/adr/README.md",
+    "| old | Old record | 2026-09-02 | #2 | obsolete | none |\n| unrelated | Other | 2026-09-02 | #2 | why | replacement |\n",
+  );
+  runGit(["add", "-A"]);
+  const missingSuccessor = adrFindings({ baseRef: base });
+  assert.ok(
+    missingSuccessor.some(
+      (finding) => finding.rule === "temporal_rejected_alternatives",
+    ),
+    JSON.stringify(missingSuccessor),
+  );
+
+  write(
+    "docs/adr/README.md",
+    "| old | Old record | 2026-09-02 | #2 | obsolete | replacement |\n",
+  );
+  assert.ok(
+    !adrFindings({ baseRef: base }).some(
+      (finding) => finding.rule === "temporal_rejected_alternatives",
     ),
   );
 });

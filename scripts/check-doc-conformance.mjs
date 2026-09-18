@@ -213,11 +213,28 @@ function nodeText(node) {
   return (node.children ?? []).map(nodeText).join("");
 }
 
+function blankFencedCode(content) {
+  const chars = content.split("");
+  for (const node of walkTree(fromMarkdown(content))) {
+    if (node.type !== "code") continue;
+    const { start, end } = node.position;
+    for (let i = start.offset; i < end.offset; i++) {
+      if (chars[i] !== "\n" && chars[i] !== "\r") chars[i] = " ";
+    }
+  }
+  return chars.join("");
+}
+
+function displayedText(node) {
+  if (node.type === "code") return "";
+  if (typeof node.value === "string") return node.value;
+  return (node.children ?? []).map(displayedText).join("");
+}
+
 function compactMarkdown(content) {
-  return blankCode(content)
-    .replace(/!?(\[[^\]]*\])\([^)]*\)/g, "$1")
-    .replace(/!?(\[[^\]]*\])\[[^\]]*\]/g, "$1")
-    .replace(/[*_`]/g, "")
+  return fromMarkdown(content)
+    .children.map(displayedText)
+    .join("\n")
     .replace(/\s+/g, " ")
     .trim();
 }
@@ -236,7 +253,11 @@ function historyKind(line) {
   ) {
     return "provenance";
   }
-  if (new RegExp(`^- ${date} — .+ — .+ — ${link}$`).test(line)) {
+  if (
+    new RegExp(`^- ${date} — \\S(?:.*\\S)? — \\S(?:.*\\S)? — ${link}$`).test(
+      line,
+    )
+  ) {
     return "summary";
   }
   return null;
@@ -266,7 +287,7 @@ function parseAdr(content) {
     );
   }
   const history = sections.get("decision history") ?? "";
-  const historyLines = blankCode(history)
+  const historyLines = blankFencedCode(history)
     .split(/\r?\n/)
     .map((line) => line.trim())
     .filter(Boolean);
@@ -318,7 +339,11 @@ function findAdrSnapshotFindings(root, adrFiles) {
     );
     const lifecycleField = blankCode(content)
       .split(/\r?\n/)
-      .findIndex((line) => /^\s*(?:status|lifecycle status)\s*:/i.test(line));
+      .findIndex((line) =>
+        /^\s*(?:\*{1,2}|_{1,2})?\s*(?:status|lifecycle status)\s*(?:\*{1,2}|_{1,2})?\s*:/i.test(
+          line,
+        ),
+      );
     if (prohibitedHeading || lifecycleField !== -1) {
       findings.push(
         adrFinding(
@@ -367,10 +392,11 @@ function readBaseFile(root, commit, rel) {
 }
 
 function isCanonical(record) {
+  const headings = record.h2s.map((heading) => heading.normalized);
   return (
     record.headings.filter((heading) => heading.depth === 1).length === 1 &&
-    record.h2s.map((heading) => heading.normalized).join("\u0000") ===
-      ADR_SECTIONS.join("\u0000")
+    (headings.join("\u0000") === ADR_SECTIONS.join("\u0000") ||
+      headings.join("\u0000") === [...ADR_SECTIONS, "related"].join("\u0000"))
   );
 }
 
@@ -384,6 +410,13 @@ function markdownDestinations(content) {
   );
 }
 
+function rejectedEntries(record) {
+  return blankFencedCode(record.sections.get("rejected alternatives") ?? "")
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter((line) => line.startsWith("- "));
+}
+
 function resolveAdrDestination(rel, destination) {
   if (/^[a-z][a-z0-9+.-]*:/i.test(destination)) return null;
   const plain = destination.split(/[?#]/)[0];
@@ -394,16 +427,29 @@ function resolveAdrDestination(rel, destination) {
   return resolved.startsWith("docs/adr/") ? resolved : null;
 }
 
+function registryNamesSuccessor(registry, oldSlug, newSlug) {
+  return registry.split(/\r?\n/).some((line) => {
+    if (!line.includes(oldSlug) || /successor\s*[:|]\s*none\b/i.test(line)) {
+      return false;
+    }
+    if (line.includes("|")) {
+      const cells = line.split("|").map((cell) => cell.trim());
+      return (
+        cells.some((cell) => new RegExp(`^${newSlug}(?:\\.md)?$`).test(cell)) &&
+        cells.some((cell) => new RegExp(`^${oldSlug}(?:\\.md)?$`).test(cell))
+      );
+    }
+    return new RegExp(
+      `\\b${oldSlug.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\b.*\\b(?:successor|→|->)\\s*${newSlug.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\b`,
+      "i",
+    ).test(line);
+  });
+}
+
 function hasRejectedRepairEvidence(root, base, rel, previous, current) {
-  const oldDestinations = markdownDestinations(
-    previous.sections.get("rejected alternatives") ?? "",
-  );
-  const newDestinations = markdownDestinations(
-    current.sections.get("rejected alternatives") ?? "",
-  );
-  if (oldDestinations.join("\u0000") === newDestinations.join("\u0000"))
-    return true;
-  if (oldDestinations.length !== newDestinations.length) return false;
+  const oldEntries = rejectedEntries(previous);
+  const newEntries = rejectedEntries(current);
+  if (newEntries.length < oldEntries.length) return false;
   const diff = git(root, [
     "diff",
     "--name-status",
@@ -414,71 +460,91 @@ function hasRejectedRepairEvidence(root, base, rel, previous, current) {
   ]);
   if (diff.status !== 0) return false;
   const changes = diff.stdout.split(/\r?\n/).map((line) => line.split("\t"));
-  return oldDestinations.every((oldDestination, index) => {
-    const oldTarget = resolveAdrDestination(rel, oldDestination);
-    const newTarget = resolveAdrDestination(rel, newDestinations[index]);
-    if (
-      !oldTarget ||
-      !newTarget ||
-      !fs.existsSync(path.join(root, newTarget))
-    ) {
-      return false;
-    }
-    if (
-      changes.some(
-        (parts) =>
-          parts[0].startsWith("R") &&
-          parts[1] === oldTarget &&
-          parts[2] === newTarget,
-      )
-    ) {
+  return oldEntries.every((oldEntry, index) => {
+    const newEntry = newEntries[index];
+    if (compactMarkdown(oldEntry) !== compactMarkdown(newEntry)) return false;
+    const oldDestinations = markdownDestinations(oldEntry);
+    const newDestinations = markdownDestinations(newEntry);
+    if (oldDestinations.join("\u0000") === newDestinations.join("\u0000")) {
       return true;
     }
-    if (!changes.some((parts) => parts[0] === "D" && parts[1] === oldTarget))
-      return false;
-    const registry = fs.existsSync(path.join(root, "docs/adr/README.md"))
-      ? fs.readFileSync(path.join(root, "docs/adr/README.md"), "utf8")
-      : "";
-    const oldSlug = path.posix.basename(oldTarget, ".md");
-    const newSlug = path.posix.basename(newTarget, ".md");
-    return new RegExp(
-      `\\b${oldSlug.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\b[\\s\\S]*\\b${newSlug.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\b`,
-    ).test(registry);
+    if (oldDestinations.length !== newDestinations.length) return false;
+    return oldDestinations.every((oldDestination, destinationIndex) => {
+      const oldTarget = resolveAdrDestination(rel, oldDestination);
+      const newTarget = resolveAdrDestination(
+        rel,
+        newDestinations[destinationIndex],
+      );
+      if (
+        !oldTarget ||
+        !newTarget ||
+        !fs.existsSync(path.join(root, newTarget))
+      ) {
+        return false;
+      }
+      if (
+        changes.some(
+          (parts) =>
+            parts[0].startsWith("R") &&
+            parts[1] === oldTarget &&
+            parts[2] === newTarget,
+        )
+      ) {
+        return true;
+      }
+      if (!changes.some((parts) => parts[0] === "D" && parts[1] === oldTarget))
+        return false;
+      const registry = fs.existsSync(path.join(root, "docs/adr/README.md"))
+        ? fs.readFileSync(path.join(root, "docs/adr/README.md"), "utf8")
+        : "";
+      return registryNamesSuccessor(
+        registry,
+        path.posix.basename(oldTarget, ".md"),
+        path.posix.basename(newTarget, ".md"),
+      );
+    });
   });
 }
 
-function findProvenanceFinding(root, base, rel, current, previous) {
+function findHistorySequence(entries, expected, start) {
+  for (let index = start; index <= entries.length - expected.length; index++) {
+    if (expected.every((entry, offset) => entries[index + offset] === entry)) {
+      return index;
+    }
+  }
+  return -1;
+}
+
+function validateProvenance(root, base, rel, current, previous, basePaths) {
   const added = current.historyLines.slice(previous.historyLines.length);
+  const copiedSummaryIndexes = new Set();
+  const changes = git(root, [
+    "diff",
+    "--name-status",
+    "-M",
+    base,
+    "--",
+    "docs/adr",
+  ])
+    .stdout.split(/\r?\n/)
+    .map((entry) => entry.split("\t"));
   for (const line of added.filter(
     (entry) => historyKind(entry) === "provenance",
   )) {
     const match = line.match(
       /— (absorbed|renamed from) ([a-z0-9][a-z0-9-]*) —/,
     );
-    if (!match) return "provenance entry is malformed";
+    if (!match) return { problem: "provenance entry is malformed" };
     const [, kind, slug] = match;
-    const tree = git(root, [
-      "ls-tree",
-      "-r",
-      "--name-only",
-      base,
-      "--",
-      "docs/adr",
-    ]);
-    const source = tree.stdout
-      .split(/\r?\n/)
-      .find((candidate) => path.posix.basename(candidate, ".md") === slug);
-    if (!source) return `provenance entry names no base record: ${slug}`;
-    const changes = git(root, [
-      "diff",
-      "--name-status",
-      "-M",
-      base,
-      "--",
-      "docs/adr",
-    ])
-      .stdout.split(/\r?\n/)
-      .map((entry) => entry.split("\t"));
+    const sources = basePaths.filter(
+      (candidate) => path.posix.basename(candidate, ".md") === slug,
+    );
+    if (sources.length !== 1) {
+      return {
+        problem: `provenance entry names no unique base record: ${slug}`,
+      };
+    }
+    const [source] = sources;
     if (kind === "renamed from") {
       if (
         !changes.some(
@@ -486,21 +552,41 @@ function findProvenanceFinding(root, base, rel, current, previous) {
             parts[0].startsWith("R") && parts[1] === source && parts[2] === rel,
         )
       ) {
-        return `renamed provenance lacks local rename evidence for ${slug}`;
+        return {
+          problem: `renamed provenance lacks local rename evidence for ${slug}`,
+        };
       }
       continue;
     }
     if (!changes.some((parts) => parts[0] === "D" && parts[1] === source)) {
-      return `absorbed provenance lacks local deletion evidence for ${slug}`;
+      return {
+        problem: `absorbed provenance lacks local deletion evidence for ${slug}`,
+      };
     }
     const sourceContent = readBaseFile(root, base, source);
-    const copied =
-      sourceContent === null ? [] : parseAdr(sourceContent).historyLines;
-    if (!copied.every((entry) => current.historyLines.includes(entry))) {
-      return `absorbed provenance does not preserve copied history for ${slug}`;
+    if (sourceContent === null) {
+      return {
+        problem: `absorbed provenance cannot read source history for ${slug}`,
+      };
+    }
+    const copied = parseAdr(sourceContent).historyLines;
+    const copiedAt = findHistorySequence(
+      current.historyLines,
+      copied,
+      previous.historyLines.length,
+    );
+    if (copiedAt === -1) {
+      return {
+        problem: `absorbed provenance does not preserve copied history order for ${slug}`,
+      };
+    }
+    for (let index = 0; index < copied.length; index++) {
+      if (historyKind(copied[index]) === "summary") {
+        copiedSummaryIndexes.add(copiedAt + index);
+      }
     }
   }
-  return null;
+  return { copiedSummaryIndexes };
 }
 
 function findTemporalFindings(root, adrFiles, baseRef) {
@@ -529,12 +615,75 @@ function findTemporalFindings(root, adrFiles, baseRef) {
       ),
     ];
   }
+  const basePaths = git(root, [
+    "ls-tree",
+    "-r",
+    "--name-only",
+    base,
+    "--",
+    "docs/adr",
+  ])
+    .stdout.split(/\r?\n/)
+    .filter(isAdr);
+  const changes = git(root, [
+    "diff",
+    "--name-status",
+    "-M",
+    base,
+    "--",
+    "docs/adr",
+  ])
+    .stdout.split(/\r?\n/)
+    .map((entry) => entry.split("\t"));
 
   for (const file of adrFiles) {
     const rel = toRepoPath(root, file);
-    const baseContent = readBaseFile(root, base, rel);
-    if (baseContent === null) continue;
     const current = parseAdr(fs.readFileSync(file, "utf8"));
+    let baseRel = rel;
+    let baseContent = readBaseFile(root, base, baseRel);
+    if (baseContent === null && !basePaths.includes(rel)) {
+      const rename = changes.find(
+        (parts) => parts[0].startsWith("R") && parts[2] === rel,
+      );
+      if (rename) {
+        baseRel = rename[1];
+        baseContent = readBaseFile(root, base, baseRel);
+      }
+    }
+    if (baseContent === null) {
+      if (basePaths.includes(baseRel)) {
+        findings.push(
+          adrFinding(
+            rel,
+            1,
+            "temporal_coverage",
+            "temporal decision-record comparison is unavailable because the baseline record could not be read",
+            "Snapshot checks ran; the unavailable baseline was not treated as a new record.",
+          ),
+        );
+      } else {
+        const provenance = validateProvenance(
+          root,
+          base,
+          rel,
+          current,
+          { historyLines: [] },
+          basePaths,
+        );
+        if (provenance.problem) {
+          findings.push(
+            adrFinding(
+              rel,
+              1,
+              "temporal_provenance",
+              provenance.problem,
+              "Provenance-shaped history lines require matching local base evidence.",
+            ),
+          );
+        }
+      }
+      continue;
+    }
     const previous = parseAdr(baseContent);
     if (!isCanonical(previous)) {
       findings.push(
@@ -546,9 +695,23 @@ function findTemporalFindings(root, adrFiles, baseRef) {
           "This comparison does not label unavailable legacy alternatives append-only.",
         ),
       );
-      const summaries = current.historyLines.filter(
-        (line) => historyKind(line) === "summary",
+      const preservedHistory = previous.historyLines.every(
+        (line, index) => current.historyLines[index] === line,
       );
+      if (!preservedHistory) {
+        findings.push(
+          adrFinding(
+            rel,
+            1,
+            "temporal_history",
+            "available legacy Decision history entries must remain ordered and append-only",
+            "Legacy alternatives remain explicitly unavailable for automated comparison.",
+          ),
+        );
+      }
+      const summaries = current.historyLines
+        .slice(previous.historyLines.length)
+        .filter((line) => historyKind(line) === "summary");
       if (summaries.length !== 1) {
         findings.push(
           adrFinding(
@@ -577,10 +740,14 @@ function findTemporalFindings(root, adrFiles, baseRef) {
         ),
       );
     }
-    const previousRejected = sectionText(previous, "rejected alternatives");
-    const currentRejected = sectionText(current, "rejected alternatives");
+    const previousRejected = rejectedEntries(previous);
+    const currentRejected = rejectedEntries(current);
     if (
-      !currentRejected.startsWith(previousRejected) ||
+      currentRejected.length < previousRejected.length ||
+      previousRejected.some(
+        (entry, index) =>
+          compactMarkdown(entry) !== compactMarkdown(currentRejected[index]),
+      ) ||
       !hasRejectedRepairEvidence(root, base, rel, previous, current)
     ) {
       findings.push(
@@ -590,6 +757,25 @@ function findTemporalFindings(root, adrFiles, baseRef) {
           "temporal_rejected_alternatives",
           "canonical Rejected alternatives entries must remain ordered and append-only",
           "A link-destination repair needs local rename or deletion evidence for review.",
+        ),
+      );
+    }
+    const provenance = validateProvenance(
+      root,
+      base,
+      rel,
+      current,
+      previous,
+      basePaths,
+    );
+    if (provenance.problem) {
+      findings.push(
+        adrFinding(
+          rel,
+          1,
+          "temporal_provenance",
+          provenance.problem,
+          "Provenance-shaped history lines require matching local base evidence.",
         ),
       );
     }
@@ -604,7 +790,11 @@ function findTemporalFindings(root, adrFiles, baseRef) {
     if (protectedChanged) {
       const appended = current.historyLines.slice(previous.historyLines.length);
       const summaries = appended.filter(
-        (line) => historyKind(line) === "summary",
+        (line, index) =>
+          historyKind(line) === "summary" &&
+          !provenance.copiedSummaryIndexes?.has(
+            previous.historyLines.length + index,
+          ),
       );
       if (summaries.length !== 1) {
         findings.push(
@@ -617,24 +807,6 @@ function findTemporalFindings(root, adrFiles, baseRef) {
           ),
         );
       }
-    }
-    const provenanceProblem = findProvenanceFinding(
-      root,
-      base,
-      rel,
-      current,
-      previous,
-    );
-    if (provenanceProblem) {
-      findings.push(
-        adrFinding(
-          rel,
-          1,
-          "temporal_provenance",
-          provenanceProblem,
-          "Provenance-shaped history lines require matching local base evidence.",
-        ),
-      );
     }
   }
   return findings;
