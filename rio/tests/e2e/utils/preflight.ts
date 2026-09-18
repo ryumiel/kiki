@@ -122,35 +122,28 @@ export async function checkAudioWsConnectivity(
 }
 
 /**
- * Vitest skip helper — wraps `describe.skipIf()`.
- * Skips when EITHER the audio WS server OR the xAI API key is unavailable.
- * Usage: `skipIfAudioPipelineUnavailable()("suite name", () => { ... })`
+ * Resolve an audio-suite registrar after checking its optional prerequisites.
+ * Callers must await this before declaring the suite so Vitest collects the
+ * resolved run/skip state rather than a Promise.
  */
 let audioWsAvailable: boolean | null = null;
 
-export function skipIfAudioPipelineUnavailable(
+export async function skipIfAudioPipelineUnavailable(
   url: string = DEFAULT_AUDIO_WS_URL,
   timeoutMs: number = DEFAULT_TIMEOUT_MS,
 ) {
-  const probe = (async () => {
-    const hasKey = checkXaiApiKey();
-    if (!hasKey) {
-      console.log(
-        "[preflight] XAI_API_KEY not set — skipping audio pipeline tests",
-      );
-      return true; // skip
-    }
+  if (!checkXaiApiKey()) {
+    console.log(
+      "[preflight] XAI_API_KEY not set — skipping audio pipeline tests",
+    );
+    return describe.skipIf(true);
+  }
 
-    if (audioWsAvailable === null) {
-      audioWsAvailable = await checkAudioWsConnectivity(url, timeoutMs);
-      if (!audioWsAvailable) {
-        console.log(
-          `[preflight] Audio WS unavailable at ${url} — skipping audio pipeline tests`,
-        );
-      }
-    }
-    return !audioWsAvailable;
-  })();
-
-  return describe.skipIf(probe);
+  if (audioWsAvailable === null)
+    audioWsAvailable = await checkAudioWsConnectivity(url, timeoutMs);
+  if (!audioWsAvailable)
+    console.log(
+      `[preflight] Audio WS unavailable at ${url} — skipping audio pipeline tests`,
+    );
+  return describe.skipIf(!audioWsAvailable);
 }
