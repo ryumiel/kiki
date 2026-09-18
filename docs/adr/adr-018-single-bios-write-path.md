@@ -1,9 +1,5 @@
 # ADR-018: Single BIOS Write Path via WorldModel
 
-## Status
-
-Accepted
-
 ## Context
 
 DCS-BIOS extraction ran twice per UDP packet: once inside
@@ -28,6 +24,16 @@ Rule evaluation (`evaluate_rules`) now accepts a `&ContextSnapshotV2`
 parameter and reads from `WorldModel.snapshot_v2` via a reference
 passed by `udp_task.rs`.
 
+## Rationale
+
+One extraction and state owner avoids duplicate work and removes ambiguity over
+which telemetry snapshot governs downstream behavior.
+
+## Rejected alternatives
+
+No rejected alternatives were recorded in the source decision; this migration
+does not infer any.
+
 ## Consequences
 
 - Single extraction and derivation per packet instead of double
@@ -40,3 +46,7 @@ passed by `udp_task.rs`.
   `WorldModel.get_snapshot_v2()`
 - Clears the path for domain-scoped events, which need a single
   emission point
+
+## Decision history
+
+- 2026-04-20 — created — [PR #178](https://github.com/ryumiel/kiki/pull/178)

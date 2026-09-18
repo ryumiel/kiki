@@ -1,8 +1,5 @@
 # ADR-010: Workspace Logging Convention
 
-## Status
-Accepted
-
 ## Context
 
 The Kiki workspace has multiple crates producing diagnostic output through a mix
@@ -47,6 +44,16 @@ The following are explicitly exempt from the `log::*` requirement:
   fire when the logging subsystem itself may have failed. These intentionally
   bypass the log framework for resilience.
 
+## Rationale
+
+A single facade and backend make runtime diagnostics consistently observable
+without replacing established, resilient exceptions.
+
+## Rejected alternatives
+
+No rejected alternatives were recorded in the source decision; this migration
+does not infer any.
+
 ## Consequences
 
 - All new code must use `log::*` macros for diagnostic output.
@@ -58,3 +65,7 @@ The following are explicitly exempt from the `log::*` requirement:
 - Manual bracket prefixes like `[HTTP]`, `[WS]`, `[VAICOM]` are redundant once
   the log format includes module paths, and should be removed during migration.
 - TypeScript migration to structured logging is complete for `rio/`.
+
+## Decision history
+
+- 2026-03-20 — created — [PR #29](https://github.com/ryumiel/kiki/pull/29)

@@ -1,9 +1,5 @@
 # ADR-013: Dedicated Audio WebSocket
 
-## Status
-
-Accepted
-
 ## Context
 
 The Core-Rio IPC multiplexed JSON control messages and binary audio frames over
@@ -23,6 +19,19 @@ discovery via the control handshake response (`audio_ws_port` field).
 Track audio connection state independently (`rio_audio_connected`).
 Remove the legacy base64 `AudioResponse` code path entirely.
 
+## Rationale
+
+A separate audio connection removes control-plane head-of-line blocking without
+retaining an unused base64 fallback.
+
+## Rejected alternatives
+
+- **Prioritized single-connection read loop**: TCP ordering prevents true
+  decoupling — a single long text frame blocks the read syscall regardless of
+  application-layer `select!` priority.
+- **WebTransport / QUIC**: Disproportionate complexity for localhost IPC between
+  two processes on the same machine.
+
 ## Consequences
 
 - Two connections to manage per Rio instance.
@@ -35,10 +44,6 @@ Remove the legacy base64 `AudioResponse` code path entirely.
 - Partial progress on `ws-handshake-role-enforcement` tech debt: the new :7202
   endpoint enforces `role: "rio_audio"`.
 
-## Alternatives Considered
+## Decision history
 
-- **Prioritized single-connection read loop**: TCP ordering prevents true
-  decoupling — a single long text frame blocks the read syscall regardless of
-  application-layer `select!` priority.
-- **WebTransport / QUIC**: Disproportionate complexity for localhost IPC between
-  two processes on the same machine.
+- 2026-03-24 — created — [PR #48](https://github.com/ryumiel/kiki/pull/48)

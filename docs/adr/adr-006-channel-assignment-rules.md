@@ -1,12 +1,5 @@
 # ADR-006: Channel Assignment Rules
 
-**Status:** Accepted
-**Date:** 2026-03-01
-**Deciders:** Kiki PTT subsystem maintainers
-**Source:** `crates/kiki-runtime/src/ptt/channel.rs`
-
----
-
 ## Context
 
 The PTT subsystem routes pilot speech to the correct recipient (radio station, intercom, or system AI agent) based on which TX slot the pilot presses. The channel resolution logic is the normative source of truth for how TX slots map to VAICOM radio frequencies and ultimately to recipients.
@@ -25,7 +18,7 @@ TX4 (SystemAgent) bypasses the radio/frequency steps entirely.
 
 ---
 
-## Rules
+### Rules
 
 ### Rule 1: TX Slot Resolution
 
@@ -107,7 +100,7 @@ A TX3 channel that resolves to a radio with no matching recipient (e.g. intercom
 
 ---
 
-## Output Structure
+### Output Structure
 
 `resolve_channel_context()` returns a `PttChannelContext`:
 
@@ -124,6 +117,16 @@ pub struct PttChannelContext {
 
 ---
 
+## Rationale
+
+The deterministic pipeline makes radio routing predictable while preserving the
+SystemAgent bypass and explicit handling for missing data.
+
+## Rejected alternatives
+
+No rejected alternatives were recorded in the source decision; this migration
+does not infer any.
+
 ## Consequences
 
 - **Positive**: Deterministic, testable mapping from physical PTT press to radio recipient.
@@ -134,9 +137,11 @@ pub struct PttChannelContext {
 
 ---
 
-## References
+## Decision history
 
-- Implementation: `crates/kiki-runtime/src/ptt/channel.rs`
-- PTT slot definitions: `crates/kiki-runtime/src/ptt/handler.rs` (`PttTxSlot`)
-- Radio state: `kiki_core::vaicom::radio::VaicomRadioState`
-- Recipient registry: `kiki_core::vaicom::recipients::RecipientRegistry`
+- 2026-03-01 — created — [commit 28d4867](https://github.com/ryumiel/kiki/commit/28d4867)
+
+## Related
+
+- [`crates/kiki-runtime/src/ptt/channel.rs`](../../crates/kiki-runtime/src/ptt/channel.rs)
+- [`crates/kiki-runtime/src/ptt/handler.rs`](../../crates/kiki-runtime/src/ptt/handler.rs)

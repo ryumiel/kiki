@@ -1,8 +1,5 @@
 # ADR-011: IPC Auth Token
 
-## Status
-Accepted
-
 ## Context
 Kiki's IPC surface spans four servers across two runtimes (Rust Core on ports
 7200/7201, Node rio on ports 7210/8080) with no authentication. All listeners
@@ -45,6 +42,19 @@ Token comparison uses `subtle::ConstantTimeEq` to prevent timing side-channels.
 2. Test infrastructure must remain simple (auth is injectable/optional)
 3. Wire format changes must be additive (backward-compatible handshake)
 
+## Rationale
+
+A startup-generated token provides defense in depth for loopback and
+LAN-exposed IPC while retaining an injectable test path.
+
+## Rejected alternatives
+
+- **Pull-based token endpoint**: Rejected because an unauthenticated endpoint
+  defeats the purpose when `CORE_BIND_ADDR` is non-loopback
+- **Nonce challenge protocol**: Rejected as disproportionate complexity for the
+  local-machine defense-in-depth threat model
+- **mTLS**: Out of scope; separate concern with higher infrastructure cost
+
 ## Consequences
 - New file artifact (`ipc-token`) that must be cleaned up on shutdown
 - All IPC consumers updated to include the token
@@ -53,9 +63,6 @@ Token comparison uses `subtle::ConstantTimeEq` to prevent timing side-channels.
   for LAN-exposed deployments, TLS should be evaluated separately
 - Future token rotation would require a new mechanism (out of scope)
 
-## Alternatives considered
-- **Pull-based token endpoint**: Rejected because an unauthenticated endpoint
-  defeats the purpose when `CORE_BIND_ADDR` is non-loopback
-- **Nonce challenge protocol**: Rejected as disproportionate complexity for the
-  local-machine defense-in-depth threat model
-- **mTLS**: Out of scope; separate concern with higher infrastructure cost
+## Decision history
+
+- 2026-03-21 — created — [PR #35](https://github.com/ryumiel/kiki/pull/35)

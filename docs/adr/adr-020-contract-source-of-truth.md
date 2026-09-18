@@ -1,9 +1,5 @@
 # ADR-020: Contract Source-of-Truth Policy
 
-## Status
-
-Accepted
-
 ## Context
 
 Extends ADR-019 (wire-format snake_case). ADR-019 fixed how fields are
@@ -45,6 +41,28 @@ enums (`FlightPhase`, `PowerState`) and JSON-Schema types
    pipeline exactly. Renames in `contracts/*.schema.json` require
    same-PR updates to `#[ts(type)]` strings.
 
+## Rationale
+
+Keeping each cross-boundary type in its natural authoritative pipeline avoids
+parallel definitions while making cross-pipeline references explicit.
+
+## Rejected alternatives
+
+- **Single pipeline, ts-rs everywhere:** rejected — would require
+  every JSON-Schema type to gain a Rust mirror struct, doubling the
+  hand-written-type surface for shapes that already exist as schemas.
+- **Single pipeline, JSON-Schema everywhere:** rejected — error
+  envelopes, event payloads, and other code-originated shapes would
+  need hand-maintained schemas that drift from Rust. ts-rs's
+  derive-based approach removes that drift cost where the source of
+  truth is Rust.
+- **Auto-discovered import injection (TS compiler API):** deferred —
+  the static map in `scripts/codegen/inject-tsrs-imports.js` has 5
+  file keys today (3 with non-empty identifier lists, 2 reserved as
+  no-ops for ts-rs-emitted error envelopes that import nothing);
+  auto-discovery is more code than the problem warrants. Revisit if
+  the table grows past ~10 active entries.
+
 ## Consequences
 
 - Cross-pipeline rename = both-side update in the same PR. No grace
@@ -63,29 +81,13 @@ enums (`FlightPhase`, `PowerState`) and JSON-Schema types
   in Rust (very rare — payloads are sink-only) must take a
   kiki-desktop dep. Today nothing does.
 
-## Alternatives considered
+## Decision history
 
-- **Single pipeline, ts-rs everywhere:** rejected — would require
-  every JSON-Schema type to gain a Rust mirror struct, doubling the
-  hand-written-type surface for shapes that already exist as schemas.
-- **Single pipeline, JSON-Schema everywhere:** rejected — error
-  envelopes, event payloads, and other code-originated shapes would
-  need hand-maintained schemas that drift from Rust. ts-rs's
-  derive-based approach removes that drift cost where the source of
-  truth is Rust.
-- **Auto-discovered import injection (TS compiler API):** deferred —
-  the static map in `scripts/codegen/inject-tsrs-imports.js` has 5
-  file keys today (3 with non-empty identifier lists, 2 reserved as
-  no-ops for ts-rs-emitted error envelopes that import nothing);
-  auto-discovery is more code than the problem warrants. Revisit if
-  the table grows past ~10 active entries.
+- 2026-05-16 — created — [PR #198](https://github.com/ryumiel/kiki/pull/198)
 
-## References
+## Related
 
-- [ADR-019](adr-019-wire-format-naming-convention.md) — wire-format
-  snake_case naming convention. This ADR extends it.
-- [docs/arch/contracts.md](../arch/contracts.md) — operational detail
-  (filenames, commands, identifier table).
-- Issue [#80](https://github.com/ryumiel/kiki/issues/80) — domain-scoped Tauri events (the implementation that
-  forced this decision).
-- Issue [#79](https://github.com/ryumiel/kiki/issues/79) — architectural precursor (ts-rs introduction).
+- [ADR-019](adr-019-wire-format-naming-convention.md)
+- [contracts architecture](../arch/contracts.md)
+- [Issue #80](https://github.com/ryumiel/kiki/issues/80)
+- [Issue #79](https://github.com/ryumiel/kiki/issues/79)

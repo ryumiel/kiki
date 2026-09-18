@@ -1,8 +1,5 @@
 # ADR-009: Aircraft Data Architecture
 
-## Status
-Accepted
-
 ## Context
 
 F-14-specific data is scattered across Rust constants, JSON intent definitions, test fixtures, and implicit assumptions in ~15 files across 6 crates. This causes three concrete problems:
@@ -30,6 +27,16 @@ Key design choices:
 - `WorldModel` stores `aircraft_definition: Option<AircraftDefinition>`, loaded once when chunk 2 aircraft ID resolves.
 - Runtime TX mapping falls back to positional indexing when no aircraft definition is loaded (non-F-14 aircraft).
 
+## Rationale
+
+Per-aircraft definitions remove scattered F-14 assumptions while correcting
+the non-deterministic radio mapping at its source.
+
+## Rejected alternatives
+
+- **Big-bang single PR** — All changes in one PR. Rejected: massive review burden (~30+ files across 6 crates), all-or-nothing rollback, merge conflict risk with concurrent work.
+- **TX-only fix with hardcoded device-ID lookup** — Fix the symptom without the abstraction. Rejected: adds another hardcoded F-14 assumption, doesn't address divergence risk, compounds tech debt for future aircraft or radio changes.
+
 ## Consequences
 
 - TX1 deterministically resolves to device 3 (AN/ARC-159 UHF) regardless of `pairs()` iteration order.
@@ -38,7 +45,6 @@ Key design choices:
 - All phases (0–4) delivered in a single PR; the scattered F-14 data is fully consolidated into
   `contracts/aircraft/` and `contracts/intents/`.
 
-## Alternatives considered
+## Decision history
 
-- **Big-bang single PR** — All changes in one PR. Rejected: massive review burden (~30+ files across 6 crates), all-or-nothing rollback, merge conflict risk with concurrent work.
-- **TX-only fix with hardcoded device-ID lookup** — Fix the symptom without the abstraction. Rejected: adds another hardcoded F-14 assumption, doesn't address divergence risk, compounds tech debt for future aircraft or radio changes.
+- 2026-03-15 — created — [PR #12](https://github.com/ryumiel/kiki/pull/12)

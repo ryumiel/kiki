@@ -1,8 +1,5 @@
 # ADR-016: Single NetworkConfig Resolve Per Process
 
-## Status
-Accepted
-
 ## Context
 
 PR #139 introduced `CORE_HTTP_PORT` support and, while threading the registry read into the desktop preflight, also added a second `NetworkConfig::from_env` resolve in the Tauri `setup` closure alongside the existing one inside `RuntimeWiring::new`. The two resolves are deterministic and idempotent today — both run on the main thread in the same setup closure over the same process env and `.env` — but they invite drift the moment anyone adds a side effect to `from_env` or mutates process env between calls.
@@ -29,6 +26,23 @@ One resolve per process, at the edge, threaded inward.
 
 4. **Closure-seam testability** for `resolve_network_config`'s fallback branch. A `pub(crate) fn resolve_network_config_with_reporter(paths: io::Result<AppPaths>, reporter: &dyn Fn(&str)) -> NetworkConfig` is the pure decision core; the public wrapper delegates with `&|msg| log::warn!("{msg}")`. Tests exercise both arms and assert the canonical warn message by injecting a capturing closure — no global logger state, no test ordering hazards.
 
+## Rationale
+
+Resolving once at process edges removes sentinel workarounds and prevents
+configuration snapshots from diverging inside a running process.
+
+## Rejected alternatives
+
+- **Method on `NetworkConfig` (`NetworkConfig::resolve()`).** Most type-discoverable shape. Rejected in favor of the dedicated `bootstrap` module because `resolve()` couples `config_registry` to `paths` for orchestration logic that isn't `NetworkConfig`-specific, and because the `bootstrap` module leaves room for future process-startup helpers (data-dir resolution, session-dir resolution) without further crate-surface growth.
+
+- **Method on `AppPaths` (`AppPaths::resolve_network_config()`).** Structurally confused — an `AppPaths`-namespaced API that doesn't require an `AppPaths` instance and in fact tolerates its own failure. The hazard should not own the tolerance.
+
+- **Global `log::Log` capture harness for testing the fallback warn.** The `log` facade allows one-shot logger registration per process; `log::set_boxed_logger` cannot be replaced once set. Sharing that single registration across tests creates registration-collision and cross-test-interference hazards that would need `#[serial]` gating and a mutex-guarded buffer. The closure seam achieves the same assertion with no global state.
+
+- **Separate PRs for (a) signature change and (b) entry-point threading.** Rejected because every production callsite needs both changes atomically — a signature-first PR would require temporary `from_env_compat(&Path)` adapters that the threading PR deletes. Pure churn.
+
+- **Defer the headless-entry (`runtime::run`) threading to a follow-up issue.** Rejected because it would leave the single-resolve-per-process invariant half-applied and the design's mental model inconsistent across the two entry points.
+
 ## Consequences
 
 **API shape becomes self-documenting.** `None` is the canonical way to opt out of the `.env` layer. No more per-callsite paragraphs explaining that an empty path is safe. Adding a new callsite that wants to skip `.env` doesn't require re-verifying `read_env_entries`'s fast-path behavior.
@@ -41,24 +55,13 @@ One resolve per process, at the edge, threaded inward.
 
 **`resolve_core_network_for_cli`'s `command_tag` parameter becomes dead weight** once the canonical log message drops per-site tagging. The parameter is removed; the function becomes a 1-line delegator or is deleted in favor of direct `bootstrap::resolve_network_config()` calls at its sites.
 
-## Alternatives considered
-
-- **Method on `NetworkConfig` (`NetworkConfig::resolve()`).** Most type-discoverable shape. Rejected in favor of the dedicated `bootstrap` module because `resolve()` couples `config_registry` to `paths` for orchestration logic that isn't `NetworkConfig`-specific, and because the `bootstrap` module leaves room for future process-startup helpers (data-dir resolution, session-dir resolution) without further crate-surface growth.
-
-- **Method on `AppPaths` (`AppPaths::resolve_network_config()`).** Structurally confused — an `AppPaths`-namespaced API that doesn't require an `AppPaths` instance and in fact tolerates its own failure. The hazard should not own the tolerance.
-
-- **Global `log::Log` capture harness for testing the fallback warn.** The `log` facade allows one-shot logger registration per process; `log::set_boxed_logger` cannot be replaced once set. Sharing that single registration across tests creates registration-collision and cross-test-interference hazards that would need `#[serial]` gating and a mutex-guarded buffer. The closure seam achieves the same assertion with no global state.
-
-- **Separate PRs for (a) signature change and (b) entry-point threading.** Rejected because every production callsite needs both changes atomically — a signature-first PR would require temporary `from_env_compat(&Path)` adapters that the threading PR deletes. Pure churn.
-
-- **Defer the headless-entry (`runtime::run`) threading to a follow-up issue.** Rejected because it would leave the single-resolve-per-process invariant half-applied and the design's mental model inconsistent across the two entry points.
-
 ## Decision history
 
+- 2026-04-16 — created — [PR #143](https://github.com/ryumiel/kiki/pull/143)
 - 2026-09-15 — Documented the existing simulation-only direct resolve as an exception to the shared helper — Simulation skips the application `.env` layer while preserving one network configuration snapshot per process — [PR #251](https://github.com/ryumiel/kiki/pull/251)
 
-## References
+## Related
 
-- Issue [#140](https://github.com/ryumiel/kiki/issues/140) — refactor tracking
-- PR [#139](https://github.com/ryumiel/kiki/pull/139) — introduced the duplicate-resolve pattern and the sentinel sites during `CORE_HTTP_PORT` support
-- ADR-010 — workspace logging convention (unchanged by this ADR)
+- [Issue #140](https://github.com/ryumiel/kiki/issues/140)
+- [PR #139](https://github.com/ryumiel/kiki/pull/139)
+- [ADR-010](adr-010-workspace-logging-convention.md)
