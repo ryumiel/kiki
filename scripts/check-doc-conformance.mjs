@@ -227,7 +227,7 @@ function blankFencedCode(content) {
 
 function displayedText(node) {
   if (typeof node.value === "string") return node.value;
-  return (node.children ?? []).map(displayedText).join("");
+  return `${node.type === "listItem" ? "\u0001" : ""}${(node.children ?? []).map(displayedText).join("")}`;
 }
 
 function compactMarkdown(content) {
@@ -240,7 +240,7 @@ function compactMarkdown(content) {
 
 function historyKind(line) {
   const link =
-    "(?:#\\d+|https?:\\/\\/\\S+|\\[[^\\]]+\\]\\(https?:\\/\\/[^)]+\\))";
+    "(?:#\\d+|https?:\\/\\/[^\\s)]+\\/(?:pull|commit)\\/[^\\s)]+|\\[[^\\]]+\\]\\(https?:\\/\\/[^)]+\\/(?:pull|commit)\\/[^)]+\\))";
   const date = "\\d{4}-\\d{2}-\\d{2}";
   if (new RegExp(`^- ${date} — created — ${link}$`).test(line)) {
     return "created";
@@ -290,7 +290,7 @@ function parseAdr(content) {
     .split(/\r?\n/)
     .map((line) => line.trim())
     .filter(Boolean);
-  return { headings, h2s, sections, historyLines };
+  return { content, headings, h2s, sections, historyLines };
 }
 
 function adrFinding(file, line, rule, message, context) {
@@ -319,6 +319,7 @@ function findAdrSnapshotFindings(root, adrFiles) {
     if (
       h1s.length !== 1 ||
       !h1s[0]?.title ||
+      h1s[0]?.start >= record.h2s[0]?.start ||
       actual.length !== expectedWithRelated.length ||
       actual.some((heading, index) => heading !== expectedWithRelated[index])
     ) {
@@ -493,14 +494,8 @@ function hasRejectedRepairEvidence(root, base, rel, previous, current) {
   return oldEntries.every((oldEntry, index) => {
     const newEntry = newEntries[index];
     if (compactMarkdown(oldEntry) !== compactMarkdown(newEntry)) return false;
-    const oldDestinations = markdownDestinations(
-      oldEntry,
-      previous.sections.get("rejected alternatives") ?? "",
-    );
-    const newDestinations = markdownDestinations(
-      newEntry,
-      current.sections.get("rejected alternatives") ?? "",
-    );
+    const oldDestinations = markdownDestinations(oldEntry, previous.content);
+    const newDestinations = markdownDestinations(newEntry, current.content);
     if (oldDestinations.join("\u0000") === newDestinations.join("\u0000")) {
       return true;
     }
@@ -679,16 +674,26 @@ function findTemporalFindings(root, adrFiles, baseRef) {
       ),
     ];
   }
-  const basePaths = git(root, [
+  const baseTree = git(root, [
     "ls-tree",
     "-r",
     "--name-only",
     base,
     "--",
     "docs/adr",
-  ])
-    .stdout.split(/\r?\n/)
-    .filter(isAdr);
+  ]);
+  if (baseTree.status !== 0) {
+    return [
+      adrFinding(
+        "docs/adr",
+        1,
+        "temporal_coverage",
+        "temporal decision-record comparison is unavailable because the baseline inventory could not be read",
+        "Snapshot checks ran; no baseline records were treated as new.",
+      ),
+    ];
+  }
+  const basePaths = baseTree.stdout.split(/\r?\n/).filter(isAdr);
   const changes = git(root, [
     "diff",
     "--name-status",
@@ -784,6 +789,25 @@ function findTemporalFindings(root, adrFiles, baseRef) {
             "temporal_summary",
             "a legacy record migration requires exactly one ordinary Decision history summary",
             "Created and provenance entries do not count as the migration summary.",
+          ),
+        );
+      }
+      const provenance = validateProvenance(
+        root,
+        base,
+        rel,
+        current,
+        previous,
+        basePaths,
+      );
+      if (provenance.problem) {
+        findings.push(
+          adrFinding(
+            rel,
+            1,
+            "temporal_provenance",
+            provenance.problem,
+            "Provenance-shaped history lines require matching local base evidence.",
           ),
         );
       }

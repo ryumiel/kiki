@@ -139,6 +139,23 @@ test("rejects formatted lifecycle fields and blank history summary fields", () =
   assert.ok(rules.includes("decision_record_history"));
 });
 
+test("requires a leading topic H1 and approved history citations", () => {
+  write(
+    "docs/adr/topic.md",
+    validAdr({
+      history: "- 2026-09-01 — created — https://example.com/unrelated",
+    })
+      .replace("# Example decision\n\n", "")
+      .replace(
+        "## Decision history",
+        "# Example decision\n\n## Decision history",
+      ),
+  );
+  const rules = adrFindings().map((finding) => finding.rule);
+  assert.ok(rules.includes("decision_record_structure"));
+  assert.ok(rules.includes("decision_record_history"));
+});
+
 test("uses an explicit local base for append-only and summary checks", () => {
   initializeGitRepository();
   write("docs/adr/topic.md", validAdr());
