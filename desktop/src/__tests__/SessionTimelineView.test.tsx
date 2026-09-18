@@ -452,6 +452,180 @@ describe("SessionTimelineView — historical events", () => {
     await act(async () => {});
     expect(screen.getByText(/historical event/)).toBeDefined();
   });
+
+  it("suppresses matching historical terminal outcomes while live events exist", async () => {
+    const { getSessionEvents } = await import("../core/coreApi");
+    vi.mocked(getSessionEvents).mockResolvedValueOnce([
+      {
+        timestamp_ms: 1000,
+        kind: "ToolExecuted",
+        intent: "COMMS.REQUEST_LANDING",
+        executed: true,
+        trace_id: "shared-trace",
+      },
+    ]);
+    await act(async () => {
+      useSessionStore.setState({
+        actionOutcomeEvents: [
+          makeActionEvent("tool_completed", {
+            trace_id: "shared-trace",
+            intent_id: "COMMS.REQUEST_LANDING",
+          }),
+        ],
+      });
+    });
+
+    render(<SessionTimelineView />);
+    await act(async () => {});
+
+    expect(screen.getByText(/Completed: COMMS.REQUEST_LANDING/)).toBeDefined();
+    expect(
+      screen.queryByText(/\[Historical\] Executed: COMMS.REQUEST_LANDING/),
+    ).toBeNull();
+  });
+
+  it("preserves unknown historical outcomes beside a live blocked event", async () => {
+    const { getSessionEvents } = await import("../core/coreApi");
+    // The Rust Option<bool> DTO serializes an unknown execution value as null.
+    vi.mocked(getSessionEvents).mockResolvedValueOnce(
+      JSON.parse(
+        '[{"timestamp_ms":1000,"kind":"ToolExecuted","intent":"COMMS.REQUEST_LANDING","executed":null,"trace_id":"shared-trace"}]',
+      ),
+    );
+    useSessionStore.setState({
+      actionOutcomeEvents: [
+        makeActionEvent("tool_blocked", {
+          trace_id: "shared-trace",
+          intent_id: "COMMS.REQUEST_LANDING",
+        }),
+      ],
+    });
+
+    render(<SessionTimelineView />);
+    await act(async () => {});
+
+    expect(
+      screen.getByText(/\[Historical\] Blocked: COMMS.REQUEST_LANDING/),
+    ).toBeDefined();
+  });
+
+  it("restores historical terminal outcomes after live events are cleared", async () => {
+    const { getSessionEvents } = await import("../core/coreApi");
+    vi.mocked(getSessionEvents).mockResolvedValueOnce([
+      {
+        timestamp_ms: 1000,
+        kind: "ToolExecuted",
+        intent: "COMMS.REQUEST_LANDING",
+        executed: true,
+        trace_id: "shared-trace",
+      },
+    ]);
+    await act(async () => {
+      useSessionStore.setState({
+        actionOutcomeEvents: [
+          makeActionEvent("tool_completed", {
+            trace_id: "shared-trace",
+            intent_id: "COMMS.REQUEST_LANDING",
+          }),
+        ],
+      });
+    });
+
+    render(<SessionTimelineView />);
+    await act(async () => {});
+    await act(async () => {
+      useSessionStore.setState({ actionOutcomeEvents: [] });
+    });
+
+    expect(
+      screen.getByText(/\[Historical\] Executed: COMMS.REQUEST_LANDING/),
+    ).toBeDefined();
+  });
+
+  it("keeps historical outcomes with a different intent or blocked meaning", async () => {
+    const { getSessionEvents } = await import("../core/coreApi");
+    vi.mocked(getSessionEvents).mockResolvedValueOnce([
+      {
+        timestamp_ms: 1000,
+        kind: "ToolExecuted",
+        intent: "COMMS.REQUEST_LANDING",
+        executed: true,
+        trace_id: "shared-trace",
+      },
+      {
+        timestamp_ms: 1001,
+        kind: "ToolExecuted",
+        intent: "COMMS.REQUEST_TAKEOFF",
+        executed: false,
+        trace_id: "shared-trace",
+      },
+    ]);
+    await act(async () => {
+      useSessionStore.setState({
+        actionOutcomeEvents: [
+          makeActionEvent("tool_completed", {
+            trace_id: "shared-trace",
+            intent_id: "COMMS.REQUEST_TAKEOFF",
+          }),
+        ],
+      });
+    });
+
+    render(<SessionTimelineView />);
+    await act(async () => {});
+
+    expect(
+      screen.getByText(/\[Historical\] Executed: COMMS.REQUEST_LANDING/),
+    ).toBeDefined();
+    expect(
+      screen.getByText(/\[Historical\] Blocked: COMMS.REQUEST_TAKEOFF/),
+    ).toBeDefined();
+  });
+
+  it("keeps historical records for live dispatches and absent trace IDs", async () => {
+    const { getSessionEvents } = await import("../core/coreApi");
+    vi.mocked(getSessionEvents).mockResolvedValueOnce([
+      {
+        timestamp_ms: 1000,
+        kind: "ToolExecuted",
+        intent: "COMMS.DISPATCHED",
+        executed: true,
+        trace_id: "shared-trace",
+      },
+      {
+        timestamp_ms: 1001,
+        kind: "ToolExecuted",
+        intent: "COMMS.UNTRACED",
+        executed: true,
+        trace_id: null,
+      },
+    ]);
+    await act(async () => {
+      useSessionStore.setState({
+        actionOutcomeEvents: [
+          makeActionEvent("tool_dispatched", {
+            trace_id: "shared-trace",
+            intent_id: "COMMS.DISPATCHED",
+          }),
+          makeActionEvent("tool_completed", {
+            trace_id: "shared-trace",
+            intent_id: "COMMS.UNTRACED",
+          }),
+        ],
+      });
+    });
+
+    render(<SessionTimelineView />);
+    await act(async () => {});
+
+    expect(screen.getByText(/Dispatched: COMMS.DISPATCHED/)).toBeDefined();
+    expect(
+      screen.getByText(/\[Historical\] Executed: COMMS.DISPATCHED/),
+    ).toBeDefined();
+    expect(
+      screen.getByText(/\[Historical\] Executed: COMMS.UNTRACED/),
+    ).toBeDefined();
+  });
 });
 
 describe("SessionTimelineView — dev PTT controls", () => {

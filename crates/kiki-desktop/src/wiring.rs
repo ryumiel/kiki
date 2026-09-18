@@ -183,6 +183,7 @@ pub(crate) fn wire_tauri(wiring: RuntimeWiring, app: &mut tauri::App) {
         speech_handle: wiring.speech_handle.clone(),
         intent_catalog: wiring.intent_catalog.clone(),
         session_owner: wiring.session_owner.clone(),
+        session_dir: wiring.session_dir.clone(),
         test_session_generation: Arc::new(AtomicU64::new(0)),
         workspace_path: wiring.workspace_path.clone(),
         aircraft_ptt_store: wiring.aircraft_ptt_store.clone(),

@@ -294,6 +294,9 @@ pub struct RuntimeWiring {
     pub speech_handle: Arc<SpeechHandle>,
     pub intent_catalog: Arc<IntentCatalog>,
     pub session_owner: Arc<Mutex<SessionOwner>>,
+    /// The `AppPaths.sessions` value captured at startup for the logger and
+    /// desktop historical-query adapter. `None` means path resolution failed.
+    pub session_dir: Option<PathBuf>,
     pub workspace_path: PathBuf,
     pub overlay_tx: broadcast::Sender<kiki_core::contracts::OverlayPayload>,
     pub(crate) transcript_tx: broadcast::Sender<crate::runtime::TranscriptEvent>,
@@ -401,7 +404,7 @@ impl RuntimeWiring {
             .unwrap_or_else(|| std::path::PathBuf::from(".env"));
         let session_dir = app_paths.as_ref().map(|p| p.sessions.clone());
         let data_dir = app_paths.as_ref().map(|p| p.root.clone());
-        let bootstrap = Self::build_stage_bootstrap(&rt, session_dir, data_dir, network);
+        let bootstrap = Self::build_stage_bootstrap(&rt, session_dir.clone(), data_dir, network);
 
         // ── Stage CONTEXT — Workspace and Model Context ─────────────
         let context = Self::build_stage_context(&rt, &bootstrap.world_model);
@@ -476,6 +479,7 @@ impl RuntimeWiring {
             speech_handle: speech_pipeline.speech_handle,
             intent_catalog: speech_pipeline.intent_catalog,
             session_owner: Arc::new(Mutex::new(SessionOwner::Idle)),
+            session_dir,
             workspace_path: context.workspace_path,
             overlay_tx: bootstrap.overlay_tx,
             transcript_tx: bootstrap.transcript_tx,
@@ -1473,6 +1477,7 @@ mod tests {
             speech_handle,
             intent_catalog,
             session_owner: Arc::new(Mutex::new(SessionOwner::Idle)),
+            session_dir: None,
             workspace_path,
             overlay_tx,
             transcript_tx,
