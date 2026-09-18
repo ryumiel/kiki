@@ -226,7 +226,6 @@ function blankFencedCode(content) {
 }
 
 function displayedText(node) {
-  if (node.type === "code") return "";
   if (typeof node.value === "string") return node.value;
   return (node.children ?? []).map(displayedText).join("");
 }
@@ -404,17 +403,44 @@ function sectionText(record, section) {
   return compactMarkdown(record.sections.get(section) ?? "");
 }
 
-function markdownDestinations(content) {
-  return [...content.matchAll(/!?\[[^\]]*\]\(([^)\s]+)(?:\s+[^)]*)?\)/g)].map(
-    (match) => match[1],
-  );
+function markdownDestinations(content, definitionContent = content) {
+  const tree = fromMarkdown(content);
+  const definitionTree = fromMarkdown(definitionContent);
+  const definitions = new Map();
+  for (const node of walkTree(definitionTree)) {
+    if (node.type === "definition" && !definitions.has(node.identifier)) {
+      definitions.set(node.identifier, node.url);
+    }
+  }
+  const destinations = [];
+  for (const node of walkTree(tree)) {
+    if (node.type === "link") destinations.push(node.url);
+    if (node.type === "linkReference") {
+      const destination = definitions.get(node.identifier);
+      if (destination) destinations.push(destination);
+    }
+  }
+  for (const match of content.matchAll(/!?\[[^\]]+\]\[([^\]]+)\]/g)) {
+    const destination = definitions.get(match[1].trim().toLowerCase());
+    if (destination && !destinations.includes(destination)) {
+      destinations.push(destination);
+    }
+  }
+  return destinations;
 }
 
 function rejectedEntries(record) {
-  return blankFencedCode(record.sections.get("rejected alternatives") ?? "")
-    .split(/\r?\n/)
-    .map((line) => line.trim())
-    .filter((line) => line.startsWith("- "));
+  const content = record.sections.get("rejected alternatives") ?? "";
+  const entries = [];
+  for (const node of fromMarkdown(content).children) {
+    if (node.type !== "list") continue;
+    for (const item of node.children) {
+      entries.push(
+        content.slice(item.position.start.offset, item.position.end.offset),
+      );
+    }
+  }
+  return entries;
 }
 
 function resolveAdrDestination(rel, destination) {
@@ -433,10 +459,14 @@ function registryNamesSuccessor(registry, oldSlug, newSlug) {
       return false;
     }
     if (line.includes("|")) {
-      const cells = line.split("|").map((cell) => cell.trim());
+      const cells = line
+        .split("|")
+        .map((cell) => compactMarkdown(cell).replace(/[[\]]/g, ""))
+        .filter(Boolean);
       return (
-        cells.some((cell) => new RegExp(`^${newSlug}(?:\\.md)?$`).test(cell)) &&
-        cells.some((cell) => new RegExp(`^${oldSlug}(?:\\.md)?$`).test(cell))
+        cells[0] === oldSlug &&
+        cells.at(-1) === newSlug &&
+        cells.at(-1) !== "none"
       );
     }
     return new RegExp(
@@ -463,13 +493,20 @@ function hasRejectedRepairEvidence(root, base, rel, previous, current) {
   return oldEntries.every((oldEntry, index) => {
     const newEntry = newEntries[index];
     if (compactMarkdown(oldEntry) !== compactMarkdown(newEntry)) return false;
-    const oldDestinations = markdownDestinations(oldEntry);
-    const newDestinations = markdownDestinations(newEntry);
+    const oldDestinations = markdownDestinations(
+      oldEntry,
+      previous.sections.get("rejected alternatives") ?? "",
+    );
+    const newDestinations = markdownDestinations(
+      newEntry,
+      current.sections.get("rejected alternatives") ?? "",
+    );
     if (oldDestinations.join("\u0000") === newDestinations.join("\u0000")) {
       return true;
     }
     if (oldDestinations.length !== newDestinations.length) return false;
     return oldDestinations.every((oldDestination, destinationIndex) => {
+      if (oldDestination === newDestinations[destinationIndex]) return true;
       const oldTarget = resolveAdrDestination(rel, oldDestination);
       const newTarget = resolveAdrDestination(
         rel,
@@ -528,9 +565,36 @@ function validateProvenance(root, base, rel, current, previous, basePaths) {
   ])
     .stdout.split(/\r?\n/)
     .map((entry) => entry.split("\t"));
-  for (const line of added.filter(
-    (entry) => historyKind(entry) === "provenance",
-  )) {
+  const copiedRanges = [];
+  for (const line of added) {
+    const claim = line.match(/— absorbed ([a-z0-9][a-z0-9-]*) —/);
+    if (!claim) continue;
+    const sources = basePaths.filter(
+      (candidate) => path.posix.basename(candidate, ".md") === claim[1],
+    );
+    if (sources.length !== 1) continue;
+    const sourceContent = readBaseFile(root, base, sources[0]);
+    if (sourceContent === null) continue;
+    const copied = parseAdr(sourceContent).historyLines;
+    const copiedAt = findHistorySequence(
+      current.historyLines,
+      copied,
+      previous.historyLines.length,
+    );
+    if (copiedAt !== -1)
+      copiedRanges.push([copiedAt, copiedAt + copied.length]);
+  }
+  for (let addedIndex = 0; addedIndex < added.length; addedIndex++) {
+    const absoluteIndex = previous.historyLines.length + addedIndex;
+    if (
+      copiedRanges.some(
+        ([start, end]) => absoluteIndex >= start && absoluteIndex < end,
+      )
+    ) {
+      continue;
+    }
+    const line = added[addedIndex];
+    if (historyKind(line) !== "provenance") continue;
     const match = line.match(
       /— (absorbed|renamed from) ([a-z0-9][a-z0-9-]*) —/,
     );

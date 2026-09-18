@@ -274,6 +274,41 @@ test("keeps history and rejected entries append-only while allowing appended alt
   );
 });
 
+test("compares complete alternatives, reference links, and fenced decision content", () => {
+  initializeGitRepository();
+  const baseRecord = validAdr()
+    .replace(
+      "- Other approach — adds complexity — 2026-09-01",
+      "* [Other][alternative] — adds complexity\n  with a wrapped reason — 2026-09-01\n\n[alternative]: old.md",
+    )
+    .replace("Use the selected approach.", "```text\nmode=strict\n```");
+  write("docs/adr/topic.md", baseRecord);
+  write("docs/adr/old.md", validAdr({ topic: "Old" }));
+  const base = commit("base complete alternative");
+
+  write(
+    "docs/adr/topic.md",
+    baseRecord
+      .replace("with a wrapped reason", "with a changed reason")
+      .replace("mode=strict", "mode=permissive"),
+  );
+  const findings = adrFindings({ baseRef: base });
+  assert.ok(
+    findings.some(
+      (finding) => finding.rule === "temporal_rejected_alternatives",
+    ),
+  );
+  assert.ok(findings.some((finding) => finding.rule === "temporal_summary"));
+
+  write("docs/adr/topic.md", baseRecord.replace("old.md", "arbitrary.md"));
+  const referenceRepair = adrFindings({ baseRef: base });
+  assert.ok(
+    referenceRepair.some(
+      (finding) => finding.rule === "temporal_rejected_alternatives",
+    ),
+  );
+});
+
 test("keeps unavailable and legacy temporal coverage explicit while checking snapshots", () => {
   write("docs/adr/topic.md", validAdr());
   assert.ok(
