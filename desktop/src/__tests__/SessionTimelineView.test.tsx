@@ -484,6 +484,31 @@ describe("SessionTimelineView — historical events", () => {
     ).toBeNull();
   });
 
+  it("preserves unknown historical outcomes beside a live blocked event", async () => {
+    const { getSessionEvents } = await import("../core/coreApi");
+    // The Rust Option<bool> DTO serializes an unknown execution value as null.
+    vi.mocked(getSessionEvents).mockResolvedValueOnce(
+      JSON.parse(
+        '[{"timestamp_ms":1000,"kind":"ToolExecuted","intent":"COMMS.REQUEST_LANDING","executed":null,"trace_id":"shared-trace"}]',
+      ),
+    );
+    useSessionStore.setState({
+      actionOutcomeEvents: [
+        makeActionEvent("tool_blocked", {
+          trace_id: "shared-trace",
+          intent_id: "COMMS.REQUEST_LANDING",
+        }),
+      ],
+    });
+
+    render(<SessionTimelineView />);
+    await act(async () => {});
+
+    expect(
+      screen.getByText(/\[Historical\] Blocked: COMMS.REQUEST_LANDING/),
+    ).toBeDefined();
+  });
+
   it("restores historical terminal outcomes after live events are cleared", async () => {
     const { getSessionEvents } = await import("../core/coreApi");
     vi.mocked(getSessionEvents).mockResolvedValueOnce([

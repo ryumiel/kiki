@@ -230,7 +230,7 @@ function historicalTerminalIsLive(
   if (historical.kind !== "ToolExecuted" || !historical.traceId) return false;
 
   const record = historical.raw as SessionEventRecord;
-  if (!record.intent || record.executed === undefined) return false;
+  if (!record.intent || typeof record.executed !== "boolean") return false;
 
   return liveActions.some((live) => {
     if (
