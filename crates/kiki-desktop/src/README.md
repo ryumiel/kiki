@@ -90,7 +90,7 @@ All `#[tauri::command]` functions are exported to the frontend via IPC:
 - `list_capabilities(class: Option<RecipientClass>)` → `Vec<CallabilityEntry>` — Intent callability against the current world model
 
 ### Session Events
-- `get_session_events(filter: Option<String>, search: Option<String>, offset: u32, limit: u32, session_id: Option<String>)` → `Vec<SessionEventDto>` — Historical event query (limit capped at 500); currently disconnected from the runtime's persisted session directory. See [the storage gap](../../../docs/tech-debt/session-history-storage-gap.md). Live timeline events are separate.
+- `get_session_events(filter: Option<String>, search: Option<String>, offset: u32, limit: u32, session_id: Option<String>)` → `Vec<SessionEventDto>` — Historical event query over the startup-captured session directory shared with `EventLogger` (limit capped at 500). Unavailable or unreadable storage returns the command's existing read error, while accessible empty history returns an empty list. Live timeline events remain separate.
 
 ### Diagnostics
 - `log_frontend_error(message: String, source: Option<String>, component_stack: Option<String>)` — Record a frontend error in the desktop log

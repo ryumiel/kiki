@@ -25,7 +25,6 @@ architectural gaps that still matter after the current change is done.
 | [VR health freshness gap](vr-health-freshness-gap.md) | Medium | VR bridge, desktop diagnostics | Historical activity and unknown consumer liveness can appear as healthy readiness. |
 | [Checklist step verification gap](checklist-step-verification-gap.md) | Medium | Checklist engine, runtime | Phase confidence advances steps without completion evidence, and stored terminal state prevents another start. |
 | [API control-catalog coupling](api-control-catalog-coupling.md) | Medium | API, DCS adapter, core | Delta subscriptions import adapter catalog types, leaving the plugin decoupling prerequisite open. |
-| [Session history storage gap](session-history-storage-gap.md) | Medium | Runtime logging, desktop query | Writer and reader choose different directories, disconnecting persisted history retrieval. |
 
 ## Update Rules
 
