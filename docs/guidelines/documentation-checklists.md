@@ -109,14 +109,16 @@ Check these Kiki-specific impact areas:
   `## Related` permitted last; no `## Status` or `## Amendment`; the slug is
   two to eight lowercase hyphenated segments with no date, version marker, or
   milestone word; `## Decision history` is non-empty and each line matches the
-  template grammar. For a migrated or otherwise changed record, manually
-  compare the exact old and candidate revisions: preserve decision meaning,
-  conditions, rejected-option rationale, and existing history in order; verify
-  every cited PR or commit is actual provenance; and record any evidenced
-  rejected-link repair, rename, absorption, or copied-history exception (or
-  that none applies). Retain this concise per-record evidence with the PR.
-  Existing general checks do not replace this manual ADR conformance review
-  (AFDS §5.7, §7.4, §8.1).
+  template grammar. For a structural migration, manually compare the exact old
+  and candidate revisions: preserve decision meaning, conditions,
+  rejected-option rationale, and existing history in order; verify every cited
+  PR or commit is actual provenance; and record any evidenced rejected-link
+  repair, rename, absorption, or copied-history exception (or that none
+  applies). An intentional change to `## Decision`, `## Rationale`, or
+  `## Rejected alternatives` instead follows the existing §5.7 replacement,
+  history, and rejected-alternative rules. Retain this concise per-record
+  evidence with the PR. Existing general checks do not replace this manual ADR
+  conformance review (AFDS §5.7, §7.4, §8.1).
 - **Decision record changed:** `## Decision`, `## Rationale`, or
   `## Rejected alternatives` was edited: exactly one new change-summary history
   line (date, what, why, verified PR or commit link); an abandoned decision
@@ -221,7 +223,7 @@ intent before editing docs; some reports may identify historical template
 drift rather than work that belongs in the current PR.
 
 The trial on 2026-05-16 reported 49 advisory findings; at the
-documentation-standard update (2026-09-11) the count was 48, mostly module
-docs missing newer template headings, plus possible `MAP.md` coverage
-candidates for supporting docs. Treat the count as evidence, not as an
-enforcement threshold.
+documentation-standard update (2026-09-11) the count was 48, mostly older
+decision records and module docs missing newer template headings, plus possible
+`MAP.md` coverage candidates for supporting docs. Treat the count as evidence,
+not as an enforcement threshold.
