@@ -1,3 +1,4 @@
+import path from "node:path";
 import { describe, expect, it } from "vitest";
 
 // eslint-disable-next-line @typescript-eslint/no-require-imports
@@ -5,6 +6,9 @@ const {
   prepareUnifiedStateFixture,
   unifiedStateFixturePath,
 } = require("../../scripts/prepare-unified-state-fixture.cjs");
+const repositoryRoot = path.dirname(
+  path.dirname(path.dirname(unifiedStateFixturePath)),
+);
 
 const createFixtureFileSystem = (initialContents?: string) => {
   let contents = initialContents;
@@ -80,7 +84,7 @@ describe("unified-state fixture preparation", () => {
         fileSystem: fixture.fileSystem,
         runCommand: () => ({ status: 0 }),
       }),
-    ).toThrow(/Run 'cargo .*' from .*kiki/);
+    ).toThrow(`from ${repositoryRoot}.`);
     expect(fixture.contents()).toBeUndefined();
   });
 
