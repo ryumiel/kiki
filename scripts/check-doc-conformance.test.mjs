@@ -23,6 +23,255 @@ function write(relPath, content) {
   fs.writeFileSync(fullPath, content, "utf8");
 }
 
+function runGit(args) {
+  const result = spawnSync("git", ["-C", tempRoot, ...args], {
+    encoding: "utf8",
+  });
+  assert.equal(result.status, 0, result.stderr);
+  return result.stdout.trim();
+}
+
+function initializeGitRepository() {
+  runGit(["init", "--quiet"]);
+  runGit(["config", "user.email", "test@example.com"]);
+  runGit(["config", "user.name", "Conformance Test"]);
+}
+
+function commit(message) {
+  runGit(["add", "."]);
+  runGit(["commit", "--quiet", "-m", message]);
+  return runGit(["rev-parse", "HEAD"]);
+}
+
+function validAdr({ topic = "Example decision", history } = {}) {
+  return [
+    `# ${topic}`,
+    "",
+    "## Context",
+    "The context.",
+    "",
+    "## Decision",
+    "Use the selected approach.",
+    "",
+    "## Rationale",
+    "It fits the constraints.",
+    "",
+    "## Rejected alternatives",
+    "- Other approach — adds complexity — 2026-09-01",
+    "",
+    "## Consequences",
+    "The implementation follows this record.",
+    "",
+    "## Decision history",
+    history ??
+      "- 2026-09-01 — created — [PR #1](https://github.com/example/kiki/pull/1)",
+    "",
+  ].join("\n");
+}
+
+function adrFindings(options = {}) {
+  return analyzeRepository({ root: tempRoot, ...options }).filter(
+    (finding) =>
+      finding.rule.startsWith("decision_record") ||
+      finding.rule.startsWith("temporal_"),
+  );
+}
+
+test("checks direct ADR files with either filename form and ignores fenced headings", () => {
+  write("docs/adr/adr-0001-example.md", validAdr());
+  write("docs/adr/topic-slug.md", validAdr({ topic: "Topic slug" }));
+  write("docs/adr/README.md", "# Registry\n\n## Status\n");
+  write(
+    "docs/adr/fenced.md",
+    `${validAdr({ topic: "Fenced example" })}\n\`\`\`md\n## Status\n## Extra\n\`\`\`\n`,
+  );
+
+  assert.deepEqual(
+    adrFindings().map((finding) => finding.rule),
+    ["temporal_coverage"],
+  );
+});
+
+test("reports ADR snapshot structure, lifecycle, and history grammar gaps", () => {
+  write(
+    "docs/adr/topic.md",
+    [
+      "# Topic",
+      "",
+      "Status: proposed",
+      "",
+      "## Context",
+      "x",
+      "",
+      "## Decision",
+      "x",
+      "",
+      "### Amendment 1",
+      "x",
+      "",
+      "## Consequences",
+      "x",
+      "",
+      "## Decision history",
+      "- malformed",
+      "",
+    ].join("\n"),
+  );
+
+  const rules = adrFindings().map((finding) => finding.rule);
+  assert.ok(rules.includes("decision_record_structure"));
+  assert.ok(rules.includes("decision_record_lifecycle"));
+  assert.ok(rules.includes("decision_record_history"));
+  assert.ok(rules.includes("temporal_coverage"));
+});
+
+test("uses an explicit local base for append-only and summary checks", () => {
+  initializeGitRepository();
+  write("docs/adr/topic.md", validAdr());
+  const base = commit("base ADR");
+
+  write(
+    "docs/adr/topic.md",
+    validAdr({
+      history:
+        "- 2026-09-01 — created — [PR #1](https://github.com/example/kiki/pull/1)\n- 2026-09-02 — selected approach now includes a guard — it prevents unsafe use — [PR #2](https://github.com/example/kiki/pull/2)",
+    }).replace(
+      "Use the selected approach.",
+      "Use the selected approach with a guard.",
+    ),
+  );
+
+  assert.deepEqual(adrFindings({ baseRef: base }), []);
+
+  write(
+    "docs/adr/topic.md",
+    validAdr().replace(
+      "Use the selected approach.",
+      "Use a different approach.",
+    ),
+  );
+  assert.ok(
+    adrFindings({ baseRef: base }).some(
+      (finding) => finding.rule === "temporal_summary",
+    ),
+  );
+});
+
+test("keeps unavailable and legacy temporal coverage explicit while checking snapshots", () => {
+  write("docs/adr/topic.md", validAdr());
+  assert.ok(
+    adrFindings({ baseRef: "not-a-local-ref" }).some(
+      (finding) => finding.rule === "temporal_coverage",
+    ),
+  );
+
+  initializeGitRepository();
+  write(
+    "docs/adr/topic.md",
+    [
+      "# Topic",
+      "",
+      "## Status",
+      "",
+      "Accepted",
+      "",
+      "## Decision",
+      "Old",
+      "",
+    ].join("\n"),
+  );
+  const legacyBase = commit("legacy ADR");
+  write(
+    "docs/adr/topic.md",
+    validAdr({
+      history:
+        "- 2026-09-02 — migrated record structure — AFDS v3 requires the current sections — [PR #2](https://github.com/example/kiki/pull/2)",
+    }),
+  );
+
+  const findings = adrFindings({ baseRef: legacyBase });
+  assert.ok(
+    findings.some((finding) => finding.rule === "temporal_legacy_coverage"),
+  );
+  assert.ok(!findings.some((finding) => finding.rule === "temporal_coverage"));
+});
+
+test("rejects unevidenced alternative repairs and provenance claims", () => {
+  initializeGitRepository();
+  write(
+    "docs/adr/topic.md",
+    validAdr().replace(
+      "Other approach — adds complexity — 2026-09-01",
+      "[Other approach](other.md) — adds complexity — 2026-09-01",
+    ),
+  );
+  write("docs/adr/other.md", validAdr({ topic: "Other approach" }));
+  const base = commit("base alternatives");
+
+  write("docs/adr/replacement.md", validAdr({ topic: "Replacement" }));
+  write(
+    "docs/adr/topic.md",
+    validAdr({
+      history:
+        "- 2026-09-01 — created — [PR #1](https://github.com/example/kiki/pull/1)\n- 2026-09-02 — absorbed missing-record — [PR #2](https://github.com/example/kiki/pull/2)",
+    }).replace(
+      "Other approach — adds complexity — 2026-09-01",
+      "[Other approach](replacement.md) — adds complexity — 2026-09-01",
+    ),
+  );
+
+  const rules = adrFindings({ baseRef: base }).map((finding) => finding.rule);
+  assert.ok(rules.includes("temporal_rejected_alternatives"));
+  assert.ok(rules.includes("temporal_provenance"));
+});
+
+test("accepts locally evidenced ADR rename repairs and absorbed history", () => {
+  initializeGitRepository();
+  const sourceHistory =
+    "- 2026-09-01 — created — [PR #1](https://github.com/example/kiki/pull/1)";
+  write(
+    "docs/adr/topic.md",
+    validAdr().replace(
+      "Other approach — adds complexity — 2026-09-01",
+      "[Other approach](other.md) — adds complexity — 2026-09-01",
+    ),
+  );
+  write(
+    "docs/adr/other.md",
+    validAdr({ topic: "Other approach", history: sourceHistory }),
+  );
+  write(
+    "docs/adr/absorbed.md",
+    validAdr({ topic: "Absorbed decision", history: sourceHistory }),
+  );
+  const base = commit("base records");
+
+  fs.renameSync(
+    path.join(tempRoot, "docs/adr/other.md"),
+    path.join(tempRoot, "docs/adr/renamed-other.md"),
+  );
+  fs.rmSync(path.join(tempRoot, "docs/adr/absorbed.md"));
+  write(
+    "docs/adr/topic.md",
+    validAdr({
+      history: `${sourceHistory}\n${sourceHistory}\n- 2026-09-02 — absorbed absorbed — [PR #2](https://github.com/example/kiki/pull/2)`,
+    }).replace(
+      "Other approach — adds complexity — 2026-09-01",
+      "[Other approach](renamed-other.md) — adds complexity — 2026-09-01",
+    ),
+  );
+  runGit(["add", "-A"]);
+
+  const findings = adrFindings({ baseRef: base });
+  assert.ok(
+    !findings.some((finding) =>
+      ["temporal_rejected_alternatives", "temporal_provenance"].includes(
+        finding.rule,
+      ),
+    ),
+  );
+});
+
 test("detects unresolved placeholders in durable docs while skipping examples", () => {
   write(
     "docs/arch/real-doc.md",
@@ -70,7 +319,7 @@ test("does not treat inline code generics as unresolved placeholders", () => {
   assert.equal(findings.length, 0);
 });
 
-test("checks required headings for ADR, roadmap, tech-debt, and module docs", () => {
+test("checks required headings for non-ADR docs while ADRs use record findings", () => {
   write(
     "docs/adr/adr-0001-example.md",
     ["# ADR-0001: Example", "", "## Status", "", "Accepted", ""].join("\n"),
@@ -118,13 +367,15 @@ test("checks required headings for ADR, roadmap, tech-debt, and module docs", ()
     findings.map((finding) => `${finding.file}:${finding.rule}`),
     [
       "crates/example/src/README.md:required_heading",
-      "docs/adr/adr-0001-example.md:required_heading",
+      "docs/adr:temporal_coverage",
+      "docs/adr/adr-0001-example.md:decision_record_structure",
+      "docs/adr/adr-0001-example.md:decision_record_history",
+      "docs/adr/adr-0001-example.md:decision_record_lifecycle",
       "docs/tech-debt/example.md:required_heading",
     ],
   );
   assert.match(findings[0].message, /Quickstart/);
-  assert.match(findings[1].message, /Context/);
-  assert.match(findings[2].message, /Suggested Cleanup Direction/);
+  assert.match(findings.at(-1).message, /Suggested Cleanup Direction/);
 });
 
 test("reports possible discoverability gaps as advisory findings", () => {
@@ -880,4 +1131,26 @@ test("CLI remains advisory and exits zero when findings are present", () => {
   assert.equal(result.status, 0, result.stderr);
   assert.match(result.stdout, /Advisory findings/);
   assert.match(result.stdout, /docs\/arch\/placeholder\.md:3/);
+});
+
+test("CLI distinguishes missing base usage from unavailable advisory coverage", () => {
+  write("docs/adr/topic.md", validAdr());
+  const script = path.join(import.meta.dirname, "check-doc-conformance.mjs");
+  const missing = spawnSync(
+    process.execPath,
+    [script, "--root", tempRoot, "--base"],
+    {
+      encoding: "utf8",
+    },
+  );
+  assert.equal(missing.status, 2);
+  assert.match(missing.stderr, /Missing value for --base/);
+
+  const unavailable = spawnSync(
+    process.execPath,
+    [script, "--root", tempRoot, "--base", "missing-local-ref"],
+    { encoding: "utf8" },
+  );
+  assert.equal(unavailable.status, 0, unavailable.stderr);
+  assert.match(unavailable.stdout, /temporal_coverage/);
 });
