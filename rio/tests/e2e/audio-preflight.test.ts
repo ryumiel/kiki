@@ -1,12 +1,12 @@
 import { spawn } from "node:child_process";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
-import { join, resolve } from "node:path";
+import { isAbsolute, join, relative, resolve, sep } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { WebSocketServer } from "ws";
 
 const fixture = "fixtures/audio-preflight/registration.fixture.ts";
 const rioRoot = resolve(__dirname, "../..");
-const vitestBin = resolve(rioRoot, "node_modules/.bin/vitest");
+const vitestEntry = resolve(rioRoot, "node_modules/vitest/vitest.mjs");
 const ephemeralRoot = resolve(rioRoot, "../.ephemeral");
 
 type VitestReport = {
@@ -54,8 +54,15 @@ async function runFixture(
 ): Promise<VitestReport> {
   const reportPath = join(outputDir, `${mode}.json`);
   const configPath = join(outputDir, `${mode}.config.mts`);
+  const fixtureRoot = resolve(__dirname, "fixtures");
   const fixturePath = resolve(__dirname, fixture);
-  if (!fixturePath.startsWith(`${resolve(__dirname, "fixtures")}/`))
+  const fixtureRelative = relative(fixtureRoot, fixturePath);
+  if (
+    !fixtureRelative ||
+    isAbsolute(fixtureRelative) ||
+    fixtureRelative === ".." ||
+    fixtureRelative.startsWith(`..${sep}`)
+  )
     throw new Error("Audio preflight fixture escaped its owned directory");
   await writeFile(
     configPath,
@@ -65,8 +72,9 @@ async function runFixture(
   const output = await new Promise<{ code: number | null; stderr: string }>(
     (resolveChild, rejectChild) => {
       const child = spawn(
-        vitestBin,
+        process.execPath,
         [
+          vitestEntry,
           "run",
           "--config",
           configPath,
