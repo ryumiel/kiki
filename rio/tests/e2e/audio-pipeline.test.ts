@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import type { WebSocketServer } from "ws";
+import type { ConversationSession } from "../../src/conversation/session";
 import {
   encodeBinaryAudioFrame,
   MSG_TYPE_AUDIO_CAPTURE,
@@ -38,6 +39,7 @@ class ControlledProviderSocket extends EventEmitter {
 const fixture = vi.hoisted(() => ({
   audioServer: null as WebSocketServer | null,
   providerSocket: null as ControlledProviderSocket | null,
+  conversation: null as ConversationSession | null,
   clients: new Set<import("ws").default>(),
   statuses: [] as string[],
 }));
@@ -79,6 +81,22 @@ vi.mock("../../src/transport/token", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../src/transport/token")>()),
   loadIpcToken: () => "audio-fixture-token",
 }));
+
+vi.mock("../../src/conversation/session", async (importOriginal) => {
+  const actual =
+    await importOriginal<typeof import("../../src/conversation/session")>();
+
+  class CapturedConversationSession extends actual.ConversationSession {
+    constructor(
+      ...args: ConstructorParameters<typeof actual.ConversationSession>
+    ) {
+      super(...args);
+      fixture.conversation = this;
+    }
+  }
+
+  return { ...actual, ConversationSession: CapturedConversationSession };
+});
 
 vi.mock("../../src/transport/ws", () => ({
   startRioServer: () => ({ clients: new Set(), close: vi.fn() }),
@@ -129,11 +147,13 @@ beforeEach(async () => {
   });
   fixture.audioServer = null;
   fixture.providerSocket = null;
+  fixture.conversation = null;
   fixture.clients.clear();
   fixture.statuses.length = 0;
 });
 
 afterEach(async () => {
+  if (fixture.conversation) await fixture.conversation.close();
   for (const client of fixture.clients) client.terminate();
   fixture.clients.clear();
   if (fixture.audioServer) {
@@ -211,9 +231,36 @@ async function connectAndWaitForClose(url: string): Promise<number> {
   });
 }
 
-async function processingBarrier(): Promise<void> {
-  await new Promise<void>((resolveTick) => setImmediate(resolveTick));
-  await new Promise<void>((resolveTick) => setImmediate(resolveTick));
+function processingBarrier(
+  client: import("ws").default,
+  label: string,
+): Promise<void> {
+  return new Promise((resolve, reject) => {
+    const timeout = setTimeout(() => {
+      client.removeListener("pong", onPong);
+      client.removeListener("error", onError);
+      reject(
+        new Error(`Timed out waiting for audio processing barrier: ${label}`),
+      );
+    }, 1_000);
+    const onPong = () => {
+      clearTimeout(timeout);
+      client.removeListener("error", onError);
+      resolve();
+    };
+    const onError = (error: Error) => {
+      clearTimeout(timeout);
+      client.removeListener("pong", onPong);
+      reject(error);
+    };
+    client.once("pong", onPong);
+    client.once("error", onError);
+    try {
+      client.ping();
+    } catch (error) {
+      onError(error instanceof Error ? error : new Error(String(error)));
+    }
+  });
 }
 
 function pttStart(): string {
@@ -242,6 +289,19 @@ function eventsOf(
   return provider.events.filter((event) => event.type === type);
 }
 
+function audioEventTypesSince(
+  provider: ControlledProviderSocket,
+  start: number,
+): string[] {
+  return provider.events
+    .slice(start)
+    .map((event) => event.type)
+    .filter(
+      (type) =>
+        type.startsWith("input_audio_buffer.") || type === "response.create",
+    );
+}
+
 function completeResponse(provider: ControlledProviderSocket): void {
   provider.emit(
     "message",
@@ -259,10 +319,15 @@ test("actual authenticated audio ingress composes session and provider wire even
   const preReady = await openClient(url);
   await send(preReady, pttStart());
   await send(preReady, frame(Buffer.from([0xaa, 0xbb]), true));
-  await processingBarrier();
-  expect(eventsOf("input_audio_buffer.append", provider)).toHaveLength(0);
+  await processingBarrier(preReady, "pre-ready turn");
+  expect(audioEventTypesSince(provider, 0)).toEqual([]);
 
   provider.open();
+  await processingBarrier(
+    preReady,
+    "pre-ready replay after provider readiness",
+  );
+  expect(audioEventTypesSince(provider, 0)).toEqual([]);
   await vi.waitFor(() =>
     expect(eventsOf("session.update", provider)).toHaveLength(2),
   );
@@ -280,6 +345,7 @@ test("actual authenticated audio ingress composes session and provider wire even
     expect(eventsOf("session.update", provider)).toHaveLength(3),
   );
   const contextBeforeAudio = eventsOf("session.update", provider).length;
+  const validTurnStart = provider.events.length;
   const first = Buffer.from([0x01, 0x02, 0x03, 0x04]);
   const second = Buffer.from([0x05, 0x06]);
   await send(client, frame(first, false));
@@ -294,12 +360,19 @@ test("actual authenticated audio ingress composes session and provider wire even
   ).toEqual([first.toString("base64"), second.toString("base64")]);
   expect(eventsOf("input_audio_buffer.commit", provider)).toHaveLength(1);
   expect(eventsOf("response.create", provider)).toHaveLength(1);
+  expect(audioEventTypesSince(provider, validTurnStart)).toEqual([
+    "input_audio_buffer.append",
+    "input_audio_buffer.append",
+    "input_audio_buffer.commit",
+    "response.create",
+  ]);
   expect(eventsOf("session.update", provider)).toHaveLength(contextBeforeAudio);
   expect(eventsOf("session.update", provider).at(-1)?.session).toMatchObject({
     instructions: expect.stringContaining("Pilot is speaking directly to you"),
   });
 
   completeResponse(provider);
+  const fallbackTurnStart = provider.events.length;
   const fallback = await openClient(url);
   await send(
     fallback,
@@ -320,9 +393,15 @@ test("actual authenticated audio ingress composes session and provider wire even
   );
   expect(eventsOf("input_audio_buffer.commit", provider)).toHaveLength(2);
   expect(eventsOf("response.create", provider)).toHaveLength(2);
+  expect(audioEventTypesSince(provider, fallbackTurnStart)).toEqual([
+    "input_audio_buffer.append",
+    "input_audio_buffer.commit",
+    "response.create",
+  ]);
   expect(eventsOf("session.update", provider).at(-1)?.session).toMatchObject({
     instructions: expect.stringContaining("Vosk local speech recognition"),
   });
+  completeResponse(provider);
 });
 
 test("actual audio ingress rejects unauthorized and malformed input without provider audio", async () => {
@@ -347,6 +426,6 @@ test("actual audio ingress rejects unauthorized and malformed input without prov
     JSON.stringify({ type: "audio", audio: [1, 2], is_last: true }),
   );
   await send(client, Buffer.from([MSG_TYPE_AUDIO_CAPTURE, 0x01, 0x02]));
-  await processingBarrier();
+  await processingBarrier(client, "invalid audio inputs");
   expect(provider.events).toHaveLength(eventCount);
 });

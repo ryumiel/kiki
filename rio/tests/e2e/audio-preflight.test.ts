@@ -145,16 +145,23 @@ describe("audio preflight registration", () => {
     }
   });
 
-  it("makes direct Promise use observable instead of silently registering it", async () => {
+  it("proves direct Promise registration is a skipped counterexample", async () => {
     const report = await runFixture(
       "direct-promise",
       availableUrl,
       "fixture-key",
     );
     expect(report.numPassedTests).toBe(1);
-    expect(namedStatuses(report)).toContainEqual([
-      "audio preflight direct-Promise contract returns a Promise that callers must await before collection",
-      "passed",
+    expect(report.numPendingTests).toBe(1);
+    expect(namedStatuses(report)).toEqual([
+      [
+        "audio preflight direct-Promise counterexample body is skipped because the unresolved false Promise is truthy",
+        "skipped",
+      ],
+      [
+        "audio preflight awaited false body executes after awaiting availability",
+        "passed",
+      ],
     ]);
   });
 });
