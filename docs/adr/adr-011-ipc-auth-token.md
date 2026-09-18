@@ -50,10 +50,10 @@ LAN-exposed IPC while retaining an injectable test path.
 ## Rejected alternatives
 
 - **Pull-based token endpoint**: Rejected because an unauthenticated endpoint
-  defeats the purpose when `CORE_BIND_ADDR` is non-loopback
+  defeats the purpose when `CORE_BIND_ADDR` is non-loopback — 2026-03-21.
 - **Nonce challenge protocol**: Rejected as disproportionate complexity for the
-  local-machine defense-in-depth threat model
-- **mTLS**: Out of scope; separate concern with higher infrastructure cost
+  local-machine defense-in-depth threat model — 2026-03-21.
+- **mTLS**: Out of scope; separate concern with higher infrastructure cost — 2026-03-21.
 
 ## Consequences
 - New file artifact (`ipc-token`) that must be cleaned up on shutdown

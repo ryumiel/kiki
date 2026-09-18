@@ -117,16 +117,16 @@ reader-interference and mixed-generation failures without an unbounded protocol.
 
 - Keep the v3 triple-buffer and add more consumer-side cursors.
   - Rejected because it keeps consumers in the business of mutating shared read
-    state and does not solve coherent atlas plus layout publication.
+    state and does not solve coherent atlas plus layout publication — 2026-03-26.
 - Passive readers over three frame slots with no consumer reservations.
   - Rejected because a producer can still overwrite a slot while a slow consumer
-    is reading it.
+    is reading it — 2026-03-26.
 - Duplicate the atlas stream per consumer.
   - Rejected because it doubles the already large atlas memory footprint and
-    does not improve the protocol shape.
+    does not improve the protocol shape — 2026-03-26.
 - General-purpose unbounded multi-reader protocol.
   - Rejected because Kiki only needs one producer and two known readers for this
-    workflow; a fixed-role bounded design is simpler and sufficient.
+    workflow; a fixed-role bounded design is simpler and sufficient — 2026-03-26.
 
 ## Consequences
 

@@ -59,10 +59,10 @@ This separation keeps the Core below runtime services while allowing headless op
 
 ## Rejected alternatives
 
-- **Adding `headless` subcommand to existing CLI binary:** Rejected -- would create a Cargo dependency cycle (`kiki-core` -> `kiki-runtime` -> `kiki-core`).
-- **Moving CLI binary out of `kiki-core`:** Rejected -- higher blast radius for marginal UX benefit.
-- **Feature-gated headless in desktop:** Rejected -- does not enforce architectural separation at crate level.
-- **`#[cfg]`-switched VrSettings type:** Rejected -- makes cross-platform tests brittle. `VrSettingsCompat` provides stable shape everywhere.
+- **Adding `headless` subcommand to existing CLI binary:** Rejected -- would create a Cargo dependency cycle (`kiki-core` -> `kiki-runtime` -> `kiki-core`) — 2026-03-06.
+- **Moving CLI binary out of `kiki-core`:** Rejected -- higher blast radius for marginal UX benefit — 2026-03-06.
+- **Feature-gated headless in desktop:** Rejected -- does not enforce architectural separation at crate level — 2026-03-06.
+- **`#[cfg]`-switched VrSettings type:** Rejected -- makes cross-platform tests brittle. `VrSettingsCompat` provides stable shape everywhere — 2026-03-06.
 
 ## Consequences
 

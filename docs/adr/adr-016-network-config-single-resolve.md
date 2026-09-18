@@ -33,15 +33,15 @@ configuration snapshots from diverging inside a running process.
 
 ## Rejected alternatives
 
-- **Method on `NetworkConfig` (`NetworkConfig::resolve()`).** Most type-discoverable shape. Rejected in favor of the dedicated `bootstrap` module because `resolve()` couples `config_registry` to `paths` for orchestration logic that isn't `NetworkConfig`-specific, and because the `bootstrap` module leaves room for future process-startup helpers (data-dir resolution, session-dir resolution) without further crate-surface growth.
+- **Method on `NetworkConfig` (`NetworkConfig::resolve()`).** Most type-discoverable shape. Rejected in favor of the dedicated `bootstrap` module because `resolve()` couples `config_registry` to `paths` for orchestration logic that isn't `NetworkConfig`-specific, and because the `bootstrap` module leaves room for future process-startup helpers (data-dir resolution, session-dir resolution) without further crate-surface growth — 2026-04-16.
 
-- **Method on `AppPaths` (`AppPaths::resolve_network_config()`).** Structurally confused — an `AppPaths`-namespaced API that doesn't require an `AppPaths` instance and in fact tolerates its own failure. The hazard should not own the tolerance.
+- **Method on `AppPaths` (`AppPaths::resolve_network_config()`).** Structurally confused — an `AppPaths`-namespaced API that doesn't require an `AppPaths` instance and in fact tolerates its own failure. The hazard should not own the tolerance — 2026-04-16.
 
-- **Global `log::Log` capture harness for testing the fallback warn.** The `log` facade allows one-shot logger registration per process; `log::set_boxed_logger` cannot be replaced once set. Sharing that single registration across tests creates registration-collision and cross-test-interference hazards that would need `#[serial]` gating and a mutex-guarded buffer. The closure seam achieves the same assertion with no global state.
+- **Global `log::Log` capture harness for testing the fallback warn.** The `log` facade allows one-shot logger registration per process; `log::set_boxed_logger` cannot be replaced once set. Sharing that single registration across tests creates registration-collision and cross-test-interference hazards that would need `#[serial]` gating and a mutex-guarded buffer. The closure seam achieves the same assertion with no global state — 2026-04-16.
 
-- **Separate PRs for (a) signature change and (b) entry-point threading.** Rejected because every production callsite needs both changes atomically — a signature-first PR would require temporary `from_env_compat(&Path)` adapters that the threading PR deletes. Pure churn.
+- **Separate PRs for (a) signature change and (b) entry-point threading.** Rejected because every production callsite needs both changes atomically — a signature-first PR would require temporary `from_env_compat(&Path)` adapters that the threading PR deletes. Pure churn — 2026-04-16.
 
-- **Defer the headless-entry (`runtime::run`) threading to a follow-up issue.** Rejected because it would leave the single-resolve-per-process invariant half-applied and the design's mental model inconsistent across the two entry points.
+- **Defer the headless-entry (`runtime::run`) threading to a follow-up issue.** Rejected because it would leave the single-resolve-per-process invariant half-applied and the design's mental model inconsistent across the two entry points — 2026-04-16.
 
 ## Consequences
 

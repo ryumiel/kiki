@@ -314,25 +314,25 @@ lock-free extraction path and embedded fallback for ordinary operation.
 
 Build a full terminal UI with real-time gauge table, interactive curve editor, and calibration workflow.
 
-**Rejected because:** High implementation effort for a niche workflow. The CLI + JSON approach is more composable and covers the same use cases with less code. A TUI can be layered on top later if demand warrants it.
+**Rejected because:** High implementation effort for a niche workflow. The CLI + JSON approach is more composable and covers the same use cases with less code. A TUI can be layered on top later if demand warrants it — 2026-04-04.
 
 ### Web UI Extension
 
 Extend the Tauri desktop app or add a standalone web page for gauge calibration.
 
-**Rejected because:** The desktop app targets end users, not developers doing aircraft calibration. Adding a calibration UI to the desktop app conflates audiences. A standalone web page requires serving static assets — more infrastructure than CLI commands for the same capability.
+**Rejected because:** The desktop app targets end users, not developers doing aircraft calibration. Adding a calibration UI to the desktop app conflates audiences. A standalone web page requires serving static assets — more infrastructure than CLI commands for the same capability — 2026-04-04.
 
 ### RwLock Instead of ArcSwap
 
 Use `RwLock<Arc<HashMap<...>>>` instead of `ArcSwap`.
 
-**Not rejected outright** — this is a viable alternative. The read path would acquire a read lock on every `denormalize()` call (~30Hz × hundreds of controls). While `RwLock` read locks are cheap when uncontended, `ArcSwap` eliminates even that overhead. The difference is likely negligible in practice, but `ArcSwap` is the cleaner semantic fit for "read-mostly, write-rarely" data.
+**Not rejected outright** — this is a viable alternative. The read path would acquire a read lock on every `denormalize()` call (~30Hz × hundreds of controls). While `RwLock` read locks are cheap when uncontended, `ArcSwap` eliminates even that overhead. The difference is likely negligible in practice, but `ArcSwap` is the cleaner semantic fit for "read-mostly, write-rarely" data — 2026-04-04.
 
 ### Keep Compile-Time Embedding, Add Overlay File
 
 Keep `include_str!()` as the primary LUT source but allow a runtime overlay file that patches individual entries.
 
-**Rejected because:** This creates a confusing dual-source model where the effective LUT is a merge of embedded + overlay. Debugging "which value is this gauge actually using?" becomes harder. A single authoritative file with an embedded fallback is simpler to reason about.
+**Rejected because:** This creates a confusing dual-source model where the effective LUT is a merge of embedded + overlay. Debugging "which value is this gauge actually using?" becomes harder. A single authoritative file with an embedded fallback is simpler to reason about — 2026-04-04.
 
 ## Consequences
 

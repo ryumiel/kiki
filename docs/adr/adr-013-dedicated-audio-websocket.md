@@ -28,9 +28,9 @@ retaining an unused base64 fallback.
 
 - **Prioritized single-connection read loop**: TCP ordering prevents true
   decoupling — a single long text frame blocks the read syscall regardless of
-  application-layer `select!` priority.
+  application-layer `select!` priority — 2026-03-24.
 - **WebTransport / QUIC**: Disproportionate complexity for localhost IPC between
-  two processes on the same machine.
+  two processes on the same machine — 2026-03-24.
 
 ## Consequences
 

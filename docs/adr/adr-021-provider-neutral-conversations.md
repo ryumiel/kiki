@@ -54,15 +54,15 @@ preparation without implying live-provider or DCS qualification.
 ## Rejected alternatives
 
 - Keep Grok-specific calls in Rio composition: rejected because a second provider
-  would duplicate orchestration, validation and lifecycle policy.
+  would duplicate orchestration, validation and lifecycle policy — 2026-09-08.
 - Require PCM for every provider: rejected because native WebRTC endpoints can
-  own their media without relaying it through Rio.
+  own their media without relaying it through Rio — 2026-09-08.
 - Add dynamic provider discovery or automatic failover: rejected because it adds
-  unnecessary framework and credential/billing ambiguity to a bounded deployment.
+  unnecessary framework and credential/billing ambiguity to a bounded deployment — 2026-09-08.
 - Replace Core with canned tool success: rejected because it cannot verify real
-  eligibility, freshness, dispatch or failure semantics.
+  eligibility, freshness, dispatch or failure semantics — 2026-09-08.
 - Make simulation the normal runtime default: rejected because simulated state
-  must be explicit and normal Windows/device behavior must remain available.
+  must be explicit and normal Windows/device behavior must remain available — 2026-09-08.
 
 ## Consequences
 

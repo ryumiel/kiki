@@ -34,8 +34,8 @@ the non-deterministic radio mapping at its source.
 
 ## Rejected alternatives
 
-- **Big-bang single PR** — All changes in one PR. Rejected: massive review burden (~30+ files across 6 crates), all-or-nothing rollback, merge conflict risk with concurrent work.
-- **TX-only fix with hardcoded device-ID lookup** — Fix the symptom without the abstraction. Rejected: adds another hardcoded F-14 assumption, doesn't address divergence risk, compounds tech debt for future aircraft or radio changes.
+- **Big-bang single PR** — All changes in one PR. Rejected: massive review burden (~30+ files across 6 crates), all-or-nothing rollback, merge conflict risk with concurrent work — 2026-03-15.
+- **TX-only fix with hardcoded device-ID lookup** — Fix the symptom without the abstraction. Rejected: adds another hardcoded F-14 assumption, doesn't address divergence risk, compounds tech debt for future aircraft or radio changes — 2026-03-15.
 
 ## Consequences
 

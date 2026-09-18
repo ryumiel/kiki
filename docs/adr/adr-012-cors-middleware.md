@@ -41,7 +41,8 @@ and keeps preflight handling ahead of authentication.
 Implementing CORS correctly requires handling preflight, simple requests,
 credentialed requests, and Vary headers per the W3C spec. This is ~60-80 lines
 of non-trivial HTTP spec code versus ~5 lines with `tower-http`, which is
-battle-tested and already present in `Cargo.lock` transitively (via `reqwest`).
+battle-tested and already present in `Cargo.lock` transitively (via `reqwest`) —
+2026-03-21.
 
 ## Consequences
 - Adds `tower-http` as a direct dependency of `kiki-api` (already transitive)
