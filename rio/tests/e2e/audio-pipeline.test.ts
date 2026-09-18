@@ -378,7 +378,7 @@ test("actual authenticated audio ingress composes session and provider wire even
     fallback,
     JSON.stringify({
       type: "fallback_audio",
-      session_id: "fallback-42",
+      session_id: "00000000-0000-4000-8000-000000000042",
       recipient_class: "Tanker",
     }),
   );
