@@ -504,9 +504,14 @@ mod tests {
     fn production_reader_retrieves_event_logger_records_after_drop() {
         use kiki_core::logging::{EventLogger, ToolLog};
 
-        let dir = make_temp_dir();
+        let root = make_temp_dir();
+        let session_dir = root.path().join("data").join("sessions");
+        assert!(
+            !session_dir.exists(),
+            "the logger must prepare an initially absent nested session directory"
+        );
         {
-            let logger = EventLogger::new(Some(dir.path().to_path_buf()));
+            let logger = EventLogger::new(Some(session_dir.clone()));
             logger.record_tool(ToolLog {
                 intent: "COMMS.REQUEST_TAKEOFF",
                 executed: true,
@@ -516,7 +521,7 @@ mod tests {
             logger.record_error("radio unavailable");
         }
 
-        let events = read_session_events(Some(dir.path()), None, None, 0, 50, None).unwrap();
+        let events = read_session_events(Some(&session_dir), None, None, 0, 50, None).unwrap();
 
         assert_eq!(events.len(), 2);
         assert_eq!(events[0].intent.as_deref(), Some("COMMS.REQUEST_TAKEOFF"));
@@ -526,6 +531,8 @@ mod tests {
 
     #[test]
     fn production_reader_reports_unavailable_and_non_directory_paths() {
+        use kiki_core::logging::EventLogger;
+
         let dir = make_temp_dir();
         let missing = dir.path().join("missing");
         let unavailable = read_session_events(None, None, None, 0, 50, None).unwrap_err();
@@ -539,7 +546,21 @@ mod tests {
         std::fs::write(&file, "not a directory").unwrap();
         let file_error = read_session_events(Some(&file), None, None, 0, 50, None).unwrap_err();
 
-        for error in [unavailable, missing_error, file_error] {
+        let obstacle = dir.path().join("data");
+        std::fs::write(&obstacle, "preserve this obstacle").unwrap();
+        let blocked_session_dir = obstacle.join("sessions");
+        let logger = EventLogger::new(Some(blocked_session_dir.clone()));
+        logger.record_error("logging remains nonfatal when storage is blocked");
+        let blocked_error =
+            read_session_events(Some(&blocked_session_dir), None, None, 0, 50, None).unwrap_err();
+        assert!(obstacle.is_file());
+        assert_eq!(
+            std::fs::read_to_string(&obstacle).unwrap(),
+            "preserve this obstacle"
+        );
+        assert!(!blocked_session_dir.exists());
+
+        for error in [unavailable, missing_error, file_error, blocked_error] {
             assert_eq!(error.code, DesktopErrorCode::ReadSessionLogsDir);
         }
     }

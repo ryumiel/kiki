@@ -15,12 +15,24 @@ impl Default for EventLogger {
 }
 
 impl EventLogger {
+    /// Create a logger backed by a new session file when a captured directory is supplied.
+    ///
+    /// Missing ancestors of the supplied session directory are created before the session file.
+    /// A preparation or file-creation error is diagnostic-only so startup and console logging
+    /// remain available without persisted session events.
     pub fn new(session_dir: Option<PathBuf>) -> Self {
-        let log = session_dir.and_then(|dir| match SessionLog::create(&dir) {
-            Ok(l) => Some(l),
-            Err(e) => {
-                eprintln!("[EventLogger] Failed to create session log: {e}");
-                None
+        let log = session_dir.and_then(|dir| {
+            if let Err(e) = std::fs::create_dir_all(&dir) {
+                eprintln!("[EventLogger] Failed to prepare session log directory: {e}");
+                return None;
+            }
+
+            match SessionLog::create(&dir) {
+                Ok(l) => Some(l),
+                Err(e) => {
+                    eprintln!("[EventLogger] Failed to create session log: {e}");
+                    None
+                }
             }
         });
         Self { log }
@@ -92,8 +104,11 @@ mod tests {
 
     #[test]
     fn event_logger_with_session_dir_writes_to_file() {
-        let dir = make_temp_dir();
-        let logger = EventLogger::new(Some(dir.path().to_path_buf()));
+        let root = make_temp_dir();
+        let dir = root.path().join("data").join("sessions");
+        assert!(!dir.exists());
+
+        let logger = EventLogger::new(Some(dir.clone()));
         logger.record_tool(ToolLog {
             intent: "COMMS.FOO",
             executed: true,
@@ -101,7 +116,7 @@ mod tests {
             trace_id: Some("trace-abc"),
         });
 
-        let files: Vec<_> = std::fs::read_dir(dir.path())
+        let files: Vec<_> = std::fs::read_dir(&dir)
             .unwrap()
             .filter_map(|e| e.ok())
             .collect();
@@ -113,5 +128,26 @@ mod tests {
         let parsed: serde_json::Value = serde_json::from_str(lines[0]).unwrap();
         assert_eq!(parsed["kind"], "ToolExecuted");
         assert_eq!(parsed["intent"], "COMMS.FOO");
+    }
+
+    #[test]
+    fn event_logger_preserves_obstructing_session_ancestor() {
+        let root = make_temp_dir();
+        let obstacle = root.path().join("data");
+        std::fs::write(&obstacle, "keep this file").unwrap();
+        let session_dir = obstacle.join("sessions");
+
+        let logger = EventLogger::new(Some(session_dir.clone()));
+        logger.record_error("storage unavailable");
+
+        assert!(obstacle.is_file());
+        assert_eq!(
+            std::fs::read_to_string(&obstacle).unwrap(),
+            "keep this file"
+        );
+        assert!(
+            !session_dir.exists(),
+            "a failed preparation must not replace the obstructing file"
+        );
     }
 }
