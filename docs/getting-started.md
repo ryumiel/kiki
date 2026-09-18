@@ -502,6 +502,14 @@ powershell -ExecutionPolicy Bypass -File scripts/run-tests.ps1
 cd rio && npm test
 ```
 
+Rio's cross-language state-client test invokes the Rust fixture producer by
+default. Keep Cargo and the Rust workspace prerequisites available when running
+it locally; the generated `contracts/fixtures/unified-state-full.json` is
+ignored. CI instead downloads the current-run Rust artifact and uses artifact
+mode, which requires the fixture to be present. See the
+[contract registry](../contracts/README.md#generated-verification-artifacts)
+for the artifact transfer and retention rules.
+
 ### Validating Contracts
 
 ```bash

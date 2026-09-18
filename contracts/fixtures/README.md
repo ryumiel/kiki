@@ -2,7 +2,7 @@
 
 This directory contains shared binary fixture files consumed by both the Rust and TypeScript test suites to verify byte-for-byte wire format agreement between the two codec implementations.
 
-The directory also holds JSON instance fixtures (`capabilities-catalog.json`, the `capability-*.json` set, the `stream-frame-*.json` set, and `unified-state-full.json`); `rio/scripts/validate-contracts.js` pairs each with its schema. The rest of this document covers the binary audio fixtures only.
+The directory also holds JSON instance fixtures (`capabilities-catalog.json`, the `capability-*.json` set, the `stream-frame-*.json` set, and `unified-state-full.json`); `rio/scripts/validate-contracts.js` pairs each with its schema. `unified-state-full.json` is a generated, ignored fixture: the Rust producer creates it locally, and CI transfers the current-run artifact to Rio's artifact-mode consumers. The [contract registry](../README.md#generated-verification-artifacts) owns its authority, retention, and consumer rules. The rest of this document covers the binary audio fixtures only.
 
 ## What These Fixtures Are
 

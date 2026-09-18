@@ -731,7 +731,6 @@ That migration work lands in pull requests; the list below is the tracked record
 - decision records carry numeric prefixes, status markers, pre-v3 heading sets (no `## Rationale`, `## Rejected alternatives`, or `## Decision history`), and one amendment block; `scripts/check-doc-conformance.mjs` still expects the pre-v3 headings (§5.7, §8.1)
 - `.kiki-dev/dcs-backups/MAP.md` is tracked (§8.1)
 - automated verification coverage remains incomplete: `links-and-paths` checks Markdown links only, `decision-records` and `structure` have an advisory target that expects the pre-v3 heading set and matches records by their numeric prefix, and `index-completeness` and `harness-boundary` have no check; the uncovered parts are reviewed by checklist (§7.4)
-- `contracts/fixtures/unified-state-full.json` is a committed generated output that no check diffs, and `.gitignore` lists it as not committed (§5.6)
 
 This list is deleted item by item as the PRs land; the last deletion closes the migration.
 
