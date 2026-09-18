@@ -1,28 +1,46 @@
-import fs from "node:fs";
-import path from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { describe, expect, it } from "vitest";
 
-const fixturePath = path.resolve(
-  __dirname,
-  "../../../contracts/fixtures/unified-state-full.json",
-);
-const originalFixture = fs.existsSync(fixturePath)
-  ? fs.readFileSync(fixturePath)
-  : undefined;
-
-// This helper does not exist yet: the failing test defines the required
-// preparation contract before its implementation is added.
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const {
   prepareUnifiedStateFixture,
+  unifiedStateFixturePath,
 } = require("../../scripts/prepare-unified-state-fixture.cjs");
 
-afterEach(() => {
-  fs.rmSync(fixturePath, { force: true });
-  if (originalFixture) {
-    fs.writeFileSync(fixturePath, originalFixture);
-  }
-});
+const createFixtureFileSystem = (initialContents?: string) => {
+  let contents = initialContents;
+
+  const requireFixturePath = (filePath: string) => {
+    if (filePath !== unifiedStateFixturePath) {
+      throw new Error(`unexpected fixture path: ${filePath}`);
+    }
+  };
+
+  const missingFixture = () => {
+    const error = new Error("ENOENT: fixture is absent");
+    Object.assign(error, { code: "ENOENT" });
+    return error;
+  };
+
+  return {
+    fileSystem: {
+      constants: { R_OK: 4 },
+      statSync(filePath: string) {
+        requireFixturePath(filePath);
+        if (contents === undefined) throw missingFixture();
+        return { isFile: () => true };
+      },
+      accessSync(filePath: string) {
+        requireFixturePath(filePath);
+        if (contents === undefined) throw missingFixture();
+      },
+      rmSync(filePath: string) {
+        requireFixturePath(filePath);
+        contents = undefined;
+      },
+    },
+    contents: () => contents,
+  };
+};
 
 describe("unified-state fixture preparation", () => {
   it("rejects an invalid mode before it launches the generator", () => {
@@ -41,23 +59,38 @@ describe("unified-state fixture preparation", () => {
   });
 
   it("removes stale output when the generator fails", () => {
-    fs.writeFileSync(fixturePath, '{"stale":true}\n');
+    const fixture = createFixtureFileSystem('{"stale":true}\n');
 
     expect(() =>
       prepareUnifiedStateFixture({
         env: { KIKI_UNIFIED_STATE_FIXTURE_MODE: "generate" },
+        fileSystem: fixture.fileSystem,
         runCommand: () => ({ status: 1 }),
       }),
     ).toThrow(/Failed to generate unified-state fixture/);
-    expect(fs.existsSync(fixturePath)).toBe(false);
+    expect(fixture.contents()).toBeUndefined();
+  });
+
+  it("rejects successful generation that leaves no output instead of reusing stale data", () => {
+    const fixture = createFixtureFileSystem('{"stale":true}\n');
+
+    expect(() =>
+      prepareUnifiedStateFixture({
+        env: { KIKI_UNIFIED_STATE_FIXTURE_MODE: "generate" },
+        fileSystem: fixture.fileSystem,
+        runCommand: () => ({ status: 0 }),
+      }),
+    ).toThrow(/Run 'cargo .*' from .*kiki/);
+    expect(fixture.contents()).toBeUndefined();
   });
 
   it("requires an artifact fixture before consumers can read it", () => {
-    fs.rmSync(fixturePath, { force: true });
+    const fixture = createFixtureFileSystem();
 
     expect(() =>
       prepareUnifiedStateFixture({
         env: { KIKI_UNIFIED_STATE_FIXTURE_MODE: "artifact" },
+        fileSystem: fixture.fileSystem,
         runCommand: () => {
           throw new Error("artifact mode must not generate");
         },
@@ -67,11 +100,12 @@ describe("unified-state fixture preparation", () => {
 
   it("does not generate or mutate a readable artifact fixture", () => {
     const artifact = '{"from":"artifact"}\n';
-    fs.writeFileSync(fixturePath, artifact);
+    const fixture = createFixtureFileSystem(artifact);
     let launches = 0;
 
     prepareUnifiedStateFixture({
       env: { KIKI_UNIFIED_STATE_FIXTURE_MODE: "artifact" },
+      fileSystem: fixture.fileSystem,
       runCommand: () => {
         launches++;
         return { status: 0 };
@@ -79,6 +113,6 @@ describe("unified-state fixture preparation", () => {
     });
 
     expect(launches).toBe(0);
-    expect(fs.readFileSync(fixturePath, "utf8")).toBe(artifact);
+    expect(fixture.contents()).toBe(artifact);
   });
 });

@@ -21,12 +21,12 @@ const generatorArgs = [
 
 const generatorCommand = `cargo ${generatorArgs.join(" ")}`;
 
-const requireReadableFixture = (message) => {
+const requireReadableFixture = (fileSystem, message) => {
   try {
-    if (!fs.statSync(unifiedStateFixturePath).isFile()) {
+    if (!fileSystem.statSync(unifiedStateFixturePath).isFile()) {
       throw new Error("fixture is not a regular file");
     }
-    fs.accessSync(unifiedStateFixturePath, fs.constants.R_OK);
+    fileSystem.accessSync(unifiedStateFixturePath, fileSystem.constants.R_OK);
   } catch (error) {
     throw new Error(`${message}: ${unifiedStateFixturePath}. ${error.message}`);
   }
@@ -50,19 +50,21 @@ const generatorFailure = (reason) =>
 
 const prepareUnifiedStateFixture = ({
   env = process.env,
+  fileSystem = fs,
   runCommand = spawnSync,
 } = {}) => {
   const mode = resolveMode(env);
 
   if (mode === "artifact") {
     requireReadableFixture(
+      fileSystem,
       "Artifact mode requires a readable unified-state fixture",
     );
     return unifiedStateFixturePath;
   }
 
   try {
-    fs.rmSync(unifiedStateFixturePath, { force: true });
+    fileSystem.rmSync(unifiedStateFixturePath, { force: true });
   } catch (error) {
     throw generatorFailure(`could not remove stale output (${error.message})`);
   }
@@ -88,9 +90,14 @@ const prepareUnifiedStateFixture = ({
     );
   }
 
-  requireReadableFixture(
-    "Generator completed without creating a readable unified-state fixture",
-  );
+  try {
+    requireReadableFixture(
+      fileSystem,
+      "Generator completed without creating a readable unified-state fixture",
+    );
+  } catch (error) {
+    throw generatorFailure(error.message);
+  }
   return unifiedStateFixturePath;
 };
 
