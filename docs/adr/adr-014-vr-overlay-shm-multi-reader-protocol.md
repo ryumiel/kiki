@@ -166,3 +166,4 @@ Risks and tradeoffs:
 ## Decision history
 
 - 2026-03-26 — created — [PR #50](https://github.com/ryumiel/kiki/pull/50)
+- 2026-09-19 — Restructured this record into the AFDS decision-record format — preserve its decision and history under the current documentation standard — [commit 6ff8113](https://github.com/ryumiel/kiki/commit/6ff8113ab8a5aad887245bf23a9cb1b573fdf136)

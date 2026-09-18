@@ -84,6 +84,7 @@ parallel definitions while making cross-pipeline references explicit.
 ## Decision history
 
 - 2026-05-16 — created — [PR #198](https://github.com/ryumiel/kiki/pull/198)
+- 2026-09-19 — Restructured this record into the AFDS decision-record format — preserve its decision and history under the current documentation standard — [commit 6ff8113](https://github.com/ryumiel/kiki/commit/6ff8113ab8a5aad887245bf23a9cb1b573fdf136)
 
 ## Related
 

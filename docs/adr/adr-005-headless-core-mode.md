@@ -81,3 +81,4 @@ This separation keeps the Core below runtime services while allowing headless op
 ## Decision history
 
 - 2026-03-06 — created — [commit 9da6556](https://github.com/ryumiel/kiki/commit/9da6556)
+- 2026-09-19 — Restructured this record into the AFDS decision-record format — preserve its decision and history under the current documentation standard — [commit 6ff8113](https://github.com/ryumiel/kiki/commit/6ff8113ab8a5aad887245bf23a9cb1b573fdf136)
