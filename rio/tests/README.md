@@ -21,12 +21,14 @@ npm run validate:contracts
 
 ### Unified-state fixture
 
-The cross-language state-client test and `validate:contracts` need
-`contracts/fixtures/unified-state-full.json`. With the default local mode, their
-fixture helper invokes the Rust producer, so Cargo and the workspace's Rust
-prerequisites must be available. CI downloads the current-run Rust artifact
-first and sets `KIKI_UNIFIED_STATE_FIXTURE_MODE=artifact`; that mode requires a
-readable fixture and never generates one. See the
+The cross-language state-client test and
+[`validate:contracts`](../package.json#scripts) need
+`contracts/fixtures/unified-state-full.json`. With the default local mode, the
+[fixture helper](../scripts/prepare-unified-state-fixture.cjs) invokes the Rust
+producer, so Cargo and the workspace's Rust prerequisites must be available. CI
+downloads the current-run Rust artifact first and sets
+`KIKI_UNIFIED_STATE_FIXTURE_MODE=artifact`; that mode requires a readable
+fixture and never generates one. See the
 [contract registry](../../contracts/README.md#generated-verification-artifacts)
 for the artifact and retention policy.
 

@@ -228,6 +228,9 @@ jobs:
     steps:
       - uses: actions/checkout@v6
 
+      - name: Restore LFS cache
+        uses: ./.github/actions/restore-lfs-cache
+
       - name: Download unified-state fixture
         uses: actions/download-artifact@v4
         with:
