@@ -1,8 +1,5 @@
 # ADR-015: Gauge Denormalization Tuning Infrastructure
 
-## Status
-Accepted
-
 ## Context
 
 Gauge denormalization converts DCS-BIOS normalized values (0.0–1.0) to real-world units (kts, psi, degC) via per-aircraft lookup tables. Today this system has three structural problems that make calibration painful:
@@ -28,7 +25,7 @@ Implement gauge tuning infrastructure as CLI tooling built on a runtime-loadable
 
 ---
 
-## Detailed Design
+### Detailed Design
 
 ### Shared Foundation: Runtime-Loadable Gauge LUTs
 
@@ -243,7 +240,7 @@ kiki-cli gauge inverse PLT_AIRSPEED_NEEDLE 300
 
 ---
 
-## Implementation Phases
+### Implementation Phases
 
 ### Phase 1 — Runtime-Loadable LUTs
 
@@ -275,7 +272,67 @@ kiki-cli gauge inverse PLT_AIRSPEED_NEEDLE 300
 - `gauge capture` + `gauge fit` for curve-fitting workflow.
 - Curve analysis: monotonicity warnings, coverage gap detection, max interpolation error report.
 
----
+### Test Isolation
+
+The `OnceLock<ArcSwap<GaugeLutStore>>` singleton is process-global. Tests that call
+`init()` or `reload()` mutate this global, racing with reader tests that call
+`denormalize()` or `has_lut()`. PR #190 serialized these with `serial_test` keyed
+groups, but the race was serialized-around rather than eliminated.
+
+Applying the same test-isolation philosophy as
+[ADR-016](adr-016-network-config-single-resolve.md) — extract a pure core and keep
+the process-global as a thin wrapper — the pure computation logic was extracted from
+the free functions into `GaugeLutStore` methods:
+
+```rust
+impl GaugeLutStore {
+    pub(crate) fn from_paths(gauge_lut_dir: Option<&Path>, ...) -> Arc<Self>
+    pub(crate) fn from_file(path: &Path) -> Result<Arc<Self>, GaugeLutError>
+    pub(crate) fn has_lut(&self, control_id: &str) -> bool
+    pub(crate) fn denormalize(&self, control_id: &str, normalized: f32) -> f32
+    pub(crate) fn denormalize_with_details(&self, ...) -> Option<GaugeReading>
+}
+```
+
+The public free functions (`gauge_lut::has_lut()`, `gauge_lut::denormalize()`, etc.)
+remain unchanged as thin wrappers that read from the global store. Production callers
+are unaffected. Tests construct local `GaugeLutStore` instances via `from_paths()` /
+`from_file()` and call methods directly, bypassing the global singleton entirely.
+This makes the race **unrepresentable**: no test modifies the global `LUTS` static.
+The singleton remains the production API. The seam methods are `pub(crate)`, available
+only within `kiki-dcs` for testing and internal use. External crates continue to call
+the free function wrappers.
+
+## Rationale
+
+Runtime-loadable LUTs and standalone tooling shorten calibration while preserving a
+lock-free extraction path and embedded fallback for ordinary operation.
+
+## Rejected alternatives
+
+### TUI-First Approach (ratatui)
+
+Build a full terminal UI with real-time gauge table, interactive curve editor, and calibration workflow.
+
+**Rejected because:** High implementation effort for a niche workflow. The CLI + JSON approach is more composable and covers the same use cases with less code. A TUI can be layered on top later if demand warrants it — 2026-04-04.
+
+### Web UI Extension
+
+Extend the Tauri desktop app or add a standalone web page for gauge calibration.
+
+**Rejected because:** The desktop app targets end users, not developers doing aircraft calibration. Adding a calibration UI to the desktop app conflates audiences. A standalone web page requires serving static assets — more infrastructure than CLI commands for the same capability — 2026-04-04.
+
+### RwLock Instead of ArcSwap
+
+Use `RwLock<Arc<HashMap<...>>>` instead of `ArcSwap`.
+
+**Not rejected outright** — this is a viable alternative. The read path would acquire a read lock on every `denormalize()` call (~30Hz × hundreds of controls). While `RwLock` read locks are cheap when uncontended, `ArcSwap` eliminates even that overhead. The difference is likely negligible in practice, but `ArcSwap` is the cleaner semantic fit for "read-mostly, write-rarely" data — 2026-04-04.
+
+### Keep Compile-Time Embedding, Add Overlay File
+
+Keep `include_str!()` as the primary LUT source but allow a runtime overlay file that patches individual entries.
+
+**Rejected because:** This creates a confusing dual-source model where the effective LUT is a merge of embedded + overlay. Debugging "which value is this gauge actually using?" becomes harder. A single authoritative file with an embedded fallback is simpler to reason about — 2026-04-04.
 
 ## Consequences
 
@@ -298,33 +355,7 @@ kiki-cli gauge inverse PLT_AIRSPEED_NEEDLE 300
 - **Multi-aircraft LUT management.** The file-path resolution supports per-aircraft files, but there is no UI for switching between aircraft LUT sets. The existing aircraft identity detection in Core handles this implicitly.
 - **Automated curve fitting.** Phase 3 mentions `gauge fit` but does not detail the algorithm. A separate design note should cover the fitting approach (least-squares piecewise linear, knot selection, error metrics).
 
-## Alternatives Considered
-
-### TUI-First Approach (ratatui)
-
-Build a full terminal UI with real-time gauge table, interactive curve editor, and calibration workflow.
-
-**Rejected because:** High implementation effort for a niche workflow. The CLI + JSON approach is more composable and covers the same use cases with less code. A TUI can be layered on top later if demand warrants it.
-
-### Web UI Extension
-
-Extend the Tauri desktop app or add a standalone web page for gauge calibration.
-
-**Rejected because:** The desktop app targets end users, not developers doing aircraft calibration. Adding a calibration UI to the desktop app conflates audiences. A standalone web page requires serving static assets — more infrastructure than CLI commands for the same capability.
-
-### RwLock Instead of ArcSwap
-
-Use `RwLock<Arc<HashMap<...>>>` instead of `ArcSwap`.
-
-**Not rejected outright** — this is a viable alternative. The read path would acquire a read lock on every `denormalize()` call (~30Hz × hundreds of controls). While `RwLock` read locks are cheap when uncontended, `ArcSwap` eliminates even that overhead. The difference is likely negligible in practice, but `ArcSwap` is the cleaner semantic fit for "read-mostly, write-rarely" data.
-
-### Keep Compile-Time Embedding, Add Overlay File
-
-Keep `include_str!()` as the primary LUT source but allow a runtime overlay file that patches individual entries.
-
-**Rejected because:** This creates a confusing dual-source model where the effective LUT is a merge of embedded + overlay. Debugging "which value is this gauge actually using?" becomes harder. A single authoritative file with an embedded fallback is simpler to reason about.
-
-## Known Limitations
+### Known Limitations
 
 - **Remote/relay gauge observation.** In the relay deployment scenario (Core on
   macOS, DCS on Windows), standalone gauge CLI commands must run on the Windows
@@ -333,53 +364,19 @@ Keep `include_str!()` as the primary LUT source but allow a runtime overlay file
   will require a future extension (e.g., gauge data forwarding through the relay
   transport or a polling endpoint).
 
-## Test Isolation (amended 2026-04-21)
+## Decision history
 
-### Problem
+- 2026-04-04 — created — [PR #68](https://github.com/ryumiel/kiki/pull/68)
+- 2026-04-21 — Test isolation uses internal `GaugeLutStore` instances while production retains singleton wrappers — eliminates global-state races without changing the production API — [PR #192](https://github.com/ryumiel/kiki/pull/192)
+- 2026-09-19 — Restructured this record into the AFDS decision-record format — preserve its decision and history under the current documentation standard — [commit 6ff8113](https://github.com/ryumiel/kiki/commit/6ff8113ab8a5aad887245bf23a9cb1b573fdf136)
 
-The `OnceLock<ArcSwap<GaugeLutStore>>` singleton is process-global. Tests that call
-`init()` or `reload()` mutate this global, racing with reader tests that call
-`denormalize()` or `has_lut()`. PR #190 serialized these with `serial_test` keyed
-groups, but the race was serialized-around rather than eliminated.
+## Related
 
-### Solution: Extract-to-Instance Seam
-
-Applying the same test-isolation philosophy as
-[ADR-016](adr-016-network-config-single-resolve.md) — extract a pure core and keep
-the process-global as a thin wrapper — the pure computation logic was extracted from
-the free functions into `GaugeLutStore` methods:
-
-```rust
-impl GaugeLutStore {
-    pub(crate) fn from_paths(gauge_lut_dir: Option<&Path>, ...) -> Arc<Self>
-    pub(crate) fn from_file(path: &Path) -> Result<Arc<Self>, GaugeLutError>
-    pub(crate) fn has_lut(&self, control_id: &str) -> bool
-    pub(crate) fn denormalize(&self, control_id: &str, normalized: f32) -> f32
-    pub(crate) fn denormalize_with_details(&self, ...) -> Option<GaugeReading>
-}
-```
-
-The public free functions (`gauge_lut::has_lut()`, `gauge_lut::denormalize()`, etc.)
-remain unchanged as thin wrappers that read from the global store. Production callers
-are unaffected.
-
-Tests construct local `GaugeLutStore` instances via `from_paths()` / `from_file()` and
-call methods directly, bypassing the global singleton entirely. This makes the race
-**unrepresentable**: no test modifies the global `LUTS` static.
-
-### Architectural Invariant
-
-The singleton remains the production API. The seam methods are `pub(crate)`, available
-only within `kiki-dcs` for testing and internal use. External crates continue to call
-the free function wrappers.
-
-## Related Docs
-
-- Gauge LUT implementation: `crates/kiki-dcs/src/dcs_bios/gauge_lut.rs`
-- Gauge LUT data: `contracts/aircraft/f-14/gauge-luts.json`
-- Extraction pipeline: `crates/kiki-dcs/src/dcs_bios/generic_extract.rs`
-- Ingest coordinator: `crates/kiki-dcs/src/ingest.rs`
-- CLI entry point: `crates/kiki-tools/src/cli/main.rs`
-- DCS-BIOS UDP listener: `crates/kiki-dcs/src/dcs_bios/udp.rs`
-- Source selection policy: [ADR-008](adr-008-dcs-source-selection.md)
-- Aircraft data architecture: [ADR-009](adr-009-aircraft-data-architecture.md)
+- [gauge LUT implementation](../../crates/kiki-dcs/src/dcs_bios/gauge_lut.rs)
+- [gauge LUT data](../../contracts/aircraft/f-14/gauge-luts.json)
+- [extraction pipeline](../../crates/kiki-dcs/src/dcs_bios/generic_extract.rs)
+- [ingest coordinator](../../crates/kiki-dcs/src/ingest.rs)
+- [CLI entry point](../../crates/kiki-tools/src/cli/main.rs)
+- [DCS-BIOS UDP listener](../../crates/kiki-dcs/src/dcs_bios/udp.rs)
+- [ADR-008](adr-008-dcs-source-selection.md)
+- [ADR-009](adr-009-aircraft-data-architecture.md)

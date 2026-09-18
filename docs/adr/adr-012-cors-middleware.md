@@ -1,8 +1,5 @@
 # ADR-012: CORS Middleware
 
-## Status
-Accepted
-
 ## Context
 The HTTP API (`kiki-api`, port 7201) serves on loopback (`127.0.0.1`) with
 bearer-token authentication on `/v1/*` routes. Without CORS headers, any
@@ -34,12 +31,18 @@ auth middleware can reject them (browsers do not send credentials on preflight).
 3. OPTIONS preflight must bypass auth middleware
 4. All legitimate callers (Rio, CLI tools) are same-origin or non-browser
 
-### Alternatives Considered
+## Rationale
+
+The standard middleware provides a small, well-tested deny-all browser boundary
+and keeps preflight handling ahead of authentication.
+
+## Rejected alternatives
 **Hand-rolled CORS middleware via `axum::middleware::from_fn`** — rejected.
 Implementing CORS correctly requires handling preflight, simple requests,
 credentialed requests, and Vary headers per the W3C spec. This is ~60-80 lines
 of non-trivial HTTP spec code versus ~5 lines with `tower-http`, which is
-battle-tested and already present in `Cargo.lock` transitively (via `reqwest`).
+battle-tested and already present in `Cargo.lock` transitively (via `reqwest`) —
+2026-03-21.
 
 ## Consequences
 - Adds `tower-http` as a direct dependency of `kiki-api` (already transitive)
@@ -48,3 +51,8 @@ battle-tested and already present in `Cargo.lock` transitively (via `reqwest`).
 - `/health` remains publicly accessible (CORS does not reject at HTTP level)
 - If a legitimate browser consumer is ever needed, specific origins can be added
   to the `CorsLayer` configuration
+
+## Decision history
+
+- 2026-03-21 — created — [PR #38](https://github.com/ryumiel/kiki/pull/38)
+- 2026-09-19 — Restructured this record into the AFDS decision-record format — preserve its decision and history under the current documentation standard — [commit 6ff8113](https://github.com/ryumiel/kiki/commit/6ff8113ab8a5aad887245bf23a9cb1b573fdf136)

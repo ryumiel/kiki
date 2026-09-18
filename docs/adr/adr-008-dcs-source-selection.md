@@ -1,8 +1,5 @@
 # ADR-008: DCS Source Selection
 
-**Status:** Accepted
-**Date:** 2026-03-07
-
 ## Context
 
 Kiki consumes overlapping DCS-adjacent data from KikiExport, DCS-BIOS, and VAICOM. Without a durable source-selection policy, field ownership, freshness handling, and multiplayer safety rules would drift between implementation areas.
@@ -17,18 +14,33 @@ Kiki consumes overlapping DCS-adjacent data from KikiExport, DCS-BIOS, and VAICO
 3. Core owns reconciliation, freshness, and normalization policy.
 4. Multiplayer safety rules stay explicit and field-aware.
 
+## Rationale
+
+Selecting by semantic intent keeps source ownership, freshness, and safety
+rules consistent as the implementation grows.
+
+## Rejected alternatives
+
+No rejected alternatives were recorded in the source decision; this migration
+does not infer any.
+
 ## Consequences
 
 - Implementation tracks mixed-source ownership by field type instead of forcing a single-source worldview.
 - Implementation design input stays in the owning architecture and implementation docs rather than the ADR itself.
 - Multi-aircraft extension can stay source-agnostic by keeping reconciliation semantics in Core while individual aircraft profiles carry field mappings and calibration data.
 
-## Multi-Aircraft Architecture Concept
+### Multi-Aircraft Architecture Concept
 
 The multi-aircraft extension path remains source-agnostic: each aircraft profile keeps field mappings and calibration data, while Core reconciliation semantics stay consistent.
 
-## Related Docs
+## Decision history
 
-- Implementation design: [../arch/dcs-data-source-implementation.md](../arch/dcs-data-source-implementation.md)
-- Unified data plane architecture: [../arch/unified-dcs-data-plane.md](../arch/unified-dcs-data-plane.md)
-- System architecture overview: [../arch/overview.md](../arch/overview.md)
+- 2026-03-07 — created — [commit b38dfae](https://github.com/ryumiel/kiki/commit/b38dfae)
+- 2026-09-19 — Restructured this record into the AFDS decision-record format — preserve its decision and history under the current documentation standard — [commit 6ff8113](https://github.com/ryumiel/kiki/commit/6ff8113ab8a5aad887245bf23a9cb1b573fdf136)
+
+## Related
+
+- [implementation design](../arch/dcs-data-source-implementation.md)
+- [unified data plane architecture](../arch/unified-dcs-data-plane.md)
+- [system architecture overview](../arch/overview.md)

@@ -70,11 +70,7 @@ test("does not treat inline code generics as unresolved placeholders", () => {
   assert.equal(findings.length, 0);
 });
 
-test("checks required headings for ADR, roadmap, tech-debt, and module docs", () => {
-  write(
-    "docs/adr/adr-0001-example.md",
-    ["# ADR-0001: Example", "", "## Status", "", "Accepted", ""].join("\n"),
-  );
+test("checks required headings for roadmap, tech-debt, and module docs", () => {
   write(
     "docs/roadmap/example.md",
     [
@@ -118,13 +114,11 @@ test("checks required headings for ADR, roadmap, tech-debt, and module docs", ()
     findings.map((finding) => `${finding.file}:${finding.rule}`),
     [
       "crates/example/src/README.md:required_heading",
-      "docs/adr/adr-0001-example.md:required_heading",
       "docs/tech-debt/example.md:required_heading",
     ],
   );
   assert.match(findings[0].message, /Quickstart/);
-  assert.match(findings[1].message, /Context/);
-  assert.match(findings[2].message, /Suggested Cleanup Direction/);
+  assert.match(findings[1].message, /Suggested Cleanup Direction/);
 });
 
 test("reports possible discoverability gaps as advisory findings", () => {

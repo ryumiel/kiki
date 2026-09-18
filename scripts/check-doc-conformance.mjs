@@ -50,17 +50,6 @@ const MAP_COVERAGE_ROOTS = [
 
 const REQUIRED_HEADING_SETS = [
   {
-    kind: "ADR",
-    matches: (rel) => /^docs\/adr\/adr-\d+-.+\.md$/.test(rel),
-    headings: [
-      "Status",
-      "Context",
-      "Decision",
-      "Consequences",
-      "Alternatives considered",
-    ],
-  },
-  {
     kind: "roadmap item",
     matches: (rel) =>
       rel.startsWith("docs/roadmap/") && rel.endsWith(".md") && !isReadme(rel),

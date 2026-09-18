@@ -4,7 +4,12 @@ Decision records for choices with cross-module or long-lived consequence: one li
 
 This registry is hand-maintained and complete: it lists every record in the folder, every record deleted from it, and how to recover deleted or renamed text. Nothing generates it.
 
-The filenames below still carry the legacy numeric prefix, and the records still carry their old status markers (a `## Status` section in thirteen, a bold `**Status:**` line in `adr-005` through `adr-008`), pre-v3 heading sets without `## Rationale`, `## Rejected alternatives`, or `## Decision history`, and in one case an amendment block. The rename to topic slugs lands in a rename-only PR that also repoints references, appends the `renamed from` history lines, and adds a "Formerly" number-to-slug table; the section migration follows in a second PR, so that `git log --follow` keeps each record's history across the rename (AFDS §8.1, §10).
+The filenames below retain their legacy numeric prefixes. The record bodies have
+completed the AFDS section migration in place, preserving each record's history;
+the migration was reviewed manually against repository history. Filename migration
+belongs to #254. That future rename-only PR will repoint references, append the
+`renamed from` history lines, and add a "Formerly" number-to-slug table so that
+`git log --follow` keeps each record's history across the rename (AFDS §8.1, §10).
 
 ## Records
 

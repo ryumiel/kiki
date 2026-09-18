@@ -103,20 +103,29 @@ Check these Kiki-specific impact areas:
   (AFDS §5, §6, §7.1).
 - **Module docs:** major module added or reshaped: add or update the module
   `README.md`, `architecture.md`, and local test docs when needed (AFDS §5.13).
-- **Decision-records:** a record has an H1 topic and the six required
+- **Decision-records (manual):** a record has an H1 topic and the six required
   sections in order (`Context`, `Decision`, `Rationale`,
   `Rejected alternatives`, `Consequences`, `Decision history`), with
-  `## Related` permitted last; no `## Status`
-  or `## Amendment`; the slug is two to eight lowercase hyphenated segments
-  with no date, version marker, or milestone word; `## Decision history` is
-  non-empty and each line matches the template grammar (AFDS §5.7, §8.1).
+  `## Related` permitted last; no `## Status` or `## Amendment`; the slug is
+  two to eight lowercase hyphenated segments with no date, version marker, or
+  milestone word; `## Decision history` is non-empty and each line matches the
+  template grammar. For a structural migration, manually compare the exact old
+  and candidate revisions: preserve decision meaning, conditions,
+  rejected-option rationale, and existing history in order; verify every cited
+  PR or commit is actual provenance; and record any evidenced rejected-link
+  repair, rename, absorption, or copied-history exception (or that none
+  applies). An intentional change to `## Decision`, `## Rationale`, or
+  `## Rejected alternatives` instead follows the existing §5.7 replacement,
+  history, and rejected-alternative rules. Retain this concise per-record
+  evidence with the PR. Existing general checks do not replace this manual ADR
+  conformance review (AFDS §5.7, §7.4, §8.1).
 - **Decision record changed:** `## Decision`, `## Rationale`, or
   `## Rejected alternatives` was edited: exactly one new change-summary history
-  line (date, what, why, PR link); an abandoned decision appended to Rejected
-  alternatives with date and reason; no existing rejected entry edited except a
-  link destination whose target was renamed or deleted; a partially replaced
-  decision split into its own record with each history line naming the other
-  (AFDS §5.7).
+  line (date, what, why, verified PR or commit link); an abandoned decision
+  appended to Rejected alternatives with date and reason; no existing rejected
+  entry edited except a link destination whose target was renamed or deleted; a
+  partially replaced decision split into its own record with each history line
+  naming the other (AFDS §5.7).
 - **Decision record deleted or renamed:** deleted: the PR names it first in the
   summary, adds the Deleted records line (slug, title, date, PR, why,
   successor), and any absorbing record appends `absorbed <slug>`; renamed:
@@ -204,10 +213,8 @@ governance issues without enforcing them. It currently checks for:
 
 - unresolved template placeholders or task markers in durable docs, skipping
   guideline templates, fenced examples, and inline code
-- missing required headings for decision records, roadmap items, tech-debt
-  items, and module documentation types (its decision-record heading set still
-  expects the pre-v3 `Status` and `Alternatives considered` headings until the
-  record migration updates it)
+- missing required headings for roadmap items, tech-debt items, and module
+  documentation types
 - possible `MAP.md` coverage gaps for primary durable docs
 
 The command is advisory: its findings fail no hook or workflow until a separate
@@ -215,8 +222,8 @@ issue explicitly promotes one of its rules. Findings should be reviewed for
 intent before editing docs; some reports may identify historical template
 drift rather than work that belongs in the current PR.
 
-The trial on 2026-05-16 reported 49 advisory findings; at the documentation-standard
-update (2026-09-11) the count was 48, mostly older decision records and module docs
-missing newer template headings, plus possible `MAP.md` coverage candidates
-for supporting docs. Treat the count as evidence, not as an enforcement
-threshold.
+The trial on 2026-05-16 reported 49 advisory findings; at the
+documentation-standard update (2026-09-11) the count was 48, mostly older
+decision records and module docs missing newer template headings, plus possible
+`MAP.md` coverage candidates for supporting docs. Treat the count as evidence,
+not as an enforcement threshold.
