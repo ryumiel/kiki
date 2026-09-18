@@ -80,7 +80,9 @@ const prepareUnifiedStateFixture = ({
   }
 
   if (result.error) {
-    throw generatorFailure(`could not launch generator (${result.error.message})`);
+    throw generatorFailure(
+      `could not launch generator (${result.error.message})`,
+    );
   }
   if (result.status !== 0) {
     throw generatorFailure(
