@@ -66,8 +66,10 @@ Check these Kiki-specific impact areas:
   intentionally leaves absent is listed under "Accepted deviations" in
   `MAP.md` with the reason and a revisit trigger (AFDS §4).
 - **Structure:** must paths present; every should path present or listed as a
-  deviation; no `**Status:**` or other lifecycle line in a `docs/guidelines/`
-  document (template placeholder lines excepted); no file named `MAP.md`
+  deviation with both a reason and revisit trigger; non-deviable paths are not
+  waived; no live `**Status:**` or other lifecycle line in a
+  `docs/guidelines/` document (template placeholders and fenced examples
+  excepted); no file named `MAP.md`
   outside the repository root; no filename from the AFDS §8.1 avoid list;
   pre-existing gaps listed in AFDS §10 are migration work, not findings
   against an unrelated PR (AFDS §4, §5.10, §8.1, §10).
@@ -89,9 +91,11 @@ Check these Kiki-specific impact areas:
   change, using [CONTRIBUTING.md](../../CONTRIBUTING.md) as the source of truth
   (AFDS §7.7).
 - **Harness-boundary:** every glob declared in
-  `docs/harness/external-harness-boundary.md` is gitignored and
-  `git ls-files -- <glob>` prints nothing; a new harness directory is declared
-  before it is used (AFDS §3).
+  `docs/harness/external-harness-boundary.md` is covered by the repository
+  `.gitignore` policy and `git ls-files -- <glob>` prints nothing; review
+  declared-path negations and nested tracked leakage, and manually review
+  unsupported glob semantics. A new harness directory is declared before it
+  is used (AFDS §3).
 - **Storage by scope:** a new or updated doc lives with its owner: `docs/arch/`
   for cross-module architecture, module docs for module-owned algorithms and
   internals, `docs/specs/` for intended behavior, `docs/adr/` for decisions
@@ -144,10 +148,13 @@ Check these Kiki-specific impact areas:
 - **Rule changed:** a mandatory rule was added, loosened, or removed: its check
   or checklist item is updated in the same PR (AFDS §7.2). Requirements and
   recommendations are stated plainly (AFDS §7.7).
-- **Links-and-paths:** review the advisory strict-resolution, fallback, fragment,
-  reference, inline-path, and citation output from `npm run validate:docs`; dynamic
-  paths and ambiguous anchors remain manual. Legacy broken Markdown links still
-  block that command (AFDS §5.7, §7.4).
+- **Links-and-paths:** every Markdown link resolves relative to its containing
+  file and every eligible inline path or ADR citation resolves unless the
+  sentence marks it illustrative, external, or absent. Review the advisory
+  strict-resolution, fallback, fragment, reference, inline-path, and citation
+  output from `npm run validate:docs`; dynamic paths and ambiguous anchors
+  remain manual. Legacy broken Markdown links still block that command
+  (AFDS §5.7, §7.4).
 - **Code is the fact:** where the PR found a document and the code disagreeing,
   the document was fixed, or the PR says why the code changes instead; a
   reference to a check, registry entry, or §10 item names the check or artifact and does not copy its file list, path filter, or accepted inputs;
@@ -215,8 +222,10 @@ governance issues without enforcing them. It currently checks for:
 - unresolved template placeholders or task markers in durable docs, skipping
   guideline templates, fenced examples, and inline code
 - missing required headings for roadmap items, tech-debt items, and module
-  documentation types; advisory index, harness, and structure coverage described
-  in AFDS §7.4
+  documentation types; advisory index completeness for tracked immediate bucket
+  entries, canonical harness ignore/negation/leakage coverage, and structure
+  coverage described in AFDS §7.4. ADR conformance, history comparison, and
+  unsupported harness glob semantics remain manual
 - possible `MAP.md` coverage gaps for primary durable docs
 
 The command is advisory: its findings fail no hook or workflow until a separate

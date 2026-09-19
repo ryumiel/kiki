@@ -93,8 +93,11 @@ test("preserves legacy image and extension link failures while missing tracked i
   const root = fixture({
     "docs/guide.md": "![image](missing.png)\n[text](missing.txt)\n",
     "docs/stale.md": "# Stale\n",
+    "docs/unreadable.md": "# Unreadable\n",
   });
   fs.rmSync(path.join(root, "docs/stale.md"));
+  fs.rmSync(path.join(root, "docs/unreadable.md"));
+  fs.mkdirSync(path.join(root, "docs/unreadable.md"));
   const result = spawnSync(process.execPath, [script, "--root", root], {
     encoding: "utf8",
   });
@@ -103,4 +106,36 @@ test("preserves legacy image and extension link failures while missing tracked i
   assert.match(output, /missing\.png.*not found/i);
   assert.match(output, /missing\.txt.*not found/i);
   assert.match(output, /tracked input is missing/i);
+  assert.match(output, /tracked Markdown input is unreadable/i);
+});
+
+test("does not count fenced headings and reports explicit fragment anchors as manual", () => {
+  const root = fixture({
+    "docs/guide.md":
+      "[fenced](target.md#not-a-heading)\n[anchor](target.md#old)\n",
+    "docs/target.md": '```md\n# Not A Heading\n```\n\n<a id="old"></a>\n',
+  });
+  const result = spawnSync(process.execPath, [script, "--root", root], {
+    encoding: "utf8",
+  });
+  assert.equal(result.status, 0);
+  assert.match(result.stdout, /#not-a-heading does not match/i);
+  assert.match(result.stdout, /explicit anchor form.*manual review/i);
+});
+
+test("covers percent-encoded and Windows path forms without weakening legacy blockers", () => {
+  const root = fixture({
+    "docs/guide.md":
+      "[encoded](target%20file.md)\n[windows](docs\\target.md)\n",
+    "docs/target file.md": "# Target File\n",
+    "docs/docs/target.md": "# Windows Target\n",
+  });
+  const result = spawnSync(process.execPath, [script, "--root", root], {
+    encoding: "utf8",
+  });
+  assert.equal(result.status, 1, result.stdout);
+  assert.match(result.stdout, /target%20file\.md.*not found/i);
+  assert.match(result.stdout, /docs\\target\.md.*not found/i);
+  assert.match(result.stdout, /target%20file\.md is covered advisory-only/i);
+  assert.match(result.stdout, /docs\\target\.md is covered advisory-only/i);
 });

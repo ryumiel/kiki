@@ -23,6 +23,14 @@ function write(relPath, content) {
   fs.writeFileSync(fullPath, content, "utf8");
 }
 
+function initializeGit() {
+  assert.equal(spawnSync("git", ["init", "-q"], { cwd: tempRoot }).status, 0);
+}
+
+function trackAll() {
+  assert.equal(spawnSync("git", ["add", "-A"], { cwd: tempRoot }).status, 0);
+}
+
 test("detects unresolved placeholders in durable docs while skipping examples", () => {
   write(
     "docs/arch/real-doc.md",
@@ -90,6 +98,21 @@ test("reports index entries that are missing, duplicate, or unresolved", () => {
   );
 });
 
+test("leaves same-document index fragments to links-and-paths coverage", () => {
+  write(
+    "docs/specs/README.md",
+    "# Specs\n\n- [Section](#section)\n\n## Section\n",
+  );
+  initializeGit();
+  trackAll();
+
+  const findings = analyzeRepository({
+    root: tempRoot,
+    includeMechanicalCoverage: true,
+  });
+  assert.ok(!findings.some((item) => item.rule === "index_unresolved"));
+});
+
 test("requires must paths and accepts a declared should-path deviation", () => {
   const findings = analyzeRepository({
     root: tempRoot,
@@ -145,7 +168,7 @@ test("reports harness negations while accepting a declared ignored directory", (
     "harness_incomplete",
   );
 
-  spawnSync("git", ["init", "-q"], { cwd: tempRoot });
+  initializeGit();
   const passing = analyzeRepository({
     root: tempRoot,
     includeMechanicalCoverage: true,
@@ -161,6 +184,151 @@ test("reports harness negations while accepting a declared ignored directory", (
     includeMechanicalCoverage: true,
   });
   assert.ok(negated.some((item) => item.rule === "harness_negation"));
+});
+
+test("requires the root ignore policy and rejects nested harness exceptions", () => {
+  write(
+    "docs/harness/external-harness-boundary.md",
+    [
+      "# Harness",
+      "",
+      "## Declared Harness Working Directories",
+      "",
+      "| Glob | What it holds |",
+      "|------|---------------|",
+      "| `.scratch/` | fixture state |",
+      "",
+    ].join("\n"),
+  );
+  write(".gitignore", "\n");
+  initializeGit();
+  const globalExclude = path.join(tempRoot, "global-excludes");
+  fs.writeFileSync(globalExclude, ".scratch/\n", "utf8");
+  assert.equal(
+    spawnSync("git", ["config", "core.excludesFile", globalExclude], {
+      cwd: tempRoot,
+    }).status,
+    0,
+  );
+  let findings = analyzeRepository({
+    root: tempRoot,
+    includeMechanicalCoverage: true,
+  });
+  assert.ok(findings.some((item) => item.rule === "harness_ignore"));
+
+  write(".gitignore", ".scratch/\n");
+  write(".scratch/.gitignore", "!keep.md\n");
+  findings = analyzeRepository({
+    root: tempRoot,
+    includeMechanicalCoverage: true,
+  });
+  assert.ok(findings.some((item) => item.rule === "harness_negation"));
+});
+
+test("finds unanchored nested harness leakage and unsupported glob declarations", () => {
+  write(
+    "docs/harness/external-harness-boundary.md",
+    [
+      "# Harness",
+      "",
+      "## Declared Harness Working Directories",
+      "",
+      "| Glob | What it holds |",
+      "|------|---------------|",
+      "| `.scratch` | fixture state |",
+      "| `*.unsupported` | manual only |",
+      "",
+    ].join("\n"),
+  );
+  write(".gitignore", ".scratch\n");
+  write("nested/.scratch/leak.md", "tracked by mistake\n");
+  initializeGit();
+  assert.equal(
+    spawnSync("git", ["add", "-f", "nested/.scratch/leak.md"], {
+      cwd: tempRoot,
+    }).status,
+    0,
+  );
+  trackAll();
+
+  const findings = analyzeRepository({
+    root: tempRoot,
+    includeMechanicalCoverage: true,
+  });
+  assert.ok(findings.some((item) => item.rule === "harness_tracked"));
+  assert.ok(findings.some((item) => item.rule === "harness_incomplete"));
+});
+
+test("checks tracked non-Markdown and reference-style index entries", () => {
+  write("docs/specs/guide.txt", "durable guide\n");
+  write("docs/tools/tool.md", "# Tool\n");
+  write(
+    "docs/specs/README.md",
+    [
+      "# Specs",
+      "",
+      "- [guide][guide]",
+      "- [guide duplicate][guide]",
+      "- [gone](gone.md)",
+      "",
+      "[guide]: guide.txt",
+      "",
+    ].join("\n"),
+  );
+  initializeGit();
+  trackAll();
+
+  const findings = analyzeRepository({
+    root: tempRoot,
+    includeMechanicalCoverage: true,
+  });
+  assert.ok(findings.some((item) => item.rule === "index_duplicate"));
+  assert.ok(findings.some((item) => item.rule === "index_unresolved"));
+  assert.ok(
+    findings.some(
+      (item) =>
+        item.rule === "index_missing_index" &&
+        item.file === "docs/tools/README.md",
+    ),
+  );
+  assert.ok(
+    !findings.some(
+      (item) =>
+        item.rule === "index_missing" &&
+        item.message.includes("docs/specs/guide.txt"),
+    ),
+  );
+});
+
+test("requires both deviation reason and trigger while must paths remain non-deviable", () => {
+  write(
+    "MAP.md",
+    "# MAP\n\n## Accepted deviations\n\n- `docs/specs/`: absent because no specs exist.\n",
+  );
+  const withoutTrigger = analyzeRepository({
+    root: tempRoot,
+    includeMechanicalCoverage: true,
+  });
+  assert.ok(
+    withoutTrigger.some(
+      (item) => item.rule === "structure_should" && item.file === "docs/specs/",
+    ),
+  );
+
+  write(
+    "MAP.md",
+    "# MAP\n\n## Accepted deviations\n\n- `docs/specs/`: absent because no specs exist; revisit when product work starts.\n",
+  );
+  const withBoth = analyzeRepository({
+    root: tempRoot,
+    includeMechanicalCoverage: true,
+  });
+  assert.ok(!withBoth.some((item) => item.file === "docs/specs/"));
+  assert.ok(
+    withBoth.some(
+      (item) => item.rule === "structure_missing" && item.file === "AGENTS.md",
+    ),
+  );
 });
 
 test("flags live guideline status lines but exempts template placeholders and fenced examples", () => {

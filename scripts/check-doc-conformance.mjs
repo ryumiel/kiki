@@ -497,7 +497,11 @@ function findIndexFindings(root, files) {
       );
       if (target && path.posix.dirname(target) === bucket && target !== index)
         links.push({ target, line: node.position?.start?.line ?? 1 });
-      if (!target && !/^[a-z][a-z0-9+.-]*:/i.test(node.destination))
+      if (
+        !target &&
+        !node.destination.startsWith("#") &&
+        !/^[a-z][a-z0-9+.-]*:/i.test(node.destination)
+      )
         findings.push(
           finding(
             "index_unresolved",
@@ -753,7 +757,10 @@ function findHarnessFindings(root) {
           ["check-ignore", "-v", "--no-index", probe],
           { cwd: root, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] },
         );
-        return output.includes(".gitignore:");
+        // A nested .gitignore can re-include a child of the declaration, and
+        // global excludes or .git/info/exclude are not repository policy.
+        // Only the root policy file proves the declared path is covered.
+        return output.startsWith(".gitignore:");
       } catch {
         return false;
       }
@@ -798,7 +805,10 @@ function findHarnessFindings(root) {
     if (
       rootRules.some(relevantNegation) ||
       nestedIgnoreFiles.some((file) =>
-        fs.readFileSync(file, "utf8").split(/\r?\n/).some(relevantNegation),
+        fs
+          .readFileSync(file, "utf8")
+          .split(/\r?\n/)
+          .some((line) => line.trim().startsWith("!")),
       )
     )
       findings.push(

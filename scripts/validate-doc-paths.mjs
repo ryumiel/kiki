@@ -175,20 +175,51 @@ function legacyResolve(root, file, target) {
   }
   return null;
 }
-function headingSlugs(file) {
-  const headings = new Set();
-  for (const line of fs.readFileSync(file, "utf8").split(/\r?\n/)) {
-    const match = line.match(/^#{1,6}\s+(.+?)\s*#*\s*$/);
-    if (match)
-      headings.add(
-        match[1]
-          .toLowerCase()
-          .replace(/[^\w -]/g, "")
-          .trim()
-          .replace(/\s+/g, "-"),
-      );
+// Keep the old blocking resolver separate from advisory normalization. The
+// legacy validator deliberately used platform-native `path.resolve` forms,
+// including its root-relative and stripped fallbacks; new syntax coverage must
+// not make a previously failing legacy candidate pass.
+function originalLegacyResolve(root, file, target) {
+  const existsBelowRoot = (candidate) =>
+    fs.existsSync(candidate) && candidate.startsWith(root) ? candidate : null;
+  const fromFile = existsBelowRoot(path.resolve(path.dirname(file), target));
+  if (fromFile) return fromFile;
+  const fromRoot = existsBelowRoot(path.resolve(root, target));
+  if (fromRoot) return fromRoot;
+  const stripped = target.replace(/^(\.\.\/)+/, "");
+  if (stripped !== target) {
+    const fromRootStripped = existsBelowRoot(path.resolve(root, stripped));
+    if (fromRootStripped) return fromRootStripped;
   }
-  return headings;
+  if (target.startsWith("../") && !target.startsWith("../../"))
+    return existsBelowRoot(path.resolve(path.dirname(file), target.slice(3)));
+  return null;
+}
+function headingSlugs(file) {
+  const content = fs.readFileSync(file, "utf8");
+  const headings = new Set();
+  const counts = new Map();
+  for (const node of walk(markdownTree(content))) {
+    if (node.type !== "heading") continue;
+    const text = [...walk(node)]
+      .filter((child) => child.type === "text" || child.type === "inlineCode")
+      .map((child) => child.value)
+      .join("");
+    const base = text
+      .toLowerCase()
+      .replace(/[^\w -]/g, "")
+      .trim()
+      .replace(/\s+/g, "-");
+    const count = counts.get(base) ?? 0;
+    counts.set(base, count + 1);
+    headings.add(count === 0 ? base : `${base}-${count}`);
+  }
+  const explicitAnchors = new Set(
+    [...content.matchAll(/<a\s+(?:id|name)=["']([^"']+)["']/gi)].map((match) =>
+      match[1].toLowerCase(),
+    ),
+  );
+  return { headings, explicitAnchors };
 }
 function sentenceException(content, line, column) {
   const source = content.split(/\r?\n/)[line - 1] ?? "";
@@ -222,7 +253,7 @@ export function analyzeDocPaths(root = DEFAULT_ROOT) {
     const file = path.join(root, rel);
     if (!fs.existsSync(file))
       advisories.push(
-        `${rel}:1 [coverage] tracked input is missing from the working tree`,
+        `${rel}:1 [coverage] incomplete coverage: tracked input is missing from the working tree`,
       );
   }
   const markdown = [
@@ -233,13 +264,22 @@ export function analyzeDocPaths(root = DEFAULT_ROOT) {
   ].filter((rel) => fs.existsSync(path.join(root, rel)));
   for (const rel of markdown) {
     const file = path.join(root, rel);
-    const content = fs.readFileSync(file, "utf8");
+    let content;
+    try {
+      content = fs.readFileSync(file, "utf8");
+    } catch {
+      if (tracked.has(rel))
+        advisories.push(
+          `${rel}:1 [coverage] incomplete coverage: tracked Markdown input is unreadable`,
+        );
+      continue;
+    }
     const tree = markdownTree(content);
     const isTracked = tracked.has(rel);
     for (const candidate of legacyLinkCandidates(content)) {
       const target = candidate.url.split("#")[0];
       if (
-        !legacyResolve(root, file, target) &&
+        !originalLegacyResolve(root, file, target) &&
         !KNOWN_BROKEN.has(`${rel}:${candidate.line}`)
       )
         blocking.push(
@@ -317,7 +357,31 @@ export function analyzeDocPaths(root = DEFAULT_ROOT) {
         fragment &&
         fs.statSync(found.resolved).isFile() &&
         found.resolved.endsWith(".md") &&
-        !headingSlugs(found.resolved).has(fragment.toLowerCase())
+        !(() => {
+          try {
+            const targetHeadings = headingSlugs(found.resolved);
+            if (targetHeadings.explicitAnchors.has(fragment.toLowerCase())) {
+              advisory(
+                advisories,
+                rel,
+                line,
+                "coverage",
+                `#${fragment} uses an explicit anchor form that requires manual review`,
+              );
+              return true;
+            }
+            return targetHeadings.headings.has(fragment.toLowerCase());
+          } catch {
+            advisory(
+              advisories,
+              rel,
+              line,
+              "coverage",
+              `#${fragment} target is unreadable and requires manual review`,
+            );
+            return true;
+          }
+        })()
       )
         advisory(
           advisories,
@@ -332,11 +396,20 @@ export function analyzeDocPaths(root = DEFAULT_ROOT) {
   // bounded inline-path family; binary bytes are intentionally excluded.
   for (const rel of listed.filter((candidate) => !candidate.endsWith(".md"))) {
     const file = path.join(root, rel);
-    if (!fs.existsSync(file) || fs.statSync(file).isDirectory()) continue;
+    if (!fs.existsSync(file)) continue;
+    if (fs.statSync(file).isDirectory()) {
+      advisories.push(
+        `${rel}:1 [coverage] incomplete coverage: tracked text input is unreadable`,
+      );
+      continue;
+    }
     let content;
     try {
       content = fs.readFileSync(file, "utf8");
     } catch {
+      advisories.push(
+        `${rel}:1 [coverage] incomplete coverage: tracked text input is unreadable`,
+      );
       continue;
     }
     if (content.includes("\0")) continue;
