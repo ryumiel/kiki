@@ -19,7 +19,6 @@ architectural gaps that still matter after the current change is done.
 | [WS handshake role enforcement](ws-handshake-role-enforcement.md) | Low | `kiki-runtime` | Core WebSocket handshake still accepts any `role` value with no validation against an allowed-role set. |
 | [Hardcoded aircraft name](hardcoded-aircraft-and-json-path.md) | Low | `kiki-runtime`, `kiki-dcs` | CoreRuntime still hardcodes `"F-14B"` when loading aircraft-specific BIOS controls. |
 | [VAICOM event listener wildcard bind](vaicom-event-listener-wildcard-bind.md) | Low | `kiki-dcs`, `kiki-runtime` | The VAICOM event listener binds `0.0.0.0` while the state listener and shared listener policy default to loopback. |
-| [Unified version source drift](unified-version-source-drift.md) | Low | `contracts/`, `kiki-api`, `rio/`, `docs/ipc/` | Unified-state defaults, fixtures, generated constants, and IPC examples do not yet share a documented version source-of-truth. |
 | [Checklist step verification gap](checklist-step-verification-gap.md) | Medium | Checklist engine, runtime | Phase confidence advances steps without completion evidence, and stored terminal state prevents another start. |
 
 ## Update Rules

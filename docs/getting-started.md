@@ -491,6 +491,8 @@ sudo apt install libasound2-dev pkg-config
 
 ### Running Tests
 
+Run these commands from the repository root:
+
 ```bash
 # Rust core tests (Cross-platform)
 cargo test --workspace
@@ -499,7 +501,10 @@ cargo test --workspace
 powershell -ExecutionPolicy Bypass -File scripts/run-tests.ps1
 
 # Rio tests
-cd rio && npm test
+npm --prefix rio test
+
+# Codegen regression tests for the ts-rs import injector and enum version owners
+npm run test:codegen
 ```
 
 ### Validating Contracts

@@ -32,6 +32,14 @@ Message structures are governed by JSON schemas in `contracts/`. Do not restate 
 
 Examples in this document are illustrative and non-authoritative; schema files in `contracts/` define canonical fields.
 
+The [tool contract](../../contracts/tool-contract.json) owns the
+handshake and tool-envelope version. SSE outer `schema_version` comes from
+[Stream Frame](../../contracts/stream-frame.schema.json), while a nested
+DCS-BIOS delta `version` comes independently from
+[DCS-BIOS Delta](../../contracts/dcs-bios-delta.schema.json). Unified-state
+defaults use [Unified State](../../contracts/unified-state.schema.json).
+Matching version strings do not make these fields interchangeable.
+
 ## Sequences
 
 ### Handshake Sequence
@@ -185,6 +193,8 @@ The Core provides a high-efficiency state and telemetry stream using Server-Sent
 ### SSE Endpoint: `GET /v1/stream`
 
 The stream is organized into **lanes** (SSE `event` types). Each event contains a JSON [StreamFrame](../../contracts/stream-frame.schema.json).
+Every outer frame uses that schema's shared `schemaVersion` definition; nested
+DCS-BIOS delta payloads use their own schema's `version` default.
 
 `GET /v1/stream` also accepts optional query parameters:
 - `subscribe`: comma-separated initial DCS-BIOS control IDs for per-client delta delivery.
