@@ -62,7 +62,6 @@ flowchart TD
     KD --> KC
     KS --> KC
     KA --> KC
-    KA --> KD
 
     KR --> KC
     KR --> KD
