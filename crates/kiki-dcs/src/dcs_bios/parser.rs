@@ -5,6 +5,7 @@ const MEMORY_SIZE: usize = 0x10000; // 64KB address space
 
 pub struct DcsBiosParser {
     memory: Vec<u8>,
+    observed: Vec<bool>,
     sync_state: SyncState,
     frame_address: u16,
     frame_length: u16,
@@ -31,6 +32,7 @@ impl DcsBiosParser {
     pub fn new() -> Self {
         Self {
             memory: vec![0u8; MEMORY_SIZE],
+            observed: vec![false; MEMORY_SIZE],
             sync_state: SyncState::WaitingForSync,
             frame_address: 0,
             frame_length: 0,
@@ -42,6 +44,24 @@ impl DcsBiosParser {
 
     pub fn memory(&self) -> &[u8] {
         &self.memory
+    }
+
+    /// Returns whether every byte in a range was received in completed updates
+    /// since the most recent memory reset.
+    pub fn has_observed_bytes(&self, address: u16, length: usize) -> bool {
+        if length == 0 {
+            return false;
+        }
+
+        let start = address as usize;
+        let Some(end) = start.checked_add(length) else {
+            return false;
+        };
+        if end > self.observed.len() {
+            return false;
+        }
+
+        self.observed[start..end].iter().all(|observed| *observed)
     }
 
     pub fn process_bytes(&mut self, data: &[u8]) -> Vec<ParsedUpdate> {
@@ -94,6 +114,9 @@ impl DcsBiosParser {
                     let start_addr =
                         (self.frame_address as usize) + (self.frame_bytes_read as usize);
                     if start_addr + to_read <= MEMORY_SIZE {
+                        // A frame that is still being assembled must not combine
+                        // new bytes with receipt state from its prior value.
+                        self.observed[start_addr..start_addr + to_read].fill(false);
                         self.memory[start_addr..start_addr + to_read]
                             .copy_from_slice(&data[i..i + to_read]);
                     }
@@ -105,6 +128,7 @@ impl DcsBiosParser {
                         let update_start = self.frame_address as usize;
                         let update_end = update_start + self.frame_length as usize;
                         if update_end <= MEMORY_SIZE {
+                            self.observed[update_start..update_end].fill(true);
                             updates.push(ParsedUpdate {
                                 address: self.frame_address,
                                 data: self.memory[update_start..update_end].to_vec(),
@@ -137,6 +161,7 @@ impl DcsBiosParser {
 
     pub fn reset_memory(&mut self) {
         self.memory.fill(0);
+        self.observed.fill(false);
     }
 
     pub fn set_reset_gap(&mut self, gap: Duration) {
@@ -212,6 +237,7 @@ mod tests {
         parser.parse_packet(&first_packet);
         assert_eq!(parser.memory()[0x1200], 0xAA);
         assert_eq!(parser.memory()[0x1201], 0xBB);
+        assert!(parser.has_observed_bytes(0x1200, 2));
 
         parser.set_reset_gap(Duration::from_secs(5));
         parser.last_update = Instant::now() - Duration::from_secs(6);
@@ -223,6 +249,8 @@ mod tests {
         assert_eq!(parser.memory()[0x1201], 0x00);
         assert_eq!(parser.memory()[0x1300], 0xCC);
         assert_eq!(parser.memory()[0x1301], 0xDD);
+        assert!(!parser.has_observed_bytes(0x1200, 2));
+        assert!(parser.has_observed_bytes(0x1300, 2));
     }
 
     #[test]
@@ -258,5 +286,41 @@ mod tests {
         assert_eq!(parser.memory()[0x1400], 0x00);
         assert_eq!(parser.memory()[0x1401], 0x33);
         assert_eq!(parser.memory()[0x1402], 0x44);
+    }
+
+    #[test]
+    fn observed_bytes_require_a_complete_update_and_reset_clears_the_receipt() {
+        let mut parser = DcsBiosParser::new();
+        let header = [0x55, 0x55, 0x55, 0x55, 0x00, 0x12, 0x02, 0x00];
+
+        parser.parse_packet(&[header.as_slice(), &[0xAA]].concat());
+        assert!(!parser.has_observed_bytes(0x1200, 2));
+
+        parser.parse_packet(&[0xBB]);
+        assert!(parser.has_observed_bytes(0x1200, 2));
+
+        parser.reset_memory();
+        assert!(!parser.has_observed_bytes(0x1200, 2));
+    }
+
+    #[test]
+    fn partial_write_invalidates_previously_observed_range() {
+        let mut parser = DcsBiosParser::new();
+        let full_packet = [0x55, 0x55, 0x55, 0x55, 0x00, 0x12, 0x02, 0x00, 0xAA, 0xBB];
+        parser.parse_packet(&full_packet);
+        assert!(parser.has_observed_bytes(0x1200, 2));
+
+        let partial_packet = [0x55, 0x55, 0x55, 0x55, 0x00, 0x12, 0x02, 0x00, 0xCC];
+        parser.parse_packet(&partial_packet);
+        assert!(!parser.has_observed_bytes(0x1200, 2));
+    }
+
+    #[test]
+    fn observed_bytes_reject_empty_overflow_and_out_of_range_queries() {
+        let parser = DcsBiosParser::new();
+
+        assert!(!parser.has_observed_bytes(0, 0));
+        assert!(!parser.has_observed_bytes(u16::MAX, 2));
+        assert!(!parser.has_observed_bytes(0, MEMORY_SIZE + 1));
     }
 }
