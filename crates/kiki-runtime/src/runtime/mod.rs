@@ -21,8 +21,12 @@ use crate::session_events::SessionEventCoordinator;
 use crate::tool_bridge::ToolBridge;
 use kiki_api::world_model::{ToolValidationContext, WorldModel};
 use kiki_api::{run_http_server, ApiRuntime, StreamBroadcaster};
-use kiki_core::checklists::runner::ChecklistEngine;
+use kiki_core::checklists::runner::{
+    ChecklistEngine, ChecklistEvidence, ChecklistOperationReason, ChecklistOperationResult,
+};
+use kiki_core::checklists::ChecklistStatus as EngineChecklistStatus;
 use kiki_core::config_registry::NetworkConfig;
+use kiki_core::context::FlightPhase;
 use kiki_core::context_v2::ContextSnapshotV2;
 use kiki_core::context_v2::ControlValue;
 use kiki_core::contracts::{OverlayPayload, OverlaySeverity, ToolRequest, ToolResponse};
@@ -39,6 +43,86 @@ use kiki_dcs::vaicom::{
     MissionLifecycleEvent, VaicomClient, VaicomEventListener, VaicomState, VaicomStateListener,
 };
 use std::collections::HashMap;
+
+const LANDING_CHECKLIST_ID: &str = "CHK.LANDING";
+const LANDING_GEAR_LAMP_IDS: [&str; 3] = [
+    "PLT_GEAR_L_IND_L",
+    "PLT_GEAR_NOSE_IND_L",
+    "PLT_GEAR_R_IND_L",
+];
+
+fn normalize_checklist_intent(intent: &str) -> String {
+    intent
+        .strip_prefix("CHECKLIST.")
+        .map(|suffix| format!("CHK.{suffix}"))
+        .unwrap_or_else(|| intent.to_string())
+}
+
+fn contract_checklist_status(
+    status: EngineChecklistStatus,
+) -> kiki_core::contracts::ChecklistStatus {
+    match status {
+        EngineChecklistStatus::Active => kiki_core::contracts::ChecklistStatus::Active,
+        EngineChecklistStatus::Completed => kiki_core::contracts::ChecklistStatus::Completed,
+        EngineChecklistStatus::Aborted => kiki_core::contracts::ChecklistStatus::Aborted,
+        EngineChecklistStatus::Inactive => unreachable!("inactive checklist has no overlay card"),
+    }
+}
+
+fn checklist_blocked_reason(reason: ChecklistOperationReason) -> &'static str {
+    match reason {
+        ChecklistOperationReason::UnknownChecklist => "INTENT_UNKNOWN",
+        ChecklistOperationReason::Started
+        | ChecklistOperationReason::Advanced
+        | ChecklistOperationReason::Aborted
+        | ChecklistOperationReason::Reset => "WRONG_INPUT",
+        ChecklistOperationReason::AlreadyActive
+        | ChecklistOperationReason::WrongChecklist
+        | ChecklistOperationReason::Inactive
+        | ChecklistOperationReason::Terminal
+        | ChecklistOperationReason::EvidenceMismatch
+        | ChecklistOperationReason::EvidenceUnavailable => "WRONG_INPUT",
+    }
+}
+
+fn checklist_failure_suggestions(reason: ChecklistOperationReason) -> Option<Vec<String>> {
+    let suggestion = match reason {
+        ChecklistOperationReason::Started
+        | ChecklistOperationReason::Advanced
+        | ChecklistOperationReason::Aborted
+        | ChecklistOperationReason::Reset => return None,
+        ChecklistOperationReason::UnknownChecklist => "Use a known checklist ID.",
+        ChecklistOperationReason::AlreadyActive => {
+            "Advance or abort the active checklist before starting another."
+        }
+        ChecklistOperationReason::WrongChecklist => "Use the active checklist ID.",
+        ChecklistOperationReason::Inactive => "Start the checklist before advancing or aborting.",
+        ChecklistOperationReason::Terminal => {
+            "Start the checklist again before advancing or aborting."
+        }
+        ChecklistOperationReason::EvidenceMismatch => {
+            "Correct the current checklist item before advancing."
+        }
+        ChecklistOperationReason::EvidenceUnavailable => {
+            "Telemetry cannot verify this step; say advance to continue."
+        }
+    };
+    Some(vec![suggestion.to_string()])
+}
+
+#[derive(Clone, Copy, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum ChecklistAction {
+    Start,
+    Advance,
+    Abort,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ChecklistActionPayload {
+    action: ChecklistAction,
+}
 
 use self::lua_task::run_dcs_lua_client;
 use self::monitor_tasks::{run_lua_telemetry_consumer, run_stream_status_monitor};
@@ -101,6 +185,8 @@ pub struct CoreRuntime {
     catalog: Arc<IntentCatalog>,
     revision: u64,
     last_telemetry_at: Option<Instant>,
+    landing_episode_consumed: bool,
+    last_checklist_feedback: Option<(EngineChecklistStatus, String, Option<String>)>,
     session_event_coordinator: Option<Arc<SessionEventCoordinator>>,
 }
 
@@ -191,6 +277,8 @@ impl CoreRuntime {
             vaicom_client: None,
             revision: 0,
             last_telemetry_at: None,
+            landing_episode_consumed: false,
+            last_checklist_feedback: None,
             session_event_coordinator: None,
         }
     }
@@ -232,15 +320,37 @@ impl CoreRuntime {
     }
 
     pub(crate) fn evaluate_rules(&mut self, snapshot: &ContextSnapshotV2) {
+        if snapshot.derived.phase != FlightPhase::Approach && self.landing_episode_consumed {
+            self.checklist_engine.reset();
+            self.landing_episode_consumed = false;
+            self.last_checklist_feedback = None;
+        }
+
         let outcomes = self.rules.evaluate(snapshot);
+        let mut started = false;
 
         for outcome in outcomes {
             if let kiki_core::rules::RuleOutcome::ChecklistSuggested(id) = outcome {
-                self.checklist_engine.maybe_start(snapshot, &id);
+                if id == LANDING_CHECKLIST_ID && !self.landing_episode_consumed {
+                    let before = self.checklist_engine.status();
+                    self.checklist_engine.maybe_start(snapshot, &id);
+                    started = before != self.checklist_engine.status();
+                    self.landing_episode_consumed = self.checklist_engine.status().is_some();
+                }
             }
         }
 
-        self.checklist_engine.advance_if_confident(snapshot);
+        if started {
+            self.render_checklist_feedback(None, false);
+            return;
+        }
+
+        if self.checklist_engine.status() == Some(EngineChecklistStatus::Active) {
+            let result = self.checklist_engine.evaluate(self.checklist_evidence());
+            if result.executed || result.reason == ChecklistOperationReason::EvidenceMismatch {
+                self.render_checklist_feedback(None, false);
+            }
+        }
     }
 
     pub fn process_tool_request(
@@ -300,6 +410,9 @@ impl CoreRuntime {
         } else {
             validation_ctx
         };
+        let is_checklist = self.simulation.is_none()
+            && (intent.starts_with("CHK.") || intent.starts_with("CHECKLIST."));
+
         // ToolBridge executes system actions itself. Reject unsupported
         // simulation intents before that side-effecting boundary is reached.
         let mut response = if self.simulation.is_some() && !intent.starts_with("COMMS.") {
@@ -311,6 +424,15 @@ impl CoreRuntime {
                 trace_id: request.trace_id,
                 timestamp: request.timestamp,
             }
+        } else if is_checklist {
+            self.execute_checklist_action(
+                &intent,
+                payload.as_ref(),
+                validation_ctx,
+                &request.version,
+                request.timestamp.as_deref(),
+                trace_id.as_deref(),
+            )
         } else {
             self.tool_bridge.execute(validation_ctx, request)
         };
@@ -387,7 +509,10 @@ impl CoreRuntime {
             }
         }
 
-        if response.executed {
+        if is_checklist {
+            // Checklist feedback is emitted by the engine operation so the
+            // existing VR consumer receives its native checklist payload.
+        } else if response.executed {
             self.overlay.render_card(
                 OverlayCard::executed("Agent", &intent).with_trace_id(trace_id.as_deref()),
             );
@@ -425,6 +550,177 @@ impl CoreRuntime {
         });
 
         response
+    }
+
+    fn execute_checklist_action(
+        &mut self,
+        intent: &str,
+        payload: Option<&serde_json::Value>,
+        validation_ctx: &ToolValidationContext,
+        version: &str,
+        timestamp: Option<&str>,
+        trace_id: Option<&str>,
+    ) -> ToolResponse {
+        let checklist_id = normalize_checklist_intent(intent);
+        if !kiki_core::contracts::CHECKLIST_INTENTS.contains(&checklist_id.as_str()) {
+            return self.checklist_response(
+                false,
+                "INTENT_UNKNOWN",
+                Some(vec!["Use a known checklist ID.".to_string()]),
+                version,
+                timestamp,
+                trace_id,
+            );
+        }
+
+        let Some(payload) = payload else {
+            return self.checklist_response(
+                false,
+                "WRONG_INPUT",
+                Some(vec![
+                    "Include one action: start, advance, or abort.".to_string()
+                ]),
+                version,
+                timestamp,
+                trace_id,
+            );
+        };
+        let Ok(action) = serde_json::from_value::<ChecklistActionPayload>(payload.clone()) else {
+            return self.checklist_response(
+                false,
+                "WRONG_INPUT",
+                Some(vec![
+                    "Use exactly one action: start, advance, or abort.".to_string()
+                ]),
+                version,
+                timestamp,
+                trace_id,
+            );
+        };
+
+        let starts_checklist = matches!(action.action, ChecklistAction::Start);
+        let result = match action.action {
+            ChecklistAction::Start => self.checklist_engine.start(&checklist_id),
+            ChecklistAction::Advance => self
+                .checklist_engine
+                .advance(&checklist_id, self.checklist_evidence()),
+            ChecklistAction::Abort => self.checklist_engine.abort(&checklist_id),
+        };
+        if starts_checklist
+            && result.executed
+            && validation_ctx.current_phase == FlightPhase::Approach
+        {
+            self.landing_episode_consumed = true;
+        }
+
+        self.render_checklist_result(&result, trace_id);
+        self.checklist_response(
+            result.executed,
+            checklist_blocked_reason(result.reason),
+            self.checklist_suggestions(result.reason),
+            version,
+            timestamp,
+            trace_id,
+        )
+    }
+
+    fn checklist_evidence(&self) -> ChecklistEvidence {
+        if !self.dcs_connected() {
+            return ChecklistEvidence::default();
+        }
+
+        let mut gear = [None; 3];
+        for (slot, control_id) in gear.iter_mut().zip(LANDING_GEAR_LAMP_IDS) {
+            *slot = match self.ingest.observed_control_value(control_id) {
+                Some(ControlValue::Bool(value)) => Some(value),
+                _ => None,
+            };
+        }
+        ChecklistEvidence::with_landing_gear(gear[0], gear[1], gear[2])
+    }
+
+    fn checklist_suggestions(&self, reason: ChecklistOperationReason) -> Option<Vec<String>> {
+        let mut suggestions = checklist_failure_suggestions(reason).unwrap_or_default();
+        if let Some(state) = self.checklist_state_suggestion() {
+            suggestions.insert(0, state);
+        }
+        (!suggestions.is_empty()).then_some(suggestions)
+    }
+
+    fn checklist_state_suggestion(&self) -> Option<String> {
+        let status = match self.checklist_engine.status()? {
+            EngineChecklistStatus::Active => "active",
+            EngineChecklistStatus::Completed => "completed",
+            EngineChecklistStatus::Aborted => "aborted",
+            EngineChecklistStatus::Inactive => return None,
+        };
+        Some(format!(
+            "{} is {status}: {}.",
+            self.checklist_engine.active_checklist_id()?,
+            self.checklist_engine.current_step()?
+        ))
+    }
+
+    fn render_checklist_result(
+        &mut self,
+        result: &ChecklistOperationResult,
+        trace_id: Option<&str>,
+    ) {
+        self.render_checklist_feedback(trace_id, true);
+        if result.reason == ChecklistOperationReason::EvidenceMismatch {
+            self.overlay.render_subtitle(
+                "Gear indication mismatch — correct it before advancing",
+                OverlaySeverity::Warning,
+                trace_id,
+            );
+        }
+    }
+
+    fn render_checklist_feedback(&mut self, trace_id: Option<&str>, force: bool) {
+        let (Some(status), Some(current_step)) = (
+            self.checklist_engine.status(),
+            self.checklist_engine.current_step().map(str::to_string),
+        ) else {
+            return;
+        };
+        let next_step = self.checklist_engine.next_step().map(str::to_string);
+        let fingerprint = (status, current_step.clone(), next_step.clone());
+        if !force && self.last_checklist_feedback.as_ref() == Some(&fingerprint) {
+            return;
+        }
+        let title = self
+            .checklist_engine
+            .active_checklist_id()
+            .and_then(kiki_core::checklists::find_definition)
+            .map(|definition| definition.title)
+            .unwrap_or_else(|| "Checklist".to_string());
+        self.overlay.render_checklist(
+            &title,
+            contract_checklist_status(status),
+            &current_step,
+            next_step.as_deref(),
+            trace_id,
+        );
+        self.last_checklist_feedback = Some(fingerprint);
+    }
+
+    fn checklist_response(
+        &self,
+        executed: bool,
+        reason: &str,
+        suggestions: Option<Vec<String>>,
+        version: &str,
+        timestamp: Option<&str>,
+        trace_id: Option<&str>,
+    ) -> ToolResponse {
+        ToolResponse {
+            version: version.to_string(),
+            executed,
+            blocked_reason: (!executed).then(|| reason.to_string()),
+            suggestions,
+            trace_id: trace_id.map(str::to_string),
+            timestamp: timestamp.map(str::to_string),
+        }
     }
 
     pub fn resolve_capabilities(
@@ -837,8 +1133,93 @@ impl kiki_speech::dispatch::IntentExecutor for CoreRuntime {
 mod tests {
     use super::*;
     use crate::ux_events::CollectingEventSink;
+    use futures_util::{SinkExt, StreamExt};
     use kiki_api::world_model::WorldModel;
+    use kiki_dcs::transport::RioEnvelope;
     use tokio::sync::{broadcast, mpsc};
+    use tokio::time::timeout;
+    use tokio_tungstenite::{connect_async, tungstenite::Message};
+
+    fn checklist_gear_controls() -> HashMap<String, kiki_dcs::dcs_bios::ControlDef> {
+        LANDING_GEAR_LAMP_IDS
+            .into_iter()
+            .enumerate()
+            .map(|(index, id)| {
+                (
+                    id.to_string(),
+                    kiki_dcs::dcs_bios::ControlDef {
+                        identifier: id.to_string(),
+                        category: "test".to_string(),
+                        description: "gear lamp".to_string(),
+                        outputs: vec![kiki_dcs::dcs_bios::OutputDef::Integer {
+                            address: 0x1200 + (index as u16 * 2),
+                            mask: 1,
+                            shift_by: 0,
+                            max_value: 1,
+                        }],
+                    },
+                )
+            })
+            .collect()
+    }
+
+    fn telemetry_packet(address: u16, value: u16) -> Vec<u8> {
+        let mut packet = vec![0x55, 0x55, 0x55, 0x55];
+        packet.extend(address.to_le_bytes());
+        packet.extend(2_u16.to_le_bytes());
+        packet.extend(value.to_le_bytes());
+        packet
+    }
+
+    fn checklist_request(action: &str) -> ToolRequest {
+        ToolRequest {
+            version: "1".to_string(),
+            intent: "CHK.LANDING".to_string(),
+            payload: Some(serde_json::json!({ "action": action })),
+            context_id: "ctx-checklist".to_string(),
+            trace_id: Some(format!("checklist-{action}")),
+            timestamp: None,
+        }
+    }
+
+    fn available_tcp_port() -> u16 {
+        std::net::TcpListener::bind("127.0.0.1:0")
+            .unwrap()
+            .local_addr()
+            .unwrap()
+            .port()
+    }
+
+    async fn next_tool_response(
+        client: &mut tokio_tungstenite::WebSocketStream<
+            tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>,
+        >,
+        request: ToolRequest,
+    ) -> ToolResponse {
+        let trace_id = request.trace_id.clone().unwrap();
+        client
+            .send(Message::Text(
+                serde_json::to_string(&RioEnvelope::ToolRequest { payload: request }).unwrap(),
+            ))
+            .await
+            .unwrap();
+        for _ in 0..8 {
+            let message = timeout(Duration::from_secs(2), client.next())
+                .await
+                .expect("timed out waiting for Core response")
+                .expect("Core closed the IPC stream")
+                .expect("Core IPC message failed");
+            let Message::Text(text) = message else {
+                continue;
+            };
+            if let Ok(RioEnvelope::ToolResponse { payload }) = serde_json::from_str(&text) {
+                if payload.trace_id.as_deref() == Some(trace_id.as_str()) {
+                    return payload;
+                }
+            }
+        }
+        panic!("Core did not return the matching tool response");
+    }
 
     #[test]
     fn test_transcript_event_serialization() {
@@ -950,5 +1331,291 @@ mod tests {
         assert!(sink.events().iter().any(|(channel, payload)| {
             channel == "action-outcome" && payload["trace_id"] == "trace-external"
         }));
+    }
+
+    #[test]
+    fn checklist_start_is_executed_by_runtime_and_emits_current_step() {
+        use kiki_core::contracts::ToolRequest;
+
+        let (command_tx, _command_rx) = mpsc::channel(1);
+        let (overlay_tx, mut overlay_rx) = broadcast::channel(4);
+        let mut runtime = CoreRuntime::new(command_tx, false, overlay_tx, None, None, None);
+        let validation_ctx = WorldModel::default().validation_context();
+        let response = runtime.process_tool_request(
+            &validation_ctx,
+            ToolRequest {
+                version: "1".to_string(),
+                intent: "CHK.LANDING".to_string(),
+                payload: Some(serde_json::json!({ "action": "start" })),
+                context_id: "ctx-checklist".to_string(),
+                trace_id: Some("checklist-start".to_string()),
+                timestamp: None,
+            },
+        );
+
+        assert!(response.executed);
+        assert_eq!(response.blocked_reason, None);
+        assert!(matches!(
+            overlay_rx.try_recv(),
+            Ok(OverlayPayload::Checklist {
+                status: kiki_core::contracts::ChecklistStatus::Active,
+                current_step,
+                trace_id: Some(trace_id),
+                ..
+            }) if current_step == "Fuel state — CHECK" && trace_id == "checklist-start"
+        ));
+    }
+
+    #[test]
+    fn malformed_checklist_action_is_rejected_without_execution_feedback() {
+        use kiki_core::contracts::ToolRequest;
+
+        let (command_tx, _command_rx) = mpsc::channel(1);
+        let (overlay_tx, mut overlay_rx) = broadcast::channel(4);
+        let mut runtime = CoreRuntime::new(command_tx, false, overlay_tx, None, None, None);
+        let validation_ctx = WorldModel::default().validation_context();
+        let response = runtime.process_tool_request(
+            &validation_ctx,
+            ToolRequest {
+                version: "1".to_string(),
+                intent: "CHK.LANDING".to_string(),
+                payload: Some(serde_json::json!({ "action": "start", "extra": true })),
+                context_id: "ctx-checklist".to_string(),
+                trace_id: None,
+                timestamp: None,
+            },
+        );
+
+        assert!(!response.executed);
+        assert_eq!(response.blocked_reason.as_deref(), Some("WRONG_INPUT"));
+        assert!(overlay_rx.try_recv().is_err());
+    }
+
+    #[test]
+    fn unknown_or_missing_checklist_action_does_not_acknowledge_execution() {
+        let (command_tx, _command_rx) = mpsc::channel(1);
+        let (overlay_tx, mut overlay_rx) = broadcast::channel(4);
+        let mut runtime = CoreRuntime::new(command_tx, false, overlay_tx, None, None, None);
+        let validation_ctx = WorldModel::default().validation_context();
+
+        let unknown = runtime.process_tool_request(
+            &validation_ctx,
+            ToolRequest {
+                intent: "CHK.UNKNOWN".to_string(),
+                ..checklist_request("start")
+            },
+        );
+        assert!(!unknown.executed);
+        assert_eq!(unknown.blocked_reason.as_deref(), Some("INTENT_UNKNOWN"));
+
+        let missing = runtime.process_tool_request(
+            &validation_ctx,
+            ToolRequest {
+                payload: None,
+                ..checklist_request("start")
+            },
+        );
+        assert!(!missing.executed);
+        assert_eq!(missing.blocked_reason.as_deref(), Some("WRONG_INPUT"));
+        assert!(overlay_rx.try_recv().is_err());
+    }
+
+    #[test]
+    fn approach_episode_keeps_terminal_checklist_until_departure_rearms_it() {
+        let (command_tx, _command_rx) = mpsc::channel(1);
+        let (overlay_tx, _overlay_rx) = broadcast::channel(4);
+        let mut runtime = CoreRuntime::new(command_tx, false, overlay_tx, None, None, None);
+        let approach = ContextSnapshotV2 {
+            derived: kiki_core::context_v2::DerivedState {
+                phase: FlightPhase::Approach,
+                phase_confidence: 0.8,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+
+        runtime.evaluate_rules(&approach);
+        assert_eq!(
+            runtime.checklist_engine.status(),
+            Some(EngineChecklistStatus::Active)
+        );
+        assert!(runtime.landing_episode_consumed);
+
+        let validation_ctx = WorldModel::default().validation_context();
+        assert!(
+            runtime
+                .process_tool_request(&validation_ctx, checklist_request("abort"))
+                .executed
+        );
+        runtime.evaluate_rules(&approach);
+        assert_eq!(
+            runtime.checklist_engine.status(),
+            Some(EngineChecklistStatus::Aborted)
+        );
+
+        let departure = ContextSnapshotV2 {
+            derived: kiki_core::context_v2::DerivedState {
+                phase: FlightPhase::Enroute,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        runtime.evaluate_rules(&departure);
+        assert_eq!(runtime.checklist_engine.status(), None);
+        assert!(!runtime.landing_episode_consumed);
+
+        // A later eligible suggestion starts a new episode after departure.
+        runtime.rules = kiki_core::rules::RuleEngine::new();
+        runtime.evaluate_rules(&approach);
+        assert_eq!(
+            runtime.checklist_engine.status(),
+            Some(EngineChecklistStatus::Active)
+        );
+    }
+
+    #[test]
+    fn observed_landing_gear_advances_once_and_mismatch_holds_with_warning() {
+        let (command_tx, _command_rx) = mpsc::channel(1);
+        let (overlay_tx, _overlay_rx) = broadcast::channel(16);
+        let mut runtime = CoreRuntime::new(command_tx, false, overlay_tx, None, None, None);
+        runtime.ingest = IngestCoordinator::new(checklist_gear_controls());
+        let validation_ctx = WorldModel::default().validation_context();
+
+        assert!(
+            runtime
+                .process_tool_request(&validation_ctx, checklist_request("start"))
+                .executed
+        );
+        assert!(
+            runtime
+                .process_tool_request(&validation_ctx, checklist_request("advance"))
+                .executed
+        );
+        assert!(
+            runtime
+                .process_tool_request(&validation_ctx, checklist_request("advance"))
+                .executed
+        );
+        for (address, value) in [(0x1200, 1), (0x1202, 1), (0x1204, 1)] {
+            runtime.process_telemetry(&telemetry_packet(address, value));
+        }
+
+        let advanced = runtime.process_tool_request(&validation_ctx, checklist_request("advance"));
+        assert!(advanced.executed);
+        assert_eq!(
+            runtime.checklist_engine.current_step(),
+            Some("Flaps — FULL")
+        );
+
+        // Return to the gear step with explicit fallback, then prove a complete
+        // current false indication is held rather than acknowledged as advanced.
+        let (command_tx, _command_rx) = mpsc::channel(1);
+        let (overlay_tx, mut mismatch_overlay_rx) = broadcast::channel(16);
+        let mut runtime = CoreRuntime::new(command_tx, false, overlay_tx, None, None, None);
+        runtime.ingest = IngestCoordinator::new(checklist_gear_controls());
+        assert!(
+            runtime
+                .process_tool_request(&validation_ctx, checklist_request("start"))
+                .executed
+        );
+        assert!(
+            runtime
+                .process_tool_request(&validation_ctx, checklist_request("advance"))
+                .executed
+        );
+        assert!(
+            runtime
+                .process_tool_request(&validation_ctx, checklist_request("advance"))
+                .executed
+        );
+        for (address, value) in [(0x1200, 1), (0x1202, 0), (0x1204, 1)] {
+            runtime.process_telemetry(&telemetry_packet(address, value));
+        }
+        let held = runtime.process_tool_request(&validation_ctx, checklist_request("advance"));
+        assert!(!held.executed);
+        assert_eq!(held.blocked_reason.as_deref(), Some("WRONG_INPUT"));
+        assert_eq!(runtime.checklist_engine.current_step(), Some("Gear — DOWN"));
+        assert!((0..8).any(|_| {
+            matches!(
+                mismatch_overlay_rx.try_recv(),
+                Ok(OverlayPayload::Subtitle {
+                    severity: Some(OverlaySeverity::Warning),
+                    ..
+                })
+            )
+        }));
+    }
+
+    #[tokio::test]
+    async fn non_simulation_core_ipc_executes_checklist_lifecycle_actions() {
+        let ws_port = available_tcp_port();
+        let http_port = available_tcp_port();
+        let audio_ws_port = available_tcp_port();
+        let network = NetworkConfig {
+            bind_host: "127.0.0.1".to_string(),
+            ws_port,
+            http_port,
+            audio_ws_port,
+            capability_stream_enabled: false,
+        };
+        let (shutdown_tx, shutdown_rx) = broadcast::channel(1);
+        let handles = CoreRuntime::start_with_runtime(
+            CoreRuntimeConfig {
+                vaicom_mode: false,
+                session_dir: None,
+                data_dir: None,
+                dcs_bios_dir: None,
+                network,
+            },
+            shutdown_rx,
+        )
+        .await;
+
+        let mut client = loop {
+            match connect_async(format!("ws://127.0.0.1:{ws_port}")).await {
+                Ok((client, _)) => break client,
+                Err(_) => tokio::time::sleep(Duration::from_millis(20)).await,
+            }
+        };
+        let _ = timeout(Duration::from_secs(2), client.next())
+            .await
+            .expect("Core did not send its handshake")
+            .expect("Core closed before handshake")
+            .expect("Core handshake read failed");
+        client
+            .send(Message::Text(
+                serde_json::to_string(&RioEnvelope::Handshake {
+                    version: kiki_core::contracts::CONTRACT_VERSION.to_string(),
+                    role: "rio".to_string(),
+                    capability_stream_v1: Some(false),
+                    auth_token: None,
+                    audio_ws_port: None,
+                })
+                .unwrap(),
+            ))
+            .await
+            .unwrap();
+
+        for (action, expected_executed) in [
+            ("start", true),
+            ("advance", true),
+            ("abort", true),
+            ("advance", false),
+        ] {
+            let response = next_tool_response(&mut client, checklist_request(action)).await;
+            assert_eq!(response.executed, expected_executed, "action: {action}");
+            if !expected_executed {
+                assert_eq!(response.blocked_reason.as_deref(), Some("WRONG_INPUT"));
+            }
+        }
+
+        client.close(None).await.unwrap();
+        let _ = shutdown_tx.send(());
+        for handle in handles.task_handles {
+            timeout(Duration::from_secs(3), handle)
+                .await
+                .expect("runtime task did not stop")
+                .expect("runtime task panicked");
+        }
     }
 }

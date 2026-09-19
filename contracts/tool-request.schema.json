@@ -25,5 +25,23 @@
       "format": "date-time"
     }
   },
-  "required": ["version", "intent", "context_id"]
+  "required": ["version", "intent", "context_id"],
+  "allOf": [
+    {
+      "if": {
+        "properties": {
+          "intent": { "pattern": "^(CHK|CHECKLIST)\\." }
+        },
+        "required": ["intent"]
+      },
+      "then": {
+        "required": ["payload"],
+        "properties": {
+          "payload": {
+            "$ref": "https://kiki.local/contracts/checklist-action.schema.json"
+          }
+        }
+      }
+    }
+  ]
 }

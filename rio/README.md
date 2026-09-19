@@ -36,13 +36,15 @@ intent identifiers and its arguments are validated before Core dispatch:
 - `COMMS.GROUND_POWER_ON`
 - `COMMS.ATC_INBOUND`
 
-Core remains responsible for radio units, recipient availability/category, input eligibility
-and flight-phase rules. Unsupported names, incomplete arguments and unknown intents are
-rejected before dispatch. Full COMMS/Jester coverage is not implemented. Checklist and system
-tools are not advertised because the old realtime path did not establish their actual handler
-completion. The previous hard-coded catalog also contained noncanonical intent IDs; these are
-no longer advertised. This deliberately narrows the advertised surface while preserving Grok
-connection configuration and media behavior.
+`execute_checklist` is also shared by every adapter. It exposes only canonical checklist IDs
+and one explicit pilot action: `start`, `advance`, or `abort`. Rio rejects malformed proposals
+before dispatch and reports only the correlated Core result; unclear checklist identity or action
+must be clarified rather than progressed automatically. Core remains responsible for radio units,
+recipient availability/category, input eligibility, flight-phase rules, and all checklist state
+and evidence decisions. Unsupported names, incomplete arguments and unknown intents are rejected
+before dispatch. Full COMMS/Jester coverage is not implemented. The previous hard-coded catalog
+also contained noncanonical intent IDs; these are no longer advertised. This deliberately narrows
+the advertised surface while preserving Grok connection configuration and media behavior.
 
 ## Offline macOS two-process simulation
 

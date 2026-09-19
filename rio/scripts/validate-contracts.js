@@ -32,6 +32,25 @@ const validateFile = (schemaFile, dataFile) => {
   }
 };
 
+const validateChecklistActionExamples = () => {
+  const validate = ajv.compile(loadJson("checklist-action.schema.json"));
+  const valid = { action: "advance" };
+  if (!validate(valid)) {
+    throw new Error("Valid checklist action was rejected");
+  }
+  for (const invalid of [
+    {},
+    { action: "skip" },
+    { action: "start", extra: true },
+  ]) {
+    if (validate(invalid)) {
+      throw new Error(
+        `Invalid checklist action was accepted: ${JSON.stringify(invalid)}`,
+      );
+    }
+  }
+};
+
 // Inline binary header decode: 6-byte header (no TS module import needed at CJS/ESM boundary)
 // Byte 0: msgType, Bytes 1-4: sampleRate LE uint32, Byte 5: isFinal flag (0x01 = true)
 const decodeBinaryHeader = (buf) => {
@@ -87,6 +106,7 @@ const validateBinaryFixtures = () => {
 
 const run = () => {
   validateFile("intent-ux.schema.json", "intent-ux.json");
+  validateChecklistActionExamples();
   validateFile("checklists.schema.json", "checklists.json");
   validateFile("fallback-audio.schema.json", "fallback-audio-example.json");
   validateFile(

@@ -16,9 +16,14 @@ impl ToolSchemaValidator {
     pub fn new() -> Self {
         let request_schema = load_schema("tool-request.schema.json");
         let response_schema = load_schema("tool-response.schema.json");
+        let checklist_action_schema = load_schema("checklist-action.schema.json");
 
         let request = JSONSchema::options()
             .should_validate_formats(true)
+            .with_document(
+                "https://kiki.local/contracts/checklist-action.schema.json".to_string(),
+                checklist_action_schema,
+            )
             .compile(&request_schema)
             .expect("invalid tool request schema");
         let response = JSONSchema::options()
@@ -101,6 +106,40 @@ mod tests {
             "timestamp": "2026-03-18T12:00:00Z"
         });
         assert!(v.validate_request(&payload).is_ok());
+    }
+
+    #[test]
+    fn checklist_request_requires_one_strict_action() {
+        let v = &*VALIDATOR;
+        let valid = json!({
+            "version": CONTRACT_VERSION,
+            "intent": "CHK.LANDING",
+            "context_id": "ctx-1",
+            "payload": { "action": "start" }
+        });
+        assert!(v.validate_request(&valid).is_ok());
+
+        for invalid in [
+            json!({
+                "version": CONTRACT_VERSION,
+                "intent": "CHK.LANDING",
+                "context_id": "ctx-1"
+            }),
+            json!({
+                "version": CONTRACT_VERSION,
+                "intent": "CHK.LANDING",
+                "context_id": "ctx-1",
+                "payload": { "action": "start", "extra": true }
+            }),
+            json!({
+                "version": CONTRACT_VERSION,
+                "intent": "CHECKLIST.LANDING",
+                "context_id": "ctx-1",
+                "payload": { "action": "skip" }
+            }),
+        ] {
+            assert!(v.validate_request(&invalid).is_err());
+        }
     }
 
     #[test]

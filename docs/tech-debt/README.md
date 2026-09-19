@@ -21,7 +21,6 @@ architectural gaps that still matter after the current change is done.
 | [VAICOM event listener wildcard bind](vaicom-event-listener-wildcard-bind.md) | Low | `kiki-dcs`, `kiki-runtime` | The VAICOM event listener binds `0.0.0.0` while the state listener and shared listener policy default to loopback. |
 | [Unified version source drift](unified-version-source-drift.md) | Low | `contracts/`, `kiki-api`, `rio/`, `docs/ipc/` | Unified-state defaults, fixtures, generated constants, and IPC examples do not yet share a documented version source-of-truth. |
 | [VR health freshness gap](vr-health-freshness-gap.md) | Medium | VR bridge, desktop diagnostics | Historical activity and unknown consumer liveness can appear as healthy readiness. |
-| [Checklist step verification gap](checklist-step-verification-gap.md) | Medium | Checklist engine, runtime | Phase confidence advances steps without completion evidence, and stored terminal state prevents another start. |
 
 ## Update Rules
 

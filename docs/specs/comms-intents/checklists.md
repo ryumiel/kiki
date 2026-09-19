@@ -7,6 +7,7 @@
 
 - Authoritative checklist definitions: [../../../contracts/checklists.json](../../../contracts/checklists.json)
 - Checklist schema: [../../../contracts/checklists.schema.json](../../../contracts/checklists.schema.json)
+- Pilot action schema: [../../../contracts/checklist-action.schema.json](../../../contracts/checklist-action.schema.json)
 
 ## Usage notes
 
@@ -16,6 +17,8 @@
 ## Behavioral boundaries
 
 - Runtime checklist lifecycle is expected to move through `Inactive`, `Active`, `Completed`, or `Aborted` states.
-- Telemetry-assisted steps may auto-verify only when runtime telemetry can confirm the required state; missing or ambiguous telemetry should fall back to explicit pilot progression (step-specific verification and explicit pilot progression are not implemented; see [the progression gap](../../tech-debt/checklist-step-verification-gap.md)).
+- A pilot may explicitly start, advance, or abort a named checklist. Start begins at its first step; an active checklist is not replaced, and terminal checklists may be started again.
+- Telemetry-assisted steps may auto-verify only when runtime telemetry can confirm the required state. The current bounded predicate is `CHK.LANDING`'s `Gear — DOWN`: all three received, current, usable gear lamps must be boolean `true`. A complete indication containing `false` holds the card and produces corrective feedback. Missing, stale, partial, or non-boolean evidence permits explicit pilot advancement and never auto-completes a step.
 - Telemetry mismatches should hold the current checklist step and surface corrective feedback rather than silently advancing.
 - Phase-based checklist suggestions are implementation heuristics and do not redefine the canonical checklist content in [../../../contracts/checklists.json](../../../contracts/checklists.json).
+- An Approach episode admits one automatic suggestion and never verifies the start evaluation. It remains consumed through cooldown gaps and terminal state until an observed departure rearms it. Confidence never advances a checklist.

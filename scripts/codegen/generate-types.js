@@ -131,6 +131,10 @@ export async function generateTypes(rootDir) {
 
   const schemasToGenerate = [
     {
+      file: path.join(contractsDir, "checklist-action.schema.json"),
+      title: "ChecklistAction",
+    },
+    {
       file: path.join(contractsDir, "stream-frame.schema.json"),
       title: "StreamFrame",
     },

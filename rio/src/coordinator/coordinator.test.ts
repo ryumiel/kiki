@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import WebSocket from "ws";
 import { CONTRACT_VERSION } from "../contracts/index";
+import { dispatchProposal } from "../conversation/tools";
 import { MSG_TYPE_AUDIO_DATA } from "../transport/binary-audio";
 import type { ReconnectBackoff } from "../transport/reconnect-backoff";
 import { type CallabilityEntry, RioCoordinator } from "./coordinator";
@@ -482,6 +483,71 @@ describe("RioCoordinator", () => {
       expect(parsed.payload.payload.recipient).toBe("Batumi Tower");
       expect(parsed.payload.payload.callsign).toBe("Enfield 1-1");
       expect(parsed.payload.payload.position).toBe("10 miles south");
+    });
+
+    it("sends a strict checklist action unchanged through dispatchProposal", async () => {
+      const { coordinator, mockSend } = createConnectedCoordinator();
+      const result = dispatchProposal(coordinator, {
+        callId: "checklist-start",
+        name: "execute_checklist",
+        arguments: { intent: "CHK.LANDING", action: "start" },
+      });
+
+      expect(mockSend).toHaveBeenCalledTimes(1);
+      const sent = JSON.parse(mockSend.mock.calls[0][0]);
+      expect(sent.payload.payload).toEqual({ action: "start" });
+
+      asInternals(coordinator).handleCoreMessage(
+        JSON.stringify({
+          type: "tool_response",
+          payload: {
+            version: CONTRACT_VERSION,
+            executed: true,
+            blocked_reason: null,
+            suggestions: ["CHK.LANDING is active: Fuel state — CHECK."],
+            trace_id: sent.payload.trace_id,
+            timestamp: new Date().toISOString(),
+          },
+        }),
+      );
+      expect(JSON.parse(await result)).toMatchObject({
+        success: true,
+        outcome: "executed",
+      });
+    });
+
+    it("keeps strict checklist validation and legacy payloads free of input", async () => {
+      const { coordinator, mockSend } = createConnectedCoordinator();
+
+      await expect(
+        coordinator.sendToolRequest("CHK.LANDING", {
+          action: "start",
+          extra: true,
+        }),
+      ).rejects.toThrow("Invalid Core request");
+      expect(mockSend).not.toHaveBeenCalled();
+
+      const pending = coordinator.sendToolRequest(
+        "CHECKLIST.LANDING" as never,
+        {
+          action: "advance",
+        },
+      );
+      const sent = JSON.parse(mockSend.mock.calls[0][0]);
+      expect(sent.payload.payload).toEqual({ action: "advance" });
+      asInternals(coordinator).handleCoreMessage(
+        JSON.stringify({
+          type: "tool_response",
+          payload: {
+            version: CONTRACT_VERSION,
+            executed: false,
+            blocked_reason: "WRONG_INPUT",
+            trace_id: sent.payload.trace_id,
+            timestamp: new Date().toISOString(),
+          },
+        }),
+      );
+      await expect(pending).resolves.toMatchObject({ executed: false });
     });
 
     it("warns once when input falls back to radio without capability metadata", () => {

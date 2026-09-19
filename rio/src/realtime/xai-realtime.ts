@@ -76,7 +76,8 @@ const DEFAULT_SESSION_CONFIG: Omit<XaiSessionConfig, "tools"> = {
 You help with radio communications, checklists, and cockpit procedures.
 Keep responses brief and use proper aviation phraseology.
 When the pilot wants to make a radio call, extract the intent and call the appropriate function.
-When the pilot asks for a checklist, use the checklist function.
+Use execute_checklist only when the pilot names a checklist and explicitly asks to start, advance, or abort it.
+Ask for clarification when the checklist identity or action is unclear; never advance a checklist autonomously.
 For ground crew requests like 'Chief, ground power on', use execute_comm with intent COMMS.GROUND_POWER_ON.
 For system commands like resetting seat position, use the system function.`,
   voice: "Sal",

@@ -32,6 +32,11 @@ The shared tool path is:
 5. Rio validates and correlates the Core response, then resolves the provider proposal with
    a tool result and an explicit continuation decision.
 
+For checklist proposals, Rio advertises only an explicit named pilot action and validates its
+strict action shape before it enters this sequence. It does not infer checklist completion from
+telemetry, transport delivery, or a provider request; Core owns the checklist state and evidence
+decision.
+
 A sent request is never itself a success result. Transport timeout or loss after dispatch
 produces an **unknown** outcome. No command is automatically replayed. Core response semantics
 remain governed by [the contracts](../contracts/); simulation completion specifically means

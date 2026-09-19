@@ -788,10 +788,10 @@ export class RioCoordinator {
       intent === "COMMS.GROUND_POWER_ON"
         ? "ics"
         : this.resolveInputSource(intent);
-    const payload = {
-      ...args,
-      input: inputSource,
-    };
+    const checklistIntent =
+      (intent as string).startsWith("CHK.") ||
+      (intent as string).startsWith("CHECKLIST.");
+    const payload = checklistIntent ? args : { ...args, input: inputSource };
 
     const request: ToolRequest = {
       version: CONTRACT_VERSION,
