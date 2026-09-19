@@ -60,6 +60,45 @@ function legacyMarkdown(root) {
   visit(root);
   return found;
 }
+function legacyEligible(ref) {
+  if (!ref || ref.trim().length === 0) return false;
+  if (
+    /^(?:https?|wss?|ftp):\/\//i.test(ref) ||
+    /^mailto:/i.test(ref) ||
+    ref.startsWith("#") ||
+    ref.startsWith("/") ||
+    /\.json#/.test(ref)
+  )
+    return false;
+  if (/^\$/.test(ref) || /\{[A-Z_]+\}/.test(ref) || ref.startsWith("~"))
+    return false;
+  const target = ref.split("#")[0];
+  if (
+    /\s/.test(target) ||
+    /[*?]/.test(target) ||
+    /<[^>]+>/.test(target) ||
+    /^\d+\.\d+\.\d+/.test(ref)
+  )
+    return false;
+  return target.includes("/") || target.includes("\\") || /\.\w+$/.test(target);
+}
+function legacyLinkCandidates(content) {
+  const lines = content.split("\n");
+  let fenced = false;
+  const candidates = [];
+  for (let index = 0; index < lines.length; index++) {
+    if (/^\s*```/.test(lines[index])) {
+      fenced = !fenced;
+      continue;
+    }
+    if (fenced) continue;
+    for (const match of lines[index].matchAll(/\[(?:[^\]]*)\]\(([^)]+)\)/g)) {
+      const raw = match[1].trim();
+      if (legacyEligible(raw)) candidates.push({ url: raw, line: index + 1 });
+    }
+  }
+  return candidates;
+}
 const walk = walkMarkdownTree;
 function contained(root, candidate) {
   try {
@@ -175,21 +214,38 @@ export function analyzeDocPaths(root = DEFAULT_ROOT) {
       checked: 0,
       files: 0,
     };
+  const blocking = [];
+  const advisories = [];
+  let checked = 0;
   const tracked = new Set(listed);
+  for (const rel of listed) {
+    const file = path.join(root, rel);
+    if (!fs.existsSync(file))
+      advisories.push(
+        `${rel}:1 [coverage] tracked input is missing from the working tree`,
+      );
+  }
   const markdown = [
     ...new Set([
       ...legacyMarkdown(root),
       ...listed.filter((rel) => rel.endsWith(".md")),
     ]),
   ].filter((rel) => fs.existsSync(path.join(root, rel)));
-  const blocking = [];
-  const advisories = [];
-  let checked = 0;
   for (const rel of markdown) {
     const file = path.join(root, rel);
     const content = fs.readFileSync(file, "utf8");
     const tree = markdownTree(content);
     const isTracked = tracked.has(rel);
+    for (const candidate of legacyLinkCandidates(content)) {
+      const target = candidate.url.split("#")[0];
+      if (
+        !legacyResolve(root, file, target) &&
+        !KNOWN_BROKEN.has(`${rel}:${candidate.line}`)
+      )
+        blocking.push(
+          `${rel}:${candidate.line} [link] ${candidate.url} → not found`,
+        );
+    }
     const definitions = new Map();
     for (const node of walk(tree))
       if (node.type === "definition" && !definitions.has(node.identifier))
@@ -203,7 +259,7 @@ export function analyzeDocPaths(root = DEFAULT_ROOT) {
       if (node.type === "link") {
         url = node.url;
         kind = "link";
-        legacy = true;
+        legacy = false;
       } else if (isTracked && node.type === "linkReference") {
         url = definitions.get(node.identifier);
         kind = "reference";
@@ -231,16 +287,13 @@ export function analyzeDocPaths(root = DEFAULT_ROOT) {
       checked++;
       const found = legacyResolve(root, file, target);
       if (!found) {
-        if (legacy && !KNOWN_BROKEN.has(`${rel}:${line}`))
-          blocking.push(`${rel}:${line} [link] ${url} → not found`);
-        else
-          advisory(
-            advisories,
-            rel,
-            line,
-            kind,
-            `${url} does not resolve inside the repository`,
-          );
+        advisory(
+          advisories,
+          rel,
+          line,
+          kind,
+          `${url} does not resolve inside the repository`,
+        );
         continue;
       }
       if (isTracked && !found.strict)

@@ -88,3 +88,19 @@ test("limits sentence exceptions and advisory inline paths to tracked text", () 
   );
   assert.match(result.stdout, /notes\.txt.*covered advisory-only/i);
 });
+
+test("preserves legacy image and extension link failures while missing tracked inputs are incomplete", () => {
+  const root = fixture({
+    "docs/guide.md": "![image](missing.png)\n[text](missing.txt)\n",
+    "docs/stale.md": "# Stale\n",
+  });
+  fs.rmSync(path.join(root, "docs/stale.md"));
+  const result = spawnSync(process.execPath, [script, "--root", root], {
+    encoding: "utf8",
+  });
+  assert.equal(result.status, 1);
+  const output = `${result.stdout}\n${result.stderr}`;
+  assert.match(output, /missing\.png.*not found/i);
+  assert.match(output, /missing\.txt.*not found/i);
+  assert.match(output, /tracked input is missing/i);
+});
