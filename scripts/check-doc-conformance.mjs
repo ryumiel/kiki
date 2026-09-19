@@ -442,8 +442,30 @@ function finding(rule, file, line, message, context) {
 
 function listingLinkNodes(content) {
   const tree = markdownTree(content);
+  const headings = [...walkMarkdownTree(tree)]
+    .filter((node) => node.type === "heading")
+    .map((node) => ({
+      line: node.position?.start?.line ?? 1,
+      text: [...walkMarkdownTree(node)]
+        .filter((child) => child.type === "text" || child.type === "inlineCode")
+        .map((child) => child.value)
+        .join(""),
+    }));
   const listRanges = [...walkMarkdownTree(tree)]
     .filter((node) => node.type === "listItem")
+    .filter((node) => {
+      const start = node.position?.start?.line ?? 1;
+      const section = headings
+        .filter((heading) => heading.line < start)
+        .at(-1)?.text;
+      if (/\b(?:related|references?)\b/i.test(section ?? "")) return false;
+      const entry = content.slice(
+        node.position?.start?.offset,
+        node.position?.end?.offset,
+      );
+      const label = entry.match(/^\s*[-*+]\s+\*\*([^*]+):\*\*/)?.[1];
+      return !label || label.trim().toLowerCase() === "roadmap doc";
+    })
     .map((node) => ({
       start: node.position?.start?.line ?? 1,
       end: node.position?.end?.line ?? 1,
@@ -826,6 +848,11 @@ function findHarnessFindings(root) {
         `${declared}/nested/__kiki_harness_probe__`,
       ];
     });
+    const repositoryIgnoreSources = new Set(
+      [...scopes].map((scope) =>
+        scope ? `${scope}/.gitignore` : ".gitignore",
+      ),
+    );
     const rootRules = ignored.split(/\r?\n/).map((line) => line.trim());
     const ignoresFromRoot = probes.every((probe) => {
       try {
@@ -836,9 +863,15 @@ function findHarnessFindings(root) {
         );
         // A nested .gitignore can re-include a child of the declaration, while
         // global excludes or .git/info/exclude are not repository policy.
-        // Git's matching repository-owned .gitignore proves this probe's scope.
-        const match = output.match(/^(.*?\.gitignore):\d+:(.+?)\t/);
-        return Boolean(match && !match[2].startsWith("!"));
+        // Git reports repository-owned ignore sources relative to the worktree;
+        // an absolute source is a global excludes file even when it ends in
+        // .gitignore or happens to point inside the repository.
+        const match = output.match(/^([^:\n]+):\d+:(.+?)\t/);
+        return Boolean(
+          match &&
+            repositoryIgnoreSources.has(match[1]) &&
+            !match[2].startsWith("!"),
+        );
       } catch {
         return false;
       }

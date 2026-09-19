@@ -126,6 +126,37 @@ test("counts only bucket listing links as index entries", () => {
   assert.ok(!findings.some((item) => item.rule === "index_missing"));
 });
 
+test("excludes related links and directory navigation from index entries", () => {
+  write("docs/specs/one.md", "# One\n");
+  write(
+    "docs/specs/README.md",
+    [
+      "# Specs",
+      "",
+      "## Documents",
+      "",
+      "- [one](one.md)",
+      "",
+      "## Related interfaces",
+      "",
+      "- [one reference](one.md)",
+      "- [directory](nested/)",
+      "",
+    ].join("\n"),
+  );
+  initializeGit();
+  trackAll();
+
+  const findings = analyzeRepository({
+    root: tempRoot,
+    includeMechanicalCoverage: true,
+  });
+
+  assert.ok(!findings.some((item) => item.rule === "index_duplicate"));
+  assert.ok(!findings.some((item) => item.rule === "index_unresolved"));
+  assert.ok(!findings.some((item) => item.rule === "index_missing"));
+});
+
 test("leaves same-document index fragments to links-and-paths coverage", () => {
   write(
     "docs/specs/README.md",
@@ -230,7 +261,7 @@ test("requires the root ignore policy and rejects nested harness exceptions", ()
   );
   write(".gitignore", "\n");
   initializeGit();
-  const globalExclude = path.join(tempRoot, "global-excludes");
+  const globalExclude = path.join(tempRoot, "global-excludes.gitignore");
   fs.writeFileSync(globalExclude, ".scratch/\n", "utf8");
   assert.equal(
     spawnSync("git", ["config", "core.excludesFile", globalExclude], {
