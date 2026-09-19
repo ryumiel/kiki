@@ -129,6 +129,81 @@ fn parse_checklist_action(payload: &serde_json::Value) -> Option<ChecklistAction
     }
 }
 
+#[derive(Default)]
+struct ChecklistEpisode {
+    admission_consumed: bool,
+    departure_observed: bool,
+}
+
+enum ChecklistPhaseObservation {
+    Evaluated(Option<EngineChecklistStatus>),
+    AcceptedAction {
+        pre_action_status: Option<EngineChecklistStatus>,
+        starts_new_run: bool,
+    },
+}
+
+impl ChecklistEpisode {
+    fn begin_new_run(&mut self, phase: FlightPhase) {
+        self.admission_consumed = phase == FlightPhase::Approach;
+        self.departure_observed = false;
+    }
+
+    fn observe_active(&mut self, phase: FlightPhase) {
+        if phase == FlightPhase::Approach {
+            self.admission_consumed = true;
+            self.departure_observed = false;
+        } else {
+            self.departure_observed = true;
+        }
+    }
+
+    /// Returns true when an evaluated terminal state belongs to a departed
+    /// episode and can be cleared before an eligible new Approach admission.
+    fn reconcile(&mut self, phase: FlightPhase, observation: ChecklistPhaseObservation) -> bool {
+        let status = match observation {
+            ChecklistPhaseObservation::Evaluated(status) => status,
+            ChecklistPhaseObservation::AcceptedAction {
+                pre_action_status,
+                starts_new_run,
+            } => {
+                if starts_new_run {
+                    self.begin_new_run(phase);
+                } else if pre_action_status == Some(EngineChecklistStatus::Active) {
+                    self.observe_active(phase);
+                }
+                return false;
+            }
+        };
+
+        match (phase, status) {
+            (FlightPhase::Approach, Some(EngineChecklistStatus::Active)) => {
+                self.observe_active(phase);
+                false
+            }
+            (
+                FlightPhase::Approach,
+                Some(EngineChecklistStatus::Completed | EngineChecklistStatus::Aborted),
+            ) if self.departure_observed => {
+                self.admission_consumed = false;
+                self.departure_observed = false;
+                true
+            }
+            (FlightPhase::Approach, _) => false,
+            (_, Some(EngineChecklistStatus::Active)) => {
+                self.observe_active(phase);
+                false
+            }
+            (_, Some(EngineChecklistStatus::Completed | EngineChecklistStatus::Aborted)) => {
+                self.admission_consumed = false;
+                self.departure_observed = false;
+                true
+            }
+            (_, Some(EngineChecklistStatus::Inactive) | None) => false,
+        }
+    }
+}
+
 use self::lua_task::run_dcs_lua_client;
 use self::monitor_tasks::{run_lua_telemetry_consumer, run_stream_status_monitor};
 use self::udp_task::run_udp_listener;
@@ -190,8 +265,7 @@ pub struct CoreRuntime {
     catalog: Arc<IntentCatalog>,
     revision: u64,
     last_telemetry_at: Option<Instant>,
-    landing_episode_consumed: bool,
-    landing_episode_departed: bool,
+    checklist_episode: ChecklistEpisode,
     last_checklist_feedback: Option<(EngineChecklistStatus, String, Option<String>)>,
     last_checklist_mismatch_warning: Option<(EngineChecklistStatus, String)>,
     session_event_coordinator: Option<Arc<SessionEventCoordinator>>,
@@ -284,8 +358,7 @@ impl CoreRuntime {
             vaicom_client: None,
             revision: 0,
             last_telemetry_at: None,
-            landing_episode_consumed: false,
-            landing_episode_departed: false,
+            checklist_episode: ChecklistEpisode::default(),
             last_checklist_feedback: None,
             last_checklist_mismatch_warning: None,
             session_event_coordinator: None,
@@ -329,41 +402,14 @@ impl CoreRuntime {
     }
 
     pub(crate) fn evaluate_rules(&mut self, snapshot: &ContextSnapshotV2) {
-        if snapshot.derived.phase != FlightPhase::Approach {
-            match self.checklist_engine.status() {
-                Some(EngineChecklistStatus::Active) => {
-                    self.landing_episode_departed = true;
-                }
-                Some(EngineChecklistStatus::Completed | EngineChecklistStatus::Aborted) => {
-                    self.checklist_engine.reset();
-                    self.landing_episode_consumed = false;
-                    self.landing_episode_departed = false;
-                    self.last_checklist_feedback = None;
-                    self.last_checklist_mismatch_warning = None;
-                }
-                Some(EngineChecklistStatus::Inactive) | None => {}
-            }
-        } else {
-            match self.checklist_engine.status() {
-                Some(EngineChecklistStatus::Active) => {
-                    self.landing_episode_departed = false;
-                }
-                Some(EngineChecklistStatus::Completed | EngineChecklistStatus::Aborted)
-                    if self.landing_episode_departed =>
-                {
-                    self.checklist_engine.reset();
-                    self.landing_episode_consumed = false;
-                    self.landing_episode_departed = false;
-                    self.last_checklist_feedback = None;
-                    self.last_checklist_mismatch_warning = None;
-                }
-                Some(
-                    EngineChecklistStatus::Inactive
-                    | EngineChecklistStatus::Completed
-                    | EngineChecklistStatus::Aborted,
-                )
-                | None => {}
-            }
+        let phase = snapshot.derived.phase;
+        if self.checklist_episode.reconcile(
+            phase,
+            ChecklistPhaseObservation::Evaluated(self.checklist_engine.status()),
+        ) {
+            self.checklist_engine.reset();
+            self.last_checklist_feedback = None;
+            self.last_checklist_mismatch_warning = None;
         }
 
         let outcomes = self.rules.evaluate(snapshot);
@@ -371,11 +417,21 @@ impl CoreRuntime {
 
         for outcome in outcomes {
             if let kiki_core::rules::RuleOutcome::ChecklistSuggested(id) = outcome {
-                if id == LANDING_CHECKLIST_ID && !self.landing_episode_consumed {
+                if id == LANDING_CHECKLIST_ID && !self.checklist_episode.admission_consumed {
                     let before = self.checklist_engine.status();
                     self.checklist_engine.maybe_start(snapshot, &id);
                     started = before != self.checklist_engine.status();
-                    self.landing_episode_consumed = self.checklist_engine.status().is_some();
+                    if started {
+                        self.checklist_episode.reconcile(
+                            phase,
+                            ChecklistPhaseObservation::AcceptedAction {
+                                pre_action_status: before,
+                                starts_new_run: true,
+                            },
+                        );
+                    } else if self.checklist_engine.status().is_some() {
+                        self.checklist_episode.admission_consumed = true;
+                    }
                 }
             }
         }
@@ -644,6 +700,7 @@ impl CoreRuntime {
         };
 
         let starts_checklist = matches!(action, ChecklistAction::Start);
+        let pre_action_status = self.checklist_engine.status();
         let result = match action {
             ChecklistAction::Start => self.checklist_engine.start(&checklist_id),
             ChecklistAction::Advance => self
@@ -651,23 +708,15 @@ impl CoreRuntime {
                 .advance(&checklist_id, self.checklist_evidence()),
             ChecklistAction::Abort => self.checklist_engine.abort(&checklist_id),
         };
-        if starts_checklist
-            && result.executed
-            && validation_ctx.current_phase == FlightPhase::Approach
-        {
-            self.landing_episode_consumed = true;
-        }
         if result.executed {
             self.last_checklist_mismatch_warning = None;
-            if starts_checklist
-                || (validation_ctx.current_phase == FlightPhase::Approach
-                    && matches!(
-                        result.status,
-                        Some(EngineChecklistStatus::Completed | EngineChecklistStatus::Aborted)
-                    ))
-            {
-                self.landing_episode_departed = false;
-            }
+            self.checklist_episode.reconcile(
+                validation_ctx.current_phase,
+                ChecklistPhaseObservation::AcceptedAction {
+                    pre_action_status,
+                    starts_new_run: starts_checklist,
+                },
+            );
         }
 
         self.render_checklist_result(&result, trace_id);
@@ -1412,7 +1461,8 @@ mod tests {
         let (command_tx, _command_rx) = mpsc::channel(1);
         let (overlay_tx, mut overlay_rx) = broadcast::channel(4);
         let mut runtime = CoreRuntime::new(command_tx, false, overlay_tx, None, None, None);
-        let validation_ctx = WorldModel::default().validation_context();
+        let mut validation_ctx = WorldModel::default().validation_context();
+        validation_ctx.current_phase = FlightPhase::Approach;
         let response = runtime.process_tool_request(
             &validation_ctx,
             ToolRequest {
@@ -1518,9 +1568,10 @@ mod tests {
             runtime.checklist_engine.status(),
             Some(EngineChecklistStatus::Active)
         );
-        assert!(runtime.landing_episode_consumed);
+        assert!(runtime.checklist_episode.admission_consumed);
 
-        let validation_ctx = WorldModel::default().validation_context();
+        let mut validation_ctx = WorldModel::default().validation_context();
+        validation_ctx.current_phase = FlightPhase::Approach;
         assert!(
             runtime
                 .process_tool_request(&validation_ctx, checklist_request("abort"))
@@ -1541,7 +1592,7 @@ mod tests {
         };
         runtime.evaluate_rules(&departure);
         assert_eq!(runtime.checklist_engine.status(), None);
-        assert!(!runtime.landing_episode_consumed);
+        assert!(!runtime.checklist_episode.admission_consumed);
 
         // A departure preserves an active checklist. If that departed episode
         // terminates, the next eligible Approach clears it before admission.
@@ -1556,7 +1607,8 @@ mod tests {
             runtime.checklist_engine.status(),
             Some(EngineChecklistStatus::Active)
         );
-        assert!(runtime.landing_episode_departed);
+        assert!(runtime.checklist_episode.departure_observed);
+        validation_ctx.current_phase = FlightPhase::Enroute;
         assert!(
             runtime
                 .process_tool_request(&validation_ctx, checklist_request("abort"))
@@ -1568,7 +1620,7 @@ mod tests {
             runtime.checklist_engine.status(),
             Some(EngineChecklistStatus::Active)
         );
-        assert!(!runtime.landing_episode_departed);
+        assert!(!runtime.checklist_episode.departure_observed);
     }
 
     #[test]
@@ -1600,14 +1652,14 @@ mod tests {
                 .executed
         );
         runtime.evaluate_rules(&departure);
-        assert!(runtime.landing_episode_departed);
+        assert!(runtime.checklist_episode.departure_observed);
         validation_ctx.current_phase = FlightPhase::Approach;
         assert!(
             runtime
                 .process_tool_request(&validation_ctx, checklist_request("abort"))
                 .executed
         );
-        assert!(!runtime.landing_episode_departed);
+        assert!(!runtime.checklist_episode.departure_observed);
         runtime.evaluate_rules(&approach);
         assert_eq!(
             runtime.checklist_engine.status(),
@@ -1619,7 +1671,7 @@ mod tests {
                 .process_tool_request(&validation_ctx, checklist_request("start"))
                 .executed
         );
-        assert!(!runtime.landing_episode_departed);
+        assert!(!runtime.checklist_episode.departure_observed);
         assert!(
             runtime
                 .process_tool_request(&validation_ctx, checklist_request("abort"))
@@ -1630,6 +1682,134 @@ mod tests {
             runtime.checklist_engine.status(),
             Some(EngineChecklistStatus::Aborted)
         );
+    }
+
+    #[test]
+    fn rejected_checklist_requests_do_not_reconcile_phase_observations() {
+        let (command_tx, _command_rx) = mpsc::channel(1);
+        let (overlay_tx, _overlay_rx) = broadcast::channel(4);
+        let mut runtime = CoreRuntime::new(command_tx, false, overlay_tx, None, None, None);
+        let mut validation_ctx = WorldModel::default().validation_context();
+        validation_ctx.current_phase = FlightPhase::Enroute;
+        let departure = ContextSnapshotV2 {
+            derived: kiki_core::context_v2::DerivedState {
+                phase: FlightPhase::Enroute,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+
+        assert!(
+            runtime
+                .process_tool_request(&validation_ctx, checklist_request("start"))
+                .executed
+        );
+        runtime.evaluate_rules(&departure);
+        let before = (
+            runtime.checklist_engine.status(),
+            runtime.checklist_episode.admission_consumed,
+            runtime.checklist_episode.departure_observed,
+        );
+        validation_ctx.current_phase = FlightPhase::Approach;
+
+        for request in [
+            ToolRequest {
+                payload: Some(serde_json::json!(["abort"])),
+                ..checklist_request("abort")
+            },
+            ToolRequest {
+                intent: "CHK.UNKNOWN".to_string(),
+                ..checklist_request("abort")
+            },
+            checklist_request("start"),
+            ToolRequest {
+                intent: "CHK.STARTUP".to_string(),
+                ..checklist_request("advance")
+            },
+        ] {
+            assert!(
+                !runtime
+                    .process_tool_request(&validation_ctx, request)
+                    .executed
+            );
+            assert_eq!(
+                (
+                    runtime.checklist_engine.status(),
+                    runtime.checklist_episode.admission_consumed,
+                    runtime.checklist_episode.departure_observed,
+                ),
+                before
+            );
+        }
+
+        validation_ctx.current_phase = FlightPhase::Enroute;
+        assert!(
+            runtime
+                .process_tool_request(&validation_ctx, checklist_request("abort"))
+                .executed
+        );
+        let terminal = (
+            runtime.checklist_engine.status(),
+            runtime.checklist_episode.admission_consumed,
+            runtime.checklist_episode.departure_observed,
+        );
+        validation_ctx.current_phase = FlightPhase::Approach;
+        for action in ["advance", "abort"] {
+            assert!(
+                !runtime
+                    .process_tool_request(&validation_ctx, checklist_request(action))
+                    .executed
+            );
+            assert_eq!(
+                (
+                    runtime.checklist_engine.status(),
+                    runtime.checklist_episode.admission_consumed,
+                    runtime.checklist_episode.departure_observed,
+                ),
+                terminal
+            );
+        }
+    }
+
+    #[test]
+    fn outside_approach_completion_rearms_only_after_later_approach() {
+        let (command_tx, _command_rx) = mpsc::channel(1);
+        let (overlay_tx, _overlay_rx) = broadcast::channel(4);
+        let mut runtime = CoreRuntime::new(command_tx, false, overlay_tx, None, None, None);
+        let mut validation_ctx = WorldModel::default().validation_context();
+        validation_ctx.current_phase = FlightPhase::Enroute;
+        for action in [
+            "start", "advance", "advance", "advance", "advance", "advance", "advance", "advance",
+            "advance",
+        ] {
+            assert!(
+                runtime
+                    .process_tool_request(&validation_ctx, checklist_request(action))
+                    .executed
+            );
+        }
+        assert_eq!(
+            runtime.checklist_engine.status(),
+            Some(EngineChecklistStatus::Completed)
+        );
+        assert!(runtime.checklist_episode.departure_observed);
+
+        let approach = ContextSnapshotV2 {
+            derived: kiki_core::context_v2::DerivedState {
+                phase: FlightPhase::Approach,
+                phase_confidence: 0.8,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        runtime.rules = kiki_core::rules::RuleEngine::new();
+        runtime.evaluate_rules(&approach);
+        assert_eq!(
+            runtime.checklist_engine.status(),
+            Some(EngineChecklistStatus::Active)
+        );
+        assert!(runtime.checklist_episode.admission_consumed);
+        assert!(!runtime.checklist_episode.departure_observed);
     }
 
     #[test]

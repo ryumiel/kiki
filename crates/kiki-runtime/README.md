@@ -30,7 +30,7 @@ This crate exists so `kiki-desktop` and `kiki-headless` can share one runtime la
 - `supervisor/` — external process lifecycle and health management.
 - `wiring.rs` — subsystem assembly, staged startup, and watcher tasks.
 
-`CoreRuntime` owns checklist action execution after Core-Rio request validation. It uses current observed DCS-BIOS values plus existing DCS freshness to evaluate the landing gear predicate, emits changed checklist cards through the existing overlay broadcast, and keeps automatic Approach admission separate from pilot progression. It never issues a DCS command for a checklist action.
+`CoreRuntime` owns checklist action execution after Core-Rio request validation. It uses current observed DCS-BIOS values plus existing DCS freshness to evaluate the landing gear predicate, emits changed checklist cards through the existing overlay broadcast, and reconciles each checklist episode from evaluated telemetry or an accepted action's current phase. It never issues a DCS command for a checklist action.
 
 ## Features and Boundaries
 
