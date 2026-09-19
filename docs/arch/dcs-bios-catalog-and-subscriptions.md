@@ -20,7 +20,7 @@ We need:
 - **Authoritative Definition**: DCS-BIOS native JSON files shipped with the DCS-BIOS module (e.g., `F-14.json`, `CommonData.json`). These are the ground truth for addresses, masks, and shifts as seen by the game.
 - **Protocol**: Binary frames updating a 64KB memory map (implemented in `crates/kiki-dcs/src/dcs_bios/parser.rs`).
 - **Loader**: `kiki_dcs::dcs_bios::json_loader::load_aircraft_controls()` resolves an aircraft variant via `AircraftAliases.json`, then loads all module JSONs into a flat `HashMap<String, ControlDef>`.
-- **Telemetry Extraction**: `IngestCoordinator` uses the loaded `ControlDef`/`OutputDef` types to resolve control IDs to memory addresses for both the telemetry pipeline and the subscription delta engine.
+- **Telemetry Extraction**: `IngestCoordinator` uses loaded definitions for the telemetry pipeline. `DcsControlCatalog` owns subscription-value decoding over the same loaded map, behind the Core catalog boundary.
 
 ## Control Definitions
 
@@ -35,6 +35,12 @@ Each `ControlDef` contains:
   - `OutputDef::Str { address, max_length }` — string outputs
 
 ## Subscriptions
+
+`kiki-runtime` supplies its loaded `DcsControlCatalog` to the stream broadcaster.
+`kiki-api` validates IDs and manages deltas through the Core domain boundary; it
+does not import DCS-BIOS definition types in production. The adapter reads only
+the first declared output and preserves the established integer, boolean, and
+string behavior. See [Control Catalog Boundary](../adr/control-catalog-boundary.md).
 
 ### Subscription model
 
