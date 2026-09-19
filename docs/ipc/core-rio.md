@@ -32,7 +32,7 @@ Message structures are governed by JSON schemas in `contracts/`. Do not restate 
 
 Examples in this document are illustrative and non-authoritative; schema files in `contracts/` define canonical fields.
 
-The [tool contract](../../contracts/tool-contract.json) owns the `0.1.0`
+The [tool contract](../../contracts/tool-contract.json) owns the
 handshake and tool-envelope version. SSE outer `schema_version` comes from
 [Stream Frame](../../contracts/stream-frame.schema.json), while a nested
 DCS-BIOS delta `version` comes independently from
