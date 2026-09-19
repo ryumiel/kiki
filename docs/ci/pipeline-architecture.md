@@ -65,10 +65,11 @@ was not cancelled, so its findings appear even after an earlier validator has
 already failed the job, and its own result never changes the job's result. Its
 findings are printed to the step log and are advisory, as described under
 Advisory Conformance Checks in the
-[documentation checklists](../guidelines/documentation-checklists.md); a failed
-advisory step inside a passing job means the script itself did not complete,
-not that the documentation failed a gate. Promoting one of its rules to a
-blocking check is a separate change under
+[documentation checklists](../guidelines/documentation-checklists.md). A failed
+coverage-fixture assertion signals a validator regression, while a failed
+conformance step signals that its script did not complete; neither result makes
+the documentation fail a gate. Promoting one of its rules to a blocking check is
+a separate change under
 [AFDS §7.4](../guidelines/documentation-standard.md).
 
 ---

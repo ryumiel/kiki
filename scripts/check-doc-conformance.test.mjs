@@ -225,6 +225,31 @@ test("requires the root ignore policy and rejects nested harness exceptions", ()
   assert.ok(findings.some((item) => item.rule === "harness_negation"));
 });
 
+test("rejects a broad root negation even when verbose ignore reports a match", () => {
+  write(
+    "docs/harness/external-harness-boundary.md",
+    [
+      "# Harness",
+      "",
+      "## Declared Harness Working Directories",
+      "",
+      "| Glob | What it holds |",
+      "|------|---------------|",
+      "| `.scratch/` | fixture state |",
+      "",
+    ].join("\n"),
+  );
+  write(".gitignore", ".scratch/\n!*\n");
+  initializeGit();
+
+  const findings = analyzeRepository({
+    root: tempRoot,
+    includeMechanicalCoverage: true,
+  });
+  assert.ok(findings.some((item) => item.rule === "harness_ignore"));
+  assert.ok(findings.some((item) => item.rule === "harness_negation"));
+});
+
 test("finds unanchored nested harness leakage and unsupported glob declarations", () => {
   write(
     "docs/harness/external-harness-boundary.md",
@@ -257,6 +282,43 @@ test("finds unanchored nested harness leakage and unsupported glob declarations"
   });
   assert.ok(findings.some((item) => item.rule === "harness_tracked"));
   assert.ok(findings.some((item) => item.rule === "harness_incomplete"));
+});
+
+test("finds nested canonical directory leakage with non-ASCII tracked paths", () => {
+  write(
+    "docs/harness/external-harness-boundary.md",
+    [
+      "# Harness",
+      "",
+      "## Declared Harness Working Directories",
+      "",
+      "| Glob | What it holds |",
+      "|------|---------------|",
+      "| `.ephemeral/` | planning state |",
+      "",
+    ].join("\n"),
+  );
+  write(".gitignore", ".ephemeral/\n");
+  write("nested/.ephemeral/안.txt", "tracked by mistake\n");
+  initializeGit();
+  assert.equal(
+    spawnSync("git", ["add", "-f", "nested/.ephemeral/안.txt"], {
+      cwd: tempRoot,
+    }).status,
+    0,
+  );
+  trackAll();
+
+  const findings = analyzeRepository({
+    root: tempRoot,
+    includeMechanicalCoverage: true,
+  });
+  assert.ok(
+    findings.some(
+      (item) => item.rule === "harness_tracked" && item.file === ".ephemeral/",
+    ),
+  );
+  assert.ok(!findings.some((item) => item.rule === "harness_ignore"));
 });
 
 test("checks tracked non-Markdown and reference-style index entries", () => {

@@ -21,6 +21,17 @@ function fixture(files) {
   return root;
 }
 
+function filesystemFixture(files) {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "kiki-doc-paths-"));
+  roots.push(root);
+  for (const [rel, contents] of Object.entries(files)) {
+    const full = path.join(root, rel);
+    fs.mkdirSync(path.dirname(full), { recursive: true });
+    fs.writeFileSync(full, contents, "utf8");
+  }
+  return root;
+}
+
 afterEach(() => {
   for (const root of roots.splice(0))
     fs.rmSync(root, { recursive: true, force: true });
@@ -40,8 +51,42 @@ test("keeps legacy broken Markdown links blocking while reporting new coverage a
 
   assert.equal(result.status, 1);
   assert.match(result.stdout, /missing\.md.*not found/i);
-  assert.match(result.stdout, /ADVISORY.*reference/i);
-  assert.match(result.stdout, /ADVISORY.*citation/i);
+});
+
+test("keeps legacy outside-root references skipped while reporting containment advisory", () => {
+  const root = fixture({
+    "README.md": "[outside](../missing-external.md)\n",
+  });
+  const result = spawnSync(process.execPath, [script, "--root", root], {
+    encoding: "utf8",
+  });
+  assert.equal(result.status, 0, result.stdout);
+  assert.doesNotMatch(result.stdout, /\[link\].*not found/i);
+  assert.match(result.stdout, /does not resolve inside the repository/i);
+});
+
+test("runs legacy blockers without Git while valid covered references stay clean", () => {
+  const withoutGit = filesystemFixture({
+    "docs/guide.md": "[broken](missing.md)\n",
+  });
+  const blocked = spawnSync(process.execPath, [script, "--root", withoutGit], {
+    encoding: "utf8",
+  });
+  assert.equal(blocked.status, 1, blocked.stdout);
+  assert.match(blocked.stdout, /Git tracked input unavailable/i);
+  assert.match(blocked.stdout, /missing\.md.*not found/i);
+
+  const clean = fixture({
+    "docs/guide.md":
+      "[relative](target.md)\n[reference][target]\n`adr/source.md:1`\n",
+    "docs/target.md": "# Target\n",
+    "docs/adr/source.md": "# Source\n",
+  });
+  const passed = spawnSync(process.execPath, [script, "--root", clean], {
+    encoding: "utf8",
+  });
+  assert.equal(passed.status, 0, passed.stdout);
+  assert.doesNotMatch(passed.stdout, /ADVISORY/);
 });
 
 test("reports fallback-only links and bad fragments without changing a successful exit", () => {
@@ -86,7 +131,7 @@ test("limits sentence exceptions and advisory inline paths to tracked text", () 
     result.stdout,
     /untracked\.md:1 \[link\] missing\.md → not found/,
   );
-  assert.match(result.stdout, /notes\.txt.*covered advisory-only/i);
+  assert.doesNotMatch(result.stdout, /notes\.txt.*covered advisory-only/i);
 });
 
 test("preserves legacy image and extension link failures while missing tracked inputs are incomplete", () => {
@@ -136,6 +181,5 @@ test("covers percent-encoded and Windows path forms without weakening legacy blo
   assert.equal(result.status, 1, result.stdout);
   assert.match(result.stdout, /target%20file\.md.*not found/i);
   assert.match(result.stdout, /docs\\target\.md.*not found/i);
-  assert.match(result.stdout, /target%20file\.md is covered advisory-only/i);
-  assert.match(result.stdout, /docs\\target\.md is covered advisory-only/i);
+  assert.doesNotMatch(result.stdout, /is covered advisory-only/i);
 });

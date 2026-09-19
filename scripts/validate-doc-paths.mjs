@@ -238,18 +238,13 @@ function advisory(list, rel, line, kind, message) {
 
 export function analyzeDocPaths(root = DEFAULT_ROOT) {
   const listed = trackedPaths(root);
-  if (!Array.isArray(listed))
-    return {
-      blocking: [],
-      advisories: [`[coverage] Git tracked input unavailable: ${listed.error}`],
-      checked: 0,
-      files: 0,
-    };
   const blocking = [];
-  const advisories = [];
+  const advisories = Array.isArray(listed)
+    ? []
+    : [`[coverage] Git tracked input unavailable: ${listed.error}`];
   let checked = 0;
-  const tracked = new Set(listed);
-  for (const rel of listed) {
+  const tracked = new Set(Array.isArray(listed) ? listed : []);
+  for (const rel of tracked) {
     const file = path.join(root, rel);
     if (!fs.existsSync(file))
       advisories.push(
@@ -259,7 +254,7 @@ export function analyzeDocPaths(root = DEFAULT_ROOT) {
   const markdown = [
     ...new Set([
       ...legacyMarkdown(root),
-      ...listed.filter((rel) => rel.endsWith(".md")),
+      ...[...tracked].filter((rel) => rel.endsWith(".md")),
     ]),
   ].filter((rel) => fs.existsSync(path.join(root, rel)));
   for (const rel of markdown) {
@@ -278,6 +273,10 @@ export function analyzeDocPaths(root = DEFAULT_ROOT) {
     const isTracked = tracked.has(rel);
     for (const candidate of legacyLinkCandidates(content)) {
       const target = candidate.url.split("#")[0];
+      // The legacy validator skipped Markdown links whose containing-file
+      // resolution leaves the repository before considering its fallbacks.
+      // Preserve that exclusion independently of advisory containment checks.
+      if (!path.resolve(path.dirname(file), target).startsWith(root)) continue;
       if (
         !originalLegacyResolve(root, file, target) &&
         !KNOWN_BROKEN.has(`${rel}:${candidate.line}`)
@@ -295,11 +294,9 @@ export function analyzeDocPaths(root = DEFAULT_ROOT) {
       const column = node.position?.start?.column ?? 1;
       let url;
       let kind;
-      let legacy = false;
       if (node.type === "link") {
         url = node.url;
         kind = "link";
-        legacy = false;
       } else if (isTracked && node.type === "linkReference") {
         url = definitions.get(node.identifier);
         kind = "reference";
@@ -344,14 +341,6 @@ export function analyzeDocPaths(root = DEFAULT_ROOT) {
           kind === "link" ? "fallback" : kind,
           `${url} resolves only through legacy fallback`,
         );
-      if (!legacy)
-        advisory(
-          advisories,
-          rel,
-          line,
-          kind,
-          `${url} is covered advisory-only`,
-        );
       if (
         isTracked &&
         fragment &&
@@ -394,7 +383,9 @@ export function analyzeDocPaths(root = DEFAULT_ROOT) {
   }
   // Markdown AST nodes cover Markdown files. Other tracked text gets only the
   // bounded inline-path family; binary bytes are intentionally excluded.
-  for (const rel of listed.filter((candidate) => !candidate.endsWith(".md"))) {
+  for (const rel of [...tracked].filter(
+    (candidate) => !candidate.endsWith(".md"),
+  )) {
     const file = path.join(root, rel);
     if (!fs.existsSync(file)) continue;
     if (fs.statSync(file).isDirectory()) {
@@ -442,13 +433,6 @@ export function analyzeDocPaths(root = DEFAULT_ROOT) {
             kind,
             `${url} resolves only through legacy fallback`,
           );
-        advisory(
-          advisories,
-          rel,
-          line,
-          kind,
-          `${url} is covered advisory-only`,
-        );
       }
     }
   }

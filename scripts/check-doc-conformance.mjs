@@ -710,12 +710,12 @@ function findHarnessFindings(root) {
   let tracked = [];
   try {
     tracked = childProcess
-      .execFileSync("git", ["ls-files"], {
+      .execFileSync("git", ["ls-files", "-z"], {
         cwd: root,
         encoding: "utf8",
         stdio: ["ignore", "pipe", "ignore"],
       })
-      .split(/\r?\n/)
+      .split("\0")
       .filter(Boolean);
   } catch {
     return [
@@ -731,7 +731,9 @@ function findHarnessFindings(root) {
   const findings = [];
   for (const glob of parsed.globs) {
     const prefix = glob.replace(/\/$/, "");
-    const unanchored = !glob.endsWith("/") && !prefix.includes("/");
+    // A trailing slash makes a pattern directory-only. It does not anchor it:
+    // a simple directory name still applies at every repository depth.
+    const unanchored = !prefix.includes("/");
     if (!/^(?:\.?[A-Za-z0-9_-]+)(?:\/[A-Za-z0-9_.-]+)*$/.test(prefix)) {
       findings.push(
         finding(
@@ -760,7 +762,8 @@ function findHarnessFindings(root) {
         // A nested .gitignore can re-include a child of the declaration, and
         // global excludes or .git/info/exclude are not repository policy.
         // Only the root policy file proves the declared path is covered.
-        return output.startsWith(".gitignore:");
+        const match = output.match(/^\.gitignore:\d+:(.+?)\t/);
+        return Boolean(match && !match[1].startsWith("!"));
       } catch {
         return false;
       }
@@ -796,7 +799,10 @@ function findHarnessFindings(root) {
       const negation = line.trim().slice(1).replace(/^\//, "");
       return (
         line.trim().startsWith("!") &&
-        (negation === prefix ||
+        (negation === "*" ||
+          negation === "**" ||
+          negation === "**/*" ||
+          negation === prefix ||
           negation.startsWith(`${prefix}/`) ||
           (unanchored &&
             (negation === `**/${prefix}` || negation.includes(`/${prefix}/`))))
