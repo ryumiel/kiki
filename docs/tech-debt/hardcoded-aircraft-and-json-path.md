@@ -36,4 +36,4 @@ Low
 ## Related Docs
 
 - [DCS data source implementation](../arch/dcs-data-source-implementation.md)
-- [ADR-009: Aircraft Data Architecture](../adr/adr-009-aircraft-data-architecture.md)
+- [ADR-009: Aircraft Data Architecture](../adr/aircraft-data-architecture.md)

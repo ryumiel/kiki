@@ -17,7 +17,7 @@ use kiki_core::contracts::{
 use kiki_vr_compositor::atlas::{Atlas, HeadlessAtlasRenderer};
 use kiki_vr_compositor::protocol::AtlasHeader;
 use kiki_vr_compositor::protocol::LayoutDescriptor;
-use kiki_vr_compositor::publisher::OverlayPublisher;
+use kiki_vr_compositor::publisher::{NullPublisher, OverlayPublisher};
 
 use kiki_vr::vr_bridge::VrBridge;
 use kiki_vr::vr_settings::VrSettings;
@@ -42,8 +42,9 @@ impl CapturingPublisher {
 }
 
 impl OverlayPublisher for CapturingPublisher {
-    fn write_layout(&self, layout: &LayoutDescriptor) {
+    fn write_layout(&self, layout: &LayoutDescriptor) -> bool {
         *self.captured.lock().unwrap() = Some(*layout);
+        true
     }
 
     fn write_atlas(&self, _data: &[u8], _header: &AtlasHeader) {}
@@ -127,6 +128,38 @@ fn test_subtitle_payload_produces_layout_with_one_widget() {
         "subtitle payload should produce exactly one widget in layout"
     );
     assert_eq!(bridge.total_widgets(), 1);
+    assert!(bridge.health_status().last_publication_age_ms.is_some());
+}
+
+#[test]
+fn test_filtered_payload_records_receipt_without_publication() {
+    let mut settings = VrSettings::default();
+    settings.subtitle.enabled = false;
+    let atlas = Atlas::with_renderer(Box::new(HeadlessAtlasRenderer))
+        .expect("headless atlas should initialise");
+    let mut bridge = VrBridge::with_components(Box::new(NullPublisher), atlas, &settings)
+        .expect("bridge should initialise");
+
+    bridge.update(subtitle_payload("suppressed by disabled zone"));
+
+    let health = bridge.health_status();
+    assert!(health.last_payload_age_ms.is_some());
+    assert_eq!(health.last_publication_age_ms, None);
+}
+
+#[test]
+fn test_skipped_publisher_does_not_record_publication() {
+    let atlas = Atlas::with_renderer(Box::new(HeadlessAtlasRenderer))
+        .expect("headless atlas should initialise");
+    let mut bridge =
+        VrBridge::with_components(Box::new(NullPublisher), atlas, &VrSettings::default())
+            .expect("bridge should initialise");
+
+    bridge.update(subtitle_payload("publisher declines frame"));
+
+    let health = bridge.health_status();
+    assert!(health.last_payload_age_ms.is_some());
+    assert_eq!(health.last_publication_age_ms, None);
 }
 
 // ── Test 2: CommsCard payload produces layout ────────────────────────────────
@@ -483,19 +516,17 @@ fn test_warning_severity_subtitle_flows_through_bridge() {
 
 #[test]
 fn test_empty_bridge_layout_has_zero_widgets() {
-    let (mut bridge, captured) = make_test_bridge();
+    let mut settings = VrSettings::default();
+    settings.subtitle.enabled = false;
+    settings.comms_card.enabled = false;
+    settings.checklist.enabled = false;
+    let (mut bridge, captured) = make_test_bridge_with_settings(&settings);
 
     // Trigger a render with no widgets via update_settings
-    bridge.update_settings(&VrSettings::default());
+    bridge.update_settings(&settings);
 
-    // update_settings calls full_render which publishes; since DCS is "offline"
-    // (no real payloads received), it injects mock data. Confirm mock injected.
-    // The default mock_data returns 3 widgets (Subtitle + CommsCard + Checklist).
-    // This validates that update_settings correctly flows through to layout.
+    // No enabled zones means offline preview data cannot populate the layout.
     let layout = get_layout(&captured);
-    // Mock data is injected when DCS is offline — widget_count >= 0 is valid
-    assert!(
-        layout.widget_count <= 32,
-        "widget_count must not exceed MAX_WIDGETS"
-    );
+    assert_eq!(layout.widget_count, 0);
+    assert!(bridge.health_status().last_publication_age_ms.is_some());
 }

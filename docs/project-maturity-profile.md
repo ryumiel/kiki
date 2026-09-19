@@ -47,14 +47,14 @@
 - Clean unidirectional dependency DAG across 10 crates: Leaves (core) → Domain (dcs, speech) → API → Runtime → Entry Points (desktop, headless), acyclic, with `cfg(windows)` gating for VR.
 - Contract-first design with 28 JSON schemas plus 41 data definition files in `contracts/`, runtime schema validation on both sides, and generated outputs for Rust plus both TypeScript consumers (`rio/` and `desktop/`). Codegen drift detection spans all three targets.
 - Two-lane model (Local Lane deterministic/offline vs AI Lane cloud/best-effort) cleanly separates safety-critical and best-effort paths. No cross-lane type coupling; `kiki-core` does not import Rio types; speech/orchestrator.rs owns the fallback decision boundary.
-- Dedicated audio WebSocket on :7202 (ADR-013) separates binary PCM frames from tool-execution JSON, eliminating head-of-line blocking. Single-connection atomic guard, `rio_audio` role enforcement, and handshake-based port discovery.
+- Dedicated audio WebSocket on :7202 ([ADR-013](adr/core-rio-audio-transport.md)) separates binary PCM frames from tool-execution JSON, eliminating head-of-line blocking. Single-connection atomic guard, `rio_audio` role enforcement, and handshake-based port discovery.
 - Transactional dcs-patcher with install-scoped patcher state, atomic persistence, `Preparing`/`Committed` transaction phases, pure patch planning, and privilege minimization.
-- SHM protocol v4 (ADR-014) replaces v3 triple-buffer with four-slot coherent-frame protocol supporting multiple simultaneous VR consumers.
+- SHM protocol v4 ([ADR-014](adr/vr-overlay-shared-memory-protocol.md)) replaces v3 triple-buffer with four-slot coherent-frame protocol supporting multiple simultaneous VR consumers.
 - Instrument panel extraction with `F14InstrumentPanel` and `InstrumentPanel` tagged enum providing proper source separation between Lua engineering truth and DCS-BIOS cockpit instrument readings. Data-driven gauge denormalization via `contracts/aircraft/f-14/gauge-luts.json`.
 - `Indicated<T>` zero-cost newtype enforcing compiler-level separation between instrument indications and engineering-truth values.
 - `kiki-runtime` re-exports runtime-facing types, allowing `kiki-desktop` to depend on `kiki-runtime` instead of pulling core/speech/api/dcs directly.
 - 8 major shared dependency groups centralized in `[workspace.dependencies]`.
-- Structured logging infrastructure across both Rust and TypeScript with proper timestamps, levels, and module context (ADR-010).
+- Structured logging infrastructure across both Rust and TypeScript with proper timestamps, levels, and module context ([ADR-010](adr/workspace-logging-convention.md)).
 - **NEW: API-WorldModel decoupling complete** — `kiki-api` production dependency on `kiki-dcs` removed (moved to `[dev-dependencies]` for test fixtures only). Zero `use kiki_dcs` imports in production code across all of `crates/kiki-api/src/`. Domain types (`VaicomSnapshot`, `CommsRecipient`, `TransmissionEvent`, `BiosMemorySource` trait, `MissionContext`, `PlayerInfo`, `CommsRadio`, `ChannelPreset`) now live in `kiki-core/src/comms/types.rs` (116 lines). WorldModel accepts domain types, not protocol types. Architecture docs updated (`docs/arch/overview.md:31` shows kiki-api → kiki-core only).
 - **NEW: Generic DCS-BIOS loader** — `json_loader.rs` (314 lines) reads DCS-BIOS native JSON files at runtime; `generic_extract.rs` (300 lines) extracts `ControlValue` (Bool/Integer/Float/Str) from memory with gauge LUT denormalization at extraction time. Replaces 18,500+ lines of hand-maintained F14-specific catalog code.
 - **NEW: ContextSnapshotV2** — `bios: HashMap<String, ControlValue>` + `lua: LuaSnapshot` + `derived: DerivedState` replaces 7 domain-specific section structs, enabling aircraft-agnostic telemetry flow.
@@ -265,7 +265,7 @@
 | Issue | Constraint | Status |
 |-------|-----------|--------|
 | VR atlas render: 2048x2048 BGRA clear + CPU rasterize + 16MB memcpy | <16ms (60fps) | UNMEASURED — `Instant` captured for opacity animation but not for render timing |
-| UDP telemetry: single write lock (WorldModel) + throttled rule-eval lock cycle per DCS-BIOS packet | <2ms per packet | UNMEASURED — dual-lock eliminated by ADR-018 |
+| UDP telemetry: single write lock (WorldModel) + throttled rule-eval lock cycle per DCS-BIOS packet | <2ms per packet | UNMEASURED — dual-lock eliminated by [ADR-018](adr/bios-telemetry-state-ownership.md) |
 | Vosk model load: synchronous blocking, no timeout | Before first PTT | RISK — no progress indication |
 | No thread priority elevation for any latency-sensitive thread | DCS World competes for CPU | GAP |
 | Generic DCS-BIOS extraction: iterates all controls per packet | Proportional to control count | UNMEASURED — same asymptotic cost as prior F14-specific path but now visible |
@@ -298,9 +298,9 @@ Speech finalization remains the only path with active timing and budget enforcem
 | # | Issue | Severity | Status | Evidence |
 |---|-------|----------|--------|----------|
 | 1 | ~~Node WS servers bind to `0.0.0.0`~~ | ~~CRITICAL~~ | **FIXED** (PR #32) | `resolveBindHost()` defaults to `127.0.0.1` (`bind.ts:22`); 12 tests; IPv4-only policy |
-| 2 | ~~No authentication on any IPC endpoint~~ | ~~HIGH~~ | **FIXED** (PR #35, ADR-011) | Bearer auth on HTTP, handshake auth on WS, query-param auth on Audio WS |
+| 2 | ~~No authentication on any IPC endpoint~~ | ~~HIGH~~ | **FIXED** (PR #35, [ADR-011](adr/ipc-authentication.md)) | Bearer auth on HTTP, handshake auth on WS, query-param auth on Audio WS |
 | 3 | ~~Tauri CSP explicitly disabled~~ | ~~HIGH~~ | **FIXED** (PR #37) | Restrictive CSP: `script-src 'self'`, `object-src 'none'`, `frame-ancestors 'none'` |
-| 4 | ~~No CORS on HTTP API~~ | ~~HIGH~~ | **FIXED** (PR #38, ADR-012) | `CorsLayer::new()` deny-all |
+| 4 | ~~No CORS on HTTP API~~ | ~~HIGH~~ | **FIXED** (PR #38, [ADR-012](adr/http-cross-origin-policy.md)) | `CorsLayer::new()` deny-all |
 | 5 | ~~No `cargo audit` / `npm audit` in CI~~ | ~~HIGH~~ | **FIXED** (PR #33) | Inlined into rust and typescript CI jobs |
 | 6 | IPC auth optional when no data dir is configured | MEDIUM | ACCEPTED DESIGN | Development mode intentionally allows no-token startup |
 | 7 | Token file permissions race | LOW | OPEN | `ipc_token.rs:63–69`; microsecond window between write and chmod |
@@ -350,8 +350,8 @@ Speech finalization remains the only path with active timing and budget enforcem
 
 **Strong positives:**
 - Ambiguous recipient detection is well-implemented
-- Radio gating via ADR-007: frequency-based blocking with `CommResult::Blocked` on mismatch
-- Channel assignment per ADR-006 ensures correct routing
+- Radio gating via [ADR-007](adr/intent-routing-radio-gating.md): frequency-based blocking with `CommResult::Blocked` on mismatch
+- Channel assignment per [ADR-006](adr/channel-assignment-rules.md) ensures correct routing
 - GroundCrew requires explicit addressing prefix, reducing false positives
 
 **Gaps:**
@@ -585,11 +585,11 @@ The 13-perspective framework does not assess: accessibility (a11y), internationa
 - [Operational Infrastructure Maturity Roadmap](roadmap/operational-infrastructure-maturity.md)
 - [Release and Distribution Pipeline Roadmap](roadmap/release-and-distribution-pipeline.md)
 - [PR Guideline](guidelines/pr-guideline.md)
-- [Workspace Logging Convention (ADR-010)](adr/adr-010-workspace-logging-convention.md)
-- [IPC Auth Token (ADR-011)](adr/adr-011-ipc-auth-token.md)
-- [CORS Middleware (ADR-012)](adr/adr-012-cors-middleware.md)
-- [Dedicated Audio WebSocket (ADR-013)](adr/adr-013-dedicated-audio-websocket.md)
-- [VR SHM Multi-Reader Protocol (ADR-014)](adr/adr-014-vr-overlay-shm-multi-reader-protocol.md)
+- [Workspace Logging Convention (ADR-010)](adr/workspace-logging-convention.md)
+- [IPC Auth Token (ADR-011)](adr/ipc-authentication.md)
+- [CORS Middleware (ADR-012)](adr/http-cross-origin-policy.md)
+- [Dedicated Audio WebSocket (ADR-013)](adr/core-rio-audio-transport.md)
+- [VR SHM Multi-Reader Protocol (ADR-014)](adr/vr-overlay-shared-memory-protocol.md)
 
 ---
 

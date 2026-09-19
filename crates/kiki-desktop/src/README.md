@@ -58,7 +58,9 @@ All `#[tauri::command]` functions are exported to the frontend via IPC:
 - `list_vr_profiles()` → `Vec<ProfileInfo>` — Available VR overlay profiles
 - `get_active_vr_profile(settings: VrSettings)` → `ActiveProfile` — Profile that best matches the given settings
 - `apply_vr_profile(profile_id: ProfileId, settings: VrSettings)` → `VrSettings` — Settings with the profile applied; the caller persists them
-- `get_vr_health()` → `VrHealthStatus` — Historical producer activity and consumer-observation availability; producer activity does not expire, and protocol v4 reports consumer liveness as unknown. See [health semantics](../../kiki-vr/src/vr_bridge.rs).
+- `get_vr_health()` → `VrHealthStatus` — Expiring worker observations plus historical payload and
+  publication ages; protocol v4 reports consumer liveness as unknown. See [health
+  diagnostics](../../../docs/arch/vr-system.md#6-health-diagnostics).
 
 ### Core Runtime
 - `start_core()` — N/A (core auto-starts in setup)
@@ -114,7 +116,7 @@ All `#[tauri::command]` functions are exported to the frontend via IPC:
 - **`wiring.rs`** — `wire_tauri()` adapter that attaches `kiki_runtime::wiring::RuntimeWiring` to Tauri.
 - **`ux_events.rs`** — Tauri implementation of the runtime UX event sink.
 - **`overlay_bridge.rs`** — helper for emitting overlay-trigger events to the frontend.
-- **`events.rs`** — ts-rs-derived wire-format payloads for the three domain-scoped Tauri events (`connectivity-changed`, `comms-changed`, `flight-context-changed`) emitted from `wiring.rs` and returned by the matching hydration commands. ts-rs derives are confined to this crate per [ADR-020](../../../docs/adr/adr-020-contract-source-of-truth.md).
+- **`events.rs`** — ts-rs-derived wire-format payloads for the three domain-scoped Tauri events (`connectivity-changed`, `comms-changed`, `flight-context-changed`) emitted from `wiring.rs` and returned by the matching hydration commands. ts-rs derives are confined to this crate per [ADR-020](../../../docs/adr/contract-source-of-truth.md).
 - **`env_config.rs`** — Tauri environment/config editing layer backed by `kiki_core::config_registry`.
 - **`platform.rs`** — Linux/WSL and tray-behavior helpers.
 - **`main.rs`** — Tauri app bootstrap, tray setup, app state registration, and command wiring.

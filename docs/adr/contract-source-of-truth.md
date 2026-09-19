@@ -2,7 +2,7 @@
 
 ## Context
 
-Extends ADR-019 (wire-format snake_case). ADR-019 fixed how fields are
+Extends [ADR-019](wire-format-naming-convention.md) (wire-format snake_case). [ADR-019](wire-format-naming-convention.md) fixed how fields are
 named on the wire; this ADR fixes where each wire-format type *lives*.
 
 Two codegen pipelines coexist:
@@ -85,10 +85,11 @@ parallel definitions while making cross-pipeline references explicit.
 
 - 2026-05-16 — created — [PR #198](https://github.com/ryumiel/kiki/pull/198)
 - 2026-09-19 — Restructured this record into the AFDS decision-record format — preserve its decision and history under the current documentation standard — [commit 6ff8113](https://github.com/ryumiel/kiki/commit/6ff8113ab8a5aad887245bf23a9cb1b573fdf136)
+- 2026-09-19 — renamed from `adr-020-contract-source-of-truth.md` — [PR #281](https://github.com/ryumiel/kiki/pull/281)
 
 ## Related
 
-- [ADR-019](adr-019-wire-format-naming-convention.md)
+- [ADR-019](wire-format-naming-convention.md)
 - [contracts architecture](../arch/contracts.md)
 - [Issue #80](https://github.com/ryumiel/kiki/issues/80)
 - [Issue #79](https://github.com/ryumiel/kiki/issues/79)

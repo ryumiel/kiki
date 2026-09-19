@@ -793,6 +793,14 @@ body {
 .launch-readiness-indicator.error {
   color: var(--error);
 }
+.launch-readiness-indicator.advisory {
+  color: var(--warning);
+}
+.system-health-indicator.advisory,
+.system-health-check-detail.advisory,
+.system-health-badge.advisory {
+  color: var(--warning);
+}
 
 .launch-readiness-label {
   min-width: 160px;
@@ -808,6 +816,9 @@ body {
 
 .launch-readiness-detail.error {
   color: var(--error);
+}
+.launch-readiness-detail.advisory {
+  color: var(--warning);
 }
 
 .launch-readiness-rms-bar-wrap {

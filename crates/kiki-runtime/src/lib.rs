@@ -31,7 +31,8 @@ pub use kiki_api::build_unified_state;
 pub use kiki_api::world_model::WorldModel;
 // Re-exports so kiki-desktop can name these as `kiki_runtime::...`
 // without taking a kiki-api dep (preserves the dep graph
-// kiki-desktop → kiki-runtime → kiki-api). See ADR-020 Decision §3.
+// kiki-desktop → kiki-runtime → kiki-api). See docs/adr/contract-source-of-truth.md
+// Decision §3.
 pub use crate::events::{ConnectivitySnapshot, FlightContextSnapshot};
 pub use kiki_api::{CommsResponseData, SourceStatusResponse};
 pub use kiki_core::aircraft::AircraftDefinition;

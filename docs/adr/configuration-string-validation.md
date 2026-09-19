@@ -53,3 +53,4 @@ does not infer any.
 
 - 2026-04-19 — created — [PR #176](https://github.com/ryumiel/kiki/pull/176)
 - 2026-09-19 — Restructured this record into the AFDS decision-record format — preserve its decision and history under the current documentation standard — [commit 6ff8113](https://github.com/ryumiel/kiki/commit/6ff8113ab8a5aad887245bf23a9cb1b573fdf136)
+- 2026-09-19 — renamed from `adr-017-validated-string-fieldspec.md` — [PR #281](https://github.com/ryumiel/kiki/pull/281)
