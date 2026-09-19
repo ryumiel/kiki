@@ -1,5 +1,5 @@
-import { cleanup, render, screen } from "@testing-library/react";
-import { beforeEach, describe, expect, it } from "vitest";
+import { cleanup, render, screen, waitFor } from "@testing-library/react";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import { SystemHealthView } from "../components/views/SystemHealthView";
 import type { ConnectivityChangedPayload } from "../contracts/ConnectivityChangedPayload";
 import type { AudioHealthSnapshot, UnifiedState } from "../core/coreApi";
@@ -7,6 +7,12 @@ import { useConnectionStore } from "../stores/connectionStore";
 import { useConnectivityStore } from "../stores/connectivityStore";
 import { useFlightStore } from "../stores/flightStore";
 import type { AudioHealthPayload } from "../stores/types";
+
+const { getVrHealth } = vi.hoisted(() => ({ getVrHealth: vi.fn() }));
+
+vi.mock("../core/vrApi", () => ({
+  getVrHealth,
+}));
 
 // ── Helpers ────────────────────────────────────────────────────────────────
 
@@ -103,6 +109,7 @@ describe("SystemHealthView — Audio Level check", () => {
     useConnectionStore.getState().reset();
     useConnectivityStore.getState().reset();
     useFlightStore.getState().reset();
+    getVrHealth.mockRejectedValue(new Error("VR unavailable"));
   });
 
   it("shows Audio Level ok when capture inactive", () => {
@@ -159,6 +166,42 @@ describe("SystemHealthView — Audio Level check", () => {
     expect(
       row?.querySelector(".system-health-indicator")?.textContent,
     ).toContain("✔");
+  });
+});
+
+describe("SystemHealthView — VR diagnostics", () => {
+  beforeEach(() => {
+    cleanup();
+    useConnectionStore.getState().reset();
+    useConnectivityStore.getState().reset();
+    useFlightStore.getState().reset();
+    getVrHealth.mockReset();
+  });
+
+  it("shows an advisory for an unknown consumer instead of a passing renderer", async () => {
+    getVrHealth.mockResolvedValue({
+      producer_available: true,
+      producer_alive: true,
+      snapshot_age_ms: 250,
+      last_payload_age_ms: null,
+      last_publication_age_ms: null,
+      consumer_liveness_known: false,
+      consumer_alive: false,
+    });
+    setupDefaults(makeUnifiedState(defaultAudio()));
+
+    render(<SystemHealthView />);
+
+    await waitFor(() => {
+      expect(screen.getByText("VR Consumer Observation")).toBeDefined();
+    });
+    const row = screen
+      .getByText("VR Consumer Observation")
+      .closest(".system-health-check-item");
+    expect(
+      row?.querySelector(".system-health-indicator")?.textContent,
+    ).toContain("!");
+    expect(row?.textContent).toContain("Unknown in Protocol v4");
   });
 });
 

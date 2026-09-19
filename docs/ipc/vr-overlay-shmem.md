@@ -141,8 +141,11 @@ segment.
 - **SPSC only**: exactly one producer and one consumer are assumed per segment.
 - **Fail closed on mismatch**: if magic/version do not match, treat the mapping as invalid.
 - **Producer restart**: mapping contents may be reset on producer start; consumers must tolerate sudden resets.
-- **Heartbeat semantics**: heartbeat is a liveness signal only; it is not a timestamp.
-- **Consumer heartbeat**: the OpenXR layer writes `consumer_heartbeat` each frame. The producer detects consumer death by tracking changes — if no change is observed for 5 seconds, the consumer is considered dead. This is surfaced in the System Health UI as "VR Overlay: connected / disconnected".
+- **Historical heartbeat semantics (v3 only)**: heartbeat was a liveness signal, not a timestamp.
+- **Historical consumer heartbeat (v3 only)**: the OpenXR layer wrote `consumer_heartbeat` each
+  frame. Protocol v4 has no consumer heartbeat or consumer-liveness diagnosis; see the
+  [VR health diagnostics](../arch/vr-system.md#6-health-diagnostics) for current desktop
+  observation semantics.
 - **Standalone preview isolation**: config-driven standalone or headless previewing does not touch the live SHM segment.
 
 ## Protocol v4 invariants (approved / in progress)

@@ -95,7 +95,21 @@ widgets → compute zone placements → publish a coherent SHM frame when a slot
 - Code: `crates/kiki-desktop/src/main.rs` (VrHandleState, PreviewProcess),
   `crates/kiki-desktop/src/commands/vr.rs` (`update_vr_preview`)
 
-### 6. OpenXR Layer (C++/CMake)
+### 6. Health diagnostics
+
+`get_vr_health` reports observations, not proof that an OpenXR headset is rendering. The VR
+worker records whether an initialized bridge completed a tick, receipt before zone filtering,
+and successful coherent frame publication. The handle cache uses monotonic time: a worker
+observation becomes stale at 5000 ms exactly, while receipt and publication remain historical
+ages. Reads never refresh the sample.
+
+Desktop views poll this command every two seconds and age a response locally so delayed, failed,
+or hung polls cannot prolong freshness. Unavailable, stale, and unknown observations are visible
+advisories. They do not block required pre-flight checks or Go Fly, but they prevent an “All
+Systems Go” claim. Protocol v4 deliberately leaves consumer observation unknown; a publication
+does not establish consumer life.
+
+### 7. OpenXR Layer (C++/CMake)
 
 The layer DLL implements `xrNegotiateLoaderApiLayerInterface` and intercepts `xrEndFrame` to
 inject overlay quad layers in VIEW space.

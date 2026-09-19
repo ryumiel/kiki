@@ -134,7 +134,7 @@ impl ShmProducer {
     /// because it is the latest published slot or is reserved by a consumer,
     /// the producer drops this update and expects the caller to try again on a
     /// later frame instead of blocking or overwriting protected data.
-    pub fn write_layout(&self, layout: &LayoutDescriptor) {
+    pub fn write_layout(&self, layout: &LayoutDescriptor) -> bool {
         let mut state = self.lock_state();
         let ProducerState {
             staged_header,
@@ -144,7 +144,7 @@ impl ShmProducer {
 
         let Some(slot_index) = self.find_available_slot() else {
             warn!("vr shmem publish dropped: no reusable frame slot available for v4 publication");
-            return;
+            return false;
         };
 
         unsafe {
@@ -157,7 +157,7 @@ impl ShmProducer {
                     "vr shmem publish dropped: invalid v4 frame ref inputs sequence={} slot={}",
                     *next_frame_sequence, slot_index
                 );
-                return;
+                return false;
             }
             publish_frame_to_slot(
                 &mut block.slots[slot_index],
@@ -172,6 +172,7 @@ impl ShmProducer {
                 .store(frame_ref, Ordering::SeqCst);
             *next_frame_sequence = next_frame_sequence.saturating_add(1);
         }
+        true
     }
 
     pub fn update_heartbeat(&self) {}
@@ -244,8 +245,8 @@ impl OverlayPublisher for ShmProducer {
         self.write_atlas(pixels, header);
     }
 
-    fn write_layout(&self, layout: &LayoutDescriptor) {
-        self.write_layout(layout);
+    fn write_layout(&self, layout: &LayoutDescriptor) -> bool {
+        self.write_layout(layout)
     }
 
     fn update_heartbeat(&self) {
@@ -789,7 +790,7 @@ mod tests {
         let layout = sample_layout(1, 7);
 
         producer.write_atlas(&pixels, &header);
-        producer.write_layout(&layout);
+        assert!(producer.write_layout(&layout));
 
         let frame = consumer.acquire_latest_frame().expect("frame available");
         let snapshot = frame.snapshot().expect("snapshot should validate");

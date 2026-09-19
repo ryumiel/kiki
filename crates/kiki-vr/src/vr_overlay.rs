@@ -154,11 +154,7 @@ impl VrOverlay {
     pub fn health_status(&mut self) -> VrHealthStatus {
         match &mut self.bridge {
             Some(bridge) => bridge.health_status(),
-            None => VrHealthStatus {
-                producer_alive: false,
-                consumer_liveness_known: false,
-                consumer_alive: false,
-            },
+            None => VrHealthStatus::default(),
         }
     }
 

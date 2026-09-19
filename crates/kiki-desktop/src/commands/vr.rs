@@ -175,9 +175,5 @@ pub fn get_vr_health(state: State<'_, crate::VrHandleState>) -> kiki_vr::VrHealt
 #[cfg(not(windows))]
 #[tauri::command]
 pub fn get_vr_health() -> kiki_vr::VrHealthStatus {
-    kiki_vr::VrHealthStatus {
-        producer_alive: false,
-        consumer_liveness_known: false,
-        consumer_alive: false,
-    }
+    kiki_vr::VrHealthStatus::default()
 }
