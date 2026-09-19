@@ -482,24 +482,46 @@ function listingLinkNodes(content) {
     }));
   const tableLines = new Set();
   const lines = content.split(/\r?\n/);
-  for (let index = 0; index < lines.length - 1; index++) {
-    const headers = lines[index]
+  const codeLines = new Set(
+    [...walkMarkdownTree(tree)]
+      .filter((node) => node.type === "code")
+      .flatMap((node) => {
+        const start = node.position?.start?.line ?? 1;
+        const end = node.position?.end?.line ?? start;
+        return Array.from(
+          { length: end - start + 1 },
+          (_, index) => start + index,
+        );
+      }),
+  );
+  const tableCells = (value) => {
+    const trimmed = value.trim();
+    if (!trimmed.includes("|")) return null;
+    const cells = trimmed
+      .replace(/^\|/, "")
+      .replace(/\|$/, "")
       .split("|")
-      .map((cell) => cell.trim().replace(/^\*\*|\*\*$/g, ""));
+      .map((cell) => cell.trim());
+    return cells.length >= 2 ? cells : null;
+  };
+  const separatorCells = (value) =>
+    value?.every((cell) => /^:?-{3,}:?$/.test(cell));
+  for (let index = 0; index < lines.length - 1; index++) {
+    if (codeLines.has(index + 1) || codeLines.has(index + 2)) continue;
+    const headers = tableCells(lines[index])?.map((cell) =>
+      cell.replace(/^\*\*|\*\*$/g, ""),
+    );
     if (
-      !headers.some((header) =>
+      !headers?.some((header) =>
         ["Document", "Doc", "Item", "Record"].includes(header),
       ) ||
-      !/^\s*\|?\s*:?-{3,}:?\s*(?:\|\s*:?-{3,}:?\s*)+\|?\s*$/.test(
-        lines[index + 1],
-      )
+      !separatorCells(tableCells(lines[index + 1]))
     )
       continue;
-    for (
-      let row = index + 2;
-      row < lines.length && /^\s*\|/.test(lines[row]);
-      row++
-    ) {
+    for (let row = index + 2; row < lines.length; row++) {
+      if (codeLines.has(row + 1)) break;
+      const cells = tableCells(lines[row]);
+      if (!cells || cells.length !== headers.length) break;
       if (!isInRelatedSection(row + 1)) tableLines.add(row + 1);
     }
   }

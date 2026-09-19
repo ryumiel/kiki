@@ -256,3 +256,146 @@ test("does not resolve recognizable inline commands as whole path candidates", (
   assert.doesNotMatch(result.stdout, /node scripts\/missing\.mjs/i);
   assert.match(result.stdout, /\[inline\] missing\.md does not resolve/i);
 });
+
+test("covers bare non-Markdown Markdown destinations without widening inline guesses", () => {
+  const root = fixture({
+    "docs/archive/guide.md":
+      "[asset](existing.lua)\n[missing](missing.png)\n[external](https://example.test/missing.png)\n",
+    "docs/archive/existing.lua": "return {}\n",
+  });
+
+  const result = analyzeDocPaths(root);
+
+  assert.equal(result.blocking.length, 0);
+  assert.equal(result.checked, 2);
+  assert.ok(
+    result.advisories.some((item) =>
+      item.includes(
+        "[link] missing.png does not resolve inside the repository",
+      ),
+    ),
+  );
+  assert.ok(!result.advisories.some((item) => item.includes("external")));
+});
+
+test("keeps sentence exceptions stable across soft wraps and scoped to one sentence", () => {
+  const root = fixture({
+    "docs/guide.md":
+      "`wrapped.md` is\nillustrative. `required.md` is required.\n\n`paragraph.md` is required.\nIllustrative context is separate.\n\n- `list.md` is required.\n\n## Illustrative examples\n\n## Required paths\n\n`section.md` is required.\n",
+    "notes.txt":
+      "`tracked.md` is\nabsent. `tracked-required.md` is required.\n",
+  });
+
+  const result = analyzeDocPaths(root);
+
+  assert.ok(
+    !result.advisories.some((item) =>
+      item.includes("wrapped.md does not resolve"),
+    ),
+  );
+  assert.ok(
+    !result.advisories.some((item) =>
+      item.includes("tracked.md does not resolve"),
+    ),
+  );
+  for (const expected of [
+    "required.md",
+    "paragraph.md",
+    "list.md",
+    "section.md",
+    "tracked-required.md",
+  ]) {
+    assert.ok(
+      result.advisories.some((item) =>
+        item.includes(`${expected} does not resolve`),
+      ),
+      expected,
+    );
+  }
+});
+
+test("checks directory fragments through their contained README without changing resolution", (t) => {
+  const root = fixture({
+    "docs/guide.md":
+      "[directory](guide/#target-heading)\n[direct](guide/README.md#target-heading)\n[missing](guide/#missing-heading)\n[unavailable](unavailable/#target-heading)\n[escaping](escaping/#target-heading)\n",
+    "docs/guide/README.md": "# Target Heading\n",
+    "docs/unavailable/README.md": "directory placeholder\n",
+  });
+  fs.rmSync(path.join(root, "docs/unavailable/README.md"));
+  fs.mkdirSync(path.join(root, "docs/unavailable/README.md"));
+  const outside = fs.mkdtempSync(
+    path.join(os.tmpdir(), "kiki-doc-paths-outside-"),
+  );
+  roots.push(outside);
+  fs.writeFileSync(
+    path.join(outside, "README.md"),
+    "# Target Heading\n",
+    "utf8",
+  );
+  fs.mkdirSync(path.join(root, "docs/escaping"));
+  try {
+    fs.symlinkSync(
+      path.join(outside, "README.md"),
+      path.join(root, "docs/escaping/README.md"),
+    );
+  } catch (error) {
+    if (error.code === "EPERM") return t.skip("symlinks unavailable");
+    throw error;
+  }
+
+  const result = analyzeDocPaths(root);
+
+  assert.equal(result.blocking.length, 0);
+  assert.ok(
+    !result.advisories.some((item) =>
+      item.includes("#target-heading does not match"),
+    ),
+  );
+  assert.ok(
+    result.advisories.some((item) =>
+      item.includes("#missing-heading does not match"),
+    ),
+  );
+  assert.ok(
+    result.advisories.filter((item) =>
+      item.includes("directory README target is unavailable"),
+    ).length === 2,
+  );
+});
+
+test("excludes Git index gitlinks while retaining ordinary tracked input diagnostics", () => {
+  const root = fixture({
+    "docs/guide.md": "[valid](target.md)\n",
+    "docs/target.md": "# Target\n",
+    "stale.txt": "tracked text\n",
+  });
+  assert.equal(
+    spawnSync(
+      "git",
+      [
+        "update-index",
+        "--add",
+        "--cacheinfo",
+        "160000,0123456789012345678901234567890123456789,submodule",
+        "--add",
+        "--cacheinfo",
+        "160000,0123456789012345678901234567890123456789,absent-submodule",
+      ],
+      { cwd: root },
+    ).status,
+    0,
+  );
+  fs.mkdirSync(path.join(root, "submodule"));
+  fs.rmSync(path.join(root, "stale.txt"));
+
+  const result = analyzeDocPaths(root);
+
+  assert.ok(
+    !result.advisories.some((item) => /(?:absent-)?submodule/.test(item)),
+  );
+  assert.ok(
+    result.advisories.some((item) =>
+      item.includes("stale.txt:1 [coverage] incomplete coverage"),
+    ),
+  );
+});

@@ -29,8 +29,17 @@ const LEGACY_SKIP_DIRS = new Set([
 function trackedPaths(root) {
   try {
     return childProcess
-      .execFileSync("git", ["ls-files", "-z"], { cwd: root, encoding: "utf8" })
+      .execFileSync("git", ["ls-files", "-s", "-z"], {
+        cwd: root,
+        encoding: "utf8",
+      })
       .split("\0")
+      .filter(Boolean)
+      .map((entry) => {
+        const separator = entry.indexOf("\t");
+        const mode = entry.slice(0, separator).split(" ")[0];
+        return mode === "160000" ? null : entry.slice(separator + 1);
+      })
       .filter(Boolean);
   } catch (error) {
     return { error: error.message };
@@ -142,6 +151,10 @@ function isLocalPath(value) {
     )
   );
 }
+function isLocalDestination(value) {
+  if (!value || /^(?:[a-z][a-z0-9+.-]*:|#|\/|~|\$)/i.test(value)) return false;
+  return !/[*?]|<[^>]+>|\{[A-Z_]+\}/.test(value);
+}
 function isRecognizableCommand(value) {
   const [command, ...arguments_] = value.trim().split(/\s+/);
   return (
@@ -238,15 +251,31 @@ function headingSlugs(file) {
   return { headings, explicitAnchors };
 }
 function sentenceException(content, line, column) {
-  const source = content.split(/\r?\n/)[line - 1] ?? "";
-  const offset = Math.max(0, (column ?? 1) - 1);
+  const lines = content.split(/\r?\n/);
+  const lineIndex = Math.max(0, line - 1);
+  const isBoundary = (value) =>
+    value.trim() === "" ||
+    /^\s*(?:#{1,6}\s|```|~~~|[-*+]\s+|\d+[.)]\s+)/.test(value);
+  let startLine = lineIndex;
+  while (startLine > 0 && !isBoundary(lines[startLine - 1])) startLine--;
+  let endLine = lineIndex + 1;
+  while (endLine < lines.length && !isBoundary(lines[endLine])) endLine++;
+  const before = lines.slice(0, startLine).join("\n");
+  const paragraphStart = before.length + (startLine > 0 ? 1 : 0);
+  const source = lines.slice(startLine, endLine).join("\n");
+  const lineStart = lines
+    .slice(0, lineIndex)
+    .reduce((total, value) => total + value.length + 1, 0);
+  const offset = Math.max(0, lineStart + (column ?? 1) - 1 - paragraphStart);
   const previous = [...source.slice(0, offset).matchAll(/[.!?](?=\s|$)/g)].at(
     -1,
   );
-  const start = previous ? previous.index + 1 : 0;
+  const sentenceStart = previous ? previous.index + 1 : 0;
   const ending = source.slice(offset).match(/[.!?](?=\s|$)/);
   const end = ending ? offset + ending.index : source.length;
-  return /\b(?:illustrative|external|absent)\b/i.test(source.slice(start, end));
+  return /\b(?:illustrative|external|absent)\b/i.test(
+    source.slice(sentenceStart, end),
+  );
 }
 function advisory(list, rel, line, kind, message) {
   list.push(`${rel}:${line} [${kind}] ${message}`);
@@ -335,11 +364,9 @@ export function analyzeDocPaths(root = DEFAULT_ROOT) {
         continue;
       const { target, fragment } = splitDestination(url);
       if (/^[a-z][a-z0-9+.-]*:/i.test(target)) continue;
-      if (
-        !isLocalPath(target) &&
-        !(fragment && (kind === "link" || kind === "reference"))
-      )
-        continue;
+      const actualDestination =
+        (kind === "link" || kind === "reference") && isLocalDestination(target);
+      if (!actualDestination && !isLocalPath(target) && !fragment) continue;
       if (
         (kind === "inline" || kind === "citation") &&
         sentenceException(content, line, column)
@@ -365,44 +392,72 @@ export function analyzeDocPaths(root = DEFAULT_ROOT) {
           kind === "link" ? "fallback" : kind,
           `${url} resolves only through legacy fallback`,
         );
-      if (
-        isTracked &&
-        fragment &&
-        fs.statSync(found.resolved).isFile() &&
-        found.resolved.endsWith(".md") &&
-        !(() => {
-          try {
-            const targetHeadings = headingSlugs(found.resolved);
-            if (targetHeadings.explicitAnchors.has(fragment.toLowerCase())) {
+      if (isTracked && fragment) {
+        let fragmentTarget = found.resolved;
+        try {
+          if (fs.statSync(fragmentTarget).isDirectory()) {
+            const readme = contained(
+              root,
+              path.join(fragmentTarget, "README.md"),
+            );
+            if (!readme || !fs.statSync(readme).isFile()) {
               advisory(
                 advisories,
                 rel,
                 line,
                 "coverage",
-                `#${fragment} uses an explicit anchor form that requires manual review`,
+                `#${fragment} directory README target is unavailable and requires manual review`,
+              );
+              continue;
+            }
+            fragmentTarget = readme;
+          }
+        } catch {
+          advisory(
+            advisories,
+            rel,
+            line,
+            "coverage",
+            `#${fragment} target is unreadable and requires manual review`,
+          );
+          continue;
+        }
+        if (
+          fragmentTarget.endsWith(".md") &&
+          !(() => {
+            try {
+              const targetHeadings = headingSlugs(fragmentTarget);
+              if (targetHeadings.explicitAnchors.has(fragment.toLowerCase())) {
+                advisory(
+                  advisories,
+                  rel,
+                  line,
+                  "coverage",
+                  `#${fragment} uses an explicit anchor form that requires manual review`,
+                );
+                return true;
+              }
+              return targetHeadings.headings.has(fragment.toLowerCase());
+            } catch {
+              advisory(
+                advisories,
+                rel,
+                line,
+                "coverage",
+                `#${fragment} target is unreadable and requires manual review`,
               );
               return true;
             }
-            return targetHeadings.headings.has(fragment.toLowerCase());
-          } catch {
-            advisory(
-              advisories,
-              rel,
-              line,
-              "coverage",
-              `#${fragment} target is unreadable and requires manual review`,
-            );
-            return true;
-          }
-        })()
-      )
-        advisory(
-          advisories,
-          rel,
-          line,
-          "fragment",
-          `#${fragment} does not match a recognizable heading`,
-        );
+          })()
+        )
+          advisory(
+            advisories,
+            rel,
+            line,
+            "fragment",
+            `#${fragment} does not match a recognizable heading`,
+          );
+      }
     }
   }
   // Markdown AST nodes cover Markdown files. Other tracked text gets only the

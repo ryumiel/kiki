@@ -553,6 +553,36 @@ test("checks tracked non-Markdown and reference-style index entries", () => {
   );
 });
 
+test("counts canonical table rows without leading pipes and stops at later prose", () => {
+  write("docs/specs/one.md", "# One\n");
+  write("docs/specs/two.md", "# Two\n");
+  write(
+    "docs/specs/README.md",
+    [
+      "# Specs",
+      "",
+      "Document | Notes",
+      "--- | ---",
+      "[one](one.md) | listed once",
+      "[two](two.md) | listed once",
+      "",
+      "Later prose [gone](gone.md) is not a table member.",
+      "",
+    ].join("\n"),
+  );
+  initializeGit();
+  trackAll();
+
+  const findings = analyzeRepository({
+    root: tempRoot,
+    includeMechanicalCoverage: true,
+  });
+
+  assert.ok(!findings.some((item) => item.rule === "index_missing"));
+  assert.ok(!findings.some((item) => item.rule === "index_unresolved"));
+  assert.ok(!findings.some((item) => item.rule === "index_duplicate"));
+});
+
 test("requires both deviation reason and trigger while must paths remain non-deviable", () => {
   write(
     "MAP.md",
