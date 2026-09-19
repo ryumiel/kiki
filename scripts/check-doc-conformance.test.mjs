@@ -98,6 +98,34 @@ test("reports index entries that are missing, duplicate, or unresolved", () => {
   );
 });
 
+test("counts only bucket listing links as index entries", () => {
+  write("docs/specs/one.md", "# One\n");
+  write(
+    "docs/specs/README.md",
+    [
+      "# Specs",
+      "",
+      "See [one](one.md) for the introduction and [directory](nested/).",
+      "",
+      "| Document | Notes |",
+      "| --- | --- |",
+      "| [one](one.md) | listed once |",
+      "",
+    ].join("\n"),
+  );
+  initializeGit();
+  trackAll();
+
+  const findings = analyzeRepository({
+    root: tempRoot,
+    includeMechanicalCoverage: true,
+  });
+
+  assert.ok(!findings.some((item) => item.rule === "index_duplicate"));
+  assert.ok(!findings.some((item) => item.rule === "index_unresolved"));
+  assert.ok(!findings.some((item) => item.rule === "index_missing"));
+});
+
 test("leaves same-document index fragments to links-and-paths coverage", () => {
   write(
     "docs/specs/README.md",
@@ -391,6 +419,66 @@ test("requires both deviation reason and trigger while must paths remain non-dev
       (item) => item.rule === "structure_missing" && item.file === "AGENTS.md",
     ),
   );
+});
+
+test("accepts wrapped deviation entries without borrowing another entry trigger", () => {
+  write(
+    "MAP.md",
+    [
+      "# MAP",
+      "",
+      "## Accepted deviations",
+      "",
+      "- `docs/specs/`: absent because the fixture has no specs;",
+      "  revisit when product work starts.",
+      "- `docs/roadmap/`: absent because this fixture has no roadmap.",
+      "- Revisit when planning starts.",
+      "",
+    ].join("\n"),
+  );
+
+  const findings = analyzeRepository({
+    root: tempRoot,
+    includeMechanicalCoverage: true,
+  });
+
+  assert.ok(!findings.some((item) => item.file === "docs/specs/"));
+  assert.ok(
+    findings.some(
+      (item) =>
+        item.rule === "structure_should" && item.file === "docs/roadmap/",
+    ),
+  );
+});
+
+test("detects nested parent ignore re-inclusions without creating a harness path", () => {
+  write(
+    "docs/harness/external-harness-boundary.md",
+    [
+      "# Harness",
+      "",
+      "## Declared Harness Working Directories",
+      "",
+      "| Glob | What it holds |",
+      "|------|---------------|",
+      "| `.ephemeral/` | planning state |",
+      "",
+    ].join("\n"),
+  );
+  write(".gitignore", ".ephemeral/\n");
+  write("nested/owned.md", "tracked parent\n");
+  write("nested/.gitignore", "!.ephemeral/\n");
+  initializeGit();
+  trackAll();
+
+  const findings = analyzeRepository({
+    root: tempRoot,
+    includeMechanicalCoverage: true,
+  });
+
+  assert.ok(findings.some((item) => item.rule === "harness_ignore"));
+  assert.ok(findings.some((item) => item.rule === "harness_negation"));
+  assert.ok(!fs.existsSync(path.join(tempRoot, "nested/.ephemeral")));
 });
 
 test("flags live guideline status lines but exempts template placeholders and fenced examples", () => {

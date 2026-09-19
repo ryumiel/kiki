@@ -142,6 +142,24 @@ function isLocalPath(value) {
     )
   );
 }
+function isRecognizableCommand(value) {
+  const [command, ...arguments_] = value.trim().split(/\s+/);
+  return (
+    arguments_.length > 0 &&
+    new Set([
+      "bash",
+      "cargo",
+      "curl",
+      "git",
+      "node",
+      "npm",
+      "npx",
+      "powershell",
+      "pwsh",
+      "sh",
+    ]).has(command)
+  );
+}
 function strictResolve(root, file, target) {
   if (!target) return contained(root, file);
   if (/^[A-Za-z]:[\\/]|^\\\\/.test(target)) return null;
@@ -310,6 +328,11 @@ export function analyzeDocPaths(root = DEFAULT_ROOT) {
       if (!url) continue;
       if (kind === "inline" || kind === "citation")
         url = url.replace(/:\d+(?::\d+)?$/, "");
+      if (
+        (kind === "inline" || kind === "citation") &&
+        isRecognizableCommand(url)
+      )
+        continue;
       const { target, fragment } = splitDestination(url);
       if (/^[a-z][a-z0-9+.-]*:/i.test(target)) continue;
       if (
@@ -407,7 +430,7 @@ export function analyzeDocPaths(root = DEFAULT_ROOT) {
     if (content.includes("\0")) continue;
     for (const match of content.matchAll(/`([^`\n]+)`/g)) {
       let url = match[1].replace(/:\d+(?::\d+)?$/, "");
-      if (!isLocalPath(url)) continue;
+      if (!isLocalPath(url) || isRecognizableCommand(url)) continue;
       const line = content.slice(0, match.index).split(/\r?\n/).length;
       const column =
         match.index -

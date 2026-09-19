@@ -4,41 +4,7 @@ on:
   workflow_dispatch:
   push:
     branches: [main, master]
-    paths:
-      - '.github/workflows/docs.yml'
-      - 'docs/**'
-      - '**/*.md'
-      - 'crates/**/*.rs'
-      - 'rio/src/**/*.ts'
-      - 'contracts/**'
-      - 'scripts/validate-doc-*.mjs'
-      - 'scripts/validate-mermaid.mjs'
-      - 'scripts/check-doc-conformance.mjs'
-      - 'scripts/doc-markdown-utils.mjs'
-      - 'scripts/validate-doc-paths.test.mjs'
-      - 'scripts/check-doc-conformance.test.mjs'
-      - 'package.json'
-      - 'package-lock.json'
-      - 'lychee.toml'
-      - '.markdownlint.json'
   pull_request:
-    paths:
-      - '.github/workflows/docs.yml'
-      - 'docs/**'
-      - '**/*.md'
-      - 'crates/**/*.rs'
-      - 'rio/src/**/*.ts'
-      - 'contracts/**'
-      - 'scripts/validate-doc-*.mjs'
-      - 'scripts/validate-mermaid.mjs'
-      - 'scripts/check-doc-conformance.mjs'
-      - 'scripts/doc-markdown-utils.mjs'
-      - 'scripts/validate-doc-paths.test.mjs'
-      - 'scripts/check-doc-conformance.test.mjs'
-      - 'package.json'
-      - 'package-lock.json'
-      - 'lychee.toml'
-      - '.markdownlint.json'
 
 jobs:
   link-check:

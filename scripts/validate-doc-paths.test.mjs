@@ -237,3 +237,22 @@ test("covers percent-encoded and Windows path forms without weakening legacy blo
   assert.match(result.stdout, /docs\\target\.md.*not found/i);
   assert.doesNotMatch(result.stdout, /is covered advisory-only/i);
 });
+
+test("does not resolve recognizable inline commands as whole path candidates", () => {
+  const root = fixture({
+    "docs/guide.md":
+      "Run `curl https://example.test/docs/missing.md` and `node scripts/missing.mjs`.\n`missing.md` is required.\n",
+  });
+
+  const result = spawnSync(process.execPath, [script, "--root", root], {
+    encoding: "utf8",
+  });
+
+  assert.equal(result.status, 0, result.stdout);
+  assert.doesNotMatch(
+    result.stdout,
+    /curl https:\/\/example\.test\/docs\/missing\.md/i,
+  );
+  assert.doesNotMatch(result.stdout, /node scripts\/missing\.mjs/i);
+  assert.match(result.stdout, /\[inline\] missing\.md does not resolve/i);
+});

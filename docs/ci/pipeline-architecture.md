@@ -46,9 +46,9 @@ desktop-ipc-boundary (Ubuntu, 5 min)
 
 [`.github/workflows/docs.yml`](../../.github/workflows/docs.yml) runs three
 independent Ubuntu jobs on manual dispatch, on pushes to `main` and `master`,
-and on pull requests, filtered to the documentation, Markdown, contract, and
-validator paths the workflow file lists; the workflow file is authoritative for
-that filter and for the exact commands.
+and on every pull request. It has no path filter, so changes to every tracked
+input class can reach the documentation validators; the workflow file remains
+authoritative for the exact commands.
 
 - `link-check` (shown as "Link Check") runs lychee over every Markdown file.
 - `markdown-lint` (shown as "Markdown Lint") runs the tracked-Markdown lint.

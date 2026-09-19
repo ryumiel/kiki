@@ -152,9 +152,13 @@ Check these Kiki-specific impact areas:
   file and every eligible inline path or ADR citation resolves unless the
   sentence marks it illustrative, external, or absent. Review the advisory
   strict-resolution, fallback, fragment, reference, inline-path, and citation
-  output from `npm run validate:docs`; dynamic paths and ambiguous anchors
-  remain manual. Legacy broken Markdown links still block that command
+  output from `npm run validate:docs`; recognizable command-shaped inline spans,
+  dynamic paths, and ambiguous anchors remain manual. Legacy broken Markdown links still block that command
   (AFDS §5.7, §7.4).
+- **Structure lifecycle review:** the advisory analyzer checks literal bold
+  `**Status:**` lines in guideline prose. Review other lifecycle fields and
+  headings manually; the general prohibition on guideline lifecycle metadata
+  still applies (AFDS §5.10, §7.4).
 - **Code is the fact:** where the PR found a document and the code disagreeing,
   the document was fixed, or the PR says why the code changes instead; a
   reference to a check, registry entry, or §10 item names the check or artifact and does not copy its file list, path filter, or accepted inputs;
@@ -223,8 +227,9 @@ governance issues without enforcing them. It currently checks for:
   guideline templates, fenced examples, and inline code
 - missing required headings for roadmap items, tech-debt items, and module
   documentation types; advisory index completeness for tracked immediate bucket
-  entries, canonical harness ignore/negation/leakage coverage, and structure
-  coverage described in AFDS §7.4. ADR conformance, history comparison, and
+  list entries and canonical table rows, canonical harness
+  ignore/negation/leakage coverage, and structure coverage described in AFDS
+  §7.4. ADR conformance, history comparison, other lifecycle forms, and
   unsupported harness glob semantics remain manual
 - possible `MAP.md` coverage gaps for primary durable docs
 

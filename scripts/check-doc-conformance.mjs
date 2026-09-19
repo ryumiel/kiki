@@ -440,6 +440,45 @@ function finding(rule, file, line, message, context) {
   return { rule, severity: "advisory", file, line, message, context };
 }
 
+function listingLinkNodes(content) {
+  const tree = markdownTree(content);
+  const listRanges = [...walkMarkdownTree(tree)]
+    .filter((node) => node.type === "listItem")
+    .map((node) => ({
+      start: node.position?.start?.line ?? 1,
+      end: node.position?.end?.line ?? 1,
+    }));
+  const tableLines = new Set();
+  const lines = content.split(/\r?\n/);
+  for (let index = 0; index < lines.length - 1; index++) {
+    const headers = lines[index]
+      .split("|")
+      .map((cell) => cell.trim().replace(/^\*\*|\*\*$/g, ""));
+    if (
+      !headers.some((header) =>
+        ["Document", "Doc", "Item", "Record"].includes(header),
+      ) ||
+      !/^\s*\|?\s*:?-{3,}:?\s*(?:\|\s*:?-{3,}:?\s*)+\|?\s*$/.test(
+        lines[index + 1],
+      )
+    )
+      continue;
+    for (
+      let row = index + 2;
+      row < lines.length && /^\s*\|/.test(lines[row]);
+      row++
+    )
+      tableLines.add(row + 1);
+  }
+  return markdownLinkNodes(content).filter((node) => {
+    const line = node.position?.start?.line ?? 1;
+    return (
+      tableLines.has(line) ||
+      listRanges.some((range) => line >= range.start && line <= range.end)
+    );
+  });
+}
+
 function findIndexFindings(root, files) {
   const findings = [];
   const fileSet = new Set(collectTrackedFiles(root, files));
@@ -489,7 +528,7 @@ function findIndexFindings(root, files) {
     );
     const content = fs.readFileSync(path.join(root, index), "utf8");
     const links = [];
-    for (const node of markdownLinkNodes(content)) {
+    for (const node of listingLinkNodes(content)) {
       const target = resolveLinkTarget(
         fs.realpathSync(root),
         bucket,
@@ -542,20 +581,44 @@ function findIndexFindings(root, files) {
 }
 
 function acceptedDeviation(content, pathName) {
-  const section =
-    content.split(/^##\s+Accepted deviations\s*$/im)[1]?.split(/^##\s+/m)[0] ??
-    "";
-  const line = section
-    .split(/\r?\n/)
-    .find(
-      (candidate) =>
-        candidate.includes(`\`${pathName}`) || candidate.includes(pathName),
-    );
-  return Boolean(
-    line &&
-      /\b(?:because|reason|absent|not needed|not applicable)\b/i.test(line) &&
-      /\b(?:revisit|when|trigger)\b/i.test(line),
-  );
+  let inAcceptedDeviations = false;
+  for (const node of markdownTree(content).children ?? []) {
+    if (node.type === "heading") {
+      const heading = [...walkMarkdownTree(node)]
+        .filter((child) => child.type === "text" || child.type === "inlineCode")
+        .map((child) => child.value)
+        .join("")
+        .trim()
+        .toLowerCase();
+      inAcceptedDeviations =
+        node.depth === 2 && heading === "accepted deviations";
+      continue;
+    }
+    if (!inAcceptedDeviations) continue;
+    const entries =
+      node.type === "list"
+        ? node.children.filter((child) => child.type === "listItem")
+        : node.type === "paragraph"
+          ? [node]
+          : [];
+    if (
+      entries.some((entry) => {
+        const text = content.slice(
+          entry.position?.start?.offset,
+          entry.position?.end?.offset,
+        );
+        return (
+          (text.includes(`\`${pathName}`) || text.includes(pathName)) &&
+          /\b(?:because|reason|absent|not needed|not applicable)\b/i.test(
+            text,
+          ) &&
+          /\b(?:revisit|when|trigger)\b/i.test(text)
+        );
+      })
+    )
+      return true;
+  }
+  return false;
 }
 
 function findStructureFindings(root, files) {
@@ -746,11 +809,23 @@ function findHarnessFindings(root) {
       );
       continue;
     }
-    const probes = [
-      `${prefix}/__kiki_harness_probe__`,
-      `${prefix}/nested/__kiki_harness_probe__`,
-      ...(unanchored ? [`nested/${prefix}/__kiki_harness_probe__`] : []),
-    ];
+    const scopes = new Set([""]);
+    if (unanchored)
+      for (const rel of tracked) {
+        const parts = rel.split("/");
+        parts.pop();
+        while (parts.length) {
+          if (!parts.includes(prefix)) scopes.add(parts.join("/"));
+          parts.pop();
+        }
+      }
+    const probes = [...scopes].flatMap((scope) => {
+      const declared = scope ? `${scope}/${prefix}` : prefix;
+      return [
+        `${declared}/__kiki_harness_probe__`,
+        `${declared}/nested/__kiki_harness_probe__`,
+      ];
+    });
     const rootRules = ignored.split(/\r?\n/).map((line) => line.trim());
     const ignoresFromRoot = probes.every((probe) => {
       try {
@@ -759,11 +834,11 @@ function findHarnessFindings(root) {
           ["check-ignore", "-v", "--no-index", probe],
           { cwd: root, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] },
         );
-        // A nested .gitignore can re-include a child of the declaration, and
+        // A nested .gitignore can re-include a child of the declaration, while
         // global excludes or .git/info/exclude are not repository policy.
-        // Only the root policy file proves the declared path is covered.
-        const match = output.match(/^\.gitignore:\d+:(.+?)\t/);
-        return Boolean(match && !match[1].startsWith("!"));
+        // Git's matching repository-owned .gitignore proves this probe's scope.
+        const match = output.match(/^(.*?\.gitignore):\d+:(.+?)\t/);
+        return Boolean(match && !match[2].startsWith("!"));
       } catch {
         return false;
       }
@@ -778,25 +853,12 @@ function findHarnessFindings(root) {
           "Add the declared repository ignore rule.",
         ),
       );
-    const nestedIgnoreFiles = [];
-    function collectIgnoreFiles(dir) {
-      let entries;
-      try {
-        entries = fs.readdirSync(dir, { withFileTypes: true });
-      } catch {
-        return;
-      }
-      for (const entry of entries) {
-        const candidate = path.join(dir, entry.name);
-        if (entry.isDirectory() && entry.name !== ".git")
-          collectIgnoreFiles(candidate);
-        else if (entry.isFile() && entry.name === ".gitignore")
-          nestedIgnoreFiles.push(candidate);
-      }
-    }
-    collectIgnoreFiles(path.join(root, prefix));
     const relevantNegation = (line) => {
-      const negation = line.trim().slice(1).replace(/^\//, "");
+      const negation = line
+        .trim()
+        .slice(1)
+        .replace(/^\//, "")
+        .replace(/\/$/, "");
       return (
         line.trim().startsWith("!") &&
         (negation === "*" ||
@@ -810,12 +872,19 @@ function findHarnessFindings(root) {
     };
     if (
       rootRules.some(relevantNegation) ||
-      nestedIgnoreFiles.some((file) =>
+      [...scopes].some((scope) => {
+        const file = path.join(root, scope, ".gitignore");
+        return (
+          scope &&
+          fs.existsSync(file) &&
+          fs.readFileSync(file, "utf8").split(/\r?\n/).some(relevantNegation)
+        );
+      }) ||
+      (fs.existsSync(path.join(root, prefix, ".gitignore")) &&
         fs
-          .readFileSync(file, "utf8")
+          .readFileSync(path.join(root, prefix, ".gitignore"), "utf8")
           .split(/\r?\n/)
-          .some((line) => line.trim().startsWith("!")),
-      )
+          .some((line) => line.trim().startsWith("!")))
     )
       findings.push(
         finding(
