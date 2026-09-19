@@ -65,6 +65,32 @@ test("keeps legacy outside-root references skipped while reporting containment a
   assert.match(result.stdout, /does not resolve inside the repository/i);
 });
 
+test("keeps tracked legacy-excluded Markdown advisory while ordinary links block", () => {
+  const excluded = fixture({
+    "docs/archive/old.md": "[broken archive](missing.md)\n",
+    "third_party/vendor/README.md": "[broken vendor](missing.md)\n",
+  });
+  const advisory = spawnSync(process.execPath, [script, "--root", excluded], {
+    encoding: "utf8",
+  });
+  assert.equal(advisory.status, 0, advisory.stdout);
+  assert.doesNotMatch(advisory.stdout, /❌/);
+  assert.match(advisory.stdout, /docs\/archive\/old\.md.*does not resolve/i);
+  assert.match(
+    advisory.stdout,
+    /third_party\/vendor\/README\.md.*does not resolve/i,
+  );
+
+  const ordinary = fixture({
+    "docs/guide.md": "[broken ordinary](missing.md)\n",
+  });
+  const blocked = spawnSync(process.execPath, [script, "--root", ordinary], {
+    encoding: "utf8",
+  });
+  assert.equal(blocked.status, 1, blocked.stdout);
+  assert.match(blocked.stdout, /docs\/guide\.md.*missing\.md.*not found/i);
+});
+
 test("runs legacy blockers without Git while valid covered references stay clean", () => {
   const withoutGit = filesystemFixture({
     "docs/guide.md": "[broken](missing.md)\n",

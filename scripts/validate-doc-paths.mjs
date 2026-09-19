@@ -251,9 +251,10 @@ export function analyzeDocPaths(root = DEFAULT_ROOT) {
         `${rel}:1 [coverage] incomplete coverage: tracked input is missing from the working tree`,
       );
   }
+  const legacyFiles = new Set(legacyMarkdown(root));
   const markdown = [
     ...new Set([
-      ...legacyMarkdown(root),
+      ...legacyFiles,
       ...[...tracked].filter((rel) => rel.endsWith(".md")),
     ]),
   ].filter((rel) => fs.existsSync(path.join(root, rel)));
@@ -271,7 +272,9 @@ export function analyzeDocPaths(root = DEFAULT_ROOT) {
     }
     const tree = markdownTree(content);
     const isTracked = tracked.has(rel);
-    for (const candidate of legacyLinkCandidates(content)) {
+    for (const candidate of legacyFiles.has(rel)
+      ? legacyLinkCandidates(content)
+      : []) {
       const target = candidate.url.split("#")[0];
       // The legacy validator skipped Markdown links whose containing-file
       // resolution leaves the repository before considering its fallbacks.
