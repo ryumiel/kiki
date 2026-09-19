@@ -1284,6 +1284,19 @@ mod tests {
             .collect()
     }
 
+    fn checklist_gear_controls_with_non_boolean_lamp(
+    ) -> HashMap<String, kiki_dcs::dcs_bios::ControlDef> {
+        let mut controls = checklist_gear_controls();
+        controls.get_mut(LANDING_GEAR_LAMP_IDS[0]).unwrap().outputs =
+            vec![kiki_dcs::dcs_bios::OutputDef::Integer {
+                address: 0x1200,
+                mask: 0b11,
+                shift_by: 0,
+                max_value: 2,
+            }];
+        controls
+    }
+
     fn telemetry_packet(address: u16, value: u16) -> Vec<u8> {
         let mut packet = vec![0x55, 0x55, 0x55, 0x55];
         packet.extend(address.to_le_bytes());
@@ -1685,6 +1698,70 @@ mod tests {
     }
 
     #[test]
+    fn approach_terminal_completion_stays_consumed_before_and_after_reentry_evaluation() {
+        for evaluate_reentry_before_completion in [false, true] {
+            let (command_tx, _command_rx) = mpsc::channel(1);
+            let (overlay_tx, _overlay_rx) = broadcast::channel(4);
+            let mut runtime = CoreRuntime::new(command_tx, false, overlay_tx, None, None, None);
+            let mut validation_ctx = WorldModel::default().validation_context();
+            validation_ctx.current_phase = FlightPhase::Enroute;
+            let departure = ContextSnapshotV2 {
+                derived: kiki_core::context_v2::DerivedState {
+                    phase: FlightPhase::Enroute,
+                    ..Default::default()
+                },
+                ..Default::default()
+            };
+            let approach = ContextSnapshotV2 {
+                derived: kiki_core::context_v2::DerivedState {
+                    phase: FlightPhase::Approach,
+                    phase_confidence: 0.8,
+                    ..Default::default()
+                },
+                ..Default::default()
+            };
+
+            assert!(
+                runtime
+                    .process_tool_request(&validation_ctx, checklist_request("start"))
+                    .executed
+            );
+            runtime.evaluate_rules(&departure);
+            assert!(runtime.checklist_episode.departure_observed);
+            validation_ctx.current_phase = FlightPhase::Approach;
+            if evaluate_reentry_before_completion {
+                runtime.evaluate_rules(&approach);
+            }
+
+            for _ in 0..8 {
+                assert!(
+                    runtime
+                        .process_tool_request(&validation_ctx, checklist_request("advance"))
+                        .executed
+                );
+            }
+            assert_eq!(
+                runtime.checklist_engine.status(),
+                Some(EngineChecklistStatus::Completed)
+            );
+            assert!(runtime.checklist_episode.admission_consumed);
+            assert!(!runtime.checklist_episode.departure_observed);
+
+            // Force an otherwise eligible suggestion after the terminal state.
+            runtime.rules = kiki_core::rules::RuleEngine::new();
+            runtime.evaluate_rules(&approach);
+            assert_eq!(
+                runtime.checklist_engine.status(),
+                Some(EngineChecklistStatus::Completed)
+            );
+            assert_eq!(
+                runtime.checklist_engine.current_step(),
+                Some("Final call — PREP")
+            );
+        }
+    }
+
+    #[test]
     fn rejected_checklist_requests_do_not_reconcile_phase_observations() {
         let (command_tx, _command_rx) = mpsc::channel(1);
         let (overlay_tx, _overlay_rx) = broadcast::channel(4);
@@ -1704,12 +1781,41 @@ mod tests {
                 .process_tool_request(&validation_ctx, checklist_request("start"))
                 .executed
         );
+        assert!(
+            runtime
+                .process_tool_request(&validation_ctx, checklist_request("advance"))
+                .executed
+        );
+        assert!(
+            runtime
+                .process_tool_request(&validation_ctx, checklist_request("advance"))
+                .executed
+        );
         runtime.evaluate_rules(&departure);
+        runtime.ingest = IngestCoordinator::new(checklist_gear_controls());
+        for (address, value) in [(0x1200, 1), (0x1202, 0), (0x1204, 1)] {
+            runtime.process_telemetry(&telemetry_packet(address, value));
+        }
         let before = (
             runtime.checklist_engine.status(),
+            runtime.checklist_engine.current_step().map(str::to_string),
             runtime.checklist_episode.admission_consumed,
             runtime.checklist_episode.departure_observed,
         );
+
+        let mismatch = runtime.process_tool_request(&validation_ctx, checklist_request("advance"));
+        assert!(!mismatch.executed);
+        assert_eq!(mismatch.blocked_reason.as_deref(), Some("WRONG_INPUT"));
+        assert_eq!(
+            (
+                runtime.checklist_engine.status(),
+                runtime.checklist_engine.current_step().map(str::to_string),
+                runtime.checklist_episode.admission_consumed,
+                runtime.checklist_episode.departure_observed,
+            ),
+            before
+        );
+
         validation_ctx.current_phase = FlightPhase::Approach;
 
         for request in [
@@ -1735,6 +1841,7 @@ mod tests {
             assert_eq!(
                 (
                     runtime.checklist_engine.status(),
+                    runtime.checklist_engine.current_step().map(str::to_string),
                     runtime.checklist_episode.admission_consumed,
                     runtime.checklist_episode.departure_observed,
                 ),
@@ -1750,6 +1857,7 @@ mod tests {
         );
         let terminal = (
             runtime.checklist_engine.status(),
+            runtime.checklist_engine.current_step().map(str::to_string),
             runtime.checklist_episode.admission_consumed,
             runtime.checklist_episode.departure_observed,
         );
@@ -1763,6 +1871,7 @@ mod tests {
             assert_eq!(
                 (
                     runtime.checklist_engine.status(),
+                    runtime.checklist_engine.current_step().map(str::to_string),
                     runtime.checklist_episode.admission_consumed,
                     runtime.checklist_episode.departure_observed,
                 ),
@@ -1883,6 +1992,167 @@ mod tests {
                 })
             )
         }));
+    }
+
+    #[test]
+    fn observed_landing_gear_auto_advances_once_and_emits_the_next_card() {
+        let (command_tx, _command_rx) = mpsc::channel(1);
+        let (overlay_tx, mut overlay_rx) = broadcast::channel(16);
+        let mut runtime = CoreRuntime::new(command_tx, false, overlay_tx, None, None, None);
+        runtime.ingest = IngestCoordinator::new(checklist_gear_controls());
+        let validation_ctx = WorldModel::default().validation_context();
+        let approach = ContextSnapshotV2 {
+            derived: kiki_core::context_v2::DerivedState {
+                phase: FlightPhase::Approach,
+                phase_confidence: 0.8,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+
+        for action in ["start", "advance", "advance"] {
+            assert!(
+                runtime
+                    .process_tool_request(&validation_ctx, checklist_request(action))
+                    .executed
+            );
+        }
+        for (address, value) in [(0x1200, 1), (0x1202, 1), (0x1204, 1)] {
+            runtime.process_telemetry(&telemetry_packet(address, value));
+        }
+        while overlay_rx.try_recv().is_ok() {}
+
+        runtime.evaluate_rules(&approach);
+        assert_eq!(
+            runtime.checklist_engine.current_step(),
+            Some("Flaps — FULL")
+        );
+        assert!(matches!(
+            overlay_rx.try_recv(),
+            Ok(OverlayPayload::Checklist {
+                current_step,
+                next_step: Some(next_step),
+                ..
+            }) if current_step == "Flaps — FULL" && next_step == "DLC — ARM / AS REQUIRED"
+        ));
+
+        runtime.evaluate_rules(&approach);
+        assert_eq!(
+            runtime.checklist_engine.current_step(),
+            Some("Flaps — FULL")
+        );
+        assert!(overlay_rx.try_recv().is_err());
+    }
+
+    #[test]
+    fn missing_gear_receipt_never_auto_advances_and_allows_explicit_fallback() {
+        let (command_tx, _command_rx) = mpsc::channel(1);
+        let (overlay_tx, _overlay_rx) = broadcast::channel(4);
+        let mut runtime = CoreRuntime::new(command_tx, false, overlay_tx, None, None, None);
+        runtime.ingest = IngestCoordinator::new(checklist_gear_controls());
+        let validation_ctx = WorldModel::default().validation_context();
+        let approach = ContextSnapshotV2 {
+            derived: kiki_core::context_v2::DerivedState {
+                phase: FlightPhase::Approach,
+                phase_confidence: 0.8,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+
+        for action in ["start", "advance", "advance"] {
+            assert!(
+                runtime
+                    .process_tool_request(&validation_ctx, checklist_request(action))
+                    .executed
+            );
+        }
+        for (address, value) in [(0x1200, 1), (0x1202, 1)] {
+            runtime.process_telemetry(&telemetry_packet(address, value));
+        }
+        runtime.evaluate_rules(&approach);
+        assert_eq!(runtime.checklist_engine.current_step(), Some("Gear — DOWN"));
+        assert!(
+            runtime
+                .process_tool_request(&validation_ctx, checklist_request("advance"))
+                .executed
+        );
+    }
+
+    #[test]
+    fn stale_or_disconnected_gear_evidence_never_auto_advances_and_allows_explicit_fallback() {
+        for stale in [false, true] {
+            let (command_tx, _command_rx) = mpsc::channel(1);
+            let (overlay_tx, _overlay_rx) = broadcast::channel(4);
+            let mut runtime = CoreRuntime::new(command_tx, false, overlay_tx, None, None, None);
+            runtime.ingest = IngestCoordinator::new(checklist_gear_controls());
+            let validation_ctx = WorldModel::default().validation_context();
+            let approach = ContextSnapshotV2 {
+                derived: kiki_core::context_v2::DerivedState {
+                    phase: FlightPhase::Approach,
+                    phase_confidence: 0.8,
+                    ..Default::default()
+                },
+                ..Default::default()
+            };
+
+            for action in ["start", "advance", "advance"] {
+                assert!(
+                    runtime
+                        .process_tool_request(&validation_ctx, checklist_request(action))
+                        .executed
+                );
+            }
+            if stale {
+                for (address, value) in [(0x1200, 1), (0x1202, 1), (0x1204, 1)] {
+                    runtime.process_telemetry(&telemetry_packet(address, value));
+                }
+                runtime.last_telemetry_at =
+                    Some(Instant::now() - Duration::from_secs(DCS_STALE_TIMEOUT_SECS + 1));
+            }
+            runtime.evaluate_rules(&approach);
+            assert_eq!(runtime.checklist_engine.current_step(), Some("Gear — DOWN"));
+            assert!(
+                runtime
+                    .process_tool_request(&validation_ctx, checklist_request("advance"))
+                    .executed
+            );
+        }
+    }
+
+    #[test]
+    fn non_boolean_gear_evidence_never_auto_advances_and_allows_explicit_fallback() {
+        let (command_tx, _command_rx) = mpsc::channel(1);
+        let (overlay_tx, _overlay_rx) = broadcast::channel(4);
+        let mut runtime = CoreRuntime::new(command_tx, false, overlay_tx, None, None, None);
+        runtime.ingest = IngestCoordinator::new(checklist_gear_controls_with_non_boolean_lamp());
+        let validation_ctx = WorldModel::default().validation_context();
+        let approach = ContextSnapshotV2 {
+            derived: kiki_core::context_v2::DerivedState {
+                phase: FlightPhase::Approach,
+                phase_confidence: 0.8,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+
+        for action in ["start", "advance", "advance"] {
+            assert!(
+                runtime
+                    .process_tool_request(&validation_ctx, checklist_request(action))
+                    .executed
+            );
+        }
+        for (address, value) in [(0x1200, 1), (0x1202, 1), (0x1204, 1)] {
+            runtime.process_telemetry(&telemetry_packet(address, value));
+        }
+        runtime.evaluate_rules(&approach);
+        assert_eq!(runtime.checklist_engine.current_step(), Some("Gear — DOWN"));
+        assert!(
+            runtime
+                .process_tool_request(&validation_ctx, checklist_request("advance"))
+                .executed
+        );
     }
 
     #[test]
