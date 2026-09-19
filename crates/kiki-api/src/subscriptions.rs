@@ -6,7 +6,7 @@ use thiserror::Error;
 use tokio::sync::mpsc;
 
 use kiki_core::comms::BiosMemorySource;
-use kiki_dcs::dcs_bios::{ControlDef, OutputDef};
+use kiki_core::control_catalog::{ControlCatalog, ControlValue};
 
 pub const MAX_SUBSCRIBED_IDS: usize = 256;
 pub const MAX_DELTA_BYTES: usize = 16_384;
@@ -115,7 +115,7 @@ struct SubscriptionClient {
 
 pub struct SubscriptionManager {
     aircraft: String,
-    catalog: HashMap<String, ControlDef>,
+    catalog: Box<dyn ControlCatalog>,
     clients: HashMap<String, SubscriptionClient>,
 }
 
@@ -123,15 +123,15 @@ impl SubscriptionManager {
     pub fn new() -> Self {
         Self {
             aircraft: String::new(),
-            catalog: HashMap::new(),
+            catalog: Box::new(EmptyControlCatalog),
             clients: HashMap::new(),
         }
     }
 
-    pub fn from_controls(aircraft: String, controls: HashMap<String, ControlDef>) -> Self {
+    pub fn from_catalog(aircraft: String, catalog: Box<dyn ControlCatalog>) -> Self {
         Self {
             aircraft,
-            catalog: controls,
+            catalog,
             clients: HashMap::new(),
         }
     }
@@ -194,7 +194,7 @@ impl SubscriptionManager {
         }
 
         for id in subscribe_ids {
-            if !catalog.contains_key(&id) {
+            if !catalog.contains(&id) {
                 result.rejected_unknown.push(id);
                 continue;
             }
@@ -242,11 +242,7 @@ impl SubscriptionManager {
             subscribed_ids.sort();
 
             for id in subscribed_ids {
-                let Some(control) = catalog.get(&id) else {
-                    continue;
-                };
-
-                match extract_control_value(control, memory) {
+                match catalog.read_value(&id, memory).map(control_value_to_json) {
                     Some(value) => {
                         let changed = client
                             .last_values
@@ -369,54 +365,24 @@ fn dedupe_ids(ids: &[String]) -> Vec<String> {
     out
 }
 
-fn extract_control_value(control: &ControlDef, memory: &[u8]) -> Option<Value> {
-    let output = control.outputs.first()?;
-    match output {
-        OutputDef::Str {
-            address,
-            max_length,
-        } => extract_string_value(*address, *max_length, memory).map(Value::String),
-        OutputDef::Integer {
-            address,
-            mask,
-            shift_by,
-            max_value,
-        } => {
-            let raw = extract_raw_word(*address, *mask, *shift_by, memory)?;
-            if *max_value == 1 {
-                Some(Value::Bool(raw != 0))
-            } else {
-                Some(Value::Number(Number::from(raw as u64)))
-            }
-        }
+fn control_value_to_json(value: ControlValue) -> Value {
+    match value {
+        ControlValue::Bool(value) => Value::Bool(value),
+        ControlValue::Integer(value) => Value::Number(Number::from(value)),
+        ControlValue::String(value) => Value::String(value),
     }
 }
 
-fn extract_raw_word(address: u16, mask: u16, shift: u8, memory: &[u8]) -> Option<u16> {
-    let offset = address as usize;
-    if offset + 2 > memory.len() {
-        return None;
-    }
-    let raw = u16::from_le_bytes([memory[offset], memory[offset + 1]]);
-    Some((raw & mask) >> shift)
-}
+struct EmptyControlCatalog;
 
-fn extract_string_value(address: u16, max_length: u16, memory: &[u8]) -> Option<String> {
-    let length = max_length as usize;
-    if length == 0 {
-        return Some(String::new());
+impl ControlCatalog for EmptyControlCatalog {
+    fn contains(&self, _id: &str) -> bool {
+        false
     }
-    let start = address as usize;
-    let end = start.checked_add(length)?;
-    if end > memory.len() {
-        return None;
+
+    fn read_value(&self, _id: &str, _memory: &[u8]) -> Option<ControlValue> {
+        None
     }
-    let bytes = &memory[start..end];
-    let nul_pos = bytes
-        .iter()
-        .position(|byte| *byte == 0)
-        .unwrap_or(bytes.len());
-    Some(String::from_utf8_lossy(&bytes[..nul_pos]).to_string())
 }
 
 fn truncate_payload_to_max_bytes(payload: &mut DcsBiosDeltaPayload) {
@@ -436,8 +402,10 @@ fn truncate_payload_to_max_bytes(payload: &mut DcsBiosDeltaPayload) {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::{Arc, Mutex};
+
     use super::*;
-    use kiki_dcs::dcs_bios::DcsBiosParser;
+    use kiki_dcs::dcs_bios::{ControlDef, DcsBiosParser, DcsControlCatalog, OutputDef};
 
     fn bool_control(id: &str, address: u16, mask: u16, shift: u8) -> ControlDef {
         ControlDef {
@@ -472,7 +440,146 @@ mod tests {
         for control in controls {
             catalog.insert(control.identifier.clone(), control);
         }
-        SubscriptionManager::from_controls("F-14B".to_string(), catalog)
+        SubscriptionManager::from_catalog(
+            "F-14B".to_string(),
+            Box::new(DcsControlCatalog::new(catalog)),
+        )
+    }
+
+    #[derive(Clone, Default)]
+    struct FakeCatalog {
+        values: Arc<Mutex<HashMap<String, Option<ControlValue>>>>,
+    }
+
+    impl FakeCatalog {
+        fn with_values(values: impl IntoIterator<Item = (String, Option<ControlValue>)>) -> Self {
+            Self {
+                values: Arc::new(Mutex::new(values.into_iter().collect())),
+            }
+        }
+
+        fn set(&self, id: &str, value: Option<ControlValue>) {
+            self.values
+                .lock()
+                .expect("fake catalog lock should not be poisoned")
+                .insert(id.to_string(), value);
+        }
+    }
+
+    impl ControlCatalog for FakeCatalog {
+        fn contains(&self, id: &str) -> bool {
+            self.values
+                .lock()
+                .expect("fake catalog lock should not be poisoned")
+                .contains_key(id)
+        }
+
+        fn read_value(&self, id: &str, _memory: &[u8]) -> Option<ControlValue> {
+            self.values
+                .lock()
+                .expect("fake catalog lock should not be poisoned")
+                .get(id)
+                .cloned()
+                .flatten()
+        }
+    }
+
+    #[test]
+    fn fake_catalog_preserves_admission_and_delta_lifecycle() {
+        let fake = FakeCatalog::with_values([
+            ("BOOL".to_string(), Some(ControlValue::Bool(true))),
+            ("INTEGER".to_string(), Some(ControlValue::Integer(42))),
+            (
+                "STRING".to_string(),
+                Some(ControlValue::String("Tomcat".to_string())),
+            ),
+            ("INPUT_ONLY".to_string(), None),
+        ]);
+        let mut manager =
+            SubscriptionManager::from_catalog("F-14B".to_string(), Box::new(fake.clone()));
+        let (tx, _rx) = mpsc::unbounded_channel();
+        manager
+            .register_client("client".to_string(), tx, &[])
+            .expect("client registration should succeed");
+
+        let update = manager
+            .update_client(
+                "client",
+                &[
+                    " BOOL ".to_string(),
+                    "BOOL".to_string(),
+                    "INTEGER".to_string(),
+                    "STRING".to_string(),
+                    "INPUT_ONLY".to_string(),
+                    "UNKNOWN".to_string(),
+                ],
+                &[],
+            )
+            .expect("subscription update should succeed");
+        assert_eq!(update.subscribed.len(), 4);
+        assert_eq!(update.rejected_unknown, vec!["UNKNOWN"]);
+        assert!(manager.is_subscribed("client", "INPUT_ONLY"));
+
+        let first = manager.build_deltas(&[], delta_meta());
+        assert_eq!(first.len(), 1);
+        assert_eq!(
+            first[0].payload.ops,
+            vec![
+                DcsBiosDeltaOp::Upsert {
+                    id: "BOOL".to_string(),
+                    value: Value::Bool(true),
+                },
+                DcsBiosDeltaOp::Upsert {
+                    id: "INTEGER".to_string(),
+                    value: Value::Number(Number::from(42)),
+                },
+                DcsBiosDeltaOp::Upsert {
+                    id: "STRING".to_string(),
+                    value: Value::String("Tomcat".to_string()),
+                },
+            ]
+        );
+        assert!(manager.build_deltas(&[], delta_meta()).is_empty());
+
+        fake.set("INTEGER", Some(ControlValue::Integer(43)));
+        fake.set("BOOL", None);
+        let changed = manager.build_deltas(&[], delta_meta());
+        assert_eq!(
+            changed[0].payload.ops,
+            vec![
+                DcsBiosDeltaOp::Remove {
+                    id: "BOOL".to_string(),
+                },
+                DcsBiosDeltaOp::Upsert {
+                    id: "INTEGER".to_string(),
+                    value: Value::Number(Number::from(43)),
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn fake_catalog_enforces_subscription_limit() {
+        let fake = FakeCatalog::with_values(
+            (0..=MAX_SUBSCRIBED_IDS).map(|index| (format!("CTRL_{index}"), None)),
+        );
+        let mut manager = SubscriptionManager::from_catalog(String::new(), Box::new(fake));
+        let (tx, _rx) = mpsc::unbounded_channel();
+        manager
+            .register_client("client".to_string(), tx, &[])
+            .expect("client registration should succeed");
+
+        let ids = (0..=MAX_SUBSCRIBED_IDS)
+            .map(|index| format!("CTRL_{index}"))
+            .collect::<Vec<_>>();
+        let update = manager
+            .update_client("client", &ids, &[])
+            .expect("subscription update should succeed");
+        assert_eq!(update.subscribed.len(), MAX_SUBSCRIBED_IDS);
+        assert_eq!(
+            update.rejected_limit,
+            vec![format!("CTRL_{MAX_SUBSCRIBED_IDS}")]
+        );
     }
 
     fn packet(address: u16, value: u16) -> Vec<u8> {
@@ -723,11 +830,14 @@ mod tests {
     }
 
     #[test]
-    fn from_controls_populates_catalog() {
+    fn catalog_constructor_populates_catalog() {
         let mut controls = HashMap::new();
         let ctrl = bool_control("PLT_GEAR_LEVER", 0x1200, 0x8000, 15);
         controls.insert(ctrl.identifier.clone(), ctrl);
-        let mut manager = SubscriptionManager::from_controls("F-14B".to_string(), controls);
+        let mut manager = SubscriptionManager::from_catalog(
+            "F-14B".to_string(),
+            Box::new(DcsControlCatalog::new(controls)),
+        );
 
         let (tx, _rx) = mpsc::unbounded_channel();
         let result = manager

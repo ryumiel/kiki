@@ -16,10 +16,10 @@ This crate exists so the host runtime can offer a stable API boundary without mi
 
 ## Boundaries And Constraints
 
-- `kiki-api` depends on `kiki-core` for contracts, capability resolution, validation types, and domain DTOs (telemetry snapshots, comms types, `BiosMemorySource` trait).
+- `kiki-api` depends on `kiki-core` for contracts, capability resolution, validation types, and domain DTOs (telemetry snapshots, comms types, `BiosMemorySource`, and the control catalog boundary).
 - The HTTP server binds to `core.bind-addr:core.http-port` (defaults `127.0.0.1:7201`); bind failure disables the server instead of crashing the host runtime.
 - SSE delivery is intentionally bounded: up to 8 active clients, a 1024-frame replay ring buffer, and telemetry coalescing at 250 ms.
-- DCS-BIOS delta subscriptions are validated against the runtime-supplied catalog and capped per client by [the subscription manager](src/subscriptions.rs). Production supplies fixed F-14B controls, or an empty catalog if loading is unavailable; dynamic aircraft selection remains [existing debt](../../docs/tech-debt/hardcoded-aircraft-and-json-path.md).
+- DCS-BIOS delta subscriptions are validated against the runtime-supplied Core catalog and capped per client by [the subscription manager](src/subscriptions.rs). The DCS adapter supplies fixed F-14B controls, or an empty catalog if loading is unavailable; dynamic aircraft selection remains [existing debt](../../docs/tech-debt/hardcoded-aircraft-and-json-path.md).
 - Public API failures in this crate use typed errors rather than `Result<_, String>`; the HTTP and SSE layers convert those errors to wire or presentation responses only at the boundary.
 
 ## Quickstart
