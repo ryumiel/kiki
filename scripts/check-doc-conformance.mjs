@@ -451,14 +451,17 @@ function listingLinkNodes(content) {
         .map((child) => child.value)
         .join(""),
     }));
+  const isInRelatedSection = (line) => {
+    const section = headings
+      .filter((heading) => heading.line < line)
+      .at(-1)?.text;
+    return /\b(?:related|references?)\b/i.test(section ?? "");
+  };
   const listRanges = [...walkMarkdownTree(tree)]
     .filter((node) => node.type === "listItem")
     .filter((node) => {
       const start = node.position?.start?.line ?? 1;
-      const section = headings
-        .filter((heading) => heading.line < start)
-        .at(-1)?.text;
-      if (/\b(?:related|references?)\b/i.test(section ?? "")) return false;
+      if (isInRelatedSection(start)) return false;
       const entry = content.slice(
         node.position?.start?.offset,
         node.position?.end?.offset,
@@ -489,8 +492,9 @@ function listingLinkNodes(content) {
       let row = index + 2;
       row < lines.length && /^\s*\|/.test(lines[row]);
       row++
-    )
-      tableLines.add(row + 1);
+    ) {
+      if (!isInRelatedSection(row + 1)) tableLines.add(row + 1);
+    }
   }
   return markdownLinkNodes(content).filter((node) => {
     const line = node.position?.start?.line ?? 1;
@@ -499,6 +503,21 @@ function listingLinkNodes(content) {
       listRanges.some((range) => line >= range.start && line <= range.end)
     );
   });
+}
+
+function isDirectoryNavigation(realRoot, dir, rawDestination) {
+  let destination = rawDestination.split(/[?#]/)[0];
+  if (!destination || /^[a-z][a-z0-9+.-]*:/i.test(destination)) return false;
+  try {
+    destination = decodeURIComponent(destination);
+  } catch {
+    // Not percent-encoded; use the destination as written.
+  }
+  const target = containedRealPath(
+    realRoot,
+    path.resolve(realRoot, dir, destination),
+  );
+  return target !== null && fs.statSync(target).isDirectory();
 }
 
 function findIndexFindings(root, files) {
@@ -549,13 +568,11 @@ function findIndexFindings(root, files) {
         !rel.endsWith("/README.md"),
     );
     const content = fs.readFileSync(path.join(root, index), "utf8");
+    const realRoot = fs.realpathSync(root);
     const links = [];
     for (const node of listingLinkNodes(content)) {
-      const target = resolveLinkTarget(
-        fs.realpathSync(root),
-        bucket,
-        node.destination,
-      );
+      if (isDirectoryNavigation(realRoot, bucket, node.destination)) continue;
+      const target = resolveLinkTarget(realRoot, bucket, node.destination);
       if (target && path.posix.dirname(target) === bucket && target !== index)
         links.push({ target, line: node.position?.start?.line ?? 1 });
       if (

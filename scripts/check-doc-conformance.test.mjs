@@ -157,6 +157,60 @@ test("excludes related links and directory navigation from index entries", () =>
   assert.ok(!findings.some((item) => item.rule === "index_missing"));
 });
 
+test("excludes existing directory navigation from ordinary index listings", () => {
+  write("docs/specs/one.md", "# One\n");
+  write("docs/specs/aircraft/f-14.txt", "navigation target without an index\n");
+  write(
+    "docs/specs/README.md",
+    [
+      "# Specs",
+      "",
+      "- [one](one.md)",
+      "- [Aircraft directory](aircraft/)",
+      "",
+    ].join("\n"),
+  );
+  initializeGit();
+  trackAll();
+
+  const findings = analyzeRepository({
+    root: tempRoot,
+    includeMechanicalCoverage: true,
+  });
+
+  assert.ok(!findings.some((item) => item.rule === "index_unresolved"));
+  assert.ok(!findings.some((item) => item.rule === "index_missing"));
+});
+
+test("excludes canonical table rows in related sections from index membership", () => {
+  write("docs/specs/one.md", "# One\n");
+  write(
+    "docs/specs/README.md",
+    [
+      "# Specs",
+      "",
+      "- [one](one.md)",
+      "",
+      "## Related documents",
+      "",
+      "| Document | Notes |",
+      "| --- | --- |",
+      "| [one reference](one.md) | Related material |",
+      "",
+    ].join("\n"),
+  );
+  initializeGit();
+  trackAll();
+
+  const findings = analyzeRepository({
+    root: tempRoot,
+    includeMechanicalCoverage: true,
+  });
+
+  assert.ok(!findings.some((item) => item.rule === "index_duplicate"));
+  assert.ok(!findings.some((item) => item.rule === "index_missing"));
+});
+
 test("leaves same-document index fragments to links-and-paths coverage", () => {
   write(
     "docs/specs/README.md",
