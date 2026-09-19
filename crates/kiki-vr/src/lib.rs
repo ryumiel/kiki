@@ -1,3 +1,5 @@
+#[cfg_attr(not(windows), allow(dead_code))]
+mod health;
 pub mod mock_data;
 pub mod vr_profiles;
 pub mod vr_settings;

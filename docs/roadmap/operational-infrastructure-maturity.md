@@ -41,7 +41,7 @@ Delivered enablers now owned elsewhere:
 - runtime topology and health posture in [../arch/overview.md](../arch/overview.md)
 - IPC auth and Core/Rio network binding behavior in [../ipc/core-rio.md](../ipc/core-rio.md)
 - Rio boundary and logging notes in [../arch/rio-boundary.md](../arch/rio-boundary.md)
-- IPC auth decision record in [../adr/adr-011-ipc-auth-token.md](../adr/adr-011-ipc-auth-token.md)
+- IPC auth decision record in [../adr/ipc-authentication.md](../adr/ipc-authentication.md)
 
 ## Key Risks / Unknowns
 
@@ -53,7 +53,7 @@ owning architecture, IPC, module, or tech-debt docs.
 - [../arch/overview.md](../arch/overview.md)
 - [../ipc/core-rio.md](../ipc/core-rio.md)
 - [../arch/rio-boundary.md](../arch/rio-boundary.md)
-- [../adr/adr-011-ipc-auth-token.md](../adr/adr-011-ipc-auth-token.md)
+- [../adr/ipc-authentication.md](../adr/ipc-authentication.md)
 
 ## Exit Criteria
 

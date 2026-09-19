@@ -6,7 +6,8 @@
 //! references; `kiki-desktop`'s `TauriEventBus` converts to owned
 //! ts-rs-derived payload structs at emit time.
 //!
-//! ts-rs derives are deliberately absent — see ADR-020. Wire-format
+//! ts-rs derives are deliberately absent — see docs/adr/contract-source-of-truth.md.
+//! Wire-format
 //! types live in `kiki-desktop`.
 
 use kiki_api::world_model::WorldModel;

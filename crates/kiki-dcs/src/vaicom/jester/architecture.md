@@ -92,7 +92,7 @@ the correct Device ID based on the command range:
 
 * [../README.md](../README.md)
 * [docs/knowledge/jester-rio.md](../../../../../docs/knowledge/jester-rio.md)
-* [docs/adr/adr-007-intent-routing-radio-gating.md](../../../../../docs/adr/adr-007-intent-routing-radio-gating.md)
+* [docs/adr/intent-routing-radio-gating.md](../../../../../docs/adr/intent-routing-radio-gating.md)
 
 ## Source References
 

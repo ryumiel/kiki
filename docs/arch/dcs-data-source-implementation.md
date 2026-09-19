@@ -7,13 +7,13 @@
 
 ## Overview
 
-This supporting implementation note defines the DCS data source integration strategy, building upon the accepted source-selection policy in [../adr/adr-008-dcs-source-selection.md](../adr/adr-008-dcs-source-selection.md). It addresses the technical requirements for multi-source reconciliation, unit normalization, and cold-dark detection to provide a robust world model for Rio.
+This supporting implementation note defines the DCS data source integration strategy, building upon the accepted source-selection policy in [../adr/dcs-source-selection.md](../adr/dcs-source-selection.md). It addresses the technical requirements for multi-source reconciliation, unit normalization, and cold-dark detection to provide a robust world model for Rio.
 
 Unlike [unified-dcs-data-plane.md](unified-dcs-data-plane.md), which owns the stable publication boundary and state-plane contract, this companion document stays focused on source-merge behavior, section ownership, and implementation-facing reconciliation details.
 
 ## Semantic Layer Taxonomy
 
-This implementation follows the 6-layer taxonomy established by [ADR-008](../adr/adr-008-dcs-source-selection.md).
+This implementation follows the 6-layer taxonomy established by [ADR-008](../adr/dcs-source-selection.md).
 
 - **Actual**: Physics-engine truth (KikiExport LoGet APIs)
 - **Indicated**: Cockpit instrument readings (DCS-BIOS)
@@ -146,4 +146,4 @@ cd rio && npm run validate:contracts  # Schema validation
 
 - [unified-dcs-data-plane.md](unified-dcs-data-plane.md)
 - [dcs-bios-catalog-and-subscriptions.md](dcs-bios-catalog-and-subscriptions.md)
-- [../adr/adr-008-dcs-source-selection.md](../adr/adr-008-dcs-source-selection.md)
+- [../adr/dcs-source-selection.md](../adr/dcs-source-selection.md)

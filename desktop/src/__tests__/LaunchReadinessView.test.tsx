@@ -204,7 +204,7 @@ describe("LaunchReadinessView — rendering", () => {
     expect(screen.getByText("PTT Bindings")).toBeDefined();
   });
 
-  it("shows 'All Systems Go' when all checks pass", () => {
+  it("keeps Go Fly enabled while reporting VR advisories", () => {
     setup(
       makeState({
         status: {
@@ -223,7 +223,8 @@ describe("LaunchReadinessView — rendering", () => {
     );
     useFlightStore.setState({ pttState: makePttState() });
     render(<LaunchReadinessView />);
-    expect(screen.getByText("All Systems Go")).toBeDefined();
+    expect(screen.getByText("Ready with advisories")).toBeDefined();
+    expect(screen.getByText(/Go Fly/)).toBeDefined();
   });
 
   it("shows failure count when checks fail", () => {

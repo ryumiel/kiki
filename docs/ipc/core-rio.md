@@ -139,7 +139,7 @@ For canonical shape and downstream query payloads, use [transcripts-response.sch
 Rio sends synthesized voice audio to the Core on a **dedicated audio WebSocket** (port 7202)
 using binary frames. This eliminates head-of-line blocking between audio delivery and
 control message processing. The audio port is advertised in the Core's control handshake
-response via the `audio_ws_port` field for dynamic discovery (see [ADR-013](../adr/adr-013-dedicated-audio-websocket.md)).
+response via the `audio_ws_port` field for dynamic discovery (see [ADR-013](../adr/core-rio-audio-transport.md)).
 
 Rio connects to the audio port after receiving the control handshake, sends a minimal
 `{"type":"handshake","version":"...","role":"rio_audio","auth_token":"..."}`, and then
@@ -256,7 +256,7 @@ The Core maintains a small ring buffer of recent frames. Clients can reconnect w
 
 All IPC endpoints require a startup-generated auth token, except `/health` which
 remains unauthenticated as a readiness probe. See
-[ADR-011](../adr/adr-011-ipc-auth-token.md) for the full decision record.
+[ADR-011](../adr/ipc-authentication.md) for the full decision record.
 
 ### Token Distribution
 
@@ -296,27 +296,6 @@ Auth is verified **post-upgrade**, inside the first inbound envelope. On
 version mismatch or token rejection, the Core sends a `shutdown` envelope
 (see below) and then a graceful WebSocket Close frame before tearing down
 the TCP connection.
-
-### Legacy Rio WebSocket Authentication (Port 7210)
-
-Rio still starts a legacy inbound listener with no production callers; see
-[the listener debt record](../tech-debt/unused-rio-ws-server.md). Its client
-handshake uses the opposite direction from the Core listener:
-
-```json
-{
-  "type": "handshake",
-  "version": "0.1.0",
-  "role": "core",
-  "auth_token": "<token>"
-}
-```
-
-When Rio loads an IPC token from the environment or token file, the listener
-requires this handshake before application messages. It rejects a mismatched version, an unexpected role, or
-an invalid token with WebSocket close code `1008`. The version comes from the
-[generated contract constant](../../rio/src/contracts/index.ts); the
-[server implementation](../../rio/src/transport/ws.ts) owns validation.
 
 ### Audio WebSocket Authentication (Port 7202)
 
@@ -360,7 +339,7 @@ Current reason vocabulary (source of truth: `DisconnectReason` in
 | Reason                  | Rio disposition | Meaning |
 |-------------------------|-----------------|---------|
 | `version_mismatch`      | **FATAL** (latch) | Client contract version does not match Core's. Permanent until one side is upgraded. |
-| `auth_failed`           | **TRANSIENT** (retry) | Token missing or did not verify. Retried to cover the **startup race**: Rio can be launched before Core writes `$KIKI_DATA_DIR/ipc-token`, so Rio's initial `loadIpcToken()` returns null and the first handshake fails. File-discovery connections re-read the token on each retry and pick it up once Core has written it; explicitly supplied tokens remain fixed. The Core token itself is one-shot per process lifetime per [ADR-011](../adr/adr-011-ipc-auth-token.md); a statically-wrong token will never self-correct and will burn retries until the operator restarts. |
+| `auth_failed`           | **TRANSIENT** (retry) | Token missing or did not verify. Retried to cover the **startup race**: Rio can be launched before Core writes `$KIKI_DATA_DIR/ipc-token`, so Rio's initial `loadIpcToken()` returns null and the first handshake fails. File-discovery connections re-read the token on each retry and pick it up once Core has written it; explicitly supplied tokens remain fixed. The Core token itself is one-shot per process lifetime per [ADR-011](../adr/ipc-authentication.md); a statically-wrong token will never self-correct and will burn retries until the operator restarts. |
 | `pre_handshake_message` | **FATAL** (latch) | Client sent a non-handshake envelope before authenticating. Indicates a Rio bug — no recovery without a code change. |
 | `invalid_frame`         | **FATAL** (latch) | Client sent a structurally-invalid frame that Core could not process: oversized text (> `MAX_INBOUND_TEXT_BYTES`, any auth state), or one of the following **pre-auth only** conditions — invalid JSON, unknown envelope `type`, envelope schema mismatch, or a binary frame on the control port. Authenticated invalid-JSON/schema and unknown-type frames are silently logged-and-ignored (forward-compat for additive envelopes). Consolidated umbrella reason; the specific cause is logged Core-side. A compatible Rio build never produces any of these, so Rio latches to surface the bug rather than burn reconnect cycles. |
 

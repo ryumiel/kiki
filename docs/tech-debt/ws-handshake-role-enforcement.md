@@ -27,7 +27,7 @@ authentication.
 - Log a warning for unrecognised roles before disconnecting.
 - Update `kiki-dcs` test client to send a recognised role value.
 - Note: The :7202 audio endpoint already enforces `role: "rio_audio"` as of
-  ADR-013. The :7200 control endpoint still accepts any role value.
+  [ADR-013](../adr/core-rio-audio-transport.md). The :7200 control endpoint still accepts any role value.
 
 ## Cleanup Trigger
 
@@ -40,5 +40,5 @@ Low
 
 ## Related Docs
 
-- [ADR-011: IPC Auth Token](../adr/adr-011-ipc-auth-token.md)
+- [ADR-011: IPC Auth Token](../adr/ipc-authentication.md)
 - [IPC Core-Rio protocol](../ipc/core-rio.md)

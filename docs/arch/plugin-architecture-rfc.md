@@ -10,8 +10,9 @@
 >
 > **Evaluation summary (2026-04-03):**
 > - All 9 coupling points in kiki-core verified as accurate against the codebase.
-> - Phase 0 remains open for
->   [API control-catalog coupling](../tech-debt/api-control-catalog-coupling.md); see §9.1.
+> - The API control-catalog coupling prerequisite is resolved by the
+>   [Control Catalog Boundary](../adr/control-catalog-boundary.md); other Phase 0
+>   work remains separately tracked.
 > - RecipientClass (34 files across 6 crates) confirmed as the highest-leverage
 >   coupling point.
 > - All 8 open questions have been investigated and resolved with concrete
@@ -210,7 +211,7 @@ the proxy at configuration time.
 ### 4.3 Wire protocol
 
 All plugin communication is naturally serializable. Following the precedent of
-[ADR-013](../adr/adr-013-dedicated-audio-websocket.md), the plugin transport uses
+[ADR-013](../adr/core-rio-audio-transport.md), the plugin transport uses
 **two WebSocket connections per plugin host** -- a control connection (JSON) and an
 audio connection (binary) -- to avoid head-of-line blocking between variable-latency
 control messages and continuous audio frames.
@@ -252,7 +253,7 @@ registration with intent catalogs, and `ptt_event` with plugin scoping have no
 Core-Rio equivalents. The audio
 connection follows the existing
 [Core-Rio dedicated audio connection](../ipc/core-rio.md#audio-streaming-dedicated-connection)
-pattern directly, using ADR-013 framing with the concrete audio port supplied by the
+pattern directly, using [ADR-013](../adr/core-rio-audio-transport.md) framing with the concrete audio port supplied by the
 platform handshake rather than fixed. The Phase 0.5 typed relay (section 9.1.1)
 defines the concrete DCS-specific wire types; generalization to plugin-generic schemas
 is deferred to Phase 2.
@@ -303,7 +304,7 @@ For `kiki-core` to become the generic platform kernel, the following must be ext
 | `kiki-core::world_model_types` | `SOURCE_DCS_BIOS` etc. constants | `kiki-dcs`; core uses `source: String` |
 | `kiki-core::frequency` | Radio frequency handling | `kiki-dcs` |
 | `kiki-core::mission` | DCS mission context | `kiki-dcs` |
-| `kiki-api::world_model` | `WorldModel` reconciliation using core snapshot types; adapter-type imports now belong to [stream subscriptions](../tech-debt/api-control-catalog-coupling.md) | Generic `WorldModel` accepts `ContextUpdate` from any plugin; DCS-specific reconciliation moves to `kiki-dcs` |
+| `kiki-api::world_model` | `WorldModel` reconciliation using core snapshot types; stream subscriptions use the [Core catalog boundary](../adr/control-catalog-boundary.md) | Generic `WorldModel` accepts `ContextUpdate` from any plugin; DCS-specific reconciliation moves to `kiki-dcs` |
 | `kiki-runtime::tool_bridge` | Hardcoded `COMMS.`/`JESTER.`/`SYS.`/`CHK.` prefix dispatch | Plugin-delegated: each plugin validates and executes its own namespace |
 | `kiki-runtime::runtime` | `CoreRuntime` creates `IngestCoordinator`, `VaicomClient` directly | Plugin registry: `DcsPlugin` brings its own IO tasks |
 
@@ -481,10 +482,9 @@ throughout this RFC.
 
 The following coupling surfaces must be addressed, roughly in order of difficulty:
 
-1. **`kiki-api`** remains coupled to the DCS adapter through stream delta subscriptions.
-   The [control-catalog coupling record](../tech-debt/api-control-catalog-coupling.md)
-   owns the current dependency, its history, and the cleanup direction. This remains an
-   open decoupling prerequisite.
+1. **`kiki-api`** no longer imports DCS adapter catalog types for stream delta
+   subscriptions. The [Control Catalog Boundary](../adr/control-catalog-boundary.md)
+   resolves this prerequisite while leaving the remaining coupling points open.
 2. **`RecipientClass`** is a closed 8-variant enum used as HashMap keys, grammar
    partition keys, session mode selectors, and API serialization boundaries across 6
    crates.
@@ -542,7 +542,7 @@ the same person. The threat model is defense-in-depth, not internet-facing secur
   are fully trusted. The plugin trait boundary is an abstraction boundary, not a
   security boundary.
 - **Remote plugins** authenticate using the existing startup-generated auth token
-  ([ADR-011](../adr/adr-011-ipc-auth-token.md)), extended to the plugin transport.
+  ([ADR-011](../adr/ipc-authentication.md)), extended to the plugin transport.
   The token is distributed via file or environment variable, consistent with Core-Rio
   IPC.
 - **Backpressure**: all plugin communication uses bounded channels with
@@ -569,9 +569,8 @@ the same person. The threat model is defense-in-depth, not internet-facing secur
   need full `AppPlugin` implementations. Rio tool calls through the existing AI lane
   can handle "play jazz" or "show the merge" without core changes. Graduate to
   `AppPlugin` only when real-time state ingestion is needed.
-- **Hard prerequisite**: resolve the
-  [API control-catalog coupling](../tech-debt/api-control-catalog-coupling.md) before
-  beginning Phase 1; the gate remains open.
+- **Resolved prerequisite**: the [Control Catalog Boundary](../adr/control-catalog-boundary.md)
+  removes API control-catalog coupling. Other Phase 0 work still governs Phase 1.
 
 ### 8.6 Strategic assessment: typed relay stepping stone
 
@@ -604,9 +603,9 @@ the high-level phase ordering rationale and the typed relay stepping stone strat
 
 ### 9.1 Phased delivery
 
-**Phase 0 (hard gate): OPEN.** Resolve the
-[API control-catalog coupling](../tech-debt/api-control-catalog-coupling.md) before
-closing this gate. The debt record owns the implementation gap and cleanup direction.
+**Phase 0 (hard gate):** The [Control Catalog Boundary](../adr/control-catalog-boundary.md)
+resolves the API control-catalog prerequisite. Remaining Phase 0 gates stay owned by
+the roadmap and are not closed by this boundary alone.
 
 **Phase 0.5 (typed relay -- after foundation work):** Ship the macOS/Windows split
 without the full plugin system. Foundation work (data pipeline tech debt, gauge DX,
@@ -725,7 +724,7 @@ Phase 0.5, section 9.1.1 is the canonical source.** The mapping:
 - **Audio connection:** Reuses the existing Core-Rio binary audio framing: 6-byte
   header (`msg_type`, `sample_rate` LE u32, `flags`) followed by PCM16 payload. See
   `crates/kiki-dcs/src/transport/binary_audio.rs` for the canonical format. This
-  follows ADR-013's dedicated audio WebSocket pattern.
+  follows [ADR-013](../adr/core-rio-audio-transport.md)'s dedicated audio WebSocket pattern.
 
 **Wire format examples:**
 
@@ -763,8 +762,7 @@ Phase 0.5, section 9.1.1 is the canonical source.** The mapping:
 - The **relay connects to the platform** (relay is the WebSocket client, platform is
   the server). This matches the existing pattern where Rio connects to Core on port
   7200. The platform listens on a dedicated relay control WebSocket port configured
-  via `relay_control_ws_port` (default `7220`, chosen to avoid Rio's existing
-  `:7210` default).
+  via `relay_control_ws_port` (default `7220`).
 - **Connection URL:** `ws://{platform_host}:{port}/relay` for the control
   connection. Audio connection:
   `ws://{platform_host}:{audio_port}/relay/audio?token={auth_token}` where
@@ -774,14 +772,14 @@ Phase 0.5, section 9.1.1 is the canonical source.** The mapping:
   (e.g., with `kiki_core::ipc_token::redact_url_query`).
 - At connect, the relay sends `Hello` with `protocol_version: 1` and includes
   `auth_token` in the `Hello` payload. The platform validates the protocol version
-  and auth token from the JSON handshake (matching ADR-011's pattern for WebSocket
+  and auth token from the JSON handshake (matching [ADR-011](../adr/ipc-authentication.md)'s pattern for WebSocket
   control endpoints — query-param `?token=` is reserved for the audio connection
   only), then responds with `Welcome`. If version mismatch: platform closes with
   WebSocket close code 4001 and reason string. If auth fails: close code 4003. The
   relay does **not** retry auth failures (token is static; retrying would loop
   forever). Protocol version mismatch is also non-retriable.
 - The relay opens the audio connection after receiving `Welcome`, using the
-  `audio_ws_port` from `Welcome`, following ADR-013's dynamic port discovery pattern.
+  `audio_ws_port` from `Welcome`, following [ADR-013](../adr/core-rio-audio-transport.md)'s dynamic port discovery pattern.
 - **Duplicate connections:** If a relay sends `Hello` on a connection that already
   has an active session, the platform closes the old connection and treats the new
   `Hello` as a fresh registration.
@@ -843,7 +841,7 @@ hostname.
 Phase 0.5 introduces the `kiki-transport` crate with wire types. These are internal
 Rust types, not published JSON schemas. Both control and audio connections use binary
 WebSocket frames (control: 1-byte `msg_type` prefix + JSON or raw payload per
-section 9.1.1; audio: 6-byte header per ADR-013 framing). The wire format is
+section 9.1.1; audio: 6-byte header per [ADR-013](../adr/core-rio-audio-transport.md) framing). The wire format is
 self-documenting via the Rust enum definitions and the `msg_type` table. Formal JSON
 Schema contracts in `contracts/` are deferred to Phase 1 when the protocol stabilizes
 and needs cross-language documentation for Rio integration.
@@ -1015,7 +1013,7 @@ Buffers (unknown fields preserved, missing fields get defaults).
 > PluginHost?
 
 **Decision:** Defer UX design to Phase 0.5 implementation. The auth token mechanism
-is established ([ADR-011](../adr/adr-011-ipc-auth-token.md)). For the typed relay,
+is established ([ADR-011](../adr/ipc-authentication.md)). For the typed relay,
 the simplest approach is environment variable or config file on both machines. QR code
 or UI-based pairing can be explored later for better UX.
 
@@ -1307,10 +1305,10 @@ All deltas unmeasurable in the speech recognition context.
 ## 13. References
 
 - [Roadmap item](../roadmap/pluggable-platform-architecture.md)
-- [ADR-005 Headless Core Mode](../adr/adr-005-headless-core-mode.md)
-- [ADR-009 Aircraft Data Architecture](../adr/adr-009-aircraft-data-architecture.md)
-- [ADR-011 IPC Auth Token](../adr/adr-011-ipc-auth-token.md)
-- [ADR-013 Dedicated Audio WebSocket](../adr/adr-013-dedicated-audio-websocket.md)
+- [ADR-005 Headless Core Mode](../adr/headless-core-composition.md)
+- [ADR-009 Aircraft Data Architecture](../adr/aircraft-data-architecture.md)
+- [ADR-011 IPC Auth Token](../adr/ipc-authentication.md)
+- [ADR-013 Dedicated Audio WebSocket](../adr/core-rio-audio-transport.md)
 - [Architecture Overview](overview.md)
 - [Core-Rio IPC](../ipc/core-rio.md)
 - [Audio and PTT](audio-and-ptt.md)

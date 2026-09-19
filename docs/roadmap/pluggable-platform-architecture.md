@@ -94,13 +94,13 @@ full architectural exploration. The major capabilities that must exist:
 
 - [code-driven-rule-engine tech debt](../tech-debt/code-driven-rule-engine.md) --
   beneficial but not a hard gate; can proceed concurrently
-- [ADR-005 Headless Core Mode](../adr/adr-005-headless-core-mode.md) -- established
+- [ADR-005 Headless Core Mode](../adr/headless-core-composition.md) -- established
   the kiki-core independence invariant that this work extends
-- [ADR-009 Aircraft Data Architecture](../adr/adr-009-aircraft-data-architecture.md)
+- [ADR-009 Aircraft Data Architecture](../adr/aircraft-data-architecture.md)
   -- the multi-aircraft data model is the starting point for plugin-contributed vehicle
   definitions; adding a second aircraft can proceed concurrently as independent
   validation
-- [ADR-013 Dedicated Audio WebSocket](../adr/adr-013-dedicated-audio-websocket.md) --
+- [ADR-013 Dedicated Audio WebSocket](../adr/core-rio-audio-transport.md) --
   the two-connection pattern (control + audio) that the plugin transport must follow
 - [Plugin Architecture RFC](../arch/plugin-architecture-rfc.md) -- the full
   architectural exploration document

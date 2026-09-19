@@ -17,13 +17,10 @@ architectural gaps that still matter after the current change is done.
 | [IPC token file permissions race](ipc-token-file-permissions-race.md) | Low | `kiki-core` | Token files are still briefly world-readable on Unix between write and chmod; atomic restricted-mode creation needs platform-specific APIs. |
 | [Stream Comms Schema Loose Typing](stream-comms-schema-loose-typing.md) | Low | `contracts/schemas/state-comms-payload.schema.json`, `crates/kiki-api/src/stream.rs`, `rio/src/contracts/generated-types.ts` | The stream comms schema remains looser than the unified-state schema, producing `{ [k: string]: unknown }` types and allowing `comms: null`. |
 | [WS handshake role enforcement](ws-handshake-role-enforcement.md) | Low | `kiki-runtime` | Core WebSocket handshake still accepts any `role` value with no validation against an allowed-role set. |
-| [Unused Rio WS Server on Port 7210](unused-rio-ws-server.md) | Low | `rio/src/transport/ws.ts`, `rio/src/index.ts`, `kiki-core` config registry | Rio starts a WS server on :7210 with zero production callers; the actual Core-Rio path uses :7200 (Rio connects outbound as client). |
 | [Hardcoded aircraft name](hardcoded-aircraft-and-json-path.md) | Low | `kiki-runtime`, `kiki-dcs` | CoreRuntime still hardcodes `"F-14B"` when loading aircraft-specific BIOS controls. |
 | [VAICOM event listener wildcard bind](vaicom-event-listener-wildcard-bind.md) | Low | `kiki-dcs`, `kiki-runtime` | The VAICOM event listener binds `0.0.0.0` while the state listener and shared listener policy default to loopback. |
 | [Unified version source drift](unified-version-source-drift.md) | Low | `contracts/`, `kiki-api`, `rio/`, `docs/ipc/` | Unified-state defaults, fixtures, generated constants, and IPC examples do not yet share a documented version source-of-truth. |
-| [VR health freshness gap](vr-health-freshness-gap.md) | Medium | VR bridge, desktop diagnostics | Historical activity and unknown consumer liveness can appear as healthy readiness. |
 | [Checklist step verification gap](checklist-step-verification-gap.md) | Medium | Checklist engine, runtime | Phase confidence advances steps without completion evidence, and stored terminal state prevents another start. |
-| [API control-catalog coupling](api-control-catalog-coupling.md) | Medium | API, DCS adapter, core | Delta subscriptions import adapter catalog types, leaving the plugin decoupling prerequisite open. |
 
 ## Update Rules
 

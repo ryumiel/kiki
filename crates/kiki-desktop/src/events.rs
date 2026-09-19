@@ -4,7 +4,8 @@
 //!
 //! Type references go through `kiki_runtime::…` (re-exports of the
 //! `kiki_api` types) — this preserves the
-//! `kiki-desktop → kiki-runtime → kiki-api` dep graph. See ADR-020.
+//! `kiki-desktop → kiki-runtime → kiki-api` dep graph. See
+//! docs/adr/contract-source-of-truth.md.
 
 use serde::Serialize;
 use ts_rs::TS;

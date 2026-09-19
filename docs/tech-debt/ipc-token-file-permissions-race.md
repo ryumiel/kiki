@@ -62,5 +62,5 @@ Low
 
 ## Related Docs
 
-- [ADR-011: IPC Auth Token](../adr/adr-011-ipc-auth-token.md)
+- [ADR-011: IPC Auth Token](../adr/ipc-authentication.md)
 - [Operational Infrastructure Maturity](../roadmap/operational-infrastructure-maturity.md)

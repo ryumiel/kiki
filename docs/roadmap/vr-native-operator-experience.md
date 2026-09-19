@@ -17,7 +17,7 @@ pointer until completed roadmap file retirement is approved.
 ## Current Status
 
 Complete. The durable Protocol v4 transport result is owned by
-[ADR-014](../adr/adr-014-vr-overlay-shm-multi-reader-protocol.md),
+[ADR-014](../adr/vr-overlay-shared-memory-protocol.md),
 [VR overlay shared memory IPC](../ipc/vr-overlay-shmem.md), and
 [vr-compositor architecture](../../crates/kiki-vr-compositor/architecture.md).
 
@@ -46,7 +46,7 @@ should live in its owning docs or a new roadmap item if it becomes project-level
 - [../../desktop/README.md](../../desktop/README.md)
 - [../arch/ui-observability.md](../arch/ui-observability.md)
 - [../ipc/vr-overlay-shmem.md](../ipc/vr-overlay-shmem.md)
-- [../adr/adr-014-vr-overlay-shm-multi-reader-protocol.md](../adr/adr-014-vr-overlay-shm-multi-reader-protocol.md)
+- [../adr/vr-overlay-shared-memory-protocol.md](../adr/vr-overlay-shared-memory-protocol.md)
 - [desktop-ui-and-api-surface-reorganization.md](desktop-ui-and-api-surface-reorganization.md)
 - [../../crates/kiki-vr-compositor/architecture.md](../../crates/kiki-vr-compositor/architecture.md)
 

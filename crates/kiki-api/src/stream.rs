@@ -22,7 +22,7 @@ use crate::world_model::{
     SOURCE_VAICOM_EVENTS, SOURCE_VAICOM_STATE,
 };
 use kiki_core::context_v2::ContextSnapshotV2;
-use kiki_dcs::dcs_bios::ControlDef;
+use kiki_core::control_catalog::ControlCatalog;
 
 pub const TELEMETRY_COALESCE_MS: u64 = 250;
 pub const MAX_SSE_CLIENTS: usize = 8;
@@ -103,10 +103,10 @@ impl SubscriptionRuntime {
     fn new(
         source: Box<dyn kiki_core::comms::BiosMemorySource>,
         aircraft: String,
-        controls: HashMap<String, ControlDef>,
+        catalog: Box<dyn ControlCatalog>,
     ) -> Self {
         Self {
-            manager: SubscriptionManager::from_controls(aircraft, controls),
+            manager: SubscriptionManager::from_catalog(aircraft, catalog),
             engine: DeltaEngine::new(source),
         }
     }
@@ -143,11 +143,11 @@ impl StreamBroadcaster {
     pub fn new(
         source: Box<dyn kiki_core::comms::BiosMemorySource>,
         aircraft: String,
-        controls: HashMap<String, ControlDef>,
+        catalog: Box<dyn ControlCatalog>,
     ) -> Arc<Self> {
         let (tx, _) = broadcast::channel::<StreamFrame>(64);
         let subscriptions = Arc::new(Mutex::new(SubscriptionRuntime::new(
-            source, aircraft, controls,
+            source, aircraft, catalog,
         )));
 
         let broadcaster = Arc::new(Self {
@@ -867,7 +867,7 @@ mod tests {
     use super::*;
     use crate::world_model::{CommsRadio, CommsState, MissionContext, PlayerInfo};
     use kiki_core::comms::CommsRecipient;
-    use kiki_dcs::dcs_bios::DcsBiosParser;
+    use kiki_dcs::dcs_bios::{DcsBiosParser, DcsControlCatalog};
     use serde_json::Value;
 
     #[tokio::test]
@@ -875,7 +875,7 @@ mod tests {
         let broadcaster = StreamBroadcaster::new(
             Box::new(DcsBiosParser::new()),
             String::new(),
-            HashMap::new(),
+            Box::new(DcsControlCatalog::new(HashMap::new())),
         );
         let mut registrations = Vec::new();
 
@@ -899,7 +899,7 @@ mod tests {
         let broadcaster = StreamBroadcaster::new(
             Box::new(DcsBiosParser::new()),
             String::new(),
-            HashMap::new(),
+            Box::new(DcsControlCatalog::new(HashMap::new())),
         );
         let mut registrations = Vec::new();
 
@@ -926,7 +926,7 @@ mod tests {
         let broadcaster = StreamBroadcaster::new(
             Box::new(DcsBiosParser::new()),
             String::new(),
-            HashMap::new(),
+            Box::new(DcsControlCatalog::new(HashMap::new())),
         );
         let world_model = WorldModel::default();
         let mut rx = broadcaster.subscribe();
@@ -955,7 +955,7 @@ mod tests {
         let broadcaster = StreamBroadcaster::new(
             Box::new(DcsBiosParser::new()),
             String::new(),
-            HashMap::new(),
+            Box::new(DcsControlCatalog::new(HashMap::new())),
         );
         let mut world_model = WorldModel::default();
         let mut rx = broadcaster.subscribe();
@@ -1015,7 +1015,7 @@ mod tests {
         let broadcaster = StreamBroadcaster::new(
             Box::new(DcsBiosParser::new()),
             String::new(),
-            HashMap::new(),
+            Box::new(DcsControlCatalog::new(HashMap::new())),
         );
 
         let _first = broadcaster

@@ -254,7 +254,7 @@ Your repository **may** have:
 - **External data-contract mirrors.** An upstream project owns the shape; local descriptions are mirrors updated when upstream changes.
 - **Repository-internal boundaries.** Crate-to-crate APIs and in-process traits are owned by code and tests and have no contract artifact.
 
-The rationale for the split between code-originated and data-originated sources of truth is the decision record [adr-020-contract-source-of-truth.md](../adr/adr-020-contract-source-of-truth.md); the remaining tiers are documentation classifications defined here, and the registry holds the current assignment of artifacts to tiers.
+The rationale for the split between code-originated and data-originated sources of truth is the decision record [contract-source-of-truth.md](../adr/contract-source-of-truth.md); the remaining tiers are documentation classifications defined here, and the registry holds the current assignment of artifacts to tiers.
 
 **Rules:**
 
@@ -728,7 +728,6 @@ That migration work lands in pull requests; the list below is the tracked record
 
 **Kiki's migration state at adoption (2026-09-11).** The rules of this standard are in force; the repository-side migration for each item below is pending in dedicated PRs. Until an item lands, the gap is migration work, not a finding against a PR that does not touch the affected files, and the corresponding checklist item reports it as pending:
 
-- decision-record filenames carry numeric prefixes; the separate rename migration remains (§5.7, §8.1)
 - `contracts/fixtures/unified-state-full.json` is a committed generated output that no check diffs, and `.gitignore` lists it as not committed (§5.6)
 
 This list is deleted item by item as the PRs land; the last deletion closes the migration.

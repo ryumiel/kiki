@@ -269,6 +269,7 @@ pub struct VrBridge {
     style: StyleConfig,
     safe_zone_deg: f32,
     last_payload_time: Option<Instant>,
+    last_publication_time: Option<Instant>,
     /// Last full layout — used by `update_layout_only()` to patch visibility.
     last_layout: LayoutDescriptor,
 
@@ -317,6 +318,7 @@ impl VrBridge {
             style,
             safe_zone_deg: settings.safe_zone_deg,
             last_payload_time: None,
+            last_publication_time: None,
             last_layout: LayoutDescriptor::default(),
             subtitle_zone: ZoneState::new(settings.subtitle.clone()),
             comms_zone: ZoneState::new(settings.comms_card.clone()),
@@ -445,11 +447,9 @@ impl VrBridge {
             || self.checklist_zone.has_active_animation(now);
 
         if structural_change {
-            self.full_render();
-            true
+            self.full_render()
         } else if anim_change {
-            self.update_layout_only(now);
-            true
+            self.update_layout_only(now)
         } else {
             false
         }
@@ -460,7 +460,7 @@ impl VrBridge {
     ///
     /// Iterates active widgets in the same order as `full_render()` and
     /// patches each `WidgetEntry::visibility` from the current `AnimState`.
-    fn update_layout_only(&mut self, now: Instant) {
+    fn update_layout_only(&mut self, now: Instant) -> bool {
         let mut idx = 0usize;
         let zones: [&ZoneState; 3] = [&self.subtitle_zone, &self.comms_zone, &self.checklist_zone];
 
@@ -485,8 +485,12 @@ impl VrBridge {
             }
         }
 
-        self.publisher.write_layout(&self.last_layout);
+        let published = self.publisher.write_layout(&self.last_layout);
+        if published {
+            self.last_publication_time = Some(Instant::now());
+        }
         self.publisher.update_heartbeat();
+        published
     }
 
     /// Total number of active widgets across all zones.
@@ -496,16 +500,20 @@ impl VrBridge {
 
     /// Returns the current health status of the VR overlay system.
     ///
-    /// - `producer_alive`: true if the Rust producer has processed at least one
-    ///   payload in this process lifetime.
+    /// The handle converts this bridge observation into an expiring worker sample.
     /// - `consumer_liveness_known`: whether shared memory currently exposes a
     ///   trustworthy consumer liveness signal.
     /// - `consumer_alive`: valid only when `consumer_liveness_known` is true.
-    ///   Protocol v4 intentionally leaves this false because ADR-014 forbids
+    ///   Protocol v4 intentionally leaves this false because
+    ///   docs/adr/vr-overlay-shared-memory-protocol.md forbids
     ///   treating reservation activity as a liveness heartbeat.
     pub fn health_status(&mut self) -> VrHealthStatus {
         VrHealthStatus {
-            producer_alive: self.last_payload_time.is_some(),
+            producer_available: true,
+            producer_alive: true,
+            snapshot_age_ms: Some(0),
+            last_payload_age_ms: self.last_payload_time.map(elapsed_ms),
+            last_publication_age_ms: self.last_publication_time.map(elapsed_ms),
             consumer_liveness_known: false,
             consumer_alive: false,
         }
@@ -547,7 +555,7 @@ impl VrBridge {
 
     /// Clear the atlas, re-render every active widget, compute zone-based
     /// layout, and publish to shared memory.
-    fn full_render(&mut self) {
+    fn full_render(&mut self) -> bool {
         self.atlas.clear();
 
         // Collect widget refs + zone metadata without borrowing &mut self
@@ -607,9 +615,12 @@ impl VrBridge {
             let atlas_header = self.atlas.header();
             self.publisher
                 .write_atlas(self.atlas.pixels(), &atlas_header);
-            self.publisher.write_layout(&LayoutDescriptor::default());
+            let published = self.publisher.write_layout(&LayoutDescriptor::default());
+            if published {
+                self.last_publication_time = Some(Instant::now());
+            }
             self.publisher.update_heartbeat();
-            return;
+            return published;
         }
 
         let placement_input: Vec<(AnchorZone, f32, f32)> = rendered
@@ -665,8 +676,12 @@ impl VrBridge {
         self.last_layout = layout;
         self.publisher
             .write_atlas(self.atlas.pixels(), &atlas_header);
-        self.publisher.write_layout(&self.last_layout);
+        let published = self.publisher.write_layout(&self.last_layout);
+        if published {
+            self.last_publication_time = Some(Instant::now());
+        }
         self.publisher.update_heartbeat();
+        published
     }
 }
 
@@ -689,10 +704,18 @@ impl std::fmt::Display for VrBridgeError {
 impl std::error::Error for VrBridgeError {}
 
 /// Health status of the VR overlay system.
-#[derive(Debug, Clone, serde::Serialize)]
+#[derive(Debug, Clone, Default, serde::Serialize)]
 pub struct VrHealthStatus {
+    /// Whether a bridge was available during the observed worker tick.
+    pub producer_available: bool,
     /// Whether the shared memory producer (Rust side) is active.
     pub producer_alive: bool,
+    /// Age of the worker observation in monotonic milliseconds.
+    pub snapshot_age_ms: Option<u64>,
+    /// Age of the last payload received by the bridge before filtering.
+    pub last_payload_age_ms: Option<u64>,
+    /// Age of the last coherent frame publication.
+    pub last_publication_age_ms: Option<u64>,
     /// Whether the shared-memory protocol currently exposes a trustworthy
     /// consumer liveness signal.
     pub consumer_liveness_known: bool,
@@ -700,6 +723,10 @@ pub struct VrHealthStatus {
     ///
     /// Only meaningful when `consumer_liveness_known` is true.
     pub consumer_alive: bool,
+}
+
+fn elapsed_ms(at: Instant) -> u64 {
+    u64::try_from(at.elapsed().as_millis()).unwrap_or(u64::MAX)
 }
 
 // ── Conversion helpers ──────────────────────────────────────────────
@@ -813,6 +840,20 @@ mod tests {
             .expect("headless atlas should initialize");
         VrBridge::with_components(Box::new(NullPublisher), atlas, settings)
             .expect("test VrBridge creation failed")
+    }
+
+    #[test]
+    fn default_health_serializes_unavailable_observations_as_null_ages() {
+        let value = serde_json::to_value(VrHealthStatus::default())
+            .expect("health status should serialize");
+
+        assert_eq!(value["producer_available"], false);
+        assert_eq!(value["producer_alive"], false);
+        assert!(value["snapshot_age_ms"].is_null());
+        assert!(value["last_payload_age_ms"].is_null());
+        assert!(value["last_publication_age_ms"].is_null());
+        assert_eq!(value["consumer_liveness_known"], false);
+        assert_eq!(value["consumer_alive"], false);
     }
 
     // ── payload → widget conversion ─────────────────────────────────
@@ -1703,8 +1744,9 @@ mod tests {
             fn write_atlas(&self, _p: &[u8], _h: &kiki_vr_compositor::protocol::AtlasHeader) {
                 *self.atlas_calls.lock().unwrap() += 1;
             }
-            fn write_layout(&self, _l: &LayoutDescriptor) {
+            fn write_layout(&self, _l: &LayoutDescriptor) -> bool {
                 *self.layout_calls.lock().unwrap() += 1;
+                true
             }
             fn update_heartbeat(&self) {}
         }
@@ -1735,6 +1777,10 @@ mod tests {
         assert!(
             *layout_calls.lock().unwrap() > layout_before,
             "update_layout_only() must call write_layout"
+        );
+        assert!(
+            bridge.health_status().last_publication_age_ms.is_some(),
+            "a successful layout-only write must become publication evidence"
         );
     }
 

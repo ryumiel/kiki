@@ -422,9 +422,6 @@ vi.mock("./core/state-client", () => ({
   },
 }));
 vi.mock("./transport/token", () => ({ loadIpcToken: () => "fixture-only" }));
-vi.mock("./transport/ws", () => ({
-  startRioServer: () => ({ clients: new Set(), close: vi.fn() }),
-}));
 vi.mock("./transport/audio-ws", () => ({
   startAudioServer: (options: NonNullable<typeof fixture.audio>) => {
     fixture.audio = options;

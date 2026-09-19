@@ -44,4 +44,4 @@ for fixture tokens, scenario selection, two-process startup and bounded verifica
 ## Related Docs
 
 - [../kiki-runtime/README.md](../kiki-runtime/README.md)
-- [../../docs/adr/adr-005-headless-core-mode.md](../../docs/adr/adr-005-headless-core-mode.md)
+- [../../docs/adr/headless-core-composition.md](../../docs/adr/headless-core-composition.md)
