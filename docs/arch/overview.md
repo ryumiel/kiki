@@ -105,7 +105,7 @@ flowchart LR
         KVR["kiki-vr + kiki-vr-compositor (Windows VR overlay path)"]
     end
 
-    RIO["rio (Rio WS :7210, Audio WS :8080)"]
+    RIO["rio (Audio WS :8080)"]
     XAI["xAI Realtime (current) / provider transport (follow-through)"]
     OXR[openxr-layer]
 
