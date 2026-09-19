@@ -45,6 +45,7 @@ type CoordinatorInternals = {
   audioBackoff: ReconnectBackoff;
   fatalLatched: boolean;
   scheduleControlRetry(): void;
+  sendHandshake(): void;
   handleCoreMessage(data: string): void;
   resolveInputSource(intentId: string): string;
   sendToolRequest(intent: string, args: Record<string, unknown>): void;
@@ -83,6 +84,50 @@ function createConnectedCoordinator(): {
 }
 
 describe("RioCoordinator", () => {
+  describe("authenticated outbound control connection", () => {
+    it("sends the token-bearing Core handshake before becoming ready", () => {
+      const coordinator = new RioCoordinator("ws://127.0.0.1:7200", {
+        token: "fixture-ipc-token",
+      });
+      const internals = asInternals(coordinator);
+      const socket = new WebSocket("ws://fake") as MockSocket;
+      const send = vi.fn();
+      socket.readyState = WebSocket.OPEN;
+      socket.send = send;
+      internals.coreSocket = socket;
+      const onConnectionChanged = vi.fn();
+      coordinator.onConnectionChanged(onConnectionChanged);
+
+      internals.sendHandshake();
+
+      expect(send).toHaveBeenCalledTimes(2);
+      expect(JSON.parse(send.mock.calls[0][0])).toMatchObject({
+        type: "handshake",
+        version: CONTRACT_VERSION,
+        role: "rio",
+        auth_token: "fixture-ipc-token",
+      });
+      const health = JSON.parse(send.mock.calls[1][0]);
+      expect(health.type).toBe("health");
+      expect(coordinator.isReady()).toBe(false);
+
+      internals.handleCoreMessage(
+        JSON.stringify({
+          type: "handshake",
+          role: "core",
+          version: CONTRACT_VERSION,
+        }),
+      );
+      internals.handleCoreMessage(
+        JSON.stringify({ type: "health_ack", timestamp: health.timestamp }),
+      );
+
+      expect(coordinator.isReady()).toBe(true);
+      expect(onConnectionChanged).toHaveBeenCalledWith(true);
+      coordinator.disconnect();
+    });
+  });
+
   describe("sendAudioResponseBinary", () => {
     it("sends raw PCM buffer as binary frame", () => {
       const { coordinator } = createConnectedCoordinator();

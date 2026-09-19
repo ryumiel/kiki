@@ -297,27 +297,6 @@ version mismatch or token rejection, the Core sends a `shutdown` envelope
 (see below) and then a graceful WebSocket Close frame before tearing down
 the TCP connection.
 
-### Legacy Rio WebSocket Authentication (Port 7210)
-
-Rio still starts a legacy inbound listener with no production callers; see
-[the listener debt record](../tech-debt/unused-rio-ws-server.md). Its client
-handshake uses the opposite direction from the Core listener:
-
-```json
-{
-  "type": "handshake",
-  "version": "0.1.0",
-  "role": "core",
-  "auth_token": "<token>"
-}
-```
-
-When Rio loads an IPC token from the environment or token file, the listener
-requires this handshake before application messages. It rejects a mismatched version, an unexpected role, or
-an invalid token with WebSocket close code `1008`. The version comes from the
-[generated contract constant](../../rio/src/contracts/index.ts); the
-[server implementation](../../rio/src/transport/ws.ts) owns validation.
-
 ### Audio WebSocket Authentication (Port 7202)
 
 The Core audio WS on port `7202` authenticates via the **first inbound text

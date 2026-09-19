@@ -224,16 +224,9 @@ test.describe("Kiki Launcher - Settings Config Panel", () => {
     });
     await settingsButton.click();
 
-    // Check rio.ws-port shows default value
-    const _wsPortRow = tauriPage.locator(
-      '[data-testid="config-row-rio.ws-port"]',
-    );
-    const wsPortValue = tauriPage.locator(
-      '[data-testid="config-value-rio.ws-port"]',
-    );
-    const wsPortText = await wsPortValue.textContent();
-    expect(wsPortText).toContain("7210");
-    expect(wsPortText).toContain("(default)");
+    await expect(
+      tauriPage.locator('[data-testid="config-row-rio.ws-port"]'),
+    ).toHaveCount(0);
 
     // Check rio.audio-port shows default value
     const _audioPortRow = tauriPage.locator(

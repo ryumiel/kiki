@@ -763,8 +763,7 @@ Phase 0.5, section 9.1.1 is the canonical source.** The mapping:
 - The **relay connects to the platform** (relay is the WebSocket client, platform is
   the server). This matches the existing pattern where Rio connects to Core on port
   7200. The platform listens on a dedicated relay control WebSocket port configured
-  via `relay_control_ws_port` (default `7220`, chosen to avoid Rio's existing
-  `:7210` default).
+  via `relay_control_ws_port` (default `7220`).
 - **Connection URL:** `ws://{platform_host}:{port}/relay` for the control
   connection. Audio connection:
   `ws://{platform_host}:{audio_port}/relay/audio?token={auth_token}` where

@@ -106,7 +106,7 @@ flowchart LR
         KVR["kiki-vr + kiki-vr-compositor (Windows VR overlay path)"]
     end
 
-    RIO["rio (Rio WS :7210, Audio WS :8080)"]
+    RIO["rio (Audio WS :8080)"]
     XAI["xAI Realtime (current) / provider transport (follow-through)"]
     OXR[openxr-layer]
 
@@ -344,4 +344,3 @@ See [VR Widget Zone Layout](../../crates/kiki-vr/vr-widget-zone-layout.md) for z
 - Additional aircraft support (F/A-18C, F-16C)
 - Multi-player/wingman coordination
 - AI personality customization
-
