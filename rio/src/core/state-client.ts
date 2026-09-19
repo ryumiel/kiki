@@ -8,6 +8,7 @@ import type {
   TelemetryFrame,
   UnifiedState,
 } from "../contracts/generated-types";
+import { UNIFIED_STATE_VERSION } from "../contracts/index";
 import { createLogger } from "../logging";
 import { classifyConnectionFailure } from "../realtime/connection-error";
 import { ReconnectBackoff } from "../transport/reconnect-backoff";
@@ -248,7 +249,7 @@ export class CoreStateClient {
       epoch: 0,
     });
     return {
-      version: "1.0.0",
+      version: UNIFIED_STATE_VERSION,
       revision: 0,
       status: {
         dcs_bios: source(),

@@ -14,6 +14,17 @@ Authoritative artifact: the Rust type. Types with `#[derive(TS)]` are exported b
 
 Authoritative artifact: the JSON Schema or data file in this directory. Members: every `*.schema.json` at this level, every schema under `schemas/`, the intent catalog and grammar data under `intents/` other than the `_example.json` template (see [intents/README.md](intents/README.md)), per-aircraft definitions under `aircraft/`, terrain data under `terrain/`, and the data files `checklists.json`, `blocked-reasons.json`, `intent-export-metadata.json`, `intent-ux.json`, and `tool-contract.json`. Where a schema and a data file are paired (`checklists`, `intent-ux`, `fallback-audio`), the schema is authoritative for the shape and the data file for the content; Rio's `validate:contracts` checks each pair. Generated Rust and TypeScript enums and types come from `scripts/codegen/` and are build outputs. Where a Rust type also implements one of these shapes, the schema is the contract and the Rust type conforms to it.
 
+Wire versions have four independent owners: [`tool-contract.json`](tool-contract.json)
+`version` for handshake and tool envelopes,
+[`stream-frame.schema.json`](stream-frame.schema.json) `$defs.schemaVersion.default`
+for outer SSE frames,
+[`dcs-bios-delta.schema.json`](dcs-bios-delta.schema.json)
+`properties.version.default` for nested DCS-BIOS deltas, and
+[`unified-state.schema.json`](unified-state.schema.json)
+`properties.version.default` for unified state. `scripts/codegen/generate-enums.js`
+translates those owner values into the generated Core and Rio constants. These
+wire values are independent of application and package versions.
+
 `intent-ux.json` is the recognition data, not the intent catalog. It holds the curated utterances (triggers and gold lines) that the surviving transcript simulation (`rio/tests/sim/transcript.ts`) loads through `loadIntentDefinitions`, and that the intent tests (`rio/src/coordinator/intent.test.ts`) consume through `recognizeIntent`; retain it as consumer-facing data while those verification consumers use it, and review a change as a change to their recognition behavior. `intents/` is authoritative for intent ids: `scripts/validate-intent-contracts.mjs` cross-checks this file's ids and triggers against the catalog, the subset has no one-to-one relationship with Rio's supported comms set, and changing the catalog does not require changing this file unless an entry stops resolving.
 
 `checklist-action.schema.json` owns the strict action object for checklist tool requests. `tool-request.schema.json` conditionally applies it to canonical `CHK.*` and legacy `CHECKLIST.*` envelopes; checklist content remains owned by `checklists.json`.

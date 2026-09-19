@@ -8,6 +8,7 @@
     { "$ref": "#/$defs/statusFrame" }
   ],
   "$defs": {
+    "schemaVersion": { "type": "string", "default": "1.0.0" },
     "source_epoch": {
       "type": "object",
       "additionalProperties": false,
@@ -32,7 +33,7 @@
       "additionalProperties": false,
       "properties": {
         "type": { "const": "telemetry" },
-        "schema_version": { "type": "string" },
+        "schema_version": { "$ref": "#/$defs/schemaVersion" },
         "seq": { "type": "integer", "minimum": 0 },
         "snapshot_seq": { "type": ["integer", "null"], "minimum": 0 },
         "observed_at": { "type": ["string", "null"], "format": "date-time" },
@@ -54,7 +55,7 @@
       "additionalProperties": false,
       "properties": {
         "type": { "const": "state" },
-        "schema_version": { "type": "string" },
+        "schema_version": { "$ref": "#/$defs/schemaVersion" },
         "seq": { "type": "integer", "minimum": 0 },
         "snapshot_seq": { "type": ["integer", "null"], "minimum": 0 },
         "observed_at": { "type": ["string", "null"], "format": "date-time" },
@@ -81,7 +82,7 @@
       "additionalProperties": false,
       "properties": {
         "type": { "const": "event" },
-        "schema_version": { "type": "string" },
+        "schema_version": { "$ref": "#/$defs/schemaVersion" },
         "seq": { "type": "integer", "minimum": 0 },
         "snapshot_seq": { "type": ["integer", "null"], "minimum": 0 },
         "observed_at": { "type": ["string", "null"], "format": "date-time" },
@@ -108,7 +109,7 @@
       "additionalProperties": false,
       "properties": {
         "type": { "const": "status" },
-        "schema_version": { "type": "string" },
+        "schema_version": { "$ref": "#/$defs/schemaVersion" },
         "seq": { "type": "integer", "minimum": 0 },
         "snapshot_seq": { "type": ["integer", "null"], "minimum": 0 },
         "observed_at": { "type": ["string", "null"], "format": "date-time" },

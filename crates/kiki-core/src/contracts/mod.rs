@@ -7,6 +7,9 @@ use serde_json::Value;
 pub use schema::ToolSchemaValidator;
 
 pub const CONTRACT_VERSION: &str = "0.1.0";
+pub const STREAM_SCHEMA_VERSION: &str = "1.0.0";
+pub const DELTA_SCHEMA_VERSION: &str = "1.0.0";
+pub const UNIFIED_STATE_VERSION: &str = "0.1.0";
 
 pub const BLOCKED_REASONS: [&str; 12] = [
     "INTENT_UNKNOWN",
