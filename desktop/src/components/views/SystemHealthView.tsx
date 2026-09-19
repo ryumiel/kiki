@@ -1,6 +1,7 @@
 import type React from "react";
-import { useEffect, useMemo, useState } from "react";
-import { getVrHealth, type VrHealthStatus } from "../../core/vrApi";
+import { useMemo } from "react";
+import { vrHealthDiagnostics } from "../../core/vrHealthDiagnostics";
+import { useVrHealth } from "../../hooks/useVrHealth";
 import { useConnectionStore } from "../../stores/connectionStore";
 import { useConnectivityStore } from "../../stores/connectivityStore";
 import { useFlightStore } from "../../stores/flightStore";
@@ -9,6 +10,7 @@ interface CheckItem {
   label: string;
   ok: boolean;
   detail: string;
+  advisory?: boolean;
 }
 
 /**
@@ -22,25 +24,7 @@ export const SystemHealthView: React.FC = () => {
   const processStatus = useConnectivityStore((s) => s.processStatus);
   const pttState = useFlightStore((s) => s.pttState);
   const audioHealth = useFlightStore((s) => s.audioHealth);
-  const [vrHealth, setVrHealth] = useState<VrHealthStatus | null>(null);
-
-  useEffect(() => {
-    let cancelled = false;
-    const poll = async () => {
-      try {
-        const status = await getVrHealth();
-        if (!cancelled) setVrHealth(status);
-      } catch {
-        // VR health unavailable (non-Windows or command not registered)
-      }
-    };
-    poll();
-    const id = setInterval(poll, 2000);
-    return () => {
-      cancelled = true;
-      clearInterval(id);
-    };
-  }, []);
+  const vrHealth = useVrHealth();
 
   const checks = useMemo<CheckItem[]>(() => {
     const items: CheckItem[] = [];
@@ -139,23 +123,16 @@ export const SystemHealthView: React.FC = () => {
       });
     }
 
-    // VR overlay producer (Rust compositor)
-    if (vrHealth !== null) {
+    const localAge =
+      vrHealth.observedAtMs === null
+        ? 0
+        : vrHealth.nowMs - vrHealth.observedAtMs;
+    for (const diagnostic of vrHealthDiagnostics(vrHealth.status, localAge)) {
       items.push({
-        label: "VR Compositor",
-        ok: vrHealth.producer_alive,
-        detail: vrHealth.producer_alive ? "Active" : "Not active",
-      });
-
-      // VR overlay consumer (C++ OpenXR layer)
-      items.push({
-        label: "VR Overlay Renderer",
-        ok: vrHealth.consumer_liveness_known ? vrHealth.consumer_alive : true,
-        detail: vrHealth.consumer_liveness_known
-          ? vrHealth.consumer_alive
-            ? "Connected"
-            : "Not connected"
-          : "Liveness telemetry unavailable in Protocol v4",
+        label: diagnostic.label,
+        detail: diagnostic.detail,
+        ok: diagnostic.state === "pass",
+        advisory: diagnostic.state === "advisory",
       });
     }
 
@@ -170,19 +147,25 @@ export const SystemHealthView: React.FC = () => {
   ]);
 
   const loading = !hydratedOnce && !coreConnected;
-  const allOk = checks.length > 0 && checks.every((c) => c.ok);
-  const failCount = checks.filter((c) => !c.ok).length;
+  const requiredChecks = checks.filter((c) => !c.advisory);
+  const allOk = requiredChecks.length > 0 && requiredChecks.every((c) => c.ok);
+  const failCount = requiredChecks.filter((c) => !c.ok).length;
+  const advisoryCount = checks.filter((c) => c.advisory).length;
 
   return (
     <div className="tab-content system-health-tab">
       <div className="panel">
         <h2>Pre-Flight Checklist</h2>
         <div className="system-health-summary">
-          <span className={`system-health-badge ${allOk ? "ok" : "error"}`}>
+          <span
+            className={`system-health-badge ${allOk && advisoryCount === 0 ? "ok" : allOk ? "advisory" : "error"}`}
+          >
             {loading
               ? "Waiting for data..."
               : allOk
-                ? "All Systems Go"
+                ? advisoryCount > 0
+                  ? "Ready with advisories"
+                  : "All Systems Go"
                 : `${failCount} issue${failCount !== 1 ? "s" : ""} detected`}
           </span>
         </div>
@@ -197,13 +180,13 @@ export const SystemHealthView: React.FC = () => {
             {checks.map((check) => (
               <div key={check.label} className="system-health-check-item">
                 <span
-                  className={`system-health-indicator ${check.ok ? "ok" : "error"}`}
+                  className={`system-health-indicator ${check.advisory ? "advisory" : check.ok ? "ok" : "error"}`}
                 >
-                  {check.ok ? "\u2714" : "\u2716"}
+                  {check.advisory ? "!" : check.ok ? "\u2714" : "\u2716"}
                 </span>
                 <span className="system-health-check-label">{check.label}</span>
                 <span
-                  className={`system-health-check-detail ${check.ok ? "" : "error"}`}
+                  className={`system-health-check-detail ${check.advisory ? "advisory" : check.ok ? "" : "error"}`}
                 >
                   {check.detail}
                 </span>

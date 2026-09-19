@@ -1,5 +1,19 @@
 import { expect, test } from "../fixtures";
 
+async function getVrHealth(tauriPage: import("@playwright/test").Page) {
+  return tauriPage.evaluate(async () => {
+    const win = window as unknown as {
+      __TAURI_INTERNALS__?: {
+        invoke?: (cmd: string) => Promise<unknown>;
+      };
+    };
+    if (!win.__TAURI_INTERNALS__?.invoke) {
+      throw new Error("Tauri invoke bridge is unavailable");
+    }
+    return await win.__TAURI_INTERNALS__.invoke("get_vr_health");
+  });
+}
+
 test.describe("Kiki Launcher - VR Overlay Settings", () => {
   test.beforeEach(async ({ tauriPage }) => {
     // Navigation: Settings -> VR Overlay
@@ -124,5 +138,28 @@ test.describe("Kiki Launcher - VR Overlay Settings", () => {
     });
     await expect(launchButton).toBeVisible();
     // Safety: DO NOT CLICK - spawns external process
+  });
+
+  test("reports VR observations as explicit diagnostics", async ({
+    tauriPage,
+  }) => {
+    const health = (await getVrHealth(tauriPage)) as Record<string, unknown>;
+    expect(typeof health.producer_available).toBe("boolean");
+    expect(typeof health.producer_alive).toBe("boolean");
+    for (const key of [
+      "snapshot_age_ms",
+      "last_payload_age_ms",
+      "last_publication_age_ms",
+    ]) {
+      expect(health[key] === null || typeof health[key] === "number").toBe(
+        true,
+      );
+    }
+
+    await tauriPage
+      .getByRole("button", { name: "System Health", exact: true })
+      .click();
+    await expect(tauriPage.getByText("VR Consumer Observation")).toBeVisible();
+    await expect(tauriPage.getByText("Unknown in Protocol v4")).toBeVisible();
   });
 });
