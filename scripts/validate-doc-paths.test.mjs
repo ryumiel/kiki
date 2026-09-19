@@ -4,6 +4,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, test } from "node:test";
+import { analyzeDocPaths } from "./validate-doc-paths.mjs";
 
 const script = path.join(import.meta.dirname, "validate-doc-paths.mjs");
 const roots = [];
@@ -89,6 +90,33 @@ test("keeps tracked legacy-excluded Markdown advisory while ordinary links block
   });
   assert.equal(blocked.status, 1, blocked.stdout);
   assert.match(blocked.stdout, /docs\/guide\.md.*missing\.md.*not found/i);
+});
+
+test("preserves the archive exclusion when relative paths use Windows separators", () => {
+  const root = fixture({
+    "docs/archive/old.md": "[broken archive](missing.md)\n",
+    "docs/guide.md": "[broken ordinary](missing.md)\n",
+  });
+  const originalRelative = path.relative;
+  path.relative = (...args) => {
+    const relative = originalRelative(...args);
+    return relative.startsWith("docs/archive")
+      ? relative.replaceAll("/", "\\")
+      : relative;
+  };
+  try {
+    const result = analyzeDocPaths(root);
+    assert.deepEqual(result.blocking, [
+      "docs/guide.md:1 [link] missing.md → not found",
+    ]);
+    assert.ok(
+      result.advisories.some((item) =>
+        item.startsWith("docs/archive/old.md:1 [link]"),
+      ),
+    );
+  } finally {
+    path.relative = originalRelative;
+  }
 });
 
 test("runs legacy blockers without Git while valid covered references stay clean", () => {

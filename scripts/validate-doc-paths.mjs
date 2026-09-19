@@ -48,10 +48,8 @@ function legacyMarkdown(root) {
     for (const entry of entries) {
       const file = path.join(dir, entry.name);
       if (entry.isDirectory()) {
-        if (
-          !LEGACY_SKIP_DIRS.has(entry.name) &&
-          path.relative(root, file) !== "docs/archive"
-        )
+        const relative = path.relative(root, file).replaceAll("\\", "/");
+        if (!LEGACY_SKIP_DIRS.has(entry.name) && relative !== "docs/archive")
           visit(file);
       } else if (entry.isFile() && entry.name.endsWith(".md"))
         found.push(path.relative(root, file).replaceAll("\\", "/"));
