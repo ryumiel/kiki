@@ -72,5 +72,6 @@ LAN-exposed IPC while retaining an injectable test path.
 
 - 2026-03-21 — created — [PR #35](https://github.com/ryumiel/kiki/pull/35)
 - 2026-09-19 — Restructured this record into the AFDS decision-record format — preserve its decision and history under the current documentation standard — [commit 6ff8113](https://github.com/ryumiel/kiki/commit/6ff8113ab8a5aad887245bf23a9cb1b573fdf136)
-- 2026-09-19 — Retired Rio's unused inbound listener; Core command and audio
-  authentication remain the active token-protected WebSocket boundaries — [issue #268](https://github.com/ryumiel/kiki/issues/268)
+- 2026-09-19 — Retired Rio's unused inbound listener and its endpoint
+  configuration — it had no production callers while the authenticated outbound
+  Core connection carried control traffic — [commit 98fcdc89c97f73785ae3f258a1b68f9de2866e55](https://github.com/ryumiel/kiki/commit/98fcdc89c97f73785ae3f258a1b68f9de2866e55)
