@@ -4,6 +4,9 @@ use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, Instant};
 
+#[cfg(test)]
+use std::sync::atomic::AtomicBool;
+
 use axum::response::sse::{Event, KeepAlive};
 use axum::response::Sse;
 use futures_util::stream::{self, BoxStream};
@@ -22,12 +25,12 @@ use crate::world_model::{
     SOURCE_VAICOM_EVENTS, SOURCE_VAICOM_STATE,
 };
 use kiki_core::context_v2::ContextSnapshotV2;
+use kiki_core::contracts::{DELTA_SCHEMA_VERSION, STREAM_SCHEMA_VERSION};
 use kiki_dcs::dcs_bios::ControlDef;
 
 pub const TELEMETRY_COALESCE_MS: u64 = 250;
 pub const MAX_SSE_CLIENTS: usize = 8;
 pub const MAX_RING_BUFFER_EVENTS: usize = 1024;
-const STREAM_SCHEMA_VERSION: &str = "1.0.0";
 const STATE_KIND_COMMS: &str = "comms";
 const STATE_KIND_DCS_BIOS_DELTA: &str = "dcs_bios_delta";
 
@@ -733,7 +736,7 @@ fn delta_payload_to_frame(
     };
 
     payload.kind = Some(STATE_KIND_DCS_BIOS_DELTA.to_string());
-    let payload_json = match serde_json::to_value(payload) {
+    let payload_json = match serialize_delta_payload(payload) {
         Ok(json) => json,
         Err(error) => {
             log::warn!(
@@ -745,7 +748,7 @@ fn delta_payload_to_frame(
                 snapshot_seq,
                 observed_at,
                 source_epoch,
-                json!({ "kind": STATE_KIND_DCS_BIOS_DELTA, "version": "1.0.0", "aircraft": "", "seq": 0, "snapshot_seq": null, "epoch": 0, "observed_at": null, "ops": [], "checksum": null }),
+                json!({ "kind": STATE_KIND_DCS_BIOS_DELTA, "version": DELTA_SCHEMA_VERSION, "aircraft": "", "seq": 0, "snapshot_seq": null, "epoch": 0, "observed_at": null, "ops": [], "checksum": null }),
             );
         }
     };
@@ -757,6 +760,20 @@ fn delta_payload_to_frame(
         payload_json,
     )
 }
+
+fn serialize_delta_payload(payload: DcsBiosDeltaPayload) -> serde_json::Result<Value> {
+    #[cfg(test)]
+    if FORCE_DELTA_SERIALIZATION_FAILURE.swap(false, Ordering::SeqCst) {
+        return Err(serde_json::Error::io(std::io::Error::other(
+            "forced delta serialization failure",
+        )));
+    }
+
+    serde_json::to_value(payload)
+}
+
+#[cfg(test)]
+static FORCE_DELTA_SERIALIZATION_FAILURE: AtomicBool = AtomicBool::new(false);
 
 fn frame_to_event(frame: StreamFrame) -> Event {
     let lane = frame.lane_type.clone();
@@ -948,6 +965,56 @@ mod tests {
             "legacy eventType must not be emitted"
         );
         assert_eq!(frame.lane_type, "event");
+    }
+
+    #[tokio::test]
+    async fn every_outer_frame_family_uses_the_stream_schema_version() {
+        let broadcaster = StreamBroadcaster::new(
+            Box::new(DcsBiosParser::new()),
+            String::new(),
+            HashMap::new(),
+        );
+
+        for lane in ["telemetry", "state", "event", "status"] {
+            let frame =
+                broadcaster.new_frame(lane, None, None, StreamSourceEpoch::default(), Value::Null);
+            assert_eq!(frame.schema_version, STREAM_SCHEMA_VERSION, "{lane}");
+        }
+    }
+
+    #[tokio::test]
+    async fn delta_serialization_failure_uses_delta_version_and_preserves_outer_metadata() {
+        let broadcaster = StreamBroadcaster::new(
+            Box::new(DcsBiosParser::new()),
+            String::new(),
+            HashMap::new(),
+        );
+        FORCE_DELTA_SERIALIZATION_FAILURE.store(true, Ordering::SeqCst);
+
+        let frame = delta_payload_to_frame(
+            &broadcaster,
+            DcsBiosDeltaPayload {
+                version: DELTA_SCHEMA_VERSION.to_string(),
+                aircraft: "F-14B".to_string(),
+                seq: 7,
+                snapshot_seq: Some(42),
+                epoch: 9,
+                observed_at: Some("2026-02-15T00:00:00Z".to_string()),
+                ops: vec![],
+                checksum: None,
+                kind: None,
+            },
+        );
+
+        assert_eq!(frame.lane_type, "state");
+        assert_eq!(frame.schema_version, STREAM_SCHEMA_VERSION);
+        assert_eq!(frame.snapshot_seq, Some(42));
+        assert_eq!(frame.observed_at.as_deref(), Some("2026-02-15T00:00:00Z"));
+        assert_eq!(frame.source_epoch.dcs_bios, 9);
+        assert_eq!(frame.payload["kind"], STATE_KIND_DCS_BIOS_DELTA);
+        assert_eq!(frame.payload["version"], DELTA_SCHEMA_VERSION);
+        assert_eq!(frame.payload["ops"], serde_json::json!([]));
+        assert!(frame.payload["checksum"].is_null());
     }
 
     #[tokio::test]

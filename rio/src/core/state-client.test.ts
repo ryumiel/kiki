@@ -1,5 +1,6 @@
 import http from "node:http";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { UNIFIED_STATE_VERSION } from "../contracts/index";
 import type { ReconnectBackoff } from "../transport/reconnect-backoff";
 
 const mockLogger = vi.hoisted(() => ({
@@ -110,13 +111,17 @@ describe("CoreStateClient", () => {
   describe("defaultState", () => {
     it("returns valid initial state with all sources disconnected", () => {
       const state = CoreStateClient.defaultState();
-      expect(state.version).toBe("1.0.0");
+      expect(state.version).toBe(UNIFIED_STATE_VERSION);
       expect(state.revision).toBe(0);
       expect(state.snapshot.phase).toBe("");
       expect(state.derived.power_state).toBe("unknown");
       expect(state.comms).toBeUndefined();
       expect(state.status.dcs_bios.connected).toBe(false);
       expect(state.status.vaicom_state.stale).toBe(true);
+    });
+
+    it("uses the unified-state version for a newly constructed client", () => {
+      expect(client.getState().version).toBe(UNIFIED_STATE_VERSION);
     });
 
     it("returns independent instances (no shared references)", () => {

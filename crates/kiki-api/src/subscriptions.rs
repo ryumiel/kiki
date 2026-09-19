@@ -6,13 +6,12 @@ use thiserror::Error;
 use tokio::sync::mpsc;
 
 use kiki_core::comms::BiosMemorySource;
+use kiki_core::contracts::DELTA_SCHEMA_VERSION;
 use kiki_dcs::dcs_bios::{ControlDef, OutputDef};
 
 pub const MAX_SUBSCRIBED_IDS: usize = 256;
 pub const MAX_DELTA_BYTES: usize = 16_384;
 pub const DELTA_COALESCE_MS: u64 = 100;
-
-const DELTA_SCHEMA_VERSION: &str = "1.0.0";
 
 #[derive(Debug, Error)]
 pub enum SubscriptionError {
@@ -609,6 +608,7 @@ mod tests {
 
         let deltas = engine.collect_deltas(&mut manager, delta_meta());
         assert_eq!(deltas.len(), 1);
+        assert_eq!(deltas[0].payload.version, DELTA_SCHEMA_VERSION);
         assert_eq!(deltas[0].payload.ops.len(), 1);
 
         match &deltas[0].payload.ops[0] {

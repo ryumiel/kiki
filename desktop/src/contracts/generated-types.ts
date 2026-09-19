@@ -5,6 +5,7 @@ export type StreamFrame =
   | StateFrame
   | EventFrame
   | StatusFrame;
+export type SchemaVersion = string;
 /**
  * State frame payload for DCS-BIOS delta updates. Wraps dcs-bios-delta with a required kind discriminator.
  */
@@ -19,7 +20,7 @@ export type StatusKind =
 
 export interface TelemetryFrame {
   type: "telemetry";
-  schema_version: string;
+  schema_version: SchemaVersion;
   seq: number;
   snapshot_seq: number | null;
   observed_at: string | null;
@@ -100,7 +101,7 @@ export interface TelemetryPayload {
 }
 export interface StateFrame {
   type: "state";
-  schema_version: string;
+  schema_version: SchemaVersion;
   seq: number;
   snapshot_seq: number | null;
   observed_at: string | null;
@@ -157,7 +158,7 @@ export interface DcsBiosDelta {
 }
 export interface EventFrame {
   type: "event";
-  schema_version: string;
+  schema_version: SchemaVersion;
   seq: number;
   snapshot_seq: number | null;
   observed_at: string | null;
@@ -169,7 +170,7 @@ export interface EventFrame {
 }
 export interface StatusFrame {
   type: "status";
-  schema_version: string;
+  schema_version: SchemaVersion;
   seq: number;
   snapshot_seq: number | null;
   observed_at: string | null;
