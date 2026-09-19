@@ -582,7 +582,7 @@ function findStructureFindings(root, files) {
         requiredPath,
         1,
         "required documentation structure path is absent",
-        "Create the path or declare a reason and revisit trigger under MAP.md Accepted deviations.",
+        "Create the required path; must paths cannot be accepted deviations.",
       ),
     );
   }
@@ -626,12 +626,13 @@ function findStructureFindings(root, files) {
           "Move its navigational content to the owning bucket README.",
         ),
       );
-    if (rel.startsWith("docs/guidelines/") && !rel.endsWith("-template.md")) {
-      const line = fs
-        .readFileSync(file, "utf8")
-        .split(/\r?\n/)
-        .findIndex((value) => /^\s*\*\*Status:\*\*/i.test(value));
-      if (line >= 0)
+    if (rel.startsWith("docs/guidelines/")) {
+      const content = fs.readFileSync(file, "utf8");
+      const proseLines = blankCode(content).split(/\r?\n/);
+      for (let line = 0; line < proseLines.length; line++) {
+        const value = proseLines[line];
+        if (!/^\s*\*\*Status:\*\*/i.test(value) || /<[^>]+>/.test(value))
+          continue;
         findings.push(
           finding(
             "structure_lifecycle",
@@ -641,6 +642,7 @@ function findStructureFindings(root, files) {
             "Keep lifecycle status in a decision record or remove it from the guideline.",
           ),
         );
+      }
     }
     if (
       ["final.md", "new-plan.md", "notes-v2.md", "misc.md", "temp.md"].includes(
@@ -667,9 +669,13 @@ function parseHarnessGlobs(root) {
   );
   if (!fs.existsSync(declaration))
     return { error: "canonical harness declaration is missing" };
-  const table = fs
+  const afterHeading = fs
     .readFileSync(declaration, "utf8")
-    .match(/\| Glob \| What it holds \|([\s\S]*?)(?:\n\n|$)/);
+    .split(/^## Declared Harness Working Directories\s*$/m)[1];
+  const section = afterHeading?.split(/^##\s/m)[0];
+  const table = section?.match(
+    /\| Glob \| What it holds \|([\s\S]*?)(?:\n\n|$)/,
+  );
   if (!table)
     return {
       error: "canonical harness declaration table is missing or malformed",
@@ -720,7 +726,9 @@ function findHarnessFindings(root) {
   }
   const findings = [];
   for (const glob of parsed.globs) {
-    if (!/^\.?[A-Za-z0-9_-]+\/$/.test(glob)) {
+    const prefix = glob.replace(/\/$/, "");
+    const unanchored = !glob.endsWith("/") && !prefix.includes("/");
+    if (!/^(?:\.?[A-Za-z0-9_-]+)(?:\/[A-Za-z0-9_.-]+)*$/.test(prefix)) {
       findings.push(
         finding(
           "harness_incomplete",
@@ -732,10 +740,10 @@ function findHarnessFindings(root) {
       );
       continue;
     }
-    const prefix = glob.replace(/\*.*$/, "").replace(/\/$/, "");
     const probes = [
       `${prefix}/__kiki_harness_probe__`,
       `${prefix}/nested/__kiki_harness_probe__`,
+      ...(unanchored ? [`nested/${prefix}/__kiki_harness_probe__`] : []),
     ];
     const rootRules = ignored.split(/\r?\n/).map((line) => line.trim());
     const ignoresFromRoot = probes.every((probe) => {
@@ -745,7 +753,7 @@ function findHarnessFindings(root) {
           ["check-ignore", "-v", "--no-index", probe],
           { cwd: root, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] },
         );
-        return output.startsWith(".gitignore:");
+        return output.includes(".gitignore:");
       } catch {
         return false;
       }
@@ -777,13 +785,20 @@ function findHarnessFindings(root) {
       }
     }
     collectIgnoreFiles(path.join(root, prefix));
+    const relevantNegation = (line) => {
+      const negation = line.trim().slice(1).replace(/^\//, "");
+      return (
+        line.trim().startsWith("!") &&
+        (negation === prefix ||
+          negation.startsWith(`${prefix}/`) ||
+          (unanchored &&
+            (negation === `**/${prefix}` || negation.includes(`/${prefix}/`))))
+      );
+    };
     if (
-      rootRules.some((line) => line.startsWith("!")) ||
+      rootRules.some(relevantNegation) ||
       nestedIgnoreFiles.some((file) =>
-        fs
-          .readFileSync(file, "utf8")
-          .split(/\r?\n/)
-          .some((line) => line.trim().startsWith("!")),
+        fs.readFileSync(file, "utf8").split(/\r?\n/).some(relevantNegation),
       )
     )
       findings.push(
@@ -795,7 +810,14 @@ function findHarnessFindings(root) {
           "Remove the exception or review the declaration manually.",
         ),
       );
-    if (tracked.some((rel) => rel === prefix || rel.startsWith(`${prefix}/`)))
+    if (
+      tracked.some(
+        (rel) =>
+          rel === prefix ||
+          rel.startsWith(`${prefix}/`) ||
+          (unanchored && rel.split("/").includes(prefix)),
+      )
+    )
       findings.push(
         finding(
           "harness_tracked",

@@ -163,6 +163,29 @@ test("reports harness negations while accepting a declared ignored directory", (
   assert.ok(negated.some((item) => item.rule === "harness_negation"));
 });
 
+test("flags live guideline status lines but exempts template placeholders and fenced examples", () => {
+  write(
+    "docs/guidelines/live-template.md",
+    "# Template\n\n**Status:** Active\n",
+  );
+  write("docs/guidelines/template.md", "# Template\n\n**Status:** <status>\n");
+  write(
+    "docs/guidelines/example.md",
+    "# Example\n\n```md\n**Status:** Active\n```\n",
+  );
+
+  const findings = analyzeRepository({
+    root: tempRoot,
+    includeMechanicalCoverage: true,
+  });
+  assert.deepEqual(
+    findings
+      .filter((item) => item.rule === "structure_lifecycle")
+      .map((item) => item.file),
+    ["docs/guidelines/live-template.md"],
+  );
+});
+
 test("checks required headings for roadmap, tech-debt, and module docs", () => {
   write(
     "docs/roadmap/example.md",
