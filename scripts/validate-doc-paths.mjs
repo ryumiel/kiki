@@ -253,11 +253,15 @@ function headingSlugs(file) {
 function sentenceException(content, line, column) {
   const lines = content.split(/\r?\n/);
   const lineIndex = Math.max(0, line - 1);
+  const isListEntry = (value) => /^\s*(?:[-*+]\s+|\d+[.)]\s+)/.test(value);
   const isBoundary = (value) =>
     value.trim() === "" ||
     /^\s*(?:#{1,6}\s|```|~~~|[-*+]\s+|\d+[.)]\s+)/.test(value);
   let startLine = lineIndex;
-  while (startLine > 0 && !isBoundary(lines[startLine - 1])) startLine--;
+  if (!isListEntry(lines[lineIndex])) {
+    while (startLine > 0 && !isBoundary(lines[startLine - 1])) startLine--;
+    if (startLine > 0 && isListEntry(lines[startLine - 1])) startLine--;
+  }
   let endLine = lineIndex + 1;
   while (endLine < lines.length && !isBoundary(lines[endLine])) endLine++;
   const before = lines.slice(0, startLine).join("\n");
@@ -365,8 +369,9 @@ export function analyzeDocPaths(root = DEFAULT_ROOT) {
       const { target, fragment } = splitDestination(url);
       if (/^[a-z][a-z0-9+.-]*:/i.test(target)) continue;
       const actualDestination =
-        (kind === "link" || kind === "reference") && isLocalDestination(target);
-      if (!actualDestination && !isLocalPath(target) && !fragment) continue;
+        (kind === "link" || kind === "reference") &&
+        (isLocalDestination(target) || (!target && Boolean(fragment)));
+      if (!actualDestination && !isLocalPath(target)) continue;
       if (
         (kind === "inline" || kind === "citation") &&
         sentenceException(content, line, column)

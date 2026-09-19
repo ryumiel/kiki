@@ -497,11 +497,29 @@ function listingLinkNodes(content) {
   const tableCells = (value) => {
     const trimmed = value.trim();
     if (!trimmed.includes("|")) return null;
-    const cells = trimmed
-      .replace(/^\|/, "")
-      .replace(/\|$/, "")
-      .split("|")
-      .map((cell) => cell.trim());
+    let source = trimmed.replace(/^\|/, "");
+    let escapes = 0;
+    for (
+      let index = source.length - 2;
+      index >= 0 && source[index] === "\\";
+      index--
+    )
+      escapes++;
+    if (source.endsWith("|") && escapes % 2 === 0) source = source.slice(0, -1);
+    const cells = [];
+    let cell = "";
+    escapes = 0;
+    for (const character of source) {
+      if (character === "|" && escapes % 2 === 0) {
+        cells.push(cell.trim());
+        cell = "";
+        escapes = 0;
+        continue;
+      }
+      cell += character;
+      escapes = character === "\\" ? escapes + 1 : 0;
+    }
+    cells.push(cell.trim());
     return cells.length >= 2 ? cells : null;
   };
   const separatorCells = (value) =>
@@ -520,6 +538,7 @@ function listingLinkNodes(content) {
       continue;
     for (let row = index + 2; row < lines.length; row++) {
       if (codeLines.has(row + 1)) break;
+      if (/^\s{0,3}#{1,6}(?:\s|$)/.test(lines[row])) break;
       const cells = tableCells(lines[row]);
       if (!cells || cells.length !== headers.length) break;
       if (!isInRelatedSection(row + 1)) tableLines.add(row + 1);

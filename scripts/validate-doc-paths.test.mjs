@@ -314,6 +314,60 @@ test("keeps sentence exceptions stable across soft wraps and scoped to one sente
   }
 });
 
+test("does not borrow list-entry context for inline path sentence exceptions", () => {
+  const root = fixture({
+    "docs/guide.md":
+      "- This illustrative path is\n  `continuation.md`.\n\n- Description\n  illustrative path\n- Required `new-entry.md`\n",
+    "notes.txt":
+      "- This illustrative path is\n  `tracked-continuation.md`.\n\n- Description\n  illustrative path\n- Required `tracked-new-entry.md`\n",
+  });
+
+  const result = analyzeDocPaths(root);
+
+  for (const expected of ["continuation.md", "tracked-continuation.md"])
+    assert.ok(
+      !result.advisories.some((item) =>
+        item.includes(`${expected} does not resolve`),
+      ),
+      expected,
+    );
+  for (const expected of ["new-entry.md", "tracked-new-entry.md"])
+    assert.ok(
+      result.advisories.some((item) =>
+        item.includes(`${expected} does not resolve`),
+      ),
+      expected,
+    );
+});
+
+test("keeps fragment validation for Markdown destinations out of inline fragments", () => {
+  const root = fixture({
+    "docs/guide.md":
+      "`#no-such-heading` `$ROOT/manual.md#target` [missing heading](#missing-heading) [missing reference][heading]\n\n[heading]: #missing-reference-heading\n",
+  });
+
+  const result = analyzeDocPaths(root);
+
+  assert.ok(
+    result.advisories.some((item) =>
+      item.includes("#missing-heading does not match a recognizable heading"),
+    ),
+  );
+  assert.ok(
+    result.advisories.some((item) =>
+      item.includes(
+        "#missing-reference-heading does not match a recognizable heading",
+      ),
+    ),
+  );
+  assert.ok(
+    !result.advisories.some((item) => item.includes("#no-such-heading")),
+  );
+  assert.ok(
+    !result.advisories.some((item) => item.includes("$ROOT/manual.md")),
+  );
+});
+
 test("checks directory fragments through their contained README without changing resolution", (t) => {
   const root = fixture({
     "docs/guide.md":

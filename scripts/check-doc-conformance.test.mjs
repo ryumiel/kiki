@@ -583,6 +583,60 @@ test("counts canonical table rows without leading pipes and stops at later prose
   assert.ok(!findings.some((item) => item.rule === "index_duplicate"));
 });
 
+test("stops canonical table membership at a heading with table punctuation", () => {
+  write("docs/specs/one.md", "# One\n");
+  write(
+    "docs/specs/README.md",
+    [
+      "# Specs",
+      "",
+      "| Document | Notes |",
+      "| --- | --- |",
+      "| [one](one.md) | listed once |",
+      "## Additional | [two](two.md)",
+      "More [gone](gone.md) | prose",
+      "",
+    ].join("\n"),
+  );
+  initializeGit();
+  trackAll();
+
+  const findings = analyzeRepository({
+    root: tempRoot,
+    includeMechanicalCoverage: true,
+  });
+
+  assert.ok(!findings.some((item) => item.rule === "index_unresolved"));
+  assert.ok(!findings.some((item) => item.rule === "index_missing"));
+});
+
+test("keeps escaped-pipe canonical table rows and later rows in membership", () => {
+  write("docs/specs/one.md", "# One\n");
+  write("docs/specs/two.md", "# Two\n");
+  write(
+    "docs/specs/README.md",
+    [
+      "# Specs",
+      "",
+      "| Document | Notes |",
+      "| --- | --- |",
+      "| [one](one.md) | a \\| b |",
+      "| [two](two.md) | listed after an escaped pipe |",
+      "",
+    ].join("\n"),
+  );
+  initializeGit();
+  trackAll();
+
+  const findings = analyzeRepository({
+    root: tempRoot,
+    includeMechanicalCoverage: true,
+  });
+
+  assert.ok(!findings.some((item) => item.rule === "index_unresolved"));
+  assert.ok(!findings.some((item) => item.rule === "index_missing"));
+});
+
 test("requires both deviation reason and trigger while must paths remain non-deviable", () => {
   write(
     "MAP.md",
