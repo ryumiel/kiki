@@ -144,7 +144,7 @@ pub async fn run_simulation(
     let broadcaster = StreamBroadcaster::new(
         Box::new(kiki_dcs::dcs_bios::DcsBiosParser::new()),
         "F-14B".into(),
-        HashMap::new(),
+        Box::new(kiki_dcs::dcs_bios::DcsControlCatalog::new(HashMap::new())),
     );
     let connected = Arc::new(AtomicBool::new(false));
     let network = Arc::new(network);
@@ -269,7 +269,7 @@ mod tests {
                         StreamBroadcaster::new(
                             Box::new(kiki_dcs::dcs_bios::DcsBiosParser::new()),
                             "F-14B".into(),
-                            HashMap::new(),
+                            Box::new(kiki_dcs::dcs_bios::DcsControlCatalog::new(HashMap::new())),
                         ),
                         SimulationScenario::Ready,
                         shutdown,
@@ -305,7 +305,7 @@ mod tests {
             StreamBroadcaster::new(
                 Box::new(kiki_dcs::dcs_bios::DcsBiosParser::new()),
                 "F-14B".into(),
-                HashMap::new(),
+                Box::new(kiki_dcs::dcs_bios::DcsControlCatalog::new(HashMap::new())),
             ),
             SimulationScenario::Ready,
             shutdown,

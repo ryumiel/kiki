@@ -32,6 +32,7 @@ use kiki_core::logging::EventLogger;
 use kiki_core::overlay::{Overlay, OverlayCard};
 use kiki_core::routing::RecipientClass;
 use kiki_core::rules::RuleEngine;
+use kiki_dcs::dcs_bios::DcsControlCatalog;
 use kiki_dcs::dcs_lua::{DcsCommand, TelemetryPayload};
 use kiki_dcs::ingest::IngestCoordinator;
 use kiki_dcs::vaicom::{
@@ -533,7 +534,7 @@ impl CoreRuntime {
         let stream_broadcaster = StreamBroadcaster::new(
             Box::new(kiki_dcs::dcs_bios::DcsBiosParser::new()),
             "F-14B".to_string(),
-            bios_controls,
+            Box::new(DcsControlCatalog::new(bios_controls)),
         );
         let (transcript_tx, _) = broadcast::channel::<TranscriptEvent>(64);
         let (rio_status_tx, _) = broadcast::channel::<String>(16);

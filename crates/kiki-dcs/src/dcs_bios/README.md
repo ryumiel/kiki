@@ -16,6 +16,7 @@ The `dcs_bios` module handles communication with DCS World via the DCS-BIOS prot
 
 - `DcsBiosParser`: State machine for parsing the DCS-BIOS binary stream.
 - `load_aircraft_controls()` / `ControlDef` / `OutputDef`: Generic JSON loader for any DCS-BIOS module.
+- `DcsControlCatalog`: DCS-BIOS decoder for the Core subscription catalog boundary.
 - `ControlValue` / `generic_extract`: Extract values from the memory map using loaded control definitions.
 - `UdpListener`: Handles receiving DCS-BIOS data over the network (239.255.50.10:5010).
 - `gauge_lut`: Denormalize 0-1 gauge readings to real-world units using per-aircraft LUTs.

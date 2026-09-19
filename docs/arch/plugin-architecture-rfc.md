@@ -10,8 +10,9 @@
 >
 > **Evaluation summary (2026-04-03):**
 > - All 9 coupling points in kiki-core verified as accurate against the codebase.
-> - Phase 0 remains open for
->   [API control-catalog coupling](../tech-debt/api-control-catalog-coupling.md); see §9.1.
+> - The API control-catalog coupling prerequisite is resolved by the
+>   [Control Catalog Boundary](../adr/control-catalog-boundary.md); other Phase 0
+>   work remains separately tracked.
 > - RecipientClass (34 files across 6 crates) confirmed as the highest-leverage
 >   coupling point.
 > - All 8 open questions have been investigated and resolved with concrete
@@ -303,7 +304,7 @@ For `kiki-core` to become the generic platform kernel, the following must be ext
 | `kiki-core::world_model_types` | `SOURCE_DCS_BIOS` etc. constants | `kiki-dcs`; core uses `source: String` |
 | `kiki-core::frequency` | Radio frequency handling | `kiki-dcs` |
 | `kiki-core::mission` | DCS mission context | `kiki-dcs` |
-| `kiki-api::world_model` | `WorldModel` reconciliation using core snapshot types; adapter-type imports now belong to [stream subscriptions](../tech-debt/api-control-catalog-coupling.md) | Generic `WorldModel` accepts `ContextUpdate` from any plugin; DCS-specific reconciliation moves to `kiki-dcs` |
+| `kiki-api::world_model` | `WorldModel` reconciliation using core snapshot types; stream subscriptions use the [Core catalog boundary](../adr/control-catalog-boundary.md) | Generic `WorldModel` accepts `ContextUpdate` from any plugin; DCS-specific reconciliation moves to `kiki-dcs` |
 | `kiki-runtime::tool_bridge` | Hardcoded `COMMS.`/`JESTER.`/`SYS.`/`CHK.` prefix dispatch | Plugin-delegated: each plugin validates and executes its own namespace |
 | `kiki-runtime::runtime` | `CoreRuntime` creates `IngestCoordinator`, `VaicomClient` directly | Plugin registry: `DcsPlugin` brings its own IO tasks |
 
@@ -481,10 +482,9 @@ throughout this RFC.
 
 The following coupling surfaces must be addressed, roughly in order of difficulty:
 
-1. **`kiki-api`** remains coupled to the DCS adapter through stream delta subscriptions.
-   The [control-catalog coupling record](../tech-debt/api-control-catalog-coupling.md)
-   owns the current dependency, its history, and the cleanup direction. This remains an
-   open decoupling prerequisite.
+1. **`kiki-api`** no longer imports DCS adapter catalog types for stream delta
+   subscriptions. The [Control Catalog Boundary](../adr/control-catalog-boundary.md)
+   resolves this prerequisite while leaving the remaining coupling points open.
 2. **`RecipientClass`** is a closed 8-variant enum used as HashMap keys, grammar
    partition keys, session mode selectors, and API serialization boundaries across 6
    crates.
@@ -569,9 +569,8 @@ the same person. The threat model is defense-in-depth, not internet-facing secur
   need full `AppPlugin` implementations. Rio tool calls through the existing AI lane
   can handle "play jazz" or "show the merge" without core changes. Graduate to
   `AppPlugin` only when real-time state ingestion is needed.
-- **Hard prerequisite**: resolve the
-  [API control-catalog coupling](../tech-debt/api-control-catalog-coupling.md) before
-  beginning Phase 1; the gate remains open.
+- **Resolved prerequisite**: the [Control Catalog Boundary](../adr/control-catalog-boundary.md)
+  removes API control-catalog coupling. Other Phase 0 work still governs Phase 1.
 
 ### 8.6 Strategic assessment: typed relay stepping stone
 
@@ -604,9 +603,9 @@ the high-level phase ordering rationale and the typed relay stepping stone strat
 
 ### 9.1 Phased delivery
 
-**Phase 0 (hard gate): OPEN.** Resolve the
-[API control-catalog coupling](../tech-debt/api-control-catalog-coupling.md) before
-closing this gate. The debt record owns the implementation gap and cleanup direction.
+**Phase 0 (hard gate):** The [Control Catalog Boundary](../adr/control-catalog-boundary.md)
+resolves the API control-catalog prerequisite. Remaining Phase 0 gates stay owned by
+the roadmap and are not closed by this boundary alone.
 
 **Phase 0.5 (typed relay -- after foundation work):** Ship the macOS/Windows split
 without the full plugin system. Foundation work (data pipeline tech debt, gauge DX,
@@ -763,8 +762,7 @@ Phase 0.5, section 9.1.1 is the canonical source.** The mapping:
 - The **relay connects to the platform** (relay is the WebSocket client, platform is
   the server). This matches the existing pattern where Rio connects to Core on port
   7200. The platform listens on a dedicated relay control WebSocket port configured
-  via `relay_control_ws_port` (default `7220`, chosen to avoid Rio's existing
-  `:7210` default).
+  via `relay_control_ws_port` (default `7220`).
 - **Connection URL:** `ws://{platform_host}:{port}/relay` for the control
   connection. Audio connection:
   `ws://{platform_host}:{audio_port}/relay/audio?token={auth_token}` where

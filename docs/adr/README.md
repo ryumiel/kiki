@@ -32,6 +32,7 @@ belongs to #254. That future rename-only PR will repoint references, append the
 | [adr-019-wire-format-naming-convention.md](adr-019-wire-format-naming-convention.md) | Unify wire-format field naming to `snake_case` (Rust serde default). |
 | [adr-020-contract-source-of-truth.md](adr-020-contract-source-of-truth.md) | Rust `ts-rs` is authoritative for code-originated cross-boundary types; JSON Schema for data-originated. The current tier assignment is in [contracts/README.md](../../contracts/README.md). |
 | [adr-021-provider-neutral-conversations.md](adr-021-provider-neutral-conversations.md) | Separate Rio provider ownership and select explicit Core simulation while preserving Core authority and normal defaults. |
+| [control-catalog-boundary.md](control-catalog-boundary.md) | Put DCS-BIOS subscription decoding behind a Core-owned domain catalog boundary. |
 
 ## Deleted records
 
