@@ -36,6 +36,10 @@ VR Thread
 
 **Shutdown**: `VrOverlayHandle` implements `Drop`. Field declaration order ensures `tx` drops before `thread`, disconnecting the channel. The thread sees `RecvTimeoutError::Disconnected`, drains remaining messages, and exits. `Drop` joins the thread (ignoring panics).
 
+**Health**: The handle records completed worker observations with a five-second monotonic expiry.
+Payload receipt and coherent publication are historical observations; they do not prove a consumer
+is alive. See [VR health diagnostics](../../docs/arch/vr-system.md#6-health-diagnostics).
+
 ## Dependencies
 
 - `kiki-core` — For `OverlayPayload` contract type

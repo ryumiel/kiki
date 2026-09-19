@@ -2027,7 +2027,8 @@ mod tests {
         wiring.shutdown();
     }
 
-    // Regression guard for ADR-016's single-resolve-per-process invariant.
+    // Regression guard for docs/adr/network-configuration-resolution.md's
+    // single-resolve-per-process invariant.
     //
     // If someone reintroduces an internal `NetworkConfig::from_env` call below
     // the entry point (i.e. inside `RuntimeWiring::new`, `build_stage_bootstrap`,
@@ -2071,7 +2072,7 @@ mod tests {
              threaded value ({DISTINCTIVE_HTTP_PORT}), not the process-env \
              value ({ENV_HTTP_PORT}). If this assertion fires, a regression \
              has reintroduced an internal NetworkConfig::from_env call below \
-             RuntimeWiring::new (ADR-016)."
+             RuntimeWiring::new (docs/adr/network-configuration-resolution.md)."
         );
         assert_eq!(
             bootstrap.network.bind_host, threaded.bind_host,

@@ -9,9 +9,9 @@ PCM behavior. A local test path must exercise Core decisions without pretending
 that mocked execution qualifies DCS or a live provider.
 
 This decision extends the headless composition established by
-[ADR-005](adr-005-headless-core-mode.md), preserves the separate media/control
-boundary in [ADR-013](adr-013-dedicated-audio-websocket.md), and retains the
-contract authority defined by [ADR-020](adr-020-contract-source-of-truth.md).
+[ADR-005](headless-core-composition.md), preserves the separate media/control
+boundary in [ADR-013](core-rio-audio-transport.md), and retains the
+contract authority defined by [ADR-020](contract-source-of-truth.md).
 
 ## Decision
 
@@ -85,3 +85,4 @@ separate milestones.
 
 - 2026-09-09 — created — [PR #244](https://github.com/ryumiel/kiki/pull/244)
 - 2026-09-19 — Restructured this record into the AFDS decision-record format — preserve its decision and history under the current documentation standard — [commit 6ff8113](https://github.com/ryumiel/kiki/commit/6ff8113ab8a5aad887245bf23a9cb1b573fdf136)
+- 2026-09-19 — renamed from `adr-021-provider-neutral-conversations.md` — [PR #281](https://github.com/ryumiel/kiki/pull/281)

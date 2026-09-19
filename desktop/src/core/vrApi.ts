@@ -105,7 +105,16 @@ export async function applyVrProfile(
 // ── Health ──────────────────────────────────────────────────────────────────
 
 export interface VrHealthStatus {
+  /** A bridge was available during the most recently completed worker tick. */
+  producer_available: boolean;
+  /** A bridge tick observed less than five seconds ago. */
   producer_alive: boolean;
+  /** Age of the worker observation when the backend answered, or never. */
+  snapshot_age_ms: number | null;
+  /** Age of the last payload that reached the bridge, or never. */
+  last_payload_age_ms: number | null;
+  /** Age of the last coherent frame publication, or never. */
+  last_publication_age_ms: number | null;
   consumer_liveness_known: boolean;
   consumer_alive: boolean;
 }

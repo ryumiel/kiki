@@ -10,7 +10,7 @@
 
 ## Runtime behavior references
 
-- Routing and gating decisions: [../../adr/adr-007-intent-routing-radio-gating.md](../../adr/adr-007-intent-routing-radio-gating.md)
+- Routing and gating decisions: [../../adr/intent-routing-radio-gating.md](../../adr/intent-routing-radio-gating.md)
 - VAICOM protocol context: [../../ipc/vaicom-dcs-udp.md](../../ipc/vaicom-dcs-udp.md)
 
 ## Compatibility rules

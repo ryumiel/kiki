@@ -73,12 +73,12 @@ When this roadmap item closes:
 
 ## Dependencies
 
-- [../adr/adr-008-dcs-source-selection.md](../adr/adr-008-dcs-source-selection.md)
+- [../adr/dcs-source-selection.md](../adr/dcs-source-selection.md)
 - [../arch/dcs-data-source-implementation.md](../arch/dcs-data-source-implementation.md)
 - [../arch/unified-dcs-data-plane.md](../arch/unified-dcs-data-plane.md)
 - [../arch/vaicom-comms-model.md](../arch/vaicom-comms-model.md)
 - [../../contracts/unified-state.schema.json](../../contracts/unified-state.schema.json)
-- [../adr/adr-015-gauge-denormalization-tuning.md](../adr/adr-015-gauge-denormalization-tuning.md) —
+- [../adr/gauge-denormalization-tuning.md](../adr/gauge-denormalization-tuning.md) —
   gauge calibration tooling improves source quality for expanded telemetry
 
 ## Exit Criteria
@@ -101,6 +101,6 @@ When this roadmap item closes:
 When this roadmap item completes, move durable conclusions into
 [../arch/dcs-data-source-implementation.md](../arch/dcs-data-source-implementation.md),
 [../arch/unified-dcs-data-plane.md](../arch/unified-dcs-data-plane.md),
-[../adr/adr-008-dcs-source-selection.md](../adr/adr-008-dcs-source-selection.md),
+[../adr/dcs-source-selection.md](../adr/dcs-source-selection.md),
 the relevant module docs, and any updated contracts, then delete or reduce this file so it only
 reflects any still-open telemetry follow-up work.

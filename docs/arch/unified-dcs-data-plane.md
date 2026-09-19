@@ -3,7 +3,7 @@
 > **Status:** Living document reflecting current implementation state.
 > **Last Updated:** March 8, 2026 (AFDS architecture promotion pass)
 
-This document defines the stable runtime-side data plane that reconciles DCS-BIOS, VAICOM, and the optional DCS Lua export into one world model and exposes that state to local runtime consumers and Rio. [ADR-008](../adr/adr-008-dcs-source-selection.md) owns the durable source-selection policy; this document owns the system shape, invariants, and publication surfaces that implement that policy.
+This document defines the stable runtime-side data plane that reconciles DCS-BIOS, VAICOM, and the optional DCS Lua export into one world model and exposes that state to local runtime consumers and Rio. [ADR-008](../adr/dcs-source-selection.md) owns the durable source-selection policy; this document owns the system shape, invariants, and publication surfaces that implement that policy.
 
 ## Boundary
 
@@ -85,7 +85,7 @@ The state stream is reconnect-safe and bounded.
 
 - [overview.md](overview.md) — system topology and runtime shape
 - [rio-boundary.md](rio-boundary.md) — Core vs Rio contract rules
-- [../adr/adr-008-dcs-source-selection.md](../adr/adr-008-dcs-source-selection.md) — durable source-selection rationale
+- [../adr/dcs-source-selection.md](../adr/dcs-source-selection.md) — durable source-selection rationale
 - [../knowledge/README.md](../knowledge/README.md) — external-system integration notes
 - [dcs-data-source-implementation.md](dcs-data-source-implementation.md) — implementation-specific merge and rollout notes
 - [dcs-bios-catalog-and-subscriptions.md](dcs-bios-catalog-and-subscriptions.md) — catalog and subscription design details

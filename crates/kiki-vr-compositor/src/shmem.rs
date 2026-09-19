@@ -134,7 +134,7 @@ impl ShmProducer {
     /// because it is the latest published slot or is reserved by a consumer,
     /// the producer drops this update and expects the caller to try again on a
     /// later frame instead of blocking or overwriting protected data.
-    pub fn write_layout(&self, layout: &LayoutDescriptor) {
+    pub fn write_layout(&self, layout: &LayoutDescriptor) -> bool {
         let mut state = self.lock_state();
         let ProducerState {
             staged_header,
@@ -144,7 +144,7 @@ impl ShmProducer {
 
         let Some(slot_index) = self.find_available_slot() else {
             warn!("vr shmem publish dropped: no reusable frame slot available for v4 publication");
-            return;
+            return false;
         };
 
         unsafe {
@@ -157,7 +157,7 @@ impl ShmProducer {
                     "vr shmem publish dropped: invalid v4 frame ref inputs sequence={} slot={}",
                     *next_frame_sequence, slot_index
                 );
-                return;
+                return false;
             }
             publish_frame_to_slot(
                 &mut block.slots[slot_index],
@@ -172,6 +172,7 @@ impl ShmProducer {
                 .store(frame_ref, Ordering::SeqCst);
             *next_frame_sequence = next_frame_sequence.saturating_add(1);
         }
+        true
     }
 
     pub fn update_heartbeat(&self) {}
@@ -244,8 +245,8 @@ impl OverlayPublisher for ShmProducer {
         self.write_atlas(pixels, header);
     }
 
-    fn write_layout(&self, layout: &LayoutDescriptor) {
-        self.write_layout(layout);
+    fn write_layout(&self, layout: &LayoutDescriptor) -> bool {
+        self.write_layout(layout)
     }
 
     fn update_heartbeat(&self) {
@@ -505,7 +506,7 @@ impl AcquiredFrame<'_> {
     /// Normal Rust unwinding drops the frame and clears the reservation. If a
     /// process aborts or leaks the frame, recovery relies on a later overwrite
     /// in the same epoch or on a producer_session_id change starting a new
-    /// epoch, per ADR-014.
+    /// epoch, per docs/adr/vr-overlay-shared-memory-protocol.md.
     pub fn frame_ref(&self) -> u64 {
         self.reserved_frame_ref
     }
@@ -789,7 +790,7 @@ mod tests {
         let layout = sample_layout(1, 7);
 
         producer.write_atlas(&pixels, &header);
-        producer.write_layout(&layout);
+        assert!(producer.write_layout(&layout));
 
         let frame = consumer.acquire_latest_frame().expect("frame available");
         let snapshot = frame.snapshot().expect("snapshot should validate");
@@ -981,7 +982,7 @@ mod tests {
         let held_openxr_slot = openxr_frame.slot_index();
         assert_eq!(openxr_snapshot.layout.widgets[0].source, 22);
 
-        producer.write_layout(&sample_layout(1, 44));
+        assert!(producer.write_layout(&sample_layout(1, 44)));
         let latest_ref = producer.latest_published_ref();
         assert_ne!(latest_ref, held_openxr_ref);
         assert_ne!(latest_ref, held_preview_ref);
@@ -989,6 +990,9 @@ mod tests {
         let latest_slot = frame_slot_index(latest_ref);
         assert_ne!(latest_slot, held_openxr_slot);
         assert_ne!(latest_slot, held_preview_slot);
+
+        assert!(producer.write_layout(&sample_layout(1, 55)));
+        assert!(producer.write_layout(&sample_layout(1, 66)));
 
         drop(openxr_frame);
         drop(preview_frame);
@@ -999,7 +1003,7 @@ mod tests {
         let latest_snapshot = latest_preview
             .snapshot()
             .expect("latest snapshot validates");
-        assert_eq!(latest_snapshot.layout.widgets[0].source, 44);
+        assert_eq!(latest_snapshot.layout.widgets[0].source, 66);
     }
 
     #[test]

@@ -15,7 +15,8 @@ use crate::protocol::{AtlasHeader, LayoutDescriptor};
 /// consumer-visible frame when `write_layout()` is called.
 pub trait OverlayPublisher: Send {
     fn write_atlas(&self, pixels: &[u8], header: &AtlasHeader);
-    fn write_layout(&self, layout: &LayoutDescriptor);
+    /// Returns true only after a coherent consumer-visible frame is committed.
+    fn write_layout(&self, layout: &LayoutDescriptor) -> bool;
     fn update_heartbeat(&self);
     /// Compatibility hook for older health-reporting call sites.
     ///
@@ -32,6 +33,8 @@ pub struct NullPublisher;
 
 impl OverlayPublisher for NullPublisher {
     fn write_atlas(&self, _pixels: &[u8], _header: &AtlasHeader) {}
-    fn write_layout(&self, _layout: &LayoutDescriptor) {}
+    fn write_layout(&self, _layout: &LayoutDescriptor) -> bool {
+        false
+    }
     fn update_heartbeat(&self) {}
 }

@@ -73,7 +73,8 @@ struct Args {
 /// `main`'s dispatch, and only when `--port` was absent. Standalone
 /// subcommands and the no-subcommand `runtime::run` path do not invoke
 /// this — they either need no resolve at all or resolve directly via
-/// `bootstrap::resolve_network_config`. See ADR-016.
+/// `bootstrap::resolve_network_config`. See
+/// docs/adr/network-configuration-resolution.md.
 fn resolve_default_core_http_port() -> u16 {
     kiki_core::bootstrap::resolve_network_config().http_port
 }
@@ -185,7 +186,8 @@ async fn main() -> anyhow::Result<()> {
     let args = Args::parse();
 
     // `main` does not eagerly resolve `NetworkConfig` before dispatch;
-    // each branch takes at most one resolve (ADR-016):
+    // each branch takes at most one resolve
+    // (docs/adr/network-configuration-resolution.md):
     //   - Standalone subcommands (Doctor/Trace/Replay/Config/Vaicom):
     //     `main` performs no resolve. Handlers that need to probe a
     //     running Core (Doctor, some Vaicom actions) resolve themselves

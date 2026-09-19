@@ -6,8 +6,9 @@
 
 use std::sync::{mpsc, Arc, Mutex};
 use std::thread::JoinHandle;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
+use crate::health::HealthCache;
 use crate::vr_bridge::VrHealthStatus;
 use crate::vr_overlay::VrOverlay;
 use crate::vr_settings::VrSettings;
@@ -51,7 +52,7 @@ pub struct VrOverlayHandle {
     /// Thread handle. Dropped after tx to signal shutdown.
     thread: Option<JoinHandle<()>>,
     /// Latest health status, written by VR thread on each tick.
-    health: Arc<Mutex<VrHealthStatus>>,
+    health: Arc<Mutex<HealthCache>>,
 }
 
 // Verify Send+Sync at compile time.
@@ -96,11 +97,7 @@ mod send_full_tests {
         let handle = VrOverlayHandle {
             tx,
             thread: None,
-            health: Arc::new(Mutex::new(VrHealthStatus {
-                producer_alive: false,
-                consumer_liveness_known: false,
-                consumer_alive: false,
-            })),
+            health: Arc::new(Mutex::new(HealthCache::default())),
         };
 
         // Fill the channel
@@ -169,11 +166,7 @@ impl VrOverlayHandle {
         // ~16s of stall at 250ms ticks before drops
         let (tx, rx) = mpsc::sync_channel::<VrCommand>(64);
 
-        let health = Arc::new(Mutex::new(VrHealthStatus {
-            producer_alive: false,
-            consumer_liveness_known: false,
-            consumer_alive: false,
-        }));
+        let health = Arc::new(Mutex::new(HealthCache::default()));
         let health_writer = Arc::clone(&health);
 
         let thread = std::thread::spawn(move || {
@@ -220,7 +213,7 @@ impl VrOverlayHandle {
                     // Update shared health status
                     let status = vr_overlay.health_status();
                     if let Ok(mut guard) = health_writer.lock() {
-                        *guard = status;
+                        guard.observe(status, Instant::now());
                     }
                 }
             }
@@ -239,12 +232,8 @@ impl VrOverlayHandle {
     pub fn health_status(&self) -> VrHealthStatus {
         self.health
             .lock()
-            .map(|g| g.clone())
-            .unwrap_or(VrHealthStatus {
-                producer_alive: false,
-                consumer_liveness_known: false,
-                consumer_alive: false,
-            })
+            .map(|g| g.status_at(Instant::now()))
+            .unwrap_or_default()
     }
 
     /// Send a VR command to the VrOverlay thread.

@@ -95,7 +95,21 @@ widgets → compute zone placements → publish a coherent SHM frame when a slot
 - Code: `crates/kiki-desktop/src/main.rs` (VrHandleState, PreviewProcess),
   `crates/kiki-desktop/src/commands/vr.rs` (`update_vr_preview`)
 
-### 6. OpenXR Layer (C++/CMake)
+### 6. Health diagnostics
+
+`get_vr_health` reports observations, not proof that an OpenXR headset is rendering. The VR
+worker records whether an initialized bridge completed a tick, receipt before zone filtering,
+and successful coherent frame publication. The handle cache uses monotonic time: a worker
+observation becomes stale at 5000 ms exactly, while receipt and publication remain historical
+ages. Reads never refresh the sample.
+
+Desktop views poll this command every two seconds and age a response locally so delayed, failed,
+or hung polls cannot prolong freshness. Unavailable, stale, and unknown observations are visible
+advisories. They do not block required pre-flight checks or Go Fly, but they prevent an “All
+Systems Go” claim. Protocol v4 deliberately leaves consumer observation unknown; a publication
+does not establish consumer life.
+
+### 7. OpenXR Layer (C++/CMake)
 
 The layer DLL implements `xrNegotiateLoaderApiLayerInterface` and intercepts `xrEndFrame` to
 inject overlay quad layers in VIEW space.
@@ -122,7 +136,7 @@ inject overlay quad layers in VIEW space.
 - Code: `openxr-layer/src/layer.cpp`, `openxr-layer/src/overlay_renderer.cpp`,
   `openxr-layer/src/shmem_reader.h`
 
-### 7. Overlay Channel Ownership
+### 8. Overlay Channel Ownership
 
 The internal `overlay_tx` broadcast channel carries `OverlayPayload` (not JSON strings). The
 WS protocol layer handles JSON serialization/deserialization at the network boundary.
@@ -141,7 +155,7 @@ subscribes to `overlay_tx` for visual forwarding only — `Subtitle` payloads pr
 Non-PTT overlays (`CommsCard`, `Checklist`) still play earcons via `overlay_tx`.
 Code: `crates/kiki-runtime/src/ptt/feedback_event.rs`, `crates/kiki-runtime/src/wiring.rs`.
 
-### 8. Live Preview and Config
+### 9. Live Preview and Config
 
 The preview binary (`crates/kiki-vr-compositor/src/bin/preview.rs`) has a Windows SHM-first default:
 it reads live data from `Local\KikiVROverlay` when the mapping opens, shows a waiting state when no
@@ -162,7 +176,7 @@ single `KikiVROverlay` SHM segment.
   `desktop/src/components/settings/VrOverlaySettings.tsx`,
   `desktop/src/hooks/useDebounce.ts`
 
-### 9. Overlay Profiles
+### 10. Overlay Profiles
 
 `kiki-vr` exposes four named overlay profiles through `crates/kiki-vr/src/vr_profiles.rs`:
 `Minimal`, `Standard`, `Full HUD`, and `Custom`.
