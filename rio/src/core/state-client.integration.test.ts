@@ -23,11 +23,12 @@ const fixturePath = path.resolve(
 describe("cross-language: Rust → TS unified-state fixture", () => {
   let state: UnifiedState;
 
+  // Local preparation may compile Rust from a cold Cargo cache.
   beforeAll(() => {
     prepareUnifiedStateFixture();
     const raw = JSON.parse(fs.readFileSync(fixturePath, "utf-8"));
     state = normalizeUnifiedState(raw);
-  });
+  }, 300_000);
 
   it("deserializes through normalizeUnifiedState without throwing", () => {
     expect(state).toBeDefined();
