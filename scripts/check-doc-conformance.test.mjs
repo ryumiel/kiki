@@ -70,6 +70,99 @@ test("does not treat inline code generics as unresolved placeholders", () => {
   assert.equal(findings.length, 0);
 });
 
+test("reports index entries that are missing, duplicate, or unresolved", () => {
+  write("docs/specs/one.md", "# One\n");
+  write(
+    "docs/specs/README.md",
+    "# Specs\n\n- [one.md](one.md)\n- [one again](one.md)\n- [gone](gone.md)\n",
+  );
+
+  const findings = analyzeRepository({
+    root: tempRoot,
+    includeMechanicalCoverage: true,
+  });
+
+  assert.deepEqual(
+    findings
+      .filter((finding) => finding.rule.startsWith("index_"))
+      .map((finding) => finding.rule),
+    ["index_duplicate", "index_unresolved"],
+  );
+});
+
+test("requires must paths and accepts a declared should-path deviation", () => {
+  const findings = analyzeRepository({
+    root: tempRoot,
+    includeMechanicalCoverage: true,
+  });
+  assert.ok(findings.some((finding) => finding.rule === "structure_missing"));
+
+  fs.writeFileSync(
+    path.join(tempRoot, "MAP.md"),
+    "# MAP\n\n## Accepted deviations\n\n- `docs/specs/`: absent for fixture; revisit when product work starts.\n",
+    "utf8",
+  );
+  write("AGENTS.md", "# Agent\n");
+  write("docs/arch/README.md", "# Architecture\n");
+  write("docs/ipc/README.md", "# IPC\n");
+  write("docs/harness/external-harness-boundary.md", "# Harness\n");
+  write("docs/adr/README.md", "# ADR\n");
+  write("contracts/README.md", "# Contracts\n");
+  write("CONTRIBUTING.md", "# Contributing\n");
+
+  const accepted = analyzeRepository({
+    root: tempRoot,
+    includeMechanicalCoverage: true,
+  });
+  assert.ok(!accepted.some((finding) => finding.file === "docs/specs/"));
+});
+
+test("reports harness negations while accepting a declared ignored directory", () => {
+  write(
+    "docs/harness/external-harness-boundary.md",
+    [
+      "# Harness",
+      "",
+      "## Declared Harness Working Directories",
+      "",
+      "| Glob | What it holds |",
+      "|------|---------------|",
+      "| `.scratch/` | fixture state |",
+      "",
+    ].join("\n"),
+  );
+  write(".gitignore", ".scratch/\n");
+  const initial = analyzeRepository({
+    root: tempRoot,
+    includeMechanicalCoverage: true,
+  });
+  assert.equal(
+    initial.filter((item) => item.rule.startsWith("harness_")).length,
+    1,
+  );
+  assert.equal(
+    initial.find((item) => item.rule.startsWith("harness_")).rule,
+    "harness_incomplete",
+  );
+
+  spawnSync("git", ["init", "-q"], { cwd: tempRoot });
+  const passing = analyzeRepository({
+    root: tempRoot,
+    includeMechanicalCoverage: true,
+  });
+  assert.equal(
+    passing.filter((item) => item.rule.startsWith("harness_")).length,
+    0,
+  );
+
+  write(".gitignore", ".scratch/\n!.scratch/keep.md\n");
+  const negated = analyzeRepository({
+    root: tempRoot,
+    includeMechanicalCoverage: true,
+  });
+  assert.ok(negated.some((item) => item.rule === "harness_negation"));
+});
+
 test("checks required headings for roadmap, tech-debt, and module docs", () => {
   write(
     "docs/roadmap/example.md",

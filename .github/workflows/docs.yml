@@ -14,6 +14,8 @@ on:
       - 'scripts/validate-doc-*.mjs'
       - 'scripts/validate-mermaid.mjs'
       - 'scripts/check-doc-conformance.mjs'
+      - 'scripts/validate-doc-paths.test.mjs'
+      - 'scripts/check-doc-conformance.test.mjs'
       - 'package.json'
       - 'package-lock.json'
       - 'lychee.toml'
@@ -29,6 +31,8 @@ on:
       - 'scripts/validate-doc-*.mjs'
       - 'scripts/validate-mermaid.mjs'
       - 'scripts/check-doc-conformance.mjs'
+      - 'scripts/validate-doc-paths.test.mjs'
+      - 'scripts/check-doc-conformance.test.mjs'
       - 'package.json'
       - 'package-lock.json'
       - 'lychee.toml'
@@ -94,6 +98,11 @@ jobs:
 
       - name: Validate doc paths
         run: node scripts/validate-doc-paths.mjs
+
+      - name: Documentation coverage fixtures (advisory)
+        if: ${{ !cancelled() }}
+        run: npm run test:docs:coverage
+        continue-on-error: true
 
       - name: Documentation conformance (advisory)
         if: ${{ !cancelled() }}

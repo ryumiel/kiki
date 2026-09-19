@@ -38,7 +38,7 @@ This repository declares the following harness working directories, as the gitig
 | `.omc/` | Harness-specific working state |
 | `.worktrees/` | Git worktrees created for parallel work |
 
-Every declared path is gitignored, and nothing under it is ever tracked; the `harness-boundary` verification family owns verifying both properties against this list (AFDS §7.4). A harness that needs another working directory adds the glob here and to [.gitignore](../../.gitignore) in the same PR, rather than writing into a tracked bucket.
+Every declared path is gitignored, and nothing under it is ever tracked; the `harness-boundary` verification family reads this table and reports advisory ignore, negation, or tracked-leakage findings (AFDS §7.4). Unsupported glob semantics remain manual. A harness that needs another working directory adds the glob here and to [.gitignore](../../.gitignore) in the same PR, rather than writing into a tracked bucket.
 
 ## Expected Inputs From a Harness
 

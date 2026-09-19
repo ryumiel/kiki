@@ -53,13 +53,14 @@ that filter and for the exact commands.
 - `link-check` (shown as "Link Check") runs lychee over every Markdown file.
 - `markdown-lint` (shown as "Markdown Lint") runs the tracked-Markdown lint.
 - `validate-docs` (shown as "Validate Documentation") runs the Mermaid, doc
-  port, and doc path validators, each of which fails the job, and then the
+  port, and legacy doc-path validators, each of which fails the job, then the
+  documentation coverage fixtures and
   general documentation conformance check (`npm run check:docs:conformance`) as
   an advisory step. That command does not perform ADR conformance or
   before/after acceptance; decision-record review remains manual under AFDS
   §7.4 and the documentation checklist.
 
-The advisory step is non-blocking in both directions. It runs whenever the job
+The advisory steps are non-blocking in both directions. They run whenever the job
 was not cancelled, so its findings appear even after an earlier validator has
 already failed the job, and its own result never changes the job's result. Its
 findings are printed to the step log and are advisory, as described under

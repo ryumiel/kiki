@@ -126,7 +126,10 @@ Check these Kiki-specific impact areas:
   entry edited except a link destination whose target was renamed or deleted; a
   partially replaced decision split into its own record with each history line
   naming the other (AFDS §5.7).
-- **Decision record deleted or renamed:** deleted: the PR names it first in the
+- **Decision record deleted or renamed (manual):** compare the base and candidate
+  revisions and record whether history is available (including shallow or unavailable
+  history). Distinguish a rename from a deletion before applying this procedure:
+  deleted: the PR names it first in the
   summary, adds the Deleted records line (slug, title, date, PR, why,
   successor), and any absorbing record appends `absorbed <slug>`; renamed:
   `git mv` in a dedicated PR that changes nothing else in the record, every
@@ -141,12 +144,10 @@ Check these Kiki-specific impact areas:
 - **Rule changed:** a mandatory rule was added, loosened, or removed: its check
   or checklist item is updated in the same PR (AFDS §7.2). Requirements and
   recommendations are stated plainly (AFDS §7.7).
-- **Links-and-paths:** every Markdown link resolves relative to its file
-  (`npm run validate:docs`, which still accepts root-relative and
-  `../`-stripped resolutions; strict resolution is reviewed); every path in
-  inline code in any tracked text file resolves, excluding a path the sentence
-  marks as illustrative, external, or absent, and every `docs/adr/<slug>.md` citation resolves (reviewed until
-  the script covers them) (AFDS §5.7, §7.4).
+- **Links-and-paths:** review the advisory strict-resolution, fallback, fragment,
+  reference, inline-path, and citation output from `npm run validate:docs`; dynamic
+  paths and ambiguous anchors remain manual. Legacy broken Markdown links still
+  block that command (AFDS §5.7, §7.4).
 - **Code is the fact:** where the PR found a document and the code disagreeing,
   the document was fixed, or the PR says why the code changes instead; a
   reference to a check, registry entry, or §10 item names the check or artifact and does not copy its file list, path filter, or accepted inputs;
@@ -214,7 +215,8 @@ governance issues without enforcing them. It currently checks for:
 - unresolved template placeholders or task markers in durable docs, skipping
   guideline templates, fenced examples, and inline code
 - missing required headings for roadmap items, tech-debt items, and module
-  documentation types
+  documentation types; advisory index, harness, and structure coverage described
+  in AFDS §7.4
 - possible `MAP.md` coverage gaps for primary durable docs
 
 The command is advisory: its findings fail no hook or workflow until a separate

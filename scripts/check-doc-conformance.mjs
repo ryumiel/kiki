@@ -9,6 +9,7 @@
  * Usage:
  *   node scripts/check-doc-conformance.mjs [--root <repo-root>] [--no-map]
  */
+import childProcess from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -18,6 +19,7 @@ const SCRIPT_DIR = path.dirname(fileURLToPath(import.meta.url));
 const DEFAULT_ROOT = path.resolve(SCRIPT_DIR, "..");
 
 const SKIP_DIRS = new Set([
+  ".kiki-dev",
   ".git",
   ".sisyphus",
   ".omc",
@@ -167,6 +169,40 @@ function collectMarkdownFiles(root) {
   return files.sort((a, b) =>
     toRepoPath(root, a).localeCompare(toRepoPath(root, b)),
   );
+}
+
+function collectTrackedMarkdownFiles(root) {
+  try {
+    return childProcess
+      .execFileSync("git", ["ls-files", "-z"], {
+        cwd: root,
+        encoding: "utf8",
+        stdio: ["ignore", "pipe", "ignore"],
+      })
+      .split("\0")
+      .filter((rel) => rel.endsWith(".md"))
+      .map((rel) => path.join(root, rel))
+      .filter((file) => fs.existsSync(file));
+  } catch {
+    // Focused fixtures without a Git repository still exercise the parser. The
+    // CLI reports an explicit harness coverage gap if Git is unavailable.
+    return collectMarkdownFiles(root);
+  }
+}
+
+function collectTrackedFiles(root, fallbackFiles) {
+  try {
+    return childProcess
+      .execFileSync("git", ["ls-files", "-z"], {
+        cwd: root,
+        encoding: "utf8",
+        stdio: ["ignore", "pipe", "ignore"],
+      })
+      .split("\0")
+      .filter(Boolean);
+  } catch {
+    return fallbackFiles.map((file) => toRepoPath(root, file));
+  }
 }
 
 // Every node of an mdast tree, depth first.
@@ -413,16 +449,331 @@ function findMapCoverageFindings(root, files) {
   return findings;
 }
 
+function finding(rule, file, line, message, context) {
+  return { rule, severity: "advisory", file, line, message, context };
+}
+
+function findIndexFindings(root, files) {
+  const findings = [];
+  const fileSet = new Set(collectTrackedFiles(root, files));
+  const buckets = new Map();
+  for (const rel of fileSet) {
+    if (
+      !rel.startsWith("docs/") ||
+      !rel.endsWith("/README.md") ||
+      rel === "docs/README.md"
+    )
+      continue;
+    buckets.set(path.posix.dirname(rel), rel);
+  }
+  for (const [bucket, index] of buckets) {
+    if (bucket === "contracts") continue;
+    const immediate = [...fileSet].filter(
+      (rel) =>
+        path.posix.dirname(rel) === bucket &&
+        rel !== index &&
+        !rel.endsWith("/README.md"),
+    );
+    const content = fs.readFileSync(path.join(root, index), "utf8");
+    const links = [];
+    for (const node of walkTree(fromMarkdown(content))) {
+      if (node.type !== "link") continue;
+      const target = resolveLinkTarget(fs.realpathSync(root), bucket, node.url);
+      if (target && path.posix.dirname(target) === bucket && target !== index)
+        links.push({ target, line: node.position?.start?.line ?? 1 });
+      if (!target && !/^[a-z][a-z0-9+.-]*:/i.test(node.url))
+        findings.push(
+          finding(
+            "index_unresolved",
+            index,
+            node.position?.start?.line ?? 1,
+            `index entry does not resolve: ${node.url}`,
+            "Repair the bucket entry or remove the stale listing.",
+          ),
+        );
+    }
+    const counts = new Map();
+    for (const link of links)
+      counts.set(link.target, (counts.get(link.target) ?? 0) + 1);
+    for (const [target, count] of counts)
+      if (count > 1)
+        findings.push(
+          finding(
+            "index_duplicate",
+            index,
+            1,
+            `index lists ${target} ${count} times`,
+            "Keep one navigable entry for each immediate bucket file.",
+          ),
+        );
+    for (const rel of immediate)
+      if (!counts.has(rel))
+        findings.push(
+          finding(
+            "index_missing",
+            index,
+            1,
+            `index does not list immediate tracked file ${rel}`,
+            "Add the file to this bucket index if it is a durable bucket member.",
+          ),
+        );
+  }
+  return findings;
+}
+
+function acceptedDeviation(content, pathName) {
+  const section =
+    content.split(/^##\s+Accepted deviations\s*$/im)[1]?.split(/^##\s+/m)[0] ??
+    "";
+  const line = section
+    .split(/\r?\n/)
+    .find(
+      (candidate) =>
+        candidate.includes(`\`${pathName}`) || candidate.includes(pathName),
+    );
+  return Boolean(
+    line &&
+      /\b(?:because|reason|absent|not needed|not applicable)\b/i.test(line) &&
+      /\b(?:revisit|when|trigger)\b/i.test(line),
+  );
+}
+
+function findStructureFindings(root, files) {
+  const findings = [];
+  const map = path.join(root, "MAP.md");
+  const mapContent = fs.existsSync(map) ? fs.readFileSync(map, "utf8") : "";
+  const required = [
+    "AGENTS.md",
+    "MAP.md",
+    "docs/arch/",
+    "docs/ipc/",
+    "contracts/",
+    "contracts/README.md",
+  ];
+  const should = [
+    "docs/specs/",
+    "docs/guidelines/",
+    "docs/roadmap/",
+    "docs/tech-debt/",
+    "WORKFLOW.md",
+  ];
+  const nonDeviable = ["docs/adr/", "docs/harness/", "CONTRIBUTING.md"];
+  for (const requiredPath of required) {
+    if (fs.existsSync(path.join(root, requiredPath))) continue;
+    findings.push(
+      finding(
+        "structure_missing",
+        requiredPath,
+        1,
+        "required documentation structure path is absent",
+        "Create the path or declare a reason and revisit trigger under MAP.md Accepted deviations.",
+      ),
+    );
+  }
+  for (const shouldPath of should) {
+    if (
+      fs.existsSync(path.join(root, shouldPath)) ||
+      acceptedDeviation(mapContent, shouldPath)
+    )
+      continue;
+    findings.push(
+      finding(
+        "structure_should",
+        shouldPath,
+        1,
+        "recommended documentation structure path is absent without an accepted deviation",
+        "Declare a reason and revisit trigger under MAP.md Accepted deviations.",
+      ),
+    );
+  }
+  for (const requiredPath of nonDeviable) {
+    if (fs.existsSync(path.join(root, requiredPath))) continue;
+    findings.push(
+      finding(
+        "structure_non_deviable",
+        requiredPath,
+        1,
+        "AFDS-required should path is absent",
+        "Restore this path; it cannot be listed as an accepted deviation.",
+      ),
+    );
+  }
+  for (const file of files) {
+    const rel = toRepoPath(root, file);
+    if (path.posix.basename(rel) === "MAP.md" && rel !== "MAP.md")
+      findings.push(
+        finding(
+          "structure_map",
+          rel,
+          1,
+          "MAP.md is only permitted at the repository root",
+          "Move its navigational content to the owning bucket README.",
+        ),
+      );
+    if (rel.startsWith("docs/guidelines/") && !rel.endsWith("-template.md")) {
+      const line = fs
+        .readFileSync(file, "utf8")
+        .split(/\r?\n/)
+        .findIndex((value) => /^\s*\*\*Status:\*\*/i.test(value));
+      if (line >= 0)
+        findings.push(
+          finding(
+            "structure_lifecycle",
+            rel,
+            line + 1,
+            "guideline lifecycle status line is not a template placeholder",
+            "Keep lifecycle status in a decision record or remove it from the guideline.",
+          ),
+        );
+    }
+    if (
+      ["final.md", "new-plan.md", "notes-v2.md", "misc.md", "temp.md"].includes(
+        path.posix.basename(rel),
+      )
+    )
+      findings.push(
+        finding(
+          "structure_filename",
+          rel,
+          1,
+          "filename is in the AFDS §8.1 avoid list",
+          "Use a stable descriptive filename and keep history in Git.",
+        ),
+      );
+  }
+  return findings;
+}
+
+function parseHarnessGlobs(root) {
+  const declaration = path.join(
+    root,
+    "docs/harness/external-harness-boundary.md",
+  );
+  if (!fs.existsSync(declaration))
+    return { error: "canonical harness declaration is missing" };
+  const table = fs
+    .readFileSync(declaration, "utf8")
+    .match(/\| Glob \| What it holds \|([\s\S]*?)(?:\n\n|$)/);
+  if (!table)
+    return {
+      error: "canonical harness declaration table is missing or malformed",
+    };
+  const globs = [...table[1].matchAll(/^\|\s*`([^`]+)`\s*\|/gm)].map(
+    (match) => match[1],
+  );
+  return globs.length
+    ? { globs }
+    : { error: "canonical harness declaration has no globs" };
+}
+
+function findHarnessFindings(root) {
+  const parsed = parseHarnessGlobs(root);
+  if (parsed.error)
+    return [
+      finding(
+        "harness_incomplete",
+        "docs/harness/external-harness-boundary.md",
+        1,
+        parsed.error,
+        "Manual review is required until the canonical declaration is restored.",
+      ),
+    ];
+  const ignored = fs.existsSync(path.join(root, ".gitignore"))
+    ? fs.readFileSync(path.join(root, ".gitignore"), "utf8")
+    : "";
+  let tracked = [];
+  try {
+    tracked = childProcess
+      .execFileSync("git", ["ls-files"], {
+        cwd: root,
+        encoding: "utf8",
+        stdio: ["ignore", "pipe", "ignore"],
+      })
+      .split(/\r?\n/)
+      .filter(Boolean);
+  } catch {
+    return [
+      finding(
+        "harness_incomplete",
+        ".gitignore",
+        1,
+        "Git tracked input unavailable for harness coverage",
+        "Manual review is required until Git input is available.",
+      ),
+    ];
+  }
+  const findings = [];
+  for (const glob of parsed.globs) {
+    const prefix = glob.replace(/\*.*$/, "").replace(/\/$/, "");
+    const probe = `${prefix}/__kiki_harness_probe__`;
+    let ignoredByGit = false;
+    try {
+      childProcess.execFileSync(
+        "git",
+        ["check-ignore", "-q", "--no-index", probe],
+        { cwd: root, stdio: "ignore" },
+      );
+      ignoredByGit = true;
+    } catch {
+      /* diagnostic below */
+    }
+    if (!ignoredByGit)
+      findings.push(
+        finding(
+          "harness_ignore",
+          ".gitignore",
+          1,
+          `declared harness glob does not ignore a Git-backed absent probe: ${glob}`,
+          "Add the declared repository ignore rule.",
+        ),
+      );
+    if (
+      ignored
+        .split(/\r?\n/)
+        .some((line) => line.trim().startsWith(`!${prefix}`))
+    )
+      findings.push(
+        finding(
+          "harness_negation",
+          ".gitignore",
+          1,
+          `declared harness glob has a negated ignore exception: ${glob}`,
+          "Remove the exception or review the declaration manually.",
+        ),
+      );
+    if (tracked.some((rel) => rel === prefix || rel.startsWith(`${prefix}/`)))
+      findings.push(
+        finding(
+          "harness_tracked",
+          glob,
+          1,
+          `tracked file is under declared harness path ${glob}`,
+          "Remove the tracked harness artifact while retaining local state.",
+        ),
+      );
+  }
+  return findings;
+}
+
 export function analyzeRepository({
   root = DEFAULT_ROOT,
   includeMapCoverage = false,
+  includeMechanicalCoverage = false,
 } = {}) {
   const repoRoot = path.resolve(root);
-  const files = collectMarkdownFiles(repoRoot);
+  const files = collectTrackedMarkdownFiles(repoRoot);
   const findings = [
     ...findPlaceholderFindings(repoRoot, files),
     ...findRequiredHeadingFindings(repoRoot, files),
   ];
+
+  if (includeMechanicalCoverage) {
+    findings.push(
+      ...findIndexFindings(repoRoot, files),
+      ...findStructureFindings(repoRoot, files),
+      ...findHarnessFindings(repoRoot),
+    );
+  }
 
   if (includeMapCoverage) {
     findings.push(...findMapCoverageFindings(repoRoot, files));
@@ -464,7 +815,11 @@ export function formatReport(findings) {
 }
 
 function parseArgs(argv) {
-  const options = { root: DEFAULT_ROOT, includeMapCoverage: true };
+  const options = {
+    root: DEFAULT_ROOT,
+    includeMapCoverage: true,
+    includeMechanicalCoverage: true,
+  };
 
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i];
