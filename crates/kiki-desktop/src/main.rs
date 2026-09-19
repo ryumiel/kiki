@@ -60,6 +60,8 @@ pub(crate) struct AppState {
     pub(crate) speech_handle: Arc<SpeechHandle>,
     pub(crate) intent_catalog: Arc<IntentCatalog>,
     pub(crate) session_owner: Arc<Mutex<SessionOwner>>,
+    /// Runtime-captured session directory shared with the EventLogger.
+    pub(crate) session_dir: Option<PathBuf>,
     /// Monotonically increasing counter — each test session gets a unique generation.
     /// Old audio producers compare their generation and exit if stale.
     pub(crate) test_session_generation: Arc<AtomicU64>,

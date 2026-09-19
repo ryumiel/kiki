@@ -57,8 +57,10 @@ that filter and for the exact commands.
 - `markdown-lint` (shown as "Markdown Lint") runs the tracked-Markdown lint.
 - `validate-docs` (shown as "Validate Documentation") runs the Mermaid, doc
   port, and doc path validators, each of which fails the job, and then the
-  documentation conformance check (`npm run check:docs:conformance`) as an
-  advisory step.
+  general documentation conformance check (`npm run check:docs:conformance`) as
+  an advisory step. That command does not perform ADR conformance or
+  before/after acceptance; decision-record review remains manual under AFDS
+  §7.4 and the documentation checklist.
 
 The advisory step is non-blocking in both directions. It runs whenever the job
 was not cancelled, so its findings appear even after an earlier validator has

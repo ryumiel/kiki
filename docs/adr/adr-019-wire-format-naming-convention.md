@@ -1,9 +1,5 @@
 # ADR-019: Wire-Format Naming Convention
 
-## Status
-
-Accepted
-
 ## Context
 
 The wire format mixed camelCase (from explicit `#[serde(rename)]` annotations and
@@ -31,6 +27,16 @@ Exceptions:
 - **Enum discriminator tags:** `#[serde(rename_all = "snake_case")]` on enum variants
   is fine — it produces snake_case, which is the target.
 
+## Rationale
+
+Rust's natural serialization gives the workspace one predictable convention
+while retaining only externally required names.
+
+## Rejected alternatives
+
+No rejected alternatives were recorded in the source decision; this migration
+does not infer any.
+
 ## Consequences
 
 - Eliminates ~60 `#[serde(rename)]` annotations across 6 Rust files.
@@ -38,3 +44,8 @@ Exceptions:
 - All wire-format fields are predictable from Rust field names.
 - TypeScript types (codegen'd from schemas) use snake_case properties.
 - No runtime logic changes — purely serialization format.
+
+## Decision history
+
+- 2026-04-21 — created — [PR #188](https://github.com/ryumiel/kiki/pull/188)
+- 2026-09-19 — Restructured this record into the AFDS decision-record format — preserve its decision and history under the current documentation standard — [commit 6ff8113](https://github.com/ryumiel/kiki/commit/6ff8113ab8a5aad887245bf23a9cb1b573fdf136)

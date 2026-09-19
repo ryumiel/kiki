@@ -3,8 +3,6 @@ use crate::AppState;
 use std::io::{BufRead, BufReader};
 use tauri::State;
 
-use log::warn;
-
 /// A single session event returned by `get_session_events`.
 ///
 /// Fields are flattened from the JSONL format:
@@ -44,65 +42,93 @@ pub fn get_session_events(
     limit: u32,
     session_id: Option<String>,
 ) -> Result<Vec<SessionEventDto>, DesktopCommandError> {
-    let limit = limit.min(500) as usize;
-    let offset = offset as usize;
-    let search_lower = search.as_deref().map(|s| s.to_lowercase());
+    read_session_events(
+        state.session_dir.as_deref(),
+        filter.as_deref(),
+        search.as_deref(),
+        offset,
+        limit,
+        session_id.as_deref(),
+    )
+}
 
-    // Find the session log directory: workspace_path / "session-logs"
-    // The EventLogger writes to a session_dir passed at startup; we scan all
-    // JSONL files under workspace_path/session-logs for historical queries.
-    let session_logs_dir = state.workspace_path.join("session-logs");
+/// Read persisted event records from the session directory captured at startup.
+///
+/// The directory is supplied by runtime wiring rather than reconstructed here,
+/// so historical reads use the same `AppPaths.sessions` value as `EventLogger`.
+fn read_session_events(
+    session_dir: Option<&std::path::Path>,
+    filter: Option<&str>,
+    search: Option<&str>,
+    offset: u32,
+    limit: u32,
+    session_id: Option<&str>,
+) -> Result<Vec<SessionEventDto>, DesktopCommandError> {
+    let session_logs_dir = session_dir.ok_or_else(|| {
+        DesktopCommandError::io(
+            DesktopErrorCode::ReadSessionLogsDir,
+            "Session log directory was unavailable during runtime startup",
+        )
+    })?;
+    let directory = std::fs::read_dir(session_logs_dir).map_err(|e| {
+        DesktopCommandError::io(
+            DesktopErrorCode::ReadSessionLogsDir,
+            format!("Failed to read session log directory {session_logs_dir:?}: {e}"),
+        )
+    })?;
 
-    if !session_logs_dir.is_dir() {
-        // No session logs yet — return empty list (not an error)
-        return Ok(vec![]);
-    }
-
-    // Collect all .jsonl files, sorted newest-first by filename (timestamp prefix)
-    let mut jsonl_files: Vec<std::path::PathBuf> = std::fs::read_dir(&session_logs_dir)
-        .map_err(|e| {
+    // Enumerate before honoring zero limit so unavailable storage cannot look empty.
+    let mut jsonl_files = Vec::new();
+    for entry in directory {
+        let entry = entry.map_err(|e| {
             DesktopCommandError::io(
                 DesktopErrorCode::ReadSessionLogsDir,
-                format!("Failed to read session-logs dir: {e}"),
+                format!("Failed to enumerate session log directory {session_logs_dir:?}: {e}"),
             )
-        })?
-        .filter_map(|entry| {
-            let entry = entry.ok()?;
-            let path = entry.path();
-            if path.extension().and_then(|e| e.to_str()) == Some("jsonl") {
-                Some(path)
-            } else {
-                None
-            }
-        })
-        .collect();
+        })?;
+        let path = entry.path();
+        if path.extension().and_then(|e| e.to_str()) == Some("jsonl") {
+            jsonl_files.push(path);
+        }
+    }
 
     // Sort by filename descending (newest session first)
     jsonl_files.sort_by(|a, b| b.file_name().cmp(&a.file_name()));
 
     // When session_id is provided, restrict to the matching file only
-    if let Some(ref sid) = session_id {
-        jsonl_files.retain(|p| p.file_stem().and_then(|s| s.to_str()) == Some(sid.as_str()));
+    if let Some(sid) = session_id {
+        jsonl_files.retain(|p| p.file_stem().and_then(|s| s.to_str()) == Some(sid));
     }
 
-    let filter_kind = filter.as_deref();
+    let limit = limit.min(500) as usize;
+    if limit == 0 {
+        return Ok(Vec::new());
+    }
+    let offset = offset as usize;
+    let search_lower = search.map(str::to_lowercase);
+    let filter_kind = filter;
     let mut result: Vec<SessionEventDto> = Vec::new();
     let mut skipped: usize = 0;
 
     'outer: for path in &jsonl_files {
-        let file = match std::fs::File::open(path) {
-            Ok(f) => f,
-            Err(e) => {
-                warn!("Failed to open session log {path:?}: {e}");
-                continue;
-            }
-        };
+        let file = std::fs::File::open(path).map_err(|e| {
+            DesktopCommandError::io(
+                DesktopErrorCode::ReadSessionLogsDir,
+                format!("Failed to open session log {path:?}: {e}"),
+            )
+        })?;
 
         let reader = BufReader::new(file);
         for line in reader.lines() {
             let line = match line {
                 Ok(l) if !l.trim().is_empty() => l,
-                _ => continue,
+                Ok(_) => continue,
+                Err(e) => {
+                    return Err(DesktopCommandError::io(
+                        DesktopErrorCode::ReadSessionLogsDir,
+                        format!("Failed to read session log {path:?}: {e}"),
+                    ));
+                }
             };
 
             let val: serde_json::Value = match serde_json::from_str(&line) {
@@ -200,17 +226,17 @@ mod tests {
         }
     }
 
-    fn parse_events(
+    fn read_events(
         session_logs_dir: &std::path::Path,
         filter: Option<&str>,
         search: Option<&str>,
         offset: u32,
         limit: u32,
     ) -> Vec<SessionEventDto> {
-        parse_events_with_session(session_logs_dir, filter, search, offset, limit, None)
+        read_events_with_session(session_logs_dir, filter, search, offset, limit, None)
     }
 
-    fn parse_events_with_session(
+    fn read_events_with_session(
         session_logs_dir: &std::path::Path,
         filter: Option<&str>,
         search: Option<&str>,
@@ -218,116 +244,54 @@ mod tests {
         limit: u32,
         session_id: Option<&str>,
     ) -> Vec<SessionEventDto> {
-        // Replicate the core logic without AppState for unit testing
-        let filter_kind = filter;
-        let search_lower = search.map(|s| s.to_lowercase());
-        let limit_usize = limit.min(500) as usize;
-        let offset_usize = offset as usize;
-
-        if !session_logs_dir.is_dir() {
-            return vec![];
-        }
-
-        let mut jsonl_files: Vec<std::path::PathBuf> = std::fs::read_dir(session_logs_dir)
-            .unwrap()
-            .filter_map(|entry| {
-                let entry = entry.ok()?;
-                let path = entry.path();
-                if path.extension().and_then(|e| e.to_str()) == Some("jsonl") {
-                    Some(path)
-                } else {
-                    None
-                }
-            })
-            .collect();
-        jsonl_files.sort_by(|a, b| b.file_name().cmp(&a.file_name()));
-
-        if let Some(sid) = session_id {
-            jsonl_files.retain(|p| p.file_stem().and_then(|s| s.to_str()) == Some(sid));
-        }
-
-        let mut result: Vec<SessionEventDto> = Vec::new();
-        let mut skipped: usize = 0;
-
-        'outer: for path in &jsonl_files {
-            let file = std::fs::File::open(path).unwrap();
-            let reader = std::io::BufReader::new(file);
-            for line in reader.lines() {
-                let line = match line {
-                    Ok(l) if !l.trim().is_empty() => l,
-                    _ => continue,
-                };
-                let val: serde_json::Value = match serde_json::from_str(&line) {
-                    Ok(v) => v,
-                    Err(_) => continue,
-                };
-                let kind = match val.get("kind").and_then(|k| k.as_str()) {
-                    Some(k) => k.to_string(),
-                    None => continue,
-                };
-                if let Some(fk) = filter_kind {
-                    if !kind.eq_ignore_ascii_case(fk) {
-                        continue;
-                    }
-                }
-                let timestamp_ms = val
-                    .get("timestamp_ms")
-                    .and_then(|v| v.as_u64())
-                    .unwrap_or(0);
-                let intent = val
-                    .get("intent")
-                    .and_then(|v| v.as_str())
-                    .map(str::to_string);
-                let executed = val.get("executed").and_then(|v| v.as_bool());
-                let trace_id = val
-                    .get("trace_id")
-                    .and_then(|v| v.as_str())
-                    .map(str::to_string);
-                let message = val
-                    .get("message")
-                    .and_then(|v| v.as_str())
-                    .map(str::to_string);
-                if let Some(ref needle) = search_lower {
-                    let haystack = format!(
-                        "{} {} {}",
-                        intent.as_deref().unwrap_or(""),
-                        trace_id.as_deref().unwrap_or(""),
-                        message.as_deref().unwrap_or(""),
-                    )
-                    .to_lowercase();
-                    if !haystack.contains(needle.as_str()) {
-                        continue;
-                    }
-                }
-                // Skip-then-collect: increment skipped until offset reached
-                if skipped < offset_usize {
-                    skipped += 1;
-                    continue;
-                }
-                result.push(SessionEventDto {
-                    timestamp_ms,
-                    kind,
-                    intent,
-                    executed,
-                    trace_id,
-                    message,
-                });
-                if result.len() >= limit_usize {
-                    break 'outer;
-                }
-            }
-        }
-
-        result
+        read_session_events(
+            Some(session_logs_dir),
+            filter,
+            search,
+            offset,
+            limit,
+            session_id,
+        )
+        .unwrap()
     }
 
     #[test]
     fn empty_dir_returns_empty_vec() {
         let dir = make_temp_dir();
         let logs_dir = dir.path().join("session-logs");
-        // Don't create session-logs dir
-        let result = parse_events(&logs_dir, None, None, 0, 50);
+        std::fs::create_dir_all(&logs_dir).unwrap();
+        let result = read_events(&logs_dir, None, None, 0, 50);
         assert!(result.is_empty());
+    }
+
+    #[test]
+    fn zero_limit_returns_empty_only_after_reading_accessible_directory() {
+        let dir = make_temp_dir();
+        let logs_dir = dir.path().join("session-logs");
+        std::fs::create_dir_all(&logs_dir).unwrap();
+        write_jsonl(
+            &logs_dir,
+            "1000000-zero.jsonl",
+            &[r#"{"timestamp_ms":1,"kind":"Error","message":"ignored by zero limit"}"#],
+        );
+
+        let result = read_events(&logs_dir, None, None, 0, 0);
+        assert!(result.is_empty());
+    }
+
+    #[test]
+    fn limit_is_capped_at_five_hundred() {
+        let dir = make_temp_dir();
+        let logs_dir = dir.path().join("session-logs");
+        std::fs::create_dir_all(&logs_dir).unwrap();
+        let lines: Vec<String> = (0..501)
+            .map(|i| format!(r#"{{"timestamp_ms":{i},"kind":"Error","message":"{i}"}}"#))
+            .collect();
+        let line_refs: Vec<&str> = lines.iter().map(String::as_str).collect();
+        write_jsonl(&logs_dir, "1000000-cap.jsonl", &line_refs);
+
+        let result = read_events(&logs_dir, None, None, 0, 700);
+        assert_eq!(result.len(), 500);
     }
 
     #[test]
@@ -342,7 +306,7 @@ mod tests {
                 r#"{"timestamp_ms":1000,"kind":"ToolExecuted","intent":"COMMS.FOO","executed":true,"trace_id":"abc"}"#,
             ],
         );
-        let result = parse_events(&logs_dir, None, None, 0, 50);
+        let result = read_events(&logs_dir, None, None, 0, 50);
         assert_eq!(result.len(), 1);
         assert_eq!(result[0].kind, "ToolExecuted");
         assert_eq!(result[0].intent.as_deref(), Some("COMMS.FOO"));
@@ -361,7 +325,7 @@ mod tests {
             "1000000-bb.jsonl",
             &[r#"{"timestamp_ms":2000,"kind":"Error","message":"something went wrong"}"#],
         );
-        let result = parse_events(&logs_dir, None, None, 0, 50);
+        let result = read_events(&logs_dir, None, None, 0, 50);
         assert_eq!(result.len(), 1);
         assert_eq!(result[0].kind, "Error");
         assert_eq!(result[0].message.as_deref(), Some("something went wrong"));
@@ -380,7 +344,7 @@ mod tests {
                 r#"{"timestamp_ms":2,"kind":"Error","message":"oops"}"#,
             ],
         );
-        let result = parse_events(&logs_dir, Some("ToolExecuted"), None, 0, 50);
+        let result = read_events(&logs_dir, Some("ToolExecuted"), None, 0, 50);
         assert_eq!(result.len(), 1);
         assert_eq!(result[0].kind, "ToolExecuted");
     }
@@ -398,7 +362,7 @@ mod tests {
                 r#"{"timestamp_ms":2,"kind":"Error","message":"oops"}"#,
             ],
         );
-        let result = parse_events(&logs_dir, Some("Error"), None, 0, 50);
+        let result = read_events(&logs_dir, Some("Error"), None, 0, 50);
         assert_eq!(result.len(), 1);
         assert_eq!(result[0].kind, "Error");
     }
@@ -416,7 +380,7 @@ mod tests {
                 r#"{"timestamp_ms":2,"kind":"ToolExecuted","intent":"ATC.BAR","executed":true,"trace_id":null}"#,
             ],
         );
-        let result = parse_events(&logs_dir, None, Some("comms"), 0, 50);
+        let result = read_events(&logs_dir, None, Some("comms"), 0, 50);
         assert_eq!(result.len(), 1);
         assert_eq!(result[0].intent.as_deref(), Some("COMMS.FOO"));
     }
@@ -436,10 +400,10 @@ mod tests {
         let line_refs: Vec<&str> = lines.iter().map(String::as_str).collect();
         write_jsonl(&logs_dir, "1000000-ff.jsonl", &line_refs);
 
-        let page1 = parse_events(&logs_dir, None, None, 0, 3);
+        let page1 = read_events(&logs_dir, None, None, 0, 3);
         assert_eq!(page1.len(), 3);
 
-        let page2 = parse_events(&logs_dir, None, None, 3, 3);
+        let page2 = read_events(&logs_dir, None, None, 3, 3);
         assert_eq!(page2.len(), 3);
         assert_ne!(page1[0].intent, page2[0].intent);
     }
@@ -458,7 +422,7 @@ mod tests {
                 "",
             ],
         );
-        let result = parse_events(&logs_dir, None, None, 0, 50);
+        let result = read_events(&logs_dir, None, None, 0, 50);
         assert_eq!(result.len(), 1);
     }
 
@@ -481,13 +445,13 @@ mod tests {
         write_jsonl(&logs_dir, "2000000-hh.jsonl", &line_refs);
 
         // offset=5, limit=5 should return events at positions 5..9
-        let page = parse_events(&logs_dir, None, None, 5, 5);
+        let page = read_events(&logs_dir, None, None, 5, 5);
         assert_eq!(page.len(), 5);
         assert_eq!(page[0].timestamp_ms, 5);
         assert_eq!(page[4].timestamp_ms, 9);
 
         // offset=18, limit=5 — only 2 events remain
-        let tail = parse_events(&logs_dir, None, None, 18, 5);
+        let tail = read_events(&logs_dir, None, None, 18, 5);
         assert_eq!(tail.len(), 2);
         assert_eq!(tail[0].timestamp_ms, 18);
         assert_eq!(tail[1].timestamp_ms, 19);
@@ -516,23 +480,121 @@ mod tests {
         );
 
         // Without session_id: both events returned (sorted newest-first)
-        let all = parse_events(&logs_dir, None, None, 0, 50);
+        let all = read_events(&logs_dir, None, None, 0, 50);
         assert_eq!(all.len(), 2);
 
         // With session_id matching first file: only that session's event
         let scoped =
-            parse_events_with_session(&logs_dir, None, None, 0, 50, Some("1709654321000-a1b2"));
+            read_events_with_session(&logs_dir, None, None, 0, 50, Some("1709654321000-a1b2"));
         assert_eq!(scoped.len(), 1);
         assert_eq!(scoped[0].intent.as_deref(), Some("COMMS.SESSION_A"));
 
         // With session_id matching second file
         let scoped2 =
-            parse_events_with_session(&logs_dir, None, None, 0, 50, Some("1709654322000-c3d4"));
+            read_events_with_session(&logs_dir, None, None, 0, 50, Some("1709654322000-c3d4"));
         assert_eq!(scoped2.len(), 1);
         assert_eq!(scoped2[0].intent.as_deref(), Some("COMMS.SESSION_B"));
 
         // Non-existent session_id returns empty
-        let none = parse_events_with_session(&logs_dir, None, None, 0, 50, Some("nonexistent"));
+        let none = read_events_with_session(&logs_dir, None, None, 0, 50, Some("nonexistent"));
         assert!(none.is_empty());
+    }
+
+    #[test]
+    fn production_reader_retrieves_event_logger_records_after_drop() {
+        use kiki_core::logging::{EventLogger, ToolLog};
+
+        let root = make_temp_dir();
+        let session_dir = root.path().join("data").join("sessions");
+        assert!(
+            !session_dir.exists(),
+            "the logger must prepare an initially absent nested session directory"
+        );
+        {
+            let logger = EventLogger::new(Some(session_dir.clone()));
+            logger.record_tool(ToolLog {
+                intent: "COMMS.REQUEST_TAKEOFF",
+                executed: true,
+                blocked_reason: None,
+                trace_id: Some("trace-alpha"),
+            });
+            logger.record_error("radio unavailable");
+        }
+
+        let events = read_session_events(Some(&session_dir), None, None, 0, 50, None).unwrap();
+
+        assert_eq!(events.len(), 2);
+        assert_eq!(events[0].intent.as_deref(), Some("COMMS.REQUEST_TAKEOFF"));
+        assert_eq!(events[0].trace_id.as_deref(), Some("trace-alpha"));
+        assert_eq!(events[1].message.as_deref(), Some("radio unavailable"));
+    }
+
+    #[test]
+    fn production_reader_reports_unavailable_and_non_directory_paths() {
+        use kiki_core::logging::EventLogger;
+
+        let dir = make_temp_dir();
+        let missing = dir.path().join("missing");
+        let unavailable = read_session_events(None, None, None, 0, 50, None).unwrap_err();
+        let missing_error =
+            read_session_events(Some(&missing), None, None, 0, 50, None).unwrap_err();
+        assert!(
+            !missing.exists(),
+            "query must not create the missing directory"
+        );
+        let file = dir.path().join("not-a-directory");
+        std::fs::write(&file, "not a directory").unwrap();
+        let file_error = read_session_events(Some(&file), None, None, 0, 50, None).unwrap_err();
+
+        let obstacle = dir.path().join("data");
+        std::fs::write(&obstacle, "preserve this obstacle").unwrap();
+        let blocked_session_dir = obstacle.join("sessions");
+        let logger = EventLogger::new(Some(blocked_session_dir.clone()));
+        logger.record_error("logging remains nonfatal when storage is blocked");
+        let blocked_error =
+            read_session_events(Some(&blocked_session_dir), None, None, 0, 50, None).unwrap_err();
+        assert!(obstacle.is_file());
+        assert_eq!(
+            std::fs::read_to_string(&obstacle).unwrap(),
+            "preserve this obstacle"
+        );
+        assert!(!blocked_session_dir.exists());
+
+        for error in [unavailable, missing_error, file_error, blocked_error] {
+            assert_eq!(error.code, DesktopErrorCode::ReadSessionLogsDir);
+        }
+    }
+
+    #[test]
+    fn production_reader_reports_line_io_errors_without_partial_success() {
+        let dir = make_temp_dir();
+        let logs_dir = dir.path().join("session-logs");
+        std::fs::create_dir_all(&logs_dir).unwrap();
+        write_jsonl(
+            &logs_dir,
+            "2000000-readable.jsonl",
+            &[r#"{"timestamp_ms":1,"kind":"Error","message":"read first"}"#],
+        );
+        std::fs::write(logs_dir.join("1000000-invalid.jsonl"), [0xff, b'\n']).unwrap();
+
+        let error = read_session_events(Some(&logs_dir), None, None, 0, 50, None).unwrap_err();
+        assert_eq!(error.code, DesktopErrorCode::ReadSessionLogsDir);
+    }
+
+    #[test]
+    fn production_reader_never_queries_legacy_session_logs() {
+        let root = make_temp_dir();
+        let captured_dir = root.path().join("captured-sessions");
+        let legacy_dir = root.path().join("session-logs");
+        std::fs::create_dir_all(&captured_dir).unwrap();
+        std::fs::create_dir_all(&legacy_dir).unwrap();
+        write_jsonl(
+            &legacy_dir,
+            "1000000-legacy.jsonl",
+            &[r#"{"timestamp_ms":1,"kind":"Error","message":"legacy"}"#],
+        );
+
+        let events = read_session_events(Some(&captured_dir), None, None, 0, 50, None).unwrap();
+        assert!(events.is_empty());
     }
 }

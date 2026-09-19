@@ -754,7 +754,7 @@ mod tests {
     use jsonschema::JSONSchema;
     use kiki_core::context::FlightPhase;
     use kiki_core::context_v2::ContextSnapshotV2;
-    use kiki_dcs::dcs_bios::DcsBiosParser;
+    use kiki_dcs::dcs_bios::{DcsBiosParser, DcsControlCatalog};
 
     fn load_contract_schema(file: &str) -> serde_json::Value {
         let path = format!("{}/../../contracts/{}", env!("CARGO_MANIFEST_DIR"), file);
@@ -1052,7 +1052,7 @@ mod tests {
             StreamBroadcaster::new(
                 Box::new(DcsBiosParser::new()),
                 String::new(),
-                Default::default(),
+                Box::new(DcsControlCatalog::new(Default::default())),
             ),
             Arc::new(AtomicBool::new(false)),
             stop,
@@ -1096,7 +1096,7 @@ mod tests {
             stream_broadcaster: crate::stream::StreamBroadcaster::new(
                 Box::new(DcsBiosParser::new()),
                 String::new(),
-                std::collections::HashMap::new(),
+                Box::new(DcsControlCatalog::new(std::collections::HashMap::new())),
             ),
             rio_connected: Arc::new(AtomicBool::new(false)),
             started_at: Arc::new(std::time::Instant::now()),
@@ -1209,7 +1209,7 @@ mod tests {
             stream_broadcaster: crate::stream::StreamBroadcaster::new(
                 Box::new(DcsBiosParser::new()),
                 String::new(),
-                std::collections::HashMap::new(),
+                Box::new(DcsControlCatalog::new(std::collections::HashMap::new())),
             ),
             rio_connected: rio_connected.clone(),
             started_at: Arc::new(std::time::Instant::now()),

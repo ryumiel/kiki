@@ -29,8 +29,8 @@ carry the implementation. State anything the decision requires that is not
 yet true.
 
 ## Decision history
-- YYYY-MM-DD — <what changed> — <why> — <PR link>
-- YYYY-MM-DD — created — <PR link>
+- YYYY-MM-DD — <what changed> — <why> — <verified PR or commit link>
+- YYYY-MM-DD — created — <verified PR or commit link>
 ```
 
 ## Usage Notes
@@ -62,7 +62,7 @@ A record on the default branch is in force. If the record merges ahead of the co
 
 ### Decision history
 
-Grammar checked at review: `- YYYY-MM-DD — <what changed> — <why> — <PR link>`. The `created` line carries only its date and PR link. Provenance lines (`absorbed <slug>`, `renamed from <slug>`) carry the date, the provenance text, and the PR link.
+Grammar checked at review: `- YYYY-MM-DD — <what changed> — <why> — <verified PR or commit link>`. The `created` line carries only its date and verified provenance link. Use the PR link when it is the available evidence; a commit link is permitted when it is the actual recoverable evidence for the change. Do not invent a future, self-referential, or unsupported citation. Provenance lines (`absorbed <slug>`, `renamed from <slug>`) carry the date, the provenance text, and a verified provenance link.
 
 A PR that edits `## Decision`, `## Rationale`, or `## Rejected alternatives` appends exactly one new change-summary line; provenance lines and history copied from an absorbed record are additional and exempt. Edits confined to `## Context`, `## Consequences`, links, or formatting need no line (AFDS §5.7).
 
@@ -87,5 +87,5 @@ If the decision changes which artifact is authoritative for a kind of documentat
 
 - `## Related` is permitted as the last section and holds links only (AFDS §5.7).
 - Dates are `YYYY-MM-DD`.
-- PR and commit links are allowed in the body and required in history lines.
+- PR and commit links are allowed in the body; every history line uses the verified PR or commit link that actually evidences the recorded change.
 - Cite other records by linking the file inside Markdown; outside Markdown, cite the repository path `docs/adr/<slug>.md` (AFDS §5.7).

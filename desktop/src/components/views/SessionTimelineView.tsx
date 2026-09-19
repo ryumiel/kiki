@@ -223,6 +223,30 @@ function historicalToEntry(
   };
 }
 
+function historicalTerminalIsLive(
+  historical: TimelineEntry,
+  liveActions: TimelineEntry[],
+): boolean {
+  if (historical.kind !== "ToolExecuted" || !historical.traceId) return false;
+
+  const record = historical.raw as SessionEventRecord;
+  if (!record.intent || typeof record.executed !== "boolean") return false;
+
+  return liveActions.some((live) => {
+    if (
+      live.traceId !== historical.traceId ||
+      (live.kind !== "tool_completed" && live.kind !== "tool_blocked")
+    ) {
+      return false;
+    }
+    const outcome = live.raw as ActionOutcomeEvent;
+    const hasSameTerminalMeaning =
+      (record.executed && live.kind === "tool_completed") ||
+      (!record.executed && live.kind === "tool_blocked");
+    return outcome.intent_id === record.intent && hasSameTerminalMeaning;
+  });
+}
+
 // ── Category badge ────────────────────────────────────────────────────────────
 
 function categoryIcon(category: EventCategory): string {
@@ -415,6 +439,12 @@ export const SessionTimelineView: React.FC = () => {
     return historicalEvents.map((rec, idx) => historicalToEntry(rec, idx));
   }, [historicalEvents]);
 
+  const visibleHistoricalEntries = useMemo<TimelineEntry[]>(() => {
+    return historicalEntries.filter(
+      (historical) => !historicalTerminalIsLive(historical, liveActionEntries),
+    );
+  }, [historicalEntries, liveActionEntries]);
+
   // Merge and sort all entries
   const allEntries = useMemo<TimelineEntry[]>(() => {
     const merged = [
@@ -422,7 +452,7 @@ export const SessionTimelineView: React.FC = () => {
       ...liveActionEntries,
       ...liveUxEntries,
       ...messageEntries,
-      ...historicalEntries,
+      ...visibleHistoricalEntries,
     ];
     merged.sort((a, b) => a.timestamp - b.timestamp);
     return merged;
@@ -431,7 +461,7 @@ export const SessionTimelineView: React.FC = () => {
     liveActionEntries,
     liveUxEntries,
     messageEntries,
-    historicalEntries,
+    visibleHistoricalEntries,
   ]);
 
   // Apply category filters and text search
@@ -560,11 +590,11 @@ export const SessionTimelineView: React.FC = () => {
       </div>
 
       {/* Historical data notice */}
-      {historicalEntries.length > 0 && (
+      {visibleHistoricalEntries.length > 0 && (
         <div className="timeline-historical-notice">
-          Showing {historicalEntries.length} historical event
-          {historicalEntries.length !== 1 ? "s" : ""} (ToolExecuted + Error only
-          — voice/PTT data is live-session only)
+          Showing {visibleHistoricalEntries.length} historical event
+          {visibleHistoricalEntries.length !== 1 ? "s" : ""} (ToolExecuted +
+          Error only — voice/PTT data is live-session only)
         </div>
       )}
 

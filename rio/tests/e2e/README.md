@@ -1,6 +1,6 @@
 # End-to-End Testing Guide
 
-This directory contains tests and provider experiments for Rio voice orchestration and IPC integration. The audio-pipeline suite is currently unsupported; each section states its coverage limits.
+This directory contains tests and provider experiments for Rio voice orchestration and IPC integration. Each section states its coverage limits.
 
 ## Test Modes Overview
 
@@ -103,27 +103,47 @@ npm test -- regression.test.ts
 
 ---
 
-### Mode 4: Audio Pipeline Test (`audio-pipeline.test.ts`) — Unsupported
+### Mode 4: Audio Pipeline Test (`audio-pipeline.test.ts`)
 
-This suite does not currently provide reliable audio-pipeline validation. Its client sends
-an obsolete message shape and omits the required authentication token, while its local WebSocket spy
-cannot observe provider traffic from the separately running Rio server. The async preflight
-also passes an unresolved Promise to `describe.skipIf`; enabling credentials and opening the
-port does not establish that the integration body runs.
+This deterministic suite starts the production Rio entrypoint on an ephemeral loopback port.
+It sends authenticated `ptt_start` and binary PCM16 frames through the production audio server,
+conversation session, Grok adapter, and xAI realtime client. A controlled outbound provider
+socket observes the client’s real wire events without connecting to xAI.
 
-The current protocol is owned by the
-[audio server](../../src/transport/audio-ws.ts) and described in
-[desktop-Rio audio IPC](../../../docs/ipc/desktop-rio-audio.md).
-Treat a skipped or passing invocation of this suite as insufficient evidence of working
-production audio. Repair requires a protocol-valid authenticated client and a test-owned
-provider observation boundary. See [follow-up #266](https://github.com/ryumiel/kiki/issues/266).
+**Coverage**:
+
+- Valid SystemAgent and fallback metadata paths preserve exact PCM base64 append order, omit
+  an append for an empty final frame, and issue one commit and response for each nonempty turn.
+- A completed provider response permits the next turn. Pre-ready input is dropped, while a
+  fresh turn after readiness succeeds.
+- Missing and incorrect upgrade tokens close with code `1008`; malformed JSON, obsolete JSON
+  envelopes, and short binary headers produce no provider audio events after a processing barrier.
+- The suite distinguishes its one full provider initialization from per-turn context updates;
+  chunk frames do not create context updates.
+
+`audio-preflight.test.ts` separately runs the installed locked Vitest binary against an isolated
+fixture. It proves that the optional audio registrar is awaited before collection: an available
+local listener executes its named body, while missing-key and unreachable-listener cases collect
+as skipped. This is transport-readiness coverage, not provider authentication or live-service
+qualification.
+
+**Prerequisites and invocation**:
+
+```bash
+npm test -- audio-pipeline.test.ts audio-preflight.test.ts
+```
+
+The tests use fixture-only values, temporary directories, and loopback sockets. They require no
+cloud credentials, running Rio process, Core process, or external network access. A skipped
+optional-preflight fixture is an asserted readiness result; a failure in either deterministic
+suite is a failure, not a coverage skip. Live xAI and device qualification remain separate.
 
 ---
 
 ## Running All Tests
 
 ```bash
-# Discover all suites (audio-pipeline coverage is currently unsupported)
+# Discover all suites
 npm test
 
 # Run with watch mode
@@ -212,7 +232,9 @@ scenarios and manual device qualification are separate from provider tool covera
 - **Mode 1 (IPC Chain)**: Requires Core running; not suitable for headless CI without Docker/container setup
 - **Mode 2 (xAI Intent)**: Requires `XAI_API_KEY` and network access; skipped in CI by default
 - **Mode 3 (Regression)**: Phases are skipped gracefully if prerequisites unavailable; safe for CI with partial results
-- **Mode 4 (Audio Pipeline)**: Requires `XAI_API_KEY` and a running Rio audio server; skipped otherwise
+- **Mode 4 (Audio Pipeline)**: Uses test-owned loopback sockets and fixture-only provider
+  configuration; no cloud service is contacted. Environments that forbid loopback listeners
+  cannot run this proof and should report that infrastructure limitation.
 
 For CI pipelines, use `describe.skipIf()` wrappers to conditionally skip modes based on environment:
 ```typescript
@@ -227,7 +249,7 @@ describe.skipIf(!process.env.XAI_API_KEY)("xAI Intent Recognition", () => {
 
 | Variable | Required | Purpose |
 |----------|----------|---------|
-| `XAI_API_KEY` | Modes 2 and 4 | xAI Grok Realtime API authentication |
+| `XAI_API_KEY` | Mode 2 | xAI Grok Realtime API authentication |
 | `CORE_WS_URL` | Optional | Override Core WebSocket URL (default: `ws://127.0.0.1:7200`) |
 | `CORE_BIND_ADDR` | Optional | Override bind address for the Rust Core and rio WebSocket servers (Agent WS, Audio WS). **IPv4 only** (e.g. `127.0.0.1`, `0.0.0.0`). IPv6 is not supported. Default: `127.0.0.1`. Set to `0.0.0.0` for WSL ↔ Windows cross-network access. |
 
@@ -261,7 +283,6 @@ If IPC tests fail with "connection refused":
 WSL2 (default NAT mode) uses a separate network stack from Windows.
 If the Core runs as a Windows `.exe` and tests run in WSL, `127.0.0.1`
 won't work across the boundary.
-
 **Recommended**: Run the Linux-native Core binary for testing:
 ```bash
 CORE_BIND_ADDR=0.0.0.0 cargo run --bin kiki-cli

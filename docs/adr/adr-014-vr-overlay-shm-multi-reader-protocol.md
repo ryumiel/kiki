@@ -1,8 +1,5 @@
 # ADR-014: VR Overlay SHM Multi-Reader Protocol
 
-## Status
-Accepted
-
 ## Context
 
 The current VR overlay shared-memory transport is Protocol v3, documented in
@@ -111,6 +108,26 @@ The publication and reservation invariants are:
   state rather than as SHM acquisition behavior
 - Protocol v4 is a breaking protocol change and must roll out in lockstep
 
+## Rationale
+
+Fixed roles, coherent frames, and explicit reservations solve the current
+reader-interference and mixed-generation failures without an unbounded protocol.
+
+## Rejected alternatives
+
+- Keep the v3 triple-buffer and add more consumer-side cursors.
+  - Rejected because it keeps consumers in the business of mutating shared read
+    state and does not solve coherent atlas plus layout publication — 2026-03-26.
+- Passive readers over three frame slots with no consumer reservations.
+  - Rejected because a producer can still overwrite a slot while a slow consumer
+    is reading it — 2026-03-26.
+- Duplicate the atlas stream per consumer.
+  - Rejected because it doubles the already large atlas memory footprint and
+    does not improve the protocol shape — 2026-03-26.
+- General-purpose unbounded multi-reader protocol.
+  - Rejected because Kiki only needs one producer and two known readers for this
+    workflow; a fixed-role bounded design is simpler and sufficient — 2026-03-26.
+
 ## Consequences
 
 Positive consequences:
@@ -146,17 +163,7 @@ Risks and tradeoffs:
 - The implementation must keep Rust and C++ atomic ordering and layout rules in
   sync.
 
-## Alternatives considered
+## Decision history
 
-- Keep the v3 triple-buffer and add more consumer-side cursors.
-  - Rejected because it keeps consumers in the business of mutating shared read
-    state and does not solve coherent atlas plus layout publication.
-- Passive readers over three frame slots with no consumer reservations.
-  - Rejected because a producer can still overwrite a slot while a slow consumer
-    is reading it.
-- Duplicate the atlas stream per consumer.
-  - Rejected because it doubles the already large atlas memory footprint and
-    does not improve the protocol shape.
-- General-purpose unbounded multi-reader protocol.
-  - Rejected because Kiki only needs one producer and two known readers for this
-    workflow; a fixed-role bounded design is simpler and sufficient.
+- 2026-03-26 — created — [PR #50](https://github.com/ryumiel/kiki/pull/50)
+- 2026-09-19 — Restructured this record into the AFDS decision-record format — preserve its decision and history under the current documentation standard — [commit 6ff8113](https://github.com/ryumiel/kiki/commit/6ff8113ab8a5aad887245bf23a9cb1b573fdf136)

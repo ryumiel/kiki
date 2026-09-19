@@ -1,8 +1,5 @@
 # ADR-007: Intent Routing and Radio Gating
 
-**Status:** Accepted
-**Date:** 2026-03-07
-
 ## Context
 
 Intent validation previously accepted many commands without resolving recipient context from active radio state. That allowed category mismatches, inconsistent agent-versus-desktop behavior, and blocked-reason drift across execution paths.
@@ -15,6 +12,16 @@ Intent validation previously accepted many commands without resolving recipient 
 4. ICS-only intents are explicitly gated by input type and aircraft state.
 5. Contract reason codes remain the canonical blocked-execution surface.
 
+## Rationale
+
+The shared validation chain prevents routing and blocked-reason behavior from
+drifting between agent and desktop requests.
+
+## Rejected alternatives
+
+No rejected alternatives were recorded in the source decision; this migration
+does not infer any.
+
 ## Consequences
 
 - Validation resolves a known intent and routing category before execution.
@@ -23,9 +30,14 @@ Intent validation previously accepted many commands without resolving recipient 
 - Carrier and ATC overlap continues to require category-aware discrimination.
 - Detailed routing behavior stays in the owning specs, architecture docs, and module-local execution notes rather than the ADR itself.
 
-## Related Docs
+## Decision history
 
-- Comms intent specs index: [../specs/comms-intents.md](../specs/comms-intents.md)
-- IPC and contracts overview: [../ipc/README.md](../ipc/README.md)
-- Architecture overview: [../arch/overview.md](../arch/overview.md)
-- Related deep dive: [../knowledge/jester-rio.md](../knowledge/jester-rio.md)
+- 2026-03-07 — created — [commit b38dfae](https://github.com/ryumiel/kiki/commit/b38dfae)
+- 2026-09-19 — Restructured this record into the AFDS decision-record format — preserve its decision and history under the current documentation standard — [commit 6ff8113](https://github.com/ryumiel/kiki/commit/6ff8113ab8a5aad887245bf23a9cb1b573fdf136)
+
+## Related
+
+- [comms intent specs](../specs/comms-intents.md)
+- [IPC overview](../ipc/README.md)
+- [architecture overview](../arch/overview.md)
+- [Jester/Rio deep dive](../knowledge/jester-rio.md)

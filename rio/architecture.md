@@ -19,8 +19,8 @@ Source layout under `rio/src/`: `conversation/` (session, providers, tool mappin
 (`RioCoordinator` as the Core WS client, plus the intent recognition, templates, slots, and grading
 modules kept for the simulation harness), `core/` (`CoreStateClient`, the HTTP/SSE unified-state
 subscription), `data/` (checklist and intent-definition loaders), `realtime/` (the xAI realtime
-WebSocket client), `transport/` (the audio and legacy Rio WS servers, the binary audio codec, and
-bind/token helpers), `validation/` (tool request and response schema validation), and `contracts/`
+WebSocket client), `transport/` (the audio server, binary audio codec, and bind/token helpers),
+`validation/` (tool request and response schema validation), and `contracts/`
 (generated types and constants).
 
 The shared tool path is:

@@ -1,9 +1,5 @@
 # ADR-021: Provider-Neutral Conversation and Explicit Core Simulation
 
-## Status
-
-Accepted
-
 ## Context
 
 Kiki must prepare a distributed voice path on macOS while Windows simulation and
@@ -50,6 +46,24 @@ control/state contracts. Media and provider credentials stay outside that contro
 path. Deployment protection and qualification limits are owned by
 [Core-Rio IPC](../ipc/core-rio.md) and the [runbook](../../rio/README.md).
 
+## Rationale
+
+Separating provider concerns from Core validation enables bounded macOS
+preparation without implying live-provider or DCS qualification.
+
+## Rejected alternatives
+
+- Keep Grok-specific calls in Rio composition: rejected because a second provider
+  would duplicate orchestration, validation and lifecycle policy — 2026-09-08.
+- Require PCM for every provider: rejected because native WebRTC endpoints can
+  own their media without relaying it through Rio — 2026-09-08.
+- Add dynamic provider discovery or automatic failover: rejected because it adds
+  unnecessary framework and credential/billing ambiguity to a bounded deployment — 2026-09-08.
+- Replace Core with canned tool success: rejected because it cannot verify real
+  eligibility, freshness, dispatch or failure semantics — 2026-09-08.
+- Make simulation the normal runtime default: rejected because simulated state
+  must be explicit and normal Windows/device behavior must remain available — 2026-09-08.
+
 ## Consequences
 
 Provider-independent orchestration and real Core validation can be tested on
@@ -67,15 +81,7 @@ native audio, OpenAI credentials and WebRTC session ownership in Airbridge.
 Windows/DCS, LAN/firewall, real-network and live-provider qualification remain
 separate milestones.
 
-## Alternatives considered
+## Decision history
 
-- Keep Grok-specific calls in Rio composition: rejected because a second provider
-  would duplicate orchestration, validation and lifecycle policy.
-- Require PCM for every provider: rejected because native WebRTC endpoints can
-  own their media without relaying it through Rio.
-- Add dynamic provider discovery or automatic failover: rejected because it adds
-  unnecessary framework and credential/billing ambiguity to a bounded deployment.
-- Replace Core with canned tool success: rejected because it cannot verify real
-  eligibility, freshness, dispatch or failure semantics.
-- Make simulation the normal runtime default: rejected because simulated state
-  must be explicit and normal Windows/device behavior must remain available.
+- 2026-09-09 — created — [PR #244](https://github.com/ryumiel/kiki/pull/244)
+- 2026-09-19 — Restructured this record into the AFDS decision-record format — preserve its decision and history under the current documentation standard — [commit 6ff8113](https://github.com/ryumiel/kiki/commit/6ff8113ab8a5aad887245bf23a9cb1b573fdf136)

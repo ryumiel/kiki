@@ -35,6 +35,7 @@
 - Where is the wire-format naming convention decision documented? → [docs/adr/adr-019-wire-format-naming-convention.md](docs/adr/adr-019-wire-format-naming-convention.md)
 - Where is the contract source-of-truth policy documented? → [docs/adr/adr-020-contract-source-of-truth.md](docs/adr/adr-020-contract-source-of-truth.md)
 - Where are provider ownership and explicit Core simulation decisions recorded? → [docs/adr/adr-021-provider-neutral-conversations.md](docs/adr/adr-021-provider-neutral-conversations.md)
+- Why are DCS-BIOS subscriptions behind a domain catalog boundary? → [docs/adr/control-catalog-boundary.md](docs/adr/control-catalog-boundary.md)
 - Where is external harness integration documented? → [docs/harness/README.md](docs/harness/README.md)
 - Where is known structural debt tracked? → [docs/tech-debt/README.md](docs/tech-debt/README.md)
 
