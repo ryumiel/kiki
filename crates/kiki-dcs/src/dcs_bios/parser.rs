@@ -49,7 +49,7 @@ impl DcsBiosParser {
     }
 
     /// Returns whether every byte in a range was received in completed updates
-    /// since the most recent memory reset.
+    /// since the most recent memory reset or receipt invalidation.
     pub fn has_observed_bytes(&self, address: u16, length: usize) -> bool {
         if length == 0 {
             return false;
@@ -70,7 +70,10 @@ impl DcsBiosParser {
     /// A frame whose data began before expiry cannot establish a receipt when it
     /// completes after the next telemetry connection begins.
     pub fn invalidate_receipts(&mut self) {
-        if self.sync_state == SyncState::ReadingData && self.frame_bytes_read > 0 {
+        if matches!(
+            self.sync_state,
+            SyncState::ReadingLength | SyncState::ReadingData
+        ) {
             self.frame_observation_valid = false;
         }
         self.observed.fill(false);
@@ -98,6 +101,7 @@ impl DcsBiosParser {
                 SyncState::ReadingAddress => {
                     if i + 2 <= data.len() {
                         self.frame_address = u16::from_le_bytes([data[i], data[i + 1]]);
+                        self.frame_observation_valid = true;
                         self.sync_state = SyncState::ReadingLength;
                         i += 2;
                     } else {
@@ -112,7 +116,6 @@ impl DcsBiosParser {
                         } else {
                             self.sync_state = SyncState::ReadingData;
                             self.frame_bytes_read = 0;
-                            self.frame_observation_valid = true;
                         }
                         i += 2;
                     } else {
@@ -392,5 +395,36 @@ mod tests {
 
         complete_four_byte_frame(&mut parser);
         assert!(parser.has_observed_bytes(0x12E2, 4));
+    }
+
+    fn assert_expired_prefix_does_not_certify_frame(prefix: &[u8], suffix: &[u8]) {
+        let mut parser = DcsBiosParser::new();
+        parser.parse_packet(prefix);
+
+        parser.invalidate_receipts();
+        parser.parse_packet(suffix);
+
+        assert_eq!(
+            &parser.memory()[0x1200..0x1206],
+            &[0x01, 0x00, 0x01, 0x00, 0x01, 0x00]
+        );
+        assert!(!parser.has_observed_bytes(0x1200, 6));
+
+        parser.parse_packet(&[
+            0x55, 0x55, 0x55, 0x55, 0x00, 0x12, 0x06, 0x00, 0x01, 0x00, 0x01, 0x00, 0x01, 0x00,
+        ]);
+        assert!(parser.has_observed_bytes(0x1200, 6));
+    }
+
+    #[test]
+    fn expired_receipts_do_not_certify_header_or_address_prefixes() {
+        assert_expired_prefix_does_not_certify_frame(
+            &[0x55, 0x55, 0x55, 0x55, 0x00, 0x12, 0x06, 0x00],
+            &[0x01, 0x00, 0x01, 0x00, 0x01, 0x00],
+        );
+        assert_expired_prefix_does_not_certify_frame(
+            &[0x55, 0x55, 0x55, 0x55, 0x00, 0x12],
+            &[0x06, 0x00, 0x01, 0x00, 0x01, 0x00, 0x01, 0x00],
+        );
     }
 }

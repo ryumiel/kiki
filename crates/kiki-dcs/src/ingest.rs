@@ -45,7 +45,8 @@ impl IngestCoordinator {
     }
 
     /// Extract an output only when its source bytes have been received in a
-    /// completed DCS-BIOS update since the parser's most recent memory reset.
+    /// completed DCS-BIOS update since the parser's most recent memory reset
+    /// or receipt invalidation.
     pub fn observed_control_value(&self, id: &str) -> Option<ControlValue> {
         let control = self.controls.get(id)?;
         let output = control.outputs.first()?;
