@@ -56,4 +56,4 @@ battle-tested and already present in `Cargo.lock` transitively (via `reqwest`) �
 
 - 2026-03-21 — created — [PR #38](https://github.com/ryumiel/kiki/pull/38)
 - 2026-09-19 — Restructured this record into the AFDS decision-record format — preserve its decision and history under the current documentation standard — [commit 6ff8113](https://github.com/ryumiel/kiki/commit/6ff8113ab8a5aad887245bf23a9cb1b573fdf136)
-- 2026-09-19 — renamed from `adr-012-cors-middleware.md` — [migration commit 5b82bef](https://github.com/ryumiel/kiki/commit/5b82befc7a50c5b0e2629ac392c0fe0383843baf)
+- 2026-09-19 — renamed from `adr-012-cors-middleware.md` — [migration commit 5b82bef](https://github.com/ryumiel/kiki/commit/5b82bef68a8e57112a27f57d03383cf21157bd66)

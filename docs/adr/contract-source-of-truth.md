@@ -85,7 +85,7 @@ parallel definitions while making cross-pipeline references explicit.
 
 - 2026-05-16 — created — [PR #198](https://github.com/ryumiel/kiki/pull/198)
 - 2026-09-19 — Restructured this record into the AFDS decision-record format — preserve its decision and history under the current documentation standard — [commit 6ff8113](https://github.com/ryumiel/kiki/commit/6ff8113ab8a5aad887245bf23a9cb1b573fdf136)
-- 2026-09-19 — renamed from `adr-020-contract-source-of-truth.md` — [migration commit 5b82bef](https://github.com/ryumiel/kiki/commit/5b82befc7a50c5b0e2629ac392c0fe0383843baf)
+- 2026-09-19 — renamed from `adr-020-contract-source-of-truth.md` — [migration commit 5b82bef](https://github.com/ryumiel/kiki/commit/5b82bef68a8e57112a27f57d03383cf21157bd66)
 
 ## Related
 
