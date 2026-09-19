@@ -343,17 +343,27 @@ impl CoreRuntime {
                 }
                 Some(EngineChecklistStatus::Inactive) | None => {}
             }
-        } else if self.landing_episode_departed
-            && matches!(
-                self.checklist_engine.status(),
+        } else {
+            match self.checklist_engine.status() {
+                Some(EngineChecklistStatus::Active) => {
+                    self.landing_episode_departed = false;
+                }
                 Some(EngineChecklistStatus::Completed | EngineChecklistStatus::Aborted)
-            )
-        {
-            self.checklist_engine.reset();
-            self.landing_episode_consumed = false;
-            self.landing_episode_departed = false;
-            self.last_checklist_feedback = None;
-            self.last_checklist_mismatch_warning = None;
+                    if self.landing_episode_departed =>
+                {
+                    self.checklist_engine.reset();
+                    self.landing_episode_consumed = false;
+                    self.landing_episode_departed = false;
+                    self.last_checklist_feedback = None;
+                    self.last_checklist_mismatch_warning = None;
+                }
+                Some(
+                    EngineChecklistStatus::Inactive
+                    | EngineChecklistStatus::Completed
+                    | EngineChecklistStatus::Aborted,
+                )
+                | None => {}
+            }
         }
 
         let outcomes = self.rules.evaluate(snapshot);
@@ -646,6 +656,12 @@ impl CoreRuntime {
             && validation_ctx.current_phase == FlightPhase::Approach
         {
             self.landing_episode_consumed = true;
+        }
+        if result.executed {
+            self.last_checklist_mismatch_warning = None;
+            if starts_checklist {
+                self.landing_episode_departed = false;
+            }
         }
 
         self.render_checklist_result(&result, trace_id);
@@ -1550,6 +1566,68 @@ mod tests {
     }
 
     #[test]
+    fn approach_owned_or_explicit_episode_clears_departure_marker() {
+        let (command_tx, _command_rx) = mpsc::channel(1);
+        let (overlay_tx, _overlay_rx) = broadcast::channel(4);
+        let mut runtime = CoreRuntime::new(command_tx, false, overlay_tx, None, None, None);
+        let mut validation_ctx = WorldModel::default().validation_context();
+        validation_ctx.current_phase = FlightPhase::Enroute;
+        let approach = ContextSnapshotV2 {
+            derived: kiki_core::context_v2::DerivedState {
+                phase: FlightPhase::Approach,
+                phase_confidence: 0.8,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let departure = ContextSnapshotV2 {
+            derived: kiki_core::context_v2::DerivedState {
+                phase: FlightPhase::Enroute,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+
+        assert!(
+            runtime
+                .process_tool_request(&validation_ctx, checklist_request("start"))
+                .executed
+        );
+        runtime.evaluate_rules(&departure);
+        assert!(runtime.landing_episode_departed);
+        validation_ctx.current_phase = FlightPhase::Approach;
+        runtime.evaluate_rules(&approach);
+        assert!(!runtime.landing_episode_departed);
+        assert!(
+            runtime
+                .process_tool_request(&validation_ctx, checklist_request("abort"))
+                .executed
+        );
+        runtime.evaluate_rules(&approach);
+        assert_eq!(
+            runtime.checklist_engine.status(),
+            Some(EngineChecklistStatus::Aborted)
+        );
+
+        assert!(
+            runtime
+                .process_tool_request(&validation_ctx, checklist_request("start"))
+                .executed
+        );
+        assert!(!runtime.landing_episode_departed);
+        assert!(
+            runtime
+                .process_tool_request(&validation_ctx, checklist_request("abort"))
+                .executed
+        );
+        runtime.evaluate_rules(&approach);
+        assert_eq!(
+            runtime.checklist_engine.status(),
+            Some(EngineChecklistStatus::Aborted)
+        );
+    }
+
+    #[test]
     fn observed_landing_gear_advances_once_and_mismatch_holds_with_warning() {
         let (command_tx, _command_rx) = mpsc::channel(1);
         let (overlay_tx, _overlay_rx) = broadcast::channel(16);
@@ -1677,6 +1755,28 @@ mod tests {
                 ..
             })
         ));
+
+        assert!(
+            runtime
+                .process_tool_request(&validation_ctx, checklist_request("abort"))
+                .executed
+        );
+        for action in ["start", "advance", "advance"] {
+            assert!(
+                runtime
+                    .process_tool_request(&validation_ctx, checklist_request(action))
+                    .executed
+            );
+        }
+        while overlay_rx.try_recv().is_ok() {}
+        runtime.evaluate_rules(&approach);
+        assert!(matches!(
+            overlay_rx.try_recv(),
+            Ok(OverlayPayload::Subtitle {
+                severity: Some(OverlaySeverity::Warning),
+                ..
+            })
+        ));
     }
 
     #[tokio::test]
@@ -1684,6 +1784,7 @@ mod tests {
         let ws_port = available_tcp_port();
         let http_port = available_tcp_port();
         let audio_ws_port = available_tcp_port();
+        let data_dir = tempfile::tempdir().unwrap();
         let network = NetworkConfig {
             bind_host: "127.0.0.1".to_string(),
             ws_port,
@@ -1696,13 +1797,14 @@ mod tests {
             CoreRuntimeConfig {
                 vaicom_mode: false,
                 session_dir: None,
-                data_dir: None,
+                data_dir: Some(data_dir.path().to_path_buf()),
                 dcs_bios_dir: None,
                 network,
             },
             shutdown_rx,
         )
         .await;
+        let auth_token = kiki_core::ipc_token::read_token_file(data_dir.path()).unwrap();
 
         let mut startup_attempts = 99;
         let mut client = loop {
@@ -1728,7 +1830,7 @@ mod tests {
                     version: kiki_core::contracts::CONTRACT_VERSION.to_string(),
                     role: "rio".to_string(),
                     capability_stream_v1: Some(false),
-                    auth_token: None,
+                    auth_token: Some(auth_token),
                     audio_ws_port: None,
                 })
                 .unwrap(),
