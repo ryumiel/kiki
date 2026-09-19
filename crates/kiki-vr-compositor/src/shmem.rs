@@ -505,7 +505,7 @@ impl AcquiredFrame<'_> {
     /// Normal Rust unwinding drops the frame and clears the reservation. If a
     /// process aborts or leaks the frame, recovery relies on a later overwrite
     /// in the same epoch or on a producer_session_id change starting a new
-    /// epoch, per ADR-014.
+    /// epoch, per docs/adr/vr-overlay-shared-memory-protocol.md.
     pub fn frame_ref(&self) -> u64 {
         self.reserved_frame_ref
     }

@@ -3,7 +3,7 @@
 ## Two codegen pipelines
 
 Kiki has two TypeScript codegen pipelines, with disjoint inputs and
-outputs. ADR-020 fixes which type belongs to which pipeline; this doc
+outputs. [ADR-020](../adr/contract-source-of-truth.md) fixes which type belongs to which pipeline; this doc
 is the operational reference.
 
 ### Pipeline 1 — JSON-Schema → TypeScript
@@ -85,7 +85,7 @@ union).
 
 - **Script:** `scripts/codegen/inject-tsrs-imports.js`.
 - **Static identifier map:** the script holds a table mapping each
-  ts-rs-emitted filename to the identifiers it references. ADR-020
+  ts-rs-emitted filename to the identifiers it references. [ADR-020](../adr/contract-source-of-truth.md)
   documents the trade-off (deferred auto-discovery). This map is the
   import authority; generated files do not discover or preserve
   additional `./generated-types` identifiers on their own.
@@ -156,6 +156,6 @@ union).
 
 ## References
 
-- [ADR-019](../adr/adr-019-wire-format-naming-convention.md) — wire-format snake_case.
-- [ADR-020](../adr/adr-020-contract-source-of-truth.md) — contract source-of-truth policy.
+- [ADR-019](../adr/wire-format-naming-convention.md) — wire-format snake_case.
+- [ADR-020](../adr/contract-source-of-truth.md) — contract source-of-truth policy.
 - [MAP.md](../../MAP.md) — index of where types and pipelines live.

@@ -9,9 +9,9 @@ PCM behavior. A local test path must exercise Core decisions without pretending
 that mocked execution qualifies DCS or a live provider.
 
 This decision extends the headless composition established by
-[ADR-005](adr-005-headless-core-mode.md), preserves the separate media/control
-boundary in [ADR-013](adr-013-dedicated-audio-websocket.md), and retains the
-contract authority defined by [ADR-020](adr-020-contract-source-of-truth.md).
+[ADR-005](headless-core-composition.md), preserves the separate media/control
+boundary in [ADR-013](core-rio-audio-transport.md), and retains the
+contract authority defined by [ADR-020](contract-source-of-truth.md).
 
 ## Decision
 

@@ -49,7 +49,7 @@ configuration snapshots from diverging inside a running process.
 
 **Single authoritative `NetworkConfig` per process.** Every subsystem downstream of the entry point sees the same bind host and port set. Future drift hazards (side effects in `from_env`, process-env mutation between resolves) cannot introduce snapshot disagreement because there is only one snapshot.
 
-**Observability of the fallback path becomes consistent.** Every site that previously logged differently (`log::warn!` with `[Preflight]`, `eprintln!` with `⚠ [tag]`, silent) now emits one canonical message through `log::warn!`. The CLI port resolver gains visibility (previously silent); the CLI doctor command moves from `eprintln!` to `log::warn!` — same destination (stderr via `env_logger` per ADR-010), now timestamped and level-tagged.
+**Observability of the fallback path becomes consistent.** Every site that previously logged differently (`log::warn!` with `[Preflight]`, `eprintln!` with `⚠ [tag]`, silent) now emits one canonical message through `log::warn!`. The CLI port resolver gains visibility (previously silent); the CLI doctor command moves from `eprintln!` to `log::warn!` — same destination (stderr via `env_logger` per [ADR-010](workspace-logging-convention.md)), now timestamped and level-tagged.
 
 **Breaking API changes inside the workspace.** `NetworkConfig::from_env`, `RuntimeWiring::new`, and `runtime::run` all change signatures. No external consumers exist today, so the migration is a single-PR mechanical change across five crates (`kiki-core`, `kiki-runtime`, `kiki-desktop`, `kiki-tools`, plus test fixtures). The change is not split because splitting would require temporary adapters that the follow-up PR immediately deletes — pure churn.
 
@@ -65,4 +65,4 @@ configuration snapshots from diverging inside a running process.
 
 - [Issue #140](https://github.com/ryumiel/kiki/issues/140)
 - [PR #139](https://github.com/ryumiel/kiki/pull/139)
-- [ADR-010](adr-010-workspace-logging-convention.md)
+- [ADR-010](workspace-logging-convention.md)

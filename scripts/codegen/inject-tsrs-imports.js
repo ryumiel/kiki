@@ -7,10 +7,10 @@
  * applies `import type { … } from "./generated-types";` declarations for
  * each ts-rs-emitted file based on a static identifier table.
  *
- * See ADR-020 and docs/arch/contracts.md for the policy. The static map
+ * See docs/adr/contract-source-of-truth.md and docs/arch/contracts.md for the policy. The static map
  * duplicates the `#[ts(type = ...)]` strings in
  * crates/kiki-desktop/src/events.rs; auto-discovery via the TypeScript
- * compiler API is deferred per ADR-020.
+ * compiler API is deferred per docs/adr/contract-source-of-truth.md.
  */
 import fs from "node:fs";
 import path from "node:path";

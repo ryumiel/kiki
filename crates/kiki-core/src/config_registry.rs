@@ -788,7 +788,8 @@ impl NetworkConfig {
     /// is [`crate::bootstrap::resolve_network_config`], which handles both
     /// arms of `AppPaths::resolve()` (file path on Ok, `None` with a single
     /// `log::warn!` on Err) and enforces the single-resolve-per-process
-    /// discipline described in ADR-016. Subsystems below the process edge
+    /// discipline described in docs/adr/network-configuration-resolution.md.
+    /// Subsystems below the process edge
     /// receive an already-resolved `NetworkConfig` threaded through
     /// `RuntimeWiring::new` / `runtime::run` and do not call `from_env`
     /// themselves.

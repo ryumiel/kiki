@@ -2,7 +2,7 @@
 
 ## Context
 
-Extends ADR-019 (wire-format snake_case). ADR-019 fixed how fields are
+Extends [ADR-019](wire-format-naming-convention.md) (wire-format snake_case). [ADR-019](wire-format-naming-convention.md) fixed how fields are
 named on the wire; this ADR fixes where each wire-format type *lives*.
 
 Two codegen pipelines coexist:
@@ -88,7 +88,7 @@ parallel definitions while making cross-pipeline references explicit.
 
 ## Related
 
-- [ADR-019](adr-019-wire-format-naming-convention.md)
+- [ADR-019](wire-format-naming-convention.md)
 - [contracts architecture](../arch/contracts.md)
 - [Issue #80](https://github.com/ryumiel/kiki/issues/80)
 - [Issue #79](https://github.com/ryumiel/kiki/issues/79)

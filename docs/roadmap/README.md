@@ -26,7 +26,7 @@ durable implementation detail belongs in [../arch/overview.md](../arch/overview.
   already in place. See [../../desktop/README.md](../../desktop/README.md),
   [../arch/vr-system.md](../arch/vr-system.md),
   [../arch/audio-and-ptt.md](../arch/audio-and-ptt.md), and
-  [ADR-005](../adr/adr-005-headless-core-mode.md).
+  [ADR-005](../adr/headless-core-composition.md).
 
 ## Roadmap Item Inventory
 
@@ -74,7 +74,7 @@ See [Delivery Sequencing](#delivery-sequencing) for the current milestone orderi
 - **Owning docs:** [../arch/overview.md](../arch/overview.md),
   [../ipc/core-rio.md](../ipc/core-rio.md),
   [../arch/rio-boundary.md](../arch/rio-boundary.md), and
-  [../adr/adr-011-ipc-auth-token.md](../adr/adr-011-ipc-auth-token.md).
+  [../adr/ipc-authentication.md](../adr/ipc-authentication.md).
 - **Closeout note:** Structured logging, loopback-default binding, dependency auditing, IPC auth,
   and `/health` subsystem readiness live in their owning architecture, IPC, and module docs.
 
@@ -88,8 +88,8 @@ See [Delivery Sequencing](#delivery-sequencing) for the current milestone orderi
   swap, dynamic radio grammar, and the two-lane local-versus-agent model are already in place.
 - **Remaining follow-through:** flight phase filtering still needs to close an important safety
   gap. See
-  [ADR-006](../adr/adr-006-channel-assignment-rules.md),
-  [ADR-007](../adr/adr-007-intent-routing-radio-gating.md),
+  [ADR-006](../adr/channel-assignment-rules.md),
+  [ADR-007](../adr/intent-routing-radio-gating.md),
   [../arch/audio-and-ptt.md](../arch/audio-and-ptt.md), and
   [../../crates/kiki-speech/vosk-intent-recognizer.md](../../crates/kiki-speech/vosk-intent-recognizer.md).
 
@@ -102,7 +102,7 @@ See [Delivery Sequencing](#delivery-sequencing) for the current milestone orderi
 - **Owning docs:** [../../desktop/README.md](../../desktop/README.md),
   [../arch/ui-observability.md](../arch/ui-observability.md),
   [../ipc/vr-overlay-shmem.md](../ipc/vr-overlay-shmem.md),
-  [../adr/adr-014-vr-overlay-shm-multi-reader-protocol.md](../adr/adr-014-vr-overlay-shm-multi-reader-protocol.md),
+  [../adr/vr-overlay-shared-memory-protocol.md](../adr/vr-overlay-shared-memory-protocol.md),
   and [../../crates/kiki-vr-compositor/architecture.md](../../crates/kiki-vr-compositor/architecture.md).
 - **Closeout note:** Protocol v4 transport is owned by the ADR, IPC, and compositor docs.
   The remaining first-run onboarding scope is absorbed by the Desktop UI Setup mode
@@ -140,10 +140,10 @@ See [Delivery Sequencing](#delivery-sequencing) for the current milestone orderi
 - **Current boundary:** Group A telemetry publication is now complete, including fuel quantities
   (`lua.fuel_internal_kg`, `lua.fuel_external_kg`) flowing through the V2 snapshot to the published API. The next major expansion is Group B slow
   systems such as electrical, hydraulics, caution lights, and similar gaps.
-- **Primary references:** [ADR-008](../adr/adr-008-dcs-source-selection.md),
+- **Primary references:** [ADR-008](../adr/dcs-source-selection.md),
   [../arch/dcs-data-source-implementation.md](../arch/dcs-data-source-implementation.md),
   [../arch/vaicom-comms-model.md](../arch/vaicom-comms-model.md), and
-  [ADR-015](../adr/adr-015-gauge-denormalization-tuning.md) (gauge calibration tooling
+  [ADR-015](../adr/gauge-denormalization-tuning.md) (gauge calibration tooling
   improves source quality for expanded telemetry).
 
 ### Foundation and DCS Companion MVP
@@ -166,7 +166,7 @@ See [Delivery Sequencing](#delivery-sequencing) for the current milestone orderi
 - **Owning docs:** [../arch/vaicom-comms-model.md](../arch/vaicom-comms-model.md),
   [../ipc/vaicom-dcs-udp.md](../ipc/vaicom-dcs-udp.md),
   [../knowledge/vaicom-and-dcs.md](../knowledge/vaicom-and-dcs.md), and
-  [ADR-007](../adr/adr-007-intent-routing-radio-gating.md).
+  [ADR-007](../adr/intent-routing-radio-gating.md).
 
 ### Multi-Aircraft Support
 
@@ -178,8 +178,8 @@ See [Delivery Sequencing](#delivery-sequencing) for the current milestone orderi
 - **Remaining follow-through:** runtime aircraft selection still starts from a hardcoded F-14B
   control-load path. See
   [hardcoded-aircraft-and-json-path.md](../tech-debt/hardcoded-aircraft-and-json-path.md).
-- **Owning docs:** [ADR-009](../adr/adr-009-aircraft-data-architecture.md),
-  [ADR-008 multi-aircraft concept](../adr/adr-008-dcs-source-selection.md#multi-aircraft-architecture-concept),
+- **Owning docs:** [ADR-009](../adr/aircraft-data-architecture.md),
+  [ADR-008 multi-aircraft concept](../adr/dcs-source-selection.md#multi-aircraft-architecture-concept),
   [contracts/aircraft/](../../contracts/aircraft/), and [contracts/intents/](../../contracts/intents/).
 
 ### Desktop UI and API Surface Reorganization
@@ -194,7 +194,7 @@ See [Delivery Sequencing](#delivery-sequencing) for the current milestone orderi
   legacy event compatibility cleanup.
 - **Primary references:** [../arch/ui-observability.md](../arch/ui-observability.md),
   [../../desktop/README.md](../../desktop/README.md), and
-  [ADR-015](../adr/adr-015-gauge-denormalization-tuning.md) (gauge tooling).
+  [ADR-015](../adr/gauge-denormalization-tuning.md) (gauge tooling).
 
 ### Pluggable Platform Architecture
 
@@ -224,10 +224,10 @@ prerequisites that de-risk everything after.
 
 **Foundations (linearized: tech debt → gauge DX → event model).** Three sequential
 phases, each clearing the path for the next. First, resolve data pipeline tech debt
-([dual snapshot eliminated — ADR-018](../adr/adr-018-single-bios-write-path.md) and subscription
+([dual snapshot eliminated — ADR-018](../adr/bios-telemetry-state-ownership.md) and subscription
 catalog reconnection covered by the data-plane docs) so the event model builds on a single
 authoritative write path. Then, deliver gauge denormalization tuning infrastructure
-([ADR-015](../adr/adr-015-gauge-denormalization-tuning.md) — runtime-loadable LUTs and standalone
+([ADR-015](../adr/gauge-denormalization-tuning.md) — runtime-loadable LUTs and standalone
 CLI tooling), which is self-contained in `kiki-dcs` and does not depend on the event model.
 Finally, finish desktop follow-through on top of the domain-scoped event model: mode-based layout,
 dev-mode gating, and legacy compatibility cleanup.

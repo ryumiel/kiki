@@ -10,7 +10,7 @@ and wheel menu navigation; Device 1 (PROXY) handles SET commands for radio and
 TACAN channel tuning. Commands sent to the wrong device are silently ignored by
 DCS with no error feedback.
 
-This note complements the canonical routing decision in [../adr/adr-007-intent-routing-radio-gating.md](../adr/adr-007-intent-routing-radio-gating.md) and the VAICOM adapter entry doc in [../../crates/kiki-dcs/src/vaicom/README.md](../../crates/kiki-dcs/src/vaicom/README.md). It keeps the device-level execution details, menu-sequence behavior, and matching heuristics that are too implementation-specific for the decision record itself.
+This note complements the canonical routing decision in [../adr/intent-routing-radio-gating.md](../adr/intent-routing-radio-gating.md) and the VAICOM adapter entry doc in [../../crates/kiki-dcs/src/vaicom/README.md](../../crates/kiki-dcs/src/vaicom/README.md). It keeps the device-level execution details, menu-sequence behavior, and matching heuristics that are too implementation-specific for the decision record itself.
 
 ## Key Learnings
 
@@ -118,7 +118,7 @@ All JESTER intents must be present in the ToolBridge validation path (`crates/ki
 The `evaluate_jester()` method always returns `None` (allowed) — validation happens at the
 `JesterController` level.
 
-Related decision: [../adr/adr-007-intent-routing-radio-gating.md](../adr/adr-007-intent-routing-radio-gating.md)
+Related decision: [../adr/intent-routing-radio-gating.md](../adr/intent-routing-radio-gating.md)
 
 ### 8. ATC Intent wMsg IDs
 
@@ -182,5 +182,5 @@ Adding a new intent requires:
 
 - [VAICOM Adapter](../../crates/kiki-dcs/src/vaicom/README.md)
 - [F-14 PROXY Device Architecture](../../crates/kiki-dcs/src/vaicom/jester/architecture.md)
-- [ADR-007: Intent Routing and Radio Gating](../adr/adr-007-intent-routing-radio-gating.md)
+- [ADR-007: Intent Routing and Radio Gating](../adr/intent-routing-radio-gating.md)
 - [VAICOM & DCS Integration Knowledge](vaicom-and-dcs.md)

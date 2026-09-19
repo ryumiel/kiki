@@ -12,5 +12,5 @@
 
 ## Input model references
 
-- ICS and radio gating behavior: [../../adr/adr-007-intent-routing-radio-gating.md](../../adr/adr-007-intent-routing-radio-gating.md)
+- ICS and radio gating behavior: [../../adr/intent-routing-radio-gating.md](../../adr/intent-routing-radio-gating.md)
 - Recipient class map: [../../../contracts/intents/_recipient_map.json](../../../contracts/intents/_recipient_map.json)

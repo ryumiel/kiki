@@ -501,7 +501,8 @@ impl VrBridge {
     /// - `consumer_liveness_known`: whether shared memory currently exposes a
     ///   trustworthy consumer liveness signal.
     /// - `consumer_alive`: valid only when `consumer_liveness_known` is true.
-    ///   Protocol v4 intentionally leaves this false because ADR-014 forbids
+    ///   Protocol v4 intentionally leaves this false because
+    ///   docs/adr/vr-overlay-shared-memory-protocol.md forbids
     ///   treating reservation activity as a liveness heartbeat.
     pub fn health_status(&mut self) -> VrHealthStatus {
         VrHealthStatus {

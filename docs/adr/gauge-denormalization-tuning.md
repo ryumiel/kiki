@@ -280,7 +280,7 @@ The `OnceLock<ArcSwap<GaugeLutStore>>` singleton is process-global. Tests that c
 groups, but the race was serialized-around rather than eliminated.
 
 Applying the same test-isolation philosophy as
-[ADR-016](adr-016-network-config-single-resolve.md) — extract a pure core and keep
+[ADR-016](network-configuration-resolution.md) — extract a pure core and keep
 the process-global as a thin wrapper — the pure computation logic was extracted from
 the free functions into `GaugeLutStore` methods:
 
@@ -378,5 +378,5 @@ Keep `include_str!()` as the primary LUT source but allow a runtime overlay file
 - [ingest coordinator](../../crates/kiki-dcs/src/ingest.rs)
 - [CLI entry point](../../crates/kiki-tools/src/cli/main.rs)
 - [DCS-BIOS UDP listener](../../crates/kiki-dcs/src/dcs_bios/udp.rs)
-- [ADR-008](adr-008-dcs-source-selection.md)
-- [ADR-009](adr-009-aircraft-data-architecture.md)
+- [ADR-008](dcs-source-selection.md)
+- [ADR-009](aircraft-data-architecture.md)

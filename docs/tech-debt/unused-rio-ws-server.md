@@ -58,4 +58,4 @@ Low
 
 - [Core-Rio IPC](../ipc/core-rio.md)
 - [Rio boundary](../arch/rio-boundary.md)
-- [ADR-013: Dedicated Audio WebSocket](../adr/adr-013-dedicated-audio-websocket.md)
+- [ADR-013: Dedicated Audio WebSocket](../adr/core-rio-audio-transport.md)
