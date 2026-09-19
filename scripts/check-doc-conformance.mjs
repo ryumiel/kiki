@@ -446,17 +446,24 @@ function listingLinkNodes(content) {
     .filter((node) => node.type === "heading")
     .map((node) => ({
       line: node.position?.start?.line ?? 1,
+      depth: node.depth,
       text: [...walkMarkdownTree(node)]
         .filter((child) => child.type === "text" || child.type === "inlineCode")
         .map((child) => child.value)
         .join(""),
     }));
-  const isInRelatedSection = (line) => {
-    const section = headings
-      .filter((heading) => heading.line < line)
-      .at(-1)?.text;
-    return /\b(?:related|references?)\b/i.test(section ?? "");
-  };
+  const isInRelatedSection = (line) =>
+    headings.some(
+      (section) =>
+        section.line < line &&
+        /\b(?:related|references?)\b/i.test(section.text) &&
+        !headings.some(
+          (heading) =>
+            heading.line > section.line &&
+            heading.line < line &&
+            heading.depth <= section.depth,
+        ),
+    );
   const listRanges = [...walkMarkdownTree(tree)]
     .filter((node) => node.type === "listItem")
     .filter((node) => {
@@ -620,7 +627,7 @@ function findIndexFindings(root, files) {
 }
 
 function acceptedDeviation(content, pathName) {
-  let inAcceptedDeviations = false;
+  let acceptedDeviationDepth = null;
   for (const node of markdownTree(content).children ?? []) {
     if (node.type === "heading") {
       const heading = [...walkMarkdownTree(node)]
@@ -629,11 +636,16 @@ function acceptedDeviation(content, pathName) {
         .join("")
         .trim()
         .toLowerCase();
-      inAcceptedDeviations =
-        node.depth === 2 && heading === "accepted deviations";
+      if (
+        acceptedDeviationDepth !== null &&
+        node.depth <= acceptedDeviationDepth
+      )
+        acceptedDeviationDepth = null;
+      if (node.depth === 2 && heading === "accepted deviations")
+        acceptedDeviationDepth = node.depth;
       continue;
     }
-    if (!inAcceptedDeviations) continue;
+    if (acceptedDeviationDepth === null) continue;
     const entries =
       node.type === "list"
         ? node.children.filter((child) => child.type === "listItem")
@@ -875,11 +887,19 @@ function findHarnessFindings(root) {
       try {
         const output = childProcess.execFileSync(
           "git",
-          ["check-ignore", "-v", "--no-index", probe],
+          [
+            "-c",
+            "core.excludesFile=",
+            "check-ignore",
+            "-v",
+            "--no-index",
+            probe,
+          ],
           { cwd: root, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] },
         );
         // A nested .gitignore can re-include a child of the declaration, while
-        // global excludes or .git/info/exclude are not repository policy.
+        // The empty command configuration suppresses global excludes; Git's
+        // .git/info/exclude source is also not repository policy.
         // Git reports repository-owned ignore sources relative to the worktree;
         // an absolute source is a global excludes file even when it ends in
         // .gitignore or happens to point inside the repository.

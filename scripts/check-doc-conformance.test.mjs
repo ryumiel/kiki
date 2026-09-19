@@ -211,6 +211,50 @@ test("excludes canonical table rows in related sections from index membership", 
   assert.ok(!findings.some((item) => item.rule === "index_missing"));
 });
 
+test("keeps related ownership through nested headings and ends at a peer heading", () => {
+  write("docs/specs/one.md", "# One\n");
+  write(
+    "docs/specs/README.md",
+    [
+      "# Specs",
+      "",
+      "- [one](one.md)",
+      "",
+      "## Related documents",
+      "",
+      "### Further reading",
+      "",
+      "- [one reference](one.md)",
+      "",
+      "| Document | Notes |",
+      "| --- | --- |",
+      "| [one reference](one.md) | Related material |",
+      "",
+      "## Documents",
+      "",
+      "| Document | Notes |",
+      "| --- | --- |",
+      "| [one again](one.md) | A genuine listing |",
+      "",
+    ].join("\n"),
+  );
+  initializeGit();
+  trackAll();
+
+  const findings = analyzeRepository({
+    root: tempRoot,
+    includeMechanicalCoverage: true,
+  });
+
+  assert.ok(
+    findings.some(
+      (item) =>
+        item.rule === "index_duplicate" && item.message.endsWith(" 2 times"),
+    ),
+  );
+  assert.ok(!findings.some((item) => item.rule === "index_missing"));
+});
+
 test("leaves same-document index fragments to links-and-paths coverage", () => {
   write(
     "docs/specs/README.md",
@@ -336,6 +380,40 @@ test("requires the root ignore policy and rejects nested harness exceptions", ()
     includeMechanicalCoverage: true,
   });
   assert.ok(findings.some((item) => item.rule === "harness_negation"));
+});
+
+test("does not accept a relative global excludes file as repository policy", () => {
+  write(
+    "docs/harness/external-harness-boundary.md",
+    [
+      "# Harness",
+      "",
+      "## Declared Harness Working Directories",
+      "",
+      "| Glob | What it holds |",
+      "|------|---------------|",
+      "| `logs/` | fixture state |",
+      "",
+    ].join("\n"),
+  );
+  write(".gitignore", "\n");
+  write("desktop/owned.md", "tracked scope\n");
+  write("desktop/.gitignore", "logs\n");
+  initializeGit();
+  trackAll();
+  assert.equal(
+    spawnSync("git", ["config", "core.excludesFile", "desktop/.gitignore"], {
+      cwd: tempRoot,
+    }).status,
+    0,
+  );
+
+  const findings = analyzeRepository({
+    root: tempRoot,
+    includeMechanicalCoverage: true,
+  });
+
+  assert.ok(findings.some((item) => item.rule === "harness_ignore"));
 });
 
 test("rejects a broad root negation even when verbose ignore reports a match", () => {
@@ -532,6 +610,60 @@ test("accepts wrapped deviation entries without borrowing another entry trigger"
     findings.some(
       (item) =>
         item.rule === "structure_should" && item.file === "docs/roadmap/",
+    ),
+  );
+});
+
+test("keeps nested accepted deviations scoped to their section and entry", () => {
+  write(
+    "MAP.md",
+    [
+      "# MAP",
+      "",
+      "## Accepted deviations",
+      "",
+      "### Product documents",
+      "",
+      "- `docs/specs/`: absent because the fixture has no specs;",
+      "  revisit when product work starts.",
+      "- `docs/roadmap/`: absent because the fixture has no roadmap.",
+      "- Revisit when planning starts.",
+      "- `docs/adr/`: absent because records are not needed; revisit when records exist.",
+      "",
+      "## Other notes",
+      "",
+      "- `docs/tech-debt/`: absent because debt is not tracked; revisit when debt exists.",
+      "",
+    ].join("\n"),
+  );
+
+  const findings = analyzeRepository({
+    root: tempRoot,
+    includeMechanicalCoverage: true,
+  });
+
+  assert.ok(!findings.some((item) => item.file === "docs/specs/"));
+  assert.ok(
+    findings.some(
+      (item) =>
+        item.rule === "structure_should" && item.file === "docs/roadmap/",
+    ),
+  );
+  assert.ok(
+    findings.some(
+      (item) =>
+        item.rule === "structure_should" && item.file === "docs/tech-debt/",
+    ),
+  );
+  assert.ok(
+    findings.some(
+      (item) =>
+        item.rule === "structure_non_deviable" && item.file === "docs/adr/",
+    ),
+  );
+  assert.ok(
+    findings.some(
+      (item) => item.rule === "structure_missing" && item.file === "AGENTS.md",
     ),
   );
 });
