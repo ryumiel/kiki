@@ -385,6 +385,9 @@ impl CoreRuntime {
     }
 
     pub fn process_telemetry(&mut self, data: &[u8]) -> HashMap<String, ControlValue> {
+        if !self.dcs_connected() {
+            self.ingest.invalidate_receipts();
+        }
         self.ingest.process_dcs_bios_packet(data);
         let bios_map = self.ingest.extract_bios_map();
         self.last_telemetry_at = Some(Instant::now());
@@ -2116,6 +2119,56 @@ mod tests {
                 runtime
                     .process_tool_request(&validation_ctx, checklist_request("advance"))
                     .executed
+            );
+        }
+    }
+
+    #[test]
+    fn expired_gear_receipts_require_fresh_complete_frames_after_reconnect() {
+        for evaluate_during_gap in [false, true] {
+            let (command_tx, _command_rx) = mpsc::channel(1);
+            let (overlay_tx, _overlay_rx) = broadcast::channel(4);
+            let mut runtime = CoreRuntime::new(command_tx, false, overlay_tx, None, None, None);
+            runtime.ingest = IngestCoordinator::new(checklist_gear_controls());
+            let validation_ctx = WorldModel::default().validation_context();
+            let approach = ContextSnapshotV2 {
+                derived: kiki_core::context_v2::DerivedState {
+                    phase: FlightPhase::Approach,
+                    phase_confidence: 0.8,
+                    ..Default::default()
+                },
+                ..Default::default()
+            };
+
+            for action in ["start", "advance", "advance"] {
+                assert!(
+                    runtime
+                        .process_tool_request(&validation_ctx, checklist_request(action))
+                        .executed
+                );
+            }
+            for (address, value) in [(0x1200, 1), (0x1202, 1), (0x1204, 1)] {
+                runtime.process_telemetry(&telemetry_packet(address, value));
+            }
+
+            runtime.last_telemetry_at =
+                Some(Instant::now() - Duration::from_secs(DCS_STALE_TIMEOUT_SECS + 1));
+            if evaluate_during_gap {
+                runtime.evaluate_rules(&approach);
+                assert_eq!(runtime.checklist_engine.current_step(), Some("Gear — DOWN"));
+            }
+
+            runtime.process_telemetry(&telemetry_packet(0x1300, 1));
+            runtime.evaluate_rules(&approach);
+            assert_eq!(runtime.checklist_engine.current_step(), Some("Gear — DOWN"));
+
+            for (address, value) in [(0x1200, 1), (0x1202, 1), (0x1204, 1)] {
+                runtime.process_telemetry(&telemetry_packet(address, value));
+            }
+            runtime.evaluate_rules(&approach);
+            assert_eq!(
+                runtime.checklist_engine.current_step(),
+                Some("Flaps — FULL")
             );
         }
     }

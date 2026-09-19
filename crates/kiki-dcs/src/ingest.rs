@@ -35,6 +35,10 @@ impl IngestCoordinator {
         self.parser.parse_packet(data);
     }
 
+    pub fn invalidate_receipts(&mut self) {
+        self.parser.invalidate_receipts();
+    }
+
     /// Extract all BIOS values as a flat map with denormalization applied.
     pub fn extract_bios_map(&self) -> HashMap<String, ControlValue> {
         generic_extract::extract_all(&self.controls, self.parser.memory())
@@ -186,6 +190,28 @@ mod tests {
 
         assert_eq!(ingest.observed_control_value("UNKNOWN"), None);
         assert_eq!(ingest.observed_control_value("NO_OUTPUT"), None);
+        assert_eq!(ingest.observed_control_value("GEAR_LAMP"), None);
+    }
+
+    #[test]
+    fn invalidating_receipts_preserves_extraction_but_hides_observed_values() {
+        let mut controls = HashMap::new();
+        controls.insert("GEAR_LAMP".to_string(), bool_control("GEAR_LAMP", 0x1200));
+        let mut ingest = IngestCoordinator::new(controls);
+
+        ingest
+            .process_dcs_bios_packet(&[0x55, 0x55, 0x55, 0x55, 0x00, 0x12, 0x02, 0x00, 0x01, 0x00]);
+        assert_eq!(
+            ingest.observed_control_value("GEAR_LAMP"),
+            Some(ControlValue::Bool(true))
+        );
+
+        ingest.invalidate_receipts();
+
+        assert_eq!(
+            ingest.extract_bios_map().get("GEAR_LAMP"),
+            Some(&ControlValue::Bool(true))
+        );
         assert_eq!(ingest.observed_control_value("GEAR_LAMP"), None);
     }
 }

@@ -94,6 +94,9 @@ not flicker between partial updates.
 `IngestCoordinator::observed_control_value` is the receipt-aware reader for
 consumers that need current evidence rather than a default-inclusive cockpit
 snapshot. It returns a value only after the control's complete output range was
-received since reset; the runtime uses it for the bounded checklist gear-lamp
-predicate. `extract_bios_map` remains the world-model snapshot path and must
-not be used as completion evidence.
+received since reset and since the most recent expired telemetry connection.
+On connectivity expiry, receipt provenance is cleared without changing parser
+memory, so a frame that began before expiry cannot certify old bytes after
+traffic resumes. The runtime uses this reader for the bounded checklist
+gear-lamp predicate. `extract_bios_map` remains the world-model snapshot path
+and must not be used as completion evidence.

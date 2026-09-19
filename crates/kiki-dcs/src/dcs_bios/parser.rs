@@ -66,6 +66,16 @@ impl DcsBiosParser {
         self.observed[start..end].iter().all(|observed| *observed)
     }
 
+    /// Expire receipt provenance without changing the cockpit memory snapshot.
+    /// A frame whose data began before expiry cannot establish a receipt when it
+    /// completes after the next telemetry connection begins.
+    pub fn invalidate_receipts(&mut self) {
+        if self.sync_state == SyncState::ReadingData && self.frame_bytes_read > 0 {
+            self.frame_observation_valid = false;
+        }
+        self.observed.fill(false);
+    }
+
     pub fn process_bytes(&mut self, data: &[u8]) -> Vec<ParsedUpdate> {
         if !data.is_empty() && self.last_update.elapsed() > self.reset_gap {
             self.reset_memory();
@@ -363,6 +373,21 @@ mod tests {
         parser.set_reset_gap(Duration::from_secs(5));
         parser.last_update = Instant::now() - Duration::from_secs(6);
         parser.parse_packet(&[0xCC, 0xDD]);
+        assert!(!parser.has_observed_bytes(0x12E2, 4));
+
+        complete_four_byte_frame(&mut parser);
+        assert!(parser.has_observed_bytes(0x12E2, 4));
+    }
+
+    #[test]
+    fn expired_receipts_do_not_certify_a_frame_started_before_expiry() {
+        let mut parser = DcsBiosParser::new();
+        begin_partial_four_byte_frame(&mut parser);
+
+        parser.invalidate_receipts();
+        parser.parse_packet(&[0xCC, 0xDD]);
+
+        assert_eq!(&parser.memory()[0x12E2..0x12E6], &[0xAA, 0xBB, 0xCC, 0xDD]);
         assert!(!parser.has_observed_bytes(0x12E2, 4));
 
         complete_four_byte_frame(&mut parser);
