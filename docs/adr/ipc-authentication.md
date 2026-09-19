@@ -75,4 +75,4 @@ LAN-exposed IPC while retaining an injectable test path.
 - 2026-09-19 — Retired Rio's unused inbound listener and its endpoint
   configuration — it had no production callers while the authenticated outbound
   Core connection carried control traffic — [commit 98fcdc89c97f73785ae3f258a1b68f9de2866e55](https://github.com/ryumiel/kiki/commit/98fcdc89c97f73785ae3f258a1b68f9de2866e55)
-- 2026-09-19 — renamed from `adr-011-ipc-auth-token.md` — [migration commit 5b82bef](https://github.com/ryumiel/kiki/commit/5b82bef68a8e57112a27f57d03383cf21157bd66)
+- 2026-09-19 — renamed from `adr-011-ipc-auth-token.md` — [PR #281](https://github.com/ryumiel/kiki/pull/281)

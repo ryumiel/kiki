@@ -369,7 +369,7 @@ Keep `include_str!()` as the primary LUT source but allow a runtime overlay file
 - 2026-04-04 — created — [PR #68](https://github.com/ryumiel/kiki/pull/68)
 - 2026-04-21 — Test isolation uses internal `GaugeLutStore` instances while production retains singleton wrappers — eliminates global-state races without changing the production API — [PR #192](https://github.com/ryumiel/kiki/pull/192)
 - 2026-09-19 — Restructured this record into the AFDS decision-record format — preserve its decision and history under the current documentation standard — [commit 6ff8113](https://github.com/ryumiel/kiki/commit/6ff8113ab8a5aad887245bf23a9cb1b573fdf136)
-- 2026-09-19 — renamed from `adr-015-gauge-denormalization-tuning.md` — [migration commit 5b82bef](https://github.com/ryumiel/kiki/commit/5b82bef68a8e57112a27f57d03383cf21157bd66)
+- 2026-09-19 — renamed from `adr-015-gauge-denormalization-tuning.md` — [PR #281](https://github.com/ryumiel/kiki/pull/281)
 
 ## Related
 

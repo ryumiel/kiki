@@ -85,4 +85,4 @@ separate milestones.
 
 - 2026-09-09 — created — [PR #244](https://github.com/ryumiel/kiki/pull/244)
 - 2026-09-19 — Restructured this record into the AFDS decision-record format — preserve its decision and history under the current documentation standard — [commit 6ff8113](https://github.com/ryumiel/kiki/commit/6ff8113ab8a5aad887245bf23a9cb1b573fdf136)
-- 2026-09-19 — renamed from `adr-021-provider-neutral-conversations.md` — [migration commit 5b82bef](https://github.com/ryumiel/kiki/commit/5b82bef68a8e57112a27f57d03383cf21157bd66)
+- 2026-09-19 — renamed from `adr-021-provider-neutral-conversations.md` — [PR #281](https://github.com/ryumiel/kiki/pull/281)
