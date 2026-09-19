@@ -68,6 +68,31 @@ describe("useVrHealth", () => {
     expect(result.current.status?.snapshot_age_ms).toBe(10);
   });
 
+  it("recovers when a later response follows a slow earlier response", async () => {
+    let resolveSlow!: (value: typeof fresh) => void;
+    const slow = new Promise<typeof fresh>((resolve) => {
+      resolveSlow = resolve;
+    });
+    getVrHealth
+      .mockReturnValueOnce(slow)
+      .mockRejectedValueOnce(new Error("timeout"));
+    getVrHealth.mockResolvedValueOnce({ ...fresh, snapshot_age_ms: 25 });
+    const { result } = renderHook(() => useVrHealth());
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(2_000);
+    });
+    expect(result.current.status).toBeNull();
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(2_000);
+    });
+    expect(result.current.status?.snapshot_age_ms).toBe(25);
+    await act(async () => {
+      resolveSlow({ ...fresh, snapshot_age_ms: 999 });
+    });
+    expect(result.current.status?.snapshot_age_ms).toBe(25);
+  });
+
   it("clears failed polling evidence and stops polling after unmount", async () => {
     getVrHealth
       .mockResolvedValueOnce(fresh)

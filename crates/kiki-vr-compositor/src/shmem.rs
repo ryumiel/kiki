@@ -982,7 +982,7 @@ mod tests {
         let held_openxr_slot = openxr_frame.slot_index();
         assert_eq!(openxr_snapshot.layout.widgets[0].source, 22);
 
-        producer.write_layout(&sample_layout(1, 44));
+        assert!(producer.write_layout(&sample_layout(1, 44)));
         let latest_ref = producer.latest_published_ref();
         assert_ne!(latest_ref, held_openxr_ref);
         assert_ne!(latest_ref, held_preview_ref);
@@ -990,6 +990,12 @@ mod tests {
         let latest_slot = frame_slot_index(latest_ref);
         assert_ne!(latest_slot, held_openxr_slot);
         assert_ne!(latest_slot, held_preview_slot);
+
+        assert!(producer.write_layout(&sample_layout(1, 55)));
+        assert!(
+            !producer.write_layout(&sample_layout(1, 66)),
+            "all slots are protected by the latest frame or active reservations"
+        );
 
         drop(openxr_frame);
         drop(preview_frame);

@@ -94,6 +94,29 @@ mod tests {
     }
 
     #[test]
+    fn fresh_idle_bridge_observation_is_alive_without_payload_or_publication() {
+        let base = Instant::now();
+        let mut cache = HealthCache::default();
+        cache.observe(
+            VrHealthStatus {
+                producer_available: true,
+                producer_alive: true,
+                snapshot_age_ms: Some(0),
+                last_payload_age_ms: None,
+                last_publication_age_ms: None,
+                consumer_liveness_known: false,
+                consumer_alive: false,
+            },
+            base,
+        );
+
+        let status = cache.status_at(base + Duration::from_millis(250));
+        assert!(status.producer_alive);
+        assert_eq!(status.last_payload_age_ms, None);
+        assert_eq!(status.last_publication_age_ms, None);
+    }
+
+    #[test]
     fn no_sample_is_unavailable_with_no_ages() {
         let status = HealthCache::default().status_at(Instant::now());
         assert!(!status.producer_available);

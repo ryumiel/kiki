@@ -162,7 +162,8 @@ pub fn apply_vr_profile(
 
 /// Returns the current VR overlay health status.
 ///
-/// - `producer_alive`: true if the Rust compositor has written at least one frame.
+/// - `producer_alive`: an available bridge completed a worker tick in the last 5000 ms.
+///   Payload and publication ages are historical observations, not liveness proof.
 /// - `consumer_liveness_known`: true when shared memory exposes a trustworthy
 ///   renderer liveness signal.
 /// - `consumer_alive`: valid only when `consumer_liveness_known` is true.

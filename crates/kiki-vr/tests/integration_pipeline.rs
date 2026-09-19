@@ -516,19 +516,17 @@ fn test_warning_severity_subtitle_flows_through_bridge() {
 
 #[test]
 fn test_empty_bridge_layout_has_zero_widgets() {
-    let (mut bridge, captured) = make_test_bridge();
+    let mut settings = VrSettings::default();
+    settings.subtitle.enabled = false;
+    settings.comms_card.enabled = false;
+    settings.checklist.enabled = false;
+    let (mut bridge, captured) = make_test_bridge_with_settings(&settings);
 
     // Trigger a render with no widgets via update_settings
-    bridge.update_settings(&VrSettings::default());
+    bridge.update_settings(&settings);
 
-    // update_settings calls full_render which publishes; since DCS is "offline"
-    // (no real payloads received), it injects mock data. Confirm mock injected.
-    // The default mock_data returns 3 widgets (Subtitle + CommsCard + Checklist).
-    // This validates that update_settings correctly flows through to layout.
+    // No enabled zones means offline preview data cannot populate the layout.
     let layout = get_layout(&captured);
-    // Mock data is injected when DCS is offline — widget_count >= 0 is valid
-    assert!(
-        layout.widget_count <= 32,
-        "widget_count must not exceed MAX_WIDGETS"
-    );
+    assert_eq!(layout.widget_count, 0);
+    assert!(bridge.health_status().last_publication_age_ms.is_some());
 }

@@ -841,6 +841,20 @@ mod tests {
             .expect("test VrBridge creation failed")
     }
 
+    #[test]
+    fn default_health_serializes_unavailable_observations_as_null_ages() {
+        let value = serde_json::to_value(VrHealthStatus::default())
+            .expect("health status should serialize");
+
+        assert_eq!(value["producer_available"], false);
+        assert_eq!(value["producer_alive"], false);
+        assert!(value["snapshot_age_ms"].is_null());
+        assert!(value["last_payload_age_ms"].is_null());
+        assert!(value["last_publication_age_ms"].is_null());
+        assert_eq!(value["consumer_liveness_known"], false);
+        assert_eq!(value["consumer_alive"], false);
+    }
+
     // ── payload → widget conversion ─────────────────────────────────
 
     #[test]
