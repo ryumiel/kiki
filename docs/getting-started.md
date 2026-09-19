@@ -500,6 +500,9 @@ powershell -ExecutionPolicy Bypass -File scripts/run-tests.ps1
 
 # Rio tests
 cd rio && npm test
+
+# Codegen regression tests for the ts-rs import injector and enum version owners
+npm run test:codegen
 ```
 
 ### Validating Contracts

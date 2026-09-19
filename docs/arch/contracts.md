@@ -36,6 +36,10 @@ is the operational reference.
   npm --prefix rio run generate:contracts
   ```
 - **Drift check (CI):** `node scripts/codegen/index.js --check`.
+- **Version-owner proof:** the enum-generator regression suite independently
+  changes each required version owner and rejects invalid values before it writes
+  generated output. The normal codegen regression-test entrypoint runs this
+  suite; see [Running Tests](../getting-started.md#running-tests) for its use.
 
 ### Pipeline 2 — Rust `#[derive(TS)]` → TypeScript
 
