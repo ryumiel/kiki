@@ -1257,12 +1257,8 @@ impl kiki_speech::dispatch::IntentExecutor for CoreRuntime {
 mod tests {
     use super::*;
     use crate::ux_events::CollectingEventSink;
-    use futures_util::{SinkExt, StreamExt};
     use kiki_api::world_model::WorldModel;
-    use kiki_dcs::transport::RioEnvelope;
     use tokio::sync::{broadcast, mpsc};
-    use tokio::time::timeout;
-    use tokio_tungstenite::{connect_async, tungstenite::Message};
 
     fn checklist_gear_controls() -> HashMap<String, kiki_dcs::dcs_bios::ControlDef> {
         LANDING_GEAR_LAMP_IDS
@@ -1317,45 +1313,6 @@ mod tests {
             trace_id: Some(format!("checklist-{action}")),
             timestamp: None,
         }
-    }
-
-    fn available_tcp_port() -> u16 {
-        std::net::TcpListener::bind("127.0.0.1:0")
-            .unwrap()
-            .local_addr()
-            .unwrap()
-            .port()
-    }
-
-    async fn next_tool_response(
-        client: &mut tokio_tungstenite::WebSocketStream<
-            tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>,
-        >,
-        request: ToolRequest,
-    ) -> ToolResponse {
-        let trace_id = request.trace_id.clone().unwrap();
-        client
-            .send(Message::Text(
-                serde_json::to_string(&RioEnvelope::ToolRequest { payload: request }).unwrap(),
-            ))
-            .await
-            .unwrap();
-        for _ in 0..8 {
-            let message = timeout(Duration::from_secs(2), client.next())
-                .await
-                .expect("timed out waiting for Core response")
-                .expect("Core closed the IPC stream")
-                .expect("Core IPC message failed");
-            let Message::Text(text) = message else {
-                continue;
-            };
-            if let Ok(RioEnvelope::ToolResponse { payload }) = serde_json::from_str(&text) {
-                if payload.trace_id.as_deref() == Some(trace_id.as_str()) {
-                    return payload;
-                }
-            }
-        }
-        panic!("Core did not return the matching tool response");
     }
 
     #[test]
@@ -2285,103 +2242,5 @@ mod tests {
                 ..
             })
         ));
-    }
-
-    #[tokio::test]
-    async fn non_simulation_core_ipc_executes_checklist_lifecycle_actions() {
-        let ws_port = available_tcp_port();
-        let http_port = available_tcp_port();
-        let audio_ws_port = available_tcp_port();
-        let data_dir = tempfile::tempdir().unwrap();
-        let network = NetworkConfig {
-            bind_host: "127.0.0.1".to_string(),
-            ws_port,
-            http_port,
-            audio_ws_port,
-            capability_stream_enabled: false,
-        };
-        let (shutdown_tx, shutdown_rx) = broadcast::channel(1);
-        let handles = CoreRuntime::start_with_runtime(
-            CoreRuntimeConfig {
-                vaicom_mode: false,
-                session_dir: None,
-                data_dir: Some(data_dir.path().to_path_buf()),
-                dcs_bios_dir: None,
-                network,
-            },
-            shutdown_rx,
-        )
-        .await;
-        let auth_token = kiki_core::ipc_token::read_token_file(data_dir.path()).unwrap();
-
-        let mut startup_attempts = 99;
-        let mut client = loop {
-            match connect_async(format!("ws://127.0.0.1:{ws_port}")).await {
-                Ok((client, _)) => break client,
-                Err(error) => {
-                    if startup_attempts == 0 {
-                        panic!("Core WS did not start after 100 attempts: {error}");
-                    }
-                    startup_attempts -= 1;
-                    tokio::time::sleep(Duration::from_millis(20)).await;
-                }
-            }
-        };
-        let _ = timeout(Duration::from_secs(2), client.next())
-            .await
-            .expect("Core did not send its handshake")
-            .expect("Core closed before handshake")
-            .expect("Core handshake read failed");
-        client
-            .send(Message::Text(
-                serde_json::to_string(&RioEnvelope::Handshake {
-                    version: kiki_core::contracts::CONTRACT_VERSION.to_string(),
-                    role: "rio".to_string(),
-                    capability_stream_v1: Some(false),
-                    auth_token: Some(auth_token),
-                    audio_ws_port: None,
-                })
-                .unwrap(),
-            ))
-            .await
-            .unwrap();
-
-        for payload in [
-            serde_json::json!(["start"]),
-            serde_json::json!({ "action": { "start": null } }),
-        ] {
-            let response = next_tool_response(
-                &mut client,
-                ToolRequest {
-                    payload: Some(payload),
-                    ..checklist_request("start")
-                },
-            )
-            .await;
-            assert!(!response.executed);
-            assert_eq!(response.blocked_reason.as_deref(), Some("WRONG_INPUT"));
-        }
-
-        for (action, expected_executed) in [
-            ("start", true),
-            ("advance", true),
-            ("abort", true),
-            ("advance", false),
-        ] {
-            let response = next_tool_response(&mut client, checklist_request(action)).await;
-            assert_eq!(response.executed, expected_executed, "action: {action}");
-            if !expected_executed {
-                assert_eq!(response.blocked_reason.as_deref(), Some("WRONG_INPUT"));
-            }
-        }
-
-        client.close(None).await.unwrap();
-        let _ = shutdown_tx.send(());
-        for handle in handles.task_handles {
-            timeout(Duration::from_secs(3), handle)
-                .await
-                .expect("runtime task did not stop")
-                .expect("runtime task panicked");
-        }
     }
 }

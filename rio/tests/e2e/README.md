@@ -8,11 +8,19 @@ This directory contains tests and provider experiments for Rio voice orchestrati
 **Purpose**: Exercise representative tool-request/tool-response round trips across intent families.
 
 **Coverage**:
-- The [case list and assertions](ipc-chain.test.ts) cover a subset of COMMS, CHK, SYS, and JESTER requests.
+- The [case list and assertions](ipc-chain.test.ts) cover a subset of COMMS, SYS, and JESTER requests.
 - Requests are correlated with responses; assertions check the trace ID type, contract version,
   execution-result type, and a recognized blocked reason when execution is false.
 - A valid blocked response passes. Successful DCS execution is not required.
 - Round-trip latency is logged; there is no performance acceptance threshold beyond the request timeout.
+
+Checklist lifecycle proof belongs to the private authenticated loopback fixture in
+[`ws_connection.rs`](../../../crates/kiki-runtime/src/runtime/ws_connection.rs). It uses an
+actual `CoreRuntime`, the production connection handler, and Core dispatch to prove strict
+payload rejection plus start, duplicate-start rejection, advance, abort, and terminal-transition
+rejection with response trace, version, state, and suggestion assertions. That native fixture
+does not start a Core process, contact telemetry, or exercise the external Rio IPC endpoint;
+Mode 1 remains the external-process round-trip and authentication-adapter proof.
 
 The [test client](utils/ws-test-client.ts) logs response-schema validation failures as warnings
 and still returns the response. Passing therefore does not establish full request/response schema
