@@ -368,7 +368,7 @@ export class RioCoordinator {
    *                            launches before Core writes the ipc-token
    *                            file; `scheduleControlRetry()` re-reads the
    *                            token file on each retry via `reloadIpcToken()`.
-   *                            Per ADR-011 the Core token is one-shot per
+   *                            Per docs/adr/ipc-authentication.md the Core token is one-shot per
    *                            process lifetime — a statically-wrong token
    *                            never self-corrects and the operator must
    *                            restart, but we avoid latching to keep the

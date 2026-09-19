@@ -101,7 +101,7 @@ Representative feedback/event channels include:
   [test-recognition commands](../../crates/kiki-desktop/src/commands/test_recognition.rs)
 
 These focused channels let consumers subscribe without full-world churn. The linked types and
-emission sites own their payloads; [ADR-020](../adr/adr-020-contract-source-of-truth.md) explains
+emission sites own their payloads; [ADR-020](../adr/contract-source-of-truth.md) explains
 the type-authority policy.
 
 These channels are fire-and-forget. A closed or backgrounded desktop window must not back-pressure

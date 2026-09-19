@@ -45,4 +45,4 @@ Low
 ## Related Docs
 
 - [UI Observability and Pilot Feedback](../arch/ui-observability.md)
-- [ADR-020: Contract Source of Truth](../adr/adr-020-contract-source-of-truth.md)
+- [ADR-020: Contract Source of Truth](../adr/contract-source-of-truth.md)

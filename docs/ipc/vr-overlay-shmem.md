@@ -20,7 +20,7 @@ This section documents **Protocol Version 3**, which was active from Phase 2 and
 superseded by Protocol v4.
 
 The approved successor design is defined in
-[../adr/adr-014-vr-overlay-shm-multi-reader-protocol.md](../adr/adr-014-vr-overlay-shm-multi-reader-protocol.md)
+[../adr/vr-overlay-shared-memory-protocol.md](../adr/vr-overlay-shared-memory-protocol.md)
 and reflected in the current schema/header artifacts. Protocol v3 is retained here solely as a
 historical reference for the earlier triple-buffer design.
 
@@ -44,7 +44,7 @@ The shared memory protocol is strictly versioned and does not support backward c
 ## Protocol Version 4
 
 Protocol v4 is the approved successor defined by
-[../adr/adr-014-vr-overlay-shm-multi-reader-protocol.md](../adr/adr-014-vr-overlay-shm-multi-reader-protocol.md).
+[../adr/vr-overlay-shared-memory-protocol.md](../adr/vr-overlay-shared-memory-protocol.md).
 Protocol v4 is now the active lockstep interoperability contract across the Rust
 producer/shared-memory implementation, the checked-in generated C header, the desktop preview
 path, and the OpenXR consumer. Protocol v3 remains below as historical reference for the earlier
@@ -154,5 +154,5 @@ segment.
 - **Fixed-role readers**: v4 supports exactly two roles, `openxr` and `preview`.
 - **Reservation safety**: the producer must not reuse the latest published slot or any slot named by a nonzero reservation field.
 - **Epoch safety**: `producer_session_id` and per-slot `frame_session_id` distinguish producer restarts and remaps without destructively clearing reservations.
-- **SeqCst correctness**: Rust and C++ must use sequentially consistent loads and stores for every correctness-critical atomic named in ADR-014.
+- **SeqCst correctness**: Rust and C++ must use sequentially consistent loads and stores for every correctness-critical atomic named in [ADR-014](../adr/vr-overlay-shared-memory-protocol.md).
 - **Fail-closed torn writes**: if a producer dies after writing an odd seqlock value but before committing the matching even value, consumers must reject that slot snapshot and wait for a later publish in the same epoch or a `producer_session_id` change.

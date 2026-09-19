@@ -93,7 +93,7 @@ over shared mutable state where feasible.
 
 Types crossing the IPC boundary use `serde`. Check:
 
-- Wire-format types should NOT use `#[serde(rename_all = "camelCase")]` — snake_case is the convention per [ADR-019](../adr/adr-019-wire-format-naming-convention.md). Flag any camelCase rename annotations unless they fall under an ADR-019 exception (Rust keyword avoidance, external protocol conformance, or enum discriminator tags).
+- Wire-format types should NOT use `#[serde(rename_all = "camelCase")]` — snake_case is the convention per [ADR-019](../adr/wire-format-naming-convention.md). Flag any camelCase rename annotations unless they fall under an [ADR-019](../adr/wire-format-naming-convention.md) exception (Rust keyword avoidance, external protocol conformance, or enum discriminator tags).
 - New fields on existing types have `#[serde(default)]` if the sender may not include them (forward compatibility).
 - Do not use `#[serde(deny_unknown_fields)]` on types that need to be forward-compatible.
 - Enum serialization strategy (externally tagged, internally tagged, adjacently tagged, untagged) must match the contract.

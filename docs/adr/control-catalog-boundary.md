@@ -35,7 +35,7 @@ conflating it with normalized telemetry extraction.
 Runtime composition must provide a catalog implementation to the stream
 broadcaster. API tests can use domain fakes, while adapter tests verify decoding
 against loaded definitions. The internal boundary is code-and-test owned under
-the [contract source-of-truth policy](adr-020-contract-source-of-truth.md);
+the [contract source-of-truth policy](contract-source-of-truth.md);
 the existing JSON schema remains authoritative for the wire format.
 
 ## Decision history

@@ -4,7 +4,7 @@
 
 `kiki-runtime` owns the reusable runtime services shared by the desktop launcher and the headless binary. It contains `CoreRuntime`, audio capture and mixing, PTT handling, speech wiring, the Rio bridge, settings, process supervision, and runtime event sinks without taking a dependency on Tauri.
 
-This crate exists so `kiki-desktop` and `kiki-headless` can share one runtime layer while `kiki-core` remains a lower layer. See [ADR-005](../../docs/adr/adr-005-headless-core-mode.md) for the boundary rationale and [docs/arch/overview.md](../../docs/arch/overview.md) for the system view.
+This crate exists so `kiki-desktop` and `kiki-headless` can share one runtime layer while `kiki-core` remains a lower layer. See [ADR-005](../../docs/adr/headless-core-composition.md) for the boundary rationale and [docs/arch/overview.md](../../docs/arch/overview.md) for the system view.
 
 ## Public API / Entry Points
 
@@ -12,13 +12,13 @@ This crate exists so `kiki-desktop` and `kiki-headless` can share one runtime la
 - `runtime::RuntimeHandles` — task handles and shared state returned when the runtime starts.
 - `wiring::RuntimeWiring` — Tauri-free subsystem construction and staged startup for desktop and headless consumers.
 - `event_bus::RuntimeEventBus` — runtime event sink abstraction.
-- `events::{ConnectivitySnapshot, FlightContextSnapshot, build_*_snapshot}` — runtime-owned snapshot builders for the domain-scoped event channels (`connectivity-changed`, `comms-changed`, `flight-context-changed`) and matching desktop hydration commands; `kiki-desktop` converts them into ts-rs-derived owned wire payloads per ADR-020.
+- `events::{ConnectivitySnapshot, FlightContextSnapshot, build_*_snapshot}` — runtime-owned snapshot builders for the domain-scoped event channels (`connectivity-changed`, `comms-changed`, `flight-context-changed`) and matching desktop hydration commands; `kiki-desktop` converts them into ts-rs-derived owned wire payloads per [ADR-020](../../docs/adr/contract-source-of-truth.md).
 - `ux_events::UxEventSink` — UI event abstraction for desktop and headless integrations.
 - `headless::NullUxEventSink` — no-op UX sink for headless mode.
 
 ### Cross-crate facade
 
-`kiki-runtime` re-exports `CommsResponseData` and `SourceStatusResponse` from `kiki-api` so `kiki-desktop` references them as `kiki_runtime::…` rather than depending directly on `kiki-api`. This keeps the Tauri layer off a `kiki-api` direct dep per [ADR-020](../../docs/adr/adr-020-contract-source-of-truth.md).
+`kiki-runtime` re-exports `CommsResponseData` and `SourceStatusResponse` from `kiki-api` so `kiki-desktop` references them as `kiki_runtime::…` rather than depending directly on `kiki-api`. This keeps the Tauri layer off a `kiki-api` direct dep per [ADR-020](../../docs/adr/contract-source-of-truth.md).
 
 ## Key Subsystems
 
@@ -58,6 +58,6 @@ cargo check -p kiki-runtime --no-default-features
 - [audio-mixer.md](audio-mixer.md)
 - [tests/README.md](tests/README.md)
 - [docs/arch/overview.md](../../docs/arch/overview.md)
-- [docs/adr/adr-005-headless-core-mode.md](../../docs/adr/adr-005-headless-core-mode.md)
+- [docs/adr/headless-core-composition.md](../../docs/adr/headless-core-composition.md)
 - [crates/kiki-desktop/src/README.md](../kiki-desktop/src/README.md)
 - [crates/kiki-headless/src/main.rs](../kiki-headless/src/main.rs)

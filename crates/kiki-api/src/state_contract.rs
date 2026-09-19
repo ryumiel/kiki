@@ -14,7 +14,7 @@ use crate::world_model::CommsState;
 /// `kiki_desktop::events::CommsChangedPayload`, which mirrors this
 /// shape with `#[ts(type = "…")]` overrides pointing at the
 /// JSON-Schema-generated identifiers (`MissionContext`, `PlayerInfo`,
-/// `CommsRadio`, `RecipientInfo`). See ADR-020.
+/// `CommsRadio`, `RecipientInfo`). See docs/adr/contract-source-of-truth.md.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct CommsResponseData {
     pub mission: Value,

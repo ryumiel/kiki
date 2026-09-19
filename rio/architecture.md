@@ -1,7 +1,7 @@
 # Rio Architecture
 
 The accepted boundary and simulation decisions are recorded in
-[ADR-021](../docs/adr/adr-021-provider-neutral-conversations.md).
+[ADR-021](../docs/adr/conversation-provider-and-core-simulation.md).
 
 ## Ownership and flow
 

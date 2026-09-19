@@ -72,8 +72,8 @@ When this roadmap item closes:
 ## Dependencies
 
 - [../arch/audio-and-ptt.md](../arch/audio-and-ptt.md)
-- [../adr/adr-006-channel-assignment-rules.md](../adr/adr-006-channel-assignment-rules.md)
-- [../adr/adr-007-intent-routing-radio-gating.md](../adr/adr-007-intent-routing-radio-gating.md)
+- [../adr/channel-assignment-rules.md](../adr/channel-assignment-rules.md)
+- [../adr/intent-routing-radio-gating.md](../adr/intent-routing-radio-gating.md)
 - [../../crates/kiki-speech/vosk-intent-recognizer.md](../../crates/kiki-speech/vosk-intent-recognizer.md)
 - [../specs/comms-intents.md](../specs/comms-intents.md)
 
@@ -93,7 +93,7 @@ When this roadmap item closes:
 
 When this roadmap item completes, move any new durable behavior into
 [../arch/audio-and-ptt.md](../arch/audio-and-ptt.md),
-[../adr/adr-006-channel-assignment-rules.md](../adr/adr-006-channel-assignment-rules.md),
-[../adr/adr-007-intent-routing-radio-gating.md](../adr/adr-007-intent-routing-radio-gating.md),
+[../adr/channel-assignment-rules.md](../adr/channel-assignment-rules.md),
+[../adr/intent-routing-radio-gating.md](../adr/intent-routing-radio-gating.md),
 and the relevant specs or module docs, then delete or reduce this file so it only reflects any
 still-open follow-up work.

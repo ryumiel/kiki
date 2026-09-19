@@ -64,7 +64,8 @@ pub(crate) enum DisconnectReason {
     /// keeps retrying) because of the startup race where Rio can be launched
     /// before Core writes `<data_dir>/ipc-token`. Rio re-reads the token
     /// file on each reconnect attempt and recovers automatically once the
-    /// file is present. Per ADR-011 the Core token is one-shot per process
+    /// file is present. Per docs/adr/ipc-authentication.md the Core token is
+    /// one-shot per process
     /// lifetime — a statically-wrong token will never self-correct, but the
     /// operator can restart Rio/Core to recover.
     AuthFailed,

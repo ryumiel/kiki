@@ -89,7 +89,7 @@ flowchart TD
     KVR --> KCOMP
 ```
 
-Key invariant: `kiki-core` never depends on `kiki-runtime`. See [ADR-005](../adr/adr-005-headless-core-mode.md) for rationale.
+Key invariant: `kiki-core` never depends on `kiki-runtime`. See [ADR-005](../adr/headless-core-composition.md) for rationale.
 
 ```mermaid
 flowchart LR
@@ -168,7 +168,7 @@ The runtime is a long-lived service boundary shared by the desktop and headless 
 - WebSocket command IPC and HTTP/SSE state surfaces
 - Speech, audio, PTT, and overlay wiring
 
-`kiki-runtime` feeds telemetry data to `kiki-api::WorldModel`, whose `snapshot_v2` is the single authoritative state for rules, HTTP/SSE publication, and radio-context resolution. `CoreRuntime` does not maintain its own snapshot (see ADR-018). Rio disconnects, transient source loss, or client resyncs are expected connection churn; they do not define the runtime lifecycle. Bounded channels and reconnect-safe state publication keep external consumers from stalling the runtime itself.
+`kiki-runtime` feeds telemetry data to `kiki-api::WorldModel`, whose `snapshot_v2` is the single authoritative state for rules, HTTP/SSE publication, and radio-context resolution. `CoreRuntime` does not maintain its own snapshot (see [ADR-018](../adr/bios-telemetry-state-ownership.md)). Rio disconnects, transient source loss, or client resyncs are expected connection churn; they do not define the runtime lifecycle. Bounded channels and reconnect-safe state publication keep external consumers from stalling the runtime itself.
 
 DCS-BIOS subscription deltas use the Core-owned catalog boundary: runtime supplies
 the loaded DCS adapter, API owns the subscription lifecycle, and the adapter owns
@@ -335,7 +335,7 @@ See [VR Widget Zone Layout](../../crates/kiki-vr/vr-widget-zone-layout.md) for z
 - **Authoritative Contracts**: All message fields are defined in [contracts/](../../contracts/). Notable new contracts include [Unified State](../../contracts/unified-state.schema.json), [Stream Frame](../../contracts/stream-frame.schema.json), [Transcripts Response](../../contracts/transcripts-response.schema.json), and [Briefing Response](../../contracts/briefing-response.schema.json). **Do not restate schema fields here.**
 - **VAICOM Adapter**: Module entry and local ownership docs are in [crates/kiki-dcs/src/vaicom/README.md](../../crates/kiki-dcs/src/vaicom/README.md).
 - **Rio Boundary**: See [rio-boundary.md](rio-boundary.md) for the contract between Core and Rio.
-- **IPC Authentication**: All IPC endpoints require a startup-generated auth token except `/health`. See [IPC Authentication](../ipc/core-rio.md#ipc-authentication) and [ADR-011](../adr/adr-011-ipc-auth-token.md). Override with `KIKI_IPC_TOKEN` env var.
+- **IPC Authentication**: All IPC endpoints require a startup-generated auth token except `/health`. See [IPC Authentication](../ipc/core-rio.md#ipc-authentication) and [ADR-011](../adr/ipc-authentication.md). Override with `KIKI_IPC_TOKEN` env var.
 - **Core WebSocket Port**: The canonical port for Core is `7200`.
 - **Audio WebSocket Port**: The desktop app streams audio to Rio on port `8080`.
 
