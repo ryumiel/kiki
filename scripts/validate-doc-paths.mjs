@@ -3,7 +3,11 @@ import childProcess from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { fromMarkdown } from "mdast-util-from-markdown";
+import {
+  markdownLinkNodes,
+  markdownTree,
+  walkMarkdownTree,
+} from "./doc-markdown-utils.mjs";
 
 const DEFAULT_ROOT = path.resolve(
   path.dirname(fileURLToPath(import.meta.url)),
@@ -56,10 +60,7 @@ function legacyMarkdown(root) {
   visit(root);
   return found;
 }
-function* walk(node) {
-  yield node;
-  for (const child of node.children ?? []) yield* walk(child);
-}
+const walk = walkMarkdownTree;
 function contained(root, candidate) {
   try {
     const relative = path.relative(
@@ -187,7 +188,7 @@ export function analyzeDocPaths(root = DEFAULT_ROOT) {
   for (const rel of markdown) {
     const file = path.join(root, rel);
     const content = fs.readFileSync(file, "utf8");
-    const tree = fromMarkdown(content);
+    const tree = markdownTree(content);
     const isTracked = tracked.has(rel);
     const definitions = new Map();
     for (const node of walk(tree))

@@ -13,7 +13,11 @@ import childProcess from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { fromMarkdown } from "mdast-util-from-markdown";
+import {
+  markdownLinkNodes,
+  markdownTree,
+  walkMarkdownTree,
+} from "./doc-markdown-utils.mjs";
 
 const SCRIPT_DIR = path.dirname(fileURLToPath(import.meta.url));
 const DEFAULT_ROOT = path.resolve(SCRIPT_DIR, "..");
@@ -206,16 +210,13 @@ function collectTrackedFiles(root, fallbackFiles) {
 }
 
 // Every node of an mdast tree, depth first.
-function* walkTree(node) {
-  yield node;
-  for (const child of node.children ?? []) yield* walkTree(child);
-}
+const walkTree = walkMarkdownTree;
 
 // `content` with every code block and code span replaced by spaces. Line
 // breaks are kept, so the result splits into the same lines as the original.
 function blankCode(content) {
   const chars = content.split("");
-  for (const node of walkTree(fromMarkdown(content))) {
+  for (const node of walkTree(markdownTree(content))) {
     if (node.type !== "code" && node.type !== "inlineCode") continue;
     const { start, end } = node.position;
     for (let i = start.offset; i < end.offset; i++) {
@@ -375,26 +376,12 @@ function resolveLinkTarget(realRoot, dir, rawDestination) {
 // document's definitions, where the first definition of a label wins. Code,
 // raw HTML, and images are distinct node types and so contribute nothing.
 function readLinkTargets(realRoot, rel) {
-  const tree = fromMarkdown(fs.readFileSync(path.join(realRoot, rel), "utf8"));
+  const content = fs.readFileSync(path.join(realRoot, rel), "utf8");
   const dir = path.posix.dirname(rel);
 
-  const definitions = new Map();
-  for (const node of walkTree(tree)) {
-    if (node.type === "definition" && !definitions.has(node.identifier)) {
-      definitions.set(node.identifier, node.url);
-    }
-  }
-
   const targets = new Set();
-  for (const node of walkTree(tree)) {
-    let destination = null;
-    if (node.type === "link") destination = node.url;
-    if (node.type === "linkReference") {
-      destination = definitions.get(node.identifier) ?? null;
-    }
-    if (destination === null) continue;
-
-    const target = resolveLinkTarget(realRoot, dir, destination);
+  for (const node of markdownLinkNodes(content)) {
+    const target = resolveLinkTarget(realRoot, dir, node.destination);
     if (target) targets.add(target);
   }
   return targets;
@@ -457,6 +444,32 @@ function findIndexFindings(root, files) {
   const findings = [];
   const fileSet = new Set(collectTrackedFiles(root, files));
   const buckets = new Map();
+  const bucketRoots = [
+    "docs/arch",
+    "docs/adr",
+    "docs/harness",
+    "docs/ipc",
+    "docs/knowledge",
+    "docs/roadmap",
+    "docs/specs",
+    "docs/tech-debt",
+    "docs/guidelines",
+    "docs/tools",
+    "docs/ci",
+  ];
+  for (const bucket of bucketRoots) {
+    const index = `${bucket}/README.md`;
+    if (fs.existsSync(path.join(root, bucket)) && !fileSet.has(index))
+      findings.push(
+        finding(
+          "index_missing_index",
+          index,
+          1,
+          "tracked docs bucket has no README.md index",
+          "Add the hand-maintained bucket index; generated indices are not a substitute.",
+        ),
+      );
+  }
   for (const rel of fileSet) {
     if (
       !rel.startsWith("docs/") ||
@@ -476,18 +489,21 @@ function findIndexFindings(root, files) {
     );
     const content = fs.readFileSync(path.join(root, index), "utf8");
     const links = [];
-    for (const node of walkTree(fromMarkdown(content))) {
-      if (node.type !== "link") continue;
-      const target = resolveLinkTarget(fs.realpathSync(root), bucket, node.url);
+    for (const node of markdownLinkNodes(content)) {
+      const target = resolveLinkTarget(
+        fs.realpathSync(root),
+        bucket,
+        node.destination,
+      );
       if (target && path.posix.dirname(target) === bucket && target !== index)
         links.push({ target, line: node.position?.start?.line ?? 1 });
-      if (!target && !/^[a-z][a-z0-9+.-]*:/i.test(node.url))
+      if (!target && !/^[a-z][a-z0-9+.-]*:/i.test(node.destination))
         findings.push(
           finding(
             "index_unresolved",
             index,
             node.position?.start?.line ?? 1,
-            `index entry does not resolve: ${node.url}`,
+            `index entry does not resolve: ${node.destination}`,
             "Repair the bucket entry or remove the stale listing.",
           ),
         );
@@ -704,20 +720,37 @@ function findHarnessFindings(root) {
   }
   const findings = [];
   for (const glob of parsed.globs) {
-    const prefix = glob.replace(/\*.*$/, "").replace(/\/$/, "");
-    const probe = `${prefix}/__kiki_harness_probe__`;
-    let ignoredByGit = false;
-    try {
-      childProcess.execFileSync(
-        "git",
-        ["check-ignore", "-q", "--no-index", probe],
-        { cwd: root, stdio: "ignore" },
+    if (!/^\.?[A-Za-z0-9_-]+\/$/.test(glob)) {
+      findings.push(
+        finding(
+          "harness_incomplete",
+          "docs/harness/external-harness-boundary.md",
+          1,
+          `unsupported harness glob requires manual review: ${glob}`,
+          "Only simple root directory declarations receive mechanical coverage.",
+        ),
       );
-      ignoredByGit = true;
-    } catch {
-      /* diagnostic below */
+      continue;
     }
-    if (!ignoredByGit)
+    const prefix = glob.replace(/\*.*$/, "").replace(/\/$/, "");
+    const probes = [
+      `${prefix}/__kiki_harness_probe__`,
+      `${prefix}/nested/__kiki_harness_probe__`,
+    ];
+    const rootRules = ignored.split(/\r?\n/).map((line) => line.trim());
+    const ignoresFromRoot = probes.every((probe) => {
+      try {
+        const output = childProcess.execFileSync(
+          "git",
+          ["check-ignore", "-v", "--no-index", probe],
+          { cwd: root, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] },
+        );
+        return output.startsWith(".gitignore:");
+      } catch {
+        return false;
+      }
+    });
+    if (!ignoresFromRoot)
       findings.push(
         finding(
           "harness_ignore",
@@ -727,10 +760,31 @@ function findHarnessFindings(root) {
           "Add the declared repository ignore rule.",
         ),
       );
+    const nestedIgnoreFiles = [];
+    function collectIgnoreFiles(dir) {
+      let entries;
+      try {
+        entries = fs.readdirSync(dir, { withFileTypes: true });
+      } catch {
+        return;
+      }
+      for (const entry of entries) {
+        const candidate = path.join(dir, entry.name);
+        if (entry.isDirectory() && entry.name !== ".git")
+          collectIgnoreFiles(candidate);
+        else if (entry.isFile() && entry.name === ".gitignore")
+          nestedIgnoreFiles.push(candidate);
+      }
+    }
+    collectIgnoreFiles(path.join(root, prefix));
     if (
-      ignored
-        .split(/\r?\n/)
-        .some((line) => line.trim().startsWith(`!${prefix}`))
+      rootRules.some((line) => line.startsWith("!")) ||
+      nestedIgnoreFiles.some((file) =>
+        fs
+          .readFileSync(file, "utf8")
+          .split(/\r?\n/)
+          .some((line) => line.trim().startsWith("!")),
+      )
     )
       findings.push(
         finding(
