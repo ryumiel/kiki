@@ -14,6 +14,7 @@ not live here; those moved to `kiki-runtime` and `kiki-desktop`.
 - `IntentCatalog`, `RecipientClass`, and `RoutingCategory` in `intents/`
 - `AircraftDefinition` and aircraft loader in `aircraft/`
 - `ContextSnapshotV2` in `context_v2.rs`
+- `ControlCatalog` and subscription `ControlValue` in `control_catalog.rs`
 - Checklist runner modules in `checklists/`
 - Rule evaluation in `rules.rs`
 - Contract helpers in `contracts/`

@@ -20,8 +20,8 @@ files. For deterministic text/tool input and a device-free deployment, use the s
 below. The native-media variant is an Airbridge boundary test double, not a live integration.
 
 Core endpoints default to command WS `7200` and state HTTP/SSE `7201`, configurable with
-`CORE_WS_URL` and `CORE_HTTP_URL`. Normal service composition also exposes the legacy Rio WS
-on `7210` and PCM input on `8080`; the simulation CLI exposes neither media endpoint.
+`CORE_WS_URL` and `CORE_HTTP_URL`. Normal service composition exposes PCM input on `8080`;
+the simulation CLI exposes no media endpoint.
 
 ## Supported conversation tools
 

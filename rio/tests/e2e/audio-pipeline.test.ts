@@ -98,10 +98,6 @@ vi.mock("../../src/conversation/session", async (importOriginal) => {
   return { ...actual, ConversationSession: CapturedConversationSession };
 });
 
-vi.mock("../../src/transport/ws", () => ({
-  startRioServer: () => ({ clients: new Set(), close: vi.fn() }),
-}));
-
 vi.mock("../../src/coordinator/coordinator", () => ({
   RioCoordinator: class {
     sendRioStatus(status: string) {
