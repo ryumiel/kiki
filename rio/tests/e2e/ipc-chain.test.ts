@@ -8,6 +8,7 @@
  * Both executed: true AND executed: false (with valid blocked_reason) pass.
  */
 import { afterAll, beforeAll, describe, expect, test } from "vitest";
+import { WebSocketServer } from "ws";
 import {
   BLOCKED_REASONS,
   CONTRACT_VERSION,
@@ -31,6 +32,130 @@ const INTENT_TEST_CASES: IntentTestCase[] = [
 ];
 
 const coreUnavailable = !(await checkCoreConnectivity());
+
+const FIXTURE_TOKEN = "e2e-auth-fixture-token";
+
+async function startLoopbackServer(
+  onConnection: (socket: import("ws").WebSocket) => void,
+): Promise<{ url: string; close: () => Promise<void> }> {
+  const server = new WebSocketServer({ host: "127.0.0.1", port: 0 });
+  await new Promise<void>((resolve) => server.once("listening", resolve));
+  server.on("connection", onConnection);
+
+  const address = server.address();
+  if (!address || typeof address === "string") {
+    throw new Error("Loopback server did not expose a TCP address");
+  }
+
+  return {
+    url: `ws://127.0.0.1:${address.port}`,
+    close: () =>
+      new Promise((resolve, reject) =>
+        server.close((err) => (err ? reject(err) : resolve())),
+      ),
+  };
+}
+
+function sendCoreHandshake(socket: import("ws").WebSocket): void {
+  socket.send(
+    JSON.stringify({
+      type: "handshake",
+      version: CONTRACT_VERSION,
+      role: "core",
+    }),
+  );
+}
+
+describe("WsTestClient authentication handshake", () => {
+  test("sends the configured IPC token in its client handshake", async () => {
+    let receivedHandshake: Record<string, unknown> | undefined;
+    let receiveHandshake!: () => void;
+    const received = new Promise<void>((resolve) => {
+      receiveHandshake = resolve;
+    });
+    const server = await startLoopbackServer((socket) => {
+      sendCoreHandshake(socket);
+      socket.once("message", (data) => {
+        receivedHandshake = JSON.parse(data.toString()) as Record<
+          string,
+          unknown
+        >;
+        receiveHandshake();
+      });
+    });
+    const client = new WsTestClient(server.url, { authToken: FIXTURE_TOKEN });
+
+    try {
+      await client.connect();
+      await received;
+      expect(receivedHandshake).toMatchObject({
+        type: "handshake",
+        version: CONTRACT_VERSION,
+        role: "rio",
+        auth_token: FIXTURE_TOKEN,
+      });
+    } finally {
+      client.disconnect();
+      await server.close();
+    }
+  });
+
+  test("omits the token when none is configured", async () => {
+    let receivedHandshake: Record<string, unknown> | undefined;
+    let receiveHandshake!: () => void;
+    const received = new Promise<void>((resolve) => {
+      receiveHandshake = resolve;
+    });
+    const server = await startLoopbackServer((socket) => {
+      sendCoreHandshake(socket);
+      socket.once("message", (data) => {
+        receivedHandshake = JSON.parse(data.toString()) as Record<
+          string,
+          unknown
+        >;
+        receiveHandshake();
+      });
+    });
+    const client = new WsTestClient(server.url, { authToken: undefined });
+
+    try {
+      await client.connect();
+      await received;
+      expect(receivedHandshake?.auth_token).toBeUndefined();
+    } finally {
+      client.disconnect();
+      await server.close();
+    }
+  });
+
+  test("rejects setup when the server closes before its handshake", async () => {
+    const server = await startLoopbackServer((socket) => socket.close());
+    const client = new WsTestClient(server.url, { handshakeTimeoutMs: 100 });
+
+    try {
+      await expect(client.connect()).rejects.toThrow(
+        "Connection closed before server handshake",
+      );
+    } finally {
+      client.disconnect();
+      await server.close();
+    }
+  });
+
+  test("rejects setup when the server withholds its handshake", async () => {
+    const server = await startLoopbackServer(() => undefined);
+    const client = new WsTestClient(server.url, { handshakeTimeoutMs: 100 });
+
+    try {
+      await expect(client.connect()).rejects.toThrow(
+        "Timed out waiting for server handshake",
+      );
+    } finally {
+      client.disconnect();
+      await server.close();
+    }
+  });
+});
 
 describe.skipIf(coreUnavailable)("Mode 1: IPC Chain Verification", () => {
   let client: WsTestClient;
@@ -76,6 +201,24 @@ describe.skipIf(coreUnavailable)("Mode 1: IPC Chain Verification", () => {
 
     // Schema validation performed automatically by WsTestClient.handleToolResponse()
   }, 15_000);
+
+  test.skipIf(!process.env.KIKI_IPC_TOKEN)(
+    "IPC chain: Core rejects an invalid configured token",
+    async () => {
+      const rejectedClient = new WsTestClient(undefined, {
+        authToken: `${process.env.KIKI_IPC_TOKEN}-invalid`,
+      });
+
+      try {
+        await rejectedClient.connect();
+        await expect(
+          rejectedClient.sendToolRequest("COMMS.GROUND_POWER_ON", {}, 1_000),
+        ).rejects.toThrow(/Connection closed|WebSocket not connected/);
+      } finally {
+        rejectedClient.disconnect();
+      }
+    },
+  );
 
   test("IPC chain: checklist lifecycle exposes state and rejects invalid transitions", async () => {
     const started = await client.sendToolRequest("CHK.LANDING", {

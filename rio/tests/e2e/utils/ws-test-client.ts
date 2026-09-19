@@ -20,7 +20,15 @@ const { loadSchema } = require("../../../scripts/load-schema");
 
 const DEFAULT_CORE_URL = process.env.CORE_WS_URL ?? "ws://127.0.0.1:7200";
 const DEFAULT_TOOL_TIMEOUT_MS = 10_000;
+const DEFAULT_HANDSHAKE_TIMEOUT_MS = 5_000;
 const CONTEXT_ID = "e2e-test";
+
+export interface WsTestClientOptions {
+  /** Client-to-server credentials; omitted when Core permits tokenless IPC. */
+  authToken?: string;
+  /** Bounds waiting for Core's required server-first handshake. */
+  handshakeTimeoutMs?: number;
+}
 
 export class WsTestClient {
   private ws: WebSocket | null = null;
@@ -35,9 +43,21 @@ export class WsTestClient {
   >();
   private responseValidator: ValidateFunction;
   private url: string;
+  private authToken: string | undefined;
+  private handshakeTimeoutMs: number;
+  private handshakeTimer: ReturnType<typeof setTimeout> | null = null;
+  private rejectConnect: ((error: Error) => void) | null = null;
 
-  constructor(url: string = DEFAULT_CORE_URL) {
+  constructor(
+    url: string = DEFAULT_CORE_URL,
+    options: WsTestClientOptions = {},
+  ) {
     this.url = url;
+    this.authToken = Object.hasOwn(options, "authToken")
+      ? options.authToken
+      : process.env.KIKI_IPC_TOKEN;
+    this.handshakeTimeoutMs =
+      options.handshakeTimeoutMs ?? DEFAULT_HANDSHAKE_TIMEOUT_MS;
     const ajv = new Ajv2020({ allErrors: true });
     addFormats(ajv);
     this.responseValidator = ajv.compile(
@@ -46,28 +66,63 @@ export class WsTestClient {
   }
 
   /**
-   * Connect to Core, wait for server handshake, reply with agent handshake.
-   * Resolves once the handshake exchange is complete.
+   * Connect to Core, wait for its server-first handshake, then send Rio's
+   * credentialed handshake. Resolves after that handshake is sent; a later
+   * correlated tool response is the proof that the round trip succeeded.
    */
   async connect(): Promise<void> {
     return new Promise((resolve, reject) => {
-      this.ws = new WebSocket(this.url);
+      const settle = (error?: Error) => {
+        if (this.handshakeTimer) {
+          clearTimeout(this.handshakeTimer);
+          this.handshakeTimer = null;
+        }
+        if (!this.rejectConnect) return;
+        this.rejectConnect = null;
+        if (error) {
+          reject(error);
+        } else {
+          resolve();
+        }
+      };
 
-      this.ws.on("error", (err) => {
-        if (!this.handshakeDone) reject(err);
+      this.rejectConnect = (error) => settle(error);
+      this.handshakeTimer = setTimeout(() => {
+        settle(new Error("Timed out waiting for server handshake"));
+        this.ws?.close();
+      }, this.handshakeTimeoutMs);
+
+      const socket = new WebSocket(this.url);
+      this.ws = socket;
+
+      socket.on("error", (err) => {
+        if (!this.handshakeDone) settle(err);
       });
 
-      this.ws.on("close", () => {
+      socket.on("close", () => {
         this.rejectAllPending("Connection closed");
+        if (!this.handshakeDone) {
+          settle(new Error("Connection closed before server handshake"));
+        }
       });
 
-      this.ws.on("message", (data) => {
-        this.handleMessage(data.toString(), resolve);
+      socket.on("message", (data) => {
+        this.handleMessage(
+          data.toString(),
+          () => settle(),
+          (error) => settle(error),
+        );
       });
     });
   }
 
   disconnect(): void {
+    if (this.handshakeTimer) {
+      clearTimeout(this.handshakeTimer);
+      this.handshakeTimer = null;
+    }
+    this.rejectConnect?.(new Error("Client disconnected before handshake"));
+    this.rejectConnect = null;
     if (this.ws) {
       this.ws.close();
       this.ws = null;
@@ -121,11 +176,13 @@ export class WsTestClient {
   private handleMessage(
     data: string,
     onHandshake?: (value: undefined) => void,
+    onHandshakeError?: (error: Error) => void,
   ): void {
     let msg: {
       type: string;
       payload?: ToolResponse;
       role?: string;
+      version?: string;
       timestamp?: string;
     };
     try {
@@ -137,15 +194,29 @@ export class WsTestClient {
     switch (msg.type) {
       case "handshake":
         if (!this.handshakeDone) {
-          this.ws?.send(
-            JSON.stringify({
-              type: "handshake",
-              version: CONTRACT_VERSION,
-              role: "rio",
-            }),
-          );
-          this.handshakeDone = true;
-          onHandshake?.();
+          if (msg.version !== CONTRACT_VERSION || msg.role !== "core") {
+            onHandshakeError?.(new Error("Invalid server handshake from Core"));
+            this.ws?.close();
+            return;
+          }
+
+          const handshake: Record<string, string> = {
+            type: "handshake",
+            version: CONTRACT_VERSION,
+            role: "rio",
+          };
+          if (this.authToken !== undefined) {
+            handshake.auth_token = this.authToken;
+          }
+
+          this.ws?.send(JSON.stringify(handshake), (error) => {
+            if (error) {
+              onHandshakeError?.(error);
+              return;
+            }
+            this.handshakeDone = true;
+            onHandshake?.();
+          });
         }
         break;
 
