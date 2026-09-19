@@ -126,6 +126,42 @@ test("counts only bucket listing links as index entries", () => {
   assert.ok(!findings.some((item) => item.rule === "index_missing"));
 });
 
+test("recognizes formatted and optional-pipe canonical table document cells", () => {
+  write("docs/specs/one.md", "# One\n");
+  write("docs/specs/two.md", "# Two\n");
+  write(
+    "docs/specs/README.md",
+    [
+      "# Specs",
+      "",
+      "| Status | Document | Notes |",
+      "| --- | --- | --- |",
+      "| Current | [one](one.md) | listed without a leading pipe |",
+      "| Current | **[two](two.md)** | formatted document cell |",
+      "",
+      "Document | Notes |",
+      "--- | --- |",
+      "[one](one.md) | listed without a leading pipe |",
+      "",
+    ].join("\n"),
+  );
+  initializeGit();
+  trackAll();
+
+  const findings = analyzeRepository({
+    root: tempRoot,
+    includeMechanicalCoverage: true,
+  });
+
+  assert.ok(
+    findings.some(
+      (item) =>
+        item.rule === "index_duplicate" && item.message.endsWith(" 2 times"),
+    ),
+  );
+  assert.ok(!findings.some((item) => item.rule === "index_missing"));
+});
+
 test("excludes related links and directory navigation from index entries", () => {
   write("docs/specs/one.md", "# One\n");
   write(

@@ -275,13 +275,15 @@ function sentenceException(content, position, paragraphRanges) {
   const lineIndex = Math.max(0, line - 1);
   const isListEntry = (value) =>
     /^\s*(?:>\s*)?(?:[-*+]\s+|\d+[.)]\s+)/.test(value);
+  const isSectionBoundary = (value) =>
+    /^\s{0,3}#{1,6}(?:\s|$)/.test(value) || /^\s{0,3}(?:=+|-+)\s*$/.test(value);
   const isBoundary = (value) =>
     value.trim() === "" ||
-    /^\s*(?:#{1,6}\s|```|~~~|(?:>\s*)?(?:[-*+]\s+|\d+[.)]\s+)| {4,})/.test(
+    /^(?:\s{0,3}#{1,6}(?:\s|$)|\s{0,3}(?:=+|-+)\s*$|\s*```|\s*~~~|\s*(?:>\s*)?(?:[-*+]\s+|\d+[.)]\s+)| {4,})/.test(
       value,
     );
   let startLine = lineIndex;
-  if (!isListEntry(lines[lineIndex])) {
+  if (!isListEntry(lines[lineIndex]) && !isSectionBoundary(lines[lineIndex])) {
     while (startLine > 0 && !isBoundary(lines[startLine - 1])) startLine--;
     if (startLine > 0 && isListEntry(lines[startLine - 1])) startLine--;
   }

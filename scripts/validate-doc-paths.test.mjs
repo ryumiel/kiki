@@ -366,6 +366,28 @@ test("keeps Markdown sentence exceptions inside their containing paragraphs", ()
   );
 });
 
+test("keeps tracked-text sentence exceptions within their current sections", () => {
+  const root = fixture({
+    "notes.txt":
+      "Illustrative heading\n---\nRequired `setext-missing.md`\n\nIllustrative prose.\n# Required paths\nRequired `atx-missing.md`\n\n`same-sentence.md` is illustrative.\n",
+  });
+
+  const result = analyzeDocPaths(root);
+
+  for (const expected of ["setext-missing.md", "atx-missing.md"])
+    assert.ok(
+      result.advisories.some((item) =>
+        item.includes(`${expected} does not resolve`),
+      ),
+      expected,
+    );
+  assert.ok(
+    !result.advisories.some((item) =>
+      item.includes("same-sentence.md does not resolve"),
+    ),
+  );
+});
+
 test("keeps fragment validation for Markdown destinations out of inline fragments", () => {
   const root = fixture({
     "docs/guide.md":

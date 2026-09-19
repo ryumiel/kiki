@@ -530,16 +530,66 @@ function listingLinkNodes(content) {
   };
   const separatorCells = (value) =>
     value?.every((cell) => /^:?-{3,}:?$/.test(cell));
-  const canonicalTableRow = (value) => /^\s*\|?\s*\[/.test(value);
+  const tableCellSpans = (value) => {
+    const leading = value.search(/\S/);
+    if (leading < 0 || !value.trim().includes("|")) return null;
+    let source = value.trim();
+    let offset = leading;
+    if (source.startsWith("|")) {
+      source = source.slice(1);
+      offset++;
+    }
+    let escapes = 0;
+    for (
+      let index = source.length - 2;
+      index >= 0 && source[index] === "\\";
+      index--
+    )
+      escapes++;
+    if (source.endsWith("|") && escapes % 2 === 0) source = source.slice(0, -1);
+    const cells = [];
+    let cell = "";
+    let cellStart = offset;
+    escapes = 0;
+    const addCell = () => {
+      const trimmed = cell.trim();
+      const whitespace = cell.length - cell.trimStart().length;
+      cells.push({
+        value: trimmed,
+        start: cellStart + whitespace,
+        end: cellStart + whitespace + trimmed.length,
+      });
+    };
+    for (const character of source) {
+      if (character === "|" && escapes % 2 === 0) {
+        addCell();
+        cellStart += cell.length + 1;
+        cell = "";
+        escapes = 0;
+        continue;
+      }
+      cell += character;
+      escapes = character === "\\" ? escapes + 1 : 0;
+    }
+    addCell();
+    return cells;
+  };
+  const canonicalTableRow = (cells, documentColumn) =>
+    /\[[^\]]+\](?:\([^)]*\)|\[[^\]]*\])/.test(
+      cells[documentColumn]?.value ?? "",
+    );
+  const tableMembers = [];
   for (let index = 0; index < lines.length - 1; index++) {
     if (codeLines.has(index + 1) || codeLines.has(index + 2)) continue;
     const headers = tableCells(lines[index])?.map((cell) =>
       cell.replace(/^\*\*|\*\*$/g, ""),
     );
+    const documentColumn = headers?.findIndex((header) =>
+      ["Document", "Doc", "Item", "Record"].includes(header),
+    );
     if (
-      !headers?.some((header) =>
-        ["Document", "Doc", "Item", "Record"].includes(header),
-      ) ||
+      documentColumn === undefined ||
+      documentColumn < 0 ||
       !separatorCells(tableCells(lines[index + 1]))
     )
       continue;
@@ -552,19 +602,35 @@ function listingLinkNodes(content) {
       if (codeLines.has(row + 1)) break;
       if (/^\s{0,3}#{1,6}(?:\s|$)/.test(lines[row])) break;
       const cells = tableCells(lines[row]);
+      const spans = tableCellSpans(lines[row]);
       if (
         !cells ||
         cells.length > headers.length ||
-        !canonicalTableRow(lines[row])
+        !spans ||
+        !canonicalTableRow(spans, documentColumn)
       )
         break;
-      if (!isInRelatedSection(row + 1)) tableLines.add(row + 1);
+      if (!isInRelatedSection(row + 1)) {
+        tableLines.add(row + 1);
+        tableMembers.push({
+          line: row + 1,
+          start: spans[documentColumn].start,
+          end: spans[documentColumn].end,
+        });
+      }
     }
   }
   return markdownLinkNodes(content).filter((node) => {
     const line = node.position?.start?.line ?? 1;
+    const column = node.position?.start?.column ?? 1;
     return (
-      tableLines.has(line) ||
+      (tableLines.has(line) &&
+        tableMembers.some(
+          (member) =>
+            member.line === line &&
+            column - 1 >= member.start &&
+            column - 1 < member.end,
+        )) ||
       listRanges.some((range) => line >= range.start && line <= range.end)
     );
   });
