@@ -3,11 +3,7 @@ import childProcess from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import {
-  markdownLinkNodes,
-  markdownTree,
-  walkMarkdownTree,
-} from "./doc-markdown-utils.mjs";
+import { markdownTree, walkMarkdownTree } from "./doc-markdown-utils.mjs";
 
 const DEFAULT_ROOT = path.resolve(
   path.dirname(fileURLToPath(import.meta.url)),
@@ -250,13 +246,40 @@ function headingSlugs(file) {
   );
   return { headings, explicitAnchors };
 }
-function sentenceException(content, line, column) {
+function sentenceExceptionIn(source, offset) {
+  const previous = [...source.slice(0, offset).matchAll(/[.!?](?=\s|$)/g)].at(
+    -1,
+  );
+  const sentenceStart = previous ? previous.index + 1 : 0;
+  const ending = source.slice(offset).match(/[.!?](?=\s|$)/);
+  const end = ending ? offset + ending.index : source.length;
+  return /\b(?:illustrative|external|absent)\b/i.test(
+    source.slice(sentenceStart, end),
+  );
+}
+function sentenceException(content, position, paragraphRanges) {
+  if (paragraphRanges) {
+    const offset = position?.start?.offset;
+    const paragraph = paragraphRanges.find(
+      (range) =>
+        offset !== undefined && range.start <= offset && offset <= range.end,
+    );
+    if (!paragraph) return false;
+    return sentenceExceptionIn(
+      content.slice(paragraph.start, paragraph.end),
+      offset - paragraph.start,
+    );
+  }
+  const { line, column } = position;
   const lines = content.split(/\r?\n/);
   const lineIndex = Math.max(0, line - 1);
-  const isListEntry = (value) => /^\s*(?:[-*+]\s+|\d+[.)]\s+)/.test(value);
+  const isListEntry = (value) =>
+    /^\s*(?:>\s*)?(?:[-*+]\s+|\d+[.)]\s+)/.test(value);
   const isBoundary = (value) =>
     value.trim() === "" ||
-    /^\s*(?:#{1,6}\s|```|~~~|[-*+]\s+|\d+[.)]\s+)/.test(value);
+    /^\s*(?:#{1,6}\s|```|~~~|(?:>\s*)?(?:[-*+]\s+|\d+[.)]\s+)| {4,})/.test(
+      value,
+    );
   let startLine = lineIndex;
   if (!isListEntry(lines[lineIndex])) {
     while (startLine > 0 && !isBoundary(lines[startLine - 1])) startLine--;
@@ -271,15 +294,7 @@ function sentenceException(content, line, column) {
     .slice(0, lineIndex)
     .reduce((total, value) => total + value.length + 1, 0);
   const offset = Math.max(0, lineStart + (column ?? 1) - 1 - paragraphStart);
-  const previous = [...source.slice(0, offset).matchAll(/[.!?](?=\s|$)/g)].at(
-    -1,
-  );
-  const sentenceStart = previous ? previous.index + 1 : 0;
-  const ending = source.slice(offset).match(/[.!?](?=\s|$)/);
-  const end = ending ? offset + ending.index : source.length;
-  return /\b(?:illustrative|external|absent)\b/i.test(
-    source.slice(sentenceStart, end),
-  );
+  return sentenceExceptionIn(source, offset);
 }
 function advisory(list, rel, line, kind, message) {
   list.push(`${rel}:${line} [${kind}] ${message}`);
@@ -320,6 +335,12 @@ export function analyzeDocPaths(root = DEFAULT_ROOT) {
       continue;
     }
     const tree = markdownTree(content);
+    const paragraphRanges = [...walk(tree)]
+      .filter((node) => node.type === "paragraph" && node.position)
+      .map((node) => ({
+        start: node.position.start.offset,
+        end: node.position.end.offset,
+      }));
     const isTracked = tracked.has(rel);
     for (const candidate of legacyFiles.has(rel)
       ? legacyLinkCandidates(content)
@@ -343,7 +364,6 @@ export function analyzeDocPaths(root = DEFAULT_ROOT) {
         definitions.set(node.identifier, node.url);
     for (const node of walk(tree)) {
       const line = node.position?.start?.line ?? 1;
-      const column = node.position?.start?.column ?? 1;
       let url;
       let kind;
       if (node.type === "link") {
@@ -374,7 +394,7 @@ export function analyzeDocPaths(root = DEFAULT_ROOT) {
       if (!actualDestination && !isLocalPath(target)) continue;
       if (
         (kind === "inline" || kind === "citation") &&
-        sentenceException(content, line, column)
+        sentenceException(content, node.position, paragraphRanges)
       )
         continue;
       checked++;
@@ -489,14 +509,14 @@ export function analyzeDocPaths(root = DEFAULT_ROOT) {
     }
     if (content.includes("\0")) continue;
     for (const match of content.matchAll(/`([^`\n]+)`/g)) {
-      let url = match[1].replace(/:\d+(?::\d+)?$/, "");
+      const url = match[1].replace(/:\d+(?::\d+)?$/, "");
       if (!isLocalPath(url) || isRecognizableCommand(url)) continue;
       const line = content.slice(0, match.index).split(/\r?\n/).length;
       const column =
         match.index -
         Math.max(content.lastIndexOf("\n", match.index - 1), -1) +
         1;
-      if (sentenceException(content, line, column)) continue;
+      if (sentenceException(content, { line, column })) continue;
       checked++;
       const found = legacyResolve(root, file, url);
       const kind = /docs\/adr\/[\w.-]+\.md/i.test(url) ? "citation" : "inline";

@@ -494,6 +494,12 @@ function listingLinkNodes(content) {
         );
       }),
   );
+  const paragraphRanges = [...walkMarkdownTree(tree)]
+    .filter((node) => node.type === "paragraph" && node.position)
+    .map((node) => ({
+      start: node.position.start.line,
+      end: node.position.end.line,
+    }));
   const tableCells = (value) => {
     const trimmed = value.trim();
     if (!trimmed.includes("|")) return null;
@@ -520,10 +526,11 @@ function listingLinkNodes(content) {
       escapes = character === "\\" ? escapes + 1 : 0;
     }
     cells.push(cell.trim());
-    return cells.length >= 2 ? cells : null;
+    return cells;
   };
   const separatorCells = (value) =>
     value?.every((cell) => /^:?-{3,}:?$/.test(cell));
+  const canonicalTableRow = (value) => /^\s*\|?\s*\[/.test(value);
   for (let index = 0; index < lines.length - 1; index++) {
     if (codeLines.has(index + 1) || codeLines.has(index + 2)) continue;
     const headers = tableCells(lines[index])?.map((cell) =>
@@ -536,11 +543,21 @@ function listingLinkNodes(content) {
       !separatorCells(tableCells(lines[index + 1]))
     )
       continue;
+    const tableParagraph = paragraphRanges.find(
+      (range) => range.start <= index + 1 && range.end >= index + 2,
+    );
+    if (!tableParagraph) continue;
     for (let row = index + 2; row < lines.length; row++) {
+      if (row + 1 > tableParagraph.end) break;
       if (codeLines.has(row + 1)) break;
       if (/^\s{0,3}#{1,6}(?:\s|$)/.test(lines[row])) break;
       const cells = tableCells(lines[row]);
-      if (!cells || cells.length !== headers.length) break;
+      if (
+        !cells ||
+        cells.length > headers.length ||
+        !canonicalTableRow(lines[row])
+      )
+        break;
       if (!isInRelatedSection(row + 1)) tableLines.add(row + 1);
     }
   }

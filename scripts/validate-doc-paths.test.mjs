@@ -340,6 +340,32 @@ test("does not borrow list-entry context for inline path sentence exceptions", (
     );
 });
 
+test("keeps Markdown sentence exceptions inside their containing paragraphs", () => {
+  const root = fixture({
+    "docs/guide.md":
+      "    illustrative\nRequired `code-boundary.md`\n\nIllustrative heading\n---\nRequired `heading-boundary.md`\n\n> - illustrative context\n> - Required `quote-boundary.md`\n\n`kept.md` is illustrative.\n",
+  });
+
+  const result = analyzeDocPaths(root);
+
+  for (const expected of [
+    "code-boundary.md",
+    "heading-boundary.md",
+    "quote-boundary.md",
+  ])
+    assert.ok(
+      result.advisories.some((item) =>
+        item.includes(`${expected} does not resolve`),
+      ),
+      expected,
+    );
+  assert.ok(
+    !result.advisories.some((item) =>
+      item.includes("kept.md does not resolve"),
+    ),
+  );
+});
+
 test("keeps fragment validation for Markdown destinations out of inline fragments", () => {
   const root = fixture({
     "docs/guide.md":

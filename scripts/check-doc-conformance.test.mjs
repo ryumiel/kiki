@@ -637,6 +637,34 @@ test("keeps escaped-pipe canonical table rows and later rows in membership", () 
   assert.ok(!findings.some((item) => item.rule === "index_missing"));
 });
 
+test("keeps omitted canonical table cells bounded before quoted prose", () => {
+  write("docs/specs/one.md", "# One\n");
+  write("docs/specs/two.md", "# Two\n");
+  write(
+    "docs/specs/README.md",
+    [
+      "# Specs",
+      "",
+      "| Document | Notes |",
+      "| --- | --- |",
+      "| [one](one.md) |",
+      "| [two](two.md) | listed once |",
+      "> See [gone](gone.md) | quoted prose",
+      "",
+    ].join("\n"),
+  );
+  initializeGit();
+  trackAll();
+
+  const findings = analyzeRepository({
+    root: tempRoot,
+    includeMechanicalCoverage: true,
+  });
+
+  assert.ok(!findings.some((item) => item.rule === "index_missing"));
+  assert.ok(!findings.some((item) => item.rule === "index_unresolved"));
+});
+
 test("requires both deviation reason and trigger while must paths remain non-deviable", () => {
   write(
     "MAP.md",
