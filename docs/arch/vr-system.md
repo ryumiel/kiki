@@ -136,7 +136,7 @@ inject overlay quad layers in VIEW space.
 - Code: `openxr-layer/src/layer.cpp`, `openxr-layer/src/overlay_renderer.cpp`,
   `openxr-layer/src/shmem_reader.h`
 
-### 7. Overlay Channel Ownership
+### 8. Overlay Channel Ownership
 
 The internal `overlay_tx` broadcast channel carries `OverlayPayload` (not JSON strings). The
 WS protocol layer handles JSON serialization/deserialization at the network boundary.
@@ -155,7 +155,7 @@ subscribes to `overlay_tx` for visual forwarding only — `Subtitle` payloads pr
 Non-PTT overlays (`CommsCard`, `Checklist`) still play earcons via `overlay_tx`.
 Code: `crates/kiki-runtime/src/ptt/feedback_event.rs`, `crates/kiki-runtime/src/wiring.rs`.
 
-### 8. Live Preview and Config
+### 9. Live Preview and Config
 
 The preview binary (`crates/kiki-vr-compositor/src/bin/preview.rs`) has a Windows SHM-first default:
 it reads live data from `Local\KikiVROverlay` when the mapping opens, shows a waiting state when no
@@ -176,7 +176,7 @@ single `KikiVROverlay` SHM segment.
   `desktop/src/components/settings/VrOverlaySettings.tsx`,
   `desktop/src/hooks/useDebounce.ts`
 
-### 9. Overlay Profiles
+### 10. Overlay Profiles
 
 `kiki-vr` exposes four named overlay profiles through `crates/kiki-vr/src/vr_profiles.rs`:
 `Minimal`, `Standard`, `Full HUD`, and `Custom`.

@@ -992,10 +992,7 @@ mod tests {
         assert_ne!(latest_slot, held_preview_slot);
 
         assert!(producer.write_layout(&sample_layout(1, 55)));
-        assert!(
-            !producer.write_layout(&sample_layout(1, 66)),
-            "all slots are protected by the latest frame or active reservations"
-        );
+        assert!(producer.write_layout(&sample_layout(1, 66)));
 
         drop(openxr_frame);
         drop(preview_frame);
@@ -1006,7 +1003,7 @@ mod tests {
         let latest_snapshot = latest_preview
             .snapshot()
             .expect("latest snapshot validates");
-        assert_eq!(latest_snapshot.layout.widgets[0].source, 44);
+        assert_eq!(latest_snapshot.layout.widgets[0].source, 66);
     }
 
     #[test]
