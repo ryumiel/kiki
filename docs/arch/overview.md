@@ -28,7 +28,7 @@ Selected crates with cross-module architectural significance:
 
 | Crate | Role | Key Dependencies |
 |-------|------|-----------------|
-| `kiki-api` | HTTP/SSE API layer, unified state shaping, `WorldModel` | `kiki-core`, `kiki-dcs` |
+| `kiki-api` | HTTP/SSE API layer, unified state shaping, `WorldModel` | `kiki-core` |
 | `kiki-core` | Domain logic, rules, contracts, intent catalog, overlay abstractions | None from platform layer |
 | `kiki-dcs` | DCS-BIOS, DCS Lua, and VAICOM domain adapters and protocol types | `kiki-core` |
 | `kiki-speech` | Speech actor, grammars, recipient resolution, recognizer orchestration | `kiki-core` |
@@ -62,7 +62,6 @@ flowchart TD
     KD --> KC
     KS --> KC
     KA --> KC
-    KA --> KD
 
     KR --> KC
     KR --> KD
@@ -106,7 +105,7 @@ flowchart LR
         KVR["kiki-vr + kiki-vr-compositor (Windows VR overlay path)"]
     end
 
-    RIO["rio (Rio WS :7210, Audio WS :8080)"]
+    RIO["rio (Audio WS :8080)"]
     XAI["xAI Realtime (current) / provider transport (follow-through)"]
     OXR[openxr-layer]
 
@@ -170,6 +169,10 @@ The runtime is a long-lived service boundary shared by the desktop and headless 
 - Speech, audio, PTT, and overlay wiring
 
 `kiki-runtime` feeds telemetry data to `kiki-api::WorldModel`, whose `snapshot_v2` is the single authoritative state for rules, HTTP/SSE publication, and radio-context resolution. `CoreRuntime` does not maintain its own snapshot (see [ADR-018](../adr/bios-telemetry-state-ownership.md)). Rio disconnects, transient source loss, or client resyncs are expected connection churn; they do not define the runtime lifecycle. Bounded channels and reconnect-safe state publication keep external consumers from stalling the runtime itself.
+
+DCS-BIOS subscription deltas use the Core-owned catalog boundary: runtime supplies
+the loaded DCS adapter, API owns the subscription lifecycle, and the adapter owns
+memory decoding. See [Control Catalog Boundary](../adr/control-catalog-boundary.md).
 
 ---
 

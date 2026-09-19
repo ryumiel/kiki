@@ -6,6 +6,7 @@
 //! - Gauge denormalization via per-aircraft lookup tables
 
 mod checkpoint;
+mod control_catalog;
 pub mod gauge_lut;
 pub mod generic_extract;
 pub mod json_loader;
@@ -15,6 +16,7 @@ pub mod resolve;
 mod udp;
 
 pub use checkpoint::{run_checkpoint_test, CheckpointResult, FlightCheckpoint, CHECKPOINTS};
+pub use control_catalog::DcsControlCatalog;
 pub use gauge_lut::{
     GaugeDiffEntry, GaugeExportEntry, GaugeLutError, GaugeLutExport, GaugeReading, LutType,
 };

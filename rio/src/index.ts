@@ -7,7 +7,6 @@ import { buildStateContextPrompt, CoreStateClient } from "./core/state-client";
 import { createLogger } from "./logging";
 import { startAudioServer } from "./transport/audio-ws";
 import { loadIpcToken } from "./transport/token";
-import { startRioServer } from "./transport/ws";
 
 const log = createLogger("rio:index");
 const ipcToken = loadIpcToken();
@@ -92,10 +91,6 @@ stateClient.onStateChanged((state) =>
   conversation.updateState(buildStateContextPrompt(state)),
 );
 
-const rioServer = startRioServer({
-  port: Number(process.env.RIO_WS_PORT ?? "7210"),
-  token: ipcToken,
-});
 const audioServer = startAudioServer({
   port: Number(process.env.AUDIO_WS_PORT ?? "8080"),
   token: ipcToken,
@@ -142,10 +137,8 @@ async function shutdown() {
   await conversation.close();
   stateClient.disconnect();
   coordinator.disconnect();
-  for (const server of [rioServer, audioServer]) {
-    for (const client of server.clients) client.terminate();
-    server.close();
-  }
+  for (const client of audioServer.clients) client.terminate();
+  audioServer.close();
 }
 process.once("SIGINT", () => {
   void shutdown();

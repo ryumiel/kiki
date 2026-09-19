@@ -7,6 +7,7 @@ pub mod config_registry;
 pub mod context;
 pub mod context_v2;
 pub mod contracts;
+pub mod control_catalog;
 pub mod dotenv;
 pub mod error;
 pub mod frequency;

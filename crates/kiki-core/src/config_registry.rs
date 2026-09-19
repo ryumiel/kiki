@@ -141,16 +141,7 @@ pub const CONFIG_KEYS: &[ConfigKey] = &[
         default_value: None,
         env_var: None,
     },
-    // ===== ENVIRONMENT ADVANCED (8) =====
-    ConfigKey {
-        key: "rio.ws-port",
-        file: ConfigFile::Env,
-        spec: FieldSpec::Int { min: 1, max: 65535 },
-        secret: false,
-        description: "Rio WS server port (RIO_WS_PORT, default 7210)",
-        default_value: Some("7210"),
-        env_var: Some("RIO_WS_PORT"),
-    },
+    // ===== ENVIRONMENT ADVANCED (7) =====
     ConfigKey {
         key: "rio.audio-port",
         file: ConfigFile::Env,
@@ -947,7 +938,7 @@ mod tests {
 
     #[test]
     fn test_config_keys_count() {
-        assert_eq!(CONFIG_KEYS.len(), 42, "Should have exactly 42 keys");
+        assert_eq!(CONFIG_KEYS.len(), 41, "Should have exactly 41 keys");
     }
 
     #[test]
@@ -967,7 +958,7 @@ mod tests {
     #[test]
     fn test_all_keys_returns_all() {
         let keys = all_keys();
-        assert_eq!(keys.len(), 42);
+        assert_eq!(keys.len(), 41);
         assert!(keys.iter().any(|k| k.key == "xai.api-key"));
         assert!(keys.iter().any(|k| k.key == "audio.input-volume"));
         assert!(keys.iter().any(|k| k.key == "audio.rio-volume"));
@@ -1024,23 +1015,25 @@ mod tests {
 
     #[test]
     fn test_validate_value_int() {
-        assert!(validate_value("rio.ws-port", "7210").is_ok());
-        assert!(validate_value("rio.ws-port", "8080").is_ok());
-        assert!(validate_value("rio.ws-port", "1").is_ok());
-        assert!(validate_value("rio.ws-port", "65535").is_ok());
+        assert!(validate_value("rio.audio-port", "8080").is_ok());
+        assert!(validate_value("rio.audio-port", "1").is_ok());
+        assert!(validate_value("rio.audio-port", "65535").is_ok());
     }
 
     #[test]
     fn test_validate_value_int_out_of_range() {
-        assert!(validate_value("rio.ws-port", "0").is_err());
-        assert!(validate_value("rio.ws-port", "65536").is_err());
-        assert!(validate_value("rio.ws-port", "-1").is_err());
+        assert!(validate_value("rio.audio-port", "0").is_err());
+        assert!(validate_value("rio.audio-port", "65536").is_err());
+        assert!(validate_value("rio.audio-port", "-1").is_err());
     }
 
     #[test]
     fn test_validate_value_int_invalid() {
-        assert!(validate_value("rio.ws-port", "invalid").is_err());
-        assert!(validate_value("rio.ws-port", "7.5").is_err());
+        assert!(validate_value("rio.audio-port", "invalid").is_err());
+        assert!(validate_value("rio.audio-port", "7.5").is_err());
+
+        let result = validate_value("rio.ws-port", "7210");
+        assert!(matches!(result, Err(CoreError::ConfigUnknownKey(_))));
     }
 
     #[test]
@@ -1252,7 +1245,7 @@ mod tests {
     #[test]
     fn test_dot_key_to_env_var_delegates() {
         assert_eq!(dot_key_to_env_var("xai.api-key"), Some("XAI_API_KEY"));
-        assert_eq!(dot_key_to_env_var("rio.ws-port"), Some("RIO_WS_PORT"));
+        assert_eq!(dot_key_to_env_var("rio.ws-port"), None);
         assert_eq!(dot_key_to_env_var("rio.audio-port"), Some("AUDIO_WS_PORT"));
         assert_eq!(dot_key_to_env_var("core.ws-url"), Some("CORE_WS_URL"));
         assert_eq!(
@@ -1324,8 +1317,7 @@ mod tests {
 
     #[test]
     fn test_type_mapping_ports() {
-        let rio_port = find_key("rio.ws-port").unwrap();
-        assert!(matches!(rio_port.spec, FieldSpec::Int { .. }));
+        assert!(find_key("rio.ws-port").is_none());
 
         let audio_port = find_key("rio.audio-port").unwrap();
         assert!(matches!(audio_port.spec, FieldSpec::Int { .. }));
@@ -1343,16 +1335,13 @@ mod tests {
             .count();
 
         assert_eq!(
-            some_count, 27,
-            "Should have exactly 27 keys with Some default_value"
+            some_count, 26,
+            "Should have exactly 26 keys with Some default_value"
         );
         assert_eq!(
             none_count, 15,
             "Should have exactly 15 keys with None default_value"
         );
-
-        let rio_ws_port = find_key("rio.ws-port").unwrap();
-        assert_eq!(rio_ws_port.default_value, Some("7210"));
 
         let rio_audio_port = find_key("rio.audio-port").unwrap();
         assert_eq!(rio_audio_port.default_value, Some("8080"));
