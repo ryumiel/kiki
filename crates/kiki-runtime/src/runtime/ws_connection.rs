@@ -460,7 +460,7 @@ pub(super) async fn handle_rio_connection(stream: TcpStream, deps: WsConnectionD
 #[cfg(test)]
 mod tests {
     use super::*;
-    use futures_util::{SinkExt, StreamExt};
+    use futures_util::{FutureExt, SinkExt, StreamExt};
     use kiki_api::world_model::CommsState;
     use kiki_core::contracts::{OverlayPayload, ToolRequest, ToolResponse};
     use tokio::net::TcpListener;
@@ -1290,33 +1290,47 @@ mod tests {
     #[tokio::test]
     async fn token_fixture_connection_timeout_aborts_and_joins_owned_handler_task() {
         let (runtime, world_model) = test_runtime_and_world_model();
+        let runtime_observer = runtime.clone();
+        let world_model_observer = world_model.clone();
         let (_shutdown_tx, shutdown_rx) = broadcast::channel(8);
         let (_overlay_tx, overlay_rx) = broadcast::channel(8);
         let (transcript_tx, _transcript_rx) = broadcast::channel(8);
         let (rio_status_tx, _rio_status_rx) = broadcast::channel(8);
         let rio_connected = Arc::new(AtomicBool::new(false));
 
-        let connection_task = tokio::spawn(async move {
-            let _ = connect_with_token_server(
-                runtime,
-                world_model,
-                shutdown_rx,
-                overlay_rx,
-                transcript_tx,
-                rio_status_tx,
-                rio_connected,
-                Arc::from("timeout-fixture-token"),
-                true,
-            )
-            .await;
-        });
+        let failure = std::panic::AssertUnwindSafe(connect_with_token_server(
+            runtime,
+            world_model,
+            shutdown_rx,
+            overlay_rx,
+            transcript_tx,
+            rio_status_tx,
+            rio_connected,
+            Arc::from("timeout-fixture-token"),
+            true,
+        ))
+        .catch_unwind()
+        .await
+        .expect_err("stalled fixture handshake must time out");
 
-        assert!(
-            timeout(Duration::from_secs(3), connection_task)
-                .await
-                .expect("fixture connection timeout did not finish")
-                .is_err(),
-            "fixture setup must surface the timed-out connection after joining its handler task"
+        let panic_message = failure
+            .downcast_ref::<String>()
+            .map(String::as_str)
+            .or_else(|| failure.downcast_ref::<&str>().copied())
+            .expect("fixture timeout must panic with a string message");
+        assert_eq!(
+            panic_message, "fixture client connection timed out",
+            "fixture timeout panicked for an unexpected reason"
+        );
+        assert_eq!(
+            Arc::strong_count(&runtime_observer),
+            1,
+            "handler must release CoreRuntime after setup timeout"
+        );
+        assert_eq!(
+            Arc::strong_count(&world_model_observer),
+            1,
+            "handler must release WorldModel after setup timeout"
         );
     }
 
