@@ -659,7 +659,13 @@ impl CoreRuntime {
         }
         if result.executed {
             self.last_checklist_mismatch_warning = None;
-            if starts_checklist {
+            if starts_checklist
+                || (validation_ctx.current_phase == FlightPhase::Approach
+                    && matches!(
+                        result.status,
+                        Some(EngineChecklistStatus::Completed | EngineChecklistStatus::Aborted)
+                    ))
+            {
                 self.landing_episode_departed = false;
             }
         }
@@ -1596,13 +1602,12 @@ mod tests {
         runtime.evaluate_rules(&departure);
         assert!(runtime.landing_episode_departed);
         validation_ctx.current_phase = FlightPhase::Approach;
-        runtime.evaluate_rules(&approach);
-        assert!(!runtime.landing_episode_departed);
         assert!(
             runtime
                 .process_tool_request(&validation_ctx, checklist_request("abort"))
                 .executed
         );
+        assert!(!runtime.landing_episode_departed);
         runtime.evaluate_rules(&approach);
         assert_eq!(
             runtime.checklist_engine.status(),

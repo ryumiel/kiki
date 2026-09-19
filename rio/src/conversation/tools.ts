@@ -7,8 +7,8 @@ import {
 import type { RioCoordinator } from "../coordinator/coordinator";
 import type { ProviderToolProposal } from "./provider";
 
-// Intent identifiers come from generated canonical sources. Only this audited
-// COMMS subset is advertised; checklist/system acknowledgements are not handlers.
+// Intent identifiers come from generated canonical sources. The audited COMMS
+// subset and explicit checklist actions are advertised; system actions are not.
 const selected = new Set([
   "COMMS.TANKER_REQUEST_REFUEL",
   "COMMS.AWACS_DECLARE",
