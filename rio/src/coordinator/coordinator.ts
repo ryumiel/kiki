@@ -784,14 +784,18 @@ export class RioCoordinator {
     }
 
     const traceId = randomUUID();
-    const inputSource =
-      intent === "COMMS.GROUND_POWER_ON"
-        ? "ics"
-        : this.resolveInputSource(intent);
     const checklistIntent =
       (intent as string).startsWith("CHK.") ||
       (intent as string).startsWith("CHECKLIST.");
-    const payload = checklistIntent ? args : { ...args, input: inputSource };
+    const payload = checklistIntent
+      ? args
+      : {
+          ...args,
+          input:
+            intent === "COMMS.GROUND_POWER_ON"
+              ? "ics"
+              : this.resolveInputSource(intent),
+        };
 
     const request: ToolRequest = {
       version: CONTRACT_VERSION,

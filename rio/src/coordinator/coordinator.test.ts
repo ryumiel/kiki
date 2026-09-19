@@ -516,6 +516,32 @@ describe("RioCoordinator", () => {
       });
     });
 
+    it("does not resolve a checklist input source when capability metadata is absent", async () => {
+      const { coordinator, mockSend } = createConnectedCoordinator();
+
+      const pending = coordinator.sendToolRequest("CHK.LANDING", {
+        action: "start",
+      });
+
+      expect(mockLogger.warn).not.toHaveBeenCalled();
+      const sent = JSON.parse(mockSend.mock.calls[0][0]);
+      expect(sent.payload.payload).toEqual({ action: "start" });
+
+      asInternals(coordinator).handleCoreMessage(
+        JSON.stringify({
+          type: "tool_response",
+          payload: {
+            version: CONTRACT_VERSION,
+            executed: true,
+            blocked_reason: null,
+            trace_id: sent.payload.trace_id,
+            timestamp: new Date().toISOString(),
+          },
+        }),
+      );
+      await expect(pending).resolves.toMatchObject({ executed: true });
+    });
+
     it("keeps strict checklist validation and legacy payloads free of input", async () => {
       const { coordinator, mockSend } = createConnectedCoordinator();
 
