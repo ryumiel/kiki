@@ -219,7 +219,7 @@ jobs:
 
   typescript-tests:
     name: TypeScript Tests
-    needs: [hydrate-lfs]
+    needs: [rust]
     runs-on: ubuntu-latest
     timeout-minutes: 10
     defaults:
@@ -230,6 +230,12 @@ jobs:
 
       - name: Restore LFS cache
         uses: ./.github/actions/restore-lfs-cache
+
+      - name: Download unified-state fixture
+        uses: actions/download-artifact@v4
+        with:
+          name: unified-state-fixture
+          path: contracts/fixtures/
 
       - uses: actions/setup-node@v6
         with:
@@ -244,6 +250,8 @@ jobs:
         run: npm run build
 
       - name: Run tests
+        env:
+          KIKI_UNIFIED_STATE_FIXTURE_MODE: artifact
         run: npm test
 
       - name: npm audit
@@ -328,9 +336,13 @@ jobs:
         run: npm run generate:contracts -- --check
 
       - name: Validate contracts
+        env:
+          KIKI_UNIFIED_STATE_FIXTURE_MODE: artifact
         run: npm run validate:contracts
 
       - name: Run cross-language integration tests
+        env:
+          KIKI_UNIFIED_STATE_FIXTURE_MODE: artifact
         run: npx vitest run src/core/state-client.integration.test.ts
 
       - name: Validate intent contract drift

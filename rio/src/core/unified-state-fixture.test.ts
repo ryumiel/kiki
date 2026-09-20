@@ -1,0 +1,122 @@
+import path from "node:path";
+import { describe, expect, it } from "vitest";
+
+// eslint-disable-next-line @typescript-eslint/no-require-imports
+const {
+  prepareUnifiedStateFixture,
+  unifiedStateFixturePath,
+} = require("../../scripts/prepare-unified-state-fixture.cjs");
+const repositoryRoot = path.dirname(
+  path.dirname(path.dirname(unifiedStateFixturePath)),
+);
+
+const createFixtureFileSystem = (initialContents?: string) => {
+  let contents = initialContents;
+
+  const requireFixturePath = (filePath: string) => {
+    if (filePath !== unifiedStateFixturePath) {
+      throw new Error(`unexpected fixture path: ${filePath}`);
+    }
+  };
+
+  const missingFixture = () => {
+    const error = new Error("ENOENT: fixture is absent");
+    Object.assign(error, { code: "ENOENT" });
+    return error;
+  };
+
+  return {
+    fileSystem: {
+      constants: { R_OK: 4 },
+      statSync(filePath: string) {
+        requireFixturePath(filePath);
+        if (contents === undefined) throw missingFixture();
+        return { isFile: () => true };
+      },
+      accessSync(filePath: string) {
+        requireFixturePath(filePath);
+        if (contents === undefined) throw missingFixture();
+      },
+      rmSync(filePath: string) {
+        requireFixturePath(filePath);
+        contents = undefined;
+      },
+    },
+    contents: () => contents,
+  };
+};
+
+describe("unified-state fixture preparation", () => {
+  it("rejects an invalid mode before it launches the generator", () => {
+    let launches = 0;
+
+    expect(() =>
+      prepareUnifiedStateFixture({
+        env: { KIKI_UNIFIED_STATE_FIXTURE_MODE: "invalid" },
+        runCommand: () => {
+          launches++;
+          return { status: 0 };
+        },
+      }),
+    ).toThrow(/KIKI_UNIFIED_STATE_FIXTURE_MODE/);
+    expect(launches).toBe(0);
+  });
+
+  it("removes stale output when the generator fails", () => {
+    const fixture = createFixtureFileSystem('{"stale":true}\n');
+
+    expect(() =>
+      prepareUnifiedStateFixture({
+        env: { KIKI_UNIFIED_STATE_FIXTURE_MODE: "generate" },
+        fileSystem: fixture.fileSystem,
+        runCommand: () => ({ status: 1 }),
+      }),
+    ).toThrow(/Failed to generate unified-state fixture/);
+    expect(fixture.contents()).toBeUndefined();
+  });
+
+  it("rejects successful generation that leaves no output instead of reusing stale data", () => {
+    const fixture = createFixtureFileSystem('{"stale":true}\n');
+
+    expect(() =>
+      prepareUnifiedStateFixture({
+        env: { KIKI_UNIFIED_STATE_FIXTURE_MODE: "generate" },
+        fileSystem: fixture.fileSystem,
+        runCommand: () => ({ status: 0 }),
+      }),
+    ).toThrow(`from ${repositoryRoot}.`);
+    expect(fixture.contents()).toBeUndefined();
+  });
+
+  it("requires an artifact fixture before consumers can read it", () => {
+    const fixture = createFixtureFileSystem();
+
+    expect(() =>
+      prepareUnifiedStateFixture({
+        env: { KIKI_UNIFIED_STATE_FIXTURE_MODE: "artifact" },
+        fileSystem: fixture.fileSystem,
+        runCommand: () => {
+          throw new Error("artifact mode must not generate");
+        },
+      }),
+    ).toThrow(/Artifact mode requires a readable unified-state fixture/);
+  });
+
+  it("does not generate or mutate a readable artifact fixture", () => {
+    const artifact = '{"from":"artifact"}\n';
+    const fixture = createFixtureFileSystem(artifact);
+    let launches = 0;
+
+    prepareUnifiedStateFixture({
+      env: { KIKI_UNIFIED_STATE_FIXTURE_MODE: "artifact" },
+      fileSystem: fixture.fileSystem,
+      runCommand: () => {
+        launches++;
+        return { status: 0 };
+      },
+    });
+
+    expect(launches).toBe(0);
+    expect(fixture.contents()).toBe(artifact);
+  });
+});

@@ -730,7 +730,6 @@ That migration work lands in pull requests; the list below is the tracked record
 
 - `.kiki-dev/dcs-backups/MAP.md` is tracked (§8.1)
 - automated verification coverage remains incomplete: `links-and-paths` checks Markdown links only; `structure` has only the general advisory signals and its remaining conditions are manually reviewed; and `index-completeness` and `harness-boundary` have no check. The remaining uncovered parts are reviewed by checklist (§7.4). Decision-record conformance is covered by the manual procedure in §7.4, while the general advisory checker does not assess ADR conformance.
-- `contracts/fixtures/unified-state-full.json` is a committed generated output that no check diffs, and `.gitignore` lists it as not committed (§5.6)
 
 This list is deleted item by item as the PRs land; the last deletion closes the migration.
 
