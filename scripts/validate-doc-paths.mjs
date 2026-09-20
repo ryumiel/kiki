@@ -282,6 +282,11 @@ function sentenceException(content, position, paragraphRanges) {
     /^(?:\s{0,3}#{1,6}(?:\s|$)|\s{0,3}(?:=+|-+)\s*$|\s*```|\s*~~~|\s*(?:>\s*)?(?:[-*+]\s+|\d+[.)]\s+)| {4,})/.test(
       value,
     );
+  if (isSectionBoundary(lines[lineIndex]))
+    return sentenceExceptionIn(
+      lines[lineIndex],
+      Math.max(0, (column ?? 1) - 1),
+    );
   let startLine = lineIndex;
   if (!isListEntry(lines[lineIndex]) && !isSectionBoundary(lines[lineIndex])) {
     while (startLine > 0 && !isBoundary(lines[startLine - 1])) startLine--;

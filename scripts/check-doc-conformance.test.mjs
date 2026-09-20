@@ -619,6 +619,63 @@ test("counts canonical table rows without leading pipes and stops at later prose
   assert.ok(!findings.some((item) => item.rule === "index_duplicate"));
 });
 
+test("keeps short canonical rows without leading pipes before following members", () => {
+  write("docs/specs/one.md", "# One\n");
+  write("docs/specs/two.md", "# Two\n");
+  write(
+    "docs/specs/README.md",
+    [
+      "# Specs",
+      "",
+      "| Document | Notes |",
+      "| --- | --- |",
+      "[one](one.md)",
+      "| [two](two.md) | listed after an omitted Notes cell |",
+      "Later prose [gone](gone.md) is not a table member.",
+      "",
+    ].join("\n"),
+  );
+  initializeGit();
+  trackAll();
+
+  const findings = analyzeRepository({
+    root: tempRoot,
+    includeMechanicalCoverage: true,
+  });
+
+  assert.ok(!findings.some((item) => item.rule === "index_missing"));
+  assert.ok(!findings.some((item) => item.rule === "index_unresolved"));
+});
+
+test("recognizes shortcut references in canonical cells before later members", () => {
+  write("docs/specs/one.md", "# One\n");
+  write("docs/specs/two.md", "# Two\n");
+  write(
+    "docs/specs/README.md",
+    [
+      "# Specs",
+      "",
+      "| Document | Notes |",
+      "| --- | --- |",
+      "| [one] |",
+      "| [two](two.md) | explicit member after shortcut |",
+      "",
+      "[one]: one.md",
+      "",
+    ].join("\n"),
+  );
+  initializeGit();
+  trackAll();
+
+  const findings = analyzeRepository({
+    root: tempRoot,
+    includeMechanicalCoverage: true,
+  });
+
+  assert.ok(!findings.some((item) => item.rule === "index_missing"));
+  assert.ok(!findings.some((item) => item.rule === "index_unresolved"));
+});
+
 test("stops canonical table membership at a heading with table punctuation", () => {
   write("docs/specs/one.md", "# One\n");
   write(

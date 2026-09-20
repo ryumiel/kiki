@@ -442,6 +442,7 @@ function finding(rule, file, line, message, context) {
 
 function listingLinkNodes(content) {
   const tree = markdownTree(content);
+  const links = markdownLinkNodes(content);
   const headings = [...walkMarkdownTree(tree)]
     .filter((node) => node.type === "heading")
     .map((node) => ({
@@ -532,7 +533,7 @@ function listingLinkNodes(content) {
     value?.every((cell) => /^:?-{3,}:?$/.test(cell));
   const tableCellSpans = (value) => {
     const leading = value.search(/\S/);
-    if (leading < 0 || !value.trim().includes("|")) return null;
+    if (leading < 0) return null;
     let source = value.trim();
     let offset = leading;
     if (source.startsWith("|")) {
@@ -574,10 +575,27 @@ function listingLinkNodes(content) {
     addCell();
     return cells;
   };
-  const canonicalTableRow = (cells, documentColumn) =>
-    /\[[^\]]+\](?:\([^)]*\)|\[[^\]]*\])/.test(
-      cells[documentColumn]?.value ?? "",
+  const canonicalTableRow = (
+    cells,
+    documentColumn,
+    line,
+    requiresLeadingLink,
+  ) => {
+    const cell = cells[documentColumn];
+    return (
+      cell &&
+      links.some((link) => {
+        const linkStart = link.position?.start.column - 1;
+        return (
+          link.position?.start.line === line &&
+          linkStart >= cell.start &&
+          linkStart < cell.end &&
+          (!requiresLeadingLink ||
+            /^[*_~\s]*$/.test(cell.value.slice(0, linkStart - cell.start)))
+        );
+      })
     );
+  };
   const tableMembers = [];
   for (let index = 0; index < lines.length - 1; index++) {
     if (codeLines.has(index + 1) || codeLines.has(index + 2)) continue;
@@ -601,13 +619,18 @@ function listingLinkNodes(content) {
       if (row + 1 > tableParagraph.end) break;
       if (codeLines.has(row + 1)) break;
       if (/^\s{0,3}#{1,6}(?:\s|$)/.test(lines[row])) break;
-      const cells = tableCells(lines[row]);
+      const cells = tableCells(lines[row]) ?? [lines[row].trim()];
       const spans = tableCellSpans(lines[row]);
       if (
         !cells ||
         cells.length > headers.length ||
         !spans ||
-        !canonicalTableRow(spans, documentColumn)
+        !canonicalTableRow(
+          spans,
+          documentColumn,
+          row + 1,
+          !lines[row].includes("|"),
+        )
       )
         break;
       if (!isInRelatedSection(row + 1)) {
@@ -620,7 +643,7 @@ function listingLinkNodes(content) {
       }
     }
   }
-  return markdownLinkNodes(content).filter((node) => {
+  return links.filter((node) => {
     const line = node.position?.start?.line ?? 1;
     const column = node.position?.start?.column ?? 1;
     return (

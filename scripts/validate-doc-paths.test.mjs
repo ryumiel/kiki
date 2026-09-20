@@ -388,6 +388,28 @@ test("keeps tracked-text sentence exceptions within their current sections", () 
   );
 });
 
+test("does not let prose exceptions suppress tracked paths inside headings", () => {
+  const root = fixture({
+    "notes.txt":
+      "# Required `heading-missing.md`\nThis following prose is illustrative.\n\n# Required `blank-separated.md`\n\nThis prose is illustrative.\n\n# `same-line.md` is illustrative.\n",
+  });
+
+  const result = analyzeDocPaths(root);
+
+  for (const expected of ["heading-missing.md", "blank-separated.md"])
+    assert.ok(
+      result.advisories.some((item) =>
+        item.includes(`${expected} does not resolve`),
+      ),
+      expected,
+    );
+  assert.ok(
+    !result.advisories.some((item) =>
+      item.includes("same-line.md does not resolve"),
+    ),
+  );
+});
+
 test("keeps fragment validation for Markdown destinations out of inline fragments", () => {
   const root = fixture({
     "docs/guide.md":
