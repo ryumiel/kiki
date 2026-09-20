@@ -621,19 +621,26 @@ function listingLinkNodes(content) {
       if (/^\s{0,3}#{1,6}(?:\s|$)/.test(lines[row])) break;
       const cells = tableCells(lines[row]) ?? [lines[row].trim()];
       const spans = tableCellSpans(lines[row]);
-      if (
-        !cells ||
-        cells.length > headers.length ||
-        !spans ||
-        !canonicalTableRow(
+      const canonicalMember =
+        spans &&
+        canonicalTableRow(
           spans,
           documentColumn,
           row + 1,
           !lines[row].includes("|"),
-        )
+        );
+      const emptyDocumentCell =
+        lines[row].includes("|") &&
+        cells.length === headers.length &&
+        spans?.[documentColumn]?.value === "";
+      if (
+        !cells ||
+        cells.length > headers.length ||
+        !spans ||
+        (!canonicalMember && !emptyDocumentCell)
       )
         break;
-      if (!isInRelatedSection(row + 1)) {
+      if (canonicalMember && !isInRelatedSection(row + 1)) {
         tableLines.add(row + 1);
         tableMembers.push({
           line: row + 1,

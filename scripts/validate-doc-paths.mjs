@@ -277,6 +277,8 @@ function sentenceException(content, position, paragraphRanges) {
     /^\s*(?:>\s*)?(?:[-*+]\s+|\d+[.)]\s+)/.test(value);
   const isSectionBoundary = (value) =>
     /^\s{0,3}#{1,6}(?:\s|$)/.test(value) || /^\s{0,3}(?:=+|-+)\s*$/.test(value);
+  const isNestedBoundary = (value) =>
+    /^\s*(?:#{1,6}(?:\s|$)|```|~~~)/.test(value);
   const isBoundary = (value) =>
     value.trim() === "" ||
     /^(?:\s{0,3}#{1,6}(?:\s|$)|\s{0,3}(?:=+|-+)\s*$|\s*```|\s*~~~|\s*(?:>\s*)?(?:[-*+]\s+|\d+[.)]\s+)| {4,})/.test(
@@ -287,13 +289,44 @@ function sentenceException(content, position, paragraphRanges) {
       lines[lineIndex],
       Math.max(0, (column ?? 1) - 1),
     );
+  const precedingListPrefix = lines[lineIndex - 1]?.match(
+    /^(\s*(?:>\s*)?)(?:[-*+]\s+|\d+[.)]\s+)/,
+  )?.[0];
+  const isListContinuation =
+    precedingListPrefix &&
+    !isListEntry(lines[lineIndex]) &&
+    !isNestedBoundary(lines[lineIndex]) &&
+    lines[lineIndex].startsWith(" ".repeat(precedingListPrefix.length));
+  if (/^ {4,}/.test(lines[lineIndex]) && !isListContinuation)
+    return sentenceExceptionIn(
+      lines[lineIndex],
+      Math.max(0, (column ?? 1) - 1),
+    );
   let startLine = lineIndex;
   if (!isListEntry(lines[lineIndex]) && !isSectionBoundary(lines[lineIndex])) {
     while (startLine > 0 && !isBoundary(lines[startLine - 1])) startLine--;
     if (startLine > 0 && isListEntry(lines[startLine - 1])) startLine--;
   }
   let endLine = lineIndex + 1;
-  while (endLine < lines.length && !isBoundary(lines[endLine])) endLine++;
+  const listPrefix = lines[lineIndex].match(
+    /^(\s*(?:>\s*)?)(?:[-*+]\s+|\d+[.)]\s+)/,
+  )?.[0];
+  while (endLine < lines.length) {
+    if (!isBoundary(lines[endLine])) {
+      endLine++;
+      continue;
+    }
+    if (
+      listPrefix &&
+      !isListEntry(lines[endLine]) &&
+      !isNestedBoundary(lines[endLine]) &&
+      lines[endLine].startsWith(" ".repeat(listPrefix.length))
+    ) {
+      endLine++;
+      continue;
+    }
+    break;
+  }
   const before = lines.slice(0, startLine).join("\n");
   const paragraphStart = before.length + (startLine > 0 ? 1 : 0);
   const source = lines.slice(startLine, endLine).join("\n");
@@ -343,7 +376,11 @@ export function analyzeDocPaths(root = DEFAULT_ROOT) {
     }
     const tree = markdownTree(content);
     const paragraphRanges = [...walk(tree)]
-      .filter((node) => node.type === "paragraph" && node.position)
+      .filter(
+        (node) =>
+          (node.type === "paragraph" || node.type === "heading") &&
+          node.position,
+      )
       .map((node) => ({
         start: node.position.start.offset,
         end: node.position.end.offset,

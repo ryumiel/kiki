@@ -410,6 +410,93 @@ test("does not let prose exceptions suppress tracked paths inside headings", () 
   );
 });
 
+test("isolates indented code candidates from following illustrative prose", () => {
+  const root = fixture({
+    "notes.txt":
+      "Illustrative context\n    Required `preceding-code.md`\n\n    Required `indented-missing.md`\nIllustrative prose.\n\n`same-context.md` is illustrative.\n",
+  });
+
+  const result = analyzeDocPaths(root);
+
+  assert.ok(
+    result.advisories.some((item) =>
+      item.includes("preceding-code.md does not resolve"),
+    ),
+  );
+  assert.ok(
+    result.advisories.some((item) =>
+      item.includes("indented-missing.md does not resolve"),
+    ),
+  );
+  assert.ok(
+    !result.advisories.some((item) =>
+      item.includes("same-context.md does not resolve"),
+    ),
+  );
+});
+
+test("keeps multi-digit numbered-list sentence exceptions through continuations", () => {
+  const root = fixture({
+    "notes.txt":
+      "10. Required `one-line-numbered.md` is illustrative.\n\n10. Required `wrapped-numbered.md` is\n    illustrative.\n\n10. This continuation is illustrative\n    Required `continued-numbered.md`.\n\n10. Required `separate-numbered.md` is\n\n    illustrative.\n\n10. This continuation is illustrative\n\n    Required `separate-continuation.md`.\n\n10. Required `heading-boundary.md` is\n    ## Illustrative\n\n10. Required `fence-boundary.md` is\n    ```\n    illustrative\n",
+  });
+
+  const result = analyzeDocPaths(root);
+
+  assert.ok(
+    !result.advisories.some((item) =>
+      item.includes("one-line-numbered.md does not resolve"),
+    ),
+  );
+  assert.ok(
+    !result.advisories.some((item) =>
+      item.includes("wrapped-numbered.md does not resolve"),
+    ),
+  );
+  assert.ok(
+    !result.advisories.some((item) =>
+      item.includes("continued-numbered.md does not resolve"),
+    ),
+  );
+  assert.ok(
+    result.advisories.some((item) =>
+      item.includes("separate-numbered.md does not resolve"),
+    ),
+  );
+  assert.ok(
+    result.advisories.some((item) =>
+      item.includes("separate-continuation.md does not resolve"),
+    ),
+  );
+  for (const expected of ["heading-boundary.md", "fence-boundary.md"])
+    assert.ok(
+      result.advisories.some((item) =>
+        item.includes(`${expected} does not resolve`),
+      ),
+      expected,
+    );
+});
+
+test("keeps Markdown heading sentence exceptions on the heading line", () => {
+  const root = fixture({
+    "docs/guide.md":
+      "# `same-heading.md` is illustrative.\n\n# Required `separate-heading.md`\nIllustrative prose.\n",
+  });
+
+  const result = analyzeDocPaths(root);
+
+  assert.ok(
+    !result.advisories.some((item) =>
+      item.includes("same-heading.md does not resolve"),
+    ),
+  );
+  assert.ok(
+    result.advisories.some((item) =>
+      item.includes("separate-heading.md does not resolve"),
+    ),
+  );
+});
+
 test("keeps fragment validation for Markdown destinations out of inline fragments", () => {
   const root = fixture({
     "docs/guide.md":

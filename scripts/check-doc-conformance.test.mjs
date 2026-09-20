@@ -647,6 +647,40 @@ test("keeps short canonical rows without leading pipes before following members"
   assert.ok(!findings.some((item) => item.rule === "index_unresolved"));
 });
 
+test("continues canonical tables across empty Document cells", () => {
+  write("docs/specs/one.md", "# One\n");
+  write("docs/specs/two.md", "# Two\n");
+  write(
+    "docs/specs/README.md",
+    [
+      "# Specs",
+      "",
+      "| Document | Notes |",
+      "| --- | --- |",
+      "| [one](one.md) | listed once |",
+      "| | Reserved |",
+      "| [two](two.md) | listed after the reserved row |",
+      "| [gone](gone.md) | unresolved member |",
+      "",
+    ].join("\n"),
+  );
+  initializeGit();
+  trackAll();
+
+  const findings = analyzeRepository({
+    root: tempRoot,
+    includeMechanicalCoverage: true,
+  });
+
+  assert.ok(!findings.some((item) => item.rule === "index_missing"));
+  assert.ok(
+    findings.some(
+      (item) =>
+        item.rule === "index_unresolved" && item.message.includes("gone.md"),
+    ),
+  );
+});
+
 test("recognizes shortcut references in canonical cells before later members", () => {
   write("docs/specs/one.md", "# One\n");
   write("docs/specs/two.md", "# Two\n");
