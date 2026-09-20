@@ -178,7 +178,10 @@ impl DcsBiosParser {
     }
 
     pub fn reset_memory(&mut self) {
-        if self.sync_state == SyncState::ReadingData && self.frame_bytes_read > 0 {
+        if matches!(
+            self.sync_state,
+            SyncState::ReadingLength | SyncState::ReadingData
+        ) {
             self.frame_observation_valid = false;
         }
         self.memory.fill(0);
@@ -263,6 +266,10 @@ mod tests {
         parser.set_reset_gap(Duration::from_secs(5));
         parser.last_update = Instant::now() - Duration::from_secs(6);
 
+        parser.process_bytes(&[]);
+        assert_eq!(parser.memory()[0x1200], 0xAA);
+        assert_eq!(parser.memory()[0x1201], 0xBB);
+
         let second_packet = [0x00, 0x13, 0x02, 0x00, 0xCC, 0xDD];
         parser.parse_packet(&second_packet);
 
@@ -321,6 +328,8 @@ mod tests {
         assert!(parser.has_observed_bytes(0x1200, 2));
 
         parser.reset_memory();
+        assert_eq!(parser.memory()[0x1200], 0);
+        assert_eq!(parser.memory()[0x1201], 0);
         assert!(!parser.has_observed_bytes(0x1200, 2));
     }
 
@@ -425,6 +434,94 @@ mod tests {
         assert_expired_prefix_does_not_certify_frame(
             &[0x55, 0x55, 0x55, 0x55, 0x00, 0x12],
             &[0x06, 0x00, 0x01, 0x00, 0x01, 0x00, 0x01, 0x00],
+        );
+    }
+
+    fn assert_reset_prefix_does_not_certify_frame<F>(
+        prefix: &[u8],
+        suffix: &[u8],
+        expected_old_frame_data: &[u8],
+        reset: F,
+    ) where
+        F: FnOnce(&mut DcsBiosParser),
+    {
+        let mut parser = DcsBiosParser::new();
+        parser.parse_packet(prefix);
+
+        reset(&mut parser);
+        let updates = parser.parse_packet(suffix);
+
+        assert_eq!(updates.len(), 1);
+        assert_eq!(updates[0].address, 0x1200);
+        assert_eq!(updates[0].data, expected_old_frame_data);
+        assert_eq!(&parser.memory()[0x1200..0x1206], expected_old_frame_data);
+        assert!(!parser.has_observed_bytes(0x1200, 6));
+
+        let recovery_updates = complete_six_byte_frame(&mut parser);
+        assert_eq!(recovery_updates.len(), 1);
+        assert_eq!(
+            recovery_updates[0].data,
+            [0x01, 0x00, 0x01, 0x00, 0x01, 0x00]
+        );
+        assert_eq!(
+            &parser.memory()[0x1200..0x1206],
+            &[0x01, 0x00, 0x01, 0x00, 0x01, 0x00]
+        );
+        assert!(parser.has_observed_bytes(0x1200, 6));
+    }
+
+    fn complete_six_byte_frame(parser: &mut DcsBiosParser) -> Vec<ParsedUpdate> {
+        parser.parse_packet(&[
+            0x55, 0x55, 0x55, 0x55, 0x00, 0x12, 0x06, 0x00, 0x01, 0x00, 0x01, 0x00, 0x01, 0x00,
+        ])
+    }
+
+    #[test]
+    fn explicit_reset_does_not_certify_address_header_or_data_prefixes() {
+        assert_reset_prefix_does_not_certify_frame(
+            &[0x55, 0x55, 0x55, 0x55, 0x00, 0x12],
+            &[0x06, 0x00, 0x01, 0x00, 0x01, 0x00, 0x01, 0x00],
+            &[0x01, 0x00, 0x01, 0x00, 0x01, 0x00],
+            DcsBiosParser::reset_memory,
+        );
+        assert_reset_prefix_does_not_certify_frame(
+            &[0x55, 0x55, 0x55, 0x55, 0x00, 0x12, 0x06, 0x00],
+            &[0x01, 0x00, 0x01, 0x00, 0x01, 0x00],
+            &[0x01, 0x00, 0x01, 0x00, 0x01, 0x00],
+            DcsBiosParser::reset_memory,
+        );
+        assert_reset_prefix_does_not_certify_frame(
+            &[0x55, 0x55, 0x55, 0x55, 0x00, 0x12, 0x06, 0x00, 0x01, 0x00],
+            &[0x01, 0x00, 0x01, 0x00],
+            &[0x00, 0x00, 0x01, 0x00, 0x01, 0x00],
+            DcsBiosParser::reset_memory,
+        );
+    }
+
+    #[test]
+    fn gap_reset_does_not_certify_address_header_or_data_prefixes() {
+        let reset_after_gap = |parser: &mut DcsBiosParser| {
+            parser.set_reset_gap(Duration::from_secs(5));
+            parser.last_update = Instant::now() - Duration::from_secs(6);
+        };
+
+        assert_reset_prefix_does_not_certify_frame(
+            &[0x55, 0x55, 0x55, 0x55, 0x00, 0x12],
+            &[0x06, 0x00, 0x01, 0x00, 0x01, 0x00, 0x01, 0x00],
+            &[0x01, 0x00, 0x01, 0x00, 0x01, 0x00],
+            reset_after_gap,
+        );
+        assert_reset_prefix_does_not_certify_frame(
+            &[0x55, 0x55, 0x55, 0x55, 0x00, 0x12, 0x06, 0x00],
+            &[0x01, 0x00, 0x01, 0x00, 0x01, 0x00],
+            &[0x01, 0x00, 0x01, 0x00, 0x01, 0x00],
+            reset_after_gap,
+        );
+        assert_reset_prefix_does_not_certify_frame(
+            &[0x55, 0x55, 0x55, 0x55, 0x00, 0x12, 0x06, 0x00, 0x01, 0x00],
+            &[0x01, 0x00, 0x01, 0x00],
+            &[0x00, 0x00, 0x01, 0x00, 0x01, 0x00],
+            reset_after_gap,
         );
     }
 }
