@@ -10,6 +10,7 @@ on the command socket itself.
 ## Contract(s)
 Message structures are governed by JSON schemas in `contracts/`. Do not restate fields here; refer to the authoritative schemas:
 - [Tool Request](../../contracts/tool-request.schema.json)
+- [Checklist Action](../../contracts/checklist-action.schema.json)
 - [Tool Response](../../contracts/tool-response.schema.json)
 - [Overlay Payload](../../contracts/overlay-payload.schema.json)
 - [Transcripts Response](../../contracts/transcripts-response.schema.json)
@@ -56,6 +57,8 @@ Matching version strings do not make these fields interchangeable.
 1. Rio sends a `tool_request` with a unique `trace_id`.
 2. Core processes the request (e.g., interacting with DCS-BIOS).
 3. Core returns a `tool_response` with the matching `trace_id`.
+
+Checklist requests use a named `CHK.*` intent (legacy `CHECKLIST.*` is normalized by Core) and the conditional checklist action contract. Rio advertises explicit pilot `start`, `advance`, and `abort` actions only. Core validates the request, active checklist, and current receipt-aware evidence before it mutates progression; a failed response is not a completion acknowledgement. Checklist actions do not send a DCS command. Core emits the existing local checklist overlay payload and corrective subtitle when known evidence disagrees with the current step.
 
 **Bypass & Contexts:**
 - `context_id: "rio-conversation"`: Current `rio` coordinator path for live Rio-driven intents; undergoes full gating (radio selection, frequency, recipient availability).

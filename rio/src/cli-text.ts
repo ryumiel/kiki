@@ -15,7 +15,7 @@ ensureDirs(appPaths);
 loadApiKeyFromEnvFile(appPaths);
 
 import * as readline from "node:readline";
-import type { Intent } from "./contracts/index";
+import { dispatchProposal } from "./conversation/tools";
 import { RioCoordinator } from "./coordinator/coordinator";
 import { loadXaiConfig } from "./realtime/config";
 import { XaiRealtimeClient } from "./realtime/xai-realtime";
@@ -59,7 +59,7 @@ client.onResponseText((text, isFinal) => {
   }
 });
 
-client.onFunctionCall(async (name, args, _callId) => {
+client.onFunctionCall(async (name, args, callId) => {
   process.stdout.write(`[Function Call] ${name} ${JSON.stringify(args)}\n`);
 
   if (!coreConnected) {
@@ -70,15 +70,10 @@ client.onFunctionCall(async (name, args, _callId) => {
   }
 
   try {
-    const response = await coordinator.sendToolRequest(
-      args.intent as Intent,
-      args as Record<string, unknown>,
-    );
-    return JSON.stringify({
-      success: response.executed,
-      message: response.executed
-        ? `Executed: ${name}`
-        : `Blocked: ${response.blocked_reason}`,
+    return await dispatchProposal(coordinator, {
+      callId,
+      name,
+      arguments: args,
     });
   } catch (err) {
     return JSON.stringify({

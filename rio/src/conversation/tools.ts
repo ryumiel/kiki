@@ -1,10 +1,14 @@
 import Ajv from "ajv";
-import { COMMS_INTENTS, type Intent } from "../contracts/index";
+import {
+  CHECKLIST_INTENTS,
+  COMMS_INTENTS,
+  type Intent,
+} from "../contracts/index";
 import type { RioCoordinator } from "../coordinator/coordinator";
 import type { ProviderToolProposal } from "./provider";
 
-// Intent identifiers come from generated canonical sources. Only this audited
-// COMMS subset is advertised; checklist/system acknowledgements are not handlers.
+// Intent identifiers come from generated canonical sources. The audited COMMS
+// subset and explicit checklist actions are advertised; system actions are not.
 const selected = new Set([
   "COMMS.TANKER_REQUEST_REFUEL",
   "COMMS.AWACS_DECLARE",
@@ -34,9 +38,27 @@ export const CONVERSATION_TOOLS = [
       required: ["intent"],
     },
   },
+  {
+    type: "function" as const,
+    name: "execute_checklist",
+    description:
+      "Perform one explicit pilot checklist action. Core validates the active checklist and current evidence; only executed=true confirms it.",
+    parameters: {
+      type: "object" as const,
+      additionalProperties: false,
+      properties: {
+        intent: { type: "string", enum: CHECKLIST_INTENTS },
+        action: { type: "string", enum: ["start", "advance", "abort"] },
+      },
+      required: ["intent", "action"],
+    },
+  },
 ];
-const validate = new Ajv({ allErrors: true }).compile(
+const validateComm = new Ajv({ allErrors: true }).compile(
   CONVERSATION_TOOLS[0].parameters,
+);
+const validateChecklist = new Ajv({ allErrors: true }).compile(
+  CONVERSATION_TOOLS[1].parameters,
 );
 export type ToolDispatcher = Pick<RioCoordinator, "sendToolRequest">;
 
@@ -44,7 +66,13 @@ export async function dispatchProposal(
   core: ToolDispatcher,
   proposal: ProviderToolProposal,
 ): Promise<string> {
-  if (proposal.name !== "execute_comm") {
+  const validate =
+    proposal.name === "execute_comm"
+      ? validateComm
+      : proposal.name === "execute_checklist"
+        ? validateChecklist
+        : null;
+  if (!validate) {
     return JSON.stringify({
       success: false,
       outcome: "rejected",

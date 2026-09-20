@@ -47,28 +47,54 @@ impl ChecklistRuntime {
         Self { active: None }
     }
 
-    pub fn start(&mut self, definition: ChecklistDefinition) {
+    pub fn start(&mut self, definition: ChecklistDefinition) -> bool {
+        if matches!(self.active.as_ref(), Some(state) if state.status == ChecklistStatus::Active) {
+            return false;
+        }
+
         self.active = Some(ChecklistState {
             definition,
             status: ChecklistStatus::Active,
             current_index: 0,
         });
+        true
     }
 
-    pub fn advance(&mut self) {
+    pub fn advance(&mut self) -> bool {
         if let Some(state) = &mut self.active {
+            if state.status != ChecklistStatus::Active {
+                return false;
+            }
             if state.current_index + 1 >= state.definition.steps.len() {
                 state.status = ChecklistStatus::Completed;
             } else {
                 state.current_index += 1;
             }
+            return true;
         }
+        false
     }
 
-    pub fn abort(&mut self) {
+    pub fn abort(&mut self) -> bool {
         if let Some(state) = &mut self.active {
+            if state.status != ChecklistStatus::Active {
+                return false;
+            }
             state.status = ChecklistStatus::Aborted;
+            return true;
         }
+        false
+    }
+
+    /// Clear only a terminal state. Active checklists are owned by the
+    /// lifecycle controller and must not disappear on a phase transition.
+    pub fn reset_terminal(&mut self) -> bool {
+        if matches!(self.active.as_ref(), Some(state) if matches!(state.status, ChecklistStatus::Completed | ChecklistStatus::Aborted))
+        {
+            self.active = None;
+            return true;
+        }
+        false
     }
 
     pub fn current_step(&self) -> Option<&str> {
@@ -196,6 +222,24 @@ mod tests {
         let mut runtime = ChecklistRuntime::new();
         runtime.abort();
         assert!(runtime.active.is_none());
+    }
+
+    #[test]
+    fn terminal_runtime_operations_are_inert() {
+        let mut runtime = ChecklistRuntime::new();
+        runtime.start(make_definition("TEST", vec!["Only step"]));
+        assert!(runtime.advance());
+        assert_eq!(
+            runtime.active.as_ref().unwrap().status,
+            ChecklistStatus::Completed
+        );
+
+        assert!(!runtime.advance());
+        assert!(!runtime.abort());
+        assert_eq!(
+            runtime.active.as_ref().unwrap().status,
+            ChecklistStatus::Completed
+        );
     }
 
     #[test]

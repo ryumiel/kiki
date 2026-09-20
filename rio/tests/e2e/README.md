@@ -8,26 +8,43 @@ This directory contains tests and provider experiments for Rio voice orchestrati
 **Purpose**: Exercise representative tool-request/tool-response round trips across intent families.
 
 **Coverage**:
-- The [case list and assertions](ipc-chain.test.ts) cover a subset of COMMS, CHK, SYS, and JESTER requests.
+- The [case list and assertions](ipc-chain.test.ts) cover a subset of COMMS, SYS, and JESTER requests.
 - Requests are correlated with responses; assertions check the trace ID type, contract version,
   execution-result type, and a recognized blocked reason when execution is false.
 - A valid blocked response passes. Successful DCS execution is not required.
 - Round-trip latency is logged; there is no performance acceptance threshold beyond the request timeout.
+
+Checklist lifecycle proof belongs to the private authenticated loopback fixture in
+[`ws_connection.rs`](../../../crates/kiki-runtime/src/runtime/ws_connection.rs). It uses an
+actual `CoreRuntime`, the production connection handler, and Core dispatch to prove strict
+payload rejection plus start, duplicate-start rejection, advance, abort, and terminal-transition
+rejection with response trace, version, state, and suggestion assertions. That native fixture
+does not start a Core process, contact telemetry, or exercise the external Rio IPC endpoint;
+Mode 1 remains the external-process round-trip and authentication-adapter proof.
 
 The [test client](utils/ws-test-client.ts) logs response-schema validation failures as warnings
 and still returns the response. Passing therefore does not establish full request/response schema
 conformance or exhaustive intent/checklist execution.
 
 **Execution limits**:
-The suite targets a Core WebSocket endpoint, but its client currently sends a tokenless handshake
-and its [preflight helper](utils/preflight.ts) passes an unresolved Promise to `describe.skipIf`.
-Core reachability alone does not establish that an authenticated test body executes. Treat skipped
-runs as no coverage; DCS execution requires separate qualification even when the assertions run.
+The client waits for Core's server-first handshake, then sends its `rio` handshake. When
+`KIKI_IPC_TOKEN` is set, that client handshake carries the token; otherwise the field is omitted
+and Core decides whether tokenless IPC is permitted. There is no authentication acknowledgement:
+`connect()` only means the client handshake was sent, while each correlated tool response proves
+an authenticated round trip.
 
-**Targeted invocation** (subject to those limits):
+Mode 1 awaits its Core reachability preflight before registering the suite. It skips only when the
+endpoint is unreachable. A reachable Core that rejects the configured or deliberately invalid
+credential fails its named assertion instead of becoming a skip. DCS execution still requires
+separate qualification even when the IPC assertions run.
+
+**Targeted invocation**:
 ```bash
-npm test -- ipc-chain.test.ts
+KIKI_IPC_TOKEN=<fixture-token> npm test -- ipc-chain.test.ts
 ```
+
+Run Core with the same fixture token for the authenticated success and invalid-token rejection
+assertions. The tests do not print the token.
 
 ---
 
@@ -251,6 +268,7 @@ describe.skipIf(!process.env.XAI_API_KEY)("xAI Intent Recognition", () => {
 |----------|----------|---------|
 | `XAI_API_KEY` | Mode 2 | xAI Grok Realtime API authentication |
 | `CORE_WS_URL` | Optional | Override Core WebSocket URL (default: `ws://127.0.0.1:7200`) |
+| `KIKI_IPC_TOKEN` | Optional | Core IPC token for Mode 1 and its client handshake; use the same fixture value for Core and the test process |
 | `CORE_BIND_ADDR` | Optional | Override bind address for the Rust Core and rio WebSocket servers (Agent WS, Audio WS). **IPv4 only** (e.g. `127.0.0.1`, `0.0.0.0`). IPv6 is not supported. Default: `127.0.0.1`. Set to `0.0.0.0` for WSL ↔ Windows cross-network access. |
 
 All variables are loaded automatically from the repo-root `.env` file via the vitest setup (`tests/setup.ts`).
@@ -278,6 +296,10 @@ If IPC tests fail with "connection refused":
 1. Ensure Core is running: `cargo run --bin kiki-cli`
 2. Verify Core is listening on `ws://127.0.0.1:7200`
 3. Check firewall rules allow localhost connections
+
+If a reachable authenticated Core closes Mode 1 before a response, confirm that the Core process
+and test process use the same non-empty `KIKI_IPC_TOKEN`. That close is an authentication failure,
+not an optional-preflight skip.
 
 ### WSL2 cross-network access
 WSL2 (default NAT mode) uses a separate network stack from Windows.

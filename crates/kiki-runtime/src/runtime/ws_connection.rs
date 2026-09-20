@@ -460,9 +460,9 @@ pub(super) async fn handle_rio_connection(stream: TcpStream, deps: WsConnectionD
 #[cfg(test)]
 mod tests {
     use super::*;
-    use futures_util::{SinkExt, StreamExt};
+    use futures_util::{FutureExt, SinkExt, StreamExt};
     use kiki_api::world_model::CommsState;
-    use kiki_core::contracts::{OverlayPayload, ToolRequest};
+    use kiki_core::contracts::{OverlayPayload, ToolRequest, ToolResponse};
     use tokio::net::TcpListener;
     use tokio::time::{timeout, Duration};
     use tokio_tungstenite::{connect_async, tungstenite::Message};
@@ -1176,6 +1176,7 @@ mod tests {
     /// shutdown-envelope integration tests below. The args mirror
     /// `connect_with_server` plus an `expected_token`; splitting into a
     /// builder would obscure the parallel between the two helpers.
+    /// `stall_handshake` is a fixture-only fault for proving setup cleanup.
     #[allow(clippy::too_many_arguments)]
     async fn connect_with_token_server(
         runtime: Arc<RwLock<CoreRuntime>>,
@@ -1186,15 +1187,22 @@ mod tests {
         rio_status_tx: broadcast::Sender<String>,
         rio_connected: Arc<AtomicBool>,
         expected_token: Arc<str>,
+        stall_handshake: bool,
     ) -> (
         tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<TcpStream>>,
         tokio::task::JoinHandle<()>,
     ) {
-        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let listener = timeout(Duration::from_secs(2), TcpListener::bind("127.0.0.1:0"))
+            .await
+            .expect("timed out binding authenticated fixture listener")
+            .expect("failed to bind authenticated fixture listener");
         let addr = listener.local_addr().unwrap();
 
         let server_task = tokio::spawn(async move {
             let (stream, _) = listener.accept().await.unwrap();
+            if stall_handshake {
+                std::future::pending::<()>().await;
+            }
             handle_rio_connection(
                 stream,
                 WsConnectionDeps {
@@ -1215,8 +1223,334 @@ mod tests {
             .await;
         });
 
-        let (client, _) = connect_async(format!("ws://{}", addr)).await.unwrap();
+        let client = match timeout(
+            Duration::from_secs(2),
+            connect_async(format!("ws://{}", addr)),
+        )
+        .await
+        {
+            Ok(Ok((client, _))) => client,
+            Ok(Err(error)) => {
+                server_task.abort();
+                let _ = server_task.await;
+                panic!("fixture client connection failed: {error}");
+            }
+            Err(_) => {
+                server_task.abort();
+                let _ = server_task.await;
+                panic!("fixture client connection timed out");
+            }
+        };
         (client, server_task)
+    }
+
+    async fn next_tool_response(
+        client: &mut tokio_tungstenite::WebSocketStream<
+            tokio_tungstenite::MaybeTlsStream<TcpStream>,
+        >,
+        request: ToolRequest,
+    ) -> ToolResponse {
+        let trace_id = request
+            .trace_id
+            .clone()
+            .expect("fixture requests need a trace ID");
+        match timeout(
+            Duration::from_secs(2),
+            client.send(Message::Text(
+                serde_json::to_string(&RioEnvelope::ToolRequest { payload: request })
+                    .expect("tool request envelope must serialize"),
+            )),
+        )
+        .await
+        {
+            Ok(Ok(())) => {}
+            Ok(Err(error)) => panic!("failed to send tool request: {error}"),
+            Err(_) => panic!("timed out sending tool request"),
+        }
+
+        for _ in 0..8 {
+            let message = timeout(Duration::from_secs(2), client.next())
+                .await
+                .expect("timed out waiting for Core response")
+                .expect("Core closed the IPC stream")
+                .expect("Core IPC message failed");
+            let Message::Text(text) = message else {
+                continue;
+            };
+            if let Ok(RioEnvelope::ToolResponse { payload }) = serde_json::from_str(&text) {
+                if payload.trace_id.as_deref() == Some(trace_id.as_str()) {
+                    return payload;
+                }
+            }
+        }
+
+        panic!("Core did not return the matching tool response");
+    }
+
+    #[tokio::test]
+    async fn token_fixture_connection_timeout_aborts_and_joins_owned_handler_task() {
+        let (runtime, world_model) = test_runtime_and_world_model();
+        let runtime_observer = runtime.clone();
+        let world_model_observer = world_model.clone();
+        let (_shutdown_tx, shutdown_rx) = broadcast::channel(8);
+        let (_overlay_tx, overlay_rx) = broadcast::channel(8);
+        let (transcript_tx, _transcript_rx) = broadcast::channel(8);
+        let (rio_status_tx, _rio_status_rx) = broadcast::channel(8);
+        let rio_connected = Arc::new(AtomicBool::new(false));
+
+        let failure = std::panic::AssertUnwindSafe(connect_with_token_server(
+            runtime,
+            world_model,
+            shutdown_rx,
+            overlay_rx,
+            transcript_tx,
+            rio_status_tx,
+            rio_connected,
+            Arc::from("timeout-fixture-token"),
+            true,
+        ))
+        .catch_unwind()
+        .await
+        .expect_err("stalled fixture handshake must time out");
+
+        let panic_message = failure
+            .downcast_ref::<String>()
+            .map(String::as_str)
+            .or_else(|| failure.downcast_ref::<&str>().copied())
+            .expect("fixture timeout must panic with a string message");
+        assert_eq!(
+            panic_message, "fixture client connection timed out",
+            "fixture timeout panicked for an unexpected reason"
+        );
+        assert_eq!(
+            Arc::strong_count(&runtime_observer),
+            1,
+            "handler must release CoreRuntime after setup timeout"
+        );
+        assert_eq!(
+            Arc::strong_count(&world_model_observer),
+            1,
+            "handler must release WorldModel after setup timeout"
+        );
+    }
+
+    #[tokio::test]
+    async fn authenticated_loopback_connection_proves_checklist_lifecycle_and_strict_payloads() {
+        let (runtime, world_model) = test_runtime_and_world_model();
+        let (shutdown_tx, shutdown_rx) = broadcast::channel(8);
+        let (_overlay_tx, overlay_rx) = broadcast::channel(8);
+        let (transcript_tx, _transcript_rx) = broadcast::channel(8);
+        let (rio_status_tx, _rio_status_rx) = broadcast::channel(8);
+        let rio_connected = Arc::new(AtomicBool::new(false));
+        let expected_token: Arc<str> = Arc::from("lifecycle-fixture-token");
+
+        let (client, mut server_task) = connect_with_token_server(
+            runtime,
+            world_model,
+            shutdown_rx,
+            overlay_rx,
+            transcript_tx,
+            rio_status_tx,
+            rio_connected.clone(),
+            expected_token,
+            false,
+        )
+        .await;
+
+        // Run assertions in a child task so a panic still drops the client before
+        // the outer test signals shutdown and joins the handler task.
+        let assertion_connection_flag = rio_connected.clone();
+        let mut assertions = tokio::spawn(async move {
+            let mut client = client;
+            let core_handshake = timeout(Duration::from_secs(2), client.next())
+                .await
+                .expect("timed out waiting for Core handshake")
+                .expect("Core closed before handshake")
+                .expect("Core handshake read failed");
+            let Message::Text(core_handshake) = core_handshake else {
+                panic!("Core handshake must be a text envelope");
+            };
+            assert!(matches!(
+                serde_json::from_str::<RioEnvelope>(&core_handshake)
+                    .expect("Core handshake must deserialize"),
+                RioEnvelope::Handshake {
+                    version,
+                    role,
+                    auth_token: None,
+                    ..
+                } if version == CONTRACT_VERSION && role == "core"
+            ));
+
+            let rio_handshake = RioEnvelope::Handshake {
+                version: CONTRACT_VERSION.to_string(),
+                role: "rio".to_string(),
+                capability_stream_v1: Some(true),
+                auth_token: Some("lifecycle-fixture-token".to_string()),
+                audio_ws_port: None,
+            };
+            match timeout(
+                Duration::from_secs(2),
+                client.send(Message::Text(
+                    serde_json::to_string(&rio_handshake).expect("Rio handshake must serialize"),
+                )),
+            )
+            .await
+            {
+                Ok(Ok(())) => {}
+                Ok(Err(error)) => panic!("failed to authenticate fixture connection: {error}"),
+                Err(_) => panic!("timed out authenticating fixture connection"),
+            }
+            wait_for_rio_connected(&assertion_connection_flag).await;
+
+            let request = |trace_id: &str, payload: serde_json::Value| ToolRequest {
+                version: CONTRACT_VERSION.to_string(),
+                intent: "CHK.LANDING".to_string(),
+                payload: Some(payload),
+                context_id: "ctx-checklist-lifecycle".to_string(),
+                trace_id: Some(trace_id.to_string()),
+                timestamp: None,
+            };
+
+            for (trace_id, payload) in [
+                ("checklist-array", serde_json::json!(["start"])),
+                (
+                    "checklist-object-action",
+                    serde_json::json!({ "action": { "start": null } }),
+                ),
+                (
+                    "checklist-extra-field",
+                    serde_json::json!({ "action": "start", "unexpected": true }),
+                ),
+            ] {
+                let response = next_tool_response(&mut client, request(trace_id, payload)).await;
+                assert_eq!(response.version, CONTRACT_VERSION);
+                assert_eq!(response.trace_id.as_deref(), Some(trace_id));
+                assert!(!response.executed, "invalid payload {trace_id} executed");
+                assert_eq!(response.blocked_reason.as_deref(), Some("WRONG_INPUT"));
+            }
+
+            let started = next_tool_response(
+                &mut client,
+                request("checklist-start", serde_json::json!({ "action": "start" })),
+            )
+            .await;
+            assert_eq!(started.version, CONTRACT_VERSION);
+            assert_eq!(started.trace_id.as_deref(), Some("checklist-start"));
+            assert!(started.executed);
+            assert!(started
+                .suggestions
+                .as_ref()
+                .is_some_and(|suggestions| suggestions
+                    .contains(&"CHK.LANDING is active: Fuel state — CHECK.".to_string())));
+
+            let duplicate_start = next_tool_response(
+                &mut client,
+                request(
+                    "checklist-duplicate-start",
+                    serde_json::json!({ "action": "start" }),
+                ),
+            )
+            .await;
+            assert_eq!(duplicate_start.version, CONTRACT_VERSION);
+            assert_eq!(
+                duplicate_start.trace_id.as_deref(),
+                Some("checklist-duplicate-start")
+            );
+            assert!(!duplicate_start.executed);
+            assert_eq!(
+                duplicate_start.blocked_reason.as_deref(),
+                Some("WRONG_INPUT")
+            );
+            assert!(duplicate_start
+                .suggestions
+                .as_ref()
+                .is_some_and(|suggestions| suggestions
+                    .contains(&"CHK.LANDING is active: Fuel state — CHECK.".to_string())));
+
+            let advanced = next_tool_response(
+                &mut client,
+                request(
+                    "checklist-advance",
+                    serde_json::json!({ "action": "advance" }),
+                ),
+            )
+            .await;
+            assert_eq!(advanced.version, CONTRACT_VERSION);
+            assert_eq!(advanced.trace_id.as_deref(), Some("checklist-advance"));
+            assert!(advanced.executed);
+            assert!(advanced
+                .suggestions
+                .as_ref()
+                .is_some_and(|suggestions| suggestions
+                    .contains(&"CHK.LANDING is active: Hook — DOWN.".to_string())));
+
+            let aborted = next_tool_response(
+                &mut client,
+                request("checklist-abort", serde_json::json!({ "action": "abort" })),
+            )
+            .await;
+            assert_eq!(aborted.version, CONTRACT_VERSION);
+            assert_eq!(aborted.trace_id.as_deref(), Some("checklist-abort"));
+            assert!(aborted.executed);
+            assert!(aborted
+                .suggestions
+                .as_ref()
+                .is_some_and(|suggestions| suggestions
+                    .contains(&"CHK.LANDING is aborted: Hook — DOWN.".to_string())));
+
+            let terminal_advance = next_tool_response(
+                &mut client,
+                request(
+                    "checklist-terminal-advance",
+                    serde_json::json!({ "action": "advance" }),
+                ),
+            )
+            .await;
+            assert_eq!(terminal_advance.version, CONTRACT_VERSION);
+            assert_eq!(
+                terminal_advance.trace_id.as_deref(),
+                Some("checklist-terminal-advance")
+            );
+            assert!(!terminal_advance.executed);
+            assert_eq!(
+                terminal_advance.blocked_reason.as_deref(),
+                Some("WRONG_INPUT")
+            );
+            assert!(terminal_advance
+                .suggestions
+                .as_ref()
+                .is_some_and(|suggestions| suggestions
+                    .contains(&"CHK.LANDING is aborted: Hook — DOWN.".to_string())));
+
+            match timeout(Duration::from_secs(2), client.close(None)).await {
+                Ok(Ok(())) => {}
+                Ok(Err(error)) => panic!("failed to close fixture client: {error}"),
+                Err(_) => panic!("timed out closing fixture client"),
+            }
+        });
+
+        let assertion_result = timeout(Duration::from_secs(15), &mut assertions).await;
+        if assertion_result.is_err() {
+            assertions.abort();
+            let _ = assertions.await;
+        }
+        let _ = shutdown_tx.send(());
+        let server_result = timeout(Duration::from_secs(2), &mut server_task).await;
+        if server_result.is_err() {
+            server_task.abort();
+            let _ = server_task.await;
+        }
+        match server_result {
+            Ok(Ok(())) => {}
+            Ok(Err(error)) => panic!("connection task join failed: {error}"),
+            Err(_) => panic!("connection task should stop during fixture cleanup"),
+        }
+        match assertion_result {
+            Ok(Ok(())) => {}
+            Ok(Err(error)) => panic!("lifecycle fixture assertions panicked: {error}"),
+            Err(_) => panic!("lifecycle fixture assertions timed out"),
+        }
+        assert!(!rio_connected.load(Ordering::SeqCst));
     }
 
     /// Helper: drain messages from `client` until a Text frame containing a
@@ -1355,6 +1689,7 @@ mod tests {
             rio_status_tx,
             rio_connected.clone(),
             expected_token,
+            false,
         )
         .await;
 
@@ -1460,6 +1795,7 @@ mod tests {
             rio_status_tx,
             rio_connected.clone(),
             expected_token,
+            false,
         )
         .await;
 
@@ -1521,6 +1857,7 @@ mod tests {
             rio_status_tx,
             rio_connected.clone(),
             expected_token,
+            false,
         )
         .await;
 
