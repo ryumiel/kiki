@@ -22,9 +22,9 @@ Workflow below.
 ```text
 hydrate-lfs (Ubuntu, 5 min)
   ├── rust (self-hosted Windows, 50 min)
+  │     ├── typescript-tests (Ubuntu, 10 min)
   │     ├── contract-validation (Ubuntu, 10 min)
   │     └── e2e (self-hosted Windows, 30 min, non-blocking)
-  ├── typescript-tests (Ubuntu, 10 min)
   └── desktop-tests (Ubuntu, 10 min)
 
 style (Ubuntu, 10 min)
@@ -33,9 +33,12 @@ desktop-ipc-boundary (Ubuntu, 5 min)
 
 - `hydrate-lfs` populates the shared LFS cache before every LFS-consuming job.
 - `rust` runs audit, Clippy, Rust tests, the OpenXR smoke test, the CLI build,
-  and the Core ↔ Rio IPC smoke test in one job.
-- `contract-validation` consumes a fixture produced by `rust`, so it runs after
-  `rust` as well as transitively after `hydrate-lfs`.
+  and the Core ↔ Rio IPC smoke test in one job. Its required fixture upload
+  publishes `unified-state-fixture` from the current run for one day.
+- `typescript-tests` and `contract-validation` run after `rust`, download that
+  artifact into `contracts/fixtures/`, and use artifact mode for fixture
+  consumers. A failed Rust job or missing artifact blocks consumption; neither
+  Linux job regenerates the fixture.
 - `e2e` runs after `rust` on the self-hosted Windows runner and is currently
   non-blocking through `continue-on-error: true`.
 - `style` and `desktop-ipc-boundary` are independent and do not restore LFS.
@@ -334,4 +337,5 @@ LFS-consuming jobs restore it. See
 | `sccache` for Rust compilation caching | The historical review rejected it without recording a Kiki benchmark. The upstream concerns are distinct: [issue #218](https://github.com/Mozilla-Actions/sccache-action/issues/218) requests skipping the action's binary download; [issue #238](https://github.com/Mozilla-Actions/sccache-action/issues/238) reports cache upload-rate limits and cache thrashing. Neither issue measures Kiki's performance. |
 | Strip `target/clippy` or shared `target/dev` from the hosted cache | Rejected under the historical hosted strategy because it forced warm-run recompilation in the most expensive Windows steps. |
 | Keep a standalone IPC smoke Windows job | The extra LFS restore and artifact hop outweighed the isolation benefit. |
-| Merge `typescript-tests` and `contract-validation` | Their dependency graph differs: contract validation consumes Rust output, while TypeScript tests can run after LFS hydration without waiting for Rust. |
+| Keep `typescript-tests` independent of `rust` | TypeScript tests consume the fixture generated in the current Rust run. Independence would leave no artifact to consume or require prohibited Linux regeneration. |
+| Merge `typescript-tests` and `contract-validation` | Both consume the current-run fixture, but separate jobs preserve their distinct package checks: TypeScript tests and audit versus codegen, schema, and focused integration validation. |

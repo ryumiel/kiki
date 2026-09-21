@@ -32,7 +32,9 @@ use crate::world_model::{
     SOURCE_VAICOM_STATE,
 };
 use kiki_core::audio_health::AudioHealthSnapshot;
-use kiki_core::contracts::{ToolRequest, ToolSchemaValidator, CONTRACT_VERSION};
+use kiki_core::contracts::{
+    ToolRequest, ToolSchemaValidator, CONTRACT_VERSION, UNIFIED_STATE_VERSION,
+};
 use kiki_core::intents::capabilities::CallabilityEntry;
 use kiki_core::intents::catalog::RecipientClass;
 use kiki_core::ipc_token::verify_token;
@@ -331,7 +333,7 @@ pub fn build_unified_state_typed(
     let comms = world_model.comms.as_ref().map(comms_response_data);
 
     UnifiedStateResponse {
-        version: CONTRACT_VERSION.to_string(),
+        version: UNIFIED_STATE_VERSION.to_string(),
         revision,
         status,
         snapshot: snapshot_response,
@@ -948,6 +950,7 @@ mod tests {
         assert!(value["bios"].is_object());
         assert!(value["lua"].is_object());
         assert!(value["derived"]["power_state"].is_string());
+        assert_eq!(value["version"], UNIFIED_STATE_VERSION);
         assert!(value["comms"]["recipients"]["ATC"].is_array());
         assert!(value["comms"]["radios"][0]["frequency_mhz"].is_number());
     }

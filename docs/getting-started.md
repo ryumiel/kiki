@@ -491,6 +491,8 @@ sudo apt install libasound2-dev pkg-config
 
 ### Running Tests
 
+Run these commands from the repository root:
+
 ```bash
 # Rust core tests (Cross-platform)
 cargo test --workspace
@@ -499,8 +501,19 @@ cargo test --workspace
 powershell -ExecutionPolicy Bypass -File scripts/run-tests.ps1
 
 # Rio tests
-cd rio && npm test
+npm --prefix rio test
+
+# Codegen regression tests for the ts-rs import injector and enum version owners
+npm run test:codegen
 ```
+
+Rio's cross-language state-client test invokes the Rust fixture producer by
+default. Keep Cargo and the Rust workspace prerequisites available when running
+it locally; the generated `contracts/fixtures/unified-state-full.json` is
+ignored. CI instead downloads the current-run Rust artifact and uses artifact
+mode, which requires the fixture to be present. See the
+[contract registry](../contracts/README.md#generated-verification-artifacts)
+for the artifact transfer and retention rules.
 
 ### Validating Contracts
 

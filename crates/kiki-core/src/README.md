@@ -19,6 +19,8 @@ not live here; those moved to `kiki-runtime` and `kiki-desktop`.
 - Rule evaluation in `rules.rs`
 - Contract helpers in `contracts/`
 
+The checklist runner owns state transitions and the only approved automatic predicate. Runtime code supplies receipt-aware current evidence and owns pilot-action execution and feedback; the cross-process action shape is the consumer-facing [checklist action schema](../../../contracts/checklist-action.schema.json).
+
 ## Dependencies
 
 - `tokio` — async synchronization primitives

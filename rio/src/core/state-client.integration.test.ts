@@ -10,44 +10,47 @@ import {
   type UnifiedState,
 } from "./state-client";
 
+// eslint-disable-next-line @typescript-eslint/no-require-imports
+const {
+  prepareUnifiedStateFixture,
+} = require("../../scripts/prepare-unified-state-fixture.cjs");
+
 const fixturePath = path.resolve(
   __dirname,
   "../../../contracts/fixtures/unified-state-full.json",
 );
-const fixtureExists = fs.existsSync(fixturePath);
 
-describe.skipIf(!fixtureExists)(
-  "cross-language: Rust → TS unified-state fixture",
-  () => {
-    let state: UnifiedState;
+describe("cross-language: Rust → TS unified-state fixture", () => {
+  let state: UnifiedState;
 
-    beforeAll(() => {
-      const raw = JSON.parse(fs.readFileSync(fixturePath, "utf-8"));
-      state = normalizeUnifiedState(raw);
-    });
+  // Local preparation may compile Rust from a cold Cargo cache.
+  beforeAll(() => {
+    prepareUnifiedStateFixture();
+    const raw = JSON.parse(fs.readFileSync(fixturePath, "utf-8"));
+    state = normalizeUnifiedState(raw);
+  }, 300_000);
 
-    it("deserializes through normalizeUnifiedState without throwing", () => {
-      expect(state).toBeDefined();
-    });
+  it("deserializes through normalizeUnifiedState without throwing", () => {
+    expect(state).toBeDefined();
+  });
 
-    it("has expected top-level structure", () => {
-      expect(typeof state.version).toBe("string");
-      expect(state.revision).toBeGreaterThan(0);
-      expect(state.status).toBeDefined();
-      expect(state.snapshot).toBeDefined();
-    });
+  it("has expected top-level structure", () => {
+    expect(typeof state.version).toBe("string");
+    expect(state.revision).toBeGreaterThan(0);
+    expect(state.status).toBeDefined();
+    expect(state.snapshot).toBeDefined();
+  });
 
-    it("buildStateContextPrompt produces meaningful output", () => {
-      const prompt = buildStateContextPrompt(state);
-      expect(prompt).not.toBe("");
-      expect(prompt).toContain("Enroute");
-      expect(prompt).toContain("15000");
-      expect(prompt).toContain("F-14B");
-      expect(prompt).toContain("Sniper 1-1");
-      expect(prompt).toContain("251");
-    });
-  },
-);
+  it("buildStateContextPrompt produces meaningful output", () => {
+    const prompt = buildStateContextPrompt(state);
+    expect(prompt).not.toBe("");
+    expect(prompt).toContain("Enroute");
+    expect(prompt).toContain("15000");
+    expect(prompt).toContain("F-14B");
+    expect(prompt).toContain("Sniper 1-1");
+    expect(prompt).toContain("251");
+  });
+});
 
 // Real-server end-to-end reconnect coverage for issue #100.
 //

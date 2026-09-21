@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { CONTRACT_VERSION } from "../contracts/index";
 import type { InternalToolResponse } from "../coordinator/coordinator";
+import { createToolSchemaValidator } from "../validation/tool-schema";
 import { DeterministicProvider } from "./deterministic";
 import { CONVERSATION_INSTRUCTIONS, INITIAL_AIRBRIDGE_PROFILE } from "./policy";
 import { ConversationSession } from "./session";
@@ -129,6 +130,41 @@ describe("provider-independent conversation and native endpoint test double", ()
       expect(JSON.parse(result?.output ?? "{}").success).toBe(false);
     }
     expect(send).not.toHaveBeenCalled();
+  });
+  it("dispatches an explicit checklist pilot action through the coordinator", async () => {
+    const { provider, send } = await setup();
+    const result = await provider.propose({
+      callId: "checklist-start",
+      name: "execute_checklist",
+      arguments: { intent: "CHK.LANDING", action: "start" },
+    });
+
+    expect(send).toHaveBeenCalledWith("CHK.LANDING", { action: "start" });
+    expect(JSON.parse(result?.output ?? "{}")).toMatchObject({
+      success: true,
+      outcome: "executed",
+    });
+  });
+  it("validates strict canonical and legacy checklist actions before Core dispatch", () => {
+    const validator = createToolSchemaValidator();
+    for (const intent of ["CHK.LANDING", "CHECKLIST.LANDING"]) {
+      expect(
+        validator.validateRequest({
+          version: CONTRACT_VERSION,
+          intent,
+          context_id: "rio-conversation",
+          payload: { action: "advance" },
+        }),
+      ).toBe(true);
+    }
+    expect(
+      validator.validateRequest({
+        version: CONTRACT_VERSION,
+        intent: "CHK.LANDING",
+        context_id: "rio-conversation",
+        payload: { action: "start", extra: true },
+      }),
+    ).toBe(false);
   });
   it("suppresses duplicate calls while pending and after completion", async () => {
     let resolve!: (response: InternalToolResponse) => void;

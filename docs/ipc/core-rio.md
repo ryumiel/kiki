@@ -10,6 +10,7 @@ on the command socket itself.
 ## Contract(s)
 Message structures are governed by JSON schemas in `contracts/`. Do not restate fields here; refer to the authoritative schemas:
 - [Tool Request](../../contracts/tool-request.schema.json)
+- [Checklist Action](../../contracts/checklist-action.schema.json)
 - [Tool Response](../../contracts/tool-response.schema.json)
 - [Overlay Payload](../../contracts/overlay-payload.schema.json)
 - [Transcripts Response](../../contracts/transcripts-response.schema.json)
@@ -32,6 +33,14 @@ Message structures are governed by JSON schemas in `contracts/`. Do not restate 
 
 Examples in this document are illustrative and non-authoritative; schema files in `contracts/` define canonical fields.
 
+The [tool contract](../../contracts/tool-contract.json) owns the
+handshake and tool-envelope version. SSE outer `schema_version` comes from
+[Stream Frame](../../contracts/stream-frame.schema.json), while a nested
+DCS-BIOS delta `version` comes independently from
+[DCS-BIOS Delta](../../contracts/dcs-bios-delta.schema.json). Unified-state
+defaults use [Unified State](../../contracts/unified-state.schema.json).
+Matching version strings do not make these fields interchangeable.
+
 ## Sequences
 
 ### Handshake Sequence
@@ -48,6 +57,8 @@ Examples in this document are illustrative and non-authoritative; schema files i
 1. Rio sends a `tool_request` with a unique `trace_id`.
 2. Core processes the request (e.g., interacting with DCS-BIOS).
 3. Core returns a `tool_response` with the matching `trace_id`.
+
+Checklist requests use a named `CHK.*` intent (legacy `CHECKLIST.*` is normalized by Core) and the conditional checklist action contract. Rio advertises explicit pilot `start`, `advance`, and `abort` actions only. Core validates the request, active checklist, and current receipt-aware evidence before it mutates progression; a failed response is not a completion acknowledgement. Checklist actions do not send a DCS command. Core emits the existing local checklist overlay payload and corrective subtitle when known evidence disagrees with the current step.
 
 **Bypass & Contexts:**
 - `context_id: "rio-conversation"`: Current `rio` coordinator path for live Rio-driven intents; undergoes full gating (radio selection, frequency, recipient availability).
@@ -185,6 +196,8 @@ The Core provides a high-efficiency state and telemetry stream using Server-Sent
 ### SSE Endpoint: `GET /v1/stream`
 
 The stream is organized into **lanes** (SSE `event` types). Each event contains a JSON [StreamFrame](../../contracts/stream-frame.schema.json).
+Every outer frame uses that schema's shared `schemaVersion` definition; nested
+DCS-BIOS delta payloads use their own schema's `version` default.
 
 `GET /v1/stream` also accepts optional query parameters:
 - `subscribe`: comma-separated initial DCS-BIOS control IDs for per-client delta delivery.

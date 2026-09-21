@@ -19,6 +19,7 @@ export const createToolSchemaValidator = (): ToolSchemaValidator => {
   addFormats(ajv);
   const requestSchema = loadSchema("tool-request.schema.json");
   const responseSchema = loadSchema("tool-response.schema.json");
+  ajv.addSchema(loadSchema("checklist-action.schema.json"));
 
   const requestValidator = ajv.compile(requestSchema);
   const responseValidator = ajv.compile(responseSchema);

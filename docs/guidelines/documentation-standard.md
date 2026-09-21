@@ -724,13 +724,7 @@ Use standalone reference documents instead of copying template blocks out of AFD
 
 Repositories adopting AFDS from an already-populated codebase may require a dedicated **migration pass**: renaming decision records to slugs, removing status fields and guideline status lines, building bucket indices, declaring harness directories and verification coverage, and marking mandatory rules.
 
-That migration work lands in pull requests; the list below is the tracked record of what remains. This document states the target; Git history and the associated pull requests record policy changes.
-
-**Kiki's migration state at adoption (2026-09-11).** The rules of this standard are in force; the repository-side migration for each item below is pending in dedicated PRs. Until an item lands, the gap is migration work, not a finding against a PR that does not touch the affected files, and the corresponding checklist item reports it as pending:
-
-- `contracts/fixtures/unified-state-full.json` is a committed generated output that no check diffs, and `.gitignore` lists it as not committed (§5.6)
-
-This list is deleted item by item as the PRs land; the last deletion closes the migration.
+That migration work lands in pull requests. This document states the target; Git history and the associated pull requests record policy changes.
 
 AFDS defines the **target steady-state standard** and the **ongoing gardening expectations** after adoption, not the full migration playbook.
 

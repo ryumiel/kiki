@@ -4,7 +4,7 @@ use std::path::Path;
 use crate::dcs_bios::gauge_lut;
 use crate::dcs_bios::generic_extract;
 use crate::dcs_bios::json_loader;
-use crate::dcs_bios::{ControlDef, ControlValue, DcsBiosParser};
+use crate::dcs_bios::{ControlDef, ControlValue, DcsBiosParser, OutputDef};
 
 pub struct IngestCoordinator {
     parser: DcsBiosParser,
@@ -35,9 +35,34 @@ impl IngestCoordinator {
         self.parser.parse_packet(data);
     }
 
+    pub fn invalidate_receipts(&mut self) {
+        self.parser.invalidate_receipts();
+    }
+
     /// Extract all BIOS values as a flat map with denormalization applied.
     pub fn extract_bios_map(&self) -> HashMap<String, ControlValue> {
         generic_extract::extract_all(&self.controls, self.parser.memory())
+    }
+
+    /// Extract an output only when its source bytes have been received in a
+    /// completed DCS-BIOS update since the parser's most recent memory reset
+    /// or receipt invalidation.
+    pub fn observed_control_value(&self, id: &str) -> Option<ControlValue> {
+        let control = self.controls.get(id)?;
+        let output = control.outputs.first()?;
+        let (address, length) = match output {
+            OutputDef::Integer { address, .. } => (*address, 2),
+            OutputDef::Str {
+                address,
+                max_length,
+            } => (*address, *max_length as usize),
+        };
+
+        if !self.parser.has_observed_bytes(address, length) {
+            return None;
+        }
+
+        generic_extract::extract_one(control, self.parser.memory())
     }
 
     /// Access parser memory directly (for subscriptions delta engine).
@@ -117,5 +142,77 @@ mod tests {
         let ingest = IngestCoordinator::new(controls);
         let memory = ingest.parser_memory();
         assert!(!memory.is_empty(), "parser memory should be accessible");
+    }
+
+    fn bool_control(id: &str, address: u16) -> ControlDef {
+        ControlDef {
+            identifier: id.to_string(),
+            category: "test".to_string(),
+            description: "test control".to_string(),
+            outputs: vec![crate::dcs_bios::OutputDef::Integer {
+                address,
+                mask: 1,
+                shift_by: 0,
+                max_value: 1,
+            }],
+        }
+    }
+
+    #[test]
+    fn observed_control_value_requires_complete_received_output_bytes() {
+        let mut controls = HashMap::new();
+        controls.insert("GEAR_LAMP".to_string(), bool_control("GEAR_LAMP", 0x1200));
+        let mut ingest = IngestCoordinator::new(controls);
+
+        ingest.process_dcs_bios_packet(&[0x55, 0x55, 0x55, 0x55, 0x00, 0x12, 0x02, 0x00, 0x01]);
+        assert_eq!(ingest.observed_control_value("GEAR_LAMP"), None);
+
+        ingest.process_dcs_bios_packet(&[0x00]);
+        assert_eq!(
+            ingest.observed_control_value("GEAR_LAMP"),
+            Some(ControlValue::Bool(true))
+        );
+    }
+
+    #[test]
+    fn observed_control_value_rejects_unknown_and_unobserved_controls() {
+        let mut controls = HashMap::new();
+        controls.insert("GEAR_LAMP".to_string(), bool_control("GEAR_LAMP", 0x1200));
+        controls.insert(
+            "NO_OUTPUT".to_string(),
+            ControlDef {
+                identifier: "NO_OUTPUT".to_string(),
+                category: "test".to_string(),
+                description: "test control".to_string(),
+                outputs: Vec::new(),
+            },
+        );
+        let ingest = IngestCoordinator::new(controls);
+
+        assert_eq!(ingest.observed_control_value("UNKNOWN"), None);
+        assert_eq!(ingest.observed_control_value("NO_OUTPUT"), None);
+        assert_eq!(ingest.observed_control_value("GEAR_LAMP"), None);
+    }
+
+    #[test]
+    fn invalidating_receipts_preserves_extraction_but_hides_observed_values() {
+        let mut controls = HashMap::new();
+        controls.insert("GEAR_LAMP".to_string(), bool_control("GEAR_LAMP", 0x1200));
+        let mut ingest = IngestCoordinator::new(controls);
+
+        ingest
+            .process_dcs_bios_packet(&[0x55, 0x55, 0x55, 0x55, 0x00, 0x12, 0x02, 0x00, 0x01, 0x00]);
+        assert_eq!(
+            ingest.observed_control_value("GEAR_LAMP"),
+            Some(ControlValue::Bool(true))
+        );
+
+        ingest.invalidate_receipts();
+
+        assert_eq!(
+            ingest.extract_bios_map().get("GEAR_LAMP"),
+            Some(&ControlValue::Bool(true))
+        );
+        assert_eq!(ingest.observed_control_value("GEAR_LAMP"), None);
     }
 }
