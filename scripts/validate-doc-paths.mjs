@@ -118,6 +118,32 @@ function contained(root, candidate) {
     return null;
   }
 }
+function sourceEligibility(root, rel) {
+  const file = path.resolve(root, rel);
+  const relative = path.relative(root, file);
+  if (
+    relative === ".." ||
+    relative.startsWith(`..${path.sep}`) ||
+    path.isAbsolute(relative)
+  )
+    return { reason: "source path is outside the repository" };
+  let metadata;
+  try {
+    metadata = fs.lstatSync(file);
+  } catch (error) {
+    return {
+      reason:
+        error.code === "ENOENT"
+          ? "source is missing from the working tree"
+          : "source metadata is unreadable",
+    };
+  }
+  if (metadata.isSymbolicLink()) return { reason: "source is a symbolic link" };
+  if (!metadata.isFile()) return { reason: "source is not a regular file" };
+  const real = contained(root, file);
+  if (!real) return { reason: "source escapes repository containment" };
+  return { file };
+}
 function splitDestination(url) {
   const hash = url.indexOf("#");
   const query = url.indexOf("?");
@@ -365,8 +391,11 @@ export function analyzeDocPaths(root = DEFAULT_ROOT) {
   let checked = 0;
   const tracked = new Set(Array.isArray(listed) ? listed : []);
   for (const rel of tracked) {
-    const file = path.join(root, rel);
-    if (!fs.existsSync(file))
+    const source = sourceEligibility(root, rel);
+    if (
+      !source.file &&
+      source.reason === "source is missing from the working tree"
+    )
       advisories.push(
         `${rel}:1 [coverage] incomplete coverage: tracked input is missing from the working tree`,
       );
@@ -377,9 +406,20 @@ export function analyzeDocPaths(root = DEFAULT_ROOT) {
       ...legacyFiles,
       ...[...tracked].filter((rel) => rel.endsWith(".md")),
     ]),
-  ].filter((rel) => fs.existsSync(path.join(root, rel)));
+  ];
   for (const rel of markdown) {
-    const file = path.join(root, rel);
+    const source = sourceEligibility(root, rel);
+    if (!source.file) {
+      if (
+        tracked.has(rel) &&
+        source.reason !== "source is missing from the working tree"
+      )
+        advisories.push(
+          `${rel}:1 [coverage] incomplete coverage: tracked Markdown input is unreadable (${source.reason})`,
+        );
+      continue;
+    }
+    const file = source.file;
     let content;
     try {
       content = fs.readFileSync(file, "utf8");
@@ -550,14 +590,15 @@ export function analyzeDocPaths(root = DEFAULT_ROOT) {
   for (const rel of [...tracked].filter(
     (candidate) => !candidate.endsWith(".md"),
   )) {
-    const file = path.join(root, rel);
-    if (!fs.existsSync(file)) continue;
-    if (fs.statSync(file).isDirectory()) {
+    const source = sourceEligibility(root, rel);
+    if (!source.file) {
+      if (source.reason === "source is missing from the working tree") continue;
       advisories.push(
-        `${rel}:1 [coverage] incomplete coverage: tracked text input is unreadable`,
+        `${rel}:1 [coverage] incomplete coverage: tracked text input is unreadable (${source.reason})`,
       );
       continue;
     }
+    const file = source.file;
     let content;
     try {
       content = fs.readFileSync(file, "utf8");

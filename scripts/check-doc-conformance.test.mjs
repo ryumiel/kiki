@@ -31,6 +31,27 @@ function trackAll() {
   assert.equal(spawnSync("git", ["add", "-A"], { cwd: tempRoot }).status, 0);
 }
 
+function observeReads(run) {
+  const original = fs.readFileSync;
+  const reads = [];
+  fs.readFileSync = (...args) => {
+    const requested = path.resolve(args[0]);
+    let resolved = null;
+    try {
+      resolved = fs.realpathSync(requested);
+    } catch {
+      // Preserve the requested path when a failed read has no canonical path.
+    }
+    reads.push({ requested, resolved });
+    return original(...args);
+  };
+  try {
+    return { result: run(), reads };
+  } finally {
+    fs.readFileSync = original;
+  }
+}
+
 test("detects unresolved placeholders in durable docs while skipping examples", () => {
   write(
     "docs/arch/real-doc.md",
@@ -1798,4 +1819,140 @@ test("CLI remains advisory and exits zero when findings are present", () => {
   assert.equal(result.status, 0, result.stderr);
   assert.match(result.stdout, /Advisory findings/);
   assert.match(result.stdout, /docs\/arch\/placeholder\.md:3/);
+});
+
+test("rejects collected and direct source symlinks before reading their targets", (t) => {
+  write("docs/arch/unsafe.md", "TODO: safe placeholder before replacement\n");
+  write("docs/specs/README.md", "# Specs\n\n- [entry](entry.md)\n");
+  write("docs/specs/entry.md", "# Entry\n");
+  write(
+    "docs/harness/external-harness-boundary.md",
+    [
+      "# Harness",
+      "",
+      "## Declared Harness Working Directories",
+      "",
+      "| Glob | What it holds |",
+      "|------|---------------|",
+      "| `.scratch/` | fixture state |",
+      "",
+    ].join("\n"),
+  );
+  write(".gitignore", ".scratch/\n");
+  initializeGit();
+  trackAll();
+  const outside = fs.mkdtempSync(
+    path.join(os.tmpdir(), "kiki-doc-check-outside-"),
+  );
+  t.after(() => fs.rmSync(outside, { recursive: true, force: true }));
+  const canary = path.join(outside, "canary.md");
+  fs.writeFileSync(canary, "TODO: OUTSIDE_SOURCE_CANARY\n", "utf8");
+  for (const rel of [
+    "docs/arch/unsafe.md",
+    "docs/specs/README.md",
+    "docs/harness/external-harness-boundary.md",
+    "MAP.md",
+  ]) {
+    fs.rmSync(path.join(tempRoot, rel));
+    fs.symlinkSync(canary, path.join(tempRoot, rel));
+  }
+
+  const { result, reads } = observeReads(() =>
+    analyzeRepository({
+      root: tempRoot,
+      includeMapCoverage: true,
+      includeMechanicalCoverage: true,
+    }),
+  );
+
+  const unsafeSources = [
+    "docs/arch/unsafe.md",
+    "docs/specs/README.md",
+    "docs/harness/external-harness-boundary.md",
+    "MAP.md",
+  ].map((rel) => path.join(tempRoot, rel));
+  assert.ok(
+    reads.every(
+      ({ requested, resolved }) =>
+        !unsafeSources.includes(requested) && resolved !== canary,
+    ),
+  );
+  assert.doesNotMatch(JSON.stringify(result), /OUTSIDE_SOURCE_CANARY/);
+  for (const rel of [
+    "docs/arch/unsafe.md",
+    "docs/specs/README.md",
+    "docs/harness/external-harness-boundary.md",
+    "MAP.md",
+  ])
+    assert.ok(
+      result.some(
+        (item) => item.rule === "source_incomplete" && item.file === rel,
+      ),
+      rel,
+    );
+});
+
+test("contains unsafe ignore sources while retaining raw harness leakage coverage", (t) => {
+  write(
+    "docs/harness/external-harness-boundary.md",
+    [
+      "# Harness",
+      "",
+      "## Declared Harness Working Directories",
+      "",
+      "| Glob | What it holds |",
+      "|------|---------------|",
+      "| `.scratch/` | fixture state |",
+      "",
+    ].join("\n"),
+  );
+  write(".gitignore", ".scratch/\n");
+  write("nested/.gitignore", "!keep.md\n");
+  write("nested/owned.md", "tracked parent\n");
+  write(".scratch/leak.md", "tracked by mistake\n");
+  initializeGit();
+  trackAll();
+  assert.equal(
+    spawnSync("git", ["add", "-f", ".scratch/leak.md"], { cwd: tempRoot })
+      .status,
+    0,
+  );
+  const outside = fs.mkdtempSync(
+    path.join(os.tmpdir(), "kiki-doc-check-outside-"),
+  );
+  t.after(() => fs.rmSync(outside, { recursive: true, force: true }));
+  const canary = path.join(outside, "canary.gitignore");
+  fs.writeFileSync(canary, "!OUTSIDE_SOURCE_CANARY\n", "utf8");
+  try {
+    fs.rmSync(path.join(tempRoot, ".gitignore"));
+    fs.rmSync(path.join(tempRoot, "nested/.gitignore"));
+    fs.symlinkSync(canary, path.join(tempRoot, ".gitignore"));
+    fs.symlinkSync(canary, path.join(tempRoot, "nested/.gitignore"));
+  } catch (error) {
+    if (error.code === "EPERM") return t.skip("symlinks unavailable");
+    throw error;
+  }
+
+  const { result, reads } = observeReads(() =>
+    analyzeRepository({ root: tempRoot, includeMechanicalCoverage: true }),
+  );
+
+  const unsafeSources = [".gitignore", "nested/.gitignore"].map((rel) =>
+    path.join(tempRoot, rel),
+  );
+  assert.ok(
+    reads.every(
+      ({ requested, resolved }) =>
+        !unsafeSources.includes(requested) && resolved !== canary,
+    ),
+  );
+  assert.doesNotMatch(JSON.stringify(result), /OUTSIDE_SOURCE_CANARY/);
+  for (const rel of [".gitignore", "nested/.gitignore"])
+    assert.ok(
+      result.some(
+        (item) => item.rule === "source_incomplete" && item.file === rel,
+      ),
+      rel,
+    );
+  assert.ok(result.some((item) => item.rule === "harness_tracked"));
 });

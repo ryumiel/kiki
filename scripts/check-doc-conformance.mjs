@@ -129,6 +129,66 @@ function isUnder(rel, roots) {
   return roots.some((root) => rel === root || rel.startsWith(`${root}/`));
 }
 
+function sourceEligibility(root, rel) {
+  const file = path.resolve(root, rel);
+  const relative = path.relative(root, file);
+  if (
+    relative === ".." ||
+    relative.startsWith(`..${path.sep}`) ||
+    path.isAbsolute(relative)
+  )
+    return { reason: "source path is outside the repository" };
+  let metadata;
+  try {
+    metadata = fs.lstatSync(file);
+  } catch (error) {
+    return {
+      reason:
+        error.code === "ENOENT"
+          ? "source is missing from the working tree"
+          : "source metadata is unreadable",
+    };
+  }
+  if (metadata.isSymbolicLink()) return { reason: "source is a symbolic link" };
+  if (!metadata.isFile()) return { reason: "source is not a regular file" };
+  let realRoot;
+  let real;
+  try {
+    realRoot = fs.realpathSync(root);
+    real = fs.realpathSync(file);
+  } catch {
+    return { reason: "source metadata is unreadable" };
+  }
+  const canonicalRelative = path.relative(realRoot, real);
+  if (
+    canonicalRelative === ".." ||
+    canonicalRelative.startsWith(`..${path.sep}`) ||
+    path.isAbsolute(canonicalRelative)
+  )
+    return { reason: "source escapes repository containment" };
+  return { file };
+}
+
+function readRepositorySource(root, rel) {
+  const source = sourceEligibility(root, rel);
+  if (!source.file) return source;
+  try {
+    return { file: source.file, content: fs.readFileSync(source.file, "utf8") };
+  } catch {
+    return { reason: "source is unreadable" };
+  }
+}
+
+function sourceIncomplete(rel, reason) {
+  return finding(
+    "source_incomplete",
+    rel,
+    1,
+    `repository source coverage is incomplete: ${reason}`,
+    "Restore a contained regular source before relying on this check.",
+  );
+}
+
 function isModuleDoc(rel) {
   return (
     rel.startsWith("crates/") ||
@@ -185,8 +245,7 @@ function collectTrackedMarkdownFiles(root) {
       })
       .split("\0")
       .filter((rel) => rel.endsWith(".md"))
-      .map((rel) => path.join(root, rel))
-      .filter((file) => fs.existsSync(file));
+      .map((rel) => path.join(root, rel));
   } catch {
     // Focused fixtures without a Git repository still exercise the parser. The
     // CLI reports an explicit harness coverage gap if Git is unavailable.
@@ -265,7 +324,12 @@ function findPlaceholderFindings(root, files) {
     if (!isUnder(rel, PLACEHOLDER_DOC_ROOTS) && !isModuleDoc(rel)) continue;
     if (isTemplateOrGuidelineExample(rel)) continue;
 
-    const content = fs.readFileSync(file, "utf8");
+    const source = readRepositorySource(root, rel);
+    if (!("content" in source)) {
+      findings.push(sourceIncomplete(rel, source.reason));
+      continue;
+    }
+    const { content } = source;
     const lines = content.split(/\r?\n/);
     const proseLines = blankCode(content).split(/\r?\n/);
 
@@ -301,7 +365,12 @@ function findRequiredHeadingFindings(root, files) {
     );
     if (!rule) continue;
 
-    const content = fs.readFileSync(file, "utf8");
+    const source = readRepositorySource(root, rel);
+    if (!("content" in source)) {
+      findings.push(sourceIncomplete(rel, source.reason));
+      continue;
+    }
+    const { content } = source;
     const present = extractHeadings(content);
     const missing = rule.headings.filter(
       (heading) => !present.has(normalizedHeading(heading)),
@@ -376,7 +445,9 @@ function resolveLinkTarget(realRoot, dir, rawDestination) {
 // document's definitions, where the first definition of a label wins. Code,
 // raw HTML, and images are distinct node types and so contribute nothing.
 function readLinkTargets(realRoot, rel) {
-  const content = fs.readFileSync(path.join(realRoot, rel), "utf8");
+  const source = readRepositorySource(realRoot, rel);
+  if (!("content" in source)) return source;
+  const { content } = source;
   const dir = path.posix.dirname(rel);
 
   const targets = new Set();
@@ -384,7 +455,7 @@ function readLinkTargets(realRoot, rel) {
     const target = resolveLinkTarget(realRoot, dir, node.destination);
     if (target) targets.add(target);
   }
-  return targets;
+  return { targets };
 }
 
 // AFDS 5.2: MAP.md links a bucket's index and names at most ten entries per
@@ -394,26 +465,33 @@ function readLinkTargets(realRoot, rel) {
 function collectReachableFromMap(root, mapRel) {
   const realRoot = fs.realpathSync(root);
   const reachable = new Set([mapRel]);
+  const findings = [];
   const queue = [mapRel];
 
   while (queue.length > 0) {
     const current = queue.shift();
-    for (const target of readLinkTargets(realRoot, current)) {
+    const links = readLinkTargets(realRoot, current);
+    if (!links.targets) {
+      findings.push(sourceIncomplete(current, links.reason));
+      continue;
+    }
+    for (const target of links.targets) {
       if (reachable.has(target)) continue;
       reachable.add(target);
       if (target.endsWith(".md")) queue.push(target);
     }
   }
 
-  return reachable;
+  return { reachable, findings };
 }
 
 function findMapCoverageFindings(root, files) {
   const mapRel = "MAP.md";
   if (!fs.existsSync(path.join(root, mapRel))) return [];
 
-  const reachable = collectReachableFromMap(root, mapRel);
-  const findings = [];
+  const map = sourceEligibility(root, mapRel);
+  if (!map.file) return [sourceIncomplete(mapRel, map.reason)];
+  const { reachable, findings } = collectReachableFromMap(root, mapRel);
 
   for (const file of files) {
     const rel = toRepoPath(root, file);
@@ -726,7 +804,12 @@ function findIndexFindings(root, files) {
         rel !== index &&
         !rel.endsWith("/README.md"),
     );
-    const content = fs.readFileSync(path.join(root, index), "utf8");
+    const source = readRepositorySource(root, index);
+    if (!("content" in source)) {
+      findings.push(sourceIncomplete(index, source.reason));
+      continue;
+    }
+    const { content } = source;
     const realRoot = fs.realpathSync(root);
     const links = [];
     for (const node of listingLinkNodes(content)) {
@@ -827,7 +910,12 @@ function acceptedDeviation(content, pathName) {
 function findStructureFindings(root, files) {
   const findings = [];
   const map = path.join(root, "MAP.md");
-  const mapContent = fs.existsSync(map) ? fs.readFileSync(map, "utf8") : "";
+  let mapContent = "";
+  if (fs.existsSync(map)) {
+    const source = readRepositorySource(root, "MAP.md");
+    if ("content" in source) mapContent = source.content;
+    else findings.push(sourceIncomplete("MAP.md", source.reason));
+  }
   const required = [
     "AGENTS.md",
     "MAP.md",
@@ -897,7 +985,12 @@ function findStructureFindings(root, files) {
         ),
       );
     if (rel.startsWith("docs/guidelines/")) {
-      const content = fs.readFileSync(file, "utf8");
+      const source = readRepositorySource(root, rel);
+      if (!("content" in source)) {
+        findings.push(sourceIncomplete(rel, source.reason));
+        continue;
+      }
+      const { content } = source;
       const proseLines = blankCode(content).split(/\r?\n/);
       for (let line = 0; line < proseLines.length; line++) {
         const value = proseLines[line];
@@ -933,15 +1026,16 @@ function findStructureFindings(root, files) {
 }
 
 function parseHarnessGlobs(root) {
-  const declaration = path.join(
-    root,
-    "docs/harness/external-harness-boundary.md",
-  );
+  const declarationRel = "docs/harness/external-harness-boundary.md";
+  const declaration = path.join(root, declarationRel);
   if (!fs.existsSync(declaration))
     return { error: "canonical harness declaration is missing" };
-  const afterHeading = fs
-    .readFileSync(declaration, "utf8")
-    .split(/^## Declared Harness Working Directories\s*$/m)[1];
+  const source = readRepositorySource(root, declarationRel);
+  if (!("content" in source))
+    return { error: source.reason, sourceError: true };
+  const afterHeading = source.content.split(
+    /^## Declared Harness Working Directories\s*$/m,
+  )[1];
   const section = afterHeading?.split(/^##\s/m)[0];
   const table = section?.match(
     /\| Glob \| What it holds \|([\s\S]*?)(?:\n\n|$)/,
@@ -962,6 +1056,14 @@ function findHarnessFindings(root) {
   const parsed = parseHarnessGlobs(root);
   if (parsed.error)
     return [
+      ...(parsed.sourceError
+        ? [
+            sourceIncomplete(
+              "docs/harness/external-harness-boundary.md",
+              parsed.error,
+            ),
+          ]
+        : []),
       finding(
         "harness_incomplete",
         "docs/harness/external-harness-boundary.md",
@@ -970,9 +1072,17 @@ function findHarnessFindings(root) {
         "Manual review is required until the canonical declaration is restored.",
       ),
     ];
-  const ignored = fs.existsSync(path.join(root, ".gitignore"))
-    ? fs.readFileSync(path.join(root, ".gitignore"), "utf8")
-    : "";
+  let ignored = "";
+  const sourceFindings = [];
+  let ignoreSourcesComplete = true;
+  if (fs.existsSync(path.join(root, ".gitignore"))) {
+    const source = readRepositorySource(root, ".gitignore");
+    if ("content" in source) ignored = source.content;
+    else {
+      sourceFindings.push(sourceIncomplete(".gitignore", source.reason));
+      ignoreSourcesComplete = false;
+    }
+  }
   let tracked = [];
   try {
     tracked = childProcess
@@ -985,6 +1095,7 @@ function findHarnessFindings(root) {
       .filter(Boolean);
   } catch {
     return [
+      ...sourceFindings,
       finding(
         "harness_incomplete",
         ".gitignore",
@@ -1034,38 +1145,59 @@ function findHarnessFindings(root) {
         scope ? `${scope}/.gitignore` : ".gitignore",
       ),
     );
-    const rootRules = ignored.split(/\r?\n/).map((line) => line.trim());
-    const ignoresFromRoot = probes.every((probe) => {
-      try {
-        const output = childProcess.execFileSync(
-          "git",
-          [
-            "-c",
-            "core.excludesFile=",
-            "check-ignore",
-            "-v",
-            "--no-index",
-            probe,
-          ],
-          { cwd: root, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] },
-        );
-        // A nested .gitignore can re-include a child of the declaration, while
-        // The empty command configuration suppresses global excludes; Git's
-        // .git/info/exclude source is also not repository policy.
-        // Git reports repository-owned ignore sources relative to the worktree;
-        // an absolute source is a global excludes file even when it ends in
-        // .gitignore or happens to point inside the repository.
-        const match = output.match(/^([^:\n]+):\d+:(.+?)\t/);
-        return Boolean(
-          match &&
-            repositoryIgnoreSources.has(match[1]) &&
-            !match[2].startsWith("!"),
-        );
-      } catch {
-        return false;
-      }
+    const nestedIgnoreSources = new Set(
+      [...scopes]
+        .filter(Boolean)
+        .map((scope) => `${scope}/.gitignore`)
+        .concat(`${prefix}/.gitignore`),
+    );
+    const invalidIgnoreSources = [...nestedIgnoreSources].filter((rel) => {
+      if (!fs.existsSync(path.join(root, rel))) return false;
+      const source = sourceEligibility(root, rel);
+      if (source.file) return false;
+      sourceFindings.push(sourceIncomplete(rel, source.reason));
+      return true;
     });
-    if (!ignoresFromRoot)
+    const canCheckIgnore =
+      ignoreSourcesComplete && invalidIgnoreSources.length === 0;
+    const rootRules = ignored.split(/\r?\n/).map((line) => line.trim());
+    const ignoresFromRoot =
+      canCheckIgnore &&
+      probes.every((probe) => {
+        try {
+          const output = childProcess.execFileSync(
+            "git",
+            [
+              "-c",
+              "core.excludesFile=",
+              "check-ignore",
+              "-v",
+              "--no-index",
+              probe,
+            ],
+            {
+              cwd: root,
+              encoding: "utf8",
+              stdio: ["ignore", "pipe", "ignore"],
+            },
+          );
+          // A nested .gitignore can re-include a child of the declaration, while
+          // The empty command configuration suppresses global excludes; Git's
+          // .git/info/exclude source is also not repository policy.
+          // Git reports repository-owned ignore sources relative to the worktree;
+          // an absolute source is a global excludes file even when it ends in
+          // .gitignore or happens to point inside the repository.
+          const match = output.match(/^([^:\n]+):\d+:(.+?)\t/);
+          return Boolean(
+            match &&
+              repositoryIgnoreSources.has(match[1]) &&
+              !match[2].startsWith("!"),
+          );
+        } catch {
+          return false;
+        }
+      });
+    if (canCheckIgnore && !ignoresFromRoot)
       findings.push(
         finding(
           "harness_ignore",
@@ -1093,20 +1225,31 @@ function findHarnessFindings(root) {
       );
     };
     if (
-      rootRules.some(relevantNegation) ||
-      [...scopes].some((scope) => {
-        const file = path.join(root, scope, ".gitignore");
-        return (
-          scope &&
-          fs.existsSync(file) &&
-          fs.readFileSync(file, "utf8").split(/\r?\n/).some(relevantNegation)
-        );
-      }) ||
-      (fs.existsSync(path.join(root, prefix, ".gitignore")) &&
-        fs
-          .readFileSync(path.join(root, prefix, ".gitignore"), "utf8")
-          .split(/\r?\n/)
-          .some((line) => line.trim().startsWith("!")))
+      canCheckIgnore &&
+      (rootRules.some(relevantNegation) ||
+        [...scopes].some((scope) => {
+          if (!scope) return false;
+          const rel = `${scope}/.gitignore`;
+          if (!fs.existsSync(path.join(root, rel))) return false;
+          const source = readRepositorySource(root, rel);
+          if (!("content" in source)) {
+            sourceFindings.push(sourceIncomplete(rel, source.reason));
+            return false;
+          }
+          return source.content.split(/\r?\n/).some(relevantNegation);
+        }) ||
+        (() => {
+          const rel = `${prefix}/.gitignore`;
+          if (!fs.existsSync(path.join(root, rel))) return false;
+          const source = readRepositorySource(root, rel);
+          if (!("content" in source)) {
+            sourceFindings.push(sourceIncomplete(rel, source.reason));
+            return false;
+          }
+          return source.content
+            .split(/\r?\n/)
+            .some((line) => line.trim().startsWith("!"));
+        })())
     )
       findings.push(
         finding(
@@ -1115,6 +1258,16 @@ function findHarnessFindings(root) {
           1,
           `declared harness glob has a negated ignore exception: ${glob}`,
           "Remove the exception or review the declaration manually.",
+        ),
+      );
+    if (!canCheckIgnore)
+      findings.push(
+        finding(
+          "harness_incomplete",
+          ".gitignore",
+          1,
+          "repository ignore source is unavailable for harness coverage",
+          "Manual review is required until the contained regular ignore source is restored.",
         ),
       );
     if (
@@ -1135,7 +1288,7 @@ function findHarnessFindings(root) {
         ),
       );
   }
-  return findings;
+  return [...findings, ...sourceFindings];
 }
 
 export function analyzeRepository({
@@ -1144,8 +1297,16 @@ export function analyzeRepository({
   includeMechanicalCoverage = false,
 } = {}) {
   const repoRoot = path.resolve(root);
-  const files = collectTrackedMarkdownFiles(repoRoot);
+  const sourceFindings = [];
+  const files = collectTrackedMarkdownFiles(repoRoot).flatMap((file) => {
+    const rel = toRepoPath(repoRoot, file);
+    const source = sourceEligibility(repoRoot, rel);
+    if (source.file) return [source.file];
+    sourceFindings.push(sourceIncomplete(rel, source.reason));
+    return [];
+  });
   const findings = [
+    ...sourceFindings,
     ...findPlaceholderFindings(repoRoot, files),
     ...findRequiredHeadingFindings(repoRoot, files),
   ];

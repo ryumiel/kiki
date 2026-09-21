@@ -38,6 +38,27 @@ afterEach(() => {
     fs.rmSync(root, { recursive: true, force: true });
 });
 
+function observeReads(run) {
+  const original = fs.readFileSync;
+  const reads = [];
+  fs.readFileSync = (...args) => {
+    const requested = path.resolve(args[0]);
+    let resolved = null;
+    try {
+      resolved = fs.realpathSync(requested);
+    } catch {
+      // Preserve the requested path when a failed read has no canonical path.
+    }
+    reads.push({ requested, resolved });
+    return original(...args);
+  };
+  try {
+    return { result: run(), reads };
+  } finally {
+    fs.readFileSync = original;
+  }
+}
+
 test("keeps legacy broken Markdown links blocking while reporting new coverage as advisory", () => {
   const root = fixture({
     "docs/guide.md":
@@ -654,4 +675,77 @@ test("excludes Git index gitlinks while retaining ordinary tracked input diagnos
       item.includes("stale.txt:1 [coverage] incomplete coverage"),
     ),
   );
+});
+
+test("rejects tracked source replacements and escaping ancestors before reading", (t) => {
+  const root = fixture({
+    "docs/guide.md": "[broken](missing.md)\n",
+    "docs/replaced.md": "# Ordinary source\n",
+    "docs/replaced.txt": "`docs/guide.md`\n",
+    "docs/contained.md": "# Contained source\n",
+    "docs/escaping/guide.md": "# Escaping source\n",
+  });
+  const outside = fs.mkdtempSync(
+    path.join(os.tmpdir(), "kiki-doc-paths-outside-"),
+  );
+  roots.push(outside);
+  const canary = path.join(outside, "canary.md");
+  fs.writeFileSync(canary, "TODO: OUTSIDE_SOURCE_CANARY\n", "utf8");
+  fs.writeFileSync(
+    path.join(outside, "guide.md"),
+    "TODO: OUTSIDE_SOURCE_CANARY\n",
+    "utf8",
+  );
+  fs.rmSync(path.join(root, "docs/replaced.md"));
+  fs.rmSync(path.join(root, "docs/replaced.txt"));
+  fs.rmSync(path.join(root, "docs/contained.md"));
+  fs.rmSync(path.join(root, "docs/escaping"), { recursive: true });
+  try {
+    fs.symlinkSync(canary, path.join(root, "docs/replaced.md"));
+    fs.symlinkSync(canary, path.join(root, "docs/replaced.txt"));
+    fs.symlinkSync("guide.md", path.join(root, "docs/contained.md"));
+    fs.symlinkSync(outside, path.join(root, "docs/escaping"));
+  } catch (error) {
+    if (error.code === "EPERM") return t.skip("symlinks unavailable");
+    throw error;
+  }
+  assert.equal(
+    spawnSync("git", ["add", "docs/contained.md"], { cwd: root }).status,
+    0,
+  );
+
+  const { result, reads } = observeReads(() => analyzeDocPaths(root));
+
+  assert.deepEqual(result.blocking, [
+    "docs/guide.md:1 [link] missing.md → not found",
+  ]);
+  const unsafeSources = [
+    "docs/replaced.md",
+    "docs/replaced.txt",
+    "docs/contained.md",
+    "docs/escaping/guide.md",
+  ].map((rel) => path.join(root, rel));
+  assert.ok(
+    reads.every(
+      ({ requested, resolved }) =>
+        !unsafeSources.includes(requested) &&
+        resolved !== canary &&
+        resolved !== path.join(outside, "guide.md"),
+    ),
+  );
+  assert.doesNotMatch(JSON.stringify(result), /OUTSIDE_SOURCE_CANARY/);
+  for (const rel of [
+    "docs/replaced.md",
+    "docs/replaced.txt",
+    "docs/contained.md",
+    "docs/escaping/guide.md",
+  ])
+    assert.ok(
+      result.advisories.some(
+        (item) =>
+          item.startsWith(`${rel}:1 [coverage] incomplete coverage`) &&
+          !item.includes("OUTSIDE_SOURCE_CANARY"),
+      ),
+      rel,
+    );
 });
