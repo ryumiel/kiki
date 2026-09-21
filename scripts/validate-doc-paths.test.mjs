@@ -180,6 +180,71 @@ test("reports fallback-only links and bad fragments without changing a successfu
   assert.match(result.stdout, /ADVISORY.*fragment/i);
 });
 
+test("keeps direct nonregular fragment targets out of heading reads", () => {
+  const root = fixture({
+    "docs/guide.md": "[target](target.md#target-heading)\n",
+    "docs/target.md": "# Target Heading\n",
+  });
+  const target = fs.realpathSync(path.join(root, "docs/target.md"));
+  const originalStat = fs.statSync;
+  fs.statSync = (...args) => {
+    if (path.resolve(args[0]) === target)
+      return { isDirectory: () => false, isFile: () => false };
+    return originalStat(...args);
+  };
+
+  try {
+    const { result, reads } = observeReads(() => analyzeDocPaths(root));
+
+    assert.equal(result.blocking.length, 0);
+    assert.ok(
+      result.advisories.some((item) =>
+        item.includes(
+          "#target-heading target is unreadable and requires manual review",
+        ),
+      ),
+    );
+    assert.ok(
+      reads.every(({ requested }) => requested !== target),
+      "direct nonregular destination must not be read",
+    );
+  } finally {
+    fs.statSync = originalStat;
+  }
+});
+
+test("keeps fragment metadata failures out of heading reads", () => {
+  const root = fixture({
+    "docs/guide.md": "[target](target.md#target-heading)\n",
+    "docs/target.md": "# Target Heading\n",
+  });
+  const target = fs.realpathSync(path.join(root, "docs/target.md"));
+  const originalStat = fs.statSync;
+  fs.statSync = (...args) => {
+    if (path.resolve(args[0]) === target) throw new Error("metadata failure");
+    return originalStat(...args);
+  };
+
+  try {
+    const { result, reads } = observeReads(() => analyzeDocPaths(root));
+
+    assert.equal(result.blocking.length, 0);
+    assert.ok(
+      result.advisories.some((item) =>
+        item.includes(
+          "#target-heading target is unreadable and requires manual review",
+        ),
+      ),
+    );
+    assert.ok(
+      reads.every(({ requested }) => requested !== target),
+      "metadata failure must not authorize a heading read",
+    );
+  } finally {
+    fs.statSync = originalStat;
+  }
+});
+
 test("limits sentence exceptions and advisory inline paths to tracked text", () => {
   const root = fixture({
     "docs/guide.md":

@@ -520,12 +520,14 @@ export function analyzeDocPaths(root = DEFAULT_ROOT) {
       if (isTracked && fragment) {
         let fragmentTarget = found.resolved;
         try {
-          if (fs.statSync(fragmentTarget).isDirectory()) {
+          let fragmentMetadata = fs.statSync(fragmentTarget);
+          if (fragmentMetadata.isDirectory()) {
             const readme = contained(
               root,
               path.join(fragmentTarget, "README.md"),
             );
-            if (!readme || !fs.statSync(readme).isFile()) {
+            const readmeMetadata = readme && fs.statSync(readme);
+            if (!readmeMetadata?.isFile()) {
               advisory(
                 advisories,
                 rel,
@@ -536,6 +538,17 @@ export function analyzeDocPaths(root = DEFAULT_ROOT) {
               continue;
             }
             fragmentTarget = readme;
+            fragmentMetadata = readmeMetadata;
+          }
+          if (!fragmentMetadata.isFile()) {
+            advisory(
+              advisories,
+              rel,
+              line,
+              "coverage",
+              `#${fragment} target is unreadable and requires manual review`,
+            );
+            continue;
           }
         } catch {
           advisory(
