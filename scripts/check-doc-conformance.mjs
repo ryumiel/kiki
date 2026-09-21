@@ -487,9 +487,8 @@ function collectReachableFromMap(root, mapRel) {
 
 function findMapCoverageFindings(root, files) {
   const mapRel = "MAP.md";
-  if (!fs.existsSync(path.join(root, mapRel))) return [];
-
   const map = sourceEligibility(root, mapRel);
+  if (map.reason === "source is missing from the working tree") return [];
   if (!map.file) return [sourceIncomplete(mapRel, map.reason)];
   const { reachable, findings } = collectReachableFromMap(root, mapRel);
 

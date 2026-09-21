@@ -4,7 +4,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, test } from "node:test";
-import { analyzeRepository } from "./check-doc-conformance.mjs";
+import { analyzeRepository, formatReport } from "./check-doc-conformance.mjs";
 
 let tempRoot;
 
@@ -1819,6 +1819,32 @@ test("CLI remains advisory and exits zero when findings are present", () => {
   assert.equal(result.status, 0, result.stderr);
   assert.match(result.stdout, /Advisory findings/);
   assert.match(result.stdout, /docs\/arch\/placeholder\.md:3/);
+});
+
+test("reports a Gitless dangling MAP source as incomplete without reading it", (t) => {
+  write("docs/specs/new-capability.md", "# New Capability\n");
+  const map = path.join(tempRoot, "MAP.md");
+  fs.rmSync(map);
+  try {
+    fs.symlinkSync("missing-map-target.md", map);
+  } catch (error) {
+    if (error.code === "EPERM") return t.skip("symlinks unavailable");
+    throw error;
+  }
+
+  const { result, reads } = observeReads(() =>
+    analyzeRepository({ root: tempRoot, includeMapCoverage: true }),
+  );
+  const report = formatReport(result);
+
+  assert.ok(
+    result.some(
+      (item) => item.rule === "source_incomplete" && item.file === "MAP.md",
+    ),
+  );
+  assert.ok(reads.every(({ requested }) => requested !== map));
+  assert.match(report, /MAP\.md:1 \[source_incomplete\]/);
+  assert.doesNotMatch(report, /No advisory findings\./);
 });
 
 test("rejects collected and direct source symlinks before reading their targets", (t) => {
