@@ -629,15 +629,13 @@ function listingLinkNodes(content) {
           row + 1,
           !lines[row].includes("|"),
         );
-      const emptyDocumentCell =
-        lines[row].includes("|") &&
-        cells.length === headers.length &&
-        spans?.[documentColumn]?.value === "";
+      const completeTableRow =
+        lines[row].includes("|") && cells.length === headers.length && spans;
       if (
         !cells ||
         cells.length > headers.length ||
         !spans ||
-        (!canonicalMember && !emptyDocumentCell)
+        (!canonicalMember && !completeTableRow)
       )
         break;
       if (canonicalMember && !isInRelatedSection(row + 1)) {

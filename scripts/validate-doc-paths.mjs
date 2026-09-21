@@ -275,6 +275,8 @@ function sentenceException(content, position, paragraphRanges) {
   const lineIndex = Math.max(0, line - 1);
   const isListEntry = (value) =>
     /^\s*(?:>\s*)?(?:[-*+]\s+|\d+[.)]\s+)/.test(value);
+  const listPrefix = (value) =>
+    value.match(/^(\s*(?:>\s*)?)(?:[-*+]\s+|\d+[.)]\s+)/)?.[0];
   const isSectionBoundary = (value) =>
     /^\s{0,3}#{1,6}(?:\s|$)/.test(value) || /^\s{0,3}(?:=+|-+)\s*$/.test(value);
   const isNestedBoundary = (value) =>
@@ -289,39 +291,53 @@ function sentenceException(content, position, paragraphRanges) {
       lines[lineIndex],
       Math.max(0, (column ?? 1) - 1),
     );
-  const precedingListPrefix = lines[lineIndex - 1]?.match(
-    /^(\s*(?:>\s*)?)(?:[-*+]\s+|\d+[.)]\s+)/,
-  )?.[0];
-  const isListContinuation =
-    precedingListPrefix &&
-    !isListEntry(lines[lineIndex]) &&
-    !isNestedBoundary(lines[lineIndex]) &&
-    lines[lineIndex].startsWith(" ".repeat(precedingListPrefix.length));
-  if (/^ {4,}/.test(lines[lineIndex]) && !isListContinuation)
+  const isListContinuation = (value, prefix) =>
+    value.trim() !== "" &&
+    !isListEntry(value) &&
+    !isNestedBoundary(value) &&
+    value.startsWith(" ".repeat(prefix.length)) &&
+    !value.startsWith(" ".repeat(prefix.length + 4));
+  const containingList = () => {
+    const currentPrefix = listPrefix(lines[lineIndex]);
+    if (currentPrefix) return { line: lineIndex, prefix: currentPrefix };
+    for (let start = lineIndex - 1; start >= 0; start--) {
+      const prefix = listPrefix(lines[start]);
+      if (prefix) {
+        for (
+          let continuation = start + 1;
+          continuation <= lineIndex;
+          continuation++
+        )
+          if (!isListContinuation(lines[continuation], prefix)) return null;
+        return { line: start, prefix };
+      }
+      if (
+        lines[start].trim() === "" ||
+        isSectionBoundary(lines[start]) ||
+        isNestedBoundary(lines[start])
+      )
+        return null;
+    }
+    return null;
+  };
+  const listContext = containingList();
+  if (/^ {4,}/.test(lines[lineIndex]) && !listContext)
     return sentenceExceptionIn(
       lines[lineIndex],
       Math.max(0, (column ?? 1) - 1),
     );
-  let startLine = lineIndex;
-  if (!isListEntry(lines[lineIndex]) && !isSectionBoundary(lines[lineIndex])) {
+  let startLine = listContext?.line ?? lineIndex;
+  if (!listContext && !isSectionBoundary(lines[lineIndex])) {
     while (startLine > 0 && !isBoundary(lines[startLine - 1])) startLine--;
     if (startLine > 0 && isListEntry(lines[startLine - 1])) startLine--;
   }
   let endLine = lineIndex + 1;
-  const listPrefix = lines[lineIndex].match(
-    /^(\s*(?:>\s*)?)(?:[-*+]\s+|\d+[.)]\s+)/,
-  )?.[0];
   while (endLine < lines.length) {
     if (!isBoundary(lines[endLine])) {
       endLine++;
       continue;
     }
-    if (
-      listPrefix &&
-      !isListEntry(lines[endLine]) &&
-      !isNestedBoundary(lines[endLine]) &&
-      lines[endLine].startsWith(" ".repeat(listPrefix.length))
-    ) {
+    if (listContext && isListContinuation(lines[endLine], listContext.prefix)) {
       endLine++;
       continue;
     }

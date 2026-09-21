@@ -340,6 +340,51 @@ test("does not borrow list-entry context for inline path sentence exceptions", (
     );
 });
 
+test("keeps tracked list sentence exceptions through multiple soft wraps", () => {
+  const root = fixture({
+    "notes.txt":
+      "10. This continuation is illustrative and includes `one-line.md`.\n\n10. This continuation is illustrative\n    and includes the path\n    `wrapped.md`.\n\n10. This continuation is illustrative\n        `code-boundary.md`.\n\n10. Required `heading-boundary.md` is\n    ## Illustrative\n\n10. Required `fence-boundary.md` is\n    ```\n    illustrative\n",
+  });
+
+  const result = analyzeDocPaths(root);
+
+  for (const expected of ["one-line.md", "wrapped.md"])
+    assert.ok(
+      !result.advisories.some((item) =>
+        item.includes(`${expected} does not resolve`),
+      ),
+      expected,
+    );
+  for (const expected of [
+    "code-boundary.md",
+    "heading-boundary.md",
+    "fence-boundary.md",
+  ])
+    assert.ok(
+      result.advisories.some((item) =>
+        item.includes(`${expected} does not resolve`),
+      ),
+      expected,
+    );
+});
+
+test("treats whitespace-only blank lines as list paragraph boundaries", () => {
+  const root = fixture({
+    "notes.txt":
+      "- Required `plain-blank.md`\n\n  Illustrative next paragraph.\n\n- Required `space-blank.md`\n  \n  Illustrative next paragraph.\n",
+  });
+
+  const result = analyzeDocPaths(root);
+
+  for (const expected of ["plain-blank.md", "space-blank.md"])
+    assert.ok(
+      result.advisories.some((item) =>
+        item.includes(`${expected} does not resolve`),
+      ),
+      expected,
+    );
+});
+
 test("keeps Markdown sentence exceptions inside their containing paragraphs", () => {
   const root = fixture({
     "docs/guide.md":
