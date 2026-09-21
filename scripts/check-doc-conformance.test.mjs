@@ -1982,3 +1982,128 @@ test("contains unsafe ignore sources while retaining raw harness leakage coverag
     );
   assert.ok(result.some((item) => item.rule === "harness_tracked"));
 });
+
+test("reports dangling ignore sources as incomplete without reading them", (t) => {
+  for (const rel of [
+    ".gitignore",
+    "nested/.gitignore",
+    ".scratch/.gitignore",
+  ]) {
+    fs.rmSync(tempRoot, { recursive: true, force: true });
+    fs.mkdirSync(tempRoot, { recursive: true });
+    write("MAP.md", "# MAP\n");
+    write(
+      "docs/harness/external-harness-boundary.md",
+      [
+        "# Harness",
+        "",
+        "## Declared Harness Working Directories",
+        "",
+        "| Glob | What it holds |",
+        "|------|---------------|",
+        "| `.scratch/` | fixture state |",
+        "",
+      ].join("\n"),
+    );
+    write(".gitignore", ".scratch/\n");
+    write("nested/.gitignore", "# nested policy\n");
+    write("nested/owned.md", "tracked parent\n");
+    initializeGit();
+    trackAll();
+
+    const dangling = path.join(tempRoot, rel);
+    try {
+      fs.rmSync(dangling, { force: true });
+      fs.mkdirSync(path.dirname(dangling), { recursive: true });
+      fs.symlinkSync("missing-ignore-source", dangling);
+    } catch (error) {
+      if (error.code === "EPERM") return t.skip("symlinks unavailable");
+      throw error;
+    }
+
+    const { result, reads } = observeReads(() =>
+      analyzeRepository({ root: tempRoot, includeMechanicalCoverage: true }),
+    );
+    const report = formatReport(result);
+
+    assert.ok(
+      result.some(
+        (item) => item.rule === "source_incomplete" && item.file === rel,
+      ),
+      rel,
+    );
+    assert.ok(
+      result.some((item) => item.rule === "harness_incomplete"),
+      rel,
+    );
+    assert.ok(
+      reads.every(({ requested }) => requested !== dangling),
+      rel,
+    );
+    assert.match(
+      report,
+      new RegExp(
+        `${rel.replace(".", "\\.").replace("/", "\\/")}:1 \\[source_incomplete\\]`,
+      ),
+    );
+    assert.doesNotMatch(report, /No advisory findings\./, rel);
+  }
+});
+
+test("accepts regular optional ignore sources", () => {
+  write(
+    "docs/harness/external-harness-boundary.md",
+    [
+      "# Harness",
+      "",
+      "## Declared Harness Working Directories",
+      "",
+      "| Glob | What it holds |",
+      "|------|---------------|",
+      "| `.scratch/` | fixture state |",
+      "",
+    ].join("\n"),
+  );
+  write(".gitignore", ".scratch/\n");
+  write("nested/.gitignore", "# nested policy\n");
+  write("nested/owned.md", "tracked parent\n");
+  write(".scratch/.gitignore", "# declared-prefix policy\n");
+  initializeGit();
+  trackAll();
+
+  const findings = analyzeRepository({
+    root: tempRoot,
+    includeMechanicalCoverage: true,
+  });
+
+  assert.ok(!findings.some((item) => item.rule === "source_incomplete"));
+  assert.ok(!findings.some((item) => item.rule === "harness_incomplete"));
+});
+
+test("keeps absent optional ignore sources out of incomplete coverage", () => {
+  write(
+    "docs/harness/external-harness-boundary.md",
+    [
+      "# Harness",
+      "",
+      "## Declared Harness Working Directories",
+      "",
+      "| Glob | What it holds |",
+      "|------|---------------|",
+      "| `.scratch/` | fixture state |",
+      "",
+    ].join("\n"),
+  );
+  write("nested/owned.md", "tracked parent\n");
+  initializeGit();
+  trackAll();
+
+  const findings = analyzeRepository({
+    root: tempRoot,
+    includeMechanicalCoverage: true,
+  });
+
+  assert.ok(!findings.some((item) => item.rule === "source_incomplete"));
+  assert.ok(!findings.some((item) => item.rule === "harness_incomplete"));
+  assert.ok(findings.some((item) => item.rule === "harness_ignore"));
+});

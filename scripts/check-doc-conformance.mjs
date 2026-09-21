@@ -179,6 +179,26 @@ function readRepositorySource(root, rel) {
   }
 }
 
+function optionalRepositorySourceEligibility(root, rel) {
+  const source = sourceEligibility(root, rel);
+  if (!source.file) {
+    if (source.reason === "source is missing from the working tree")
+      return { absent: true };
+    return source;
+  }
+  return source;
+}
+
+function readOptionalRepositorySource(root, rel) {
+  const source = optionalRepositorySourceEligibility(root, rel);
+  if (!source.file) return source;
+  try {
+    return { file: source.file, content: fs.readFileSync(source.file, "utf8") };
+  } catch {
+    return { reason: "source is unreadable" };
+  }
+}
+
 function sourceIncomplete(rel, reason) {
   return finding(
     "source_incomplete",
@@ -1074,13 +1094,13 @@ function findHarnessFindings(root) {
   let ignored = "";
   const sourceFindings = [];
   let ignoreSourcesComplete = true;
-  if (fs.existsSync(path.join(root, ".gitignore"))) {
-    const source = readRepositorySource(root, ".gitignore");
-    if ("content" in source) ignored = source.content;
-    else {
-      sourceFindings.push(sourceIncomplete(".gitignore", source.reason));
-      ignoreSourcesComplete = false;
-    }
+  const rootIgnoreSource = readOptionalRepositorySource(root, ".gitignore");
+  if ("content" in rootIgnoreSource) ignored = rootIgnoreSource.content;
+  else if (!("absent" in rootIgnoreSource)) {
+    sourceFindings.push(
+      sourceIncomplete(".gitignore", rootIgnoreSource.reason),
+    );
+    ignoreSourcesComplete = false;
   }
   let tracked = [];
   try {
@@ -1151,9 +1171,8 @@ function findHarnessFindings(root) {
         .concat(`${prefix}/.gitignore`),
     );
     const invalidIgnoreSources = [...nestedIgnoreSources].filter((rel) => {
-      if (!fs.existsSync(path.join(root, rel))) return false;
-      const source = sourceEligibility(root, rel);
-      if (source.file) return false;
+      const source = optionalRepositorySourceEligibility(root, rel);
+      if (source.file || "absent" in source) return false;
       sourceFindings.push(sourceIncomplete(rel, source.reason));
       return true;
     });
@@ -1229,8 +1248,8 @@ function findHarnessFindings(root) {
         [...scopes].some((scope) => {
           if (!scope) return false;
           const rel = `${scope}/.gitignore`;
-          if (!fs.existsSync(path.join(root, rel))) return false;
-          const source = readRepositorySource(root, rel);
+          const source = readOptionalRepositorySource(root, rel);
+          if ("absent" in source) return false;
           if (!("content" in source)) {
             sourceFindings.push(sourceIncomplete(rel, source.reason));
             return false;
@@ -1239,8 +1258,8 @@ function findHarnessFindings(root) {
         }) ||
         (() => {
           const rel = `${prefix}/.gitignore`;
-          if (!fs.existsSync(path.join(root, rel))) return false;
-          const source = readRepositorySource(root, rel);
+          const source = readOptionalRepositorySource(root, rel);
+          if ("absent" in source) return false;
           if (!("content" in source)) {
             sourceFindings.push(sourceIncomplete(rel, source.reason));
             return false;
