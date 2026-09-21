@@ -182,10 +182,17 @@ test("reports fallback-only links and bad fragments without changing a successfu
 
 test("keeps direct nonregular fragment targets out of heading reads", () => {
   const root = fixture({
-    "docs/guide.md": "[target](target.md#target-heading)\n",
-    "docs/target.md": "# Target Heading\n",
+    "docs/guide.md": "[target](../notes/target.md#target-heading)\n",
   });
-  const target = fs.realpathSync(path.join(root, "docs/target.md"));
+  const targetPath = path.join(root, "notes/target.md");
+  fs.mkdirSync(path.dirname(targetPath), { recursive: true });
+  fs.writeFileSync(targetPath, "# Target Heading\n", "utf8");
+  const target = fs.realpathSync(targetPath);
+  const { reads: regularReads } = observeReads(() => analyzeDocPaths(root));
+  assert.ok(
+    regularReads.some(({ resolved }) => resolved === target),
+    "regular target control must be read for heading validation",
+  );
   const originalStat = fs.statSync;
   fs.statSync = (...args) => {
     if (path.resolve(args[0]) === target)
@@ -205,7 +212,7 @@ test("keeps direct nonregular fragment targets out of heading reads", () => {
       ),
     );
     assert.ok(
-      reads.every(({ requested }) => requested !== target),
+      reads.every(({ resolved }) => resolved !== target),
       "direct nonregular destination must not be read",
     );
   } finally {
@@ -215,10 +222,12 @@ test("keeps direct nonregular fragment targets out of heading reads", () => {
 
 test("keeps fragment metadata failures out of heading reads", () => {
   const root = fixture({
-    "docs/guide.md": "[target](target.md#target-heading)\n",
-    "docs/target.md": "# Target Heading\n",
+    "docs/guide.md": "[target](../notes/target.md#target-heading)\n",
   });
-  const target = fs.realpathSync(path.join(root, "docs/target.md"));
+  const targetPath = path.join(root, "notes/target.md");
+  fs.mkdirSync(path.dirname(targetPath), { recursive: true });
+  fs.writeFileSync(targetPath, "# Target Heading\n", "utf8");
+  const target = fs.realpathSync(targetPath);
   const originalStat = fs.statSync;
   fs.statSync = (...args) => {
     if (path.resolve(args[0]) === target) throw new Error("metadata failure");
@@ -237,7 +246,7 @@ test("keeps fragment metadata failures out of heading reads", () => {
       ),
     );
     assert.ok(
-      reads.every(({ requested }) => requested !== target),
+      reads.every(({ resolved }) => resolved !== target),
       "metadata failure must not authorize a heading read",
     );
   } finally {
