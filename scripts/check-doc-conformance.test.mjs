@@ -1847,6 +1847,40 @@ test("reports a Gitless dangling MAP source as incomplete without reading it", (
   assert.doesNotMatch(report, /No advisory findings\./);
 });
 
+test("reports a Gitless dangling MAP source as incomplete with map coverage disabled", (t) => {
+  const map = path.join(tempRoot, "MAP.md");
+  fs.rmSync(map);
+  try {
+    fs.symlinkSync("missing-map-target.md", map);
+  } catch (error) {
+    if (error.code === "EPERM") return t.skip("symlinks unavailable");
+    throw error;
+  }
+
+  const { result, reads } = observeReads(() =>
+    analyzeRepository({
+      root: tempRoot,
+      includeMechanicalCoverage: true,
+      includeMapCoverage: false,
+    }),
+  );
+  const report = formatReport(result);
+
+  assert.ok(
+    result.some(
+      (item) => item.rule === "source_incomplete" && item.file === "MAP.md",
+    ),
+  );
+  assert.ok(
+    result.some(
+      (item) => item.rule === "structure_missing" && item.file === "MAP.md",
+    ),
+  );
+  assert.ok(reads.every(({ requested }) => requested !== map));
+  assert.match(report, /MAP\.md:1 \[source_incomplete\]/);
+  assert.doesNotMatch(report, /No advisory findings\./);
+});
+
 test("rejects collected and direct source symlinks before reading their targets", (t) => {
   write("docs/arch/unsafe.md", "TODO: safe placeholder before replacement\n");
   write("docs/specs/README.md", "# Specs\n\n- [entry](entry.md)\n");

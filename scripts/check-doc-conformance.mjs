@@ -928,13 +928,11 @@ function acceptedDeviation(content, pathName) {
 
 function findStructureFindings(root, files) {
   const findings = [];
-  const map = path.join(root, "MAP.md");
   let mapContent = "";
-  if (fs.existsSync(map)) {
-    const source = readRepositorySource(root, "MAP.md");
-    if ("content" in source) mapContent = source.content;
-    else findings.push(sourceIncomplete("MAP.md", source.reason));
-  }
+  const mapSource = readRepositorySource(root, "MAP.md");
+  if ("content" in mapSource) mapContent = mapSource.content;
+  else if (mapSource.reason !== "source is missing from the working tree")
+    findings.push(sourceIncomplete("MAP.md", mapSource.reason));
   const required = [
     "AGENTS.md",
     "MAP.md",
