@@ -24,7 +24,7 @@ serde_json = { workspace = true }
 chrono = { workspace = true, features = ["serde"] }
 tokio = { workspace = true, features = ["full"] }
 cpal = "0.17"
-ringbuf = "0.4"
+ringbuf = "0.5.2"
 base64 = "0.21"
 tokio-tungstenite = "0.21"
 futures-util = { workspace = true }
