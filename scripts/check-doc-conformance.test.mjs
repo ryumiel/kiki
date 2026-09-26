@@ -933,27 +933,79 @@ test("requires an exact accepted-deviation path token", () => {
     );
 });
 
+test("accepts only complete code or plain-text deviation paths", () => {
+  write(
+    "MAP.md",
+    [
+      "# MAP",
+      "",
+      "## Accepted deviations",
+      "",
+      "- `docs/specs/+archive/`: absent because the fixture has no specs; revisit when product work starts.",
+      "- docs/tech-debt/+archive/: absent because the fixture has no debt; revisit when product work starts.",
+      "- docs/guidelines/: absent because the fixture has no guidelines; revisit when product work starts.",
+      "- `docs/roadmap/`: absent because the fixture has no roadmap; revisit when product work starts.",
+      "",
+    ].join("\n"),
+  );
+
+  const findings = analyzeRepository({
+    root: tempRoot,
+    includeMechanicalCoverage: true,
+  });
+
+  assert.ok(
+    findings.some(
+      (item) => item.rule === "structure_should" && item.file === "docs/specs/",
+    ),
+  );
+  assert.ok(
+    findings.some(
+      (item) =>
+        item.rule === "structure_should" && item.file === "docs/tech-debt/",
+    ),
+  );
+  assert.ok(!findings.some((item) => item.file === "docs/guidelines/"));
+  assert.ok(!findings.some((item) => item.file === "docs/roadmap/"));
+});
+
 test("requires contained directories while retaining contained directory symlinks", (t) => {
-  const outside = fs.mkdtempSync(
-    path.join(os.tmpdir(), "kiki-doc-check-outside-"),
-  );
-  const escaped = path.join(tempRoot, "docs", "arch");
-  const containedTarget = path.join(tempRoot, "docs", "ipc-target");
-  fs.mkdirSync(path.dirname(escaped), { recursive: true });
-  fs.mkdirSync(containedTarget, { recursive: true });
-  fs.writeFileSync(
-    path.join(outside, "canary.md"),
-    "OUTSIDE_DIRECTORY_CANARY\n",
-  );
+  let outside;
   try {
-    fs.symlinkSync(outside, escaped);
-    fs.symlinkSync(containedTarget, path.join(tempRoot, "docs", "ipc"));
-  } catch (error) {
-    fs.rmSync(outside, { recursive: true, force: true });
-    if (error.code === "EPERM") return t.skip("symlinks unavailable");
-    throw error;
-  }
-  try {
+    outside = fs.mkdtempSync(path.join(os.tmpdir(), "kiki-doc-check-outside-"));
+    const escaped = path.join(tempRoot, "docs", "arch");
+    const containedTarget = path.join(tempRoot, "docs", "ipc-target");
+    fs.mkdirSync(path.dirname(escaped), { recursive: true });
+    fs.mkdirSync(escaped);
+    fs.mkdirSync(containedTarget, { recursive: true });
+    fs.writeFileSync(
+      path.join(outside, "canary.md"),
+      "OUTSIDE_DIRECTORY_CANARY\n",
+    );
+
+    const ordinaryFindings = analyzeRepository({
+      root: tempRoot,
+      includeMechanicalCoverage: true,
+    });
+    assert.ok(
+      !ordinaryFindings.some(
+        (item) =>
+          item.rule === "structure_missing" && item.file === "docs/arch/",
+      ),
+    );
+
+    fs.rmdirSync(escaped);
+    try {
+      fs.symlinkSync(outside, escaped);
+      fs.symlinkSync(containedTarget, path.join(tempRoot, "docs", "ipc"));
+    } catch (error) {
+      if (error.code === "EPERM") {
+        t.skip("symlinks unavailable");
+        return;
+      }
+      throw error;
+    }
+
     const { result: findings, reads } = observeReads(() =>
       analyzeRepository({ root: tempRoot, includeMechanicalCoverage: true }),
     );
@@ -979,8 +1031,21 @@ test("requires contained directories while retaining contained directory symlink
       "escaping directory metadata must not authorize outside content reads",
     );
     assert.doesNotMatch(JSON.stringify(findings), /OUTSIDE_DIRECTORY_CANARY/);
+
+    fs.unlinkSync(escaped);
+    fs.writeFileSync(escaped, "not a directory\n", "utf8");
+    const regularFileFindings = analyzeRepository({
+      root: tempRoot,
+      includeMechanicalCoverage: true,
+    });
+    assert.ok(
+      regularFileFindings.some(
+        (item) =>
+          item.rule === "structure_missing" && item.file === "docs/arch/",
+      ),
+    );
   } finally {
-    fs.rmSync(outside, { recursive: true, force: true });
+    if (outside) fs.rmSync(outside, { recursive: true, force: true });
   }
 });
 
