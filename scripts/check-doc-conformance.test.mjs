@@ -941,6 +941,7 @@ test("accepts only complete code or plain-text deviation paths", () => {
       "",
       "## Accepted deviations",
       "",
+      "- docs/specs/**archive**/: absent because the fixture has no specs; revisit when product work starts.",
       "- docs/specs/@archive/: absent because the fixture has no specs; revisit when product work starts.",
       "- docs/tech-debt/+archive/: absent because the fixture has no debt; revisit when product work starts.",
       "- docs/guidelines/: absent because the fixture has no guidelines; revisit when product work starts.",
@@ -982,6 +983,8 @@ test("requires contained directories while retaining contained directory symlink
       path.join(outside, "canary.md"),
       "OUTSIDE_DIRECTORY_CANARY\n",
     );
+    const canary = path.join(outside, "canary.md");
+    const canonicalCanary = fs.realpathSync(canary);
 
     const ordinaryFindings = analyzeRepository({
       root: tempRoot,
@@ -1025,8 +1028,7 @@ test("requires contained directories while retaining contained directory symlink
     assert.ok(
       reads.every(
         ({ requested, resolved }) =>
-          requested !== path.join(outside, "canary.md") &&
-          resolved !== path.join(outside, "canary.md"),
+          requested !== canary && resolved !== canonicalCanary,
       ),
       "escaping directory metadata must not authorize outside content reads",
     );

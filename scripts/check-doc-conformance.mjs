@@ -946,9 +946,11 @@ function acceptedDeviation(content, pathName) {
         const hasExactInlineCode = [...walkMarkdownTree(entry)].some(
           (child) => child.type === "inlineCode" && child.value === pathName,
         );
-        const hasPlainPathToken = [...walkMarkdownTree(entry)].some(
-          (child) => child.type === "text" && isPlainPathToken(child.value),
-        );
+        const plainText = [...walkMarkdownTree(entry)]
+          .filter((child) => child.type === "text")
+          .map((child) => child.value)
+          .join("");
+        const hasPlainPathToken = isPlainPathToken(plainText);
         return (
           (hasExactInlineCode || hasPlainPathToken) &&
           /\b(?:because|reason|absent|not needed|not applicable)\b/i.test(
