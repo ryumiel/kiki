@@ -177,6 +177,9 @@ function isLocalDestination(value) {
   if (!value || /^(?:[a-z][a-z0-9+.-]*:|#|\/|~|\$)/i.test(value)) return false;
   return !/[*?]|<[^>]+>|\{[A-Z_]+\}/.test(value);
 }
+function isSingleSlashDestination(value) {
+  return value.startsWith("/") && !value.startsWith("//");
+}
 function isRecognizableCommand(value) {
   const [command, ...arguments_] = value.trim().split(/\s+/);
   return (
@@ -490,7 +493,9 @@ export function analyzeDocPaths(root = DEFAULT_ROOT) {
       if (/^[a-z][a-z0-9+.-]*:/i.test(target)) continue;
       const actualDestination =
         (kind === "link" || kind === "reference") &&
-        (isLocalDestination(target) || (!target && Boolean(fragment)));
+        (isLocalDestination(target) ||
+          isSingleSlashDestination(target) ||
+          (!target && Boolean(fragment)));
       if (!actualDestination && !isLocalPath(target)) continue;
       if (
         (kind === "inline" || kind === "citation") &&
@@ -498,6 +503,16 @@ export function analyzeDocPaths(root = DEFAULT_ROOT) {
       )
         continue;
       checked++;
+      if (isSingleSlashDestination(target)) {
+        advisory(
+          advisories,
+          rel,
+          line,
+          kind,
+          `${url} does not resolve inside the repository`,
+        );
+        continue;
+      }
       const found = legacyResolve(root, file, target);
       if (!found) {
         advisory(

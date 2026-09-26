@@ -776,6 +776,38 @@ function isDirectoryNavigation(realRoot, dir, rawDestination) {
   return target !== null && fs.statSync(target).isDirectory();
 }
 
+function isContainedDirectory(root, relPath) {
+  const absolute = path.resolve(root, relPath);
+  let metadata;
+  try {
+    metadata = fs.lstatSync(absolute);
+  } catch {
+    return false;
+  }
+  if (!metadata.isDirectory() && !metadata.isSymbolicLink()) return false;
+
+  let realRoot;
+  let real;
+  try {
+    realRoot = fs.realpathSync(root);
+    real = fs.realpathSync(absolute);
+  } catch {
+    return false;
+  }
+  const relative = path.relative(realRoot, real);
+  if (
+    relative === ".." ||
+    relative.startsWith(`..${path.sep}`) ||
+    path.isAbsolute(relative)
+  )
+    return false;
+  try {
+    return fs.statSync(real).isDirectory();
+  } catch {
+    return false;
+  }
+}
+
 function findIndexFindings(root, files) {
   const findings = [];
   const fileSet = new Set(collectTrackedFiles(root, files));
@@ -805,15 +837,7 @@ function findIndexFindings(root, files) {
           "Add the hand-maintained bucket index; generated indices are not a substitute.",
         ),
       );
-  }
-  for (const rel of fileSet) {
-    if (
-      !rel.startsWith("docs/") ||
-      !rel.endsWith("/README.md") ||
-      rel === "docs/README.md"
-    )
-      continue;
-    buckets.set(path.posix.dirname(rel), rel);
+    if (fileSet.has(index)) buckets.set(bucket, index);
   }
   for (const [bucket, index] of buckets) {
     if (bucket === "contracts") continue;
@@ -881,6 +905,10 @@ function findIndexFindings(root, files) {
 }
 
 function acceptedDeviation(content, pathName) {
+  const escapedPath = pathName.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const completePathToken = new RegExp(
+    `(^|[^A-Za-z0-9_./-])${escapedPath}(?=$|[^A-Za-z0-9_./-])`,
+  );
   let acceptedDeviationDepth = null;
   for (const node of markdownTree(content).children ?? []) {
     if (node.type === "heading") {
@@ -913,7 +941,7 @@ function acceptedDeviation(content, pathName) {
           entry.position?.end?.offset,
         );
         return (
-          (text.includes(`\`${pathName}`) || text.includes(pathName)) &&
+          completePathToken.test(text) &&
           /\b(?:because|reason|absent|not needed|not applicable)\b/i.test(
             text,
           ) &&
@@ -950,7 +978,12 @@ function findStructureFindings(root, files) {
   ];
   const nonDeviable = ["docs/adr/", "docs/harness/", "CONTRIBUTING.md"];
   for (const requiredPath of required) {
-    if (fs.existsSync(path.join(root, requiredPath))) continue;
+    if (
+      requiredPath.endsWith("/")
+        ? isContainedDirectory(root, requiredPath)
+        : fs.existsSync(path.join(root, requiredPath))
+    )
+      continue;
     findings.push(
       finding(
         "structure_missing",
@@ -978,7 +1011,12 @@ function findStructureFindings(root, files) {
     );
   }
   for (const requiredPath of nonDeviable) {
-    if (fs.existsSync(path.join(root, requiredPath))) continue;
+    if (
+      requiredPath.endsWith("/")
+        ? isContainedDirectory(root, requiredPath)
+        : fs.existsSync(path.join(root, requiredPath))
+    )
+      continue;
     findings.push(
       finding(
         "structure_non_deviable",

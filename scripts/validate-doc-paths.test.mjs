@@ -87,6 +87,35 @@ test("keeps legacy outside-root references skipped while reporting containment a
   assert.match(result.stdout, /does not resolve inside the repository/i);
 });
 
+test("reports single-slash Markdown destinations as advisory without reading hosts", () => {
+  const root = fixture({
+    "docs/guide.md":
+      "[inline](/private/kiki-doc-paths-canary.md)\n[reference][canary]\n[protocol](//example.invalid/kiki-doc-paths-canary.md)\n\n[canary]: /private/kiki-doc-paths-canary.md\n",
+  });
+  const hostTarget = "/private/kiki-doc-paths-canary.md";
+
+  const { result, reads } = observeReads(() => analyzeDocPaths(root));
+
+  assert.equal(result.blocking.length, 0);
+  assert.equal(
+    result.advisories.filter((item) =>
+      item.includes(`${hostTarget} does not resolve inside the repository`),
+    ).length,
+    2,
+  );
+  assert.ok(
+    !result.advisories.some((item) => item.includes("example.invalid")),
+    "protocol-relative destinations retain their external exclusion",
+  );
+  assert.ok(
+    reads.every(
+      ({ requested, resolved }) =>
+        requested !== hostTarget && resolved !== hostTarget,
+    ),
+    "single-slash destinations must not authorize host reads",
+  );
+});
+
 test("keeps tracked legacy-excluded Markdown advisory while ordinary links block", () => {
   const excluded = fixture({
     "docs/archive/old.md": "[broken archive](missing.md)\n",
