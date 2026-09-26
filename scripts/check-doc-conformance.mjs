@@ -912,6 +912,27 @@ function acceptedDeviation(content, pathName) {
         .replace(/[)\]}"',;:!?]+$/, "");
       return unwrapped === pathName;
     });
+  const plaintextWithBoundaries = (entry) => {
+    const fragments = [];
+    const append = (node) => {
+      if (node.type === "text") {
+        fragments.push(node.value);
+        return;
+      }
+      if (node.type === "inlineCode") {
+        fragments.push("\uFFFC");
+        return;
+      }
+      if (node.type === "break") {
+        fragments.push("\n");
+        return;
+      }
+      for (const child of node.children ?? []) append(child);
+      if (node.type === "paragraph") fragments.push("\n");
+    };
+    append(entry);
+    return fragments.join("");
+  };
   let acceptedDeviationDepth = null;
   for (const node of markdownTree(content).children ?? []) {
     if (node.type === "heading") {
@@ -946,10 +967,7 @@ function acceptedDeviation(content, pathName) {
         const hasExactInlineCode = [...walkMarkdownTree(entry)].some(
           (child) => child.type === "inlineCode" && child.value === pathName,
         );
-        const plainText = [...walkMarkdownTree(entry)]
-          .filter((child) => child.type === "text")
-          .map((child) => child.value)
-          .join("");
+        const plainText = plaintextWithBoundaries(entry);
         const hasPlainPathToken = isPlainPathToken(plainText);
         return (
           (hasExactInlineCode || hasPlainPathToken) &&

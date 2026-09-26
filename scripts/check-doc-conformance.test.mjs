@@ -970,6 +970,54 @@ test("accepts only complete code or plain-text deviation paths", () => {
   assert.ok(!findings.some((item) => item.file === "docs/roadmap/"));
 });
 
+test("does not let adjacent inline code shorten a plain deviation path", () => {
+  write(
+    "MAP.md",
+    [
+      "# MAP",
+      "",
+      "## Accepted deviations",
+      "",
+      "- docs/specs/`archive/`: absent because the fixture has no specs; revisit when product work starts.",
+      "",
+    ].join("\n"),
+  );
+
+  const findings = analyzeRepository({
+    root: tempRoot,
+    includeMechanicalCoverage: true,
+  });
+
+  assert.ok(
+    findings.some(
+      (item) => item.rule === "structure_should" && item.file === "docs/specs/",
+    ),
+  );
+});
+
+test("accepts a plain deviation path before a continuation paragraph", () => {
+  write(
+    "MAP.md",
+    [
+      "# MAP",
+      "",
+      "## Accepted deviations",
+      "",
+      "- docs/specs/",
+      "",
+      "  absent because the fixture has no specs; revisit when product work starts.",
+      "",
+    ].join("\n"),
+  );
+
+  const findings = analyzeRepository({
+    root: tempRoot,
+    includeMechanicalCoverage: true,
+  });
+
+  assert.ok(!findings.some((item) => item.file === "docs/specs/"));
+});
+
 test("requires contained directories while retaining contained directory symlinks", (t) => {
   let outside;
   try {
