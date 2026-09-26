@@ -905,10 +905,13 @@ function findIndexFindings(root, files) {
 }
 
 function acceptedDeviation(content, pathName) {
-  const escapedPath = pathName.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-  const completePathToken = new RegExp(
-    `(^|[^A-Za-z0-9_./+-])${escapedPath}(?=$|[^A-Za-z0-9_./+-])`,
-  );
+  const isPlainPathToken = (text) =>
+    text.split(/\s+/).some((token) => {
+      const unwrapped = token
+        .replace(/^[([{"']+/, "")
+        .replace(/[)\]}"',;:!?]+$/, "");
+      return unwrapped === pathName;
+    });
   let acceptedDeviationDepth = null;
   for (const node of markdownTree(content).children ?? []) {
     if (node.type === "heading") {
@@ -944,8 +947,7 @@ function acceptedDeviation(content, pathName) {
           (child) => child.type === "inlineCode" && child.value === pathName,
         );
         const hasPlainPathToken = [...walkMarkdownTree(entry)].some(
-          (child) =>
-            child.type === "text" && completePathToken.test(child.value),
+          (child) => child.type === "text" && isPlainPathToken(child.value),
         );
         return (
           (hasExactInlineCode || hasPlainPathToken) &&

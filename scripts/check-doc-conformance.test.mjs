@@ -941,7 +941,7 @@ test("accepts only complete code or plain-text deviation paths", () => {
       "",
       "## Accepted deviations",
       "",
-      "- `docs/specs/+archive/`: absent because the fixture has no specs; revisit when product work starts.",
+      "- docs/specs/@archive/: absent because the fixture has no specs; revisit when product work starts.",
       "- docs/tech-debt/+archive/: absent because the fixture has no debt; revisit when product work starts.",
       "- docs/guidelines/: absent because the fixture has no guidelines; revisit when product work starts.",
       "- `docs/roadmap/`: absent because the fixture has no roadmap; revisit when product work starts.",
