@@ -911,26 +911,20 @@ test("leaves dynamic inline paths to manual review without suppressing static pa
     );
 });
 
-test("reports unsupported Unicode slugs as coverage rather than broken fragments", () => {
+test("validates mixed-language heading slugs without hiding missing fragments", () => {
   const root = fixture({
-    "a.md": "# 日本語\n\n# Simple\n",
+    "a.md": "# 日本語\n\n# Simple\n\n# Привет non-latin 你好\n",
     "guide.md":
-      "[unicode](a.md#日本語)\n[ascii](a.md#simple)\n[ambiguous](a.md#unknown)\n",
-    "ascii.md": "# Simple\n\n[missing](ascii.md#missing)\n",
+      "[unicode](a.md#日本語)\n[ascii](a.md#simple)\n[mixed](a.md#привет-non-latin-你好)\n[missing](a.md#unknown)\n[missing-unicode](a.md#不存在)\n",
   });
   const result = analyzeDocPaths(root);
-  assert.ok(
-    result.advisories.some(
-      (item) => item.includes("[coverage]") && item.includes("#日本語"),
-    ),
-  );
-  assert.ok(
-    !result.advisories.some((item) => item.includes("#日本語 does not match")),
-  );
-  assert.ok(!result.advisories.some((item) => item.includes("#simple")));
-  assert.ok(
-    result.advisories.some((item) => item.includes("#missing does not match")),
-  );
+  assert.equal(result.advisories.length, 2);
+  for (const fragment of ["unknown", "不存在"])
+    assert.ok(
+      result.advisories.some((item) =>
+        item.includes(`[fragment] #${fragment} does not match`),
+      ),
+    );
 });
 
 test("checks literal ADR citations in tracked text from the repository root", () => {
@@ -1189,4 +1183,52 @@ test("does not infer HTML anchors from fenced or inline code examples", () => {
       (item) => item.includes("[fragment]") && item.includes("does not match"),
     ),
   );
+});
+
+test("tracks heading slug collisions in document order and resets per document", () => {
+  const root = fixture({
+    "a.md": "# foo\n\n# foo-1\n\n# foo\n\n# 日本語\n\n# 日本語\n",
+    "b.md": "# foo\n\n# 日本語\n",
+    "guide.md":
+      "[collision](a.md#foo-2)\n[duplicate](a.md#日本語-1)\n[reset](b.md#foo)\n[unicode-reset](b.md#日本語)\n[missing](b.md#foo-1)\n",
+  });
+  const result = analyzeDocPaths(root);
+  assert.equal(result.advisories.length, 1);
+  assert.match(result.advisories[0], /#foo-1 does not match/);
+});
+
+test("checks inline and reference images as paths without checking image fragments", () => {
+  const root = fixture({
+    "docs/guide.md": [
+      "![local](assets/logo)",
+      "![reference][logo]",
+      "![fallback](shared/logo.svg)",
+      "![missing](assets/missing)",
+      "![missing reference][missing]",
+      "[![linked](assets/logo)](page.md)",
+      "![Markdown asset](asset.md#not-a-heading)",
+      "![Markdown reference][asset]",
+      "",
+      "[logo]: assets/logo",
+      "[missing]: assets/missing-ref",
+      "[asset]: asset.md#also-not-a-heading",
+    ].join("\n"),
+    "docs/assets/logo": "image fixture",
+    "shared/logo.svg": "image fixture",
+    "docs/page.md": "# Page\n",
+    "docs/asset.md": "# Asset\n",
+  });
+  const result = analyzeDocPaths(root);
+  assert.equal(result.advisories.length, 3);
+  for (const value of [
+    "assets/missing does not resolve",
+    "assets/missing-ref does not resolve",
+    "shared/logo.svg resolves only through legacy fallback",
+  ])
+    assert.ok(
+      result.advisories.some((item) => item.includes(value)),
+      value,
+    );
+  assert.ok(result.advisories.every((item) => item.includes("[image]")));
+  assert.ok(!result.advisories.some((item) => item.includes("[fragment]")));
 });

@@ -3,6 +3,7 @@ import childProcess from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import GithubSlugger from "github-slugger";
 import { markdownTree, walkMarkdownTree } from "./doc-markdown-utils.mjs";
 
 const DEFAULT_ROOT = path.resolve(
@@ -253,8 +254,7 @@ function originalLegacyResolve(root, file, target) {
 function headingSlugs(file) {
   const content = fs.readFileSync(file, "utf8");
   const headings = new Set();
-  const counts = new Map();
-  let unsupported = false;
+  const slugger = new GithubSlugger();
   let hasRawHtml = false;
   for (const node of walk(markdownTree(content))) {
     if (node.type === "html") hasRawHtml = true;
@@ -263,20 +263,9 @@ function headingSlugs(file) {
       .filter((child) => child.type === "text" || child.type === "inlineCode")
       .map((child) => child.value)
       .join("");
-    if ([...text].some((character) => character.codePointAt(0) > 127)) {
-      unsupported = true;
-      continue;
-    }
-    const base = text
-      .toLowerCase()
-      .replace(/[^\w -]/g, "")
-      .trim()
-      .replace(/\s+/g, "-");
-    const count = counts.get(base) ?? 0;
-    counts.set(base, count + 1);
-    headings.add(count === 0 ? base : `${base}-${count}`);
+    headings.add(slugger.slug(text));
   }
-  return { headings, hasRawHtml, unsupported };
+  return { headings, hasRawHtml };
 }
 // Literal repository-root ADR tokens only; this is not a source-language parser.
 function adrCitations(source) {
@@ -543,6 +532,10 @@ export function analyzeDocPaths(root = DEFAULT_ROOT) {
       } else if (isTracked && node.type === "linkReference") {
         url = definitions.get(node.identifier);
         kind = "reference";
+      } else if (isTracked && ["image", "imageReference"].includes(node.type)) {
+        url =
+          node.type === "image" ? node.url : definitions.get(node.identifier);
+        kind = "image";
       } else if (isTracked && node.type === "inlineCode") {
         url = node.value;
         kind = /docs\/adr\/[\w.-]+\.md(?::\d+(?::\d+)?)?/i.test(url)
@@ -559,7 +552,7 @@ export function analyzeDocPaths(root = DEFAULT_ROOT) {
       const { target, fragment } = splitDestination(url);
       if (/^[a-z][a-z0-9+.-]*:/i.test(target)) continue;
       const actualDestination =
-        (kind === "link" || kind === "reference") &&
+        (kind === "link" || kind === "reference" || kind === "image") &&
         (isLocalDestination(target) ||
           isSingleSlashDestination(target) ||
           (!target && Boolean(fragment)));
@@ -599,7 +592,7 @@ export function analyzeDocPaths(root = DEFAULT_ROOT) {
           kind === "link" ? "fallback" : kind,
           `${url} resolves only through legacy fallback`,
         );
-      if (isTracked && fragment) {
+      if (isTracked && fragment && kind !== "image") {
         let fragmentTarget = found.resolved;
         try {
           let fragmentMetadata = fs.statSync(fragmentTarget);
@@ -656,21 +649,6 @@ export function analyzeDocPaths(root = DEFAULT_ROOT) {
                   line,
                   "coverage",
                   `#${fragment} target contains raw HTML and requires manual review`,
-                );
-                return true;
-              }
-              if (
-                targetHeadings.unsupported ||
-                [...fragment].some(
-                  (character) => character.codePointAt(0) > 127,
-                )
-              ) {
-                advisory(
-                  advisories,
-                  rel,
-                  line,
-                  "coverage",
-                  `#${fragment} uses unsupported heading-slug semantics and requires manual review`,
                 );
                 return true;
               }

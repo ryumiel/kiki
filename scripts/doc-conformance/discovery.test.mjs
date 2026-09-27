@@ -4,7 +4,10 @@ import path from "node:path";
 import { test } from "node:test";
 import {
   analyze,
+  initializeGit,
+  observeReads,
   tempRoot,
+  trackAll,
   useRepositoryFixture,
   write,
 } from "./test-fixture.mjs";
@@ -523,3 +526,65 @@ for (const {
     );
   });
 }
+
+test("does not let an untracked MAP bridge hide a tracked document gap", () => {
+  write("MAP.md", "# MAP\n\n[bridge](scratch/bridge.md)\n");
+  write("docs/specs/page.md", "# Page\n");
+  initializeGit();
+  trackAll();
+  write("scratch/bridge.md", "# Bridge\n\n[page](../docs/specs/page.md)\n");
+  const { result, reads } = observeReads(() =>
+    analyze({ includeMapCoverage: true }),
+  );
+  assert.deepEqual(
+    result
+      .filter((item) => item.rule === "map_coverage")
+      .map((item) => item.file),
+    ["docs/specs/page.md"],
+  );
+  assert.ok(
+    !reads.some(
+      (item) => item.requested === path.join(tempRoot, "scratch/bridge.md"),
+    ),
+  );
+});
+
+test("follows tracked MAP links through an internal directory symlink", (t) => {
+  write("MAP.md", "# MAP\n\n[index](alias/)\n");
+  write("docs/specs/README.md", "# Specs\n\n[page](page.md)\n");
+  write("docs/specs/page.md", "# Page\n");
+  try {
+    fs.symlinkSync("docs/specs", path.join(tempRoot, "alias"), "dir");
+  } catch (error) {
+    if (error.code === "EPERM") return t.skip("symlinks unavailable");
+    throw error;
+  }
+  initializeGit();
+  trackAll();
+  assert.deepEqual(
+    analyze({ includeMapCoverage: true }).filter(
+      (item) => item.rule === "map_coverage",
+    ),
+    [],
+  );
+});
+
+test("does not read an untracked MAP root as discoverability evidence", () => {
+  fs.rmSync(path.join(tempRoot, "MAP.md"));
+  write("docs/specs/page.md", "# Page\n");
+  initializeGit();
+  trackAll();
+  write("MAP.md", "# MAP\n\n[page](docs/specs/page.md)\n");
+  const { result, reads } = observeReads(() =>
+    analyze({ includeMapCoverage: true }),
+  );
+  assert.deepEqual(
+    result
+      .filter((item) => item.rule === "map_coverage")
+      .map((item) => item.file),
+    ["docs/specs/page.md"],
+  );
+  assert.ok(
+    !reads.some((item) => item.requested === path.join(tempRoot, "MAP.md")),
+  );
+});

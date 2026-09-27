@@ -546,3 +546,19 @@ for (const [name, entry, member] of [
     );
   });
 }
+
+test("excludes images from inventory while retaining an outer navigable link", () => {
+  write("docs/specs/one.md", "# One\n");
+  write(
+    "docs/specs/README.md",
+    "# Specs\n\n- ![one](one.md)\n- ![reference][one]\n- [![badge](badge.png)](one.md)\n\n[one]: one.md\n",
+  );
+  initializeGit();
+  trackAll();
+  assert.deepEqual(
+    analyze({ includeMechanicalCoverage: true }).filter((item) =>
+      item.rule.startsWith("index_"),
+    ),
+    [],
+  );
+});

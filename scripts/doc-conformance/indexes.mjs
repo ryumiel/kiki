@@ -75,11 +75,11 @@ function readLinkTargets(realRoot, rel) {
 // bucket, so most durable docs are discoverable only through a chain of links
 // that starts at MAP.md. Follow that chain through every Markdown file it
 // reaches; an index or entry document that nothing links contributes nothing.
-function collectReachableFromMap(root, mapRel) {
+function collectReachableFromMap(root, mapRel, eligibleFiles) {
   const realRoot = fs.realpathSync(root);
-  const reachable = new Set([mapRel]);
+  const queue = eligibleFiles.has(mapRel) ? [mapRel] : [];
+  const reachable = new Set(queue);
   const findings = [];
-  const queue = [mapRel];
 
   while (queue.length > 0) {
     const current = queue.shift();
@@ -89,7 +89,7 @@ function collectReachableFromMap(root, mapRel) {
       continue;
     }
     for (const target of links.targets) {
-      if (reachable.has(target)) continue;
+      if (!eligibleFiles.has(target) || reachable.has(target)) continue;
       reachable.add(target);
       if (target.endsWith(".md")) queue.push(target);
     }
@@ -103,7 +103,14 @@ export function findMapCoverageFindings(root, files) {
   const map = sourceEligibility(root, mapRel);
   if (map.reason === "source is missing from the working tree") return [];
   if (!map.file) return [sourceIncomplete(mapRel, map.reason)];
-  const { reachable, findings } = collectReachableFromMap(root, mapRel);
+  // Reuse the collected, eligible sources: Git-tracked in a repository, or
+  // the existing bounded file collection in Gitless fixtures.
+  const eligibleFiles = new Set(files.map((file) => toRepoPath(root, file)));
+  const { reachable, findings } = collectReachableFromMap(
+    root,
+    mapRel,
+    eligibleFiles,
+  );
 
   for (const file of files) {
     const rel = toRepoPath(root, file);

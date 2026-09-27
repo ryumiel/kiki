@@ -313,12 +313,16 @@ export function findHarnessFindings(root) {
         ),
       );
     if (
-      tracked.some(
-        (rel) =>
-          rel === prefix ||
-          rel.startsWith(`${prefix}/`) ||
-          (unanchored && rel.split("/").includes(prefix)),
-      )
+      tracked.some((rel) => {
+        const directoryOnly = glob.endsWith("/");
+        if (!unanchored)
+          return (
+            rel.startsWith(`${prefix}/`) || (!directoryOnly && rel === prefix)
+          );
+        const components = rel.split("/");
+        if (directoryOnly) components.pop();
+        return components.includes(prefix);
+      })
     )
       findings.push(
         finding(

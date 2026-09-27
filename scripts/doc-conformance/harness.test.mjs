@@ -406,3 +406,33 @@ test("retains unknown negation coverage alongside known violations and tracked l
     "harness_tracked",
   ]);
 });
+
+for (const [glob, file, leaks] of [
+  ["scratch/", "scratch", false],
+  ["scratch/", "nested/scratch", false],
+  ["scratch/", "nested/scratch/file.txt", true],
+  ["scratch", "scratch", true],
+  ["scratch", "nested/scratch", true],
+  ["foo/bar/", "foo/bar", false],
+  ["foo/bar/", "foo/bar/file.txt", true],
+]) {
+  test(`matches tracked ${file} against harness declaration ${glob}`, () => {
+    write(
+      "docs/harness/external-harness-boundary.md",
+      `# Harness\n\n## Declared Harness Working Directories\n\n| Glob | What it holds |\n| --- | --- |\n| \`${glob}\` | fixture |\n`,
+    );
+    write(".gitignore", `${glob}\n`);
+    write(file, "tracked fixture\n");
+    initializeGit();
+    trackAll();
+    assert.equal(
+      spawnSync("git", ["add", "-f", file], { cwd: tempRoot }).status,
+      0,
+    );
+    const findings = analyze({ includeMechanicalCoverage: true });
+    assert.equal(
+      findings.some((item) => item.rule === "harness_tracked"),
+      leaks,
+    );
+  });
+}
