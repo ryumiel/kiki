@@ -1068,7 +1068,7 @@ function findStructureFindings(root, files) {
   for (const shouldPath of should) {
     if (
       (shouldPath.endsWith("/")
-        ? fs.existsSync(path.join(root, shouldPath))
+        ? isContainedDirectory(root, shouldPath)
         : Boolean(sourceEligibility(root, shouldPath).file)) ||
       acceptedDeviation(mapContent, shouldPath)
     )
@@ -1208,9 +1208,34 @@ function parseHarnessGlobs(root) {
     return {
       error: "canonical harness declaration table is missing or malformed",
     };
-  const globs = [...table[1].matchAll(/^\|\s*`([^`]+)`\s*\|/gm)].map(
-    (match) => match[1],
-  );
+  // CommonMark has no table nodes. Keep the canonical physical-row boundary,
+  // but require every data row's first cell to be one AST inline-code node.
+  const rows = table[1].trim().split(/\r?\n/);
+  const separator = rows.shift().split("|").slice(1, -1);
+  if (
+    separator.length !== 2 ||
+    !separator.every((cell) => /^:?-{3,}:?$/.test(cell.trim()))
+  )
+    return {
+      error: "canonical harness declaration table separator is malformed",
+    };
+  const globs = [];
+  for (const row of rows) {
+    const paragraph = markdownTree(row).children[0];
+    const code =
+      paragraph?.type === "paragraph"
+        ? paragraph.children.find((node) => node.type === "inlineCode")
+        : null;
+    if (
+      !code ||
+      row.slice(0, code.position.start.offset).trim() !== "|" ||
+      !row.slice(code.position.end.offset).trimStart().startsWith("|")
+    )
+      return {
+        error: "canonical harness declaration contains an unsupported glob row",
+      };
+    globs.push(code.value);
+  }
   return globs.length
     ? { globs }
     : { error: "canonical harness declaration has no globs" };

@@ -990,3 +990,42 @@ test("keeps bare ADR citation recognition bounded to complete literal tokens", (
   fs.writeFileSync(path.join(root, "untracked.txt"), "docs/adr/untracked.md");
   assert.deepEqual(analyzeDocPaths(root).advisories, []);
 });
+
+test("limits inline path guesses to standalone static filename tokens", () => {
+  const skipped = [
+    "inputVolume / 100",
+    "ilammy/msvc-dev-cmd@v1",
+    'dofile("Scripts/DCS-BIOS/BIOS.lua")',
+    "open('docs/missing.md')",
+    "value=docs/missing.md",
+  ];
+  const required = [
+    "src/missing.rs:12:3",
+    "../missing-dir/",
+    "src\\missing.ts",
+    "자료/없는.md",
+  ];
+  const content = [...skipped, ...required, "src/present.rs", "자료/", "./src/"]
+    .map((value) => `\`${value}\``)
+    .join("\n\n");
+  const root = fixture({
+    "guide.md": content,
+    "source.txt": content,
+    "src/present.rs": "// Present\n",
+    "자료/present.txt": "Present\n",
+  });
+  const result = analyzeDocPaths(root);
+  assert.equal(result.blocking.length, 0);
+  for (const file of ["guide.md", "source.txt"]) {
+    const findings = result.advisories.filter((item) =>
+      item.startsWith(`${file}:`),
+    );
+    assert.equal(findings.length, required.length, findings.join("\n"));
+    for (const value of required)
+      assert.ok(
+        findings.some((item) =>
+          item.includes(value.replace(/:\d+(?::\d+)?$/, "")),
+        ),
+      );
+  }
+});

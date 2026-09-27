@@ -2585,3 +2585,77 @@ test("reports relevant negations in admitted ancestor ignore files", () => {
   );
   assert.ok(!fs.existsSync(path.join(tempRoot, "foo/bar")));
 });
+
+test("does not silently drop unsupported harness declaration rows", () => {
+  initializeGit();
+  write(".gitignore", ".scratch/\n");
+  for (const row of [
+    "| .other/ | unformatted declaration |",
+    "| `.other/` extra | ambiguous declaration |",
+    ".other/ | no leading pipe |",
+  ]) {
+    write(
+      "docs/harness/external-harness-boundary.md",
+      [
+        "# Harness",
+        "",
+        "## Declared Harness Working Directories",
+        "",
+        "| Glob | What it holds |",
+        "|------|---------------|",
+        "| `.scratch/` | ignored |",
+        row,
+        "",
+      ].join("\n"),
+    );
+    const findings = analyzeRepository({
+      root: tempRoot,
+      includeMechanicalCoverage: true,
+    });
+    assert.ok(
+      findings.some((item) => item.rule === "harness_incomplete"),
+      row,
+    );
+  }
+});
+
+test("requires recommended directories to be contained directories", (t) => {
+  const outside = fs.mkdtempSync(
+    path.join(os.tmpdir(), "kiki-recommended-outside-"),
+  );
+  try {
+    write("docs/specs", "not a directory\n");
+    fs.mkdirSync(path.join(tempRoot, "docs", "internal"));
+    try {
+      fs.symlinkSync(outside, path.join(tempRoot, "docs", "guidelines"));
+      fs.symlinkSync("internal", path.join(tempRoot, "docs", "roadmap"));
+      fs.symlinkSync(
+        "missing-target",
+        path.join(tempRoot, "docs", "tech-debt"),
+      );
+    } catch (error) {
+      if (error.code === "EPERM") return t.skip("symlinks unavailable");
+      throw error;
+    }
+    const findings = analyzeRepository({
+      root: tempRoot,
+      includeMechanicalCoverage: true,
+    });
+    for (const name of ["specs", "guidelines", "tech-debt"])
+      assert.ok(
+        findings.some(
+          (item) =>
+            item.rule === "structure_should" && item.file === `docs/${name}/`,
+        ),
+        name,
+      );
+    assert.ok(
+      !findings.some(
+        (item) =>
+          item.rule === "structure_should" && item.file === "docs/roadmap/",
+      ),
+    );
+  } finally {
+    fs.rmSync(outside, { recursive: true, force: true });
+  }
+});

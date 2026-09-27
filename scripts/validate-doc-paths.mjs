@@ -166,6 +166,10 @@ function isLocalPath(value) {
   if (value.includes("${")) return false;
   if (!value || /^(?:[a-z][a-z0-9+.-]*:|#|\/|~|\$)/i.test(value)) return false;
   if (/[*?]|<[^>]+>|\{[A-Z_]+\}/.test(value)) return false;
+  // Inline code is ambiguous: cover standalone filename tokens, not calls,
+  // expressions, package selectors, or paths requiring quoting/evaluation.
+  const token = value.replace(/:\d+(?::\d+)?$/, "");
+  if (!/^[\p{L}\p{M}\p{N}._/\\%#-]+$/u.test(token)) return false;
   return (
     value.includes("/") ||
     value.includes("\\") ||
