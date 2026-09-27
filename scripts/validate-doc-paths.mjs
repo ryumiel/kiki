@@ -754,7 +754,7 @@ export function analyzeDocPaths(root = DEFAULT_ROOT) {
       const citation = isAdrCitation(url);
       const found = citation
         ? sourceEligibility(root, url).file && { strict: true }
-        : legacyResolve(root, file, url);
+        : legacyResolve(root, file, splitDestination(url).target);
       const kind = citation ? "citation" : "inline";
       if (!found)
         advisory(

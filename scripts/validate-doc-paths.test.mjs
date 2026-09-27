@@ -1087,3 +1087,31 @@ test("keeps filename-only inline fragment references in path coverage", () => {
     ),
   );
 });
+
+test("normalizes supported non-Markdown inline destinations before resolving files", () => {
+  const root = fixture({
+    "src/source.txt": [
+      "`page.md#section`",
+      "`page.md#uninspected-heading`",
+      "`missing.md#section`",
+      "`present%20file.md`",
+      "`missing%20file.md`",
+      "`docs/adr/decision.md`",
+    ].join("\n\n"),
+    "src/page.md": "# Section\n",
+    "src/present file.md": "# Present\n",
+    "docs/adr/decision.md": "# Decision\n",
+  });
+  const result = analyzeDocPaths(root);
+  assert.equal(result.advisories.length, 2, result.advisories.join("\n"));
+  assert.ok(
+    result.advisories.some((item) =>
+      item.includes("[inline] missing.md#section does not resolve"),
+    ),
+  );
+  assert.ok(
+    result.advisories.some((item) =>
+      item.includes("[inline] missing%20file.md does not resolve"),
+    ),
+  );
+});
