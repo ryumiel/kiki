@@ -1232,3 +1232,18 @@ test("checks inline and reference images as paths without checking image fragmen
   assert.ok(result.advisories.every((item) => item.includes("[image]")));
   assert.ok(!result.advisories.some((item) => item.includes("[fragment]")));
 });
+
+test("compares decoded fragments verbatim to generated heading IDs", () => {
+  const root = fixture({
+    "target.md": "# Foo\n\n# Привет\n",
+    "guide.md":
+      "[valid](target.md#foo)\n[encoded](target.md#%66oo)\n[wrong](target.md#Foo)\n[encoded wrong](target.md#%46oo)\n[unicode](target.md#привет)\n[wrong unicode](target.md#Привет)\n",
+  });
+  const result = analyzeDocPaths(root);
+  assert.equal(result.advisories.length, 3);
+  assert.ok(
+    result.advisories.every(
+      (item) => item.includes("[fragment]") && item.includes("does not match"),
+    ),
+  );
+});

@@ -616,3 +616,42 @@ test("does not count quoted or list-contained examples as required sections", ()
     "module README is missing required heading(s): Purpose, Public API / entry points",
   );
 });
+
+for (const [name, entries, accepted] of [
+  [
+    "parent cannot borrow child markers",
+    "- `docs/specs/`\n  - absent because no product; revisit later",
+    false,
+  ],
+  [
+    "child cannot borrow parent markers",
+    "- absent because no product; revisit later\n  - `docs/specs/`",
+    false,
+  ],
+  [
+    "siblings cannot combine path and markers",
+    "- Group\n  - `docs/specs/`\n  - absent because no product; revisit later",
+    false,
+  ],
+  [
+    "complete child stands alone",
+    "- Group\n  - `docs/specs/`: absent because no product; revisit later",
+    true,
+  ],
+  [
+    "complete parent stands alone",
+    "- `docs/specs/`: absent because no product; revisit later\n  - Additional context",
+    true,
+  ],
+]) {
+  test(`keeps deviation entry evidence local: ${name}`, () => {
+    write("MAP.md", `# MAP\n\n## Accepted deviations\n\n${entries}\n`);
+    assert.equal(
+      analyze({ includeMechanicalCoverage: true }).some(
+        (item) =>
+          item.rule === "structure_should" && item.file === "docs/specs/",
+      ),
+      !accepted,
+    );
+  });
+}

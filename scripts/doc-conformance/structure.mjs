@@ -237,9 +237,13 @@ function acceptedDeviation(content, pathName) {
         .replace(/[)\]}"',;:!?]+$/, "");
       return unwrapped === pathName;
     });
-  const plaintextWithBoundaries = (entry) => {
+  const ownEntryContent = (entry) => {
     const fragments = [];
+    let hasExactInlineCode = false;
     const append = (node) => {
+      if (node.type === "list") return;
+      if (node.type === "inlineCode" && node.value === pathName)
+        hasExactInlineCode = true;
       if (node.type === "text") {
         fragments.push(node.value);
         return;
@@ -260,7 +264,7 @@ function acceptedDeviation(content, pathName) {
       if (node.type === "paragraph") fragments.push("\n");
     };
     append(entry);
-    return fragments.join("");
+    return { plainText: fragments.join(""), hasExactInlineCode };
   };
   let acceptedDeviationDepth = null;
   for (const node of markdownTree(content).children ?? []) {
@@ -283,16 +287,15 @@ function acceptedDeviation(content, pathName) {
     if (acceptedDeviationDepth === null) continue;
     const entries =
       node.type === "list"
-        ? node.children.filter((child) => child.type === "listItem")
+        ? [...walkMarkdownTree(node)].filter(
+            (child) => child.type === "listItem",
+          )
         : node.type === "paragraph"
           ? [node]
           : [];
     if (
       entries.some((entry) => {
-        const hasExactInlineCode = [...walkMarkdownTree(entry)].some(
-          (child) => child.type === "inlineCode" && child.value === pathName,
-        );
-        const plainText = plaintextWithBoundaries(entry);
+        const { plainText, hasExactInlineCode } = ownEntryContent(entry);
         const hasPlainPathToken = isPlainPathToken(plainText);
         return (
           (hasExactInlineCode || hasPlainPathToken) &&

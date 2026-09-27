@@ -137,7 +137,7 @@ function listingLinkNodes(content) {
   const tree = markdownTree(content, { tables: true });
   const links = markdownLinkNodes(tree);
   const nodes = [...walkMarkdownTree(tree)];
-  const headings = nodes.filter((node) => node.type === "heading");
+  const headings = tree.children.filter((node) => node.type === "heading");
   const isInRelatedSection = (node) => {
     const line = node.position.start.line;
     return headings.some(

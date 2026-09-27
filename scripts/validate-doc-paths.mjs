@@ -640,8 +640,7 @@ export function analyzeDocPaths(root = DEFAULT_ROOT) {
           !(() => {
             try {
               const targetHeadings = headingSlugs(fragmentTarget);
-              if (targetHeadings.headings.has(fragment.toLowerCase()))
-                return true;
+              if (targetHeadings.headings.has(fragment)) return true;
               if (targetHeadings.hasRawHtml) {
                 advisory(
                   advisories,

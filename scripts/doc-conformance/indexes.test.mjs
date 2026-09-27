@@ -562,3 +562,19 @@ test("excludes images from inventory while retaining an outer navigable link", (
     [],
   );
 });
+
+test("uses only root headings to delimit related index sections", () => {
+  write("docs/specs/one.md", "# One\n");
+  write(
+    "docs/specs/README.md",
+    "# Specs\n\n## Related\n\n> ## Documents\n\n- [unlisted](gone.md)\n\nDocuments\n---------\n\n> ## Related\n\n- Example\n\n  ## References\n\n- [one](one.md)\n",
+  );
+  initializeGit();
+  trackAll();
+  assert.deepEqual(
+    analyze({ includeMechanicalCoverage: true }).filter((item) =>
+      item.rule.startsWith("index_"),
+    ),
+    [],
+  );
+});
