@@ -372,15 +372,16 @@ test("preserves legacy image and extension link failures while missing tracked i
 test("does not count fenced headings and reports explicit fragment anchors as manual", () => {
   const root = fixture({
     "docs/guide.md":
-      "[fenced](target.md#not-a-heading)\n[anchor](target.md#old)\n",
-    "docs/target.md": '```md\n# Not A Heading\n```\n\n<a id="old"></a>\n',
+      "[fenced](example.md#not-a-heading)\n[anchor](target.md#old)\n",
+    "docs/example.md": "```md\n# Not A Heading\n```\n",
+    "docs/target.md": '<a id="old"></a>\n',
   });
   const result = spawnSync(process.execPath, [script, "--root", root], {
     encoding: "utf8",
   });
   assert.equal(result.status, 0);
   assert.match(result.stdout, /#not-a-heading does not match/i);
-  assert.match(result.stdout, /explicit anchor form.*manual review/i);
+  assert.match(result.stdout, /raw HTML.*manual review/i);
 });
 
 test("covers percent-encoded and Windows path forms without weakening legacy blockers", () => {
@@ -1130,6 +1131,62 @@ test("preserves CommonMark sentence exceptions in table-looking text", () => {
   assert.ok(
     result.advisories.some((item) =>
       item.includes("missing/required.md does not resolve"),
+    ),
+  );
+});
+
+test("keeps question marks after the fragment delimiter in the fragment", () => {
+  const root = fixture({
+    "docs/guide.md":
+      "[raw](target.md#good?detail)\n[encoded](target.md#good%3Fdetail)\n[query](target.md?plain=1#good)\n",
+    "docs/target.md": "# Good\n",
+  });
+  const result = analyzeDocPaths(root);
+  assert.equal(result.blocking.length, 0);
+  assert.equal(
+    result.advisories.filter((item) =>
+      item.includes("#good?detail does not match"),
+    ).length,
+    2,
+  );
+  assert.equal(result.advisories.length, 2);
+});
+
+for (const [name, html] of [
+  ["quoted", '<a id="custom"></a>'],
+  ["unquoted", "<a id=custom></a>"],
+  ["nonleading", '<a class="ref" name="custom"></a>'],
+  ["ordinary", "<div>ordinary HTML</div>"],
+]) {
+  test(`leaves unmatched fragments in ${name} HTML targets to manual coverage`, () => {
+    const root = fixture({
+      "docs/guide.md":
+        "[anchor](target.md#custom)\n[unknown](target.md#unknown)\n[heading](target.md#good)\n",
+      "docs/target.md": `# Good\n\n${html}\n`,
+    });
+    const result = analyzeDocPaths(root);
+    assert.equal(result.blocking.length, 0);
+    assert.equal(result.advisories.length, 2);
+    assert.ok(
+      result.advisories.every(
+        (item) => item.includes("[coverage]") && item.includes("manual review"),
+      ),
+    );
+    assert.ok(!result.advisories.some((item) => item.includes("#good")));
+  });
+}
+
+test("does not infer HTML anchors from fenced or inline code examples", () => {
+  const root = fixture({
+    "docs/guide.md": "[fenced](target.md#fenced)\n[inline](target.md#inline)\n",
+    "docs/target.md":
+      '# Good\n\n```html\n<a id="fenced"></a>\n```\n\n`<a id="inline"></a>`\n',
+  });
+  const result = analyzeDocPaths(root);
+  assert.equal(result.advisories.length, 2);
+  assert.ok(
+    result.advisories.every(
+      (item) => item.includes("[fragment]") && item.includes("does not match"),
     ),
   );
 });

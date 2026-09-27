@@ -334,3 +334,75 @@ for (const [name, content, incomplete] of [
     );
   });
 }
+
+test("reports unsupported admitted ignore negations as incomplete coverage", () => {
+  write(
+    "docs/harness/external-harness-boundary.md",
+    "# Harness\n\n## Declared Harness Working Directories\n\n| Glob | What it holds |\n| --- | --- |\n| `foo/bar/` | fixture |\n",
+  );
+  write(".gitignore", "foo/bar/*\n!**/bar/\n!**/bar/allowed.txt\n");
+  initializeGit();
+  trackAll();
+  const findings = analyze({ includeMechanicalCoverage: true }).filter((item) =>
+    item.rule.startsWith("harness_"),
+  );
+  assert.deepEqual(
+    findings.map((item) => item.rule),
+    ["harness_incomplete"],
+  );
+  assert.match(findings[0].message, /negation/);
+  assert.ok(!fs.existsSync(path.join(tempRoot, "foo/bar")));
+});
+
+for (const [name, source, negation] of [
+  ["ancestor globstar", "foo/.gitignore", "!**/bar/allowed.txt"],
+  ["root basename", ".gitignore", "!allowed.txt"],
+  ["ancestor basename", "foo/.gitignore", "!allowed.txt"],
+]) {
+  test(`keeps ${name} negation scope manual`, () => {
+    write(
+      "docs/harness/external-harness-boundary.md",
+      "# Harness\n\n## Declared Harness Working Directories\n\n| Glob | What it holds |\n| --- | --- |\n| `foo/bar/` | fixture |\n",
+    );
+    write(".gitignore", "foo/bar/*\n");
+    write(
+      source,
+      `${source === ".gitignore" ? "foo/bar/*" : "bar/*"}\n${negation}\n`,
+    );
+    initializeGit();
+    trackAll();
+    const findings = analyze({ includeMechanicalCoverage: true }).filter(
+      (item) => item.rule.startsWith("harness_"),
+    );
+    assert.deepEqual(
+      findings.map((item) => item.rule),
+      ["harness_incomplete"],
+    );
+    assert.ok(!fs.existsSync(path.join(tempRoot, "foo/bar")));
+  });
+}
+
+test("retains unknown negation coverage alongside known violations and tracked leaks", () => {
+  write(
+    "docs/harness/external-harness-boundary.md",
+    "# Harness\n\n## Declared Harness Working Directories\n\n| Glob | What it holds |\n| --- | --- |\n| `foo/bar/` | fixture |\n",
+  );
+  write(".gitignore", "foo/bar/*\n!foo/bar/known.txt\n!**/bar/allowed.txt\n");
+  write("foo/bar/tracked.txt", "tracked fixture\n");
+  initializeGit();
+  trackAll();
+  assert.equal(
+    spawnSync("git", ["add", "-f", "foo/bar/tracked.txt"], { cwd: tempRoot })
+      .status,
+    0,
+  );
+  const rules = analyze({ includeMechanicalCoverage: true })
+    .filter((item) => item.rule.startsWith("harness_"))
+    .map((item) => item.rule)
+    .sort();
+  assert.deepEqual(rules, [
+    "harness_incomplete",
+    "harness_negation",
+    "harness_tracked",
+  ]);
+});

@@ -146,13 +146,10 @@ function sourceEligibility(root, rel) {
 }
 function splitDestination(url) {
   const hash = url.indexOf("#");
-  const query = url.indexOf("?");
-  const cut = [hash, query]
-    .filter((value) => value >= 0)
-    .sort((a, b) => a - b)[0];
-  const target = cut === undefined ? url : url.slice(0, cut);
-  const fragment =
-    hash >= 0 ? url.slice(hash + 1, query > hash ? query : undefined) : "";
+  const beforeFragment = hash >= 0 ? url.slice(0, hash) : url;
+  const query = beforeFragment.indexOf("?");
+  const target = query >= 0 ? beforeFragment.slice(0, query) : beforeFragment;
+  const fragment = hash >= 0 ? url.slice(hash + 1) : "";
   try {
     return {
       target: decodeURIComponent(target),
@@ -258,7 +255,9 @@ function headingSlugs(file) {
   const headings = new Set();
   const counts = new Map();
   let unsupported = false;
+  let hasRawHtml = false;
   for (const node of walk(markdownTree(content))) {
+    if (node.type === "html") hasRawHtml = true;
     if (node.type !== "heading") continue;
     const text = [...walk(node)]
       .filter((child) => child.type === "text" || child.type === "inlineCode")
@@ -277,12 +276,7 @@ function headingSlugs(file) {
     counts.set(base, count + 1);
     headings.add(count === 0 ? base : `${base}-${count}`);
   }
-  const explicitAnchors = new Set(
-    [...content.matchAll(/<a\s+(?:id|name)=["']([^"']+)["']/gi)].map((match) =>
-      match[1].toLowerCase(),
-    ),
-  );
-  return { headings, explicitAnchors, unsupported };
+  return { headings, hasRawHtml, unsupported };
 }
 // Literal repository-root ADR tokens only; this is not a source-language parser.
 function adrCitations(source) {
@@ -653,18 +647,18 @@ export function analyzeDocPaths(root = DEFAULT_ROOT) {
           !(() => {
             try {
               const targetHeadings = headingSlugs(fragmentTarget);
-              if (targetHeadings.explicitAnchors.has(fragment.toLowerCase())) {
+              if (targetHeadings.headings.has(fragment.toLowerCase()))
+                return true;
+              if (targetHeadings.hasRawHtml) {
                 advisory(
                   advisories,
                   rel,
                   line,
                   "coverage",
-                  `#${fragment} uses an explicit anchor form that requires manual review`,
+                  `#${fragment} target contains raw HTML and requires manual review`,
                 );
                 return true;
               }
-              if (targetHeadings.headings.has(fragment.toLowerCase()))
-                return true;
               if (
                 targetHeadings.unsupported ||
                 [...fragment].some(

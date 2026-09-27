@@ -174,7 +174,6 @@ export function findHarnessFindings(root) {
     });
     const canCheckIgnore =
       ignoreSourcesComplete && invalidIgnoreSources.length === 0;
-    const rootRules = ignored.split(/\r?\n/).map((line) => line.trim());
     const ignoresFromRoot =
       canCheckIgnore &&
       probes.every((probe) => {
@@ -239,37 +238,51 @@ export function findHarnessFindings(root) {
               negation.includes(`/${declaration}/`))))
       );
     };
-    if (
-      canCheckIgnore &&
-      (rootRules.some((line) => relevantNegation(line)) ||
-        [...repositoryIgnoreSources].some((rel) => {
-          if (rel === ".gitignore") return false;
-          const source = readOptionalRepositorySource(root, rel);
-          if ("absent" in source) return false;
-          if (!("content" in source)) {
-            sourceFindings.push(sourceIncomplete(rel, source.reason));
-            return false;
+    let knownNegation = false;
+    let unsupportedNegation = false;
+    if (canCheckIgnore) {
+      // Read only the same admitted sources checked above. Scan every source:
+      // a known violation must not hide a separate unsupported negation.
+      for (const rel of new Set([
+        ...repositoryIgnoreSources,
+        `${prefix}/.gitignore`,
+      ])) {
+        const source =
+          rel === ".gitignore"
+            ? { content: ignored }
+            : readOptionalRepositorySource(root, rel);
+        if ("absent" in source) continue;
+        if (!("content" in source)) {
+          sourceFindings.push(sourceIncomplete(rel, source.reason));
+          continue;
+        }
+        const insideDeclaration = rel === `${prefix}/.gitignore`;
+        const declaration = unanchored
+          ? prefix
+          : path.posix.relative(path.posix.dirname(rel), prefix);
+        for (const line of source.content.split(/\r?\n/)) {
+          if (!line.trim().startsWith("!")) continue;
+          if (insideDeclaration || relevantNegation(line, declaration)) {
+            knownNegation = true;
+            continue;
           }
-          const declaration = unanchored
-            ? prefix
-            : path.posix.relative(path.posix.dirname(rel), prefix);
-          return source.content
-            .split(/\r?\n/)
-            .some((line) => relevantNegation(line, declaration));
-        }) ||
-        (() => {
-          const rel = `${prefix}/.gitignore`;
-          const source = readOptionalRepositorySource(root, rel);
-          if ("absent" in source) return false;
-          if (!("content" in source)) {
-            sourceFindings.push(sourceIncomplete(rel, source.reason));
-            return false;
-          }
-          return source.content
-            .split(/\r?\n/)
-            .some((line) => line.trim().startsWith("!"));
-        })())
-    )
+          const raw = line.trim().slice(1);
+          const literal = raw.replace(/^\//, "").replace(/\/$/, "");
+          // Only a fixed, disjoint literal path has a known irrelevant scope.
+          // Basename negations can affect descendants; wildcard interpretation
+          // belongs to Git and is not inferred from the two fixed probes.
+          const disjointLiteral =
+            !unanchored &&
+            (raw.startsWith("/") || literal.includes("/")) &&
+            /^(?:[A-Za-z0-9_.-]+)(?:\/[A-Za-z0-9_.-]+)*$/.test(literal) &&
+            literal !== declaration &&
+            !literal.startsWith(`${declaration}/`) &&
+            !declaration.startsWith(`${literal}/`);
+          if (!disjointLiteral) unsupportedNegation = true;
+        }
+      }
+    }
+    if (knownNegation)
       findings.push(
         finding(
           "harness_negation",
@@ -277,6 +290,16 @@ export function findHarnessFindings(root) {
           1,
           `declared harness glob has a negated ignore exception: ${glob}`,
           "Remove the exception or review the declaration manually.",
+        ),
+      );
+    if (unsupportedNegation)
+      findings.push(
+        finding(
+          "harness_incomplete",
+          ".gitignore",
+          1,
+          `ignore negation scope requires manual review for declared harness glob: ${glob}`,
+          "The fixed probes do not establish coverage for every negation pattern.",
         ),
       );
     if (!canCheckIgnore)

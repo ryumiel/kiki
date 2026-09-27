@@ -244,7 +244,11 @@ function acceptedDeviation(content, pathName) {
         fragments.push(node.value);
         return;
       }
-      if (node.type === "inlineCode") {
+      if (
+        ["inlineCode", "code", "html", "image", "imageReference"].includes(
+          node.type,
+        )
+      ) {
         fragments.push("\uFFFC");
         return;
       }
@@ -285,10 +289,6 @@ function acceptedDeviation(content, pathName) {
           : [];
     if (
       entries.some((entry) => {
-        const text = content.slice(
-          entry.position?.start?.offset,
-          entry.position?.end?.offset,
-        );
         const hasExactInlineCode = [...walkMarkdownTree(entry)].some(
           (child) => child.type === "inlineCode" && child.value === pathName,
         );
@@ -297,9 +297,9 @@ function acceptedDeviation(content, pathName) {
         return (
           (hasExactInlineCode || hasPlainPathToken) &&
           /\b(?:because|reason|absent|not needed|not applicable)\b/i.test(
-            text,
+            plainText,
           ) &&
-          /\b(?:revisit|when|trigger)\b/i.test(text)
+          /\b(?:revisit|when|trigger)\b/i.test(plainText)
         );
       })
     )

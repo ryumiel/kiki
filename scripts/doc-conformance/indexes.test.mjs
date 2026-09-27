@@ -521,3 +521,28 @@ test("reports external canonical entries but excludes external prose citations",
     ],
   );
 });
+
+for (const [name, entry, member] of [
+  ["strong", "**[one](one.md)**", true],
+  ["emphasis", "*[one](one.md)*", true],
+  ["nested", "***[one](one.md)***", true],
+  ["reference", "**[one][one]**", true],
+  ["roadmap", "**Roadmap doc:** *[one](one.md)*", true],
+  ["explanatory", "**Read [one](one.md)**", false],
+  ["multiple", "**[one](one.md) [again](one.md)**", false],
+  ["code", "`[one](one.md)`", false],
+]) {
+  test(`bounds ${name} formatted index list membership`, () => {
+    write("docs/specs/one.md", "# One\n");
+    write("docs/specs/README.md", `# Specs\n\n- ${entry}\n\n[one]: one.md\n`);
+    initializeGit();
+    trackAll();
+    const findings = analyze({ includeMechanicalCoverage: true }).filter(
+      (item) => item.rule.startsWith("index_"),
+    );
+    assert.deepEqual(
+      findings.map((item) => item.rule),
+      member ? [] : ["index_incomplete"],
+    );
+  });
+}

@@ -557,3 +557,36 @@ test("checks rendered required headings rather than Markdown-looking code", () =
     "module README is missing required heading(s): Dependencies, Quickstart",
   );
 });
+
+for (const [name, markers, accepted] of [
+  ["destination-only", "[details](https://example.com/because/revisit)", false],
+  ["code-only", "`because revisit`", false],
+  ["split marker", "rea`irrelevant`son; revisit later", false],
+  [
+    "HTML-attribute-only",
+    '<span title="because revisit">details</span>',
+    false,
+  ],
+  ["image-alt-only", "![because revisit](diagram.png)", false],
+  [
+    "visible formatted",
+    "**absent** because there is no product; *revisit* when needed",
+    true,
+  ],
+  [
+    "visible link labels",
+    "[because](https://example.com) no product; [revisit](https://example.com) when needed",
+    true,
+  ],
+]) {
+  test(`uses prose rather than ${name} metadata for deviation rationale`, () => {
+    write(
+      "MAP.md",
+      `# MAP\n\n## Accepted deviations\n\n- \`docs/specs/\`: ${markers}.\n`,
+    );
+    const finding = analyze({ includeMechanicalCoverage: true }).some(
+      (item) => item.rule === "structure_should" && item.file === "docs/specs/",
+    );
+    assert.equal(finding, !accepted);
+  });
+}

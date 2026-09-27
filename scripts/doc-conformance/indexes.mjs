@@ -174,12 +174,16 @@ function listingLinkNodes(content) {
         label.children[0].value.toLowerCase() === "roadmap doc:"
       )
         children.shift();
-      if (
-        children.length === 1 &&
-        ["link", "linkReference"].includes(children[0].type)
-      ) {
+      let entry = children.length === 1 ? children[0] : null;
+      while (entry && ["strong", "emphasis"].includes(entry.type)) {
+        const contents = entry.children.filter(
+          (child) => child.type !== "text" || child.value.trim() !== "",
+        );
+        entry = contents.length === 1 ? contents[0] : null;
+      }
+      if (entry && ["link", "linkReference"].includes(entry.type)) {
         hasInventory = true;
-        entries.push(children[0]);
+        entries.push(entry);
       }
     }
   }
