@@ -1377,7 +1377,7 @@ function findHarnessFindings(root) {
           "Add the declared repository ignore rule.",
         ),
       );
-    const relevantNegation = (line) => {
+    const relevantNegation = (line, declaration = prefix) => {
       const negation = line
         .trim()
         .slice(1)
@@ -1388,25 +1388,30 @@ function findHarnessFindings(root) {
         (negation === "*" ||
           negation === "**" ||
           negation === "**/*" ||
-          negation === prefix ||
-          negation.startsWith(`${prefix}/`) ||
+          negation === declaration ||
+          negation.startsWith(`${declaration}/`) ||
           (unanchored &&
-            (negation === `**/${prefix}` || negation.includes(`/${prefix}/`))))
+            (negation === `**/${declaration}` ||
+              negation.includes(`/${declaration}/`))))
       );
     };
     if (
       canCheckIgnore &&
-      (rootRules.some(relevantNegation) ||
-        [...scopes].some((scope) => {
-          if (!scope) return false;
-          const rel = `${scope}/.gitignore`;
+      (rootRules.some((line) => relevantNegation(line)) ||
+        [...repositoryIgnoreSources].some((rel) => {
+          if (rel === ".gitignore") return false;
           const source = readOptionalRepositorySource(root, rel);
           if ("absent" in source) return false;
           if (!("content" in source)) {
             sourceFindings.push(sourceIncomplete(rel, source.reason));
             return false;
           }
-          return source.content.split(/\r?\n/).some(relevantNegation);
+          const declaration = unanchored
+            ? prefix
+            : path.posix.relative(path.posix.dirname(rel), prefix);
+          return source.content
+            .split(/\r?\n/)
+            .some((line) => relevantNegation(line, declaration));
         }) ||
         (() => {
           const rel = `${prefix}/.gitignore`;

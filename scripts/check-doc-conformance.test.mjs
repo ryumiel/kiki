@@ -2521,3 +2521,31 @@ test("accepts repository ancestor ignore rules for multi-component declarations"
   assert.ok(!findings.some((item) => item.rule === "harness_ignore"));
   assert.ok(!fs.existsSync(path.join(tempRoot, "foo/bar")));
 });
+
+test("reports relevant negations in admitted ancestor ignore files", () => {
+  write(
+    "docs/harness/external-harness-boundary.md",
+    "# Harness\n\n## Declared Harness Working Directories\n\n| Glob | What it holds |\n| --- | --- |\n| `foo/bar/` | fixture |\n",
+  );
+  write(".gitignore", "# repository\n");
+  write("foo/.gitignore", "bar/*\n!bar/keep.md\n");
+  initializeGit();
+  trackAll();
+  let findings = analyzeRepository({
+    root: tempRoot,
+    includeMechanicalCoverage: true,
+  });
+  assert.ok(findings.some((item) => item.rule === "harness_negation"));
+  write("foo/.gitignore", "bar/*\n!unrelated/keep.md\n");
+  findings = analyzeRepository({
+    root: tempRoot,
+    includeMechanicalCoverage: true,
+  });
+  assert.ok(
+    !findings.some(
+      (item) =>
+        item.rule === "harness_negation" || item.rule === "harness_ignore",
+    ),
+  );
+  assert.ok(!fs.existsSync(path.join(tempRoot, "foo/bar")));
+});
