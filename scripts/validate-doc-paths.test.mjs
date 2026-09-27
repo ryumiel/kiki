@@ -1247,3 +1247,22 @@ test("compares decoded fragments verbatim to generated heading IDs", () => {
     ),
   );
 });
+
+test("excludes heading image alt text from GitHub IDs while retaining duplicate order", () => {
+  const root = fixture({
+    "target.md":
+      "# Install ![Warning](image.svg)\n\n# Setup ![Reference][image]\n\n# Install ![Other](image.svg)\n\n[image]: image.svg\n",
+    "image.svg": "image fixture",
+    "guide.md":
+      "[inline](target.md#install-)\n[reference](target.md#setup-)\n[duplicate](target.md#install--1)\n[wrong](target.md#install-warning)\n[wrong reference](target.md#setup-reference)\n",
+  });
+  const result = analyzeDocPaths(root);
+  assert.equal(result.blocking.length, 0);
+  assert.equal(result.advisories.length, 2);
+  for (const fragment of ["install-warning", "setup-reference"])
+    assert.ok(
+      result.advisories.some((item) =>
+        item.includes(`[fragment] #${fragment} does not match`),
+      ),
+    );
+});

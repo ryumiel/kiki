@@ -454,6 +454,7 @@ function* liveGuidelineStatusLines(content) {
           .slice(0, index)
           .some(
             (node) =>
+              node.type !== "break" &&
               node.position.end.line >= line &&
               (node.type !== "text" || node.value.split("\n").at(-1).trim()),
           )

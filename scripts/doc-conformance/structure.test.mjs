@@ -655,3 +655,23 @@ for (const [name, entries, accepted] of [
     );
   });
 }
+
+test("recognizes Status after Markdown hard breaks without accepting inline prose", () => {
+  for (const [name, content] of [
+    ["spaces", "Introduction  \n**Status:** Active"],
+    ["backslash", "Introduction\\\n**Status:** Active"],
+    ["prose", "Introduction  \nSome prose **Status:** Active"],
+    ["placeholder", "Introduction\\\n**Status:** <status>"],
+  ])
+    write(`docs/guidelines/${name}.md`, `${content}\n`);
+  const findings = analyze({ includeMechanicalCoverage: true }).filter(
+    (item) => item.rule === "structure_lifecycle",
+  );
+  assert.deepEqual(
+    findings.map((item) => [item.file, item.line]),
+    [
+      ["docs/guidelines/backslash.md", 2],
+      ["docs/guidelines/spaces.md", 2],
+    ],
+  );
+});
