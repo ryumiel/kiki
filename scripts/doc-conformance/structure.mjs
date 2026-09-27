@@ -1,0 +1,481 @@
+import path from "node:path";
+import {
+  markdownText,
+  markdownTree,
+  walkMarkdownTree,
+} from "../doc-markdown-utils.mjs";
+import {
+  finding,
+  isContainedDirectory,
+  readRepositorySource,
+  sourceEligibility,
+  sourceIncomplete,
+  toRepoPath,
+} from "./repository.mjs";
+
+const PLACEHOLDER_DOC_ROOTS = [
+  "docs/adr",
+  "docs/arch",
+  "docs/harness",
+  "docs/ipc",
+  "docs/knowledge",
+  "docs/roadmap",
+  "docs/specs",
+  "docs/tech-debt",
+];
+
+const REQUIRED_HEADING_SETS = [
+  {
+    kind: "roadmap item",
+    matches: (rel) =>
+      rel.startsWith("docs/roadmap/") && rel.endsWith(".md") && !isReadme(rel),
+    headings: [
+      "Goal",
+      "Why This Is A Roadmap Item",
+      "Current Status",
+      "Pilot-Visible Outcomes",
+      "Technical Enablers",
+      "Key Risks / Unknowns",
+      "Dependencies",
+      "Exit Criteria",
+      "Non-Goals",
+      "Closeout Rule",
+    ],
+  },
+  {
+    kind: "tech-debt item",
+    matches: (rel) =>
+      rel.startsWith("docs/tech-debt/") &&
+      rel.endsWith(".md") &&
+      !isReadme(rel),
+    headings: [
+      "Affected Modules",
+      "Impact",
+      "Why It Exists",
+      "Suggested Cleanup Direction",
+      "Cleanup Trigger",
+      "Priority",
+      "Related Docs",
+    ],
+  },
+  {
+    kind: "module README",
+    matches: (rel) =>
+      isModuleDoc(rel) && isReadme(rel) && !rel.endsWith("/tests/README.md"),
+    headings: [
+      "Purpose",
+      "Public API / entry points",
+      "Dependencies",
+      "Quickstart",
+    ],
+  },
+  {
+    kind: "module architecture",
+    matches: (rel) => isModuleDoc(rel) && rel.endsWith("/architecture.md"),
+    headings: [
+      "Ownership",
+      "Data flow",
+      "Key decisions",
+      "Non-obvious constraints",
+      "Failure modes & observability",
+    ],
+  },
+  {
+    kind: "module test README",
+    matches: (rel) => isModuleDoc(rel) && rel.endsWith("/tests/README.md"),
+    headings: ["How to run", "Fixtures and env vars", "Scenario notes"],
+  },
+];
+
+export function isReadme(rel) {
+  return rel === "README.md" || rel.endsWith("/README.md");
+}
+
+export function isUnder(rel, roots) {
+  return roots.some((root) => rel === root || rel.startsWith(`${root}/`));
+}
+
+function isModuleDoc(rel) {
+  return (
+    rel.startsWith("crates/") ||
+    rel.startsWith("rio/") ||
+    rel.startsWith("desktop/")
+  );
+}
+
+export function isTemplateOrGuidelineExample(rel) {
+  return (
+    rel.startsWith("docs/guidelines/") ||
+    rel.endsWith("-template.md") ||
+    rel.includes("/examples/")
+  );
+}
+
+function blankCode(content) {
+  const chars = content.split("");
+  for (const node of walkMarkdownTree(markdownTree(content))) {
+    if (node.type !== "code" && node.type !== "inlineCode") continue;
+    const { start, end } = node.position;
+    for (let i = start.offset; i < end.offset; i++) {
+      if (chars[i] !== "\n" && chars[i] !== "\r") chars[i] = " ";
+    }
+  }
+  return chars.join("");
+}
+
+function normalizedHeading(heading) {
+  return heading.trim().toLowerCase().replace(/\s+/g, " ");
+}
+
+function extractHeadings(content) {
+  return new Set(
+    [...walkMarkdownTree(markdownTree(content))]
+      .filter((node) => node.type === "heading" && node.depth >= 2)
+      .map((node) => normalizedHeading(markdownText(node))),
+  );
+}
+
+function hasAnglePlaceholder(line) {
+  const placeholderPattern = /<([^>\n]+)>/g;
+  let match = placeholderPattern.exec(line);
+
+  while (match !== null) {
+    const previous = line[match.index - 1] ?? "";
+    if (!/[A-Za-z0-9_]/.test(previous)) {
+      const text = match[1].trim();
+      if (!/^[A-Z0-9_|.-]+$/.test(text) && text.length >= 4) {
+        return true;
+      }
+    }
+    match = placeholderPattern.exec(line);
+  }
+
+  return false;
+}
+
+export function findPlaceholderFindings(root, files) {
+  const findings = [];
+
+  for (const file of files) {
+    const rel = toRepoPath(root, file);
+    if (!isUnder(rel, PLACEHOLDER_DOC_ROOTS) && !isModuleDoc(rel)) continue;
+    if (isTemplateOrGuidelineExample(rel)) continue;
+
+    const source = readRepositorySource(root, rel);
+    if (!("content" in source)) {
+      findings.push(sourceIncomplete(rel, source.reason));
+      continue;
+    }
+    const { content } = source;
+    const lines = content.split(/\r?\n/);
+    const proseLines = blankCode(content).split(/\r?\n/);
+
+    for (let i = 0; i < lines.length; i++) {
+      const context = lines[i].trim();
+      const searchable = proseLines[i].trim();
+      const markerMatch = searchable.match(/\b(TODO|TBD|FIXME)\b:?/i);
+      const angleMatch = hasAnglePlaceholder(searchable);
+
+      if (!markerMatch && !angleMatch) continue;
+
+      findings.push({
+        rule: "placeholder",
+        severity: "advisory",
+        file: rel,
+        line: i + 1,
+        message: "possible unresolved template placeholder or task marker",
+        context,
+      });
+    }
+  }
+
+  return findings;
+}
+
+export function findRequiredHeadingFindings(root, files) {
+  const findings = [];
+
+  for (const file of files) {
+    const rel = toRepoPath(root, file);
+    const rule = REQUIRED_HEADING_SETS.find((candidate) =>
+      candidate.matches(rel),
+    );
+    if (!rule) continue;
+
+    const source = readRepositorySource(root, rel);
+    if (!("content" in source)) {
+      findings.push(sourceIncomplete(rel, source.reason));
+      continue;
+    }
+    const { content } = source;
+    const present = extractHeadings(content);
+    const missing = rule.headings.filter(
+      (heading) => !present.has(normalizedHeading(heading)),
+    );
+
+    if (missing.length === 0) continue;
+
+    findings.push({
+      rule: "required_heading",
+      severity: "advisory",
+      file: rel,
+      line: 1,
+      message: `${rule.kind} is missing required heading(s): ${missing.join(", ")}`,
+      context:
+        "Compare against docs/guidelines/*-template.md before changing content.",
+    });
+  }
+
+  return findings;
+}
+
+function acceptedDeviation(content, pathName) {
+  const isPlainPathToken = (text) =>
+    text.split(/\s+/).some((token) => {
+      const unwrapped = token
+        .replace(/^[([{"']+/, "")
+        .replace(/[)\]}"',;:!?]+$/, "");
+      return unwrapped === pathName;
+    });
+  const plaintextWithBoundaries = (entry) => {
+    const fragments = [];
+    const append = (node) => {
+      if (node.type === "text") {
+        fragments.push(node.value);
+        return;
+      }
+      if (node.type === "inlineCode") {
+        fragments.push("\uFFFC");
+        return;
+      }
+      if (node.type === "break") {
+        fragments.push("\n");
+        return;
+      }
+      for (const child of node.children ?? []) append(child);
+      if (node.type === "paragraph") fragments.push("\n");
+    };
+    append(entry);
+    return fragments.join("");
+  };
+  let acceptedDeviationDepth = null;
+  for (const node of markdownTree(content).children ?? []) {
+    if (node.type === "heading") {
+      const heading = [...walkMarkdownTree(node)]
+        .filter((child) => child.type === "text" || child.type === "inlineCode")
+        .map((child) => child.value)
+        .join("")
+        .trim()
+        .toLowerCase();
+      if (
+        acceptedDeviationDepth !== null &&
+        node.depth <= acceptedDeviationDepth
+      )
+        acceptedDeviationDepth = null;
+      if (node.depth === 2 && heading === "accepted deviations")
+        acceptedDeviationDepth = node.depth;
+      continue;
+    }
+    if (acceptedDeviationDepth === null) continue;
+    const entries =
+      node.type === "list"
+        ? node.children.filter((child) => child.type === "listItem")
+        : node.type === "paragraph"
+          ? [node]
+          : [];
+    if (
+      entries.some((entry) => {
+        const text = content.slice(
+          entry.position?.start?.offset,
+          entry.position?.end?.offset,
+        );
+        const hasExactInlineCode = [...walkMarkdownTree(entry)].some(
+          (child) => child.type === "inlineCode" && child.value === pathName,
+        );
+        const plainText = plaintextWithBoundaries(entry);
+        const hasPlainPathToken = isPlainPathToken(plainText);
+        return (
+          (hasExactInlineCode || hasPlainPathToken) &&
+          /\b(?:because|reason|absent|not needed|not applicable)\b/i.test(
+            text,
+          ) &&
+          /\b(?:revisit|when|trigger)\b/i.test(text)
+        );
+      })
+    )
+      return true;
+  }
+  return false;
+}
+
+export function findStructureFindings(root, files) {
+  const findings = [];
+  let mapContent = "";
+  const mapSource = readRepositorySource(root, "MAP.md");
+  if ("content" in mapSource) mapContent = mapSource.content;
+  else if (mapSource.reason !== "source is missing from the working tree")
+    findings.push(sourceIncomplete("MAP.md", mapSource.reason));
+  const required = [
+    "AGENTS.md",
+    "MAP.md",
+    "docs/arch/",
+    "docs/ipc/",
+    "contracts/",
+    "contracts/README.md",
+  ];
+  const should = [
+    "docs/specs/",
+    "docs/guidelines/",
+    "docs/roadmap/",
+    "docs/tech-debt/",
+    "WORKFLOW.md",
+  ];
+  const nonDeviable = ["docs/adr/", "docs/harness/", "CONTRIBUTING.md"];
+  for (const requiredPath of required) {
+    if (
+      requiredPath.endsWith("/")
+        ? isContainedDirectory(root, requiredPath)
+        : Boolean(sourceEligibility(root, requiredPath).file)
+    )
+      continue;
+    findings.push(
+      finding(
+        "structure_missing",
+        requiredPath,
+        1,
+        "required documentation structure path is absent",
+        "Create the required path; must paths cannot be accepted deviations.",
+      ),
+    );
+  }
+  for (const shouldPath of should) {
+    if (
+      (shouldPath.endsWith("/")
+        ? isContainedDirectory(root, shouldPath)
+        : Boolean(sourceEligibility(root, shouldPath).file)) ||
+      acceptedDeviation(mapContent, shouldPath)
+    )
+      continue;
+    findings.push(
+      finding(
+        "structure_should",
+        shouldPath,
+        1,
+        "recommended documentation structure path is absent without an accepted deviation",
+        "Declare a reason and revisit trigger under MAP.md Accepted deviations.",
+      ),
+    );
+  }
+  for (const requiredPath of nonDeviable) {
+    if (
+      requiredPath.endsWith("/")
+        ? isContainedDirectory(root, requiredPath)
+        : Boolean(sourceEligibility(root, requiredPath).file)
+    )
+      continue;
+    findings.push(
+      finding(
+        "structure_non_deviable",
+        requiredPath,
+        1,
+        "AFDS-required should path is absent",
+        "Restore this path; it cannot be listed as an accepted deviation.",
+      ),
+    );
+  }
+  for (const file of files) {
+    const rel = toRepoPath(root, file);
+    if (path.posix.basename(rel) === "MAP.md" && rel !== "MAP.md")
+      findings.push(
+        finding(
+          "structure_map",
+          rel,
+          1,
+          "MAP.md is only permitted at the repository root",
+          "Move its navigational content to the owning bucket README.",
+        ),
+      );
+    if (rel.startsWith("docs/guidelines/")) {
+      const source = readRepositorySource(root, rel);
+      if (!("content" in source)) {
+        findings.push(sourceIncomplete(rel, source.reason));
+        continue;
+      }
+      const { content } = source;
+      for (const line of liveGuidelineStatusLines(content)) {
+        findings.push(
+          finding(
+            "structure_lifecycle",
+            rel,
+            line,
+            "guideline lifecycle status line is not a template placeholder",
+            "Remove lifecycle status metadata; retain change history in Git and pull requests.",
+          ),
+        );
+      }
+    }
+    if (
+      ["final.md", "new-plan.md", "notes-v2.md", "misc.md", "temp.md"].includes(
+        path.posix.basename(rel),
+      )
+    )
+      findings.push(
+        finding(
+          "structure_filename",
+          rel,
+          1,
+          "filename is in the AFDS §8.1 avoid list",
+          "Use a stable descriptive filename and keep history in Git.",
+        ),
+      );
+  }
+  return findings;
+}
+
+function* liveGuidelineStatusLines(content) {
+  for (const paragraph of walkMarkdownTree(markdownTree(content))) {
+    if (paragraph.type !== "paragraph") continue;
+    for (const [index, label] of paragraph.children.entries()) {
+      if (
+        label.type !== "strong" ||
+        content
+          .slice(label.position.start.offset, label.position.end.offset)
+          .toLowerCase() !== "**status:**"
+      )
+        continue;
+      const line = label.position.start.line;
+      // Container markers belong to the list/blockquote, not the paragraph.
+      // Only preceding inline content on this line disqualifies the label.
+      if (
+        paragraph.children
+          .slice(0, index)
+          .some(
+            (node) =>
+              node.position.end.line >= line &&
+              (node.type !== "text" || node.value.split("\n").at(-1).trim()),
+          )
+      )
+        continue;
+
+      // Inspect sibling nodes on this physical line. Autolinks are link nodes,
+      // and HTML comments or markup are distinct from the status placeholder.
+      const values = [];
+      for (const node of paragraph.children.slice(index + 1)) {
+        if (node.position.start.line > line) break;
+        if (node.type === "text") {
+          const value = node.value.split("\n", 1)[0].trim();
+          if (value) values.push({ type: node.type, value });
+        } else {
+          values.push(node);
+        }
+      }
+      if (
+        values.length === 1 &&
+        values[0].type === "html" &&
+        values[0].value.toLowerCase() === "<status>"
+      )
+        continue;
+      yield line;
+    }
+  }
+}

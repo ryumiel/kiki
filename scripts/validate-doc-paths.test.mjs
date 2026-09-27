@@ -1115,3 +1115,21 @@ test("normalizes supported non-Markdown inline destinations before resolving fil
     ),
   );
 });
+
+test("preserves CommonMark sentence exceptions in table-looking text", () => {
+  const root = fixture({
+    "docs/guide.md":
+      "| Example |\n| --- |\n| absent `missing/file.md` |\n\nRequired `missing/required.md`.\n",
+  });
+  const result = analyzeDocPaths(root);
+  assert.ok(
+    !result.advisories.some((item) =>
+      item.includes("missing/file.md does not resolve"),
+    ),
+  );
+  assert.ok(
+    result.advisories.some((item) =>
+      item.includes("missing/required.md does not resolve"),
+    ),
+  );
+});
