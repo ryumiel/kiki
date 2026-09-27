@@ -883,11 +883,20 @@ function findIndexFindings(root, files) {
       continue;
     }
     for (const node of listing.links) {
-      if (isDirectoryNavigation(realRoot, bucket, node.destination)) continue;
-      const target = resolveLinkTarget(realRoot, bucket, node.destination);
+      const external =
+        /^[a-z][a-z0-9+.-]*:/i.test(node.destination) ||
+        node.destination.startsWith("//");
+      if (
+        !external &&
+        isDirectoryNavigation(realRoot, bucket, node.destination)
+      )
+        continue;
+      const target = external
+        ? null
+        : resolveLinkTarget(realRoot, bucket, node.destination);
       if (target && immediate.includes(target))
         links.push({ target, line: node.position?.start?.line ?? 1 });
-      else if (target)
+      else if (target || external)
         findings.push(
           finding(
             "index_non_member",
@@ -897,11 +906,7 @@ function findIndexFindings(root, files) {
             "Remove this listing entry or move the reference to explanatory prose.",
           ),
         );
-      if (
-        !target &&
-        !node.destination.startsWith("#") &&
-        !/^[a-z][a-z0-9+.-]*:/i.test(node.destination)
-      )
+      if (!target && !external && !node.destination.startsWith("#"))
         findings.push(
           finding(
             "index_unresolved",

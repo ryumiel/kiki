@@ -247,6 +247,42 @@ test("reports resolved non-members in canonical bucket listings", () => {
   );
 });
 
+test("reports external canonical entries but excludes external prose citations", () => {
+  write("docs/specs/one.md", "# One\n");
+  write(
+    "docs/specs/README.md",
+    [
+      "# Specs",
+      "",
+      "See [reference](https://example.com/reference).",
+      "",
+      "| Document | Notes |",
+      "| --- | --- |",
+      "| [one](one.md) | member |",
+      "| [remote](https://example.com/remote.md) | non-member |",
+      "| [remote](//example.com/remote.md) | non-member |",
+      "",
+    ].join("\n"),
+  );
+  initializeGit();
+  trackAll();
+  const findings = analyzeRepository({
+    root: tempRoot,
+    includeMechanicalCoverage: true,
+  });
+  const indexFindings = findings.filter(
+    (item) =>
+      item.file === "docs/specs/README.md" && item.rule.startsWith("index_"),
+  );
+  assert.deepEqual(
+    indexFindings.map((item) => [item.rule, item.line]),
+    [
+      ["index_non_member", 8],
+      ["index_non_member", 9],
+    ],
+  );
+});
+
 test("excludes related links and directory navigation from index entries", () => {
   write("docs/specs/one.md", "# One\n");
   write(

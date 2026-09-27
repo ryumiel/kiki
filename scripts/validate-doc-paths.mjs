@@ -281,6 +281,18 @@ function headingSlugs(file) {
   );
   return { headings, explicitAnchors, unsupported };
 }
+// Literal repository-root ADR tokens only; this is not a source-language parser.
+function adrCitations(source) {
+  return [
+    ...source.matchAll(
+      /(?<![\p{L}\p{N}\p{M}_/\\.$%:+-])docs\/adr\/[A-Za-z0-9_-]+\.md(?::\d+(?::\d+)?)?(?=$|[\s,;!?"'`)>\]]|\.(?=\s|$))/gu,
+    ),
+  ];
+}
+function isAdrCitation(value) {
+  const matches = adrCitations(value);
+  return matches.length === 1 && matches[0][0] === value;
+}
 const exceptionWords = new Set(["illustrative", "external", "absent"]);
 const wordSegments = new Intl.Segmenter("en", { granularity: "word" });
 
@@ -295,6 +307,11 @@ function sentenceExceptionIn(source, offset) {
     if (node.type === "text") {
       for (let index = start; index < end; index++)
         prose[index] = source[index];
+      for (const match of adrCitations(source.slice(start, end))) {
+        const citationStart = start + match.index;
+        candidates.push(citationStart);
+        prose.fill(" ", citationStart, citationStart + match[0].length);
+      }
     } else if (node.type === "inlineCode") {
       const target = node.value.replace(/:\d+(?::\d+)?$/, "");
       if (isLocalPath(target) && !isRecognizableCommand(target))
@@ -685,7 +702,7 @@ export function analyzeDocPaths(root = DEFAULT_ROOT) {
     }
   }
   // Markdown AST nodes cover Markdown files. Other tracked text gets only the
-  // bounded inline-path family; binary bytes are intentionally excluded.
+  // bounded inline paths and literal ADR citations; binary bytes are excluded.
   for (const rel of [...tracked].filter(
     (candidate) => !candidate.endsWith(".md"),
   )) {
@@ -708,16 +725,35 @@ export function analyzeDocPaths(root = DEFAULT_ROOT) {
       continue;
     }
     if (content.includes("\0")) continue;
-    for (const match of content.matchAll(/`([^`\n]+)`/g)) {
-      const url = match[1].replace(/:\d+(?::\d+)?$/, "");
+    const inlineMatches = [...content.matchAll(/`([^`\n]+)`/g)];
+    const references = inlineMatches.map((match) => ({
+      value: match[1],
+      index: match.index,
+    }));
+    for (const match of adrCitations(content)) {
+      if (
+        inlineMatches.some(
+          (inline) =>
+            inline.index <= match.index &&
+            match.index < inline.index + inline[0].length,
+        )
+      )
+        continue;
+      references.push({ value: match[0], index: match.index });
+    }
+    for (const match of references) {
+      const url = match.value.replace(/:\d+(?::\d+)?$/, "");
       if (!isLocalPath(url) || isRecognizableCommand(url)) continue;
       const line = content.slice(0, match.index).split(/\r?\n/).length;
       const column =
         match.index - Math.max(content.lastIndexOf("\n", match.index - 1), -1);
       if (sentenceException(content, { line, column })) continue;
       checked++;
-      const found = legacyResolve(root, file, url);
-      const kind = /docs\/adr\/[\w.-]+\.md/i.test(url) ? "citation" : "inline";
+      const citation = isAdrCitation(url);
+      const found = citation
+        ? sourceEligibility(root, url).file && { strict: true }
+        : legacyResolve(root, file, url);
+      const kind = citation ? "citation" : "inline";
       if (!found)
         advisory(
           advisories,

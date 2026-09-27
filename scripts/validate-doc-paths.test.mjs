@@ -931,3 +931,62 @@ test("reports unsupported Unicode slugs as coverage rather than broken fragments
     result.advisories.some((item) => item.includes("#missing does not match")),
   );
 });
+
+test("checks literal ADR citations in tracked text from the repository root", () => {
+  const root = fixture({
+    "docs/adr/decision.md": "# Decision\n",
+    "src/nested/example.rs": [
+      "// See docs/adr/decision.md.",
+      "// See `docs/adr/decision.md:12`.",
+      "// See docs/adr/missing.md:12:3.",
+      "// See `docs/adr/quoted-missing.md`.",
+      "// docs/adr/solo.md is absent.",
+      "// docs/adr/old.md is absent; docs/adr/required.md must exist.",
+      "// `docs/adr/quoted-old.md` is absent; docs/adr/mixed-required.md must exist.",
+      "// See docs/adr/absent.md.",
+    ].join("\n"),
+  });
+  const result = analyzeDocPaths(root);
+  const citations = result.advisories.filter((item) =>
+    item.includes("[citation]"),
+  );
+  assert.equal(citations.length, 7, citations.join("\n"));
+  for (const name of [
+    "missing",
+    "quoted-missing",
+    "old",
+    "required",
+    "quoted-old",
+    "mixed-required",
+    "absent",
+  ])
+    assert.equal(
+      citations.filter((item) => item.includes(`docs/adr/${name}.md `)).length,
+      1,
+    );
+  assert.ok(
+    !result.advisories.some((item) => item.includes("docs/adr/decision.md")),
+  );
+  assert.ok(
+    !result.advisories.some((item) => item.includes("docs/adr/solo.md")),
+  );
+});
+
+test("keeps bare ADR citation recognition bounded to complete literal tokens", () => {
+  const root = fixture({
+    "source.txt": [
+      "https://example.com/docs/adr/url.md",
+      "prefixdocs/adr/prefix.md",
+      "édocs/adr/unicode-prefix.md",
+      "other/docs/adr/nested.md",
+      "/docs/adr/absolute.md",
+      "docs/adr/backup.md.bak",
+      "docs/adr/child.md/more",
+      `docs/adr/\${dynamic}.md`,
+      "docs/adr/<slug>.md",
+      "docs/adr/unicode-é.md",
+    ].join("\n"),
+  });
+  fs.writeFileSync(path.join(root, "untracked.txt"), "docs/adr/untracked.md");
+  assert.deepEqual(analyzeDocPaths(root).advisories, []);
+});
