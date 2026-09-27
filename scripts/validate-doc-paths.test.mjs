@@ -1029,3 +1029,33 @@ test("limits inline path guesses to standalone static filename tokens", () => {
       );
   }
 });
+
+test("validates complete Markdown inline tokens before destination normalization", () => {
+  const root = fixture({
+    "README.md": [
+      "# Root",
+      "",
+      "`docs/present%20file.md`",
+      "",
+      "`docs/missing%20file.md`",
+      "",
+      "`inputVolume/100?1:0`",
+      "",
+      "`inputVolume/100#call()`",
+      "",
+      "`docs/page.md#section`",
+      "",
+      "[page](docs/page.md)",
+      "",
+    ].join("\n"),
+    "docs/present file.md": "# Present\n",
+    "docs/page.md": "# Section\n",
+  });
+  const result = analyzeDocPaths(root);
+  assert.deepEqual(result.blocking, []);
+  assert.equal(result.advisories.length, 1, result.advisories.join("\n"));
+  assert.match(
+    result.advisories[0],
+    /\[inline\] docs\/missing%20file\.md does not resolve/,
+  );
+});

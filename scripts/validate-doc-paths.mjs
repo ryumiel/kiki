@@ -557,13 +557,12 @@ export function analyzeDocPaths(root = DEFAULT_ROOT) {
           : "inline";
       }
       if (!url) continue;
-      if (kind === "inline" || kind === "citation")
+      const inline = kind === "inline" || kind === "citation";
+      if (inline) {
+        // Classify the original token before decoding or removing URL parts.
+        if (!isLocalPath(url) || isRecognizableCommand(url)) continue;
         url = url.replace(/:\d+(?::\d+)?$/, "");
-      if (
-        (kind === "inline" || kind === "citation") &&
-        isRecognizableCommand(url)
-      )
-        continue;
+      }
       const { target, fragment } = splitDestination(url);
       if (/^[a-z][a-z0-9+.-]*:/i.test(target)) continue;
       const actualDestination =
@@ -571,7 +570,7 @@ export function analyzeDocPaths(root = DEFAULT_ROOT) {
         (isLocalDestination(target) ||
           isSingleSlashDestination(target) ||
           (!target && Boolean(fragment)));
-      if (!actualDestination && !isLocalPath(target)) continue;
+      if (!inline && !actualDestination && !isLocalPath(target)) continue;
       if (
         (kind === "inline" || kind === "citation") &&
         sentenceException(content, node.position, paragraphRanges)
