@@ -1059,3 +1059,31 @@ test("validates complete Markdown inline tokens before destination normalization
     /\[inline\] docs\/missing%20file\.md does not resolve/,
   );
 });
+
+test("keeps filename-only inline fragment references in path coverage", () => {
+  const root = fixture({
+    "README.md": [
+      "# Root",
+      "",
+      "`missing.md#section`",
+      "",
+      "`page.md#missing-heading`",
+      "",
+      "`page.md#section`",
+      "",
+    ].join("\n"),
+    "page.md": "# Section\n",
+  });
+  const result = analyzeDocPaths(root);
+  assert.equal(result.advisories.length, 2, result.advisories.join("\n"));
+  assert.ok(
+    result.advisories.some((item) =>
+      item.includes("[inline] missing.md#section does not resolve"),
+    ),
+  );
+  assert.ok(
+    result.advisories.some((item) =>
+      item.includes("[fragment] #missing-heading does not match"),
+    ),
+  );
+});

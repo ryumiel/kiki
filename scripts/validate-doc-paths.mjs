@@ -170,12 +170,11 @@ function isLocalPath(value) {
   // expressions, package selectors, or paths requiring quoting/evaluation.
   const token = value.replace(/:\d+(?::\d+)?$/, "");
   if (!/^[\p{L}\p{M}\p{N}._/\\%#-]+$/u.test(token)) return false;
+  const pathname = token.split("#", 1)[0];
   return (
-    value.includes("/") ||
-    value.includes("\\") ||
-    /\.(?:md|json|rs|ts|tsx|mjs|js|toml|ya?ml|sh|ps1)(?::\d+(?::\d+)?)?$/i.test(
-      value,
-    )
+    pathname.includes("/") ||
+    pathname.includes("\\") ||
+    /\.(?:md|json|rs|ts|tsx|mjs|js|toml|ya?ml|sh|ps1)$/i.test(pathname)
   );
 }
 function isLocalDestination(value) {
