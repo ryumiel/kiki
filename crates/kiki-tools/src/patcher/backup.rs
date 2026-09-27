@@ -1321,11 +1321,14 @@ mod tests {
 
         let error = resolve_existing_backup_path(
             plan.backups_dir.as_ref().unwrap(),
-            Path::new("..\\outside.bak"),
+            &Path::new("..").join("outside.bak"),
         )
         .unwrap_err();
 
-        assert!(error.to_string().contains("invalid backup path"));
+        assert!(matches!(
+            error,
+            super::BackupStoreError::InvalidBackupPath { .. }
+        ));
     }
 
     #[test]
