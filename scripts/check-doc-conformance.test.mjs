@@ -1236,6 +1236,41 @@ test("flags live guideline status lines but exempts template placeholders and fe
   );
 });
 
+test("uses Markdown structure to distinguish status values from unrelated markup", () => {
+  const cases = [
+    ["**Status:** Active <https://example.com>", true],
+    ["**Status:** Active <!-- note -->", true],
+    ["**Status:** <https://example.com>", true],
+    ["**Status:** <em>Active</em>", true],
+    ["**Status:** Active <status>", true],
+    ["**Status:** <status> Active", true],
+    ["**Status:** <status>", false],
+    ["`**Status:** Active`", false],
+    ["    **Status:** Active", false],
+    ["<!--\n**Status:** Active\n-->", false],
+    ["Some prose **Status:** Active", false],
+    ["__Status:__ Active", false],
+    ["Status: Active", false],
+  ];
+  for (const [index, [content]] of cases.entries())
+    write(`docs/guidelines/case-${index}.md`, `# Example\n\n${content}\n`);
+  write(
+    "docs/guidelines/adjacent.md",
+    "# Example\n\n**Status:** <status>\n**Status:** Active <!-- note -->\n",
+  );
+  const actual = analyzeRepository({
+    root: tempRoot,
+    includeMechanicalCoverage: true,
+  })
+    .filter((item) => item.rule === "structure_lifecycle")
+    .map((item) => [item.file, item.line]);
+  const expected = cases.flatMap(([, live], index) =>
+    live ? [[`docs/guidelines/case-${index}.md`, 3]] : [],
+  );
+  expected.push(["docs/guidelines/adjacent.md", 4]);
+  assert.deepEqual(actual.sort(), expected.sort());
+});
+
 test("checks required headings for roadmap, tech-debt, and module docs", () => {
   write(
     "docs/roadmap/example.md",

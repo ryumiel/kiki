@@ -1075,16 +1075,12 @@ function findStructureFindings(root, files) {
         continue;
       }
       const { content } = source;
-      const proseLines = blankCode(content).split(/\r?\n/);
-      for (let line = 0; line < proseLines.length; line++) {
-        const value = proseLines[line];
-        if (!/^\s*\*\*Status:\*\*/i.test(value) || /<[^>]+>/.test(value))
-          continue;
+      for (const line of liveGuidelineStatusLines(content)) {
         findings.push(
           finding(
             "structure_lifecycle",
             rel,
-            line + 1,
+            line,
             "guideline lifecycle status line is not a template placeholder",
             "Keep lifecycle status in a decision record or remove it from the guideline.",
           ),
@@ -1107,6 +1103,46 @@ function findStructureFindings(root, files) {
       );
   }
   return findings;
+}
+
+function* liveGuidelineStatusLines(content) {
+  for (const paragraph of walkMarkdownTree(markdownTree(content))) {
+    if (paragraph.type !== "paragraph") continue;
+    for (const [index, label] of paragraph.children.entries()) {
+      if (
+        label.type !== "strong" ||
+        content
+          .slice(label.position.start.offset, label.position.end.offset)
+          .toLowerCase() !== "**status:**"
+      )
+        continue;
+      const line = label.position.start.line;
+      const lineStart =
+        content.lastIndexOf("\n", label.position.start.offset - 1) + 1;
+      if (content.slice(lineStart, label.position.start.offset).trim())
+        continue;
+
+      // Inspect sibling nodes on this physical line. Autolinks are link nodes,
+      // and HTML comments or markup are distinct from the status placeholder.
+      const values = [];
+      for (const node of paragraph.children.slice(index + 1)) {
+        if (node.position.start.line > line) break;
+        if (node.type === "text") {
+          const value = node.value.split("\n", 1)[0].trim();
+          if (value) values.push({ type: node.type, value });
+        } else {
+          values.push(node);
+        }
+      }
+      if (
+        values.length === 1 &&
+        values[0].type === "html" &&
+        values[0].value.toLowerCase() === "<status>"
+      )
+        continue;
+      yield line;
+    }
+  }
 }
 
 function parseHarnessGlobs(root) {
