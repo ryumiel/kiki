@@ -590,3 +590,29 @@ for (const [name, markers, accepted] of [
     assert.equal(finding, !accepted);
   });
 }
+
+test("does not count quoted or list-contained examples as required sections", () => {
+  write(
+    "crates/example/README.md",
+    [
+      "# Module",
+      "",
+      "> ## Purpose",
+      "",
+      "- Example",
+      "",
+      "  ## Public API / entry points",
+      "",
+      "## Dependencies",
+      "",
+      "## Quickstart",
+      "",
+    ].join("\n"),
+  );
+  const headings = analyze().filter((item) => item.rule === "required_heading");
+  assert.equal(headings.length, 1);
+  assert.equal(
+    headings[0].message,
+    "module README is missing required heading(s): Purpose, Public API / entry points",
+  );
+});

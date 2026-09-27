@@ -129,8 +129,8 @@ function normalizedHeading(heading) {
 
 function extractHeadings(content) {
   return new Set(
-    [...walkMarkdownTree(markdownTree(content))]
-      .filter((node) => node.type === "heading" && node.depth >= 2)
+    markdownTree(content)
+      .children.filter((node) => node.type === "heading" && node.depth >= 2)
       .map((node) => normalizedHeading(markdownText(node))),
   );
 }
