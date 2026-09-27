@@ -163,6 +163,7 @@ function splitDestination(url) {
   }
 }
 function isLocalPath(value) {
+  if (value.includes("${")) return false;
   if (!value || /^(?:[a-z][a-z0-9+.-]*:|#|\/|~|\$)/i.test(value)) return false;
   if (/[*?]|<[^>]+>|\{[A-Z_]+\}/.test(value)) return false;
   return (
@@ -253,12 +254,17 @@ function headingSlugs(file) {
   const content = fs.readFileSync(file, "utf8");
   const headings = new Set();
   const counts = new Map();
+  let unsupported = false;
   for (const node of walk(markdownTree(content))) {
     if (node.type !== "heading") continue;
     const text = [...walk(node)]
       .filter((child) => child.type === "text" || child.type === "inlineCode")
       .map((child) => child.value)
       .join("");
+    if ([...text].some((character) => character.codePointAt(0) > 127)) {
+      unsupported = true;
+      continue;
+    }
     const base = text
       .toLowerCase()
       .replace(/[^\w -]/g, "")
@@ -273,7 +279,7 @@ function headingSlugs(file) {
       match[1].toLowerCase(),
     ),
   );
-  return { headings, explicitAnchors };
+  return { headings, explicitAnchors, unsupported };
 }
 const exceptionWords = new Set(["illustrative", "external", "absent"]);
 const wordSegments = new Intl.Segmenter("en", { granularity: "word" });
@@ -638,7 +644,24 @@ export function analyzeDocPaths(root = DEFAULT_ROOT) {
                 );
                 return true;
               }
-              return targetHeadings.headings.has(fragment.toLowerCase());
+              if (targetHeadings.headings.has(fragment.toLowerCase()))
+                return true;
+              if (
+                targetHeadings.unsupported ||
+                [...fragment].some(
+                  (character) => character.codePointAt(0) > 127,
+                )
+              ) {
+                advisory(
+                  advisories,
+                  rel,
+                  line,
+                  "coverage",
+                  `#${fragment} uses unsupported heading-slug semantics and requires manual review`,
+                );
+                return true;
+              }
+              return false;
             } catch {
               advisory(
                 advisories,

@@ -2441,3 +2441,83 @@ test("keeps absent optional ignore sources out of incomplete coverage", () => {
   assert.ok(!findings.some((item) => item.rule === "harness_incomplete"));
   assert.ok(findings.some((item) => item.rule === "harness_ignore"));
 });
+
+test("bounds inventory detection to explicit entries and reports unsupported inventories", () => {
+  write("docs/specs/one.md", "# One\n");
+  write("docs/arch/overview.md", "# Overview\n");
+  write(
+    "docs/specs/README.md",
+    "# Specs\n\n- See [architecture](../arch/overview.md) for context.\n- **Roadmap doc:** [one](one.md)\n",
+  );
+  initializeGit();
+  trackAll();
+  let findings = analyzeRepository({
+    root: tempRoot,
+    includeMechanicalCoverage: true,
+  });
+  assert.ok(
+    !findings.some(
+      (item) =>
+        item.file === "docs/specs/README.md" && item.rule.startsWith("index_"),
+    ),
+  );
+  write(
+    "docs/specs/README.md",
+    "# Specs\n\n- See [one](one.md) for context.\n",
+  );
+  findings = analyzeRepository({
+    root: tempRoot,
+    includeMechanicalCoverage: true,
+  });
+  assert.ok(
+    findings.some(
+      (item) =>
+        item.file === "docs/specs/README.md" &&
+        item.rule === "index_incomplete",
+    ),
+  );
+  assert.ok(
+    !findings.some(
+      (item) =>
+        item.file === "docs/specs/README.md" && item.rule === "index_missing",
+    ),
+  );
+});
+
+test("required document paths must be regular repository sources", () => {
+  write("AGENTS.md/content.md", "# Not the required file\n");
+  write("contracts/README.md/content.md", "# Not the required file\n");
+  write("CONTRIBUTING.md/content.md", "# Not the required file\n");
+  initializeGit();
+  trackAll();
+  const findings = analyzeRepository({
+    root: tempRoot,
+    includeMechanicalCoverage: true,
+  });
+  for (const file of ["AGENTS.md", "contracts/README.md", "CONTRIBUTING.md"])
+    assert.ok(
+      findings.some(
+        (item) =>
+          item.file === file &&
+          ["structure_missing", "structure_non_deviable"].includes(item.rule),
+      ),
+      file,
+    );
+});
+
+test("accepts repository ancestor ignore rules for multi-component declarations", () => {
+  write(
+    "docs/harness/external-harness-boundary.md",
+    "# Harness\n\n## Declared Harness Working Directories\n\n| Glob | What it holds |\n| --- | --- |\n| `foo/bar/` | fixture |\n",
+  );
+  write(".gitignore", "# repository\n");
+  write("foo/.gitignore", "bar/\n");
+  initializeGit();
+  trackAll();
+  const findings = analyzeRepository({
+    root: tempRoot,
+    includeMechanicalCoverage: true,
+  });
+  assert.ok(!findings.some((item) => item.rule === "harness_ignore"));
+  assert.ok(!fs.existsSync(path.join(tempRoot, "foo/bar")));
+});

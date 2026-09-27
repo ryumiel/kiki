@@ -891,3 +891,43 @@ test("rejects tracked source replacements and escaping ancestors before reading"
       rel,
     );
 });
+
+test("leaves dynamic inline paths to manual review without suppressing static paths", () => {
+  const dynamicPath = `prefix/\${value}/file.md`;
+  const root = fixture({
+    "example.mjs": `const dynamic = \`${dynamicPath}\`; const staticPath = \`missing.md\`;\n`,
+    "guide.md": `\`${dynamicPath}\`\n\n\`missing.md\`\n`,
+  });
+  const result = analyzeDocPaths(root);
+  assert.ok(!result.advisories.some((item) => item.includes(dynamicPath)));
+  for (const file of ["example.mjs", "guide.md"])
+    assert.ok(
+      result.advisories.some(
+        (item) =>
+          item.startsWith(`${file}:`) &&
+          item.includes("missing.md does not resolve"),
+      ),
+    );
+});
+
+test("reports unsupported Unicode slugs as coverage rather than broken fragments", () => {
+  const root = fixture({
+    "a.md": "# 日本語\n\n# Simple\n",
+    "guide.md":
+      "[unicode](a.md#日本語)\n[ascii](a.md#simple)\n[ambiguous](a.md#unknown)\n",
+    "ascii.md": "# Simple\n\n[missing](ascii.md#missing)\n",
+  });
+  const result = analyzeDocPaths(root);
+  assert.ok(
+    result.advisories.some(
+      (item) => item.includes("[coverage]") && item.includes("#日本語"),
+    ),
+  );
+  assert.ok(
+    !result.advisories.some((item) => item.includes("#日本語 does not match")),
+  );
+  assert.ok(!result.advisories.some((item) => item.includes("#simple")));
+  assert.ok(
+    result.advisories.some((item) => item.includes("#missing does not match")),
+  );
+});

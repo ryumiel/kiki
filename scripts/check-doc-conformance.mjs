@@ -567,12 +567,23 @@ function listingLinkNodes(content) {
     .filter((node) => {
       const start = node.position?.start?.line ?? 1;
       if (isInRelatedSection(start)) return false;
-      const entry = content.slice(
-        node.position?.start?.offset,
-        node.position?.end?.offset,
+      if (node.children.length !== 1 || node.children[0].type !== "paragraph")
+        return false;
+      const children = node.children[0].children.filter(
+        (child) => child.type !== "text" || child.value.trim() !== "",
       );
-      const label = entry.match(/^\s*[-*+]\s+\*\*([^*]+):\*\*/)?.[1];
-      return !label || label.trim().toLowerCase() === "roadmap doc";
+      const label = children[0];
+      if (
+        label?.type === "strong" &&
+        label.children.length === 1 &&
+        label.children[0].type === "text" &&
+        label.children[0].value.toLowerCase() === "roadmap doc:"
+      )
+        children.shift();
+      return (
+        children.length === 1 &&
+        ["link", "linkReference"].includes(children[0].type)
+      );
     })
     .map((node) => ({
       start: node.position?.start?.line ?? 1,
@@ -694,6 +705,7 @@ function listingLinkNodes(content) {
     );
   };
   const tableMembers = [];
+  let hasInventory = listRanges.length > 0;
   for (let index = 0; index < lines.length - 1; index++) {
     if (codeLines.has(index + 1) || codeLines.has(index + 2)) continue;
     const headers = tableCells(lines[index])?.map((cell) =>
@@ -712,6 +724,7 @@ function listingLinkNodes(content) {
       (range) => range.start <= index + 1 && range.end >= index + 2,
     );
     if (!tableParagraph) continue;
+    if (!isInRelatedSection(index + 1)) hasInventory = true;
     for (let row = index + 2; row < lines.length; row++) {
       if (row + 1 > tableParagraph.end) break;
       if (codeLines.has(row + 1)) break;
@@ -745,7 +758,7 @@ function listingLinkNodes(content) {
       }
     }
   }
-  return links.filter((node) => {
+  const members = links.filter((node) => {
     const line = node.position?.start?.line ?? 1;
     const column = node.position?.start?.column ?? 1;
     return (
@@ -759,6 +772,7 @@ function listingLinkNodes(content) {
       listRanges.some((range) => line >= range.start && line <= range.end)
     );
   });
+  return { links: members, hasInventory };
 }
 
 function isDirectoryNavigation(realRoot, dir, rawDestination) {
@@ -855,7 +869,20 @@ function findIndexFindings(root, files) {
     const { content } = source;
     const realRoot = fs.realpathSync(root);
     const links = [];
-    for (const node of listingLinkNodes(content)) {
+    const listing = listingLinkNodes(content);
+    if (!listing.hasInventory && immediate.length > 0) {
+      findings.push(
+        finding(
+          "index_incomplete",
+          index,
+          1,
+          "no supported inventory format; bucket completeness requires manual review",
+          "Use canonical table columns, link-only list items, or explicit Roadmap doc entries.",
+        ),
+      );
+      continue;
+    }
+    for (const node of listing.links) {
       if (isDirectoryNavigation(realRoot, bucket, node.destination)) continue;
       const target = resolveLinkTarget(realRoot, bucket, node.destination);
       if (target && immediate.includes(target))
@@ -1020,7 +1047,7 @@ function findStructureFindings(root, files) {
     if (
       requiredPath.endsWith("/")
         ? isContainedDirectory(root, requiredPath)
-        : fs.existsSync(path.join(root, requiredPath))
+        : Boolean(sourceEligibility(root, requiredPath).file)
     )
       continue;
     findings.push(
@@ -1035,7 +1062,9 @@ function findStructureFindings(root, files) {
   }
   for (const shouldPath of should) {
     if (
-      fs.existsSync(path.join(root, shouldPath)) ||
+      (shouldPath.endsWith("/")
+        ? fs.existsSync(path.join(root, shouldPath))
+        : Boolean(sourceEligibility(root, shouldPath).file)) ||
       acceptedDeviation(mapContent, shouldPath)
     )
       continue;
@@ -1053,7 +1082,7 @@ function findStructureFindings(root, files) {
     if (
       requiredPath.endsWith("/")
         ? isContainedDirectory(root, requiredPath)
-        : fs.existsSync(path.join(root, requiredPath))
+        : Boolean(sourceEligibility(root, requiredPath).file)
     )
       continue;
     findings.push(
@@ -1275,12 +1304,24 @@ function findHarnessFindings(root) {
         scope ? `${scope}/.gitignore` : ".gitignore",
       ),
     );
+    // Git owns pattern interpretation; admit repository-owned ancestors of
+    // each fixed declaration without walking its ignored data tree.
+    for (const scope of scopes) {
+      const declared = scope ? `${scope}/${prefix}` : prefix;
+      let ancestor = path.posix.dirname(declared);
+      while (ancestor !== ".") {
+        repositoryIgnoreSources.add(`${ancestor}/.gitignore`);
+        ancestor = path.posix.dirname(ancestor);
+      }
+    }
     const nestedIgnoreSources = new Set(
       [...scopes]
         .filter(Boolean)
         .map((scope) => `${scope}/.gitignore`)
         .concat(`${prefix}/.gitignore`),
     );
+    for (const rel of repositoryIgnoreSources)
+      if (rel !== ".gitignore") nestedIgnoreSources.add(rel);
     const invalidIgnoreSources = [...nestedIgnoreSources].filter((rel) => {
       const source = optionalRepositorySourceEligibility(root, rel);
       if (source.file || "absent" in source) return false;
