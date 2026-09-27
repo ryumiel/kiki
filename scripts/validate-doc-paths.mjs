@@ -275,15 +275,63 @@ function headingSlugs(file) {
   );
   return { headings, explicitAnchors };
 }
+const exceptionWords = new Set(["illustrative", "external", "absent"]);
+const wordSegments = new Intl.Segmenter("en", { granularity: "word" });
+
 function sentenceExceptionIn(source, offset) {
-  const previous = [...source.slice(0, offset).matchAll(/[.!?](?=\s|$)/g)].at(
-    -1,
+  // AST offsets preserve the surrounding prose while keeping path spelling,
+  // code, HTML, and link labels out of exception-marker interpretation.
+  const prose = source.split("").map(() => " ");
+  const candidates = [];
+  function visit(node) {
+    const start = node.position?.start.offset;
+    const end = node.position?.end.offset;
+    if (node.type === "text") {
+      for (let index = start; index < end; index++)
+        prose[index] = source[index];
+    } else if (node.type === "inlineCode") {
+      const target = node.value.replace(/:\d+(?::\d+)?$/, "");
+      if (isLocalPath(target) && !isRecognizableCommand(target))
+        candidates.push(start);
+    } else if (
+      [
+        "link",
+        "linkReference",
+        "image",
+        "imageReference",
+        "html",
+        "code",
+      ].includes(node.type)
+    ) {
+      // A second reference makes the prose association ambiguous, even when
+      // its label or URL contains an exception word.
+      if (node.type !== "html" && node.type !== "code") candidates.push(start);
+    } else {
+      for (const child of node.children ?? []) visit(child);
+    }
+  }
+  visit(markdownTree(source));
+  let start = 0;
+  let end = prose.length;
+  for (let index = 0; index < prose.length; index++) {
+    if (
+      !".!?".includes(prose[index]) ||
+      (index + 1 < prose.length && prose[index + 1].trim() !== "")
+    )
+      continue;
+    if (index < offset) start = index + 1;
+    else {
+      end = index + 1;
+      break;
+    }
+  }
+  const references = candidates.filter(
+    (candidate) => start <= candidate && candidate < end,
   );
-  const sentenceStart = previous ? previous.index + 1 : 0;
-  const ending = source.slice(offset).match(/[.!?](?=\s|$)/);
-  const end = ending ? offset + ending.index : source.length;
-  return /\b(?:illustrative|external|absent)\b/i.test(
-    source.slice(sentenceStart, end),
+  if (references.length !== 1 || references[0] !== offset) return false;
+  return [...wordSegments.segment(prose.slice(start, end).join(""))].some(
+    ({ segment, isWordLike }) =>
+      isWordLike && exceptionWords.has(segment.toLowerCase()),
   );
 }
 function sentenceException(content, position, paragraphRanges) {
@@ -642,9 +690,7 @@ export function analyzeDocPaths(root = DEFAULT_ROOT) {
       if (!isLocalPath(url) || isRecognizableCommand(url)) continue;
       const line = content.slice(0, match.index).split(/\r?\n/).length;
       const column =
-        match.index -
-        Math.max(content.lastIndexOf("\n", match.index - 1), -1) +
-        1;
+        match.index - Math.max(content.lastIndexOf("\n", match.index - 1), -1);
       if (sentenceException(content, { line, column })) continue;
       checked++;
       const found = legacyResolve(root, file, url);

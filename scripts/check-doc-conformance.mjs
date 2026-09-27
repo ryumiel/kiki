@@ -858,8 +858,18 @@ function findIndexFindings(root, files) {
     for (const node of listingLinkNodes(content)) {
       if (isDirectoryNavigation(realRoot, bucket, node.destination)) continue;
       const target = resolveLinkTarget(realRoot, bucket, node.destination);
-      if (target && path.posix.dirname(target) === bucket && target !== index)
+      if (target && immediate.includes(target))
         links.push({ target, line: node.position?.start?.line ?? 1 });
+      else if (target)
+        findings.push(
+          finding(
+            "index_non_member",
+            index,
+            node.position?.start?.line ?? 1,
+            `index entry is not an immediate tracked bucket member: ${node.destination}`,
+            "Remove this listing entry or move the reference to explanatory prose.",
+          ),
+        );
       if (
         !target &&
         !node.destination.startsWith("#") &&
@@ -1082,7 +1092,7 @@ function findStructureFindings(root, files) {
             rel,
             line,
             "guideline lifecycle status line is not a template placeholder",
-            "Keep lifecycle status in a decision record or remove it from the guideline.",
+            "Remove lifecycle status metadata; retain change history in Git and pull requests.",
           ),
         );
       }

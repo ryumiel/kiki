@@ -283,6 +283,43 @@ test("keeps fragment metadata failures out of heading reads", () => {
   }
 });
 
+test("does not transfer an exception between candidates in one sentence", () => {
+  const content = [
+    "`old.md` is absent; `required.md` must exist.",
+    "`first.md` must exist, but `second.md` is illustrative.",
+    "`solo.md` is absent.",
+    "`external.md` must exist.",
+    "`live.md` is required; [absent](https://example.com) is a link label.",
+  ].join("\n\n");
+  const root = fixture({ "docs/guide.md": content, "notes.txt": content });
+  const result = analyzeDocPaths(root);
+  for (const file of ["docs/guide.md", "notes.txt"]) {
+    for (const target of [
+      "old.md",
+      "required.md",
+      "first.md",
+      "second.md",
+      "external.md",
+      "live.md",
+    ])
+      assert.ok(
+        result.advisories.some(
+          (item) =>
+            item.startsWith(`${file}:`) &&
+            item.includes(`${target} does not resolve`),
+        ),
+        `${file}: ${target}`,
+      );
+    assert.ok(
+      !result.advisories.some(
+        (item) =>
+          item.startsWith(`${file}:`) &&
+          item.includes("solo.md does not resolve"),
+      ),
+    );
+  }
+});
+
 test("limits sentence exceptions and advisory inline paths to tracked text", () => {
   const root = fixture({
     "docs/guide.md":
@@ -358,7 +395,9 @@ test("covers percent-encoded and Windows path forms without weakening legacy blo
   });
   assert.equal(result.status, 1, result.stdout);
   assert.match(result.stdout, /target%20file\.md.*not found/i);
-  assert.match(result.stdout, /docs\\target\.md.*not found/i);
+  if (process.platform === "win32")
+    assert.doesNotMatch(result.stdout, /docs\\target\.md.*not found/i);
+  else assert.match(result.stdout, /docs\\target\.md.*not found/i);
   assert.doesNotMatch(result.stdout, /is covered advisory-only/i);
 });
 

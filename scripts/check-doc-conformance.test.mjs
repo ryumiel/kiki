@@ -203,6 +203,50 @@ test("recognizes formatted and optional-pipe canonical table document cells", ()
   assert.ok(!findings.some((item) => item.rule === "index_missing"));
 });
 
+test("reports resolved non-members in canonical bucket listings", () => {
+  write("docs/specs/one.md", "# One\n");
+  write("docs/arch/overview.md", "# Overview\n");
+  write("docs/specs/nested/child.md", "# Child\n");
+  write(
+    "docs/specs/README.md",
+    [
+      "# Specs",
+      "",
+      "See [architecture](../arch/overview.md).",
+      "",
+      "| Document | Notes |",
+      "| --- | --- |",
+      "| [one](one.md) | member |",
+      "| [architecture](../arch/overview.md) | non-member |",
+      "| [child](nested/child.md) | non-member |",
+      "| [self](README.md) | non-member |",
+      "| [directory](nested/) | navigation |",
+      "",
+    ].join("\n"),
+  );
+  initializeGit();
+  trackAll();
+  const findings = analyzeRepository({
+    root: tempRoot,
+    includeMechanicalCoverage: true,
+  });
+  assert.deepEqual(
+    findings
+      .filter((item) => item.rule === "index_non_member")
+      .map((item) => item.line),
+    [8, 9, 10],
+  );
+  assert.ok(
+    !findings.some(
+      (item) =>
+        item.file === "docs/specs/README.md" &&
+        ["index_missing", "index_duplicate", "index_unresolved"].includes(
+          item.rule,
+        ),
+    ),
+  );
+});
+
 test("excludes related links and directory navigation from index entries", () => {
   write("docs/specs/one.md", "# One\n");
   write(
