@@ -206,11 +206,7 @@ test("contains unsafe ignore sources while retaining raw harness leakage coverag
 });
 
 test("reports dangling ignore sources as incomplete without reading them", (t) => {
-  for (const rel of [
-    ".gitignore",
-    "nested/.gitignore",
-    ".scratch/.gitignore",
-  ]) {
+  for (const rel of [".gitignore", "nested/.gitignore"]) {
     fs.rmSync(tempRoot, { recursive: true, force: true });
     fs.mkdirSync(tempRoot, { recursive: true });
     write("MAP.md", "# MAP\n");

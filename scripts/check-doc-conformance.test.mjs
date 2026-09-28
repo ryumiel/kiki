@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import path from "node:path";
 import { test } from "node:test";
+import { formatReport } from "./check-doc-conformance.mjs";
 import {
   tempRoot,
   useRepositoryFixture,
@@ -26,4 +27,11 @@ test("CLI remains advisory and exits zero when findings are present", () => {
   assert.equal(result.status, 0, result.stderr);
   assert.match(result.stdout, /Advisory findings/);
   assert.match(result.stdout, /docs\/arch\/placeholder\.md:3/);
+});
+
+test("states coverage limits even when conformance has no advisory findings", () => {
+  const report = formatReport([]);
+  assert.match(report, /does not establish full conformance/);
+  assert.match(report, /fixed absent probes/);
+  assert.match(report, /manual review/);
 });

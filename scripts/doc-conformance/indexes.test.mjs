@@ -578,3 +578,23 @@ test("uses only root headings to delimit related index sections", () => {
     [],
   );
 });
+
+for (const [name, inventory] of [
+  ["quoted list", "> - [one](one.md)"],
+  ["nested list", "- Group\n  - [one](one.md)"],
+  ["quoted table", "> | Document |\n> | --- |\n> | [one](one.md) |"],
+  ["nested table", "- Group\n\n  | Document |\n  | --- |\n  | [one](one.md) |"],
+]) {
+  test(`leaves ${name} inventory to manual review`, () => {
+    write("docs/specs/one.md", "# One\n");
+    write("docs/specs/README.md", `# Specs\n\n${inventory}\n`);
+    initializeGit();
+    trackAll();
+    assert.deepEqual(
+      analyze({ includeMechanicalCoverage: true })
+        .filter((item) => item.rule.startsWith("index_"))
+        .map((item) => item.rule),
+      ["index_incomplete"],
+    );
+  });
+}

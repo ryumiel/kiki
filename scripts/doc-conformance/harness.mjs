@@ -75,12 +75,10 @@ export function findHarnessFindings(root) {
         "Manual review is required until the canonical declaration is restored.",
       ),
     ];
-  let ignored = "";
   const sourceFindings = [];
   let ignoreSourcesComplete = true;
   const rootIgnoreSource = readOptionalRepositorySource(root, ".gitignore");
-  if ("content" in rootIgnoreSource) ignored = rootIgnoreSource.content;
-  else if (!("absent" in rootIgnoreSource)) {
+  if (!("content" in rootIgnoreSource) && !("absent" in rootIgnoreSource)) {
     sourceFindings.push(
       sourceIncomplete(".gitignore", rootIgnoreSource.reason),
     );
@@ -158,15 +156,8 @@ export function findHarnessFindings(root) {
         ancestor = path.posix.dirname(ancestor);
       }
     }
-    const nestedIgnoreSources = new Set(
-      [...scopes]
-        .filter(Boolean)
-        .map((scope) => `${scope}/.gitignore`)
-        .concat(`${prefix}/.gitignore`),
-    );
-    for (const rel of repositoryIgnoreSources)
-      if (rel !== ".gitignore") nestedIgnoreSources.add(rel);
-    const invalidIgnoreSources = [...nestedIgnoreSources].filter((rel) => {
+    const invalidIgnoreSources = [...repositoryIgnoreSources].filter((rel) => {
+      if (rel === ".gitignore") return false;
       const source = optionalRepositorySourceEligibility(root, rel);
       if (source.file || "absent" in source) return false;
       sourceFindings.push(sourceIncomplete(rel, source.reason));
@@ -194,7 +185,6 @@ export function findHarnessFindings(root) {
               stdio: ["ignore", "pipe", "ignore"],
             },
           );
-          // A nested .gitignore can re-include a child of the declaration, while
           // The empty command configuration suppresses global excludes; Git's
           // .git/info/exclude source is also not repository policy.
           // Git reports repository-owned ignore sources relative to the worktree;
@@ -218,88 +208,6 @@ export function findHarnessFindings(root) {
           1,
           `declared harness glob does not ignore a Git-backed absent probe: ${glob}`,
           "Add the declared repository ignore rule.",
-        ),
-      );
-    const relevantNegation = (line, declaration = prefix) => {
-      const negation = line
-        .trim()
-        .slice(1)
-        .replace(/^\//, "")
-        .replace(/\/$/, "");
-      return (
-        line.trim().startsWith("!") &&
-        (negation === "*" ||
-          negation === "**" ||
-          negation === "**/*" ||
-          negation === declaration ||
-          negation.startsWith(`${declaration}/`) ||
-          (unanchored &&
-            (negation === `**/${declaration}` ||
-              negation.includes(`/${declaration}/`))))
-      );
-    };
-    let knownNegation = false;
-    let unsupportedNegation = false;
-    if (canCheckIgnore) {
-      // Read only the same admitted sources checked above. Scan every source:
-      // a known violation must not hide a separate unsupported negation.
-      for (const rel of new Set([
-        ...repositoryIgnoreSources,
-        `${prefix}/.gitignore`,
-      ])) {
-        const source =
-          rel === ".gitignore"
-            ? { content: ignored }
-            : readOptionalRepositorySource(root, rel);
-        if ("absent" in source) continue;
-        if (!("content" in source)) {
-          sourceFindings.push(sourceIncomplete(rel, source.reason));
-          continue;
-        }
-        const insideDeclaration = rel === `${prefix}/.gitignore`;
-        const declaration = unanchored
-          ? prefix
-          : path.posix.relative(path.posix.dirname(rel), prefix);
-        for (const line of source.content.split(/\r?\n/)) {
-          if (!line.trim().startsWith("!")) continue;
-          if (insideDeclaration || relevantNegation(line, declaration)) {
-            knownNegation = true;
-            continue;
-          }
-          const raw = line.trim().slice(1);
-          const literal = raw.replace(/^\//, "").replace(/\/$/, "");
-          // Only a fixed, disjoint literal path has a known irrelevant scope.
-          // Basename negations can affect descendants; wildcard interpretation
-          // belongs to Git and is not inferred from the two fixed probes.
-          const disjointLiteral =
-            !unanchored &&
-            (raw.startsWith("/") || literal.includes("/")) &&
-            /^(?:[A-Za-z0-9_.-]+)(?:\/[A-Za-z0-9_.-]+)*$/.test(literal) &&
-            literal !== declaration &&
-            !literal.startsWith(`${declaration}/`) &&
-            !declaration.startsWith(`${literal}/`);
-          if (!disjointLiteral) unsupportedNegation = true;
-        }
-      }
-    }
-    if (knownNegation)
-      findings.push(
-        finding(
-          "harness_negation",
-          ".gitignore",
-          1,
-          `declared harness glob has a negated ignore exception: ${glob}`,
-          "Remove the exception or review the declaration manually.",
-        ),
-      );
-    if (unsupportedNegation)
-      findings.push(
-        finding(
-          "harness_incomplete",
-          ".gitignore",
-          1,
-          `ignore negation scope requires manual review for declared harness glob: ${glob}`,
-          "The fixed probes do not establish coverage for every negation pattern.",
         ),
       );
     if (!canCheckIgnore)

@@ -1266,3 +1266,27 @@ test("excludes heading image alt text from GitHub IDs while retaining duplicate 
       ),
     );
 });
+
+test("decodes target and fragment independently when the other URL component is malformed", () => {
+  const root = fixture({
+    "guide.md":
+      "[path][path]\n[fragment][fragment]\n\n[path]: target%20file.md#bad%ZZ\n[fragment]: bad%ZZ.md#%66oo\n",
+    "target file.md": "# Good\n",
+    "bad%ZZ.md": "# Foo\n",
+  });
+  const result = analyzeDocPaths(root);
+  assert.equal(result.blocking.length, 0);
+  assert.equal(result.advisories.length, 1);
+  assert.match(result.advisories[0], /\[fragment\] #bad%ZZ does not match/);
+});
+
+test("reports legacy gate success separately from advisory scan coverage", () => {
+  const root = fixture({ "guide.md": "`missing.md`\n" });
+  const result = spawnSync(process.execPath, [script, "--root", root], {
+    encoding: "utf8",
+  });
+  assert.equal(result.status, 0);
+  assert.match(result.stdout, /Legacy unresolved-link gate passed/);
+  assert.match(result.stdout, /Advisory candidates checked: 1/);
+  assert.doesNotMatch(result.stdout, /All .*verified|tracked Markdown files/);
+});

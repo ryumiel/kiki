@@ -151,14 +151,14 @@ function splitDestination(url) {
   const query = beforeFragment.indexOf("?");
   const target = query >= 0 ? beforeFragment.slice(0, query) : beforeFragment;
   const fragment = hash >= 0 ? url.slice(hash + 1) : "";
-  try {
-    return {
-      target: decodeURIComponent(target),
-      fragment: decodeURIComponent(fragment),
-    };
-  } catch {
-    return { target, fragment };
-  }
+  const decode = (component) => {
+    try {
+      return decodeURIComponent(component);
+    } catch {
+      return component;
+    }
+  };
+  return { target: decode(target), fragment: decode(fragment) };
 }
 function isLocalPath(value) {
   if (value.includes("${")) return false;
@@ -778,15 +778,14 @@ function main() {
     );
   }
   console.log();
+  console.log(
+    `Advisory candidates checked: ${result.checked}; Markdown inputs: ${result.files}; advisory findings: ${result.advisories.length}.`,
+  );
   if (result.blocking.length) {
-    console.log(
-      `❌ ${result.blocking.length} broken legacy path(s) found out of ${result.checked} checked.`,
-    );
+    console.log(`❌ ${result.blocking.length} broken legacy path(s) found.`);
     process.exit(1);
   }
-  console.log(
-    `✅ All ${result.checked} legacy path references verified across ${result.files} tracked Markdown files.`,
-  );
+  console.log("✅ Legacy unresolved-link gate passed.");
 }
 if (
   process.argv[1] &&

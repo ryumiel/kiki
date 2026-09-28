@@ -4,7 +4,6 @@ import {
   markdownLinkNodes,
   markdownText,
   markdownTree,
-  walkMarkdownTree,
 } from "../doc-markdown-utils.mjs";
 import {
   collectTrackedFiles,
@@ -136,7 +135,9 @@ export function findMapCoverageFindings(root, files) {
 function listingLinkNodes(content) {
   const tree = markdownTree(content, { tables: true });
   const links = markdownLinkNodes(tree);
-  const nodes = [...walkMarkdownTree(tree)];
+  const nodes = tree.children.flatMap((node) =>
+    node.type === "table" ? [node] : node.type === "list" ? node.children : [],
+  );
   const headings = tree.children.filter((node) => node.type === "heading");
   const isInRelatedSection = (node) => {
     const line = node.position.start.line;

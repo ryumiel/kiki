@@ -74,11 +74,14 @@ export function formatReport(findings) {
   const lines = [
     "Advisory documentation conformance report",
     "These checks are informational only and do not enforce CI or hook policy.",
+    "Harness coverage samples fixed absent probes in selected scopes; unsampled ignore behavior requires manual review.",
     "",
   ];
 
   if (findings.length === 0) {
-    lines.push("No advisory findings.");
+    lines.push(
+      "No advisory findings within supported coverage; this does not establish full conformance.",
+    );
     return `${lines.join("\n")}\n`;
   }
 
