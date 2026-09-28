@@ -555,7 +555,7 @@ Reuse existing checks first, and automate a recurring, concrete failure when the
 
 **Automation boundary.** Checks select explicit inputs before interpreting them. Markdown libraries own syntax, `github-slugger` owns heading IDs, and Git owns ignore evaluation; repository code selects sources and compares observable facts against policy. Supporting a new input form or making a stronger guarantee is a coverage change, not an implied obligation to extend the analyzer for every valid document.
 
-A concrete mismatch within supported inputs is a finding. Missing or unsupported inputs that prevent a conclusion require manual review; they are not evidence of conformance. Reports identify the scope actually checked. No findings means no detected mismatch in that scope, not that the whole verification family passed. Existing blocking checks retain their behavior; new coverage remains advisory.
+A concrete mismatch within supported inputs is a finding. Missing or unsupported inputs that prevent a conclusion require manual review; they are not evidence of conformance. Reports identify the scope actually checked. The path report presents explicit link diagnostics before heuristic inline-path diagnostics, summarizes findings by kind when limiting output, and exposes all findings with `--verbose`; display priority does not change classification or gate behavior. No findings means no detected mismatch in that scope, not that the whole verification family passed. Existing blocking checks retain their behavior; new coverage remains advisory.
 
 **Verification families and methods:**
 
