@@ -127,7 +127,7 @@ export function collectTrackedMarkdownFiles(root) {
   }
 }
 
-export function collectTrackedFiles(root, fallbackFiles) {
+export function collectTrackedFiles(root) {
   try {
     return childProcess
       .execFileSync("git", ["ls-files", "-z"], {
@@ -138,7 +138,7 @@ export function collectTrackedFiles(root, fallbackFiles) {
       .split("\0")
       .filter(Boolean);
   } catch {
-    return fallbackFiles.map((file) => toRepoPath(root, file));
+    return null;
   }
 }
 

@@ -423,7 +423,7 @@ test("uses Markdown structure to distinguish status values from unrelated markup
   const expected = cases.flatMap(([, live], index) =>
     live ? [[`docs/guidelines/case-${index}.md`, 3]] : [],
   );
-  expected.push(["docs/guidelines/adjacent.md", 4]);
+  expected.push(["docs/guidelines/adjacent.md", 3]);
   assert.deepEqual(actual.sort(), expected.sort());
 });
 
@@ -661,6 +661,9 @@ test("recognizes Status after Markdown hard breaks without accepting inline pros
     ["spaces", "Introduction  \n**Status:** Active"],
     ["backslash", "Introduction\\\n**Status:** Active"],
     ["prose", "Introduction  \nSome prose **Status:** Active"],
+    ["soft", "Introduction\n**Status:** Active"],
+    ["soft-list", "- Introduction\n  **Status:** Active"],
+    ["soft-quote", "> Introduction\n> **Status:** Active"],
     ["placeholder", "Introduction\\\n**Status:** <status>"],
   ])
     write(`docs/guidelines/${name}.md`, `${content}\n`);

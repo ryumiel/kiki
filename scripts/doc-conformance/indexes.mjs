@@ -169,9 +169,20 @@ function isDirectoryNavigation(realRoot, dir, rawDestination) {
   return target !== null && fs.statSync(target).isDirectory();
 }
 
-export function findIndexFindings(root, files) {
+export function findIndexFindings(root) {
   const findings = [];
-  const fileSet = new Set(collectTrackedFiles(root, files));
+  const tracked = collectTrackedFiles(root);
+  if (tracked === null)
+    return [
+      finding(
+        "index_incomplete",
+        "docs",
+        1,
+        "Git tracked input unavailable for bucket inventory coverage",
+        "Restore Git input before comparing bucket membership.",
+      ),
+    ];
+  const fileSet = new Set(tracked);
   const buckets = new Map();
   const bucketRoots = [
     "docs/arch",

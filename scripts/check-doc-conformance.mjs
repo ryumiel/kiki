@@ -53,7 +53,7 @@ export function analyzeRepository({
 
   if (includeMechanicalCoverage) {
     findings.push(
-      ...findIndexFindings(repoRoot, files),
+      ...findIndexFindings(repoRoot),
       ...findStructureFindings(repoRoot, files),
       ...findHarnessFindings(repoRoot),
     );

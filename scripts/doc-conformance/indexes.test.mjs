@@ -20,6 +20,8 @@ test("reports index entries that are missing, duplicate, or unresolved", () => {
     "# Specs\n\n- [one.md](one.md)\n- [one again](one.md)\n- [gone](gone.md)\n",
   );
 
+  initializeGit();
+  trackAll();
   const findings = analyze({ includeMechanicalCoverage: true });
 
   assert.deepEqual(
@@ -631,5 +633,16 @@ test("normalizes percent escapes and dot segments for inventory membership", () 
       item.rule.startsWith("index_"),
     ),
     [],
+  );
+});
+
+test("reports unavailable Git inventory input without comparing discovered Markdown", () => {
+  write("docs/specs/one.md", "# One\n");
+  write("docs/specs/README.md", "# Specs\n\n- [Gone](gone.md)\n");
+  assert.deepEqual(
+    analyze({ includeMechanicalCoverage: true })
+      .filter((item) => item.rule.startsWith("index_"))
+      .map((item) => item.rule),
+    ["index_incomplete"],
   );
 });

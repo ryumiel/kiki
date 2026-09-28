@@ -447,27 +447,22 @@ function* liveGuidelineStatusLines(content) {
       )
         continue;
       const line = label.position.start.line;
-      // Container markers belong to the list/blockquote, not the paragraph.
-      // Only preceding inline content on this line disqualifies the label.
+      // Soft wraps remain in the paragraph; only an AST hard break starts
+      // another rendered line. Container markers are outside the paragraph.
+      const preceding = paragraph.children.slice(0, index);
+      const boundary = preceding.findLastIndex((node) => node.type === "break");
       if (
-        paragraph.children
-          .slice(0, index)
-          .some(
-            (node) =>
-              node.type !== "break" &&
-              node.position.end.line >= line &&
-              (node.type !== "text" || node.value.split("\n").at(-1).trim()),
-          )
+        preceding
+          .slice(boundary + 1)
+          .some((node) => node.type !== "text" || node.value.trim())
       )
         continue;
 
-      // Inspect sibling nodes on this physical line. Autolinks are link nodes,
-      // and HTML comments or markup are distinct from the status placeholder.
       const values = [];
       for (const node of paragraph.children.slice(index + 1)) {
-        if (node.position.start.line > line) break;
+        if (node.type === "break") break;
         if (node.type === "text") {
-          const value = node.value.split("\n", 1)[0].trim();
+          const value = node.value.trim();
           if (value) values.push({ type: node.type, value });
         } else {
           values.push(node);
