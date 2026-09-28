@@ -137,6 +137,7 @@ export function findHarnessFindings(root) {
     const probes = [...scopes].flatMap((scope) => {
       const declared = scope ? `${scope}/${prefix}` : prefix;
       return [
+        ...(glob.endsWith("/") ? [] : [declared]),
         `${declared}/__kiki_harness_probe__`,
         `${declared}/nested/__kiki_harness_probe__`,
       ];
@@ -206,7 +207,7 @@ export function findHarnessFindings(root) {
           "harness_ignore",
           ".gitignore",
           1,
-          `declared harness glob does not ignore a Git-backed absent probe: ${glob}`,
+          `declared harness glob does not ignore a Git-backed fixed probe: ${glob}`,
           "Add the declared repository ignore rule.",
         ),
       );

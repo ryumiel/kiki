@@ -370,3 +370,46 @@ test("does not read ineffective ignore files inside an ignored declaration", () 
     ),
   );
 });
+
+for (const [declaration, ignore, expected] of [
+  [".claude", ".claude/", ["harness_ignore"]],
+  [".claude", ".claude", []],
+  [".claude/", ".claude/", []],
+]) {
+  test(`probes exact files for ${declaration} with ignore ${ignore}`, () => {
+    write(
+      "docs/harness/external-harness-boundary.md",
+      `# Harness\n\n## Declared Harness Working Directories\n\n| Glob | What it holds |\n| --- | --- |\n| \`${declaration}\` | fixture |\n`,
+    );
+    write(".gitignore", `${ignore}\n`);
+    write("nested/README.md", "# Nested\n");
+    initializeGit();
+    trackAll();
+    write(".claude", "local state\n");
+    write("nested/.claude", "local state\n");
+    assert.deepEqual(
+      analyze({ includeMechanicalCoverage: true })
+        .filter((item) => item.rule.startsWith("harness_"))
+        .map((item) => item.rule),
+      expected,
+    );
+  });
+}
+
+test("probes the exact slashless declaration in tracked nested scopes", () => {
+  write(
+    "docs/harness/external-harness-boundary.md",
+    "# Harness\n\n## Declared Harness Working Directories\n\n| Glob | What it holds |\n| --- | --- |\n| `.claude` | fixture |\n",
+  );
+  write(".gitignore", ".claude\n");
+  write("nested/.gitignore", "!.claude\n.claude/\n");
+  initializeGit();
+  trackAll();
+  write("nested/.claude", "local state\n");
+  assert.deepEqual(
+    analyze({ includeMechanicalCoverage: true })
+      .filter((item) => item.rule.startsWith("harness_"))
+      .map((item) => item.rule),
+    ["harness_ignore"],
+  );
+});

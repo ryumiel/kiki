@@ -12,6 +12,7 @@ const DEFAULT_ROOT = path.resolve(
 );
 const KNOWN_BROKEN = new Map([]);
 const LEGACY_SKIP_DIRS = new Set([
+  ".kiki-dev",
   ".git",
   "node_modules",
   "target",

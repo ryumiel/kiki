@@ -1354,3 +1354,32 @@ test("prioritizes explicit advisories and discloses per-kind truncation", () => 
     verbose.stdout.split("\n").filter((line) => line.startsWith("❌")),
   );
 });
+
+test("excludes untracked local kiki data without weakening repository blockers", () => {
+  const root = fixture({
+    ".gitignore": ".kiki-dev/\n",
+    ".kiki-dev/dcs-backups/MAP.md": "[local](missing-local.md)\n",
+    "docs/guide.md": "[repository](missing-repository.md)\n",
+  });
+  const { result, reads } = observeReads(() => analyzeDocPaths(root));
+  assert.deepEqual(result.blocking, [
+    "docs/guide.md:1 [link] missing-repository.md → not found",
+  ]);
+  assert.ok(
+    !reads.some(({ requested }) =>
+      requested.includes(`${path.sep}.kiki-dev${path.sep}`),
+    ),
+  );
+  fs.writeFileSync(path.join(root, "docs/guide.md"), "# Valid\n");
+  assert.equal(analyzeDocPaths(root).blocking.length, 0);
+  execFileSync("git", ["add", "-f", ".kiki-dev/dcs-backups/MAP.md"], {
+    cwd: root,
+  });
+  const tracked = analyzeDocPaths(root);
+  assert.equal(tracked.blocking.length, 0);
+  assert.ok(
+    tracked.advisories.some((item) =>
+      item.includes(".kiki-dev/dcs-backups/MAP.md:1 [link]"),
+    ),
+  );
+});
