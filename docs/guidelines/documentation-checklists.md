@@ -93,8 +93,10 @@ Check these Kiki-specific impact areas:
 - **Harness-boundary:** every glob declared in
   `docs/harness/external-harness-boundary.md` is covered by the repository
   `.gitignore` policy and `git ls-files -- <glob>` prints nothing; review
-  declared-path negations and nested tracked leakage, and manually review
-  unsupported glob semantics. A new harness directory is declared before it
+  nested tracked leakage. Manually assess applicable negations and unsampled
+  paths, including whether an excluded parent prevents a child policy from
+  applying; passing automated probes do not establish complete ignore coverage.
+  Unsupported glob semantics remain manual. A new harness directory is declared before it
   is used (AFDS §3).
 - **Storage by scope:** a new or updated doc lives with its owner: `docs/arch/`
   for cross-module architecture, module docs for module-owned algorithms and
@@ -228,9 +230,9 @@ governance issues without enforcing them. It currently checks for:
 - missing required headings for roadmap items, tech-debt items, and module
   documentation types; advisory index completeness for tracked immediate bucket
   list entries and canonical table rows, canonical harness
-  ignore/negation/leakage coverage, and structure coverage described in AFDS
-  §7.4. ADR conformance, history comparison, other lifecycle forms, and
-  unsupported harness glob semantics remain manual
+  Git probe and tracked-leakage coverage, and structure coverage described in AFDS
+  §7.4. ADR conformance, history comparison, other lifecycle forms,
+  unsampled ignore policy, and unsupported harness glob semantics remain manual
 - possible `MAP.md` coverage gaps for primary durable docs
 
 The command is advisory: its findings fail no hook or workflow until a separate
