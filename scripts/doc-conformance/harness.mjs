@@ -4,8 +4,6 @@ import path from "node:path";
 import { markdownText, markdownTree } from "../doc-markdown-utils.mjs";
 import {
   finding,
-  optionalRepositorySourceEligibility,
-  readOptionalRepositorySource,
   readRepositorySource,
   sourceIncomplete,
 } from "./repository.mjs";
@@ -75,15 +73,6 @@ export function findHarnessFindings(root) {
         "Manual review is required until the canonical declaration is restored.",
       ),
     ];
-  const sourceFindings = [];
-  let ignoreSourcesComplete = true;
-  const rootIgnoreSource = readOptionalRepositorySource(root, ".gitignore");
-  if (!("content" in rootIgnoreSource) && !("absent" in rootIgnoreSource)) {
-    sourceFindings.push(
-      sourceIncomplete(".gitignore", rootIgnoreSource.reason),
-    );
-    ignoreSourcesComplete = false;
-  }
   let tracked = [];
   try {
     tracked = childProcess
@@ -96,10 +85,9 @@ export function findHarnessFindings(root) {
       .filter(Boolean);
   } catch {
     return [
-      ...sourceFindings,
       finding(
         "harness_incomplete",
-        ".gitignore",
+        "docs/harness/external-harness-boundary.md",
         1,
         "Git tracked input unavailable for harness coverage",
         "Manual review is required until Git input is available.",
@@ -124,103 +112,6 @@ export function findHarnessFindings(root) {
       );
       continue;
     }
-    const scopes = new Set([""]);
-    if (unanchored)
-      for (const rel of tracked) {
-        const parts = rel.split("/");
-        parts.pop();
-        while (parts.length) {
-          if (!parts.includes(prefix)) scopes.add(parts.join("/"));
-          parts.pop();
-        }
-      }
-    const probes = [...scopes].flatMap((scope) => {
-      const declared = scope ? `${scope}/${prefix}` : prefix;
-      return [
-        ...(glob.endsWith("/") ? [] : [declared]),
-        `${declared}/__kiki_harness_probe__`,
-        `${declared}/nested/__kiki_harness_probe__`,
-      ];
-    });
-    const repositoryIgnoreSources = new Set(
-      [...scopes].map((scope) =>
-        scope ? `${scope}/.gitignore` : ".gitignore",
-      ),
-    );
-    // Git owns pattern interpretation; admit repository-owned ancestors of
-    // each fixed declaration without walking its ignored data tree.
-    for (const scope of scopes) {
-      const declared = scope ? `${scope}/${prefix}` : prefix;
-      let ancestor = path.posix.dirname(declared);
-      while (ancestor !== ".") {
-        repositoryIgnoreSources.add(`${ancestor}/.gitignore`);
-        ancestor = path.posix.dirname(ancestor);
-      }
-    }
-    const invalidIgnoreSources = [...repositoryIgnoreSources].filter((rel) => {
-      if (rel === ".gitignore") return false;
-      const source = optionalRepositorySourceEligibility(root, rel);
-      if (source.file || "absent" in source) return false;
-      sourceFindings.push(sourceIncomplete(rel, source.reason));
-      return true;
-    });
-    const canCheckIgnore =
-      ignoreSourcesComplete && invalidIgnoreSources.length === 0;
-    const ignoresFromRoot =
-      canCheckIgnore &&
-      probes.every((probe) => {
-        try {
-          const output = childProcess.execFileSync(
-            "git",
-            [
-              "-c",
-              "core.excludesFile=",
-              "check-ignore",
-              "-v",
-              "--no-index",
-              probe,
-            ],
-            {
-              cwd: root,
-              encoding: "utf8",
-              stdio: ["ignore", "pipe", "ignore"],
-            },
-          );
-          // The empty command configuration suppresses global excludes; Git's
-          // .git/info/exclude source is also not repository policy.
-          // Git reports repository-owned ignore sources relative to the worktree;
-          // an absolute source is a global excludes file even when it ends in
-          // .gitignore or happens to point inside the repository.
-          const match = output.match(/^([^:\n]+):\d+:(.+?)\t/);
-          return Boolean(
-            match &&
-              repositoryIgnoreSources.has(match[1]) &&
-              !match[2].startsWith("!"),
-          );
-        } catch {
-          return false;
-        }
-      });
-    if (canCheckIgnore && !ignoresFromRoot)
-      findings.push(
-        finding(
-          "harness_ignore",
-          ".gitignore",
-          1,
-          `declared harness glob does not ignore a Git-backed fixed probe: ${glob}`,
-          "Add the declared repository ignore rule.",
-        ),
-      );
-    if (!canCheckIgnore)
-      findings.push(
-        finding(
-          "harness_incomplete",
-          ".gitignore",
-          1,
-          "repository ignore source is unavailable for harness coverage",
-          "Manual review is required until the contained regular ignore source is restored.",
-        ),
-      );
     if (
       tracked.some((rel) => {
         const directoryOnly = glob.endsWith("/");
@@ -243,5 +134,5 @@ export function findHarnessFindings(root) {
         ),
       );
   }
-  return [...findings, ...sourceFindings];
+  return findings;
 }

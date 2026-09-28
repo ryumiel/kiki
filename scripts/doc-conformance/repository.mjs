@@ -69,26 +69,6 @@ export function readRepositorySource(root, rel) {
   }
 }
 
-export function optionalRepositorySourceEligibility(root, rel) {
-  const source = sourceEligibility(root, rel);
-  if (!source.file) {
-    if (source.reason === "source is missing from the working tree")
-      return { absent: true };
-    return source;
-  }
-  return source;
-}
-
-export function readOptionalRepositorySource(root, rel) {
-  const source = optionalRepositorySourceEligibility(root, rel);
-  if (!source.file) return source;
-  try {
-    return { file: source.file, content: fs.readFileSync(source.file, "utf8") };
-  } catch {
-    return { reason: "source is unreadable" };
-  }
-}
-
 export function sourceIncomplete(rel, reason) {
   return finding(
     "source_incomplete",

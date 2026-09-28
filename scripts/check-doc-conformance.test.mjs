@@ -32,6 +32,6 @@ test("CLI remains advisory and exits zero when findings are present", () => {
 test("states coverage limits even when conformance has no advisory findings", () => {
   const report = formatReport([]);
   assert.match(report, /does not establish full conformance/);
-  assert.match(report, /fixed probes/);
+  assert.match(report, /tracked leakage only/);
   assert.match(report, /manual review/);
 });

@@ -10,15 +10,9 @@ import {
   containedRealPath,
   finding,
   readRepositorySource,
-  sourceEligibility,
   sourceIncomplete,
   toRepoPath,
 } from "./repository.mjs";
-import {
-  isReadme,
-  isTemplateOrGuidelineExample,
-  isUnder,
-} from "./structure.mjs";
 
 const MAP_COVERAGE_ROOTS = [
   "docs/arch",
@@ -48,90 +42,41 @@ function resolveLinkTarget(realRoot, dir, rawDestination) {
     real = containedRealPath(realRoot, path.join(real, "README.md"));
     if (real === null || !fs.statSync(real).isFile()) return null;
   }
-  return {
-    written: toRepoPath(realRoot, written),
-    real: toRepoPath(realRoot, real),
-  };
-}
-
-// Repo-relative targets of the navigable links in `rel`, read from its mdast
-// tree: inline links, and reference-style links resolved through the
-// document's definitions, where the first definition of a label wins. Code,
-// raw HTML, and images are distinct node types and so contribute nothing.
-function readLinkTargets(realRoot, rel) {
-  const source = readRepositorySource(realRoot, rel);
-  if (!("content" in source)) return source;
-  const { content } = source;
-  const dir = path.posix.dirname(rel);
-
-  const targets = new Set();
-  for (const node of markdownLinkNodes(content)) {
-    const target = resolveLinkTarget(realRoot, dir, node.destination);
-    if (target) targets.add(target.real);
-  }
-  return { targets };
-}
-
-// AFDS 5.2: MAP.md links a bucket's index and names at most ten entries per
-// bucket, so most durable docs are discoverable only through a chain of links
-// that starts at MAP.md. Follow that chain through every Markdown file it
-// reaches; an index or entry document that nothing links contributes nothing.
-function collectReachableFromMap(root, mapRel, eligibleFiles) {
-  const realRoot = fs.realpathSync(root);
-  const queue = eligibleFiles.has(mapRel) ? [mapRel] : [];
-  const reachable = new Set(queue);
-  const findings = [];
-
-  while (queue.length > 0) {
-    const current = queue.shift();
-    const links = readLinkTargets(realRoot, current);
-    if (!links.targets) {
-      findings.push(sourceIncomplete(current, links.reason));
-      continue;
-    }
-    for (const target of links.targets) {
-      if (!eligibleFiles.has(target) || reachable.has(target)) continue;
-      reachable.add(target);
-      if (target.endsWith(".md")) queue.push(target);
-    }
-  }
-
-  return { reachable, findings };
+  return toRepoPath(realRoot, written);
 }
 
 export function findMapCoverageFindings(root, files) {
   const mapRel = "MAP.md";
-  const map = sourceEligibility(root, mapRel);
-  if (map.reason === "source is missing from the working tree") return [];
-  if (!map.file) return [sourceIncomplete(mapRel, map.reason)];
-  // Reuse the collected, eligible sources: Git-tracked in a repository, or
-  // the existing bounded file collection in Gitless fixtures.
-  const eligibleFiles = new Set(files.map((file) => toRepoPath(root, file)));
-  const { reachable, findings } = collectReachableFromMap(
-    root,
-    mapRel,
-    eligibleFiles,
+  const eligible = new Set(files.map((file) => toRepoPath(root, file)));
+  if (!eligible.has(mapRel))
+    return [
+      sourceIncomplete(
+        mapRel,
+        "MAP input is not an eligible repository source",
+      ),
+    ];
+  const map = readRepositorySource(root, mapRel);
+  if (!("content" in map)) return [sourceIncomplete(mapRel, map.reason)];
+  const realRoot = fs.realpathSync(root);
+  const targets = new Set(
+    markdownLinkNodes(map.content).flatMap((node) => {
+      const target = resolveLinkTarget(realRoot, ".", node.destination);
+      return target ? [target] : [];
+    }),
   );
-
-  for (const file of files) {
-    const rel = toRepoPath(root, file);
-    if (!isUnder(rel, MAP_COVERAGE_ROOTS)) continue;
-    if (isReadme(rel) || isTemplateOrGuidelineExample(rel)) continue;
-    if (reachable.has(rel)) continue;
-
-    findings.push({
-      rule: "map_coverage",
-      severity: "advisory",
-      file: rel,
-      line: 1,
-      message:
-        "possible discoverability gap; no chain of Markdown links from MAP.md reaches this durable doc",
-      context:
-        "Review intent before adding a link; MAP.md caps entries per bucket, so the owning bucket index or its entry document is usually the right place.",
-    });
-  }
-
-  return findings;
+  return MAP_COVERAGE_ROOTS.flatMap((bucket) => {
+    const index = `${bucket}/README.md`;
+    if (!eligible.has(index) || targets.has(index)) return [];
+    return [
+      finding(
+        "map_coverage",
+        index,
+        1,
+        "MAP.md does not directly link this eligible bucket index",
+        "Add a direct Markdown link to the bucket index; deeper discoverability requires manual review.",
+      ),
+    ];
+  });
 }
 
 function listingLinkNodes(content) {
@@ -295,7 +240,7 @@ export function findIndexFindings(root, files) {
         continue;
       const target = external
         ? null
-        : resolveLinkTarget(realRoot, bucket, node.destination)?.written;
+        : resolveLinkTarget(realRoot, bucket, node.destination);
       if (target && immediate.includes(target))
         links.push({ target, line: node.position?.start?.line ?? 1 });
       else if (target || external)

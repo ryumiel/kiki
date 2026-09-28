@@ -3,8 +3,8 @@
  * check-doc-conformance.mjs
  *
  * Advisory semantic documentation checks. Reports likely governance drift such
- * as unresolved placeholders, missing template headings, and possible MAP.md
- * coverage gaps. Findings are intentionally non-blocking.
+ * as unresolved placeholders, missing template headings, and missing direct MAP.md
+ * index links. Findings are intentionally non-blocking.
  *
  * Usage:
  *   node scripts/check-doc-conformance.mjs [--root <repo-root>] [--no-map]
@@ -74,7 +74,7 @@ export function formatReport(findings) {
   const lines = [
     "Advisory documentation conformance report",
     "These checks are informational only and do not enforce CI or hook policy.",
-    "Harness coverage samples fixed probes in selected scopes; unsampled ignore behavior requires manual review.",
+    "Harness coverage checks tracked leakage only; ignore policy requires manual review.",
     "",
   ];
 

@@ -283,73 +283,7 @@ test("keeps fragment metadata failures out of heading reads", () => {
   }
 });
 
-test("does not transfer an exception between candidates in one sentence", () => {
-  const content = [
-    "`old.md` is absent; `required.md` must exist.",
-    "`first.md` must exist, but `second.md` is illustrative.",
-    "`solo.md` is absent.",
-    "`external.md` must exist.",
-    "`live.md` is required; [absent](https://example.com) is a link label.",
-  ].join("\n\n");
-  const root = fixture({ "docs/guide.md": content, "notes.txt": content });
-  const result = analyzeDocPaths(root);
-  for (const file of ["docs/guide.md", "notes.txt"]) {
-    for (const target of [
-      "old.md",
-      "required.md",
-      "first.md",
-      "second.md",
-      "external.md",
-      "live.md",
-    ])
-      assert.ok(
-        result.advisories.some(
-          (item) =>
-            item.startsWith(`${file}:`) &&
-            item.includes(`${target} does not resolve`),
-        ),
-        `${file}: ${target}`,
-      );
-    assert.ok(
-      !result.advisories.some(
-        (item) =>
-          item.startsWith(`${file}:`) &&
-          item.includes("solo.md does not resolve"),
-      ),
-    );
-  }
-});
-
-test("limits sentence exceptions and advisory inline paths to tracked text", () => {
-  const root = fixture({
-    "docs/guide.md":
-      "`missing.md` is illustrative. `also-missing.md` is required.\n",
-    "notes.txt": "See `docs/guide.md`.\n",
-  });
-  fs.writeFileSync(
-    path.join(root, "untracked.md"),
-    "[broken](missing.md)\n",
-    "utf8",
-  );
-
-  const result = spawnSync(process.execPath, [script, "--root", root], {
-    encoding: "utf8",
-  });
-
-  assert.equal(result.status, 1);
-  assert.match(result.stdout, /also-missing\.md does not resolve/i);
-  assert.doesNotMatch(
-    result.stdout,
-    /\[inline\] missing\.md does not resolve/i,
-  );
-  assert.match(
-    result.stdout,
-    /untracked\.md:1 \[link\] missing\.md → not found/,
-  );
-  assert.doesNotMatch(result.stdout, /notes\.txt.*covered advisory-only/i);
-});
-
-test("preserves legacy image and extension link failures while missing tracked inputs are incomplete", () => {
+test("keeps images advisory and extension links blocking while missing tracked inputs are incomplete", () => {
   const root = fixture({
     "docs/guide.md": "![image](missing.png)\n[text](missing.txt)\n",
     "docs/stale.md": "# Stale\n",
@@ -363,7 +297,8 @@ test("preserves legacy image and extension link failures while missing tracked i
   });
   assert.equal(result.status, 1);
   const output = `${result.stdout}\n${result.stderr}`;
-  assert.match(output, /missing\.png.*not found/i);
+  assert.match(output, /\[image\] missing\.png.*does not resolve/i);
+  assert.doesNotMatch(output, /❌.*missing\.png/);
   assert.match(output, /missing\.txt.*not found/i);
   assert.match(output, /tracked input is missing/i);
   assert.match(output, /tracked Markdown input is unreadable/i);
@@ -402,25 +337,6 @@ test("covers percent-encoded and Windows path forms without weakening legacy blo
   assert.doesNotMatch(result.stdout, /is covered advisory-only/i);
 });
 
-test("does not resolve recognizable inline commands as whole path candidates", () => {
-  const root = fixture({
-    "docs/guide.md":
-      "Run `curl https://example.test/docs/missing.md` and `node scripts/missing.mjs`.\n`missing.md` is required.\n",
-  });
-
-  const result = spawnSync(process.execPath, [script, "--root", root], {
-    encoding: "utf8",
-  });
-
-  assert.equal(result.status, 0, result.stdout);
-  assert.doesNotMatch(
-    result.stdout,
-    /curl https:\/\/example\.test\/docs\/missing\.md/i,
-  );
-  assert.doesNotMatch(result.stdout, /node scripts\/missing\.mjs/i);
-  assert.match(result.stdout, /\[inline\] missing\.md does not resolve/i);
-});
-
 test("covers bare non-Markdown Markdown destinations without widening inline guesses", () => {
   const root = fixture({
     "docs/archive/guide.md":
@@ -440,270 +356,6 @@ test("covers bare non-Markdown Markdown destinations without widening inline gue
     ),
   );
   assert.ok(!result.advisories.some((item) => item.includes("external")));
-});
-
-test("keeps sentence exceptions stable across soft wraps and scoped to one sentence", () => {
-  const root = fixture({
-    "docs/guide.md":
-      "`wrapped.md` is\nillustrative. `required.md` is required.\n\n`paragraph.md` is required.\nIllustrative context is separate.\n\n- `list.md` is required.\n\n## Illustrative examples\n\n## Required paths\n\n`section.md` is required.\n",
-    "notes.txt":
-      "`tracked.md` is\nabsent. `tracked-required.md` is required.\n",
-  });
-
-  const result = analyzeDocPaths(root);
-
-  assert.ok(
-    !result.advisories.some((item) =>
-      item.includes("wrapped.md does not resolve"),
-    ),
-  );
-  assert.ok(
-    !result.advisories.some((item) =>
-      item.includes("tracked.md does not resolve"),
-    ),
-  );
-  for (const expected of [
-    "required.md",
-    "paragraph.md",
-    "list.md",
-    "section.md",
-    "tracked-required.md",
-  ]) {
-    assert.ok(
-      result.advisories.some((item) =>
-        item.includes(`${expected} does not resolve`),
-      ),
-      expected,
-    );
-  }
-});
-
-test("does not borrow list-entry context for inline path sentence exceptions", () => {
-  const root = fixture({
-    "docs/guide.md":
-      "- This illustrative path is\n  `continuation.md`.\n\n- Description\n  illustrative path\n- Required `new-entry.md`\n",
-    "notes.txt":
-      "- This illustrative path is\n  `tracked-continuation.md`.\n\n- Description\n  illustrative path\n- Required `tracked-new-entry.md`\n",
-  });
-
-  const result = analyzeDocPaths(root);
-
-  for (const expected of ["continuation.md", "tracked-continuation.md"])
-    assert.ok(
-      !result.advisories.some((item) =>
-        item.includes(`${expected} does not resolve`),
-      ),
-      expected,
-    );
-  for (const expected of ["new-entry.md", "tracked-new-entry.md"])
-    assert.ok(
-      result.advisories.some((item) =>
-        item.includes(`${expected} does not resolve`),
-      ),
-      expected,
-    );
-});
-
-test("keeps tracked list sentence exceptions through multiple soft wraps", () => {
-  const root = fixture({
-    "notes.txt":
-      "10. This continuation is illustrative and includes `one-line.md`.\n\n10. This continuation is illustrative\n    and includes the path\n    `wrapped.md`.\n\n10. This continuation is illustrative\n        `code-boundary.md`.\n\n10. Required `heading-boundary.md` is\n    ## Illustrative\n\n10. Required `fence-boundary.md` is\n    ```\n    illustrative\n",
-  });
-
-  const result = analyzeDocPaths(root);
-
-  for (const expected of ["one-line.md", "wrapped.md"])
-    assert.ok(
-      !result.advisories.some((item) =>
-        item.includes(`${expected} does not resolve`),
-      ),
-      expected,
-    );
-  for (const expected of [
-    "code-boundary.md",
-    "heading-boundary.md",
-    "fence-boundary.md",
-  ])
-    assert.ok(
-      result.advisories.some((item) =>
-        item.includes(`${expected} does not resolve`),
-      ),
-      expected,
-    );
-});
-
-test("treats whitespace-only blank lines as list paragraph boundaries", () => {
-  const root = fixture({
-    "notes.txt":
-      "- Required `plain-blank.md`\n\n  Illustrative next paragraph.\n\n- Required `space-blank.md`\n  \n  Illustrative next paragraph.\n",
-  });
-
-  const result = analyzeDocPaths(root);
-
-  for (const expected of ["plain-blank.md", "space-blank.md"])
-    assert.ok(
-      result.advisories.some((item) =>
-        item.includes(`${expected} does not resolve`),
-      ),
-      expected,
-    );
-});
-
-test("keeps Markdown sentence exceptions inside their containing paragraphs", () => {
-  const root = fixture({
-    "docs/guide.md":
-      "    illustrative\nRequired `code-boundary.md`\n\nIllustrative heading\n---\nRequired `heading-boundary.md`\n\n> - illustrative context\n> - Required `quote-boundary.md`\n\n`kept.md` is illustrative.\n",
-  });
-
-  const result = analyzeDocPaths(root);
-
-  for (const expected of [
-    "code-boundary.md",
-    "heading-boundary.md",
-    "quote-boundary.md",
-  ])
-    assert.ok(
-      result.advisories.some((item) =>
-        item.includes(`${expected} does not resolve`),
-      ),
-      expected,
-    );
-  assert.ok(
-    !result.advisories.some((item) =>
-      item.includes("kept.md does not resolve"),
-    ),
-  );
-});
-
-test("keeps tracked-text sentence exceptions within their current sections", () => {
-  const root = fixture({
-    "notes.txt":
-      "Illustrative heading\n---\nRequired `setext-missing.md`\n\nIllustrative prose.\n# Required paths\nRequired `atx-missing.md`\n\n`same-sentence.md` is illustrative.\n",
-  });
-
-  const result = analyzeDocPaths(root);
-
-  for (const expected of ["setext-missing.md", "atx-missing.md"])
-    assert.ok(
-      result.advisories.some((item) =>
-        item.includes(`${expected} does not resolve`),
-      ),
-      expected,
-    );
-  assert.ok(
-    !result.advisories.some((item) =>
-      item.includes("same-sentence.md does not resolve"),
-    ),
-  );
-});
-
-test("does not let prose exceptions suppress tracked paths inside headings", () => {
-  const root = fixture({
-    "notes.txt":
-      "# Required `heading-missing.md`\nThis following prose is illustrative.\n\n# Required `blank-separated.md`\n\nThis prose is illustrative.\n\n# `same-line.md` is illustrative.\n",
-  });
-
-  const result = analyzeDocPaths(root);
-
-  for (const expected of ["heading-missing.md", "blank-separated.md"])
-    assert.ok(
-      result.advisories.some((item) =>
-        item.includes(`${expected} does not resolve`),
-      ),
-      expected,
-    );
-  assert.ok(
-    !result.advisories.some((item) =>
-      item.includes("same-line.md does not resolve"),
-    ),
-  );
-});
-
-test("isolates indented code candidates from following illustrative prose", () => {
-  const root = fixture({
-    "notes.txt":
-      "Illustrative context\n    Required `preceding-code.md`\n\n    Required `indented-missing.md`\nIllustrative prose.\n\n`same-context.md` is illustrative.\n",
-  });
-
-  const result = analyzeDocPaths(root);
-
-  assert.ok(
-    result.advisories.some((item) =>
-      item.includes("preceding-code.md does not resolve"),
-    ),
-  );
-  assert.ok(
-    result.advisories.some((item) =>
-      item.includes("indented-missing.md does not resolve"),
-    ),
-  );
-  assert.ok(
-    !result.advisories.some((item) =>
-      item.includes("same-context.md does not resolve"),
-    ),
-  );
-});
-
-test("keeps multi-digit numbered-list sentence exceptions through continuations", () => {
-  const root = fixture({
-    "notes.txt":
-      "10. Required `one-line-numbered.md` is illustrative.\n\n10. Required `wrapped-numbered.md` is\n    illustrative.\n\n10. This continuation is illustrative\n    Required `continued-numbered.md`.\n\n10. Required `separate-numbered.md` is\n\n    illustrative.\n\n10. This continuation is illustrative\n\n    Required `separate-continuation.md`.\n\n10. Required `heading-boundary.md` is\n    ## Illustrative\n\n10. Required `fence-boundary.md` is\n    ```\n    illustrative\n",
-  });
-
-  const result = analyzeDocPaths(root);
-
-  assert.ok(
-    !result.advisories.some((item) =>
-      item.includes("one-line-numbered.md does not resolve"),
-    ),
-  );
-  assert.ok(
-    !result.advisories.some((item) =>
-      item.includes("wrapped-numbered.md does not resolve"),
-    ),
-  );
-  assert.ok(
-    !result.advisories.some((item) =>
-      item.includes("continued-numbered.md does not resolve"),
-    ),
-  );
-  assert.ok(
-    result.advisories.some((item) =>
-      item.includes("separate-numbered.md does not resolve"),
-    ),
-  );
-  assert.ok(
-    result.advisories.some((item) =>
-      item.includes("separate-continuation.md does not resolve"),
-    ),
-  );
-  for (const expected of ["heading-boundary.md", "fence-boundary.md"])
-    assert.ok(
-      result.advisories.some((item) =>
-        item.includes(`${expected} does not resolve`),
-      ),
-      expected,
-    );
-});
-
-test("keeps Markdown heading sentence exceptions on the heading line", () => {
-  const root = fixture({
-    "docs/guide.md":
-      "# `same-heading.md` is illustrative.\n\n# Required `separate-heading.md`\nIllustrative prose.\n",
-  });
-
-  const result = analyzeDocPaths(root);
-
-  assert.ok(
-    !result.advisories.some((item) =>
-      item.includes("same-heading.md does not resolve"),
-    ),
-  );
-  assert.ok(
-    result.advisories.some((item) =>
-      item.includes("separate-heading.md does not resolve"),
-    ),
-  );
 });
 
 test("keeps fragment validation for Markdown destinations out of inline fragments", () => {
@@ -787,7 +439,7 @@ test("excludes Git index gitlinks while retaining ordinary tracked input diagnos
   const root = fixture({
     "docs/guide.md": "[valid](target.md)\n",
     "docs/target.md": "# Target\n",
-    "stale.txt": "tracked text\n",
+    "stale.md": "tracked text\n",
   });
   assert.equal(
     spawnSync(
@@ -806,7 +458,7 @@ test("excludes Git index gitlinks while retaining ordinary tracked input diagnos
     0,
   );
   fs.mkdirSync(path.join(root, "submodule"));
-  fs.rmSync(path.join(root, "stale.txt"));
+  fs.rmSync(path.join(root, "stale.md"));
 
   const result = analyzeDocPaths(root);
 
@@ -815,7 +467,7 @@ test("excludes Git index gitlinks while retaining ordinary tracked input diagnos
   );
   assert.ok(
     result.advisories.some((item) =>
-      item.includes("stale.txt:1 [coverage] incomplete coverage"),
+      item.includes("stale.md:1 [coverage] incomplete coverage"),
     ),
   );
 });
@@ -879,7 +531,6 @@ test("rejects tracked source replacements and escaping ancestors before reading"
   assert.doesNotMatch(JSON.stringify(result), /OUTSIDE_SOURCE_CANARY/);
   for (const rel of [
     "docs/replaced.md",
-    "docs/replaced.txt",
     "docs/contained.md",
     "docs/escaping/guide.md",
   ])
@@ -890,24 +541,6 @@ test("rejects tracked source replacements and escaping ancestors before reading"
           !item.includes("OUTSIDE_SOURCE_CANARY"),
       ),
       rel,
-    );
-});
-
-test("leaves dynamic inline paths to manual review without suppressing static paths", () => {
-  const dynamicPath = `prefix/\${value}/file.md`;
-  const root = fixture({
-    "example.mjs": `const dynamic = \`${dynamicPath}\`; const staticPath = \`missing.md\`;\n`,
-    "guide.md": `\`${dynamicPath}\`\n\n\`missing.md\`\n`,
-  });
-  const result = analyzeDocPaths(root);
-  assert.ok(!result.advisories.some((item) => item.includes(dynamicPath)));
-  for (const file of ["example.mjs", "guide.md"])
-    assert.ok(
-      result.advisories.some(
-        (item) =>
-          item.startsWith(`${file}:`) &&
-          item.includes("missing.md does not resolve"),
-      ),
     );
 });
 
@@ -925,208 +558,6 @@ test("validates mixed-language heading slugs without hiding missing fragments", 
         item.includes(`[fragment] #${fragment} does not match`),
       ),
     );
-});
-
-test("checks literal ADR citations in tracked text from the repository root", () => {
-  const root = fixture({
-    "docs/adr/decision.md": "# Decision\n",
-    "src/nested/example.rs": [
-      "// See docs/adr/decision.md.",
-      "// See `docs/adr/decision.md:12`.",
-      "// See docs/adr/missing.md:12:3.",
-      "// See `docs/adr/quoted-missing.md`.",
-      "// docs/adr/solo.md is absent.",
-      "// docs/adr/old.md is absent; docs/adr/required.md must exist.",
-      "// `docs/adr/quoted-old.md` is absent; docs/adr/mixed-required.md must exist.",
-      "// See docs/adr/absent.md.",
-    ].join("\n"),
-  });
-  const result = analyzeDocPaths(root);
-  const citations = result.advisories.filter((item) =>
-    item.includes("[citation]"),
-  );
-  assert.equal(citations.length, 7, citations.join("\n"));
-  for (const name of [
-    "missing",
-    "quoted-missing",
-    "old",
-    "required",
-    "quoted-old",
-    "mixed-required",
-    "absent",
-  ])
-    assert.equal(
-      citations.filter((item) => item.includes(`docs/adr/${name}.md `)).length,
-      1,
-    );
-  assert.ok(
-    !result.advisories.some((item) => item.includes("docs/adr/decision.md")),
-  );
-  assert.ok(
-    !result.advisories.some((item) => item.includes("docs/adr/solo.md")),
-  );
-});
-
-test("keeps bare ADR citation recognition bounded to complete literal tokens", () => {
-  const root = fixture({
-    "source.txt": [
-      "https://example.com/docs/adr/url.md",
-      "prefixdocs/adr/prefix.md",
-      "édocs/adr/unicode-prefix.md",
-      "other/docs/adr/nested.md",
-      "/docs/adr/absolute.md",
-      "docs/adr/backup.md.bak",
-      "docs/adr/child.md/more",
-      `docs/adr/\${dynamic}.md`,
-      "docs/adr/<slug>.md",
-      "docs/adr/unicode-é.md",
-    ].join("\n"),
-  });
-  fs.writeFileSync(path.join(root, "untracked.txt"), "docs/adr/untracked.md");
-  assert.deepEqual(analyzeDocPaths(root).advisories, []);
-});
-
-test("limits inline path guesses to standalone static filename tokens", () => {
-  const skipped = [
-    "inputVolume / 100",
-    "ilammy/msvc-dev-cmd@v1",
-    'dofile("Scripts/DCS-BIOS/BIOS.lua")',
-    "open('docs/missing.md')",
-    "value=docs/missing.md",
-  ];
-  const required = [
-    "src/missing.rs:12:3",
-    "../missing-dir/",
-    "src\\missing.ts",
-    "자료/없는.md",
-  ];
-  const content = [...skipped, ...required, "src/present.rs", "자료/", "./src/"]
-    .map((value) => `\`${value}\``)
-    .join("\n\n");
-  const root = fixture({
-    "guide.md": content,
-    "source.txt": content,
-    "src/present.rs": "// Present\n",
-    "자료/present.txt": "Present\n",
-  });
-  const result = analyzeDocPaths(root);
-  assert.equal(result.blocking.length, 0);
-  for (const file of ["guide.md", "source.txt"]) {
-    const findings = result.advisories.filter((item) =>
-      item.startsWith(`${file}:`),
-    );
-    assert.equal(findings.length, required.length, findings.join("\n"));
-    for (const value of required)
-      assert.ok(
-        findings.some((item) =>
-          item.includes(value.replace(/:\d+(?::\d+)?$/, "")),
-        ),
-      );
-  }
-});
-
-test("validates complete Markdown inline tokens before destination normalization", () => {
-  const root = fixture({
-    "README.md": [
-      "# Root",
-      "",
-      "`docs/present%20file.md`",
-      "",
-      "`docs/missing%20file.md`",
-      "",
-      "`inputVolume/100?1:0`",
-      "",
-      "`inputVolume/100#call()`",
-      "",
-      "`docs/page.md#section`",
-      "",
-      "[page](docs/page.md)",
-      "",
-    ].join("\n"),
-    "docs/present file.md": "# Present\n",
-    "docs/page.md": "# Section\n",
-  });
-  const result = analyzeDocPaths(root);
-  assert.deepEqual(result.blocking, []);
-  assert.equal(result.advisories.length, 1, result.advisories.join("\n"));
-  assert.match(
-    result.advisories[0],
-    /\[inline\] docs\/missing%20file\.md does not resolve/,
-  );
-});
-
-test("keeps filename-only inline fragment references in path coverage", () => {
-  const root = fixture({
-    "README.md": [
-      "# Root",
-      "",
-      "`missing.md#section`",
-      "",
-      "`page.md#missing-heading`",
-      "",
-      "`page.md#section`",
-      "",
-    ].join("\n"),
-    "page.md": "# Section\n",
-  });
-  const result = analyzeDocPaths(root);
-  assert.equal(result.advisories.length, 2, result.advisories.join("\n"));
-  assert.ok(
-    result.advisories.some((item) =>
-      item.includes("[inline] missing.md#section does not resolve"),
-    ),
-  );
-  assert.ok(
-    result.advisories.some((item) =>
-      item.includes("[fragment] #missing-heading does not match"),
-    ),
-  );
-});
-
-test("normalizes supported non-Markdown inline destinations before resolving files", () => {
-  const root = fixture({
-    "src/source.txt": [
-      "`page.md#section`",
-      "`page.md#uninspected-heading`",
-      "`missing.md#section`",
-      "`present%20file.md`",
-      "`missing%20file.md`",
-      "`docs/adr/decision.md`",
-    ].join("\n\n"),
-    "src/page.md": "# Section\n",
-    "src/present file.md": "# Present\n",
-    "docs/adr/decision.md": "# Decision\n",
-  });
-  const result = analyzeDocPaths(root);
-  assert.equal(result.advisories.length, 2, result.advisories.join("\n"));
-  assert.ok(
-    result.advisories.some((item) =>
-      item.includes("[inline] missing.md#section does not resolve"),
-    ),
-  );
-  assert.ok(
-    result.advisories.some((item) =>
-      item.includes("[inline] missing%20file.md does not resolve"),
-    ),
-  );
-});
-
-test("preserves CommonMark sentence exceptions in table-looking text", () => {
-  const root = fixture({
-    "docs/guide.md":
-      "| Example |\n| --- |\n| absent `missing/file.md` |\n\nRequired `missing/required.md`.\n",
-  });
-  const result = analyzeDocPaths(root);
-  assert.ok(
-    !result.advisories.some((item) =>
-      item.includes("missing/file.md does not resolve"),
-    ),
-  );
-  assert.ok(
-    result.advisories.some((item) =>
-      item.includes("missing/required.md does not resolve"),
-    ),
-  );
 });
 
 test("keeps question marks after the fragment delimiter in the fragment", () => {
@@ -1281,7 +712,7 @@ test("decodes target and fragment independently when the other URL component is 
 });
 
 test("reports legacy gate success separately from advisory scan coverage", () => {
-  const root = fixture({ "guide.md": "`missing.md`\n" });
+  const root = fixture({ "guide.md": "[missing][ref]\n\n[ref]: missing.md\n" });
   const result = spawnSync(process.execPath, [script, "--root", root], {
     encoding: "utf8",
   });
@@ -1289,70 +720,6 @@ test("reports legacy gate success separately from advisory scan coverage", () =>
   assert.match(result.stdout, /Legacy unresolved-link gate passed/);
   assert.match(result.stdout, /Advisory candidates checked: 1/);
   assert.doesNotMatch(result.stdout, /All .*verified|tracked Markdown files/);
-});
-
-test("prioritizes explicit advisories and discloses per-kind truncation", () => {
-  const root = fixture({
-    "a-noise.md": Array.from(
-      { length: 105 },
-      (_, index) => `\`missing-${index}.md\``,
-    ).join("\n\n"),
-    "docs/z-explicit.md":
-      "[broken](missing.md)\n[reference][ref]\n![image][img]\n[fragment](../target.md#missing)\n[fallback](root.md)\n\n[ref]: missing-reference\n[img]: missing-image\n",
-    "target.md": "# Target\n",
-    "root.md": "# Root\n",
-    "zz-notes.txt": "docs/adr/missing.md\n",
-    "zzz-coverage.md": "[manual](html.md#unknown)\n",
-    "html.md": "<div>HTML</div>\n",
-  });
-  const normal = spawnSync(process.execPath, [script, "--root", root], {
-    encoding: "utf8",
-  });
-  const verbose = spawnSync(
-    process.execPath,
-    [script, "--root", root, "--verbose"],
-    { encoding: "utf8" },
-  );
-  assert.equal(normal.status, 1);
-  assert.equal(verbose.status, 1);
-  const advisoryLines = (output) =>
-    output.split("\n").filter((line) => /^⚠️ {2}ADVISORY .*:\d+ \[/.test(line));
-  const shown = advisoryLines(normal.stdout);
-  const all = advisoryLines(verbose.stdout);
-  assert.equal(shown.length, 100);
-  assert.equal(all.length, 112);
-  assert.deepEqual(shown, all.slice(0, 100));
-  assert.deepEqual(
-    shown.slice(0, 5).map((line) => line.match(/:\d+ \[([^\]]+)\]/)[1]),
-    ["link", "reference", "image", "fragment", "fallback"],
-  );
-  for (const kind of [
-    "link",
-    "reference",
-    "image",
-    "fragment",
-    "fallback",
-    "coverage",
-    "citation",
-  ])
-    assert.match(
-      normal.stdout,
-      new RegExp(`Advisory ${kind}: 1 total, 1 shown, 0 omitted`),
-    );
-  assert.match(
-    normal.stdout,
-    /Advisory inline: 105 total, 93 shown, 12 omitted/,
-  );
-  assert.match(
-    verbose.stdout,
-    /Advisory inline: 105 total, 105 shown, 0 omitted/,
-  );
-  assert.match(normal.stdout, /12 additional advisory finding\(s\) suppressed/);
-  assert.doesNotMatch(verbose.stdout, /suppressed/);
-  assert.deepEqual(
-    normal.stdout.split("\n").filter((line) => line.startsWith("❌")),
-    verbose.stdout.split("\n").filter((line) => line.startsWith("❌")),
-  );
 });
 
 test("excludes untracked local kiki data without weakening repository blockers", () => {
@@ -1384,26 +751,85 @@ test("excludes untracked local kiki data without weakening repository blockers",
   );
 });
 
-test("resolves only exact Markdown ADR inline citations from the repository root", () => {
+test("leaves prose and inline code paths to manual review without reading non-Markdown sources", () => {
   const root = fixture({
-    "docs/adr/valid.md": "# Valid\n",
-    "nested/docs/adr/shadow.md": "# Shadow\n",
-    "nested/other/docs/adr/relative.md": "# Relative\n",
-    "nested/guide.md": [
-      "`docs/adr/valid.md:12:3`",
-      "`docs/adr/shadow.md`",
-      "`other/docs/adr/relative.md`",
-      "`./docs/adr/shadow.md`",
-      "[relative](docs/adr/shadow.md)",
-      "`docs/adr/optional.md` is absent.",
-      "Bare docs/adr/bare-missing.md stays outside Markdown coverage.",
-      "`other/docs/adr/missing.md`",
-    ].join("\n\n"),
+    "README.md":
+      "`missing.md` and docs/adr/missing.md\n\n`docs/adr/inline.md:12`\n",
+    "source.txt": "docs/adr/missing.md and `missing.md`\n",
+  });
+  const { result, reads } = observeReads(() => analyzeDocPaths(root));
+  assert.deepEqual(result.advisories, []);
+  assert.equal(result.checked, 0);
+  assert.ok(
+    !reads.some(({ requested }) => requested === path.join(root, "source.txt")),
+  );
+});
+
+test("uses AST link nodes for blocking and keeps image and reference nodes advisory", () => {
+  const root = fixture({
+    "README.md": [
+      "~~~md",
+      "[example](fenced.md)",
+      "~~~",
+      "",
+      "`[example](inline.md)`",
+      "",
+      "<!-- [example](comment.md) -->",
+      "",
+      '[actual](missing.md "title")',
+      "",
+      "[nested](missing(paren).md)",
+      "",
+      "![image](image.png)",
+      "[reference][ref]",
+      "",
+      "[ref]: reference.md",
+    ].join("\n"),
   });
   const result = analyzeDocPaths(root);
-  assert.deepEqual(result.blocking, []);
-  assert.deepEqual(result.advisories, [
-    "nested/guide.md:3 [citation] docs/adr/shadow.md does not resolve inside the repository",
-    "nested/guide.md:15 [inline] other/docs/adr/missing.md does not resolve inside the repository",
+  assert.deepEqual(result.blocking, [
+    "README.md:9 [link] missing.md → not found",
+    "README.md:11 [link] missing(paren).md → not found",
   ]);
+  assert.equal(result.advisories.length, 4);
+});
+
+test("requires regular image files while retaining ordinary directory links", () => {
+  const root = fixture({
+    "README.md":
+      "![directory](assets)\n[directory](assets)\n![valid](assets/logo.svg)\n",
+    "assets/logo.svg": "<svg/>\n",
+  });
+  assert.deepEqual(analyzeDocPaths(root).advisories, [
+    "README.md:1 [image] assets does not resolve to a regular file",
+  ]);
+});
+
+test("discloses capped explicit advisories and prints every finding in verbose mode", () => {
+  const root = fixture({
+    "README.md": Array.from(
+      { length: 105 },
+      (_, i) => `[missing][ref${i}]\n\n[ref${i}]: missing-${i}.md`,
+    ).join("\n\n"),
+  });
+  for (const verbose of [false, true]) {
+    const result = spawnSync(
+      process.execPath,
+      [script, "--root", root, ...(verbose ? ["--verbose"] : [])],
+      { encoding: "utf8" },
+    );
+    assert.equal(result.status, 0);
+    assert.match(
+      result.stdout,
+      new RegExp(
+        `Advisory reference: 105 total, ${verbose ? 105 : 100} shown, ${verbose ? 0 : 5} omitted`,
+      ),
+    );
+    assert.equal(
+      result.stdout
+        .split("\n")
+        .filter((line) => /ADVISORY .*\[reference\]/.test(line)).length,
+      verbose ? 105 : 100,
+    );
+  }
 });
