@@ -2,8 +2,11 @@
 
 `libvosk.dylib` is the unmodified `vosk/libvosk.dyld` entry from the official
 [Vosk 0.3.44 macOS universal2 wheel](https://pypi.org/project/vosk/0.3.44/#files).
-It contains arm64 and x86_64 slices. This platform uses 0.3.44 because the
-upstream 0.3.45 release does not publish a macOS binary.
+The upstream binary contains arm64 and x86_64 slices and is retained unchanged
+for checksum verification. Kiki uses it for
+[Apple Silicon macOS support](../../docs/getting-started.md#macos-native-tests);
+the bundled x86_64 slice does not imply Intel Mac support. This platform uses
+0.3.44 because the upstream 0.3.45 release does not publish a macOS binary.
 
 [The restore script](../../scripts/download-vosk-macos.sh) pins the download URL
 and SHA-256 hashes of both the wheel and extracted library. The binary is stored

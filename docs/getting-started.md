@@ -58,6 +58,8 @@ initializes the MSVC build environment explicitly.
 
 ### macOS native tests
 
+Kiki supports Apple Silicon (arm64) Macs only. Intel Macs are not supported.
+
 Install Xcode Command Line Tools, then materialize the native library, shared
 speech model, and test fixtures with `git lfs pull`. Run `npm run validate:local`
 for the default-feature suite, including real Vosk recognition tests.
