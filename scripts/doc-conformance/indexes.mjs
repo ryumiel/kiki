@@ -39,17 +39,19 @@ function resolveLinkTarget(realRoot, dir, rawDestination) {
     // Not percent-encoded; use the destination as written.
   }
 
-  let real = containedRealPath(
-    realRoot,
-    path.resolve(realRoot, dir, destination),
-  );
+  let written = path.resolve(realRoot, dir, destination);
+  let real = containedRealPath(realRoot, written);
   if (real === null) return null;
 
   if (fs.statSync(real).isDirectory()) {
+    written = path.join(written, "README.md");
     real = containedRealPath(realRoot, path.join(real, "README.md"));
     if (real === null || !fs.statSync(real).isFile()) return null;
   }
-  return toRepoPath(realRoot, real);
+  return {
+    written: toRepoPath(realRoot, written),
+    real: toRepoPath(realRoot, real),
+  };
 }
 
 // Repo-relative targets of the navigable links in `rel`, read from its mdast
@@ -65,7 +67,7 @@ function readLinkTargets(realRoot, rel) {
   const targets = new Set();
   for (const node of markdownLinkNodes(content)) {
     const target = resolveLinkTarget(realRoot, dir, node.destination);
-    if (target) targets.add(target);
+    if (target) targets.add(target.real);
   }
   return { targets };
 }
@@ -293,7 +295,7 @@ export function findIndexFindings(root, files) {
         continue;
       const target = external
         ? null
-        : resolveLinkTarget(realRoot, bucket, node.destination);
+        : resolveLinkTarget(realRoot, bucket, node.destination)?.written;
       if (target && immediate.includes(target))
         links.push({ target, line: node.position?.start?.line ?? 1 });
       else if (target || external)

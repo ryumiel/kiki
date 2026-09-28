@@ -539,9 +539,7 @@ export function analyzeDocPaths(root = DEFAULT_ROOT) {
         kind = "image";
       } else if (isTracked && node.type === "inlineCode") {
         url = node.value;
-        kind = /docs\/adr\/[\w.-]+\.md(?::\d+(?::\d+)?)?/i.test(url)
-          ? "citation"
-          : "inline";
+        kind = isAdrCitation(url) ? "citation" : "inline";
       }
       if (!url) continue;
       const inline = kind === "inline" || kind === "citation";
@@ -574,7 +572,10 @@ export function analyzeDocPaths(root = DEFAULT_ROOT) {
         );
         continue;
       }
-      const found = legacyResolve(root, file, target);
+      const found =
+        kind === "citation"
+          ? sourceEligibility(root, target).file && { strict: true }
+          : legacyResolve(root, file, target);
       if (!found) {
         advisory(
           advisories,

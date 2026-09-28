@@ -1,8 +1,11 @@
 import assert from "node:assert/strict";
+import fs from "node:fs";
+import path from "node:path";
 import { test } from "node:test";
 import {
   analyze,
   initializeGit,
+  tempRoot,
   trackAll,
   useRepositoryFixture,
   write,
@@ -598,3 +601,35 @@ for (const [name, inventory] of [
     );
   });
 }
+
+test("does not credit an untracked alias as an immediate tracked inventory member", () => {
+  write("docs/specs/one.md", "# One\n");
+  write("docs/specs/README.md", "# Specs\n\n- [Alias](alias.md)\n");
+  initializeGit();
+  trackAll();
+  fs.symlinkSync("one.md", path.join(tempRoot, "docs/specs/alias.md"));
+  const findings = analyze({ includeMechanicalCoverage: true }).filter((item) =>
+    item.rule.startsWith("index_"),
+  );
+  assert.deepEqual(findings.map((item) => item.rule).sort(), [
+    "index_missing",
+    "index_non_member",
+  ]);
+});
+
+test("normalizes percent escapes and dot segments for inventory membership", () => {
+  write("docs/specs/one.md", "# One\n");
+  write("docs/specs/two.md", "# Two\n");
+  write(
+    "docs/specs/README.md",
+    "# Specs\n\n- [One](./%6fne.md#section)\n- [Two](../specs/two.md?view=1)\n",
+  );
+  initializeGit();
+  trackAll();
+  assert.deepEqual(
+    analyze({ includeMechanicalCoverage: true }).filter((item) =>
+      item.rule.startsWith("index_"),
+    ),
+    [],
+  );
+});

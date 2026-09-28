@@ -1383,3 +1383,27 @@ test("excludes untracked local kiki data without weakening repository blockers",
     ),
   );
 });
+
+test("resolves only exact Markdown ADR inline citations from the repository root", () => {
+  const root = fixture({
+    "docs/adr/valid.md": "# Valid\n",
+    "nested/docs/adr/shadow.md": "# Shadow\n",
+    "nested/other/docs/adr/relative.md": "# Relative\n",
+    "nested/guide.md": [
+      "`docs/adr/valid.md:12:3`",
+      "`docs/adr/shadow.md`",
+      "`other/docs/adr/relative.md`",
+      "`./docs/adr/shadow.md`",
+      "[relative](docs/adr/shadow.md)",
+      "`docs/adr/optional.md` is absent.",
+      "Bare docs/adr/bare-missing.md stays outside Markdown coverage.",
+      "`other/docs/adr/missing.md`",
+    ].join("\n\n"),
+  });
+  const result = analyzeDocPaths(root);
+  assert.deepEqual(result.blocking, []);
+  assert.deepEqual(result.advisories, [
+    "nested/guide.md:3 [citation] docs/adr/shadow.md does not resolve inside the repository",
+    "nested/guide.md:15 [inline] other/docs/adr/missing.md does not resolve inside the repository",
+  ]);
+});
