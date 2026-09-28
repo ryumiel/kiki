@@ -49,28 +49,30 @@ desktop-ipc-boundary (Ubuntu, 5 min)
 
 [`.github/workflows/docs.yml`](../../.github/workflows/docs.yml) runs three
 independent Ubuntu jobs on manual dispatch, on pushes to `main` and `master`,
-and on pull requests, filtered to the documentation, Markdown, contract, and
-validator paths the workflow file lists; the workflow file is authoritative for
-that filter and for the exact commands.
+and on every pull request. It has no path filter, so changes to every tracked
+input class can reach the documentation validators; the workflow file remains
+authoritative for the exact commands.
 
 - `link-check` (shown as "Link Check") runs lychee over every Markdown file.
 - `markdown-lint` (shown as "Markdown Lint") runs the tracked-Markdown lint.
 - `validate-docs` (shown as "Validate Documentation") runs the Mermaid, doc
-  port, and doc path validators, each of which fails the job, and then the
+  port, and doc-path validators, each of which fails the job, then the
+  documentation coverage fixtures and
   general documentation conformance check (`npm run check:docs:conformance`) as
   an advisory step. That command does not perform ADR conformance or
   before/after acceptance; decision-record review remains manual under AFDS
   §7.4 and the documentation checklist.
 
-The advisory step is non-blocking in both directions. It runs whenever the job
+The advisory steps are non-blocking in both directions. They run whenever the job
 was not cancelled, so its findings appear even after an earlier validator has
 already failed the job, and its own result never changes the job's result. Its
 findings are printed to the step log and are advisory, as described under
 Advisory Conformance Checks in the
-[documentation checklists](../guidelines/documentation-checklists.md); a failed
-advisory step inside a passing job means the script itself did not complete,
-not that the documentation failed a gate. Promoting one of its rules to a
-blocking check is a separate change under
+[documentation checklists](../guidelines/documentation-checklists.md). A failed
+coverage-fixture assertion signals a validator regression, while a failed
+conformance step signals that its script did not complete; neither result makes
+the documentation fail a gate. Promoting one of its rules to a blocking check is
+a separate change under
 [AFDS §7.4](../guidelines/documentation-standard.md).
 
 ---

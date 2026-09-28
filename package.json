@@ -21,6 +21,7 @@
     "test:validate-mermaid": "node --test scripts/validate-mermaid.test.mjs",
     "prepare": "git config core.hooksPath scripts/hooks",
     "check:docs:conformance": "node scripts/check-doc-conformance.mjs",
+    "test:docs:coverage": "node --test scripts/validate-doc-paths.test.mjs scripts/check-doc-conformance.test.mjs scripts/doc-conformance/discovery.test.mjs scripts/doc-conformance/harness.test.mjs scripts/doc-conformance/indexes.test.mjs scripts/doc-conformance/repository.test.mjs scripts/doc-conformance/structure.test.mjs",
     "validate:docs": "npm run lint:markdown && npm run test:validate-mermaid && npm run validate:mermaid && node scripts/validate-doc-ports.mjs && node scripts/validate-doc-paths.mjs",
     "validate:local": "npm run validate:docs && npm run format:check && npm run lint:web && npm run lint:rust && cargo test --workspace && npm run validate:tsrs && npm run test:codegen && node scripts/check-desktop-ipc-boundary.mjs && npm run typecheck:desktop && npm --prefix desktop test && npm run typecheck:rio && npm --prefix rio test && npm --prefix rio run generate:contracts -- --check && npm --prefix rio run validate:contracts && node scripts/validate-intent-contracts.mjs",
     "validate:tsrs": "npm run codegen:tsrs-imports && npx @biomejs/biome format --write desktop/src/contracts/DesktopErrorCode.ts desktop/src/contracts/DesktopErrorKind.ts desktop/src/contracts/CommsChangedPayload.ts desktop/src/contracts/ConnectivityChangedPayload.ts desktop/src/contracts/FlightContextChangedPayload.ts && git diff --exit-code -- desktop/src/contracts/DesktopErrorCode.ts desktop/src/contracts/DesktopErrorKind.ts desktop/src/contracts/CommsChangedPayload.ts desktop/src/contracts/ConnectivityChangedPayload.ts desktop/src/contracts/FlightContextChangedPayload.ts",
@@ -34,10 +35,13 @@
   "devDependencies": {
     "@biomejs/biome": "^2.4.7",
     "@mermaid-js/mermaid-cli": "^11.12.0",
+    "github-slugger": "^2.0.0",
     "json-schema-to-typescript": "^15.0.4",
     "lint-staged": "^16.4.0",
     "markdownlint-cli2": "^0.21.0",
     "mdast-util-from-markdown": "^2.0.3",
+    "mdast-util-gfm-table": "^2.0.0",
+    "micromark-extension-gfm-table": "^2.1.2",
     "ws": "^8.17.0"
   }
 }

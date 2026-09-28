@@ -4,35 +4,7 @@ on:
   workflow_dispatch:
   push:
     branches: [main, master]
-    paths:
-      - '.github/workflows/docs.yml'
-      - 'docs/**'
-      - '**/*.md'
-      - 'crates/**/*.rs'
-      - 'rio/src/**/*.ts'
-      - 'contracts/**'
-      - 'scripts/validate-doc-*.mjs'
-      - 'scripts/validate-mermaid.mjs'
-      - 'scripts/check-doc-conformance.mjs'
-      - 'package.json'
-      - 'package-lock.json'
-      - 'lychee.toml'
-      - '.markdownlint.json'
   pull_request:
-    paths:
-      - '.github/workflows/docs.yml'
-      - 'docs/**'
-      - '**/*.md'
-      - 'crates/**/*.rs'
-      - 'rio/src/**/*.ts'
-      - 'contracts/**'
-      - 'scripts/validate-doc-*.mjs'
-      - 'scripts/validate-mermaid.mjs'
-      - 'scripts/check-doc-conformance.mjs'
-      - 'package.json'
-      - 'package-lock.json'
-      - 'lychee.toml'
-      - '.markdownlint.json'
 
 jobs:
   link-check:
@@ -94,6 +66,11 @@ jobs:
 
       - name: Validate doc paths
         run: node scripts/validate-doc-paths.mjs
+
+      - name: Documentation coverage fixtures (advisory)
+        if: ${{ !cancelled() }}
+        run: npm run test:docs:coverage
+        continue-on-error: true
 
       - name: Documentation conformance (advisory)
         if: ${{ !cancelled() }}

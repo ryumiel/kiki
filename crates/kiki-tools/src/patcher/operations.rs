@@ -2884,13 +2884,16 @@ mod tests {
             .iter_mut()
             .find(|entry| entry.existed_before)
             .unwrap();
-        entry.backup_rel_path = Some(std::path::PathBuf::from("..\\escape.bak"));
+        let target_path = entry.target_path.clone();
+        let target_before = fs::read(&target_path).unwrap();
+        entry.backup_rel_path = Some(std::path::PathBuf::from("..").join("escape.bak"));
         write_install_state_atomic(plan.state_file.as_ref().unwrap(), &state).unwrap();
 
         let results = op.revert();
         assert_eq!(results.len(), 1);
         assert!(!results[0].success);
         assert!(results[0].message.contains("invalid backup path"));
+        assert_eq!(fs::read(&target_path).unwrap(), target_before);
     }
 
     #[test]

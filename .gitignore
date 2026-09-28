@@ -22,11 +22,8 @@ Thumbs.db
 # DCS Backups (development backups - not for version control)
 .dcs-backups/
 
-# Kiki dev app data directory (except documentation)
-.kiki-dev/*
-!.kiki-dev/dcs-backups/
-.kiki-dev/dcs-backups/*
-!.kiki-dev/dcs-backups/MAP.md
+# Kiki dev app data directory and local DCS backup data
+.kiki-dev/
 
 # IDE and build artifacts
 .vscode/

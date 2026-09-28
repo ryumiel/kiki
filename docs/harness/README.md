@@ -4,4 +4,4 @@ Bucket index for `docs/harness/`: the external harness boundary — what the rep
 
 | Document | What it covers |
 |---|---|
-| [external-harness-boundary.md](external-harness-boundary.md) | Repository-owned durable truth versus harness-owned active state, the declared harness working directories, expected inputs, and handoff artifacts |
+| [external-harness-boundary.md](external-harness-boundary.md) | Repository-owned durable truth versus harness-owned active state, the declared harness working directories, verification and inspection boundaries, expected inputs, and handoff artifacts |

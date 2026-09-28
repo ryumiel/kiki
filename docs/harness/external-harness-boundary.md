@@ -38,7 +38,13 @@ This repository declares the following harness working directories, as the gitig
 | `.omc/` | Harness-specific working state |
 | `.worktrees/` | Git worktrees created for parallel work |
 
-Every declared path is gitignored, and nothing under it is ever tracked; the `harness-boundary` verification family owns verifying both properties against this list (AFDS §7.4). A harness that needs another working directory adds the glob here and to [.gitignore](../../.gitignore) in the same PR, rather than writing into a tracked bucket.
+Every declared path is gitignored, and nothing under it is ever tracked. The verification methods and their limits are owned by [AFDS §7.4](../guidelines/documentation-standard.md#74-verification-coverage). A harness that needs another working directory adds the glob here and to [.gitignore](../../.gitignore) in the same PR, rather than writing into a tracked bucket.
+
+## Verification Boundary
+
+Repository automation reads the canonical declaration and Git's tracked-path list to check leakage. It does not enumerate harness-owned active state, discover nested ignore scopes, or read policy files to generate additional checks. Manual ignore-policy review may inspect relevant working-tree policy sources without requiring those files to be tracked; it does not authorize inspection of harness data.
+
+Tracked-path evidence does not establish that a path is ignored. The [Harness-boundary checklist](../guidelines/documentation-checklists.md#change-review-checklist) owns ignore-policy review using Git, including nested rules and negations. The repository tooling does not implement an ignore-policy matcher.
 
 ## Expected Inputs From a Harness
 

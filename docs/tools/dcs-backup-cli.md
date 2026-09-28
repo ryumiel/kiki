@@ -207,6 +207,10 @@ By default, backups are stored in `<app-data>/dcs-backups/` where `<app-data>` i
 - Installed mode: `%APPDATA%\Kiki\dcs-backups/` (Windows) or `$XDG_DATA_HOME/kiki/dcs-backups/` (Unix)
 - Custom location: `$KIKI_DATA_DIR/dcs-backups/` (if `KIKI_DATA_DIR` is set)
 
+Development backup data is local operator state and is ignored by Git, including
+its directory map. This runbook and the backup module documentation remain the
+canonical durable guidance; do not promote backup contents into repository docs.
+
 **Examples:**
 
 ```bash
