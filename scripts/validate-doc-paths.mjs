@@ -768,13 +768,40 @@ function main() {
   }
   const result = analyzeDocPaths(path.resolve(options.root));
   for (const error of result.blocking) console.log(`❌ ${error}`);
-  const displayedAdvisories = options.verbose
-    ? result.advisories
-    : result.advisories.slice(0, 100);
-  for (const item of displayedAdvisories) console.log(`⚠️  ADVISORY ${item}`);
-  if (result.advisories.length > displayedAdvisories.length) {
+  const explicitKinds = new Set([
+    "link",
+    "reference",
+    "image",
+    "fragment",
+    "fallback",
+  ]);
+  const ordered = result.advisories
+    .map((text) => {
+      const kind = text.match(/:\d+ \[([a-z]+)\] /)?.[1] ?? "coverage";
+      return {
+        text,
+        kind,
+        tier: explicitKinds.has(kind) ? 0 : kind === "inline" ? 2 : 1,
+      };
+    })
+    .sort((a, b) => a.tier - b.tier);
+  const displayedAdvisories = options.verbose ? ordered : ordered.slice(0, 100);
+  for (const item of displayedAdvisories)
+    console.log(`⚠️  ADVISORY ${item.text}`);
+  const counts = new Map();
+  for (const [index, item] of ordered.entries()) {
+    const count = counts.get(item.kind) ?? { total: 0, shown: 0 };
+    count.total++;
+    if (index < displayedAdvisories.length) count.shown++;
+    counts.set(item.kind, count);
+  }
+  for (const [kind, { total, shown }] of counts)
     console.log(
-      `⚠️  ADVISORY ${result.advisories.length - displayedAdvisories.length} additional advisory finding(s) suppressed; rerun with --verbose to inspect all.`,
+      `Advisory ${kind}: ${total} total, ${shown} shown, ${total - shown} omitted.`,
+    );
+  if (ordered.length > displayedAdvisories.length) {
+    console.log(
+      `⚠️  ADVISORY ${ordered.length - displayedAdvisories.length} additional advisory finding(s) suppressed; rerun with --verbose to inspect all.`,
     );
   }
   console.log();

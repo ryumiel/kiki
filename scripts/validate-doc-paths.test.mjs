@@ -1290,3 +1290,67 @@ test("reports legacy gate success separately from advisory scan coverage", () =>
   assert.match(result.stdout, /Advisory candidates checked: 1/);
   assert.doesNotMatch(result.stdout, /All .*verified|tracked Markdown files/);
 });
+
+test("prioritizes explicit advisories and discloses per-kind truncation", () => {
+  const root = fixture({
+    "a-noise.md": Array.from(
+      { length: 105 },
+      (_, index) => `\`missing-${index}.md\``,
+    ).join("\n\n"),
+    "docs/z-explicit.md":
+      "[broken](missing.md)\n[reference][ref]\n![image][img]\n[fragment](../target.md#missing)\n[fallback](root.md)\n\n[ref]: missing-reference\n[img]: missing-image\n",
+    "target.md": "# Target\n",
+    "root.md": "# Root\n",
+    "zz-notes.txt": "docs/adr/missing.md\n",
+    "zzz-coverage.md": "[manual](html.md#unknown)\n",
+    "html.md": "<div>HTML</div>\n",
+  });
+  const normal = spawnSync(process.execPath, [script, "--root", root], {
+    encoding: "utf8",
+  });
+  const verbose = spawnSync(
+    process.execPath,
+    [script, "--root", root, "--verbose"],
+    { encoding: "utf8" },
+  );
+  assert.equal(normal.status, 1);
+  assert.equal(verbose.status, 1);
+  const advisoryLines = (output) =>
+    output.split("\n").filter((line) => /^⚠️ {2}ADVISORY .*:\d+ \[/.test(line));
+  const shown = advisoryLines(normal.stdout);
+  const all = advisoryLines(verbose.stdout);
+  assert.equal(shown.length, 100);
+  assert.equal(all.length, 112);
+  assert.deepEqual(shown, all.slice(0, 100));
+  assert.deepEqual(
+    shown.slice(0, 5).map((line) => line.match(/:\d+ \[([^\]]+)\]/)[1]),
+    ["link", "reference", "image", "fragment", "fallback"],
+  );
+  for (const kind of [
+    "link",
+    "reference",
+    "image",
+    "fragment",
+    "fallback",
+    "coverage",
+    "citation",
+  ])
+    assert.match(
+      normal.stdout,
+      new RegExp(`Advisory ${kind}: 1 total, 1 shown, 0 omitted`),
+    );
+  assert.match(
+    normal.stdout,
+    /Advisory inline: 105 total, 93 shown, 12 omitted/,
+  );
+  assert.match(
+    verbose.stdout,
+    /Advisory inline: 105 total, 105 shown, 0 omitted/,
+  );
+  assert.match(normal.stdout, /12 additional advisory finding\(s\) suppressed/);
+  assert.doesNotMatch(verbose.stdout, /suppressed/);
+  assert.deepEqual(
+    normal.stdout.split("\n").filter((line) => line.startsWith("❌")),
+    verbose.stdout.split("\n").filter((line) => line.startsWith("❌")),
+  );
+});
