@@ -42,9 +42,9 @@ Every declared path is gitignored, and nothing under it is ever tracked. The ver
 
 ## Verification Boundary
 
-Repository verification may inspect the declared paths and eligible policy sources selected for a check, but it must not enumerate harness-owned active state to discover more cases. Reading an eligible working-tree ignore file does not require that file to be tracked and does not authorize discovery of every untracked ignore scope.
+Repository automation reads the canonical declaration and Git's tracked-path list to check leakage. It does not enumerate harness-owned active state, discover nested ignore scopes, or read policy files to generate additional checks. Manual ignore-policy review may inspect relevant working-tree policy sources without requiring those files to be tracked; it does not authorize inspection of harness data.
 
-Automated evidence is bounded: a Git probe result describes that probe, and a tracked-path check identifies tracked leakage. Neither proves that all possible paths are ignored. Negation effectiveness and policy outside the sampled coverage are reviewed through the [Harness-boundary checklist](../guidelines/documentation-checklists.md#change-review-checklist). The repository tooling does not replace Git's ignore semantics with its own matcher.
+Tracked-path evidence does not establish that a path is ignored. The [Harness-boundary checklist](../guidelines/documentation-checklists.md#change-review-checklist) owns ignore-policy review using Git, including nested rules and negations. The repository tooling does not implement an ignore-policy matcher.
 
 ## Expected Inputs From a Harness
 

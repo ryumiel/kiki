@@ -61,7 +61,8 @@ Check these Kiki-specific impact areas:
 - **Index-completeness:** a bucket index lists exactly the bucket's files
   other than itself and every entry resolves; `docs/adr/README.md` has a Deleted records entry for
   every record deleted in history; no second listing of the same bucket exists
-  anywhere (AFDS §5.2, §5.7).
+  anywhere. Review full navigation from `MAP.md` through bucket indexes; the
+  automated MAP check covers only direct index links (AFDS §5.2, §5.7).
 - **Accepted deviation listed:** a "should" path this PR removes or
   intentionally leaves absent is listed under "Accepted deviations" in
   `MAP.md` with the reason and a revisit trigger (AFDS §4).
@@ -93,10 +94,10 @@ Check these Kiki-specific impact areas:
 - **Harness-boundary:** every glob declared in
   `docs/harness/external-harness-boundary.md` is covered by the repository
   `.gitignore` policy and `git ls-files -- <glob>` prints nothing; review
-  nested tracked leakage. Manually assess applicable negations and unsampled
-  paths, including whether an excluded parent prevents a child policy from
-  applying; passing automated probes do not establish complete ignore coverage.
-  Unsupported glob semantics remain manual. A new harness directory is declared before it
+  nested tracked leakage. Use Git to assess the ignore policy, including
+  applicable nested rules, negations, and whether an excluded parent prevents
+  a child policy from applying. Automated coverage checks tracked leakage only;
+  ignore behavior and unsupported glob semantics remain manual. A new harness directory is declared before it
   is used (AFDS §3).
 - **Storage by scope:** a new or updated doc lives with its owner: `docs/arch/`
   for cross-module architecture, module docs for module-owned algorithms and
@@ -151,13 +152,13 @@ Check these Kiki-specific impact areas:
   or checklist item is updated in the same PR (AFDS §7.2). Requirements and
   recommendations are stated plainly (AFDS §7.7).
 - **Links-and-paths:** every Markdown link resolves relative to its containing
-  file and every eligible inline path or ADR citation resolves unless the
-  sentence marks it illustrative, external, or absent. Review the advisory
-  strict-resolution, fallback, fragment, reference, inline-path, and citation
-  output from `npm run validate:docs`; recognizable command-shaped inline spans,
-  dynamic paths, and ambiguous anchors remain manual. Check that Markdown ADR
-  prose uses links; bare prose citations remain manual (§5.7). Legacy broken
-  Markdown links still block that command (AFDS §5.7, §7.4).
+  file, and local image destinations are files. Review explicit destination,
+  fallback, and fragment findings from `npm run validate:docs`. Manually check
+  inline paths, ADR citations, and non-Markdown references, including whether
+  their sentence marks them illustrative, external, or absent. Markdown ADR
+  prose uses links. Commands, constructed paths, custom anchors, and renderer
+  behavior remain manual. The blocking link gate uses Markdown AST syntax;
+  reference links, images, and fragments remain advisory (AFDS §5.7, §7.4).
 - **Structure lifecycle review:** the advisory analyzer checks literal bold
   `**Status:**` lines in guideline prose. Review other lifecycle fields and
   headings manually; the general prohibition on guideline lifecycle metadata
@@ -230,11 +231,11 @@ governance issues without enforcing them. It currently checks for:
   guideline templates, fenced examples, and inline code
 - missing required headings for roadmap items, tech-debt items, and module
   documentation types; advisory index completeness for tracked immediate bucket
-  list entries and canonical table rows, canonical harness
-  Git probe and tracked-leakage coverage, and structure coverage described in AFDS
-  §7.4. ADR conformance, history comparison, other lifecycle forms,
-  unsampled ignore policy, and unsupported harness glob semantics remain manual
-- possible `MAP.md` coverage gaps for primary durable docs
+  list entries and canonical table rows, harness tracked-leakage coverage, and
+  structure coverage described in AFDS §7.4. ADR conformance, history comparison,
+  other lifecycle forms, ignore policy, and unsupported harness glob semantics
+  remain manual
+- missing direct `MAP.md` links to selected primary documentation bucket indexes
 
 The command is advisory: its findings fail no hook or workflow until a separate
 issue explicitly promotes one of its rules. Findings should be reviewed for

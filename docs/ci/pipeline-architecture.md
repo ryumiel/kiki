@@ -56,7 +56,7 @@ authoritative for the exact commands.
 - `link-check` (shown as "Link Check") runs lychee over every Markdown file.
 - `markdown-lint` (shown as "Markdown Lint") runs the tracked-Markdown lint.
 - `validate-docs` (shown as "Validate Documentation") runs the Mermaid, doc
-  port, and legacy doc-path validators, each of which fails the job, then the
+  port, and doc-path validators, each of which fails the job, then the
   documentation coverage fixtures and
   general documentation conformance check (`npm run check:docs:conformance`) as
   an advisory step. That command does not perform ADR conformance or
