@@ -53,7 +53,7 @@ fn main() -> anyhow::Result<()> {
                 let source_paths = vosk_source_paths(&vosk_dir);
 
                 watch_vosk_inputs(&source_paths);
-                validate_vosk_inputs(&source_paths)?;
+                validate_vosk_inputs(&source_paths, VOSK_RECOVERY)?;
 
                 println!("cargo:rustc-link-search=native={}", vosk_dir.display());
                 let target_dir = find_target_profile_dir()?;
@@ -66,6 +66,7 @@ fn main() -> anyhow::Result<()> {
                 println!("cargo:rustc-link-search=native={}", vosk_dir);
                 println!("cargo:rustc-link-lib=dylib=vosk");
             }
+            build_support::VoskTarget::Macos => prepare_vosk_macos()?,
             build_support::VoskTarget::Unsupported => {}
         }
     }
@@ -105,37 +106,37 @@ fn watch_vosk_inputs(source_paths: &[PathBuf]) {
     }
 }
 
-fn validate_vosk_inputs(source_paths: &[PathBuf]) -> anyhow::Result<()> {
+fn validate_vosk_inputs(source_paths: &[PathBuf], recovery: &str) -> anyhow::Result<()> {
     for path in source_paths {
         let metadata = path.symlink_metadata().with_context(|| {
             format!(
-                "required Vosk asset is missing or unreadable: {}; {VOSK_RECOVERY}",
+                "required Vosk asset is missing or unreadable: {}; {recovery}",
                 path.display()
             )
         })?;
         if !metadata.is_file() {
             bail!(
-                "required Vosk asset is not a regular file: {}; {VOSK_RECOVERY}",
+                "required Vosk asset is not a regular file: {}; {recovery}",
                 path.display()
             );
         }
 
         let file = File::open(path).with_context(|| {
             format!(
-                "failed to open required Vosk asset: {}; {VOSK_RECOVERY}",
+                "failed to open required Vosk asset: {}; {recovery}",
                 path.display()
             )
         })?;
         let mut prefix = Vec::with_capacity(64);
         file.take(64).read_to_end(&mut prefix).with_context(|| {
             format!(
-                "failed to read required Vosk asset: {}; {VOSK_RECOVERY}",
+                "failed to read required Vosk asset: {}; {recovery}",
                 path.display()
             )
         })?;
         if build_support::is_git_lfs_pointer_prefix(&prefix) {
             bail!(
-                "required Vosk asset is an unmaterialized Git LFS pointer: {}; {VOSK_RECOVERY}",
+                "required Vosk asset is an unmaterialized Git LFS pointer: {}; {recovery}",
                 path.display()
             );
         }
@@ -199,4 +200,64 @@ fn find_target_profile_dir() -> anyhow::Result<PathBuf> {
         "failed to resolve Cargo profile directory from OUT_DIR {}",
         Path::new(&out_dir).display()
     )
+}
+
+/// Stage a development library with an absolute install name. Link arguments emitted
+/// by this crate do not propagate to downstream binaries, but the dylib install
+/// name does; this lets workspace tests and binaries run without DYLD overrides.
+fn prepare_vosk_macos() -> anyhow::Result<()> {
+    let vosk_dir = match std::env::var_os("VOSK_LIB_DIR") {
+        Some(path) => PathBuf::from(path),
+        None => workspace_root()?.join("third_party/vosk-osx-universal2-0.3.44"),
+    };
+    let source = vosk_dir.join("libvosk.dylib");
+    let sources = [source.clone()];
+    watch_vosk_inputs(&sources);
+    validate_vosk_inputs(
+        &sources,
+        "run `git lfs pull` or `bash scripts/download-vosk-macos.sh`; if VOSK_LIB_DIR is set, materialize libvosk.dylib there or unset it",
+    )?;
+    let out_dir = PathBuf::from(std::env::var_os("OUT_DIR").context("OUT_DIR is not set")?)
+        .canonicalize()
+        .context("failed to resolve OUT_DIR")?;
+    let staged = out_dir.join("libvosk.dylib");
+    // Never patch the vendored input or a caller's custom library.
+    if build_support::paths_refer_to_same_file(&source, &staged)? {
+        bail!("VOSK_LIB_DIR must not point to the Cargo staging directory");
+    }
+    std::fs::copy(&source, &staged).context("failed to stage macOS Vosk library")?;
+    for (tool, args) in [
+        (
+            "install_name_tool",
+            vec![
+                std::ffi::OsStr::new("-id"),
+                staged.as_os_str(),
+                staged.as_os_str(),
+            ],
+        ),
+        (
+            "codesign",
+            vec![
+                std::ffi::OsStr::new("--force"),
+                std::ffi::OsStr::new("--sign"),
+                std::ffi::OsStr::new("-"),
+                staged.as_os_str(),
+            ],
+        ),
+    ] {
+        let output = std::process::Command::new(tool)
+            .args(args)
+            .output()
+            .with_context(|| format!("failed to run {tool}; install Xcode Command Line Tools"))?;
+        if !output.status.success() {
+            bail!(
+                "{tool} failed for {}: {}",
+                staged.display(),
+                String::from_utf8_lossy(&output.stderr)
+            );
+        }
+    }
+    println!("cargo:rustc-link-search=native={}", out_dir.display());
+    println!("cargo:rustc-link-lib=dylib=vosk");
+    Ok(())
 }

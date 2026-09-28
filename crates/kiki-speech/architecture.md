@@ -237,7 +237,7 @@ The module is designed for backend substitutability via the `RecognizerBackend` 
 
 The Vosk library path can be customized via the `VOSK_LIB_DIR` environment variable:
 
-- **Default**: `third_party/vosk-win64-0.3.45` (Windows) or system library path (Linux)
+- **Default**: `third_party/vosk-win64-0.3.45` (Windows), `third_party/vosk-osx-universal2-0.3.44` (macOS), or system library path (Linux)
 - **Custom path**: Set `VOSK_LIB_DIR` to override the default location
 - **Windows inputs**: `libvosk.dll`, `libgcc_s_seh-1.dll`, `libstdc++-6.dll`,
   `libwinpthread-1.dll`, and `libvosk.lib` must be materialized regular files
@@ -250,7 +250,21 @@ materialize all five files in that directory or unset the override before using 
 default assets. The build script reports the invalid path and does not download
 assets itself.
 
-This allows flexible deployment across different environments without modifying source code.
+On macOS, `build.rs` watches and validates `libvosk.dylib`, including detection
+of unmaterialized LFS pointers. It copies the library into Cargo's `OUT_DIR`,
+sets that copy's install name to its absolute path with `install_name_tool`, and
+refreshes its ad-hoc signature with `codesign`. The absolute install name reaches
+downstream workspace executables through native linking, so tests and development
+binaries need no `DYLD_LIBRARY_PATH` or per-consumer linker flags. The original
+vendored or custom input is never patched. Xcode Command Line Tools are required.
+
+These are development build paths: rebuild after relocating or cleaning the Cargo
+output directory. A distributable macOS app would need bundle-relative library
+paths and signing as part of packaging.
+
+Restore the macOS input with `git lfs pull` or the
+[macOS download tool](../../docs/tools/vosk-macos-setup.md). The existing model
+and audio fixtures are shared across platforms.
 
 ## Extension Points
 
