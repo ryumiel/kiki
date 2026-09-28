@@ -155,8 +155,9 @@ Check these Kiki-specific impact areas:
   sentence marks it illustrative, external, or absent. Review the advisory
   strict-resolution, fallback, fragment, reference, inline-path, and citation
   output from `npm run validate:docs`; recognizable command-shaped inline spans,
-  dynamic paths, and ambiguous anchors remain manual. Legacy broken Markdown links still block that command
-  (AFDS §5.7, §7.4).
+  dynamic paths, and ambiguous anchors remain manual. Check that Markdown ADR
+  prose uses links; bare prose citations remain manual (§5.7). Legacy broken
+  Markdown links still block that command (AFDS §5.7, §7.4).
 - **Structure lifecycle review:** the advisory analyzer checks literal bold
   `**Status:**` lines in guideline prose. Review other lifecycle fields and
   headings manually; the general prohibition on guideline lifecycle metadata
