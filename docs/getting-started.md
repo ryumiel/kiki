@@ -56,6 +56,20 @@ cargo build --workspace
 distinct setup: it overrides the configured linker with `link.exe` and
 initializes the MSVC build environment explicitly.
 
+### macOS native tests
+
+Kiki supports Apple Silicon (arm64) Macs only. Intel Macs are not supported.
+
+Install Xcode Command Line Tools, then materialize the native library, shared
+speech model, and test fixtures with `git lfs pull`. Run `npm run validate:local`
+for the default-feature suite, including real Vosk recognition tests.
+
+For library-only recovery, use `bash scripts/download-vosk-macos.sh`; see the
+[macOS Vosk setup tool](tools/vosk-macos-setup.md). No Python installation or
+manual runtime-library environment setting is needed. `VOSK_LIB_DIR` remains
+available for a custom library; see
+[Vosk Library Configuration](../crates/kiki-speech/architecture.md#vosk-library-configuration).
+
 ### Linux/WSL Prerequisites
 
 Native Linux build is supported for the Core and CLI. For the Tauri GUI, the following system dependencies are required:

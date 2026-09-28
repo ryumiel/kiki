@@ -10,7 +10,8 @@ use std::path::PathBuf;
 fn classifies_cargo_target_os_for_vosk_handling() {
     assert_eq!(classify_vosk_target("windows"), VoskTarget::Windows);
     assert_eq!(classify_vosk_target("linux"), VoskTarget::Linux);
-    assert_eq!(classify_vosk_target("macos"), VoskTarget::Unsupported);
+    assert_eq!(classify_vosk_target("macos"), VoskTarget::Macos);
+    assert_eq!(classify_vosk_target("ios"), VoskTarget::Unsupported);
 }
 
 #[test]

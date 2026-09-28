@@ -7,6 +7,7 @@ const GIT_LFS_V1_HEADER: &[u8] = b"version https://git-lfs.github.com/spec/v1";
 pub(crate) enum VoskTarget {
     Windows,
     Linux,
+    Macos,
     Unsupported,
 }
 
@@ -14,6 +15,7 @@ pub(crate) fn classify_vosk_target(target_os: &str) -> VoskTarget {
     match target_os {
         "windows" => VoskTarget::Windows,
         "linux" => VoskTarget::Linux,
+        "macos" => VoskTarget::Macos,
         _ => VoskTarget::Unsupported,
     }
 }

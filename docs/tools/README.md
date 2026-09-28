@@ -7,3 +7,4 @@ Bucket index for `docs/tools/`: operator guides for the command-line tools this 
 | [dcs-backup-cli.md](dcs-backup-cli.md) | `dcs-backup`: versioned backup and restore of DCS World Lua scripts, with state detection and safety checks |
 | [dcs-patcher-cli.md](dcs-patcher-cli.md) | `dcs-patcher`: runbook for the patcher CLI backed by `kiki-tools::patcher` |
 | [vaicom-live-test.md](vaicom-live-test.md) | `vaicom-live-test`: running the VAICOM runtime-backed CLI stack against live DCS World |
+| [vosk-macos-setup.md](vosk-macos-setup.md) | Restore the pinned macOS Vosk native library |
