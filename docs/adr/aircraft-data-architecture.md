@@ -44,9 +44,3 @@ the non-deterministic radio mapping at its source.
 - The JSON schema is cheap to evolve for future aircraft without Rust code changes.
 - All phases (0–4) delivered in a single PR; the scattered F-14 data is fully consolidated into
   `contracts/aircraft/` and `contracts/intents/`.
-
-## Decision history
-
-- 2026-03-15 — created — [PR #12](https://github.com/ryumiel/kiki/pull/12)
-- 2026-09-19 — Restructured this record into the AFDS decision-record format — preserve its decision and history under the current documentation standard — [commit 6ff8113](https://github.com/ryumiel/kiki/commit/6ff8113ab8a5aad887245bf23a9cb1b573fdf136)
-- 2026-09-19 — renamed from `adr-009-aircraft-data-architecture.md` — [PR #281](https://github.com/ryumiel/kiki/pull/281)

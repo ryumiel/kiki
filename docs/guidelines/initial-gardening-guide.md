@@ -164,6 +164,11 @@ Split if the document mixes:
 - interface definitions + behavioral examples
 - durable decisions + task history
 
+For decision records, keep the current decision, consequences, and substantive
+rationale in the appropriate sections, including relevant alternatives. Remove
+embedded change logs after preserving any useful explanation; Git and PRs own
+the chronology (AFDS §5.7).
+
 #### Merge
 
 Merge if multiple docs try to explain the same thing.

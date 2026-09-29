@@ -55,13 +55,6 @@ configuration snapshots from diverging inside a running process.
 
 **`resolve_core_network_for_cli`'s `command_tag` parameter becomes dead weight** once the canonical log message drops per-site tagging. The parameter is removed; the function becomes a 1-line delegator or is deleted in favor of direct `bootstrap::resolve_network_config()` calls at its sites.
 
-## Decision history
-
-- 2026-04-16 — created — [PR #143](https://github.com/ryumiel/kiki/pull/143)
-- 2026-09-15 — Documented the existing simulation-only direct resolve as an exception to the shared helper — Simulation skips the application `.env` layer while preserving one network configuration snapshot per process — [PR #251](https://github.com/ryumiel/kiki/pull/251)
-- 2026-09-19 — Restructured this record into the AFDS decision-record format — preserve its decision and history under the current documentation standard — [commit 6ff8113](https://github.com/ryumiel/kiki/commit/6ff8113ab8a5aad887245bf23a9cb1b573fdf136)
-- 2026-09-19 — renamed from `adr-016-network-config-single-resolve.md` — [PR #281](https://github.com/ryumiel/kiki/pull/281)
-
 ## Related
 
 - [Issue #140](https://github.com/ryumiel/kiki/issues/140)

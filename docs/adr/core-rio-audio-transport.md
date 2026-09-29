@@ -43,9 +43,3 @@ retaining an unused base64 fallback.
   Runtime-Rio path is also split (not in current scope).
 - Partial progress on `ws-handshake-role-enforcement` tech debt: the new :7202
   endpoint enforces `role: "rio_audio"`.
-
-## Decision history
-
-- 2026-03-24 — created — [PR #48](https://github.com/ryumiel/kiki/pull/48)
-- 2026-09-19 — Restructured this record into the AFDS decision-record format — preserve its decision and history under the current documentation standard — [commit 6ff8113](https://github.com/ryumiel/kiki/commit/6ff8113ab8a5aad887245bf23a9cb1b573fdf136)
-- 2026-09-19 — renamed from `adr-013-dedicated-audio-websocket.md` — [PR #281](https://github.com/ryumiel/kiki/pull/281)
