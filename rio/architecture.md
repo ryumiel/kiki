@@ -166,7 +166,8 @@ unchanged and is selected instead of the native source, never concurrently.
 ### Provider adapter
 
 Use direct WebSocket as the first OpenAI transport, reusing the current `ws`
-dependency and PCM24 seam. This is an implementation choice, not a live compatibility
+dependency and 24 kHz mono PCM16 seam, matching the
+[audio profile](../contracts/native-client-v1.json). This is an implementation choice, not a live compatibility
 claim. The adapter owns configuration acknowledgement, explicit PTT commit,
 response creation/cancellation and output-to-provider-item mapping. Keep the
 existing validated tool path and supported subset. Provider wire events and

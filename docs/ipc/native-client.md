@@ -25,14 +25,40 @@ profile's `max_socket_path_bytes` limit. The limit reserves a terminator in
 On overflow, report `socket_path_too_long` locally with guidance to select a
 shorter absolute `KIKI_DATA_DIR` for both processes and restart. Do not truncate,
 hash, silently relocate or fall back to a network endpoint. A shorter path must
-still satisfy the same ownership and permission checks. Rio creates the private parent directory with mode
-0700 and socket mode 0600, owned by the current user. Both peers reject symlinks,
-wrong ownership or broader permissions on the private directory/socket. Private
-directory and socket permissions are the local authentication mechanism; no
-additional native peer-credential binding is required. Do not follow an endpoint outside that private directory.
-Reject unsafe paths rather than repairing another owner's directory. A live socket
-is an already-running-service error; cleanup of a stale socket is allowed only
-inside the verified directory after connection refusal.
+still satisfy the same ownership and permission checks.
+
+Both peers validate every existing directory component from the filesystem root
+to the socket parent before use. Reject symlinks, owners other than root or the
+current user, group/other write permission (including sticky shared directories),
+and ACLs granting another non-root user write, delete or child-replacement rights.
+Do not resolve away symlinks before checking them. This deliberately excludes
+shared temporary directories and data roots another user can rename. Reject an
+unsafe chain with local `unsafe_socket_path` guidance to choose a private data
+root; do not repair another owner's directories. Missing directories may be
+created only beneath an already validated parent and must be checked afterward.
+Rio creates the private socket parent with mode 0700 and socket mode 0600, both
+owned by the current user; peers reject broader permissions or other ownership.
+An existing endpoint must be a socket, never a symlink or another file type.
+These checks protect the whole pathname against replacement by other local users.
+Root and malicious processes running as the same user are outside this isolation
+boundary. Private path permissions are the authentication mechanism; no additional
+peer-credential or token protocol is required for this v1 boundary.
+
+Rio must acquire a nonblocking exclusive OS advisory lock on `service.lock` in the
+verified private socket directory before inspecting, removing or binding the
+socket pathname. The lock file is a regular, nonsymlink, current-user-owned file
+with mode 0600. Keep its inode stable: never unlink or replace the lock file, and
+hold the lock descriptor for the service lifetime, including socket shutdown and
+cleanup. Lock contention is an already-running-service error. Process termination
+releases the OS lock, so there is no PID-file expiry or stale-lock stealing.
+
+Only the lock holder may test an existing socket and remove it after connection
+refusal, then bind while still holding the lock. A successful connection means
+already running; other errors fail closed. On shutdown, close the listener and
+remove only the socket entry this instance bound before releasing the lock. A
+client never removes a socket. A refusal observed before acquiring the lock never
+authorizes cleanup. This serializes concurrent starts and prevents a second Rio
+from unlinking a socket that the first has just bound.
 
 This protects against other local users and browser network access. It does not
 attempt isolation from a malicious process with the same user privileges. There
@@ -78,15 +104,22 @@ attachment, but only a new explicit Start creates voice authority.
 
 ## Commands and operation ownership
 
-Commands have monotonically increasing request IDs beginning at one per connection.
+Commands use consecutive request IDs beginning at one per connection. Advance by
+exactly one for each new command, including commands returning busy or invalid.
+A skipped ID is a protocol error that closes the attachment; never admit a Start
+that jumps to the schema's integer ceiling.
 Allow one outstanding command, except End/input_abort may preempt it. Rio replies
 once with the matching ID; outcomes returns its snapshot instead of a generic
 reply. A duplicate/lower ID returns stale without repeating a side effect. There
 is no retry cache: on reply timeout close the attachment, stop media and require a
 new operation. The special Start deadline includes provider connection/configuration.
-At the command-count cap reject new nonterminal commands; End remains permitted
-with a higher ID so the client can close cleanly, then reconnect at idle. Replies to a
-preempted command cannot restore state.
+The profile's command-count cap covers ordinary commands, including hello.
+Reserve cap + 1 exclusively for a final End; this terminal slot is outside that
+count and must fit every command/reply request-ID bound in the schema. At the cap,
+the client stops other commands and sends End with the next ID, even if Start is
+still pending. Rio acknowledges End, then retires the attachment; reconnect at
+idle before issuing further commands. Invalid use of the terminal slot closes
+the attachment. Replies to a preempted command cannot restore state.
 
 Hello succeeds before `media_ready`. Ready asserts that Rust has permission and
 usable devices; it starts no capture. Start allocates a random 128-bit operation
@@ -280,6 +313,11 @@ Validate positive and negative message fixtures against each directional schema,
 including byte/base64 and stateful conditions not expressible in JSON Schema.
 Exercise partial lines, queue saturation, mismatched sample counts, stale IDs,
 second connection, wrong owner/permissions, half-open peers and command preemption.
+Include two concurrent Rio starts against a stale socket, lock release on process
+exit, and shutdown/start overlap: exactly one instance may bind. Reject a socket
+beneath a writable or symlinked ancestor, including ACL-granted replacement access.
+Check consecutive command IDs, a skipped maximum-valued Start, Start at the
+ordinary command cap followed by terminal End, and reconnect resetting IDs to one.
 Instrument final Core dispatch independently from provider delivery. Prove that
 End just before dispatch prevents it and End just after dispatch retains observed
 results without speech restart. Real device tests must distinguish queued audio,

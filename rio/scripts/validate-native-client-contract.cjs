@@ -75,6 +75,35 @@ const validateNativeClientContract = () => {
     schema.definitions[direction].oneOf.find(
       (entry) => entry.properties.type.const === type,
     );
+  // Consecutive ordinary IDs leave one representable terminal End/reply slot.
+  const terminalId = profile.limits.max_commands_per_connection + 1;
+  for (const direction of ["client", "server"]) {
+    for (const entry of schema.definitions[direction].oneOf) {
+      const requestId = entry.properties.request_id;
+      if (requestId) {
+        assert(
+          terminalId <= requestId.maximum,
+          `${direction} terminal request ID`,
+        );
+      }
+    }
+  }
+  assert(
+    validators.client({
+      type: "end",
+      request_id: terminalId,
+      operation_id: null,
+    }),
+  );
+  assert(
+    validators.server({
+      type: "reply",
+      request_id: terminalId,
+      result: "ok",
+      operation_id: null,
+      reason: "ended",
+    }),
+  );
   for (const fixture of fixtures) {
     const validate = validators[fixture.direction];
     assert.equal(typeof validate, "function", fixture.name);
