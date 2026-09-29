@@ -181,6 +181,65 @@ and length cap. At 128 records the compact JSON snapshot remains below the
 line cap (verify worst-case serialization); do not add unbounded fields. Reasons
 are short codes or sanitized summaries, never raw payloads or credentials.
 
+## Payload examples and sequence
+
+These are schema-valid v1 examples, not captured runtime traffic. Each object is
+one UTF-8 line followed by LF on the socket; formatting below is for readability.
+The schema remains authoritative. This abbreviated sequence assumes valid local
+socket permissions and omits heartbeats and status notifications.
+
+### Connect
+
+Client sends hello; Rio accepts the version with the matching request ID.
+
+```json
+{"type":"hello","request_id":1,"version":1}
+```
+
+```json
+{"type":"reply","request_id":1,"result":"ok","operation_id":null,"reason":"version_accepted"}
+```
+
+### Complete input
+
+After successful media_ready and Start commands, Rio's Start reply supplies
+operation `0123456789abcdef0123456789abcdef`. Client sends ptt_press for utterance
+1 and waits for its successful reply before capture transmission. For a tiny
+two-sample example, the ordered input then ends with an exact final count:
+
+```json
+{"type":"input_audio","operation_id":"0123456789abcdef0123456789abcdef","utterance_id":1,"start_sample":0,"pcm_base64":"AAAAAA=="}
+```
+
+```json
+{"type":"ptt_release","request_id":5,"operation_id":"0123456789abcdef0123456789abcdef","utterance_id":1,"final_samples":2}
+```
+
+Here media_ready, Start and ptt_press used request IDs 2, 3 and 4. The base64 value
+decodes to two zero PCM16 samples. A final count of 3 would remain schema-valid
+but fail stateful validation and abort the utterance; it must not commit partial input.
+
+### Report playback
+
+After a complete output has actually drained to the device, Rust can report
+its final rendered position. Generation alone cannot authorize this report.
+
+```json
+{"type":"playback","operation_id":"0123456789abcdef0123456789abcdef","output_id":1,"played_samples":480,"state":"complete"}
+```
+
+### Cancel pending Start
+
+Independently, if the user cancels while the Start with request ID 3 is still
+pending, End can target the connection before an operation ID has been returned:
+
+```json
+{"type":"end","request_id":4,"operation_id":null}
+```
+
+Rio acknowledges this End and fences any delayed Start completion. This cancellation
+example is an alternative flow, not another command in the earlier request sequence.
+
 ## Verification
 
 Validate positive and negative message fixtures against each directional schema,
