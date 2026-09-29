@@ -52,6 +52,10 @@ Token comparison uses `subtle::ConstantTimeEq` to prevent timing side-channels.
 A startup-generated token provides defense in depth for loopback and
 LAN-exposed IPC while retaining an injectable test path.
 
+Rio uses its authenticated outbound Core connection for control traffic. Its
+retired inbound listener and endpoint configuration had no production callers,
+so retaining them would add an unused IPC surface.
+
 ## Rejected alternatives
 
 - **Pull-based token endpoint**: Rejected because an unauthenticated endpoint
@@ -67,12 +71,3 @@ LAN-exposed IPC while retaining an injectable test path.
 - On Windows, token file relies on NTFS user isolation rather than explicit ACLs;
   for LAN-exposed deployments, TLS should be evaluated separately
 - Future token rotation would require a new mechanism (out of scope)
-
-## Decision history
-
-- 2026-03-21 — created — [PR #35](https://github.com/ryumiel/kiki/pull/35)
-- 2026-09-19 — Restructured this record into the AFDS decision-record format — preserve its decision and history under the current documentation standard — [commit 6ff8113](https://github.com/ryumiel/kiki/commit/6ff8113ab8a5aad887245bf23a9cb1b573fdf136)
-- 2026-09-19 — Retired Rio's unused inbound listener and its endpoint
-  configuration — it had no production callers while the authenticated outbound
-  Core connection carried control traffic — [commit 98fcdc89c97f73785ae3f258a1b68f9de2866e55](https://github.com/ryumiel/kiki/commit/98fcdc89c97f73785ae3f258a1b68f9de2866e55)
-- 2026-09-19 — renamed from `adr-011-ipc-auth-token.md` — [PR #281](https://github.com/ryumiel/kiki/pull/281)

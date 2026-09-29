@@ -19,18 +19,13 @@ implemented, say so in Consequences.
 Why this over the rejected alternatives, as of the current decision.
 
 ## Rejected alternatives
-Append-only. One entry per option, never edited or removed. A decision this
-record once held and later abandoned is moved here with the reason.
-- <option> — <why rejected or abandoned> — YYYY-MM-DD
+Options whose tradeoffs help explain the current choice.
+- <option> — <why rejected relative to the current decision>
 
 ## Consequences
 What becomes easier, harder, or forbidden. Link to the module docs that
 carry the implementation. State anything the decision requires that is not
 yet true.
-
-## Decision history
-- YYYY-MM-DD — <what changed> — <why> — <verified PR or commit link>
-- YYYY-MM-DD — created — <verified PR or commit link>
 ```
 
 ## Usage Notes
@@ -41,7 +36,7 @@ Two tests (AFDS §5.7): someone outside the owning module has to live with the c
 
 ### One topic per record
 
-Two records share a topic if either `## Decision` cannot be applied without reading the other. Decisions that can change independently are separate records. When one record absorbs another, the absorbing record appends the absorbed record's history lines verbatim plus one provenance line `absorbed <slug>`, and the absorbed record is deleted and listed under Deleted records in [docs/adr/README.md](../adr/README.md) in the same PR (AFDS §5.7).
+Two records share a topic if either `## Decision` cannot be applied without reading the other. Decisions that can change independently are separate records. When one record absorbs another, integrate its still-applicable decision, rationale, consequences, and relevant alternatives into the absorbing record, and the absorbed record is deleted and listed under Deleted records in [docs/adr/README.md](../adr/README.md) in the same PR (AFDS §5.7).
 
 ### Filename is the slug
 
@@ -54,26 +49,24 @@ Pairs from this repository's own domains, topic first:
 - `telemetry-snapshot-ownership`, not `single-bios-write-path` (the write path is the answer)
 - `network-config-resolution`, not `network-config-single-resolve`
 
-Rename only with `git mv`, in a dedicated PR that repoints every reference, appends the history line `renamed from <old slug>`, and changes nothing else in the record, so that `git log --follow` still recovers the old name (AFDS §8.1). Deleting and recreating under a new name is not a rename; a rename never resets `## Decision history`.
+Rename only with `git mv`, in a dedicated PR that repoints every reference and changes nothing else in the record, so that `git log --follow` still recovers the old name (AFDS §8.1). Deleting and recreating under a new name is not a rename. Git preserves the rename trail without an entry in the record.
 
 ### No status field
 
 A record on the default branch is in force. If the record merges ahead of the code that implements it, `## Consequences` says what is not yet true and the implementing PR removes that clause. There is no `Proposed`, `Superseded`, or `Retired`: proposals are pull requests, a replaced decision is an edit to its topic record, and an obsolete record is deleted in the PR that makes it obsolete and listed under Deleted records (AFDS §5.7).
 
-### Decision history
+### Keep the current decision readable
 
-Grammar checked at review: `- YYYY-MM-DD — <what changed> — <why> — <verified PR or commit link>`. The `created` line carries only its date and verified provenance link. Use the PR link when it is the available evidence; a commit link is permitted when it is the actual recoverable evidence for the change. Do not invent a future, self-referential, or unsupported citation. Provenance lines (`absorbed <slug>`, `renamed from <slug>`) carry the date, the provenance text, and a verified provenance link.
+Update the decision, rationale, consequences, and relevant alternatives together.
+Retain an abandoned option when its tradeoffs help explain the current choice;
+revise or remove an alternative that no longer applies. Do not retain a newly
+adopted option as rejected merely to record a reversal. Dates are not required.
 
-A PR that edits `## Decision`, `## Rationale`, or `## Rejected alternatives` appends exactly one new change-summary line; provenance lines and history copied from an absorbed record are additional and exempt. Edits confined to `## Context`, `## Consequences`, links, or formatting need no line (AFDS §5.7).
-
-Write the line for the reader who wants to know why, not that:
-
-- bad: `- 2026-03-01 — updated — clarity — #123` (satisfies the grammar, says nothing)
-- good: `- 2026-03-01 — token now travels in a header, not the query string — query strings leak into logs — #123`
-
-### Append-only, never tidied
-
-`## Rejected alternatives` and `## Decision history` are never edited or reordered, including entries for a decision the record once held. One exception: when a linked record is renamed or deleted, the link destination is repointed; the option, reason, and date stay as written. When a rejected option is adopted again, its entry stays, the option it displaces gets a new entry, and the history line records the reversal (AFDS §5.7).
+Git commits and PRs own chronological change history. Do not add a changelog,
+a dated change-summary entry, or a placeholder for future provenance. Editing
+this record requires no link to the PR or commit carrying that edit. Use the
+[ADR index retrieval guide](../adr/README.md#finding-deleted-or-renamed-records)
+to find previous versions and follow renames.
 
 ### Link, never restate
 
@@ -87,5 +80,5 @@ If the decision changes which artifact is authoritative for a kind of documentat
 
 - `## Related` is permitted as the last section and holds links only (AFDS §5.7).
 - Dates are `YYYY-MM-DD`.
-- PR and commit links are allowed in the body; every history line uses the verified PR or commit link that actually evidences the recorded change.
+- Optional PR and commit links may support decision rationale; cite actual evidence.
 - Cite other records by linking the file inside Markdown; outside Markdown, cite the repository path `docs/adr/<slug>.md` (AFDS §5.7).

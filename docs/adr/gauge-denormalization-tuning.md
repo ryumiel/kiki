@@ -364,13 +364,6 @@ Keep `include_str!()` as the primary LUT source but allow a runtime overlay file
   will require a future extension (e.g., gauge data forwarding through the relay
   transport or a polling endpoint).
 
-## Decision history
-
-- 2026-04-04 — created — [PR #68](https://github.com/ryumiel/kiki/pull/68)
-- 2026-04-21 — Test isolation uses internal `GaugeLutStore` instances while production retains singleton wrappers — eliminates global-state races without changing the production API — [PR #192](https://github.com/ryumiel/kiki/pull/192)
-- 2026-09-19 — Restructured this record into the AFDS decision-record format — preserve its decision and history under the current documentation standard — [commit 6ff8113](https://github.com/ryumiel/kiki/commit/6ff8113ab8a5aad887245bf23a9cb1b573fdf136)
-- 2026-09-19 — renamed from `adr-015-gauge-denormalization-tuning.md` — [PR #281](https://github.com/ryumiel/kiki/pull/281)
-
 ## Related
 
 - [gauge LUT implementation](../../crates/kiki-dcs/src/dcs_bios/gauge_lut.rs)

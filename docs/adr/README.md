@@ -1,6 +1,6 @@
 # Decision Records
 
-Decision records for choices with cross-module or long-lived consequence: one living record per topic, edited in place, with one history line per change and an append-only list of rejected alternatives. The rules are in [AFDS §5.7](../guidelines/documentation-standard.md) and the template is [decision-record-template.md](../guidelines/decision-record-template.md). A record on `main` is in force, so this registry carries no status column.
+Decision records for choices with cross-module or long-lived consequence: one living record per topic, edited in place, describing the current decision, rationale, consequences, and relevant rejected alternatives. Git commits and PRs own chronological change history. The rules are in [AFDS §5.7](../guidelines/documentation-standard.md) and the template is [decision-record-template.md](../guidelines/decision-record-template.md). A record on `main` is in force, so this registry carries no status column.
 
 This registry is hand-maintained and complete: it lists every record in the folder,
 every record deleted from it, and how to recover deleted or renamed text. Nothing
@@ -57,11 +57,28 @@ current registry so that `git log --follow` can recover prior history (AFDS §8.
 
 ## Deleted records
 
-No record has been deleted. When a PR deletes a record, it adds one line here with: slug, title, date, PR, why, and the successor slug or "none". If another record absorbed the decision, that record's `## Decision history` also names the deleted slug.
+No record has been deleted. When a PR deletes a record, it adds one line here with: slug, title, date, PR, why, and the successor slug or "none".
 
 ## Finding deleted or renamed records
 
-Git holds every deleted record's text and every rename. From the repository root:
+Git holds previous versions, edits, and deleted text, and can follow records through renames. Use a checkout with the relevant history; a shallow clone may need `git fetch --unshallow` first. From the repository root:
+
+- Inspect changes to a current record, including before a rename:
+
+  ```bash
+  git log --follow -p -- docs/adr/<slug>.md
+  ```
+
+- Print a previous version using the path that existed at that commit (the
+  rename log below and the Formerly table help locate the old path):
+
+  ```bash
+  git show <commit>:docs/adr/<path-at-that-commit>.md
+  ```
+
+- Inspect the commit message with `git show --no-patch <commit>`. When it
+  identifies a PR, open that PR in this repository for review discussion and
+  change rationale; older direct commits may have no associated PR.
 
 - List deletions under this folder, with the deleting commit:
 

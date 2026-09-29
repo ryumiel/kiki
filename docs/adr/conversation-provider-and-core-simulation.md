@@ -77,24 +77,23 @@ raw DCS relay or general extension extraction.
 ## Rejected alternatives
 
 - Keep Grok-specific calls in Rio composition: rejected because a second provider
-  would duplicate orchestration, validation and lifecycle policy — 2026-09-08.
-- Require PCM for every provider: rejected because native WebRTC endpoints can
-  own their media without relaying it through Rio — 2026-09-08.
+  would duplicate orchestration, validation and lifecycle policy.
+- Require PCM for every provider: rejected because native provider media inside
+  Rio and physical client capture/playback need not share one internal PCM interface.
 - Add dynamic provider discovery or automatic failover: rejected because it adds
-  unnecessary framework and credential/billing ambiguity to a bounded deployment — 2026-09-08.
+  unnecessary framework and credential/billing ambiguity to a bounded deployment.
 - Replace Core with canned tool success: rejected because it cannot verify real
-  eligibility, freshness, dispatch or failure semantics — 2026-09-08.
+  eligibility, freshness, dispatch or failure semantics.
 - Make simulation the normal runtime default: rejected because simulated state
-  must be explicit and normal Windows/device behavior must remain available — 2026-09-08.
-
+  must be explicit and normal Windows/device behavior must remain available.
 - Airbridge owns OpenAI credentials, WebRTC and the provider session in Kiki mode:
   abandoned because it splits conversation authority and couples clients to the
-  provider; native devices and presentation remain client-owned — 2026-09-28.
+  provider; native devices and presentation remain client-owned.
 - Airbridge-to-provider WebRTC with Rio sideband: rejected for Kiki mode because
-  the client would still participate in provider integration — 2026-09-28.
+  the client would still participate in provider integration.
 - Require raw DCS relay or a generic extension platform before the first native
   client: rejected because Core already owns the protected state/control boundary
-  needed for this deployment — 2026-09-28.
+  needed for this deployment.
 
 ## Consequences
 
@@ -118,10 +117,3 @@ client does not establish Windows OpenAI support, and Windows parity is required
 before changing its default. Windows/DCS, real-network and live-provider
 qualification remain separate delivery gates in the
 [existing roadmap](../roadmap/provider-backed-realtime-voice-path.md).
-
-## Decision history
-
-- 2026-09-09 — created — [PR #244](https://github.com/ryumiel/kiki/pull/244)
-- 2026-09-19 — Restructured this record into the AFDS decision-record format — preserve its decision and history under the current documentation standard — [commit 6ff8113](https://github.com/ryumiel/kiki/commit/6ff8113ab8a5aad887245bf23a9cb1b573fdf136)
-- 2026-09-19 — renamed from `adr-021-provider-neutral-conversations.md` — [PR #281](https://github.com/ryumiel/kiki/pull/281)
-- 2026-09-28 — Assign the OpenAI provider session to Rio and native devices/presentation to the client — keep conversation authority together and frontend transport independent — [PR #293](https://github.com/ryumiel/kiki/pull/293)

@@ -65,9 +65,3 @@ does not infer any.
 - Manual bracket prefixes like `[HTTP]`, `[WS]`, `[VAICOM]` are redundant once
   the log format includes module paths, and should be removed during migration.
 - TypeScript migration to structured logging is complete for `rio/`.
-
-## Decision history
-
-- 2026-03-20 — created — [PR #29](https://github.com/ryumiel/kiki/pull/29)
-- 2026-09-19 — Restructured this record into the AFDS decision-record format — preserve its decision and history under the current documentation standard — [commit 6ff8113](https://github.com/ryumiel/kiki/commit/6ff8113ab8a5aad887245bf23a9cb1b573fdf136)
-- 2026-09-19 — renamed from `adr-010-workspace-logging-convention.md` — [PR #281](https://github.com/ryumiel/kiki/pull/281)
