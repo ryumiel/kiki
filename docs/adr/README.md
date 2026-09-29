@@ -20,7 +20,7 @@ current registry so that `git log --follow` can recover prior history (AFDS §8.
 | [configuration-string-validation.md](configuration-string-validation.md) | Add `ValidatedString { kind: StringKind }` variant to `FieldSpec` for semantically-typed config keys with CLI-layer validation. |
 | [contract-source-of-truth.md](contract-source-of-truth.md) | Rust `ts-rs` is authoritative for code-originated cross-boundary types; JSON Schema for data-originated. The current tier assignment is in [contracts/README.md](../../contracts/README.md). |
 | [control-catalog-boundary.md](control-catalog-boundary.md) | Put DCS-BIOS subscription decoding behind a Core-owned domain catalog boundary. |
-| [conversation-provider-and-core-simulation.md](conversation-provider-and-core-simulation.md) | Separate Rio provider ownership and select explicit Core simulation while preserving Core authority and normal defaults. |
+| [conversation-provider-and-core-simulation.md](conversation-provider-and-core-simulation.md) | Rio owns provider sessions; native clients own devices/presentation; explicit Core simulation preserves cockpit authority and normal defaults. |
 | [core-rio-audio-transport.md](core-rio-audio-transport.md) | Separate audio frames to dedicated :7202 WebSocket to eliminate head-of-line blocking on the control connection. |
 | [dcs-source-selection.md](dcs-source-selection.md) | Define the durable semantic source-selection policy across KikiExport, DCS-BIOS, and VAICOM. |
 | [gauge-denormalization-tuning.md](gauge-denormalization-tuning.md) | Hot-reload gauge LUTs at runtime with CLI tuning commands and standalone calibration workflow. |

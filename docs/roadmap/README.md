@@ -112,8 +112,10 @@ See [Delivery Sequencing](#delivery-sequencing) for the current milestone orderi
 
 - **Status:** `Active follow-through`
 - **Outcome:** The provider boundary, shared tool path and offline macOS two-process simulation
-  are implemented. Tool-capable Airbridge integration, expanded tool coverage, live-provider,
-  Windows/DCS and real-network qualification remain active follow-through.
+  are implemented. Rio-owned OpenAI integration and a native Airbridge Kiki client are the
+  accepted follow-through, with transport/library selection, client lifecycle/playback and
+  outcome retention still to implement. Live-provider, Windows/DCS and real-network
+  qualification remain separate gates.
 - **Roadmap doc:** [provider-backed-realtime-voice-path.md](provider-backed-realtime-voice-path.md)
 - **Primary dependencies:** [../ipc/desktop-rio-audio.md](../ipc/desktop-rio-audio.md),
   [../ipc/core-rio.md](../ipc/core-rio.md), and
@@ -207,9 +209,10 @@ See [Delivery Sequencing](#delivery-sequencing) for the current milestone orderi
   [pluggable-platform-architecture.md](pluggable-platform-architecture.md)
 - **Architecture RFC:**
   [../arch/plugin-architecture-rfc.md](../arch/plugin-architecture-rfc.md)
-- **Next step:** Current milestones remain sequenced before Phase 0.5 typed relay
-  (`kiki-relay` + `kiki-transport`) for macOS/Windows split. Full plugin traits are deferred until
-  a second use case arrives. See [Delivery Sequencing](#delivery-sequencing).
+- **Next step:** Evaluate Phase 0.5 typed relay when raw ingest must move across hosts.
+  The Rio-owned native-client path uses existing Core control/state surfaces and does not
+  depend on that extraction. Full plugin traits remain deferred until a second use case
+  arrives. See [Delivery Sequencing](#delivery-sequencing).
 
 ## Delivery Sequencing
 
@@ -235,10 +238,18 @@ Domain event payloads are designed aware of the plugin architecture's `plugins.d
 namespace ([RFC § 11](../arch/plugin-architecture-rfc.md#11-unifiedstate-schema-evolution))
 but implemented independently.
 
-**Cross-platform deployment.** Plugin Phase 0.5 typed relay (`kiki-transport` +
-`kiki-relay`) for macOS/Windows split. The relay transports raw source data at the ingest
-layer; the platform derives domain events from WorldModel. The relay builds on a clean data
-layer from the Foundations milestone.
+**Provider-backed cross-platform voice.** Select and implement a Rio-owned OpenAI
+transport against simulated Core, then deliver the native-client journey on one Mac.
+Next qualify Mac Rio/Airbridge with Windows Core/DCS using protected existing control/state
+interfaces and explicit external Rio ownership. See the
+[provider roadmap](provider-backed-realtime-voice-path.md) for delivery gates. Existing
+Windows/local/Grok operation remains available; the Mac client does not imply Windows
+OpenAI parity or change its default.
+
+**Raw-ingest platform extraction.** The exploratory Plugin Phase 0.5 relay
+(`kiki-transport` + `kiki-relay`) moves raw source ingest so WorldModel can live elsewhere.
+It depends on a clean data layer, but is a separate direction: neither it nor general
+plugin extraction is a prerequisite for the Rio-owned voice/client deployment.
 
 **Frontend and remaining follow-through.** Desktop mode layout (Flying, Setup, Review
 composite views), flight-phase intent filtering, and legacy event deprecation. This depends
