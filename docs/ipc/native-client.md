@@ -118,9 +118,16 @@ Commands use consecutive request IDs beginning at one per connection. Advance by
 exactly one for each new command, including commands returning busy or invalid.
 A skipped ID is a protocol error that closes the attachment; never admit a Start
 that jumps to the schema's integer ceiling.
-Allow one outstanding command, except End/input_abort may preempt it. Rio replies
-once with the matching ID; outcomes returns its snapshot instead of a generic
-reply. A duplicate/lower ID returns stale without repeating a side effect. There
+Allow one admitted pending command. A new non-preempting command received while
+it is pending consumes its consecutive ID and receives busy without a side effect.
+End may preempt any pending command. input_abort may preempt only a pending input
+command for the same current utterance; otherwise it follows the normal busy or
+stale rules. For each new command admitted on a live attachment, Rio sends at most one terminal
+reply with its ID; outcomes uses a snapshot instead. Any reused request ID,
+whether pending or already completed, is a protocol error: close the attachment,
+revoke its operation and fence pending completions without sending another reply
+for that ID. There is no duplicate-command response cache. A fresh command with
+a stale operation/utterance identity can still receive the semantic stale result. There
 is no retry cache: on reply timeout close the attachment, stop media and require a
 new operation. The special Start deadline includes provider connection/configuration.
 The profile's command-count cap covers ordinary commands, including hello.
@@ -143,7 +150,12 @@ not revive a canceled operation. A repeated End for the just-ended operation
 succeeds without changing anything. Other noncurrent operation commands are stale.
 No new Start succeeds until old provider cleanup completes.
 
-Each admitted PTT uses an increasing utterance ID; the utterance itself is the
+Utterance IDs start at one per operation and advance consecutively on accepted
+ptt_press only. A rejected press does not consume the candidate utterance ID; retry
+requires a fresh command ID. Completed or aborted utterance IDs never repeat.
+A higher-than-next ID is invalid and closes the operation; a retired ID is stale.
+The command cap bounds admitted utterances below the schema ceiling, so no wrap
+or reuse is permitted. The utterance itself is the
 input lease, with no separate lease object. Press is rejected until media/provider
 ready. Duplicate press is stale or busy, never a second turn. Release's sample
 count must equal the contiguous received input count because its line follows all
@@ -159,10 +171,56 @@ native-client mode, legacy cloud ingress is rejected; in legacy mode this endpoi
 is disabled. Changing cloud source requires Rio restart and prior operation
 closure. Independent Windows local fast-lane actions remain available.
 
+### Operation transitions and reply ownership
+
+The table applies after framing, command-ID and operation-identity checks.
+Retiring an operation revokes input/output and tool admission synchronously;
+provider cleanup is asynchronous and cannot restore retired authority. Pending
+commands are either settled once on the live attachment or abandoned on close.
+
+| State and event | Required transition and observable result |
+|---|---|
+| Before hello; any other command | Close attachment; no operation is created. |
+| Idle; Start with ready media | Enter starting, allocate operation ID and start bounded provider setup. |
+| Starting; configuration acknowledgement | Enter active and reply ok only if the same operation/attachment remains current. |
+| Starting; setup failure or deadline | Retire operation, settle Start as not_ready, enter closing until bounded cleanup ends. |
+| Starting; End | Retire first, settle Start as not_ready with reason cancelled, then acknowledge End; enter closing. A late setup result is disposed without a second reply. |
+| Active; fresh Start command | Return current operation ID; never create another provider session. |
+| Active; accepted press | Retire previous response/output before press acknowledgement; admit the next utterance with no old-response dispatch authority. |
+| Active; input_abort | Discard current uncommitted utterance; retain active operation. Settle a preempted input command once before acknowledging abort. |
+| Active; End | Retire first, settle any preempted command once as not_ready/cancelled, acknowledge End and enter closing. Already-dispatched Core actions remain observable. |
+| Closing; fresh Start | Return not_ready; never overlap provider sessions. |
+| Closing; provider cleanup done or close deadline | Release provider resources and enter idle if the attachment is still valid. |
+| Idle/closing; fresh End for last-ended operation or null | Acknowledge without repeating cleanup or creating authority. |
+| Any; duplicate request ID, lost attachment, handshake/peer/write timeout or client command-reply timeout | Enter detached, revoke admission and fence all pending completions; no further reply on that attachment. |
+| Detached; new connection | Require hello and readiness again. A fresh explicit Start creates a new operation; old callbacks remain fenced. |
+
+The terminal command slot additionally retires the attachment after its End reply.
+An invalid operation ID never cancels a different operation. Snapshot queries are
+read-only, follow normal command admission, and cannot restore voice authority.
+
+### Identifier and timebase invariants
+
+| Value | Scope, unit and exhaustion rule |
+|---|---|
+| request_id | Consecutive per connection including rejected new commands; reserve the final End slot; never wrap. |
+| operation_id | Random 128-bit identity allocated for each attempted new Start; never inherit a retired identity on reconnect. |
+| utterance_id | Consecutive accepted presses per operation; abort consumes the ID; bounded by the connection command budget. |
+| output_id | Consecutive outputs per operation including aborted ones; at the profile cap end the operation before allocating another. |
+| trace_id | Existing Core correlation identity; reserve the record before dispatch; duplicate proposals cannot create a second dispatch. |
+| Sample positions/counts | Exclusive integer positions in 24 kHz mono PCM16 samples, starting at zero per utterance/output. Check addition against the field maximum before accepting/sending a frame; close the operation before overflow, never wrap. |
+| Profile durations | Milliseconds measured by a monotonic clock, including inactivity and outcome retention. |
+| Provider credential expiry | Absolute Unix seconds compared with normalized wall time, as defined by the [credential recipe](../../rio/README.md#personal-route-credential-recipe); never used as a monotonic duration. |
+
+A snapshot's records must all match its requested operation ID and have unique
+trace IDs. These relationships and event ordering require stateful consumer tests;
+JSON Schema checks only relationships expressible within each message. A status
+without an operation cannot claim active input or output.
+
 ## Output and interruption
 
-Rio assigns increasing output IDs within the operation and maps each to its
-provider response/item/content identity. Output IDs never repeat. Only one output may remain uncompleted by the client.
+Rio assigns consecutive output IDs beginning at one within the operation and maps each to its
+provider response/item/content identity. Output IDs never repeat, including aborted outputs; aborting never resets the counter. Only one output may remain uncompleted by the client.
 Hold later provider audio items within the provider-output queue bound until that
 output completes; overflow aborts the operation rather than growing a backlog. At the output
 cap end the operation and require fresh Start. `output_done` means generation
@@ -246,7 +304,7 @@ persistence, cross-restart recovery or automatic replay exists.
 Only results observed inside the coordinator correlation window update records.
 End affects provider delivery, not a pending action's observation. The client can
 request a bounded snapshot for its operation after End or same-user reattachment.
-`retained` means at least one current record exists; `not_retained` deliberately
+`retained` requires at least one record; `not_retained` requires an empty array and deliberately
 covers empty, expired, unknown operation and process restart. Individual executed,
 rejected and unknown states remain distinct. `reason`, trace IDs and intent IDs use the required `kiki-safe-text` format
 and schema length caps. At 128 records the compact JSON snapshot remains below the
@@ -321,6 +379,12 @@ contract checks; runtime transport and lifecycle conformance remain unimplemente
 
 Validate positive and negative message fixtures against each directional schema,
 including byte/base64 and stateful conditions not expressible in JSON Schema.
+Treat the transition table as an implementation test matrix, not proof of a
+working state machine. Test duplicate pending Start and completed request IDs,
+End followed by late provider acknowledgement, rejected then accepted press,
+utterance/output reset after a fresh operation, stale playback after interruption,
+snapshot operation mismatch/duplicate traces and sample-counter overflow. A
+schema-valid message can still be inadmissible in the current state.
 Exercise partial lines, queue saturation, mismatched sample counts, stale IDs,
 second connection, wrong owner/permissions, half-open peers and command preemption.
 Include two concurrent Rio starts against a stale socket, lock release on process

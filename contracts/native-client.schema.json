@@ -133,7 +133,25 @@
             "interrupted_output_id",
             "played_samples"
           ],
-          "additionalProperties": false
+          "additionalProperties": false,
+          "allOf": [
+            {
+              "if": {
+                "properties": {
+                  "interrupted_output_id": {
+                    "type": "null"
+                  }
+                }
+              },
+              "then": {
+                "properties": {
+                  "played_samples": {
+                    "const": 0
+                  }
+                }
+              }
+            }
+          ]
         },
         {
           "type": "object",
@@ -404,7 +422,28 @@
             "output_active",
             "reason"
           ],
-          "additionalProperties": false
+          "additionalProperties": false,
+          "allOf": [
+            {
+              "if": {
+                "properties": {
+                  "operation_id": {
+                    "type": "null"
+                  }
+                }
+              },
+              "then": {
+                "properties": {
+                  "input_active": {
+                    "const": false
+                  },
+                  "output_active": {
+                    "const": false
+                  }
+                }
+              }
+            }
+          ]
         },
         {
           "type": "object",
@@ -598,7 +637,34 @@
             "retention",
             "records"
           ],
-          "additionalProperties": false
+          "additionalProperties": false,
+          "allOf": [
+            {
+              "if": {
+                "properties": {
+                  "retention": {
+                    "const": "not_retained"
+                  }
+                }
+              },
+              "then": {
+                "properties": {
+                  "records": {
+                    "maxItems": 0,
+                    "type": "array"
+                  }
+                }
+              },
+              "else": {
+                "properties": {
+                  "records": {
+                    "minItems": 1,
+                    "type": "array"
+                  }
+                }
+              }
+            }
+          ]
         },
         {
           "type": "object",

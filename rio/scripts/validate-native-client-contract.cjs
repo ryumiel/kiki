@@ -172,6 +172,19 @@ const validateNativeClientContract = () => {
     variant("client", "hello").properties.version.const,
     profile.version,
   );
+  // Sequence caps must fit every producer/consumer identity field, not just requests.
+  for (const direction of ["client", "server"]) {
+    for (const entry of schema.definitions[direction].oneOf) {
+      for (const [field, cap] of [
+        ["utterance_id", profile.limits.max_commands_per_connection],
+        ["output_id", profile.limits.max_outputs_per_operation],
+      ]) {
+        if (entry.properties[field])
+          assert(cap <= entry.properties[field].maximum);
+      }
+    }
+  }
+  assert(profile.limits.provider_output_queue_samples < 2147483647);
   const snapshotSchema = variant("server", "outcomes_snapshot");
   assert.equal(
     snapshotSchema.properties.records.maxItems,
@@ -191,12 +204,19 @@ const validateNativeClientContract = () => {
   };
   const snapshot = {
     type: "outcomes_snapshot",
-    request_id: 2147483647,
+    request_id: profile.limits.max_commands_per_connection,
     operation_id: record.operation_id,
-    retention: "not_retained",
-    records: Array.from({ length: profile.limits.outcome_capacity }, () => ({
-      ...record,
-    })),
+    retention: "retained",
+    records: Array.from(
+      { length: profile.limits.outcome_capacity },
+      (_, index) => ({
+        ...record,
+        trace_id: String(index).padStart(
+          recordSchema.properties.trace_id.maxLength,
+          "x",
+        ),
+      }),
+    ),
   };
   assert(validators.server(snapshot), JSON.stringify(validators.server.errors));
   const bytes = Buffer.byteLength(JSON.stringify(snapshot));

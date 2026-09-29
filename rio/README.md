@@ -161,13 +161,31 @@ installer, automatic supervisor or new port allocation is required.
 
 ### Personal-route credential recipe
 
-For v1, explicitly configure `RIO_CODEX_AUTH_PATH` to the authorized Codex-managed
-source. Do not search other applications' credential stores or choose another
-billing route. At each explicit Start, read only `tokens.access_token` from a
-regular, current-user-owned, non-symlink file with no group/other access and a
-64 KiB size cap. Reject missing/invalid sources with recovery guidance. Never read
-or use refresh tokens, modify this source, or persist a copy. Codex remains the
-sign-in/refresh owner; Rio owns this access and the temporary connection credential.
+For v1, explicitly configure an absolute `RIO_CODEX_AUTH_PATH` to the authorized
+Codex-managed source. Do not search other stores, expand relative paths or choose
+another billing route. Apply the [trusted ancestor-chain rules](../docs/ipc/native-client.md#local-connection-and-trust)
+to every directory component of this path: no symlinks, untrusted owners, writable
+shared ancestors or ACL-granted replacement rights. Root and malicious same-user
+processes remain outside the local-user isolation boundary.
+
+At each explicit Start, open the final entry atomically with no-follow, read-only
+and nonblocking semantics. On that same descriptor, require a regular file owned
+by the current user, no group/other mode access or ACL access for other non-root
+users, and size at most 64 KiB. Read at most 64 KiB plus one byte from that
+descriptor and reject overflow even if the file grew after inspection. Do not
+validate a pathname and reopen it for reading; close the descriptor on every path.
+A directory, device, FIFO, symlink, unsafe ancestor or failed check produces an
+explicit recovery error before any mint request. A Codex refresh that atomically
+replaces the pathname cannot redirect the already opened descriptor. Compare descriptor metadata before and after the bounded read; malformed JSON
+or detected in-place modification fails the attempt; recovery requires a new
+explicit Start, never automatic refresh or a different source.
+
+Extract only `tokens.access_token` from the bounded JSON. Parsing the source may
+encounter other fields, but Rio must never use, log or persist refresh tokens or
+copy the auth store. Codex remains the sign-in/refresh owner; Rio owns this read
+and the temporary connection credential. Socket directories, socket entries and
+the lifetime service lock retain their separate resource checks in the IPC owner;
+the shared ancestor trust rule does not substitute for validating the opened file.
 
 The selected implementation recipe, supported by the pinned
 [Voice Relay credential helper](https://github.com/hyungchulc/voice-relay/blob/edb7598d007afdfbdd7c3cc181cf8ea34a003e4f/Helpers/voice-relay-realtime-credential.mjs)
@@ -176,9 +194,14 @@ and [native transport](https://github.com/hyungchulc/voice-relay/blob/edb7598d00
 1. POST to `https://api.openai.com/v1/realtime/client_secrets` with the source
    access token as a Bearer header and JSON `{session:{type:"realtime",model}}`.
 2. Decode the direct `value`/`expires_at` response or nested `client_secret`
-   equivalent. Require a nonempty value and integer expiry later than now plus
-   five seconds, checked again before connection. This margin is Kiki policy;
-   unknown expiry is rejected.
+   equivalent. The selected recipe treats `expires_at` as Unix epoch seconds,
+   consistent with the pinned helper's `Date.now() / 1000` comparison. Require a
+   nonempty value and a positive safe integer expiry; do not coerce strings or
+   guess units from magnitude. Normalize the wall clock to seconds and require
+   `expires_at > now_ms / 1000 + 5`, checked again before connection. Equality
+   fails; keep the fractional current second so the full margin remains. The
+   five-second margin is Kiki policy; missing/unknown expiry is rejected. This
+   response recipe remains subject to the personal-route compatibility smoke.
 3. Open `wss://api.openai.com/v1/realtime?model=...` using subprotocols `realtime`
    and `openai-insecure-api-key.<temporary credential>`. Provider model/voice
    remain owned by the existing Rio policy; no model migration is implied.
@@ -196,7 +219,16 @@ OAuth refresh or switch provider/route. If interruption history cannot be reliab
 reconciled, close the operation and require Start instead of guessing what was heard.
 
 The external source is implementation precedent, not Kiki live qualification.
-Use redacted/fake-token fixtures for the exact request/response/error shapes and
+Use redacted/fake-token fixtures for both response shapes, missing/string/fractional
+expiry, expired credentials, exactly five seconds remaining, just over the margin,
+fractional wall-clock seconds and expiry during setup before upgrade. Fixtures
+must supply epoch-millisecond clocks explicitly and compare normalized seconds,
+never compare response seconds directly with `Date.now()`. Require filesystem
+tests with a fake auth source: writable/ACL-controlled ancestors, symlink swap
+between inspection and open, FIFO/device rejection, file growth, and atomic
+replacement after open must never cause unchecked bytes to reach minting.
+These adapter/filesystem tests are implementation obligations, not checks provided
+by the native-client JSON fixtures. Use
 one separately authorized compatibility smoke: prerecorded PCM, configuration
 acknowledgement, complete synthetic tool/result continuation, audio, cancel and
 close. No two-transport bake-off or speculative WebRTC worker is required. Record

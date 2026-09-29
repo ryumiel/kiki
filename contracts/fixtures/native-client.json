@@ -605,5 +605,104 @@
       "operation_id": null,
       "reason": "version_accepted"
     }
+  },
+  {
+    "name": "empty not-retained snapshot",
+    "direction": "server",
+    "valid": true,
+    "message": {
+      "type": "outcomes_snapshot",
+      "request_id": 8,
+      "operation_id": "0123456789abcdef0123456789abcdef",
+      "retention": "not_retained",
+      "records": []
+    }
+  },
+  {
+    "name": "populated not-retained snapshot",
+    "direction": "server",
+    "valid": false,
+    "message": {
+      "type": "outcomes_snapshot",
+      "request_id": 8,
+      "operation_id": "0123456789abcdef0123456789abcdef",
+      "retention": "not_retained",
+      "records": [
+        {
+          "trace_id": "12345678-1234-4321-8123-123456789abc",
+          "operation_id": "0123456789abcdef0123456789abcdef",
+          "intent_id": "COMMS.WINGMAN_ATTACK",
+          "result": "executed",
+          "reason": "completed"
+        }
+      ]
+    }
+  },
+  {
+    "name": "empty retained snapshot",
+    "direction": "server",
+    "valid": false,
+    "message": {
+      "type": "outcomes_snapshot",
+      "request_id": 8,
+      "operation_id": "0123456789abcdef0123456789abcdef",
+      "retention": "retained",
+      "records": []
+    }
+  },
+  {
+    "name": "unobserved output cannot claim playback",
+    "direction": "client",
+    "valid": false,
+    "message": {
+      "type": "ptt_press",
+      "request_id": 5,
+      "operation_id": "0123456789abcdef0123456789abcdef",
+      "utterance_id": 1,
+      "interrupted_output_id": null,
+      "played_samples": 1
+    }
+  },
+  {
+    "name": "idle status",
+    "direction": "server",
+    "valid": true,
+    "message": {
+      "type": "status",
+      "provider": "ready",
+      "core": "ready",
+      "operation_id": null,
+      "input_active": false,
+      "output_active": false,
+      "reason": "ready"
+    }
+  },
+  {
+    "name": "input without operation",
+    "direction": "server",
+    "valid": false,
+    "message": {
+      "type": "status",
+      "provider": "ready",
+      "core": "ready",
+      "operation_id": null,
+      "input_active": true,
+      "output_active": false,
+      "reason": "ready"
+    }
+  },
+  {
+    "name": "output without operation",
+    "direction": "server",
+    "valid": false,
+    "message": {
+      "type": "status",
+      "provider": "ready",
+      "core": "ready",
+      "operation_id": null,
+      "input_active": false,
+      "output_active": true,
+      "reason": "ready"
+    }
   }
 ]
