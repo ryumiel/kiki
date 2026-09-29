@@ -583,5 +583,27 @@
         }
       ]
     }
+  },
+  {
+    "name": "client end with operation identity",
+    "direction": "client",
+    "valid": true,
+    "message": {
+      "type": "end",
+      "request_id": 4,
+      "operation_id": "0123456789abcdef0123456789abcdef"
+    }
+  },
+  {
+    "name": "server reply before operation allocation",
+    "direction": "server",
+    "valid": true,
+    "message": {
+      "type": "reply",
+      "request_id": 1,
+      "result": "ok",
+      "operation_id": null,
+      "reason": "version_accepted"
+    }
   }
 ]

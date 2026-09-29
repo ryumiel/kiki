@@ -114,10 +114,13 @@ const validateNativeClientContract = () => {
     );
   }
   for (const direction of ["client", "server"]) {
-    const covered = fixtures
-      .filter((f) => f.valid && f.direction === direction)
-      .map((f) => f.message.type)
-      .sort();
+    const covered = [
+      ...new Set(
+        fixtures
+          .filter((f) => f.valid && f.direction === direction)
+          .map((f) => f.message.type),
+      ),
+    ].sort();
     assert.deepEqual(
       covered,
       schema.definitions[direction].oneOf

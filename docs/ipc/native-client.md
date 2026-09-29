@@ -18,7 +18,17 @@ change shape.
 ## Local connection and trust
 
 Use one Unix-domain stream socket at the profile's relative path under the
-resolved Kiki data directory. Before creating or connecting, both peers measure
+resolved Kiki data directory. In native-client mode, both peers must use the same
+absolute data root. At native-client path resolution, reject a nonempty relative
+`KIKI_DATA_DIR` override with `data_dir_not_absolute` and guidance to configure the
+same absolute value for both processes. Do not expand it against a process working
+directory. For this mode, trim surrounding whitespace consistently before testing
+or using the override; do not perform shell or home-directory expansion. If the
+override is absent or empty, use the existing default resolver but require its
+result to be absolute; when launch modes select different defaults, configure an
+explicit shared absolute override. These are requirements for the future native
+client and gateway, not claims about today's general-purpose path resolvers.
+Before creating or connecting, both peers measure
 that absolute socket path in UTF-8 bytes, reject embedded NUL, and enforce the
 profile's `max_socket_path_bytes` limit. The limit reserves a terminator in
 [Darwin's 104-byte socket path](https://github.com/apple-oss-distributions/xnu/blob/main/bsd/sys/un.h).
@@ -316,6 +326,8 @@ second connection, wrong owner/permissions, half-open peers and command preempti
 Include two concurrent Rio starts against a stale socket, lock release on process
 exit, and shutdown/start overlap: exactly one instance may bind. Reject a socket
 beneath a writable or symlinked ancestor, including ACL-granted replacement access.
+Verify that a relative override is rejected from different working directories
+and that the same absolute override derives the same endpoint in both peers.
 Check consecutive command IDs, a skipped maximum-valued Start, Start at the
 ordinary command cap followed by terminal End, and reconnect resetting IDs to one.
 Instrument final Core dispatch independently from provider delivery. Prove that
