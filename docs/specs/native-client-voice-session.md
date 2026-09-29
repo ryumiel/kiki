@@ -187,7 +187,8 @@ fault injection first; real devices/provider qualification is a separate authori
 | Half-open control, provider replacement, worker crash/parent exit | Detection and cleanup satisfy declared bounds; stale media/tools rejected; resources released | NC-05, NC-07 |
 | Device route change, playback blockage, queue overflow, slow consumer | Bounded resources, stopped/reconciled output, useful reason, cleanup not blocked | NC-03, NC-04, NC-07 |
 | Core reconnect, stale snapshot, client-supplied cockpit claim | Tools blocked until synchronized; Core remains authoritative | NC-02, NC-07 |
-| Rio/provider/client unavailable on Windows | Existing local speech still works; existing Grok/default behavior retained | NC-02 |
+| Native OpenAI path or native client unavailable on Windows | Independent local speech still works; an explicitly configured, healthy Rio/Grok deployment remains usable without automatic provider failover | NC-02 |
+| Rio process or selected provider unavailable on Windows | Independent local speech still works; cloud conversation reports unavailable, with no automatic provider failover | NC-01, NC-02 |
 
 Instrument Core dispatch separately from provider result delivery to prove the closure
 race and independent ledger. Measure interruption from user press to last audible sample,
@@ -210,5 +211,7 @@ or default switch is established by passing the Mac client journey.
 Preserve Core authority, existing Windows/local/Grok behavior and no replay in subsequent
 work. Do not infer the new semantics from the current `native` capability or session
 cancellation. Use the behavior requirements with their owning contracts; do not derive
-wire schemas from prose examples. Before converting this spec into executable issues,
-perform the `spec-readiness-review` workflow and route its evidence to `issue-slicing`.
+wire schemas from prose examples. Before creating implementation issues, check the
+proposed scope against these acceptance criteria and resolve the design questions needed
+for that scope. Follow [the repository issue workflow](../../WORKFLOW.md#creating-an-issue)
+to record evidence, acceptance criteria and any remaining blockers.
