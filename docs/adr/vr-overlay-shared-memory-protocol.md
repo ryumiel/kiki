@@ -162,9 +162,3 @@ Risks and tradeoffs:
   behavior is latest-frame snapshot semantics rather than guaranteed delivery.
 - The implementation must keep Rust and C++ atomic ordering and layout rules in
   sync.
-
-## Decision history
-
-- 2026-03-26 — created — [PR #50](https://github.com/ryumiel/kiki/pull/50)
-- 2026-09-19 — Restructured this record into the AFDS decision-record format — preserve its decision and history under the current documentation standard — [commit 6ff8113](https://github.com/ryumiel/kiki/commit/6ff8113ab8a5aad887245bf23a9cb1b573fdf136)
-- 2026-09-19 — renamed from `adr-014-vr-overlay-shm-multi-reader-protocol.md` — [PR #281](https://github.com/ryumiel/kiki/pull/281)

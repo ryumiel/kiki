@@ -110,38 +110,35 @@ Check these Kiki-specific impact areas:
   (AFDS §5, §6, §7.1).
 - **Module docs:** major module added or reshaped: add or update the module
   `README.md`, `architecture.md`, and local test docs when needed (AFDS §5.13).
-- **Decision-records (manual):** a record has an H1 topic and the six required
+- **Decision-records (manual):** a record has an H1 topic and the five required
   sections in order (`Context`, `Decision`, `Rationale`,
-  `Rejected alternatives`, `Consequences`, `Decision history`), with
-  `## Related` permitted last; no `## Status` or `## Amendment`; the slug is
-  two to eight lowercase hyphenated segments with no date, version marker, or
-  milestone word; `## Decision history` is non-empty and each line matches the
-  template grammar. For a structural migration, manually compare the exact old
-  and candidate revisions: preserve decision meaning, conditions,
-  rejected-option rationale, and existing history in order; verify every cited
-  PR or commit is actual provenance; and record any evidenced rejected-link
-  repair, rename, absorption, or copied-history exception (or that none
-  applies). An intentional change to `## Decision`, `## Rationale`, or
-  `## Rejected alternatives` instead follows the existing §5.7 replacement,
-  history, and rejected-alternative rules. Retain this concise per-record
-  evidence with the PR. Existing general checks do not replace this manual ADR
-  conformance review (AFDS §5.7, §7.4, §8.1).
-- **Decision record changed:** `## Decision`, `## Rationale`, or
-  `## Rejected alternatives` was edited: exactly one new change-summary history
-  line (date, what, why, verified PR or commit link); an abandoned decision
-  appended to Rejected alternatives with date and reason; no existing rejected
-  entry edited except a link destination whose target was renamed or deleted; a
-  partially replaced decision split into its own record with each history line
-  naming the other (AFDS §5.7).
+  `Rejected alternatives`, `Consequences`), with `## Related` permitted last;
+  no `## Status`, `## Amendment`, embedded changelog, or history placeholder;
+  the slug is two to eight lowercase hyphenated segments with no date, version
+  marker, or milestone word. For a structural migration, compare the exact
+  base and candidate: preserve decision meaning, conditions, consequences,
+  and substantive rationale, including relevant rejected-option tradeoffs.
+  Move any still-relevant explanation out of removed bookkeeping into its
+  proper section. Retain concise per-record evidence with the review, identifying
+  the base revision and candidate revision or local diff reviewed. Check the
+  ADR index's Git/PR retrieval guidance against representative edited and renamed
+  records, reporting shallow or unavailable history as a limitation. Existing
+  general checks do not replace this manual review (AFDS §5.7, §7.4, §8.1).
+- **Decision record changed:** the body describes the current decision and its
+  rationale and consequences. Relevant alternatives explain the current choice;
+  abandoned options are retained when their tradeoffs remain useful, and newly
+  adopted options are no longer listed as rejected. No dated entry or link to
+  the editing PR/commit is required. A partial replacement preserves the
+  surviving topic in its own record and links related records where needed
+  to explain their boundaries (AFDS §5.7).
 - **Decision record deleted or renamed (manual):** compare the base and candidate
-  revisions and record whether history is available (including shallow or unavailable
-  history). Distinguish a rename from a deletion before applying this procedure:
-  deleted: the PR names it first in the
-  summary, adds the Deleted records line (slug, title, date, PR, why,
-  successor), and any absorbing record appends `absorbed <slug>`; renamed:
-  `git mv` in a dedicated PR that changes nothing else in the record, every
-  reference repointed, a `renamed from <old slug>` history line, history not
-  reset (AFDS §5.7, §8.1).
+  and distinguish a rename from a deletion. Deleted: the PR names it first in
+  the summary and adds the Deleted records line (slug, title, date, PR, why,
+  successor); any absorbing record retains the applicable decision, rationale,
+  consequences, and alternatives. Renamed: `git mv` in a dedicated PR that changes
+  nothing else in the record, with every reference repointed. Verify retrieval
+  through Git, reporting shallow or unavailable history as a limitation; no
+  copied history or embedded absorption/rename entry is required (AFDS §5.7, §8.1).
 - **Record change disclosed:** a record change riding on a code PR is causally
   required by that code change, is named first in the PR summary, and is ticked
   in Documentation Impact; any other record change is its own PR (AFDS §7.2).
@@ -206,6 +203,7 @@ Check these Kiki-specific impact areas:
 - Are harness and environment assumptions in `docs/harness/` rather than knowledge or roadmap docs, and does `git ls-files` show nothing under a declared harness glob?
 - Does module-specific tricky logic live in module docs?
 - Does cross-module tricky behavior live in `docs/arch/`?
+- Do decision records explain current choices and relevant alternatives, with chronological history left to Git and PRs?
 - Has any decision record stopped applying without being deleted and listed under Deleted records?
 - Does each affected mandatory rule have a check or tracked reviewer checklist, and does deferred verification work have an owner and a concrete completion condition?
 - Does the AFDS §7.4 family list still match the checks that exist, and do recurring misses or repository growth now justify more automation?

@@ -48,9 +48,3 @@ does not infer any.
 - `type_label()` returns per-kind labels (`"ipv4"`, `"ws-url"`) instead of a generic `"string"` — the desktop settings panel gets meaningful type metadata at no code cost.
 - New exhaustive-match arms are required in `validate_against_spec`, `type_label`, `settings_accessor`, `settings_binding`, and the desktop type-label test whenever a `FieldSpec` variant is added. The compiler enforces this.
 - The `url` crate is promoted to a workspace dependency for `WsUrl` validation.
-
-## Decision history
-
-- 2026-04-19 — created — [PR #176](https://github.com/ryumiel/kiki/pull/176)
-- 2026-09-19 — Restructured this record into the AFDS decision-record format — preserve its decision and history under the current documentation standard — [commit 6ff8113](https://github.com/ryumiel/kiki/commit/6ff8113ab8a5aad887245bf23a9cb1b573fdf136)
-- 2026-09-19 — renamed from `adr-017-validated-string-fieldspec.md` — [PR #281](https://github.com/ryumiel/kiki/pull/281)

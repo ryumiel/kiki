@@ -38,10 +38,6 @@ against loaded definitions. The internal boundary is code-and-test owned under
 the [contract source-of-truth policy](contract-source-of-truth.md);
 the existing JSON schema remains authoritative for the wire format.
 
-## Decision history
-
-- 2026-09-19 — created — [commit da67ef8](https://github.com/ryumiel/kiki/commit/da67ef8b372a3aeea70d2b1e560e7d74a753d04c)
-
 ## Related
 
 - [DCS-BIOS catalog and subscriptions](../arch/dcs-bios-catalog-and-subscriptions.md)

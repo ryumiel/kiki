@@ -34,12 +34,6 @@ does not infer any.
 
 The multi-aircraft extension path remains source-agnostic: each aircraft profile keeps field mappings and calibration data, while Core reconciliation semantics stay consistent.
 
-## Decision history
-
-- 2026-03-07 — created — [commit b38dfae](https://github.com/ryumiel/kiki/commit/b38dfae)
-- 2026-09-19 — Restructured this record into the AFDS decision-record format — preserve its decision and history under the current documentation standard — [commit 6ff8113](https://github.com/ryumiel/kiki/commit/6ff8113ab8a5aad887245bf23a9cb1b573fdf136)
-- 2026-09-19 — renamed from `adr-008-dcs-source-selection.md` — [PR #281](https://github.com/ryumiel/kiki/pull/281)
-
 ## Related
 
 - [implementation design](../arch/dcs-data-source-implementation.md)
