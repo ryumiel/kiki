@@ -17,7 +17,8 @@ npm run dev
 
 `RIO_PROVIDER=deterministic` selects the offline adapter without reading provider credential
 files. For deterministic text/tool input and a device-free deployment, use the simulation CLI
-below. The native-media variant is an Airbridge boundary test double, not a live integration.
+below. The native-media variant is an internal provider test double, not a native-client
+or live OpenAI integration.
 
 Core endpoints default to command WS `7200` and state HTTP/SSE `7201`, configurable with
 `CORE_WS_URL` and `CORE_HTTP_URL`. Normal service composition exposes PCM input on `8080`;
@@ -136,7 +137,10 @@ state endpoints, with a privately paired IPC token. Plain WebSocket/HTTP is **no
 protection on a LAN. This task adds no TLS gateway and qualifies no LAN, firewall or Windows
 behavior. See [Core-Rio IPC](../docs/ipc/core-rio.md) for protocol and security ownership.
 
-The next native integration step is agreement on a tool-capable Airbridge transport implementing
-[provider.ts](src/conversation/provider.ts), then a separately authorized live tool round trip
-against this same simulated Core. Native capture/playback, OAuth renewal, WebRTC reconnection,
-Windows hardware and real-provider qualification remain subsequent work.
+The accepted next direction is a Rio-owned OpenAI adapter and an Airbridge Kiki client
+for devices and presentation. Provider WebSocket and Rio-owned native WebRTC remain options;
+client transport is an independent choice. See [architecture.md](architecture.md) for the
+implementation gaps and [native-client behavior](../docs/specs/native-client-voice-session.md)
+for acceptance requirements. The current CLI does not expose this future client service.
+Credential renewal, real audio/tool round trips, reconnect, Windows hardware and live-provider
+qualification remain separate work; direct personal authentication feasibility is accepted.

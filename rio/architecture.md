@@ -50,16 +50,15 @@ The proposal promise delivers the correlated result; `null` suppresses obsolete 
 work. The adapter alone translates turn submission, interruption and result continuation into
 provider response-create/cancel operations.
 
-PCM transport is optional. Grok consumes and produces 24 kHz PCM through `provider.pcm`.
-A native endpoint can keep capture, playback and WebRTC entirely outside Rio; it has no PCM
-interface requirement. Provider and Core control messages never contain OpenAI credentials.
+PCM transport is optional in the implemented provider interface. Grok consumes and produces
+24 kHz PCM through `provider.pcm`. The deterministic native-media adapter exercises
+configuration, context, readiness/failure, transcripts, tools, interruption, replacement
+and cleanup without real audio. It is neither an Airbridge client implementation nor
+an OpenAI provider adapter. Kiki implements no personal credential reader/refresh owner
+or native WebRTC stack. Provider credentials must not enter Core control messages.
 
-The native-media deterministic adapter tests the intended Kiki-facing Airbridge boundary,
-including configuration, context, readiness/failure, transcripts, tool results, interruption,
-replacement and terminal cleanup. It is **not an Airbridge implementation**. Actual Airbridge
-integration requires a separately agreed tool-capable transport; the current Airbridge
-transport rejects tool/function events. Kiki implements no Codex credential reader, OAuth
-refresh owner, Swift bridge or native WebRTC stack.
+The accepted transition is specified below; the current optional PCM/native capability
+is an internal seam, not a frozen native-client contract.
 
 The intended initial native profile is `gpt-realtime-2.1`, `marin`, English aviation PTT,
 represented in `conversation/policy.ts`. It does not alter Core schemas. The reported Airbridge
@@ -68,6 +67,9 @@ tool round trips, credential renewal, reconnect reliability and entitlement rema
 qualification work. OAuth feasibility is not a prerequisite for this offline preparation.
 
 ## Lifecycle and recovery
+
+This section describes the implemented baseline. Native-client operation closure and
+playback requirements in the transition section remain new work.
 
 | Lifecycle | Authority and terminal behavior |
 |-----------|----------------------------------|
@@ -131,6 +133,85 @@ are ready. The SSE replay cursor advances only after buffered frames are applied
 (or their persistent state is covered by the snapshot), so failed synchronization
 does not acknowledge undelivered transient events. Source freshness and recipient
 gating remain Core decisions.
+
+## Intended Rio-owned Realtime transition
+
+This section describes required new work under
+[ADR-021](../docs/adr/conversation-provider-and-core-simulation.md), not implemented
+capabilities. Cross-module topology belongs to
+[Rio boundary](../docs/arch/rio-boundary.md), and observable lifecycle requirements
+belong to the [native-client spec](../docs/specs/native-client-voice-session.md).
+
+### Provider adapter and native worker
+
+Rio's adapter owns provider configuration acknowledgement, input commit, response
+creation/cancellation and provider-item reconciliation. It reuses the shared validated
+tool path. Provider WebSocket and Rio-owned native WebRTC are both candidates; the
+client hop does not select the provider hop. The initial local media design should
+reuse 24 kHz mono PCM16 where practical, without extending legacy six-byte frames
+silently. Exact formats and framing remain future contract work.
+
+If a supervised native worker is selected, it owns peer mechanics, codecs and bounded
+media transfer under Rio's configuration and generation. It captures no microphone,
+opens no default speaker and makes no tool or conversation-policy decisions. Do not
+launch the Airbridge application as the worker. A binding or worker must demonstrate
+external PCM injection/extraction, complete tool/result events, interruption, teardown
+and target-platform packaging before selection. Native transport does not prove
+endpoint echo cancellation; that belongs to the client device pipeline.
+
+Worker IPC must be private, versioned, bounded and fenced by parent/session generation.
+Parent death terminates the worker. Worker loss makes Rio close admission, retire the
+response, invalidate output, request client playback abort and settle pending delivery.
+Unresolved dispatched actions remain unknown; restart creates a new generation without
+replay. No worker implementation or IPC schema currently exists.
+
+### Missing lifecycle and client seams
+
+The current proposal carries a call ID but no response/operation identity. The new
+adapter/session boundary must supply both and check admission immediately before Core
+dispatch, including queued proposals after interruption or End. Provider connection
+generation alone cannot enforce closure of a client voice operation.
+
+The current `native` capability permits release without appended PCM. A provider worker
+receiving client audio needs explicit input-presence and final-input accounting;
+selecting that capability alone cannot prove a complete utterance. Identified output,
+playback progress and provider item/content mapping also need new seams. A native peer's
+internal playout is not evidence of what the downstream client rendered.
+
+Current composition routes status, transcript and PCM output to Core. Native clients
+need explicit authenticated admission, version/capability readiness and a designated
+input/output owner. Media must be paired to its control attachment with an expiring,
+one-use authorization; control loss revokes media admission. Authenticate the client
+and intended endpoint, reject unauthorized browser Origins, and do not reuse the Core
+IPC token for client pairing. The initial client is a SystemAgent endpoint; it cannot
+claim TX1/TX2 authority, a trusted radio recipient, or prior local-recognition rejection.
+
+One cloud input source is selected explicitly; Windows fallback and the native client
+cannot silently compete. Source changes end the prior media operation and acquire a
+fresh lease. The Windows local fast lane retains its own eligible actions. Windows
+headset output requires a separate client integration, not automatic duplication through
+Core's current audio sink.
+
+A bounded in-memory outcome ledger is new Rio work, separate from provider delivery
+promises. It correlates observed Core results to their originating operation and trace;
+it cannot restore responses already discarded by the coordinator's correlation timeout.
+Retention and expiry must be explicit. This adds neither durable recovery nor
+cross-restart idempotency.
+
+### Credential and protocol ownership
+
+One credential owner inside the Rio service boundary handles the selected personal
+route and its renewal. Direct access feasibility is accepted; implementation still
+qualifies lifecycle/errors for the selected route. A worker receives only needed material
+via private IPC. Native UI may assist explicit setup but is not a runtime token broker
+or refresh owner. Do not copy Airbridge's private credential store or create competing
+refresh owners. Long-lived secrets stay out of URLs, transcripts and diagnostics.
+
+Client wire formats, worker protocol, exact queue/deadline/retention budgets, credential
+storage and packaging remain unresolved. Before shipment, register approved client
+contracts in [the registry](../contracts/README.md), add their companion IPC narrative,
+and establish measured finite bounds and failure tests. These docs define behavior and
+ownership only; current Core schemas and legacy audio framing remain authoritative.
 
 ## Coverage and qualification
 

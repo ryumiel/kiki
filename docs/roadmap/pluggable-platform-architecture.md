@@ -40,6 +40,11 @@ layer. See [roadmap README](README.md#delivery-sequencing) for milestone orderin
 [RFC section 9](../arch/plugin-architecture-rfc.md#9-delivery-strategy) for Phase 0.5
 design.
 
+The narrower [Rio-owned voice path](provider-backed-realtime-voice-path.md) keeps
+Core/DCS on Windows and uses existing protected Core control/state interfaces.
+It can deliver a Mac native client without this raw-ingest relay or general plugin
+extraction; this roadmap's broader platform outcome remains exploratory.
+
 ## Pilot-Visible Outcomes
 
 - **Cross-platform Kiki**: run the brain (recognition, AI, UI) on macOS while DCS and

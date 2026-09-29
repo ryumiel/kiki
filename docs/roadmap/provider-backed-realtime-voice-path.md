@@ -1,7 +1,7 @@
 # Provider-Backed Realtime Voice Path Roadmap
 
 > **Status:** Active follow-through
-> **Affected areas:** `rio/src/realtime/`, `rio/src/index.ts`, `desktop/`, `crates/kiki-runtime/`
+> **Affected areas:** Rio conversation/providers, native clients, runtime composition and client contracts
 
 ## Goal
 
@@ -11,10 +11,11 @@ local fast lane.
 
 ## Why This Is A Roadmap Item
 
-This capability crosses desktop audio transport, agent orchestration, provider session handling,
-tool execution, and operator-facing observability. A real provider-backed voice path already
-exists for xAI Realtime, but it is still provider-specific, only partially reflected in the docs,
-and not yet generalized into a clearly owned transport strategy.
+This capability crosses native audio, Rio orchestration, provider sessions, Core tools
+and operator-facing observability. The existing Grok path supplies a working baseline.
+[ADR-021](../adr/conversation-provider-and-core-simulation.md) assigns the new OpenAI
+provider session directly to Rio and devices/presentation to Airbridge Kiki mode.
+Delivery must implement that boundary without weakening existing local behavior.
 
 ## Current Status
 
@@ -27,9 +28,12 @@ suppression, timeouts, uncertain outcomes, reconnect/resync and provider replace
 
 Durable behavior and commands are owned by [Rio architecture](../../rio/architecture.md),
 [Rio README](../../rio/README.md) and [Core-Rio IPC](../ipc/core-rio.md).
-This roadmap remains active for actual tool-capable Airbridge integration and live-provider,
-Windows/DCS hardware and real-network qualification. The existing Airbridge experiment is
-account/model/condition-specific evidence; it does not remove those qualification needs.
+Direct OpenAI integration, native-client admission/playback, the bounded outcome ledger
+and credential ownership remain new work. Accepted client behavior lives in the
+[native-client spec](../specs/native-client-voice-session.md). Direct intended personal
+authentication is accepted as feasible; credential lifecycle and actual media/tool behavior
+still require qualification. Existing offline evidence does not establish live-provider,
+Windows/DCS hardware or real-network behavior.
 
 ## Pilot-Visible Outcomes
 
@@ -40,20 +44,45 @@ When this roadmap item closes:
 - model or voice selection is configurable without code edits
 - failures in the provider path are observable and do not compromise the local low-latency lane
 
-## Remaining Technical Enablers
+## Technical Enablers
 
-- Agree a tool-capable Airbridge transport implementing the tested Kiki provider boundary.
-- With explicit live authorization, qualify native voice through Rio and simulated Core first.
-- Qualify credential renewal, interruption, playback and reconnect behavior on the native endpoint.
-- Qualify distributed Windows/Core/DCS deployment with authenticated protected transport.
-- Expand supported tool coverage only after confirming handlers and correlated execution results.
+These enablers are ordered by delivery dependencies.
+
+1. Select one Rio-owned provider transport/library using comparable headless media/tool
+   fixtures and packaging evidence. WebSocket and native WebRTC, including a supervised
+   headless worker, are legitimate candidates. Demonstrate external audio I/O, tools/results,
+   interruption and bounded close; do not require two production adapters to choose one.
+2. Deliver the selected OpenAI adapter against simulated Core through the existing shared
+   tool path. Verify executed/rejected/unknown outcomes, duplicates, stale proposals and
+   replacement without replay. Preserve the initial profile owned by
+   [Rio policy](../../rio/src/conversation/policy.ts); no model migration is implied.
+3. Deliver the native-client journey on one Mac: operator launch, authenticated attachment,
+   readiness, Start/PTT, actual playback, interruption, End and fresh Start. Approve/register
+   client contracts and resolve finite bounds; add the independent outcome ledger. Qualify
+   a real voice/tool round trip with separate live authorization.
+4. Qualify Mac Rio/client with Windows Core/DCS over protected existing control/state
+   surfaces, including external Rio ownership, resync and truthful execution results.
+   Raw DCS relay and general extension extraction are not dependencies.
+5. Qualify sustained use, aviation speech, device changes and recovery. Add Windows
+   headset/client integration where needed. Declare OpenAI availability per platform;
+   prove Windows parity before switching its default, not before the first Mac client.
+
+Client-to-Rio transport is independent of the provider transport choice. Exact wire
+schemas and companion IPC definitions follow settled design. Credential storage/renewal,
+queue/deadline/retention budgets, native packaging and deployment support remain decisions
+for the implementation owners. Hermetic work can proceed separately from authorized live
+qualification; no OAuth-feasibility milestone is required.
 
 ## Key Risks / Unknowns
 
-- The deterministic native adapter does not prove production Airbridge or OpenAI behavior.
-- The current Airbridge transport rejects tool/function events and cannot be treated as integrated.
-- Loopback evidence does not establish LAN, firewall, Windows or device behavior.
-- Full COMMS/Jester parity remains outside the preparation scope.
+- Existing provider tests do not establish client admission, actual playback accounting or
+  independent outcome retention; these need explicit new verification.
+- A native WebRTC peer must expose external audio and complete tool events. Neither library
+  availability nor the word WebRTC proves downstream echo handling or heard-audio accounting.
+- Loopback evidence does not establish LAN/firewall, Windows or device behavior. A Mac-only
+  worker does not establish Windows OpenAI support.
+- Expanded tool coverage requires verified handlers and correlated results; full COMMS/Jester
+  parity remains outside the initial native-client scope.
 
 ## Dependencies
 
@@ -71,6 +100,10 @@ When this roadmap item closes:
 - operator-configurable model or voice settings exist without code edits
 - the realtime tool catalog covers the intended supported handler surface or explicitly documents
   any intentional gaps
+- the native-client spec's acceptance scenarios pass, including closure-before-dispatch,
+  no replay, bounded loss detection and truthful retained outcomes
+- credential lifecycle, device/echo behavior and recovery are qualified on declared targets
+- existing Windows/local/Grok behavior is preserved; new OpenAI support is declared per platform
 - owning docs are updated so this roadmap item no longer carries durable implementation detail
 
 ## Non-Goals
@@ -83,5 +116,6 @@ When this roadmap item closes:
 
 When this roadmap item is complete, move durable behavior and operating guidance into
 [../../rio/README.md](../../rio/README.md), [../ipc/desktop-rio-audio.md](../ipc/desktop-rio-audio.md),
+[../specs/native-client-voice-session.md](../specs/native-client-voice-session.md),
 and [../arch/rio-boundary.md](../arch/rio-boundary.md), then delete or reduce
 this file so it only reflects any still-open provider follow-up work.

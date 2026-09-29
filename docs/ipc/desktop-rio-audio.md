@@ -163,10 +163,13 @@ adapter. `ConversationSession` owns first-press/release handling, a bounded held
 and interruption requests; the provider adapter owns wire response creation and cancellation.
 The existing fallback/SystemAgent routing remains in the service composition.
 
-A future native Airbridge endpoint keeps microphone, playback and WebRTC media on macOS.
-It need not implement this PCM transport, and the offline simulation CLI carries no audio.
-See [Rio architecture](../../rio/architecture.md) for tool correlation and the tested native
-boundary. Cancelling speech does not imply cancellation or undo of a Core command.
+The accepted native-client direction leaves microphone and playback with Airbridge in
+Kiki mode and places the provider connection inside Rio. That future client boundary is
+not this legacy PCM protocol; it requires separately approved contracts and companion IPC
+documentation. The offline simulation CLI carries no audio. See
+[Rio architecture](../../rio/architecture.md) for current seams and transition gaps, and
+[native-client behavior](../specs/native-client-voice-session.md) for intended lifecycle
+semantics. Cancelling speech does not imply cancellation or undo of a Core command.
 
 ## Related
 
