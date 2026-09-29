@@ -1,0 +1,33 @@
+{
+  "version": 1,
+  "transport": "unix_stream_ndjson",
+  "socket_relative_path": "runtime/rio-client/control.sock",
+  "audio": {
+    "encoding": "pcm_s16le",
+    "channels": 1,
+    "sample_rate_hz": 24000,
+    "max_frame_samples": 480
+  },
+  "limits": {
+    "max_line_bytes": 65536,
+    "handshake_timeout_ms": 5000,
+    "heartbeat_interval_ms": 2000,
+    "peer_timeout_ms": 6000,
+    "write_timeout_ms": 1000,
+    "media_queue_samples": 12000,
+    "control_queue_messages": 32,
+    "command_reply_timeout_ms": 5000,
+    "start_timeout_ms": 10000,
+    "held_ptt_timeout_ms": 20000,
+    "provider_close_timeout_ms": 2000,
+    "pending_tools": 32,
+    "outcome_capacity": 128,
+    "outcome_retention_ms": 600000,
+    "max_commands_per_connection": 100000,
+    "max_outputs_per_operation": 10000,
+    "max_utterance_samples": 480000,
+    "playback_progress_timeout_ms": 2000,
+    "provider_output_queue_samples": 720000,
+    "playback_report_interval_ms": 100
+  }
+}

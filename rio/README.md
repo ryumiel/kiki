@@ -73,7 +73,7 @@ KIKI_IPC_TOKEN=kiki-local-simulation-test-token \
 
 The token above is a public fixture for local testing, not a deployment secret. Both endpoints
 bind loopback; the CLI only accepts `127.0.0.1`. No OpenAI/xAI credentials, microphone, DCS,
-Vosk, HOTAS, VR headset or native Airbridge installation is needed. The simulated mission,
+Vosk, HOTAS, VR headset or native desktop client installation is needed. The simulated mission,
 startup log and execution results explicitly identify `SIMULATION`. The simulation starts no
 DCS transports, device services or provider supervisor and cannot fall through to live actuation.
 
@@ -137,10 +137,67 @@ state endpoints, with a privately paired IPC token. Plain WebSocket/HTTP is **no
 protection on a LAN. This task adds no TLS gateway and qualifies no LAN, firewall or Windows
 behavior. See [Core-Rio IPC](../docs/ipc/core-rio.md) for protocol and security ownership.
 
-The accepted next direction is a Rio-owned OpenAI adapter and an Airbridge Kiki client
-for devices and presentation. Provider WebSocket and Rio-owned native WebRTC remain options;
+The accepted next direction is a Rio-owned OpenAI adapter and Kiki's existing
+Rust/Tauri desktop in client mode, independent of local Core/runtime startup.
+Rust owns devices/audio and client transport; the frontend owns presentation.
+Airbridge changes are not a delivery dependency. Provider WebSocket and Rio-owned native WebRTC remain options;
 client transport is an independent choice. See [architecture.md](architecture.md) for the
 implementation gaps and [native-client behavior](../docs/specs/native-client-voice-session.md)
 for acceptance requirements. The current CLI does not expose this future client service.
 Credential renewal, real audio/tool round trips, reconnect, Windows hardware and live-provider
 qualification remain separate work; direct personal authentication feasibility is accepted.
+
+## Intended local native-client service
+
+This configuration describes new implementation work, not runnable support yet.
+Keep the existing Node service and default `RIO_PROVIDER=grok`. Explicitly select
+`RIO_PROVIDER=openai` for the new adapter and `RIO_CLOUD_SOURCE=native_client` for
+the private local client endpoint; `legacy` remains the cloud-source default.
+An invalid selection fails startup rather than silently changing provider/source.
+Use the same Kiki data directory in the desktop and Rio. The
+[client IPC owner](../docs/ipc/native-client.md) specifies the socket, permissions
+and limits. Operator startup of Rio and simulated Core is sufficient; no daemon
+installer, automatic supervisor or new port allocation is required.
+
+### Personal-route credential recipe
+
+For v1, explicitly configure `RIO_CODEX_AUTH_PATH` to the authorized Codex-managed
+source. Do not search other applications' credential stores or choose another
+billing route. At each explicit Start, read only `tokens.access_token` from a
+regular, current-user-owned, non-symlink file with no group/other access and a
+64 KiB size cap. Reject missing/invalid sources with recovery guidance. Never read
+or use refresh tokens, modify this source, or persist a copy. Codex remains the
+sign-in/refresh owner; Rio owns this access and the temporary connection credential.
+
+The selected implementation recipe, supported by the pinned
+[Voice Relay credential helper](https://github.com/hyungchulc/voice-relay/blob/edb7598d007afdfbdd7c3cc181cf8ea34a003e4f/Helpers/voice-relay-realtime-credential.mjs)
+and [native transport](https://github.com/hyungchulc/voice-relay/blob/edb7598d007afdfbdd7c3cc181cf8ea34a003e4f/Sources/NativeRealtimeAudioTransport.swift), is:
+
+1. POST to `https://api.openai.com/v1/realtime/client_secrets` with the source
+   access token as a Bearer header and JSON `{session:{type:"realtime",model}}`.
+2. Decode the direct `value`/`expires_at` response or nested `client_secret`
+   equivalent. Require a nonempty value and integer expiry later than now plus
+   five seconds, checked again before connection. This margin is Kiki policy;
+   unknown expiry is rejected.
+3. Open `wss://api.openai.com/v1/realtime?model=...` using subprotocols `realtime`
+   and `openai-insecure-api-key.<temporary credential>`. Provider model/voice
+   remain owned by the existing Rio policy; no model migration is implied.
+4. Await configuration acknowledgement before accepting PTT. Release source and
+   temporary token references after their required use; redact authorization and
+   subprotocol headers from all diagnostics. No provider secret goes to desktop
+   or Core. Expiry is admission eligibility, not an invented active-session timer.
+
+Use fixed provider origins, reject redirects, cap mint responses at 64 KiB and
+use a five-second mint deadline within the client's Start budget. The source
+parse/mint/upgrade/configuration sequence also obeys the overall Start timeout.
+On authentication/provider loss, close the operation and show explicit recovery
+and fresh Start. Do not silently remint, reconnect an old operation, implement
+OAuth refresh or switch provider/route. If interruption history cannot be reliably
+reconciled, close the operation and require Start instead of guessing what was heard.
+
+The external source is implementation precedent, not Kiki live qualification.
+Use redacted/fake-token fixtures for the exact request/response/error shapes and
+one separately authorized compatibility smoke: prerecorded PCM, configuration
+acknowledgement, complete synthetic tool/result continuation, audio, cancel and
+close. No two-transport bake-off or speculative WebRTC worker is required. Record
+verified behavior and remaining gaps before claiming live support.

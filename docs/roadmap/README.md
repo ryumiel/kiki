@@ -112,8 +112,8 @@ See [Delivery Sequencing](#delivery-sequencing) for the current milestone orderi
 
 - **Status:** `Active follow-through`
 - **Outcome:** The provider boundary, shared tool path and offline macOS two-process simulation
-  are implemented. Rio-owned OpenAI integration and a native Airbridge Kiki client are the
-  accepted follow-through, with transport/library selection, client lifecycle/playback and
+  are implemented. Rio-owned OpenAI integration and Kiki's Rust/Tauri desktop client mode are the
+  accepted follow-through, with WebSocket adapter qualification, client lifecycle/playback and
   outcome retention still to implement. Live-provider, Windows/DCS and real-network
   qualification remain separate gates.
 - **Roadmap doc:** [provider-backed-realtime-voice-path.md](provider-backed-realtime-voice-path.md)
@@ -239,8 +239,9 @@ namespace ([RFC § 11](../arch/plugin-architecture-rfc.md#11-unifiedstate-schema
 but implemented independently.
 
 **Provider-backed cross-platform voice.** Select and implement a Rio-owned OpenAI
-transport against simulated Core, then deliver the native-client journey on one Mac.
-Next qualify Mac Rio/Airbridge with Windows Core/DCS using protected existing control/state
+transport against simulated Core, then deliver Kiki's Rust/Tauri client journey on
+one Mac with startup independent of local Core/runtime. Airbridge changes are not
+a delivery dependency. Next qualify Mac Rio/Kiki desktop with Windows Core/DCS using protected existing control/state
 interfaces and explicit external Rio ownership. See the
 [provider roadmap](provider-backed-realtime-voice-path.md) for delivery gates. Existing
 Windows/local/Grok operation remains available; the Mac client does not imply Windows

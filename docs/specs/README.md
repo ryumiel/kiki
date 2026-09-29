@@ -12,7 +12,7 @@ For system architecture, see [../arch/overview.md](../arch/overview.md). For con
 - [radio-realism.md](radio-realism.md) — radio realism modes and how they shape accepted phrasing and coaching
 - [persona-boundaries.md](persona-boundaries.md) — persona goals, allowed style variation, and non-negotiable safety boundaries
 - [comms-intents.md](comms-intents.md) — comm intent and checklist spec entry point
-- [native-client-voice-session.md](native-client-voice-session.md) — intended native-client Start/End, PTT, ownership, playback, reconnect and action outcomes
+- [native-client-voice-session.md](native-client-voice-session.md) — intended Kiki desktop client mode, Start/End, PTT, ownership, playback, reconnect and action outcomes
 - [system-actions.md](system-actions.md) — system actions behavior spec
 
 ## Notes

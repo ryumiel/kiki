@@ -14,7 +14,9 @@ local fast lane.
 This capability crosses native audio, Rio orchestration, provider sessions, Core tools
 and operator-facing observability. The existing Grok path supplies a working baseline.
 [ADR-021](../adr/conversation-provider-and-core-simulation.md) assigns the new OpenAI
-provider session directly to Rio and devices/presentation to Airbridge Kiki mode.
+provider session directly to Rio and selects Kiki's existing Rust/Tauri desktop
+as the first native client for devices and presentation. Airbridge is not a
+delivery dependency.
 Delivery must implement that boundary without weakening existing local behavior.
 
 ## Current Status
@@ -48,17 +50,21 @@ When this roadmap item closes:
 
 These enablers are ordered by delivery dependencies.
 
-1. Select one Rio-owned provider transport/library using comparable headless media/tool
-   fixtures and packaging evidence. WebSocket and native WebRTC, including a supervised
-   headless worker, are legitimate candidates. Demonstrate external audio I/O, tools/results,
-   interruption and bounded close; do not require two production adapters to choose one.
+1. Implement the first provider adapter with direct WebSocket using Rio's existing
+   dependency. Qualify the selected personal credential/connect recipe, external
+   audio I/O, tools/results, interruption and bounded close. Native WebRTC is a
+   future alternative triggered by concrete compatibility or media evidence.
 2. Deliver the selected OpenAI adapter against simulated Core through the existing shared
    tool path. Verify executed/rejected/unknown outcomes, duplicates, stale proposals and
    replacement without replay. Preserve the initial profile owned by
    [Rio policy](../../rio/src/conversation/policy.ts); no model migration is implied.
-3. Deliver the native-client journey on one Mac: operator launch, authenticated attachment,
-   readiness, Start/PTT, actual playback, interruption, End and fresh Start. Approve/register
-   client contracts and resolve finite bounds; add the independent outcome ledger. Qualify
+3. Separate desktop client mode from local-runtime bootstrap and supervision. Reuse
+   Kiki's Rust device/audio layer and Tauri frontend where suitable; the client must
+   attach to Rio without local Core startup. Deliver the journey on one Mac with
+   separately launched simulated Core: visible session controls, authenticated attachment,
+   readiness, Start/PTT, actual playback, interruption, End and fresh Start. Implement the registered
+   [local client contract](../ipc/native-client.md) and its finite bounds; add the
+   bounded in-memory result cache. Qualify
    a real voice/tool round trip with separate live authorization.
 4. Qualify Mac Rio/client with Windows Core/DCS over protected existing control/state
    surfaces, including external Rio ownership, resync and truthful execution results.
@@ -67,14 +73,16 @@ These enablers are ordered by delivery dependencies.
    headset/client integration where needed. Declare OpenAI availability per platform;
    prove Windows parity before switching its default, not before the first Mac client.
 
-Client-to-Rio transport is independent of the provider transport choice. Exact wire
-schemas and companion IPC definitions follow settled design. Credential storage/renewal,
-queue/deadline/retention budgets, native packaging and deployment support remain decisions
-for the implementation owners. Hermetic work can proceed separately from authorized live
-qualification; no OAuth-feasibility milestone is required.
+The local client contract fixes a private same-Mac connection and bounded v1
+behavior. Provider credential recipe qualification remains adapter work. Do not
+add LAN client discovery, dynamic negotiation, durable history or a native worker
+without a demonstrated requirement. Hermetic work proceeds separately from live
+qualification; no OAuth-feasibility milestone or transport bake-off is required.
 
 ## Key Risks / Unknowns
 
+- Current Tauri startup requires local runtime/ports; client mode needs independent
+  startup, shutdown, settings/readiness presentation and platform device qualification.
 - Existing provider tests do not establish client admission, actual playback accounting or
   independent outcome retention; these need explicit new verification.
 - A native WebRTC peer must expose external audio and complete tool events. Neither library
@@ -100,6 +108,7 @@ qualification; no OAuth-feasibility milestone is required.
 - operator-configurable model or voice settings exist without code edits
 - the realtime tool catalog covers the intended supported handler surface or explicitly documents
   any intentional gaps
+- Kiki desktop client mode works without local Core/runtime or competing Rio supervision
 - the native-client spec's acceptance scenarios pass, including closure-before-dispatch,
   no replay, bounded loss detection and truthful retained outcomes
 - credential lifecycle, device/echo behavior and recovery are qualified on declared targets
