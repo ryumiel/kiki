@@ -18,7 +18,14 @@ change shape.
 ## Local connection and trust
 
 Use one Unix-domain stream socket at the profile's relative path under the
-resolved Kiki data directory. Rio creates the private parent directory with mode
+resolved Kiki data directory. Before creating or connecting, both peers measure
+that absolute socket path in UTF-8 bytes, reject embedded NUL, and enforce the
+profile's `max_socket_path_bytes` limit. The limit reserves a terminator in
+[Darwin's 104-byte socket path](https://github.com/apple-oss-distributions/xnu/blob/main/bsd/sys/un.h).
+On overflow, report `socket_path_too_long` locally with guidance to select a
+shorter absolute `KIKI_DATA_DIR` for both processes and restart. Do not truncate,
+hash, silently relocate or fall back to a network endpoint. A shorter path must
+still satisfy the same ownership and permission checks. Rio creates the private parent directory with mode
 0700 and socket mode 0600, owned by the current user. Both peers reject symlinks,
 wrong ownership or broader permissions on the private directory/socket. Private
 directory and socket permissions are the local authentication mechanism; no
@@ -45,6 +52,12 @@ messages; a missing/invalid hello reaches the handshake deadline and closes.
 
 Audio is base64 PCM16 little-endian mono. A frame contains 1 through the profile's
 maximum samples; reject invalid base64, odd decoded length or oversize payload.
+The schema's `kiki-pcm-base64` format requires canonical standard padded base64:
+decode with the language's codec, then re-encode and require exact string equality.
+The decoded bytes must be nonempty, even in length and within the profile's frame
+limit. This rejects whitespace, URL-safe aliases, missing padding and nonzero
+padding bits even when a decoder tolerates them. Do not duplicate the codec with
+a handwritten regular expression.
 Using JSON avoids a second binary codec for this small local stream. The transport
 is ordered: accept only the next contiguous `start_sample`. A duplicate or gap
 aborts input or output, with no reordering/retransmission buffer. Partial final
@@ -162,10 +175,26 @@ Rio waits at most the write deadline for that final cursor, then closes the
 operation if reliable reconciliation is unavailable. Device changes cannot
 silently retain old capture or playback readiness.
 
+## Required schema formats
+
+Register the schema's named formats as assertions; unknown formats must fail
+validator setup. `kiki-hex-id` means exactly 16 bytes encoded as 32 lowercase hex
+characters: decode with the language's hex codec, check byte length, then require
+exact equality with its lowercase re-encoding. `kiki-safe-text` permits only ASCII
+letters, digits and the literal characters `_`, `.`, `:`, space, `/`, `-`; use a
+character allowlist, with length bounds supplied by the schema. The PCM format is
+defined under [framing](#framing-and-bounded-delivery). These checks need no
+handwritten regular expressions. The committed Node format registrations and
+fixtures exercise these rules; future Rust consumers must pass the same fixtures.
+
 ## Observed outcomes
 
 Keep at most the profile's number of records in memory, keyed by Core trace and
-operation. Reserve a slot before dispatch, including pending and unknown records;
+operation. Each record retains the validated request's `intent_id` alongside its
+trace ID before dispatch; it is immutable through completion and snapshot replay.
+This identifies which action the pilot observed even after reattachment, without
+exposing tool arguments or requiring access to Rio's provider/Core request.
+Reserve a slot before dispatch, including pending and unknown records;
 if all slots are occupied by unexpired records, reject new dispatch as capacity.
 Expiry starts at terminal result; pending records reach the existing Core timeout
 and become unknown. Expire terminal records after the retention interval; no
@@ -176,8 +205,8 @@ End affects provider delivery, not a pending action's observation. The client ca
 request a bounded snapshot for its operation after End or same-user reattachment.
 `retained` means at least one current record exists; `not_retained` deliberately
 covers empty, expired, unknown operation and process restart. Individual executed,
-rejected and unknown states remain distinct. `reason` and trace IDs use the schema’s restricted printable ASCII alphabet
-and length cap. At 128 records the compact JSON snapshot remains below the
+rejected and unknown states remain distinct. `reason`, trace IDs and intent IDs use the required `kiki-safe-text` format
+and schema length caps. At 128 records the compact JSON snapshot remains below the
 line cap (verify worst-case serialization); do not add unbounded fields. Reasons
 are short codes or sanitized summaries, never raw payloads or credentials.
 
@@ -241,6 +270,11 @@ Rio acknowledges this End and fences any delayed Start completion. This cancella
 example is an alternative flow, not another command in the earlier request sequence.
 
 ## Verification
+
+`npm --prefix rio run validate:contracts` compiles the native-client schema with
+its required formats, exercises the committed positive/negative fixtures and
+checks profile/schema bounds and maximum snapshot serialization. These are
+contract checks; runtime transport and lifecycle conformance remain unimplemented.
 
 Validate positive and negative message fixtures against each directional schema,
 including byte/base64 and stateful conditions not expressible in JSON Schema.

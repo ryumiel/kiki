@@ -28,14 +28,10 @@ validation, eligibility and execution. [Rio boundaries](../arch/rio-boundary.md)
 owns the topology; [Rio architecture](../../rio/architecture.md) separates the
 implemented baseline from the accepted transition.
 
-Client-to-Rio and Rio-to-provider transports are independent choices. The first
-same-Mac client uses one private Unix-domain connection with ordered JSON and
-fixed PCM audio under the [v1 contract](../ipc/native-client.md). Reuse Node/TypeScript
-Rio and its WebSocket dependency for the first direct OpenAI adapter. Native
-WebRTC remains an option when a concrete compatibility or media need justifies it;
-no native worker or alternate transport framework is required for v1.
-Direct access through the intended personal authentication route is accepted as
-feasible; the selected connect recipe still requires integration qualification.
+Client-to-Rio and Rio-to-provider transports are independent choices, owned by
+[Native-client transport](native-client-transport.md) and
+[Realtime provider transport](realtime-provider-transport.md). Changing either
+transport does not transfer conversation or Core authority.
 [Native-client voice behavior](../specs/native-client-voice-session.md) owns the
 client lifecycle and action-observation requirements.
 
@@ -75,10 +71,6 @@ a dependency. Airbridge remains a research reference and possible future client.
 Reusing Airbridge as a provider endpoint would distribute Kiki's conversation across two application
 controllers and require extending a voice-only provider boundary with tool logic.
 
-The service boundary leaves room for native WebRTC. WebSocket minimizes new
-transport infrastructure using Rio's existing dependency; it is not presumed
-faster or more reliable. One local ordered client stream avoids speculative
-pairing, network discovery and cross-socket ordering for the first Mac journey.
 Existing Core control/state surfaces support the distributed deployment without
 raw DCS relay or general extension extraction.
 
@@ -126,7 +118,8 @@ and shutdown ownership plus client-mode presentation and device qualification.
 The direct provider adapter, client admission and playback accounting, credential
 owner, and bounded outcome ledger are not yet
 implemented. The intended local client contract is registered, but its runtime consumers and
-conformance integration remain new work. Core schemas remain unchanged; a future
+runtime conformance integration remain new work. Committed schema fixtures and
+profile checks validate the intended contract independently of those consumers. Core schemas remain unchanged; a future
 native worker needs its own evidence and design before implementation.
 
 Existing Windows local speech and Grok behavior remain available. A first Mac

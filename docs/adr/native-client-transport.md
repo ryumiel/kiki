@@ -1,0 +1,38 @@
+# Native-client Transport
+
+## Context
+
+The first Rust/Tauri voice client and Rio run as one user on the same Mac. They
+need ordered control and audio with bounded buffering. The transport must preserve
+the ownership defined by [ADR-021](conversation-provider-and-core-simulation.md)
+without coupling desktop devices to a provider transport.
+
+## Decision
+
+Use one private Unix-domain stream carrying NDJSON control and base64 PCM for the
+first same-Mac client. The [native-client contract](../ipc/native-client.md) owns
+framing, local permissions, path bounds, queue limits and lifecycle ordering.
+Client transport can change independently of Rio's provider connection.
+
+## Rationale
+
+One ordered local stream avoids cross-socket ordering and keeps the first client
+within the OS user boundary. Existing JSON tools and audio codecs are sufficient;
+the first journey does not need network discovery or pairing infrastructure.
+
+## Rejected alternatives
+
+- Separate control and media connections: add ordering and admission coordination
+  without a measured need in the bounded local stream.
+- LAN/WebSocket endpoint: adds network exposure and pairing requirements outside
+  the first same-Mac client scope.
+- Bespoke binary envelope: adds a codec before JSON framing has shown a practical
+  limitation.
+
+## Consequences
+
+Both consumers must enforce the same contract, including macOS socket path
+limits and explicit backpressure. This is intended behavior; neither the local
+Rio gateway nor the Rust client transport is implemented yet. Contract fixtures
+are available, but runtime and device qualification remain necessary. Windows or
+remote clients require their own transport decision before implementation.

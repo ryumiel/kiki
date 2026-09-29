@@ -29,5 +29,6 @@
     "playback_progress_timeout_ms": 2000,
     "provider_output_queue_samples": 720000,
     "playback_report_interval_ms": 100
-  }
+  },
+  "max_socket_path_bytes": 103
 }

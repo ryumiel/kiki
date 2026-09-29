@@ -2,7 +2,7 @@
   "$schema": "http://json-schema.org/draft-07/schema#",
   "$id": "https://kiki.local/contracts/native-client.schema.json",
   "title": "Kiki local native client v1",
-  "description": "Intended contract; no runtime implementation yet. Validate direction using definitions/client or definitions/server. Semantic transitions and framing are owned by docs/ipc/native-client.md.",
+  "description": "Intended contract; no runtime implementation yet. Validate direction using definitions/client or definitions/server. Semantic transitions and framing are owned by docs/ipc/native-client.md. The kiki-* formats are required assertions, defined in docs/ipc/native-client.md and checked by rio/scripts/native-client-formats.cjs; validators must register them and reject unknown formats.",
   "definitions": {
     "client": {
       "oneOf": [
@@ -72,7 +72,9 @@
               "anyOf": [
                 {
                   "type": "string",
-                  "pattern": "^[a-f0-9]{32}$"
+                  "minLength": 32,
+                  "maxLength": 32,
+                  "format": "kiki-hex-id"
                 },
                 {
                   "type": "null"
@@ -96,7 +98,9 @@
             },
             "operation_id": {
               "type": "string",
-              "pattern": "^[a-f0-9]{32}$"
+              "minLength": 32,
+              "maxLength": 32,
+              "format": "kiki-hex-id"
             },
             "utterance_id": {
               "type": "integer",
@@ -144,7 +148,9 @@
             },
             "operation_id": {
               "type": "string",
-              "pattern": "^[a-f0-9]{32}$"
+              "minLength": 32,
+              "maxLength": 32,
+              "format": "kiki-hex-id"
             },
             "utterance_id": {
               "type": "integer",
@@ -179,7 +185,9 @@
             },
             "operation_id": {
               "type": "string",
-              "pattern": "^[a-f0-9]{32}$"
+              "minLength": 32,
+              "maxLength": 32,
+              "format": "kiki-hex-id"
             },
             "utterance_id": {
               "type": "integer",
@@ -203,7 +211,9 @@
             },
             "operation_id": {
               "type": "string",
-              "pattern": "^[a-f0-9]{32}$"
+              "minLength": 32,
+              "maxLength": 32,
+              "format": "kiki-hex-id"
             }
           },
           "required": ["type", "request_id", "operation_id"],
@@ -217,7 +227,9 @@
             },
             "operation_id": {
               "type": "string",
-              "pattern": "^[a-f0-9]{32}$"
+              "minLength": 32,
+              "maxLength": 32,
+              "format": "kiki-hex-id"
             },
             "utterance_id": {
               "type": "integer",
@@ -233,7 +245,7 @@
               "type": "string",
               "minLength": 4,
               "maxLength": 1280,
-              "pattern": "^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$"
+              "format": "kiki-pcm-base64"
             }
           },
           "required": [
@@ -253,7 +265,9 @@
             },
             "operation_id": {
               "type": "string",
-              "pattern": "^[a-f0-9]{32}$"
+              "minLength": 32,
+              "maxLength": 32,
+              "format": "kiki-hex-id"
             },
             "output_id": {
               "type": "integer",
@@ -318,7 +332,9 @@
               "anyOf": [
                 {
                   "type": "string",
-                  "pattern": "^[a-f0-9]{32}$"
+                  "minLength": 32,
+                  "maxLength": 32,
+                  "format": "kiki-hex-id"
                 },
                 {
                   "type": "null"
@@ -329,7 +345,7 @@
               "type": "string",
               "minLength": 1,
               "maxLength": 128,
-              "pattern": "^[A-Za-z0-9_.: /-]+$"
+              "format": "kiki-safe-text"
             }
           },
           "required": [
@@ -357,7 +373,9 @@
               "anyOf": [
                 {
                   "type": "string",
-                  "pattern": "^[a-f0-9]{32}$"
+                  "minLength": 32,
+                  "maxLength": 32,
+                  "format": "kiki-hex-id"
                 },
                 {
                   "type": "null"
@@ -374,7 +392,7 @@
               "type": "string",
               "minLength": 1,
               "maxLength": 128,
-              "pattern": "^[A-Za-z0-9_.: /-]+$"
+              "format": "kiki-safe-text"
             }
           },
           "required": [
@@ -396,7 +414,9 @@
             },
             "operation_id": {
               "type": "string",
-              "pattern": "^[a-f0-9]{32}$"
+              "minLength": 32,
+              "maxLength": 32,
+              "format": "kiki-hex-id"
             },
             "output_id": {
               "type": "integer",
@@ -412,7 +432,7 @@
               "type": "string",
               "minLength": 4,
               "maxLength": 1280,
-              "pattern": "^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$"
+              "format": "kiki-pcm-base64"
             }
           },
           "required": [
@@ -432,7 +452,9 @@
             },
             "operation_id": {
               "type": "string",
-              "pattern": "^[a-f0-9]{32}$"
+              "minLength": 32,
+              "maxLength": 32,
+              "format": "kiki-hex-id"
             },
             "output_id": {
               "type": "integer",
@@ -456,7 +478,9 @@
             },
             "operation_id": {
               "type": "string",
-              "pattern": "^[a-f0-9]{32}$"
+              "minLength": 32,
+              "maxLength": 32,
+              "format": "kiki-hex-id"
             },
             "output_id": {
               "type": "integer",
@@ -467,7 +491,7 @@
               "type": "string",
               "minLength": 1,
               "maxLength": 128,
-              "pattern": "^[A-Za-z0-9_.: /-]+$"
+              "format": "kiki-safe-text"
             }
           },
           "required": ["type", "operation_id", "output_id", "reason"],
@@ -481,7 +505,9 @@
             },
             "operation_id": {
               "type": "string",
-              "pattern": "^[a-f0-9]{32}$"
+              "minLength": 32,
+              "maxLength": 32,
+              "format": "kiki-hex-id"
             },
             "utterance_id": {
               "type": "integer",
@@ -492,7 +518,7 @@
               "type": "string",
               "minLength": 1,
               "maxLength": 128,
-              "pattern": "^[A-Za-z0-9_.: /-]+$"
+              "format": "kiki-safe-text"
             }
           },
           "required": ["type", "operation_id", "utterance_id", "reason"],
@@ -506,7 +532,9 @@
             },
             "operation_id": {
               "type": "string",
-              "pattern": "^[a-f0-9]{32}$"
+              "minLength": 32,
+              "maxLength": 32,
+              "format": "kiki-hex-id"
             },
             "speaker": {
               "enum": ["pilot", "rio"]
@@ -529,30 +557,7 @@
               "const": "outcome"
             },
             "record": {
-              "type": "object",
-              "properties": {
-                "trace_id": {
-                  "type": "string",
-                  "minLength": 1,
-                  "maxLength": 128,
-                  "pattern": "^[A-Za-z0-9_.: /-]+$"
-                },
-                "operation_id": {
-                  "type": "string",
-                  "pattern": "^[a-f0-9]{32}$"
-                },
-                "result": {
-                  "enum": ["pending", "executed", "rejected", "unknown"]
-                },
-                "reason": {
-                  "type": "string",
-                  "minLength": 1,
-                  "maxLength": 128,
-                  "pattern": "^[A-Za-z0-9_.: /-]+$"
-                }
-              },
-              "required": ["trace_id", "operation_id", "result", "reason"],
-              "additionalProperties": false
+              "$ref": "#/definitions/outcome_record"
             }
           },
           "required": ["type", "record"],
@@ -571,7 +576,9 @@
             },
             "operation_id": {
               "type": "string",
-              "pattern": "^[a-f0-9]{32}$"
+              "minLength": 32,
+              "maxLength": 32,
+              "format": "kiki-hex-id"
             },
             "retention": {
               "enum": ["retained", "not_retained"]
@@ -580,30 +587,7 @@
               "type": "array",
               "maxItems": 128,
               "items": {
-                "type": "object",
-                "properties": {
-                  "trace_id": {
-                    "type": "string",
-                    "minLength": 1,
-                    "maxLength": 128,
-                    "pattern": "^[A-Za-z0-9_.: /-]+$"
-                  },
-                  "operation_id": {
-                    "type": "string",
-                    "pattern": "^[a-f0-9]{32}$"
-                  },
-                  "result": {
-                    "enum": ["pending", "executed", "rejected", "unknown"]
-                  },
-                  "reason": {
-                    "type": "string",
-                    "minLength": 1,
-                    "maxLength": 128,
-                    "pattern": "^[A-Za-z0-9_.: /-]+$"
-                  }
-                },
-                "required": ["trace_id", "operation_id", "result", "reason"],
-                "additionalProperties": false
+                "$ref": "#/definitions/outcome_record"
               }
             }
           },
@@ -627,6 +611,40 @@
           "additionalProperties": false
         }
       ]
+    },
+    "outcome_record": {
+      "type": "object",
+      "properties": {
+        "trace_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "format": "kiki-safe-text"
+        },
+        "operation_id": {
+          "type": "string",
+          "minLength": 32,
+          "maxLength": 32,
+          "format": "kiki-hex-id"
+        },
+        "result": {
+          "enum": ["pending", "executed", "rejected", "unknown"]
+        },
+        "reason": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "format": "kiki-safe-text"
+        },
+        "intent_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "format": "kiki-safe-text"
+        }
+      },
+      "required": ["trace_id", "operation_id", "intent_id", "result", "reason"],
+      "additionalProperties": false
     }
   },
   "anyOf": [

@@ -33,7 +33,10 @@ wire values are independent of application and package versions.
 `native-client-v1.json` owns its fixed transport/audio profile and resource limits.
 These are consumer-facing data contracts; runtime consumers are not implemented.
 The [local client IPC guide](../docs/ipc/native-client.md) owns ordering and lifecycle
-semantics. Implementing consumers must add Rust/TypeScript conformance validation;
+semantics and the required codec/allowlist formats. The existing
+`npm --prefix rio run validate:contracts` command compiles this schema, exercises
+[`fixtures/native-client.json`](fixtures/native-client.json) and checks the profile
+bounds. Runtime consumers must add cross-language and stateful conformance;
 the existing generator does not yet consume this schema.
 
 ### Generated verification artifacts

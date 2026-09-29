@@ -1,0 +1,587 @@
+[
+  {
+    "name": "client hello",
+    "direction": "client",
+    "valid": true,
+    "message": {
+      "type": "hello",
+      "request_id": 1,
+      "version": 1
+    }
+  },
+  {
+    "name": "client media_ready",
+    "direction": "client",
+    "valid": true,
+    "message": {
+      "type": "media_ready",
+      "request_id": 2,
+      "ready": true
+    }
+  },
+  {
+    "name": "client start",
+    "direction": "client",
+    "valid": true,
+    "message": {
+      "type": "start",
+      "request_id": 3
+    }
+  },
+  {
+    "name": "client end",
+    "direction": "client",
+    "valid": true,
+    "message": {
+      "type": "end",
+      "request_id": 4,
+      "operation_id": null
+    }
+  },
+  {
+    "name": "client ptt_press",
+    "direction": "client",
+    "valid": true,
+    "message": {
+      "type": "ptt_press",
+      "request_id": 5,
+      "operation_id": "0123456789abcdef0123456789abcdef",
+      "utterance_id": 1,
+      "interrupted_output_id": null,
+      "played_samples": 0
+    }
+  },
+  {
+    "name": "client ptt_release",
+    "direction": "client",
+    "valid": true,
+    "message": {
+      "type": "ptt_release",
+      "request_id": 6,
+      "operation_id": "0123456789abcdef0123456789abcdef",
+      "utterance_id": 1,
+      "final_samples": 2
+    }
+  },
+  {
+    "name": "client input_abort",
+    "direction": "client",
+    "valid": true,
+    "message": {
+      "type": "input_abort",
+      "request_id": 7,
+      "operation_id": "0123456789abcdef0123456789abcdef",
+      "utterance_id": 1
+    }
+  },
+  {
+    "name": "client outcomes",
+    "direction": "client",
+    "valid": true,
+    "message": {
+      "type": "outcomes",
+      "request_id": 8,
+      "operation_id": "0123456789abcdef0123456789abcdef"
+    }
+  },
+  {
+    "name": "client input_audio",
+    "direction": "client",
+    "valid": true,
+    "message": {
+      "type": "input_audio",
+      "operation_id": "0123456789abcdef0123456789abcdef",
+      "utterance_id": 1,
+      "start_sample": 0,
+      "pcm_base64": "AAAAAA=="
+    }
+  },
+  {
+    "name": "client playback",
+    "direction": "client",
+    "valid": true,
+    "message": {
+      "type": "playback",
+      "operation_id": "0123456789abcdef0123456789abcdef",
+      "output_id": 1,
+      "played_samples": 480,
+      "state": "complete"
+    }
+  },
+  {
+    "name": "client heartbeat",
+    "direction": "client",
+    "valid": true,
+    "message": {
+      "type": "heartbeat"
+    }
+  },
+  {
+    "name": "server reply",
+    "direction": "server",
+    "valid": true,
+    "message": {
+      "type": "reply",
+      "request_id": 3,
+      "result": "ok",
+      "operation_id": "0123456789abcdef0123456789abcdef",
+      "reason": "started"
+    }
+  },
+  {
+    "name": "server status",
+    "direction": "server",
+    "valid": true,
+    "message": {
+      "type": "status",
+      "provider": "ready",
+      "core": "ready",
+      "operation_id": "0123456789abcdef0123456789abcdef",
+      "input_active": false,
+      "output_active": false,
+      "reason": "ready"
+    }
+  },
+  {
+    "name": "server output_audio",
+    "direction": "server",
+    "valid": true,
+    "message": {
+      "type": "output_audio",
+      "operation_id": "0123456789abcdef0123456789abcdef",
+      "output_id": 1,
+      "start_sample": 0,
+      "pcm_base64": "AAAAAA=="
+    }
+  },
+  {
+    "name": "server output_done",
+    "direction": "server",
+    "valid": true,
+    "message": {
+      "type": "output_done",
+      "operation_id": "0123456789abcdef0123456789abcdef",
+      "output_id": 1,
+      "final_samples": 2
+    }
+  },
+  {
+    "name": "server output_abort",
+    "direction": "server",
+    "valid": true,
+    "message": {
+      "type": "output_abort",
+      "operation_id": "0123456789abcdef0123456789abcdef",
+      "output_id": 1,
+      "reason": "ended"
+    }
+  },
+  {
+    "name": "server input_aborted",
+    "direction": "server",
+    "valid": true,
+    "message": {
+      "type": "input_aborted",
+      "operation_id": "0123456789abcdef0123456789abcdef",
+      "utterance_id": 1,
+      "reason": "sample_gap"
+    }
+  },
+  {
+    "name": "server transcript",
+    "direction": "server",
+    "valid": true,
+    "message": {
+      "type": "transcript",
+      "operation_id": "0123456789abcdef0123456789abcdef",
+      "speaker": "pilot",
+      "text": "Attack the target",
+      "final": true
+    }
+  },
+  {
+    "name": "server outcome",
+    "direction": "server",
+    "valid": true,
+    "message": {
+      "type": "outcome",
+      "record": {
+        "trace_id": "12345678-1234-4321-8123-123456789abc",
+        "operation_id": "0123456789abcdef0123456789abcdef",
+        "intent_id": "COMMS.WINGMAN_ATTACK",
+        "result": "executed",
+        "reason": "completed"
+      }
+    }
+  },
+  {
+    "name": "server outcomes_snapshot",
+    "direction": "server",
+    "valid": true,
+    "message": {
+      "type": "outcomes_snapshot",
+      "request_id": 8,
+      "operation_id": "0123456789abcdef0123456789abcdef",
+      "retention": "retained",
+      "records": [
+        {
+          "trace_id": "12345678-1234-4321-8123-123456789abc",
+          "operation_id": "0123456789abcdef0123456789abcdef",
+          "intent_id": "COMMS.WINGMAN_ATTACK",
+          "result": "executed",
+          "reason": "completed"
+        }
+      ]
+    }
+  },
+  {
+    "name": "server heartbeat",
+    "direction": "server",
+    "valid": true,
+    "message": {
+      "type": "heartbeat"
+    }
+  },
+  {
+    "name": "wrong protocol version",
+    "direction": "client",
+    "valid": false,
+    "message": {
+      "type": "hello",
+      "request_id": 1,
+      "version": 2
+    }
+  },
+  {
+    "name": "zero request ID",
+    "direction": "client",
+    "valid": false,
+    "message": {
+      "type": "start",
+      "request_id": 0
+    }
+  },
+  {
+    "name": "unrecognized field",
+    "direction": "client",
+    "valid": false,
+    "message": {
+      "type": "start",
+      "request_id": 3,
+      "extra": true
+    }
+  },
+  {
+    "name": "unknown command",
+    "direction": "client",
+    "valid": false,
+    "message": {
+      "type": "unknown",
+      "request_id": 3
+    }
+  },
+  {
+    "name": "server message from client",
+    "direction": "client",
+    "valid": false,
+    "message": {
+      "type": "reply",
+      "request_id": 3,
+      "result": "ok",
+      "operation_id": "0123456789abcdef0123456789abcdef",
+      "reason": "started"
+    }
+  },
+  {
+    "name": "client command from server",
+    "direction": "server",
+    "valid": false,
+    "message": {
+      "type": "start",
+      "request_id": 3
+    }
+  },
+  {
+    "name": "uppercase operation ID",
+    "direction": "client",
+    "valid": false,
+    "message": {
+      "type": "input_audio",
+      "operation_id": "0123456789ABCDEF0123456789ABCDEF",
+      "utterance_id": 1,
+      "start_sample": 0,
+      "pcm_base64": "AAAAAA=="
+    }
+  },
+  {
+    "name": "hex trailing garbage",
+    "direction": "client",
+    "valid": false,
+    "message": {
+      "type": "input_audio",
+      "operation_id": "0123456789abcdef0123456789abcdefz",
+      "utterance_id": 1,
+      "start_sample": 0,
+      "pcm_base64": "AAAAAA=="
+    }
+  },
+  {
+    "name": "nonhex operation ID",
+    "direction": "client",
+    "valid": false,
+    "message": {
+      "type": "input_audio",
+      "operation_id": "gggggggggggggggggggggggggggggggg",
+      "utterance_id": 1,
+      "start_sample": 0,
+      "pcm_base64": "AAAAAA=="
+    }
+  },
+  {
+    "name": "empty PCM",
+    "direction": "client",
+    "valid": false,
+    "message": {
+      "type": "input_audio",
+      "operation_id": "0123456789abcdef0123456789abcdef",
+      "utterance_id": 1,
+      "start_sample": 0,
+      "pcm_base64": ""
+    }
+  },
+  {
+    "name": "odd PCM bytes",
+    "direction": "client",
+    "valid": false,
+    "message": {
+      "type": "input_audio",
+      "operation_id": "0123456789abcdef0123456789abcdef",
+      "utterance_id": 1,
+      "start_sample": 0,
+      "pcm_base64": "AA=="
+    }
+  },
+  {
+    "name": "noncanonical padding bits",
+    "direction": "client",
+    "valid": false,
+    "message": {
+      "type": "input_audio",
+      "operation_id": "0123456789abcdef0123456789abcdef",
+      "utterance_id": 1,
+      "start_sample": 0,
+      "pcm_base64": "AAB="
+    }
+  },
+  {
+    "name": "whitespace in base64",
+    "direction": "client",
+    "valid": false,
+    "message": {
+      "type": "input_audio",
+      "operation_id": "0123456789abcdef0123456789abcdef",
+      "utterance_id": 1,
+      "start_sample": 0,
+      "pcm_base64": "AAA=\n"
+    }
+  },
+  {
+    "name": "missing padding",
+    "direction": "client",
+    "valid": false,
+    "message": {
+      "type": "input_audio",
+      "operation_id": "0123456789abcdef0123456789abcdef",
+      "utterance_id": 1,
+      "start_sample": 0,
+      "pcm_base64": "AAA"
+    }
+  },
+  {
+    "name": "invalid base64",
+    "direction": "client",
+    "valid": false,
+    "message": {
+      "type": "input_audio",
+      "operation_id": "0123456789abcdef0123456789abcdef",
+      "utterance_id": 1,
+      "start_sample": 0,
+      "pcm_base64": "!!!="
+    }
+  },
+  {
+    "name": "URL-safe base64",
+    "direction": "client",
+    "valid": false,
+    "message": {
+      "type": "input_audio",
+      "operation_id": "0123456789abcdef0123456789abcdef",
+      "utterance_id": 1,
+      "start_sample": 0,
+      "pcm_base64": "__8="
+    }
+  },
+  {
+    "name": "control character reason",
+    "direction": "server",
+    "valid": false,
+    "message": {
+      "type": "reply",
+      "request_id": 3,
+      "result": "ok",
+      "operation_id": "0123456789abcdef0123456789abcdef",
+      "reason": "bad\nreason"
+    }
+  },
+  {
+    "name": "Unicode reason",
+    "direction": "server",
+    "valid": false,
+    "message": {
+      "type": "reply",
+      "request_id": 3,
+      "result": "ok",
+      "operation_id": "0123456789abcdef0123456789abcdef",
+      "reason": "\u00e9"
+    }
+  },
+  {
+    "name": "JSON escape in reason",
+    "direction": "server",
+    "valid": false,
+    "message": {
+      "type": "reply",
+      "request_id": 3,
+      "result": "ok",
+      "operation_id": "0123456789abcdef0123456789abcdef",
+      "reason": "\""
+    }
+  },
+  {
+    "name": "overlong reason",
+    "direction": "server",
+    "valid": false,
+    "message": {
+      "type": "reply",
+      "request_id": 3,
+      "result": "ok",
+      "operation_id": "0123456789abcdef0123456789abcdef",
+      "reason": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+    }
+  },
+  {
+    "name": "overlong utterance",
+    "direction": "client",
+    "valid": false,
+    "message": {
+      "type": "ptt_release",
+      "request_id": 6,
+      "operation_id": "0123456789abcdef0123456789abcdef",
+      "utterance_id": 1,
+      "final_samples": 480001
+    }
+  },
+  {
+    "name": "live missing intent",
+    "direction": "server",
+    "valid": false,
+    "message": {
+      "type": "outcome",
+      "record": {
+        "trace_id": "12345678-1234-4321-8123-123456789abc",
+        "operation_id": "0123456789abcdef0123456789abcdef",
+        "result": "executed",
+        "reason": "completed"
+      }
+    }
+  },
+  {
+    "name": "live overlong intent",
+    "direction": "server",
+    "valid": false,
+    "message": {
+      "type": "outcome",
+      "record": {
+        "trace_id": "12345678-1234-4321-8123-123456789abc",
+        "operation_id": "0123456789abcdef0123456789abcdef",
+        "intent_id": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+        "result": "executed",
+        "reason": "completed"
+      }
+    }
+  },
+  {
+    "name": "live control intent",
+    "direction": "server",
+    "valid": false,
+    "message": {
+      "type": "outcome",
+      "record": {
+        "trace_id": "12345678-1234-4321-8123-123456789abc",
+        "operation_id": "0123456789abcdef0123456789abcdef",
+        "intent_id": "bad\nintent",
+        "result": "executed",
+        "reason": "completed"
+      }
+    }
+  },
+  {
+    "name": "snapshot missing intent",
+    "direction": "server",
+    "valid": false,
+    "message": {
+      "type": "outcomes_snapshot",
+      "request_id": 8,
+      "operation_id": "0123456789abcdef0123456789abcdef",
+      "retention": "retained",
+      "records": [
+        {
+          "trace_id": "12345678-1234-4321-8123-123456789abc",
+          "operation_id": "0123456789abcdef0123456789abcdef",
+          "result": "executed",
+          "reason": "completed"
+        }
+      ]
+    }
+  },
+  {
+    "name": "snapshot overlong intent",
+    "direction": "server",
+    "valid": false,
+    "message": {
+      "type": "outcomes_snapshot",
+      "request_id": 8,
+      "operation_id": "0123456789abcdef0123456789abcdef",
+      "retention": "retained",
+      "records": [
+        {
+          "trace_id": "12345678-1234-4321-8123-123456789abc",
+          "operation_id": "0123456789abcdef0123456789abcdef",
+          "intent_id": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+          "result": "executed",
+          "reason": "completed"
+        }
+      ]
+    }
+  },
+  {
+    "name": "snapshot control intent",
+    "direction": "server",
+    "valid": false,
+    "message": {
+      "type": "outcomes_snapshot",
+      "request_id": 8,
+      "operation_id": "0123456789abcdef0123456789abcdef",
+      "retention": "retained",
+      "records": [
+        {
+          "trace_id": "12345678-1234-4321-8123-123456789abc",
+          "operation_id": "0123456789abcdef0123456789abcdef",
+          "intent_id": "bad\nintent",
+          "result": "executed",
+          "reason": "completed"
+        }
+      ]
+    }
+  }
+]
