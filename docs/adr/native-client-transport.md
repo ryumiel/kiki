@@ -11,7 +11,10 @@ without coupling desktop devices to a provider transport.
 
 Use one private Unix-domain stream carrying NDJSON control and base64 PCM for the
 first same-Mac client. The [native-client contract](../ipc/native-client.md) owns
-framing, local permissions, path bounds, queue limits and lifecycle ordering.
+framing, local access requirements, wire limits and shared lifecycle semantics.
+The gateway and Rust client implementations own queue budgets, scheduling and
+backpressure, with tests at those production boundaries. They document shared
+semantics in the IPC owner when implementation establishes them.
 Client transport can change independently of Rio's provider connection.
 
 ## Rationale
@@ -32,7 +35,9 @@ the first journey does not need network discovery or pairing infrastructure.
 ## Consequences
 
 Both consumers must enforce the same contract, including macOS socket path
-limits and explicit backpressure. This is intended behavior; neither the local
-Rio gateway nor the Rust client transport is implemented yet. Contract fixtures
+limits. Both must bound buffering and keep End responsive; the contract does not
+prescribe a queue size or flow-control algorithm. This is intended behavior;
+neither the local Rio gateway nor the Rust client transport is implemented yet.
+Contract fixtures
 are available, but runtime and device qualification remain necessary. Windows or
 remote clients require their own transport decision before implementation.

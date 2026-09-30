@@ -49,8 +49,13 @@ idle view and retained outcomes, but only explicit Start creates new authority.
 Use UTF-8 NDJSON with one JSON object per LF-terminated line. Enforce the profile's
 line byte cap while receiving, before unbounded allocation. Validate messages
 against the receiving direction and reject malformed or wrong-direction messages.
-Hello negotiates the fixed version before other commands. Protocol errors close
-the attachment and revoke its operation.
+Hello precedes other commands. Its envelope accepts bounded positive integer
+versions; Rio supports only the profile version. For a valid hello with an
+unsupported version, send a matching `reply` with result `invalid`, null
+operation ID and reason `unsupported_version`, then close without admitting other
+commands. The client surfaces incompatibility rather than generic connection
+loss. Malformed envelopes remain protocol errors that close the attachment and
+revoke its operation.
 
 Audio is mono PCM16LE at the profile rate, in short frames bounded by
 `max_frame_samples`. `kiki-pcm-base64` requires nonempty canonical base64 whose
@@ -106,6 +111,18 @@ and the distinction between provider generation and audible playback as part of
 their implementation, then record that shared behavior here.
 
 ## Output and interruption
+
+For each current output, `output_audio.start_sample` begins at zero and must equal
+the end of the preceding accepted frame. `output_done` follows all those frames,
+and its `final_samples` must equal the contiguous received count. A gap, overlap,
+duplicate frame or mismatched final count stops and flushes that output; never
+report it complete or continue playback across the discontinuity. Rust sends
+`playback` with state `aborted`, the affected identities and its highest contiguous
+conservatively rendered position, excluding discarded or merely queued samples
+(zero if none were rendered). It discards subsequent frames/completions for that
+retired output. Rio retires the response, cancels generation and reconciles history
+using that cursor before admitting successor input; unreliable reconciliation
+ends the operation. Already-retired output events are simply discarded.
 
 Rio maps output identities to provider items. `output_done` means generation and
 transmission have finished; it does not mean audio has been heard. Rust reports

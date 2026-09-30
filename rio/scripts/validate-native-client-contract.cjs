@@ -98,9 +98,13 @@ const validateNativeClientContract = () => {
     variant("client", "ptt_release").properties.final_samples.maximum,
     profile.limits.max_utterance_samples,
   );
-  assert.equal(
-    variant("client", "hello").properties.version.const,
-    profile.version,
+  assert(
+    validators.client({
+      type: "hello",
+      request_id: 1,
+      version: profile.version,
+    }),
+    "Profile version must fit the hello envelope",
   );
   const snapshotSchema = variant("server", "outcomes_snapshot");
   assert.equal(

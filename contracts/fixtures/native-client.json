@@ -243,9 +243,9 @@
     }
   },
   {
-    "name": "wrong protocol version",
+    "name": "unsupported version with valid hello envelope",
     "direction": "client",
-    "valid": false,
+    "valid": true,
     "message": {
       "type": "hello",
       "request_id": 1,
@@ -703,6 +703,58 @@
       "input_active": false,
       "output_active": true,
       "reason": "ready"
+    }
+  },
+  {
+    "name": "zero version",
+    "direction": "client",
+    "valid": false,
+    "message": {
+      "type": "hello",
+      "request_id": 1,
+      "version": 0
+    }
+  },
+  {
+    "name": "fractional version",
+    "direction": "client",
+    "valid": false,
+    "message": {
+      "type": "hello",
+      "request_id": 1,
+      "version": 1.5
+    }
+  },
+  {
+    "name": "string version",
+    "direction": "client",
+    "valid": false,
+    "message": {
+      "type": "hello",
+      "request_id": 1,
+      "version": "1"
+    }
+  },
+  {
+    "name": "version above integer bound",
+    "direction": "client",
+    "valid": false,
+    "message": {
+      "type": "hello",
+      "request_id": 1,
+      "version": 2147483648
+    }
+  },
+  {
+    "name": "unsupported version rejection",
+    "direction": "server",
+    "valid": true,
+    "message": {
+      "type": "reply",
+      "request_id": 1,
+      "result": "invalid",
+      "operation_id": null,
+      "reason": "unsupported_version"
     }
   }
 ]
