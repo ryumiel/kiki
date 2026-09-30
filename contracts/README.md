@@ -30,13 +30,13 @@ wire values are independent of application and package versions.
 `checklist-action.schema.json` owns the strict action object for checklist tool requests. `tool-request.schema.json` conditionally applies it to canonical `CHK.*` and legacy `CHECKLIST.*` envelopes; checklist content remains owned by `checklists.json`.
 
 `native-client.schema.json` owns the intended v1 local desktop–Rio JSON messages.
-`native-client-v1.json` owns its fixed transport/audio profile and resource limits.
+`native-client-v1.json` owns its fixed transport/audio profile and wire limits.
 These are consumer-facing data contracts; runtime consumers are not implemented.
 The [local client IPC guide](../docs/ipc/native-client.md) owns ordering and lifecycle
 semantics and the required codec/allowlist formats. The existing
 `npm --prefix rio run validate:contracts` command compiles this schema, exercises
 [`fixtures/native-client.json`](fixtures/native-client.json) and checks the profile
-bounds. Runtime consumers must add cross-language and stateful conformance;
+wire bounds. Runtime consumers own admission checks and behavioral tests;
 the existing generator does not yet consume this schema.
 
 ### Generated verification artifacts

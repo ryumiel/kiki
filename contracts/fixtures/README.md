@@ -6,8 +6,8 @@ The directory also holds JSON instance fixtures (`capabilities-catalog.json`, th
 
 `native-client.json` contains positive and negative directional message fixtures
 for the intended native-client contract, including codec canonicality and action
-identity. The same validation command checks them using the required formats,
-profile/schema limits and maximum outcome snapshot size. They establish contract
+identity. The same validation command checks them using the required formats and
+checks wire-profile/schema consistency. They establish contract
 coverage, not an implemented runtime or Rust/TypeScript transport conformance.
 
 ## What These Fixtures Are

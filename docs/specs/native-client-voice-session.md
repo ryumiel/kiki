@@ -188,8 +188,9 @@ protocol and must not be silently extended.
 
 The [v1 message schema](../../contracts/native-client.schema.json) and
 [profile](../../contracts/native-client-v1.json) now define the local boundary.
-[Local client IPC](../ipc/native-client.md) owns stateful validation and finite
-limits. These are initial engineering bounds, not measured performance promises.
+[Local client IPC](../ipc/native-client.md) describes shared behavior and wire
+limits. Actual gateway, session, adapter and media implementations own stateful
+validation, finite runtime budgets and their tests.
 No schema in this change claims implemented consumers or live qualification.
 
 WebSocket is the first provider transport. Native WebRTC remains a future option

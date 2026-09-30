@@ -191,8 +191,8 @@ The client socket owns one operation; an utterance ID is its input lease. End,
 loss and expiry revoke authority synchronously, then clean up provider resources.
 No callback from an old operation/response can dispatch, resume speech or release
 new input. Already-dispatched actions can finish and update the map after End.
-All bounds and overflow behavior come from the client profile and IPC owner;
-those initial engineering limits need boundary tests, not claims of measured latency.
+The profile owns wire limits. Each implementation owns its finite runtime budgets
+and tests; update the IPC owner when implementation establishes shared semantics.
 
 Current output routes to Core. In native source mode route transcripts, status and
 identified output to the client instead. Core remains the authoritative action and

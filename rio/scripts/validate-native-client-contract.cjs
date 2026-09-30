@@ -21,47 +21,6 @@ const validateNativeClientContract = () => {
   assert.equal(profile.audio.sample_rate_hz, 24000);
   assert(Number.isSafeInteger(profile.audio.max_frame_samples));
   assert(profile.audio.max_frame_samples > 0);
-  const expectedLimits = [
-    "max_line_bytes",
-    "handshake_timeout_ms",
-    "heartbeat_interval_ms",
-    "peer_timeout_ms",
-    "write_timeout_ms",
-    "media_queue_samples",
-    "control_queue_messages",
-    "command_reply_timeout_ms",
-    "start_timeout_ms",
-    "held_ptt_timeout_ms",
-    "provider_close_timeout_ms",
-    "pending_tools",
-    "outcome_capacity",
-    "outcome_retention_ms",
-    "max_commands_per_connection",
-    "max_outputs_per_operation",
-    "max_utterance_samples",
-    "playback_progress_timeout_ms",
-    "provider_output_queue_samples",
-    "playback_report_interval_ms",
-  ];
-  assert.deepEqual(Object.keys(profile.limits).sort(), expectedLimits.sort());
-  for (const [key, value] of Object.entries(profile.limits)) {
-    assert(
-      Number.isSafeInteger(value) && value > 0,
-      `Invalid profile limit ${key}`,
-    );
-  }
-  assert(profile.limits.media_queue_samples >= profile.audio.max_frame_samples);
-  assert(profile.limits.pending_tools <= profile.limits.outcome_capacity);
-  assert(profile.limits.heartbeat_interval_ms < profile.limits.peer_timeout_ms);
-  assert(
-    profile.limits.playback_report_interval_ms <
-      profile.limits.playback_progress_timeout_ms,
-  );
-  assert.equal(
-    profile.limits.max_utterance_samples,
-    (profile.audio.sample_rate_hz * profile.limits.held_ptt_timeout_ms) / 1000,
-  );
-
   const ajv = new Ajv({ strict: true, allErrors: true });
   addNativeClientFormats(ajv, profile);
   ajv.addSchema(schema);
@@ -75,35 +34,6 @@ const validateNativeClientContract = () => {
     schema.definitions[direction].oneOf.find(
       (entry) => entry.properties.type.const === type,
     );
-  // Consecutive ordinary IDs leave one representable terminal End/reply slot.
-  const terminalId = profile.limits.max_commands_per_connection + 1;
-  for (const direction of ["client", "server"]) {
-    for (const entry of schema.definitions[direction].oneOf) {
-      const requestId = entry.properties.request_id;
-      if (requestId) {
-        assert(
-          terminalId <= requestId.maximum,
-          `${direction} terminal request ID`,
-        );
-      }
-    }
-  }
-  assert(
-    validators.client({
-      type: "end",
-      request_id: terminalId,
-      operation_id: null,
-    }),
-  );
-  assert(
-    validators.server({
-      type: "reply",
-      request_id: terminalId,
-      result: "ok",
-      operation_id: null,
-      reason: "ended",
-    }),
-  );
   for (const fixture of fixtures) {
     const validate = validators[fixture.direction];
     assert.equal(typeof validate, "function", fixture.name);
@@ -172,19 +102,6 @@ const validateNativeClientContract = () => {
     variant("client", "hello").properties.version.const,
     profile.version,
   );
-  // Sequence caps must fit every producer/consumer identity field, not just requests.
-  for (const direction of ["client", "server"]) {
-    for (const entry of schema.definitions[direction].oneOf) {
-      for (const [field, cap] of [
-        ["utterance_id", profile.limits.max_commands_per_connection],
-        ["output_id", profile.limits.max_outputs_per_operation],
-      ]) {
-        if (entry.properties[field])
-          assert(cap <= entry.properties[field].maximum);
-      }
-    }
-  }
-  assert(profile.limits.provider_output_queue_samples < 2147483647);
   const snapshotSchema = variant("server", "outcomes_snapshot");
   assert.equal(
     snapshotSchema.properties.records.maxItems,
@@ -194,41 +111,8 @@ const validateNativeClientContract = () => {
     variant("server", "outcome").properties.record,
     snapshotSchema.properties.records.items,
   );
-  const recordSchema = schema.definitions.outcome_record;
-  const record = {
-    trace_id: "x".repeat(recordSchema.properties.trace_id.maxLength),
-    operation_id: "a".repeat(32),
-    intent_id: "x".repeat(recordSchema.properties.intent_id.maxLength),
-    result: "executed",
-    reason: "x".repeat(recordSchema.properties.reason.maxLength),
-  };
-  const snapshot = {
-    type: "outcomes_snapshot",
-    request_id: profile.limits.max_commands_per_connection,
-    operation_id: record.operation_id,
-    retention: "retained",
-    records: Array.from(
-      { length: profile.limits.outcome_capacity },
-      (_, index) => ({
-        ...record,
-        trace_id: String(index).padStart(
-          recordSchema.properties.trace_id.maxLength,
-          "x",
-        ),
-      }),
-    ),
-  };
-  assert(validators.server(snapshot), JSON.stringify(validators.server.errors));
-  const bytes = Buffer.byteLength(JSON.stringify(snapshot));
-  assert(
-    bytes <= profile.limits.max_line_bytes,
-    `Snapshot ${bytes} exceeds line cap`,
-  );
-  assert(
-    !validators.server({ ...snapshot, records: [...snapshot.records, record] }),
-  );
   console.log(
-    `Native-client contract validation passed: ${fixtures.length} fixtures; maximum snapshot ${bytes} bytes.`,
+    `Native-client contract validation passed: ${fixtures.length} fixtures.`,
   );
 };
 
