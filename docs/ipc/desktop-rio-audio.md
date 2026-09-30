@@ -163,10 +163,11 @@ adapter. `ConversationSession` owns first-press/release handling, a bounded held
 and interruption requests; the provider adapter owns wire response creation and cancellation.
 The existing fallback/SystemAgent routing remains in the service composition.
 
-The accepted native-client direction leaves microphone and playback with Airbridge in
-Kiki mode and places the provider connection inside Rio. That future client boundary is
-not this legacy PCM protocol; it requires separately approved contracts and companion IPC
-documentation. The offline simulation CLI carries no audio. See
+The accepted native-client direction puts microphone, playback and client transport
+in Kiki's Rust desktop client layer, presentation in its Tauri frontend, and the
+provider connection inside Rio. Desktop client mode must work without a local
+Core/runtime bootstrap; the existing local-runtime desktop composition remains. The [local native-client boundary](native-client.md) has its own intended v1
+contract; it does not extend this legacy PCM protocol. The offline simulation CLI carries no audio. See
 [Rio architecture](../../rio/architecture.md) for current seams and transition gaps, and
 [native-client behavior](../specs/native-client-voice-session.md) for intended lifecycle
 semantics. Cancelling speech does not imply cancellation or undo of a Core command.

@@ -1,0 +1,726 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "https://kiki.local/contracts/native-client.schema.json",
+  "title": "Kiki local native client v1",
+  "description": "Intended contract; no runtime implementation yet. Validate direction using definitions/client or definitions/server. Semantic transitions and framing are owned by docs/ipc/native-client.md. The kiki-* formats are required assertions, defined in docs/ipc/native-client.md and checked by rio/scripts/native-client-formats.cjs; validators must register them and reject unknown formats.",
+  "definitions": {
+    "client": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "const": "hello"
+            },
+            "request_id": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 2147483647
+            },
+            "version": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 2147483647
+            }
+          },
+          "required": ["type", "request_id", "version"],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "const": "media_ready"
+            },
+            "request_id": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 2147483647
+            },
+            "ready": {
+              "type": "boolean"
+            }
+          },
+          "required": ["type", "request_id", "ready"],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "const": "start"
+            },
+            "request_id": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 2147483647
+            }
+          },
+          "required": ["type", "request_id"],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "const": "end"
+            },
+            "request_id": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 2147483647
+            },
+            "operation_id": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "minLength": 32,
+                  "maxLength": 32,
+                  "format": "kiki-hex-id"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          "required": ["type", "request_id", "operation_id"],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "const": "ptt_press"
+            },
+            "request_id": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 2147483647
+            },
+            "operation_id": {
+              "type": "string",
+              "minLength": 32,
+              "maxLength": 32,
+              "format": "kiki-hex-id"
+            },
+            "utterance_id": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 2147483647
+            },
+            "interrupted_output_id": {
+              "anyOf": [
+                {
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 2147483647
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "played_samples": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 2147483647
+            }
+          },
+          "required": [
+            "type",
+            "request_id",
+            "operation_id",
+            "utterance_id",
+            "interrupted_output_id",
+            "played_samples"
+          ],
+          "additionalProperties": false,
+          "allOf": [
+            {
+              "if": {
+                "properties": {
+                  "interrupted_output_id": {
+                    "type": "null"
+                  }
+                }
+              },
+              "then": {
+                "properties": {
+                  "played_samples": {
+                    "const": 0
+                  }
+                }
+              }
+            }
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "const": "ptt_release"
+            },
+            "request_id": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 2147483647
+            },
+            "operation_id": {
+              "type": "string",
+              "minLength": 32,
+              "maxLength": 32,
+              "format": "kiki-hex-id"
+            },
+            "utterance_id": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 2147483647
+            },
+            "final_samples": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 480000
+            }
+          },
+          "required": [
+            "type",
+            "request_id",
+            "operation_id",
+            "utterance_id",
+            "final_samples"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "const": "input_abort"
+            },
+            "request_id": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 2147483647
+            },
+            "operation_id": {
+              "type": "string",
+              "minLength": 32,
+              "maxLength": 32,
+              "format": "kiki-hex-id"
+            },
+            "utterance_id": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 2147483647
+            }
+          },
+          "required": ["type", "request_id", "operation_id", "utterance_id"],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "const": "outcomes"
+            },
+            "request_id": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 2147483647
+            },
+            "operation_id": {
+              "type": "string",
+              "minLength": 32,
+              "maxLength": 32,
+              "format": "kiki-hex-id"
+            }
+          },
+          "required": ["type", "request_id", "operation_id"],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "const": "input_audio"
+            },
+            "operation_id": {
+              "type": "string",
+              "minLength": 32,
+              "maxLength": 32,
+              "format": "kiki-hex-id"
+            },
+            "utterance_id": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 2147483647
+            },
+            "start_sample": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 2147483647
+            },
+            "pcm_base64": {
+              "type": "string",
+              "minLength": 4,
+              "maxLength": 1280,
+              "format": "kiki-pcm-base64"
+            }
+          },
+          "required": [
+            "type",
+            "operation_id",
+            "utterance_id",
+            "start_sample",
+            "pcm_base64"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "const": "playback"
+            },
+            "operation_id": {
+              "type": "string",
+              "minLength": 32,
+              "maxLength": 32,
+              "format": "kiki-hex-id"
+            },
+            "output_id": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 2147483647
+            },
+            "played_samples": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 2147483647
+            },
+            "state": {
+              "enum": ["playing", "complete", "aborted"]
+            }
+          },
+          "required": [
+            "type",
+            "operation_id",
+            "output_id",
+            "played_samples",
+            "state"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "const": "heartbeat"
+            }
+          },
+          "required": ["type"],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "server": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "const": "reply"
+            },
+            "request_id": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 2147483647
+            },
+            "result": {
+              "enum": [
+                "ok",
+                "busy",
+                "not_ready",
+                "stale",
+                "invalid",
+                "not_retained",
+                "capacity"
+              ]
+            },
+            "operation_id": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "minLength": 32,
+                  "maxLength": 32,
+                  "format": "kiki-hex-id"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "reason": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128,
+              "format": "kiki-safe-text"
+            }
+          },
+          "required": [
+            "type",
+            "request_id",
+            "result",
+            "operation_id",
+            "reason"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "const": "status"
+            },
+            "provider": {
+              "enum": ["unavailable", "connecting", "ready"]
+            },
+            "core": {
+              "enum": ["unavailable", "ready"]
+            },
+            "operation_id": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "minLength": 32,
+                  "maxLength": 32,
+                  "format": "kiki-hex-id"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "input_active": {
+              "type": "boolean"
+            },
+            "output_active": {
+              "type": "boolean"
+            },
+            "reason": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128,
+              "format": "kiki-safe-text"
+            }
+          },
+          "required": [
+            "type",
+            "provider",
+            "core",
+            "operation_id",
+            "input_active",
+            "output_active",
+            "reason"
+          ],
+          "additionalProperties": false,
+          "allOf": [
+            {
+              "if": {
+                "properties": {
+                  "operation_id": {
+                    "type": "null"
+                  }
+                }
+              },
+              "then": {
+                "properties": {
+                  "input_active": {
+                    "const": false
+                  },
+                  "output_active": {
+                    "const": false
+                  }
+                }
+              }
+            }
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "const": "output_audio"
+            },
+            "operation_id": {
+              "type": "string",
+              "minLength": 32,
+              "maxLength": 32,
+              "format": "kiki-hex-id"
+            },
+            "output_id": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 2147483647
+            },
+            "start_sample": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 2147483647
+            },
+            "pcm_base64": {
+              "type": "string",
+              "minLength": 4,
+              "maxLength": 1280,
+              "format": "kiki-pcm-base64"
+            }
+          },
+          "required": [
+            "type",
+            "operation_id",
+            "output_id",
+            "start_sample",
+            "pcm_base64"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "const": "output_done"
+            },
+            "operation_id": {
+              "type": "string",
+              "minLength": 32,
+              "maxLength": 32,
+              "format": "kiki-hex-id"
+            },
+            "output_id": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 2147483647
+            },
+            "final_samples": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 2147483647
+            }
+          },
+          "required": ["type", "operation_id", "output_id", "final_samples"],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "const": "output_abort"
+            },
+            "operation_id": {
+              "type": "string",
+              "minLength": 32,
+              "maxLength": 32,
+              "format": "kiki-hex-id"
+            },
+            "output_id": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 2147483647
+            },
+            "reason": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128,
+              "format": "kiki-safe-text"
+            }
+          },
+          "required": ["type", "operation_id", "output_id", "reason"],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "const": "input_aborted"
+            },
+            "operation_id": {
+              "type": "string",
+              "minLength": 32,
+              "maxLength": 32,
+              "format": "kiki-hex-id"
+            },
+            "utterance_id": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 2147483647
+            },
+            "reason": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128,
+              "format": "kiki-safe-text"
+            }
+          },
+          "required": ["type", "operation_id", "utterance_id", "reason"],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "const": "transcript"
+            },
+            "operation_id": {
+              "type": "string",
+              "minLength": 32,
+              "maxLength": 32,
+              "format": "kiki-hex-id"
+            },
+            "speaker": {
+              "enum": ["pilot", "rio"]
+            },
+            "text": {
+              "type": "string",
+              "maxLength": 4096
+            },
+            "final": {
+              "type": "boolean"
+            }
+          },
+          "required": ["type", "operation_id", "speaker", "text", "final"],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "const": "outcome"
+            },
+            "record": {
+              "$ref": "#/definitions/outcome_record"
+            }
+          },
+          "required": ["type", "record"],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "const": "outcomes_snapshot"
+            },
+            "request_id": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 2147483647
+            },
+            "operation_id": {
+              "type": "string",
+              "minLength": 32,
+              "maxLength": 32,
+              "format": "kiki-hex-id"
+            },
+            "retention": {
+              "enum": ["retained", "not_retained"]
+            },
+            "records": {
+              "type": "array",
+              "maxItems": 128,
+              "items": {
+                "$ref": "#/definitions/outcome_record"
+              }
+            }
+          },
+          "required": [
+            "type",
+            "request_id",
+            "operation_id",
+            "retention",
+            "records"
+          ],
+          "additionalProperties": false,
+          "allOf": [
+            {
+              "if": {
+                "properties": {
+                  "retention": {
+                    "const": "not_retained"
+                  }
+                }
+              },
+              "then": {
+                "properties": {
+                  "records": {
+                    "maxItems": 0,
+                    "type": "array"
+                  }
+                }
+              },
+              "else": {
+                "properties": {
+                  "records": {
+                    "minItems": 1,
+                    "type": "array"
+                  }
+                }
+              }
+            }
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "const": "heartbeat"
+            }
+          },
+          "required": ["type"],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "outcome_record": {
+      "type": "object",
+      "properties": {
+        "trace_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "format": "kiki-safe-text"
+        },
+        "operation_id": {
+          "type": "string",
+          "minLength": 32,
+          "maxLength": 32,
+          "format": "kiki-hex-id"
+        },
+        "result": {
+          "enum": ["executed", "rejected", "unknown"]
+        },
+        "reason": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "format": "kiki-safe-text"
+        },
+        "intent_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "format": "kiki-safe-text"
+        }
+      },
+      "required": ["trace_id", "operation_id", "intent_id", "result", "reason"],
+      "additionalProperties": false
+    }
+  },
+  "anyOf": [
+    {
+      "$ref": "#/definitions/client"
+    },
+    {
+      "$ref": "#/definitions/server"
+    }
+  ]
+}

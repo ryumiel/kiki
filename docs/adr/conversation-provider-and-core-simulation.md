@@ -18,19 +18,20 @@ contract authority defined by [ADR-020](contract-source-of-truth.md).
 Rio owns the logical conversation and the OpenAI Realtime provider session directly,
 including provider authentication, wire events, response creation, recovery and
 provider media transport through its adapter boundary. Rio also owns context,
-supported tool mapping and correlation. Airbridge in Kiki mode is a native client
-for devices, audio, PTT and presentation; it opens no provider connection and
-receives no provider credentials. Core remains authoritative for cockpit state,
+supported tool mapping and correlation. Kiki's existing Rust/Tauri desktop is the
+first native client: its Rust client layer owns devices, capture/playback, PTT
+and client transport; its frontend owns presentation and session controls. In
+client mode it connects to Rio without starting a local Core/runtime or a competing
+Rio process. It opens no provider connection and receives no provider credentials.
+Core remains authoritative for cockpit state,
 validation, eligibility and execution. [Rio boundaries](../arch/rio-boundary.md)
 owns the topology; [Rio architecture](../../rio/architecture.md) separates the
 implemented baseline from the accepted transition.
 
-Client-to-Rio and Rio-to-provider transports are independent choices. WebSocket
-and Rio-owned native WebRTC, including a supervised headless native worker, are
-both legitimate provider implementations. Transport and library selection remain
-open. A worker belongs to Rio's service boundary and does not become another
-conversation controller. Direct access through the intended personal authentication
-route is accepted as feasible; credential lifecycle still needs qualification.
+Client-to-Rio and Rio-to-provider transports are independent choices, owned by
+[Native-client transport](native-client-transport.md) and
+[Realtime provider transport](realtime-provider-transport.md). Changing either
+transport does not transfer conversation or Core authority.
 [Native-client voice behavior](../specs/native-client-voice-session.md) owns the
 client lifecycle and action-observation requirements.
 
@@ -64,13 +65,12 @@ path. Deployment protection and qualification limits are owned by
 Separating provider concerns from Core validation enables bounded macOS
 preparation without implying live-provider or DCS qualification. Keeping the
 provider session with Rio gives context, tools and conversation policy one owner,
-and lets native clients remain provider-independent. Reusing Airbridge as a
-provider endpoint would distribute Kiki's conversation across two application
+and lets native clients remain provider-independent. Reusing Kiki's desktop keeps
+client delivery and verification in this repository; an Airbridge change is not
+a dependency. Airbridge remains a research reference and possible future client.
+Reusing Airbridge as a provider endpoint would distribute Kiki's conversation across two application
 controllers and require extending a voice-only provider boundary with tool logic.
 
-The service boundary leaves room for native WebRTC without coupling Kiki to the
-Airbridge application. Neither transport is presumed faster or more reliable;
-selection requires comparable media, tool, teardown and packaging evidence.
 Existing Core control/state surfaces support the distributed deployment without
 raw DCS relay or general extension extraction.
 
@@ -91,6 +91,11 @@ raw DCS relay or general extension extraction.
   provider; native devices and presentation remain client-owned.
 - Airbridge-to-provider WebRTC with Rio sideband: rejected for Kiki mode because
   the client would still participate in provider integration.
+- Require Airbridge as the first client: rejected because Kiki already owns a
+  Rust/Tauri desktop and can deliver its client without a second product dependency.
+- Require local Core startup for a desktop voice client: rejected because the
+  client must attach to Rio independently of where Core runs; preserve the
+  existing local-runtime composition as a separate deployment mode.
 - Require raw DCS relay or a generic extension platform before the first native
   client: rejected because Core already owns the protected state/control boundary
   needed for this deployment.
@@ -107,10 +112,15 @@ Provider-specific input and interruption limitations remain adapter concerns;
 recovery may discard an utterance rather than risk replay or mixed input.
 
 The deterministic native-media adapter remains an internal test double, not a
-client protocol or OpenAI integration. The direct provider adapter, client admission
-and playback accounting, credential owner, and bounded outcome ledger are not yet
-implemented. New client contracts and any private worker protocol need separate
-design and approval; this decision freezes no wire shape and changes no Core schema.
+client protocol or OpenAI integration. Desktop client mode is not implemented;
+current desktop startup composes the local runtime. It needs separate bootstrap
+and shutdown ownership plus client-mode presentation and device qualification.
+The direct provider adapter, client admission and playback accounting, credential
+owner, and bounded outcome ledger are not yet
+implemented. The intended local client contract is registered, but its runtime consumers and
+runtime conformance integration remain new work. Committed schema fixtures and
+profile checks validate the intended contract independently of those consumers. Core schemas remain unchanged; a future
+native worker needs its own evidence and design before implementation.
 
 Existing Windows local speech and Grok behavior remain available. A first Mac
 client does not establish Windows OpenAI support, and Windows parity is required

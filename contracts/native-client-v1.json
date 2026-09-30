@@ -1,0 +1,17 @@
+{
+  "version": 1,
+  "transport": "unix_stream_ndjson",
+  "socket_relative_path": "runtime/rio-client/control.sock",
+  "audio": {
+    "encoding": "pcm_s16le",
+    "channels": 1,
+    "sample_rate_hz": 24000,
+    "max_frame_samples": 480
+  },
+  "limits": {
+    "max_line_bytes": 65536,
+    "outcome_capacity": 128,
+    "max_utterance_samples": 480000
+  },
+  "max_socket_path_bytes": 103
+}

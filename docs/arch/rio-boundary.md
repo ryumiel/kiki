@@ -19,43 +19,54 @@ the current live adapter; the deterministic native-media adapter is an offline t
 double. Neither implements the native-client service described below.
 
 [ADR-021](../adr/conversation-provider-and-core-simulation.md) assigns the intended
-OpenAI Realtime session directly to Rio. Airbridge in Kiki mode owns physical devices
-and presentation, while Rio owns client admission, conversation policy, provider
+OpenAI Realtime session directly to Rio. Kiki's Rust/Tauri desktop is the first
+native client: Rust owns devices, capture/playback, PTT and client transport; the
+frontend owns session controls and presentation. Rio owns client admission, conversation policy, provider
 operations and credentials. Core remains the only cockpit authority. This is an
 accepted transition, not a description of shipped OpenAI/client support.
 
 ```mermaid
 flowchart LR
-    A[Airbridge Kiki client] <-->|Client control and media| R[Rio session service]
+    A[Kiki Rust and Tauri client] <-->|Client control and media| R[Rio session service]
     R <-->|Rio-owned provider adapter| O[OpenAI Realtime]
     R <-->|Protected Core control and state| C[Core runtime]
     C <--> D[DCS adapters]
     C <--> W[Windows local speech and VR]
 ```
 
-The diagram shows intended ownership. Client and provider transport choices are
-independent. Provider WebSocket and native WebRTC inside Rio, including a supervised
-headless worker, remain options; no library has been selected. Airbridge's standalone
-provider modes are separate from Kiki mode and must not open a competing session.
+The diagram shows intended ownership. The first client hop is the
+[private same-Mac protocol](../ipc/native-client.md); the provider hop is direct
+WebSocket from Node/TypeScript Rio. Native WebRTC remains a future alternative
+when evidence requires it, not a worker implementation prerequisite. The Rust
+desktop owns physical devices and is not a provider worker.
 The [native-client behavior spec](../specs/native-client-voice-session.md) owns Start,
 End, PTT, ownership, playback, reconnect and observed action outcomes.
 
-The first target is Airbridge, Rio and simulated Core on one Mac. The distributed
-target leaves Core/DCS on Windows and puts Rio/Airbridge on the Mac, using protected
+The first target is the Kiki desktop client, Rio and a separately launched simulated
+Core on one Mac. The distributed target leaves Core/DCS on Windows and puts Rio
+and the Kiki desktop client on the Mac, using protected
 existing Core control/state interfaces. Raw DCS relay, moving WorldModel to macOS,
 and a general extension platform are not prerequisites. Existing Windows local/Grok
 operation remains supported independently of the new path; a Mac-only worker would
 not establish Windows OpenAI availability.
 
+Desktop client mode must attach to Rio without requiring local Core, binding its
+ports, starting DCS services or supervising Rio implicitly. The existing desktop
+local-runtime mode remains a separate composition; client shutdown closes only
+its attachment and device resources, never remote Core/Rio processes. Mode changes
+require ending the old operation and releasing its resources before new admission.
+Current desktop startup still creates local RuntimeWiring; this separation is new
+work owned by the [desktop module](../../desktop/README.md).
+
 Deployment must select one Rio owner: local runtime supervision or an external
 service, never both. Simulation already omits supervision; an external-owner path
 for the ordinary runtime is future work. Client, Rio, provider and Core synchronization
-health remain separately observable. Client pairing, provider authentication and
-Core peer authorization are separate trust boundaries. Loopback is the initial bind
-policy; cross-host links require authenticated encryption and explicit peers.
-The exact client/worker protocols and their companion IPC definitions remain deferred
-until design settles and approval is obtained under the
-[contract registry](../../contracts/README.md).
+health remain separately observable. Client access uses the OS-owned private local
+socket; provider authentication and Core peer authorization remain separate.
+There is no network client listener in v1. Future cross-host Core links require
+explicit protection under the Core–Rio owner. Client contracts are registered in
+[the contract registry](../../contracts/README.md); native-worker protocol design
+is deferred until a demonstrated need selects that option.
 
 The shared validated tool path, lifecycle owners, supported subset and retry limits are
 specified in [Rio architecture](../../rio/architecture.md) and [Rio README](../../rio/README.md).

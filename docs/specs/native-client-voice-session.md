@@ -7,13 +7,16 @@ integration are not implemented.
 
 A pilot needs a native Kiki client that can start, speak, interrupt and end a
 conversation while reporting cockpit actions truthfully. This specification owns
-that observable behavior for Airbridge Kiki mode and future native clients.
+that observable behavior for Kiki's desktop client mode and future compatible
+clients. Kiki's existing Rust/Tauri desktop is the first implementation target;
+Airbridge is not a delivery or acceptance dependency.
 [ADR-021](../adr/conversation-provider-and-core-simulation.md) owns the decision;
 [Rio boundary](../arch/rio-boundary.md) owns topology and trust boundaries;
 [Rio architecture](../../rio/architecture.md) owns internal seams and current limits.
 
-The initial scope is one controlling client, one active input owner and one
-playback sink. The first journey uses simulated Core on the same Mac. Multi-speaker
+The initial scope is one same-user client on the same Mac as Rio, one active
+input owner and one playback sink. The [local client protocol](../ipc/native-client.md)
+selects one private ordered connection and fixed audio format. The first journey uses simulated Core on the same Mac. Multi-speaker
 sessions, multiple sinks/observers, full voice-history restoration, automatic provider
 failover, generic extensions and expanded COMMS/Jester coverage are non-goals.
 Existing Windows/local/Grok behavior remains governed by its current owners.
@@ -29,7 +32,7 @@ These are semantic identities, not wire field definitions.
 
 ### NC-01 — Start, readiness and capture
 
-The client shows its configured endpoint, pairing state, readiness and useful recovery
+The client shows its configured endpoint, connection authorization state, readiness and useful recovery
 when Rio is unavailable. Operator-launched Rio is sufficient for the first journey;
 automatic service installation/start is not required. Repeated Start while an operation
 is active must not create a competing provider session.
@@ -44,19 +47,19 @@ Rio grants input only after provider configuration acknowledgement and client me
 readiness. A rejected PTT press receives an explicit result. Core synchronization and
 authenticated control readiness gate tool execution independently: voice readiness
 cannot imply cockpit action readiness. Client, Rio, provider and Core health must be
-distinguishable. Airbridge Kiki mode opens no provider session and receives no provider
-credentials.
+distinguishable. Desktop client mode opens no provider session and receives no
+provider credentials.
 
 ### NC-02 — Client ownership and authorization
 
-Version and required capabilities are agreed before Ready; unsupported mandatory
-features fail explicitly. Only the authenticated, current attachment may acquire input
-and designated output ownership. A second controller or competing cloud input source
-receives a clear busy result. A stale attachment or forged/expired media authorization
-cannot retain authority. Control loss invalidates associated media admission.
+The exact protocol version is checked before Ready. The authenticated local
+connection owns input and output; a second connection receives busy. Connection
+loss revokes all media authority. No separate lease service, media ticket,
+capability registry or observer role is required in v1.
 
-Switching the cloud input or output owner ends the old media operation and requires a
-fresh lease. Windows local fast-lane actions remain available independently. The native
+Native client versus legacy cloud input is selected in Rio process configuration;
+changing source requires restart and ends the old operation. There is no seamless
+handover. Windows local fast-lane actions remain available independently. The native
 client requests SystemAgent conversation; it cannot submit arbitrary Core tools,
 provider instructions, credentials or function results, fabricate cockpit state, or
 assert trusted radio-routing context.
@@ -65,11 +68,11 @@ assert trusted radio-routing context.
 
 An accepted press admits one utterance. Pressing during output immediately stops local
 playout and initiates NC-04 before successor output is admitted. Repeated press/release
-commands cannot create duplicate turns. Release identifies the final input position;
-Rio commits once only after the complete preceding audio is present. Provider VAD or
+commands cannot create duplicate turns. Release identifies the final input position and follows the audio on the same
+connection; Rio commits once only when that count equals complete received input. Provider VAD or
 automatic response policy must not race the explicit commit.
 
-Reordered media is accepted only within declared finite buffering bounds. Missing
+The ordered v1 transport accepts only contiguous audio; gaps or duplicates abort. Missing
 input, including a missing final segment, reaches a bounded deadline and aborts the
 utterance explicitly; partial speech is not silently committed. Empty release stays
 idle. Held PTT has a finite deadline; expiry, explicit input abort, device change or
@@ -114,8 +117,8 @@ undispatched tools from its retired response.
 Observed control loss stops local media. Silent half-open loss is detected by a bounded
 heartbeat/lease timeout at both client and Rio; instantaneous remote-loss detection is
 not promised. The declared detection and subsequent cleanup bounds are independently
-testable. Provider replacement or native-worker loss closes affected admission, retires
-output and settles delivery without replay; a worker must also terminate on parent exit.
+testable. Provider replacement closes affected admission, retires output and settles delivery
+without replay. A future worker must satisfy equivalent cleanup, but is not part of v1.
 
 ### NC-06 — Actions and observed outcomes
 
@@ -153,7 +156,29 @@ or silently dropping control. Queue sizes, held-PTT/final-frame deadlines, loss 
 provider close and ledger retention bounds must be selected and tested before shipment.
 This specification sets no unmeasured latency guarantee.
 
-## Contract authority and unresolved design
+### NC-08 — Desktop deployment mode and service ownership
+
+The desktop offers an explicit client mode that attaches to a configured Rio service
+without requiring local Core/runtime startup, its ports, DCS installation or a local
+Rio supervisor. It remains usable as a client when Core runs on another host. An
+unavailable Rio produces connection recovery guidance, not an implicit switch to
+local-runtime mode or a second provider session.
+
+The client window and session controls must be reachable on the declared platform.
+Desktop client controls display Rio session, provider, client-device and Core-action
+readiness without depending on a local Core bootstrap or its settings/state stores.
+Local-runtime-only controls are unavailable in client mode with an explicit reason;
+they must not accidentally invoke local process management, patching or simulation.
+The existing local-runtime mode retains its current behavior.
+
+End or quitting client mode closes the client operation, capture and playback; it
+does not stop the Rio service or Core processes. Switching deployment mode closes the active operation and releases client resources,
+then requires a desktop restart. Any service management
+uses explicitly selected process ownership, never inferred ownership of a remote
+service. The [desktop owner](../../desktop/README.md#intended-rio-client-mode) defines the
+startup setting and visible mode controls.
+
+## Contract authority and implementation boundaries
 
 [contracts/README.md](../../contracts/README.md) remains the authority registry.
 [Core-Rio IPC](../ipc/core-rio.md) and the registered request/response/state contracts
@@ -161,13 +186,28 @@ continue to govern cockpit interaction. The
 [legacy desktop audio protocol](../ipc/desktop-rio-audio.md) is not the new client
 protocol and must not be silently extended.
 
-Exact client wire schemas, companion IPC definitions and private worker protocol remain
-deferred. Design must distinguish operation generation, attachment, input lease,
-utterance, output, audio sequence and command-request identity without treating provider
-call IDs as universal execution idempotency keys. Provider transport/library, credential
-storage/renewal, packaging and numerical bounds also remain open. Resolve them in their
-owning contracts/module docs before claiming implementation readiness. Direct intended
-personal authentication feasibility is accepted and is not an additional research gate.
+The [v1 message schema](../../contracts/native-client.schema.json) and
+[profile](../../contracts/native-client-v1.json) now define the local boundary.
+[Local client IPC](../ipc/native-client.md) describes shared behavior and wire
+limits. Actual gateway, session, adapter and media implementations own stateful
+validation, finite runtime budgets and their tests.
+No schema in this change claims implemented consumers or live qualification.
+
+WebSocket is the first provider transport. Native WebRTC remains a future option
+only when a concrete compatibility or media need justifies it; no worker protocol
+or dual-transport implementation is required now. Direct intended personal
+authentication feasibility is accepted. The adapter must qualify the selected
+credential/connect recipe, without implementing a competing OAuth refresh owner.
+
+### Scope restraint
+
+Implement only the same-Mac Start/PTT/interrupt/End journey and truthful Core
+outcomes. Use existing modules and fixed v1 choices before adding abstractions.
+No LAN client support, discovery, pairing UI, dynamic capabilities, live source
+handover, durable history, generalized result queries or speculative worker
+framework is required. New abstractions need a concrete acceptance case in this
+spec; possible future clients alone are not justification. Keep existing
+Windows/local/Grok behavior intact.
 
 ## Acceptance scenarios and verification
 
@@ -177,14 +217,16 @@ fault injection first; real devices/provider qualification is a separate authori
 
 | Scenario | Required observable result | Requirements |
 | --- | --- | --- |
-| Launch, pair, Ready, Start, End, fresh Start | Useful unavailable-service recovery; Ready captures nothing; no duplicate session; fresh generation without process surgery | NC-01, NC-05, NC-07 |
-| Second client, stale attachment, forged media authorization, incompatible version | Explicit rejection; no unauthorized input, output ownership or tool dispatch | NC-02 |
-| Duplicate release, reordered media, missing final frame, empty input, held PTT | At most one complete commit; bounded abort/idle; no partial or replayed turn | NC-03 |
+| Client mode with no local Core, occupied local Core ports or remote Core | Visible client/session controls; no local runtime/DCS startup or implicit Rio supervision; unavailable-service recovery without mode fallback | NC-01, NC-08 |
+| Client End, quit or deployment-mode change | Local media released and old operation closed; no stop/restart of external Rio/Core; no inherited session authority | NC-05, NC-08 |
+| Launch, connect, Ready, Start, End, fresh Start | Useful unavailable-service recovery; Ready captures nothing; no duplicate session; fresh generation without process surgery | NC-01, NC-05, NC-07 |
+| Second client, stale attachment, wrong socket permissions/owner, incompatible version | Explicit rejection; no unauthorized input, output ownership or tool dispatch | NC-02 |
+| Duplicate release, noncontiguous media, missing final frame, empty input, held PTT | At most one complete commit; bounded abort/idle; no partial or replayed turn | NC-03 |
 | Interrupt during audio, queued proposal and provider completion | Last audible output stops; old events cannot resume it or admit a tool; new lease remains intact | NC-04, NC-05 |
 | End/lease expiry immediately before dispatch | Zero dispatches from closed operation, even for already queued proposals | NC-05 |
 | End/interrupt immediately after dispatch | Observed result retained truthfully, no undo and no resumed speech | NC-06 |
 | Action timeout, correlation expiry, ledger expiry, process restart | Unknown or expired/not-retained is explicit; no invented success or automatic replay | NC-06, NC-07 |
-| Half-open control, provider replacement, worker crash/parent exit | Detection and cleanup satisfy declared bounds; stale media/tools rejected; resources released | NC-05, NC-07 |
+| Half-open connection, provider replacement | Detection and cleanup satisfy declared bounds; stale media/tools rejected; resources released | NC-05, NC-07 |
 | Device route change, playback blockage, queue overflow, slow consumer | Bounded resources, stopped/reconciled output, useful reason, cleanup not blocked | NC-03, NC-04, NC-07 |
 | Core reconnect, stale snapshot, client-supplied cockpit claim | Tools blocked until synchronized; Core remains authoritative | NC-02, NC-07 |
 | Native OpenAI path or native client unavailable on Windows | Independent local speech still works; an explicitly configured, healthy Rio/Grok deployment remains usable without automatic provider failover | NC-02 |
@@ -203,10 +245,11 @@ or default switch is established by passing the Mac client journey.
 | Evidence system and stable reference | Checked concern and result | Follow-up owner |
 | --- | --- | --- |
 | Git source: [provider interface](../../rio/src/conversation/provider.ts) | Inspected: internal capabilities/proposals exist; operation/response and played-output identities are absent | [Rio architecture](../../rio/architecture.md) |
-| Git source: [session](../../rio/src/conversation/session.ts), [session tests](../../rio/src/conversation/session.test.ts) | Inspected: replacement fencing, bounded duplicate suppression and delivery exist; client admission and independent ledger are not implemented | Rio session implementation |
+| Git source: [session](../../rio/src/conversation/session.ts), [session tests](../../rio/src/conversation/session.test.ts) | Inspected: replacement fencing, bounded duplicate suppression and delivery exist; client admission and independent result cache are not implemented | Rio session implementation |
 | Git source: [composition](../../rio/src/index.ts), [audio ingress](../../rio/src/transport/audio-ws.ts) | Inspected: current output goes to Core and legacy input is not the native-client service | Rio composition and future client contract |
-| Git tests: [control-loop simulation](../../rio/tests/sim/control-loop.ts) | Existing Core validation/fault fixture; not run as native-client qualification and does not prove NC-01–NC-07 | Rio/client integration verification |
-| Repository decision: [ADR-021](../adr/conversation-provider-and-core-simulation.md) | Accepted ownership direction; transport/library and deployment qualification remain open | Rio adapter and runtime composition |
+| Git tests: [control-loop simulation](../../rio/tests/sim/control-loop.ts) | Existing Core validation/fault fixture; not run as native-client qualification and does not prove NC-01–NC-08 | Rio/client integration verification |
+| Git source: [desktop startup](../../crates/kiki-desktop/src/main.rs) | Inspected: startup checks local Core ports and constructs RuntimeWiring; NC-08 client-only startup is not implemented | [Desktop architecture boundaries](../../desktop/README.md#architecture-boundaries) |
+| Repository decision: [ADR-021](../adr/conversation-provider-and-core-simulation.md) | Accepted ownership direction; v1 transport selected; runtime and deployment qualification pending | Rio adapter and runtime composition |
 
 Preserve Core authority, existing Windows/local/Grok behavior and no replay in subsequent
 work. Do not infer the new semantics from the current `native` capability or session

@@ -6,6 +6,10 @@ const {
   prepareUnifiedStateFixture,
 } = require("./prepare-unified-state-fixture.cjs");
 
+const {
+  validateNativeClientContract,
+} = require("./validate-native-client-contract.cjs");
+
 const rootDir = path.resolve(__dirname, "../..");
 const contractsDir = path.join(rootDir, "contracts");
 const fixturesDir = path.join(contractsDir, "fixtures");
@@ -112,6 +116,7 @@ const run = () => {
 
   validateFile("intent-ux.schema.json", "intent-ux.json");
   validateChecklistActionExamples();
+  validateNativeClientContract();
   validateFile("checklists.schema.json", "checklists.json");
   validateFile("fallback-audio.schema.json", "fallback-audio-example.json");
   validateFile(

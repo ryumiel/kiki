@@ -4,6 +4,12 @@ This directory contains shared binary fixture files consumed by both the Rust an
 
 The directory also holds JSON instance fixtures (`capabilities-catalog.json`, the `capability-*.json` set, the `stream-frame-*.json` set, and `unified-state-full.json`); `rio/scripts/validate-contracts.js` pairs each with its schema. `unified-state-full.json` is a generated, ignored fixture: the Rust producer creates it locally, and CI transfers the current-run artifact to Rio's artifact-mode consumers. The [contract registry](../README.md#generated-verification-artifacts) owns its authority, retention, and consumer rules. The rest of this document covers the binary audio fixtures only.
 
+`native-client.json` contains positive and negative directional message fixtures
+for the intended native-client contract, including codec canonicality and action
+identity. The same validation command checks them using the required formats and
+checks wire-profile/schema consistency. They establish contract
+coverage, not an implemented runtime or Rust/TypeScript transport conformance.
+
 ## What These Fixtures Are
 
 The Rust `RioAudioSender` sends binary WebSocket frames to the TypeScript rio service. Both sides have independent codec implementations:

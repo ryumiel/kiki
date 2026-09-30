@@ -29,9 +29,26 @@ wire values are independent of application and package versions.
 
 `checklist-action.schema.json` owns the strict action object for checklist tool requests. `tool-request.schema.json` conditionally applies it to canonical `CHK.*` and legacy `CHECKLIST.*` envelopes; checklist content remains owned by `checklists.json`.
 
+`native-client.schema.json` owns the intended v1 local desktop–Rio JSON messages.
+`native-client-v1.json` owns its fixed transport/audio profile and wire limits.
+These are consumer-facing data contracts; runtime consumers are not implemented.
+The [local client IPC guide](../docs/ipc/native-client.md) owns ordering and lifecycle
+semantics and the required codec/allowlist formats. The existing
+`npm --prefix rio run validate:contracts` command compiles this schema, exercises
+[`fixtures/native-client.json`](fixtures/native-client.json) and checks the profile
+wire bounds. Runtime consumers own admission checks and behavioral tests;
+the existing generator does not yet consume this schema.
+
 ### Generated verification artifacts
 
 Authoritative artifact: the generator or the schema the artifact instantiates. `fixtures/` holds the binary wire fixtures and the fallback metadata frame that `fixtures/gen_fixtures.ps1` writes from the wire format recorded in [fixtures/README.md](fixtures/README.md) and `fixtures/manifest.json`; neither codec writes them, and the Rust and TypeScript codec tests read them to prove byte-for-byte agreement, so a wire-format change updates the script, the fixtures, and both codecs in one PR. The same folder holds the sample JSON payloads (`capabilities-catalog.json`, `capability-*.json`, `stream-frame-*.json`) that Rio's `validate:contracts` checks against their schemas, and `unified-state-full.json`, which the Rust test in `crates/kiki-api/src/server.rs` generates and Rio's state-client integration test and AJV consumer `rio/scripts/validate-contracts.js` (`npm run validate:contracts`) read. The CI `rust` job uploads that file from the current run as `unified-state-fixture` for one day; `typescript-tests` and `contract-validation` download it before their artifact-mode consumers run. A missing producer, upload, download, or readable fixture fails the consuming path rather than regenerating on Linux. `fallback-audio-example.json` at the top level is a hand-maintained instance of `fallback-audio.schema.json` checked the same way. These verify agreement between implementations and are never edited to make a test pass.
+
+`fixtures/native-client.json` also belongs to this generated-verification tier.
+It is a hand-maintained set of positive and negative message instances; the
+native-client schema/profile and their required formats remain authoritative.
+`rio/scripts/validate-native-client-contract.cjs`, invoked by `validate:contracts`,
+checks these fixtures and profile/schema consistency. The instances verify the
+intended contract and do not independently define it or prove runtime conformance.
 
 ### Test fixtures that are not contracts
 
