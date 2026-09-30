@@ -696,7 +696,7 @@
           "format": "kiki-hex-id"
         },
         "result": {
-          "enum": ["pending", "executed", "rejected", "unknown"]
+          "enum": ["executed", "rejected", "unknown"]
         },
         "reason": {
           "type": "string",

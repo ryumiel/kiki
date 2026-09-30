@@ -140,8 +140,11 @@ behavior. See [Core-Rio IPC](../docs/ipc/core-rio.md) for protocol and security 
 The accepted next direction is a Rio-owned OpenAI adapter and Kiki's existing
 Rust/Tauri desktop in client mode, independent of local Core/runtime startup.
 Rust owns devices/audio and client transport; the frontend owns presentation.
-Airbridge changes are not a delivery dependency. Provider WebSocket and Rio-owned native WebRTC remain options;
-client transport is an independent choice. See [architecture.md](architecture.md) for the
+Airbridge changes are not a delivery dependency. Direct WebSocket is selected for
+the first OpenAI adapter. Rio-owned native WebRTC is a future alternative only when
+a demonstrated compatibility or media need justifies it, as recorded in the
+[provider transport decision](../docs/adr/realtime-provider-transport.md).
+Client transport is an independent choice. See [architecture.md](architecture.md) for the
 implementation gaps and [native-client behavior](../docs/specs/native-client-voice-session.md)
 for acceptance requirements. The current CLI does not expose this future client service.
 Credential renewal, real audio/tool round trips, reconnect, Windows hardware and live-provider

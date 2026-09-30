@@ -756,5 +756,40 @@
       "operation_id": null,
       "reason": "unsupported_version"
     }
+  },
+  {
+    "name": "pending result is not a public outcome",
+    "direction": "server",
+    "valid": false,
+    "message": {
+      "type": "outcome",
+      "record": {
+        "trace_id": "12345678-1234-4321-8123-123456789abc",
+        "operation_id": "0123456789abcdef0123456789abcdef",
+        "intent_id": "COMMS.WINGMAN_ATTACK",
+        "result": "pending",
+        "reason": "completed"
+      }
+    }
+  },
+  {
+    "name": "pending result is not a public outcomes_snapshot",
+    "direction": "server",
+    "valid": false,
+    "message": {
+      "type": "outcomes_snapshot",
+      "request_id": 8,
+      "operation_id": "0123456789abcdef0123456789abcdef",
+      "retention": "retained",
+      "records": [
+        {
+          "trace_id": "12345678-1234-4321-8123-123456789abc",
+          "operation_id": "0123456789abcdef0123456789abcdef",
+          "intent_id": "COMMS.WINGMAN_ATTACK",
+          "result": "pending",
+          "reason": "completed"
+        }
+      ]
+    }
   }
 ]

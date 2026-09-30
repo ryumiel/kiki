@@ -159,6 +159,12 @@ fixtures exercise these rules; future Rust consumers must pass the same fixtures
 
 Rio keeps a bounded in-memory map of actually observed Core results. Reserve room
 before dispatch; if capacity is unavailable, do not dispatch an untrackable action.
+An in-flight reservation is internal and is neither emitted as an outcome nor
+included in snapshots. Publish `executed` or `rejected` on an observed Core result,
+or `unknown` when timeout, connection loss or lost correlation prevents observing
+the result. End alone does not settle a dispatched action; its reservation remains
+until the existing correlation path settles it. A snapshot with no settled records
+returns `not_retained`, which does not assert that no action is still in flight.
 Records preserve operation, trace and validated intent identity. Already-dispatched
 Core actions can finish after End; End cannot undo them. Only results within the
 existing Core correlation window update their outcomes. There is no persistence,
