@@ -21,6 +21,11 @@ const validateNativeClientContract = () => {
   assert.equal(profile.audio.sample_rate_hz, 24000);
   assert(Number.isSafeInteger(profile.audio.max_frame_samples));
   assert(profile.audio.max_frame_samples > 0);
+  assert(
+    Number.isSafeInteger(profile.limits.max_line_bytes) &&
+      profile.limits.max_line_bytes > 0,
+    "max_line_bytes must be a positive safe integer",
+  );
   const ajv = new Ajv({ strict: true, allErrors: true });
   addNativeClientFormats(ajv, profile);
   ajv.addSchema(schema);
@@ -35,6 +40,14 @@ const validateNativeClientContract = () => {
       (entry) => entry.properties.type.const === type,
     );
   for (const fixture of fixtures) {
+    if (fixture.valid) {
+      const lineBytes =
+        Buffer.byteLength(JSON.stringify(fixture.message), "utf8") + 1;
+      assert(
+        lineBytes <= profile.limits.max_line_bytes,
+        `${fixture.name}: ${lineBytes} bytes including LF exceeds max_line_bytes`,
+      );
+    }
     const validate = validators[fixture.direction];
     assert.equal(typeof validate, "function", fixture.name);
     assert.equal(

@@ -47,7 +47,8 @@ idle view and retained outcomes, but only explicit Start creates new authority.
 ## Framing and bounded delivery
 
 Use UTF-8 NDJSON with one JSON object per LF-terminated line. Enforce the profile's
-line byte cap while receiving, before unbounded allocation. Validate messages
+line byte cap, including the terminating LF, while receiving and before unbounded
+allocation. Validate messages
 against the receiving direction and reject malformed or wrong-direction messages.
 Hello precedes other commands. Its envelope accepts bounded positive integer
 versions; Rio supports only the profile version. For a valid hello with an
@@ -233,7 +234,9 @@ example is an alternative flow, not another command in the earlier request seque
 
 `npm --prefix rio run validate:contracts` compiles the directional schema with its
 required formats, checks positive/negative fixtures and basic wire-profile
-consistency. It does not validate scheduling, lifecycle correctness or security
+consistency. The line cap must be a positive safe integer, and each positive
+fixture serialized as compact UTF-8 JSON plus LF must fit it. Maximum-payload and
+allocation enforcement tests belong to the production codecs. It does not validate scheduling, lifecycle correctness or security
 of a running service.
 
 Implementation tests belong beside the production boundary they exercise:
