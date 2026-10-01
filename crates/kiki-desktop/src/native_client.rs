@@ -160,6 +160,16 @@ mod tests {
                 .push(b"{\"type\":\"heartbeat\"}\n", &mut |_| {})
                 .is_err());
         }
+        for wire in [
+            b"{\"type\":\"\\ud800\",\"type\":\"heartbeat\"}\n".as_slice(),
+            b"{\"\\udc00\":0,\"type\":\"heartbeat\"}\n".as_slice(),
+        ] {
+            let mut decoder = Decoder::new(Direction::Client).unwrap();
+            let mut seen = Vec::new();
+            assert!(decoder.push(wire, &mut |v| seen.push(v)).is_err());
+            assert!(seen.is_empty());
+            assert_eq!(decoder.buffered_bytes(), 0);
+        }
         let mut decoder = Decoder::new(Direction::Client).unwrap();
         let mut seen = Vec::new();
         assert!(decoder

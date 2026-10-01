@@ -143,6 +143,38 @@ function scalarString(value: string): boolean {
   return true;
 }
 
+// Inspect every wire string before JSON.parse can discard overwritten object
+// members. JSON.parse remains responsible for JSON syntax and message shape.
+function wireScalarsValid(json: string): boolean {
+  let inString = false;
+  for (let i = 0; i < json.length; i++) {
+    if (json[i] === '"') {
+      inString = !inString;
+      continue;
+    }
+    if (!inString || json[i] !== "\\") continue;
+    if (json[i + 1] !== "u") {
+      i++; // An escaped quote or backslash does not change string state.
+      continue;
+    }
+    const digits = json.slice(i + 2, i + 6);
+    if (!/^[0-9a-fA-F]{4}$/.test(digits)) continue; // JSON.parse rejects it.
+    const unit = parseInt(digits, 16);
+    if (unit >= 0xdc00 && unit <= 0xdfff) return false;
+    if (unit >= 0xd800 && unit <= 0xdbff) {
+      if (json.slice(i + 6, i + 8) !== "\\u") return false;
+      const lowDigits = json.slice(i + 8, i + 12);
+      if (!/^[0-9a-fA-F]{4}$/.test(lowDigits)) return false;
+      const low = parseInt(lowDigits, 16);
+      if (low < 0xdc00 || low > 0xdfff) return false;
+      i += 11;
+    } else {
+      i += 5;
+    }
+  }
+  return true;
+}
+
 function schemaBounds(): {
   depth: number;
   objectKeys: number;
@@ -482,6 +514,8 @@ export class NativeClientDecoder {
           fatal: true,
           ignoreBOM: true,
         }).decode(bytes);
+        if (!wireScalarsValid(decoded))
+          throw new Error("invalid native client message");
         const message: unknown = JSON.parse(decoded);
         if (!validMessage(this.direction, plainSnapshot(message)))
           throw new Error("invalid native client message");

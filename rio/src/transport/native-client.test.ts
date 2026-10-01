@@ -332,6 +332,39 @@ describe("native client wire codec", () => {
     expect(seen).toEqual([valid]);
   });
 
+  it("rejects lone surrogate escapes in overwritten wire strings terminally", () => {
+    for (const wire of [
+      '{"type":"\\ud800","type":"heartbeat"}\n',
+      '{"type":"\\udc00","type":"heartbeat"}\n',
+      '{"\\ud800":0,"type":"heartbeat"}\n',
+      '{"type":{"text":"\\ud800"},"type":"heartbeat"}\n',
+    ]) {
+      const seen: unknown[] = [];
+      const decoder = new NativeClientDecoder("client", (message) =>
+        seen.push(message),
+      );
+      expect(() => decoder.push(Buffer.from(wire))).toThrow();
+      expect(seen).toEqual([]);
+      expect(decoder.bufferedBytes).toBe(0);
+      expect(() => decoder.push(line({ type: "heartbeat" }))).toThrow();
+    }
+  });
+
+  it("accepts escaped literal backslash-u and valid pairs in overwritten strings", () => {
+    for (const wire of [
+      '{"type":"\\\\ud800","type":"\\ud83d\\ude00","type":"heartbeat"}\n',
+      `{"type":${JSON.stringify('"\\ud800')},"type":"heartbeat"}\n`,
+    ]) {
+      const seen: unknown[] = [];
+      const decoder = new NativeClientDecoder("client", (message) =>
+        seen.push(message),
+      );
+      decoder.push(Buffer.from(wire));
+      decoder.finish();
+      expect(seen).toEqual([{ type: "heartbeat" }]);
+    }
+  });
+
   it("rejects a leading UTF-8 BOM terminally without delivery", () => {
     const seen: unknown[] = [];
     const decoder = new NativeClientDecoder("client", (message) =>
