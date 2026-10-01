@@ -169,6 +169,76 @@ describe("native client wire codec", () => {
     );
   });
 
+  it("rejects direct and nested proxies before observing their targets", () => {
+    const hello = { type: "hello", request_id: 1, version: 1 };
+    const id = "0123456789abcdef0123456789abcdef";
+    const record = {
+      trace_id: "trace",
+      operation_id: id,
+      intent_id: "intent",
+      result: "executed",
+      reason: "ok",
+    };
+    const snapshot = {
+      type: "outcomes_snapshot",
+      request_id: 1,
+      operation_id: id,
+      retention: "retained",
+      records: [record],
+    };
+    expect(encodeNativeClient("client", hello)).toEqual(line(hello));
+    expect(encodeNativeClient("server", snapshot)).toEqual(line(snapshot));
+
+    let traps = 0;
+    const observingProxy = <T extends object>(target: T): T =>
+      new Proxy(target, {
+        getPrototypeOf() {
+          traps++;
+          throw new Error("observed proxy");
+        },
+        get() {
+          traps++;
+          throw new Error("observed proxy");
+        },
+        ownKeys() {
+          traps++;
+          throw new Error("observed proxy");
+        },
+        getOwnPropertyDescriptor() {
+          traps++;
+          throw new Error("observed proxy");
+        },
+      });
+    const { proxy: revoked, revoke } = Proxy.revocable({ ...hello }, {});
+    const { proxy: revokedArray, revoke: revokeArray } = Proxy.revocable(
+      [record],
+      {},
+    );
+    const { proxy: revokedRecord, revoke: revokeRecord } = Proxy.revocable(
+      { ...record },
+      {},
+    );
+    revoke();
+    revokeArray();
+    revokeRecord();
+    const cases: [Direction, unknown][] = [
+      ["client", observingProxy({ ...hello })],
+      ["server", { ...snapshot, records: observingProxy([record]) }],
+      ["server", { ...snapshot, records: [observingProxy({ ...record })] }],
+      ["client", revoked],
+      ["server", { ...snapshot, records: revokedArray }],
+      ["server", { ...snapshot, records: [revokedRecord] }],
+    ];
+    for (const [direction, value] of cases) {
+      let bytes: Buffer | undefined;
+      expect(() => {
+        bytes = encodeNativeClient(direction, value);
+      }).toThrow("invalid native client message");
+      expect(bytes).toBeUndefined();
+    }
+    expect(traps).toBe(0);
+  });
+
   it("rejects hooks and accessors without invoking source code", () => {
     let invoked = 0;
     const hello = { type: "hello", request_id: 1, version: 2 };

@@ -1,4 +1,6 @@
 /** Stateless, direction-specific native client NDJSON framing. */
+import { types } from "node:util";
+
 const schema: RootSchema = require("../../../contracts/native-client.schema.json");
 const profile: Profile = require("../../../contracts/native-client-v1.json");
 
@@ -243,7 +245,7 @@ function plainSnapshot(value: unknown): unknown {
       charge(Buffer.byteLength(source, "utf8"));
       return source;
     }
-    if (typeof source !== "object" || seen.has(source))
+    if (typeof source !== "object" || types.isProxy(source) || seen.has(source))
       throw new Error("invalid native client message");
     const array = Array.isArray(source);
     const prototype = Object.getPrototypeOf(source);

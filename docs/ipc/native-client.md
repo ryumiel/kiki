@@ -56,9 +56,10 @@ escapes as well as invalid UTF-8. A leading UTF-8 BOM is invalid JSON here;
 an interior U+FEFF in a string remains valid. Directional serializers accept
 ordinary objects, null-prototype records and ordinary arrays as data. They
 reject accessors on enumerable or schema-named fields, serialization hooks and
-custom prototypes without invoking them. Unknown nonenumerable properties are
-outside the wire data; the serializer validates and emits the same bounded
-snapshot of enumerable fields. A rejected send
+custom prototypes without invoking them. They also reject proxies at every
+visited object before inspecting their target or invoking traps. Unknown
+nonenumerable properties are outside the wire data; the serializer validates
+and emits the same bounded snapshot of enumerable fields. A rejected send
 produces no wire bytes; a rejected receive clears its partial line and makes
 that decoder terminal without delivering the rejected message.
 Hello precedes other commands. Its envelope accepts bounded positive integer
