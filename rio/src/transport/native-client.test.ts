@@ -157,4 +157,131 @@ describe("native client wire codec", () => {
       }),
     ).toThrow();
   });
+
+  it("encodes plain and null-prototype data without changing its wire value", () => {
+    const value = Object.assign(Object.create(null), {
+      type: "hello",
+      request_id: 1,
+      version: 2,
+    });
+    expect(encodeNativeClient("client", value)).toEqual(
+      line({ type: "hello", request_id: 1, version: 2 }),
+    );
+  });
+
+  it("rejects hooks and accessors without invoking source code", () => {
+    let invoked = 0;
+    const hello = { type: "hello", request_id: 1, version: 2 };
+    const inherited = Object.assign(
+      Object.create({
+        toJSON() {
+          invoked++;
+          return hello;
+        },
+      }),
+      hello,
+    );
+    const accessor = {
+      ...hello,
+      get version() {
+        invoked++;
+        return 2;
+      },
+    };
+    const record = Object.assign(
+      Object.create({
+        toJSON() {
+          invoked++;
+          return { trace_id: "altered" };
+        },
+      }),
+      {
+        trace_id: "trace",
+        operation_id: "0123456789abcdef0123456789abcdef",
+        intent_id: "intent",
+        result: "executed",
+        reason: "ok",
+      },
+    );
+    const nested = {
+      type: "outcomes_snapshot",
+      request_id: 1,
+      operation_id: "0123456789abcdef0123456789abcdef",
+      retention: "retained",
+      records: [record],
+    };
+    const swapped = { ...hello };
+    Object.defineProperty(swapped, "toJSON", {
+      value() {
+        invoked++;
+        return { type: "heartbeat" };
+      },
+    });
+    for (const value of [inherited, accessor, swapped])
+      expect(() => encodeNativeClient("client", value)).toThrow();
+    expect(() => encodeNativeClient("server", nested)).toThrow();
+    expect(invoked).toBe(0);
+  });
+
+  it("rejects oversized source data before a hook can substitute a short value", () => {
+    let invoked = 0;
+    const value = {
+      type: "transcript",
+      operation_id: "0123456789abcdef0123456789abcdef",
+      speaker: "rio",
+      text: "x".repeat(65536),
+      final: true,
+      toJSON() {
+        invoked++;
+        return { type: "heartbeat" };
+      },
+    };
+    expect(() => encodeNativeClient("server", value)).toThrow();
+    expect(invoked).toBe(0);
+  });
+
+  it("rejects escaped lone surrogates in either direction and preserves paired scalars", () => {
+    const base = {
+      type: "transcript",
+      operation_id: "0123456789abcdef0123456789abcdef",
+      speaker: "rio",
+      final: true,
+    };
+    for (const text of ["\ud800", "\udc00"]) {
+      expect(() => encodeNativeClient("server", { ...base, text })).toThrow();
+      const seen: unknown[] = [];
+      const decoder = new NativeClientDecoder("server", (message) =>
+        seen.push(message),
+      );
+      expect(() => decoder.push(line({ ...base, text }))).toThrow();
+      expect(seen).toEqual([]);
+      expect(decoder.bufferedBytes).toBe(0);
+      expect(() => decoder.push(line({ ...base, text: "😀" }))).toThrow();
+    }
+    const valid = { ...base, text: "é😀\uFEFF" };
+    expect(encodeNativeClient("server", valid)).toEqual(line(valid));
+    const seen: unknown[] = [];
+    new NativeClientDecoder("server", (message) => seen.push(message)).push(
+      line(valid),
+    );
+    expect(seen).toEqual([valid]);
+  });
+
+  it("rejects a leading UTF-8 BOM terminally without delivery", () => {
+    const seen: unknown[] = [];
+    const decoder = new NativeClientDecoder("client", (message) =>
+      seen.push(message),
+    );
+    expect(() =>
+      decoder.push(
+        Buffer.concat([
+          Buffer.from([0xef, 0xbb, 0xbf]),
+          line({ type: "heartbeat" }),
+        ]),
+      ),
+    ).toThrow();
+    expect(seen).toEqual([]);
+    expect(decoder.bufferedBytes).toBe(0);
+    expect(() => decoder.push(line({ type: "heartbeat" }))).toThrow();
+  });
 });

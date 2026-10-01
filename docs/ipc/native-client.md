@@ -51,6 +51,14 @@ Use UTF-8 NDJSON with one JSON object per LF-terminated line. Enforce the profil
 line byte cap, including the terminating LF, while receiving and before unbounded
 allocation. Validate messages
 against the receiving direction and reject malformed or wrong-direction messages.
+Wire strings contain Unicode scalar values only: reject unpaired surrogate
+escapes as well as invalid UTF-8. A leading UTF-8 BOM is invalid JSON here;
+an interior U+FEFF in a string remains valid. Directional serializers accept
+ordinary objects, null-prototype records and ordinary arrays as data. They
+reject accessors, serialization hooks and custom prototypes without invoking
+them, then validate and serialize the same bounded data value. A rejected send
+produces no wire bytes; a rejected receive clears its partial line and makes
+that decoder terminal without delivering the rejected message.
 Hello precedes other commands. Its envelope accepts bounded positive integer
 versions; Rio supports only the profile version. For a valid hello with an
 unsupported version, send a matching `reply` with result `invalid`, null

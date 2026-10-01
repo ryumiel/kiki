@@ -141,6 +141,46 @@ mod tests {
         assert_eq!(seen[0]["request_id"].as_f64(), Some(1.0));
         assert_eq!(seen[0]["version"].as_f64(), Some(2.0));
     }
+
+    #[test]
+    fn rejects_bom_and_escaped_lone_surrogates_but_accepts_scalar_text() {
+        let id = "0123456789abcdef0123456789abcdef";
+        for text in [r"\ud800", r"\udc00"] {
+            let wire = format!(
+                "{{\"type\":\"transcript\",\"operation_id\":\"{id}\",\"speaker\":\"rio\",\"text\":\"{text}\",\"final\":true}}\n"
+            );
+            let mut decoder = Decoder::new(Direction::Server).unwrap();
+            let mut seen = Vec::new();
+            assert!(decoder
+                .push(wire.as_bytes(), &mut |v| seen.push(v))
+                .is_err());
+            assert!(seen.is_empty());
+            assert_eq!(decoder.buffered_bytes(), 0);
+            assert!(decoder
+                .push(b"{\"type\":\"heartbeat\"}\n", &mut |_| {})
+                .is_err());
+        }
+        let mut decoder = Decoder::new(Direction::Client).unwrap();
+        let mut seen = Vec::new();
+        assert!(decoder
+            .push(b"\xef\xbb\xbf{\"type\":\"heartbeat\"}\n", &mut |v| seen
+                .push(v))
+            .is_err());
+        assert!(seen.is_empty());
+        assert_eq!(decoder.buffered_bytes(), 0);
+        assert!(decoder
+            .push(b"{\"type\":\"heartbeat\"}\n", &mut |_| {})
+            .is_err());
+
+        let valid = json!({"type":"transcript","operation_id":id,"speaker":"rio","text":"é😀\u{feff}","final":true});
+        let wire = encode(Direction::Server, &valid).unwrap();
+        let mut seen = Vec::new();
+        Decoder::new(Direction::Server)
+            .unwrap()
+            .push(&wire, &mut |v| seen.push(v))
+            .unwrap();
+        assert_eq!(seen, vec![valid]);
+    }
 }
 /// Stateless native-client NDJSON codec. The caller owns I/O and recovery.
 use serde_json::Value;

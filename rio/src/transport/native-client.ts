@@ -127,6 +127,116 @@ function withinCodePoints(value: string, min: number, max: number): boolean {
   return count >= min;
 }
 
+function scalarString(value: string): boolean {
+  for (let i = 0; i < value.length; i++) {
+    const unit = value.charCodeAt(i);
+    if (unit >= 0xdc00 && unit <= 0xdfff) return false;
+    if (unit >= 0xd800 && unit <= 0xdbff) {
+      if (
+        ++i === value.length ||
+        value.charCodeAt(i) < 0xdc00 ||
+        value.charCodeAt(i) > 0xdfff
+      )
+        return false;
+    }
+  }
+  return true;
+}
+
+// Read own data descriptors only. The budget bounds a rejected input before
+// copying its members; the schema and exact encoded byte cap remain authoritative.
+function plainSnapshot(value: unknown): unknown {
+  let remaining = profile.limits.max_line_bytes;
+  const seen = new Set<object>();
+  const charge = (bytes: number): void => {
+    remaining -= bytes;
+    if (remaining < 0) throw new Error("native client line too long");
+  };
+  const copy = (source: unknown): unknown => {
+    charge(1);
+    if (source === null || typeof source === "boolean") return source;
+    if (typeof source === "number") {
+      if (!Number.isFinite(source))
+        throw new Error("invalid native client message");
+      return source;
+    }
+    if (typeof source === "string") {
+      if (!scalarString(source))
+        throw new Error("invalid native client message");
+      charge(Buffer.byteLength(source, "utf8"));
+      return source;
+    }
+    if (typeof source !== "object" || seen.has(source))
+      throw new Error("invalid native client message");
+    const array = Array.isArray(source);
+    const prototype = Object.getPrototypeOf(source);
+    if (
+      array
+        ? prototype !== Array.prototype
+        : prototype !== Object.prototype && prototype !== null
+    )
+      throw new Error("invalid native client message");
+    if (array && source.length > profile.limits.outcome_capacity)
+      throw new Error("invalid native client message");
+    seen.add(source);
+    const keys = Reflect.ownKeys(source);
+    if (keys.length > remaining + (array ? 1 : 0))
+      throw new Error("native client line too long");
+    if (array && keys.length !== source.length + 1)
+      throw new Error("invalid native client message");
+    const result: unknown = array ? [] : Object.create(null);
+    for (const key of keys) {
+      if (array && key === "length") continue;
+      if (
+        typeof key !== "string" ||
+        (array && (!/^(0|[1-9]\d*)$/.test(key) || Number(key) >= source.length))
+      )
+        throw new Error("invalid native client message");
+      const descriptor = Object.getOwnPropertyDescriptor(source, key);
+      if (!descriptor || !descriptor.enumerable || !("value" in descriptor))
+        throw new Error("invalid native client message");
+      charge(Buffer.byteLength(key, "utf8") + 2);
+      (result as Record<string, unknown>)[key] = copy(descriptor.value);
+    }
+    if (array && (result as unknown[]).length !== source.length)
+      throw new Error("invalid native client message");
+    seen.delete(source);
+    return result;
+  };
+  return copy(value);
+}
+
+function boundedJson(value: unknown): string {
+  const pieces: string[] = [];
+  let bytes = 1; // LF
+  const add = (piece: string): void => {
+    bytes += Buffer.byteLength(piece, "utf8");
+    if (bytes > profile.limits.max_line_bytes)
+      throw new Error("native client line too long");
+    pieces.push(piece);
+  };
+  const write = (entry: unknown): void => {
+    if (entry !== null && typeof entry === "object") {
+      const array = Array.isArray(entry);
+      add(array ? "[" : "{");
+      const keys = Object.keys(entry);
+      keys.forEach((key, index) => {
+        if (index) add(",");
+        if (!array) {
+          add(JSON.stringify(key));
+          add(":");
+        }
+        write((entry as Record<string, unknown>)[key]);
+      });
+      add(array ? "]" : "}");
+    } else {
+      add(JSON.stringify(entry));
+    }
+  };
+  write(value);
+  return pieces.join("");
+}
+
 function valid(rule: Schema, value: unknown): boolean {
   if (rule.$ref)
     return valid(
@@ -277,16 +387,10 @@ export function encodeNativeClient(
   direction: Direction,
   message: unknown,
 ): Buffer {
-  if (!validMessage(direction, message))
+  const snapshot = plainSnapshot(message);
+  if (!validMessage(direction, snapshot))
     throw new Error("invalid native client message");
-  // JSON.stringify allocates only a schema-bounded object; the UTF-8 line cap
-  // is checked before allocating the output Buffer.
-  const json = JSON.stringify(message);
-  if (
-    json === undefined ||
-    Buffer.byteLength(json, "utf8") + 1 > profile.limits.max_line_bytes
-  )
-    throw new Error("native client line too long");
+  const json = boundedJson(snapshot);
   return Buffer.from(`${json}\n`, "utf8");
 }
 
@@ -313,9 +417,12 @@ export class NativeClientDecoder {
           [this.partial, chunk.subarray(start, i)],
           length - 1,
         );
-        const decoded = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+        const decoded = new TextDecoder("utf-8", {
+          fatal: true,
+          ignoreBOM: true,
+        }).decode(bytes);
         const message: unknown = JSON.parse(decoded);
-        if (!validMessage(this.direction, message))
+        if (!validMessage(this.direction, plainSnapshot(message)))
           throw new Error("invalid native client message");
         this.partial = Buffer.alloc(0);
         this.deliver(message);
