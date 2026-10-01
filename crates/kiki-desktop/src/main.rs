@@ -7,6 +7,8 @@ mod commands;
 mod env_config;
 mod error;
 mod events;
+#[allow(dead_code)] // Wire codec is consumed by the native-client runtime in a later issue.
+mod native_client;
 mod overlay_bridge;
 mod platform;
 mod ptt;

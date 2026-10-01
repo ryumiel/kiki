@@ -3,15 +3,16 @@
 ## Scope and authority
 
 This is the intended v1 boundary for one Kiki Rust/Tauri client and Rio on the
-same Mac. Runtime consumers are not implemented. Rio remains Node/TypeScript;
+same Mac. Stateless Rio and desktop wire codecs are implemented; gateway,
+session, provider and media integration remain future work. Rio remains Node/TypeScript;
 Core retains cockpit validation and execution through the existing Core–Rio IPC.
 
 [Message schema](../../contracts/native-client.schema.json) owns directional JSON
 shapes. [Profile](../../contracts/native-client-v1.json) owns fixed transport,
 audio and wire-size limits. [Behavior](../specs/native-client-voice-session.md)
 owns pilot-visible requirements; [Rio architecture](../../rio/architecture.md)
-owns provider/tool responsibilities. The schema is a starting interface for those
-implementations, not evidence that their interactions work.
+owns provider/tool responsibilities. The schema and codec tests establish wire
+compatibility; they do not establish runtime interaction behavior.
 
 Runtime validation belongs to the code that admits a connection, command, audio
 frame or tool dispatch. The gateway, session, provider adapter and Rust media
@@ -50,6 +51,17 @@ Use UTF-8 NDJSON with one JSON object per LF-terminated line. Enforce the profil
 line byte cap, including the terminating LF, while receiving and before unbounded
 allocation. Validate messages
 against the receiving direction and reject malformed or wrong-direction messages.
+Wire strings contain Unicode scalar values only: reject unpaired surrogate
+escapes as well as invalid UTF-8. A leading UTF-8 BOM is invalid JSON here;
+an interior U+FEFF in a string remains valid. Directional serializers accept
+ordinary objects, null-prototype records and ordinary arrays as data. They
+reject accessors on enumerable or schema-named fields, serialization hooks and
+custom prototypes without invoking them. They also reject proxies at every
+visited object before inspecting their target or invoking traps. Unknown
+nonenumerable properties are outside the wire data; the serializer validates
+and emits the same bounded snapshot of enumerable fields. A rejected send
+produces no wire bytes; a rejected receive clears its partial line and makes
+that decoder terminal without delivering the rejected message.
 Hello precedes other commands. Its envelope accepts bounded positive integer
 versions; Rio supports only the profile version. For a valid hello with an
 unsupported version, send a matching `reply` with result `invalid`, null
@@ -244,6 +256,21 @@ consistency. The line cap must be a positive safe integer, and each positive
 fixture serialized as compact UTF-8 JSON plus LF must fit it. Maximum-payload and
 allocation enforcement tests belong to the production codecs. It does not validate scheduling, lifecycle correctness or security
 of a running service.
+
+The production wire codecs are `rio/src/transport/native-client.ts` and
+`crates/kiki-desktop/src/native_client.rs`. Each accepts a receiving direction,
+incremental bytes and a per-message callback, and exposes a separate directional
+serializer. Decoder failure is terminal; callers create a new decoder for a new
+attachment. `finish` rejects an unterminated line. The codecs retain at most one
+bounded partial line, validate before callback delivery, and return either one
+complete bounded LF-terminated line or an error from serialization. They load
+the committed schema and profile and check required formats; neither codec
+opens a connection or maintains session state.
+
+Run `npm --prefix rio test -- src/transport/native-client.test.ts` and
+`cargo test -p kiki-desktop native_client::tests` for actual codec fixture,
+framing and serialization checks. These tests qualify wire behavior only;
+admission, provider and device behavior belongs to the runtime consumers.
 
 Implementation tests belong beside the production boundary they exercise:
 

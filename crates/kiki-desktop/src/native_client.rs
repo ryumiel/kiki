@@ -1,0 +1,665 @@
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::{json, Value};
+
+    #[test]
+    fn shared_fixtures_use_the_actual_codec() {
+        let fixtures: Value = serde_json::from_str(include_str!(
+            "../../../contracts/fixtures/native-client.json"
+        ))
+        .unwrap();
+        for fixture in fixtures.as_array().unwrap() {
+            let direction = if fixture["direction"] == "client" {
+                Direction::Client
+            } else {
+                Direction::Server
+            };
+            let message = &fixture["message"];
+            let encoded = encode(direction, message);
+            let mut seen = Vec::new();
+            let mut decoder = Decoder::new(direction).unwrap();
+            let wire = format!("{}\n", message);
+            let decoded = decoder.push(wire.as_bytes(), &mut |value| seen.push(value));
+            assert_eq!(
+                encoded.is_ok(),
+                fixture["valid"] == true,
+                "{}",
+                fixture["name"]
+            );
+            assert_eq!(
+                decoded.is_ok(),
+                fixture["valid"] == true,
+                "{}",
+                fixture["name"]
+            );
+            if fixture["valid"] == true {
+                assert_eq!(seen, vec![message.clone()]);
+                assert_eq!(encoded.unwrap(), wire.as_bytes());
+                decoder.finish().unwrap();
+            }
+        }
+    }
+
+    #[test]
+    fn fragmented_coalesced_and_terminal_errors() {
+        let mut decoder = Decoder::new(Direction::Client).unwrap();
+        let mut seen = Vec::new();
+        decoder
+            .push(b"{\"type\":\"heart", &mut |v| seen.push(v))
+            .unwrap();
+        assert!(decoder.buffered_bytes() < 65536);
+        decoder
+            .push(b"beat\"}\n{\"type\":\"heartbeat\"}\n", &mut |v| {
+                seen.push(v)
+            })
+            .unwrap();
+        assert_eq!(
+            seen,
+            vec![json!({"type":"heartbeat"}), json!({"type":"heartbeat"})]
+        );
+        decoder.finish().unwrap();
+        assert!(decoder.push(b"\xff\n", &mut |_| {}).is_err());
+        assert!(decoder
+            .push(b"{\"type\":\"heartbeat\"}\n", &mut |_| {})
+            .is_err());
+        assert!(Decoder::new(Direction::Client)
+            .unwrap()
+            .push(&vec![b'x'; 65536], &mut |_| {})
+            .is_err());
+    }
+
+    #[test]
+    fn bounded_unsupported_hello_and_serialization() {
+        assert!(encode(
+            Direction::Client,
+            &json!({"type":"hello","request_id":1,"version":2})
+        )
+        .is_ok());
+        assert!(encode(
+            Direction::Client,
+            &json!({"type":"hello","request_id":1,"version":2147483648_i64})
+        )
+        .is_err());
+        let transcript = json!({"type":"transcript","operation_id":"0123456789abcdef0123456789abcdef","speaker":"pilot","text":"😀".repeat(4096),"final":true});
+        assert!(encode(Direction::Server, &transcript).is_ok());
+        let id = "0123456789abcdef0123456789abcdef";
+        let record = json!({"trace_id":"trace-1","operation_id":id,"intent_id":"intent","result":"executed","reason":"ok"});
+        let snapshot = json!({"type":"outcomes_snapshot","request_id":1,"operation_id":id,"retention":"retained","records":[record.clone(),record.clone()]});
+        assert!(encode(Direction::Server, &snapshot).is_err());
+        let mismatch = json!({"type":"outcomes_snapshot","request_id":1,"operation_id":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","retention":"retained","records":[record]});
+        assert!(encode(Direction::Server, &mismatch).is_err());
+        let records: Vec<Value> = (0..128)
+            .map(|i| {
+                json!({
+                    "trace_id": format!("t{i}") + &"x".repeat(128 - format!("t{i}").len()),
+                    "operation_id": id,
+                    "intent_id": "i".repeat(128),
+                    "result": "executed",
+                    "reason": "r".repeat(128),
+                })
+            })
+            .collect();
+        let maximal = json!({"type":"outcomes_snapshot","request_id":1,"operation_id":id,"retention":"retained","records":records});
+        assert_eq!(encode(Direction::Server, &maximal).unwrap().len(), 63745);
+        let mut excessive = maximal;
+        excessive["records"].as_array_mut().unwrap().push(json!({"trace_id":"another","operation_id":id,"intent_id":"intent","result":"executed","reason":"ok"}));
+        assert!(encode(Direction::Server, &excessive).is_err());
+    }
+
+    #[test]
+    fn accepts_exact_lf_inclusive_cap_and_rejects_excess() {
+        let prefix = br#"{"type":"heartbeat"}"#;
+        let mut exact = prefix.to_vec();
+        exact.resize(65535, b' ');
+        exact.push(b'\n');
+        let mut seen = Vec::new();
+        Decoder::new(Direction::Client)
+            .unwrap()
+            .push(&exact, &mut |v| seen.push(v))
+            .unwrap();
+        assert_eq!(seen, vec![json!({"type":"heartbeat"})]);
+        exact.insert(exact.len() - 1, b' ');
+        assert!(Decoder::new(Direction::Client)
+            .unwrap()
+            .push(&exact, &mut |_| {})
+            .is_err());
+    }
+
+    #[test]
+    fn accepts_integral_json_numeric_spellings() {
+        let mut seen = Vec::new();
+        Decoder::new(Direction::Client)
+            .unwrap()
+            .push(
+                br#"{"type":"hello","request_id":1.0,"version":2e0}
+"#,
+                &mut |v| seen.push(v),
+            )
+            .unwrap();
+        assert_eq!(seen.len(), 1);
+        assert_eq!(seen[0]["request_id"].as_f64(), Some(1.0));
+        assert_eq!(seen[0]["version"].as_f64(), Some(2.0));
+    }
+
+    #[test]
+    fn rejects_bom_and_escaped_lone_surrogates_but_accepts_scalar_text() {
+        let id = "0123456789abcdef0123456789abcdef";
+        for text in [r"\ud800", r"\udc00"] {
+            let wire = format!(
+                "{{\"type\":\"transcript\",\"operation_id\":\"{id}\",\"speaker\":\"rio\",\"text\":\"{text}\",\"final\":true}}\n"
+            );
+            let mut decoder = Decoder::new(Direction::Server).unwrap();
+            let mut seen = Vec::new();
+            assert!(decoder
+                .push(wire.as_bytes(), &mut |v| seen.push(v))
+                .is_err());
+            assert!(seen.is_empty());
+            assert_eq!(decoder.buffered_bytes(), 0);
+            assert!(decoder
+                .push(b"{\"type\":\"heartbeat\"}\n", &mut |_| {})
+                .is_err());
+        }
+        for wire in [
+            b"{\"type\":\"\\ud800\",\"type\":\"heartbeat\"}\n".as_slice(),
+            b"{\"\\udc00\":0,\"type\":\"heartbeat\"}\n".as_slice(),
+        ] {
+            let mut decoder = Decoder::new(Direction::Client).unwrap();
+            let mut seen = Vec::new();
+            assert!(decoder.push(wire, &mut |v| seen.push(v)).is_err());
+            assert!(seen.is_empty());
+            assert_eq!(decoder.buffered_bytes(), 0);
+        }
+        let mut decoder = Decoder::new(Direction::Client).unwrap();
+        let mut seen = Vec::new();
+        assert!(decoder
+            .push(b"\xef\xbb\xbf{\"type\":\"heartbeat\"}\n", &mut |v| seen
+                .push(v))
+            .is_err());
+        assert!(seen.is_empty());
+        assert_eq!(decoder.buffered_bytes(), 0);
+        assert!(decoder
+            .push(b"{\"type\":\"heartbeat\"}\n", &mut |_| {})
+            .is_err());
+
+        let valid = json!({"type":"transcript","operation_id":id,"speaker":"rio","text":"é😀\u{feff}","final":true});
+        let wire = encode(Direction::Server, &valid).unwrap();
+        let mut seen = Vec::new();
+        Decoder::new(Direction::Server)
+            .unwrap()
+            .push(&wire, &mut |v| seen.push(v))
+            .unwrap();
+        assert_eq!(seen, vec![valid]);
+    }
+}
+/// Stateless native-client NDJSON codec. The caller owns I/O and recovery.
+use serde_json::Value;
+use std::collections::HashSet;
+
+const SCHEMA: &str = include_str!("../../../contracts/native-client.schema.json");
+const PROFILE: &str = include_str!("../../../contracts/native-client-v1.json");
+const KEYWORDS: &[&str] = &[
+    "$schema",
+    "$id",
+    "title",
+    "description",
+    "definitions",
+    "$ref",
+    "oneOf",
+    "anyOf",
+    "allOf",
+    "if",
+    "then",
+    "else",
+    "type",
+    "properties",
+    "required",
+    "additionalProperties",
+    "const",
+    "enum",
+    "minimum",
+    "maximum",
+    "minLength",
+    "maxLength",
+    "minItems",
+    "maxItems",
+    "items",
+    "format",
+];
+
+#[derive(Clone, Copy)]
+pub(crate) enum Direction {
+    Client,
+    Server,
+}
+
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum CodecError {
+    #[error("invalid native client contract")]
+    Contract,
+    #[error("invalid native client message")]
+    Message,
+    #[error("native client line too long")]
+    Length,
+    #[error("invalid native client line")]
+    Line,
+    #[error("native client decoder failed")]
+    Terminal,
+}
+
+struct Contract {
+    schema: Value,
+    max_line: usize,
+    max_frame: usize,
+}
+impl Contract {
+    fn load() -> Result<Self, CodecError> {
+        let schema: Value = serde_json::from_str(SCHEMA).map_err(|_| CodecError::Contract)?;
+        let profile: Value = serde_json::from_str(PROFILE).map_err(|_| CodecError::Contract)?;
+        check_schema(&schema)?;
+        let max_line = profile
+            .pointer("/limits/max_line_bytes")
+            .and_then(Value::as_u64)
+            .ok_or(CodecError::Contract)? as usize;
+        let max_frame = profile
+            .pointer("/audio/max_frame_samples")
+            .and_then(Value::as_u64)
+            .ok_or(CodecError::Contract)? as usize;
+        let capacity = profile
+            .pointer("/limits/outcome_capacity")
+            .and_then(Value::as_u64)
+            .ok_or(CodecError::Contract)?;
+        let max_utterance = profile
+            .pointer("/limits/max_utterance_samples")
+            .and_then(Value::as_u64)
+            .ok_or(CodecError::Contract)?;
+        let snapshot = schema
+            .pointer("/definitions/server/oneOf")
+            .and_then(Value::as_array)
+            .ok_or(CodecError::Contract)?
+            .iter()
+            .find(|r| {
+                r.pointer("/properties/type/const")
+                    == Some(&Value::String("outcomes_snapshot".into()))
+            })
+            .ok_or(CodecError::Contract)?;
+        let release = schema["definitions"]["client"]["oneOf"]
+            .as_array()
+            .ok_or(CodecError::Contract)?
+            .iter()
+            .find(|r| {
+                r.pointer("/properties/type/const").and_then(Value::as_str) == Some("ptt_release")
+            })
+            .ok_or(CodecError::Contract)?;
+        let encoded_frame_max = max_frame
+            .checked_mul(2)
+            .and_then(|n| n.checked_add(2))
+            .ok_or(CodecError::Contract)?
+            / 3
+            * 4;
+        let pcm_max_matches = ["client", "server"]
+            .iter()
+            .zip(["input_audio", "output_audio"])
+            .all(|(direction, name)| {
+                schema["definitions"][direction]["oneOf"]
+                    .as_array()
+                    .and_then(|variants| {
+                        variants.iter().find(|r| {
+                            r.pointer("/properties/type/const").and_then(Value::as_str)
+                                == Some(name)
+                        })
+                    })
+                    .and_then(|r| r.pointer("/properties/pcm_base64/maxLength"))
+                    .and_then(Value::as_u64)
+                    == Some(encoded_frame_max as u64)
+            });
+        if max_line < 2
+            || max_frame == 0
+            || capacity == 0
+            || max_utterance == 0
+            || !pcm_max_matches
+            || release
+                .pointer("/properties/final_samples/maximum")
+                .and_then(Value::as_u64)
+                != Some(max_utterance)
+            || snapshot
+                .pointer("/properties/records/maxItems")
+                .and_then(Value::as_u64)
+                != Some(capacity)
+        {
+            return Err(CodecError::Contract);
+        }
+        Ok(Self {
+            schema,
+            max_line,
+            max_frame,
+        })
+    }
+    fn rule(&self, direction: Direction) -> &Value {
+        match direction {
+            Direction::Client => &self.schema["definitions"]["client"],
+            Direction::Server => &self.schema["definitions"]["server"],
+        }
+    }
+}
+
+fn check_schema(rule: &Value) -> Result<(), CodecError> {
+    let object = rule.as_object().ok_or(CodecError::Contract)?;
+    for (key, value) in object {
+        if !KEYWORDS.contains(&key.as_str()) {
+            return Err(CodecError::Contract);
+        }
+        match key.as_str() {
+            "format"
+                if !["kiki-hex-id", "kiki-pcm-base64", "kiki-safe-text"]
+                    .contains(&value.as_str().ok_or(CodecError::Contract)?) =>
+            {
+                return Err(CodecError::Contract)
+            }
+            "$ref"
+                if ![
+                    "#/definitions/outcome_record",
+                    "#/definitions/client",
+                    "#/definitions/server",
+                ]
+                .contains(&value.as_str().ok_or(CodecError::Contract)?) =>
+            {
+                return Err(CodecError::Contract)
+            }
+            "definitions" | "properties" => {
+                for child in value.as_object().ok_or(CodecError::Contract)?.values() {
+                    check_schema(child)?;
+                }
+            }
+            "oneOf" | "anyOf" | "allOf" => {
+                for child in value.as_array().ok_or(CodecError::Contract)? {
+                    check_schema(child)?;
+                }
+            }
+            "if" | "then" | "else" | "items" => check_schema(value)?,
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
+fn format_valid(name: &str, text: &str, max_frame: usize) -> bool {
+    match name {
+        "kiki-hex-id" => {
+            text.len() == 32
+                && text
+                    .bytes()
+                    .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+        }
+        "kiki-safe-text" => text
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"_.: /-".contains(&b)),
+        "kiki-pcm-base64" => {
+            use base64::{engine::general_purpose::STANDARD, Engine as _};
+            match STANDARD.decode(text) {
+                Ok(bytes) => {
+                    !bytes.is_empty()
+                        && bytes.len() % 2 == 0
+                        && bytes.len() <= max_frame * 2
+                        && STANDARD.encode(bytes) == text
+                }
+                Err(_) => false,
+            }
+        }
+        _ => false,
+    }
+}
+
+fn equal_json(expected: &Value, value: &Value) -> bool {
+    if expected.is_number() && value.is_number() {
+        return expected.as_f64() == value.as_f64();
+    }
+    expected == value
+}
+
+fn valid(rule: &Value, value: &Value, contract: &Contract) -> bool {
+    if let Some(reference) = rule["$ref"].as_str() {
+        let key = reference.rsplit('/').next().unwrap_or("");
+        return valid(&contract.schema["definitions"][key], value, contract);
+    }
+    if let Some(choices) = rule["oneOf"].as_array() {
+        if choices.iter().filter(|r| valid(r, value, contract)).count() != 1 {
+            return false;
+        }
+    }
+    if let Some(choices) = rule["anyOf"].as_array() {
+        if !choices.iter().any(|r| valid(r, value, contract)) {
+            return false;
+        }
+    }
+    if let Some(choices) = rule["allOf"].as_array() {
+        if !choices.iter().all(|r| valid(r, value, contract)) {
+            return false;
+        }
+    }
+    if !rule["if"].is_null() {
+        let branch = if valid(&rule["if"], value, contract) {
+            &rule["then"]
+        } else {
+            &rule["else"]
+        };
+        if !branch.is_null() && !valid(branch, value, contract) {
+            return false;
+        }
+    }
+    if let Some(kind) = rule["type"].as_str() {
+        let matches = match kind {
+            "object" => value.is_object(),
+            "array" => value.is_array(),
+            "string" => value.is_string(),
+            "null" => value.is_null(),
+            "boolean" => value.is_boolean(),
+            "integer" => value
+                .as_f64()
+                .is_some_and(|n| n.is_finite() && n.fract() == 0.0),
+            _ => false,
+        };
+        if !matches {
+            return false;
+        }
+    }
+    if !rule["const"].is_null() && !equal_json(&rule["const"], value) {
+        return false;
+    }
+    if let Some(variants) = rule["enum"].as_array() {
+        if !variants.iter().any(|variant| equal_json(variant, value)) {
+            return false;
+        }
+    }
+    if let Some(min) = rule["minimum"].as_f64() {
+        if value.as_f64().is_none_or(|n| n < min) {
+            return false;
+        }
+    }
+    if let Some(max) = rule["maximum"].as_f64() {
+        if value.as_f64().is_none_or(|n| n > max) {
+            return false;
+        }
+    }
+    if let Some(min) = rule["minLength"].as_u64() {
+        if value
+            .as_str()
+            .is_none_or(|s| s.chars().count() < min as usize)
+        {
+            return false;
+        }
+    }
+    if let Some(max) = rule["maxLength"].as_u64() {
+        if value
+            .as_str()
+            .is_none_or(|s| s.chars().count() > max as usize)
+        {
+            return false;
+        }
+    }
+    if let Some(name) = rule["format"].as_str() {
+        if value
+            .as_str()
+            .is_none_or(|s| !format_valid(name, s, contract.max_frame))
+        {
+            return false;
+        }
+    }
+    if let Some(min) = rule["minItems"].as_u64() {
+        if value.as_array().is_none_or(|a| a.len() < min as usize) {
+            return false;
+        }
+    }
+    if let Some(max) = rule["maxItems"].as_u64() {
+        if value.as_array().is_none_or(|a| a.len() > max as usize) {
+            return false;
+        }
+    }
+    if !rule["items"].is_null()
+        && value
+            .as_array()
+            .is_none_or(|a| !a.iter().all(|item| valid(&rule["items"], item, contract)))
+    {
+        return false;
+    }
+    if !rule["properties"].is_null()
+        || !rule["required"].is_null()
+        || rule["additionalProperties"] == false
+    {
+        let Some(object) = value.as_object() else {
+            return false;
+        };
+        if let Some(required) = rule["required"].as_array() {
+            if required
+                .iter()
+                .any(|key| key.as_str().is_none_or(|key| !object.contains_key(key)))
+            {
+                return false;
+            }
+        }
+        let Some(properties) = rule["properties"].as_object() else {
+            return false;
+        };
+        if rule["additionalProperties"] == false
+            && object.keys().any(|key| !properties.contains_key(key))
+        {
+            return false;
+        }
+        if object.iter().any(|(key, val)| {
+            properties
+                .get(key)
+                .is_some_and(|child| !valid(child, val, contract))
+        }) {
+            return false;
+        }
+    }
+    true
+}
+
+fn valid_message(direction: Direction, value: &Value, contract: &Contract) -> bool {
+    if !valid(contract.rule(direction), value, contract) {
+        return false;
+    }
+    if value["type"] != "outcomes_snapshot" {
+        return true;
+    }
+    let mut traces = HashSet::new();
+    value["records"].as_array().is_some_and(|records| {
+        records.iter().all(|record| {
+            record["operation_id"] == value["operation_id"]
+                && record["trace_id"]
+                    .as_str()
+                    .is_some_and(|trace| traces.insert(trace))
+        })
+    })
+}
+
+pub(crate) fn encode(direction: Direction, message: &Value) -> Result<Vec<u8>, CodecError> {
+    let contract = Contract::load()?;
+    if !valid_message(direction, message, &contract) {
+        return Err(CodecError::Message);
+    }
+    let mut encoded = serde_json::to_vec(message).map_err(|_| CodecError::Message)?;
+    if encoded.len() + 1 > contract.max_line {
+        return Err(CodecError::Length);
+    }
+    encoded.push(b'\n');
+    Ok(encoded)
+}
+
+pub(crate) struct Decoder {
+    direction: Direction,
+    contract: Contract,
+    partial: Vec<u8>,
+    failed: bool,
+}
+impl Decoder {
+    pub(crate) fn new(direction: Direction) -> Result<Self, CodecError> {
+        Ok(Self {
+            direction,
+            contract: Contract::load()?,
+            partial: Vec::new(),
+            failed: false,
+        })
+    }
+    pub(crate) fn buffered_bytes(&self) -> usize {
+        self.partial.len()
+    }
+    pub(crate) fn push(
+        &mut self,
+        chunk: &[u8],
+        deliver: &mut impl FnMut(Value),
+    ) -> Result<(), CodecError> {
+        if self.failed {
+            return Err(CodecError::Terminal);
+        }
+        let result = self.push_inner(chunk, deliver);
+        if result.is_err() {
+            self.failed = true;
+            self.partial.clear();
+        }
+        result
+    }
+    fn push_inner(
+        &mut self,
+        chunk: &[u8],
+        deliver: &mut impl FnMut(Value),
+    ) -> Result<(), CodecError> {
+        let contract = &self.contract;
+        let mut start = 0;
+        for (index, byte) in chunk.iter().enumerate() {
+            if *byte != b'\n' {
+                continue;
+            }
+            let length = self.partial.len() + index - start + 1;
+            if length < 2 || length > contract.max_line {
+                return Err(CodecError::Length);
+            }
+            self.partial.extend_from_slice(&chunk[start..index]);
+            let message: Value =
+                serde_json::from_slice(&self.partial).map_err(|_| CodecError::Line)?;
+            if !valid_message(self.direction, &message, contract) {
+                return Err(CodecError::Message);
+            }
+            self.partial.clear();
+            deliver(message);
+            start = index + 1;
+        }
+        if self.partial.len() + chunk.len() - start >= contract.max_line {
+            return Err(CodecError::Length);
+        }
+        self.partial.extend_from_slice(&chunk[start..]);
+        Ok(())
+    }
+    pub(crate) fn finish(&mut self) -> Result<(), CodecError> {
+        if self.failed {
+            return Err(CodecError::Terminal);
+        }
+        if !self.partial.is_empty() {
+            self.failed = true;
+            self.partial.clear();
+            return Err(CodecError::Line);
+        }
+        Ok(())
+    }
+}
