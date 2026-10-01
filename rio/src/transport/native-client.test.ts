@@ -240,6 +240,23 @@ describe("native client wire codec", () => {
     expect(invoked).toBe(0);
   });
 
+  it("rejects deep unsupported data before recursive traversal", () => {
+    const value: Record<string, unknown> = {
+      type: "hello",
+      request_id: 1,
+      version: 2,
+    };
+    let nested: Record<string, unknown> = value;
+    for (let i = 0; i < 10000; i++) {
+      const child: Record<string, unknown> = {};
+      nested.extra = child;
+      nested = child;
+    }
+    expect(() => encodeNativeClient("client", value)).toThrow(
+      "invalid native client message",
+    );
+  });
+
   it("rejects escaped lone surrogates in either direction and preserves paired scalars", () => {
     const base = {
       type: "transcript",

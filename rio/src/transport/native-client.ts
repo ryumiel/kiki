@@ -143,6 +143,46 @@ function scalarString(value: string): boolean {
   return true;
 }
 
+function schemaBounds(): {
+  depth: number;
+  objectKeys: number;
+  names: Set<string>;
+} {
+  const names = new Set<string>();
+  let objectKeys = 0;
+  const depthOf = (rule: Schema): number => {
+    if (rule.$ref)
+      return depthOf(
+        schema.definitions[
+          rule.$ref.split("/").pop() as keyof RootSchema["definitions"]
+        ],
+      );
+    let depth = 0;
+    const properties = Object.entries(rule.properties ?? {});
+    objectKeys = Math.max(objectKeys, properties.length);
+    for (const [name, child] of properties) {
+      names.add(name);
+      depth = Math.max(depth, 1 + depthOf(child));
+    }
+    if (rule.items) depth = Math.max(depth, 1 + depthOf(rule.items));
+    for (const child of [
+      ...(rule.oneOf ?? []),
+      ...(rule.anyOf ?? []),
+      ...(rule.allOf ?? []),
+    ])
+      depth = Math.max(depth, depthOf(child));
+    for (const child of [rule.if, rule.then, rule.else])
+      if (child) depth = Math.max(depth, depthOf(child));
+    return depth;
+  };
+  const depth = Math.max(
+    depthOf(schema.definitions.client),
+    depthOf(schema.definitions.server),
+  );
+  return { depth, objectKeys, names };
+}
+const bounds = schemaBounds();
+
 // Read own data descriptors only. The budget bounds a rejected input before
 // copying its members; the schema and exact encoded byte cap remain authoritative.
 function plainSnapshot(value: unknown): unknown {
@@ -152,7 +192,8 @@ function plainSnapshot(value: unknown): unknown {
     remaining -= bytes;
     if (remaining < 0) throw new Error("native client line too long");
   };
-  const copy = (source: unknown): unknown => {
+  const copy = (source: unknown, depth: number): unknown => {
+    if (depth > bounds.depth) throw new Error("invalid native client message");
     charge(1);
     if (source === null || typeof source === "boolean") return source;
     if (typeof source === "number") {
@@ -179,31 +220,45 @@ function plainSnapshot(value: unknown): unknown {
     if (array && source.length > profile.limits.outcome_capacity)
       throw new Error("invalid native client message");
     seen.add(source);
-    const keys = Reflect.ownKeys(source);
-    if (keys.length > remaining + (array ? 1 : 0))
-      throw new Error("native client line too long");
-    if (array && keys.length !== source.length + 1)
+    if (Object.getOwnPropertyDescriptor(source, "toJSON"))
       throw new Error("invalid native client message");
+    for (const name of bounds.names) {
+      const descriptor = Object.getOwnPropertyDescriptor(source, name);
+      if (descriptor && (!descriptor.enumerable || !("value" in descriptor)))
+        throw new Error("invalid native client message");
+    }
     const result: unknown = array ? [] : Object.create(null);
-    for (const key of keys) {
-      if (array && key === "length") continue;
+    let count = 0;
+    for (const key in source) {
+      if (!Object.hasOwn(source, key)) continue;
       if (
-        typeof key !== "string" ||
-        (array && (!/^(0|[1-9]\d*)$/.test(key) || Number(key) >= source.length))
+        ++count > (array ? profile.limits.outcome_capacity : bounds.objectKeys)
+      )
+        throw new Error("invalid native client message");
+      if (
+        array &&
+        (!/^(0|[1-9]\d*)$/.test(key) || Number(key) >= source.length)
       )
         throw new Error("invalid native client message");
       const descriptor = Object.getOwnPropertyDescriptor(source, key);
       if (!descriptor || !descriptor.enumerable || !("value" in descriptor))
         throw new Error("invalid native client message");
       charge(Buffer.byteLength(key, "utf8") + 2);
-      (result as Record<string, unknown>)[key] = copy(descriptor.value);
+      (result as Record<string, unknown>)[key] = copy(
+        descriptor.value,
+        depth + 1,
+      );
     }
-    if (array && (result as unknown[]).length !== source.length)
+    if (
+      array &&
+      (count !== source.length ||
+        (result as unknown[]).length !== source.length)
+    )
       throw new Error("invalid native client message");
     seen.delete(source);
     return result;
   };
-  return copy(value);
+  return copy(value, 0);
 }
 
 function boundedJson(value: unknown): string {
