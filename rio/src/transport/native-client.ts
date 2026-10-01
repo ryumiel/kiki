@@ -202,6 +202,10 @@ function plainSnapshot(value: unknown): unknown {
       return source;
     }
     if (typeof source === "string") {
+      // UTF-8 uses at least one byte per UTF-16 code unit. Reject before
+      // scalar validation or byte counting traverses an oversized string.
+      if (source.length > remaining)
+        throw new Error("native client line too long");
       if (!scalarString(source))
         throw new Error("invalid native client message");
       charge(Buffer.byteLength(source, "utf8"));
@@ -235,6 +239,8 @@ function plainSnapshot(value: unknown): unknown {
         ++count > (array ? profile.limits.outcome_capacity : bounds.objectKeys)
       )
         throw new Error("invalid native client message");
+      if (key.length > remaining)
+        throw new Error("native client line too long");
       if (
         array &&
         (!/^(0|[1-9]\d*)$/.test(key) || Number(key) >= source.length)

@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 const fixtures = require("../../../contracts/fixtures/native-client.json") as {
   name: string;
@@ -238,6 +238,54 @@ describe("native client wire codec", () => {
     };
     expect(() => encodeNativeClient("server", value)).toThrow();
     expect(invoked).toBe(0);
+  });
+
+  it("rejects an oversized string before scanning its UTF-16 units", () => {
+    const oversized = "x".repeat(1_000_000);
+    const charCodeAt = String.prototype.charCodeAt;
+    const scan = vi
+      .spyOn(String.prototype, "charCodeAt")
+      .mockImplementation(function (this: string, index: number) {
+        if (String(this) === oversized)
+          throw new Error("scanned oversized string");
+        return charCodeAt.call(this, index);
+      });
+    try {
+      expect(() =>
+        encodeNativeClient("server", {
+          type: "transcript",
+          operation_id: "0123456789abcdef0123456789abcdef",
+          speaker: "rio",
+          text: oversized,
+          final: true,
+        }),
+      ).toThrow("native client line too long");
+    } finally {
+      scan.mockRestore();
+    }
+  });
+
+  it("rejects an oversized property name before UTF-8 byte counting", () => {
+    const oversized = "k".repeat(1_000_000);
+    const byteLength = Buffer.byteLength;
+    const countBytes = vi
+      .spyOn(Buffer, "byteLength")
+      .mockImplementation((value, encoding) => {
+        if (value === oversized) throw new Error("scanned oversized key");
+        return byteLength(value, encoding);
+      });
+    try {
+      expect(() =>
+        encodeNativeClient("client", {
+          type: "hello",
+          request_id: 1,
+          version: 2,
+          [oversized]: true,
+        }),
+      ).toThrow("native client line too long");
+    } finally {
+      countBytes.mockRestore();
+    }
   });
 
   it("rejects deep unsupported data before recursive traversal", () => {
