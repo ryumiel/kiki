@@ -490,14 +490,15 @@ export function encodeNativeClient(
 }
 
 export class NativeClientDecoder {
-  private partial = Buffer.alloc(0);
+  private readonly partial = Buffer.alloc(profile.limits.max_line_bytes - 1);
+  private used = 0;
   private failed = false;
   constructor(
     private readonly direction: Direction,
     private readonly deliver: (message: unknown) => void,
   ) {}
   get bufferedBytes(): number {
-    return this.partial.length;
+    return this.used;
   }
   push(chunk: Uint8Array): void {
     if (this.failed) throw new Error("native client decoder failed");
@@ -505,13 +506,11 @@ export class NativeClientDecoder {
       let start = 0;
       for (let i = 0; i < chunk.length; i++) {
         if (chunk[i] !== 10) continue;
-        const length = this.partial.length + i - start + 1;
+        const length = this.used + i - start + 1;
         if (length > profile.limits.max_line_bytes || length < 2)
           throw new Error("invalid native client line length");
-        const bytes = Buffer.concat(
-          [this.partial, chunk.subarray(start, i)],
-          length - 1,
-        );
+        this.partial.set(chunk.subarray(start, i), this.used);
+        const bytes = this.partial.subarray(0, length - 1);
         const decoded = new TextDecoder("utf-8", {
           fatal: true,
           ignoreBOM: true,
@@ -521,27 +520,25 @@ export class NativeClientDecoder {
         const message: unknown = JSON.parse(decoded);
         if (!validMessage(this.direction, plainSnapshot(message)))
           throw new Error("invalid native client message");
-        this.partial = Buffer.alloc(0);
+        this.used = 0;
         this.deliver(message);
         start = i + 1;
       }
-      if (
-        this.partial.length + chunk.length - start >=
-        profile.limits.max_line_bytes
-      )
+      if (this.used + chunk.length - start >= profile.limits.max_line_bytes)
         throw new Error("native client line too long");
-      this.partial = Buffer.concat([this.partial, chunk.subarray(start)]);
+      this.partial.set(chunk.subarray(start), this.used);
+      this.used += chunk.length - start;
     } catch (error) {
       this.failed = true;
-      this.partial = Buffer.alloc(0);
+      this.used = 0;
       throw error;
     }
   }
   finish(): void {
     if (this.failed) throw new Error("native client decoder failed");
-    if (this.partial.length) {
+    if (this.used) {
       this.failed = true;
-      this.partial = Buffer.alloc(0);
+      this.used = 0;
       throw new Error("unterminated native client line");
     }
   }

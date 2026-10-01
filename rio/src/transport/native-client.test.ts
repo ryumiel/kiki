@@ -109,6 +109,48 @@ describe("native client wire codec", () => {
     ).toThrow();
   });
 
+  it("appends one-byte fragments without repeatedly copying the partial line", () => {
+    const prefix = Buffer.from('{"type":"heartbeat"}');
+    const exact = Buffer.alloc(65536, 32);
+    prefix.copy(exact);
+    exact[exact.length - 1] = 10;
+    const seen: unknown[] = [];
+    const decoder = new NativeClientDecoder("client", (value) =>
+      seen.push(value),
+    );
+    const originalConcat = Buffer.concat;
+    let concatenatedBytes = 0;
+    const concat = vi
+      .spyOn(Buffer, "concat")
+      .mockImplementation((list, length) => {
+        concatenatedBytes += list.reduce((sum, part) => sum + part.length, 0);
+        if (concatenatedBytes > 2 * exact.length)
+          throw new Error("partial line was copied repeatedly");
+        return originalConcat(list, length);
+      });
+    try {
+      for (let i = 0; i < exact.length; i++) {
+        decoder.push(exact.subarray(i, i + 1));
+        expect(decoder.bufferedBytes).toBe(i === exact.length - 1 ? 0 : i + 1);
+      }
+      decoder.push(line({ type: "heartbeat" }));
+      decoder.finish();
+      expect(seen).toEqual([{ type: "heartbeat" }, { type: "heartbeat" }]);
+    } finally {
+      concat.mockRestore();
+    }
+  });
+
+  it("rejects a fragmented line past the cap before buffering the excess byte", () => {
+    const decoder = new NativeClientDecoder("client", () => {});
+    const fragment = Buffer.alloc(65535, 32);
+    decoder.push(fragment);
+    expect(decoder.bufferedBytes).toBe(65535);
+    expect(() => decoder.push(Buffer.from("x"))).toThrow();
+    expect(decoder.bufferedBytes).toBe(0);
+    expect(() => decoder.finish()).toThrow();
+  });
+
   it("enforces snapshot capacity, matching operation and unique traces", () => {
     const id = "0123456789abcdef0123456789abcdef";
     const record = (n: number) => ({
