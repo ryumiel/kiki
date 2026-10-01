@@ -1,9 +1,45 @@
 /** Stateless, direction-specific native client NDJSON framing. */
-const schema: Schema = require("../../../contracts/native-client.schema.json");
-const profile = require("../../../contracts/native-client-v1.json");
+const schema: RootSchema = require("../../../contracts/native-client.schema.json");
+const profile: Profile = require("../../../contracts/native-client-v1.json");
 
 type Direction = "client" | "server";
-type Schema = Record<string, any>;
+interface Schema {
+  $ref?: string;
+  oneOf?: Schema[];
+  anyOf?: Schema[];
+  allOf?: Schema[];
+  if?: Schema;
+  then?: Schema;
+  else?: Schema;
+  type?: string;
+  const?: unknown;
+  enum?: unknown[];
+  minimum?: number;
+  maximum?: number;
+  minLength?: number;
+  maxLength?: number;
+  minItems?: number;
+  maxItems?: number;
+  items?: Schema;
+  format?: string;
+  properties?: Record<string, Schema>;
+  required?: string[];
+  additionalProperties?: boolean;
+}
+interface RootSchema extends Schema {
+  definitions: Record<Direction | "outcome_record", Schema>;
+}
+interface Profile {
+  audio: { max_frame_samples: number };
+  limits: {
+    max_line_bytes: number;
+    outcome_capacity: number;
+    max_utterance_samples: number;
+  };
+}
+function isObject(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === "object" && !Array.isArray(value);
+}
 const keywords = new Set([
   "$schema",
   "$id",
@@ -51,7 +87,7 @@ function checkSchema(node: unknown): void {
     )
       throw new Error("unsupported native client reference");
     if (key === "definitions" || key === "properties")
-      Object.values(value as Schema).forEach(checkSchema);
+      Object.values(value as Record<string, unknown>).forEach(checkSchema);
     if (["oneOf", "anyOf", "allOf"].includes(key))
       (value as unknown[]).forEach(checkSchema);
     if (["if", "then", "else", "items"].includes(key)) checkSchema(value);
@@ -94,7 +130,9 @@ function withinCodePoints(value: string, min: number, max: number): boolean {
 function valid(rule: Schema, value: unknown): boolean {
   if (rule.$ref)
     return valid(
-      schema.definitions[rule.$ref.split("/").pop() as string],
+      schema.definitions[
+        rule.$ref.split("/").pop() as keyof RootSchema["definitions"]
+      ],
       value,
     );
   if (
@@ -159,13 +197,13 @@ function valid(rule: Schema, value: unknown): boolean {
     return false;
   if (
     rule.items &&
-    (!Array.isArray(value) || !value.every((item) => valid(rule.items, item)))
+    (!Array.isArray(value) || !value.every((item) => valid(rule.items!, item)))
   )
     return false;
   if (rule.properties || rule.required || rule.additionalProperties === false) {
     if (!value || typeof value !== "object" || Array.isArray(value))
       return false;
-    const object = value as Schema;
+    const object = value as Record<string, unknown>;
     if (
       rule.required &&
       !rule.required.every((key: string) => Object.hasOwn(object, key))
@@ -183,7 +221,7 @@ function valid(rule: Schema, value: unknown): boolean {
       rule.properties &&
       Object.entries(rule.properties).some(
         ([key, child]) =>
-          Object.hasOwn(object, key) && !valid(child as Schema, object[key]),
+          Object.hasOwn(object, key) && !valid(child, object[key]),
       )
     )
       return false;
@@ -193,10 +231,13 @@ function valid(rule: Schema, value: unknown): boolean {
 
 function validMessage(direction: Direction, message: unknown): boolean {
   if (!valid(schema.definitions[direction], message)) return false;
-  const value = message as Schema;
+  if (!isObject(message)) return false;
+  const value = message;
   if (value.type !== "outcomes_snapshot") return true;
   const traces = new Set<string>();
-  for (const record of value.records as Schema[]) {
+  if (!Array.isArray(value.records)) return false;
+  for (const record of value.records as unknown[]) {
+    if (!isObject(record) || typeof record.trace_id !== "string") return false;
     if (
       record.operation_id !== value.operation_id ||
       traces.has(record.trace_id)
@@ -209,7 +250,7 @@ function validMessage(direction: Direction, message: unknown): boolean {
 
 checkSchema(schema);
 const variant = (direction: Direction, type: string): Schema | undefined =>
-  schema.definitions[direction].oneOf.find(
+  schema.definitions[direction].oneOf?.find(
     (r: Schema) => r.properties?.type?.const === type,
   );
 if (
@@ -221,13 +262,13 @@ if (
   profile.limits.outcome_capacity < 1 ||
   !Number.isSafeInteger(profile.limits.max_utterance_samples) ||
   profile.limits.max_utterance_samples < 1 ||
-  variant("server", "outcomes_snapshot")?.properties.records.maxItems !==
+  variant("server", "outcomes_snapshot")?.properties?.records?.maxItems !==
     profile.limits.outcome_capacity ||
-  variant("client", "ptt_release")?.properties.final_samples.maximum !==
+  variant("client", "ptt_release")?.properties?.final_samples?.maximum !==
     profile.limits.max_utterance_samples ||
-  variant("client", "input_audio")?.properties.pcm_base64.maxLength !==
+  variant("client", "input_audio")?.properties?.pcm_base64?.maxLength !==
     Math.ceil((profile.audio.max_frame_samples * 2) / 3) * 4 ||
-  variant("server", "output_audio")?.properties.pcm_base64.maxLength !==
+  variant("server", "output_audio")?.properties?.pcm_base64?.maxLength !==
     Math.ceil((profile.audio.max_frame_samples * 2) / 3) * 4
 )
   throw new Error("inconsistent native client profile");
