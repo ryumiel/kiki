@@ -2,7 +2,9 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod audio;
+mod bootstrap;
 mod bridge;
+mod client;
 mod commands;
 mod env_config;
 mod error;
@@ -18,6 +20,7 @@ mod ux_events;
 mod wiring;
 
 use audio::{AudioCapture, AudioMixer, MixerHandle, SfxBank};
+use bootstrap::{BootstrapState, DeploymentMode};
 use bridge::stream::BridgeClient;
 use error::DesktopBootstrapError;
 use kiki_runtime::ptt::AircraftPttStore;
@@ -173,6 +176,19 @@ fn ensure_tcp_port_available(host: &str, port: u16) -> Result<(), DesktopBootstr
     }
 }
 
+fn admit_local_network(
+    mode: Option<DeploymentMode>,
+    resolve: impl FnOnce() -> kiki_core::config_registry::NetworkConfig,
+) -> Result<Option<kiki_core::config_registry::NetworkConfig>, DesktopBootstrapError> {
+    if mode != Some(DeploymentMode::LocalRuntime) {
+        return Ok(None);
+    }
+    let network = resolve();
+    ensure_tcp_port_available(&network.bind_host, network.ws_port)?;
+    ensure_tcp_port_available(&network.bind_host, network.http_port)?;
+    Ok(Some(network))
+}
+
 #[cfg(all(debug_assertions, windows))]
 const DEBUG_WEBVIEW2_BROWSER_ARGUMENTS: &str =
     "--remote-debugging-port=9222 --disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection";
@@ -195,13 +211,25 @@ fn desktop_context() -> tauri::Context<tauri::Wry> {
 
 #[allow(dead_code)]
 fn coordinate_shutdown(app: &AppHandle) {
-    let state = app.state::<AppState>();
-    let _ = state.shutdown_tx.send(());
-    let _ = state.process_manager.stop_rio();
+    if let Some(state) = app.try_state::<AppState>() {
+        let _ = state.shutdown_tx.send(());
+        let _ = state.process_manager.stop_rio();
+    }
+    if let Some(client) = app.try_state::<client::ClientState>() {
+        client.end();
+    }
 }
 
 fn main() {
     kiki_runtime::logging::init_logging();
+    let bootstrap = BootstrapState::load();
+    let deployment_mode = bootstrap.mode();
+    let client_endpoint = bootstrap.snapshot.lock().config_path.clone();
+    let client_endpoint = std::path::Path::new(&client_endpoint)
+        .parent()
+        .and_then(|p| p.parent())
+        .map(client::endpoint)
+        .unwrap_or_else(|| "unavailable".into());
     let speech_shutdown_started = Arc::new(AtomicBool::new(false));
 
     // Create a tokio runtime context so `Handle::current()` works inside
@@ -212,16 +240,28 @@ fn main() {
 
     let app = tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
-        .setup(|app| {
+        .manage(bootstrap)
+        .setup(move |app| {
+            let preflight_network = admit_local_network(
+                deployment_mode,
+                kiki_core::bootstrap::resolve_network_config,
+            )
+            .map_err(std::io::Error::from)?;
+            if deployment_mode != Some(DeploymentMode::LocalRuntime) {
+                if deployment_mode == Some(DeploymentMode::RioClient) {
+                    app.manage(client::ClientState::unavailable(client_endpoint.clone()));
+                }
+                if let Some(window) = app.get_webview_window("main") {
+                    window.show()?;
+                    window.set_focus()?;
+                }
+                return Ok(());
+            }
             // Resolve the single process-scoped NetworkConfig at the edge.
             // Threaded downstream into `RuntimeWiring::new` so every listener
             // and handshake in this process observes the same bind address and
             // ports.
-            let preflight_network = kiki_core::bootstrap::resolve_network_config();
-            ensure_tcp_port_available(&preflight_network.bind_host, preflight_network.ws_port)
-                .map_err(std::io::Error::from)?;
-            ensure_tcp_port_available(&preflight_network.bind_host, preflight_network.http_port)
-                .map_err(std::io::Error::from)?;
+            let preflight_network = preflight_network.expect("local mode has preflight network");
 
             let rt = tokio::runtime::Handle::current();
             let wiring = kiki_runtime::wiring::RuntimeWiring::new(rt, preflight_network)
@@ -261,65 +301,105 @@ fn main() {
             setup_tray(app.handle())?;
             Ok(())
         })
-        .invoke_handler(tauri::generate_handler![
-            settings::get_settings,
-            settings::save_settings,
-            commands::vr::launch_preview,
-            commands::vr::stop_preview,
-            commands::vr::update_vr_preview,
-            commands::vr::list_vr_profiles,
-            commands::vr::get_active_vr_profile,
-            commands::vr::apply_vr_profile,
-            commands::vr::get_vr_health,
-            audio::tauri_commands::get_input_devices,
-            audio::tauri_commands::get_output_devices,
-            commands::process::show_window,
-            commands::process::hide_window,
-            commands::process::start_core,
-            commands::process::stop_core,
-            commands::process::start_rio,
-            commands::process::stop_rio,
-            commands::process::restart_rio,
-            commands::process::get_process_status,
-            commands::status::detect_dcs_paths,
-            commands::audio::start_audio_capture,
-            commands::audio::stop_audio_capture,
-            commands::audio::get_audio_capture_status,
-            commands::audio::get_audio_input_level,
-            commands::audio::set_output_device,
-            commands::audio::set_lane_volume,
-            commands::audio::play_voice_sample,
-            commands::ptt::get_available_aircraft,
-            commands::ptt::get_aircraft_tx_slots,
-            commands::ptt::get_aircraft_ptt_bindings,
-            commands::ptt::get_ptt_state,
-            commands::ptt::get_ptt_slot_info,
-            commands::ptt::set_ptt_binding,
-            commands::ptt::start_ptt_listening,
-            commands::ptt::stop_ptt_listening,
-            commands::ptt::poll_captured_binding,
-            commands::ptt::simulate_ptt,
-            commands::ptt::run_ptt_smoke,
-            commands::status::get_core_health,
-            commands::status::get_app_mode,
-            commands::status::get_core_state,
-            commands::status::get_connectivity,
-            commands::status::get_comms,
-            commands::status::get_flight_context,
-            env_config::get_env_value,
-            env_config::set_env_value,
-            env_config::get_all_env_values,
-            env_config::get_all_config_keys,
-            commands::session_events::get_session_events,
-            commands::test_recognition::list_recipient_classes,
-            commands::test_recognition::list_intents_for_class,
-            commands::test_recognition::list_capabilities,
-            commands::test_recognition::start_test_recognition,
-            commands::test_recognition::stop_test_recognition,
-            commands::test_recognition::list_wav_fixtures,
-            commands::test_recognition::test_recognition_with_wav,
-            commands::diagnostics::log_frontend_error,
-        ])
+        .invoke_handler({
+            let runtime_handler: fn(tauri::ipc::Invoke) -> bool = tauri::generate_handler![
+                bootstrap::get_bootstrap,
+                bootstrap::save_deployment_mode,
+                client::get_client_snapshot,
+                client::client_start,
+                client::client_end,
+                client::client_ptt,
+                client::client_select_device,
+                settings::get_settings,
+                settings::save_settings,
+                commands::vr::launch_preview,
+                commands::vr::stop_preview,
+                commands::vr::update_vr_preview,
+                commands::vr::list_vr_profiles,
+                commands::vr::get_active_vr_profile,
+                commands::vr::apply_vr_profile,
+                commands::vr::get_vr_health,
+                audio::tauri_commands::get_input_devices,
+                audio::tauri_commands::get_output_devices,
+                commands::process::show_window,
+                commands::process::hide_window,
+                commands::process::start_core,
+                commands::process::stop_core,
+                commands::process::start_rio,
+                commands::process::stop_rio,
+                commands::process::restart_rio,
+                commands::process::get_process_status,
+                commands::status::detect_dcs_paths,
+                commands::audio::start_audio_capture,
+                commands::audio::stop_audio_capture,
+                commands::audio::get_audio_capture_status,
+                commands::audio::get_audio_input_level,
+                commands::audio::set_output_device,
+                commands::audio::set_lane_volume,
+                commands::audio::play_voice_sample,
+                commands::ptt::get_available_aircraft,
+                commands::ptt::get_aircraft_tx_slots,
+                commands::ptt::get_aircraft_ptt_bindings,
+                commands::ptt::get_ptt_state,
+                commands::ptt::get_ptt_slot_info,
+                commands::ptt::set_ptt_binding,
+                commands::ptt::start_ptt_listening,
+                commands::ptt::stop_ptt_listening,
+                commands::ptt::poll_captured_binding,
+                commands::ptt::simulate_ptt,
+                commands::ptt::run_ptt_smoke,
+                commands::status::get_core_health,
+                commands::status::get_app_mode,
+                commands::status::get_core_state,
+                commands::status::get_connectivity,
+                commands::status::get_comms,
+                commands::status::get_flight_context,
+                env_config::get_env_value,
+                env_config::set_env_value,
+                env_config::get_all_env_values,
+                env_config::get_all_config_keys,
+                commands::session_events::get_session_events,
+                commands::test_recognition::list_recipient_classes,
+                commands::test_recognition::list_intents_for_class,
+                commands::test_recognition::list_capabilities,
+                commands::test_recognition::start_test_recognition,
+                commands::test_recognition::stop_test_recognition,
+                commands::test_recognition::list_wav_fixtures,
+                commands::test_recognition::test_recognition_with_wav,
+                commands::diagnostics::log_frontend_error,
+            ];
+            move |invoke: tauri::ipc::Invoke| {
+                let mode = invoke
+                    .message
+                    .webview()
+                    .app_handle()
+                    .state::<BootstrapState>()
+                    .mode();
+                let command = invoke.message.command();
+                let client_only = matches!(
+                    command,
+                    "get_client_snapshot"
+                        | "client_start"
+                        | "client_end"
+                        | "client_ptt"
+                        | "client_select_device"
+                );
+                let denied = (mode == Some(DeploymentMode::LocalRuntime) && client_only)
+                    || (mode != Some(DeploymentMode::LocalRuntime)
+                        && !client::command_allowed(
+                            command,
+                            mode == Some(DeploymentMode::RioClient),
+                        ));
+                if denied {
+                    invoke.resolver.reject(error::DesktopCommandError::state(
+                        error::DesktopErrorCode::CommandUnavailable,
+                        format!("{command} is unavailable in this desktop composition"),
+                    ));
+                    return true;
+                }
+                runtime_handler(invoke)
+            }
+        })
         .build(desktop_context())
         .expect("error while building tauri application");
 
@@ -333,7 +413,12 @@ fn main() {
             return;
         }
 
-        let state = app_handle.state::<AppState>();
+        if let Some(client) = app_handle.try_state::<client::ClientState>() {
+            client.end();
+        }
+        let Some(state) = app_handle.try_state::<AppState>() else {
+            return;
+        };
         if let Err(error) = state.shutdown_tx.send(()) {
             log::warn!("[shutdown] failed to signal core shutdown: {error}");
         }
@@ -402,6 +487,28 @@ mod tests {
         apply_ptt_binding_to_settings(&mut settings, PttTxSlot::TX2, None);
 
         assert!(!settings.ptt.bindings.contains_key(&PttTxSlot::TX2));
+    }
+
+    #[test]
+    fn client_admission_skips_network_resolution_even_with_occupied_port() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let network = kiki_core::config_registry::NetworkConfig {
+            ws_port: port,
+            ..Default::default()
+        };
+        let mut resolved = false;
+        assert!(admit_local_network(Some(DeploymentMode::RioClient), || {
+            resolved = true;
+            network.clone()
+        })
+        .unwrap()
+        .is_none());
+        assert!(!resolved);
+        assert!(matches!(
+            admit_local_network(Some(DeploymentMode::LocalRuntime), || network),
+            Err(DesktopBootstrapError::PortInUse { .. })
+        ));
     }
 
     #[cfg(all(debug_assertions, windows))]

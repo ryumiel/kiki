@@ -94,6 +94,9 @@ pub enum DesktopErrorCode {
     CreateAppDirectories,
     WriteEnvFile,
     ReadEnv,
+    DeploymentConfig,
+    ClientUnavailable,
+    CommandUnavailable,
 }
 
 #[derive(Debug, thiserror::Error, Serialize)]
@@ -516,11 +519,14 @@ mod tests {
             ),
             (DesktopErrorCode::WriteEnvFile, "write_env_file"),
             (DesktopErrorCode::ReadEnv, "read_env"),
+            (DesktopErrorCode::DeploymentConfig, "deployment_config"),
+            (DesktopErrorCode::ClientUnavailable, "client_unavailable"),
+            (DesktopErrorCode::CommandUnavailable, "command_unavailable"),
         ];
 
         assert_eq!(
             expected.len(),
-            71,
+            74,
             "must cover all DesktopErrorCode variants"
         );
 

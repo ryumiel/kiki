@@ -248,7 +248,7 @@ or default switch is established by passing the Mac client journey.
 | Git source: [session](../../rio/src/conversation/session.ts), [session tests](../../rio/src/conversation/session.test.ts) | Inspected: replacement fencing, bounded duplicate suppression and delivery exist; client admission and independent result cache are not implemented | Rio session implementation |
 | Git source: [composition](../../rio/src/index.ts), [audio ingress](../../rio/src/transport/audio-ws.ts) | Inspected: current output goes to Core and legacy input is not the native-client service | Rio composition and future client contract |
 | Git tests: [control-loop simulation](../../rio/tests/sim/control-loop.ts) | Existing Core validation/fault fixture; not run as native-client qualification and does not prove NC-01–NC-08 | Rio/client integration verification |
-| Git source: [desktop startup](../../crates/kiki-desktop/src/main.rs) | Inspected: startup checks local Core ports and constructs RuntimeWiring; NC-08 client-only startup is not implemented | [Desktop architecture boundaries](../../desktop/README.md#architecture-boundaries) |
+| Git source: [desktop startup](../../crates/kiki-desktop/src/main.rs) | Independent client composition now skips local Core preflight and RuntimeWiring; live transport/media integration and real-device qualification remain pending | [Desktop architecture boundaries](../../desktop/README.md#architecture-boundaries) |
 | Repository decision: [ADR-021](../adr/conversation-provider-and-core-simulation.md) | Accepted ownership direction; v1 transport selected; runtime and deployment qualification pending | Rio adapter and runtime composition |
 
 Preserve Core authority, existing Windows/local/Grok behavior and no replay in subsequent

@@ -1,14 +1,22 @@
 import type React from "react";
 import { useEffect, useRef } from "react";
+import type { BootstrapSnapshot } from "../../core/deploymentApi";
 import { useUiStore } from "../../stores/uiStore";
 import { AudioPttTab } from "../audio/AudioPttTab";
+import { DeploymentSettings } from "../DeploymentSettings";
 import { SettingsTab } from "../settings/SettingsTab";
 
 interface SettingsViewProps {
   onRioRestart: () => Promise<void>;
+  bootstrap?: BootstrapSnapshot;
+  onBootstrap?: (next: BootstrapSnapshot) => void;
 }
 
-export const SettingsView: React.FC<SettingsViewProps> = ({ onRioRestart }) => {
+export const SettingsView: React.FC<SettingsViewProps> = ({
+  onRioRestart,
+  bootstrap,
+  onBootstrap,
+}) => {
   const settingsScrollTarget = useUiStore((s) => s.settingsScrollTarget);
   const setSettingsScrollTarget = useUiStore((s) => s.setSettingsScrollTarget);
   const containerRef = useRef<HTMLDivElement>(null);
@@ -24,6 +32,9 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ onRioRestart }) => {
 
   return (
     <div className="tab-content settings-view" ref={containerRef}>
+      {bootstrap && onBootstrap && (
+        <DeploymentSettings bootstrap={bootstrap} onChange={onBootstrap} />
+      )}
       <div id="settings-rio">
         <SettingsTab onRioRestart={onRioRestart} />
       </div>
