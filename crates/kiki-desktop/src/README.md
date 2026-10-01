@@ -20,12 +20,10 @@ Responsibilities:
 All `#[tauri::command]` functions are exported to the frontend via IPC:
 
 ### Deployment and Rio client presentation
-- `get_bootstrap()` — Current composition, configuration error and restart state
-- `save_deployment_mode(mode)` — Persist a validated choice and require restart
-- `get_client_snapshot()` — Fixture-backed readiness and observed feedback
-- `client_start()` / `client_end()` — Open or close an owned fixture operation
-- `client_ptt(pressed)` — Admit fixture PTT only after explicit Start and readiness
-- `client_select_device(kind, name)` — Select one of the fixture-advertised devices
+Deployment commands expose the running composition, configuration errors and
+restart state; client commands operate only on owned fixture presentation. See
+[bootstrap.rs](bootstrap.rs) and [client.rs](client.rs) for their source-owned
+command declarations.
 
 Client/error compositions admit only bootstrap, client (client composition only),
 window and diagnostic commands. Runtime-only commands receive a typed denial

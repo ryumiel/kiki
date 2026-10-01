@@ -223,6 +223,34 @@ mod tests {
         assert!(state.ptt(true).is_err());
     }
     #[test]
+    fn each_readiness_requirement_independently_denies_start_and_ptt() {
+        for missing in ["service", "authorization", "provider", "input", "output"] {
+            let state = ClientState::ready_fixture("remote".into(), false);
+            let clear_readiness = |s: &mut ClientSnapshot| match missing {
+                "service" => s.service_ready = false,
+                "authorization" => s.authorized = false,
+                "provider" => s.provider_ready = false,
+                "input" => s.input_ready = false,
+                "output" => s.output_ready = false,
+                _ => unreachable!(),
+            };
+            clear_readiness(&mut state.inner.lock());
+            assert!(state.start().is_err(), "Start admitted missing {missing}");
+            let denied = state.snapshot();
+            assert!(!denied.operation_active);
+            assert_eq!(denied.operation_generation, 0);
+
+            let state = ClientState::ready_fixture("remote".into(), false);
+            let started = state.start().unwrap();
+            clear_readiness(&mut state.inner.lock());
+            assert!(state.ptt(true).is_err(), "PTT admitted missing {missing}");
+            let denied = state.snapshot();
+            assert!(!denied.ptt_pressed);
+            assert!(denied.operation_active);
+            assert_eq!(denied.operation_generation, started.operation_generation);
+        }
+    }
+    #[test]
     fn production_is_unavailable_and_runtime_commands_are_denied() {
         let state = ClientState::unavailable("local".into());
         assert!(state.start().is_err());
