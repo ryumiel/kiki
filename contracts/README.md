@@ -31,12 +31,15 @@ wire values are independent of application and package versions.
 
 `native-client.schema.json` owns the intended v1 local desktop–Rio JSON messages.
 `native-client-v1.json` owns its fixed transport/audio profile and wire limits.
-These are consumer-facing data contracts; runtime consumers are not implemented.
+These are consumer-facing data contracts. The stateless Rio and desktop codecs
+load them for directional validation, bounded serialization and framing.
 The [local client IPC guide](../docs/ipc/native-client.md) owns ordering and lifecycle
 semantics and the required codec/allowlist formats. The existing
 `npm --prefix rio run validate:contracts` command compiles this schema, exercises
 [`fixtures/native-client.json`](fixtures/native-client.json) and checks the profile
-wire bounds. Runtime consumers own admission checks and behavioral tests;
+wire bounds. Codec tests beside `rio/src/transport/native-client.ts` and
+`crates/kiki-desktop/src/native_client.rs` run the shared fixtures through both
+actual receive and send APIs. Runtime consumers own admission checks and behavioral tests;
 the existing generator does not yet consume this schema.
 
 ### Generated verification artifacts
@@ -48,7 +51,8 @@ It is a hand-maintained set of positive and negative message instances; the
 native-client schema/profile and their required formats remain authoritative.
 `rio/scripts/validate-native-client-contract.cjs`, invoked by `validate:contracts`,
 checks these fixtures and profile/schema consistency. The instances verify the
-intended contract and do not independently define it or prove runtime conformance.
+intended contract and do not independently define it. The codec tests provide
+runtime evidence for stateless wire parsing and serialization only.
 
 ### Test fixtures that are not contracts
 

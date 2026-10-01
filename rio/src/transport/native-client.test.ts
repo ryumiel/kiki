@@ -1,0 +1,160 @@
+import { describe, expect, it } from "vitest";
+
+const fixtures = require("../../../contracts/fixtures/native-client.json") as {
+  name: string;
+  direction: Direction;
+  valid: boolean;
+  message: unknown;
+}[];
+
+import { encodeNativeClient, NativeClientDecoder } from "./native-client";
+
+type Direction = "client" | "server";
+const line = (value: unknown) => Buffer.from(`${JSON.stringify(value)}\n`);
+
+describe("native client wire codec", () => {
+  for (const fixture of fixtures) {
+    it(`${fixture.name} follows the shared contract`, () => {
+      const messages: unknown[] = [];
+      const decoder = new NativeClientDecoder(fixture.direction, (value) =>
+        messages.push(value),
+      );
+      if (fixture.valid) {
+        expect(encodeNativeClient(fixture.direction, fixture.message)).toEqual(
+          line(fixture.message),
+        );
+        decoder.push(line(fixture.message));
+        decoder.finish();
+        expect(messages).toEqual([fixture.message]);
+      } else {
+        expect(() =>
+          encodeNativeClient(fixture.direction, fixture.message),
+        ).toThrow();
+        expect(() => decoder.push(line(fixture.message))).toThrow();
+        expect(messages).toEqual([]);
+      }
+    });
+  }
+
+  it("delivers fragmented UTF-8 and coalesced lines one by one", () => {
+    const messages: unknown[] = [];
+    const decoder = new NativeClientDecoder("server", (value) =>
+      messages.push(value),
+    );
+    const value = {
+      type: "transcript",
+      operation_id: "0123456789abcdef0123456789abcdef",
+      speaker: "rio",
+      text: "é",
+      final: true,
+    };
+    const bytes = Buffer.concat([line(value), line({ type: "heartbeat" })]);
+    const split = bytes.indexOf(0xc3) + 1;
+    expect(decoder.push(bytes.subarray(0, split))).toBeUndefined();
+    expect(decoder.bufferedBytes).toBeLessThan(65536);
+    decoder.push(bytes.subarray(split));
+    expect(messages).toEqual([value, { type: "heartbeat" }]);
+    decoder.finish();
+  });
+
+  it("rejects partial, malformed, oversized and invalid UTF-8 lines terminally", () => {
+    const decoder = new NativeClientDecoder("client", () => {});
+    decoder.push(Buffer.from('{"type":"heartbeat"}'));
+    expect(() => decoder.finish()).toThrow();
+    expect(() => decoder.push(line({ type: "heartbeat" }))).toThrow();
+    for (const bytes of [
+      Buffer.from("{}\n"),
+      Buffer.from([0xff, 10]),
+      Buffer.alloc(65536, 32),
+      Buffer.from("\n"),
+    ]) {
+      const d = new NativeClientDecoder("client", () => {});
+      expect(() => d.push(bytes)).toThrow();
+      expect(() => d.push(line({ type: "heartbeat" }))).toThrow();
+    }
+  });
+
+  it("accepts a bounded unsupported hello version and enforces serialization cap", () => {
+    const hello = { type: "hello", request_id: 1, version: 2 };
+    expect(encodeNativeClient("client", hello)).toEqual(line(hello));
+    expect(() =>
+      encodeNativeClient("client", { ...hello, version: 2147483648 }),
+    ).toThrow();
+    const transcript = {
+      type: "transcript",
+      operation_id: "0123456789abcdef0123456789abcdef",
+      speaker: "pilot",
+      text: "😀".repeat(4096),
+      final: true,
+    };
+    expect(encodeNativeClient("server", transcript)).toEqual(line(transcript));
+  });
+
+  it("accepts exactly the LF-inclusive cap and rejects one byte more", () => {
+    const prefix = Buffer.from('{"type":"heartbeat"}');
+    const exact = Buffer.concat([
+      prefix,
+      Buffer.alloc(65536 - prefix.length - 1, 32),
+      Buffer.from("\n"),
+    ]);
+    const seen: unknown[] = [];
+    new NativeClientDecoder("client", (value) => seen.push(value)).push(exact);
+    expect(seen).toEqual([{ type: "heartbeat" }]);
+    const oversized = Buffer.concat([
+      exact.subarray(0, -1),
+      Buffer.from(" \n"),
+    ]);
+    expect(() =>
+      new NativeClientDecoder("client", () => {}).push(oversized),
+    ).toThrow();
+  });
+
+  it("enforces snapshot capacity, matching operation and unique traces", () => {
+    const id = "0123456789abcdef0123456789abcdef";
+    const record = (n: number) => ({
+      trace_id: `trace-${n}`,
+      operation_id: id,
+      intent_id: "intent",
+      result: "executed",
+      reason: "ok",
+    });
+    const snapshot = {
+      type: "outcomes_snapshot",
+      request_id: 1,
+      operation_id: id,
+      retention: "retained",
+      records: Array.from({ length: 128 }, (_, n) => record(n)),
+    };
+    expect(encodeNativeClient("server", snapshot).length).toBeLessThan(65536);
+    const maximal = {
+      ...snapshot,
+      records: snapshot.records.map((entry, n) => ({
+        ...entry,
+        trace_id: `t${n}`.padEnd(128, "x"),
+        intent_id: "i".repeat(128),
+        reason: "r".repeat(128),
+      })),
+    };
+    expect(encodeNativeClient("server", maximal).length).toBe(63745);
+    expect(() =>
+      encodeNativeClient("server", {
+        ...snapshot,
+        records: [...snapshot.records, record(128)],
+      }),
+    ).toThrow();
+    expect(() =>
+      encodeNativeClient("server", {
+        ...snapshot,
+        records: [record(1), record(1)],
+      }),
+    ).toThrow();
+    expect(() =>
+      encodeNativeClient("server", {
+        ...snapshot,
+        records: [
+          { ...record(1), operation_id: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" },
+        ],
+      }),
+    ).toThrow();
+  });
+});

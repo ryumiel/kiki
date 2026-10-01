@@ -1,0 +1,303 @@
+/** Stateless, direction-specific native client NDJSON framing. */
+const schema: Schema = require("../../../contracts/native-client.schema.json");
+const profile = require("../../../contracts/native-client-v1.json");
+
+type Direction = "client" | "server";
+type Schema = Record<string, any>;
+const keywords = new Set([
+  "$schema",
+  "$id",
+  "title",
+  "description",
+  "definitions",
+  "$ref",
+  "oneOf",
+  "anyOf",
+  "allOf",
+  "if",
+  "then",
+  "else",
+  "type",
+  "properties",
+  "required",
+  "additionalProperties",
+  "const",
+  "enum",
+  "minimum",
+  "maximum",
+  "minLength",
+  "maxLength",
+  "minItems",
+  "maxItems",
+  "items",
+  "format",
+]);
+const annotations = new Set(["$schema", "$id", "title", "description"]);
+const formats = new Set(["kiki-hex-id", "kiki-pcm-base64", "kiki-safe-text"]);
+
+function checkSchema(node: unknown): void {
+  if (!node || typeof node !== "object" || Array.isArray(node))
+    throw new Error("invalid native client schema");
+  for (const [key, value] of Object.entries(node)) {
+    if (!keywords.has(key))
+      throw new Error("unsupported native client schema keyword");
+    if (key === "format" && !formats.has(value as string))
+      throw new Error("unsupported native client format");
+    if (
+      key === "$ref" &&
+      value !== "#/definitions/outcome_record" &&
+      value !== "#/definitions/client" &&
+      value !== "#/definitions/server"
+    )
+      throw new Error("unsupported native client reference");
+    if (key === "definitions" || key === "properties")
+      Object.values(value as Schema).forEach(checkSchema);
+    if (["oneOf", "anyOf", "allOf"].includes(key))
+      (value as unknown[]).forEach(checkSchema);
+    if (["if", "then", "else", "items"].includes(key)) checkSchema(value);
+    if (annotations.has(key)) continue;
+  }
+}
+
+function formatValid(name: string, value: string): boolean {
+  if (name === "kiki-hex-id") {
+    const bytes = Buffer.from(value, "hex");
+    return bytes.length === 16 && bytes.toString("hex") === value;
+  }
+  if (name === "kiki-safe-text")
+    return [...value].every((c) =>
+      "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_.: /-".includes(
+        c,
+      ),
+    );
+  if (name === "kiki-pcm-base64") {
+    const bytes = Buffer.from(value, "base64");
+    return (
+      bytes.length > 0 &&
+      bytes.length % 2 === 0 &&
+      bytes.length <= profile.audio.max_frame_samples * 2 &&
+      bytes.toString("base64") === value
+    );
+  }
+  return false;
+}
+
+function withinCodePoints(value: string, min: number, max: number): boolean {
+  let count = 0;
+  for (const _character of value) {
+    count++;
+    if (count > max) return false;
+  }
+  return count >= min;
+}
+
+function valid(rule: Schema, value: unknown): boolean {
+  if (rule.$ref)
+    return valid(
+      schema.definitions[rule.$ref.split("/").pop() as string],
+      value,
+    );
+  if (
+    rule.oneOf &&
+    rule.oneOf.filter((r: Schema) => valid(r, value)).length !== 1
+  )
+    return false;
+  if (rule.anyOf && !rule.anyOf.some((r: Schema) => valid(r, value)))
+    return false;
+  if (rule.allOf && !rule.allOf.every((r: Schema) => valid(r, value)))
+    return false;
+  if (rule.if) {
+    const branch = valid(rule.if, value) ? rule.then : rule.else;
+    if (branch && !valid(branch, value)) return false;
+  }
+  if (rule.type) {
+    const type =
+      value === null ? "null" : Array.isArray(value) ? "array" : typeof value;
+    if (
+      rule.type === "integer"
+        ? type !== "number" || !Number.isSafeInteger(value)
+        : type !== rule.type
+    )
+      return false;
+  }
+  if ("const" in rule && value !== rule.const) return false;
+  if (rule.enum && !rule.enum.includes(value)) return false;
+  if (
+    rule.minimum !== undefined &&
+    (typeof value !== "number" || value < rule.minimum)
+  )
+    return false;
+  if (
+    rule.maximum !== undefined &&
+    (typeof value !== "number" || value > rule.maximum)
+  )
+    return false;
+  if (
+    (rule.minLength !== undefined || rule.maxLength !== undefined) &&
+    (typeof value !== "string" ||
+      !withinCodePoints(
+        value,
+        rule.minLength ?? 0,
+        rule.maxLength ?? Number.MAX_SAFE_INTEGER,
+      ))
+  )
+    return false;
+  if (
+    rule.format &&
+    (typeof value !== "string" || !formatValid(rule.format, value))
+  )
+    return false;
+  if (
+    rule.minItems !== undefined &&
+    (!Array.isArray(value) || value.length < rule.minItems)
+  )
+    return false;
+  if (
+    rule.maxItems !== undefined &&
+    (!Array.isArray(value) || value.length > rule.maxItems)
+  )
+    return false;
+  if (
+    rule.items &&
+    (!Array.isArray(value) || !value.every((item) => valid(rule.items, item)))
+  )
+    return false;
+  if (rule.properties || rule.required || rule.additionalProperties === false) {
+    if (!value || typeof value !== "object" || Array.isArray(value))
+      return false;
+    const object = value as Schema;
+    if (
+      rule.required &&
+      !rule.required.every((key: string) => Object.hasOwn(object, key))
+    )
+      return false;
+    if (rule.additionalProperties === false) {
+      for (const key in object)
+        if (
+          Object.hasOwn(object, key) &&
+          !Object.hasOwn(rule.properties ?? {}, key)
+        )
+          return false;
+    }
+    if (
+      rule.properties &&
+      Object.entries(rule.properties).some(
+        ([key, child]) =>
+          Object.hasOwn(object, key) && !valid(child as Schema, object[key]),
+      )
+    )
+      return false;
+  }
+  return true;
+}
+
+function validMessage(direction: Direction, message: unknown): boolean {
+  if (!valid(schema.definitions[direction], message)) return false;
+  const value = message as Schema;
+  if (value.type !== "outcomes_snapshot") return true;
+  const traces = new Set<string>();
+  for (const record of value.records as Schema[]) {
+    if (
+      record.operation_id !== value.operation_id ||
+      traces.has(record.trace_id)
+    )
+      return false;
+    traces.add(record.trace_id);
+  }
+  return true;
+}
+
+checkSchema(schema);
+const variant = (direction: Direction, type: string): Schema | undefined =>
+  schema.definitions[direction].oneOf.find(
+    (r: Schema) => r.properties?.type?.const === type,
+  );
+if (
+  !Number.isSafeInteger(profile.limits.max_line_bytes) ||
+  profile.limits.max_line_bytes < 2 ||
+  !Number.isSafeInteger(profile.audio.max_frame_samples) ||
+  profile.audio.max_frame_samples < 1 ||
+  !Number.isSafeInteger(profile.limits.outcome_capacity) ||
+  profile.limits.outcome_capacity < 1 ||
+  !Number.isSafeInteger(profile.limits.max_utterance_samples) ||
+  profile.limits.max_utterance_samples < 1 ||
+  variant("server", "outcomes_snapshot")?.properties.records.maxItems !==
+    profile.limits.outcome_capacity ||
+  variant("client", "ptt_release")?.properties.final_samples.maximum !==
+    profile.limits.max_utterance_samples ||
+  variant("client", "input_audio")?.properties.pcm_base64.maxLength !==
+    Math.ceil((profile.audio.max_frame_samples * 2) / 3) * 4 ||
+  variant("server", "output_audio")?.properties.pcm_base64.maxLength !==
+    Math.ceil((profile.audio.max_frame_samples * 2) / 3) * 4
+)
+  throw new Error("inconsistent native client profile");
+
+export function encodeNativeClient(
+  direction: Direction,
+  message: unknown,
+): Buffer {
+  if (!validMessage(direction, message))
+    throw new Error("invalid native client message");
+  // JSON.stringify allocates only a schema-bounded object; the UTF-8 line cap
+  // is checked before allocating the output Buffer.
+  const json = JSON.stringify(message);
+  if (
+    json === undefined ||
+    Buffer.byteLength(json, "utf8") + 1 > profile.limits.max_line_bytes
+  )
+    throw new Error("native client line too long");
+  return Buffer.from(`${json}\n`, "utf8");
+}
+
+export class NativeClientDecoder {
+  private partial = Buffer.alloc(0);
+  private failed = false;
+  constructor(
+    private readonly direction: Direction,
+    private readonly deliver: (message: unknown) => void,
+  ) {}
+  get bufferedBytes(): number {
+    return this.partial.length;
+  }
+  push(chunk: Uint8Array): void {
+    if (this.failed) throw new Error("native client decoder failed");
+    try {
+      let start = 0;
+      for (let i = 0; i < chunk.length; i++) {
+        if (chunk[i] !== 10) continue;
+        const length = this.partial.length + i - start + 1;
+        if (length > profile.limits.max_line_bytes || length < 2)
+          throw new Error("invalid native client line length");
+        const bytes = Buffer.concat(
+          [this.partial, chunk.subarray(start, i)],
+          length - 1,
+        );
+        const decoded = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+        const message: unknown = JSON.parse(decoded);
+        if (!validMessage(this.direction, message))
+          throw new Error("invalid native client message");
+        this.partial = Buffer.alloc(0);
+        this.deliver(message);
+        start = i + 1;
+      }
+      if (
+        this.partial.length + chunk.length - start >=
+        profile.limits.max_line_bytes
+      )
+        throw new Error("native client line too long");
+      this.partial = Buffer.concat([this.partial, chunk.subarray(start)]);
+    } catch (error) {
+      this.failed = true;
+      this.partial = Buffer.alloc(0);
+      throw error;
+    }
+  }
+  finish(): void {
+    if (this.failed) throw new Error("native client decoder failed");
+    if (this.partial.length) {
+      this.failed = true;
+      this.partial = Buffer.alloc(0);
+      throw new Error("unterminated native client line");
+    }
+  }
+}
