@@ -49,7 +49,7 @@ impl BootstrapState {
             Ok(paths) => Self::at(paths.config.join("desktop-client.json")),
             Err(error) => Self::error(
                 PathBuf::from("desktop-client.json"),
-                format!("Cannot resolve Kiki data directory: {error}"),
+                format!("cannot resolve Kiki data directory: {error}"),
             ),
         }
     }
@@ -61,7 +61,7 @@ impl BootstrapState {
                 pending_restart_mode: None,
                 restart_required: false,
                 error: Some(format!(
-                    "{}: {message}. Check the file and restart Kiki.",
+                    "failed to load {}: {message}; check the file and restart Kiki",
                     path.display()
                 )),
                 config_path: path.display().to_string(),
@@ -99,7 +99,7 @@ impl BootstrapState {
         let current = snapshot.current_mode.ok_or_else(|| {
             DesktopCommandError::state(
                 DesktopErrorCode::DeploymentConfig,
-                "Fix desktop-client.json and restart Kiki before changing mode",
+                "fix desktop-client.json and restart Kiki before changing mode",
             )
         })?;
         if !snapshot.restart_required && current == mode {
@@ -108,7 +108,7 @@ impl BootstrapState {
         persist(&self.path, mode).map_err(|e| {
             DesktopCommandError::io(
                 DesktopErrorCode::DeploymentConfig,
-                format!("Could not save {}: {e}", self.path.display()),
+                format!("could not save {}: {e}", self.path.display()),
             )
         })?;
         if let Some(client) = client {

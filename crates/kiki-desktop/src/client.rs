@@ -50,7 +50,7 @@ impl ClientState {
     pub fn start(&self) -> Result<ClientSnapshot, DesktopCommandError> {
         let mut s = self.inner.lock();
         if s.restart_required {
-            return Err(denied("Restart Kiki before starting a new operation"));
+            return Err(denied("restart Kiki before starting a new operation"));
         }
         if s.operation_active {
             return Ok(s.clone());
@@ -62,7 +62,7 @@ impl ClientState {
             || !s.output_ready
         {
             return Err(denied(
-                "Rio service, authorization, provider and devices must be ready before Start",
+                "cannot start: Rio service, authorization, provider and devices must be ready",
             ));
         }
         s.operation_generation += 1;
@@ -92,7 +92,7 @@ impl ClientState {
             || !s.output_ready
         {
             return Err(denied(
-                "PTT requires an active operation with Rio, provider and devices ready",
+                "cannot use PTT without an active operation with Rio, provider and devices ready",
             ));
         }
         s.ptt_pressed = pressed;
@@ -104,11 +104,11 @@ impl ClientState {
         name: &str,
     ) -> Result<ClientSnapshot, DesktopCommandError> {
         if name.len() > 256 {
-            return Err(denied("Device name is too long"));
+            return Err(denied("cannot select device: name is too long"));
         }
         let mut s = self.inner.lock();
         if s.restart_required || s.operation_active {
-            return Err(denied("End the operation and restart if a mode change is pending before selecting devices"));
+            return Err(denied("end the operation and restart if a mode change is pending before selecting devices"));
         }
         match kind {
             "input" if s.available_inputs.iter().any(|v| v == name) => {
@@ -117,7 +117,11 @@ impl ClientState {
             "output" if s.available_outputs.iter().any(|v| v == name) => {
                 s.selected_output = Some(name.into())
             }
-            _ => return Err(denied("Device is unavailable in the client fixture")),
+            _ => {
+                return Err(denied(
+                    "cannot select device: device is unavailable in the client fixture",
+                ))
+            }
         }
         Ok(s.clone())
     }
