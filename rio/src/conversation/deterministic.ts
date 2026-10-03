@@ -29,6 +29,10 @@ export class DeterministicProvider implements ConversationProvider {
     false;
   private nativeResponse: (operationId: string, responseId: string) => boolean =
     () => false;
+  private nativeGenerationDone: (
+    operationId: string,
+    responseId: string,
+  ) => boolean = () => false;
   private nativeDone: (
     operationId: string,
     responseId: string,
@@ -117,6 +121,14 @@ export class DeterministicProvider implements ConversationProvider {
     ) => boolean,
   ) {
     this.nativeDone = callback;
+  }
+  onNativeGenerationDone(
+    callback: (operationId: string, responseId: string) => boolean,
+  ) {
+    this.nativeGenerationDone = callback;
+  }
+  emitNativeGenerationDone(operationId: string, responseId: string) {
+    return this.nativeGenerationDone(operationId, responseId);
   }
   emitNativeResponse(operationId: string, responseId: string) {
     return this.nativeResponse(operationId, responseId);

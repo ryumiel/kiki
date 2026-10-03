@@ -30,14 +30,14 @@ const output = (value: unknown) =>
   process.stdout.write(`${JSON.stringify(value)}\n`);
 const conversation = new ConversationSession(
   {
-    sendToolRequest: (intent, args) => {
+    sendToolRequest: (intent, args, hooks) => {
       if (!state.isSynchronized())
         return Promise.resolve({
           version: CONTRACT_VERSION,
           executed: false,
           blocked_reason: "CORE_UNAVAILABLE" as const,
         });
-      return core.sendToolRequest(intent, args);
+      return core.sendToolRequest(intent, args, hooks);
     },
   },
   {

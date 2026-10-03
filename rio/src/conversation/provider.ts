@@ -70,6 +70,9 @@ export interface NativeConversationProvider {
   onNativeResponse(
     callback: (operationId: string, responseId: string) => boolean,
   ): void;
+  onNativeGenerationDone(
+    callback: (operationId: string, responseId: string) => boolean,
+  ): void;
   onNativeOutputDone(
     callback: (
       operationId: string,

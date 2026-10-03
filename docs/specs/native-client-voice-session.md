@@ -71,6 +71,11 @@ playout and initiates NC-04 before successor output is admitted. Repeated press/
 commands cannot create duplicate turns. Release identifies the final input position and follows the audio on the same
 connection; Rio commits once only when that count equals complete received input. Provider VAD or
 automatic response policy must not race the explicit commit.
+Rio installs the latest cached cockpit context before that commit and grants one
+initial response only to a nonempty accepted turn. An unsolicited response, held
+input, unconfirmed discard, or lost readiness carries no response or tool authority.
+An actual tool result may earn one continuation while the same committed turn remains
+current; each admission consumes its entitlement.
 
 The ordered v1 transport accepts only contiguous audio; gaps or duplicates abort. Missing
 input, including a missing final segment, reaches a bounded deadline and aborts the
@@ -99,6 +104,14 @@ response completion, cancellation acknowledgement and client playback completion
 separate facts. Old completion cannot release a new input lease. Output gaps, blocked
 playback, output overflow and device changes stop/reconcile the affected response;
 they never claim complete delivery. Device changes require renewed media readiness.
+The provider identifies response-generation completion independently of audio final
+count and client playback. A text-only or tool-only response can finish without an
+output identity. An already admitted tool result may still be delivered after
+generation completes; interruption, renewed input, End, and readiness loss suppress
+that delivery and any continuation. Rio emits identified output completion only after
+real frames and an exact final count. Its five-second playback deadline applies while
+received samples remain unplayed; the 30-second generation deadline covers missing
+provider completion or required audio final count.
 
 ### NC-05 — End and bounded loss detection
 
@@ -141,6 +154,7 @@ The Rio session now retains observed outcomes independently of provider-delivery
 cancellation; its finite capacity and retention are recorded in
 [Local client IPC](../ipc/native-client.md). It promises neither persistent recovery
 nor cross-restart idempotency. Unknown actions are never replayed automatically.
+Settled retention must not alone keep the Rio process alive after End.
 
 ### NC-07 — Reconnect and finite resources
 

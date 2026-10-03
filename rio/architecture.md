@@ -91,14 +91,24 @@ input uses monotonic utterance IDs, contiguous profile frames, a 480,000-sample
 cap and a 20 s held deadline. Invalid current input is discarded without commit.
 Identified response audio maps to one provider item/content timeline, with a
 1,440,000-sample cap, 30 s generation deadline and 5 s playback progress deadline.
+The session installs cached context at Start and immediately before an accepted
+nonempty native commit. Only that commit or an earned tool-result continuation can
+admit a response. Provider generation completion, exact audio-final count, and
+client audible completion are separate transitions; tool-only and text-only
+responses need no output identity. The observer receives identified output completion
+after accepted frames. The playback timer runs only for received unplayed samples.
 Interruption uses the conservative played cursor for provider reconciliation;
 failure or provider loss ends the operation.
 
 Native tools use the same validated intent and Core coordinator path. Session
 reservations count against the profile's 128-outcome capacity before dispatch;
 the coordinator rechecks authority at the actual send and acknowledges its trace.
+Both runtime dispatch wrappers preserve the session's optional authority and trace
+hooks when passing a request to the coordinator. Readiness loss revokes authority
+before cancellation or queued sends.
 Already sent Core results remain observable after End while obsolete provider
-delivery is canceled. Settled records expire after 60 s. In-flight reservations
+delivery is canceled. Settled records expire after 60 s without keeping Rio alive
+on their own. In-flight reservations
 are internal, and neither End nor a missing snapshot implies Core cancellation.
 
 A replacement session ignores callbacks retained by the previous provider. Adapters must also

@@ -44,7 +44,7 @@ type NativeOutput = {
   samples: number;
   played: number;
   done: boolean;
-  timer: ReturnType<typeof setTimeout>;
+  timer: ReturnType<typeof setTimeout> | null;
 };
 type NativeOperation = {
   id: string;
@@ -54,6 +54,11 @@ type NativeOperation = {
   responseId: string | null;
   responseIds: Set<string>;
   responseTimer: ReturnType<typeof setTimeout> | null;
+  committed: boolean;
+  entitlement: "initial" | "continuation" | null;
+  generationDone: boolean;
+  audioFinalized: boolean;
+  pendingDeliveries: number;
   input: NativeInput | null;
   inputAborting: boolean;
   lastUtterance: number;
@@ -99,6 +104,11 @@ export interface ConversationObserver {
     startSample: number,
     pcm: Buffer,
   ) => boolean;
+  nativeOutputDone?: (
+    operationId: string,
+    outputId: number,
+    finalSamples: number,
+  ) => void;
   nativeOutcome?: (record: OutcomeRecord) => void;
   transcript?: (
     text: string,
@@ -187,6 +197,9 @@ export class ConversationSession {
         adapter.onNativeResponse((id, responseId) =>
           this.nativeResponse(id, responseId),
         );
+        adapter.onNativeGenerationDone((id, responseId) =>
+          this.nativeGenerationDone(id, responseId),
+        );
         adapter.onNativeOutputDone((id, responseId, samples) =>
           this.nativeOutputDone(id, responseId, samples),
         );
@@ -204,7 +217,7 @@ export class ConversationSession {
         if (provider.getStatus().state !== "connected")
           throw new Error("NATIVE_NOT_READY");
         const id = randomBytes(16).toString("hex");
-        this.nativeOperation = {
+        const operation: NativeOperation = {
           id,
           provider,
           native: adapter,
@@ -212,6 +225,11 @@ export class ConversationSession {
           responseId: null,
           responseIds: new Set(),
           responseTimer: null,
+          committed: false,
+          entitlement: null,
+          generationDone: false,
+          audioFinalized: false,
+          pendingDeliveries: 0,
           input: null,
           inputAborting: false,
           lastUtterance: 0,
@@ -220,6 +238,8 @@ export class ConversationSession {
           calls: new Set(),
           reconciling: false,
         };
+        provider.updateContext(this.context);
+        this.nativeOperation = operation;
         return id;
       } catch {
         if (epoch === this.nativeEpoch) {
@@ -271,7 +291,7 @@ export class ConversationSession {
     ++this.nativeEpoch;
     if (op.input) clearTimeout(op.input.timer);
     if (op.responseTimer) clearTimeout(op.responseTimer);
-    if (op.output) clearTimeout(op.output.timer);
+    if (op.output?.timer) clearTimeout(op.output.timer);
     for (const cancel of this.pending) cancel();
     this.scheduleNativeCleanup(op.provider);
     return this.nativeCleanupWait();
@@ -299,8 +319,11 @@ export class ConversationSession {
     if (!op) return false;
     op.ready = ready;
     if (!ready) {
+      op.committed = false;
+      op.entitlement = null;
+      for (const cancel of this.pending) cancel();
       this.abortNativeInput(op);
-      if (op.output) void this.retireNativeResponse(op);
+      if (op.responseId) void this.retireNativeResponse(op);
     }
     return true;
   }
@@ -340,6 +363,8 @@ export class ConversationSession {
       void this.retireNativeResponse(op);
       return false;
     }
+    op.committed = false;
+    op.entitlement = null;
     op.lastUtterance = utteranceId;
     const timer = setTimeout(() => this.abortNativeInput(op), 20_000);
     op.input = { id: utteranceId, samples: 0, timer };
@@ -399,9 +424,14 @@ export class ConversationSession {
     op.input = null;
     if (!input.samples) return false;
     try {
+      op.provider.updateContext(this.context);
+      op.committed = true;
+      op.entitlement = "initial";
       op.native.commitNativeInput();
       return true;
     } catch {
+      op.committed = false;
+      op.entitlement = null;
       void this.endNative(id);
       return false;
     }
@@ -437,6 +467,10 @@ export class ConversationSession {
     if (
       !op ||
       !op.ready ||
+      !op.committed ||
+      !op.entitlement ||
+      op.input ||
+      op.inputAborting ||
       op.reconciling ||
       op.responseId ||
       !responseId ||
@@ -449,10 +483,31 @@ export class ConversationSession {
       return false;
     }
     op.responseIds.add(responseId);
+    op.entitlement = null;
     op.responseId = responseId;
+    op.generationDone = false;
+    op.audioFinalized = false;
     op.responseTimer = setTimeout(() => {
       void this.endNative(id);
     }, 30_000);
+    return true;
+  }
+  private finishNativeResponse(op: NativeOperation): void {
+    if (op.generationDone && !op.output && op.pendingDeliveries === 0) {
+      op.responseId = null;
+      if (op.responseTimer) clearTimeout(op.responseTimer);
+      op.responseTimer = null;
+    }
+  }
+  nativeGenerationDone(id: string, responseId: string): boolean {
+    const op = this.currentNative(id);
+    if (!op || op.responseId !== responseId || op.generationDone) return false;
+    op.generationDone = true;
+    if (!op.output || op.output.done) {
+      if (op.responseTimer) clearTimeout(op.responseTimer);
+      op.responseTimer = null;
+    }
+    this.finishNativeResponse(op);
     return true;
   }
   private nativeTranscript(event: NativeTranscriptEvent): boolean {
@@ -498,6 +553,8 @@ export class ConversationSession {
       !op ||
       op.responseId !== event.responseId ||
       !op.ready ||
+      op.generationDone ||
+      op.audioFinalized ||
       op.reconciling
     )
       return false;
@@ -528,9 +585,7 @@ export class ConversationSession {
         samples: 0,
         played: 0,
         done: false,
-        timer: setTimeout(() => {
-          void this.endNative(op.id);
-        }, 5_000),
+        timer: null,
       };
     }
     const output = op.output;
@@ -572,6 +627,8 @@ export class ConversationSession {
         return false;
       }
     }
+    if (output.samples > output.played && !output.timer)
+      output.timer = setTimeout(() => void this.endNative(op.id), 5_000);
     return true;
   }
   nativeOutputDone(
@@ -582,13 +639,24 @@ export class ConversationSession {
     const op = this.currentNative(id);
     const output = op?.output;
     if (!op || op.responseId !== responseId) return false;
-    if (!output || output.samples !== finalSamples || output.done) {
+    if (output?.done) return false;
+    if (!output || output.samples !== finalSamples) {
       void this.endNative(id);
       return false;
     }
     output.done = true;
-    if (op.responseTimer) clearTimeout(op.responseTimer);
-    op.responseTimer = null;
+    op.audioFinalized = true;
+    if (op.generationDone && op.responseTimer) {
+      clearTimeout(op.responseTimer);
+      op.responseTimer = null;
+    }
+    try {
+      this.observer.nativeOutputDone?.(op.id, output.id, finalSamples);
+      if (this.currentNative(id) !== op || op.output !== output) return false;
+    } catch {
+      void this.endNative(id);
+      return false;
+    }
     return true;
   }
   nativePlayback(
@@ -612,34 +680,34 @@ export class ConversationSession {
     }
     if (state === "playing" && playedSamples === output.played) return true;
     output.played = playedSamples;
-    clearTimeout(output.timer);
+    if (output.timer) clearTimeout(output.timer);
+    output.timer = null;
     if (state === "aborted") {
       void this.retireNativeResponse(op);
       return true;
     }
     if (state === "complete") {
       op.output = null;
-      op.responseId = null;
-      if (op.responseTimer) clearTimeout(op.responseTimer);
-      op.responseTimer = null;
+      this.finishNativeResponse(op);
       return true;
     }
-    output.timer = setTimeout(() => {
-      void this.endNative(id);
-    }, 5_000);
+    if (output.samples > output.played)
+      output.timer = setTimeout(() => void this.endNative(id), 5_000);
     return true;
   }
   private async retireNativeResponse(op: NativeOperation): Promise<void> {
     if (op.reconciling) return;
     const responseId = op.responseId;
     const output = op.output;
+    op.committed = false;
+    op.entitlement = null;
     op.responseId = null;
     op.output = null;
     op.reconciling = true;
     for (const cancel of this.pending) cancel();
     if (op.responseTimer) clearTimeout(op.responseTimer);
     op.responseTimer = null;
-    if (output) clearTimeout(output.timer);
+    if (output?.timer) clearTimeout(output.timer);
     if (!responseId) {
       op.reconciling = false;
       return;
@@ -680,6 +748,11 @@ export class ConversationSession {
     if (
       !op ||
       op.responseId !== proposal.responseId ||
+      !op.ready ||
+      !op.committed ||
+      op.generationDone ||
+      op.input ||
+      op.inputAborting ||
       op.reconciling ||
       typeof proposal.callId !== "string" ||
       !proposal.callId ||
@@ -713,11 +786,16 @@ export class ConversationSession {
       };
     const reservation = randomUUID();
     this.outcomes.set(reservation, {});
+    op.pendingDeliveries++;
     let trace: string | null = null;
     let observed = false;
     const authorized = () =>
       this.currentNative(op.id) === op &&
       op.responseId === proposal.responseId &&
+      op.ready &&
+      op.committed &&
+      !op.input &&
+      !op.inputAborting &&
       !op.reconciling;
     const observe = (response: InternalToolResponse | null) => {
       if (observed) return;
@@ -749,6 +827,7 @@ export class ConversationSession {
         () => this.outcomes.delete(reservation),
         60_000,
       );
+      expires.unref?.();
       this.outcomes.set(reservation, { record, expires });
       try {
         this.observer.nativeOutcome?.({ ...record });
@@ -762,6 +841,10 @@ export class ConversationSession {
         if (delivered) return;
         delivered = true;
         this.pending.delete(cancel);
+        op.pendingDeliveries--;
+        if (value?.continueResponse && authorized())
+          op.entitlement = "continuation";
+        this.finishNativeResponse(op);
         resolve(value);
       };
       const cancel = () => finish(null);

@@ -118,6 +118,28 @@ describe("RioCoordinator", () => {
     expect((await pending).executed).toBe(true);
     coordinator.disconnect();
   });
+  it("delivers an actual Core result after send authority is revoked", async () => {
+    const { coordinator, mockSend } = createConnectedCoordinator();
+    let authorized = true;
+    const onSent = vi.fn();
+    const pending = coordinator.sendToolRequest(
+      "COMMS.TANKER_REQUEST_REFUEL",
+      { recipient: "Texaco" },
+      { authorized: () => authorized, onSent },
+    );
+    const trace = JSON.parse(mockSend.mock.calls[0][0]).payload.trace_id;
+    expect(onSent).toHaveBeenCalledExactlyOnceWith(trace);
+    authorized = false;
+    asInternals(coordinator).handleCoreMessage(
+      JSON.stringify({
+        type: "tool_response",
+        payload: { version: CONTRACT_VERSION, executed: true, trace_id: trace },
+      }),
+    );
+    expect((await pending).executed).toBe(true);
+    expect(onSent).toHaveBeenCalledTimes(1);
+    coordinator.disconnect();
+  });
   it("does not acknowledge a trace when the socket send fails synchronously", async () => {
     const { coordinator, mockSend } = createConnectedCoordinator();
     mockSend.mockImplementation(() => {

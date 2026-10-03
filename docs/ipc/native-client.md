@@ -144,7 +144,11 @@ using that cursor before admitting successor input; unreliable reconciliation
 ends the operation. Already-retired output events are simply discarded.
 
 Rio maps output identities to provider items. `output_done` means generation and
-transmission have finished; it does not mean audio has been heard. Rust reports
+transmission of that output have finished; provider response-generation completion is
+an independent identified event inside Rio. A response with no accepted audio has
+no output identity and sends no `output_done`. The session observer forwards
+`output_done` only once after all accepted frames and an exact final count. It does
+not mean audio has been heard. Rust reports
 conservative rendered positions in the wire sample timebase, with complete only
 after playback drains. Queued samples must not be reported as heard. The device
 implementation owns resampling, buffering measurement and progress reporting.
@@ -192,6 +196,7 @@ and expires settled records after 60 s without evicting live reservations. Alrea
 Core actions can finish after End; End cannot undo them. Only results within the
 existing Core correlation window update their outcomes. There is no persistence,
 cross-restart recovery or automatic action replay.
+The settled-record expiry timer does not by itself keep Rio running after End.
 
 Snapshots contain only records for the requested operation, with unique trace IDs.
 `retained` has at least one record; `not_retained` has none and covers empty,
