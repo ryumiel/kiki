@@ -154,6 +154,9 @@ authority before successor input or further tool dispatch, and reconciles provid
 history using the played position. Stale frames and completions cannot revive old
 speech. If playback position or reconciliation is unreliable, end the operation
 and require fresh Start. Device change revokes readiness until re-established.
+Rio retains up to 128 admitted provider response IDs per operation, including
+completed and interrupted responses. Reusing one is rejected; reaching the limit
+ends the operation before another response can be admitted.
 
 The media client and provider adapter must implement bounded buffering and test
 realistic output bursts, blocked playback and interruption through their actual

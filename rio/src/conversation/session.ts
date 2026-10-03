@@ -23,6 +23,7 @@ const nativeProfile: {
   audio: { max_frame_samples: number };
   limits: { outcome_capacity: number; max_utterance_samples: number };
 } = require("../../../contracts/native-client-v1.json");
+const MAX_NATIVE_RESPONSE_IDS = 128;
 type OutcomeRecord = {
   trace_id: string;
   operation_id: string;
@@ -51,6 +52,7 @@ type NativeOperation = {
   native: NativeConversationProvider;
   ready: boolean;
   responseId: string | null;
+  responseIds: Set<string>;
   responseTimer: ReturnType<typeof setTimeout> | null;
   input: NativeInput | null;
   inputAborting: boolean;
@@ -208,6 +210,7 @@ export class ConversationSession {
           native: adapter,
           ready,
           responseId: null,
+          responseIds: new Set(),
           responseTimer: null,
           input: null,
           inputAborting: false,
@@ -437,9 +440,15 @@ export class ConversationSession {
       op.reconciling ||
       op.responseId ||
       !responseId ||
-      responseId.length > 128
+      responseId.length > 128 ||
+      op.responseIds.has(responseId)
     )
       return false;
+    if (op.responseIds.size >= MAX_NATIVE_RESPONSE_IDS) {
+      void this.endNative(id);
+      return false;
+    }
+    op.responseIds.add(responseId);
     op.responseId = responseId;
     op.responseTimer = setTimeout(() => {
       void this.endNative(id);

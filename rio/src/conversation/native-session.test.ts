@@ -381,6 +381,105 @@ it("a failed history reconciliation ends the operation before another press", as
   await vi.waitFor(() => expect(session.nativeOperationId()).toBeNull());
 });
 
+it("does not restore interrupted response authority after confirmed reconciliation", async () => {
+  const send = vi.fn(
+    async (
+      _intent: Intent,
+      _args: Record<string, unknown>,
+      hooks?: DispatchAuthority,
+    ) => {
+      hooks?.onSent("late-trace");
+      return {
+        version: CONTRACT_VERSION,
+        executed: true,
+        trace_id: "late-trace",
+      };
+    },
+  );
+  const { provider, session, output } = fixture(send);
+  const op = await start(session, provider);
+  expect(provider.emitNativeResponse(op, "retired")).toBe(true);
+  expect(
+    provider.emitNativeAudio(op, "retired", "item", 0, 0, Buffer.alloc(960)),
+  ).toBe(true);
+  expect(session.nativePlayback(op, 1, 240, "aborted")).toBe(true);
+  await vi.waitFor(() => expect(session.nativePress(op, 1)).toBe(true));
+  expect(session.nativeRelease(op, 1, 0)).toBe(false);
+
+  const replay = provider.emitNativeResponse(op, "retired");
+  const lateAudio = provider.emitNativeAudio(
+    op,
+    "retired",
+    "item",
+    0,
+    0,
+    Buffer.alloc(960),
+  );
+  const lateTool = await provider.proposeNative({
+    operationId: op,
+    responseId: "retired",
+    callId: "new-late-call",
+    name: "execute_comm",
+    arguments: { intent: "COMMS.TANKER_REQUEST_REFUEL" },
+  });
+  expect(replay).toBe(false);
+  expect(lateAudio).toBe(false);
+  expect(lateTool).toBeNull();
+  expect(output).toHaveBeenCalledTimes(1);
+  expect(send).not.toHaveBeenCalled();
+  expect(session.nativeOutcomes(op).status).toBe("not_retained");
+});
+
+it("rejects completed response identity reuse", async () => {
+  const { provider, session, output, send } = fixture();
+  const op = await start(session, provider);
+  expect(provider.emitNativeResponse(op, "completed")).toBe(true);
+  expect(
+    provider.emitNativeAudio(op, "completed", "item", 0, 0, Buffer.alloc(2)),
+  ).toBe(true);
+  expect(provider.emitNativeOutputDone(op, "completed", 1)).toBe(true);
+  expect(session.nativePlayback(op, 1, 1, "complete")).toBe(true);
+  expect(provider.emitNativeResponse(op, "completed")).toBe(false);
+  expect(
+    provider.emitNativeAudio(op, "completed", "item", 0, 0, Buffer.alloc(2)),
+  ).toBe(false);
+  expect(
+    await provider.proposeNative({
+      operationId: op,
+      responseId: "completed",
+      callId: "late-completed",
+      name: "execute_comm",
+      arguments: { intent: "COMMS.TANKER_REQUEST_REFUEL" },
+    }),
+  ).toBeNull();
+  expect(output).toHaveBeenCalledTimes(1);
+  expect(send).not.toHaveBeenCalled();
+});
+
+it("ends an operation before response identity retention can evict old IDs", async () => {
+  const { provider, session } = fixture();
+  const op = await start(session, provider);
+  for (let i = 0; i < 128; i++) {
+    const id = `response-${i}`;
+    expect(provider.emitNativeResponse(op, id)).toBe(true);
+    expect(
+      provider.emitNativeAudio(op, id, `item-${i}`, 0, 0, Buffer.alloc(2)),
+    ).toBe(true);
+    expect(provider.emitNativeOutputDone(op, id, 1)).toBe(true);
+    expect(session.nativePlayback(op, i + 1, 1, "complete")).toBe(true);
+  }
+  expect(provider.emitNativeResponse(op, "response-128")).toBe(false);
+  expect(session.nativeOperationId()).toBeNull();
+  let fresh: string | null = null;
+  await vi.waitFor(async () => {
+    fresh = await session.startNative(provider, true);
+    expect(fresh).toMatch(/^[0-9a-f]{32}$/);
+  });
+  expect(fresh).not.toBe(op);
+  if (!fresh) throw new Error("fresh native operation not established");
+  expect(provider.emitNativeResponse(fresh, "response-0")).toBe(true);
+});
+
 it.each([
   "cancellation",
   "reconciliation",
