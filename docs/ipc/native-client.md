@@ -4,9 +4,10 @@
 
 This is the intended v1 boundary for one Kiki Rust/Tauri client and Rio on the
 same Mac. Stateless Rio and desktop wire codecs and independent desktop client
-presentation are implemented; gateway, session, provider and media integration
-remain future work. The desktop displays the intended endpoint but does not
-attach to it. Rio remains Node/TypeScript;
+presentation are implemented. The desktop Rust device component now has
+bounded CPAL capture/playback and conservative macOS timing; gateway, session,
+provider and client transport integration remain future work. The desktop
+displays the intended endpoint but does not attach to it. Rio remains Node/TypeScript;
 Core retains cockpit validation and execution through the existing Core–Rio IPC.
 
 [Message schema](../../contracts/native-client.schema.json) owns directional JSON
@@ -144,6 +145,39 @@ transmission have finished; it does not mean audio has been heard. Rust reports
 conservative rendered positions in the wire sample timebase, with complete only
 after playback drains. Queued samples must not be reported as heard. The device
 implementation owns resampling, buffering measurement and progress reporting.
+
+The desktop device component enumerates selected CPAL device IDs and usable
+formats without opening an input stream at Ready. Only a successful utterance
+admission starts its input stream. The audio callback transfers at most 8,192
+raw samples per chunk through a 16-chunk bounded channel; a worker mixes channels,
+resamples to the profile's 24 kHz PCM16 mono and emits full profile frames plus
+one final tail. Release stops the input stream, joins and drains the worker,
+then returns the exact contiguous sample count. Callback loss, conversion failure
+or the profile input cap aborts the utterance without a successful partial count.
+
+For output, the desktop device owner admits identified, contiguous wire frames
+and final counts before queueing. Pending plus submitted audio is limited to
+48,000 wire samples, with at most 256 delivery ranges. The CPAL output
+callback submits converted device frames; submitted samples are not marked
+rendered. On macOS, each submitted range is assigned a conservative deadline
+from the callback host timestamp, callback buffer duration, CoreAudio buffer
+size, device latency, safety offset and maximum output-stream latency. Polling
+checks the selected UID, alive state, sample rate, output stream set, those
+latencies and the device host clock before advancing a contiguous 24 kHz cursor.
+Rounding and a complete-range rule can delay progress, never advance it beyond
+measured delivery. A matching final count completes only after all pending audio
+and measured ranges drain; empty output can complete at zero.
+
+The device component checks progress and current CoreAudio accounting every
+50 ms while output is active, and exposes the latest measured result to its
+caller. A two-second interval without measurable progress, unknown or
+changed accounting, clock regression, device error, sequence failure or overflow
+revokes readiness and stops/flushes the affected output. Interruption fences
+callbacks, drops the stream and returns the last conservative cursor before
+later data can resume it. Retired IDs stay suppressed within the operation; at
+256 retired IDs, a fresh operation is required. These are software timing bounds,
+not acoustic device qualification. The native-client transport will consume
+these results and own wire reporting when it is integrated.
 
 Press during output and End stop local playback promptly. Rio retires old response
 authority before successor input or further tool dispatch, and reconciles provider

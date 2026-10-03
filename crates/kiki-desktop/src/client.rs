@@ -34,15 +34,42 @@ pub struct ClientState {
 
 impl ClientState {
     pub fn unavailable(endpoint: String) -> Self {
-        Self { inner: Mutex::new(ClientSnapshot {
-            endpoint, service_ready: false, authorized: false, provider_ready: false,
-            input_ready: false, output_ready: false, core_ready: false,
-            operation_active: false, operation_generation: 0, ptt_pressed: false,
-            selected_input: None, selected_output: None, available_inputs: vec![],
-            available_outputs: vec![], transcript: vec![], observed_actions: vec![],
-            recovery: "Native client transport and devices are pending #303. Start Rio separately when integration is available.".into(),
-            restart_required: false,
-        }) }
+        Self::with_inventory(
+            endpoint,
+            crate::native_media::available_devices(true),
+            crate::native_media::available_devices(false),
+        )
+    }
+    fn with_inventory(endpoint: String, inputs: Vec<String>, outputs: Vec<String>) -> Self {
+        let selected_input = inputs.first().cloned();
+        let selected_output = outputs.first().cloned();
+        let recovery = if cfg!(target_os = "macos") {
+            "Native client service transport is pending #303. Start Rio separately when integration is available."
+        } else {
+            "Native client device media is unsupported on this platform. Use local-runtime mode."
+        };
+        Self {
+            inner: Mutex::new(ClientSnapshot {
+                endpoint,
+                service_ready: false,
+                authorized: false,
+                provider_ready: false,
+                input_ready: selected_input.is_some(),
+                output_ready: selected_output.is_some(),
+                core_ready: false,
+                operation_active: false,
+                operation_generation: 0,
+                ptt_pressed: false,
+                selected_input,
+                selected_output,
+                available_inputs: inputs,
+                available_outputs: outputs,
+                transcript: vec![],
+                observed_actions: vec![],
+                recovery: recovery.into(),
+                restart_required: false,
+            }),
+        }
     }
     pub fn snapshot(&self) -> ClientSnapshot {
         self.inner.lock().clone()
@@ -117,11 +144,7 @@ impl ClientState {
             "output" if s.available_outputs.iter().any(|v| v == name) => {
                 s.selected_output = Some(name.into())
             }
-            _ => {
-                return Err(denied(
-                    "cannot select device: device is unavailable in the client fixture",
-                ))
-            }
+            _ => return Err(denied("cannot select device: device is unavailable")),
         }
         Ok(s.clone())
     }
@@ -271,5 +294,32 @@ mod tests {
             assert!(!command_allowed(command, true));
         }
         assert!(!command_allowed("client_start", false));
+    }
+    #[test]
+    fn production_device_inventory_does_not_authorize_service_or_start() {
+        let state = ClientState::with_inventory(
+            "local".into(),
+            vec!["mic-id".into()],
+            vec!["speaker-id".into()],
+        );
+        let snapshot = state.snapshot();
+        assert_eq!(snapshot.input_ready, !snapshot.available_inputs.is_empty());
+        assert_eq!(
+            snapshot.output_ready,
+            !snapshot.available_outputs.is_empty()
+        );
+        assert_eq!(
+            snapshot.selected_input.as_ref(),
+            snapshot.available_inputs.first()
+        );
+        assert_eq!(
+            snapshot.selected_output.as_ref(),
+            snapshot.available_outputs.first()
+        );
+        assert!(!snapshot.service_ready);
+        assert!(snapshot.input_ready);
+        assert!(snapshot.output_ready);
+        assert!(!snapshot.operation_active);
+        assert!(state.start().is_err());
     }
 }

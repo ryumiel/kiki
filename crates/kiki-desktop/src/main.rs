@@ -11,6 +11,8 @@ mod error;
 mod events;
 #[allow(dead_code)] // Wire codec is consumed by the native-client runtime in a later issue.
 mod native_client;
+#[allow(dead_code)] // Device stage is consumed by the native-client transport stage.
+mod native_media;
 mod overlay_bridge;
 mod platform;
 mod ptt;
