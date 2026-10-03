@@ -51,9 +51,10 @@ When live integration arrives, Rust will own the connection and call the bounded
 device component only after utterance/output admission; frontend stores will
 consume explicit client events instead of requiring Core-store hydration.
 Readiness opens no input stream. The device stage checks conservative CoreAudio
-timing every 50 ms for output progress; transport must consume that progress
-for wire reporting. No continuous
-pre-roll is needed.
+timing every 50 ms for output progress and watches selected input properties
+during admitted capture. Callback handoffs use preallocated bounded rings;
+transport must consume that progress for wire reporting. No continuous pre-roll
+is needed.
 Keep the [native-client spec](../docs/specs/native-client-voice-session.md) as behavior
 owner. Live transport/admission, UI permission recovery and real-device
 qualification remain unimplemented. Automated device tests do not activate a

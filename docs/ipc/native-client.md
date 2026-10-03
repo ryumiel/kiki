@@ -149,17 +149,25 @@ implementation owns resampling, buffering measurement and progress reporting.
 The desktop device component enumerates selected CPAL device IDs and usable
 formats without opening an input stream at Ready. Only a successful utterance
 admission starts its input stream. The audio callback transfers at most 8,192
-raw samples per chunk through a 16-chunk bounded channel; a worker mixes channels,
-resamples to the profile's 24 kHz PCM16 mono and emits full profile frames plus
+raw samples per chunk through a preallocated 16-packet SPSC ring. A worker mixes
+channels, resamples to the profile's 24 kHz PCM16 mono and emits full frames plus
 one final tail. Release stops the input stream, joins and drains the worker,
 then returns the exact contiguous sample count. Callback loss, conversion failure
 or the profile input cap aborts the utterance without a successful partial count.
+Selected-input CoreAudio alive, rate and input-stream configuration changes
+invalidate the capture through a process-lifetime revision listener. The worker
+checks that revision within 50 ms; release also checks the selected UID and
+configuration before it can succeed. Listener registration or removal failure
+revokes device readiness.
 
 For output, the desktop device owner admits identified, contiguous wire frames
 and final counts before queueing. Pending plus submitted audio is limited to
 48,000 wire samples, with at most 256 delivery ranges. The CPAL output
-callback submits converted device frames; submitted samples are not marked
-rendered. On macOS, each submitted range is assigned a conservative deadline
+callback consumes preconverted device frames from a bounded ring and transfers
+primitive delivery records through a separate 256-entry ring. Neither audio
+callback allocates, blocks or queries device properties. Submitted samples are
+not marked rendered. On macOS, each submitted range is assigned a conservative
+deadline
 from the callback host timestamp, callback buffer duration, CoreAudio buffer
 size, device latency, safety offset and maximum output-stream latency. Polling
 checks the selected UID, alive state, sample rate, output stream set, those

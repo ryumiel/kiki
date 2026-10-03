@@ -3,13 +3,19 @@
 //! CoreAudioBaseTypes.h and CFString.h. All native pointers stay in this module.
 
 use super::{Accounting, MediaError};
-use std::{ffi::c_void, mem::size_of, ptr};
+use std::{
+    ffi::c_void,
+    mem::size_of,
+    ptr,
+    sync::atomic::{AtomicBool, AtomicU64, Ordering},
+};
 
 const fn fourcc(bytes: &[u8; 4]) -> u32 {
     u32::from_be_bytes(*bytes)
 }
 const GLOBAL: u32 = fourcc(b"glob");
 const OUTPUT: u32 = fourcc(b"outp");
+const INPUT: u32 = fourcc(b"inpt");
 const UID_TO_DEVICE: u32 = fourcc(b"uidd");
 const DEVICE_UID: u32 = fourcc(b"uid ");
 const ALIVE: u32 = fourcc(b"livn");
@@ -19,9 +25,12 @@ const VARIABLE_BUFFER: u32 = fourcc(b"vfsz");
 const LATENCY: u32 = fourcc(b"ltnc");
 const SAFETY: u32 = fourcc(b"saft");
 const STREAMS: u32 = fourcc(b"stm#");
+const STREAM_CONFIGURATION: u32 = fourcc(b"slay");
 const UTF8: u32 = 0x0800_0100;
 const HOST_TIME_VALID: u32 = 1 << 1;
 const SAMPLE_TIME_VALID: u32 = 1;
+static INPUT_REVISION: AtomicU64 = AtomicU64::new(0);
+static INPUT_OWNER: AtomicBool = AtomicBool::new(false);
 
 #[repr(C)]
 struct Address {
@@ -63,6 +72,14 @@ struct AudioTimeStamp {
     flags: u32,
     reserved: u32,
 }
+impl AudioTimeStamp {
+    fn current_time_request() -> Self {
+        Self {
+            flags: HOST_TIME_VALID | SAMPLE_TIME_VALID,
+            ..Self::default()
+        }
+    }
+}
 
 #[link(name = "CoreAudio", kind = "framework")]
 unsafe extern "C" {
@@ -82,8 +99,225 @@ unsafe extern "C" {
         size: *mut u32,
         data: *mut c_void,
     ) -> i32;
+    fn AudioObjectAddPropertyListener(
+        id: u32,
+        address: *const Address,
+        listener: Option<extern "C" fn(u32, u32, *const Address, *mut c_void) -> i32>,
+        data: *mut c_void,
+    ) -> i32;
+    fn AudioObjectRemovePropertyListener(
+        id: u32,
+        address: *const Address,
+        listener: Option<extern "C" fn(u32, u32, *const Address, *mut c_void) -> i32>,
+        data: *mut c_void,
+    ) -> i32;
     fn AudioDeviceGetCurrentTime(id: u32, timestamp: *mut AudioTimeStamp) -> i32;
     fn AudioConvertHostTimeToNanos(host_time: u64) -> u64;
+}
+
+// CoreAudio permits in-flight notifications after removal. This callback has
+// no client-data lifetime: retired notifications can only invalidate media.
+fn signal_input_changed() {
+    let _ = INPUT_REVISION.try_update(Ordering::AcqRel, Ordering::Acquire, |old| {
+        old.checked_add(1)
+    });
+}
+
+extern "C" fn input_property_changed(_: u32, _: u32, _: *const Address, _: *mut c_void) -> i32 {
+    signal_input_changed();
+    0
+}
+
+pub(super) fn input_revision() -> u64 {
+    INPUT_REVISION.load(Ordering::Acquire)
+}
+
+fn input_addresses() -> [Address; 3] {
+    [
+        Address::new(ALIVE, GLOBAL),
+        Address::new(RATE, GLOBAL),
+        Address::new(STREAM_CONFIGURATION, INPUT),
+    ]
+}
+
+fn input_layout(device: u32) -> Result<Vec<u32>, MediaError> {
+    let address = Address::new(STREAM_CONFIGURATION, INPUT);
+    let count = size(device, &address, ptr::null(), 0)? as usize;
+    if !(24..=4096).contains(&count) {
+        return Err(MediaError::Device);
+    }
+    let mut bytes = vec![0u8; count];
+    let mut actual = count as u32;
+    // SAFETY: bounded allocation is live and large enough for the returned list.
+    let status = unsafe {
+        AudioObjectGetPropertyData(
+            device,
+            &address,
+            0,
+            ptr::null(),
+            &mut actual,
+            bytes.as_mut_ptr().cast(),
+        )
+    };
+    if status != 0 || actual != count as u32 {
+        return Err(MediaError::Device);
+    }
+    let buffers =
+        u32::from_ne_bytes(bytes[0..4].try_into().map_err(|_| MediaError::Device)?) as usize;
+    if buffers == 0 || buffers > 32 || count != 8 + 16 * buffers {
+        return Err(MediaError::Device);
+    }
+    let mut layout = Vec::with_capacity(buffers);
+    for index in 0..buffers {
+        let offset = 8 + 16 * index;
+        let channels = u32::from_ne_bytes(
+            bytes[offset..offset + 4]
+                .try_into()
+                .map_err(|_| MediaError::Device)?,
+        );
+        if channels == 0 || channels > 32 {
+            return Err(MediaError::Device);
+        }
+        layout.push(channels);
+    }
+    Ok(layout)
+}
+
+fn validate_input(
+    device: u32,
+    uid: &str,
+    rate: u32,
+    channels: usize,
+    layout: Option<&[u32]>,
+) -> Result<Vec<u32>, MediaError> {
+    if device_for_uid(uid).map_err(|_| MediaError::Device)? != device
+        || u32_property(device, ALIVE, GLOBAL).map_err(|_| MediaError::Device)? != 1
+    {
+        return Err(MediaError::Device);
+    }
+    let observed = f64_property(device, RATE, GLOBAL).map_err(|_| MediaError::Device)?;
+    if !observed.is_finite() || (observed - f64::from(rate)).abs() > 0.001 {
+        return Err(MediaError::Device);
+    }
+    let current = input_layout(device)?;
+    if current.iter().map(|value| *value as usize).sum::<usize>() != channels
+        || layout.is_some_and(|old| old != current)
+    {
+        return Err(MediaError::Device);
+    }
+    Ok(current)
+}
+
+pub(super) fn check_input(uid: &str, rate: u32, channels: usize) -> Result<(), MediaError> {
+    let device = device_for_uid(uid).map_err(|_| MediaError::Device)?;
+    validate_input(device, uid, rate, channels, None).map(|_| ())
+}
+
+pub(super) struct InputWatch {
+    device: u32,
+    uid: String,
+    rate: u32,
+    channels: usize,
+    layout: Vec<u32>,
+    registered: usize,
+    revision: u64,
+}
+
+impl InputWatch {
+    pub(super) fn start(uid: &str, rate: u32, channels: usize) -> Result<Self, MediaError> {
+        if INPUT_OWNER
+            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+            .is_err()
+        {
+            return Err(MediaError::Device);
+        }
+        let result = (|| {
+            let device = device_for_uid(uid).map_err(|_| MediaError::Device)?;
+            let layout = validate_input(device, uid, rate, channels, None)?;
+            Ok(Self {
+                device,
+                uid: uid.into(),
+                rate,
+                channels,
+                layout,
+                registered: 0,
+                revision: input_revision(),
+            })
+        })();
+        let mut watch = match result {
+            Ok(watch) => watch,
+            Err(error) => {
+                INPUT_OWNER.store(false, Ordering::Release);
+                return Err(error);
+            }
+        };
+        for address in input_addresses() {
+            // SAFETY: matching C ABI; null client data and process-lifetime revision.
+            if unsafe {
+                AudioObjectAddPropertyListener(
+                    watch.device,
+                    &address,
+                    Some(input_property_changed),
+                    ptr::null_mut(),
+                )
+            } != 0
+            {
+                let _ = watch.finish();
+                return Err(MediaError::Device);
+            }
+            watch.registered += 1;
+        }
+        if watch.check().is_err() {
+            let _ = watch.finish();
+            return Err(MediaError::Device);
+        }
+        Ok(watch)
+    }
+    pub(super) fn check(&self) -> Result<(), MediaError> {
+        if self.revision == u64::MAX || input_revision() != self.revision {
+            return Err(MediaError::Device);
+        }
+        validate_input(
+            self.device,
+            &self.uid,
+            self.rate,
+            self.channels,
+            Some(&self.layout),
+        )
+        .map(|_| ())
+    }
+    pub(super) fn finish(&mut self) -> Result<(), MediaError> {
+        let mut failed = false;
+        for address in input_addresses().into_iter().take(self.registered) {
+            // SAFETY: same object/address/proc/null data as registration.
+            if unsafe {
+                AudioObjectRemovePropertyListener(
+                    self.device,
+                    &address,
+                    Some(input_property_changed),
+                    ptr::null_mut(),
+                )
+            } != 0
+            {
+                failed = true;
+            }
+        }
+        self.registered = 0;
+        if failed {
+            signal_input_changed();
+            return Err(MediaError::Device);
+        }
+        INPUT_OWNER.store(false, Ordering::Release);
+        Ok(())
+    }
+}
+
+impl Drop for InputWatch {
+    fn drop(&mut self) {
+        if self.registered > 0 {
+            let _ = self.finish();
+        }
+    }
 }
 #[link(name = "CoreFoundation", kind = "framework")]
 unsafe extern "C" {
@@ -301,7 +535,7 @@ pub(super) fn properties(uid: &str, expected_rate: u32) -> Result<Accounting, Me
 pub(super) fn query(uid: &str, rate: u32) -> Result<(Accounting, u64, f64), MediaError> {
     let accounting = properties(uid, rate)?;
     let device = device_for_uid(uid)?;
-    let mut timestamp = AudioTimeStamp::default();
+    let mut timestamp = AudioTimeStamp::current_time_request();
     // SAFETY: timestamp has the exact C layout and live storage. This runs only
     // outside the realtime callback, after the CPAL output stream is started.
     let status = unsafe { AudioDeviceGetCurrentTime(device, &mut timestamp) };
@@ -324,6 +558,11 @@ pub(super) fn query(uid: &str, rate: u32) -> Result<(Accounting, u64, f64), Medi
 }
 
 #[cfg(test)]
+pub(super) fn test_input_change() {
+    signal_input_changed();
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -338,5 +577,16 @@ mod tests {
         assert_eq!(LATENCY, 0x6c74_6e63);
         assert_eq!(SAFETY, 0x7361_6674);
         assert_eq!(STREAMS, 0x7374_6d23);
+        assert_eq!(STREAM_CONFIGURATION, 0x736c_6179);
+        assert_eq!(INPUT, 0x696e_7074);
+    }
+
+    #[test]
+    fn current_time_request_asks_coreaudio_for_both_clocks() {
+        let request = AudioTimeStamp::current_time_request();
+        assert_eq!(
+            request.flags & (HOST_TIME_VALID | SAMPLE_TIME_VALID),
+            HOST_TIME_VALID | SAMPLE_TIME_VALID
+        );
     }
 }
