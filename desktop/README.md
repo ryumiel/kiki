@@ -1,6 +1,6 @@
 # Kiki Desktop
 
-> **Status**: Existing local-runtime desktop implemented; Rio client mode is an accepted transition
+> **Status**: Local-runtime desktop and independent Rio client presentation implemented; live client transport/media pending
 > **Location**: `desktop/` (frontend), `crates/kiki-desktop/` (Tauri backend)
 > **Framework**: Tauri 2.0 + React + TypeScript
 
@@ -16,10 +16,10 @@ Lightweight VR-ready native desktop application for Kiki. It handles audio captu
 ## Intended Rio client mode
 
 The existing Rust/Tauri desktop is Kiki's first native Rio client under
-[ADR-021](../docs/adr/conversation-provider-and-core-simulation.md). This mode is
-not implemented. Current [startup](../crates/kiki-desktop/src/main.rs) checks local
-Core ports and constructs `RuntimeWiring`; client mode needs a separate bootstrap
-and shutdown path that does not require local Core, DCS or Rio supervision.
+[ADR-021](../docs/adr/conversation-provider-and-core-simulation.md). The
+independent composition reads `desktop-client.json` before local Core port
+checks and `RuntimeWiring`. Its in-process presentation fixture has no live
+service connection, media or device integration; #303 owns those features.
 
 The Rust client layer owns device selection, microphone permission/capture, PTT,
 client control/media transport, playback and progress reporting. The React/Tauri
@@ -37,20 +37,19 @@ Do not implement hot composition swapping. Until restart, the current mode remai
 visible and in force. Missing configuration keeps existing local-runtime behavior;
 invalid mode/configuration fails visibly without starting another composition.
 
-Client mode always opens a window with Start/End, PTT, device selection, Rio/provider/
-Core readiness, transcript and observed-action feedback. Existing Core-only panels
-are disabled with a reason. It attaches to the private socket under the shared Kiki
-data directory using the [v1 protocol](../docs/ipc/native-client.md); no endpoint
-browser, pairing wizard or service installer is required. If Rio is missing, show
-that it must be started separately. The client never launches Core or Rio implicitly.
-End/quit releases owned media and the connection without stopping external services.
+Client mode opens a window with Start/End, gated PTT, fixture device selection,
+Rio/provider/Core readiness, transcript and observed-action feedback. Local-only
+commands are rejected by Tauri before runtime State lookup. The window displays
+the intended private socket path but does not connect yet. Production reports
+transport/device readiness unavailable and explains that #303 integration is
+needed. End/quit release only owned client state and leave external services alone.
 
-Rust owns the connection and bounded media queues; frontend stores consume explicit
-client events instead of requiring Core-store hydration. Reuse device components
-without constructing the whole runtime. Device permission/readiness precedes capture;
-no continuous pre-roll is needed. Use the IPC owner's conservative playback method.
+When live integration arrives, Rust will own the connection and bounded media
+queues; frontend stores will consume explicit client events instead of requiring
+Core-store hydration. Device permission/readiness will precede capture. Use the
+IPC owner's conservative playback method; no continuous pre-roll is needed.
 Keep the [native-client spec](../docs/specs/native-client-voice-session.md) as behavior
-owner. Runtime client mode and real-device qualification remain unimplemented.
+owner. Live transport, media, permission and real-device qualification remain unimplemented.
 
 ## Current UI Model
 

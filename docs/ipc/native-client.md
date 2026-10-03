@@ -3,8 +3,10 @@
 ## Scope and authority
 
 This is the intended v1 boundary for one Kiki Rust/Tauri client and Rio on the
-same Mac. Stateless Rio and desktop wire codecs are implemented; gateway,
-session, provider and media integration remain future work. Rio remains Node/TypeScript;
+same Mac. Stateless Rio and desktop wire codecs and independent desktop client
+presentation are implemented; gateway, session, provider and media integration
+remain future work. The desktop displays the intended endpoint but does not
+attach to it. Rio remains Node/TypeScript;
 Core retains cockpit validation and execution through the existing Core–Rio IPC.
 
 [Message schema](../../contracts/native-client.schema.json) owns directional JSON

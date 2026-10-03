@@ -112,9 +112,10 @@ Provider-specific input and interruption limitations remain adapter concerns;
 recovery may discard an utterance rather than risk replay or mixed input.
 
 The deterministic native-media adapter remains an internal test double, not a
-client protocol or OpenAI integration. Desktop client mode is not implemented;
-current desktop startup composes the local runtime. It needs separate bootstrap
-and shutdown ownership plus client-mode presentation and device qualification.
+client protocol or OpenAI integration. Desktop client mode now has independent
+bootstrap, shutdown ownership and fixture-backed presentation; local-runtime
+composition remains the default. Live client transport, media and device
+qualification remain implementation work.
 The direct provider adapter, client admission and playback accounting, credential
 owner, and bounded outcome ledger are not yet
 implemented. The intended local client contract is registered, but its runtime consumers and

@@ -71,4 +71,7 @@ export type DesktopErrorCode =
   | "invalid_env_value"
   | "create_app_directories"
   | "write_env_file"
-  | "read_env";
+  | "read_env"
+  | "deployment_config"
+  | "client_unavailable"
+  | "command_unavailable";

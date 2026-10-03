@@ -1,0 +1,275 @@
+//! Owned presentation state for the first Rio client. Live transport belongs to #303.
+use crate::error::{DesktopCommandError, DesktopErrorCode};
+use parking_lot::Mutex;
+use serde::Serialize;
+use tauri::State;
+use ts_rs::TS;
+
+#[derive(Clone, Debug, Serialize, TS)]
+#[ts(export, export_to = "../../../desktop/src/contracts/")]
+pub struct ClientSnapshot {
+    pub endpoint: String,
+    pub service_ready: bool,
+    pub authorized: bool,
+    pub provider_ready: bool,
+    pub input_ready: bool,
+    pub output_ready: bool,
+    pub core_ready: bool,
+    pub operation_active: bool,
+    pub operation_generation: u32,
+    pub ptt_pressed: bool,
+    pub selected_input: Option<String>,
+    pub selected_output: Option<String>,
+    pub available_inputs: Vec<String>,
+    pub available_outputs: Vec<String>,
+    pub transcript: Vec<String>,
+    pub observed_actions: Vec<String>,
+    pub recovery: String,
+    pub restart_required: bool,
+}
+
+pub struct ClientState {
+    inner: Mutex<ClientSnapshot>,
+}
+
+impl ClientState {
+    pub fn unavailable(endpoint: String) -> Self {
+        Self { inner: Mutex::new(ClientSnapshot {
+            endpoint, service_ready: false, authorized: false, provider_ready: false,
+            input_ready: false, output_ready: false, core_ready: false,
+            operation_active: false, operation_generation: 0, ptt_pressed: false,
+            selected_input: None, selected_output: None, available_inputs: vec![],
+            available_outputs: vec![], transcript: vec![], observed_actions: vec![],
+            recovery: "Native client transport and devices are pending #303. Start Rio separately when integration is available.".into(),
+            restart_required: false,
+        }) }
+    }
+    pub fn snapshot(&self) -> ClientSnapshot {
+        self.inner.lock().clone()
+    }
+    pub fn start(&self) -> Result<ClientSnapshot, DesktopCommandError> {
+        let mut s = self.inner.lock();
+        if s.restart_required {
+            return Err(denied("restart Kiki before starting a new operation"));
+        }
+        if s.operation_active {
+            return Ok(s.clone());
+        }
+        if !s.service_ready
+            || !s.authorized
+            || !s.provider_ready
+            || !s.input_ready
+            || !s.output_ready
+        {
+            return Err(denied(
+                "cannot start: Rio service, authorization, provider and devices must be ready",
+            ));
+        }
+        s.operation_generation += 1;
+        s.operation_active = true;
+        Ok(s.clone())
+    }
+    pub fn end(&self) -> ClientSnapshot {
+        let mut s = self.inner.lock();
+        s.operation_active = false;
+        s.ptt_pressed = false;
+        s.clone()
+    }
+    pub fn close_for_restart(&self) {
+        let mut s = self.inner.lock();
+        s.operation_active = false;
+        s.ptt_pressed = false;
+        s.restart_required = true;
+    }
+    pub fn ptt(&self, pressed: bool) -> Result<ClientSnapshot, DesktopCommandError> {
+        let mut s = self.inner.lock();
+        if s.restart_required
+            || !s.operation_active
+            || !s.service_ready
+            || !s.authorized
+            || !s.provider_ready
+            || !s.input_ready
+            || !s.output_ready
+        {
+            return Err(denied(
+                "cannot use PTT without an active operation with Rio, provider and devices ready",
+            ));
+        }
+        s.ptt_pressed = pressed;
+        Ok(s.clone())
+    }
+    pub fn select_device(
+        &self,
+        kind: &str,
+        name: &str,
+    ) -> Result<ClientSnapshot, DesktopCommandError> {
+        if name.len() > 256 {
+            return Err(denied("cannot select device: name is too long"));
+        }
+        let mut s = self.inner.lock();
+        if s.restart_required || s.operation_active {
+            return Err(denied("end the operation and restart if a mode change is pending before selecting devices"));
+        }
+        match kind {
+            "input" if s.available_inputs.iter().any(|v| v == name) => {
+                s.selected_input = Some(name.into())
+            }
+            "output" if s.available_outputs.iter().any(|v| v == name) => {
+                s.selected_output = Some(name.into())
+            }
+            _ => {
+                return Err(denied(
+                    "cannot select device: device is unavailable in the client fixture",
+                ))
+            }
+        }
+        Ok(s.clone())
+    }
+    #[cfg(test)]
+    pub(crate) fn ready_fixture(endpoint: String, core_ready: bool) -> Self {
+        let state = Self::unavailable(endpoint);
+        {
+            let mut s = state.inner.lock();
+            s.service_ready = true;
+            s.authorized = true;
+            s.provider_ready = true;
+            s.input_ready = true;
+            s.output_ready = true;
+            s.core_ready = core_ready;
+            s.available_inputs = vec!["fixture mic".into()];
+            s.available_outputs = vec!["fixture speaker".into()];
+            s.selected_input = Some("fixture mic".into());
+            s.selected_output = Some("fixture speaker".into());
+            s.transcript = vec!["fixture transcript".into()];
+            s.observed_actions = vec!["fixture observation".into()];
+            s.recovery = "In-process test fixture; no live service or media".into();
+        }
+        state
+    }
+}
+
+fn denied(message: &str) -> DesktopCommandError {
+    DesktopCommandError::state(DesktopErrorCode::ClientUnavailable, message)
+}
+
+pub fn endpoint(root: &std::path::Path) -> String {
+    root.join("runtime/rio-client/control.sock")
+        .display()
+        .to_string()
+}
+
+#[tauri::command]
+pub fn get_client_snapshot(state: State<'_, ClientState>) -> ClientSnapshot {
+    state.snapshot()
+}
+#[tauri::command]
+pub fn client_start(state: State<'_, ClientState>) -> Result<ClientSnapshot, DesktopCommandError> {
+    state.start()
+}
+#[tauri::command]
+pub fn client_end(state: State<'_, ClientState>) -> ClientSnapshot {
+    state.end()
+}
+#[tauri::command]
+pub fn client_ptt(
+    pressed: bool,
+    state: State<'_, ClientState>,
+) -> Result<ClientSnapshot, DesktopCommandError> {
+    state.ptt(pressed)
+}
+#[tauri::command]
+pub fn client_select_device(
+    kind: String,
+    name: String,
+    state: State<'_, ClientState>,
+) -> Result<ClientSnapshot, DesktopCommandError> {
+    state.select_device(&kind, &name)
+}
+
+pub fn command_allowed(command: &str, has_client: bool) -> bool {
+    match command {
+        "get_bootstrap"
+        | "save_deployment_mode"
+        | "show_window"
+        | "hide_window"
+        | "log_frontend_error" => true,
+        "get_client_snapshot"
+        | "client_start"
+        | "client_end"
+        | "client_ptt"
+        | "client_select_device" => has_client,
+        _ => false,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn fixture_operation_is_idempotent_and_ptt_is_explicit() {
+        let state = ClientState::ready_fixture("remote".into(), false);
+        assert!(state.ptt(true).is_err());
+        let first = state.start().unwrap();
+        assert!(!first.core_ready);
+        assert_eq!(first.transcript, ["fixture transcript"]);
+        assert!(!first.ptt_pressed);
+        assert_eq!(
+            state.start().unwrap().operation_generation,
+            first.operation_generation
+        );
+        assert!(state.ptt(true).unwrap().ptt_pressed);
+        state.end();
+        state.end();
+        assert!(!state.snapshot().operation_active);
+        assert!(state.start().unwrap().operation_generation > first.operation_generation);
+        state.close_for_restart();
+        assert!(state.start().is_err());
+        assert!(state.ptt(true).is_err());
+    }
+    #[test]
+    fn each_readiness_requirement_independently_denies_start_and_ptt() {
+        for missing in ["service", "authorization", "provider", "input", "output"] {
+            let state = ClientState::ready_fixture("remote".into(), false);
+            let clear_readiness = |s: &mut ClientSnapshot| match missing {
+                "service" => s.service_ready = false,
+                "authorization" => s.authorized = false,
+                "provider" => s.provider_ready = false,
+                "input" => s.input_ready = false,
+                "output" => s.output_ready = false,
+                _ => unreachable!(),
+            };
+            clear_readiness(&mut state.inner.lock());
+            assert!(state.start().is_err(), "Start admitted missing {missing}");
+            let denied = state.snapshot();
+            assert!(!denied.operation_active);
+            assert_eq!(denied.operation_generation, 0);
+
+            let state = ClientState::ready_fixture("remote".into(), false);
+            let started = state.start().unwrap();
+            clear_readiness(&mut state.inner.lock());
+            assert!(state.ptt(true).is_err(), "PTT admitted missing {missing}");
+            let denied = state.snapshot();
+            assert!(!denied.ptt_pressed);
+            assert!(denied.operation_active);
+            assert_eq!(denied.operation_generation, started.operation_generation);
+        }
+    }
+    #[test]
+    fn production_is_unavailable_and_runtime_commands_are_denied() {
+        let state = ClientState::unavailable("local".into());
+        assert!(state.start().is_err());
+        for command in [
+            "start_core",
+            "restart_rio",
+            "get_settings",
+            "get_core_state",
+            "start_audio_capture",
+            "simulate_ptt",
+            "launch_preview",
+            "unknown_command",
+        ] {
+            assert!(!command_allowed(command, true));
+        }
+        assert!(!command_allowed("client_start", false));
+    }
+}

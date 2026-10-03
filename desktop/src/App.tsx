@@ -1,4 +1,6 @@
-import { useEffect } from "react";
+import { useEffect, useState } from "react";
+import { ClientView } from "./components/ClientView";
+import { DeploymentSettings } from "./components/DeploymentSettings";
 import { ErrorBoundary } from "./components/ErrorBoundary";
 import { IntentTestingTab } from "./components/intents/IntentTestingTab";
 import { GlobalHeader } from "./components/layout/GlobalHeader";
@@ -18,6 +20,7 @@ import { SystemHealthView } from "./components/views/SystemHealthView";
 import { TelemetryView } from "./components/views/TelemetryView";
 import { TranscriptView } from "./components/views/TranscriptView";
 import { VoiceHudView } from "./components/views/VoiceHudView";
+import { type BootstrapSnapshot, getBootstrap } from "./core/deploymentApi";
 import * as processApi from "./core/processApi";
 import { useConnectionStore } from "./stores/connectionStore";
 import { useSessionStore } from "./stores/sessionStore";
@@ -26,7 +29,13 @@ import { useUiStore } from "./stores/uiStore";
 import { useWorldStore } from "./stores/worldStore";
 import "./App.css";
 
-function App() {
+function RuntimeApp({
+  bootstrap,
+  onBootstrap,
+}: {
+  bootstrap: BootstrapSnapshot;
+  onBootstrap: (next: BootstrapSnapshot) => void;
+}) {
   const { initialize: initConnection } = useConnectionStore();
   const { coreState } = useWorldStore();
   const { initialize: initSession } = useSessionStore();
@@ -115,6 +124,8 @@ function App() {
       {activeTab === "settings" && (
         <ErrorBoundary viewName="Settings">
           <SettingsView
+            bootstrap={bootstrap}
+            onBootstrap={onBootstrap}
             onRioRestart={async () => {
               try {
                 await processApi.restartRio();
@@ -189,6 +200,44 @@ function App() {
       />
     </MainLayout>
   );
+}
+
+function App() {
+  const [bootstrap, setBootstrap] = useState<BootstrapSnapshot | null>(null);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  useEffect(() => {
+    let active = true;
+    void getBootstrap()
+      .then((snapshot) => {
+        if (active) setBootstrap(snapshot);
+      })
+      .catch((e) => {
+        if (active) setLoadError(String(e));
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
+  if (loadError)
+    return (
+      <main role="alert">
+        Cannot load desktop bootstrap: {loadError}. Check the desktop
+        configuration and restart Kiki.
+      </main>
+    );
+  if (!bootstrap) return <main>Loading desktop configuration…</main>;
+  if (bootstrap.error || !bootstrap.current_mode)
+    return (
+      <main role="alert">
+        <h1>Desktop configuration error</h1>
+        <p>{bootstrap.error}</p>
+        <p>Configuration: {bootstrap.config_path}</p>
+        <DeploymentSettings bootstrap={bootstrap} onChange={setBootstrap} />
+      </main>
+    );
+  if (bootstrap.current_mode === "rio_client")
+    return <ClientView bootstrap={bootstrap} onBootstrap={setBootstrap} />;
+  return <RuntimeApp bootstrap={bootstrap} onBootstrap={setBootstrap} />;
 }
 
 export default App;

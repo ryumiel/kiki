@@ -13,10 +13,21 @@ Responsibilities:
 - desktop-only configuration and environment editing commands
 - preview and VR command forwarding on Windows
 - Tauri event-bus / UX event bridging
+- early deployment composition and fixture-backed Rio client presentation
 
 ## Public API
 
 All `#[tauri::command]` functions are exported to the frontend via IPC:
+
+### Deployment and Rio client presentation
+Deployment commands expose the running composition, configuration errors and
+restart state; client commands operate only on owned fixture presentation. See
+[bootstrap.rs](bootstrap.rs) and [client.rs](client.rs) for their source-owned
+command declarations.
+
+Client/error compositions admit only bootstrap, client (client composition only),
+window and diagnostic commands. Runtime-only commands receive a typed denial
+before `AppState` extraction.
 
 ### Audio Management
 - `start_audio_capture(device_name: Option<String>)` — Begin microphone input
@@ -100,6 +111,8 @@ All `#[tauri::command]` functions are exported to the frontend via IPC:
 ## Sub-Modules
 
 - **`audio.rs`** — re-export shim for `kiki_runtime::audio` plus Tauri device-enumeration commands and local voice-sample playback wrapper.
+- **`bootstrap.rs`** — strict `desktop-client.json` reader and restart-based mode persistence before local runtime construction.
+- **`client.rs`** — bounded in-process client presentation state and command allowlist; production has no transport/media attachment.
 - **`bridge.rs`** — re-export shim for `kiki_runtime::bridge::stream`.
 - **`ptt.rs`** — re-export shim for `kiki_runtime::ptt`.
 - **`supervisor.rs`** — re-export shim for `kiki_runtime::supervisor`.
@@ -152,8 +165,9 @@ behavior, and frontend command/event bridging, while reusable business logic
 lives in `kiki-runtime`, `kiki-speech`, `kiki-api`, `kiki-vr`, and related
 support crates.
 
-**Runtime attachment**: `main.rs` constructs `kiki_runtime::wiring::RuntimeWiring`
-inside Tauri setup and `wiring.rs` attaches Tauri-specific pieces such as the
+**Runtime attachment**: `main.rs` selects composition before local network
+preflight. Only `local_runtime` constructs `kiki_runtime::wiring::RuntimeWiring`
+inside Tauri setup; `wiring.rs` attaches Tauri-specific pieces such as the
 event bus, UX sink, heartbeat, captured-binding forwarding, and app state.
 
 **Desktop-local commands**: this crate adds Tauri-only wrappers where the UI

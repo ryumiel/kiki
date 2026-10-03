@@ -10,6 +10,12 @@ Every artifact under `contracts/` belongs to exactly one tier below. Two kinds o
 
 Authoritative artifact: the Rust type. Types with `#[derive(TS)]` are exported by `ts-rs` into `desktop/src/contracts/` when `cargo test -p kiki-desktop` runs; the generated TypeScript is a build output, never edited by hand. `cargo test -p kiki-desktop` regenerates the exports and `npm run validate:tsrs` then post-processes and diffs the committed files, in that order in CI's Rust job and in `npm run validate:local`; `validate:tsrs` alone does not regenerate. The export set is the file list that script names (see `package.json`): a new or removed export changes the set rather than a listed file, which the diff does not see, so additions and removals are confirmed by review under documentation checklist "contracts changed". Wire-format field naming follows [wire-format-naming-convention.md](../docs/adr/wire-format-naming-convention.md).
 
+Desktop deployment and fixture presentation types are code-originated:
+`crates/kiki-desktop/src/bootstrap.rs` owns `DeploymentMode` and
+`BootstrapSnapshot`; `crates/kiki-desktop/src/client.rs` owns `ClientSnapshot`.
+Their generated TypeScript mirrors live in `desktop/src/contracts/`. These are
+Tauri UI DTOs, separate from native-client protocol messages.
+
 ### Consumer-facing data contracts
 
 Authoritative artifact: the JSON Schema or data file in this directory. Members: every `*.schema.json` at this level, every schema under `schemas/`, the intent catalog and grammar data under `intents/` other than the `_example.json` template (see [intents/README.md](intents/README.md)), per-aircraft definitions under `aircraft/`, terrain data under `terrain/`, and the data files `checklists.json`, `blocked-reasons.json`, `intent-export-metadata.json`, `intent-ux.json`, and `tool-contract.json`. Where a schema and a data file are paired (`checklists`, `intent-ux`, `fallback-audio`), the schema is authoritative for the shape and the data file for the content; Rio's `validate:contracts` checks each pair. Generated Rust and TypeScript enums and types come from `scripts/codegen/` and are build outputs. Where a Rust type also implements one of these shapes, the schema is the contract and the Rust type conforms to it.
