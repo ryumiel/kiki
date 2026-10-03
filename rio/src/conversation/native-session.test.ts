@@ -911,7 +911,7 @@ it("does not restore interrupted response authority after confirmed reconciliati
   expect(session.nativeOutcomes(op).status).toBe("not_retained");
 });
 
-it("rejects completed response identity reuse", async () => {
+it("rejects completed response identity reuse after a renewed committed turn", async () => {
   const { provider, session, output, send } = fixture();
   const op = await start(session, provider);
   commit(session, op);
@@ -922,6 +922,7 @@ it("rejects completed response identity reuse", async () => {
   expect(provider.emitNativeOutputDone(op, "completed", 1)).toBe(true);
   expect(provider.emitNativeGenerationDone(op, "completed")).toBe(true);
   expect(session.nativePlayback(op, 1, 1, "complete")).toBe(true);
+  commit(session, op, 2);
   expect(provider.emitNativeResponse(op, "completed")).toBe(false);
   expect(
     provider.emitNativeAudio(op, "completed", "item", 0, 0, Buffer.alloc(2)),
@@ -935,6 +936,7 @@ it("rejects completed response identity reuse", async () => {
       arguments: { intent: "COMMS.TANKER_REQUEST_REFUEL" },
     }),
   ).toBeNull();
+  expect(provider.emitNativeResponse(op, "fresh")).toBe(true);
   expect(output).toHaveBeenCalledTimes(1);
   expect(send).not.toHaveBeenCalled();
 });
