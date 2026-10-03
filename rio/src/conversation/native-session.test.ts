@@ -25,12 +25,13 @@ function fixture(
 ) {
   const provider = new DeterministicProvider(true);
   const output = vi.fn(() => true);
+  const outputDone = vi.fn();
   const session = new ConversationSession(
     { sendToolRequest: send },
-    { nativeAudio: output },
+    { nativeAudio: output, nativeOutputDone: outputDone },
   );
   sessions.push(session);
-  return { provider, session, send, output };
+  return { provider, session, send, output, outputDone };
 }
 
 async function start(
@@ -250,6 +251,108 @@ it("does not commit when current context installation fails", async () => {
   expect(session.nativeRelease(op, 1, 480)).toBe(false);
   expect(provider.nativeCommits).toBe(0);
   expect(provider.emitNativeResponse(op, "late")).toBe(false);
+});
+
+it.each([
+  "readiness",
+  "interruption",
+  "End",
+  "provider loss",
+] as const)("does not restore a turn revoked by %s during context installation", async (revocation) => {
+  const { provider, session } = fixture();
+  const op = await start(session, provider);
+  vi.spyOn(provider, "updateContext").mockImplementation(() => {
+    if (revocation === "readiness") {
+      session.nativeReady(op, false);
+      session.nativeReady(op, true);
+    }
+    if (revocation === "interruption") session.interrupt();
+    if (revocation === "End") void session.endNative(op);
+    if (revocation === "provider loss") provider.fail();
+  });
+  expect(session.nativePress(op, 1)).toBe(true);
+  expect(session.nativeInput(op, 1, 0, Buffer.alloc(960))).toBe(true);
+  expect(session.nativeRelease(op, 1, 480)).toBe(false);
+  expect(provider.nativeCommits).toBe(0);
+  expect(provider.emitNativeResponse(op, "revoked")).toBe(false);
+});
+
+it.each([
+  "End",
+  "provider loss",
+] as const)("does not publish Start revoked by %s during initial context installation", async (revocation) => {
+  const { provider, session } = fixture();
+  vi.spyOn(provider, "updateContext").mockImplementation(() => {
+    if (revocation === "End") void session.endNative(null);
+    else provider.fail();
+  });
+  expect(await session.startNative(provider, true)).toBeNull();
+  expect(session.nativeOperationId()).toBeNull();
+});
+
+it("cleans up Start when initial context throws after synchronous End", async () => {
+  const { provider, session } = fixture();
+  vi.spyOn(provider, "updateContext").mockImplementation(() => {
+    void session.endNative(null);
+    throw new Error("context");
+  });
+  expect(await session.startNative(provider, true)).toBeNull();
+  await vi.waitFor(() => expect(provider.getStatus().state).toBe("idle"));
+});
+
+it("ignores duplicate output completion after exact playback while generation is pending", async () => {
+  const { provider, session, outputDone } = fixture();
+  const op = await start(session, provider);
+  commit(session, op);
+  expect(provider.emitNativeResponse(op, "response")).toBe(true);
+  expect(
+    provider.emitNativeAudio(op, "response", "item", 0, 0, Buffer.alloc(2)),
+  ).toBe(true);
+  expect(provider.emitNativeOutputDone(op, "response", 1)).toBe(true);
+  expect(session.nativePlayback(op, 1, 1, "complete")).toBe(true);
+  expect(provider.emitNativeOutputDone(op, "response", 1)).toBe(false);
+  expect(outputDone).toHaveBeenCalledExactlyOnceWith(op, 1, 1);
+  expect(session.nativeOperationId()).toBe(op);
+  expect(provider.emitNativeGenerationDone(op, "response")).toBe(true);
+});
+
+it("keeps an admitted Core result deliverable after duplicate played output completion", async () => {
+  let settle!: (response: InternalToolResponse) => void;
+  const send = vi.fn(
+    (
+      _intent: Intent,
+      _args: Record<string, unknown>,
+      hooks?: DispatchAuthority,
+    ) => {
+      hooks?.onSent("tool-trace");
+      return new Promise<InternalToolResponse>((resolve) => {
+        settle = resolve;
+      });
+    },
+  );
+  const { provider, session } = fixture(send);
+  const op = await start(session, provider);
+  commit(session, op);
+  expect(provider.emitNativeResponse(op, "response")).toBe(true);
+  const result = provider.proposeNative({
+    operationId: op,
+    responseId: "response",
+    callId: "tool-call",
+    name: "execute_comm",
+    arguments: { intent: "COMMS.TANKER_REQUEST_REFUEL" },
+  });
+  await Promise.resolve();
+  expect(
+    provider.emitNativeAudio(op, "response", "item", 0, 0, Buffer.alloc(2)),
+  ).toBe(true);
+  expect(provider.emitNativeOutputDone(op, "response", 1)).toBe(true);
+  expect(session.nativePlayback(op, 1, 1, "complete")).toBe(true);
+  expect(provider.emitNativeGenerationDone(op, "response")).toBe(true);
+  expect(provider.emitNativeOutputDone(op, "response", 1)).toBe(false);
+  expect(session.nativeOperationId()).toBe(op);
+  settle({ version: CONTRACT_VERSION, executed: true, trace_id: "tool-trace" });
+  expect((await result)?.continueResponse).toBe(true);
+  expect(provider.emitNativeResponse(op, "continued")).toBe(true);
 });
 
 it("fails closed when output completion observation throws", async () => {

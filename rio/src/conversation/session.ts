@@ -51,6 +51,7 @@ type NativeOperation = {
   provider: ConversationProvider;
   native: NativeConversationProvider;
   ready: boolean;
+  authorityEpoch: number;
   responseId: string | null;
   responseIds: Set<string>;
   responseTimer: ReturnType<typeof setTimeout> | null;
@@ -169,6 +170,7 @@ export class ConversationSession {
     if (this.nativeStart) return this.nativeStart;
     if (this.nativeOperation) return Promise.resolve(this.nativeOperation.id);
     const epoch = ++this.nativeEpoch;
+    let providerHealthy = true;
     this.nativeProvider = provider;
     const deadline = new Promise<never>((_, reject) => {
       const timer = setTimeout(
@@ -204,6 +206,7 @@ export class ConversationSession {
           this.nativeOutputDone(id, responseId, samples),
         );
         provider.onHealth((connected) => {
+          if (!connected) providerHealthy = false;
           if (!connected && this.nativeOperation?.provider === provider)
             void this.endNative(this.nativeOperation.id);
         });
@@ -222,6 +225,7 @@ export class ConversationSession {
           provider,
           native: adapter,
           ready,
+          authorityEpoch: 0,
           responseId: null,
           responseIds: new Set(),
           responseTimer: null,
@@ -239,16 +243,22 @@ export class ConversationSession {
           reconciling: false,
         };
         provider.updateContext(this.context);
+        if (
+          epoch !== this.nativeEpoch ||
+          !providerHealthy ||
+          provider.getStatus().state !== "connected"
+        ) {
+          this.scheduleNativeCleanup(provider);
+          return null;
+        }
         this.nativeOperation = operation;
         return id;
       } catch {
-        if (epoch === this.nativeEpoch) {
-          ++this.nativeEpoch;
-          this.scheduleNativeCleanup(
-            provider,
-            this.nativePendingConnect ?? undefined,
-          );
-        }
+        if (epoch === this.nativeEpoch) ++this.nativeEpoch;
+        this.scheduleNativeCleanup(
+          provider,
+          this.nativePendingConnect ?? undefined,
+        );
         return null;
       } finally {
         if (this.nativeSetupTimer) clearTimeout(this.nativeSetupTimer);
@@ -319,6 +329,7 @@ export class ConversationSession {
     if (!op) return false;
     op.ready = ready;
     if (!ready) {
+      op.authorityEpoch++;
       op.committed = false;
       op.entitlement = null;
       for (const cancel of this.pending) cancel();
@@ -365,6 +376,7 @@ export class ConversationSession {
     }
     op.committed = false;
     op.entitlement = null;
+    op.authorityEpoch++;
     op.lastUtterance = utteranceId;
     const timer = setTimeout(() => this.abortNativeInput(op), 20_000);
     op.input = { id: utteranceId, samples: 0, timer };
@@ -423,8 +435,19 @@ export class ConversationSession {
     clearTimeout(input.timer);
     op.input = null;
     if (!input.samples) return false;
+    const authorityEpoch = op.authorityEpoch;
     try {
       op.provider.updateContext(this.context);
+      if (
+        this.currentNative(id) !== op ||
+        !op.ready ||
+        op.authorityEpoch !== authorityEpoch ||
+        op.input ||
+        op.inputAborting ||
+        op.reconciling ||
+        op.provider.getStatus().state !== "connected"
+      )
+        return false;
       op.committed = true;
       op.entitlement = "initial";
       op.native.commitNativeInput();
@@ -639,7 +662,7 @@ export class ConversationSession {
     const op = this.currentNative(id);
     const output = op?.output;
     if (!op || op.responseId !== responseId) return false;
-    if (output?.done) return false;
+    if (op.audioFinalized || output?.done) return false;
     if (!output || output.samples !== finalSamples) {
       void this.endNative(id);
       return false;
@@ -697,6 +720,7 @@ export class ConversationSession {
   }
   private async retireNativeResponse(op: NativeOperation): Promise<void> {
     if (op.reconciling) return;
+    op.authorityEpoch++;
     const responseId = op.responseId;
     const output = op.output;
     op.committed = false;
