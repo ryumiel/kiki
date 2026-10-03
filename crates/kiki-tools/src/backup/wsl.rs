@@ -16,7 +16,7 @@ fn get_wsl_mount_root() -> String {
     {
         let wsl_conf = Path::new("/etc/wsl.conf");
         if wsl_conf.exists() {
-            if let Ok(content) = fs::read_to_string(wsl_conf) {
+            if let Ok(content) = std::fs::read_to_string(wsl_conf) {
                 let mut root = String::from("/mnt/");
                 let mut in_automount = false;
                 for line in content.lines() {
