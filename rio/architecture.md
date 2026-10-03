@@ -51,9 +51,10 @@ work. The adapter alone translates turn submission, interruption and result cont
 provider response-create/cancel operations.
 
 PCM transport is optional in the implemented provider interface. Grok consumes and produces
-24 kHz PCM through `provider.pcm`. The deterministic native-media adapter exercises
-configuration, context, readiness/failure, transcripts, tools, interruption, replacement
-and cleanup without real audio. It is neither a desktop client implementation nor
+24 kHz PCM through `provider.pcm`. The optional identified native provider extension
+supports operation-scoped input, response/item audio, cancellation and history
+reconciliation. The deterministic adapter exercises that session boundary without
+real audio or a client socket. It is neither a desktop client implementation nor
 an OpenAI provider adapter. Kiki implements no personal credential reader/refresh owner
 or native WebRTC stack. Provider credentials must not enter Core control messages.
 
@@ -68,8 +69,8 @@ qualification work. OAuth feasibility is not a prerequisite for this offline pre
 
 ## Lifecycle and recovery
 
-This section describes the implemented baseline. Native-client operation closure and
-playback requirements in the transition section remain new work.
+This section describes the implemented Rio session and provider boundary. Native
+gateway, device transport and live provider integration remain new work.
 
 | Lifecycle | Authority and terminal behavior |
 |-----------|----------------------------------|
@@ -80,6 +81,24 @@ playback requirements in the transition section remain new work.
 | Tool invocation | Shared session; one dispatch per provider call ID, with a separate Core trace ID |
 | Execution outcome | Core; speech interruption does not cancel or undo a dispatched action |
 | State cache | `CoreStateClient`; every stream connection and resync request fetches a new authoritative snapshot |
+
+The native session admits one explicitly ready operation after provider configuration
+and connection acknowledgement. Start joins pending work or returns the active ID;
+End revokes authority before cleanup. Pending connect and cleanup are fenced, with
+10 s setup and 5 s cleanup waits. Unconfirmed work quarantines a new Start. Native
+input uses monotonic utterance IDs, contiguous profile frames, a 480,000-sample
+cap and a 20 s held deadline. Invalid current input is discarded without commit.
+Identified response audio maps to one provider item/content timeline, with a
+1,440,000-sample cap, 30 s generation deadline and 5 s playback progress deadline.
+Interruption uses the conservative played cursor for provider reconciliation;
+failure or provider loss ends the operation.
+
+Native tools use the same validated intent and Core coordinator path. Session
+reservations count against the profile's 128-outcome capacity before dispatch;
+the coordinator rechecks authority at the actual send and acknowledges its trace.
+Already sent Core results remain observable after End while obsolete provider
+delivery is canceled. Settled records expire after 60 s. In-flight reservations
+are internal, and neither End nor a missing snapshot implies Core cancellation.
 
 A replacement session ignores callbacks retained by the previous provider. Adapters must also
 reject events from previous transport generations; Grok checks socket generations and retired

@@ -244,8 +244,8 @@ or default switch is established by passing the Mac client journey.
 
 | Evidence system and stable reference | Checked concern and result | Follow-up owner |
 | --- | --- | --- |
-| Git source: [provider interface](../../rio/src/conversation/provider.ts) | Inspected: internal capabilities/proposals exist; operation/response and played-output identities are absent | [Rio architecture](../../rio/architecture.md) |
-| Git source: [session](../../rio/src/conversation/session.ts), [session tests](../../rio/src/conversation/session.test.ts) | Inspected: replacement fencing, bounded duplicate suppression and delivery exist; client admission and independent result cache are not implemented | Rio session implementation |
+| Git source: [provider interface](../../rio/src/conversation/provider.ts) | Inspected: optional identified native adapter events, input, cancellation and history reconciliation coexist with legacy provider callbacks | [Rio architecture](../../rio/architecture.md) |
+| Git source: [session](../../rio/src/conversation/session.ts), [native session tests](../../rio/src/conversation/native-session.test.ts) | Inspected: operation admission, input/output accounting and independent bounded observed outcomes are implemented at the Rio session seam; gateway/device integration remains pending | Rio session implementation |
 | Git source: [composition](../../rio/src/index.ts), [audio ingress](../../rio/src/transport/audio-ws.ts) | Inspected: current output goes to Core and legacy input is not the native-client service | Rio composition and future client contract |
 | Git tests: [control-loop simulation](../../rio/tests/sim/control-loop.ts) | Existing Core validation/fault fixture; not run as native-client qualification and does not prove NC-01–NC-08 | Rio/client integration verification |
 | Git source: [desktop startup](../../crates/kiki-desktop/src/main.rs) | Independent client composition now skips local Core preflight and RuntimeWiring; live transport/media integration and real-device qualification remain pending | [Desktop architecture boundaries](../../desktop/README.md#architecture-boundaries) |

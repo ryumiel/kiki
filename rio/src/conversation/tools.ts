@@ -62,35 +62,37 @@ const validateChecklist = new Ajv({ allErrors: true }).compile(
 );
 export type ToolDispatcher = Pick<RioCoordinator, "sendToolRequest">;
 
-export async function dispatchProposal(
-  core: ToolDispatcher,
+export function validateProposal(
   proposal: ProviderToolProposal,
-): Promise<string> {
+): { intent: Intent; args: Record<string, unknown> } | { reason: string } {
   const validate =
     proposal.name === "execute_comm"
       ? validateComm
       : proposal.name === "execute_checklist"
         ? validateChecklist
         : null;
-  if (!validate) {
-    return JSON.stringify({
-      success: false,
-      outcome: "rejected",
-      reason: "UNSUPPORTED_TOOL",
-    });
-  }
-  if (!validate(proposal.arguments)) {
-    return JSON.stringify({
-      success: false,
-      outcome: "rejected",
-      reason: "INVALID_ARGUMENTS",
-    });
-  }
+  if (!validate) return { reason: "UNSUPPORTED_TOOL" };
+  if (!validate(proposal.arguments)) return { reason: "INVALID_ARGUMENTS" };
   const { intent, ...args } = proposal.arguments as { intent: Intent } & Record<
     string,
     unknown
   >;
-  const response = await core.sendToolRequest(intent, args);
+  return { intent, args };
+}
+
+export async function dispatchProposal(
+  core: ToolDispatcher,
+  proposal: ProviderToolProposal,
+): Promise<string> {
+  const validated = validateProposal(proposal);
+  if ("reason" in validated) {
+    return JSON.stringify({
+      success: false,
+      outcome: "rejected",
+      reason: validated.reason,
+    });
+  }
+  const response = await core.sendToolRequest(validated.intent, validated.args);
   return JSON.stringify({
     success: response.executed,
     outcome: response.executed ? "executed" : (response.outcome ?? "rejected"),

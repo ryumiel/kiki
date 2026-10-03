@@ -116,10 +116,11 @@ client protocol or OpenAI integration. Desktop client mode now has independent
 bootstrap, shutdown ownership and fixture-backed presentation; local-runtime
 composition remains the default. Live client transport, media and device
 qualification remain implementation work.
-The direct provider adapter, client admission and playback accounting, credential
-owner, and bounded outcome ledger are not yet
-implemented. The intended local client contract is registered, but its runtime consumers and
-runtime conformance integration remain new work. Committed schema fixtures and
+The Rio native session seam now owns operation admission, playback accounting and
+bounded observed outcomes with a deterministic provider fixture. The live provider
+adapter, client gateway and credential owner remain new work. The intended local
+client contract is registered, but its gateway/device consumers and runtime
+conformance integration remain new work. Committed schema fixtures and
 profile checks validate the intended contract independently of those consumers. Core schemas remain unchanged; a future
 native worker needs its own evidence and design before implementation.
 

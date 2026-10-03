@@ -3,9 +3,9 @@
 ## Scope and authority
 
 This is the intended v1 boundary for one Kiki Rust/Tauri client and Rio on the
-same Mac. Stateless Rio and desktop wire codecs and independent desktop client
-presentation are implemented; gateway, session, provider and media integration
-remain future work. The desktop displays the intended endpoint but does not
+same Mac. Stateless Rio and desktop wire codecs, Rio's native session/provider seam
+and independent desktop client presentation are implemented. Gateway, live provider
+adapter and device media integration remain future work. The desktop displays the intended endpoint but does not
 attach to it. Rio remains Node/TypeScript;
 Core retains cockpit validation and execution through the existing Core–Rio IPC.
 
@@ -17,10 +17,13 @@ owns provider/tool responsibilities. The schema and codec tests establish wire
 compatibility; they do not establish runtime interaction behavior.
 
 Runtime validation belongs to the code that admits a connection, command, audio
-frame or tool dispatch. The gateway, session, provider adapter and Rust media
-client must select and test their scheduling, timeouts and resource budgets while
-implementing that behavior. Document the resulting shared semantics here in the
-same changes. Do not add a separate lifecycle model or policy-validation service.
+frame or tool dispatch. The Rio session uses a 10 s provider setup deadline,
+5 s End cleanup wait, 20 s held-PTT deadline, 30 s response generation deadline,
+5 s playback-progress deadline, 5 s provider-history reconciliation deadline,
+and 60 s settled-outcome retention. Unconfirmed setup/cleanup quarantines a new
+Start. The gateway, live provider adapter and Rust media client must select and
+test compatible scheduling, transit and queue budgets when implementing their
+paths. Do not add a separate lifecycle model or policy-validation service.
 
 ## Local connection and trust
 
@@ -179,7 +182,9 @@ or `unknown` when timeout, connection loss or lost correlation prevents observin
 the result. End alone does not settle a dispatched action; its reservation remains
 until the existing correlation path settles it. A snapshot with no settled records
 returns `not_retained`, which does not assert that no action is still in flight.
-Records preserve operation, trace and validated intent identity. Already-dispatched
+Records preserve operation, trace and validated intent identity. The implemented Rio
+session reserves the profile's 128 slots including in-flight and unknown work,
+and expires settled records after 60 s without evicting live reservations. Already-dispatched
 Core actions can finish after End; End cannot undo them. Only results within the
 existing Core correlation window update their outcomes. There is no persistence,
 cross-restart recovery or automatic action replay.
@@ -187,7 +192,7 @@ cross-restart recovery or automatic action replay.
 Snapshots contain only records for the requested operation, with unique trace IDs.
 `retained` has at least one record; `not_retained` has none and covers empty,
 expired, unknown operations and restart. Keep executed, rejected and unknown
-results distinct. The session implementation chooses finite retention/capacity;
+results distinct. The session's retention and capacity are stated above;
 the gateway must serialize snapshots within the wire limits. Reasons are bounded
 sanitized codes or summaries, never raw payloads or credentials.
 

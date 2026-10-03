@@ -1,7 +1,11 @@
-import { randomUUID } from "node:crypto";
-import { CONVERSATION_INSTRUCTIONS } from "./policy";
+import { randomBytes, randomUUID } from "node:crypto";
+import type { InternalToolResponse } from "../coordinator/coordinator";
+import { CONVERSATION_INSTRUCTIONS, INITIAL_AIRBRIDGE_PROFILE } from "./policy";
 import type {
   ConversationProvider,
+  NativeAudioEvent,
+  NativeConversationProvider,
+  NativeToolProposal,
   ProviderContext,
   ProviderSessionConfig,
   ProviderToolResult,
@@ -10,9 +14,82 @@ import {
   CONVERSATION_TOOLS,
   dispatchProposal,
   type ToolDispatcher,
+  validateProposal,
 } from "./tools";
 
+const nativeProfile: {
+  audio: { max_frame_samples: number };
+  limits: { outcome_capacity: number; max_utterance_samples: number };
+} = require("../../../contracts/native-client-v1.json");
+type OutcomeRecord = {
+  trace_id: string;
+  operation_id: string;
+  intent_id: string;
+  result: "executed" | "rejected" | "unknown";
+  reason: string;
+};
+type NativeInput = {
+  id: number;
+  samples: number;
+  timer: ReturnType<typeof setTimeout>;
+};
+type NativeOutput = {
+  id: number;
+  responseId: string;
+  itemId: string;
+  contentIndex: number;
+  samples: number;
+  played: number;
+  done: boolean;
+  timer: ReturnType<typeof setTimeout>;
+};
+type NativeOperation = {
+  id: string;
+  provider: ConversationProvider;
+  native: NativeConversationProvider;
+  ready: boolean;
+  responseId: string | null;
+  responseTimer: ReturnType<typeof setTimeout> | null;
+  input: NativeInput | null;
+  inputAborting: boolean;
+  lastUtterance: number;
+  output: NativeOutput | null;
+  lastOutput: number;
+  calls: Set<string>;
+  reconciling: boolean;
+};
+const positiveId = (value: number) =>
+  Number.isSafeInteger(value) && value > 0 && value <= 2_147_483_647;
+const boundedReason = (reason: unknown) =>
+  typeof reason === "string" && /^[A-Z][A-Z0-9_]{0,127}$/.test(reason)
+    ? reason
+    : "CORE_REJECTED";
+async function within<T>(
+  value: Promise<T> | T,
+  ms: number,
+  fallback: T,
+): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | null = null;
+  try {
+    return await Promise.race([
+      Promise.resolve(value),
+      new Promise<T>((resolve) => {
+        timer = setTimeout(() => resolve(fallback), ms);
+      }),
+    ]);
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
 export interface ConversationObserver {
+  nativeAudio?: (
+    operationId: string,
+    outputId: number,
+    startSample: number,
+    pcm: Buffer,
+  ) => boolean;
+  nativeOutcome?: (record: OutcomeRecord) => void;
   transcript?: (
     text: string,
     speaker: "pilot" | "kiki",
@@ -28,6 +105,7 @@ export class ConversationSession {
   readonly conversationId = randomUUID();
   private context: ProviderContext = { channel: null };
   private provider: ConversationProvider | null = null;
+  private legacyReplacements = 0;
   private generation = 0;
   private interruption = 0;
   private calls = new Set<string>();
@@ -35,11 +113,641 @@ export class ConversationSession {
   private pressed = false;
   private hasAudio = false;
   private pressTimer: ReturnType<typeof setTimeout> | null = null;
+  private nativeOperation: NativeOperation | null = null;
+  private nativeStart: Promise<string | null> | null = null;
+  private nativeProvider: ConversationProvider | null = null;
+  private nativeEpoch = 0;
+  private nativeCleanup: Promise<void> = Promise.resolve();
+  private nativeQuarantined = false;
+  private outcomes = new Map<
+    string,
+    { record?: OutcomeRecord; expires?: ReturnType<typeof setTimeout> }
+  >();
   constructor(
     private readonly core: ToolDispatcher,
     private readonly observer: ConversationObserver = {},
     private readonly timeoutMs = 10_000,
   ) {}
+
+  nativeOperationId(): string | null {
+    return this.nativeOperation?.id ?? null;
+  }
+  startNative(
+    provider: ConversationProvider,
+    ready: boolean,
+  ): Promise<string | null> {
+    const adapter = provider.native;
+    if (
+      !adapter ||
+      !ready ||
+      this.provider ||
+      this.legacyReplacements > 0 ||
+      this.nativeQuarantined ||
+      (this.nativeProvider && this.nativeProvider !== provider)
+    )
+      return Promise.resolve(null);
+    if (this.nativeStart) return this.nativeStart;
+    if (this.nativeOperation) return Promise.resolve(this.nativeOperation.id);
+    const epoch = ++this.nativeEpoch;
+    this.nativeProvider = provider;
+    const deadline = new Promise<never>((_, reject) => {
+      const timer = setTimeout(
+        () => reject(new Error("NATIVE_SETUP_TIMEOUT")),
+        10_000,
+      );
+      this.nativeSetupTimer = timer;
+    });
+    const run = (async () => {
+      try {
+        await this.nativeCleanup;
+        if (epoch !== this.nativeEpoch) {
+          this.scheduleNativeCleanup(provider);
+          return null;
+        }
+        provider.configure({
+          instructions: CONVERSATION_INSTRUCTIONS,
+          tools: CONVERSATION_TOOLS,
+          profile: INITIAL_AIRBRIDGE_PROFILE,
+        });
+        adapter.onNativeToolProposal((proposal) =>
+          this.nativeProposal(proposal),
+        );
+        adapter.onNativeAudio((event) => this.nativeAudio(event));
+        adapter.onNativeResponse((id, responseId) =>
+          this.nativeResponse(id, responseId),
+        );
+        adapter.onNativeOutputDone((id, responseId, samples) =>
+          this.nativeOutputDone(id, responseId, samples),
+        );
+        provider.onHealth((connected) => {
+          if (!connected && this.nativeOperation?.provider === provider)
+            void this.endNative(this.nativeOperation.id);
+        });
+        const connect = provider.connect();
+        this.nativePendingConnect = connect;
+        await Promise.race([connect, deadline]);
+        if (epoch !== this.nativeEpoch) {
+          this.scheduleNativeCleanup(provider, connect);
+          return null;
+        }
+        if (provider.getStatus().state !== "connected")
+          throw new Error("NATIVE_NOT_READY");
+        const id = randomBytes(16).toString("hex");
+        this.nativeOperation = {
+          id,
+          provider,
+          native: adapter,
+          ready,
+          responseId: null,
+          responseTimer: null,
+          input: null,
+          inputAborting: false,
+          lastUtterance: 0,
+          output: null,
+          lastOutput: 0,
+          calls: new Set(),
+          reconciling: false,
+        };
+        return id;
+      } catch {
+        if (epoch === this.nativeEpoch) {
+          ++this.nativeEpoch;
+          this.scheduleNativeCleanup(
+            provider,
+            this.nativePendingConnect ?? undefined,
+          );
+        }
+        return null;
+      } finally {
+        if (this.nativeSetupTimer) clearTimeout(this.nativeSetupTimer);
+        this.nativeSetupTimer = null;
+        this.nativePendingConnect = null;
+        this.nativeStart = null;
+      }
+    })();
+    this.nativeStart = run;
+    return run;
+  }
+  private nativeSetupTimer: ReturnType<typeof setTimeout> | null = null;
+  private nativePendingConnect: Promise<void> | null = null;
+  private scheduleNativeCleanup(
+    provider: ConversationProvider,
+    pending?: Promise<void>,
+  ): void {
+    this.nativeQuarantined = true;
+    this.nativeCleanup = (async () => {
+      try {
+        if (pending) await pending.catch(() => {});
+        await provider.disconnect();
+      } catch {
+        /* provider is retired */
+      } finally {
+        if (this.nativeProvider === provider) this.nativeProvider = null;
+        this.nativeQuarantined = false;
+      }
+    })();
+  }
+  async endNative(operationId: string | null): Promise<boolean> {
+    const op = this.nativeOperation;
+    if (!op) {
+      if (operationId !== null || !this.nativeStart) return false;
+      ++this.nativeEpoch;
+      this.nativeQuarantined = true;
+      // The pending Start owns its eventual connection cleanup.
+      return true;
+    }
+    if (operationId !== null && operationId !== op.id) return false;
+    this.nativeOperation = null;
+    ++this.nativeEpoch;
+    if (op.input) clearTimeout(op.input.timer);
+    if (op.responseTimer) clearTimeout(op.responseTimer);
+    if (op.output) clearTimeout(op.output.timer);
+    for (const cancel of this.pending) cancel();
+    this.scheduleNativeCleanup(op.provider);
+    await this.nativeCleanupWait();
+    return true;
+  }
+  private async nativeCleanupWait(): Promise<void> {
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    await Promise.race([
+      this.nativeCleanup,
+      new Promise<void>((resolve) => {
+        timer = setTimeout(resolve, 5_000);
+      }),
+    ]);
+    if (timer) clearTimeout(timer);
+  }
+  private currentNative(id: string): NativeOperation | null {
+    const op = this.nativeOperation;
+    return op?.id === id ? op : null;
+  }
+  nativeReady(id: string, ready: boolean): boolean {
+    const op = this.currentNative(id);
+    if (!op) return false;
+    op.ready = ready;
+    if (!ready) {
+      this.abortNativeInput(op);
+      if (op.output) void this.retireNativeResponse(op);
+    }
+    return true;
+  }
+  nativePress(
+    id: string,
+    utteranceId: number,
+    interruptedOutputId: number | null = null,
+    playedSamples = 0,
+  ): boolean {
+    const op = this.currentNative(id);
+    if (
+      !op ||
+      !op.ready ||
+      op.reconciling ||
+      op.inputAborting ||
+      op.input ||
+      !positiveId(utteranceId) ||
+      utteranceId <= op.lastUtterance
+    )
+      return false;
+    if (op.output) {
+      if (
+        interruptedOutputId !== op.output.id ||
+        !Number.isSafeInteger(playedSamples) ||
+        playedSamples < op.output.played ||
+        playedSamples > op.output.samples
+      ) {
+        void this.endNative(id);
+        return false;
+      }
+      op.output.played = playedSamples;
+    } else if (interruptedOutputId !== null || playedSamples !== 0) {
+      void this.endNative(id);
+      return false;
+    }
+    if (op.responseId) {
+      void this.retireNativeResponse(op);
+      return false;
+    }
+    op.lastUtterance = utteranceId;
+    const timer = setTimeout(() => this.abortNativeInput(op), 20_000);
+    op.input = { id: utteranceId, samples: 0, timer };
+    return true;
+  }
+  nativeInput(
+    id: string,
+    utteranceId: number,
+    startSample: number,
+    pcm: Buffer,
+  ): boolean {
+    const op = this.currentNative(id);
+    if (!op) return false;
+    const input = op.input;
+    if (!input) return false;
+    if (input.id !== utteranceId) {
+      this.abortNativeInput(op);
+      return false;
+    }
+    const samples = Buffer.isBuffer(pcm) ? pcm.length / 2 : 0;
+    if (
+      !Number.isInteger(samples) ||
+      samples < 1 ||
+      samples > nativeProfile.audio.max_frame_samples ||
+      startSample !== input.samples ||
+      input.samples + samples > nativeProfile.limits.max_utterance_samples
+    ) {
+      this.abortNativeInput(op);
+      return false;
+    }
+    try {
+      op.native.appendNativeInput(pcm);
+      input.samples += samples;
+      return true;
+    } catch {
+      void this.endNative(id);
+      return false;
+    }
+  }
+  nativeRelease(
+    id: string,
+    utteranceId: number,
+    finalSamples: number,
+  ): boolean {
+    const op = this.currentNative(id);
+    if (!op || !op.input) return false;
+    if (op.input.id !== utteranceId) {
+      this.abortNativeInput(op);
+      return false;
+    }
+    const input = op.input;
+    if (finalSamples !== input.samples) {
+      this.abortNativeInput(op);
+      return false;
+    }
+    clearTimeout(input.timer);
+    op.input = null;
+    if (!input.samples) return false;
+    try {
+      op.native.commitNativeInput();
+      return true;
+    } catch {
+      void this.endNative(id);
+      return false;
+    }
+  }
+  private abortNativeInput(op: NativeOperation): void {
+    if (!op.input) return;
+    clearTimeout(op.input.timer);
+    op.input = null;
+    op.inputAborting = true;
+    try {
+      void Promise.resolve(op.native.discardNativeInput()).then(
+        () => {
+          op.inputAborting = false;
+        },
+        () => {
+          void this.endNative(op.id);
+        },
+      );
+    } catch {
+      void this.endNative(op.id);
+    }
+  }
+  nativeResponse(id: string, responseId: string): boolean {
+    const op = this.currentNative(id);
+    if (
+      !op ||
+      !op.ready ||
+      op.reconciling ||
+      op.responseId ||
+      !responseId ||
+      responseId.length > 128
+    )
+      return false;
+    op.responseId = responseId;
+    op.responseTimer = setTimeout(() => {
+      void this.endNative(id);
+    }, 30_000);
+    return true;
+  }
+  private nativeAudio(event: NativeAudioEvent): boolean {
+    const op = this.currentNative(event.operationId);
+    if (
+      !op ||
+      op.responseId !== event.responseId ||
+      !op.ready ||
+      op.reconciling
+    )
+      return false;
+    const samples = event.pcm?.length / 2;
+    if (
+      !event.itemId ||
+      event.itemId.length > 128 ||
+      !Number.isSafeInteger(event.contentIndex) ||
+      event.contentIndex < 0 ||
+      !Buffer.isBuffer(event.pcm) ||
+      !Number.isInteger(samples) ||
+      samples < 1
+    ) {
+      void this.endNative(op.id);
+      return false;
+    }
+    if (!op.output) {
+      if (event.startSample !== 0) {
+        void this.endNative(op.id);
+        return false;
+      }
+      const id = ++op.lastOutput;
+      op.output = {
+        id,
+        responseId: event.responseId,
+        itemId: event.itemId,
+        contentIndex: event.contentIndex,
+        samples: 0,
+        played: 0,
+        done: false,
+        timer: setTimeout(() => {
+          void this.endNative(op.id);
+        }, 5_000),
+      };
+    }
+    const output = op.output;
+    if (
+      output.responseId !== event.responseId ||
+      output.itemId !== event.itemId ||
+      output.contentIndex !== event.contentIndex ||
+      output.done ||
+      event.startSample !== output.samples ||
+      output.samples + samples > 1_440_000
+    ) {
+      void this.endNative(op.id);
+      return false;
+    }
+    for (
+      let offset = 0;
+      offset < samples;
+      offset += nativeProfile.audio.max_frame_samples
+    ) {
+      const frame = event.pcm.subarray(
+        offset * 2,
+        Math.min(samples, offset + nativeProfile.audio.max_frame_samples) * 2,
+      );
+      const start = output.samples;
+      output.samples += frame.length / 2;
+      let accepted = false;
+      try {
+        accepted =
+          this.observer.nativeAudio?.(op.id, output.id, start, frame) !== false;
+      } catch {
+        accepted = false;
+      }
+      if (
+        !accepted ||
+        this.currentNative(op.id) !== op ||
+        op.output !== output
+      ) {
+        void this.endNative(op.id);
+        return false;
+      }
+    }
+    return true;
+  }
+  nativeOutputDone(
+    id: string,
+    responseId: string,
+    finalSamples: number,
+  ): boolean {
+    const op = this.currentNative(id);
+    const output = op?.output;
+    if (!op || op.responseId !== responseId) return false;
+    if (!output || output.samples !== finalSamples || output.done) {
+      void this.endNative(id);
+      return false;
+    }
+    output.done = true;
+    if (op.responseTimer) clearTimeout(op.responseTimer);
+    op.responseTimer = null;
+    return true;
+  }
+  nativePlayback(
+    id: string,
+    outputId: number,
+    playedSamples: number,
+    state: "playing" | "complete" | "aborted",
+  ): boolean {
+    const op = this.currentNative(id);
+    const output = op?.output;
+    if (!op || !output || output.id !== outputId) return false;
+    if (
+      !Number.isSafeInteger(playedSamples) ||
+      playedSamples < output.played ||
+      playedSamples > output.samples ||
+      (state === "complete" &&
+        (!output.done || playedSamples !== output.samples))
+    ) {
+      void this.endNative(id);
+      return false;
+    }
+    if (state === "playing" && playedSamples === output.played) return true;
+    output.played = playedSamples;
+    clearTimeout(output.timer);
+    if (state === "aborted") {
+      void this.retireNativeResponse(op);
+      return true;
+    }
+    if (state === "complete") {
+      op.output = null;
+      op.responseId = null;
+      if (op.responseTimer) clearTimeout(op.responseTimer);
+      op.responseTimer = null;
+      return true;
+    }
+    output.timer = setTimeout(() => {
+      void this.endNative(id);
+    }, 5_000);
+    return true;
+  }
+  private async retireNativeResponse(op: NativeOperation): Promise<void> {
+    const responseId = op.responseId;
+    const output = op.output;
+    op.responseId = null;
+    op.output = null;
+    op.reconciling = true;
+    for (const cancel of this.pending) cancel();
+    if (op.responseTimer) clearTimeout(op.responseTimer);
+    op.responseTimer = null;
+    if (output) clearTimeout(output.timer);
+    if (!responseId) {
+      op.reconciling = false;
+      return;
+    }
+    try {
+      const cancel = await within(
+        Promise.resolve(op.native.cancelNativeResponse(responseId)).then(
+          () => true,
+        ),
+        5_000,
+        false,
+      );
+      if (!cancel) throw new Error("CANCEL_TIMEOUT");
+      if (
+        output &&
+        !(await within(
+          Promise.resolve(
+            op.native.reconcileNativeHistory(
+              output.itemId,
+              output.contentIndex,
+              output.played,
+            ),
+          ),
+          5_000,
+          false,
+        ))
+      )
+        throw new Error("UNRELIABLE_HISTORY");
+      if (this.currentNative(op.id) === op) op.reconciling = false;
+    } catch {
+      if (this.currentNative(op.id) === op) void this.endNative(op.id);
+    }
+  }
+  private async nativeProposal(
+    proposal: NativeToolProposal,
+  ): Promise<ProviderToolResult | null> {
+    const op = this.currentNative(proposal.operationId);
+    if (
+      !op ||
+      op.responseId !== proposal.responseId ||
+      op.reconciling ||
+      typeof proposal.callId !== "string" ||
+      !proposal.callId ||
+      proposal.callId.length > 256 ||
+      op.calls.has(proposal.callId)
+    )
+      return null;
+    if (op.calls.size >= 1024) {
+      void this.endNative(op.id);
+      return null;
+    }
+    op.calls.add(proposal.callId);
+    const validated = validateProposal(proposal);
+    if ("reason" in validated)
+      return {
+        output: JSON.stringify({
+          success: false,
+          outcome: "rejected",
+          reason: validated.reason,
+        }),
+        continueResponse: true,
+      };
+    if (this.outcomes.size >= nativeProfile.limits.outcome_capacity)
+      return {
+        output: JSON.stringify({
+          success: false,
+          outcome: "rejected",
+          reason: "OUTCOME_CAPACITY",
+        }),
+        continueResponse: false,
+      };
+    const reservation = randomUUID();
+    this.outcomes.set(reservation, {});
+    let trace: string | null = null;
+    let observed = false;
+    const authorized = () =>
+      this.currentNative(op.id) === op &&
+      op.responseId === proposal.responseId &&
+      !op.reconciling;
+    const observe = (response: InternalToolResponse | null) => {
+      if (observed) return;
+      observed = true;
+      if (!trace) {
+        this.outcomes.delete(reservation);
+        return;
+      }
+      const result =
+        response?.outcome === "unknown" || !response
+          ? "unknown"
+          : response.executed
+            ? "executed"
+            : "rejected";
+      const record: OutcomeRecord = {
+        trace_id: trace,
+        operation_id: op.id,
+        intent_id: validated.intent,
+        result,
+        reason:
+          result === "executed"
+            ? "EXECUTED"
+            : boundedReason(
+                response?.blocked_reason ??
+                  (result === "unknown" ? "DISPATCH_FAILED" : "CORE_REJECTED"),
+              ),
+      };
+      const expires = setTimeout(
+        () => this.outcomes.delete(reservation),
+        60_000,
+      );
+      this.outcomes.set(reservation, { record, expires });
+      try {
+        this.observer.nativeOutcome?.({ ...record });
+      } catch {
+        /* observation remains retained */
+      }
+    };
+    return new Promise<ProviderToolResult | null>((resolve) => {
+      let delivered = false;
+      const finish = (value: ProviderToolResult | null) => {
+        if (delivered) return;
+        delivered = true;
+        this.pending.delete(cancel);
+        resolve(value);
+      };
+      const cancel = () => finish(null);
+      this.pending.add(cancel);
+      void Promise.resolve().then(async () => {
+        if (!authorized()) {
+          this.outcomes.delete(reservation);
+          finish(null);
+          return;
+        }
+        try {
+          const response = await this.core.sendToolRequest(
+            validated.intent,
+            validated.args,
+            {
+              authorized,
+              onSent: (id) => {
+                trace = id;
+              },
+            },
+          );
+          observe(response);
+          if (authorized())
+            finish({
+              output: JSON.stringify({
+                success: response.executed,
+                outcome: response.executed
+                  ? "executed"
+                  : (response.outcome ?? "rejected"),
+                reason: response.blocked_reason,
+                trace_id: response.trace_id,
+              }),
+              continueResponse: true,
+            });
+          else finish(null);
+        } catch {
+          observe(null);
+          finish(null);
+        }
+      });
+    });
+  }
+  nativeOutcomes(operationId: string): {
+    status: "retained" | "not_retained";
+    records: OutcomeRecord[];
+  } {
+    const records = [...this.outcomes.values()].flatMap((entry) =>
+      entry.record?.operation_id === operationId ? [{ ...entry.record }] : [],
+    );
+    return { status: records.length ? "retained" : "not_retained", records };
+  }
 
   async replace(
     provider: ConversationProvider,
@@ -48,109 +756,120 @@ export class ConversationSession {
       tools: CONVERSATION_TOOLS,
     },
   ): Promise<void> {
-    await this.close();
-    const generation = ++this.generation;
-    this.provider = provider;
-    this.calls.clear();
-    const active = () =>
-      this.provider === provider && generation === this.generation;
-    provider.onTranscript((text, final) => {
-      if (active()) this.observer.transcript?.(text, "pilot", final);
-    });
-    provider.onResponseText((text, final) => {
-      if (active()) this.observer.transcript?.(text, "kiki", final);
-    });
-    provider.onResponseDone(() => {
-      if (active()) this.observer.done?.();
-    });
-    provider.onHealth((ready) => {
-      if (!active()) return;
-      if (!ready) {
-        this.resetPress();
-        for (const cancel of this.pending) cancel();
-      }
-      this.observer.health?.(ready);
-    });
-    provider.onToolProposal(async (proposal) => {
-      if (!active() || provider.getStatus().state !== "connected") return null;
-      if (
-        typeof proposal.callId !== "string" ||
-        !proposal.callId ||
-        proposal.callId.length > 256
-      )
-        return null;
-      if (this.calls.has(proposal.callId)) return null;
-      // Never evict and then dispatch a repeated call. Capacity ends this session.
-      if (this.calls.size >= 1024) {
-        void this.close();
-        // Teardown suppresses provider callbacks. Report the session-owned
-        // failure directly, after input and pending deliveries are stopped.
-        this.observer.health?.(
-          false,
-          "Conversation call-ID capacity exhausted; restart Rio",
-        );
-        return null;
-      }
-      this.calls.add(proposal.callId);
-      if (this.pending.size >= 32)
-        return {
-          output: JSON.stringify({
-            success: false,
-            outcome: "rejected",
-            reason: "BUSY",
-          }),
-          continueResponse: true,
-        };
-      const interruption = this.interruption;
-      return new Promise<ProviderToolResult | null>((resolve) => {
-        let settled = false;
-        const finish = (output: string | null) => {
-          if (settled) return;
-          settled = true;
-          clearTimeout(timer);
-          this.pending.delete(cancel);
-          resolve(
-            output !== null && active()
-              ? { output, continueResponse: interruption === this.interruption }
-              : null,
+    if (this.nativeStart || this.nativeOperation || this.nativeQuarantined)
+      throw new Error("SOURCE_CONFLICT");
+    this.legacyReplacements++;
+    try {
+      await this.close();
+      const generation = ++this.generation;
+      this.provider = provider;
+      this.calls.clear();
+      const active = () =>
+        this.provider === provider && generation === this.generation;
+      provider.onTranscript((text, final) => {
+        if (active()) this.observer.transcript?.(text, "pilot", final);
+      });
+      provider.onResponseText((text, final) => {
+        if (active()) this.observer.transcript?.(text, "kiki", final);
+      });
+      provider.onResponseDone(() => {
+        if (active()) this.observer.done?.();
+      });
+      provider.onHealth((ready) => {
+        if (!active()) return;
+        if (!ready) {
+          this.resetPress();
+          for (const cancel of this.pending) cancel();
+        }
+        this.observer.health?.(ready);
+      });
+      provider.onToolProposal(async (proposal) => {
+        if (!active() || provider.getStatus().state !== "connected")
+          return null;
+        if (
+          typeof proposal.callId !== "string" ||
+          !proposal.callId ||
+          proposal.callId.length > 256
+        )
+          return null;
+        if (this.calls.has(proposal.callId)) return null;
+        // Never evict and then dispatch a repeated call. Capacity ends this session.
+        if (this.calls.size >= 1024) {
+          void this.close();
+          // Teardown suppresses provider callbacks. Report the session-owned
+          // failure directly, after input and pending deliveries are stopped.
+          this.observer.health?.(
+            false,
+            "Conversation call-ID capacity exhausted; restart Rio",
           );
-        };
-        const cancel = () => finish(null);
-        const timer = setTimeout(
-          () =>
+          return null;
+        }
+        this.calls.add(proposal.callId);
+        if (this.pending.size >= 32)
+          return {
+            output: JSON.stringify({
+              success: false,
+              outcome: "rejected",
+              reason: "BUSY",
+            }),
+            continueResponse: true,
+          };
+        const interruption = this.interruption;
+        return new Promise<ProviderToolResult | null>((resolve) => {
+          let settled = false;
+          const finish = (output: string | null) => {
+            if (settled) return;
+            settled = true;
+            clearTimeout(timer);
+            this.pending.delete(cancel);
+            resolve(
+              output !== null && active()
+                ? {
+                    output,
+                    continueResponse: interruption === this.interruption,
+                  }
+                : null,
+            );
+          };
+          const cancel = () => finish(null);
+          const timer = setTimeout(
+            () =>
+              finish(
+                JSON.stringify({
+                  success: false,
+                  outcome: "unknown",
+                  reason: "TIMEOUT",
+                }),
+              ),
+            this.timeoutMs,
+          );
+          this.pending.add(cancel);
+          void dispatchProposal(this.core, proposal).then(finish, () =>
             finish(
               JSON.stringify({
                 success: false,
                 outcome: "unknown",
-                reason: "TIMEOUT",
+                reason: "DISPATCH_FAILED",
               }),
             ),
-          this.timeoutMs,
-        );
-        this.pending.add(cancel);
-        void dispatchProposal(this.core, proposal).then(finish, () =>
-          finish(
-            JSON.stringify({
-              success: false,
-              outcome: "unknown",
-              reason: "DISPATCH_FAILED",
-            }),
-          ),
-        );
+          );
+        });
       });
-    });
-    try {
-      provider.configure(config);
-      await provider.connect();
-      if (active()) provider.updateContext(this.context);
-    } catch (error) {
-      if (
-        active() &&
-        (provider.capabilities.reconnect === "manual" ||
-          provider.getStatus().fatal)
-      )
-        await this.close();
-      throw error;
+      try {
+        provider.configure(config);
+        await provider.connect();
+        if (active()) provider.updateContext(this.context);
+      } catch (error) {
+        if (
+          active() &&
+          (provider.capabilities.reconnect === "manual" ||
+            provider.getStatus().fatal)
+        )
+          await this.close();
+        throw error;
+      }
+    } finally {
+      this.legacyReplacements--;
     }
   }
 
@@ -218,6 +937,10 @@ export class ConversationSession {
     return submit;
   }
   interrupt(): void {
+    if (this.nativeOperation) {
+      void this.retireNativeResponse(this.nativeOperation);
+      return;
+    }
     ++this.interruption;
     if (
       this.provider &&
@@ -234,6 +957,7 @@ export class ConversationSession {
     if (wasPressed) this.observer.inputEnded?.(submitted);
   }
   async close(): Promise<void> {
+    if (this.nativeOperation || this.nativeStart) await this.endNative(null);
     ++this.generation;
     this.resetPress();
     for (const cancel of this.pending) cancel();
