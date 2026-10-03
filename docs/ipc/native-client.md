@@ -18,8 +18,9 @@ compatibility; they do not establish runtime interaction behavior.
 
 Runtime validation belongs to the code that admits a connection, command, audio
 frame or tool dispatch. The Rio session uses a 10 s provider setup deadline,
-5 s End cleanup wait, 20 s held-PTT deadline, 30 s response generation deadline,
-5 s playback-progress deadline, 5 s provider-history reconciliation deadline,
+5 s End cleanup wait, 20 s held-PTT deadline, 5 s uncommitted-input discard deadline,
+30 s response generation deadline, 5 s playback-progress deadline,
+5 s provider-history reconciliation deadline,
 and 60 s settled-outcome retention. Unconfirmed setup/cleanup quarantines a new
 Start. The gateway, live provider adapter and Rust media client must select and
 test compatible scheduling, transit and queue budgets when implementing their

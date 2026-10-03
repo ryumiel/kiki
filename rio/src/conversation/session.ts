@@ -409,9 +409,17 @@ export class ConversationSession {
     op.input = null;
     op.inputAborting = true;
     try {
-      void Promise.resolve(op.native.discardNativeInput()).then(
-        () => {
-          op.inputAborting = false;
+      void within(
+        Promise.resolve(op.native.discardNativeInput()).then(() => true),
+        5_000,
+        false,
+      ).then(
+        (confirmed) => {
+          if (!confirmed) {
+            void this.endNative(op.id);
+          } else if (this.currentNative(op.id) === op) {
+            op.inputAborting = false;
+          }
         },
         () => {
           void this.endNative(op.id);
@@ -613,6 +621,7 @@ export class ConversationSession {
     return true;
   }
   private async retireNativeResponse(op: NativeOperation): Promise<void> {
+    if (op.reconciling) return;
     const responseId = op.responseId;
     const output = op.output;
     op.responseId = null;

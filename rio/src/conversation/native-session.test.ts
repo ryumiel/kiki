@@ -381,6 +381,96 @@ it("a failed history reconciliation ends the operation before another press", as
   await vi.waitFor(() => expect(session.nativeOperationId()).toBeNull());
 });
 
+it.each([
+  "cancellation",
+  "reconciliation",
+] as const)("repeated interruption preserves the %s fence until its owner completes", async (phase) => {
+  const send = vi.fn(async () => ({
+    version: CONTRACT_VERSION,
+    executed: true,
+    trace_id: "unexpected",
+  }));
+  const { provider, session } = fixture(send);
+  const op = await start(session, provider);
+  provider.emitNativeResponse(op, "old-response");
+  provider.emitNativeAudio(
+    op,
+    "old-response",
+    "old-item",
+    0,
+    0,
+    Buffer.alloc(960),
+  );
+  let release!: () => void;
+  const pending = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const native = provider.native;
+  if (!native) throw new Error("fixture native adapter missing");
+  const reconcile = vi.spyOn(native, "reconcileNativeHistory");
+  if (phase === "cancellation")
+    vi.spyOn(native, "cancelNativeResponse").mockReturnValue(pending);
+  else
+    reconcile.mockImplementation(async () => {
+      await pending;
+      return true;
+    });
+
+  session.interrupt();
+  if (phase === "reconciliation")
+    await vi.waitFor(() => expect(reconcile).toHaveBeenCalledTimes(1));
+  session.interrupt();
+  expect(session.nativePress(op, 1)).toBe(false);
+  expect(provider.emitNativeResponse(op, "successor")).toBe(false);
+  expect(
+    await provider.proposeNative({
+      operationId: op,
+      responseId: "successor",
+      callId: "blocked",
+      name: "execute_comm",
+      arguments: { intent: "COMMS.TANKER_REQUEST_REFUEL" },
+    }),
+  ).toBeNull();
+  expect(send).not.toHaveBeenCalled();
+  release();
+  await vi.waitFor(() => expect(session.nativePress(op, 1)).toBe(true));
+});
+
+it("ends an operation when uncommitted input discard misses its deadline", async () => {
+  vi.useFakeTimers();
+  const { provider, session } = fixture();
+  const op = await start(session, provider);
+  let finishDiscard!: () => void;
+  const native = provider.native;
+  if (!native) throw new Error("fixture native adapter missing");
+  vi.spyOn(native, "discardNativeInput").mockReturnValue(
+    new Promise<void>((resolve) => {
+      finishDiscard = resolve;
+    }),
+  );
+  let finishCleanup!: () => void;
+  vi.spyOn(provider, "disconnect").mockReturnValue(
+    new Promise<void>((resolve) => {
+      finishCleanup = resolve;
+    }),
+  );
+  expect(session.nativePress(op, 1)).toBe(true);
+  expect(session.nativeInput(op, 1, 0, Buffer.alloc(960))).toBe(true);
+  expect(session.nativeInput(op, 1, 481, Buffer.alloc(2))).toBe(false);
+  expect(session.nativePress(op, 2)).toBe(false);
+  await vi.advanceTimersByTimeAsync(5_001);
+  expect(session.nativeOperationId()).toBeNull();
+  expect(await session.startNative(provider, true)).toBeNull();
+  finishCleanup();
+  await vi.advanceTimersByTimeAsync(0);
+  const fresh = await start(session, provider);
+  expect(fresh).not.toBe(op);
+  finishDiscard();
+  await vi.advanceTimersByTimeAsync(0);
+  expect(session.nativePress(op, 2)).toBe(false);
+  expect(session.nativePress(fresh, 1)).toBe(true);
+});
+
 it("does not extend playback deadline with unchanged progress", async () => {
   vi.useFakeTimers();
   const { provider, session } = fixture();
