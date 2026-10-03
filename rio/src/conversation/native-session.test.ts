@@ -135,6 +135,63 @@ it("keeps a sent tool result deliverable after generation completes", async () =
   expect(provider.emitNativeResponse(op, "extra")).toBe(false);
 });
 
+it.each([
+  ["execute_comm", "INVALID_ARGUMENTS"],
+  ["unknown_tool", "UNSUPPORTED_TOOL"],
+] as const)("continues once after delivering %s rejection after generation", async (name, reason) => {
+  const { provider, session, send } = fixture();
+  const op = await start(session, provider);
+  commit(session, op);
+  expect(provider.emitNativeResponse(op, "rejected-response")).toBe(true);
+  const result = provider.proposeNative({
+    operationId: op,
+    responseId: "rejected-response",
+    callId: "invalid-call",
+    name,
+    arguments: {},
+  });
+  expect(provider.emitNativeGenerationDone(op, "rejected-response")).toBe(true);
+  expect(provider.emitNativeResponse(op, "premature")).toBe(false);
+  expect(await result).toEqual({
+    output: JSON.stringify({
+      success: false,
+      outcome: "rejected",
+      reason,
+    }),
+    continueResponse: true,
+  });
+  expect(send).not.toHaveBeenCalled();
+  expect(provider.emitNativeResponse(op, "continued")).toBe(true);
+  expect(provider.emitNativeResponse(op, "extra")).toBe(false);
+});
+
+it.each([
+  "readiness",
+  "interruption",
+  "End",
+] as const)("suppresses rejected proposal delivery after %s", async (revocation) => {
+  const { provider, session, send } = fixture();
+  const op = await start(session, provider);
+  commit(session, op);
+  expect(provider.emitNativeResponse(op, "response")).toBe(true);
+  const result = provider.proposeNative({
+    operationId: op,
+    responseId: "response",
+    callId: "invalid-call",
+    name: "execute_comm",
+    arguments: {},
+  });
+  expect(provider.emitNativeGenerationDone(op, "response")).toBe(true);
+  if (revocation === "readiness")
+    expect(session.nativeReady(op, false)).toBe(true);
+  if (revocation === "interruption")
+    expect(session.nativePress(op, 2)).toBe(false);
+  if (revocation === "End") await session.endNative(op);
+  expect(await result).toBeNull();
+  expect(send).not.toHaveBeenCalled();
+  expect(provider.emitNativeResponse(op, "continued")).toBe(false);
+});
+
 it("revokes queued tool authority on readiness loss before any audio", async () => {
   const send = vi.fn(async () => ({
     version: CONTRACT_VERSION,

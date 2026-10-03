@@ -796,16 +796,49 @@ export class ConversationSession {
       return null;
     }
     op.calls.add(proposal.callId);
+    const authorityEpoch = op.authorityEpoch;
+    const authorized = () =>
+      this.currentNative(op.id) === op &&
+      op.authorityEpoch === authorityEpoch &&
+      op.responseId === proposal.responseId &&
+      op.ready &&
+      op.committed &&
+      !op.input &&
+      !op.inputAborting &&
+      !op.reconciling;
     const validated = validateProposal(proposal);
-    if ("reason" in validated)
-      return {
-        output: JSON.stringify({
-          success: false,
-          outcome: "rejected",
-          reason: validated.reason,
-        }),
-        continueResponse: true,
-      };
+    if ("reason" in validated) {
+      op.pendingDeliveries++;
+      return new Promise<ProviderToolResult | null>((resolve) => {
+        let delivered = false;
+        const finish = (value: ProviderToolResult | null) => {
+          if (delivered) return;
+          delivered = true;
+          this.pending.delete(cancel);
+          op.pendingDeliveries--;
+          if (value?.continueResponse && authorized())
+            op.entitlement = "continuation";
+          this.finishNativeResponse(op);
+          resolve(value);
+        };
+        const cancel = () => finish(null);
+        this.pending.add(cancel);
+        void Promise.resolve().then(() => {
+          finish(
+            authorized()
+              ? {
+                  output: JSON.stringify({
+                    success: false,
+                    outcome: "rejected",
+                    reason: validated.reason,
+                  }),
+                  continueResponse: true,
+                }
+              : null,
+          );
+        });
+      });
+    }
     if (this.outcomes.size >= nativeProfile.limits.outcome_capacity)
       return {
         output: JSON.stringify({
@@ -820,14 +853,6 @@ export class ConversationSession {
     op.pendingDeliveries++;
     let trace: string | null = null;
     let observed = false;
-    const authorized = () =>
-      this.currentNative(op.id) === op &&
-      op.responseId === proposal.responseId &&
-      op.ready &&
-      op.committed &&
-      !op.input &&
-      !op.inputAborting &&
-      !op.reconciling;
     const observe = (response: InternalToolResponse | null) => {
       if (observed) return;
       observed = true;
