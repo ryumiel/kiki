@@ -172,6 +172,14 @@ from the callback host timestamp, callback buffer duration, CoreAudio buffer
 size, device latency, safety offset and maximum output-stream latency. Polling
 checks the selected UID, alive state, sample rate, output stream set, those
 latencies and the device host clock before advancing a contiguous 24 kHz cursor.
+A system-default-output listener is installed before stream construction. Its
+notification revision and the current default device are checked before and
+after activation and around each accounting update. A changed default route,
+including a change away and back, invalidates playback even if the originally
+selected device still reports unchanged accounting. The callback uses only the
+atomic revision to silence stale output; native route queries run off the
+callback. Unknown route identity or listener setup/removal failure revokes
+readiness and requires a fresh device owner.
 Rounding and a complete-range rule can delay progress, never advance it beyond
 measured delivery. A matching final count completes only after all pending audio
 and measured ranges drain; empty output can complete at zero.

@@ -875,6 +875,7 @@ fn callback_error(code: &AtomicU8) -> MediaError {
     match code.load(Ordering::Acquire) {
         2 => MediaError::Overflow,
         3 => MediaError::Stream,
+        4 => MediaError::Device,
         _ => MediaError::Timing,
     }
 }
@@ -883,6 +884,7 @@ fn mark_callback_error(faulted: &AtomicBool, code: &AtomicU8, error: MediaError)
     let value = match error {
         MediaError::Overflow => 2,
         MediaError::Stream => 3,
+        MediaError::Device => 4,
         _ => 1,
     };
     let _ = code.compare_exchange(0, value, Ordering::AcqRel, Ordering::Acquire);
@@ -897,13 +899,18 @@ struct PlaybackCallback {
     faulted: Arc<AtomicBool>,
     fault_code: Arc<AtomicU8>,
     metadata_slots: Arc<AtomicUsize>,
+    route_revision: u64,
 }
 impl PlaybackCallback {
     fn render(&self, buffer: &mut [f32], channels: usize, callback_ns: u64) {
         buffer.fill(0.0);
         if self.generation.load(Ordering::Acquire) != self.token
             || self.faulted.load(Ordering::Acquire)
+            || timing::output_revision() != self.route_revision
         {
+            if timing::output_revision() != self.route_revision {
+                mark_callback_error(&self.faulted, &self.fault_code, MediaError::Device);
+            }
             return;
         }
         if channels == 0
@@ -957,8 +964,12 @@ impl PlaybackCallback {
         }
         if self.generation.load(Ordering::Acquire) != self.token
             || self.faulted.load(Ordering::Acquire)
+            || timing::output_revision() != self.route_revision
         {
             buffer.fill(0.0);
+            if timing::output_revision() != self.route_revision {
+                mark_callback_error(&self.faulted, &self.fault_code, MediaError::Device);
+            }
         }
         self.rings.busy.store(false, Ordering::Release);
     }
@@ -978,6 +989,8 @@ pub(crate) struct PlaybackSession {
     deliveries: Arc<Mutex<HeapCons<Delivery>>>,
     callback_rings: Arc<OutputRings>,
     metadata_slots: Arc<AtomicUsize>,
+    route: Arc<timing::OutputWatch>,
+    cleanup_fault: bool,
 }
 
 fn output_rings() -> (
@@ -1019,6 +1032,8 @@ impl PlaybackSession {
             deliveries,
             callback_rings,
             metadata_slots: Arc::new(AtomicUsize::new(0)),
+            route: Arc::new(timing::OutputWatch::fixture()),
+            cleanup_fault: false,
         })
     }
     fn callback(&self) -> PlaybackCallback {
@@ -1029,6 +1044,7 @@ impl PlaybackSession {
             faulted: Arc::clone(&self.faulted),
             fault_code: Arc::clone(&self.fault_code),
             metadata_slots: Arc::clone(&self.metadata_slots),
+            route_revision: self.route.revision(),
         }
     }
     #[cfg(test)]
@@ -1049,6 +1065,7 @@ impl PlaybackSession {
         let accounting = timing::properties(&uid, config.sample_rate)?;
         let mut queue = PlaybackQueue::new(operation, output, config.sample_rate)?;
         queue.accounting = Some(accounting.clone());
+        let route = Arc::new(timing::OutputWatch::start(&uid, config.sample_rate)?);
         let (samples, callback_rings, deliveries) = output_rings();
         let mut session = Self {
             queue: Arc::new(Mutex::new(queue)),
@@ -1067,99 +1084,123 @@ impl PlaybackSession {
             deliveries,
             callback_rings,
             metadata_slots: Arc::new(AtomicUsize::new(0)),
+            route,
+            cleanup_fault: false,
         };
-        let callback = session.callback();
-        let channels = config.channels as usize;
-        let timestamp_faulted = Arc::clone(&session.faulted);
-        let timestamp_code = Arc::clone(&session.fault_code);
-        let stream_faulted = Arc::clone(&session.faulted);
-        let stream_code = Arc::clone(&session.fault_code);
-        let stream = device
-            .build_output_stream(
-                &config,
-                move |data: &mut [f32], info| {
-                    let timestamp = info.timestamp();
-                    let callback_ns = timestamp
-                        .callback
-                        .duration_since(&cpal::StreamInstant::new(0, 0))
-                        .and_then(|d| u64::try_from(d.as_nanos()).ok());
-                    if let Some(now) = callback_ns {
-                        callback.render(data, channels, now);
-                    } else {
-                        data.fill(0.0);
-                        mark_callback_error(
-                            &timestamp_faulted,
-                            &timestamp_code,
-                            MediaError::Timing,
-                        );
-                    }
-                },
-                {
-                    move |_| {
-                        mark_callback_error(&stream_faulted, &stream_code, MediaError::Stream);
-                    }
-                },
-                None,
-            )
-            .map_err(|_| MediaError::Stream)?;
-        stream.play().map_err(|_| MediaError::Stream)?;
-        *session.stream.lock() = Some(stream);
-        let (live_accounting, now, sample) = timing::query(&uid, config.sample_rate)?;
-        if live_accounting != session.accounting {
-            return Err(MediaError::Timing);
-        }
-        session.monitor_step(now, sample, live_accounting)?;
-        let queue = Arc::clone(&session.queue);
-        let latest = Arc::clone(&session.latest);
-        let stream = Arc::clone(&session.stream);
-        let stop = Arc::clone(&session.monitor_stop);
-        let generation = Arc::clone(&session.generation);
-        let faulted = Arc::clone(&session.faulted);
-        let fault_code = Arc::clone(&session.fault_code);
-        let deliveries = Arc::clone(&session.deliveries);
-        let metadata_slots = Arc::clone(&session.metadata_slots);
-        let rate = config.sample_rate;
-        session.monitor = Some(
-            thread::Builder::new()
-                .name("kiki-client-playback-clock".into())
-                .spawn(move || {
-                    while !stop.load(Ordering::Acquire) {
-                        thread::park_timeout(std::time::Duration::from_millis(50));
-                        if stop.load(Ordering::Acquire) {
-                            break;
+        let started = (|| -> Result<(), MediaError> {
+            session.route.check()?;
+            let callback = session.callback();
+            let channels = config.channels as usize;
+            let timestamp_faulted = Arc::clone(&session.faulted);
+            let timestamp_code = Arc::clone(&session.fault_code);
+            let stream_faulted = Arc::clone(&session.faulted);
+            let stream_code = Arc::clone(&session.fault_code);
+            let stream = device
+                .build_output_stream(
+                    &config,
+                    move |data: &mut [f32], info| {
+                        let timestamp = info.timestamp();
+                        let callback_ns = timestamp
+                            .callback
+                            .duration_since(&cpal::StreamInstant::new(0, 0))
+                            .and_then(|d| u64::try_from(d.as_nanos()).ok());
+                        if let Some(now) = callback_ns {
+                            callback.render(data, channels, now);
+                        } else {
+                            data.fill(0.0);
+                            mark_callback_error(
+                                &timestamp_faulted,
+                                &timestamp_code,
+                                MediaError::Timing,
+                            );
                         }
-                        let result =
-                            timing::query(&uid, rate).and_then(|(accounting, now, sample)| {
-                                Self::step(
-                                    &queue,
-                                    &deliveries,
-                                    &metadata_slots,
-                                    &latest,
-                                    &faulted,
-                                    &fault_code,
-                                    ClockReading {
-                                        now,
-                                        sample,
-                                        accounting,
-                                    },
-                                )
-                            });
-                        if let Err(error) = result {
-                            faulted.store(true, Ordering::Release);
-                            generation.fetch_add(1, Ordering::AcqRel);
-                            let mut live = stream.lock();
-                            if let Some(current) = live.as_ref() {
-                                let _ = current.pause();
+                    },
+                    {
+                        move |_| {
+                            mark_callback_error(&stream_faulted, &stream_code, MediaError::Stream);
+                        }
+                    },
+                    None,
+                )
+                .map_err(|_| MediaError::Stream)?;
+            *session.stream.lock() = Some(stream);
+            session.route.check()?;
+            session
+                .stream
+                .lock()
+                .as_ref()
+                .ok_or(MediaError::Stream)?
+                .play()
+                .map_err(|_| MediaError::Stream)?;
+            session.route.check()?;
+            let (live_accounting, now, sample) = timing::query(&uid, config.sample_rate)?;
+            session.route.check()?;
+            if live_accounting != session.accounting {
+                return Err(MediaError::Timing);
+            }
+            session.monitor_step(now, sample, live_accounting)?;
+            let queue = Arc::clone(&session.queue);
+            let latest = Arc::clone(&session.latest);
+            let stream = Arc::clone(&session.stream);
+            let stop = Arc::clone(&session.monitor_stop);
+            let generation = Arc::clone(&session.generation);
+            let faulted = Arc::clone(&session.faulted);
+            let fault_code = Arc::clone(&session.fault_code);
+            let deliveries = Arc::clone(&session.deliveries);
+            let metadata_slots = Arc::clone(&session.metadata_slots);
+            let rate = config.sample_rate;
+            let route = Arc::clone(&session.route);
+            session.monitor = Some(
+                thread::Builder::new()
+                    .name("kiki-client-playback-clock".into())
+                    .spawn(move || {
+                        while !stop.load(Ordering::Acquire) {
+                            thread::park_timeout(std::time::Duration::from_millis(50));
+                            if stop.load(Ordering::Acquire) {
+                                break;
                             }
-                            live.take();
-                            let _ = queue.lock().fail::<()>(error);
-                            *latest.lock() = Err(error);
-                            break;
+                            let result = route
+                                .check()
+                                .and_then(|()| timing::query(&uid, rate))
+                                .and_then(|(accounting, now, sample)| {
+                                    route.check()?;
+                                    Self::step(
+                                        &queue,
+                                        &deliveries,
+                                        &metadata_slots,
+                                        &latest,
+                                        (&faulted, &fault_code),
+                                        &route,
+                                        ClockReading {
+                                            now,
+                                            sample,
+                                            accounting,
+                                        },
+                                    )
+                                });
+                            if let Err(error) = result {
+                                faulted.store(true, Ordering::Release);
+                                generation.fetch_add(1, Ordering::AcqRel);
+                                let mut live = stream.lock();
+                                if let Some(current) = live.as_ref() {
+                                    let _ = current.pause();
+                                }
+                                live.take();
+                                let _ = queue.lock().fail::<()>(error);
+                                *latest.lock() = Err(error);
+                                break;
+                            }
                         }
-                    }
-                })
-                .map_err(|_| MediaError::Stream)?,
-        );
+                    })
+                    .map_err(|_| MediaError::Stream)?,
+            );
+            session.route.check()?;
+            Ok(())
+        })();
+        if let Err(error) = started {
+            let cleanup_error = session.stop_stream();
+            return Err(cleanup_error.unwrap_or(error));
+        }
         Ok(session)
     }
     #[cfg(not(target_os = "macos"))]
@@ -1186,8 +1227,11 @@ impl PlaybackSession {
         })();
         if let Err(error) = result {
             if error != MediaError::Retired {
-                self.stop_fault(error);
+                return Err(self.stop_fault(error));
             }
+        }
+        if let Err(error) = self.route.check() {
+            return Err(self.stop_fault(error));
         }
         result
     }
@@ -1196,20 +1240,25 @@ impl PlaybackSession {
         let result = self.queue.lock().done(operation, output, count);
         if let Err(error) = result {
             if error != MediaError::Retired {
-                self.stop_fault(error);
+                return Err(self.stop_fault(error));
             }
+        }
+        if let Err(error) = self.route.check() {
+            return Err(self.stop_fault(error));
         }
         result
     }
     fn ensure_callback_healthy(&mut self) -> Result<(), MediaError> {
+        if let Err(error) = self.route.check() {
+            return Err(self.stop_fault(error));
+        }
         if self.faulted.load(Ordering::Acquire) {
             let error = self
                 .queue
                 .lock()
                 .fault
                 .unwrap_or_else(|| callback_error(&self.fault_code));
-            self.stop_fault(error);
-            Err(error)
+            Err(self.stop_fault(error))
         } else {
             Ok(())
         }
@@ -1219,15 +1268,18 @@ impl PlaybackSession {
         deliveries: &Arc<Mutex<HeapCons<Delivery>>>,
         metadata_slots: &Arc<AtomicUsize>,
         latest: &Arc<Mutex<Result<Progress, MediaError>>>,
-        faulted: &Arc<AtomicBool>,
-        fault_code: &Arc<AtomicU8>,
+        fault: (&Arc<AtomicBool>, &Arc<AtomicU8>),
+        route: &timing::OutputWatch,
         reading: ClockReading,
     ) -> Result<(), MediaError> {
+        let (faulted, fault_code) = fault;
+        route.check()?;
         if faulted.load(Ordering::Acquire) {
             return Err(callback_error(fault_code));
         }
         let mut queue = queue.lock();
         let mut deliveries = deliveries.lock();
+        let confirmed_rendered = queue.rendered;
         let result = (|| {
             while let Some(delivery) = deliveries.try_pop() {
                 let before = queue.ranges.len();
@@ -1241,6 +1293,13 @@ impl PlaybackSession {
             metadata_slots.fetch_sub(before - queue.ranges.len(), Ordering::AcqRel);
             Ok(progress)
         })();
+        if route.check().is_err() {
+            queue.rendered = confirmed_rendered;
+            let _ = queue.fail::<()>(MediaError::Device);
+            faulted.store(true, Ordering::Release);
+            *latest.lock() = Err(MediaError::Device);
+            return Err(MediaError::Device);
+        }
         drop(deliveries);
         drop(queue);
         if result.is_err() {
@@ -1260,8 +1319,8 @@ impl PlaybackSession {
             &self.deliveries,
             &self.metadata_slots,
             &self.latest,
-            &self.faulted,
-            &self.fault_code,
+            (&self.faulted, &self.fault_code),
+            &self.route,
             ClockReading {
                 now,
                 sample,
@@ -1270,6 +1329,7 @@ impl PlaybackSession {
         )
     }
     fn poll(&mut self) -> Result<Progress, MediaError> {
+        self.ensure_callback_healthy()?;
         if self.faulted.load(Ordering::Acquire) {
             return Err(self
                 .queue
@@ -1277,24 +1337,33 @@ impl PlaybackSession {
                 .fault
                 .unwrap_or_else(|| callback_error(&self.fault_code)));
         }
-        *self.latest.lock()
+        let result = *self.latest.lock();
+        if let Err(error) = self.route.check() {
+            return Err(self.stop_fault(error));
+        }
+        result
     }
     fn interrupt(&mut self, operation: &str, output: &str) -> Result<u64, MediaError> {
-        let pause_failed = self.stop_stream();
+        let route_fault = self.route.check().is_err();
+        let cleanup_error = self.stop_stream();
         let result = self.queue.lock().retire(operation, output);
-        if pause_failed {
-            Err(MediaError::Stream)
+        if route_fault {
+            Err(MediaError::Device)
+        } else if let Some(error) = cleanup_error {
+            Err(error)
         } else {
             result
         }
     }
-    fn stop_fault(&mut self, error: MediaError) {
+    fn stop_fault(&mut self, error: MediaError) -> MediaError {
         self.faulted.store(true, Ordering::Release);
-        self.stop_stream();
-        let _ = self.queue.lock().fail::<()>(error);
-        *self.latest.lock() = Err(error);
+        let cleanup_error = self.stop_stream();
+        let effective = cleanup_error.unwrap_or(error);
+        let _ = self.queue.lock().fail::<()>(effective);
+        *self.latest.lock() = Err(effective);
+        effective
     }
-    fn stop_stream(&mut self) -> bool {
+    fn stop_stream(&mut self) -> Option<MediaError> {
         self.generation.fetch_add(1, Ordering::AcqRel);
         self.monitor_stop.store(true, Ordering::Release);
         let pause_failed = {
@@ -1307,7 +1376,16 @@ impl PlaybackSession {
             .monitor
             .take()
             .is_some_and(|monitor| monitor.join().is_err());
-        pause_failed || join_failed
+        let route_failed = self.route.check().is_err();
+        let remove_failed = self.route.finish().is_err();
+        self.cleanup_fault |= pause_failed || join_failed || remove_failed;
+        if remove_failed || route_failed {
+            Some(MediaError::Device)
+        } else if pause_failed || join_failed {
+            Some(MediaError::Stream)
+        } else {
+            None
+        }
     }
 }
 
@@ -1400,10 +1478,11 @@ impl DeviceMedia {
                 !capture.failed.load(Ordering::Acquire)
                     && timing::input_revision() == capture.revision
             })
-            && self
-                .output
-                .as_ref()
-                .is_none_or(|playback| !playback.faulted.load(Ordering::Acquire))
+            && self.output.as_ref().is_none_or(|playback| {
+                !playback.faulted.load(Ordering::Acquire)
+                    && !playback.cleanup_fault
+                    && playback.route.check().is_ok()
+            })
     }
     pub(crate) fn new_operation(&mut self, operation: &str) -> Result<(), MediaError> {
         if !self.is_ready() {
@@ -1597,11 +1676,11 @@ impl DeviceMedia {
         let actual = session.queue.lock().output.clone();
         let result = session.interrupt(operation, output);
         self.retired.insert(actual);
-        if faulted_before_stop
-            || session.faulted.load(Ordering::Acquire)
-            || result == Err(MediaError::Stream)
-        {
+        if faulted_before_stop || session.faulted.load(Ordering::Acquire) || result.is_err() {
             self.ready = false;
+        }
+        if session.cleanup_fault {
+            self.output = Some(session);
         }
         result
     }
@@ -1609,11 +1688,16 @@ impl DeviceMedia {
         if let Some(mut session) = self.output.take() {
             self.retired.insert(session.queue.lock().output.clone());
             let faulted_before_stop = session.faulted.load(Ordering::Acquire);
-            let pause_failed = session.stop_stream();
-            if faulted_before_stop || session.faulted.load(Ordering::Acquire) || pause_failed {
+            let cleanup_error = session.stop_stream();
+            if faulted_before_stop
+                || session.faulted.load(Ordering::Acquire)
+                || cleanup_error.is_some()
+            {
                 self.ready = false;
             }
-            drop(session);
+            if session.cleanup_fault {
+                self.output = Some(session);
+            }
         }
     }
     pub(crate) fn end(&mut self) {
@@ -1639,14 +1723,79 @@ impl Drop for DeviceMedia {
 mod timing;
 #[cfg(not(target_os = "macos"))]
 mod timing {
-    use std::sync::atomic::{AtomicU64, Ordering};
+    use super::MediaError;
+    use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
     static INPUT_REVISION: AtomicU64 = AtomicU64::new(0);
+    static OUTPUT_REVISION: AtomicU64 = AtomicU64::new(0);
+    static TEST_DEFAULT_OUTPUT: AtomicU32 = AtomicU32::new(1);
+    pub(super) fn output_revision() -> u64 {
+        OUTPUT_REVISION.load(Ordering::Acquire)
+    }
+    pub(super) struct OutputWatch {
+        revision: u64,
+        default_id: u32,
+        remove_failed: AtomicBool,
+        trip_check: AtomicUsize,
+    }
+    impl OutputWatch {
+        #[cfg(test)]
+        pub(super) fn fixture() -> Self {
+            Self {
+                revision: output_revision(),
+                default_id: TEST_DEFAULT_OUTPUT.load(Ordering::Acquire),
+                remove_failed: AtomicBool::new(false),
+                trip_check: AtomicUsize::new(0),
+            }
+        }
+        pub(super) fn revision(&self) -> u64 {
+            self.revision
+        }
+        pub(super) fn check(&self) -> Result<(), MediaError> {
+            if self
+                .trip_check
+                .try_update(Ordering::AcqRel, Ordering::Acquire, |left| {
+                    left.checked_sub(1)
+                })
+                .is_ok_and(|left| left == 1)
+            {
+                OUTPUT_REVISION.fetch_add(1, Ordering::AcqRel);
+            }
+            (self.revision != u64::MAX
+                && self.revision == output_revision()
+                && self.default_id == TEST_DEFAULT_OUTPUT.load(Ordering::Acquire))
+            .then_some(())
+            .ok_or(MediaError::Device)
+        }
+        pub(super) fn finish(&self) -> Result<(), MediaError> {
+            if self.remove_failed.load(Ordering::Acquire) {
+                Err(MediaError::Device)
+            } else {
+                Ok(())
+            }
+        }
+        #[cfg(test)]
+        pub(super) fn test_fail_remove(&self) {
+            self.remove_failed.store(true, Ordering::Release);
+        }
+        #[cfg(test)]
+        pub(super) fn test_change_on_check(&self, ordinal: usize) {
+            self.trip_check.store(ordinal, Ordering::Release);
+        }
+    }
     pub(super) fn input_revision() -> u64 {
         INPUT_REVISION.load(Ordering::Acquire)
     }
     #[cfg(test)]
     pub(super) fn test_input_change() {
         INPUT_REVISION.fetch_add(1, Ordering::AcqRel);
+    }
+    #[cfg(test)]
+    pub(super) fn test_output_change() {
+        OUTPUT_REVISION.fetch_add(1, Ordering::AcqRel);
+    }
+    #[cfg(test)]
+    pub(super) fn test_default_output(id: u32) {
+        TEST_DEFAULT_OUTPUT.store(id, Ordering::Release);
     }
 }
 
@@ -1655,6 +1804,116 @@ mod tests {
     use super::*;
     const OP: &str = "0123456789abcdef0123456789abcdef";
     const NEXT_OP: &str = "fedcba9876543210fedcba9876543210";
+
+    #[test]
+    fn changed_output_route_rejects_original_device_progress_and_readiness() {
+        let mut media = DeviceMedia::test_ready();
+        media.begin_output_test(OP, "1", 48_000).unwrap();
+        let session = media.output.as_mut().unwrap();
+        session.queue(OP, "1", 0, &[1; 480]).unwrap();
+        session.done(OP, "1", 480).unwrap();
+        session
+            .callback_for_test()
+            .render(&mut [0.0; 960], 1, 1_000_000_000);
+        session
+            .monitor_step(1_100_000_000, 2.0, Accounting::fixture(1))
+            .unwrap();
+        assert_eq!(session.poll().unwrap().cursor, 480);
+        timing::test_output_change();
+        assert!(!media.is_ready());
+        assert_eq!(media.progress(), Err(MediaError::Device));
+        assert_eq!(
+            media.begin_output_test(OP, "2", 48_000),
+            Err(MediaError::Device)
+        );
+    }
+
+    #[test]
+    fn changed_default_identity_is_rejected_before_notification_arrives() {
+        let mut media = DeviceMedia::test_ready();
+        media.begin_output_test(OP, "1", 48_000).unwrap();
+        timing::test_default_output(2);
+        let result = media.progress();
+        timing::test_default_output(1);
+        assert_eq!(result, Err(MediaError::Device));
+        assert!(!media.is_ready());
+    }
+
+    #[test]
+    fn listener_removal_failure_is_visible_on_interrupt_and_revokes_successor() {
+        let mut media = DeviceMedia::test_ready();
+        media.begin_output_test(OP, "1", 48_000).unwrap();
+        media.output.as_ref().unwrap().route.test_fail_remove();
+        assert_eq!(media.interrupt(OP, "1"), Err(MediaError::Device));
+        assert!(media.output.is_some(), "failed cleanup retains its owner");
+        assert!(!media.is_ready());
+        assert_eq!(
+            media.begin_output_test(OP, "2", 48_000),
+            Err(MediaError::Device)
+        );
+    }
+
+    #[test]
+    fn route_change_during_accounting_rolls_back_provisional_cursor() {
+        let mut session = PlaybackSession::test_started(OP, "1", 48_000).unwrap();
+        session.queue(OP, "1", 0, &[1; 480]).unwrap();
+        session.done(OP, "1", 480).unwrap();
+        session
+            .callback_for_test()
+            .render(&mut [0.0; 960], 1, 1_000_000_000);
+        session.route.test_change_on_check(2);
+        assert_eq!(
+            session.monitor_step(1_100_000_000, 2.0, Accounting::fixture(1)),
+            Err(MediaError::Device)
+        );
+        assert_eq!(session.queue.lock().rendered, 0);
+        assert_eq!(session.poll(), Err(MediaError::Device));
+    }
+
+    #[test]
+    fn route_away_and_back_cannot_restore_readiness() {
+        let mut media = DeviceMedia::test_ready();
+        media.begin_output_test(OP, "1", 48_000).unwrap();
+        timing::test_default_output(2);
+        timing::test_output_change();
+        timing::test_default_output(1);
+        timing::test_output_change();
+        assert!(!media.is_ready());
+        assert_eq!(media.progress(), Err(MediaError::Device));
+    }
+
+    #[test]
+    fn callback_silences_on_route_notification_without_native_query() {
+        let mut session = PlaybackSession::test_started(OP, "1", 48_000).unwrap();
+        session.queue(OP, "1", 0, &[1; 480]).unwrap();
+        let callback = session.callback_for_test();
+        timing::test_output_change();
+        let mut buffer = [1.0; 960];
+        callback.render(&mut buffer, 1, 1_000_000_000);
+        assert!(buffer.iter().all(|sample| *sample == 0.0));
+        assert_eq!(session.poll(), Err(MediaError::Device));
+    }
+
+    #[test]
+    fn unknown_default_route_revokes_readiness() {
+        let mut media = DeviceMedia::test_ready();
+        media.begin_output_test(OP, "1", 48_000).unwrap();
+        timing::test_default_output(0);
+        let result = media.progress();
+        timing::test_default_output(1);
+        assert_eq!(result, Err(MediaError::Device));
+        assert!(!media.is_ready());
+    }
+
+    #[test]
+    fn failed_end_cleanup_revokes_readiness_and_retains_owner() {
+        let mut media = DeviceMedia::test_ready();
+        media.begin_output_test(OP, "1", 48_000).unwrap();
+        media.output.as_ref().unwrap().route.test_fail_remove();
+        media.end();
+        assert!(!media.is_ready());
+        assert!(media.output.is_some());
+    }
 
     #[test]
     fn capture_finalizes_two_frames_and_a_tail() {
@@ -1825,6 +2084,7 @@ mod tests {
             Some(thread::spawn(|| panic!("controlled monitor failure")));
         media.end();
         assert!(!media.is_ready());
+        assert!(media.output.is_some(), "failed join retains its owner");
     }
 
     #[test]

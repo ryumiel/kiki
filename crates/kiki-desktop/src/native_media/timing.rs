@@ -3,6 +3,8 @@
 //! CoreAudioBaseTypes.h and CFString.h. All native pointers stay in this module.
 
 use super::{Accounting, MediaError};
+#[cfg(test)]
+use std::sync::atomic::AtomicUsize;
 use std::{
     ffi::c_void,
     mem::size_of,
@@ -17,6 +19,8 @@ const GLOBAL: u32 = fourcc(b"glob");
 const OUTPUT: u32 = fourcc(b"outp");
 const INPUT: u32 = fourcc(b"inpt");
 const UID_TO_DEVICE: u32 = fourcc(b"uidd");
+const DEFAULT_OUTPUT: u32 = fourcc(b"dOut");
+const SYSTEM_OBJECT: u32 = 1;
 const DEVICE_UID: u32 = fourcc(b"uid ");
 const ALIVE: u32 = fourcc(b"livn");
 const RATE: u32 = fourcc(b"nsrt");
@@ -31,6 +35,228 @@ const HOST_TIME_VALID: u32 = 1 << 1;
 const SAMPLE_TIME_VALID: u32 = 1;
 static INPUT_REVISION: AtomicU64 = AtomicU64::new(0);
 static INPUT_OWNER: AtomicBool = AtomicBool::new(false);
+static OUTPUT_REVISION: AtomicU64 = AtomicU64::new(0);
+static OUTPUT_OWNER: AtomicBool = AtomicBool::new(false);
+
+pub(super) fn output_revision() -> u64 {
+    OUTPUT_REVISION.load(Ordering::Acquire)
+}
+
+fn signal_output_changed() {
+    let _ = OUTPUT_REVISION.try_update(Ordering::AcqRel, Ordering::Acquire, |old| {
+        old.checked_add(1)
+    });
+}
+
+extern "C" fn output_property_changed(_: u32, _: u32, _: *const Address, _: *mut c_void) -> i32 {
+    signal_output_changed();
+    0
+}
+
+fn default_output() -> Result<(u32, String), MediaError> {
+    let id = u32_property(SYSTEM_OBJECT, DEFAULT_OUTPUT, GLOBAL).map_err(|_| MediaError::Device)?;
+    if id == 0 {
+        return Err(MediaError::Device);
+    }
+    let uid = read_uid(id).map_err(|_| MediaError::Device)?;
+    if uid.is_empty() {
+        return Err(MediaError::Device);
+    }
+    Ok((id, uid))
+}
+
+pub(super) struct OutputWatch {
+    uid: String,
+    rate: u32,
+    default_id: u32,
+    default_uid: String,
+    revision: u64,
+    registered: AtomicBool,
+    owned: AtomicBool,
+    #[cfg(test)]
+    fixture: bool,
+    #[cfg(test)]
+    remove_failed: AtomicBool,
+    #[cfg(test)]
+    trip_check: AtomicUsize,
+}
+
+impl OutputWatch {
+    pub(super) fn start(uid: &str, rate: u32) -> Result<Self, MediaError> {
+        if uid.is_empty()
+            || OUTPUT_OWNER
+                .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+                .is_err()
+        {
+            return Err(MediaError::Device);
+        }
+        let mut native_registered = false;
+        let result = (|| {
+            properties(uid, rate)?;
+            let (default_id, default_uid) = default_output()?;
+            let revision = output_revision();
+            if revision == u64::MAX {
+                return Err(MediaError::Device);
+            }
+            let watch = Self {
+                uid: uid.into(),
+                rate,
+                default_id,
+                default_uid,
+                revision,
+                registered: AtomicBool::new(false),
+                owned: AtomicBool::new(true),
+                #[cfg(test)]
+                fixture: false,
+                #[cfg(test)]
+                remove_failed: AtomicBool::new(false),
+                #[cfg(test)]
+                trip_check: AtomicUsize::new(0),
+            };
+            // SAFETY: SDK C ABI, system object/global default output address, null client data.
+            let status = unsafe {
+                AudioObjectAddPropertyListener(
+                    SYSTEM_OBJECT,
+                    &Address::new(DEFAULT_OUTPUT, GLOBAL),
+                    Some(output_property_changed),
+                    ptr::null_mut(),
+                )
+            };
+            watch.accept_registration(status)?;
+            native_registered = true;
+            if let Err(error) = watch.check() {
+                return Err(watch.finish().err().unwrap_or(error));
+            }
+            Ok(watch)
+        })();
+        if result.is_err() && !native_registered {
+            OUTPUT_OWNER.store(false, Ordering::Release);
+        }
+        result
+    }
+    fn accept_registration(&self, status: i32) -> Result<(), MediaError> {
+        if status != 0 || self.registered.swap(true, Ordering::AcqRel) {
+            return Err(MediaError::Device);
+        }
+        Ok(())
+    }
+    pub(super) fn check(&self) -> Result<(), MediaError> {
+        #[cfg(test)]
+        if self.fixture
+            && self
+                .trip_check
+                .try_update(Ordering::AcqRel, Ordering::Acquire, |left| {
+                    left.checked_sub(1)
+                })
+                .is_ok_and(|left| left == 1)
+        {
+            signal_output_changed();
+        }
+        if self.revision == u64::MAX || output_revision() != self.revision {
+            return Err(MediaError::Device);
+        }
+        #[cfg(test)]
+        if self.fixture {
+            return (TEST_DEFAULT_OUTPUT.load(Ordering::Acquire) == self.default_id)
+                .then_some(())
+                .ok_or(MediaError::Device);
+        }
+        if !self.registered.load(Ordering::Acquire) {
+            return Err(MediaError::Device);
+        }
+        let (current_id, current_uid) = default_output()?;
+        if current_id != self.default_id || current_uid != self.default_uid {
+            return Err(MediaError::Device);
+        }
+        properties(&self.uid, self.rate).map_err(|_| MediaError::Device)?;
+        let (current_id, current_uid) = default_output()?;
+        if current_id != self.default_id || current_uid != self.default_uid {
+            return Err(MediaError::Device);
+        }
+        if output_revision() != self.revision {
+            return Err(MediaError::Device);
+        }
+        Ok(())
+    }
+    pub(super) fn finish(&self) -> Result<(), MediaError> {
+        #[cfg(test)]
+        if self.fixture {
+            return if self.remove_failed.load(Ordering::Acquire) {
+                Err(MediaError::Device)
+            } else {
+                self.registered.store(false, Ordering::Release);
+                Ok(())
+            };
+        }
+        if self.registered.load(Ordering::Acquire) {
+            // SAFETY: exact registered object/address/function/null client data.
+            if unsafe {
+                AudioObjectRemovePropertyListener(
+                    SYSTEM_OBJECT,
+                    &Address::new(DEFAULT_OUTPUT, GLOBAL),
+                    Some(output_property_changed),
+                    ptr::null_mut(),
+                )
+            } != 0
+            {
+                signal_output_changed();
+                return Err(MediaError::Device);
+            }
+            self.registered.store(false, Ordering::Release);
+        }
+        if self.owned.swap(false, Ordering::AcqRel) {
+            OUTPUT_OWNER.store(false, Ordering::Release);
+        }
+        Ok(())
+    }
+    #[cfg(test)]
+    pub(super) fn fixture() -> Self {
+        Self {
+            uid: "fixture output".into(),
+            rate: 48_000,
+            default_id: TEST_DEFAULT_OUTPUT.load(Ordering::Acquire),
+            default_uid: "fixture default".into(),
+            revision: output_revision(),
+            registered: AtomicBool::new(false),
+            owned: AtomicBool::new(false),
+            fixture: true,
+            remove_failed: AtomicBool::new(false),
+            trip_check: AtomicUsize::new(0),
+        }
+    }
+    #[cfg(test)]
+    pub(super) fn test_fail_remove(&self) {
+        self.remove_failed.store(true, Ordering::Release);
+    }
+    #[cfg(test)]
+    pub(super) fn test_change_on_check(&self, ordinal: usize) {
+        self.trip_check.store(ordinal, Ordering::Release);
+    }
+    pub(super) fn revision(&self) -> u64 {
+        self.revision
+    }
+}
+
+impl Drop for OutputWatch {
+    fn drop(&mut self) {
+        if self.registered.load(Ordering::Acquire) {
+            let _ = self.finish();
+        }
+    }
+}
+
+#[cfg(test)]
+static TEST_DEFAULT_OUTPUT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(1);
+
+#[cfg(test)]
+pub(super) fn test_output_change() {
+    signal_output_changed();
+}
+
+#[cfg(test)]
+pub(super) fn test_default_output(id: u32) {
+    TEST_DEFAULT_OUTPUT.store(id, Ordering::Release);
+}
 
 #[repr(C)]
 struct Address {
@@ -579,6 +805,21 @@ mod tests {
         assert_eq!(STREAMS, 0x7374_6d23);
         assert_eq!(STREAM_CONFIGURATION, 0x736c_6179);
         assert_eq!(INPUT, 0x696e_7074);
+        assert_eq!(DEFAULT_OUTPUT, 0x644f_7574);
+        assert_eq!(GLOBAL, 0x676c_6f62);
+        assert_eq!(SYSTEM_OBJECT, 1);
+    }
+
+    #[test]
+    fn failed_output_registration_never_marks_listener_owned() {
+        let watch = OutputWatch::fixture();
+        assert_eq!(watch.accept_registration(-1), Err(MediaError::Device));
+        assert!(!watch.registered.load(Ordering::Acquire));
+        assert_eq!(watch.accept_registration(0), Ok(()));
+        assert!(watch.registered.load(Ordering::Acquire));
+        assert_eq!(watch.accept_registration(0), Err(MediaError::Device));
+        assert_eq!(watch.finish(), Ok(()));
+        assert!(!watch.registered.load(Ordering::Acquire));
     }
 
     #[test]
