@@ -156,9 +156,10 @@ gating remain Core decisions.
 
 ## Intended Rio-owned Realtime transition
 
-This section describes required new work under
-[ADR-021](../docs/adr/conversation-provider-and-core-simulation.md), not implemented
-capabilities. Cross-module topology belongs to
+This section tracks the accepted transition under
+[ADR-021](../docs/adr/conversation-provider-and-core-simulation.md). The Rio
+session/provider and bounded outcome seam is implemented; the gateway, direct
+provider adapter and device transport remain new work. Cross-module topology belongs to
 [Rio boundary](../docs/arch/rio-boundary.md), and observable lifecycle requirements
 belong to the [native-client spec](../docs/specs/native-client-voice-session.md).
 Kiki's existing Rust/Tauri desktop is the first client. Its Rust client layer owns
@@ -200,10 +201,11 @@ and satisfy operation cleanup and downstream playback accounting.
 
 ### Session and bounded outcomes
 
-Add operation and response identity to the internal provider proposal seam. Check
-both immediately before Core dispatch, including queued proposals after End or
-interruption. Reserve an outcome slot before dispatch; reject capacity exhaustion.
-Use the existing Core correlation timeout. A small bounded map retains actually
+`ConversationSession` and the optional native provider extension carry operation and
+response identities. The session checks both before dispatch, and the coordinator
+rechecks authority at the Core send boundary, including queued proposals after End
+or interruption. The session reserves bounded outcome capacity before dispatch and
+uses the existing Core correlation timeout. Its in-memory map retains actually
 observed results independently of provider delivery; there is no event log,
 persistence or generalized query engine.
 
@@ -211,8 +213,9 @@ The client socket owns one operation; an utterance ID is its input lease. End,
 loss and expiry revoke authority synchronously, then clean up provider resources.
 No callback from an old operation/response can dispatch, resume speech or release
 new input. Already-dispatched actions can finish and update the map after End.
-The profile owns wire limits. Each implementation owns its finite runtime budgets
-and tests; update the IPC owner when implementation establishes shared semantics.
+The profile owns wire limits. The Rio runtime budgets are recorded in
+[local client IPC](../docs/ipc/native-client.md); gateway and device consumers
+still need their own finite scheduling and queue budgets and tests.
 
 Current output routes to Core. In native source mode route transcripts, status and
 identified output to the client instead. Core remains the authoritative action and

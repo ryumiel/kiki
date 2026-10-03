@@ -245,16 +245,14 @@ export class ConversationSession {
   ): void {
     this.nativeQuarantined = true;
     this.nativeCleanup = (async () => {
-      try {
-        if (pending) await pending.catch(() => {});
-        await provider.disconnect();
-      } catch {
-        /* provider is retired */
-      } finally {
-        if (this.nativeProvider === provider) this.nativeProvider = null;
-        this.nativeQuarantined = false;
-      }
+      if (pending) await pending.catch(() => {});
+      await provider.disconnect();
+      if (this.nativeProvider === provider) this.nativeProvider = null;
+      this.nativeQuarantined = false;
     })();
+    // Start cancellation need not await cleanup, but a rejected disconnect
+    // must remain a failed confirmation without becoming an unhandled promise.
+    void this.nativeCleanup.catch(() => {});
   }
   async endNative(operationId: string | null): Promise<boolean> {
     const op = this.nativeOperation;
@@ -273,18 +271,21 @@ export class ConversationSession {
     if (op.output) clearTimeout(op.output.timer);
     for (const cancel of this.pending) cancel();
     this.scheduleNativeCleanup(op.provider);
-    await this.nativeCleanupWait();
-    return true;
+    return this.nativeCleanupWait();
   }
-  private async nativeCleanupWait(): Promise<void> {
+  private async nativeCleanupWait(): Promise<boolean> {
     let timer: ReturnType<typeof setTimeout> | null = null;
-    await Promise.race([
-      this.nativeCleanup,
-      new Promise<void>((resolve) => {
-        timer = setTimeout(resolve, 5_000);
+    const confirmed = await Promise.race([
+      this.nativeCleanup.then(
+        () => true,
+        () => false,
+      ),
+      new Promise<boolean>((resolve) => {
+        timer = setTimeout(() => resolve(false), 5_000);
       }),
     ]);
     if (timer) clearTimeout(timer);
+    return confirmed;
   }
   private currentNative(id: string): NativeOperation | null {
     const op = this.nativeOperation;

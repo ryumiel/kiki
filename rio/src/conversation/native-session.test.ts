@@ -60,6 +60,21 @@ it("joins a pending Start and End-null fences its late acknowledgement", async (
   expect(session.nativeOperationId()).toBeNull();
 });
 
+it("quarantines native and legacy Starts when provider cleanup rejects", async () => {
+  const { provider, session } = fixture();
+  const op = await start(session, provider);
+  const disconnect = vi
+    .spyOn(provider, "disconnect")
+    .mockRejectedValue(new Error("cleanup failed"));
+  expect(await session.endNative(op)).toBe(false);
+  expect(session.nativeOperationId()).toBeNull();
+  expect(await session.startNative(provider, true)).toBeNull();
+  await expect(session.replace(new DeterministicProvider())).rejects.toThrow(
+    "SOURCE_CONFLICT",
+  );
+  expect(disconnect).toHaveBeenCalledTimes(1);
+});
+
 it("checks the final count and cumulative cap before provider append", async () => {
   const { provider, session } = fixture();
   const op = await start(session, provider);

@@ -137,10 +137,10 @@ already discarded by that coordinator. After End, a client may inspect retained 
 without restoring the old operation. Expired/not-retained results must be distinguishable
 from observed rejection, observed execution and unknown outcome.
 
-The implementation declares retention duration and capacity. This ledger is new work;
-current session cancellation provides no such independent retention. It promises neither
-persistent recovery nor cross-restart idempotency. Unknown actions are never replayed
-automatically.
+The Rio session now retains observed outcomes independently of provider-delivery
+cancellation; its finite capacity and retention are recorded in
+[Local client IPC](../ipc/native-client.md). It promises neither persistent recovery
+nor cross-restart idempotency. Unknown actions are never replayed automatically.
 
 ### NC-07 — Reconnect and finite resources
 
