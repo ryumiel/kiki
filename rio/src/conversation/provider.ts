@@ -43,6 +43,13 @@ export interface NativeAudioEvent {
   startSample: number;
   pcm: Buffer;
 }
+export interface NativeTranscriptEvent {
+  operationId: string;
+  responseId: string | null;
+  speaker: "pilot" | "rio";
+  text: string;
+  final: boolean;
+}
 /** Optional identified native-operation adapter; legacy adapters do not implement it. */
 export interface NativeConversationProvider {
   appendNativeInput(audio: Buffer): void;
@@ -70,6 +77,7 @@ export interface NativeConversationProvider {
       finalSamples: number,
     ) => boolean,
   ): void;
+  onNativeTranscript(callback: (event: NativeTranscriptEvent) => boolean): void;
 }
 export interface ProviderToolResult {
   output: string;

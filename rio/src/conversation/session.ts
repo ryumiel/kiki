@@ -1,11 +1,13 @@
 import { randomBytes, randomUUID } from "node:crypto";
 import type { InternalToolResponse } from "../coordinator/coordinator";
+import { encodeNativeClient } from "../transport/native-client";
 import { CONVERSATION_INSTRUCTIONS, INITIAL_AIRBRIDGE_PROFILE } from "./policy";
 import type {
   ConversationProvider,
   NativeAudioEvent,
   NativeConversationProvider,
   NativeToolProposal,
+  NativeTranscriptEvent,
   ProviderContext,
   ProviderSessionConfig,
   ProviderToolResult,
@@ -83,6 +85,12 @@ async function within<T>(
 }
 
 export interface ConversationObserver {
+  nativeTranscript?: (
+    operationId: string,
+    speaker: "pilot" | "rio",
+    text: string,
+    final: boolean,
+  ) => void;
   nativeAudio?: (
     operationId: string,
     outputId: number,
@@ -173,6 +181,7 @@ export class ConversationSession {
           this.nativeProposal(proposal),
         );
         adapter.onNativeAudio((event) => this.nativeAudio(event));
+        adapter.onNativeTranscript((event) => this.nativeTranscript(event));
         adapter.onNativeResponse((id, responseId) =>
           this.nativeResponse(id, responseId),
         );
@@ -427,6 +436,43 @@ export class ConversationSession {
       void this.endNative(id);
     }, 30_000);
     return true;
+  }
+  private nativeTranscript(event: NativeTranscriptEvent): boolean {
+    const op = this.currentNative(event.operationId);
+    if (!op) return false;
+    if (
+      (event.speaker === "rio" && event.responseId !== op.responseId) ||
+      (event.speaker === "pilot" && event.responseId !== null)
+    )
+      return false;
+    try {
+      if (typeof event.text !== "string" || event.text.length > 8192)
+        throw new Error("TRANSCRIPT_TOO_LONG");
+      encodeNativeClient("server", {
+        type: "transcript",
+        operation_id: op.id,
+        speaker: event.speaker,
+        text: event.text,
+        final: event.final,
+      });
+      if (this.observer.nativeTranscript)
+        this.observer.nativeTranscript(
+          op.id,
+          event.speaker,
+          event.text,
+          event.final,
+        );
+      else
+        this.observer.transcript?.(
+          event.text,
+          event.speaker === "rio" ? "kiki" : "pilot",
+          event.final,
+        );
+      return true;
+    } catch {
+      void this.endNative(op.id);
+      return false;
+    }
   }
   private nativeAudio(event: NativeAudioEvent): boolean {
     const op = this.currentNative(event.operationId);

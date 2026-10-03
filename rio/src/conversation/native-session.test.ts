@@ -482,6 +482,37 @@ it("does not turn generated audio into a played completion and ends on provider 
   expect(fresh).toMatch(/^[0-9a-f]{32}$/);
 });
 
+it("bounds identified provider transcripts before observer delivery", async () => {
+  const provider = new DeterministicProvider(true);
+  const nativeTranscript = vi.fn();
+  const session = new ConversationSession(
+    { sendToolRequest: vi.fn() },
+    { nativeTranscript },
+  );
+  sessions.push(session);
+  const op = await start(session, provider);
+  expect(provider.emitNativeTranscript(op, null, "pilot", "Texaco", true)).toBe(
+    true,
+  );
+  expect(nativeTranscript).toHaveBeenCalledWith(op, "pilot", "Texaco", true);
+  provider.emitNativeResponse(op, "response-one");
+  expect(
+    provider.emitNativeTranscript(op, "response-one", "rio", "Cleared", true),
+  ).toBe(true);
+  expect(nativeTranscript).toHaveBeenCalledTimes(2);
+  expect(
+    provider.emitNativeTranscript(
+      op,
+      "response-one",
+      "rio",
+      "x".repeat(4097),
+      true,
+    ),
+  ).toBe(false);
+  expect(nativeTranscript).toHaveBeenCalledTimes(2);
+  expect(session.nativeOperationId()).toBeNull();
+});
+
 it("requires the affected output cursor on an interrupting press", async () => {
   const { provider, session } = fixture();
   const op = await start(session, provider);

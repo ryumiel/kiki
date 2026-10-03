@@ -3,6 +3,7 @@ import type {
   NativeAudioEvent,
   NativeConversationProvider,
   NativeToolProposal,
+  NativeTranscriptEvent,
   ProviderCapabilities,
   ProviderContext,
   ProviderSessionConfig,
@@ -24,6 +25,8 @@ export class DeterministicProvider implements ConversationProvider {
     proposal: NativeToolProposal,
   ) => Promise<ProviderToolResult | null> = async () => null;
   private nativeAudio: (event: NativeAudioEvent) => boolean = () => false;
+  private nativeTranscript: (event: NativeTranscriptEvent) => boolean = () =>
+    false;
   private nativeResponse: (operationId: string, responseId: string) => boolean =
     () => false;
   private nativeDone: (
@@ -82,6 +85,24 @@ export class DeterministicProvider implements ConversationProvider {
   }
   onNativeAudio(callback: (event: NativeAudioEvent) => boolean) {
     this.nativeAudio = callback;
+  }
+  onNativeTranscript(callback: (event: NativeTranscriptEvent) => boolean) {
+    this.nativeTranscript = callback;
+  }
+  emitNativeTranscript(
+    operationId: string,
+    responseId: string | null,
+    speaker: "pilot" | "rio",
+    text: string,
+    final: boolean,
+  ) {
+    return this.nativeTranscript({
+      operationId,
+      responseId,
+      speaker,
+      text,
+      final,
+    });
   }
   onNativeResponse(
     callback: (operationId: string, responseId: string) => boolean,
