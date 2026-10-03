@@ -278,6 +278,86 @@ it.each([
 });
 
 it.each([
+  "readiness",
+  "interruption",
+] as const)("discards %s-revoked release input before admitting the next turn", async (revocation) => {
+  const { provider, session } = fixture();
+  const op = await start(session, provider);
+  const committed: Buffer[] = [];
+  const realCommit = provider.commitNativeInput.bind(provider);
+  vi.spyOn(provider, "commitNativeInput").mockImplementation(() => {
+    committed.push(Buffer.concat(provider.nativeInput));
+    realCommit();
+  });
+  let finishDiscard!: () => void;
+  const realDiscard = provider.discardNativeInput.bind(provider);
+  vi.spyOn(provider, "discardNativeInput").mockImplementation(
+    () =>
+      new Promise<void>((resolve) => {
+        finishDiscard = () => {
+          realDiscard();
+          resolve();
+        };
+      }),
+  );
+  let revoke = true;
+  vi.spyOn(provider, "updateContext").mockImplementation(() => {
+    if (!revoke) return;
+    revoke = false;
+    if (revocation === "readiness") {
+      session.nativeReady(op, false);
+      session.nativeReady(op, true);
+    } else {
+      session.interrupt();
+    }
+  });
+  expect(session.nativePress(op, 1)).toBe(true);
+  expect(session.nativeInput(op, 1, 0, Buffer.alloc(2, 1))).toBe(true);
+  expect(session.nativeRelease(op, 1, 1)).toBe(false);
+  expect(session.nativePress(op, 2)).toBe(false);
+  expect(committed).toEqual([]);
+  finishDiscard();
+  await vi.waitFor(() => expect(session.nativePress(op, 2)).toBe(true));
+  expect(session.nativeInput(op, 2, 0, Buffer.alloc(2, 2))).toBe(true);
+  expect(session.nativeRelease(op, 2, 1)).toBe(true);
+  expect(committed).toEqual([Buffer.alloc(2, 2)]);
+});
+
+it("ends a context-revoked operation when staged input discard fails", async () => {
+  const { provider, session } = fixture();
+  const op = await start(session, provider);
+  let rejectDiscard!: (error: Error) => void;
+  const native = provider.native;
+  if (!native) throw new Error("fixture native adapter missing");
+  vi.spyOn(native, "discardNativeInput").mockReturnValue(
+    new Promise<void>((_, reject) => {
+      rejectDiscard = reject;
+    }),
+  );
+  let finishCleanup!: () => void;
+  const realDisconnect = provider.disconnect.bind(provider);
+  vi.spyOn(provider, "disconnect").mockReturnValue(
+    new Promise<void>((resolve) => {
+      finishCleanup = () => {
+        void realDisconnect().then(resolve);
+      };
+    }),
+  );
+  vi.spyOn(provider, "updateContext").mockImplementation(() => {
+    session.nativeReady(op, false);
+    session.nativeReady(op, true);
+  });
+  expect(session.nativePress(op, 1)).toBe(true);
+  expect(session.nativeInput(op, 1, 0, Buffer.alloc(2, 1))).toBe(true);
+  expect(session.nativeRelease(op, 1, 1)).toBe(false);
+  expect(session.nativePress(op, 2)).toBe(false);
+  rejectDiscard(new Error("discard failed"));
+  await vi.waitFor(() => expect(session.nativeOperationId()).toBeNull());
+  expect(await session.startNative(provider, true)).toBeNull();
+  finishCleanup();
+});
+
+it.each([
   "End",
   "provider loss",
 ] as const)("does not publish Start revoked by %s during initial context installation", async (revocation) => {

@@ -432,9 +432,11 @@ export class ConversationSession {
       this.abortNativeInput(op);
       return false;
     }
-    clearTimeout(input.timer);
-    op.input = null;
-    if (!input.samples) return false;
+    if (!input.samples) {
+      clearTimeout(input.timer);
+      op.input = null;
+      return false;
+    }
     const authorityEpoch = op.authorityEpoch;
     try {
       op.provider.updateContext(this.context);
@@ -442,12 +444,17 @@ export class ConversationSession {
         this.currentNative(id) !== op ||
         !op.ready ||
         op.authorityEpoch !== authorityEpoch ||
-        op.input ||
+        op.input !== input ||
         op.inputAborting ||
         op.reconciling ||
         op.provider.getStatus().state !== "connected"
-      )
+      ) {
+        if (this.currentNative(id) === op && op.input === input)
+          this.abortNativeInput(op);
         return false;
+      }
+      clearTimeout(input.timer);
+      op.input = null;
       op.committed = true;
       op.entitlement = "initial";
       op.native.commitNativeInput();
@@ -1110,6 +1117,7 @@ export class ConversationSession {
   }
   interrupt(): void {
     if (this.nativeOperation) {
+      this.abortNativeInput(this.nativeOperation);
       void this.retireNativeResponse(this.nativeOperation);
       return;
     }
