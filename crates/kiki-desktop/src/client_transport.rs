@@ -617,7 +617,6 @@ impl Worker {
             self.local_end();
             self.end_fenced = true;
             self.end_completed = false;
-            return;
         }
         let kind = value["type"].as_str().unwrap_or_default();
         if !self.hello && kind != "reply" {
@@ -739,6 +738,10 @@ impl Worker {
             self.disconnect("unmatched Rio reply");
             return;
         };
+        if pending.kind == "outcomes" {
+            self.disconnect("unexpected outcome completion");
+            return;
+        }
         let result = value["result"].as_str().unwrap_or_default();
         let operation = value["operation_id"].as_str().map(str::to_owned);
         if pending.kind == "media_ready" && self.readiness_request != Some(id) {
@@ -2197,6 +2200,182 @@ mod tests {
         worker.read();
         assert!(second_rx.blocking_recv().unwrap().is_ok());
         assert!(worker.hello);
+    }
+
+    #[test]
+    fn urgent_end_consumes_original_acknowledgement_after_local_revocation() {
+        let _media_guard = crate::native_media::TEST_MEDIA_LOCK.lock();
+        let (_tx, rx) = mpsc::sync_channel(1);
+        let (_end_tx, end_rx) = mpsc::sync_channel(1);
+        let state = snapshot(Path::new("/private/tmp/unused.sock"));
+        let urgent = Arc::new(AtomicBool::new(false));
+        let mut worker = Worker::new(
+            PathBuf::new(),
+            Arc::clone(&state),
+            rx,
+            end_rx,
+            Arc::clone(&urgent),
+            Arc::new(AtomicBool::new(false)),
+        );
+        let (socket, peer) = UnixStream::pair().unwrap();
+        socket.set_nonblocking(true).unwrap();
+        peer.set_read_timeout(Some(Duration::from_secs(1))).unwrap();
+        worker.socket = Some(socket);
+        worker.decoder = Some(Decoder::new(Direction::Server).unwrap());
+        worker.hello = true;
+        worker.media = Some(DeviceMedia::test_idle());
+        worker.operation = Some(OP.into());
+        state.lock().operation_active = true;
+        let mut reader = BufReader::new(peer);
+        let (reply_tx, mut reply_rx) = oneshot::channel();
+        worker.command(Command::End(Some(reply_tx)));
+        worker.write();
+        let request = read(&mut reader, "end");
+        urgent.store(true, Ordering::Release);
+        send(
+            &mut reader,
+            json!({"type":"reply","request_id":request["request_id"],
+            "result":"ok","operation_id":null,"reason":"operation_ended"}),
+        );
+        worker.read();
+        assert!(!worker.media.as_ref().unwrap().is_capturing());
+        assert!(!state.lock().operation_active);
+        assert!(worker.end_fenced);
+        assert!(worker.hello);
+        assert!(reply_rx
+            .try_recv()
+            .expect("End acknowledgement was dropped")
+            .is_ok());
+        assert!(!worker.end_in_flight);
+        assert!(!worker
+            .pending
+            .contains_key(&request["request_id"].as_i64().unwrap().try_into().unwrap()));
+        worker.check_deadlines();
+        assert!(worker.hello);
+    }
+
+    #[test]
+    fn urgent_end_consumes_sent_outcomes_snapshot_after_local_revocation() {
+        let _media_guard = crate::native_media::TEST_MEDIA_LOCK.lock();
+        const NEXT_OP: &str = "fedcba9876543210fedcba9876543210";
+        let (_tx, rx) = mpsc::sync_channel(1);
+        let (_end_tx, end_rx) = mpsc::sync_channel(1);
+        let state = snapshot(Path::new("/private/tmp/unused.sock"));
+        let urgent = Arc::new(AtomicBool::new(false));
+        let mut worker = Worker::new(
+            PathBuf::new(),
+            Arc::clone(&state),
+            rx,
+            end_rx,
+            Arc::clone(&urgent),
+            Arc::new(AtomicBool::new(false)),
+        );
+        let (socket, peer) = UnixStream::pair().unwrap();
+        socket.set_nonblocking(true).unwrap();
+        peer.set_read_timeout(Some(Duration::from_secs(1))).unwrap();
+        worker.socket = Some(socket);
+        worker.decoder = Some(Decoder::new(Direction::Server).unwrap());
+        worker.hello = true;
+        worker.ended_operation = Some(OP.into());
+        worker.operation = Some(NEXT_OP.into());
+        state.lock().operation_active = true;
+        let mut media = DeviceMedia::test_idle();
+        media.new_operation(NEXT_OP).unwrap();
+        media.admit_test(NEXT_OP, "1", 24_000, 1).unwrap();
+        worker.media = Some(media);
+        let mut reader = BufReader::new(peer);
+        let id = worker
+            .issue("outcomes", json!({"operation_id":OP}), None)
+            .unwrap();
+        worker.write();
+        assert_eq!(read(&mut reader, "outcomes")["request_id"], id);
+        assert!(worker.media.as_ref().unwrap().is_capturing());
+        urgent.store(true, Ordering::Release);
+        send(
+            &mut reader,
+            json!({"type":"outcomes_snapshot","request_id":id,
+            "operation_id":OP,"retention":"not_retained","records":[]}),
+        );
+        worker.read();
+        assert!(worker.end_fenced);
+        assert!(!worker.media.as_ref().unwrap().is_capturing());
+        assert!(!state.lock().operation_active);
+        assert!(worker.hello);
+        assert!(!worker.retired_requests.contains_key(&id));
+        assert!(!worker.pending.contains_key(&id));
+        worker.check_deadlines();
+        assert!(worker.hello);
+    }
+
+    #[test]
+    fn live_outcomes_query_rejects_ordinary_reply() {
+        let _media_guard = crate::native_media::TEST_MEDIA_LOCK.lock();
+        let (_tx, rx) = mpsc::sync_channel(1);
+        let (_end_tx, end_rx) = mpsc::sync_channel(1);
+        let state = snapshot(Path::new("/private/tmp/unused.sock"));
+        let mut worker = Worker::new(
+            PathBuf::new(),
+            Arc::clone(&state),
+            rx,
+            end_rx,
+            Arc::new(AtomicBool::new(false)),
+            Arc::new(AtomicBool::new(false)),
+        );
+        let (socket, peer) = UnixStream::pair().unwrap();
+        socket.set_nonblocking(true).unwrap();
+        peer.set_read_timeout(Some(Duration::from_secs(1))).unwrap();
+        worker.socket = Some(socket);
+        worker.decoder = Some(Decoder::new(Direction::Server).unwrap());
+        worker.hello = true;
+        let mut reader = BufReader::new(peer);
+        let id = worker
+            .issue("outcomes", json!({"operation_id":OP}), None)
+            .unwrap();
+        worker.write();
+        assert_eq!(read(&mut reader, "outcomes")["request_id"], id);
+        send(
+            &mut reader,
+            json!({"type":"reply","request_id":id,
+            "result":"ok","operation_id":null,"reason":"operation_ended"}),
+        );
+        worker.read();
+        assert!(!worker.hello);
+        assert!(state.lock().recovery.contains("outcome completion"));
+        assert!(state.lock().observed_actions.is_empty());
+    }
+
+    #[test]
+    fn live_ordinary_cancellation_replies_remain_valid() {
+        let _media_guard = crate::native_media::TEST_MEDIA_LOCK.lock();
+        let (_tx, rx) = mpsc::sync_channel(1);
+        let (_end_tx, end_rx) = mpsc::sync_channel(1);
+        let state = snapshot(Path::new("/private/tmp/unused.sock"));
+        let mut worker = Worker::new(
+            PathBuf::new(),
+            state,
+            rx,
+            end_rx,
+            Arc::new(AtomicBool::new(false)),
+            Arc::new(AtomicBool::new(false)),
+        );
+        worker.hello = true;
+        for (kind, fields, reason) in [
+            ("start", json!({}), "start_cancelled"),
+            (
+                "ptt_press",
+                json!({"operation_id":OP,"utterance_id":1,
+                "interrupted_output_id":null,"played_samples":0}),
+                "press_cancelled",
+            ),
+        ] {
+            let id = worker.issue(kind, fields, None).unwrap();
+            worker.reply(json!({"type":"reply","request_id":id,"result":"not_ready",
+                "operation_id":null,"reason":reason}));
+            assert!(
+                worker.hello,
+                "{kind} cancellation disconnected the attachment"
+            );
+        }
     }
 
     #[test]
