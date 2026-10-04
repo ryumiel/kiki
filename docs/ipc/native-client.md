@@ -113,11 +113,18 @@ operation ID targets this connection's pending Start or current operation, so
 cancellation works before Start returns an ID. Late callbacks cannot revive an
 ended operation. Repeated End is harmless; a stale identity cannot cancel another
 operation. A new Start must not overlap unfinished provider cleanup.
+At the Rio session seam, cancellation starts provider disconnect while connect
+is pending. Rio keeps the source quarantined until late connect settles and
+any resulting allocation is disconnected. The gateway still owns wire replies
+and status.
 
 PTT is admitted only in a ready operation. Utterance and output identities must
 not be reused within an operation. No input is sent before press acknowledgement;
 release submits at most one nonempty turn. Abort, device loss and finite held-PTT
 timeout discard uncommitted input. No continuous capture or pre-roll is required.
+The session's identified abort entry checks both operation and utterance before
+discarding. It reports an `input_aborted` fact only for a retired current lease;
+stale aborts cannot affect a newer utterance.
 
 Only the configured native source may own the cloud operation. Legacy cloud
 ingress and native ingress are mutually exclusive, selected at Rio startup.
@@ -142,6 +149,14 @@ conservatively rendered position, excluding discarded or merely queued samples
 retired output. Rio retires the response, cancels generation and reconciles history
 using that cursor before admitting successor input; unreliable reconciliation
 ends the operation. Already-retired output events are simply discarded.
+The session reports an internal identified `output_abort` fact when accepted
+output is retired abnormally, including the five-second unplayed backlog bound.
+It revokes response and output authority before notifying the observer. Normal
+played completion remains separate, and a response without accepted audio has
+no output identity. Operation closure also reports an identified ended fact;
+provider loss reports unavailable through the existing health observer. A
+gateway may map these facts to the existing wire shapes and status; the session
+seam does not publish them on the wire.
 
 Rio maps output identities to provider items. `output_done` means generation and
 transmission of that output have finished; provider response-generation completion is

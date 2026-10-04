@@ -85,8 +85,10 @@ gateway, device transport and live provider integration remain new work.
 
 The native session admits one explicitly ready operation after provider configuration
 and connection acknowledgement. Start joins pending work or returns the active ID;
-End revokes authority before cleanup. Pending connect and cleanup are fenced, with
-10 s setup and 5 s cleanup waits. Unconfirmed work quarantines a new Start. Native
+End revokes authority before cleanup. A pending Start initiates adapter disconnect
+without waiting for connect to settle; late allocation receives a second disconnect,
+and Start remains quarantined until both are confirmed. Setup and cleanup retain
+10 s and 5 s caller bounds. Unconfirmed work quarantines a new Start. Native
 input uses monotonic utterance IDs, contiguous profile frames, a 480,000-sample
 cap and a 20 s held deadline. Invalid current input is discarded without commit.
 Identified response audio maps to one provider item/content timeline, with a
@@ -96,7 +98,12 @@ nonempty native commit. Only that commit or an earned tool-result continuation c
 admit a response. Provider generation completion, exact audio-final count, and
 client audible completion are separate transitions; tool-only and text-only
 responses need no output identity. The observer receives identified output completion
-after accepted frames. The playback timer runs only for received unplayed samples.
+after accepted frames. Optional observers receive identified input abort, output
+abort and operation ended facts after the relevant authority is revoked. The
+identified native input-abort entry rejects stale operation or utterance IDs.
+These internal facts are available to a future gateway; observer failure cannot
+block discard, response retirement or disconnect. The playback timer runs only
+for received unplayed samples.
 Interruption uses the conservative played cursor for provider reconciliation;
 failure or provider loss ends the operation.
 

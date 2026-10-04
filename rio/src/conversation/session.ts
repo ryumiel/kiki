@@ -67,6 +67,7 @@ type NativeOperation = {
   lastOutput: number;
   calls: Set<string>;
   reconciling: boolean;
+  responseRetirement: Promise<void> | null;
 };
 const positiveId = (value: number) =>
   Number.isSafeInteger(value) && value > 0 && value <= 2_147_483_647;
@@ -110,6 +111,17 @@ export interface ConversationObserver {
     outputId: number,
     finalSamples: number,
   ) => void;
+  nativeInputAborted?: (
+    operationId: string,
+    utteranceId: number,
+    reason: string,
+  ) => void;
+  nativeOutputAborted?: (
+    operationId: string,
+    outputId: number,
+    reason: string,
+  ) => void;
+  nativeOperationEnded?: (operationId: string, reason: string) => void;
   nativeOutcome?: (record: OutcomeRecord) => void;
   transcript?: (
     text: string,
@@ -140,6 +152,8 @@ export class ConversationSession {
   private nativeEpoch = 0;
   private nativeCleanup: Promise<void> = Promise.resolve();
   private nativeQuarantined = false;
+  private nativeRetiring = false;
+  private nativeCleanupPendingConnect: Promise<void> | null = null;
   private outcomes = new Map<
     string,
     { record?: OutcomeRecord; expires?: ReturnType<typeof setTimeout> }
@@ -164,6 +178,7 @@ export class ConversationSession {
       this.provider ||
       this.legacyReplacements > 0 ||
       this.nativeQuarantined ||
+      this.nativeRetiring ||
       (this.nativeProvider && this.nativeProvider !== provider)
     )
       return Promise.resolve(null);
@@ -206,9 +221,13 @@ export class ConversationSession {
           this.nativeOutputDone(id, responseId, samples),
         );
         provider.onHealth((connected) => {
+          if (epoch !== this.nativeEpoch) return;
           if (!connected) providerHealthy = false;
-          if (!connected && this.nativeOperation?.provider === provider)
-            void this.endNative(this.nativeOperation.id);
+          if (!connected && this.nativeOperation?.provider === provider) {
+            const id = this.nativeOperation.id;
+            void this.endNative(id, "PROVIDER_LOST");
+            this.observe(() => this.observer.health?.(false, "PROVIDER_LOST"));
+          }
         });
         const connect = provider.connect();
         this.nativePendingConnect = connect;
@@ -241,6 +260,7 @@ export class ConversationSession {
           lastOutput: 0,
           calls: new Set(),
           reconciling: false,
+          responseRetirement: null,
         };
         provider.updateContext(this.context);
         if (
@@ -272,38 +292,73 @@ export class ConversationSession {
   }
   private nativeSetupTimer: ReturnType<typeof setTimeout> | null = null;
   private nativePendingConnect: Promise<void> | null = null;
+  private observe(callback: () => void): void {
+    try {
+      callback();
+    } catch {
+      /* Observation cannot own retirement. */
+    }
+  }
   private scheduleNativeCleanup(
     provider: ConversationProvider,
     pending?: Promise<void>,
   ): void {
+    if (pending && this.nativeCleanupPendingConnect === pending) return;
     this.nativeQuarantined = true;
+    this.nativeCleanupPendingConnect = pending ?? null;
     this.nativeCleanup = (async () => {
-      if (pending) await pending.catch(() => {});
-      await provider.disconnect();
+      if (pending) {
+        // Cancellation must reach the adapter even if connect never settles.
+        let initial: Promise<boolean>;
+        try {
+          initial = Promise.resolve(provider.disconnect()).then(
+            () => true,
+            () => false,
+          );
+        } catch {
+          initial = Promise.resolve(false);
+        }
+        await pending.catch(() => {});
+        await provider.disconnect();
+        if (!(await initial)) throw new Error("NATIVE_CLEANUP_UNCONFIRMED");
+      } else {
+        await provider.disconnect();
+      }
       if (this.nativeProvider === provider) this.nativeProvider = null;
+      this.nativeCleanupPendingConnect = null;
       this.nativeQuarantined = false;
     })();
     // Start cancellation need not await cleanup, but a rejected disconnect
     // must remain a failed confirmation without becoming an unhandled promise.
     void this.nativeCleanup.catch(() => {});
   }
-  async endNative(operationId: string | null): Promise<boolean> {
+  async endNative(
+    operationId: string | null,
+    reason = "OPERATION_ENDED",
+  ): Promise<boolean> {
     const op = this.nativeOperation;
     if (!op) {
       if (operationId !== null || !this.nativeStart) return false;
       ++this.nativeEpoch;
-      this.nativeQuarantined = true;
-      // The pending Start owns its eventual connection cleanup.
+      if (this.nativeProvider)
+        this.scheduleNativeCleanup(
+          this.nativeProvider,
+          this.nativePendingConnect ?? undefined,
+        );
       return true;
     }
     if (operationId !== null && operationId !== op.id) return false;
     this.nativeOperation = null;
     ++this.nativeEpoch;
-    if (op.input) clearTimeout(op.input.timer);
-    if (op.responseTimer) clearTimeout(op.responseTimer);
-    if (op.output?.timer) clearTimeout(op.output.timer);
+    this.nativeRetiring = true;
     for (const cancel of this.pending) cancel();
     this.scheduleNativeCleanup(op.provider);
+    const inputRetirement = this.abortNativeInput(op, reason);
+    const responseRetirement = this.retireNativeResponse(op, reason);
+    void Promise.all([inputRetirement, responseRetirement]).then(() => {
+      this.nativeRetiring = false;
+    });
+    this.observe(() => this.observer.nativeOperationEnded?.(op.id, reason));
     return this.nativeCleanupWait();
   }
   private async nativeCleanupWait(): Promise<boolean> {
@@ -333,8 +388,8 @@ export class ConversationSession {
       op.committed = false;
       op.entitlement = null;
       for (const cancel of this.pending) cancel();
-      this.abortNativeInput(op);
-      if (op.responseId) void this.retireNativeResponse(op);
+      void this.retireNativeResponse(op, "READINESS_LOST");
+      this.abortNativeInput(op, "READINESS_LOST");
     }
     return true;
   }
@@ -362,23 +417,26 @@ export class ConversationSession {
         playedSamples < op.output.played ||
         playedSamples > op.output.samples
       ) {
-        void this.endNative(id);
+        void this.endNative(id, "INVALID_PLAYBACK");
         return false;
       }
       op.output.played = playedSamples;
     } else if (interruptedOutputId !== null || playedSamples !== 0) {
-      void this.endNative(id);
+      void this.endNative(id, "INVALID_PLAYBACK");
       return false;
     }
     if (op.responseId) {
-      void this.retireNativeResponse(op);
+      void this.retireNativeResponse(op, "INTERRUPTED");
       return false;
     }
     op.committed = false;
     op.entitlement = null;
     op.authorityEpoch++;
     op.lastUtterance = utteranceId;
-    const timer = setTimeout(() => this.abortNativeInput(op), 20_000);
+    const timer = setTimeout(
+      () => this.abortNativeInput(op, "INPUT_TIMEOUT"),
+      20_000,
+    );
     op.input = { id: utteranceId, samples: 0, timer };
     return true;
   }
@@ -393,7 +451,7 @@ export class ConversationSession {
     const input = op.input;
     if (!input) return false;
     if (input.id !== utteranceId) {
-      this.abortNativeInput(op);
+      this.abortNativeInput(op, "INPUT_ID_MISMATCH");
       return false;
     }
     const samples = Buffer.isBuffer(pcm) ? pcm.length / 2 : 0;
@@ -404,7 +462,7 @@ export class ConversationSession {
       startSample !== input.samples ||
       input.samples + samples > nativeProfile.limits.max_utterance_samples
     ) {
-      this.abortNativeInput(op);
+      this.abortNativeInput(op, "INVALID_INPUT");
       return false;
     }
     try {
@@ -412,7 +470,7 @@ export class ConversationSession {
       input.samples += samples;
       return true;
     } catch {
-      void this.endNative(id);
+      void this.endNative(id, "INPUT_APPEND_FAILED");
       return false;
     }
   }
@@ -424,12 +482,12 @@ export class ConversationSession {
     const op = this.currentNative(id);
     if (!op || !op.input) return false;
     if (op.input.id !== utteranceId) {
-      this.abortNativeInput(op);
+      this.abortNativeInput(op, "INPUT_ID_MISMATCH");
       return false;
     }
     const input = op.input;
     if (finalSamples !== input.samples) {
-      this.abortNativeInput(op);
+      this.abortNativeInput(op, "INPUT_COUNT_MISMATCH");
       return false;
     }
     if (!input.samples) {
@@ -450,7 +508,7 @@ export class ConversationSession {
         op.provider.getStatus().state !== "connected"
       ) {
         if (this.currentNative(id) === op && op.input === input)
-          this.abortNativeInput(op);
+          this.abortNativeInput(op, "INPUT_REVOKED");
         return false;
       }
       clearTimeout(input.timer);
@@ -462,34 +520,53 @@ export class ConversationSession {
     } catch {
       op.committed = false;
       op.entitlement = null;
-      void this.endNative(id);
+      void this.endNative(id, "INPUT_COMMIT_FAILED");
       return false;
     }
   }
-  private abortNativeInput(op: NativeOperation): void {
-    if (!op.input) return;
-    clearTimeout(op.input.timer);
+  nativeAbortInput(id: string, utteranceId: number): boolean {
+    const op = this.currentNative(id);
+    if (!op || !positiveId(utteranceId) || op.input?.id !== utteranceId)
+      return false;
+    this.abortNativeInput(op, "INPUT_ABORTED");
+    return true;
+  }
+  private abortNativeInput(op: NativeOperation, reason: string): Promise<void> {
+    const input = op.input;
+    if (!input) return Promise.resolve();
+    clearTimeout(input.timer);
     op.input = null;
     op.inputAborting = true;
+    op.authorityEpoch++;
+    op.committed = false;
+    op.entitlement = null;
+    this.observe(() =>
+      this.observer.nativeInputAborted?.(op.id, input.id, reason),
+    );
     try {
-      void within(
-        Promise.resolve(op.native.discardNativeInput()).then(() => true),
+      const discard = op.native.discardNativeInput();
+      return within(
+        Promise.resolve(discard).then(() => true),
         5_000,
         false,
       ).then(
         (confirmed) => {
           if (!confirmed) {
-            void this.endNative(op.id);
+            if (this.currentNative(op.id) === op)
+              void this.endNative(op.id, "INPUT_DISCARD_FAILED");
           } else if (this.currentNative(op.id) === op) {
             op.inputAborting = false;
           }
         },
         () => {
-          void this.endNative(op.id);
+          if (this.currentNative(op.id) === op)
+            void this.endNative(op.id, "INPUT_DISCARD_FAILED");
         },
       );
     } catch {
-      void this.endNative(op.id);
+      if (this.currentNative(op.id) === op)
+        void this.endNative(op.id, "INPUT_DISCARD_FAILED");
+      return Promise.resolve();
     }
   }
   nativeResponse(id: string, responseId: string): boolean {
@@ -509,7 +586,7 @@ export class ConversationSession {
     )
       return false;
     if (op.responseIds.size >= MAX_NATIVE_RESPONSE_IDS) {
-      void this.endNative(id);
+      void this.endNative(id, "RESPONSE_CAPACITY");
       return false;
     }
     op.responseIds.add(responseId);
@@ -518,7 +595,7 @@ export class ConversationSession {
     op.generationDone = false;
     op.audioFinalized = false;
     op.responseTimer = setTimeout(() => {
-      void this.endNative(id);
+      void this.endNative(id, "GENERATION_TIMEOUT");
     }, 30_000);
     return true;
   }
@@ -573,7 +650,7 @@ export class ConversationSession {
         );
       return true;
     } catch {
-      void this.endNative(op.id);
+      void this.endNative(op.id, "TRANSCRIPT_REJECTED");
       return false;
     }
   }
@@ -598,12 +675,12 @@ export class ConversationSession {
       !Number.isInteger(samples) ||
       samples < 1
     ) {
-      void this.endNative(op.id);
+      void this.endNative(op.id, "INVALID_OUTPUT");
       return false;
     }
     if (!op.output) {
       if (event.startSample !== 0) {
-        void this.endNative(op.id);
+        void this.endNative(op.id, "INVALID_OUTPUT");
         return false;
       }
       const id = ++op.lastOutput;
@@ -627,7 +704,7 @@ export class ConversationSession {
       event.startSample !== output.samples ||
       output.samples + samples > 1_440_000
     ) {
-      void this.endNative(op.id);
+      void this.endNative(op.id, "INVALID_OUTPUT");
       return false;
     }
     for (
@@ -653,12 +730,15 @@ export class ConversationSession {
         this.currentNative(op.id) !== op ||
         op.output !== output
       ) {
-        void this.endNative(op.id);
+        void this.endNative(op.id, "OUTPUT_REJECTED");
         return false;
       }
     }
     if (output.samples > output.played && !output.timer)
-      output.timer = setTimeout(() => void this.endNative(op.id), 5_000);
+      output.timer = setTimeout(
+        () => void this.endNative(op.id, "OUTPUT_TIMEOUT"),
+        5_000,
+      );
     return true;
   }
   nativeOutputDone(
@@ -671,7 +751,7 @@ export class ConversationSession {
     if (!op || op.responseId !== responseId) return false;
     if (op.audioFinalized || output?.done) return false;
     if (!output || output.samples !== finalSamples) {
-      void this.endNative(id);
+      void this.endNative(id, "OUTPUT_COUNT_MISMATCH");
       return false;
     }
     output.done = true;
@@ -684,7 +764,7 @@ export class ConversationSession {
       this.observer.nativeOutputDone?.(op.id, output.id, finalSamples);
       if (this.currentNative(id) !== op || op.output !== output) return false;
     } catch {
-      void this.endNative(id);
+      void this.endNative(id, "OUTPUT_OBSERVER_FAILED");
       return false;
     }
     return true;
@@ -705,7 +785,7 @@ export class ConversationSession {
       (state === "complete" &&
         (!output.done || playedSamples !== output.samples))
     ) {
-      void this.endNative(id);
+      void this.endNative(id, "INVALID_PLAYBACK");
       return false;
     }
     if (state === "playing" && playedSamples === output.played) return true;
@@ -713,7 +793,7 @@ export class ConversationSession {
     if (output.timer) clearTimeout(output.timer);
     output.timer = null;
     if (state === "aborted") {
-      void this.retireNativeResponse(op);
+      void this.retireNativeResponse(op, "INTERRUPTED");
       return true;
     }
     if (state === "complete") {
@@ -722,11 +802,17 @@ export class ConversationSession {
       return true;
     }
     if (output.samples > output.played)
-      output.timer = setTimeout(() => void this.endNative(id), 5_000);
+      output.timer = setTimeout(
+        () => void this.endNative(id, "OUTPUT_TIMEOUT"),
+        5_000,
+      );
     return true;
   }
-  private async retireNativeResponse(op: NativeOperation): Promise<void> {
-    if (op.reconciling) return;
+  private async retireNativeResponse(
+    op: NativeOperation,
+    reason: string,
+  ): Promise<void> {
+    if (op.reconciling) return op.responseRetirement ?? Promise.resolve();
     op.authorityEpoch++;
     const responseId = op.responseId;
     const output = op.output;
@@ -735,12 +821,21 @@ export class ConversationSession {
     op.responseId = null;
     op.output = null;
     op.reconciling = true;
+    let finish!: () => void;
+    op.responseRetirement = new Promise<void>((resolve) => {
+      finish = resolve;
+    });
     for (const cancel of this.pending) cancel();
     if (op.responseTimer) clearTimeout(op.responseTimer);
     op.responseTimer = null;
     if (output?.timer) clearTimeout(output.timer);
+    if (output)
+      this.observe(() =>
+        this.observer.nativeOutputAborted?.(op.id, output.id, reason),
+      );
     if (!responseId) {
       op.reconciling = false;
+      finish();
       return;
     }
     try {
@@ -770,6 +865,8 @@ export class ConversationSession {
       if (this.currentNative(op.id) === op) op.reconciling = false;
     } catch {
       if (this.currentNative(op.id) === op) void this.endNative(op.id);
+    } finally {
+      finish();
     }
   }
   private async nativeProposal(
@@ -792,7 +889,7 @@ export class ConversationSession {
     )
       return null;
     if (op.calls.size >= 1024) {
-      void this.endNative(op.id);
+      void this.endNative(op.id, "CALL_CAPACITY");
       return null;
     }
     op.calls.add(proposal.callId);
@@ -960,7 +1057,12 @@ export class ConversationSession {
       tools: CONVERSATION_TOOLS,
     },
   ): Promise<void> {
-    if (this.nativeStart || this.nativeOperation || this.nativeQuarantined)
+    if (
+      this.nativeStart ||
+      this.nativeOperation ||
+      this.nativeQuarantined ||
+      this.nativeRetiring
+    )
       throw new Error("SOURCE_CONFLICT");
     this.legacyReplacements++;
     try {
@@ -1142,8 +1244,9 @@ export class ConversationSession {
   }
   interrupt(): void {
     if (this.nativeOperation) {
-      this.abortNativeInput(this.nativeOperation);
-      void this.retireNativeResponse(this.nativeOperation);
+      this.abortNativeInput(this.nativeOperation, "INTERRUPTED");
+      if (this.nativeOperation)
+        void this.retireNativeResponse(this.nativeOperation, "INTERRUPTED");
       return;
     }
     ++this.interruption;
