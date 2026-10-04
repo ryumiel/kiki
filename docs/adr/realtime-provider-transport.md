@@ -19,9 +19,9 @@ framework. The client-to-Rio transport is independent.
 
 Reusing Rio's existing dependency minimizes new transport infrastructure. It is
 not a claim that WebSocket is faster or more reliable than WebRTC. Direct access
-through the intended personal authentication route is accepted as feasible; the
-[Rio connection recipe](../../rio/architecture.md) still needs integration and
-live qualification.
+through the intended personal authentication route is accepted as feasible. The
+[Rio connection recipe](../../rio/README.md#personal-route-credential-recipe)
+has local fake integration evidence; live qualification remains separate.
 
 ## Rejected alternatives
 
@@ -34,8 +34,10 @@ live qualification.
 
 ## Consequences
 
-The direct adapter is not implemented. Its connection, input commit, interruption
-and recovery behavior must be tested before claiming a working live route.
+The direct adapter is implemented with local fake HTTP/WebSocket and private-file
+qualification. Live credential compatibility and provider behavior remain pending
+before claiming a working live route.
+
 Changing provider transport does not require changing the client wire contract
 or Core authority. Provider-specific behavior remains owned by
 [Rio architecture](../../rio/architecture.md).

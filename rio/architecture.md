@@ -55,9 +55,12 @@ PCM transport is optional in the implemented provider interface. Grok consumes a
 supports operation-scoped input, response/item audio, cancellation and history
 reconciliation. The deterministic adapter exercises that session boundary without
 real audio or a client socket. Native transcript delivery is checked against
-the client codec's 4,096-character wire bound before reaching observers. It is neither a desktop client implementation nor
-an OpenAI provider adapter. Kiki implements no personal credential reader/refresh owner
-or native WebRTC stack. Provider credentials must not enter Core control messages.
+the client codec's 4,096-character wire bound before reaching observers. The
+deterministic adapter is neither a desktop client implementation nor an OpenAI
+provider adapter. The direct adapter reads an explicitly selected private
+personal source on macOS; the original sign-in tool remains the refresh owner. Kiki
+implements no native WebRTC stack. Provider credentials must not enter Core control
+messages.
 
 The accepted transition is specified below; the current optional PCM/native capability
 is an internal seam, not a frozen native-client contract.
@@ -71,7 +74,8 @@ qualification work. OAuth feasibility is not a prerequisite for this offline pre
 ## Lifecycle and recovery
 
 This section describes the implemented Rio session, native gateway and provider
-boundary. Device transport and live provider integration remain separate work.
+boundary. The direct adapter has local fake qualification; device transport and
+live provider compatibility remain separate work.
 
 | Lifecycle | Authority and terminal behavior |
 |-----------|----------------------------------|
@@ -100,15 +104,24 @@ The session installs cached context at Start and immediately before an accepted
 nonempty native commit. Only that commit or an earned tool-result continuation can
 admit a response. Provider generation completion, exact audio-final count, and
 client audible completion are separate transitions; tool-only and text-only
-responses need no output identity. The observer receives identified output completion
+responses need no output identity. For audio, the adapter validates the completed
+response's item/content identity and audio-final count before reporting generation
+completion. The session retains that expected output while the adapter paces frames;
+only real frames create a client output identity. The observer receives identified output completion
 after accepted frames. Optional observers receive identified input abort, output
 abort and operation ended facts after the relevant authority is revoked. The
 identified native input-abort entry rejects stale operation or utterance IDs.
-The native gateway consumes these identified facts; observer failure cannot
+The session signals normal response retirement only after generation, tool
+delivery and any actual client playback finish; the adapter then sends one
+continuation for earned tool results. Cancellation and End revoke that path.
+The native gateway consumes the identified observer facts; observer failure cannot
 block discard, response retirement or disconnect. The playback timer runs only
 for received unplayed samples.
-Interruption uses the conservative played cursor for provider reconciliation;
-failure or provider loss ends the operation.
+Interruption uses the conservative played cursor for provider reconciliation.
+The adapter also checks audio identities learned during cancellation and in its
+terminal response. A trustworthy single item can be truncated to zero before
+any frame reaches the client; ambiguous history closes the operation. Failed
+cancellation or reconciliation and provider loss end the operation.
 
 Native tools use the same validated intent and Core coordinator path. Session
 reservations count against the profile's 128-outcome capacity before dispatch;
@@ -178,8 +191,9 @@ gating remain Core decisions.
 
 This section tracks the accepted transition under
 [ADR-021](../docs/adr/conversation-provider-and-core-simulation.md). The Rio
-session/provider, bounded outcome seam and private Unix gateway are implemented;
-the direct provider adapter and device transport remain separate work. Cross-module topology belongs to
+session/provider, bounded outcome seam, private Unix gateway and direct adapter
+are implemented. Device transport and live provider qualification remain separate
+work. Cross-module topology belongs to
 [Rio boundary](../docs/arch/rio-boundary.md), and observable lifecycle requirements
 belong to the [native-client spec](../docs/specs/native-client-voice-session.md).
 Kiki's existing Rust/Tauri desktop is the first client. Its Rust client layer owns
@@ -224,7 +238,12 @@ and satisfy operation cleanup and downstream playback accounting.
 `ConversationSession` and the optional native provider extension carry operation and
 response identities. The session checks both before dispatch, and the coordinator
 rechecks authority at the Core send boundary, including queued proposals after End
-or interruption. The session reserves bounded outcome capacity before dispatch and
+or interruption. A committed turn retains its initial or earned continuation grant
+while provider response identity is pending; another press cannot replace its authority.
+The 30 s pending-identity deadline closes an unidentified operation separately from
+the identified response's 30 s generation deadline. Readiness loss during this
+pending interval also closes the operation before a fresh Start. The session reserves
+bounded outcome capacity before dispatch and
 uses the existing Core correlation timeout. Its in-memory map retains actually
 observed results independently of provider delivery; there is no event log,
 persistence or generalized query engine.
@@ -253,10 +272,11 @@ recovery. No provider secret enters client messages, Core messages, URLs or logs
 
 The [runbook](README.md#personal-route-credential-recipe) records the selected
 source-to-temporary-credential and WebSocket connect recipe, expiry and recovery.
-Implement and test it with fixtures before live use.
-Use prerecorded audio and synthetic tools first to qualify configuration, audio,
-tool/result continuation, interruption and close. This bounded adapter integration
-check is not a new OAuth-feasibility project or a mandatory two-transport bake-off.
+The direct adapter now reads the explicit private source at Start, mints a temporary
+client secret and owns the provider WebSocket, response history and paced audio
+queue. It closes the operation when setup, provider loss or history reconciliation
+cannot be confirmed. Local fake fixtures cover configuration, audio, tool/result
+continuation, interruption and close through that adapter.
 Device and live-provider evidence remain separate from offline contract tests.
 
 ## Coverage and qualification

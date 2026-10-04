@@ -6,8 +6,9 @@ This is the intended v1 boundary for one Kiki Rust/Tauri client and Rio on the
 same Mac. Stateless Rio and desktop wire codecs, Rio's native session/provider seam,
 private Rio gateway and independent desktop client transport are implemented.
 The desktop Rust device component has bounded CPAL capture/playback and conservative
-macOS timing. Live provider and physical device qualification remain separate work.
-Rio remains Node/TypeScript;
+macOS timing. The direct provider adapter has local fake qualification; actual
+client-to-gateway integration, live provider compatibility and physical device
+qualification remain separate work. Rio remains Node/TypeScript;
 Core retains cockpit validation and execution through the existing Core–Rio IPC.
 The private gateway currently supports macOS because startup requires a bounded
 macOS ACL inspection; other platforms fail startup in native mode. Legacy Rio
@@ -23,12 +24,14 @@ compatibility; they do not establish runtime interaction behavior.
 Runtime validation belongs to the code that admits a connection, command, audio
 frame or tool dispatch. The Rio session uses a 10 s provider setup deadline,
 5 s End cleanup wait, 20 s held-PTT deadline, 5 s uncommitted-input discard deadline,
-30 s response generation deadline, 5 s playback-progress deadline,
+30 s pending-response identity deadline, 30 s response generation deadline,
+5 s playback-progress deadline,
 5 s provider-history reconciliation deadline,
 and 60 s settled-outcome retention. Unconfirmed setup/cleanup quarantines a new
-Start. The gateway's scheduling and queue budgets are below. The live provider
-adapter must qualify its own path against them. Do not
-add a separate lifecycle model or policy-validation service.
+Start. The direct provider adapter uses a 9 s aggregate setup deadline and 1 s
+clear/cancel/truncate acknowledgement deadlines. The gateway's scheduling and
+queue budgets are below; live provider and physical media paths must qualify against
+these budgets. Do not add a separate lifecycle model or policy-validation service.
 
 ## Local connection and trust
 
@@ -221,7 +224,10 @@ publish them on the wire.
 
 Rio maps output identities to provider items. `output_done` means generation and
 transmission of that output have finished; provider response-generation completion is
-an independent identified event inside Rio. A response with no accepted audio has
+an independent identified event inside Rio. The adapter confirms an audio item/content
+identity and final sample count before paced delivery can finish; Rio keeps that
+expected output separately from the client output created by actual frames.
+A response with no accepted audio has
 no output identity and sends no `output_done`. The session observer forwards
 `output_done` only once after all accepted frames and an exact final count. It does
 not mean audio has been heard. Rust reports
@@ -284,6 +290,9 @@ authority before successor input or further tool dispatch, and reconciles provid
 history using the played position. Stale frames and completions cannot revive old
 speech. If playback position or reconciliation is unreliable, end the operation
 and require fresh Start. Device change revokes readiness until re-established.
+An audio item identified during cancellation or in its terminal response can be
+truncated to the conservative played position, including zero before any client
+frame. Unknown or ambiguous provider history requires closing the operation.
 Rio retains up to 128 admitted provider response IDs per operation, including
 completed and interrupted responses. Reusing one is rejected; reaching the limit
 ends the operation before another response can be admitted.
