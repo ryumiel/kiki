@@ -4,8 +4,9 @@
 
 This is the intended v1 boundary for one Kiki Rust/Tauri client and Rio on the
 same Mac. Stateless Rio and desktop wire codecs, Rio's native session/provider seam
-and independent desktop client presentation are implemented. Gateway, live provider
-adapter and device media integration remain future work. The desktop displays the intended endpoint but does not
+and independent desktop client presentation are implemented. The direct provider
+adapter has local fake qualification; gateway and device media integration remain
+separate work. The desktop displays the intended endpoint but does not
 attach to it. Rio remains Node/TypeScript;
 Core retains cockpit validation and execution through the existing Core–Rio IPC.
 
@@ -22,9 +23,10 @@ frame or tool dispatch. The Rio session uses a 10 s provider setup deadline,
 30 s response generation deadline, 5 s playback-progress deadline,
 5 s provider-history reconciliation deadline,
 and 60 s settled-outcome retention. Unconfirmed setup/cleanup quarantines a new
-Start. The gateway, live provider adapter and Rust media client must select and
-test compatible scheduling, transit and queue budgets when implementing their
-paths. Do not add a separate lifecycle model or policy-validation service.
+Start. The direct provider adapter uses a 9 s aggregate setup deadline and 1 s
+clear/cancel/truncate acknowledgement deadlines; gateway and Rust media client
+budgets must leave room for Start and End replies. Do not add a separate lifecycle
+model or policy-validation service.
 
 ## Local connection and trust
 

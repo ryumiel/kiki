@@ -1,0 +1,905 @@
+import type { ClientRequest, IncomingMessage, RequestOptions } from "node:http";
+import https from "node:https";
+import WebSocket from "ws";
+import { readAccessToken } from "./openai-credentials";
+import type {
+  ConversationProvider,
+  NativeAudioEvent,
+  NativeConversationProvider,
+  NativeToolProposal,
+  NativeTranscriptEvent,
+  ProviderContext,
+  ProviderSessionConfig,
+  ProviderToolProposal,
+  ProviderToolResult,
+} from "./provider";
+
+const MINT_URL = "https://api.openai.com/v1/realtime/client_secrets";
+const MODEL = "gpt-realtime-2.1";
+const SETUP_MS = 9_000;
+const ACK_MS = 1_000;
+const MAX_WIRE = 65_536;
+const MAX_BUFFER = 2 * 1024 * 1024;
+const MAX_SAMPLES = 1_440_000;
+const FRAME_SAMPLES = 480;
+const failure = () => new Error("OPENAI_SETUP_FAILED");
+const safeId = (value: unknown): value is string =>
+  typeof value === "string" && value.length > 0 && value.length <= 128;
+const secret = (value: unknown): value is string =>
+  typeof value === "string" &&
+  value.length > 0 &&
+  value.length <= 8192 &&
+  /^[!#$%&'*+.^_`|~0-9A-Za-z-]+$/.test(value);
+const record = (value: unknown): value is Record<string, unknown> =>
+  !!value && typeof value === "object" && !Array.isArray(value);
+const fixedConfig = (config: ProviderSessionConfig) => ({
+  type: "realtime",
+  model: MODEL,
+  instructions: config.instructions,
+  tools: config.tools,
+  audio: {
+    input: {
+      format: { type: "audio/pcm", rate: 24000 },
+      transcription: null,
+      turn_detection: null,
+    },
+    output: { format: { type: "audio/pcm", rate: 24000 }, voice: "marin" },
+  },
+});
+function effectiveMatches(
+  actual: unknown,
+  expected: ReturnType<typeof fixedConfig>,
+): boolean {
+  if (
+    !record(actual) ||
+    actual.type !== expected.type ||
+    actual.model !== expected.model ||
+    actual.instructions !== expected.instructions ||
+    !Array.isArray(actual.tools) ||
+    JSON.stringify(actual.tools) !== JSON.stringify(expected.tools)
+  )
+    return false;
+  const audio = actual.audio;
+  if (!record(audio) || !record(audio.input) || !record(audio.output))
+    return false;
+  const input = audio.input,
+    output = audio.output;
+  const inputFormat = input.format,
+    outputFormat = output.format;
+  return (
+    record(inputFormat) &&
+    record(outputFormat) &&
+    inputFormat.type === "audio/pcm" &&
+    inputFormat.rate === 24000 &&
+    outputFormat.type === "audio/pcm" &&
+    outputFormat.rate === 24000 &&
+    input.turn_detection === null &&
+    output.voice === "marin"
+  );
+}
+type Message = Record<string, unknown>;
+type Pending = {
+  resolve: () => void;
+  reject: () => void;
+  timer: ReturnType<typeof setTimeout>;
+};
+type Output = {
+  responseId: string;
+  itemId: string;
+  contentIndex: number;
+  samples: number;
+  delivered: number;
+  queue: Buffer[];
+  queuedBytes: number;
+  final: boolean;
+  generationDone: boolean;
+  timer: ReturnType<typeof setTimeout> | null;
+};
+type Connection = {
+  alive: boolean;
+  ready: boolean;
+  bound: string | null;
+  socket: WebSocket | null;
+  request: ClientRequest | null;
+  setupReject: ((error: Error) => void) | null;
+  deadline: ReturnType<typeof setTimeout> | null;
+  pending: Map<string, Pending>;
+  output: Output | null;
+  responseId: string | null;
+  canceling: string | null;
+  responseDone: boolean;
+  pendingTools: number;
+  staged: number;
+  awaitingClear: boolean;
+  calls: Set<string>;
+  context: ProviderContext;
+};
+export interface OpenAITransportFixture {
+  /** Test factory receives the immutable production origin and request options. */
+  request?: (
+    url: string,
+    options: RequestOptions,
+    callback: (response: IncomingMessage) => void,
+  ) => ClientRequest;
+  websocket?: (
+    url: string,
+    protocols: string[],
+    options: WebSocket.ClientOptions,
+  ) => WebSocket;
+}
+
+/** Direct provider transport. Session, not this adapter, grants tool and media authority. */
+export class OpenAIProvider
+  implements ConversationProvider, NativeConversationProvider
+{
+  readonly id = "openai";
+  readonly native: NativeConversationProvider = this;
+  readonly capabilities = {
+    media: "native",
+    text: true,
+    tools: true,
+    reconnect: "manual",
+    interruption: "cancel-response",
+  } as const;
+  private config: ProviderSessionConfig | null = null;
+  private active: Connection | null = null;
+  private connecting: Promise<void> | null = null;
+  private state = "idle";
+  private health: (connected: boolean) => void = () => {};
+  private nativeTool: (
+    proposal: NativeToolProposal,
+  ) => Promise<ProviderToolResult | null> = async () => null;
+  private nativeAudio: (event: NativeAudioEvent) => boolean = () => false;
+  private nativeResponse: (operationId: string, responseId: string) => boolean =
+    () => false;
+  private nativeGenerationDone: (
+    operationId: string,
+    responseId: string,
+  ) => boolean = () => false;
+  private nativeOutputDone: (
+    operationId: string,
+    responseId: string,
+    finalSamples: number,
+  ) => boolean = () => false;
+  private nativeTranscript: (event: NativeTranscriptEvent) => boolean = () =>
+    false;
+  constructor(
+    private readonly authPath: string,
+    private readonly fixture: OpenAITransportFixture = {},
+  ) {}
+
+  configure(config: ProviderSessionConfig): void {
+    if (this.active) throw new Error("OPENAI_ALREADY_ACTIVE");
+    if (
+      config.profile?.model !== MODEL ||
+      config.profile.voice !== "marin" ||
+      config.profile.language !== "en" ||
+      config.profile.turnMode !== "ptt"
+    )
+      throw failure();
+    this.config = config;
+  }
+  connect(): Promise<void> {
+    if (this.connecting) return this.connecting;
+    if (this.state === "connected") return Promise.resolve();
+    if (!this.config) return Promise.reject(failure());
+    const conn: Connection = {
+      alive: true,
+      ready: false,
+      bound: null,
+      socket: null,
+      request: null,
+      setupReject: null,
+      deadline: null,
+      pending: new Map(),
+      output: null,
+      responseId: null,
+      canceling: null,
+      responseDone: false,
+      pendingTools: 0,
+      staged: 0,
+      awaitingClear: false,
+      calls: new Set(),
+      context: { channel: null },
+    };
+    this.active = conn;
+    this.state = "connecting";
+    const started = Date.now();
+    this.connecting = new Promise<void>((resolve, reject) => {
+      conn.setupReject = reject;
+      conn.deadline = setTimeout(() => this.fail(conn), SETUP_MS);
+      void (async () => {
+        try {
+          const access = await readAccessToken(this.authPath);
+          this.assertAlive(conn);
+          const minted = await this.mint(conn, access);
+          this.assertAlive(conn);
+          const candidate = record(minted.client_secret)
+            ? minted.client_secret
+            : minted;
+          if (
+            !secret(candidate.value) ||
+            typeof candidate.expires_at !== "number" ||
+            !Number.isFinite(candidate.expires_at) ||
+            candidate.expires_at > 100_000_000_000 ||
+            candidate.expires_at - Date.now() / 1000 < 10
+          )
+            throw failure();
+          const token = candidate.value;
+          this.assertAlive(conn);
+          if (candidate.expires_at - Date.now() / 1000 < 10) throw failure();
+          const url = `wss://api.openai.com/v1/realtime?model=${MODEL}`;
+          const protocols = ["realtime", `openai-insecure-api-key.${token}`];
+          const options: WebSocket.ClientOptions = {
+            maxPayload: MAX_WIRE,
+            handshakeTimeout: Math.max(1, SETUP_MS - (Date.now() - started)),
+            followRedirects: false,
+            perMessageDeflate: false,
+          };
+          const socket = (
+            this.fixture.websocket ?? ((u, p, o) => new WebSocket(u, p, o))
+          )(url, protocols, options);
+          if (!conn.alive) {
+            socket.terminate();
+            return;
+          }
+          conn.socket = socket;
+          socket.on("open", () => {
+            if (!conn.alive) return;
+            try {
+              this.send(conn, {
+                type: "session.update",
+                session: fixedConfig(this.config!),
+              });
+            } catch {
+              this.fail(conn);
+            }
+          });
+          socket.on("message", (raw) => this.receive(conn, raw));
+          socket.on("error", () => this.fail(conn));
+          socket.on("close", () => this.fail(conn));
+          conn.pending.set("setup", {
+            resolve: () => {
+              if (!conn.alive) return;
+              conn.ready = true;
+              this.state = "connected";
+              if (conn.deadline) clearTimeout(conn.deadline);
+              conn.deadline = null;
+              conn.setupReject = null;
+              resolve();
+              this.health(true);
+            },
+            reject: () => reject(failure()),
+            timer: conn.deadline!,
+          });
+        } catch {
+          this.fail(conn);
+        }
+      })();
+    });
+    void this.connecting
+      .finally(() => {
+        if (this.active === conn) this.connecting = null;
+      })
+      .catch(() => {});
+    return this.connecting;
+  }
+  private assertAlive(conn: Connection): void {
+    if (!conn.alive || this.active !== conn) throw failure();
+  }
+  private mint(conn: Connection, access: string): Promise<Message> {
+    return new Promise((resolve, reject) => {
+      const body = JSON.stringify({
+        session: { type: "realtime", model: MODEL },
+      });
+      const request = (this.fixture.request ?? https.request)(
+        MINT_URL,
+        {
+          method: "POST",
+          headers: {
+            Authorization: `Bearer ${access}`,
+            "Content-Type": "application/json",
+            "Content-Length": Buffer.byteLength(body),
+          },
+        },
+        (response) => {
+          if (response.statusCode !== 200 || response.headers.location) {
+            response.destroy();
+            reject(failure());
+            return;
+          }
+          let size = 0;
+          const chunks: Buffer[] = [];
+          response.on("data", (part: Buffer) => {
+            size += part.length;
+            if (size > MAX_WIRE) {
+              response.destroy();
+              reject(failure());
+              return;
+            }
+            chunks.push(part);
+          });
+          response.on("end", () => {
+            if (conn.request === request) conn.request = null;
+            try {
+              const data: unknown = JSON.parse(
+                Buffer.concat(chunks).toString("utf8"),
+              );
+              if (!record(data)) throw failure();
+              resolve(data);
+            } catch {
+              reject(failure());
+            }
+          });
+          response.on("error", () => {
+            if (conn.request === request) conn.request = null;
+            reject(failure());
+          });
+        },
+      );
+      conn.request = request;
+      request.on("error", () => {
+        if (conn.request === request) conn.request = null;
+        reject(failure());
+      });
+      if (!conn.alive) {
+        request.destroy();
+        reject(failure());
+        return;
+      }
+      request.end(body);
+    });
+  }
+  private send(conn: Connection, payload: Message): void {
+    this.assertAlive(conn);
+    const socket = conn.socket;
+    const data = JSON.stringify(payload);
+    if (
+      !socket ||
+      socket.readyState !== WebSocket.OPEN ||
+      Buffer.byteLength(data) > MAX_WIRE ||
+      socket.bufferedAmount + Buffer.byteLength(data) > MAX_BUFFER
+    ) {
+      this.fail(conn);
+      throw failure();
+    }
+    socket.send(data, (error) => {
+      if (error) this.fail(conn);
+    });
+  }
+  private pendingAck(
+    conn: Connection,
+    key: string,
+    message: Message,
+  ): Promise<void> {
+    if (conn.pending.has(key)) return Promise.reject(failure());
+    return new Promise<void>((resolve, reject) => {
+      const timer = setTimeout(() => {
+        conn.pending.delete(key);
+        this.fail(conn);
+        reject(failure());
+      }, ACK_MS);
+      conn.pending.set(key, {
+        resolve: () => {
+          clearTimeout(timer);
+          conn.pending.delete(key);
+          resolve();
+        },
+        reject: () => {
+          clearTimeout(timer);
+          conn.pending.delete(key);
+          reject(failure());
+        },
+        timer,
+      });
+      try {
+        this.send(conn, message);
+      } catch {
+        conn.pending.get(key)?.reject();
+      }
+    });
+  }
+  private ack(conn: Connection, key: string): void {
+    conn.pending.get(key)?.resolve();
+  }
+  private receive(conn: Connection, raw: WebSocket.RawData): void {
+    if (!conn.alive) return;
+    try {
+      if (Buffer.byteLength(raw.toString()) > MAX_WIRE) throw failure();
+      const event: unknown = JSON.parse(raw.toString());
+      if (!record(event) || typeof event.type !== "string") throw failure();
+      if (event.type === "error") throw failure();
+      if (event.type === "session.updated") {
+        if (
+          conn.ready ||
+          !effectiveMatches(event.session, fixedConfig(this.config!))
+        )
+          throw failure();
+        this.ack(conn, "setup");
+        return;
+      }
+      if (!conn.ready || !conn.bound) return;
+      this.event(conn, event);
+    } catch {
+      this.fail(conn);
+    }
+  }
+  private event(conn: Connection, event: Message): void {
+    const type = event.type;
+    if (type === "input_audio_buffer.cleared") {
+      this.ack(conn, "clear");
+      return;
+    }
+    if (type === "response.created") {
+      if (conn.canceling) throw failure();
+      const response = event.response;
+      if (
+        !record(response) ||
+        !safeId(response.id) ||
+        !this.nativeResponse(conn.bound!, response.id)
+      )
+        throw failure();
+      conn.responseId = response.id;
+      conn.responseDone = false;
+      conn.pendingTools = 0;
+      conn.output = null;
+      conn.calls.clear();
+      return;
+    }
+    const responseId = record(event.response)
+      ? event.response.id
+      : event.response_id;
+    if (type === "response.done") {
+      if (!safeId(responseId) || responseId !== conn.responseId) return;
+      if (record(event.response) && event.response.status === "cancelled") {
+        this.ack(conn, `cancel:${responseId}`);
+        return;
+      }
+      if (
+        !record(event.response) ||
+        event.response.status !== "completed" ||
+        conn.responseDone
+      )
+        throw failure();
+      conn.responseDone = true;
+      if (conn.output) {
+        conn.output.generationDone = true;
+        this.drain(conn);
+      } else {
+        if (!this.nativeGenerationDone(conn.bound!, responseId))
+          throw failure();
+        if (!conn.pendingTools) conn.responseId = null;
+      }
+      return;
+    }
+    if (conn.canceling) return;
+    if (type === "conversation.item.truncated") {
+      const key = `truncate:${event.item_id}:${event.content_index}:${event.audio_end_ms}`;
+      this.ack(conn, key);
+      return;
+    }
+    if (type === "response.output_item.done") {
+      const item = event.item;
+      if (
+        responseId !== conn.responseId ||
+        !record(item) ||
+        item.type !== "function_call" ||
+        !safeId(item.call_id) ||
+        !safeId(item.name) ||
+        typeof item.arguments !== "string" ||
+        item.arguments.length > MAX_WIRE ||
+        conn.calls.has(item.call_id)
+      )
+        return;
+      let args: unknown;
+      try {
+        args = JSON.parse(item.arguments);
+      } catch {
+        throw failure();
+      }
+      conn.calls.add(item.call_id);
+      conn.pendingTools++;
+      const operationId = conn.bound!;
+      const currentResponse = conn.responseId;
+      void this.nativeTool({
+        operationId,
+        responseId: currentResponse!,
+        callId: item.call_id,
+        name: item.name,
+        arguments: args,
+      }).then(
+        (result) => {
+          conn.pendingTools--;
+          if (
+            !result ||
+            !conn.alive ||
+            conn.bound !== operationId ||
+            currentResponse !== conn.responseId ||
+            !conn.ready
+          ) {
+            if (conn.responseDone && !conn.pendingTools) conn.responseId = null;
+            return;
+          }
+          try {
+            this.send(conn, {
+              type: "conversation.item.create",
+              item: {
+                type: "function_call_output",
+                call_id: item.call_id,
+                output: result.output,
+              },
+            });
+            if (result.continueResponse)
+              this.send(conn, { type: "response.create" });
+            if (conn.responseDone && !conn.pendingTools) conn.responseId = null;
+          } catch {
+            this.fail(conn);
+          }
+        },
+        () => this.fail(conn),
+      );
+      return;
+    }
+    if (
+      type === "response.output_audio.delta" ||
+      type === "response.audio.delta"
+    ) {
+      if (responseId !== conn.responseId || !conn.responseId) return;
+      if (
+        !safeId(event.item_id) ||
+        !Number.isSafeInteger(event.content_index) ||
+        (event.content_index as number) < 0 ||
+        typeof event.delta !== "string" ||
+        !/^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/.test(
+          event.delta,
+        )
+      )
+        throw failure();
+      const pcm = Buffer.from(event.delta, "base64");
+      if (!pcm.length || pcm.length % 2) throw failure();
+      let output = conn.output;
+      if (!output)
+        output = conn.output = {
+          responseId: responseId as string,
+          itemId: event.item_id as string,
+          contentIndex: event.content_index as number,
+          samples: 0,
+          delivered: 0,
+          queue: [],
+          queuedBytes: 0,
+          final: false,
+          generationDone: false,
+          timer: null,
+        };
+      if (
+        !output ||
+        output.itemId !== event.item_id ||
+        output.contentIndex !== event.content_index ||
+        output.samples + pcm.length / 2 > MAX_SAMPLES ||
+        output.queuedBytes + pcm.length > MAX_BUFFER
+      )
+        throw failure();
+      output.samples += pcm.length / 2;
+      output.queuedBytes += pcm.length;
+      output.queue.push(pcm);
+      this.drain(conn);
+      return;
+    }
+    if (
+      type === "response.output_audio.done" ||
+      type === "response.audio.done"
+    ) {
+      if (
+        responseId !== conn.responseId ||
+        !conn.output ||
+        event.item_id !== conn.output.itemId ||
+        event.content_index !== conn.output.contentIndex
+      )
+        throw failure();
+      conn.output.final = true;
+      this.drain(conn);
+      return;
+    }
+    if (type === "conversation.item.input_audio_transcription.completed") {
+      if (typeof event.transcript === "string")
+        this.nativeTranscript({
+          operationId: conn.bound!,
+          responseId: null,
+          speaker: "pilot",
+          text: event.transcript,
+          final: true,
+        });
+      return;
+    }
+    if (
+      type === "response.output_audio_transcript.delta" ||
+      type === "response.output_audio_transcript.done"
+    ) {
+      if (
+        responseId === conn.responseId &&
+        typeof (event.delta ?? event.transcript) === "string"
+      )
+        this.nativeTranscript({
+          operationId: conn.bound!,
+          responseId: conn.responseId,
+          speaker: "rio",
+          text: (event.delta ?? event.transcript) as string,
+          final: type.endsWith("done"),
+        });
+    }
+  }
+  private drain(conn: Connection): void {
+    const output = conn.output;
+    if (!output || output.timer || !conn.alive) return;
+    const dispatch = () => {
+      output.timer = null;
+      if (!conn.alive || conn.output !== output || !conn.bound) return;
+      if (output.queue.length) {
+        const chunk = output.queue[0]!;
+        const pcm = chunk.subarray(0, FRAME_SAMPLES * 2);
+        if (pcm.length === chunk.length) output.queue.shift();
+        else output.queue[0] = chunk.subarray(pcm.length);
+        output.queuedBytes -= pcm.length;
+        const startSample = output.delivered;
+        output.delivered += pcm.length / 2;
+        if (
+          !this.nativeAudio({
+            operationId: conn.bound,
+            responseId: output.responseId,
+            itemId: output.itemId,
+            contentIndex: output.contentIndex,
+            startSample,
+            pcm,
+          })
+        ) {
+          this.fail(conn);
+          return;
+        }
+        output.timer = setTimeout(dispatch, 20);
+      } else {
+        if (output.generationDone && !output.final) {
+          this.fail(conn);
+          return;
+        }
+        if (output.final) {
+          if (
+            !this.nativeOutputDone(
+              conn.bound,
+              output.responseId,
+              output.samples,
+            )
+          ) {
+            this.fail(conn);
+            return;
+          }
+          output.final = false;
+        }
+        if (output.generationDone) {
+          if (!this.nativeGenerationDone(conn.bound, output.responseId)) {
+            this.fail(conn);
+            return;
+          }
+          if (!conn.pendingTools) conn.responseId = null;
+        }
+      }
+    };
+    output.timer = setTimeout(dispatch, 20);
+  }
+  private fail(conn: Connection): void {
+    if (!conn.alive) return;
+    conn.alive = false;
+    conn.ready = false;
+    if (conn.deadline) clearTimeout(conn.deadline);
+    if (conn.output?.timer) clearTimeout(conn.output.timer);
+    conn.request?.destroy();
+    conn.request = null;
+    conn.socket?.terminate();
+    for (const pending of conn.pending.values()) {
+      clearTimeout(pending.timer);
+      pending.reject();
+    }
+    conn.pending.clear();
+    conn.setupReject?.(failure());
+    conn.setupReject = null;
+    if (this.active === conn) {
+      this.active = null;
+      this.state = "idle";
+      this.health(false);
+    }
+  }
+  async disconnect(): Promise<void> {
+    if (this.active) this.fail(this.active);
+  }
+  getStatus() {
+    return {
+      state: this.state,
+      error: this.state === "idle" ? "OPENAI_DISCONNECTED" : null,
+    };
+  }
+  getIsResponding() {
+    return !!this.active?.responseId;
+  }
+  bindNativeOperation(operationId: string): void {
+    const conn = this.active;
+    if (!conn?.ready || conn.bound || !safeId(operationId)) throw failure();
+    conn.bound = operationId;
+  }
+  updateContext(context: ProviderContext): void {
+    const conn = this.active;
+    if (!conn) return;
+    conn.context = context;
+    if (!conn.ready || !conn.bound) return;
+    const text = JSON.stringify({
+      channel: context.channel,
+      state: context.state ?? null,
+    });
+    if (text.length > 8192) {
+      this.fail(conn);
+      throw failure();
+    }
+    this.send(conn, {
+      type: "conversation.item.create",
+      item: {
+        type: "message",
+        role: "system",
+        content: [{ type: "input_text", text }],
+      },
+    });
+  }
+  appendNativeInput(audio: Buffer): void {
+    const conn = this.active;
+    if (!conn?.ready || !conn.bound || conn.awaitingClear) throw failure();
+    if (
+      !Buffer.isBuffer(audio) ||
+      audio.length % 2 ||
+      conn.staged + audio.length > MAX_BUFFER
+    )
+      throw failure();
+    if (audio.length) {
+      this.send(conn, {
+        type: "input_audio_buffer.append",
+        audio: audio.toString("base64"),
+      });
+      conn.staged += audio.length;
+    }
+  }
+  commitNativeInput(): void {
+    const conn = this.active;
+    if (!conn?.ready || !conn.bound || conn.awaitingClear) throw failure();
+    if (!conn.staged) return;
+    conn.staged = 0;
+    this.send(conn, { type: "input_audio_buffer.commit" });
+    this.send(conn, { type: "response.create" });
+  }
+  async discardNativeInput(): Promise<void> {
+    const conn = this.active;
+    if (!conn?.ready) return;
+    conn.staged = 0;
+    conn.awaitingClear = true;
+    try {
+      await this.pendingAck(conn, "clear", {
+        type: "input_audio_buffer.clear",
+      });
+    } finally {
+      conn.awaitingClear = false;
+    }
+  }
+  async cancelNativeResponse(responseId: string): Promise<void> {
+    const conn = this.active;
+    if (!conn?.ready || conn.responseId !== responseId) return;
+    if (conn.output?.timer) clearTimeout(conn.output.timer);
+    if (conn.output) {
+      conn.output.queue = [];
+      conn.output.queuedBytes = 0;
+      conn.output.timer = null;
+    }
+    if (conn.responseDone) {
+      conn.responseId = null;
+      return;
+    }
+    conn.canceling = responseId;
+    try {
+      await this.pendingAck(conn, `cancel:${responseId}`, {
+        type: "response.cancel",
+        response_id: responseId,
+      });
+      conn.responseId = null;
+      conn.canceling = null;
+    } catch {
+      this.fail(conn);
+      throw failure();
+    }
+  }
+  async reconcileNativeHistory(
+    itemId: string,
+    contentIndex: number,
+    playedSamples: number,
+  ): Promise<boolean> {
+    const conn = this.active;
+    const output = conn?.output;
+    if (
+      !conn?.ready ||
+      !output ||
+      output.itemId !== itemId ||
+      output.contentIndex !== contentIndex ||
+      !Number.isSafeInteger(playedSamples) ||
+      playedSamples < 0 ||
+      playedSamples > output.delivered
+    ) {
+      if (conn) this.fail(conn);
+      return false;
+    }
+    const audioEndMs = Math.floor(playedSamples / 24);
+    try {
+      await this.pendingAck(
+        conn,
+        `truncate:${itemId}:${contentIndex}:${audioEndMs}`,
+        {
+          type: "conversation.item.truncate",
+          item_id: itemId,
+          content_index: contentIndex,
+          audio_end_ms: audioEndMs,
+        },
+      );
+      return true;
+    } catch {
+      this.fail(conn);
+      return false;
+    }
+  }
+  submitTurn(_text?: string): void {
+    throw failure();
+  }
+  interrupt(): void {
+    const id = this.active?.responseId;
+    if (id) void this.cancelNativeResponse(id);
+  }
+  abortInput(): void {
+    void this.discardNativeInput();
+  }
+  onHealth(callback: (connected: boolean) => void): void {
+    this.health = callback;
+  }
+  onTranscript(_callback: (text: string, final: boolean) => void): void {}
+  onResponseText(_callback: (text: string, final: boolean) => void): void {}
+  onResponseDone(_callback: () => void): void {}
+  onToolProposal(
+    _callback: (
+      proposal: ProviderToolProposal,
+    ) => Promise<ProviderToolResult | null>,
+  ): void {}
+  onNativeToolProposal(
+    callback: (
+      proposal: NativeToolProposal,
+    ) => Promise<ProviderToolResult | null>,
+  ): void {
+    this.nativeTool = callback;
+  }
+  onNativeAudio(callback: (event: NativeAudioEvent) => boolean): void {
+    this.nativeAudio = callback;
+  }
+  onNativeResponse(
+    callback: (operationId: string, responseId: string) => boolean,
+  ): void {
+    this.nativeResponse = callback;
+  }
+  onNativeGenerationDone(
+    callback: (operationId: string, responseId: string) => boolean,
+  ): void {
+    this.nativeGenerationDone = callback;
+  }
+  onNativeOutputDone(
+    callback: (
+      operationId: string,
+      responseId: string,
+      finalSamples: number,
+    ) => boolean,
+  ): void {
+    this.nativeOutputDone = callback;
+  }
+  onNativeTranscript(
+    callback: (event: NativeTranscriptEvent) => boolean,
+  ): void {
+    this.nativeTranscript = callback;
+  }
+}

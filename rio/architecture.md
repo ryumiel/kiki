@@ -178,8 +178,8 @@ gating remain Core decisions.
 
 This section tracks the accepted transition under
 [ADR-021](../docs/adr/conversation-provider-and-core-simulation.md). The Rio
-session/provider and bounded outcome seam is implemented; the gateway, direct
-provider adapter and device transport remain new work. Cross-module topology belongs to
+session/provider and bounded outcome seam and direct adapter are implemented;
+gateway and device transport remain separate work. Cross-module topology belongs to
 [Rio boundary](../docs/arch/rio-boundary.md), and observable lifecycle requirements
 belong to the [native-client spec](../docs/specs/native-client-voice-session.md).
 Kiki's existing Rust/Tauri desktop is the first client. Its Rust client layer owns
@@ -253,10 +253,11 @@ recovery. No provider secret enters client messages, Core messages, URLs or logs
 
 The [runbook](README.md#personal-route-credential-recipe) records the selected
 source-to-temporary-credential and WebSocket connect recipe, expiry and recovery.
-Implement and test it with fixtures before live use.
-Use prerecorded audio and synthetic tools first to qualify configuration, audio,
-tool/result continuation, interruption and close. This bounded adapter integration
-check is not a new OAuth-feasibility project or a mandatory two-transport bake-off.
+The direct adapter now reads the explicit private source at Start, mints a temporary
+client secret and owns the provider WebSocket, response history and paced audio
+queue. It closes the operation when setup, provider loss or history reconciliation
+cannot be confirmed. Local fake fixtures cover configuration, audio, tool/result
+continuation, interruption and close through that adapter.
 Device and live-provider evidence remain separate from offline contract tests.
 
 ## Coverage and qualification

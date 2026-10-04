@@ -1,7 +1,7 @@
 # Native-Client Voice Session
 
-**Status:** Accepted intended behavior; native-client service and direct OpenAI
-integration are not implemented.
+**Status:** Accepted intended behavior; the direct OpenAI adapter has local fake
+qualification. Native-client service and live provider compatibility remain pending.
 
 ## Purpose and scope
 
@@ -205,13 +205,14 @@ The [v1 message schema](../../contracts/native-client.schema.json) and
 [Local client IPC](../ipc/native-client.md) describes shared behavior and wire
 limits. Actual gateway, session, adapter and media implementations own stateful
 validation, finite runtime budgets and their tests.
-No schema in this change claims implemented consumers or live qualification.
+Local adapter fixtures do not claim live provider qualification.
 
 WebSocket is the first provider transport. Native WebRTC remains a future option
 only when a concrete compatibility or media need justifies it; no worker protocol
 or dual-transport implementation is required now. Direct intended personal
-authentication feasibility is accepted. The adapter must qualify the selected
-credential/connect recipe, without implementing a competing OAuth refresh owner.
+authentication feasibility is accepted. Local fake fixtures exercise the selected
+credential/connect recipe without implementing a competing OAuth refresh owner;
+personal live compatibility remains pending.
 
 ### Scope restraint
 

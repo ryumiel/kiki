@@ -20,6 +20,12 @@ files. For deterministic text/tool input and a device-free deployment, use the s
 below. The native-media variant is an internal provider test double, not a native-client
 or live OpenAI integration.
 
+`RIO_PROVIDER=openai` explicitly selects the direct WebSocket adapter. Set an absolute
+`RIO_CODEX_AUTH_PATH` to a private source covered by the recipe below. Selection alone
+does not read credentials; Start reads the source once for a new operation. The current
+reader verifies ownership, modes, ancestors, opened-file identity and ACLs on macOS;
+it fails closed on hosts without those checks. Grok remains the default.
+
 Core endpoints default to command WS `7200` and state HTTP/SSE `7201`, configurable with
 `CORE_WS_URL` and `CORE_HTTP_URL`. Normal service composition exposes PCM input on `8080`;
 the simulation CLI exposes no media endpoint.
@@ -188,7 +194,9 @@ and [native transport](https://github.com/hyungchulc/voice-relay/blob/edb7598d00
    consistent with the pinned helper's `Date.now() / 1000` comparison. Require a
    nonempty value and a valid future expiry; do not guess units or compare epoch
    seconds directly with `Date.now()`. Check eligibility again before connecting.
-   The adapter chooses and tests a setup margin appropriate to its timeout budget.
+   The adapter requires at least 10 seconds of eligibility before upgrade and
+   uses a 9-second aggregate setup deadline inside the session's 10-second Start
+   deadline.
    This response recipe remains subject to the personal-route compatibility smoke.
 3. Open `wss://api.openai.com/v1/realtime?model=...` using subprotocols `realtime`
    and `openai-insecure-api-key.<temporary credential>`. Provider model/voice
@@ -211,3 +219,10 @@ Then use one separately authorized compatibility smoke: prerecorded PCM,
 configuration acknowledgement, synthetic tool/result continuation, audio, cancel
 and close. Record observed behavior before claiming live support. No speculative
 WebRTC worker or two-transport bake-off is required.
+
+The current fake-only qualification uses private temporary source files and local
+HTTP/WebSocket fixtures against the production reader and adapter. It covers mint,
+effective configuration, identified tool continuation, paced audio, cancellation,
+history truncation, unsafe source rejection and failure cleanup. Clear, cancel and
+truncate acknowledgements each have a 1-second bound. The personal live compatibility
+smoke remains pending; fixture success does not establish live provider support.

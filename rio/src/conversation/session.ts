@@ -264,6 +264,15 @@ export class ConversationSession {
           reconciling: false,
           responseRetirement: null,
         };
+        adapter.bindNativeOperation?.(id);
+        if (
+          epoch !== this.nativeEpoch ||
+          !providerHealthy ||
+          provider.getStatus().state !== "connected"
+        ) {
+          this.scheduleNativeCleanup(provider);
+          return null;
+        }
         provider.updateContext(this.context);
         if (
           epoch !== this.nativeEpoch ||

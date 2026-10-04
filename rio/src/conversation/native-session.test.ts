@@ -64,6 +64,43 @@ it("requires a committed turn and installs current context before synchronous re
   expect(provider.emitNativeResponse(op, "extra")).toBe(false);
 });
 
+it("binds the session operation once before initial context and joins active Start", async () => {
+  const { provider, session } = fixture();
+  const order: string[] = [];
+  const native = provider.native!;
+  native.bindNativeOperation = (id) => {
+    expect(id).toMatch(/^[a-f0-9]{32}$/);
+    order.push(`bind:${id}`);
+    expect(provider.emitNativeResponse(id, "early")).toBe(false);
+  };
+  vi.spyOn(provider, "updateContext").mockImplementation(() =>
+    order.push("context"),
+  );
+  const id = await start(session, provider);
+  expect(order).toEqual([`bind:${id}`, "context"]);
+  expect(await session.startNative(provider, true)).toBe(id);
+  expect(order).toHaveLength(2);
+});
+
+it("cleans a binding failure without publishing an operation", async () => {
+  const { provider, session } = fixture();
+  provider.native!.bindNativeOperation = () => {
+    throw new Error("bind");
+  };
+  expect(await session.startNative(provider, true)).toBeNull();
+  expect(session.nativeOperationId()).toBeNull();
+  await vi.waitFor(() => expect(provider.getStatus().state).toBe("idle"));
+});
+
+it("fences reentrant provider loss while binding before initial context", async () => {
+  const { provider, session } = fixture();
+  const context = vi.spyOn(provider, "updateContext");
+  provider.native!.bindNativeOperation = () => provider.fail();
+  expect(await session.startNative(provider, true)).toBeNull();
+  expect(context).not.toHaveBeenCalled();
+  expect(session.nativeOperationId()).toBeNull();
+});
+
 it("completes a text-only generation without output and allows a renewed turn", async () => {
   const { provider, session } = fixture();
   const op = await start(session, provider);

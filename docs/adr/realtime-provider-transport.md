@@ -19,9 +19,9 @@ framework. The client-to-Rio transport is independent.
 
 Reusing Rio's existing dependency minimizes new transport infrastructure. It is
 not a claim that WebSocket is faster or more reliable than WebRTC. Direct access
-through the intended personal authentication route is accepted as feasible; the
-[Rio connection recipe](../../rio/architecture.md) still needs integration and
-live qualification.
+through the intended personal authentication route is accepted as feasible. The
+[Rio connection recipe](../../rio/README.md#personal-route-credential-recipe)
+has local fake integration evidence; live qualification remains separate.
 
 ## Rejected alternatives
 

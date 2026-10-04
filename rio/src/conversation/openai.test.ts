@@ -1,0 +1,540 @@
+import { realpathSync } from "node:fs";
+import { chmod, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { createServer, request as httpRequest } from "node:http";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, expect, it, vi } from "vitest";
+import WebSocket, { WebSocketServer } from "ws";
+import { CONTRACT_VERSION } from "../contracts/index";
+import { configuredProvider } from "./config";
+import { OpenAIProvider } from "./openai";
+import { INITIAL_AIRBRIDGE_PROFILE } from "./policy";
+import { ConversationSession } from "./session";
+import { CONVERSATION_TOOLS } from "./tools";
+
+const cleanup: Array<() => Promise<void>> = [];
+const onDarwin = it.skipIf(process.platform !== "darwin");
+afterEach(async () => {
+  for (const fn of cleanup.splice(0).reverse()) await fn();
+});
+
+async function fixture(
+  mint: object = {
+    value: "fake-ephemeral",
+    expires_at: Math.floor(Date.now() / 1000) + 60,
+  },
+  mintStatus = 200,
+  mintDelayMs = 0,
+) {
+  const dir = await mkdtemp(join(realpathSync(tmpdir()), "kiki-openai-"));
+  await chmod(dir, 0o700);
+  const path = join(dir, "auth.json");
+  await writeFile(
+    path,
+    JSON.stringify({
+      tokens: { access_token: "fake-access", refresh_token: "never" },
+    }),
+    { mode: 0o600 },
+  );
+  cleanup.push(() => rm(dir, { recursive: true, force: true }));
+  const requests: Array<{ url: string; headers: object; body: string }> = [];
+  const server = createServer((req, res) => {
+    let body = "";
+    req.on("data", (chunk) => {
+      body += chunk;
+    });
+    req.on("end", () => {
+      requests.push({ url: req.url ?? "", headers: req.headers, body });
+      res.writeHead(mintStatus, {
+        "Content-Type": "application/json",
+        ...(mintStatus === 302
+          ? { Location: "https://elsewhere.invalid" }
+          : {}),
+      });
+      setTimeout(() => res.end(JSON.stringify(mint)), mintDelayMs);
+    });
+  });
+  const wss = new WebSocketServer({ noServer: true });
+  const sockets: WebSocket[] = [];
+  const upgrades: Array<{ url: string; protocol: string }> = [];
+  server.on("upgrade", (req, socket, head) => {
+    upgrades.push({
+      url: req.url ?? "",
+      protocol: req.headers["sec-websocket-protocol"] ?? "",
+    });
+    wss.handleUpgrade(req, socket, head, (ws) => {
+      sockets.push(ws);
+      wss.emit("connection", ws, req);
+    });
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const port = (server.address() as { port: number }).port;
+  cleanup.push(async () => {
+    for (const socket of sockets) socket.terminate();
+    await new Promise<void>((resolve) => wss.close(() => resolve()));
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  });
+  const provider = new OpenAIProvider(path, {
+    request: (url, options, callback) => {
+      expect(url).toBe("https://api.openai.com/v1/realtime/client_secrets");
+      return httpRequest(`http://127.0.0.1:${port}/mint`, options, callback);
+    },
+    websocket: (url, protocols, options) => {
+      expect(url).toBe(
+        "wss://api.openai.com/v1/realtime?model=gpt-realtime-2.1",
+      );
+      expect(protocols).toEqual([
+        "realtime",
+        "openai-insecure-api-key.fake-ephemeral",
+      ]);
+      expect(options.maxPayload).toBe(65_536);
+      return new WebSocket(
+        `ws://127.0.0.1:${port}/realtime`,
+        protocols,
+        options,
+      );
+    },
+  });
+  provider.configure({
+    instructions: "test instructions",
+    tools: CONVERSATION_TOOLS,
+    profile: INITIAL_AIRBRIDGE_PROFILE,
+  });
+  const received: object[] = [];
+  wss.on("connection", (socket) =>
+    socket.on("message", (raw) => received.push(JSON.parse(raw.toString()))),
+  );
+  return {
+    path,
+    provider,
+    requests,
+    upgrades,
+    sockets,
+    received,
+    send: (event: object) => sockets[0]!.send(JSON.stringify(event)),
+  };
+}
+
+onDarwin(
+  "mints a fake client secret once, waits for matching configuration, and commits nonempty input once",
+  async () => {
+    const f = await fixture();
+    const pending = f.provider.connect();
+    expect(f.provider.connect()).toBe(pending);
+    await vi.waitFor(() =>
+      expect(f.received[0]).toMatchObject({ type: "session.update" }),
+    );
+    expect(f.requests).toHaveLength(1);
+    expect(f.requests[0]?.headers).toMatchObject({
+      authorization: "Bearer fake-access",
+    });
+    expect(JSON.parse(f.requests[0]!.body)).toEqual({
+      session: { type: "realtime", model: "gpt-realtime-2.1" },
+    });
+    expect(f.upgrades[0]?.protocol).toBe(
+      "realtime,openai-insecure-api-key.fake-ephemeral",
+    );
+    expect(f.provider.getStatus().state).not.toBe("connected");
+    const update = f.received[0] as { session: object };
+    f.send({
+      type: "session.updated",
+      session: { ...update.session, id: "server-generated" },
+    });
+    await pending;
+    f.provider.native!.bindNativeOperation!("op-one");
+    f.provider.native!.appendNativeInput(Buffer.alloc(0));
+    f.provider.native!.commitNativeInput();
+    expect(f.received).toHaveLength(1);
+    f.provider.native!.appendNativeInput(Buffer.alloc(960));
+    f.provider.native!.commitNativeInput();
+    f.provider.native!.commitNativeInput();
+    await vi.waitFor(() =>
+      expect(
+        f.received.filter(
+          (event) => (event as { type: string }).type === "response.create",
+        ),
+      ).toHaveLength(1),
+    );
+    await f.provider.disconnect();
+  },
+);
+
+onDarwin(
+  "routes a complete identified tool through the shared session and continues after tool-only done",
+  async () => {
+    const f = await fixture();
+    const dispatch = vi.fn(async () => ({
+      version: CONTRACT_VERSION,
+      executed: true,
+      trace_id: "core-trace",
+    }));
+    const session = new ConversationSession({ sendToolRequest: dispatch });
+    cleanup.push(async () => {
+      await session.close();
+    });
+    const pending = session.startNative(f.provider, true);
+    await vi.waitFor(() =>
+      expect(f.received[0]).toMatchObject({ type: "session.update" }),
+    );
+    f.send({
+      type: "session.updated",
+      session: (f.received[0] as { session: object }).session,
+    });
+    const op = await pending;
+    expect(op).toBeTruthy();
+    expect(await session.startNative(f.provider, true)).toBe(op);
+    expect(f.requests).toHaveLength(1);
+    await vi.waitFor(() =>
+      expect(f.received).toContainEqual({
+        type: "conversation.item.create",
+        item: {
+          type: "message",
+          role: "system",
+          content: [
+            {
+              type: "input_text",
+              text: JSON.stringify({ channel: null, state: null }),
+            },
+          ],
+        },
+      }),
+    );
+    expect(session.nativePress(op!, 1)).toBe(true);
+    expect(session.nativeInput(op!, 1, 0, Buffer.alloc(960))).toBe(true);
+    expect(session.nativeRelease(op!, 1, 480)).toBe(true);
+    await vi.waitFor(() =>
+      expect(
+        f.received.filter(
+          (e) => (e as { type: string }).type === "response.create",
+        ),
+      ).toHaveLength(1),
+    );
+    f.send({ type: "response.created", response: { id: "r1" } });
+    f.send({
+      type: "response.output_item.done",
+      response_id: "r1",
+      item: {
+        type: "function_call",
+        call_id: "c1",
+        name: "execute_comm",
+        arguments: JSON.stringify({ intent: "COMMS.TANKER_REQUEST_REFUEL" }),
+      },
+    });
+    f.send({
+      type: "response.done",
+      response: { id: "r1", status: "completed" },
+    });
+    await vi.waitFor(() => expect(dispatch).toHaveBeenCalledTimes(1));
+    await vi.waitFor(() =>
+      expect(
+        f.received.filter(
+          (e) => (e as { type: string }).type === "response.create",
+        ),
+      ).toHaveLength(2),
+    );
+    expect(f.received).toContainEqual({
+      type: "conversation.item.create",
+      item: {
+        type: "function_call_output",
+        call_id: "c1",
+        output: expect.stringContaining('"success":true'),
+      },
+    });
+  },
+);
+
+onDarwin(
+  "paces an identified audio burst before exact final and generation completion",
+  async () => {
+    const f = await fixture();
+    const events: string[] = [];
+    f.provider.native!.onNativeResponse(() => true);
+    f.provider.native!.onNativeAudio((e) => {
+      events.push(`audio:${e.startSample}:${e.pcm.length / 2}`);
+      return true;
+    });
+    f.provider.native!.onNativeOutputDone((_op, _response, samples) => {
+      events.push(`final:${samples}`);
+      return true;
+    });
+    f.provider.native!.onNativeGenerationDone(() => {
+      events.push("generation");
+      return true;
+    });
+    const pending = f.provider.connect();
+    await vi.waitFor(() =>
+      expect(f.received[0]).toMatchObject({ type: "session.update" }),
+    );
+    f.send({
+      type: "session.updated",
+      session: (f.received[0] as { session: object }).session,
+    });
+    await pending;
+    f.provider.native!.bindNativeOperation!("op");
+    f.send({ type: "response.created", response: { id: "r1" } });
+    f.send({
+      type: "response.output_audio.delta",
+      response_id: "r1",
+      item_id: "item",
+      content_index: 0,
+      delta: Buffer.alloc(960 * 3).toString("base64"),
+    });
+    f.send({
+      type: "response.output_audio.done",
+      response_id: "r1",
+      item_id: "item",
+      content_index: 0,
+    });
+    f.send({
+      type: "response.done",
+      response: { id: "r1", status: "completed" },
+    });
+    await vi.waitFor(() => expect(events).toHaveLength(5));
+    expect(events).toEqual([
+      "audio:0:480",
+      "audio:480:480",
+      "audio:960:480",
+      "final:1440",
+      "generation",
+    ]);
+  },
+);
+
+onDarwin(
+  "confirms identified cancel and played-sample truncation without replaying stale audio",
+  async () => {
+    const f = await fixture();
+    const audio = vi.fn(() => true);
+    f.provider.native!.onNativeResponse(() => true);
+    f.provider.native!.onNativeAudio(audio);
+    const pending = f.provider.connect();
+    await vi.waitFor(() =>
+      expect(f.received[0]).toMatchObject({ type: "session.update" }),
+    );
+    f.send({
+      type: "session.updated",
+      session: (f.received[0] as { session: object }).session,
+    });
+    await pending;
+    f.provider.native!.bindNativeOperation!("op");
+    f.send({ type: "response.created", response: { id: "r1" } });
+    f.send({
+      type: "response.output_audio.delta",
+      response_id: "r1",
+      item_id: "item",
+      content_index: 0,
+      delta: Buffer.alloc(960).toString("base64"),
+    });
+    await vi.waitFor(() => expect(audio).toHaveBeenCalledTimes(1));
+    const cancelling = f.provider.native!.cancelNativeResponse("r1");
+    await vi.waitFor(() =>
+      expect(f.received).toContainEqual({
+        type: "response.cancel",
+        response_id: "r1",
+      }),
+    );
+    f.send({
+      type: "response.output_audio.delta",
+      response_id: "r1",
+      item_id: "item",
+      content_index: 0,
+      delta: Buffer.alloc(960).toString("base64"),
+    });
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(audio).toHaveBeenCalledTimes(1);
+    f.send({
+      type: "response.done",
+      response: { id: "r1", status: "cancelled" },
+    });
+    await cancelling;
+    const truncating = f.provider.native!.reconcileNativeHistory(
+      "item",
+      0,
+      480,
+    );
+    await vi.waitFor(() =>
+      expect(f.received).toContainEqual({
+        type: "conversation.item.truncate",
+        item_id: "item",
+        content_index: 0,
+        audio_end_ms: 20,
+      }),
+    );
+    f.send({
+      type: "conversation.item.truncated",
+      item_id: "item",
+      content_index: 0,
+      audio_end_ms: 20,
+    });
+    expect(await truncating).toBe(true);
+    f.send({
+      type: "response.output_audio.delta",
+      response_id: "r1",
+      item_id: "item",
+      content_index: 0,
+      delta: Buffer.alloc(960).toString("base64"),
+    });
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(audio).toHaveBeenCalledTimes(1);
+    expect(f.provider.getStatus().state).toBe("connected");
+  },
+);
+
+onDarwin(
+  "rejects a near-expired minted secret before any upgrade",
+  async () => {
+    const f = await fixture({
+      value: "fake-ephemeral",
+      expires_at: Math.floor(Date.now() / 1000) + 2,
+    });
+    await expect(f.provider.connect()).rejects.toThrow("OPENAI_SETUP_FAILED");
+    expect(f.upgrades).toHaveLength(0);
+  },
+);
+
+onDarwin(
+  "rejects redirects and millisecond expiry before opening a socket",
+  async () => {
+    const redirected = await fixture({}, 302);
+    await expect(redirected.provider.connect()).rejects.toThrow(
+      "OPENAI_SETUP_FAILED",
+    );
+    expect(redirected.upgrades).toHaveLength(0);
+    const milliseconds = await fixture({
+      value: "fake-ephemeral",
+      expires_at: Date.now() + 60_000,
+    });
+    await expect(milliseconds.provider.connect()).rejects.toThrow(
+      "OPENAI_SETUP_FAILED",
+    );
+    expect(milliseconds.upgrades).toHaveLength(0);
+  },
+);
+
+onDarwin(
+  "rejects unsafe sources before mint and oversized mint bodies before upgrade",
+  async () => {
+    const unsafe = await fixture();
+    await chmod(unsafe.path, 0o644);
+    await expect(unsafe.provider.connect()).rejects.toThrow(
+      "OPENAI_SETUP_FAILED",
+    );
+    expect(unsafe.requests).toHaveLength(0);
+    const oversized = await fixture({
+      value: "x".repeat(65_537),
+      expires_at: Math.floor(Date.now() / 1000) + 60,
+    });
+    await expect(oversized.provider.connect()).rejects.toThrow(
+      "OPENAI_SETUP_FAILED",
+    );
+    expect(oversized.upgrades).toHaveLength(0);
+  },
+);
+
+onDarwin("cancels pending mint and fences its late completion", async () => {
+  const f = await fixture(undefined, 200, 150);
+  const session = new ConversationSession({ sendToolRequest: vi.fn() });
+  cleanup.push(async () => {
+    await session.close();
+  });
+  const start = session.startNative(f.provider, true);
+  await vi.waitFor(() => expect(f.requests).toHaveLength(1));
+  expect(await session.endNative(null)).toBe(true);
+  expect(await start).toBeNull();
+  await new Promise((resolve) => setTimeout(resolve, 200));
+  expect(f.upgrades).toHaveLength(0);
+  expect(session.nativeOperationId()).toBeNull();
+});
+
+onDarwin(
+  "rejects a mismatched effective configuration before binding or input",
+  async () => {
+    const f = await fixture();
+    const pending = f.provider.connect();
+    await vi.waitFor(() =>
+      expect(f.received[0]).toMatchObject({ type: "session.update" }),
+    );
+    const update = f.received[0] as { session: { audio: { output: object } } };
+    f.send({
+      type: "session.updated",
+      session: {
+        ...update.session,
+        audio: {
+          ...update.session.audio,
+          output: { ...update.session.audio.output, voice: "other" },
+        },
+      },
+    });
+    await expect(pending).rejects.toThrow("OPENAI_SETUP_FAILED");
+    expect(() => f.provider.native!.bindNativeOperation!("op")).toThrow(
+      "OPENAI_SETUP_FAILED",
+    );
+  },
+);
+
+onDarwin(
+  "closes when a clear acknowledgement is missing before input reuse",
+  async () => {
+    const f = await fixture();
+    const pending = f.provider.connect();
+    await vi.waitFor(() =>
+      expect(f.received[0]).toMatchObject({ type: "session.update" }),
+    );
+    f.send({
+      type: "session.updated",
+      session: (f.received[0] as { session: object }).session,
+    });
+    await pending;
+    f.provider.native!.bindNativeOperation!("op");
+    f.provider.native!.appendNativeInput(Buffer.alloc(960));
+    const clear = f.provider.native!.discardNativeInput();
+    expect(() =>
+      f.provider.native!.appendNativeInput(Buffer.alloc(960)),
+    ).toThrow("OPENAI_SETUP_FAILED");
+    await expect(clear).rejects.toThrow("OPENAI_SETUP_FAILED");
+    expect(f.provider.getStatus().state).toBe("idle");
+  },
+);
+
+onDarwin(
+  "rejects a complete malformed tool call without Core dispatch",
+  async () => {
+    const f = await fixture();
+    const proposal = vi.fn(async () => ({
+      output: "ok",
+      continueResponse: true,
+    }));
+    f.provider.native!.onNativeResponse(() => true);
+    f.provider.native!.onNativeToolProposal(proposal);
+    const pending = f.provider.connect();
+    await vi.waitFor(() =>
+      expect(f.received[0]).toMatchObject({ type: "session.update" }),
+    );
+    f.send({
+      type: "session.updated",
+      session: (f.received[0] as { session: object }).session,
+    });
+    await pending;
+    f.provider.native!.bindNativeOperation!("op");
+    f.send({ type: "response.created", response: { id: "r1" } });
+    f.send({
+      type: "response.output_item.done",
+      response_id: "r1",
+      item: {
+        type: "function_call",
+        call_id: "c1",
+        name: "execute_comm",
+        arguments: "{",
+      },
+    });
+    await vi.waitFor(() => expect(f.provider.getStatus().state).toBe("idle"));
+    expect(proposal).not.toHaveBeenCalled();
+  },
+);
+
+it("selects OpenAI without reading the configured source", () => {
+  vi.stubEnv("RIO_PROVIDER", "openai");
+  vi.stubEnv("RIO_CODEX_AUTH_PATH", "/definitely/missing/private.json");
+  expect(configuredProvider()).toBeInstanceOf(OpenAIProvider);
+  vi.unstubAllEnvs();
+});
