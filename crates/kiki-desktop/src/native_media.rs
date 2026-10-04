@@ -1396,7 +1396,9 @@ impl Drop for PlaybackSession {
 /// Device owner for one explicitly established voice operation. This contains
 /// actual CPAL sessions and cannot create input while only Ready.
 pub(crate) struct DeviceMedia {
+    #[cfg(target_os = "macos")]
     input_id: String,
+    #[cfg(target_os = "macos")]
     output_id: String,
     operation: String,
     ended: bool,
@@ -1448,7 +1450,9 @@ impl DeviceMedia {
     #[cfg(test)]
     pub(crate) fn test_ready() -> Self {
         Self {
+            #[cfg(target_os = "macos")]
             input_id: "fixture input".into(),
+            #[cfg(target_os = "macos")]
             output_id: "fixture output".into(),
             operation: "0123456789abcdef0123456789abcdef".into(),
             ended: false,
