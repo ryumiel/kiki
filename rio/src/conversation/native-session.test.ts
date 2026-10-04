@@ -1709,6 +1709,38 @@ it("does not turn generated audio into a played completion and ends on provider 
   expect(fresh).toMatch(/^[0-9a-f]{32}$/);
 });
 
+it("rejects Rio transcripts without an active response identity", async () => {
+  const provider = new DeterministicProvider(true);
+  const nativeTranscript = vi.fn();
+  const session = new ConversationSession(
+    { sendToolRequest: vi.fn() },
+    { nativeTranscript },
+  );
+  sessions.push(session);
+  const op = await start(session, provider);
+  expect(
+    provider.emitNativeTranscript(op, null, "rio", "Unsolicited", true),
+  ).toBe(false);
+  expect(nativeTranscript).not.toHaveBeenCalled();
+  expect(provider.emitNativeTranscript(op, null, "pilot", "Texaco", true)).toBe(
+    true,
+  );
+  commit(session, op);
+  expect(provider.emitNativeResponse(op, "response-one")).toBe(true);
+  expect(
+    provider.emitNativeTranscript(op, "response-one", "rio", "Cleared", true),
+  ).toBe(true);
+  expect(provider.emitNativeGenerationDone(op, "response-one")).toBe(true);
+  expect(provider.emitNativeTranscript(op, null, "rio", "Retired", true)).toBe(
+    false,
+  );
+  expect(
+    provider.emitNativeTranscript(op, "response-one", "rio", "Stale", true),
+  ).toBe(false);
+  expect(nativeTranscript).toHaveBeenCalledTimes(2);
+  expect(session.nativeOperationId()).toBe(op);
+});
+
 it("bounds identified provider transcripts before observer delivery", async () => {
   const provider = new DeterministicProvider(true);
   const nativeTranscript = vi.fn();

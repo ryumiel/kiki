@@ -630,7 +630,8 @@ export class ConversationSession {
     const op = this.currentNative(event.operationId);
     if (!op) return false;
     if (
-      (event.speaker === "rio" && event.responseId !== op.responseId) ||
+      (event.speaker === "rio" &&
+        (op.responseId === null || event.responseId !== op.responseId)) ||
       (event.speaker === "pilot" && event.responseId !== null)
     )
       return false;
