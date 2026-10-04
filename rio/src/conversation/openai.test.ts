@@ -979,6 +979,130 @@ onDarwin(
   },
 );
 
+onDarwin.each(["completed", "generating"] as const)(
+  "closes unheard %s buffered history before admitting a successor",
+  async (phase) => {
+    const f = await fixture();
+    let settle!: (value: {
+      version: typeof CONTRACT_VERSION;
+      executed: boolean;
+      trace_id: string;
+    }) => void;
+    const dispatch = vi.fn((_intent, _args, hooks) => {
+      hooks?.onSent("unheard");
+      return new Promise<Parameters<typeof settle>[0]>((resolve) => {
+        settle = resolve;
+      });
+    }) as ToolDispatcher["sendToolRequest"];
+    const audio = vi.fn(() => true);
+    const { session, op } = await startedToolTurn(f, dispatch, {
+      nativeAudio: audio,
+    });
+    let retiredSocket: WebSocket | null = null;
+    f.send(completedToolItem("c1"));
+    await vi.waitFor(() => expect(dispatch).toHaveBeenCalledTimes(1));
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      f.send({
+        type: "response.output_audio.delta",
+        response_id: "r1",
+        item_id: "item",
+        content_index: 0,
+        delta: Buffer.alloc(960).toString("base64"),
+      });
+      if (phase === "completed") {
+        f.send({
+          type: "response.output_audio.done",
+          response_id: "r1",
+          item_id: "item",
+          content_index: 0,
+        });
+        f.send({
+          type: "response.done",
+          response: { id: "r1", status: "completed" },
+        });
+      }
+      const active = Reflect.get(f.provider, "active");
+      for (
+        let tick = 0;
+        tick < 20 &&
+        (active?.output?.samples !== 480 ||
+          active?.responseDone !== (phase === "completed"));
+        tick++
+      )
+        await new Promise<void>((resolve) => setImmediate(resolve));
+      expect(active).toMatchObject({
+        responseDone: phase === "completed",
+        output: { samples: 480, delivered: 0, queuedBytes: 960 },
+      });
+      retiredSocket = active.socket;
+      expect(audio).not.toHaveBeenCalled();
+      expect(session.nativePress(op, 2)).toBe(false);
+      for (let tick = 0; tick < 20 && session.nativeOperationId(); tick++)
+        await new Promise<void>((resolve) => setImmediate(resolve));
+      expect(f.provider.getStatus().state).toBe("idle");
+      expect(session.nativeOperationId()).toBeNull();
+      expect(active.socket?.readyState).not.toBe(WebSocket.OPEN);
+      expect(session.nativePress(op, 3)).toBe(false);
+      await vi.advanceTimersByTimeAsync(200);
+      expect(audio).not.toHaveBeenCalled();
+      expect(
+        f.received.filter(
+          (e) => (e as { type: string }).type === "response.create",
+        ),
+      ).toHaveLength(1);
+    } finally {
+      vi.useRealTimers();
+    }
+    await writeFile(
+      f.path,
+      JSON.stringify({ tokens: { access_token: "fake-fresh" } }),
+    );
+    const fresh = session.startNative(f.provider, true);
+    await vi.waitFor(() =>
+      expect(
+        f.received.filter(
+          (e) => (e as { type: string }).type === "session.update",
+        ),
+      ).toHaveLength(2),
+    );
+    const update = f.received
+      .filter((e) => (e as { type: string }).type === "session.update")
+      .at(-1) as { session: object };
+    f.sockets
+      .at(-1)!
+      .send(
+        JSON.stringify({ type: "session.updated", session: update.session }),
+      );
+    const next = await fresh;
+    expect(next).toBeTruthy();
+    expect(next).not.toBe(op);
+    expect(f.requests).toHaveLength(2);
+    expect(f.upgrades).toHaveLength(2);
+    expect(f.requests[1]?.headers).toMatchObject({
+      authorization: "Bearer fake-fresh",
+    });
+    expect(Reflect.get(f.provider, "active").socket).not.toBe(retiredSocket);
+    retiredSocket?.emit(
+      "message",
+      Buffer.from(
+        JSON.stringify({ type: "response.created", response: { id: "late" } }),
+      ),
+    );
+    f.provider.notifyNativeResponseRetired(op, "r1");
+    settle({ version: CONTRACT_VERSION, executed: true, trace_id: "unheard" });
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    expect(session.nativeOperationId()).toBe(next);
+    expect(f.provider.getStatus().state).toBe("connected");
+    expect(audio).not.toHaveBeenCalled();
+    expect(
+      f.received.filter(
+        (e) => (e as { type: string }).type === "response.create",
+      ),
+    ).toHaveLength(1);
+  },
+);
+
 onDarwin(
   "rejects a near-expired minted secret before any upgrade",
   async () => {

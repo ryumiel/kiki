@@ -892,6 +892,10 @@ export class OpenAIProvider
   async cancelNativeResponse(responseId: string): Promise<void> {
     const conn = this.active;
     if (!conn?.ready || conn.responseId !== responseId) return;
+    if (conn.output && conn.output.samples > 0 && conn.output.delivered === 0) {
+      this.fail(conn);
+      return;
+    }
     conn.toolOutputs = [];
     conn.toolOutputBytes = 0;
     conn.continuationEarned = false;
