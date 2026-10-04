@@ -846,6 +846,71 @@ for (const staleCommand of ["ptt_release", "input_abort"] as const) {
 }
 
 itMac(
+  "empty release retires its lease and leaves the next utterance usable",
+  async () => {
+    const f = await fixture();
+    f.send({ type: "hello", request_id: 1, version: 1 });
+    f.send({ type: "media_ready", request_id: 2, ready: true });
+    f.send({ type: "start", request_id: 3 });
+    await f.until(() => f.messages.some((m) => m.request_id === 3));
+    const operation = f.messages.find((m) => m.request_id === 3).operation_id;
+    f.send({
+      type: "ptt_press",
+      request_id: 4,
+      operation_id: operation,
+      utterance_id: 1,
+      interrupted_output_id: null,
+      played_samples: 0,
+    });
+    await f.until(() => f.messages.some((m) => m.request_id === 4));
+    f.send({
+      type: "ptt_release",
+      request_id: 5,
+      operation_id: operation,
+      utterance_id: 1,
+      final_samples: 0,
+    });
+    await f.until(() => f.messages.some((m) => m.request_id === 5));
+    expect(f.messages.find((m) => m.request_id === 5).result).toBe("invalid");
+    expect(
+      f.messages.filter((m) => m.type === "status").at(-1).input_active,
+    ).toBe(false);
+    f.gateway.refreshStatus("later_state");
+    await f.until(() => f.messages.some((m) => m.reason === "later_state"));
+    expect(
+      f.messages.find((m) => m.reason === "later_state").input_active,
+    ).toBe(false);
+    f.send({
+      type: "ptt_press",
+      request_id: 6,
+      operation_id: operation,
+      utterance_id: 2,
+      interrupted_output_id: null,
+      played_samples: 0,
+    });
+    await f.until(() => f.messages.some((m) => m.request_id === 6));
+    expect(f.messages.find((m) => m.request_id === 6).result).toBe("ok");
+    f.send({
+      type: "input_audio",
+      operation_id: operation,
+      utterance_id: 2,
+      start_sample: 0,
+      pcm_base64: Buffer.alloc(960).toString("base64"),
+    });
+    f.send({
+      type: "ptt_release",
+      request_id: 7,
+      operation_id: operation,
+      utterance_id: 2,
+      final_samples: 480,
+    });
+    await f.until(() => f.messages.some((m) => m.request_id === 7));
+    expect(f.messages.find((m) => m.request_id === 7).result).toBe("ok");
+    expect(f.provider.nativeCommits).toBe(1);
+  },
+);
+
+itMac(
   "flushes unsupported hello and closes a half-open peer during shutdown",
   async () => {
     const f = await fixture(true);

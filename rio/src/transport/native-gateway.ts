@@ -785,14 +785,17 @@ export class NativeGateway {
         break;
       }
       case "ptt_release": {
-        const admitted =
+        const currentLease =
           a.pressed === message.utterance_id &&
+          message.operation_id === this.session.nativeOperationId();
+        const admitted =
+          currentLease &&
           this.session.nativeRelease(
             message.operation_id,
             message.utterance_id,
             message.final_samples,
           );
-        if (admitted) a.pressed = null;
+        if (currentLease) a.pressed = null;
         this.reply(
           a,
           message.request_id,
