@@ -21,6 +21,15 @@ use std::thread::{self, JoinHandle};
 #[cfg(test)]
 pub(crate) static TEST_MEDIA_LOCK: Mutex<()> = Mutex::new(());
 
+#[cfg(test)]
+struct CaptureEmptyHook {
+    observed: std::sync::mpsc::SyncSender<()>,
+    resume: std::sync::mpsc::Receiver<()>,
+}
+
+#[cfg(test)]
+static TEST_CAPTURE_EMPTY_HOOK: Mutex<Option<CaptureEmptyHook>> = Mutex::new(None);
+
 const WIRE_RATE: u64 = 24_000;
 const FRAME: usize = 480;
 const INPUT_CAP: u64 = 480_000;
@@ -562,20 +571,6 @@ impl CaptureCallback {
             self.failed.store(true, Ordering::Release);
         }
     }
-
-    #[cfg(test)]
-    fn wait_for_handoff(&self) {
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(1);
-        // The test thread has finished producing. The SPSC observer may read
-        // indices while the worker owns the consumer; it never reads samples.
-        while unsafe { &*self.producer.ring.get() }.occupied_len() != 0 {
-            assert!(
-                std::time::Instant::now() < deadline,
-                "capture worker did not take samples"
-            );
-            thread::yield_now();
-        }
-    }
 }
 
 fn capture_worker(
@@ -592,8 +587,18 @@ fn capture_worker(
             failed.store(true, Ordering::Release);
             return Err(MediaError::Device);
         }
+        // A close observed before the empty pop guarantees the producer has
+        // finished publishing; an empty pop before close must be retried.
+        let closing_observed = closing.load(Ordering::Acquire);
         let Some(raw) = receiver.try_pop() else {
-            if closing.load(Ordering::Acquire) {
+            #[cfg(test)]
+            let hook = TEST_CAPTURE_EMPTY_HOOK.lock().take();
+            #[cfg(test)]
+            if let Some(hook) = hook {
+                let _ = hook.observed.send(());
+                let _ = hook.resume.recv_timeout(std::time::Duration::from_secs(5));
+            }
+            if closing_observed {
                 break;
             }
             thread::park_timeout(std::time::Duration::from_millis(10));
@@ -2134,6 +2139,38 @@ mod tests {
     }
 
     #[test]
+    fn release_drains_packet_published_after_worker_observes_empty() {
+        let _media_guard = TEST_MEDIA_LOCK.lock();
+        let (observed_tx, observed_rx) = std::sync::mpsc::sync_channel(1);
+        let (resume_tx, resume_rx) = std::sync::mpsc::sync_channel(1);
+        *TEST_CAPTURE_EMPTY_HOOK.lock() = Some(CaptureEmptyHook {
+            observed: observed_tx,
+            resume: resume_rx,
+        });
+        let mut capture = CaptureSession::test_admitted("op", "utterance", 24_000, 1).unwrap();
+        let observed = observed_rx
+            .recv_timeout(std::time::Duration::from_secs(2))
+            .is_ok();
+        capture.callback().on_samples(&[0.2; 7]);
+        let closing = Arc::clone(&capture.closing);
+        let release = thread::spawn(move || capture.release("op", "utterance"));
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+        while !closing.load(Ordering::Acquire) && std::time::Instant::now() < deadline {
+            thread::yield_now();
+        }
+        let closed = closing.load(Ordering::Acquire);
+        let resumed = resume_tx.send(()).is_ok();
+        let audio = release.join().unwrap().unwrap();
+        assert!(observed, "worker did not reach the empty-pop barrier");
+        assert!(
+            closed,
+            "release did not close capture before worker resumed"
+        );
+        assert!(resumed, "worker timed out before the barrier was released");
+        assert_eq!(audio.final_samples, 7);
+    }
+
+    #[test]
     fn native_selected_input_change_aborts_final_release() {
         let _media_guard = TEST_MEDIA_LOCK.lock();
         let mut capture = CaptureSession::test_admitted("op", "utterance", 24_000, 1).unwrap();
@@ -2278,7 +2315,6 @@ mod tests {
         );
         let callback = media.input.as_ref().unwrap().callback();
         callback.on_samples(&[0.2; 7]);
-        callback.wait_for_handoff();
         assert_eq!(media.release(OP, "1").unwrap().final_samples, 7);
         assert!(!media.is_capturing());
         assert_eq!(
