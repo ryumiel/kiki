@@ -64,6 +64,132 @@ it("requires a committed turn and installs current context before synchronous re
   expect(provider.emitNativeResponse(op, "extra")).toBe(false);
 });
 
+it("holds the original admission while initial response identity is pending", async () => {
+  const { provider, session, send } = fixture();
+  const op = await start(session, provider);
+  commit(session, op);
+  expect(session.nativePress(op, 2)).toBe(false);
+  expect(provider.nativeCommits).toBe(1);
+  expect(provider.emitNativeResponse(op, "r1")).toBe(true);
+  expect(
+    await provider.proposeNative({
+      operationId: op,
+      responseId: "r1",
+      callId: "c1",
+      name: "execute_comm",
+      arguments: { intent: "COMMS.TANKER_REQUEST_REFUEL" },
+    }),
+  ).not.toBeNull();
+  expect(send).toHaveBeenCalledTimes(1);
+  expect(provider.emitNativeGenerationDone(op, "r1")).toBe(true);
+  expect(session.nativePress(op, 2)).toBe(false);
+  expect(provider.emitNativeResponse(op, "r2")).toBe(true);
+  expect(provider.emitNativeGenerationDone(op, "r2")).toBe(true);
+  expect(session.nativePress(op, 2)).toBe(true);
+});
+
+it("establishes pending admission before a reentrant provider commit", async () => {
+  const { provider, session } = fixture();
+  const op = await start(session, provider);
+  vi.spyOn(provider, "commitNativeInput").mockImplementation(() => {
+    expect(session.nativePress(op, 2)).toBe(false);
+    expect(provider.emitNativeResponse(op, "r1")).toBe(true);
+  });
+  commit(session, op);
+});
+
+it("bounds missing initial identity and refuses deadline renewal", async () => {
+  vi.useFakeTimers();
+  const { provider, session } = fixture();
+  const op = await start(session, provider);
+  commit(session, op);
+  await vi.advanceTimersByTimeAsync(29_999);
+  expect(provider.emitNativeResponse(op, "")).toBe(false);
+  expect(session.nativePress(op, 2)).toBe(false);
+  await vi.advanceTimersByTimeAsync(1);
+  expect(session.nativeOperationId()).toBeNull();
+  expect(provider.emitNativeResponse(op, "late")).toBe(false);
+});
+
+it("starts generation's own deadline when pending identity arrives at its edge", async () => {
+  vi.useFakeTimers();
+  const { provider, session } = fixture();
+  const op = await start(session, provider);
+  commit(session, op);
+  await vi.advanceTimersByTimeAsync(29_999);
+  expect(provider.emitNativeResponse(op, "r1")).toBe(true);
+  await vi.advanceTimersByTimeAsync(1);
+  expect(session.nativeOperationId()).toBe(op);
+  expect(provider.emitNativeResponse(op, "r1")).toBe(false);
+  await vi.advanceTimersByTimeAsync(29_998);
+  expect(session.nativeOperationId()).toBe(op);
+  expect(provider.emitNativeGenerationDone(op, "r1")).toBe(true);
+  expect(session.nativePress(op, 2)).toBe(true);
+});
+
+it("closes an unidentified pending response on readiness loss", async () => {
+  const { provider, session } = fixture();
+  const op = await start(session, provider);
+  commit(session, op);
+  expect(session.nativeReady(op, false)).toBe(true);
+  expect(session.nativeOperationId()).toBeNull();
+  expect(session.nativeReady(op, true)).toBe(false);
+  expect(provider.emitNativeResponse(op, "late")).toBe(false);
+  await vi.waitFor(() => expect(provider.getStatus().state).toBe("idle"));
+  await vi.waitFor(() =>
+    expect(Reflect.get(session, "nativeRetiring")).toBe(false),
+  );
+  const next = await session.startNative(provider, true);
+  expect(next).toBeTruthy();
+  expect(next).not.toBe(op);
+  expect(provider.emitNativeResponse(op, "stale")).toBe(false);
+});
+
+it("grants continuation before reentrant retirement and bounds missing identity", async () => {
+  vi.useFakeTimers();
+  const { provider, session } = fixture();
+  const op = await start(session, provider);
+  commit(session, op);
+  expect(provider.emitNativeResponse(op, "r1")).toBe(true);
+  const result = await provider.proposeNative({
+    operationId: op,
+    responseId: "r1",
+    callId: "c1",
+    name: "execute_comm",
+    arguments: { intent: "COMMS.TANKER_REQUEST_REFUEL" },
+  });
+  expect(result?.continueResponse).toBe(true);
+  provider.native!.notifyNativeResponseRetired = () => {
+    expect(session.nativePress(op, 2)).toBe(false);
+  };
+  expect(provider.emitNativeGenerationDone(op, "r1")).toBe(true);
+  await vi.advanceTimersByTimeAsync(29_999);
+  expect(provider.emitNativeResponse(op, "r1")).toBe(false);
+  expect(session.nativePress(op, 2)).toBe(false);
+  await vi.advanceTimersByTimeAsync(1);
+  expect(session.nativeOperationId()).toBeNull();
+  expect(provider.emitNativeResponse(op, "r2")).toBe(false);
+});
+
+it("revokes pending authority synchronously on End before disconnect settles", async () => {
+  const { provider, session } = fixture();
+  const op = await start(session, provider);
+  commit(session, op);
+  let finish!: () => void;
+  vi.spyOn(provider, "disconnect").mockImplementation(
+    () =>
+      new Promise<void>((resolve) => {
+        finish = resolve;
+      }),
+  );
+  const ending = session.endNative(op);
+  expect(session.nativeOperationId()).toBeNull();
+  expect(provider.emitNativeResponse(op, "late")).toBe(false);
+  expect(session.nativePress(op, 2)).toBe(false);
+  finish();
+  expect(await ending).toBe(true);
+});
+
 it("rejects missing response identities before admission and still accepts the real response", async () => {
   const { provider, session, send } = fixture();
   const op = await start(session, provider);

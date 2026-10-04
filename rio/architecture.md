@@ -238,7 +238,12 @@ and satisfy operation cleanup and downstream playback accounting.
 `ConversationSession` and the optional native provider extension carry operation and
 response identities. The session checks both before dispatch, and the coordinator
 rechecks authority at the Core send boundary, including queued proposals after End
-or interruption. The session reserves bounded outcome capacity before dispatch and
+or interruption. A committed turn retains its initial or earned continuation grant
+while provider response identity is pending; another press cannot replace its authority.
+The 30 s pending-identity deadline closes an unidentified operation separately from
+the identified response's 30 s generation deadline. Readiness loss during this
+pending interval also closes the operation before a fresh Start. The session reserves
+bounded outcome capacity before dispatch and
 uses the existing Core correlation timeout. Its in-memory map retains actually
 observed results independently of provider delivery; there is no event log,
 persistence or generalized query engine.

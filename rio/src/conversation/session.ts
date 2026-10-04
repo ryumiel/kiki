@@ -55,6 +55,7 @@ type NativeOperation = {
   responseId: string | null;
   responseIds: Set<string>;
   responseTimer: ReturnType<typeof setTimeout> | null;
+  pendingResponseTimer: ReturnType<typeof setTimeout> | null;
   committed: boolean;
   entitlement: "initial" | "continuation" | null;
   generationDone: boolean;
@@ -259,6 +260,7 @@ export class ConversationSession {
           responseId: null,
           responseIds: new Set(),
           responseTimer: null,
+          pendingResponseTimer: null,
           committed: false,
           entitlement: null,
           generationDone: false,
@@ -374,6 +376,7 @@ export class ConversationSession {
     this.nativeOperation = null;
     ++this.nativeEpoch;
     this.nativeRetiring = true;
+    this.clearPendingResponse(op);
     for (const cancel of this.pending) cancel();
     this.scheduleNativeCleanup(op.provider);
     const inputRetirement = this.abortNativeInput(op, reason);
@@ -409,14 +412,37 @@ export class ConversationSession {
     const op = this.nativeOperation;
     return op?.id === id ? op : null;
   }
+  private clearPendingResponse(op: NativeOperation): void {
+    if (op.pendingResponseTimer) clearTimeout(op.pendingResponseTimer);
+    op.pendingResponseTimer = null;
+    op.entitlement = null;
+  }
+  private grantPendingResponse(
+    op: NativeOperation,
+    entitlement: "initial" | "continuation",
+  ): void {
+    this.clearPendingResponse(op);
+    op.committed = true;
+    op.entitlement = entitlement;
+    op.pendingResponseTimer = setTimeout(() => {
+      if (this.currentNative(op.id) === op && op.entitlement === entitlement)
+        void this.endNative(op.id, "GENERATION_TIMEOUT");
+    }, 30_000);
+    op.pendingResponseTimer.unref?.();
+  }
   nativeReady(id: string, ready: boolean): boolean {
     const op = this.currentNative(id);
     if (!op) return false;
     op.ready = ready;
     if (!ready) {
+      if (op.entitlement && !op.responseId) {
+        void this.endNative(id, "READINESS_LOST");
+        return true;
+      }
       op.authorityEpoch++;
       op.committed = false;
       op.entitlement = null;
+      this.clearPendingResponse(op);
       for (const cancel of this.pending) cancel();
       void this.retireNativeResponse(op, "READINESS_LOST");
       this.abortNativeInput(op, "READINESS_LOST");
@@ -436,6 +462,7 @@ export class ConversationSession {
       op.reconciling ||
       op.inputAborting ||
       op.input ||
+      (op.entitlement !== null && !op.responseId) ||
       !positiveId(utteranceId) ||
       utteranceId <= op.lastUtterance
     )
@@ -543,13 +570,12 @@ export class ConversationSession {
       }
       clearTimeout(input.timer);
       op.input = null;
-      op.committed = true;
-      op.entitlement = "initial";
+      this.grantPendingResponse(op, "initial");
       op.native.commitNativeInput();
       return true;
     } catch {
       op.committed = false;
-      op.entitlement = null;
+      this.clearPendingResponse(op);
       void this.endNative(id, "INPUT_COMMIT_FAILED");
       return false;
     }
@@ -572,7 +598,7 @@ export class ConversationSession {
     op.inputAborting = true;
     op.authorityEpoch++;
     op.committed = false;
-    op.entitlement = null;
+    this.clearPendingResponse(op);
     let settleDiscard!: (confirmed: boolean) => void;
     const discard = new Promise<boolean>((resolve) => {
       settleDiscard = resolve;
@@ -621,7 +647,7 @@ export class ConversationSession {
       return false;
     }
     op.responseIds.add(responseId);
-    op.entitlement = null;
+    this.clearPendingResponse(op);
     op.responseId = responseId;
     op.generationDone = false;
     op.expectedOutput = null;
@@ -647,6 +673,12 @@ export class ConversationSession {
       op.responseId = null;
       if (op.responseTimer) clearTimeout(op.responseTimer);
       op.responseTimer = null;
+      if (op.entitlement === "continuation")
+        this.grantPendingResponse(op, "continuation");
+      else {
+        op.committed = false;
+        this.clearPendingResponse(op);
+      }
       try {
         op.native.notifyNativeResponseRetired?.(op.id, responseId);
       } catch {
@@ -912,7 +944,7 @@ export class ConversationSession {
     const responseId = op.responseId;
     const output = op.output;
     op.committed = false;
-    op.entitlement = null;
+    this.clearPendingResponse(op);
     op.responseId = null;
     op.output = null;
     op.reconciling = true;

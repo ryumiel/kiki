@@ -6,6 +6,7 @@ import { join } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 import WebSocket, { WebSocketServer } from "ws";
 import { CONTRACT_VERSION } from "../contracts/index";
+import { RioCoordinator } from "../coordinator/coordinator";
 import { configuredProvider } from "./config";
 import { OpenAIProvider } from "./openai";
 import { INITIAL_AIRBRIDGE_PROFILE } from "./policy";
@@ -195,6 +196,101 @@ function completedToolItem(callId: string) {
     },
   };
 }
+
+onDarwin(
+  "keeps initial and earned continuation authority through actual Core sends",
+  async () => {
+    const f = await fixture();
+    const coordinator = new RioCoordinator("ws://127.0.0.1:1", {
+      token: "fake",
+    });
+    const sent: object[] = [];
+    Reflect.set(coordinator, "authenticated", true);
+    Reflect.set(coordinator, "coreSocket", {
+      readyState: WebSocket.OPEN,
+      bufferedAmount: 0,
+      send(raw: string) {
+        const message = JSON.parse(raw);
+        sent.push(message);
+        queueMicrotask(() => {
+          const pending = Reflect.get(coordinator, "pendingRequests") as Map<
+            string,
+            {
+              resolve: (response: object) => void;
+              timeout: ReturnType<typeof setTimeout>;
+            }
+          >;
+          const entry = pending.get(message.payload.trace_id);
+          if (!entry) return;
+          clearTimeout(entry.timeout);
+          pending.delete(message.payload.trace_id);
+          entry.resolve({
+            version: CONTRACT_VERSION,
+            executed: true,
+            trace_id: message.payload.trace_id,
+          });
+        });
+      },
+    });
+    const session = new ConversationSession(coordinator);
+    cleanup.push(async () => session.close());
+    const starting = session.startNative(f.provider, true);
+    await vi.waitFor(() =>
+      expect(f.received[0]).toMatchObject({ type: "session.update" }),
+    );
+    f.send({
+      type: "session.updated",
+      session: (f.received[0] as { session: object }).session,
+    });
+    const op = await starting;
+    if (!op) throw new Error("fixture Start failed");
+    expect(session.nativePress(op, 1)).toBe(true);
+    expect(session.nativeInput(op, 1, 0, Buffer.alloc(960))).toBe(true);
+    expect(session.nativeRelease(op, 1, 480)).toBe(true);
+    await vi.waitFor(() =>
+      expect(f.received).toContainEqual({ type: "response.create" }),
+    );
+    expect(session.nativePress(op, 2)).toBe(false);
+    f.send({ type: "response.created", response: { id: "r1" } });
+    await vi.waitFor(() => expect(f.provider.getIsResponding()).toBe(true));
+    f.send(completedToolItem("c1"));
+    await vi.waitFor(() => expect(sent).toHaveLength(1));
+    f.send({
+      type: "response.done",
+      response: {
+        id: "r1",
+        status: "completed",
+        output: [terminalToolItem("c1")],
+      },
+    });
+    await vi.waitFor(() =>
+      expect(
+        f.received.filter(
+          (event) => (event as { type: string }).type === "response.create",
+        ),
+      ).toHaveLength(2),
+    );
+    expect(session.nativePress(op, 2)).toBe(false);
+    f.send({ type: "response.created", response: { id: "r2" } });
+    await vi.waitFor(() => expect(f.provider.getIsResponding()).toBe(true));
+    f.send({ ...completedToolItem("c2"), response_id: "r2" });
+    await vi.waitFor(() => expect(sent).toHaveLength(2));
+    expect(sent).toEqual([
+      expect.objectContaining({
+        type: "tool_request",
+        payload: expect.objectContaining({
+          intent: "COMMS.TANKER_REQUEST_REFUEL",
+        }),
+      }),
+      expect.objectContaining({
+        type: "tool_request",
+        payload: expect.objectContaining({
+          intent: "COMMS.TANKER_REQUEST_REFUEL",
+        }),
+      }),
+    ]);
+  },
+);
 
 onDarwin(
   "rejects tool events before a response identity is admitted",
