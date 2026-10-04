@@ -71,6 +71,11 @@ playout and initiates NC-04 before successor output is admitted. Repeated press/
 commands cannot create duplicate turns. Release identifies the final input position and follows the audio on the same
 connection; Rio commits once only when that count equals complete received input. Provider VAD or
 automatic response policy must not race the explicit commit.
+Rio installs the latest cached cockpit context before that commit and grants one
+initial response only to a nonempty accepted turn. An unsolicited response, held
+input, unconfirmed discard, or lost readiness carries no response or tool authority.
+An actual tool result may earn one continuation while the same committed turn remains
+current; each admission consumes its entitlement.
 
 The ordered v1 transport accepts only contiguous audio; gaps or duplicates abort. Missing
 input, including a missing final segment, reaches a bounded deadline and aborts the
@@ -99,6 +104,14 @@ response completion, cancellation acknowledgement and client playback completion
 separate facts. Old completion cannot release a new input lease. Output gaps, blocked
 playback, output overflow and device changes stop/reconcile the affected response;
 they never claim complete delivery. Device changes require renewed media readiness.
+The provider identifies response-generation completion independently of audio final
+count and client playback. A text-only or tool-only response can finish without an
+output identity. An already admitted tool result may still be delivered after
+generation completes; interruption, renewed input, End, and readiness loss suppress
+that delivery and any continuation. Rio emits identified output completion only after
+real frames and an exact final count. Its five-second playback deadline applies while
+received samples remain unplayed; the 30-second generation deadline covers missing
+provider completion or required audio final count.
 
 ### NC-05 — End and bounded loss detection
 
@@ -137,10 +150,11 @@ already discarded by that coordinator. After End, a client may inspect retained 
 without restoring the old operation. Expired/not-retained results must be distinguishable
 from observed rejection, observed execution and unknown outcome.
 
-The implementation declares retention duration and capacity. This ledger is new work;
-current session cancellation provides no such independent retention. It promises neither
-persistent recovery nor cross-restart idempotency. Unknown actions are never replayed
-automatically.
+The Rio session now retains observed outcomes independently of provider-delivery
+cancellation; its finite capacity and retention are recorded in
+[Local client IPC](../ipc/native-client.md). It promises neither persistent recovery
+nor cross-restart idempotency. Unknown actions are never replayed automatically.
+Settled retention must not alone keep the Rio process alive after End.
 
 ### NC-07 — Reconnect and finite resources
 
@@ -244,8 +258,8 @@ or default switch is established by passing the Mac client journey.
 
 | Evidence system and stable reference | Checked concern and result | Follow-up owner |
 | --- | --- | --- |
-| Git source: [provider interface](../../rio/src/conversation/provider.ts) | Inspected: internal capabilities/proposals exist; operation/response and played-output identities are absent | [Rio architecture](../../rio/architecture.md) |
-| Git source: [session](../../rio/src/conversation/session.ts), [session tests](../../rio/src/conversation/session.test.ts) | Inspected: replacement fencing, bounded duplicate suppression and delivery exist; client admission and independent result cache are not implemented | Rio session implementation |
+| Git source: [provider interface](../../rio/src/conversation/provider.ts) | Inspected: optional identified native adapter events, input, cancellation and history reconciliation coexist with legacy provider callbacks | [Rio architecture](../../rio/architecture.md) |
+| Git source: [session](../../rio/src/conversation/session.ts), [native session tests](../../rio/src/conversation/native-session.test.ts) | Inspected: operation admission, input/output accounting, identified retirement facts, pending-connect cancellation and independent bounded observed outcomes are implemented at the Rio session seam; gateway/device integration remains pending | Rio session implementation |
 | Git source: [composition](../../rio/src/index.ts), [audio ingress](../../rio/src/transport/audio-ws.ts) | Inspected: current output goes to Core and legacy input is not the native-client service | Rio composition and future client contract |
 | Git tests: [control-loop simulation](../../rio/tests/sim/control-loop.ts) | Existing Core validation/fault fixture; not run as native-client qualification and does not prove NC-01–NC-08 | Rio/client integration verification |
 | Git source: [desktop startup](../../crates/kiki-desktop/src/main.rs) | Independent client composition now skips local Core preflight and RuntimeWiring; live transport/media integration and real-device qualification remain pending | [Desktop architecture boundaries](../../desktop/README.md#architecture-boundaries) |

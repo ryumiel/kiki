@@ -3,9 +3,9 @@
 ## Scope and authority
 
 This is the intended v1 boundary for one Kiki Rust/Tauri client and Rio on the
-same Mac. Stateless Rio and desktop wire codecs and independent desktop client
-presentation are implemented; gateway, session, provider and media integration
-remain future work. The desktop displays the intended endpoint but does not
+same Mac. Stateless Rio and desktop wire codecs, Rio's native session/provider seam
+and independent desktop client presentation are implemented. Gateway, live provider
+adapter and device media integration remain future work. The desktop displays the intended endpoint but does not
 attach to it. Rio remains Node/TypeScript;
 Core retains cockpit validation and execution through the existing Core–Rio IPC.
 
@@ -17,10 +17,14 @@ owns provider/tool responsibilities. The schema and codec tests establish wire
 compatibility; they do not establish runtime interaction behavior.
 
 Runtime validation belongs to the code that admits a connection, command, audio
-frame or tool dispatch. The gateway, session, provider adapter and Rust media
-client must select and test their scheduling, timeouts and resource budgets while
-implementing that behavior. Document the resulting shared semantics here in the
-same changes. Do not add a separate lifecycle model or policy-validation service.
+frame or tool dispatch. The Rio session uses a 10 s provider setup deadline,
+5 s End cleanup wait, 20 s held-PTT deadline, 5 s uncommitted-input discard deadline,
+30 s response generation deadline, 5 s playback-progress deadline,
+5 s provider-history reconciliation deadline,
+and 60 s settled-outcome retention. Unconfirmed setup/cleanup quarantines a new
+Start. The gateway, live provider adapter and Rust media client must select and
+test compatible scheduling, transit and queue budgets when implementing their
+paths. Do not add a separate lifecycle model or policy-validation service.
 
 ## Local connection and trust
 
@@ -109,11 +113,23 @@ operation ID targets this connection's pending Start or current operation, so
 cancellation works before Start returns an ID. Late callbacks cannot revive an
 ended operation. Repeated End is harmless; a stale identity cannot cancel another
 operation. A new Start must not overlap unfinished provider cleanup.
+At the Rio session seam, cancellation starts provider disconnect while connect
+is pending. Rio keeps the source quarantined until late connect settles and
+any resulting allocation is disconnected. The gateway still owns wire replies
+and status.
+
+Rio keeps a closed operation fenced until its actual input discard, response
+cancellation and history reconciliation settle alongside provider cleanup. The
+five-second caller deadlines can return before that work settles; a failed
+confirmation keeps fresh Start quarantined.
 
 PTT is admitted only in a ready operation. Utterance and output identities must
 not be reused within an operation. No input is sent before press acknowledgement;
 release submits at most one nonempty turn. Abort, device loss and finite held-PTT
 timeout discard uncommitted input. No continuous capture or pre-roll is required.
+The session's identified abort entry checks both operation and utterance before
+discarding. It reports an `input_aborted` fact only for a retired current lease;
+stale aborts cannot affect a newer utterance.
 
 Only the configured native source may own the cloud operation. Legacy cloud
 ingress and native ingress are mutually exclusive, selected at Rio startup.
@@ -138,9 +154,21 @@ conservatively rendered position, excluding discarded or merely queued samples
 retired output. Rio retires the response, cancels generation and reconciles history
 using that cursor before admitting successor input; unreliable reconciliation
 ends the operation. Already-retired output events are simply discarded.
+The session reports an internal identified `output_abort` fact when accepted
+output is retired abnormally, including the five-second unplayed backlog bound.
+It revokes response and output authority before notifying the observer. Normal
+played completion remains separate, and a response without accepted audio has
+no output identity. Operation closure also reports an identified ended fact;
+provider loss reports unavailable through the existing health observer. A
+gateway may map these facts to the existing wire shapes and status; the session
+seam does not publish them on the wire.
 
 Rio maps output identities to provider items. `output_done` means generation and
-transmission have finished; it does not mean audio has been heard. Rust reports
+transmission of that output have finished; provider response-generation completion is
+an independent identified event inside Rio. A response with no accepted audio has
+no output identity and sends no `output_done`. The session observer forwards
+`output_done` only once after all accepted frames and an exact final count. It does
+not mean audio has been heard. Rust reports
 conservative rendered positions in the wire sample timebase, with complete only
 after playback drains. Queued samples must not be reported as heard. The device
 implementation owns resampling, buffering measurement and progress reporting.
@@ -150,6 +178,9 @@ authority before successor input or further tool dispatch, and reconciles provid
 history using the played position. Stale frames and completions cannot revive old
 speech. If playback position or reconciliation is unreliable, end the operation
 and require fresh Start. Device change revokes readiness until re-established.
+Rio retains up to 128 admitted provider response IDs per operation, including
+completed and interrupted responses. Reusing one is rejected; reaching the limit
+ends the operation before another response can be admitted.
 
 The media client and provider adapter must implement bounded buffering and test
 realistic output bursts, blocked playback and interruption through their actual
@@ -179,15 +210,18 @@ or `unknown` when timeout, connection loss or lost correlation prevents observin
 the result. End alone does not settle a dispatched action; its reservation remains
 until the existing correlation path settles it. A snapshot with no settled records
 returns `not_retained`, which does not assert that no action is still in flight.
-Records preserve operation, trace and validated intent identity. Already-dispatched
+Records preserve operation, trace and validated intent identity. The implemented Rio
+session reserves the profile's 128 slots including in-flight and unknown work,
+and expires settled records after 60 s without evicting live reservations. Already-dispatched
 Core actions can finish after End; End cannot undo them. Only results within the
 existing Core correlation window update their outcomes. There is no persistence,
 cross-restart recovery or automatic action replay.
+The settled-record expiry timer does not by itself keep Rio running after End.
 
 Snapshots contain only records for the requested operation, with unique trace IDs.
 `retained` has at least one record; `not_retained` has none and covers empty,
 expired, unknown operations and restart. Keep executed, rejected and unknown
-results distinct. The session implementation chooses finite retention/capacity;
+results distinct. The session's retention and capacity are stated above;
 the gateway must serialize snapshots within the wire limits. Reasons are bounded
 sanitized codes or summaries, never raw payloads or credentials.
 

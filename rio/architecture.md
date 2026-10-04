@@ -51,9 +51,11 @@ work. The adapter alone translates turn submission, interruption and result cont
 provider response-create/cancel operations.
 
 PCM transport is optional in the implemented provider interface. Grok consumes and produces
-24 kHz PCM through `provider.pcm`. The deterministic native-media adapter exercises
-configuration, context, readiness/failure, transcripts, tools, interruption, replacement
-and cleanup without real audio. It is neither a desktop client implementation nor
+24 kHz PCM through `provider.pcm`. The optional identified native provider extension
+supports operation-scoped input, response/item audio, cancellation and history
+reconciliation. The deterministic adapter exercises that session boundary without
+real audio or a client socket. Native transcript delivery is checked against
+the client codec's 4,096-character wire bound before reaching observers. It is neither a desktop client implementation nor
 an OpenAI provider adapter. Kiki implements no personal credential reader/refresh owner
 or native WebRTC stack. Provider credentials must not enter Core control messages.
 
@@ -68,8 +70,8 @@ qualification work. OAuth feasibility is not a prerequisite for this offline pre
 
 ## Lifecycle and recovery
 
-This section describes the implemented baseline. Native-client operation closure and
-playback requirements in the transition section remain new work.
+This section describes the implemented Rio session and provider boundary. Native
+gateway, device transport and live provider integration remain new work.
 
 | Lifecycle | Authority and terminal behavior |
 |-----------|----------------------------------|
@@ -80,6 +82,44 @@ playback requirements in the transition section remain new work.
 | Tool invocation | Shared session; one dispatch per provider call ID, with a separate Core trace ID |
 | Execution outcome | Core; speech interruption does not cancel or undo a dispatched action |
 | State cache | `CoreStateClient`; every stream connection and resync request fetches a new authoritative snapshot |
+
+The native session admits one explicitly ready operation after provider configuration
+and connection acknowledgement. Start joins pending work or returns the active ID;
+End revokes authority before cleanup. A pending Start initiates adapter disconnect
+without waiting for connect to settle; late allocation receives a second disconnect,
+and Start remains quarantined until both are confirmed. Setup and cleanup retain
+10 s and 5 s caller bounds. Input discard, response cancellation and history
+reconciliation retain the Start fence until the underlying work settles, even
+after a caller deadline. Failed confirmation keeps the source quarantined.
+Native input uses monotonic utterance IDs, contiguous profile frames, a
+480,000-sample cap and a 20 s held deadline. Invalid current input is discarded
+without commit.
+Identified response audio maps to one provider item/content timeline, with a
+1,440,000-sample cap, 30 s generation deadline and 5 s playback progress deadline.
+The session installs cached context at Start and immediately before an accepted
+nonempty native commit. Only that commit or an earned tool-result continuation can
+admit a response. Provider generation completion, exact audio-final count, and
+client audible completion are separate transitions; tool-only and text-only
+responses need no output identity. The observer receives identified output completion
+after accepted frames. Optional observers receive identified input abort, output
+abort and operation ended facts after the relevant authority is revoked. The
+identified native input-abort entry rejects stale operation or utterance IDs.
+These internal facts are available to a future gateway; observer failure cannot
+block discard, response retirement or disconnect. The playback timer runs only
+for received unplayed samples.
+Interruption uses the conservative played cursor for provider reconciliation;
+failure or provider loss ends the operation.
+
+Native tools use the same validated intent and Core coordinator path. Session
+reservations count against the profile's 128-outcome capacity before dispatch;
+the coordinator rechecks authority at the actual send and acknowledges its trace.
+Both runtime dispatch wrappers preserve the session's optional authority and trace
+hooks when passing a request to the coordinator. Readiness loss revokes authority
+before cancellation or queued sends.
+Already sent Core results remain observable after End while obsolete provider
+delivery is canceled. Settled records expire after 60 s without keeping Rio alive
+on their own. In-flight reservations
+are internal, and neither End nor a missing snapshot implies Core cancellation.
 
 A replacement session ignores callbacks retained by the previous provider. Adapters must also
 reject events from previous transport generations; Grok checks socket generations and retired
@@ -136,9 +176,10 @@ gating remain Core decisions.
 
 ## Intended Rio-owned Realtime transition
 
-This section describes required new work under
-[ADR-021](../docs/adr/conversation-provider-and-core-simulation.md), not implemented
-capabilities. Cross-module topology belongs to
+This section tracks the accepted transition under
+[ADR-021](../docs/adr/conversation-provider-and-core-simulation.md). The Rio
+session/provider and bounded outcome seam is implemented; the gateway, direct
+provider adapter and device transport remain new work. Cross-module topology belongs to
 [Rio boundary](../docs/arch/rio-boundary.md), and observable lifecycle requirements
 belong to the [native-client spec](../docs/specs/native-client-voice-session.md).
 Kiki's existing Rust/Tauri desktop is the first client. Its Rust client layer owns
@@ -180,10 +221,11 @@ and satisfy operation cleanup and downstream playback accounting.
 
 ### Session and bounded outcomes
 
-Add operation and response identity to the internal provider proposal seam. Check
-both immediately before Core dispatch, including queued proposals after End or
-interruption. Reserve an outcome slot before dispatch; reject capacity exhaustion.
-Use the existing Core correlation timeout. A small bounded map retains actually
+`ConversationSession` and the optional native provider extension carry operation and
+response identities. The session checks both before dispatch, and the coordinator
+rechecks authority at the Core send boundary, including queued proposals after End
+or interruption. The session reserves bounded outcome capacity before dispatch and
+uses the existing Core correlation timeout. Its in-memory map retains actually
 observed results independently of provider delivery; there is no event log,
 persistence or generalized query engine.
 
@@ -191,8 +233,9 @@ The client socket owns one operation; an utterance ID is its input lease. End,
 loss and expiry revoke authority synchronously, then clean up provider resources.
 No callback from an old operation/response can dispatch, resume speech or release
 new input. Already-dispatched actions can finish and update the map after End.
-The profile owns wire limits. Each implementation owns its finite runtime budgets
-and tests; update the IPC owner when implementation establishes shared semantics.
+The profile owns wire limits. The Rio runtime budgets are recorded in
+[local client IPC](../docs/ipc/native-client.md); gateway and device consumers
+still need their own finite scheduling and queue budgets and tests.
 
 Current output routes to Core. In native source mode route transcripts, status and
 identified output to the client instead. Core remains the authoritative action and

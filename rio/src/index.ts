@@ -26,14 +26,14 @@ const pcmOutput = new PcmOutput((bytes, final) =>
 let fallback = false;
 const conversation = new ConversationSession(
   {
-    sendToolRequest: (intent, args) => {
+    sendToolRequest: (intent, args, hooks) => {
       if (!stateClient.isSynchronized())
         return Promise.resolve({
           version: CONTRACT_VERSION,
           executed: false,
           blocked_reason: "CORE_UNAVAILABLE" as const,
         });
-      return coordinator.sendToolRequest(intent, args);
+      return coordinator.sendToolRequest(intent, args, hooks);
     },
   },
   {

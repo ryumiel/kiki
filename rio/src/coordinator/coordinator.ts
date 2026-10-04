@@ -23,6 +23,10 @@ export type { CallabilityEntry } from "../contracts/generated-types";
 
 export type ToolRequestCallback = (request: ToolRequest) => void;
 export type ToolResponseHandler = (response: ToolResponse) => void;
+export interface DispatchAuthority {
+  authorized(): boolean;
+  onSent(traceId: string): void;
+}
 /**
  * Called at most once per fatal-latch cycle when Rio decides the Rio↔Core
  * control socket has permanently failed and reconnect is abandoned. The
@@ -739,6 +743,7 @@ export class RioCoordinator {
   async sendToolRequest(
     intent: Intent,
     args: Record<string, unknown>,
+    authority?: DispatchAuthority,
   ): Promise<InternalToolResponse> {
     if (
       !this.authenticated ||
@@ -810,6 +815,23 @@ export class RioCoordinator {
       throw new Error(
         `Invalid Core request: ${this.validator.requestErrors().join(", ")}`,
       );
+    // The check is adjacent to the actual socket send. A queued native
+    // proposal whose operation was retired has no Core side effect.
+    if (authority && !authority.authorized())
+      return {
+        version: CONTRACT_VERSION,
+        executed: false,
+        blocked_reason: "CORE_UNAVAILABLE",
+        timestamp: new Date().toISOString(),
+      };
+    const socket = this.coreSocket;
+    if (!socket || socket.readyState !== WebSocket.OPEN)
+      return {
+        version: CONTRACT_VERSION,
+        executed: false,
+        blocked_reason: "CORE_UNAVAILABLE",
+        timestamp: new Date().toISOString(),
+      };
     return new Promise((resolve, reject) => {
       const timeout = setTimeout(() => {
         this.pendingRequests.delete(traceId);
@@ -825,12 +847,20 @@ export class RioCoordinator {
 
       this.pendingRequests.set(traceId, { resolve, reject, timeout });
 
-      this.coreSocket?.send(
-        JSON.stringify({
-          type: "tool_request",
-          payload: request,
-        }),
-      );
+      try {
+        socket.send(
+          JSON.stringify({
+            type: "tool_request",
+            payload: request,
+          }),
+        );
+        authority?.onSent(traceId);
+      } catch (error) {
+        clearTimeout(timeout);
+        this.pendingRequests.delete(traceId);
+        reject(error);
+        return;
+      }
 
       log.info({ intent, payload }, "Sent tool request");
     });

@@ -31,6 +31,57 @@ export interface ProviderToolProposal {
   name: string;
   arguments: unknown;
 }
+export interface NativeToolProposal extends ProviderToolProposal {
+  operationId: string;
+  responseId: string;
+}
+export interface NativeAudioEvent {
+  operationId: string;
+  responseId: string;
+  itemId: string;
+  contentIndex: number;
+  startSample: number;
+  pcm: Buffer;
+}
+export interface NativeTranscriptEvent {
+  operationId: string;
+  responseId: string | null;
+  speaker: "pilot" | "rio";
+  text: string;
+  final: boolean;
+}
+/** Optional identified native-operation adapter; legacy adapters do not implement it. */
+export interface NativeConversationProvider {
+  appendNativeInput(audio: Buffer): void;
+  commitNativeInput(): void;
+  discardNativeInput(): Promise<void> | void;
+  cancelNativeResponse(responseId: string): Promise<void> | void;
+  reconcileNativeHistory(
+    itemId: string,
+    contentIndex: number,
+    playedSamples: number,
+  ): Promise<boolean> | boolean;
+  onNativeToolProposal(
+    callback: (
+      proposal: NativeToolProposal,
+    ) => Promise<ProviderToolResult | null>,
+  ): void;
+  onNativeAudio(callback: (event: NativeAudioEvent) => boolean): void;
+  onNativeResponse(
+    callback: (operationId: string, responseId: string) => boolean,
+  ): void;
+  onNativeGenerationDone(
+    callback: (operationId: string, responseId: string) => boolean,
+  ): void;
+  onNativeOutputDone(
+    callback: (
+      operationId: string,
+      responseId: string,
+      finalSamples: number,
+    ) => boolean,
+  ): void;
+  onNativeTranscript(callback: (event: NativeTranscriptEvent) => boolean): void;
+}
 export interface ProviderToolResult {
   output: string;
   continueResponse: boolean;
@@ -46,6 +97,7 @@ export interface PcmTransport {
  * The adapter alone owns response creation/cancellation on its provider connection.
  */
 export interface ConversationProvider {
+  readonly native?: NativeConversationProvider;
   readonly id: string;
   readonly capabilities: ProviderCapabilities;
   readonly pcm?: PcmTransport;
