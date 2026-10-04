@@ -1,7 +1,9 @@
 //! Bounded native-client device media. No stream exists before explicit admission.
 
 use crate::error::NativeMediaError as MediaError;
-use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
+use cpal::traits::StreamTrait;
+#[cfg(target_os = "macos")]
+use cpal::traits::{DeviceTrait, HostTrait};
 use parking_lot::Mutex;
 use ringbuf::{
     traits::{Consumer, Observer, Producer, Split},
@@ -709,10 +711,6 @@ impl CaptureSession {
         session.stream = Some(stream);
         Ok(session)
     }
-    #[cfg(not(target_os = "macos"))]
-    fn start(_: &str, _: &str, _: &str) -> Result<Self, MediaError> {
-        Err(MediaError::Unsupported)
-    }
     fn release(&mut self, operation: &str, utterance: &str) -> Result<FinalAudio, MediaError> {
         let identity_ok = operation == self.operation && utterance == self.utterance;
         let pause_failed = self
@@ -1203,10 +1201,6 @@ impl PlaybackSession {
         }
         Ok(session)
     }
-    #[cfg(not(target_os = "macos"))]
-    fn start(_: &str, _: &str, _: &str) -> Result<Self, MediaError> {
-        Err(MediaError::Unsupported)
-    }
     fn queue(
         &mut self,
         operation: &str,
@@ -1451,10 +1445,6 @@ impl DeviceMedia {
             retired_inputs: HashSet::new(),
         })
     }
-    #[cfg(not(target_os = "macos"))]
-    pub(crate) fn ready(_: &str, _: &str) -> Result<Self, MediaError> {
-        Err(MediaError::Unsupported)
-    }
     #[cfg(test)]
     pub(crate) fn test_ready() -> Self {
         Self {
@@ -1469,7 +1459,7 @@ impl DeviceMedia {
             retired_inputs: HashSet::new(),
         }
     }
-    #[cfg(test)]
+    #[cfg(all(test, target_os = "macos"))]
     pub(crate) fn test_idle() -> Self {
         let mut media = Self::test_ready();
         media.operation.clear();
@@ -1509,6 +1499,7 @@ impl DeviceMedia {
         self.retired_inputs.clear();
         Ok(())
     }
+    #[cfg(target_os = "macos")]
     pub(crate) fn admit(&mut self, operation: &str, utterance: &str) -> Result<(), MediaError> {
         if !self.is_ready() {
             return Err(MediaError::Device);
@@ -1558,7 +1549,7 @@ impl DeviceMedia {
         )?);
         Ok(())
     }
-    #[cfg(test)]
+    #[cfg(all(test, target_os = "macos"))]
     pub(crate) fn test_capture_samples(&self, samples: &[f32]) {
         self.input
             .as_ref()
@@ -1579,6 +1570,7 @@ impl DeviceMedia {
         }
         result
     }
+    #[cfg(target_os = "macos")]
     pub(crate) fn begin_output(&mut self, operation: &str, output: &str) -> Result<(), MediaError> {
         self.validate_new_output(operation, output)?;
         match PlaybackSession::start(operation, output, &self.output_id) {
@@ -1603,7 +1595,7 @@ impl DeviceMedia {
         self.output = Some(PlaybackSession::test_started(operation, output, rate)?);
         Ok(())
     }
-    #[cfg(test)]
+    #[cfg(all(test, target_os = "macos"))]
     pub(crate) fn test_drain_output(&mut self, device_frames: usize) {
         let session = self.output.as_mut().expect("test output admitted");
         session
@@ -1613,7 +1605,7 @@ impl DeviceMedia {
             .monitor_step(1_100_000_000, 2.0, Accounting::fixture(1))
             .unwrap();
     }
-    #[cfg(test)]
+    #[cfg(all(test, target_os = "macos"))]
     pub(crate) fn test_fail_output_cleanup(&mut self) {
         self.output
             .as_ref()
@@ -1662,6 +1654,7 @@ impl DeviceMedia {
         }
         result
     }
+    #[cfg(target_os = "macos")]
     pub(crate) fn done_output(
         &mut self,
         operation: &str,

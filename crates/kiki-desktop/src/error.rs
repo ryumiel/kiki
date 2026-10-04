@@ -4,13 +4,10 @@ use kiki_runtime::{RuntimeError, WiringError};
 use serde::Serialize;
 use ts_rs::TS;
 
-/// Private native-client device faults. The transport owner maps these to
-/// its operation abort and visible recovery once the service stage lands.
+/// Private native-client device faults, mapped to operation abort and recovery.
+#[cfg(any(target_os = "macos", test))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
-#[allow(dead_code)] // Platform-specific variants and the transport consumer are staged.
 pub(crate) enum NativeMediaError {
-    #[error("native device media is unsupported on this platform")]
-    Unsupported,
     #[error("device identity or format is unavailable")]
     Device,
     #[error("media admission or identity is invalid")]

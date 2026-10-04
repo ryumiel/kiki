@@ -11,8 +11,16 @@ mod commands;
 mod env_config;
 mod error;
 mod events;
+#[cfg(any(target_os = "macos", test))]
 mod native_client;
+#[cfg(any(target_os = "macos", test))]
 mod native_media;
+#[cfg(all(not(target_os = "macos"), not(test)))]
+mod native_media {
+    pub(crate) fn available_devices(_: bool) -> Vec<String> {
+        Vec::new()
+    }
+}
 mod overlay_bridge;
 mod platform;
 mod ptt;

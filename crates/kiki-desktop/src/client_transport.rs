@@ -123,12 +123,14 @@ struct Line {
     bytes: Vec<u8>,
     sent: usize,
     media: bool,
+    end: bool,
 }
 
 struct Pending {
     kind: &'static str,
     deadline: Instant,
     reply: Option<Reply>,
+    requested_ready: Option<bool>,
 }
 
 struct Output {
@@ -177,6 +179,7 @@ struct Worker {
     media: Option<DeviceMedia>,
     hello: bool,
     ready_sent: bool,
+    readiness_request: Option<i32>,
     last_received: Instant,
     last_write_progress: Instant,
     end_writer_since: Option<Instant>,
@@ -227,6 +230,7 @@ impl Worker {
             media: None,
             hello: false,
             ready_sent: false,
+            readiness_request: None,
             last_received: now,
             last_write_progress: now,
             end_writer_since: None,
@@ -440,6 +444,9 @@ impl Worker {
             return Err(());
         };
         self.next_request = id;
+        let requested_ready = (kind == "media_ready")
+            .then(|| fields["ready"].as_bool())
+            .flatten();
         let mut value = fields;
         value["type"] = json!(kind);
         value["request_id"] = json!(id);
@@ -462,8 +469,12 @@ impl Worker {
                 kind,
                 deadline,
                 reply,
+                requested_ready,
             },
         );
+        if kind == "media_ready" {
+            self.readiness_request = Some(id);
+        }
         if kind == "end" {
             self.end_writer_since = Some(Instant::now());
         }
@@ -491,6 +502,7 @@ impl Worker {
             bytes,
             sent: 0,
             media,
+            end,
         });
         Ok(())
     }
@@ -685,6 +697,9 @@ impl Worker {
         };
         let result = value["result"].as_str().unwrap_or_default();
         let operation = value["operation_id"].as_str().map(str::to_owned);
+        if pending.kind == "media_ready" && self.readiness_request != Some(id) {
+            return;
+        }
         if pending.kind == "hello" {
             if result != "ok" || operation.is_some() {
                 self.disconnect(if value["reason"] == "unsupported_version" {
@@ -703,10 +718,13 @@ impl Worker {
             }
             self.prepare_media();
         } else if pending.kind == "media_ready" {
-            self.ready_sent = result == "ok";
-            if !self.ready_sent {
+            self.readiness_request = None;
+            self.ready_sent = result == "ok"
+                && pending.requested_ready == Some(true)
+                && self.media.as_ref().is_some_and(DeviceMedia::is_ready);
+            if result != "ok" {
                 self.snapshot.lock().recovery = "Rio rejected media readiness".into();
-            } else {
+            } else if self.ready_sent {
                 let mut snapshot = self.snapshot.lock();
                 snapshot.input_ready = true;
                 snapshot.output_ready = true;
@@ -1170,6 +1188,7 @@ impl Worker {
         self.revoke_readiness();
     }
     fn local_end(&mut self) {
+        self.readiness_request = None;
         if let Some(media) = self.media.as_mut() {
             media.end();
             if !media.is_ready() {
@@ -1189,7 +1208,7 @@ impl Worker {
         if let Some(op) = self.operation.take() {
             self.ended_operation = Some(op);
         }
-        self.writer.retain(|line| line.sent > 0);
+        self.writer.retain(|line| line.sent > 0 || line.end);
         self.media_bytes = self
             .writer
             .iter()
@@ -1219,6 +1238,7 @@ impl Worker {
     }
     fn revoke_readiness(&mut self) {
         self.ready_sent = false;
+        self.readiness_request = None;
         {
             let mut s = self.snapshot.lock();
             s.input_ready = false;
@@ -1289,6 +1309,7 @@ impl Worker {
         }
         self.hello = false;
         self.ready_sent = false;
+        self.readiness_request = None;
         self.end_in_flight = false;
         self.end_fenced = false;
         self.end_completed = false;
@@ -1825,6 +1846,112 @@ mod tests {
     }
 
     #[test]
+    fn accepted_revoked_media_readiness_keeps_fault_visible_and_capture_off() {
+        let (_tx, rx) = mpsc::sync_channel(1);
+        let (_end_tx, end_rx) = mpsc::sync_channel(1);
+        let state = snapshot(Path::new("/private/tmp/unused.sock"));
+        let mut worker = Worker::new(
+            PathBuf::new(),
+            Arc::clone(&state),
+            rx,
+            end_rx,
+            Arc::new(AtomicBool::new(false)),
+            Arc::new(AtomicBool::new(false)),
+        );
+        worker.media = Some(DeviceMedia::test_idle());
+        worker.hello = true;
+        worker.ready_sent = true;
+        {
+            let mut snapshot = state.lock();
+            snapshot.input_ready = true;
+            snapshot.output_ready = true;
+            snapshot.recovery = "device playback fault".into();
+        }
+        worker.revoke_readiness();
+        let revoked = worker.writer.back().unwrap();
+        let request: Value = serde_json::from_slice(&revoked.bytes).unwrap();
+        assert_eq!(request["type"], "media_ready");
+        assert_eq!(request["ready"], false);
+        worker.reply(json!({"type":"reply","request_id":request["request_id"],
+            "result":"ok","operation_id":null,"reason":"media_updated"}));
+        assert!(!worker.ready_sent);
+        let snapshot = state.lock();
+        assert!(!snapshot.input_ready);
+        assert!(!snapshot.output_ready);
+        assert_eq!(snapshot.recovery, "device playback fault");
+    }
+
+    #[test]
+    fn late_accepted_ready_cannot_override_newer_revocation() {
+        let (_tx, rx) = mpsc::sync_channel(1);
+        let (_end_tx, end_rx) = mpsc::sync_channel(1);
+        let state = snapshot(Path::new("/private/tmp/unused.sock"));
+        let mut worker = Worker::new(
+            PathBuf::new(),
+            Arc::clone(&state),
+            rx,
+            end_rx,
+            Arc::new(AtomicBool::new(false)),
+            Arc::new(AtomicBool::new(false)),
+        );
+        worker.media = Some(DeviceMedia::test_idle());
+        worker.hello = true;
+        let old_id = worker
+            .issue("media_ready", json!({"ready":true}), None)
+            .unwrap();
+        state.lock().recovery = "device playback fault".into();
+        worker.revoke_readiness();
+        worker.reply(json!({"type":"reply","request_id":old_id,
+            "result":"ok","operation_id":null,"reason":"media_updated"}));
+        assert!(!worker.ready_sent);
+        assert!(!state.lock().input_ready);
+        assert!(!state.lock().output_ready);
+        assert_eq!(state.lock().recovery, "device playback fault");
+    }
+
+    #[test]
+    fn repeated_end_retains_original_unsent_line_until_acknowledged() {
+        let (_tx, rx) = mpsc::sync_channel(1);
+        let (_end_tx, end_rx) = mpsc::sync_channel(1);
+        let state = snapshot(Path::new("/private/tmp/unused.sock"));
+        let mut worker = Worker::new(
+            PathBuf::new(),
+            state,
+            rx,
+            end_rx,
+            Arc::new(AtomicBool::new(false)),
+            Arc::new(AtomicBool::new(false)),
+        );
+        worker.hello = true;
+        let (first_tx, first_rx) = oneshot::channel();
+        worker.command(Command::End(Some(first_tx)));
+        let end_line = worker.writer.front().unwrap().bytes.clone();
+        let end_request: Value = serde_json::from_slice(&end_line).unwrap();
+        assert_eq!(end_request["type"], "end");
+        assert_eq!(worker.writer.front().unwrap().sent, 0);
+        let (second_tx, second_rx) = oneshot::channel();
+        worker.command(Command::End(Some(second_tx)));
+        assert!(second_rx.blocking_recv().unwrap().is_ok());
+        worker.local_end(); // urgent revocation before the socket becomes writable
+        assert_eq!(worker.writer.len(), 1);
+        assert_eq!(worker.writer.front().unwrap().bytes, end_line);
+
+        let (socket, peer) = UnixStream::pair().unwrap();
+        worker.socket = Some(socket);
+        peer.set_read_timeout(Some(Duration::from_secs(1))).unwrap();
+        worker.write();
+        let mut reader = BufReader::new(peer);
+        let delivered = read(&mut reader, "end");
+        assert_eq!(delivered["request_id"], end_request["request_id"]);
+        worker.reply(
+            json!({"type":"reply","request_id":end_request["request_id"],
+            "result":"ok","operation_id":null,"reason":"operation_ended"}),
+        );
+        assert!(first_rx.blocking_recv().unwrap().is_ok());
+        assert!(!worker.end_in_flight);
+    }
+
+    #[test]
     fn queued_start_deadline_revokes_attachment_and_fails_waiter() {
         let (_tx, rx) = mpsc::sync_channel(1);
         let (_end_tx, end_rx) = mpsc::sync_channel(1);
@@ -1845,6 +1972,7 @@ mod tests {
                 kind: "start",
                 deadline: Instant::now() - TICK,
                 reply: Some(reply),
+                requested_ready: None,
             },
         );
         worker.check_deadlines();
