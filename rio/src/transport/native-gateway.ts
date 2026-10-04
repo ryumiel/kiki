@@ -12,8 +12,51 @@ import { NativeWriter } from "./native-writer";
 const nativeProfile: { limits: { outcome_capacity: number } } =
   require("../../../contracts/native-client-v1.json");
 const OUTCOME_ROUTING_RETENTION_MS = 60_000;
+const MAX_PENDING_REJECTIONS = 4;
 
-type Message = Record<string, any>;
+// NativeClientDecoder validates the client direction before delivering a value.
+type ClientMessage =
+  | { type: "hello"; request_id: number; version: number }
+  | { type: "media_ready"; request_id: number; ready: boolean }
+  | { type: "start"; request_id: number }
+  | { type: "end"; request_id: number; operation_id: string | null }
+  | {
+      type: "ptt_press";
+      request_id: number;
+      operation_id: string;
+      utterance_id: number;
+      interrupted_output_id: number | null;
+      played_samples: number;
+    }
+  | {
+      type: "ptt_release";
+      request_id: number;
+      operation_id: string;
+      utterance_id: number;
+      final_samples: number;
+    }
+  | {
+      type: "input_abort";
+      request_id: number;
+      operation_id: string;
+      utterance_id: number;
+    }
+  | { type: "outcomes"; request_id: number; operation_id: string }
+  | {
+      type: "input_audio";
+      operation_id: string;
+      utterance_id: number;
+      start_sample: number;
+      pcm_base64: string;
+    }
+  | {
+      type: "playback";
+      operation_id: string;
+      output_id: number;
+      played_samples: number;
+      state: "playing" | "complete" | "aborted";
+    }
+  | { type: "heartbeat" };
 type Output = { id: number; samples: number; played: number; done: boolean };
 type Attachment = {
   socket: Socket;
@@ -40,6 +83,7 @@ type Attachment = {
 export class NativeGateway {
   private endpoint: NativeEndpoint | null = null;
   private attachment: Attachment | null = null;
+  private readonly rejectedSockets = new Set<Socket>();
   private closing = false;
 
   constructor(
@@ -72,6 +116,7 @@ export class NativeGateway {
     this.closing = true;
     const attachment = this.attachment;
     if (attachment) this.revoke(attachment);
+    for (const socket of this.rejectedSockets) socket.destroy();
     await this.session.endNative(null);
     if (this.endpoint) {
       await this.endpoint.close();
@@ -273,6 +318,10 @@ export class NativeGateway {
       socket.destroy();
       return;
     }
+    if (this.rejectedSockets.size >= MAX_PENDING_REJECTIONS) {
+      socket.destroy();
+      return;
+    }
     if (this.attachment) {
       this.rejectBusy(socket);
       return;
@@ -296,7 +345,7 @@ export class NativeGateway {
     a.revoked = false;
     a.writer = new NativeWriter(socket, () => this.revoke(a));
     a.decoder = new NativeClientDecoder("client", (message) =>
-      this.receive(a, message as Message),
+      this.receive(a, message as ClientMessage),
     );
     a.heartbeat = setInterval(() => {
       if (a.revoked) return;
@@ -323,9 +372,13 @@ export class NativeGateway {
   }
 
   private rejectBusy(socket: Socket): void {
+    this.rejectedSockets.add(socket);
+    let replied = false;
     const decoder = new NativeClientDecoder("client", (value) => {
-      const message = value as Message;
+      if (replied) return;
+      const message = value as ClientMessage;
       if (message.type === "hello") {
+        replied = true;
         socket.end(
           encodeNativeClient("server", {
             type: "reply",
@@ -334,6 +387,7 @@ export class NativeGateway {
             operation_id: null,
             reason: "attachment_busy",
           }),
+          () => socket.destroy(),
         );
       } else socket.destroy();
     });
@@ -346,7 +400,10 @@ export class NativeGateway {
         socket.destroy();
       }
     });
-    socket.on("close", () => clearTimeout(timer));
+    socket.on("close", () => {
+      clearTimeout(timer);
+      this.rejectedSockets.delete(socket);
+    });
     socket.on("error", () => socket.destroy());
   }
 
@@ -376,7 +433,21 @@ export class NativeGateway {
     });
   }
 
-  private receive(a: Attachment, message: Message): void {
+  private sendOutcomes(
+    a: Attachment,
+    message: Extract<ClientMessage, { type: "outcomes" }>,
+  ): void {
+    const snapshot = this.session.nativeOutcomes(message.operation_id);
+    a.writer.send({
+      type: "outcomes_snapshot",
+      request_id: message.request_id,
+      operation_id: message.operation_id,
+      retention: snapshot.status,
+      records: snapshot.records,
+    });
+  }
+
+  private receive(a: Attachment, message: ClientMessage): void {
     if (a.revoked) return;
     a.lastReceived = Date.now();
     if (message.type === "heartbeat") return;
@@ -384,7 +455,7 @@ export class NativeGateway {
       this.revoke(a);
       return;
     }
-    if (message.request_id !== undefined) {
+    if ("request_id" in message) {
       if (message.request_id <= a.lastRequest) {
         this.revoke(a);
         return;
@@ -397,6 +468,13 @@ export class NativeGateway {
         return;
       }
       if (message.version !== 1) {
+        this.rejectedSockets.add(a.socket);
+        const timer = setTimeout(() => a.socket.destroy(), 5_000);
+        timer.unref();
+        a.socket.once("close", () => {
+          clearTimeout(timer);
+          this.rejectedSockets.delete(a.socket);
+        });
         a.socket.end(
           encodeNativeClient("server", {
             type: "reply",
@@ -405,6 +483,7 @@ export class NativeGateway {
             operation_id: null,
             reason: "unsupported_version",
           }),
+          () => a.socket.destroy(),
         );
         a.revoked = true;
         clearInterval(a.heartbeat);
@@ -508,6 +587,10 @@ export class NativeGateway {
       return;
     }
     if (completions >= 14) {
+      if (message.type === "outcomes") {
+        this.sendOutcomes(a, message);
+        return;
+      }
       this.reply(
         a,
         message.request_id,
@@ -616,7 +699,7 @@ export class NativeGateway {
           );
           break;
         }
-        const id = message.operation_id as string;
+        const id = message.operation_id;
         if (id !== this.session.nativeOperationId()) {
           this.reply(
             a,
@@ -709,7 +792,7 @@ export class NativeGateway {
             message.utterance_id,
             message.final_samples,
           );
-        a.pressed = null;
+        if (admitted) a.pressed = null;
         this.reply(
           a,
           message.request_id,
@@ -725,7 +808,7 @@ export class NativeGateway {
           message.operation_id,
           message.utterance_id,
         );
-        a.pressed = null;
+        if (aborted) a.pressed = null;
         this.reply(
           a,
           message.request_id,
@@ -737,14 +820,7 @@ export class NativeGateway {
         break;
       }
       case "outcomes": {
-        const snapshot = this.session.nativeOutcomes(message.operation_id);
-        a.writer.send({
-          type: "outcomes_snapshot",
-          request_id: message.request_id,
-          operation_id: message.operation_id,
-          retention: snapshot.status,
-          records: snapshot.records,
-        });
+        this.sendOutcomes(a, message);
         break;
       }
       default:

@@ -55,6 +55,9 @@ Path permissions provide local authentication; no pairing, reusable token,
 discovery or LAN listener is required.
 
 Accept one client attachment. Reject a second without disrupting the first.
+At most four secondary rejection sockets wait for a valid hello or their five-second
+deadline; further attempts close immediately. Gateway shutdown destroys all
+pending rejection sockets.
 Loss of the owning attachment ends voice authority. Reattachment may recover an
 idle view and retained outcomes, but only explicit Start creates new authority.
 
@@ -113,6 +116,8 @@ pending, reserving a sixteenth place for End. One Start and one press
 reconciliation may be pending. Do not replay commands automatically after
 a lost reply. The gateway owns admission and completion, including cancellation
 of pending queries without inventing replies outside their declared shape.
+An outcomes query at the control admission threshold still returns an
+`outcomes_snapshot`; if a completion cannot fit, the attachment closes.
 
 Hello and media readiness precede Start. Readiness means devices are usable;
 it does not start capture. A new Start allocates a random 128-bit operation ID

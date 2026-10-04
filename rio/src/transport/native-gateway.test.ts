@@ -10,7 +10,7 @@ const itMac = it.skipIf(process.platform !== "darwin");
 afterEach(async () => {
   for (const close of cleanup.splice(0)) await close();
 });
-async function fixture() {
+async function fixture(allowHalfOpen = false) {
   const root = mkdtempSync("/private/tmp/kg-");
   chmodSync(root, 0o700);
   const provider = new DeterministicProvider(true);
@@ -31,7 +31,7 @@ async function fixture() {
     await session.close();
     rmSync(root, { recursive: true, force: true });
   });
-  const socket = net.connect(gateway.path);
+  const socket = net.connect({ path: gateway.path, allowHalfOpen });
   const messages: any[] = [];
   let partial = "";
   socket.on("data", (bytes) => {
@@ -739,3 +739,170 @@ itMac("a stale End does not block the current operation's End", async () => {
   expect(f.messages.find((m) => m.request_id === 5).result).toBe("ok");
   expect(f.session.nativeOperationId()).toBeNull();
 });
+
+for (const staleCommand of ["ptt_release", "input_abort"] as const) {
+  itMac(`stale ${staleCommand} preserves successor input`, async () => {
+    const f = await fixture();
+    f.send({ type: "hello", request_id: 1, version: 1 });
+    f.send({ type: "media_ready", request_id: 2, ready: true });
+    f.send({ type: "start", request_id: 3 });
+    await f.until(() => f.messages.some((m) => m.request_id === 3));
+    const operation = f.messages.find((m) => m.request_id === 3).operation_id;
+    f.send({
+      type: "ptt_press",
+      request_id: 4,
+      operation_id: operation,
+      utterance_id: 1,
+      interrupted_output_id: null,
+      played_samples: 0,
+    });
+    await f.until(() => f.messages.some((m) => m.request_id === 4));
+    f.send({
+      type: "input_abort",
+      request_id: 5,
+      operation_id: operation,
+      utterance_id: 1,
+    });
+    await f.until(() => f.messages.some((m) => m.request_id === 5));
+    f.send({
+      type: "ptt_press",
+      request_id: 6,
+      operation_id: operation,
+      utterance_id: 2,
+      interrupted_output_id: null,
+      played_samples: 0,
+    });
+    await f.until(() => f.messages.some((m) => m.request_id === 6));
+    const stale = {
+      type: staleCommand,
+      request_id: 7,
+      operation_id: operation,
+      utterance_id: 1,
+      ...(staleCommand === "ptt_release" ? { final_samples: 0 } : {}),
+    };
+    f.send(stale);
+    await f.until(() => f.messages.some((m) => m.request_id === 7));
+    expect(f.messages.find((m) => m.request_id === 7).result).not.toBe("ok");
+    f.send({
+      type: "input_audio",
+      operation_id: operation,
+      utterance_id: 2,
+      start_sample: 0,
+      pcm_base64: Buffer.alloc(960).toString("base64"),
+    });
+    f.send({
+      type: "ptt_release",
+      request_id: 8,
+      operation_id: operation,
+      utterance_id: 2,
+      final_samples: 480,
+    });
+    await f.until(() => f.messages.some((m) => m.request_id === 8));
+    expect(f.messages.find((m) => m.request_id === 8).result).toBe("ok");
+    expect(f.provider.nativeCommits).toBe(1);
+    expect(f.session.nativeOperationId()).toBe(operation);
+  });
+}
+
+itMac(
+  "flushes unsupported hello and closes a half-open peer during shutdown",
+  async () => {
+    const f = await fixture(true);
+    f.send({ type: "hello", request_id: 1, version: 2 });
+    await f.until(() => f.messages.some((m) => m.request_id === 1));
+    expect(f.messages.find((m) => m.request_id === 1)).toMatchObject({
+      result: "invalid",
+      reason: "unsupported_version",
+      operation_id: null,
+    });
+    const shutdown = f.gateway.close();
+    try {
+      await Promise.race([
+        shutdown,
+        new Promise<never>((_, reject) =>
+          setTimeout(
+            () => reject(new Error("gateway shutdown retained rejected peer")),
+            300,
+          ),
+        ),
+      ]);
+    } finally {
+      f.socket.destroy();
+      await shutdown;
+    }
+  },
+);
+
+itMac(
+  "keeps outcomes_snapshot shape at control capacity and across End",
+  async () => {
+    const f = await fixture();
+    f.send({ type: "hello", request_id: 1, version: 1 });
+    f.send({ type: "media_ready", request_id: 2, ready: true });
+    f.send({ type: "start", request_id: 3 });
+    await f.until(() => f.messages.some((m) => m.request_id === 3));
+    const operation = f.messages.find((m) => m.request_id === 3).operation_id;
+    const peer = (
+      f.gateway as unknown as { attachment: { socket: net.Socket } }
+    ).attachment.socket;
+    const write = peer.write.bind(peer);
+    vi.spyOn(peer, "write").mockImplementation(((bytes: Uint8Array) =>
+      write(bytes)) as typeof peer.write);
+    for (let id = 4; id <= 17; id++)
+      f.send({ type: "media_ready", request_id: id, ready: true });
+    await f.until(() => f.messages.some((m) => m.request_id === 17));
+    f.send({ type: "outcomes", request_id: 18, operation_id: operation });
+    f.send({ type: "end", request_id: 19, operation_id: operation });
+    await f.until(() => f.messages.some((m) => m.request_id === 19));
+    expect(f.messages.find((m) => m.request_id === 18)).toMatchObject({
+      type: "outcomes_snapshot",
+      operation_id: operation,
+    });
+    expect(f.messages.find((m) => m.request_id === 19).result).toBe("ok");
+  },
+);
+
+itMac(
+  "bounds pending second-client rejections and drains them on shutdown",
+  async () => {
+    const f = await fixture();
+    f.send({ type: "hello", request_id: 1, version: 1 });
+    await f.until(() => f.messages.some((m) => m.type === "status"));
+    const extras = Array.from({ length: 12 }, () =>
+      net.connect(f.gateway.path),
+    );
+    for (const peer of extras) {
+      peer.on("error", () => {});
+      cleanup.push(async () => {
+        peer.destroy();
+      });
+    }
+    await Promise.all(
+      extras.map(
+        (peer) => new Promise<void>((resolve) => peer.once("connect", resolve)),
+      ),
+    );
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(
+      extras.filter((peer) => peer.destroyed).length,
+    ).toBeGreaterThanOrEqual(8);
+    f.send({ type: "media_ready", request_id: 2, ready: true });
+    await f.until(() => f.messages.some((m) => m.request_id === 2));
+    expect(f.messages.find((m) => m.request_id === 2).result).toBe("ok");
+    const shutdown = f.gateway.close();
+    try {
+      await Promise.race([
+        shutdown,
+        new Promise<never>((_, reject) =>
+          setTimeout(
+            () => reject(new Error("gateway retained pending busy clients")),
+            300,
+          ),
+        ),
+      ]);
+    } finally {
+      for (const peer of extras) peer.destroy();
+      await shutdown;
+    }
+  },
+);
