@@ -286,6 +286,119 @@ itMac(
   },
 );
 
+itMac(
+  "discards old-operation playback after outcome routing expires",
+  async () => {
+    const f = await fixture();
+    f.send({ type: "hello", request_id: 1, version: 1 });
+    f.send({ type: "media_ready", request_id: 2, ready: true });
+    f.send({ type: "start", request_id: 3 });
+    await f.until(() => f.messages.some((m) => m.request_id === 3));
+    const oldOperation = f.messages.find(
+      (m) => m.request_id === 3,
+    ).operation_id;
+    f.send({
+      type: "ptt_press",
+      request_id: 4,
+      operation_id: oldOperation,
+      utterance_id: 1,
+      interrupted_output_id: null,
+      played_samples: 0,
+    });
+    await f.until(() => f.messages.some((m) => m.request_id === 4));
+    f.send({
+      type: "input_audio",
+      operation_id: oldOperation,
+      utterance_id: 1,
+      start_sample: 0,
+      pcm_base64: Buffer.alloc(960).toString("base64"),
+    });
+    f.send({
+      type: "ptt_release",
+      request_id: 5,
+      operation_id: oldOperation,
+      utterance_id: 1,
+      final_samples: 480,
+    });
+    await f.until(() => f.messages.some((m) => m.request_id === 5));
+    expect(f.provider.emitNativeResponse(oldOperation, "response")).toBe(true);
+    expect(
+      f.provider.emitNativeAudio(
+        oldOperation,
+        "response",
+        "item",
+        0,
+        0,
+        Buffer.alloc(960),
+      ),
+    ).toBe(true);
+    expect(f.provider.emitNativeOutputDone(oldOperation, "response", 480)).toBe(
+      true,
+    );
+    expect(f.provider.emitNativeGenerationDone(oldOperation, "response")).toBe(
+      true,
+    );
+    await f.until(() => f.messages.some((m) => m.type === "output_done"));
+    f.send({
+      type: "playback",
+      operation_id: oldOperation,
+      output_id: 1,
+      played_samples: 480,
+      state: "complete",
+    });
+    f.send({ type: "end", request_id: 6, operation_id: oldOperation });
+    await f.until(() => f.messages.some((m) => m.request_id === 6));
+    const now = Date.now();
+    const clock = vi.spyOn(Date, "now").mockReturnValue(now + 60_001);
+    let newOperation: string;
+    try {
+      f.send({ type: "heartbeat" });
+      f.send({ type: "start", request_id: 7 });
+      await f.until(() => f.messages.some((m) => m.request_id === 7));
+      const start = f.messages.find((m) => m.request_id === 7);
+      expect(start.result).toBe("ok");
+      newOperation = start.operation_id;
+    } finally {
+      clock.mockRestore();
+    }
+    f.send({
+      type: "ptt_press",
+      request_id: 8,
+      operation_id: newOperation,
+      utterance_id: 1,
+      interrupted_output_id: null,
+      played_samples: 0,
+    });
+    await f.until(() => f.messages.some((m) => m.request_id === 8));
+    expect(f.messages.find((m) => m.request_id === 8).result).toBe("ok");
+    f.send({
+      type: "input_audio",
+      operation_id: newOperation,
+      utterance_id: 1,
+      start_sample: 0,
+      pcm_base64: Buffer.alloc(960).toString("base64"),
+    });
+    f.send({
+      type: "playback",
+      operation_id: oldOperation,
+      output_id: 1,
+      played_samples: 480,
+      state: "complete",
+    });
+    f.send({
+      type: "ptt_release",
+      request_id: 9,
+      operation_id: newOperation,
+      utterance_id: 1,
+      final_samples: 480,
+    });
+    await f.until(() => f.messages.some((m) => m.request_id === 9));
+    expect(f.messages.find((m) => m.request_id === 9).result).toBe("ok");
+    expect(f.provider.nativeCommits).toBe(2);
+    expect(f.session.nativeOperationId()).toBe(newOperation);
+  },
+);
+
 itMac("rejects an out-of-range cursor for the current output", async () => {
   const f = await fixture();
   f.send({ type: "hello", request_id: 1, version: 1 });

@@ -542,17 +542,17 @@ export class NativeGateway {
     if (message.type === "playback") {
       const output = a.output;
       const current = this.session.nativeOperationId();
+      if (message.operation_id !== current) return;
       const owned = a.ownedOperations.get(message.operation_id);
       if (
         owned &&
         message.output_id <= owned.lastOutputId &&
-        (message.operation_id !== current || output?.id !== message.output_id)
+        output?.id !== message.output_id
       )
         return;
       if (
         !output ||
         output.id !== message.output_id ||
-        message.operation_id !== current ||
         message.played_samples < output.played ||
         message.played_samples > output.samples ||
         (message.state === "complete" &&
