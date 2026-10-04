@@ -64,6 +64,193 @@ it("requires a committed turn and installs current context before synchronous re
   expect(provider.emitNativeResponse(op, "extra")).toBe(false);
 });
 
+it("holds the original admission while initial response identity is pending", async () => {
+  const { provider, session, send } = fixture();
+  const op = await start(session, provider);
+  commit(session, op);
+  expect(session.nativePress(op, 2)).toBe(false);
+  expect(provider.nativeCommits).toBe(1);
+  expect(provider.emitNativeResponse(op, "r1")).toBe(true);
+  expect(
+    await provider.proposeNative({
+      operationId: op,
+      responseId: "r1",
+      callId: "c1",
+      name: "execute_comm",
+      arguments: { intent: "COMMS.TANKER_REQUEST_REFUEL" },
+    }),
+  ).not.toBeNull();
+  expect(send).toHaveBeenCalledTimes(1);
+  expect(provider.emitNativeGenerationDone(op, "r1")).toBe(true);
+  expect(session.nativePress(op, 2)).toBe(false);
+  expect(provider.emitNativeResponse(op, "r2")).toBe(true);
+  expect(provider.emitNativeGenerationDone(op, "r2")).toBe(true);
+  expect(session.nativePress(op, 2)).toBe(true);
+});
+
+it("establishes pending admission before a reentrant provider commit", async () => {
+  const { provider, session } = fixture();
+  const op = await start(session, provider);
+  vi.spyOn(provider, "commitNativeInput").mockImplementation(() => {
+    expect(session.nativePress(op, 2)).toBe(false);
+    expect(provider.emitNativeResponse(op, "r1")).toBe(true);
+  });
+  commit(session, op);
+});
+
+it("bounds missing initial identity and refuses deadline renewal", async () => {
+  vi.useFakeTimers();
+  const { provider, session } = fixture();
+  const op = await start(session, provider);
+  commit(session, op);
+  await vi.advanceTimersByTimeAsync(29_999);
+  expect(provider.emitNativeResponse(op, "")).toBe(false);
+  expect(session.nativePress(op, 2)).toBe(false);
+  await vi.advanceTimersByTimeAsync(1);
+  expect(session.nativeOperationId()).toBeNull();
+  expect(provider.emitNativeResponse(op, "late")).toBe(false);
+});
+
+it("starts generation's own deadline when pending identity arrives at its edge", async () => {
+  vi.useFakeTimers();
+  const { provider, session } = fixture();
+  const op = await start(session, provider);
+  commit(session, op);
+  await vi.advanceTimersByTimeAsync(29_999);
+  expect(provider.emitNativeResponse(op, "r1")).toBe(true);
+  await vi.advanceTimersByTimeAsync(1);
+  expect(session.nativeOperationId()).toBe(op);
+  expect(provider.emitNativeResponse(op, "r1")).toBe(false);
+  await vi.advanceTimersByTimeAsync(29_998);
+  expect(session.nativeOperationId()).toBe(op);
+  expect(provider.emitNativeGenerationDone(op, "r1")).toBe(true);
+  expect(session.nativePress(op, 2)).toBe(true);
+});
+
+it("closes an unidentified pending response on readiness loss", async () => {
+  const { provider, session } = fixture();
+  const op = await start(session, provider);
+  commit(session, op);
+  expect(session.nativeReady(op, false)).toBe(true);
+  expect(session.nativeOperationId()).toBeNull();
+  expect(session.nativeReady(op, true)).toBe(false);
+  expect(provider.emitNativeResponse(op, "late")).toBe(false);
+  await vi.waitFor(() => expect(provider.getStatus().state).toBe("idle"));
+  await vi.waitFor(() =>
+    expect(Reflect.get(session, "nativeRetiring")).toBe(false),
+  );
+  const next = await session.startNative(provider, true);
+  expect(next).toBeTruthy();
+  expect(next).not.toBe(op);
+  expect(provider.emitNativeResponse(op, "stale")).toBe(false);
+});
+
+it("grants continuation before reentrant retirement and bounds missing identity", async () => {
+  vi.useFakeTimers();
+  const { provider, session } = fixture();
+  const op = await start(session, provider);
+  commit(session, op);
+  expect(provider.emitNativeResponse(op, "r1")).toBe(true);
+  const result = await provider.proposeNative({
+    operationId: op,
+    responseId: "r1",
+    callId: "c1",
+    name: "execute_comm",
+    arguments: { intent: "COMMS.TANKER_REQUEST_REFUEL" },
+  });
+  expect(result?.continueResponse).toBe(true);
+  provider.native!.notifyNativeResponseRetired = () => {
+    expect(session.nativePress(op, 2)).toBe(false);
+  };
+  expect(provider.emitNativeGenerationDone(op, "r1")).toBe(true);
+  await vi.advanceTimersByTimeAsync(29_999);
+  expect(provider.emitNativeResponse(op, "r1")).toBe(false);
+  expect(session.nativePress(op, 2)).toBe(false);
+  await vi.advanceTimersByTimeAsync(1);
+  expect(session.nativeOperationId()).toBeNull();
+  expect(provider.emitNativeResponse(op, "r2")).toBe(false);
+});
+
+it("revokes pending authority synchronously on End before disconnect settles", async () => {
+  const { provider, session } = fixture();
+  const op = await start(session, provider);
+  commit(session, op);
+  let finish!: () => void;
+  vi.spyOn(provider, "disconnect").mockImplementation(
+    () =>
+      new Promise<void>((resolve) => {
+        finish = resolve;
+      }),
+  );
+  const ending = session.endNative(op);
+  expect(session.nativeOperationId()).toBeNull();
+  expect(provider.emitNativeResponse(op, "late")).toBe(false);
+  expect(session.nativePress(op, 2)).toBe(false);
+  finish();
+  expect(await ending).toBe(true);
+});
+
+it("rejects missing response identities before admission and still accepts the real response", async () => {
+  const { provider, session, send } = fixture();
+  const op = await start(session, provider);
+  commit(session, op);
+  const valid = {
+    operationId: op,
+    responseId: "r1",
+    callId: "c1",
+    name: "execute_comm",
+    arguments: { intent: "COMMS.TANKER_REQUEST_REFUEL" },
+  };
+  for (const responseId of [null, undefined, "", 7, "stale"]) {
+    const invalid: Record<string, unknown> = { ...valid, responseId };
+    if (responseId === undefined) delete invalid.responseId;
+    expect(
+      await Reflect.apply(provider.proposeNative, provider, [invalid]),
+    ).toBeNull();
+  }
+  expect(send).not.toHaveBeenCalled();
+  expect(provider.emitNativeResponse(op, "r1")).toBe(true);
+  expect(await provider.proposeNative(valid)).not.toBeNull();
+  expect(send).toHaveBeenCalledTimes(1);
+});
+
+it("binds the session operation once before initial context and joins active Start", async () => {
+  const { provider, session } = fixture();
+  const order: string[] = [];
+  const native = provider.native!;
+  native.bindNativeOperation = (id) => {
+    expect(id).toMatch(/^[a-f0-9]{32}$/);
+    order.push(`bind:${id}`);
+    expect(provider.emitNativeResponse(id, "early")).toBe(false);
+  };
+  vi.spyOn(provider, "updateContext").mockImplementation(() =>
+    order.push("context"),
+  );
+  const id = await start(session, provider);
+  expect(order).toEqual([`bind:${id}`, "context"]);
+  expect(await session.startNative(provider, true)).toBe(id);
+  expect(order).toHaveLength(2);
+});
+
+it("cleans a binding failure without publishing an operation", async () => {
+  const { provider, session } = fixture();
+  provider.native!.bindNativeOperation = () => {
+    throw new Error("bind");
+  };
+  expect(await session.startNative(provider, true)).toBeNull();
+  expect(session.nativeOperationId()).toBeNull();
+  await vi.waitFor(() => expect(provider.getStatus().state).toBe("idle"));
+});
+
+it("fences reentrant provider loss while binding before initial context", async () => {
+  const { provider, session } = fixture();
+  const context = vi.spyOn(provider, "updateContext");
+  provider.native!.bindNativeOperation = () => provider.fail();
+  expect(await session.startNative(provider, true)).toBeNull();
+  expect(context).not.toHaveBeenCalled();
+  expect(session.nativeOperationId()).toBeNull();
+});
+
 it("completes a text-only generation without output and allows a renewed turn", async () => {
   const { provider, session } = fixture();
   const op = await start(session, provider);
@@ -71,6 +258,269 @@ it("completes a text-only generation without output and allows a renewed turn", 
   expect(provider.emitNativeResponse(op, "text-only")).toBe(true);
   expect(provider.emitNativeGenerationDone(op, "text-only")).toBe(true);
   expect(session.nativePress(op, 2)).toBe(true);
+});
+
+it("keeps a completed 31-second audio response admitted for paced delivery", async () => {
+  const { provider, session, outputDone } = fixture();
+  const op = await start(session, provider);
+  commit(session, op);
+  expect(provider.emitNativeResponse(op, "long")).toBe(true);
+  expect(
+    provider.emitNativeGenerationDone(op, "long", {
+      itemId: "item",
+      contentIndex: 0,
+      finalSamples: 744_000,
+    }),
+  ).toBe(true);
+  for (let startSample = 0; startSample < 744_000; startSample += 480) {
+    expect(
+      provider.emitNativeAudio(
+        op,
+        "long",
+        "item",
+        0,
+        startSample,
+        Buffer.alloc(960),
+      ),
+    ).toBe(true);
+    expect(session.nativePlayback(op, 1, startSample + 480, "playing")).toBe(
+      true,
+    );
+  }
+  expect(provider.emitNativeOutputDone(op, "long", 744_000)).toBe(true);
+  expect(session.nativePlayback(op, 1, 744_000, "complete")).toBe(true);
+  expect(outputDone).toHaveBeenCalledOnce();
+});
+
+it("accepts audio generation just before its deadline and keeps delivery open", async () => {
+  vi.useFakeTimers();
+  const { provider, session } = fixture();
+  const op = await start(session, provider);
+  commit(session, op);
+  expect(provider.emitNativeResponse(op, "edge")).toBe(true);
+  await vi.advanceTimersByTimeAsync(29_999);
+  expect(
+    provider.emitNativeGenerationDone(op, "edge", {
+      itemId: "item",
+      contentIndex: 0,
+      finalSamples: 480,
+    }),
+  ).toBe(true);
+  await vi.advanceTimersByTimeAsync(31_000);
+  expect(session.nativeOperationId()).toBe(op);
+  expect(
+    provider.emitNativeAudio(op, "edge", "item", 0, 0, Buffer.alloc(960)),
+  ).toBe(true);
+  expect(session.nativePlayback(op, 1, 480, "playing")).toBe(true);
+  expect(provider.emitNativeOutputDone(op, "edge", 480)).toBe(true);
+  expect(session.nativePlayback(op, 1, 480, "complete")).toBe(true);
+});
+
+it.each([
+  ["empty item", { itemId: "", contentIndex: 0, finalSamples: 1 }],
+  [
+    "unsafe index",
+    {
+      itemId: "item",
+      contentIndex: Number.MAX_SAFE_INTEGER + 1,
+      finalSamples: 1,
+    },
+  ],
+  ["negative index", { itemId: "item", contentIndex: -1, finalSamples: 1 }],
+  ["fractional count", { itemId: "item", contentIndex: 0, finalSamples: 1.5 }],
+  ["negative count", { itemId: "item", contentIndex: 0, finalSamples: -1 }],
+  ["zero count", { itemId: "item", contentIndex: 0, finalSamples: 0 }],
+  [
+    "over-cap count",
+    { itemId: "item", contentIndex: 0, finalSamples: 1_440_001 },
+  ],
+] as const)("rejects %s generation metadata before clearing its deadline", async (_name, descriptor) => {
+  const { provider, session } = fixture();
+  const op = await start(session, provider);
+  commit(session, op);
+  expect(provider.emitNativeResponse(op, "r1")).toBe(true);
+  expect(provider.emitNativeGenerationDone(op, "r1", descriptor)).toBe(false);
+  expect(session.nativeOperationId()).toBeNull();
+});
+
+it("rejects a completed audio identity without a descriptor", async () => {
+  const { provider, session } = fixture();
+  const op = await start(session, provider);
+  commit(session, op);
+  expect(provider.emitNativeResponse(op, "r1")).toBe(true);
+  expect(
+    provider.emitNativeAudio(op, "r1", "item", 0, 0, Buffer.alloc(2)),
+  ).toBe(true);
+  expect(provider.emitNativeGenerationDone(op, "r1")).toBe(false);
+  expect(session.nativeOperationId()).toBeNull();
+});
+
+it("rejects delivery beyond a confirmed final count", async () => {
+  const { provider, session } = fixture();
+  const op = await start(session, provider);
+  commit(session, op);
+  expect(provider.emitNativeResponse(op, "r1")).toBe(true);
+  expect(
+    provider.emitNativeGenerationDone(op, "r1", {
+      itemId: "item",
+      contentIndex: 0,
+      finalSamples: 1,
+    }),
+  ).toBe(true);
+  expect(
+    provider.emitNativeAudio(op, "r1", "item", 0, 0, Buffer.alloc(4)),
+  ).toBe(false);
+  expect(session.nativeOperationId()).toBeNull();
+});
+
+it("rejects stale, mismatched and duplicate generation completion without advancing another response", async () => {
+  const { provider, session } = fixture();
+  const op = await start(session, provider);
+  commit(session, op);
+  expect(provider.emitNativeResponse(op, "r1")).toBe(true);
+  const output = { itemId: "item", contentIndex: 0, finalSamples: 1 };
+  expect(provider.emitNativeGenerationDone("stale", "r1", output)).toBe(false);
+  expect(provider.emitNativeGenerationDone(op, "other", output)).toBe(false);
+  expect(provider.emitNativeGenerationDone(op, "r1", output)).toBe(true);
+  expect(provider.emitNativeGenerationDone(op, "r1", output)).toBe(false);
+  expect(
+    provider.emitNativeAudio(op, "r1", "item", 0, 0, Buffer.alloc(2)),
+  ).toBe(true);
+  expect(provider.emitNativeOutputDone(op, "r1", 1)).toBe(true);
+  expect(session.nativePlayback(op, 1, 1, "complete")).toBe(true);
+  expect(session.nativeOperationId()).toBe(op);
+  expect(session.nativePress(op, 2)).toBe(true);
+});
+
+it("rejects generation metadata that differs from delivered identity or count", async () => {
+  for (const descriptor of [
+    { itemId: "other", contentIndex: 0, finalSamples: 2 },
+    { itemId: "item", contentIndex: 1, finalSamples: 2 },
+    { itemId: "item", contentIndex: 0, finalSamples: 1 },
+  ]) {
+    const { provider, session } = fixture();
+    const op = await start(session, provider);
+    commit(session, op);
+    expect(provider.emitNativeResponse(op, "r1")).toBe(true);
+    expect(
+      provider.emitNativeAudio(op, "r1", "item", 0, 0, Buffer.alloc(4)),
+    ).toBe(true);
+    expect(provider.emitNativeGenerationDone(op, "r1", descriptor)).toBe(false);
+    expect(session.nativeOperationId()).toBeNull();
+  }
+});
+
+it("notifies normal response retirement once after generation and actual playback", async () => {
+  const { provider, session } = fixture();
+  const notify = vi.fn();
+  provider.native!.notifyNativeResponseRetired = notify;
+  const op = await start(session, provider);
+  commit(session, op);
+  expect(provider.emitNativeResponse(op, "played")).toBe(true);
+  expect(
+    provider.emitNativeAudio(op, "played", "item", 0, 0, Buffer.alloc(960)),
+  ).toBe(true);
+  expect(provider.emitNativeOutputDone(op, "played", 480)).toBe(true);
+  expect(
+    provider.emitNativeGenerationDone(op, "played", {
+      itemId: "item",
+      contentIndex: 0,
+      finalSamples: 480,
+    }),
+  ).toBe(true);
+  expect(notify).not.toHaveBeenCalled();
+  expect(session.nativePlayback(op, 1, 480, "complete")).toBe(true);
+  expect(notify).toHaveBeenCalledExactlyOnceWith(op, "played");
+  expect(provider.emitNativeGenerationDone(op, "played")).toBe(false);
+  expect(notify).toHaveBeenCalledTimes(1);
+});
+
+it("notifies after the final pending tool delivery but before its promise resolves", async () => {
+  let settle!: (value: InternalToolResponse) => void;
+  const send = vi.fn(
+    (
+      _intent: Intent,
+      _args: Record<string, unknown>,
+      hooks?: DispatchAuthority,
+    ) => {
+      hooks?.onSent("late-tool");
+      return new Promise<InternalToolResponse>((resolve) => {
+        settle = resolve;
+      });
+    },
+  );
+  const { provider, session } = fixture(send);
+  let delivered = false;
+  const notify = vi.fn(() => {
+    expect(delivered).toBe(false);
+  });
+  provider.native!.notifyNativeResponseRetired = notify;
+  const op = await start(session, provider);
+  commit(session, op);
+  expect(provider.emitNativeResponse(op, "tool")).toBe(true);
+  const proposal = provider.proposeNative({
+    operationId: op,
+    responseId: "tool",
+    callId: "c1",
+    name: "execute_comm",
+    arguments: { intent: "COMMS.TANKER_REQUEST_REFUEL" },
+  });
+  await vi.waitFor(() => expect(send).toHaveBeenCalledTimes(1));
+  expect(provider.emitNativeGenerationDone(op, "tool")).toBe(true);
+  expect(notify).not.toHaveBeenCalled();
+  settle({ version: CONTRACT_VERSION, executed: true, trace_id: "late-tool" });
+  expect((await proposal)?.continueResponse).toBe(true);
+  delivered = true;
+  expect(notify).toHaveBeenCalledExactlyOnceWith(op, "tool");
+});
+
+it("ends a current operation when normal retirement notification throws", async () => {
+  const provider = new DeterministicProvider(true);
+  const ended = vi.fn();
+  const session = new ConversationSession(
+    { sendToolRequest: vi.fn() },
+    { nativeOperationEnded: ended },
+  );
+  sessions.push(session);
+  provider.native!.notifyNativeResponseRetired = () => {
+    throw new Error("unsafe details");
+  };
+  const op = await start(session, provider);
+  commit(session, op);
+  expect(provider.emitNativeResponse(op, "r1")).toBe(true);
+  provider.emitNativeGenerationDone(op, "r1");
+  expect(session.nativeOperationId()).toBeNull();
+  expect(ended).toHaveBeenCalledWith(op, "RESPONSE_RETIREMENT_NOTIFY_FAILED");
+});
+
+it("does not revive admission after End is called reentrantly from retirement notification", async () => {
+  const { provider, session } = fixture();
+  let op!: string;
+  const notify = vi.fn(() => {
+    void session.endNative(op);
+  });
+  provider.native!.notifyNativeResponseRetired = notify;
+  op = await start(session, provider);
+  commit(session, op);
+  expect(provider.emitNativeResponse(op, "r1")).toBe(true);
+  provider.emitNativeGenerationDone(op, "r1");
+  expect(notify).toHaveBeenCalledExactlyOnceWith(op, "r1");
+  expect(session.nativeOperationId()).toBeNull();
+  expect(provider.emitNativeResponse(op, "late")).toBe(false);
+});
+
+it("does not notify normal retirement on End or cancellation", async () => {
+  const { provider, session } = fixture();
+  const notify = vi.fn();
+  provider.native!.notifyNativeResponseRetired = notify;
+  const op = await start(session, provider);
+  commit(session, op);
+  expect(provider.emitNativeResponse(op, "r1")).toBe(true);
+  expect(session.nativeReady(op, false)).toBe(true);
+  await vi.waitFor(() => expect(session.nativeReady(op, true)).toBe(true));
+  expect(notify).not.toHaveBeenCalled();
+  await session.endNative(op);
+  expect(notify).not.toHaveBeenCalled();
 });
 
 it("reports identified output completion once and does not time out caught-up playback", async () => {
@@ -270,7 +720,13 @@ it("times out newly received unplayed output even after generation completion", 
     provider.emitNativeAudio(op, "response", "item", 0, 0, Buffer.alloc(960)),
   ).toBe(true);
   expect(provider.emitNativeOutputDone(op, "response", 480)).toBe(true);
-  expect(provider.emitNativeGenerationDone(op, "response")).toBe(true);
+  expect(
+    provider.emitNativeGenerationDone(op, "response", {
+      itemId: "item",
+      contentIndex: 0,
+      finalSamples: 480,
+    }),
+  ).toBe(true);
   await vi.advanceTimersByTimeAsync(5_001);
   expect(session.nativeOperationId()).toBeNull();
 });
@@ -450,7 +906,13 @@ it("ignores duplicate output completion after exact playback while generation is
   expect(provider.emitNativeOutputDone(op, "response", 1)).toBe(false);
   expect(outputDone).toHaveBeenCalledExactlyOnceWith(op, 1, 1);
   expect(session.nativeOperationId()).toBe(op);
-  expect(provider.emitNativeGenerationDone(op, "response")).toBe(true);
+  expect(
+    provider.emitNativeGenerationDone(op, "response", {
+      itemId: "item",
+      contentIndex: 0,
+      finalSamples: 1,
+    }),
+  ).toBe(true);
 });
 
 it("keeps an admitted Core result deliverable after duplicate played output completion", async () => {
@@ -484,7 +946,13 @@ it("keeps an admitted Core result deliverable after duplicate played output comp
   ).toBe(true);
   expect(provider.emitNativeOutputDone(op, "response", 1)).toBe(true);
   expect(session.nativePlayback(op, 1, 1, "complete")).toBe(true);
-  expect(provider.emitNativeGenerationDone(op, "response")).toBe(true);
+  expect(
+    provider.emitNativeGenerationDone(op, "response", {
+      itemId: "item",
+      contentIndex: 0,
+      finalSamples: 1,
+    }),
+  ).toBe(true);
   expect(provider.emitNativeOutputDone(op, "response", 1)).toBe(false);
   expect(session.nativeOperationId()).toBe(op);
   settle({ version: CONTRACT_VERSION, executed: true, trace_id: "tool-trace" });
@@ -861,7 +1329,13 @@ it("does not report abort for exact completed output or empty input", async () =
     provider.emitNativeAudio(op, "response", "item", 0, 0, Buffer.alloc(2)),
   ).toBe(true);
   expect(provider.emitNativeOutputDone(op, "response", 1)).toBe(true);
-  expect(provider.emitNativeGenerationDone(op, "response")).toBe(true);
+  expect(
+    provider.emitNativeGenerationDone(op, "response", {
+      itemId: "item",
+      contentIndex: 0,
+      finalSamples: 1,
+    }),
+  ).toBe(true);
   expect(session.nativePlayback(op, 1, 1, "complete")).toBe(true);
   expect(inputAbort).not.toHaveBeenCalled();
   expect(outputAbort).not.toHaveBeenCalled();
@@ -1317,7 +1791,13 @@ it("rejects completed response identity reuse after a renewed committed turn", a
     provider.emitNativeAudio(op, "completed", "item", 0, 0, Buffer.alloc(2)),
   ).toBe(true);
   expect(provider.emitNativeOutputDone(op, "completed", 1)).toBe(true);
-  expect(provider.emitNativeGenerationDone(op, "completed")).toBe(true);
+  expect(
+    provider.emitNativeGenerationDone(op, "completed", {
+      itemId: "item",
+      contentIndex: 0,
+      finalSamples: 1,
+    }),
+  ).toBe(true);
   expect(session.nativePlayback(op, 1, 1, "complete")).toBe(true);
   commit(session, op, 2);
   expect(provider.emitNativeResponse(op, "completed")).toBe(false);
@@ -1349,7 +1829,13 @@ it("ends an operation before response identity retention can evict old IDs", asy
       provider.emitNativeAudio(op, id, `item-${i}`, 0, 0, Buffer.alloc(2)),
     ).toBe(true);
     expect(provider.emitNativeOutputDone(op, id, 1)).toBe(true);
-    expect(provider.emitNativeGenerationDone(op, id)).toBe(true);
+    expect(
+      provider.emitNativeGenerationDone(op, id, {
+        itemId: `item-${i}`,
+        contentIndex: 0,
+        finalSamples: 1,
+      }),
+    ).toBe(true);
     expect(session.nativePlayback(op, i + 1, 1, "complete")).toBe(true);
   }
   commit(session, op, 129);

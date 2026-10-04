@@ -237,9 +237,13 @@ itMac(
     expect(f.provider.emitNativeOutputDone(operation, "response", 480)).toBe(
       true,
     );
-    expect(f.provider.emitNativeGenerationDone(operation, "response")).toBe(
-      true,
-    );
+    expect(
+      f.provider.emitNativeGenerationDone(operation, "response", {
+        itemId: "item",
+        contentIndex: 0,
+        finalSamples: 480,
+      }),
+    ).toBe(true);
     await f.until(() => f.messages.some((m) => m.type === "output_done"));
     f.send({
       type: "playback",
@@ -335,9 +339,13 @@ itMac(
     expect(f.provider.emitNativeOutputDone(oldOperation, "response", 480)).toBe(
       true,
     );
-    expect(f.provider.emitNativeGenerationDone(oldOperation, "response")).toBe(
-      true,
-    );
+    expect(
+      f.provider.emitNativeGenerationDone(oldOperation, "response", {
+        itemId: "item",
+        contentIndex: 0,
+        finalSamples: 480,
+      }),
+    ).toBe(true);
     await f.until(() => f.messages.some((m) => m.type === "output_done"));
     f.send({
       type: "playback",

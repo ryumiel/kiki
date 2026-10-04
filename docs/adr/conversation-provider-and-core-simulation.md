@@ -117,11 +117,12 @@ bootstrap, shutdown ownership and fixture-backed presentation; local-runtime
 composition remains the default. Live client transport, media and device
 qualification remain implementation work.
 The Rio native session seam now owns operation admission, playback accounting and
-bounded observed outcomes with a deterministic provider fixture. The live provider
-adapter and credential owner remain separate work. The Rio private gateway is
-implemented; Rust device/media and runtime integration remain separate work.
-The local client contract is registered. Committed schema fixtures and
-profile checks validate wire behavior independently of runtime consumers. Core schemas remain unchanged; a future
+bounded observed outcomes. A direct OpenAI adapter uses the explicit personal
+credential source and has local fake HTTP/WebSocket qualification; live compatibility
+remains pending. The Rio private gateway is implemented; Rust device/media and
+runtime integration remain separate work. The local client contract is registered.
+Committed schema fixtures and profile checks validate wire behavior independently
+of runtime consumers. Core schemas remain unchanged; a future
 native worker needs its own evidence and design before implementation.
 
 Existing Windows local speech and Grok behavior remain available. A first Mac
