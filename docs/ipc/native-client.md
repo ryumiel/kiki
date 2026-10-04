@@ -167,7 +167,10 @@ seam does not publish them on the wire.
 
 Rio maps output identities to provider items. `output_done` means generation and
 transmission of that output have finished; provider response-generation completion is
-an independent identified event inside Rio. A response with no accepted audio has
+an independent identified event inside Rio. The adapter confirms an audio item/content
+identity and final sample count before paced delivery can finish; Rio keeps that
+expected output separately from the client output created by actual frames.
+A response with no accepted audio has
 no output identity and sends no `output_done`. The session observer forwards
 `output_done` only once after all accepted frames and an exact final count. It does
 not mean audio has been heard. Rust reports
@@ -180,6 +183,9 @@ authority before successor input or further tool dispatch, and reconciles provid
 history using the played position. Stale frames and completions cannot revive old
 speech. If playback position or reconciliation is unreliable, end the operation
 and require fresh Start. Device change revokes readiness until re-established.
+An audio item identified during cancellation or in its terminal response can be
+truncated to the conservative played position, including zero before any client
+frame. Unknown or ambiguous provider history requires closing the operation.
 Rio retains up to 128 admitted provider response IDs per operation, including
 completed and interrupted responses. Reusing one is rejected; reaching the limit
 ends the operation before another response can be admitted.

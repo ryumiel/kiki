@@ -79,6 +79,53 @@ function effectiveMatches(
   );
 }
 type Message = Record<string, unknown>;
+type AudioIdentity = { itemId: string; contentIndex: number };
+function terminalAudio(output: unknown, completed = false): AudioIdentity[] {
+  if (!Array.isArray(output)) throw failure();
+  const audio: AudioIdentity[] = [];
+  for (const item of output) {
+    if (
+      !record(item) ||
+      !safeId(item.id) ||
+      (completed && item.status !== "completed")
+    )
+      throw failure();
+    if (item.type === "function_call") {
+      if (
+        !safeId(item.call_id) ||
+        !safeId(item.name) ||
+        typeof item.arguments !== "string" ||
+        item.arguments.length > MAX_WIRE
+      )
+        throw failure();
+      continue;
+    }
+    if (
+      item.type !== "message" ||
+      item.role !== "assistant" ||
+      !Array.isArray(item.content)
+    )
+      throw failure();
+    for (
+      let contentIndex = 0;
+      contentIndex < item.content.length;
+      contentIndex++
+    ) {
+      const content = item.content[contentIndex];
+      if (
+        !record(content) ||
+        (content.type !== "output_audio" && content.type !== "output_text") ||
+        (content.type === "output_text" && typeof content.text !== "string") ||
+        (content.type === "output_audio" &&
+          typeof content.transcript !== "string")
+      )
+        throw failure();
+      if (content.type === "output_audio")
+        audio.push({ itemId: item.id, contentIndex });
+    }
+  }
+  return audio;
+}
 type Pending = {
   resolve: () => void;
   reject: () => void;
@@ -110,7 +157,10 @@ type Connection = {
   output: Output | null;
   responseId: string | null;
   canceling: string | null;
+  cancelEvidence: AudioIdentity[];
+  cancelTerminal: AudioIdentity[] | null;
   responseDone: boolean;
+  terminalAudio: AudioIdentity[] | null;
   pendingTools: number;
   toolOutputs: Array<{ callId: string; output: string }>;
   toolOutputBytes: number;
@@ -164,6 +214,7 @@ export class OpenAIProvider
   private nativeGenerationDone: (
     operationId: string,
     responseId: string,
+    output?: { itemId: string; contentIndex: number; finalSamples: number },
   ) => boolean = () => false;
   private nativeOutputDone: (
     operationId: string,
@@ -204,7 +255,10 @@ export class OpenAIProvider
       output: null,
       responseId: null,
       canceling: null,
+      cancelEvidence: [],
+      cancelTerminal: null,
       responseDone: false,
+      terminalAudio: null,
       pendingTools: 0,
       toolOutputs: [],
       toolOutputBytes: 0,
@@ -457,6 +511,7 @@ export class OpenAIProvider
         throw failure();
       conn.responseId = response.id;
       conn.responseDone = false;
+      conn.terminalAudio = null;
       conn.pendingTools = 0;
       conn.toolOutputs = [];
       conn.toolOutputBytes = 0;
@@ -465,6 +520,8 @@ export class OpenAIProvider
       conn.generationAccepted = false;
       conn.retiredResponseId = null;
       conn.output = null;
+      conn.cancelEvidence = [];
+      conn.cancelTerminal = null;
       conn.calls.clear();
       return;
     }
@@ -474,6 +531,7 @@ export class OpenAIProvider
     if (type === "response.done") {
       if (!safeId(responseId) || responseId !== conn.responseId) return;
       if (record(event.response) && event.response.status === "cancelled") {
+        conn.cancelTerminal = terminalAudio(event.response.output);
         this.ack(conn, `cancel:${responseId}`);
         return;
       }
@@ -483,9 +541,21 @@ export class OpenAIProvider
         conn.responseDone
       )
         throw failure();
+      const terminal = terminalAudio(event.response.output, true);
+      if (terminal.length > 1) throw failure();
+      if (terminal.length === 1) {
+        if (
+          !conn.output ||
+          conn.output.itemId !== terminal[0].itemId ||
+          conn.output.contentIndex !== terminal[0].contentIndex
+        )
+          throw failure();
+      } else if (conn.output) throw failure();
       conn.responseDone = true;
+      conn.terminalAudio = terminal;
       if (conn.output) {
         conn.output.generationDone = true;
+        this.confirmGeneration(conn);
         this.drain(conn);
       } else {
         if (!this.nativeGenerationDone(conn.bound!, responseId))
@@ -495,7 +565,36 @@ export class OpenAIProvider
       }
       return;
     }
-    if (conn.canceling) return;
+    if (conn.canceling) {
+      if (
+        (type === "response.output_audio.delta" ||
+          type === "response.audio.delta" ||
+          type === "response.output_audio.done" ||
+          type === "response.audio.done") &&
+        responseId === conn.canceling
+      ) {
+        if (
+          !safeId(event.item_id) ||
+          !Number.isSafeInteger(event.content_index) ||
+          (event.content_index as number) < 0
+        )
+          throw failure();
+        const identity = {
+          itemId: event.item_id,
+          contentIndex: event.content_index as number,
+        };
+        if (
+          !conn.cancelEvidence.some(
+            (known) =>
+              known.itemId === identity.itemId &&
+              known.contentIndex === identity.contentIndex,
+          )
+        )
+          conn.cancelEvidence.push(identity);
+        if (conn.cancelEvidence.length > 1) throw failure();
+      }
+      return;
+    }
     if (type === "conversation.item.truncated") {
       const key = `truncate:${event.item_id}:${event.content_index}:${event.audio_end_ms}`;
       this.ack(conn, key);
@@ -607,6 +706,7 @@ export class OpenAIProvider
         };
       if (
         !output ||
+        output.finalReceived ||
         output.itemId !== event.item_id ||
         output.contentIndex !== event.content_index ||
         output.samples + pcm.length / 2 > MAX_SAMPLES ||
@@ -632,6 +732,7 @@ export class OpenAIProvider
         throw failure();
       if (conn.output.finalReceived) throw failure();
       conn.output.finalReceived = true;
+      if (conn.responseDone) this.confirmGeneration(conn);
       this.drain(conn);
       return;
     }
@@ -662,6 +763,31 @@ export class OpenAIProvider
           final: type.endsWith("done"),
         });
     }
+  }
+  private confirmGeneration(conn: Connection): void {
+    const output = conn.output;
+    if (
+      !output ||
+      !conn.responseDone ||
+      !output.finalReceived ||
+      conn.generationAccepted ||
+      !conn.bound ||
+      !conn.responseId ||
+      output.samples < 1 ||
+      conn.terminalAudio?.length !== 1 ||
+      conn.terminalAudio[0].itemId !== output.itemId ||
+      conn.terminalAudio[0].contentIndex !== output.contentIndex
+    )
+      return;
+    if (
+      !this.nativeGenerationDone(conn.bound, conn.responseId, {
+        itemId: output.itemId,
+        contentIndex: output.contentIndex,
+        finalSamples: output.samples,
+      })
+    )
+      throw failure();
+    conn.generationAccepted = true;
   }
   private drain(conn: Connection): void {
     const output = conn.output;
@@ -709,10 +835,7 @@ export class OpenAIProvider
         }
         output.timer = setTimeout(dispatch, 20);
       } else {
-        if (output.generationDone && !output.finalReceived) {
-          this.fail(conn);
-          return;
-        }
+        if (output.generationDone && !output.finalReceived) return;
         if (output.finalReceived && !output.finalEmitted) {
           if (
             !this.nativeOutputDone(
@@ -727,12 +850,7 @@ export class OpenAIProvider
           output.finalEmitted = true;
         }
         if (output.generationDone && !output.generationEmitted) {
-          if (!this.nativeGenerationDone(conn.bound, output.responseId)) {
-            this.fail(conn);
-            return;
-          }
           output.generationEmitted = true;
-          conn.generationAccepted = true;
           this.flushToolResults(conn, output.responseId);
         }
       }
@@ -892,10 +1010,6 @@ export class OpenAIProvider
   async cancelNativeResponse(responseId: string): Promise<void> {
     const conn = this.active;
     if (!conn?.ready || conn.responseId !== responseId) return;
-    if (conn.output && conn.output.samples > 0 && conn.output.delivered === 0) {
-      this.fail(conn);
-      return;
-    }
     conn.toolOutputs = [];
     conn.toolOutputBytes = 0;
     conn.continuationEarned = false;
@@ -905,16 +1019,53 @@ export class OpenAIProvider
       conn.output.queuedBytes = 0;
       conn.output.timer = null;
     }
-    if (conn.responseDone) {
-      conn.responseId = null;
-      return;
-    }
-    conn.canceling = responseId;
+    const completed = conn.responseDone;
+    if (!completed) conn.canceling = responseId;
     try {
-      await this.pendingAck(conn, `cancel:${responseId}`, {
-        type: "response.cancel",
-        response_id: responseId,
-      });
+      if (!completed)
+        await this.pendingAck(conn, `cancel:${responseId}`, {
+          type: "response.cancel",
+          response_id: responseId,
+        });
+      conn.canceling = null;
+      if (!conn.alive || this.active !== conn) throw failure();
+      const terminal = completed ? conn.terminalAudio : conn.cancelTerminal;
+      if (!terminal || terminal.length > 1) {
+        // Closure revokes the unknown history before another turn can enter.
+        this.fail(conn);
+        return;
+      }
+      const known = conn.output
+        ? { itemId: conn.output.itemId, contentIndex: conn.output.contentIndex }
+        : null;
+      const identities = [
+        ...conn.cancelEvidence,
+        ...terminal,
+        ...(known ? [known] : []),
+      ];
+      if (
+        (identities.length > 0 && terminal.length === 0) ||
+        identities.some(
+          (value) =>
+            terminal.length > 0 &&
+            (value.itemId !== terminal[0].itemId ||
+              value.contentIndex !== terminal[0].contentIndex),
+        )
+      ) {
+        this.fail(conn);
+        return;
+      }
+      if (
+        terminal.length === 1 &&
+        (!conn.output || conn.output.delivered === 0)
+      ) {
+        await this.truncate(
+          conn,
+          terminal[0].itemId,
+          terminal[0].contentIndex,
+          0,
+        );
+      }
       conn.responseId = null;
       conn.canceling = null;
     } catch {
@@ -941,23 +1092,31 @@ export class OpenAIProvider
       if (conn) this.fail(conn);
       return false;
     }
-    const audioEndMs = Math.floor(playedSamples / 24);
     try {
-      await this.pendingAck(
-        conn,
-        `truncate:${itemId}:${contentIndex}:${audioEndMs}`,
-        {
-          type: "conversation.item.truncate",
-          item_id: itemId,
-          content_index: contentIndex,
-          audio_end_ms: audioEndMs,
-        },
-      );
+      await this.truncate(conn, itemId, contentIndex, playedSamples);
       return true;
     } catch {
       this.fail(conn);
       return false;
     }
+  }
+  private truncate(
+    conn: Connection,
+    itemId: string,
+    contentIndex: number,
+    playedSamples: number,
+  ): Promise<void> {
+    const audioEndMs = Math.floor(playedSamples / 24);
+    return this.pendingAck(
+      conn,
+      `truncate:${itemId}:${contentIndex}:${audioEndMs}`,
+      {
+        type: "conversation.item.truncate",
+        item_id: itemId,
+        content_index: contentIndex,
+        audio_end_ms: audioEndMs,
+      },
+    );
   }
   submitTurn(_text?: string): void {
     throw failure();
@@ -996,7 +1155,11 @@ export class OpenAIProvider
     this.nativeResponse = callback;
   }
   onNativeGenerationDone(
-    callback: (operationId: string, responseId: string) => boolean,
+    callback: (
+      operationId: string,
+      responseId: string,
+      output?: { itemId: string; contentIndex: number; finalSamples: number },
+    ) => boolean,
   ): void {
     this.nativeGenerationDone = callback;
   }

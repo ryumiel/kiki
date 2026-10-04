@@ -124,6 +124,7 @@ async function startedToolTurn(
   f: Awaited<ReturnType<typeof fixture>>,
   sendToolRequest: ToolDispatcher["sendToolRequest"],
   observer: ConversationObserver = {},
+  beforeCreated?: () => void,
 ) {
   const session = new ConversationSession({ sendToolRequest }, observer);
   cleanup.push(async () => {
@@ -149,9 +150,36 @@ async function startedToolTurn(
       ),
     ).toHaveLength(1),
   );
+  beforeCreated?.();
   f.send({ type: "response.created", response: { id: "r1" } });
-  await vi.waitFor(() => expect(f.provider.getIsResponding()).toBe(true));
+  if (beforeCreated) {
+    for (let tick = 0; tick < 40 && !f.provider.getIsResponding(); tick++)
+      await new Promise<void>((resolve) => setImmediate(resolve));
+    expect(f.provider.getIsResponding()).toBe(true);
+  } else
+    await vi.waitFor(() => expect(f.provider.getIsResponding()).toBe(true));
   return { session, op };
+}
+
+function terminalAudioItem(itemId = "item") {
+  return {
+    id: itemId,
+    type: "message",
+    role: "assistant",
+    status: "completed",
+    content: [{ type: "output_audio", transcript: "" }],
+  };
+}
+
+function terminalToolItem(callId: string) {
+  return {
+    id: `call-${callId}`,
+    type: "function_call",
+    status: "completed",
+    call_id: callId,
+    name: "execute_comm",
+    arguments: JSON.stringify({ intent: "COMMS.TANKER_REQUEST_REFUEL" }),
+  };
 }
 
 function completedToolItem(callId: string) {
@@ -239,7 +267,11 @@ onDarwin(
     ).toHaveLength(1);
     f.send({
       type: "response.done",
-      response: { id: "r1", status: "completed" },
+      response: {
+        id: "r1",
+        status: "completed",
+        output: [terminalToolItem("c1")],
+      },
     });
     await vi.waitFor(() =>
       expect(
@@ -275,7 +307,11 @@ onDarwin("sends two tool outputs before one continuation", async () => {
   await vi.waitFor(() => expect(dispatch).toHaveBeenCalledTimes(2));
   f.send({
     type: "response.done",
-    response: { id: "r1", status: "completed" },
+    response: {
+      id: "r1",
+      status: "completed",
+      output: [terminalToolItem("c1"), terminalToolItem("c2")],
+    },
   });
   await vi.waitFor(() =>
     expect(
@@ -330,7 +366,11 @@ onDarwin(
     await vi.waitFor(() => expect(dispatch).toHaveBeenCalledTimes(2));
     f.send({
       type: "response.done",
-      response: { id: "r1", status: "completed" },
+      response: {
+        id: "r1",
+        status: "completed",
+        output: [terminalToolItem("c1"), terminalToolItem("c2")],
+      },
     });
     await new Promise((resolve) => setTimeout(resolve, 40));
     expect(
@@ -407,7 +447,11 @@ onDarwin(
     ).toHaveLength(1);
     f.send({
       type: "response.done",
-      response: { id: "r1", status: "completed" },
+      response: {
+        id: "r1",
+        status: "completed",
+        output: [terminalToolItem("c1"), terminalAudioItem()],
+      },
     });
     await new Promise((resolve) => setTimeout(resolve, 50));
     expect(
@@ -453,7 +497,11 @@ onDarwin(
     await vi.waitFor(() => expect(dispatch).toHaveBeenCalledTimes(1));
     f.send({
       type: "response.done",
-      response: { id: "r1", status: "completed" },
+      response: {
+        id: "r1",
+        status: "completed",
+        output: [terminalToolItem("c1")],
+      },
     });
     await new Promise((resolve) => setTimeout(resolve, 40));
     expect(
@@ -505,7 +553,11 @@ onDarwin.each(["cancel", "End"])(
       );
       f.send({
         type: "response.done",
-        response: { id: "r1", status: "cancelled" },
+        response: {
+          id: "r1",
+          status: "cancelled",
+          output: [terminalToolItem("c1")],
+        },
       });
     }
     f.provider.notifyNativeResponseRetired(op, "r1");
@@ -627,7 +679,11 @@ onDarwin(
     });
     f.send({
       type: "response.done",
-      response: { id: "r1", status: "completed" },
+      response: {
+        id: "r1",
+        status: "completed",
+        output: [terminalToolItem("c1")],
+      },
     });
     await vi.waitFor(() => expect(dispatch).toHaveBeenCalledTimes(1));
     await vi.waitFor(() =>
@@ -692,18 +748,186 @@ onDarwin(
     });
     f.send({
       type: "response.done",
-      response: { id: "r1", status: "completed" },
+      response: {
+        id: "r1",
+        status: "completed",
+        output: [terminalAudioItem()],
+      },
     });
     await vi.waitFor(() => expect(events).toHaveLength(5));
     expect(events).toEqual([
+      "generation",
       "audio:0:480",
       "audio:480:480",
       "audio:960:480",
       "final:1440",
-      "generation",
     ]);
   },
 );
+
+onDarwin(
+  "delivers a completed 31-second burst through the shared session",
+  async () => {
+    const f = await fixture();
+    let session!: ConversationSession;
+    let op!: string;
+    const audio = vi.fn(
+      (id: string, outputId: number, start: number, pcm: Buffer) =>
+        session.nativePlayback(id, outputId, start + pcm.length / 2, "playing"),
+    );
+    const done = vi.fn();
+    ({ session, op } = await startedToolTurn(
+      f,
+      vi.fn(),
+      { nativeAudio: audio, nativeOutputDone: done },
+      () => vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] }),
+    ));
+    try {
+      for (let start = 0; start < 744_000; start += 12_000) {
+        f.send({
+          type: "response.output_audio.delta",
+          response_id: "r1",
+          item_id: "item",
+          content_index: 0,
+          delta: Buffer.alloc(24_000).toString("base64"),
+        });
+      }
+      f.send({
+        type: "response.output_audio.done",
+        response_id: "r1",
+        item_id: "item",
+        content_index: 0,
+      });
+      f.send({
+        type: "response.done",
+        response: {
+          id: "r1",
+          status: "completed",
+          output: [terminalAudioItem()],
+        },
+      });
+      for (
+        let tick = 0;
+        tick < 100 && !Reflect.get(f.provider, "active")?.responseDone;
+        tick++
+      )
+        await new Promise<void>((resolve) => setImmediate(resolve));
+      expect(Reflect.get(f.provider, "active")?.responseDone).toBe(true);
+      expect(audio).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(31_100);
+      expect(audio).toHaveBeenCalledTimes(1_550);
+      expect(done).toHaveBeenCalledExactlyOnceWith(op, 1, 744_000);
+      expect(session.nativePlayback(op, 1, 744_000, "complete")).toBe(true);
+      expect(session.nativeOperationId()).toBe(op);
+      expect(f.provider.getStatus().state).toBe("connected");
+    } finally {
+      vi.useRealTimers();
+    }
+  },
+);
+
+onDarwin(
+  "bounds a terminal response with missing audio final metadata",
+  async () => {
+    const f = await fixture();
+    let session!: ConversationSession;
+    const audio = vi.fn(
+      (id: string, outputId: number, start: number, pcm: Buffer) =>
+        session.nativePlayback(id, outputId, start + pcm.length / 2, "playing"),
+    );
+    const started = await startedToolTurn(
+      f,
+      vi.fn(),
+      { nativeAudio: audio },
+      () => vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] }),
+    );
+    session = started.session;
+    try {
+      f.send({
+        type: "response.output_audio.delta",
+        response_id: "r1",
+        item_id: "item",
+        content_index: 0,
+        delta: Buffer.alloc(960).toString("base64"),
+      });
+      f.send({
+        type: "response.done",
+        response: {
+          id: "r1",
+          status: "completed",
+          output: [terminalAudioItem()],
+        },
+      });
+      for (
+        let tick = 0;
+        tick < 40 && !Reflect.get(f.provider, "active")?.responseDone;
+        tick++
+      )
+        await new Promise<void>((resolve) => setImmediate(resolve));
+      expect(Reflect.get(f.provider, "active")?.responseDone).toBe(true);
+      await vi.advanceTimersByTimeAsync(30_001);
+      expect(audio).toHaveBeenCalledOnce();
+      expect(session.nativeOperationId()).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+  },
+);
+
+onDarwin.each([
+  ["missing output items", undefined],
+  ["audio absent from output items", []],
+  ["mismatched audio item", [terminalAudioItem("other")]],
+] as const)(
+  "rejects terminal %s after an identified audio final",
+  async (_reason, output) => {
+    const f = await fixture();
+    await startedToolTurn(f, vi.fn());
+    f.send({
+      type: "response.output_audio.delta",
+      response_id: "r1",
+      item_id: "item",
+      content_index: 0,
+      delta: Buffer.alloc(960).toString("base64"),
+    });
+    f.send({
+      type: "response.output_audio.done",
+      response_id: "r1",
+      item_id: "item",
+      content_index: 0,
+    });
+    f.send({
+      type: "response.done",
+      response: {
+        id: "r1",
+        status: "completed",
+        ...(output === undefined ? {} : { output }),
+      },
+    });
+    await vi.waitFor(() => expect(f.provider.getStatus().state).toBe("idle"));
+  },
+);
+
+onDarwin("rejects a provider delta after audio final", async () => {
+  const f = await fixture();
+  await startedToolTurn(f, vi.fn());
+  const delta = {
+    type: "response.output_audio.delta",
+    response_id: "r1",
+    item_id: "item",
+    content_index: 0,
+    delta: Buffer.alloc(960).toString("base64"),
+  };
+  f.send(delta);
+  f.send({
+    type: "response.output_audio.done",
+    response_id: "r1",
+    item_id: "item",
+    content_index: 0,
+  });
+  f.send(delta);
+  await vi.waitFor(() => expect(f.provider.getStatus().state).toBe("idle"));
+});
 
 onDarwin(
   "keeps an early audio final until a later generation completion",
@@ -750,11 +974,74 @@ onDarwin(
     await vi.waitFor(() => expect(events).toEqual(["audio", "final"]));
     f.send({
       type: "response.done",
-      response: { id: "r1", status: "completed" },
+      response: {
+        id: "r1",
+        status: "completed",
+        output: [terminalAudioItem()],
+      },
     });
     await vi.waitFor(() => expect(events).toContain("generation"));
     expect(events).toEqual(["audio", "final", "generation"]);
     expect(f.provider.getStatus().state).toBe("connected");
+  },
+);
+
+onDarwin(
+  "waits for audio final when the terminal response arrives first",
+  async () => {
+    const f = await fixture();
+    const generation = vi.fn(() => true);
+    const final = vi.fn(() => true);
+    f.provider.native!.onNativeResponse(() => true);
+    f.provider.native!.onNativeAudio(() => true);
+    f.provider.native!.onNativeGenerationDone(generation);
+    f.provider.native!.onNativeOutputDone(final);
+    const connecting = f.provider.connect();
+    await vi.waitFor(() =>
+      expect(f.received[0]).toMatchObject({ type: "session.update" }),
+    );
+    f.send({
+      type: "session.updated",
+      session: (f.received[0] as { session: object }).session,
+    });
+    await connecting;
+    f.provider.native!.bindNativeOperation!("op");
+    f.send({ type: "response.created", response: { id: "r1" } });
+    f.send({
+      type: "response.output_audio.delta",
+      response_id: "r1",
+      item_id: "item",
+      content_index: 0,
+      delta: Buffer.alloc(960).toString("base64"),
+    });
+    f.send({
+      type: "response.done",
+      response: {
+        id: "r1",
+        status: "completed",
+        output: [terminalAudioItem()],
+      },
+    });
+    await vi.waitFor(() =>
+      expect(Reflect.get(f.provider, "active")?.responseDone).toBe(true),
+    );
+    expect(generation).not.toHaveBeenCalled();
+    f.send({
+      type: "response.output_audio.done",
+      response_id: "r1",
+      item_id: "item",
+      content_index: 0,
+    });
+    await vi.waitFor(() =>
+      expect(generation).toHaveBeenCalledExactlyOnceWith("op", "r1", {
+        itemId: "item",
+        contentIndex: 0,
+        finalSamples: 480,
+      }),
+    );
+    await vi.waitFor(() =>
+      expect(final).toHaveBeenCalledExactlyOnceWith("op", "r1", 480),
+    );
   },
 );
 
@@ -820,19 +1107,23 @@ onDarwin(
       });
       f.send({
         type: "response.done",
-        response: { id: "r1", status: "completed" },
+        response: {
+          id: "r1",
+          status: "completed",
+          output: [terminalAudioItem()],
+        },
       });
-      await vi.waitFor(() => expect(order.at(-1)).toBe("generation"));
+      await vi.waitFor(() => expect(order.at(-1)).toBe("final:1008"));
       return { frames, order };
     }
     const aligned = await deliver(480);
     const fragmented = await deliver(48);
     const expectedOrder = [
+      "generation",
       "audio:0:480",
       "audio:480:480",
       "audio:960:48",
       "final:1008",
-      "generation",
     ];
     expect(aligned.order).toEqual(expectedOrder);
     expect(fragmented.order).toEqual(expectedOrder);
@@ -892,7 +1183,11 @@ onDarwin.each(["incomplete", "in_progress", undefined])(
     });
     f.send({
       type: "response.done",
-      response: { id: "r1", status: "completed" },
+      response: {
+        id: "r1",
+        status: "completed",
+        output: [terminalToolItem("c1")],
+      },
     });
     await vi.waitFor(() => expect(f.provider.getIsResponding()).toBe(false));
     expect(dispatch).not.toHaveBeenCalled();
@@ -943,7 +1238,11 @@ onDarwin(
     expect(audio).toHaveBeenCalledTimes(1);
     f.send({
       type: "response.done",
-      response: { id: "r1", status: "cancelled" },
+      response: {
+        id: "r1",
+        status: "cancelled",
+        output: [terminalAudioItem()],
+      },
     });
     await cancelling;
     const truncating = f.provider.native!.reconcileNativeHistory(
@@ -979,9 +1278,200 @@ onDarwin(
   },
 );
 
-onDarwin.each(["completed", "generating"] as const)(
-  "closes unheard %s buffered history before admitting a successor",
-  async (phase) => {
+onDarwin.each(["in-flight delta", "cancelled terminal only"])(
+  "reconciles audio learned from %s to zero",
+  async (source) => {
+    const f = await fixture();
+    let admitted!: () => void;
+    const created = new Promise<void>((resolve) => {
+      admitted = resolve;
+    });
+    f.provider.native!.onNativeResponse(() => {
+      admitted();
+      return true;
+    });
+    f.provider.native!.onNativeAudio(() => true);
+    const connecting = f.provider.connect();
+    await vi.waitFor(() =>
+      expect(f.received[0]).toMatchObject({ type: "session.update" }),
+    );
+    f.send({
+      type: "session.updated",
+      session: (f.received[0] as { session: object }).session,
+    });
+    await connecting;
+    f.provider.native!.bindNativeOperation!("op");
+    f.send({ type: "response.created", response: { id: "r1" } });
+    await created;
+    const cancelling = f.provider.native!.cancelNativeResponse("r1");
+    await vi.waitFor(() =>
+      expect(f.received).toContainEqual({
+        type: "response.cancel",
+        response_id: "r1",
+      }),
+    );
+    if (source === "in-flight delta")
+      f.send({
+        type: "response.output_audio.delta",
+        response_id: "r1",
+        item_id: "item",
+        content_index: 0,
+        delta: Buffer.alloc(960).toString("base64"),
+      });
+    f.send({
+      type: "response.done",
+      response: {
+        id: "r1",
+        status: "cancelled",
+        output: [
+          {
+            id: "item",
+            type: "message",
+            role: "assistant",
+            content: [{ type: "output_audio", transcript: "" }],
+          },
+        ],
+      },
+    });
+    await vi.waitFor(() =>
+      expect(f.received).toContainEqual({
+        type: "conversation.item.truncate",
+        item_id: "item",
+        content_index: 0,
+        audio_end_ms: 0,
+      }),
+    );
+    f.send({
+      type: "conversation.item.truncated",
+      item_id: "item",
+      content_index: 0,
+      audio_end_ms: 0,
+    });
+    await cancelling;
+    expect(f.provider.getStatus().state).toBe("connected");
+  },
+);
+
+onDarwin(
+  "closes an ambiguous cancelled terminal instead of reusing its history",
+  async () => {
+    const f = await fixture();
+    let admitted!: () => void;
+    const created = new Promise<void>((resolve) => {
+      admitted = resolve;
+    });
+    f.provider.native!.onNativeResponse(() => {
+      admitted();
+      return true;
+    });
+    const connecting = f.provider.connect();
+    await vi.waitFor(() =>
+      expect(f.received[0]).toMatchObject({ type: "session.update" }),
+    );
+    f.send({
+      type: "session.updated",
+      session: (f.received[0] as { session: object }).session,
+    });
+    await connecting;
+    f.provider.native!.bindNativeOperation!("op");
+    f.send({ type: "response.created", response: { id: "r1" } });
+    await created;
+    const cancelling = f.provider.native!.cancelNativeResponse("r1");
+    await vi.waitFor(() =>
+      expect(f.received).toContainEqual({
+        type: "response.cancel",
+        response_id: "r1",
+      }),
+    );
+    f.send({
+      type: "response.done",
+      response: {
+        id: "r1",
+        status: "cancelled",
+        output: [terminalAudioItem("first"), terminalAudioItem("second")],
+      },
+    });
+    await cancelling;
+    expect(f.provider.getStatus().state).toBe("idle");
+    expect(
+      f.received.filter(
+        (e) => (e as { type: string }).type === "conversation.item.truncate",
+      ),
+    ).toHaveLength(0);
+  },
+);
+
+onDarwin(
+  "truncates completed zero-played audio and reuses the same session",
+  async () => {
+    const f = await fixture();
+    const { session, op } = await startedToolTurn(f, vi.fn());
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      f.send({
+        type: "response.output_audio.delta",
+        response_id: "r1",
+        item_id: "item",
+        content_index: 0,
+        delta: Buffer.alloc(960).toString("base64"),
+      });
+      f.send({
+        type: "response.output_audio.done",
+        response_id: "r1",
+        item_id: "item",
+        content_index: 0,
+      });
+      f.send({
+        type: "response.done",
+        response: {
+          id: "r1",
+          status: "completed",
+          output: [terminalAudioItem()],
+        },
+      });
+      for (
+        let tick = 0;
+        tick < 40 && !Reflect.get(f.provider, "active")?.responseDone;
+        tick++
+      )
+        await new Promise<void>((resolve) => setImmediate(resolve));
+      expect(Reflect.get(f.provider, "active")?.output?.delivered).toBe(0);
+      expect(session.nativePress(op, 2)).toBe(false);
+      for (
+        let tick = 0;
+        tick < 40 &&
+        !f.received.some(
+          (e) => (e as { type: string }).type === "conversation.item.truncate",
+        );
+        tick++
+      )
+        await new Promise<void>((resolve) => setImmediate(resolve));
+      expect(f.received).toContainEqual({
+        type: "conversation.item.truncate",
+        item_id: "item",
+        content_index: 0,
+        audio_end_ms: 0,
+      });
+      f.send({
+        type: "conversation.item.truncated",
+        item_id: "item",
+        content_index: 0,
+        audio_end_ms: 0,
+      });
+      for (let tick = 0; tick < 40 && !session.nativePress(op, 3); tick++)
+        await new Promise<void>((resolve) => setImmediate(resolve));
+      expect(session.nativeOperationId()).toBe(op);
+      expect(f.provider.getStatus().state).toBe("connected");
+      expect(f.requests).toHaveLength(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  },
+);
+
+onDarwin(
+  "closes unreliable unheard buffered history before admitting a successor",
+  async () => {
     const f = await fixture();
     let settle!: (value: {
       version: typeof CONTRACT_VERSION;
@@ -1010,34 +1500,33 @@ onDarwin.each(["completed", "generating"] as const)(
         content_index: 0,
         delta: Buffer.alloc(960).toString("base64"),
       });
-      if (phase === "completed") {
-        f.send({
-          type: "response.output_audio.done",
-          response_id: "r1",
-          item_id: "item",
-          content_index: 0,
-        });
-        f.send({
-          type: "response.done",
-          response: { id: "r1", status: "completed" },
-        });
-      }
       const active = Reflect.get(f.provider, "active");
-      for (
-        let tick = 0;
-        tick < 20 &&
-        (active?.output?.samples !== 480 ||
-          active?.responseDone !== (phase === "completed"));
-        tick++
-      )
+      for (let tick = 0; tick < 20 && active?.output?.samples !== 480; tick++)
         await new Promise<void>((resolve) => setImmediate(resolve));
       expect(active).toMatchObject({
-        responseDone: phase === "completed",
+        responseDone: false,
         output: { samples: 480, delivered: 0, queuedBytes: 960 },
       });
       retiredSocket = active.socket;
       expect(audio).not.toHaveBeenCalled();
       expect(session.nativePress(op, 2)).toBe(false);
+      for (
+        let tick = 0;
+        tick < 20 &&
+        !f.received.some(
+          (e) => (e as { type: string }).type === "response.cancel",
+        );
+        tick++
+      )
+        await new Promise<void>((resolve) => setImmediate(resolve));
+      f.send({
+        type: "response.done",
+        response: {
+          id: "r1",
+          status: "cancelled",
+          output: [terminalToolItem("c1")],
+        },
+      });
       for (let tick = 0; tick < 20 && session.nativeOperationId(); tick++)
         await new Promise<void>((resolve) => setImmediate(resolve));
       expect(f.provider.getStatus().state).toBe("idle");

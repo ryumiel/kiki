@@ -58,6 +58,16 @@ type NativeOperation = {
   committed: boolean;
   entitlement: "initial" | "continuation" | null;
   generationDone: boolean;
+  expectedOutput: {
+    itemId: string;
+    contentIndex: number;
+    finalSamples: number;
+  } | null;
+  completedOutput: {
+    itemId: string;
+    contentIndex: number;
+    samples: number;
+  } | null;
   audioFinalized: boolean;
   pendingDeliveries: number;
   input: NativeInput | null;
@@ -215,8 +225,8 @@ export class ConversationSession {
         adapter.onNativeResponse((id, responseId) =>
           this.nativeResponse(id, responseId),
         );
-        adapter.onNativeGenerationDone((id, responseId) =>
-          this.nativeGenerationDone(id, responseId),
+        adapter.onNativeGenerationDone((id, responseId, output) =>
+          this.nativeGenerationDone(id, responseId, output),
         );
         adapter.onNativeOutputDone((id, responseId, samples) =>
           this.nativeOutputDone(id, responseId, samples),
@@ -252,6 +262,8 @@ export class ConversationSession {
           committed: false,
           entitlement: null,
           generationDone: false,
+          expectedOutput: null,
+          completedOutput: null,
           audioFinalized: false,
           pendingDeliveries: 0,
           input: null,
@@ -612,6 +624,8 @@ export class ConversationSession {
     op.entitlement = null;
     op.responseId = responseId;
     op.generationDone = false;
+    op.expectedOutput = null;
+    op.completedOutput = null;
     op.audioFinalized = false;
     op.responseTimer = setTimeout(() => {
       void this.endNative(id, "GENERATION_TIMEOUT");
@@ -627,6 +641,7 @@ export class ConversationSession {
       !op.reconciling &&
       op.generationDone &&
       !op.output &&
+      (!op.expectedOutput || (op.audioFinalized && !!op.completedOutput)) &&
       op.pendingDeliveries === 0
     ) {
       op.responseId = null;
@@ -640,14 +655,48 @@ export class ConversationSession {
       }
     }
   }
-  nativeGenerationDone(id: string, responseId: string): boolean {
+  nativeGenerationDone(
+    id: string,
+    responseId: string,
+    output?: { itemId: string; contentIndex: number; finalSamples: number },
+  ): boolean {
     const op = this.currentNative(id);
-    if (!op || op.responseId !== responseId || op.generationDone) return false;
-    op.generationDone = true;
-    if (!op.output || op.output.done) {
-      if (op.responseTimer) clearTimeout(op.responseTimer);
-      op.responseTimer = null;
+    if (
+      !op ||
+      op.responseId !== responseId ||
+      op.generationDone ||
+      !op.ready ||
+      op.reconciling
+    )
+      return false;
+    const prior = op.output ?? op.completedOutput;
+    if (output) {
+      if (
+        typeof output.itemId !== "string" ||
+        !output.itemId ||
+        output.itemId.length > 128 ||
+        !Number.isSafeInteger(output.contentIndex) ||
+        output.contentIndex < 0 ||
+        !Number.isSafeInteger(output.finalSamples) ||
+        output.finalSamples < 1 ||
+        output.finalSamples > 1_440_000 ||
+        (prior &&
+          (prior.itemId !== output.itemId ||
+            prior.contentIndex !== output.contentIndex ||
+            prior.samples > output.finalSamples)) ||
+        (op.audioFinalized && prior?.samples !== output.finalSamples)
+      ) {
+        void this.endNative(id, "INVALID_OUTPUT");
+        return false;
+      }
+    } else if (prior || op.audioFinalized) {
+      void this.endNative(id, "INVALID_OUTPUT");
+      return false;
     }
+    op.expectedOutput = output ?? null;
+    op.generationDone = true;
+    if (op.responseTimer) clearTimeout(op.responseTimer);
+    op.responseTimer = null;
     this.finishNativeResponse(op);
     return true;
   }
@@ -695,12 +744,13 @@ export class ConversationSession {
       !op ||
       op.responseId !== event.responseId ||
       !op.ready ||
-      op.generationDone ||
+      (op.generationDone && !op.expectedOutput) ||
       op.audioFinalized ||
       op.reconciling
     )
       return false;
     const samples = event.pcm?.length / 2;
+    const expected = op.expectedOutput;
     if (
       !event.itemId ||
       event.itemId.length > 128 ||
@@ -737,7 +787,11 @@ export class ConversationSession {
       output.contentIndex !== event.contentIndex ||
       output.done ||
       event.startSample !== output.samples ||
-      output.samples + samples > 1_440_000
+      output.samples + samples > 1_440_000 ||
+      (expected &&
+        (expected.itemId !== event.itemId ||
+          expected.contentIndex !== event.contentIndex ||
+          output.samples + samples > expected.finalSamples))
     ) {
       void this.endNative(op.id, "INVALID_OUTPUT");
       return false;
@@ -785,16 +839,17 @@ export class ConversationSession {
     const output = op?.output;
     if (!op || op.responseId !== responseId) return false;
     if (op.audioFinalized || output?.done) return false;
-    if (!output || output.samples !== finalSamples) {
+    if (
+      !output ||
+      output.samples !== finalSamples ||
+      (op.generationDone &&
+        (!op.expectedOutput || op.expectedOutput.finalSamples !== finalSamples))
+    ) {
       void this.endNative(id, "OUTPUT_COUNT_MISMATCH");
       return false;
     }
     output.done = true;
     op.audioFinalized = true;
-    if (op.generationDone && op.responseTimer) {
-      clearTimeout(op.responseTimer);
-      op.responseTimer = null;
-    }
     try {
       this.observer.nativeOutputDone?.(op.id, output.id, finalSamples);
       if (this.currentNative(id) !== op || op.output !== output) return false;
@@ -832,6 +887,11 @@ export class ConversationSession {
       return true;
     }
     if (state === "complete") {
+      op.completedOutput = {
+        itemId: output.itemId,
+        contentIndex: output.contentIndex,
+        samples: output.samples,
+      };
       op.output = null;
       this.finishNativeResponse(op);
       return true;

@@ -134,6 +134,148 @@ it("completes a text-only generation without output and allows a renewed turn", 
   expect(session.nativePress(op, 2)).toBe(true);
 });
 
+it("keeps a completed 31-second audio response admitted for paced delivery", async () => {
+  const { provider, session, outputDone } = fixture();
+  const op = await start(session, provider);
+  commit(session, op);
+  expect(provider.emitNativeResponse(op, "long")).toBe(true);
+  expect(
+    provider.emitNativeGenerationDone(op, "long", {
+      itemId: "item",
+      contentIndex: 0,
+      finalSamples: 744_000,
+    }),
+  ).toBe(true);
+  for (let startSample = 0; startSample < 744_000; startSample += 480) {
+    expect(
+      provider.emitNativeAudio(
+        op,
+        "long",
+        "item",
+        0,
+        startSample,
+        Buffer.alloc(960),
+      ),
+    ).toBe(true);
+    expect(session.nativePlayback(op, 1, startSample + 480, "playing")).toBe(
+      true,
+    );
+  }
+  expect(provider.emitNativeOutputDone(op, "long", 744_000)).toBe(true);
+  expect(session.nativePlayback(op, 1, 744_000, "complete")).toBe(true);
+  expect(outputDone).toHaveBeenCalledOnce();
+});
+
+it("accepts audio generation just before its deadline and keeps delivery open", async () => {
+  vi.useFakeTimers();
+  const { provider, session } = fixture();
+  const op = await start(session, provider);
+  commit(session, op);
+  expect(provider.emitNativeResponse(op, "edge")).toBe(true);
+  await vi.advanceTimersByTimeAsync(29_999);
+  expect(
+    provider.emitNativeGenerationDone(op, "edge", {
+      itemId: "item",
+      contentIndex: 0,
+      finalSamples: 480,
+    }),
+  ).toBe(true);
+  await vi.advanceTimersByTimeAsync(31_000);
+  expect(session.nativeOperationId()).toBe(op);
+  expect(
+    provider.emitNativeAudio(op, "edge", "item", 0, 0, Buffer.alloc(960)),
+  ).toBe(true);
+  expect(session.nativePlayback(op, 1, 480, "playing")).toBe(true);
+  expect(provider.emitNativeOutputDone(op, "edge", 480)).toBe(true);
+  expect(session.nativePlayback(op, 1, 480, "complete")).toBe(true);
+});
+
+it.each([
+  ["empty item", { itemId: "", contentIndex: 0, finalSamples: 1 }],
+  [
+    "unsafe index",
+    {
+      itemId: "item",
+      contentIndex: Number.MAX_SAFE_INTEGER + 1,
+      finalSamples: 1,
+    },
+  ],
+  ["negative index", { itemId: "item", contentIndex: -1, finalSamples: 1 }],
+  ["fractional count", { itemId: "item", contentIndex: 0, finalSamples: 1.5 }],
+  ["zero count", { itemId: "item", contentIndex: 0, finalSamples: 0 }],
+  [
+    "over-cap count",
+    { itemId: "item", contentIndex: 0, finalSamples: 1_440_001 },
+  ],
+] as const)("rejects %s generation metadata before clearing its deadline", async (_name, descriptor) => {
+  const { provider, session } = fixture();
+  const op = await start(session, provider);
+  commit(session, op);
+  expect(provider.emitNativeResponse(op, "r1")).toBe(true);
+  expect(provider.emitNativeGenerationDone(op, "r1", descriptor)).toBe(false);
+  expect(session.nativeOperationId()).toBeNull();
+});
+
+it("rejects a completed audio identity without a descriptor", async () => {
+  const { provider, session } = fixture();
+  const op = await start(session, provider);
+  commit(session, op);
+  expect(provider.emitNativeResponse(op, "r1")).toBe(true);
+  expect(
+    provider.emitNativeAudio(op, "r1", "item", 0, 0, Buffer.alloc(2)),
+  ).toBe(true);
+  expect(provider.emitNativeGenerationDone(op, "r1")).toBe(false);
+  expect(session.nativeOperationId()).toBeNull();
+});
+
+it("rejects delivery beyond a confirmed final count", async () => {
+  const { provider, session } = fixture();
+  const op = await start(session, provider);
+  commit(session, op);
+  expect(provider.emitNativeResponse(op, "r1")).toBe(true);
+  expect(
+    provider.emitNativeGenerationDone(op, "r1", {
+      itemId: "item",
+      contentIndex: 0,
+      finalSamples: 1,
+    }),
+  ).toBe(true);
+  expect(
+    provider.emitNativeAudio(op, "r1", "item", 0, 0, Buffer.alloc(4)),
+  ).toBe(false);
+  expect(session.nativeOperationId()).toBeNull();
+});
+
+it("rejects stale, mismatched and duplicate generation completion without advancing another response", async () => {
+  const { provider, session } = fixture();
+  const op = await start(session, provider);
+  commit(session, op);
+  expect(provider.emitNativeResponse(op, "r1")).toBe(true);
+  expect(provider.emitNativeGenerationDone("stale", "r1")).toBe(false);
+  expect(provider.emitNativeGenerationDone(op, "other")).toBe(false);
+  expect(provider.emitNativeGenerationDone(op, "r1")).toBe(true);
+  expect(provider.emitNativeGenerationDone(op, "r1")).toBe(false);
+  expect(session.nativeOperationId()).toBe(op);
+});
+
+it("rejects generation metadata that differs from delivered identity or count", async () => {
+  for (const descriptor of [
+    { itemId: "other", contentIndex: 0, finalSamples: 2 },
+    { itemId: "item", contentIndex: 1, finalSamples: 2 },
+    { itemId: "item", contentIndex: 0, finalSamples: 1 },
+  ]) {
+    const { provider, session } = fixture();
+    const op = await start(session, provider);
+    commit(session, op);
+    expect(provider.emitNativeResponse(op, "r1")).toBe(true);
+    expect(
+      provider.emitNativeAudio(op, "r1", "item", 0, 0, Buffer.alloc(4)),
+    ).toBe(true);
+    expect(provider.emitNativeGenerationDone(op, "r1", descriptor)).toBe(false);
+    expect(session.nativeOperationId()).toBeNull();
+  }
+});
+
 it("notifies normal response retirement once after generation and actual playback", async () => {
   const { provider, session } = fixture();
   const notify = vi.fn();
@@ -145,7 +287,13 @@ it("notifies normal response retirement once after generation and actual playbac
     provider.emitNativeAudio(op, "played", "item", 0, 0, Buffer.alloc(960)),
   ).toBe(true);
   expect(provider.emitNativeOutputDone(op, "played", 480)).toBe(true);
-  expect(provider.emitNativeGenerationDone(op, "played")).toBe(true);
+  expect(
+    provider.emitNativeGenerationDone(op, "played", {
+      itemId: "item",
+      contentIndex: 0,
+      finalSamples: 480,
+    }),
+  ).toBe(true);
   expect(notify).not.toHaveBeenCalled();
   expect(session.nativePlayback(op, 1, 480, "complete")).toBe(true);
   expect(notify).toHaveBeenCalledExactlyOnceWith(op, "played");
@@ -438,7 +586,13 @@ it("times out newly received unplayed output even after generation completion", 
     provider.emitNativeAudio(op, "response", "item", 0, 0, Buffer.alloc(960)),
   ).toBe(true);
   expect(provider.emitNativeOutputDone(op, "response", 480)).toBe(true);
-  expect(provider.emitNativeGenerationDone(op, "response")).toBe(true);
+  expect(
+    provider.emitNativeGenerationDone(op, "response", {
+      itemId: "item",
+      contentIndex: 0,
+      finalSamples: 480,
+    }),
+  ).toBe(true);
   await vi.advanceTimersByTimeAsync(5_001);
   expect(session.nativeOperationId()).toBeNull();
 });
@@ -618,7 +772,13 @@ it("ignores duplicate output completion after exact playback while generation is
   expect(provider.emitNativeOutputDone(op, "response", 1)).toBe(false);
   expect(outputDone).toHaveBeenCalledExactlyOnceWith(op, 1, 1);
   expect(session.nativeOperationId()).toBe(op);
-  expect(provider.emitNativeGenerationDone(op, "response")).toBe(true);
+  expect(
+    provider.emitNativeGenerationDone(op, "response", {
+      itemId: "item",
+      contentIndex: 0,
+      finalSamples: 1,
+    }),
+  ).toBe(true);
 });
 
 it("keeps an admitted Core result deliverable after duplicate played output completion", async () => {
@@ -652,7 +812,13 @@ it("keeps an admitted Core result deliverable after duplicate played output comp
   ).toBe(true);
   expect(provider.emitNativeOutputDone(op, "response", 1)).toBe(true);
   expect(session.nativePlayback(op, 1, 1, "complete")).toBe(true);
-  expect(provider.emitNativeGenerationDone(op, "response")).toBe(true);
+  expect(
+    provider.emitNativeGenerationDone(op, "response", {
+      itemId: "item",
+      contentIndex: 0,
+      finalSamples: 1,
+    }),
+  ).toBe(true);
   expect(provider.emitNativeOutputDone(op, "response", 1)).toBe(false);
   expect(session.nativeOperationId()).toBe(op);
   settle({ version: CONTRACT_VERSION, executed: true, trace_id: "tool-trace" });
@@ -1029,7 +1195,13 @@ it("does not report abort for exact completed output or empty input", async () =
     provider.emitNativeAudio(op, "response", "item", 0, 0, Buffer.alloc(2)),
   ).toBe(true);
   expect(provider.emitNativeOutputDone(op, "response", 1)).toBe(true);
-  expect(provider.emitNativeGenerationDone(op, "response")).toBe(true);
+  expect(
+    provider.emitNativeGenerationDone(op, "response", {
+      itemId: "item",
+      contentIndex: 0,
+      finalSamples: 1,
+    }),
+  ).toBe(true);
   expect(session.nativePlayback(op, 1, 1, "complete")).toBe(true);
   expect(inputAbort).not.toHaveBeenCalled();
   expect(outputAbort).not.toHaveBeenCalled();
@@ -1485,7 +1657,13 @@ it("rejects completed response identity reuse after a renewed committed turn", a
     provider.emitNativeAudio(op, "completed", "item", 0, 0, Buffer.alloc(2)),
   ).toBe(true);
   expect(provider.emitNativeOutputDone(op, "completed", 1)).toBe(true);
-  expect(provider.emitNativeGenerationDone(op, "completed")).toBe(true);
+  expect(
+    provider.emitNativeGenerationDone(op, "completed", {
+      itemId: "item",
+      contentIndex: 0,
+      finalSamples: 1,
+    }),
+  ).toBe(true);
   expect(session.nativePlayback(op, 1, 1, "complete")).toBe(true);
   commit(session, op, 2);
   expect(provider.emitNativeResponse(op, "completed")).toBe(false);
@@ -1517,7 +1695,13 @@ it("ends an operation before response identity retention can evict old IDs", asy
       provider.emitNativeAudio(op, id, `item-${i}`, 0, 0, Buffer.alloc(2)),
     ).toBe(true);
     expect(provider.emitNativeOutputDone(op, id, 1)).toBe(true);
-    expect(provider.emitNativeGenerationDone(op, id)).toBe(true);
+    expect(
+      provider.emitNativeGenerationDone(op, id, {
+        itemId: `item-${i}`,
+        contentIndex: 0,
+        finalSamples: 1,
+      }),
+    ).toBe(true);
     expect(session.nativePlayback(op, i + 1, 1, "complete")).toBe(true);
   }
   commit(session, op, 129);

@@ -103,7 +103,10 @@ The session installs cached context at Start and immediately before an accepted
 nonempty native commit. Only that commit or an earned tool-result continuation can
 admit a response. Provider generation completion, exact audio-final count, and
 client audible completion are separate transitions; tool-only and text-only
-responses need no output identity. The observer receives identified output completion
+responses need no output identity. For audio, the adapter validates the completed
+response's item/content identity and audio-final count before reporting generation
+completion. The session retains that expected output while the adapter paces frames;
+only real frames create a client output identity. The observer receives identified output completion
 after accepted frames. Optional observers receive identified input abort, output
 abort and operation ended facts after the relevant authority is revoked. The
 identified native input-abort entry rejects stale operation or utterance IDs.
@@ -113,8 +116,11 @@ continuation for earned tool results. Cancellation and End revoke that path.
 These internal facts are available to a future gateway; observer failure cannot
 block discard, response retirement or disconnect. The playback timer runs only
 for received unplayed samples.
-Interruption uses the conservative played cursor for provider reconciliation;
-failure or provider loss ends the operation.
+Interruption uses the conservative played cursor for provider reconciliation.
+The adapter also checks audio identities learned during cancellation and in its
+terminal response. A trustworthy single item can be truncated to zero before
+any frame reaches the client; ambiguous history closes the operation. Failed
+cancellation or reconciliation and provider loss end the operation.
 
 Native tools use the same validated intent and Core coordinator path. Session
 reservations count against the profile's 128-outcome capacity before dispatch;
