@@ -58,6 +58,7 @@ type ClientMessage =
     }
   | { type: "heartbeat" };
 type Output = { id: number; samples: number; played: number; done: boolean };
+type OwnedOperation = { expiresAt: number | null; lastOutputId: number };
 type Attachment = {
   socket: Socket;
   writer: NativeWriter;
@@ -74,7 +75,7 @@ type Attachment = {
   pressRequest: number | null;
   pressed: number | null;
   output: Output | null;
-  ownedOperations: Map<string, number | null>;
+  ownedOperations: Map<string, OwnedOperation>;
   revoked: boolean;
   heartbeat: ReturnType<typeof setInterval>;
 };
@@ -166,6 +167,8 @@ export class NativeGateway {
       return false;
     }
     output.samples += samples;
+    const owned = a.ownedOperations.get(operationId);
+    if (owned) owned.lastOutputId = Math.max(owned.lastOutputId, outputId);
     if (startSample === 0) this.status(a, "output_active");
     return true;
   }
@@ -237,11 +240,8 @@ export class NativeGateway {
   nativeOperationEnded(operationId: string, reason: string): void {
     const a = this.attachment;
     if (!a || a.revoked) return;
-    if (a.ownedOperations.has(operationId))
-      a.ownedOperations.set(
-        operationId,
-        Date.now() + OUTCOME_ROUTING_RETENTION_MS,
-      );
+    const owned = a.ownedOperations.get(operationId);
+    if (owned) owned.expiresAt = Date.now() + OUTCOME_ROUTING_RETENTION_MS;
     if (a.output) a.writer.purgeOutput(operationId, a.output.id);
     a.output = null;
     a.pressed = null;
@@ -285,8 +285,9 @@ export class NativeGateway {
 
   private pruneOwnedOperations(a: Attachment): void {
     const now = Date.now();
-    for (const [id, expiresAt] of a.ownedOperations)
-      if (expiresAt !== null && expiresAt <= now) a.ownedOperations.delete(id);
+    for (const [id, owned] of a.ownedOperations)
+      if (owned.expiresAt !== null && owned.expiresAt <= now)
+        a.ownedOperations.delete(id);
   }
 
   private safe(reason: string): string {
@@ -540,10 +541,18 @@ export class NativeGateway {
     }
     if (message.type === "playback") {
       const output = a.output;
+      const current = this.session.nativeOperationId();
+      const owned = a.ownedOperations.get(message.operation_id);
+      if (
+        owned &&
+        message.output_id <= owned.lastOutputId &&
+        (message.operation_id !== current || output?.id !== message.output_id)
+      )
+        return;
       if (
         !output ||
         output.id !== message.output_id ||
-        message.operation_id !== this.session.nativeOperationId() ||
+        message.operation_id !== current ||
         message.played_samples < output.played ||
         message.played_samples > output.samples ||
         (message.state === "complete" &&
@@ -671,12 +680,13 @@ export class NativeGateway {
           a.startPending = false;
           a.startRequest = null;
           if (id && !a.ownedOperations.has(id))
-            a.ownedOperations.set(
-              id,
-              this.session.nativeOperationId() === id
-                ? null
-                : Date.now() + OUTCOME_ROUTING_RETENTION_MS,
-            );
+            a.ownedOperations.set(id, {
+              expiresAt:
+                this.session.nativeOperationId() === id
+                  ? null
+                  : Date.now() + OUTCOME_ROUTING_RETENTION_MS,
+              lastOutputId: 0,
+            });
           this.reply(
             a,
             message.request_id,

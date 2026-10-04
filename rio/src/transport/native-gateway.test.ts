@@ -190,6 +190,159 @@ itMac(
   },
 );
 
+itMac(
+  "discards retired playback completion while successor input continues",
+  async () => {
+    const f = await fixture();
+    f.send({ type: "hello", request_id: 1, version: 1 });
+    f.send({ type: "media_ready", request_id: 2, ready: true });
+    f.send({ type: "start", request_id: 3 });
+    await f.until(() => f.messages.some((m) => m.request_id === 3));
+    const operation = f.messages.find((m) => m.request_id === 3).operation_id;
+    f.send({
+      type: "ptt_press",
+      request_id: 4,
+      operation_id: operation,
+      utterance_id: 1,
+      interrupted_output_id: null,
+      played_samples: 0,
+    });
+    await f.until(() => f.messages.some((m) => m.request_id === 4));
+    f.send({
+      type: "input_audio",
+      operation_id: operation,
+      utterance_id: 1,
+      start_sample: 0,
+      pcm_base64: Buffer.alloc(960).toString("base64"),
+    });
+    f.send({
+      type: "ptt_release",
+      request_id: 5,
+      operation_id: operation,
+      utterance_id: 1,
+      final_samples: 480,
+    });
+    await f.until(() => f.messages.some((m) => m.request_id === 5));
+    expect(f.provider.emitNativeResponse(operation, "response")).toBe(true);
+    expect(
+      f.provider.emitNativeAudio(
+        operation,
+        "response",
+        "item",
+        0,
+        0,
+        Buffer.alloc(960),
+      ),
+    ).toBe(true);
+    expect(f.provider.emitNativeOutputDone(operation, "response", 480)).toBe(
+      true,
+    );
+    expect(f.provider.emitNativeGenerationDone(operation, "response")).toBe(
+      true,
+    );
+    await f.until(() => f.messages.some((m) => m.type === "output_done"));
+    f.send({
+      type: "playback",
+      operation_id: operation,
+      output_id: 1,
+      played_samples: 480,
+      state: "complete",
+    });
+    f.send({
+      type: "ptt_press",
+      request_id: 6,
+      operation_id: operation,
+      utterance_id: 2,
+      interrupted_output_id: null,
+      played_samples: 0,
+    });
+    await f.until(() => f.messages.some((m) => m.request_id === 6));
+    expect(f.messages.find((m) => m.request_id === 6).result).toBe("ok");
+    f.send({
+      type: "input_audio",
+      operation_id: operation,
+      utterance_id: 2,
+      start_sample: 0,
+      pcm_base64: Buffer.alloc(960).toString("base64"),
+    });
+    f.send({
+      type: "playback",
+      operation_id: operation,
+      output_id: 1,
+      played_samples: 480,
+      state: "complete",
+    });
+    f.send({
+      type: "ptt_release",
+      request_id: 7,
+      operation_id: operation,
+      utterance_id: 2,
+      final_samples: 480,
+    });
+    await f.until(() => f.messages.some((m) => m.request_id === 7));
+    expect(f.messages.find((m) => m.request_id === 7).result).toBe("ok");
+    expect(f.provider.nativeCommits).toBe(2);
+    expect(f.session.nativeOperationId()).toBe(operation);
+  },
+);
+
+itMac("rejects an out-of-range cursor for the current output", async () => {
+  const f = await fixture();
+  f.send({ type: "hello", request_id: 1, version: 1 });
+  f.send({ type: "media_ready", request_id: 2, ready: true });
+  f.send({ type: "start", request_id: 3 });
+  await f.until(() => f.messages.some((m) => m.request_id === 3));
+  const operation = f.messages.find((m) => m.request_id === 3).operation_id;
+  f.send({
+    type: "ptt_press",
+    request_id: 4,
+    operation_id: operation,
+    utterance_id: 1,
+    interrupted_output_id: null,
+    played_samples: 0,
+  });
+  await f.until(() => f.messages.some((m) => m.request_id === 4));
+  f.send({
+    type: "input_audio",
+    operation_id: operation,
+    utterance_id: 1,
+    start_sample: 0,
+    pcm_base64: Buffer.alloc(960).toString("base64"),
+  });
+  f.send({
+    type: "ptt_release",
+    request_id: 5,
+    operation_id: operation,
+    utterance_id: 1,
+    final_samples: 480,
+  });
+  await f.until(() => f.messages.some((m) => m.request_id === 5));
+  expect(f.provider.emitNativeResponse(operation, "response")).toBe(true);
+  expect(
+    f.provider.emitNativeAudio(
+      operation,
+      "response",
+      "item",
+      0,
+      0,
+      Buffer.alloc(960),
+    ),
+  ).toBe(true);
+  await f.until(() => f.messages.some((m) => m.type === "output_audio"));
+  const closed = new Promise<void>((resolve) =>
+    f.socket.once("close", resolve),
+  );
+  f.send({
+    type: "playback",
+    operation_id: operation,
+    output_id: 1,
+    played_samples: 481,
+    state: "playing",
+  });
+  await closed;
+  expect(f.session.nativeOperationId()).toBeNull();
+});
+
 itMac("closes an attachment on request replay or wrong direction", async () => {
   const f = await fixture();
   f.send({ type: "hello", request_id: 1, version: 1 });
@@ -428,6 +581,30 @@ itMac(
       f.messages.findIndex((m) => m.request_id === 6),
     );
     expect(f.messages.find((m) => m.request_id === 6).result).toBe("ok");
+    f.send({
+      type: "input_audio",
+      operation_id: operation,
+      utterance_id: 2,
+      start_sample: 0,
+      pcm_base64: Buffer.alloc(960).toString("base64"),
+    });
+    f.send({
+      type: "playback",
+      operation_id: operation,
+      output_id: 1,
+      played_samples: 240,
+      state: "aborted",
+    });
+    f.send({
+      type: "ptt_release",
+      request_id: 7,
+      operation_id: operation,
+      utterance_id: 2,
+      final_samples: 480,
+    });
+    await f.until(() => f.messages.some((m) => m.request_id === 7));
+    expect(f.messages.find((m) => m.request_id === 7).result).toBe("ok");
+    expect(f.provider.nativeCommits).toBe(2);
   },
 );
 
