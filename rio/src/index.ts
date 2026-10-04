@@ -1,14 +1,22 @@
 import { CONTRACT_VERSION } from "./contracts/index";
 import { configuredProvider } from "./conversation/config";
+import { DeterministicProvider } from "./conversation/deterministic";
 import { PcmOutput } from "./conversation/pcm-output";
 import { ConversationSession } from "./conversation/session";
 import { RioCoordinator } from "./coordinator/coordinator";
 import { buildStateContextPrompt, CoreStateClient } from "./core/state-client";
 import { createLogger } from "./logging";
+import { resolveAppPaths } from "./paths";
 import { startAudioServer } from "./transport/audio-ws";
+import { nativeEndpointPath } from "./transport/native-endpoint";
+import { NativeGateway } from "./transport/native-gateway";
+import { selectCloudSource } from "./transport/native-source";
 import { loadIpcToken } from "./transport/token";
 
 const log = createLogger("rio:index");
+const cloudSource = selectCloudSource(process.env.RIO_CLOUD_SOURCE);
+const nativePaths = cloudSource === "native_client" ? resolveAppPaths() : null;
+if (nativePaths) nativeEndpointPath(nativePaths.root);
 const ipcToken = loadIpcToken();
 const coordinator = new RioCoordinator(
   process.env.CORE_WS_URL ?? "ws://127.0.0.1:7200",
@@ -19,29 +27,49 @@ const coordinator = new RioCoordinator(
 const stateClient = new CoreStateClient(
   process.env.CORE_HTTP_URL ?? "http://127.0.0.1:7201",
 );
-const provider = configuredProvider();
+let provider = cloudSource === "legacy" ? configuredProvider() : null;
+let gateway: NativeGateway | null = null;
 const pcmOutput = new PcmOutput((bytes, final) =>
   coordinator.sendAudioResponseBinary(bytes, 24000, final),
 );
 let fallback = false;
 const conversation = new ConversationSession(
   {
-    sendToolRequest: (intent, args) => {
-      if (!stateClient.isSynchronized())
+    sendToolRequest: (intent, args, hooks) => {
+      if (!coordinator.isReady() || !stateClient.isSynchronized())
         return Promise.resolve({
           version: CONTRACT_VERSION,
           executed: false,
           blocked_reason: "CORE_UNAVAILABLE" as const,
         });
-      return coordinator.sendToolRequest(intent, args);
+      return coordinator.sendToolRequest(intent, args, hooks);
     },
   },
   {
-    transcript: (text, speaker, final) =>
-      coordinator.sendTranscript(text, speaker, final),
+    nativeTranscript: (id, speaker, text, final) =>
+      gateway?.nativeTranscript(id, speaker, text, final),
+    nativeAudio: (id, outputId, start, pcm) =>
+      gateway?.nativeAudio(id, outputId, start, pcm) ?? false,
+    nativeOutputDone: (id, outputId, finalSamples) =>
+      gateway?.nativeOutputDone(id, outputId, finalSamples),
+    nativeInputAborted: (id, utteranceId, reason) =>
+      gateway?.nativeInputAborted(id, utteranceId, reason),
+    nativeOutputAborted: (id, outputId, reason) =>
+      gateway?.nativeOutputAborted(id, outputId, reason),
+    nativeOperationEnded: (id, reason) =>
+      gateway?.nativeOperationEnded(id, reason),
+    nativeOutcome: (record) => gateway?.nativeOutcome(record),
+    transcript: (text, speaker, final) => {
+      if (cloudSource === "legacy")
+        coordinator.sendTranscript(text, speaker, final);
+    },
     health: (ready, terminalReason) => {
       log.info({ provider: provider?.id, ready }, "Provider health");
-      if (!ready) {
+      if (cloudSource === "native_client") {
+        gateway?.refreshStatus(
+          terminalReason ?? (ready ? "provider_ready" : "provider_unavailable"),
+        );
+      } else if (!ready) {
         pcmOutput.reset();
         fallback = false;
         coordinator.sendRioStatus("idle");
@@ -57,88 +85,113 @@ const conversation = new ConversationSession(
         coordinator.sendTranscript("Voice connection restored.", "kiki", true);
     },
     done: () => {
+      if (cloudSource === "native_client") {
+        gateway?.refreshStatus("response_done");
+        return;
+      }
       pcmOutput.reset();
       if (!conversation.isPressed() && !conversation.isResponding())
         coordinator.sendRioStatus("idle");
     },
     inputEnded: (submitted) => {
+      if (cloudSource === "native_client") return;
       fallback = false;
       if (!submitted) coordinator.sendRioStatus("idle");
     },
   },
 );
+if (nativePaths)
+  gateway = new NativeGateway(
+    nativePaths.root,
+    conversation,
+    null,
+    () => coordinator.isReady() && stateClient.isSynchronized(),
+  );
 
 // PCM is optional media transport; a native endpoint keeps its media locally.
-provider?.pcm?.onAudio((base64) => {
-  coordinator.sendRioStatus("responding");
-  pcmOutput.append(Buffer.from(base64, "base64"));
-});
-provider?.pcm?.onAudioDone(() => pcmOutput.finish());
+if (cloudSource === "legacy")
+  provider?.pcm?.onAudio((base64) => {
+    coordinator.sendRioStatus("responding");
+    pcmOutput.append(Buffer.from(base64, "base64"));
+  });
+if (cloudSource === "legacy")
+  provider?.pcm?.onAudioDone(() => pcmOutput.finish());
 coordinator.onConnectionChanged((ready) => {
   // A replacement control connection requires a new authoritative baseline.
   stateClient.disconnect();
   if (ready) stateClient.connect();
   else {
-    conversation.cancelInput();
-    fallback = false;
+    if (cloudSource === "legacy") {
+      conversation.cancelInput();
+      fallback = false;
+    }
   }
+  gateway?.refreshStatus("core_changed");
 });
 coordinator.onFatalLatch((reason) => {
   log.error({ reason }, "Core requires operator recovery");
   void conversation.close();
 });
-stateClient.onStateChanged((state) =>
-  conversation.updateState(buildStateContextPrompt(state)),
-);
-
-const audioServer = startAudioServer({
-  port: Number(process.env.AUDIO_WS_PORT ?? "8080"),
-  token: ipcToken,
-  onStart: (channel) => {
-    if (
-      !provider?.pcm ||
-      (!channel?.is_fallback && channel?.recipient_type !== "SystemAgent")
-    )
-      return false;
-    if (channel?.is_fallback && conversation.isPressed() && !fallback)
-      return false;
-    if (
-      channel?.is_fallback &&
-      !conversation.isPressed() &&
-      provider.getIsResponding()
-    )
-      return false;
-    if (
-      conversation.press({
-        channel,
-        state: buildStateContextPrompt(stateClient.getState()),
-      })
-    ) {
-      fallback = channel?.is_fallback === true;
-      coordinator.sendRioStatus("listening");
-      return true;
-    }
-    return false;
-  },
-  onEnd: () => conversation.cancelInput(),
-  onAudio: (audio, channel, final) => {
-    if (!conversation.isPressed()) return;
-    if (channel?.is_fallback && !fallback) return;
-    conversation.appendAudio(audio);
-    if (final) {
-      const submitted = conversation.release();
-      fallback = false;
-      if (submitted) coordinator.sendRioStatus("processing");
-    }
-  },
+stateClient.onStateChanged((state) => {
+  conversation.updateState(buildStateContextPrompt(state));
+  gateway?.refreshStatus("core_changed");
 });
 
+let audioServer: ReturnType<typeof startAudioServer> | null = null;
+function startLocalAudioServer() {
+  return startAudioServer({
+    port: Number(process.env.AUDIO_WS_PORT ?? "8080"),
+    token: ipcToken,
+    onStart: (channel) => {
+      if (
+        cloudSource !== "legacy" ||
+        !provider?.pcm ||
+        (!channel?.is_fallback && channel?.recipient_type !== "SystemAgent")
+      )
+        return false;
+      if (channel?.is_fallback && conversation.isPressed() && !fallback)
+        return false;
+      if (
+        channel?.is_fallback &&
+        !conversation.isPressed() &&
+        provider.getIsResponding()
+      )
+        return false;
+      if (
+        conversation.press({
+          channel,
+          state: buildStateContextPrompt(stateClient.getState()),
+        })
+      ) {
+        fallback = channel?.is_fallback === true;
+        coordinator.sendRioStatus("listening");
+        return true;
+      }
+      return false;
+    },
+    onEnd: () => conversation.cancelInput(),
+    onAudio: (audio, channel, final) => {
+      if (!conversation.isPressed()) return;
+      if (channel?.is_fallback && !fallback) return;
+      conversation.appendAudio(audio);
+      if (final) {
+        const submitted = conversation.release();
+        fallback = false;
+        if (submitted) coordinator.sendRioStatus("processing");
+      }
+    },
+  });
+}
+
 async function shutdown() {
+  if (gateway) await gateway.close();
   await conversation.close();
   stateClient.disconnect();
   coordinator.disconnect();
-  for (const client of audioServer.clients) client.terminate();
-  audioServer.close();
+  if (audioServer) {
+    for (const client of audioServer.clients) client.terminate();
+    audioServer.close();
+  }
 }
 process.once("SIGINT", () => {
   void shutdown();
@@ -146,21 +199,39 @@ process.once("SIGINT", () => {
 process.once("SIGTERM", () => {
   void shutdown();
 });
-void coordinator
-  .connectToCore()
-  .catch((error) =>
-    log.error(
-      { err: error },
-      "Core startup failed; reconnect policy remains active",
-    ),
-  );
-if (provider)
-  void conversation
-    .replace(provider)
+void (async () => {
+  if (gateway) {
+    // Bind the validated private chain before configuredProvider can create
+    // generic application directories with ordinary umask permissions.
+    await gateway.listen();
+    provider =
+      process.env.RIO_PROVIDER === "deterministic"
+        ? new DeterministicProvider(true)
+        : configuredProvider();
+    gateway.setProvider(provider);
+  }
+  audioServer = startLocalAudioServer();
+  void coordinator
+    .connectToCore()
     .catch((error) =>
       log.error(
         { err: error },
-        "Provider connection failed; no provider fallback",
+        "Core startup failed; reconnect policy remains active",
       ),
     );
-else log.info("No configured conversation provider");
+  if (cloudSource === "legacy" && provider)
+    void conversation
+      .replace(provider)
+      .catch((error) =>
+        log.error(
+          { err: error },
+          "Provider connection failed; no provider fallback",
+        ),
+      );
+  else if (!provider) log.info("No configured conversation provider");
+})().catch((error) => {
+  log.error({ err: error }, "Rio startup failed");
+  void shutdown().finally(() => {
+    process.exitCode = 1;
+  });
+});

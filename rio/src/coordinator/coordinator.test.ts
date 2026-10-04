@@ -85,6 +85,77 @@ function createConnectedCoordinator(): {
 }
 
 describe("RioCoordinator", () => {
+  it("checks native authority at the send boundary and acknowledges only an actual send", async () => {
+    const { coordinator, mockSend } = createConnectedCoordinator();
+    const onSent = vi.fn();
+    const args = { recipient: "Texaco" };
+    const denied = await coordinator.sendToolRequest(
+      "COMMS.TANKER_REQUEST_REFUEL",
+      args,
+      { authorized: () => false, onSent },
+    );
+    expect(denied.executed).toBe(false);
+    expect(mockSend).not.toHaveBeenCalled();
+    expect(onSent).not.toHaveBeenCalled();
+    const pending = coordinator.sendToolRequest(
+      "COMMS.TANKER_REQUEST_REFUEL",
+      args,
+      { authorized: () => true, onSent },
+    );
+    expect(mockSend).toHaveBeenCalledTimes(1);
+    const request = JSON.parse(mockSend.mock.calls[0][0]).payload;
+    expect(onSent).toHaveBeenCalledExactlyOnceWith(request.trace_id);
+    asInternals(coordinator).handleCoreMessage(
+      JSON.stringify({
+        type: "tool_response",
+        payload: {
+          version: CONTRACT_VERSION,
+          executed: true,
+          trace_id: request.trace_id,
+        },
+      }),
+    );
+    expect((await pending).executed).toBe(true);
+    coordinator.disconnect();
+  });
+  it("delivers an actual Core result after send authority is revoked", async () => {
+    const { coordinator, mockSend } = createConnectedCoordinator();
+    let authorized = true;
+    const onSent = vi.fn();
+    const pending = coordinator.sendToolRequest(
+      "COMMS.TANKER_REQUEST_REFUEL",
+      { recipient: "Texaco" },
+      { authorized: () => authorized, onSent },
+    );
+    const trace = JSON.parse(mockSend.mock.calls[0][0]).payload.trace_id;
+    expect(onSent).toHaveBeenCalledExactlyOnceWith(trace);
+    authorized = false;
+    asInternals(coordinator).handleCoreMessage(
+      JSON.stringify({
+        type: "tool_response",
+        payload: { version: CONTRACT_VERSION, executed: true, trace_id: trace },
+      }),
+    );
+    expect((await pending).executed).toBe(true);
+    expect(onSent).toHaveBeenCalledTimes(1);
+    coordinator.disconnect();
+  });
+  it("does not acknowledge a trace when the socket send fails synchronously", async () => {
+    const { coordinator, mockSend } = createConnectedCoordinator();
+    mockSend.mockImplementation(() => {
+      throw new Error("socket closed");
+    });
+    const onSent = vi.fn();
+    await expect(
+      coordinator.sendToolRequest(
+        "COMMS.TANKER_REQUEST_REFUEL",
+        { recipient: "Texaco" },
+        { authorized: () => true, onSent },
+      ),
+    ).rejects.toThrow("socket closed");
+    expect(onSent).not.toHaveBeenCalled();
+    coordinator.disconnect();
+  });
   describe("authenticated outbound control connection", () => {
     it("sends the token-bearing Core handshake before becoming ready", () => {
       const coordinator = new RioCoordinator("ws://127.0.0.1:7200", {

@@ -1,5 +1,9 @@
 import type {
   ConversationProvider,
+  NativeAudioEvent,
+  NativeConversationProvider,
+  NativeToolProposal,
+  NativeTranscriptEvent,
   ProviderCapabilities,
   ProviderContext,
   ProviderSessionConfig,
@@ -13,6 +17,27 @@ import type {
 export class DeterministicProvider implements ConversationProvider {
   readonly id = "deterministic";
   readonly capabilities: ProviderCapabilities;
+  readonly native?: NativeConversationProvider;
+  readonly nativeInput: Buffer[] = [];
+  nativeCommits = 0;
+  nativeReconciles = true;
+  private nativeTool: (
+    proposal: NativeToolProposal,
+  ) => Promise<ProviderToolResult | null> = async () => null;
+  private nativeAudio: (event: NativeAudioEvent) => boolean = () => false;
+  private nativeTranscript: (event: NativeTranscriptEvent) => boolean = () =>
+    false;
+  private nativeResponse: (operationId: string, responseId: string) => boolean =
+    () => false;
+  private nativeGenerationDone: (
+    operationId: string,
+    responseId: string,
+  ) => boolean = () => false;
+  private nativeDone: (
+    operationId: string,
+    responseId: string,
+    finalSamples: number,
+  ) => boolean = () => false;
   configuration: ProviderSessionConfig | null = null;
   context: ProviderContext | null = null;
   readonly results: Array<{ callId: string; result: ProviderToolResult }> = [];
@@ -26,6 +51,7 @@ export class DeterministicProvider implements ConversationProvider {
     proposal: ProviderToolProposal,
   ) => Promise<ProviderToolResult | null> = async () => null;
   constructor(nativeMedia = false) {
+    if (nativeMedia) this.native = this;
     this.capabilities = {
       media: nativeMedia ? "native" : "none",
       text: true,
@@ -33,6 +59,106 @@ export class DeterministicProvider implements ConversationProvider {
       reconnect: "manual",
       interruption: "cancel-response",
     };
+  }
+  appendNativeInput(audio: Buffer) {
+    this.nativeInput.push(Buffer.from(audio));
+  }
+  commitNativeInput() {
+    this.nativeCommits++;
+    this.nativeInput.length = 0;
+  }
+  discardNativeInput() {
+    this.nativeInput.length = 0;
+  }
+  cancelNativeResponse(_responseId: string) {
+    this.done();
+  }
+  reconcileNativeHistory(
+    _itemId: string,
+    _contentIndex: number,
+    _playedSamples: number,
+  ) {
+    return this.nativeReconciles;
+  }
+  onNativeToolProposal(
+    callback: (
+      proposal: NativeToolProposal,
+    ) => Promise<ProviderToolResult | null>,
+  ) {
+    this.nativeTool = callback;
+  }
+  onNativeAudio(callback: (event: NativeAudioEvent) => boolean) {
+    this.nativeAudio = callback;
+  }
+  onNativeTranscript(callback: (event: NativeTranscriptEvent) => boolean) {
+    this.nativeTranscript = callback;
+  }
+  emitNativeTranscript(
+    operationId: string,
+    responseId: string | null,
+    speaker: "pilot" | "rio",
+    text: string,
+    final: boolean,
+  ) {
+    return this.nativeTranscript({
+      operationId,
+      responseId,
+      speaker,
+      text,
+      final,
+    });
+  }
+  onNativeResponse(
+    callback: (operationId: string, responseId: string) => boolean,
+  ) {
+    this.nativeResponse = callback;
+  }
+  onNativeOutputDone(
+    callback: (
+      operationId: string,
+      responseId: string,
+      finalSamples: number,
+    ) => boolean,
+  ) {
+    this.nativeDone = callback;
+  }
+  onNativeGenerationDone(
+    callback: (operationId: string, responseId: string) => boolean,
+  ) {
+    this.nativeGenerationDone = callback;
+  }
+  emitNativeGenerationDone(operationId: string, responseId: string) {
+    return this.nativeGenerationDone(operationId, responseId);
+  }
+  emitNativeResponse(operationId: string, responseId: string) {
+    return this.nativeResponse(operationId, responseId);
+  }
+  emitNativeOutputDone(
+    operationId: string,
+    responseId: string,
+    finalSamples: number,
+  ) {
+    return this.nativeDone(operationId, responseId, finalSamples);
+  }
+  proposeNative(proposal: NativeToolProposal) {
+    return this.nativeTool(proposal);
+  }
+  emitNativeAudio(
+    operationId: string,
+    responseId: string,
+    itemId: string,
+    contentIndex: number,
+    startSample: number,
+    pcm: Buffer,
+  ) {
+    return this.nativeAudio({
+      operationId,
+      responseId,
+      itemId,
+      contentIndex,
+      startSample,
+      pcm,
+    });
   }
   configure(config: ProviderSessionConfig) {
     this.configuration = config;
