@@ -7,6 +7,25 @@ import { promisify } from "node:util";
 const run = promisify(execFile);
 const LIMIT = 64 * 1024;
 const unsafe = () => new Error("OPENAI_SOURCE_UNSAFE");
+const ACL_RIGHTS = new Set([
+  "delete",
+  "readattr",
+  "writeattr",
+  "readextattr",
+  "writeextattr",
+  "readsecurity",
+  "writesecurity",
+  "chown",
+  "list",
+  "search",
+  "add_file",
+  "add_subdirectory",
+  "delete_child",
+  "read",
+  "write",
+  "append",
+  "execute",
+]);
 const validToken = (value: unknown): value is string =>
   typeof value === "string" &&
   value.length > 0 &&
@@ -27,20 +46,35 @@ async function safeMetadata(path: string, file: boolean): Promise<Stats> {
           !(stat.uid === 0 && (stat.mode & 0o1000) !== 0))))
   )
     throw unsafe();
-  // Darwin's ls -le prints '+' and numbered ACEs for ACLs. Extended attributes
-  // ('@') are unrelated. An unavailable inspector cannot establish safety.
+  // Darwin's ls -le prints numbered ACL entries. An '@' can coexist with an
+  // ACL, so inspect the entries even when '+' is not the mode marker.
   if (process.platform !== "darwin") throw unsafe();
   const { stdout } = await run("/bin/ls", ["-lde", path], {
     timeout: 500,
     maxBuffer: 8192,
   });
-  const first = stdout.split("\n", 1)[0] ?? "";
+  if (!stdout.endsWith("\n")) throw unsafe();
+  const [first = "", ...entries] = stdout.slice(0, -1).split("\n");
   if (
     !/^[-d][rwxStTs-]{9}[ +@]/.test(first) ||
-    first[10] === "+" ||
-    /\n\s*\d+:/.test(stdout)
+    (first[10] === "+" && entries.length === 0) ||
+    (first[10] === " " && entries.length !== 0)
   )
     throw unsafe();
+  for (const [index, entry] of entries.entries()) {
+    const fields = entry.trim().split(/\s+/);
+    const [kind, name, extra] = (fields[1] ?? "").split(":");
+    if (
+      fields.length !== 4 ||
+      fields[0] !== `${index}:` ||
+      (kind !== "user" && kind !== "group") ||
+      !name ||
+      extra !== undefined ||
+      fields[2] !== "deny" ||
+      !(fields[3] ?? "").split(",").every((right) => ACL_RIGHTS.has(right))
+    )
+      throw unsafe();
+  }
   return stat;
 }
 
