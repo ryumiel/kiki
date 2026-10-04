@@ -630,3 +630,112 @@ itMac(
   },
   7_000,
 );
+
+itMac(
+  "bounds operation identities retained for late outcomes",
+  async () => {
+    const f = await fixture();
+    f.send({ type: "hello", request_id: 1, version: 1 });
+    f.send({ type: "media_ready", request_id: 2, ready: true });
+    await f.until(() => f.messages.some((m) => m.request_id === 2));
+    for (let index = 0; index < 128; index++) {
+      const startRequest = 3 + index * 2;
+      const endRequest = startRequest + 1;
+      f.send({ type: "start", request_id: startRequest });
+      await f.until(() =>
+        f.messages.some((m) => m.request_id === startRequest),
+      );
+      const start = f.messages.find((m) => m.request_id === startRequest);
+      expect(start.result).toBe("ok");
+      f.send({
+        type: "end",
+        request_id: endRequest,
+        operation_id: start.operation_id,
+      });
+      await f.until(() => f.messages.some((m) => m.request_id === endRequest));
+    }
+    f.send({ type: "start", request_id: 259 });
+    await f.until(() => f.messages.some((m) => m.request_id === 259));
+    expect(f.messages.find((m) => m.request_id === 259)).toMatchObject({
+      result: "capacity",
+      operation_id: null,
+      reason: "outcome_history_capacity",
+    });
+    expect(f.session.nativeOperationId()).toBeNull();
+    const now = Date.now();
+    const clock = vi.spyOn(Date, "now").mockReturnValue(now + 60_001);
+    try {
+      f.send({ type: "start", request_id: 260 });
+      await f.until(() => f.messages.some((m) => m.request_id === 260));
+      expect(f.messages.find((m) => m.request_id === 260).result).toBe("ok");
+    } finally {
+      clock.mockRestore();
+    }
+  },
+  15_000,
+);
+
+itMac(
+  "bounds repeated End requests while the first cleanup is pending",
+  async () => {
+    const f = await fixture();
+    f.send({ type: "hello", request_id: 1, version: 1 });
+    f.send({ type: "media_ready", request_id: 2, ready: true });
+    f.send({ type: "start", request_id: 3 });
+    await f.until(() =>
+      f.messages.some((m) => m.request_id === 3 && m.result === "ok"),
+    );
+    const operation = f.messages.find((m) => m.request_id === 3).operation_id;
+    let release!: () => void;
+    vi.spyOn(f.provider, "disconnect").mockImplementation(
+      () =>
+        new Promise<void>((resolve) => {
+          release = resolve;
+        }),
+    );
+    const end = vi.spyOn(f.session, "endNative");
+    const requests = [
+      { type: "end", request_id: 4, operation_id: operation },
+      ...Array.from({ length: 9 }, (_, index) => ({
+        type: "end",
+        request_id: index + 5,
+        operation_id: null,
+      })),
+    ];
+    f.socket.write(
+      requests.map((message) => `${JSON.stringify(message)}\n`).join(""),
+    );
+    try {
+      await f.until(() => f.messages.some((m) => m.request_id === 13));
+      expect(end).toHaveBeenCalledTimes(1);
+      for (let requestId = 5; requestId <= 13; requestId++)
+        expect(f.messages.find((m) => m.request_id === requestId).result).toBe(
+          "busy",
+        );
+    } finally {
+      release();
+    }
+    await f.until(() => f.messages.some((m) => m.request_id === 4));
+    expect(f.messages.find((m) => m.request_id === 4).result).toBe("ok");
+  },
+);
+
+itMac("a stale End does not block the current operation's End", async () => {
+  const f = await fixture();
+  f.send({ type: "hello", request_id: 1, version: 1 });
+  f.send({ type: "media_ready", request_id: 2, ready: true });
+  f.send({ type: "start", request_id: 3 });
+  await f.until(() => f.messages.some((m) => m.request_id === 3));
+  const operation = f.messages.find((m) => m.request_id === 3).operation_id;
+  f.send({
+    type: "end",
+    request_id: 4,
+    operation_id: "00000000000000000000000000000000",
+  });
+  await f.until(() => f.messages.some((m) => m.request_id === 4));
+  expect(f.messages.find((m) => m.request_id === 4).result).toBe("stale");
+  f.send({ type: "end", request_id: 5, operation_id: operation });
+  await f.until(() => f.messages.some((m) => m.request_id === 5));
+  expect(f.messages.find((m) => m.request_id === 5).result).toBe("ok");
+  expect(f.session.nativeOperationId()).toBeNull();
+});

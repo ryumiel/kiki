@@ -5,6 +5,7 @@ import {
   mkdirSync,
   mkdtempSync,
   readFileSync,
+  renameSync,
   rmSync,
   symlinkSync,
   unlinkSync,
@@ -131,3 +132,20 @@ itMac("preserves a replacement file during owned cleanup", async () => {
   await endpoint.close();
   expect(readFileSync(endpoint.path, "utf8")).toBe("replacement");
 });
+
+itMac(
+  "does not remove a replacement directory during owned cleanup",
+  async () => {
+    const directory = root();
+    const endpoint = await listenNativeEndpoint(directory, (socket) =>
+      socket.end(),
+    );
+    const parent = join(directory, "runtime");
+    const original = join(parent, "rio-client");
+    const moved = join(parent, "rio-client-original");
+    renameSync(original, moved);
+    mkdirSync(original, { mode: 0o700 });
+    await endpoint.close();
+    expect(existsSync(original)).toBe(true);
+  },
+);

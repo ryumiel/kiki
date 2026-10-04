@@ -49,9 +49,10 @@ missing current-user private directories with mode 0700. Existing private-chain
 directories must already be current-user owned 0700. The socket is mode 0600.
 Rio's gateway owns exclusive endpoint creation and cleanup. Concurrent starts
 cannot unlink a live service's socket; the client never removes it. Startup
-refuses a preexisting path, and cleanup checks the bound socket identity before
-removal. Concurrent-process tests exercise this refusal. Path permissions provide local
-authentication; no pairing, reusable token, discovery or LAN listener is required.
+refuses a preexisting path, and cleanup checks the bound socket and created
+directory identities before removal. Concurrent-process tests exercise this refusal.
+Path permissions provide local authentication; no pairing, reusable token,
+discovery or LAN listener is required.
 
 Accept one client attachment. Reject a second without disrupting the first.
 Loss of the owning attachment ends voice authority. Reattachment may recover an
@@ -123,7 +124,13 @@ End revokes input, output and tool admission before asynchronous cleanup. A null
 operation ID targets this connection's pending Start or current operation, so
 cancellation works before Start returns an ID. Late callbacks cannot revive an
 ended operation. Repeated End is harmless; a stale identity cannot cancel another
-operation. A new Start must not overlap unfinished provider cleanup.
+operation. While one End cleanup is pending, further Ends receive `busy` with
+`end_pending` and do not start more cleanup work. A new Start must not overlap
+unfinished provider cleanup. The gateway retains at most 128 operation IDs on
+one attachment for routing late outcomes. An ended ID leaves that routing set
+60 s after the operation ends; at capacity a fresh Start receives `capacity` with
+`outcome_history_capacity` until a retained ID expires. The current operation
+remains usable at capacity.
 At the Rio session seam, cancellation starts provider disconnect while connect
 is pending. Rio keeps the source quarantined until late connect settles and
 any resulting allocation is disconnected. The gateway still owns wire replies

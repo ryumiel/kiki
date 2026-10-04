@@ -9,6 +9,10 @@ import {
 } from "./native-endpoint";
 import { NativeWriter } from "./native-writer";
 
+const nativeProfile: { limits: { outcome_capacity: number } } =
+  require("../../../contracts/native-client-v1.json");
+const OUTCOME_ROUTING_RETENTION_MS = 60_000;
+
 type Message = Record<string, any>;
 type Output = { id: number; samples: number; played: number; done: boolean };
 type Attachment = {
@@ -21,12 +25,13 @@ type Attachment = {
   ready: boolean;
   startPending: boolean;
   startRequest: number | null;
+  endPending: boolean;
   pending: number;
   pressPending: boolean;
   pressRequest: number | null;
   pressed: number | null;
   output: Output | null;
-  ownedOperations: Set<string>;
+  ownedOperations: Map<string, number | null>;
   revoked: boolean;
   heartbeat: ReturnType<typeof setInterval>;
 };
@@ -187,6 +192,11 @@ export class NativeGateway {
   nativeOperationEnded(operationId: string, reason: string): void {
     const a = this.attachment;
     if (!a || a.revoked) return;
+    if (a.ownedOperations.has(operationId))
+      a.ownedOperations.set(
+        operationId,
+        Date.now() + OUTCOME_ROUTING_RETENTION_MS,
+      );
     if (a.output) a.writer.purgeOutput(operationId, a.output.id);
     a.output = null;
     a.pressed = null;
@@ -213,6 +223,7 @@ export class NativeGateway {
   nativeOutcome(record: unknown): void {
     const a = this.attachment;
     const operationId = (record as { operation_id?: unknown })?.operation_id;
+    if (a) this.pruneOwnedOperations(a);
     if (
       a &&
       !a.revoked &&
@@ -225,6 +236,12 @@ export class NativeGateway {
   refreshStatus(reason = "state_changed"): void {
     const a = this.attachment;
     if (a?.hello && !a.revoked) this.status(a, reason);
+  }
+
+  private pruneOwnedOperations(a: Attachment): void {
+    const now = Date.now();
+    for (const [id, expiresAt] of a.ownedOperations)
+      if (expiresAt !== null && expiresAt <= now) a.ownedOperations.delete(id);
   }
 
   private safe(reason: string): string {
@@ -269,12 +286,13 @@ export class NativeGateway {
     a.ready = false;
     a.startPending = false;
     a.startRequest = null;
+    a.endPending = false;
     a.pending = 0;
     a.pressPending = false;
     a.pressRequest = null;
     a.pressed = null;
     a.output = null;
-    a.ownedOperations = new Set();
+    a.ownedOperations = new Map();
     a.revoked = false;
     a.writer = new NativeWriter(socket, () => this.revoke(a));
     a.decoder = new NativeClientDecoder("client", (message) =>
@@ -399,12 +417,17 @@ export class NativeGateway {
       return;
     }
     if (message.type === "end") {
+      if (a.endPending) {
+        this.reply(a, message.request_id, "busy", null, "end_pending");
+        return;
+      }
       const current = this.session.nativeOperationId();
       const hadPendingStart = a.startPending;
       if (message.operation_id && message.operation_id !== current) {
         this.reply(a, message.request_id, "stale", current, "operation_stale");
         return;
       }
+      a.endPending = true;
       if (a.startRequest !== null) {
         this.reply(a, a.startRequest, "not_ready", null, "start_cancelled");
         a.startRequest = null;
@@ -419,8 +442,9 @@ export class NativeGateway {
       }
       a.pressed = null;
       const idle = !current && !hadPendingStart;
-      void this.session.endNative(message.operation_id).then((confirmed) => {
+      const finish = (confirmed: boolean) => {
         if (this.attachment !== a || a.revoked) return;
+        a.endPending = false;
         this.reply(
           a,
           message.request_id,
@@ -429,7 +453,10 @@ export class NativeGateway {
           confirmed || idle ? "operation_ended" : "cleanup_unconfirmed",
         );
         this.status(a, "operation_ended");
-      });
+      };
+      void this.session
+        .endNative(message.operation_id)
+        .then(finish, () => finish(false));
       return;
     }
     if (message.type === "playback") {
@@ -532,6 +559,20 @@ export class NativeGateway {
           this.reply(a, message.request_id, "busy", null, "start_pending");
           break;
         }
+        this.pruneOwnedOperations(a);
+        if (
+          !this.session.nativeOperationId() &&
+          a.ownedOperations.size >= nativeProfile.limits.outcome_capacity
+        ) {
+          this.reply(
+            a,
+            message.request_id,
+            "capacity",
+            null,
+            "outcome_history_capacity",
+          );
+          break;
+        }
         a.startPending = true;
         a.startRequest = message.request_id;
         a.pending++;
@@ -546,7 +587,13 @@ export class NativeGateway {
           a.pending--;
           a.startPending = false;
           a.startRequest = null;
-          if (id) a.ownedOperations.add(id);
+          if (id && !a.ownedOperations.has(id))
+            a.ownedOperations.set(
+              id,
+              this.session.nativeOperationId() === id
+                ? null
+                : Date.now() + OUTCOME_ROUTING_RETENTION_MS,
+            );
           this.reply(
             a,
             message.request_id,

@@ -14,6 +14,24 @@ export interface NativeEndpoint {
   close(): Promise<void>;
 }
 
+type CreatedDirectory = { path: string; dev: number; ino: number };
+
+function removeOwnedDirectories(created: CreatedDirectory[]): void {
+  for (const directory of created.reverse()) {
+    try {
+      const entry = fs.lstatSync(directory.path);
+      if (
+        entry.isDirectory() &&
+        entry.dev === directory.dev &&
+        entry.ino === directory.ino
+      )
+        fs.rmdirSync(directory.path);
+    } catch {
+      /* Missing, replaced or nonempty directories are not ours to remove. */
+    }
+  }
+}
+
 function inspect(directory: string, isPrivate: boolean): void {
   const entry = fs.lstatSync(directory);
   if (!entry.isDirectory() || entry.isSymbolicLink())
@@ -123,7 +141,7 @@ export async function listenNativeEndpoint(
   const socketPath = nativeEndpointPath(root);
   const components = path.resolve(root).split(path.sep).filter(Boolean);
   const rootDepth = components.length;
-  const created: string[] = [];
+  const created: CreatedDirectory[] = [];
   let current = path.parse(socketPath).root;
   let server: net.Server | null = null;
   let boundIdentity: fs.Stats | null = null;
@@ -152,7 +170,12 @@ export async function listenNativeEndpoint(
             `unsafe missing native endpoint ancestor: ${current}`,
           );
         fs.mkdirSync(current, { mode: 0o700 });
-        created.push(current);
+        const newDirectory = fs.lstatSync(current);
+        created.push({
+          path: current,
+          dev: newDirectory.dev,
+          ino: newDirectory.ino,
+        });
         inspect(current, true);
       }
     }
@@ -190,13 +213,7 @@ export async function listenNativeEndpoint(
         if (closed) return;
         closed = true;
         await closeOwned(listener, socketPath, identity);
-        for (const directory of created.reverse()) {
-          try {
-            fs.rmdirSync(directory);
-          } catch {
-            /* only remove empty owned directories */
-          }
-        }
+        removeOwnedDirectories(created);
       },
     };
   } catch (error) {
@@ -208,13 +225,7 @@ export async function listenNativeEndpoint(
         listeningServer.close(() => resolve()),
       );
     }
-    for (const directory of created.reverse()) {
-      try {
-        fs.rmdirSync(directory);
-      } catch {
-        /* preserve nonempty directories */
-      }
-    }
+    removeOwnedDirectories(created);
     throw error;
   }
 }
