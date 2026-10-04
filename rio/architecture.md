@@ -70,8 +70,8 @@ qualification work. OAuth feasibility is not a prerequisite for this offline pre
 
 ## Lifecycle and recovery
 
-This section describes the implemented Rio session and provider boundary. Native
-gateway, device transport and live provider integration remain new work.
+This section describes the implemented Rio session, native gateway and provider
+boundary. Device transport and live provider integration remain separate work.
 
 | Lifecycle | Authority and terminal behavior |
 |-----------|----------------------------------|
@@ -104,7 +104,7 @@ responses need no output identity. The observer receives identified output compl
 after accepted frames. Optional observers receive identified input abort, output
 abort and operation ended facts after the relevant authority is revoked. The
 identified native input-abort entry rejects stale operation or utterance IDs.
-These internal facts are available to a future gateway; observer failure cannot
+The native gateway consumes these identified facts; observer failure cannot
 block discard, response retirement or disconnect. The playback timer runs only
 for received unplayed samples.
 Interruption uses the conservative played cursor for provider reconciliation;
@@ -178,8 +178,8 @@ gating remain Core decisions.
 
 This section tracks the accepted transition under
 [ADR-021](../docs/adr/conversation-provider-and-core-simulation.md). The Rio
-session/provider and bounded outcome seam is implemented; the gateway, direct
-provider adapter and device transport remain new work. Cross-module topology belongs to
+session/provider, bounded outcome seam and private Unix gateway are implemented;
+the direct provider adapter and device transport remain separate work. Cross-module topology belongs to
 [Rio boundary](../docs/arch/rio-boundary.md), and observable lifecycle requirements
 belong to the [native-client spec](../docs/specs/native-client-voice-session.md).
 Kiki's existing Rust/Tauri desktop is the first client. Its Rust client layer owns

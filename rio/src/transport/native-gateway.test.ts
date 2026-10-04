@@ -1,0 +1,632 @@
+import { chmodSync, mkdtempSync, rmSync } from "node:fs";
+import * as net from "node:net";
+import { afterEach, expect, it, vi } from "vitest";
+import { DeterministicProvider } from "../conversation/deterministic";
+import { ConversationSession } from "../conversation/session";
+import { NativeGateway } from "./native-gateway";
+
+const cleanup: Array<() => Promise<void>> = [];
+const itMac = it.skipIf(process.platform !== "darwin");
+afterEach(async () => {
+  for (const close of cleanup.splice(0)) await close();
+});
+async function fixture() {
+  const root = mkdtempSync("/private/tmp/kg-");
+  chmodSync(root, 0o700);
+  const provider = new DeterministicProvider(true);
+  let gateway!: NativeGateway;
+  const session = new ConversationSession(
+    { sendToolRequest: vi.fn() },
+    {
+      nativeAudio: (...args) => gateway.nativeAudio(...args),
+      nativeOutputDone: (...args) => gateway.nativeOutputDone(...args),
+      nativeOutputAborted: (...args) => gateway.nativeOutputAborted(...args),
+      nativeOperationEnded: (...args) => gateway.nativeOperationEnded(...args),
+    },
+  );
+  gateway = new NativeGateway(root, session, provider, () => true);
+  await gateway.listen();
+  cleanup.push(async () => {
+    await gateway.close();
+    await session.close();
+    rmSync(root, { recursive: true, force: true });
+  });
+  const socket = net.connect(gateway.path);
+  const messages: any[] = [];
+  let partial = "";
+  socket.on("data", (bytes) => {
+    partial += bytes.toString();
+    while (partial.includes("\n")) {
+      const index = partial.indexOf("\n");
+      messages.push(JSON.parse(partial.slice(0, index)));
+      partial = partial.slice(index + 1);
+    }
+  });
+  cleanup.push(async () => {
+    socket.destroy();
+  });
+  const send = (value: unknown) => socket.write(`${JSON.stringify(value)}\n`);
+  const until = async (predicate: () => boolean) => {
+    for (let i = 0; i < 100; i++) {
+      if (predicate()) return;
+      await new Promise((resolve) => setTimeout(resolve, 5));
+    }
+    throw new Error(`no matching reply: ${JSON.stringify(messages)}`);
+  };
+  return { gateway, provider, session, socket, messages, send, until };
+}
+
+itMac(
+  "admits hello, readiness and Start through a real private socket",
+  async () => {
+    const f = await fixture();
+    f.send({ type: "hello", request_id: 1, version: 1 });
+    await f.until(() => f.messages.some((m) => m.type === "status"));
+    expect(f.messages[0]).toMatchObject({
+      type: "reply",
+      request_id: 1,
+      result: "ok",
+    });
+    f.send({ type: "media_ready", request_id: 2, ready: true });
+    f.send({ type: "start", request_id: 3 });
+    await f.until(() =>
+      f.messages.some((m) => m.request_id === 3 && m.result === "ok"),
+    );
+    expect(f.provider.configuration).not.toBeNull();
+    const operation = f.messages.find((m) => m.request_id === 3).operation_id;
+    f.send({ type: "end", request_id: 4, operation_id: operation });
+    await f.until(() => f.messages.some((m) => m.request_id === 4));
+    expect(f.session.nativeOperationId()).toBeNull();
+  },
+);
+
+itMac(
+  "returns a schema-valid unsupported-version reply and then closes",
+  async () => {
+    const f = await fixture();
+    f.send({ type: "hello", request_id: 1, version: 2 });
+    await f.until(() => f.messages.some((m) => m.request_id === 1));
+    expect(f.messages[0]).toEqual({
+      type: "reply",
+      request_id: 1,
+      result: "invalid",
+      operation_id: null,
+      reason: "unsupported_version",
+    });
+    await f.until(() => f.socket.readableEnded || f.socket.destroyed);
+  },
+);
+
+itMac("rejects a second client without replacing the owner", async () => {
+  const f = await fixture();
+  f.send({ type: "hello", request_id: 1, version: 1 });
+  await f.until(() => f.messages.some((m) => m.type === "status"));
+  const second = net.connect(f.gateway.path);
+  cleanup.push(async () => {
+    second.destroy();
+  });
+  const reply = await new Promise<any>((resolve, reject) => {
+    second.once("data", (bytes) =>
+      resolve(JSON.parse(bytes.toString().trim())),
+    );
+    second.once("error", reject);
+    second.write(
+      `${JSON.stringify({ type: "hello", request_id: 7, version: 1 })}\n`,
+    );
+  });
+  expect(reply).toMatchObject({ type: "reply", request_id: 7, result: "busy" });
+  f.send({ type: "media_ready", request_id: 2, ready: true });
+  await f.until(() => f.messages.some((m) => m.request_id === 2));
+  expect(f.messages.find((m) => m.request_id === 2).result).toBe("ok");
+});
+
+itMac(
+  "preserves input order, emits frames before exact done and keeps an outcomes snapshot after End",
+  async () => {
+    const f = await fixture();
+    f.send({ type: "hello", request_id: 1, version: 1 });
+    f.send({ type: "media_ready", request_id: 2, ready: true });
+    f.send({ type: "start", request_id: 3 });
+    await f.until(() =>
+      f.messages.some((m) => m.request_id === 3 && m.result === "ok"),
+    );
+    const operation = f.messages.find((m) => m.request_id === 3).operation_id;
+    f.send({
+      type: "ptt_press",
+      request_id: 4,
+      operation_id: operation,
+      utterance_id: 1,
+      interrupted_output_id: null,
+      played_samples: 0,
+    });
+    await f.until(() => f.messages.some((m) => m.request_id === 4));
+    const pcm = Buffer.alloc(960);
+    f.send({
+      type: "input_audio",
+      operation_id: operation,
+      utterance_id: 1,
+      start_sample: 0,
+      pcm_base64: pcm.toString("base64"),
+    });
+    f.send({
+      type: "ptt_release",
+      request_id: 5,
+      operation_id: operation,
+      utterance_id: 1,
+      final_samples: 480,
+    });
+    await f.until(() => f.messages.some((m) => m.request_id === 5));
+    expect(f.provider.nativeCommits).toBe(1);
+    expect(f.provider.emitNativeResponse(operation, "response")).toBe(true);
+    expect(
+      f.provider.emitNativeAudio(operation, "response", "item", 0, 0, pcm),
+    ).toBe(true);
+    expect(f.provider.emitNativeOutputDone(operation, "response", 480)).toBe(
+      true,
+    );
+    await f.until(() => f.messages.some((m) => m.type === "output_done"));
+    expect(f.messages.findIndex((m) => m.type === "output_audio")).toBeLessThan(
+      f.messages.findIndex((m) => m.type === "output_done"),
+    );
+    f.send({
+      type: "playback",
+      operation_id: operation,
+      output_id: 1,
+      played_samples: 480,
+      state: "complete",
+    });
+    f.send({ type: "end", request_id: 6, operation_id: operation });
+    await f.until(() => f.messages.some((m) => m.request_id === 6));
+    f.send({ type: "outcomes", request_id: 7, operation_id: operation });
+    await f.until(() => f.messages.some((m) => m.type === "outcomes_snapshot"));
+    expect(
+      f.messages.find((m) => m.type === "outcomes_snapshot"),
+    ).toMatchObject({
+      request_id: 7,
+      operation_id: operation,
+      retention: "not_retained",
+      records: [],
+    });
+  },
+);
+
+itMac("closes an attachment on request replay or wrong direction", async () => {
+  const f = await fixture();
+  f.send({ type: "hello", request_id: 1, version: 1 });
+  await f.until(() => f.messages.some((m) => m.type === "status"));
+  f.send({ type: "media_ready", request_id: 1, ready: true });
+  await f.until(() => f.socket.destroyed);
+  const second = net.connect(f.gateway.path);
+  cleanup.push(async () => {
+    second.destroy();
+  });
+  second.write(
+    `${JSON.stringify({ type: "reply", request_id: 1, result: "ok", operation_id: null, reason: "version_accepted" })}\n`,
+  );
+  await new Promise<void>((resolve) => second.once("close", () => resolve()));
+});
+
+itMac(
+  "does not commit a partial input when its sample cursor jumps",
+  async () => {
+    const f = await fixture();
+    f.send({ type: "hello", request_id: 1, version: 1 });
+    f.send({ type: "media_ready", request_id: 2, ready: true });
+    f.send({ type: "start", request_id: 3 });
+    await f.until(() =>
+      f.messages.some((m) => m.request_id === 3 && m.result === "ok"),
+    );
+    const operation = f.messages.find((m) => m.request_id === 3).operation_id;
+    f.send({
+      type: "ptt_press",
+      request_id: 4,
+      operation_id: operation,
+      utterance_id: 1,
+      interrupted_output_id: null,
+      played_samples: 0,
+    });
+    await f.until(() => f.messages.some((m) => m.request_id === 4));
+    f.send({
+      type: "input_audio",
+      operation_id: operation,
+      utterance_id: 1,
+      start_sample: 1,
+      pcm_base64: Buffer.alloc(960).toString("base64"),
+    });
+    await f.until(() => f.socket.destroyed);
+    expect(f.provider.nativeCommits).toBe(0);
+  },
+);
+
+itMac(
+  "End cancels pending Start before a late provider connect can claim authority",
+  async () => {
+    const f = await fixture();
+    let connect!: () => void;
+    vi.spyOn(f.provider, "connect").mockImplementation(
+      () =>
+        new Promise<void>((resolve) => {
+          connect = resolve;
+        }),
+    );
+    f.send({ type: "hello", request_id: 1, version: 1 });
+    f.send({ type: "media_ready", request_id: 2, ready: true });
+    f.send({ type: "start", request_id: 3 });
+    await f.until(() =>
+      f.messages.some(
+        (m) => m.type === "status" && m.provider === "connecting",
+      ),
+    );
+    f.send({ type: "end", request_id: 4, operation_id: null });
+    await f.until(() => f.messages.some((m) => m.request_id === 3));
+    expect(f.messages.find((m) => m.request_id === 3)).toMatchObject({
+      result: "not_ready",
+      operation_id: null,
+    });
+    connect();
+    await f.until(() => f.messages.some((m) => m.request_id === 4));
+    expect(f.session.nativeOperationId()).toBeNull();
+    expect(f.messages.filter((m) => m.request_id === 3)).toHaveLength(1);
+  },
+);
+
+itMac(
+  "reserves End admission when pending control replies saturate",
+  async () => {
+    const f = await fixture();
+    f.send({ type: "hello", request_id: 1, version: 1 });
+    f.send({ type: "media_ready", request_id: 2, ready: true });
+    f.send({ type: "start", request_id: 3 });
+    await f.until(() =>
+      f.messages.some((m) => m.request_id === 3 && m.result === "ok"),
+    );
+    const operation = f.messages.find((m) => m.request_id === 3).operation_id;
+    f.socket.pause();
+    const commands = Array.from({ length: 15 }, (_, index) => ({
+      type: "media_ready",
+      request_id: index + 4,
+      ready: true,
+    }));
+    commands.push({
+      type: "end",
+      request_id: 19,
+      operation_id: operation,
+    } as any);
+    f.socket.write(
+      commands.map((command) => `${JSON.stringify(command)}\n`).join(""),
+    );
+    await f.until(() => f.session.nativeOperationId() === null);
+    f.socket.resume();
+    await f.until(() => f.messages.some((m) => m.request_id === 19));
+    expect(f.messages.find((m) => m.request_id === 18)).toMatchObject({
+      result: "capacity",
+      reason: "control_capacity",
+    });
+    expect(f.messages.find((m) => m.request_id === 19).result).toBe("ok");
+  },
+);
+
+itMac(
+  "readiness loss cancels pending Start and late connect cannot reopen it",
+  async () => {
+    const f = await fixture();
+    let connect!: () => void;
+    vi.spyOn(f.provider, "connect").mockImplementation(
+      () =>
+        new Promise<void>((resolve) => {
+          connect = resolve;
+        }),
+    );
+    f.send({ type: "hello", request_id: 1, version: 1 });
+    f.send({ type: "media_ready", request_id: 2, ready: true });
+    f.send({ type: "start", request_id: 3 });
+    await f.until(() => f.messages.some((m) => m.provider === "connecting"));
+    f.send({ type: "media_ready", request_id: 4, ready: false });
+    await f.until(() => f.messages.some((m) => m.request_id === 3));
+    expect(f.messages.find((m) => m.request_id === 3).result).toBe("not_ready");
+    connect();
+    await f.until(() => f.messages.some((m) => m.request_id === 4));
+    expect(f.session.nativeOperationId()).toBeNull();
+    expect(f.messages.filter((m) => m.request_id === 3)).toHaveLength(1);
+  },
+);
+
+itMac(
+  "delivers a Start reply when provider setup completes near its ten-second budget",
+  async () => {
+    const f = await fixture();
+    const originalConnect = f.provider.connect.bind(f.provider);
+    vi.spyOn(f.provider, "connect").mockImplementation(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 9_500));
+      await originalConnect();
+    });
+    f.send({ type: "hello", request_id: 1, version: 1 });
+    f.send({ type: "media_ready", request_id: 2, ready: true });
+    const heartbeat = setInterval(() => f.send({ type: "heartbeat" }), 500);
+    try {
+      f.send({ type: "start", request_id: 3 });
+      await new Promise<void>((resolve, reject) => {
+        const deadline = setTimeout(
+          () => reject(new Error("Start reply missed transit budget")),
+          11_000,
+        );
+        const poll = setInterval(() => {
+          if (f.messages.some((m) => m.request_id === 3)) {
+            clearInterval(poll);
+            clearTimeout(deadline);
+            resolve();
+          }
+        }, 10);
+      });
+      expect(f.messages.find((m) => m.request_id === 3).result).toBe("ok");
+    } finally {
+      clearInterval(heartbeat);
+    }
+  },
+  12_000,
+);
+
+itMac(
+  "retires identified output before acknowledging a new press",
+  async () => {
+    const f = await fixture();
+    f.send({ type: "hello", request_id: 1, version: 1 });
+    f.send({ type: "media_ready", request_id: 2, ready: true });
+    f.send({ type: "start", request_id: 3 });
+    await f.until(() =>
+      f.messages.some((m) => m.request_id === 3 && m.result === "ok"),
+    );
+    const operation = f.messages.find((m) => m.request_id === 3).operation_id;
+    f.send({
+      type: "ptt_press",
+      request_id: 4,
+      operation_id: operation,
+      utterance_id: 1,
+      interrupted_output_id: null,
+      played_samples: 0,
+    });
+    await f.until(() => f.messages.some((m) => m.request_id === 4));
+    f.send({
+      type: "input_audio",
+      operation_id: operation,
+      utterance_id: 1,
+      start_sample: 0,
+      pcm_base64: Buffer.alloc(960).toString("base64"),
+    });
+    f.send({
+      type: "ptt_release",
+      request_id: 5,
+      operation_id: operation,
+      utterance_id: 1,
+      final_samples: 480,
+    });
+    await f.until(() => f.messages.some((m) => m.request_id === 5));
+    expect(f.provider.emitNativeResponse(operation, "response")).toBe(true);
+    expect(
+      f.provider.emitNativeAudio(
+        operation,
+        "response",
+        "item",
+        0,
+        0,
+        Buffer.alloc(960),
+      ),
+    ).toBe(true);
+    await f.until(() => f.messages.some((m) => m.type === "output_audio"));
+    const reconcile = vi.spyOn(f.provider, "reconcileNativeHistory");
+    f.send({
+      type: "ptt_press",
+      request_id: 6,
+      operation_id: operation,
+      utterance_id: 2,
+      interrupted_output_id: 1,
+      played_samples: 240,
+    });
+    await f.until(() => f.messages.some((m) => m.request_id === 6));
+    expect(reconcile).toHaveBeenCalledWith("item", 0, 240);
+    expect(f.messages.findIndex((m) => m.type === "output_abort")).toBeLessThan(
+      f.messages.findIndex((m) => m.request_id === 6),
+    );
+    expect(f.messages.find((m) => m.request_id === 6).result).toBe("ok");
+  },
+);
+
+itMac("End cancels a press waiting for history reconciliation", async () => {
+  const f = await fixture();
+  f.send({ type: "hello", request_id: 1, version: 1 });
+  f.send({ type: "media_ready", request_id: 2, ready: true });
+  f.send({ type: "start", request_id: 3 });
+  await f.until(() =>
+    f.messages.some((m) => m.request_id === 3 && m.result === "ok"),
+  );
+  const operation = f.messages.find((m) => m.request_id === 3).operation_id;
+  f.send({
+    type: "ptt_press",
+    request_id: 4,
+    operation_id: operation,
+    utterance_id: 1,
+    interrupted_output_id: null,
+    played_samples: 0,
+  });
+  await f.until(() => f.messages.some((m) => m.request_id === 4));
+  f.send({
+    type: "input_audio",
+    operation_id: operation,
+    utterance_id: 1,
+    start_sample: 0,
+    pcm_base64: Buffer.alloc(960).toString("base64"),
+  });
+  f.send({
+    type: "ptt_release",
+    request_id: 5,
+    operation_id: operation,
+    utterance_id: 1,
+    final_samples: 480,
+  });
+  await f.until(() => f.messages.some((m) => m.request_id === 5));
+  expect(f.provider.emitNativeResponse(operation, "response")).toBe(true);
+  expect(
+    f.provider.emitNativeAudio(
+      operation,
+      "response",
+      "item",
+      0,
+      0,
+      Buffer.alloc(960),
+    ),
+  ).toBe(true);
+  await f.until(() => f.messages.some((m) => m.type === "output_audio"));
+  let reconcile!: (value: boolean) => void;
+  if (!f.provider.native) throw new Error("fixture missing native provider");
+  vi.spyOn(f.provider.native, "reconcileNativeHistory").mockImplementation(
+    () =>
+      new Promise<boolean>((resolve) => {
+        reconcile = resolve;
+      }),
+  );
+  f.send({
+    type: "ptt_press",
+    request_id: 6,
+    operation_id: operation,
+    utterance_id: 2,
+    interrupted_output_id: 1,
+    played_samples: 240,
+  });
+  await f.until(() => f.messages.some((m) => m.type === "output_abort"));
+  f.send({ type: "end", request_id: 7, operation_id: operation });
+  await f.until(() => f.messages.some((m) => m.request_id === 6));
+  expect(f.messages.find((m) => m.request_id === 6).result).toBe("not_ready");
+  reconcile(true);
+  await f.until(() => f.messages.some((m) => m.request_id === 7));
+  expect(f.session.nativeOperationId()).toBeNull();
+  expect(f.messages.filter((m) => m.request_id === 6)).toHaveLength(1);
+});
+
+itMac(
+  "ends the operation visibly when unplayed output exceeds five seconds",
+  async () => {
+    const f = await fixture();
+    f.send({ type: "hello", request_id: 1, version: 1 });
+    f.send({ type: "media_ready", request_id: 2, ready: true });
+    f.send({ type: "start", request_id: 3 });
+    await f.until(() =>
+      f.messages.some((m) => m.request_id === 3 && m.result === "ok"),
+    );
+    const operation = f.messages.find((m) => m.request_id === 3).operation_id;
+    f.send({
+      type: "ptt_press",
+      request_id: 4,
+      operation_id: operation,
+      utterance_id: 1,
+      interrupted_output_id: null,
+      played_samples: 0,
+    });
+    await f.until(() => f.messages.some((m) => m.request_id === 4));
+    f.send({
+      type: "input_audio",
+      operation_id: operation,
+      utterance_id: 1,
+      start_sample: 0,
+      pcm_base64: Buffer.alloc(960).toString("base64"),
+    });
+    f.send({
+      type: "ptt_release",
+      request_id: 5,
+      operation_id: operation,
+      utterance_id: 1,
+      final_samples: 480,
+    });
+    await f.until(() => f.messages.some((m) => m.request_id === 5));
+    expect(f.provider.emitNativeResponse(operation, "response")).toBe(true);
+    expect(
+      f.provider.emitNativeAudio(
+        operation,
+        "response",
+        "item",
+        0,
+        0,
+        Buffer.alloc(120_480 * 2),
+      ),
+    ).toBe(false);
+    expect(f.session.nativeOperationId()).toBeNull();
+    await f.until(() => f.messages.some((m) => m.type === "output_abort"));
+    expect(f.messages.find((m) => m.type === "output_abort").reason).toBe(
+      "OUTPUT_CAPACITY",
+    );
+  },
+);
+
+itMac(
+  "End revokes promptly while a paused reader holds queued media",
+  async () => {
+    const f = await fixture();
+    f.send({ type: "hello", request_id: 1, version: 1 });
+    f.send({ type: "media_ready", request_id: 2, ready: true });
+    f.send({ type: "start", request_id: 3 });
+    await f.until(() =>
+      f.messages.some((m) => m.request_id === 3 && m.result === "ok"),
+    );
+    const operation = f.messages.find((m) => m.request_id === 3).operation_id;
+    f.send({
+      type: "ptt_press",
+      request_id: 4,
+      operation_id: operation,
+      utterance_id: 1,
+      interrupted_output_id: null,
+      played_samples: 0,
+    });
+    await f.until(() => f.messages.some((m) => m.request_id === 4));
+    f.send({
+      type: "input_audio",
+      operation_id: operation,
+      utterance_id: 1,
+      start_sample: 0,
+      pcm_base64: Buffer.alloc(960).toString("base64"),
+    });
+    f.send({
+      type: "ptt_release",
+      request_id: 5,
+      operation_id: operation,
+      utterance_id: 1,
+      final_samples: 480,
+    });
+    await f.until(() => f.messages.some((m) => m.request_id === 5));
+    expect(f.provider.emitNativeResponse(operation, "response")).toBe(true);
+    f.socket.pause();
+    expect(
+      f.provider.emitNativeAudio(
+        operation,
+        "response",
+        "item",
+        0,
+        0,
+        Buffer.alloc(40_000 * 2),
+      ),
+    ).toBe(true);
+    f.send({ type: "end", request_id: 6, operation_id: operation });
+    await f.until(() => f.session.nativeOperationId() === null);
+    f.socket.resume();
+    await f.until(() => f.messages.some((m) => m.request_id === 6));
+    expect(f.messages.find((m) => m.request_id === 6).result).toBe("ok");
+  },
+);
+
+itMac(
+  "expires an owning attachment after five seconds without valid client messages",
+  async () => {
+    const f = await fixture();
+    f.send({ type: "hello", request_id: 1, version: 1 });
+    await f.until(() => f.messages.some((m) => m.type === "status"));
+    await new Promise<void>((resolve, reject) => {
+      const timer = setTimeout(
+        () => reject(new Error("attachment did not expire")),
+        6_000,
+      );
+      f.socket.once("close", () => {
+        clearTimeout(timer);
+        resolve();
+      });
+    });
+  },
+  7_000,
+);

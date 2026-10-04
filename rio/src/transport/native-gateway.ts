@@ -1,0 +1,707 @@
+import type { Socket } from "node:net";
+import type { ConversationProvider } from "../conversation/provider";
+import type { ConversationSession } from "../conversation/session";
+import { encodeNativeClient, NativeClientDecoder } from "./native-client";
+import {
+  listenNativeEndpoint,
+  type NativeEndpoint,
+  nativeEndpointPath,
+} from "./native-endpoint";
+import { NativeWriter } from "./native-writer";
+
+type Message = Record<string, any>;
+type Output = { id: number; samples: number; played: number; done: boolean };
+type Attachment = {
+  socket: Socket;
+  writer: NativeWriter;
+  decoder: NativeClientDecoder;
+  hello: boolean;
+  lastRequest: number;
+  lastReceived: number;
+  ready: boolean;
+  startPending: boolean;
+  startRequest: number | null;
+  pending: number;
+  pressPending: boolean;
+  pressRequest: number | null;
+  pressed: number | null;
+  output: Output | null;
+  ownedOperations: Set<string>;
+  revoked: boolean;
+  heartbeat: ReturnType<typeof setInterval>;
+};
+
+/** One local attachment; ConversationSession remains the lifecycle authority. */
+export class NativeGateway {
+  private endpoint: NativeEndpoint | null = null;
+  private attachment: Attachment | null = null;
+  private closing = false;
+
+  constructor(
+    private readonly root: string,
+    private readonly session: ConversationSession,
+    private provider: ConversationProvider | null,
+    private readonly coreReady: () => boolean,
+  ) {}
+
+  get path(): string {
+    return this.endpoint?.path ?? nativeEndpointPath(this.root);
+  }
+
+  setProvider(provider: ConversationProvider | null): void {
+    this.provider = provider?.native ? provider : null;
+    this.refreshStatus(
+      this.provider ? "provider_configured" : "configure_native_provider",
+    );
+  }
+
+  async listen(): Promise<void> {
+    if (this.endpoint || this.closing)
+      throw new Error("native gateway already started");
+    this.endpoint = await listenNativeEndpoint(this.root, (socket) =>
+      this.accept(socket),
+    );
+  }
+
+  async close(): Promise<void> {
+    this.closing = true;
+    const attachment = this.attachment;
+    if (attachment) this.revoke(attachment);
+    await this.session.endNative(null);
+    if (this.endpoint) {
+      await this.endpoint.close();
+      this.endpoint = null;
+    }
+  }
+
+  /** Called by the session's identified observers. */
+  nativeAudio(
+    operationId: string,
+    outputId: number,
+    startSample: number,
+    pcm: Buffer,
+  ): boolean {
+    const a = this.attachment;
+    if (
+      !a ||
+      !a.hello ||
+      a.revoked ||
+      this.session.nativeOperationId() !== operationId
+    )
+      return false;
+    if (!a.output || a.output.id !== outputId)
+      a.output = { id: outputId, samples: 0, played: 0, done: false };
+    const output = a.output;
+    const samples = pcm.length / 2;
+    if (
+      startSample !== output.samples ||
+      output.samples + samples - output.played > 120_000
+    ) {
+      void this.session.endNative(operationId, "OUTPUT_CAPACITY");
+      this.status(a, "output_capacity");
+      return false;
+    }
+    const sent = a.writer.send(
+      {
+        type: "output_audio",
+        operation_id: operationId,
+        output_id: outputId,
+        start_sample: startSample,
+        pcm_base64: pcm.toString("base64"),
+      },
+      "media",
+    );
+    if (!sent) {
+      void this.session.endNative(operationId, "OUTPUT_CAPACITY");
+      return false;
+    }
+    output.samples += samples;
+    if (startSample === 0) this.status(a, "output_active");
+    return true;
+  }
+
+  nativeOutputDone(
+    operationId: string,
+    outputId: number,
+    finalSamples: number,
+  ): void {
+    const a = this.attachment;
+    if (
+      !a ||
+      a.revoked ||
+      a.output?.id !== outputId ||
+      this.session.nativeOperationId() !== operationId
+    )
+      return;
+    if (
+      a.writer.send(
+        {
+          type: "output_done",
+          operation_id: operationId,
+          output_id: outputId,
+          final_samples: finalSamples,
+        },
+        "media",
+      )
+    ) {
+      a.output.done = true;
+      this.status(a, "output_done");
+    } else void this.session.endNative(operationId, "OUTPUT_CAPACITY");
+  }
+
+  nativeOutputAborted(
+    operationId: string,
+    outputId: number,
+    reason: string,
+  ): void {
+    const a = this.attachment;
+    if (!a || a.revoked || a.output?.id !== outputId) return;
+    a.writer.purgeOutput(operationId, outputId);
+    a.output = null;
+    a.writer.send({
+      type: "output_abort",
+      operation_id: operationId,
+      output_id: outputId,
+      reason: this.safe(reason),
+    });
+    this.status(a, "output_aborted");
+  }
+
+  nativeInputAborted(
+    operationId: string,
+    utteranceId: number,
+    reason: string,
+  ): void {
+    const a = this.attachment;
+    if (!a || a.revoked) return;
+    if (a.pressed === utteranceId) a.pressed = null;
+    a.writer.send({
+      type: "input_aborted",
+      operation_id: operationId,
+      utterance_id: utteranceId,
+      reason: this.safe(reason),
+    });
+    this.status(a, "input_aborted");
+  }
+
+  nativeOperationEnded(operationId: string, reason: string): void {
+    const a = this.attachment;
+    if (!a || a.revoked) return;
+    if (a.output) a.writer.purgeOutput(operationId, a.output.id);
+    a.output = null;
+    a.pressed = null;
+    this.status(a, this.safe(reason));
+  }
+
+  nativeTranscript(
+    operationId: string,
+    speaker: "pilot" | "rio",
+    text: string,
+    final: boolean,
+  ): void {
+    const a = this.attachment;
+    if (a && !a.revoked && this.session.nativeOperationId() === operationId)
+      a.writer.send({
+        type: "transcript",
+        operation_id: operationId,
+        speaker,
+        text,
+        final,
+      });
+  }
+
+  nativeOutcome(record: unknown): void {
+    const a = this.attachment;
+    const operationId = (record as { operation_id?: unknown })?.operation_id;
+    if (
+      a &&
+      !a.revoked &&
+      typeof operationId === "string" &&
+      a.ownedOperations.has(operationId)
+    )
+      a.writer.send({ type: "outcome", record });
+  }
+
+  refreshStatus(reason = "state_changed"): void {
+    const a = this.attachment;
+    if (a?.hello && !a.revoked) this.status(a, reason);
+  }
+
+  private safe(reason: string): string {
+    return /^[A-Za-z0-9_.: /-]{1,128}$/.test(reason)
+      ? reason
+      : "operation_failed";
+  }
+
+  private status(a: Attachment, reason: string): void {
+    if (!a.hello || a.revoked) return;
+    const operation = this.session.nativeOperationId();
+    a.writer.send({
+      type: "status",
+      provider: operation
+        ? "ready"
+        : a.startPending
+          ? "connecting"
+          : "unavailable",
+      core: this.coreReady() ? "ready" : "unavailable",
+      operation_id: operation,
+      input_active: !!operation && a.pressed !== null,
+      output_active: !!operation && a.output !== null,
+      reason: this.safe(reason),
+    });
+  }
+
+  private accept(socket: Socket): void {
+    if (this.closing) {
+      socket.destroy();
+      return;
+    }
+    if (this.attachment) {
+      this.rejectBusy(socket);
+      return;
+    }
+    socket.setNoDelay(true);
+    const a = {} as Attachment;
+    a.socket = socket;
+    a.hello = false;
+    a.lastRequest = 0;
+    a.lastReceived = Date.now();
+    a.ready = false;
+    a.startPending = false;
+    a.startRequest = null;
+    a.pending = 0;
+    a.pressPending = false;
+    a.pressRequest = null;
+    a.pressed = null;
+    a.output = null;
+    a.ownedOperations = new Set();
+    a.revoked = false;
+    a.writer = new NativeWriter(socket, () => this.revoke(a));
+    a.decoder = new NativeClientDecoder("client", (message) =>
+      this.receive(a, message as Message),
+    );
+    a.heartbeat = setInterval(() => {
+      if (a.revoked) return;
+      if (Date.now() - a.lastReceived >= 5_000) {
+        this.revoke(a);
+        return;
+      }
+      if (a.hello) a.writer.send({ type: "heartbeat" });
+      this.status(a, "heartbeat");
+    }, 1_000);
+    a.heartbeat.unref();
+    this.attachment = a;
+    socket.on("data", (bytes) => {
+      if (a.revoked) return;
+      try {
+        a.decoder.push(bytes);
+      } catch {
+        this.revoke(a);
+      }
+    });
+    socket.on("close", () => this.revoke(a));
+    socket.on("error", () => this.revoke(a));
+    socket.on("end", () => this.revoke(a));
+  }
+
+  private rejectBusy(socket: Socket): void {
+    const decoder = new NativeClientDecoder("client", (value) => {
+      const message = value as Message;
+      if (message.type === "hello") {
+        socket.end(
+          encodeNativeClient("server", {
+            type: "reply",
+            request_id: message.request_id,
+            result: "busy",
+            operation_id: null,
+            reason: "attachment_busy",
+          }),
+        );
+      } else socket.destroy();
+    });
+    const timer = setTimeout(() => socket.destroy(), 5_000);
+    timer.unref();
+    socket.on("data", (bytes) => {
+      try {
+        decoder.push(bytes);
+      } catch {
+        socket.destroy();
+      }
+    });
+    socket.on("close", () => clearTimeout(timer));
+    socket.on("error", () => socket.destroy());
+  }
+
+  private revoke(a: Attachment): void {
+    if (a.revoked) return;
+    a.revoked = true;
+    clearInterval(a.heartbeat);
+    a.writer.close();
+    if (this.attachment === a) this.attachment = null;
+    void this.session.endNative(null);
+  }
+
+  private reply(
+    a: Attachment,
+    requestId: number,
+    result: string,
+    operationId: string | null,
+    reason: string,
+  ): void {
+    if (a.revoked) return;
+    a.writer.send({
+      type: "reply",
+      request_id: requestId,
+      result,
+      operation_id: operationId,
+      reason: this.safe(reason),
+    });
+  }
+
+  private receive(a: Attachment, message: Message): void {
+    if (a.revoked) return;
+    a.lastReceived = Date.now();
+    if (message.type === "heartbeat") return;
+    if (!a.hello && message.type !== "hello") {
+      this.revoke(a);
+      return;
+    }
+    if (message.request_id !== undefined) {
+      if (message.request_id <= a.lastRequest) {
+        this.revoke(a);
+        return;
+      }
+      a.lastRequest = message.request_id;
+    }
+    if (message.type === "hello") {
+      if (a.hello) {
+        this.revoke(a);
+        return;
+      }
+      if (message.version !== 1) {
+        a.socket.end(
+          encodeNativeClient("server", {
+            type: "reply",
+            request_id: message.request_id,
+            result: "invalid",
+            operation_id: null,
+            reason: "unsupported_version",
+          }),
+        );
+        a.revoked = true;
+        clearInterval(a.heartbeat);
+        if (this.attachment === a) this.attachment = null;
+        return;
+      }
+      a.hello = true;
+      this.reply(a, message.request_id, "ok", null, "version_accepted");
+      this.status(a, "connected");
+      return;
+    }
+    if (message.type === "end") {
+      const current = this.session.nativeOperationId();
+      const hadPendingStart = a.startPending;
+      if (message.operation_id && message.operation_id !== current) {
+        this.reply(a, message.request_id, "stale", current, "operation_stale");
+        return;
+      }
+      if (a.startRequest !== null) {
+        this.reply(a, a.startRequest, "not_ready", null, "start_cancelled");
+        a.startRequest = null;
+        a.pending--;
+      }
+      a.startPending = false;
+      if (a.pressRequest !== null) {
+        this.reply(a, a.pressRequest, "not_ready", null, "press_cancelled");
+        a.pressRequest = null;
+        a.pressPending = false;
+        a.pending--;
+      }
+      a.pressed = null;
+      const idle = !current && !hadPendingStart;
+      void this.session.endNative(message.operation_id).then((confirmed) => {
+        if (this.attachment !== a || a.revoked) return;
+        this.reply(
+          a,
+          message.request_id,
+          confirmed || idle ? "ok" : "not_ready",
+          null,
+          confirmed || idle ? "operation_ended" : "cleanup_unconfirmed",
+        );
+        this.status(a, "operation_ended");
+      });
+      return;
+    }
+    if (message.type === "playback") {
+      const output = a.output;
+      if (
+        !output ||
+        output.id !== message.output_id ||
+        message.operation_id !== this.session.nativeOperationId() ||
+        message.played_samples < output.played ||
+        message.played_samples > output.samples ||
+        (message.state === "complete" &&
+          (!output.done || message.played_samples !== output.samples))
+      ) {
+        this.revoke(a);
+        return;
+      }
+      if (
+        !this.session.nativePlayback(
+          message.operation_id,
+          message.output_id,
+          message.played_samples,
+          message.state,
+        )
+      ) {
+        this.revoke(a);
+        return;
+      }
+      output.played = message.played_samples;
+      if (message.state !== "playing") a.output = null;
+      this.status(a, "playback_progress");
+      return;
+    }
+    if (message.type === "input_audio") {
+      if (
+        a.pressed !== message.utterance_id ||
+        !this.session.nativeInput(
+          message.operation_id,
+          message.utterance_id,
+          message.start_sample,
+          Buffer.from(message.pcm_base64, "base64"),
+        )
+      )
+        this.revoke(a);
+      return;
+    }
+    const completions = a.pending + a.writer.pendingCompletions;
+    if (completions >= 15) {
+      this.revoke(a);
+      return;
+    }
+    if (completions >= 14) {
+      this.reply(
+        a,
+        message.request_id,
+        "capacity",
+        this.session.nativeOperationId(),
+        "control_capacity",
+      );
+      return;
+    }
+    switch (message.type) {
+      case "media_ready":
+        a.ready = message.ready;
+        if (!a.ready) {
+          const id = this.session.nativeOperationId();
+          if (id) this.session.nativeReady(id, false);
+          if (a.startRequest !== null) {
+            this.reply(a, a.startRequest, "not_ready", null, "media_not_ready");
+            a.startRequest = null;
+            a.startPending = false;
+            a.pending--;
+            void this.session.endNative(null);
+          }
+          a.pressed = null;
+        } else {
+          const id = this.session.nativeOperationId();
+          if (id) this.session.nativeReady(id, true);
+        }
+        this.reply(
+          a,
+          message.request_id,
+          "ok",
+          this.session.nativeOperationId(),
+          "media_updated",
+        );
+        this.status(a, "media_updated");
+        break;
+      case "start": {
+        if (!a.ready || !this.provider) {
+          this.reply(
+            a,
+            message.request_id,
+            "not_ready",
+            null,
+            !this.provider ? "configure_native_provider" : "media_not_ready",
+          );
+          break;
+        }
+        if (a.startPending) {
+          this.reply(a, message.request_id, "busy", null, "start_pending");
+          break;
+        }
+        a.startPending = true;
+        a.startRequest = message.request_id;
+        a.pending++;
+        this.status(a, "provider_connecting");
+        void this.session.startNative(this.provider, a.ready).then((id) => {
+          if (
+            this.attachment !== a ||
+            a.revoked ||
+            a.startRequest !== message.request_id
+          )
+            return;
+          a.pending--;
+          a.startPending = false;
+          a.startRequest = null;
+          if (id) a.ownedOperations.add(id);
+          this.reply(
+            a,
+            message.request_id,
+            id ? "ok" : "not_ready",
+            id,
+            id ? "operation_started" : "provider_unavailable",
+          );
+          this.status(a, id ? "operation_started" : "provider_unavailable");
+        });
+        break;
+      }
+      case "ptt_press": {
+        if (a.pressPending) {
+          this.reply(
+            a,
+            message.request_id,
+            "busy",
+            this.session.nativeOperationId(),
+            "press_pending",
+          );
+          break;
+        }
+        const id = message.operation_id as string;
+        if (id !== this.session.nativeOperationId()) {
+          this.reply(
+            a,
+            message.request_id,
+            "stale",
+            this.session.nativeOperationId(),
+            "operation_stale",
+          );
+          break;
+        }
+        if (
+          message.interrupted_output_id !== null &&
+          a.output?.id === message.interrupted_output_id
+        ) {
+          a.pressPending = true;
+          a.pressRequest = message.request_id;
+          a.pending++;
+          const retired = a.output;
+          if (!retired) {
+            this.revoke(a);
+            break;
+          }
+          this.session.nativePress(
+            id,
+            message.utterance_id,
+            retired.id,
+            message.played_samples,
+          );
+          // The session owns cancellation and reconciliation. A retry is admitted
+          // only after its existing retirement fence has cleared.
+          const deadline = Date.now() + 12_000;
+          const retry = () => {
+            if (
+              a.revoked ||
+              this.attachment !== a ||
+              a.pressRequest !== message.request_id
+            )
+              return;
+            if (
+              this.session.nativeOperationId() !== id ||
+              Date.now() >= deadline
+            ) {
+              a.pressPending = false;
+              a.pressRequest = null;
+              a.pending--;
+              this.reply(
+                a,
+                message.request_id,
+                "not_ready",
+                null,
+                "retirement_unconfirmed",
+              );
+              this.revoke(a);
+              return;
+            }
+            if (this.session.nativePress(id, message.utterance_id)) {
+              a.pressPending = false;
+              a.pressRequest = null;
+              a.pending--;
+              a.pressed = message.utterance_id;
+              this.reply(a, message.request_id, "ok", id, "input_admitted");
+              this.status(a, "input_active");
+            } else setTimeout(retry, 10).unref();
+          };
+          setTimeout(retry, 10).unref();
+          break;
+        }
+        const admitted = this.session.nativePress(
+          id,
+          message.utterance_id,
+          message.interrupted_output_id,
+          message.played_samples,
+        );
+        if (admitted) a.pressed = message.utterance_id;
+        this.reply(
+          a,
+          message.request_id,
+          admitted ? "ok" : "not_ready",
+          admitted ? id : null,
+          admitted ? "input_admitted" : "input_unavailable",
+        );
+        this.status(a, admitted ? "input_active" : "input_unavailable");
+        break;
+      }
+      case "ptt_release": {
+        const admitted =
+          a.pressed === message.utterance_id &&
+          this.session.nativeRelease(
+            message.operation_id,
+            message.utterance_id,
+            message.final_samples,
+          );
+        a.pressed = null;
+        this.reply(
+          a,
+          message.request_id,
+          admitted ? "ok" : "invalid",
+          admitted ? message.operation_id : null,
+          admitted ? "input_committed" : "input_invalid",
+        );
+        this.status(a, "input_released");
+        break;
+      }
+      case "input_abort": {
+        const aborted = this.session.nativeAbortInput(
+          message.operation_id,
+          message.utterance_id,
+        );
+        a.pressed = null;
+        this.reply(
+          a,
+          message.request_id,
+          aborted ? "ok" : "stale",
+          aborted ? message.operation_id : null,
+          aborted ? "input_aborted" : "input_stale",
+        );
+        this.status(a, "input_aborted");
+        break;
+      }
+      case "outcomes": {
+        const snapshot = this.session.nativeOutcomes(message.operation_id);
+        a.writer.send({
+          type: "outcomes_snapshot",
+          request_id: message.request_id,
+          operation_id: message.operation_id,
+          retention: snapshot.status,
+          records: snapshot.records,
+        });
+        break;
+      }
+      default:
+        this.revoke(a);
+    }
+  }
+}
