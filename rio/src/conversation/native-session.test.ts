@@ -532,6 +532,30 @@ it("joins a pending Start and End-null fences its late acknowledgement", async (
   expect(session.nativeOperationId()).toBeNull();
 });
 
+it("keeps the first cleanup owner when End precedes pending connect setup", async () => {
+  const { provider, session } = fixture();
+  let finishDisconnect!: () => void;
+  const realDisconnect = provider.disconnect.bind(provider);
+  const disconnect = vi
+    .spyOn(provider, "disconnect")
+    .mockImplementationOnce(
+      () =>
+        new Promise<void>((resolve) => {
+          finishDisconnect = () => {
+            void realDisconnect().then(resolve);
+          };
+        }),
+    )
+    .mockImplementation(realDisconnect);
+  const pending = session.startNative(provider, true);
+  const ending = session.endNative(null);
+  expect(await pending).toBeNull();
+  expect(disconnect).toHaveBeenCalledTimes(1);
+  expect(await session.startNative(provider, true)).toBeNull();
+  finishDisconnect();
+  expect(await ending).toBe(true);
+});
+
 it("starts cancellation before a pending connect settles and quarantines late allocation", async () => {
   const { provider, session } = fixture();
   const realConnect = provider.connect.bind(provider);
@@ -597,11 +621,9 @@ it("reports expired input identity after revocation and discards despite observe
   vi.useFakeTimers();
   const provider = new DeterministicProvider(true);
   let session!: ConversationSession;
-  const aborted = vi.fn((id: string, utterance: number, reason: string) => {
-    expect(id).toBe(op);
-    expect(utterance).toBe(4);
-    expect(reason).toBe("INPUT_TIMEOUT");
-    expect(session.nativeRelease(id, utterance, 480)).toBe(false);
+  let releaseAfterAbort: boolean | null = null;
+  const aborted = vi.fn((id: string, utterance: number) => {
+    releaseAfterAbort = session.nativeRelease(id, utterance, 480);
     throw new Error("observer");
   });
   session = new ConversationSession(
@@ -615,9 +637,71 @@ it("reports expired input identity after revocation and discards despite observe
   expect(session.nativeInput(op, 4, 0, Buffer.alloc(960))).toBe(true);
   await vi.advanceTimersByTimeAsync(20_001);
   expect(aborted).toHaveBeenCalledExactlyOnceWith(op, 4, "INPUT_TIMEOUT");
+  expect(releaseAfterAbort).toBe(false);
   expect(discard).toHaveBeenCalledTimes(1);
   expect(provider.nativeInput).toHaveLength(0);
   expect(provider.nativeCommits).toBe(0);
+});
+
+it("retains deferred input discard before a reentrant End can admit Start", async () => {
+  const provider = new DeterministicProvider(true);
+  let session!: ConversationSession;
+  let op!: string;
+  let ending!: Promise<boolean>;
+  let finishDiscard!: () => void;
+  const native = provider.native;
+  if (!native) throw new Error("fixture native adapter missing");
+  const discard = vi.spyOn(native, "discardNativeInput").mockReturnValue(
+    new Promise<void>((resolve) => {
+      finishDiscard = resolve;
+    }),
+  );
+  const sessionObserver = {
+    nativeInputAborted: () => {
+      ending = session.endNative(op);
+    },
+  };
+  session = new ConversationSession(
+    { sendToolRequest: vi.fn() },
+    sessionObserver,
+  );
+  sessions.push(session);
+  op = await start(session, provider);
+  expect(session.nativePress(op, 1)).toBe(true);
+  expect(session.nativeInput(op, 1, 0, Buffer.alloc(2))).toBe(true);
+  expect(session.nativeAbortInput(op, 1)).toBe(true);
+  expect(await ending).toBe(true);
+  expect(discard).toHaveBeenCalledTimes(1);
+  expect(await session.startNative(provider, true)).toBeNull();
+  finishDiscard();
+  await vi.waitFor(async () => {
+    expect(await session.startNative(provider, true)).toMatch(/^[0-9a-f]{32}$/);
+  });
+});
+
+it("retains input retirement before discard synchronously reenters End", async () => {
+  const provider = new DeterministicProvider(true);
+  let session!: ConversationSession;
+  let op!: string;
+  let ending!: Promise<boolean>;
+  let finishDiscard!: () => void;
+  const native = provider.native;
+  if (!native) throw new Error("fixture native adapter missing");
+  vi.spyOn(native, "discardNativeInput").mockImplementation(() => {
+    ending = session.endNative(op);
+    return new Promise<void>((resolve) => {
+      finishDiscard = resolve;
+    });
+  });
+  session = new ConversationSession({ sendToolRequest: vi.fn() });
+  sessions.push(session);
+  op = await start(session, provider);
+  expect(session.nativePress(op, 1)).toBe(true);
+  expect(session.nativeInput(op, 1, 0, Buffer.alloc(2))).toBe(true);
+  expect(session.nativeAbortInput(op, 1)).toBe(true);
+  expect(await ending).toBe(true);
+  expect(await session.startNative(provider, true)).toBeNull();
+  finishDiscard();
 });
 
 it("rejects stale identified abort without touching a newer utterance", async () => {
@@ -645,17 +729,23 @@ it("rejects stale identified abort without touching a newer utterance", async ()
 it("retires unplayed output and operation before reentrant observers on provider loss", async () => {
   const provider = new DeterministicProvider(true);
   let op!: string;
-  const outputAbort = vi.fn((id: string, outputId: number, reason: string) => {
-    expect([id, outputId, reason]).toEqual([op, 1, "PROVIDER_LOST"]);
-    expect(
-      provider.emitNativeAudio(op, "response", "item", 0, 480, Buffer.alloc(2)),
-    ).toBe(false);
+  let lateAudioAccepted: boolean | null = null;
+  let operationDuringEnd: string | null = null;
+  let lateResponseAccepted: boolean | null = null;
+  const outputAbort = vi.fn(() => {
+    lateAudioAccepted = provider.emitNativeAudio(
+      op,
+      "response",
+      "item",
+      0,
+      480,
+      Buffer.alloc(2),
+    );
     throw new Error("observer");
   });
-  const ended = vi.fn((id: string, reason: string) => {
-    expect([id, reason]).toEqual([op, "PROVIDER_LOST"]);
-    expect(session.nativeOperationId()).toBeNull();
-    expect(provider.emitNativeResponse(op, "late")).toBe(false);
+  const ended = vi.fn(() => {
+    operationDuringEnd = session.nativeOperationId();
+    lateResponseAccepted = provider.emitNativeResponse(op, "late");
     throw new Error("observer");
   });
   const health = vi.fn(() => {
@@ -680,8 +770,11 @@ it("retires unplayed output and operation before reentrant observers on provider
   const disconnect = vi.spyOn(provider, "disconnect");
   provider.fail();
   expect(session.nativeOperationId()).toBeNull();
-  expect(outputAbort).toHaveBeenCalledTimes(1);
-  expect(ended).toHaveBeenCalledTimes(1);
+  expect(outputAbort).toHaveBeenCalledExactlyOnceWith(op, 1, "PROVIDER_LOST");
+  expect(ended).toHaveBeenCalledExactlyOnceWith(op, "PROVIDER_LOST");
+  expect(lateAudioAccepted).toBe(false);
+  expect(operationDuringEnd).toBeNull();
+  expect(lateResponseAccepted).toBe(false);
   expect(health).toHaveBeenCalledWith(false, "PROVIDER_LOST");
   expect(disconnect).toHaveBeenCalledTimes(1);
 });
@@ -690,9 +783,9 @@ it("reports backlog retirement without claiming output completion or restoring t
   vi.useFakeTimers();
   const provider = new DeterministicProvider(true);
   let op!: string;
-  const abort = vi.fn((id: string, outputId: number, reason: string) => {
-    expect([id, outputId, reason]).toEqual([op, 1, "OUTPUT_TIMEOUT"]);
-    expect(provider.emitNativeOutputDone(op, "response", 480)).toBe(false);
+  let lateDoneAccepted: boolean | null = null;
+  const abort = vi.fn(() => {
+    lateDoneAccepted = provider.emitNativeOutputDone(op, "response", 480);
   });
   const done = vi.fn();
   const session = new ConversationSession(
@@ -712,6 +805,7 @@ it("reports backlog retirement without claiming output completion or restoring t
   ).toBe(true);
   await vi.advanceTimersByTimeAsync(5_001);
   expect(abort).toHaveBeenCalledExactlyOnceWith(op, 1, "OUTPUT_TIMEOUT");
+  expect(lateDoneAccepted).toBe(false);
   expect(done).not.toHaveBeenCalled();
   expect(
     await provider.proposeNative({

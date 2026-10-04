@@ -61,6 +61,7 @@ type NativeOperation = {
   audioFinalized: boolean;
   pendingDeliveries: number;
   input: NativeInput | null;
+  inputRetirement: Promise<void> | null;
   inputAborting: boolean;
   lastUtterance: number;
   output: NativeOutput | null;
@@ -153,7 +154,7 @@ export class ConversationSession {
   private nativeCleanup: Promise<void> = Promise.resolve();
   private nativeQuarantined = false;
   private nativeRetiring = false;
-  private nativeCleanupPendingConnect: Promise<void> | null = null;
+  private nativeCleanupOwner: ConversationProvider | null = null;
   private outcomes = new Map<
     string,
     { record?: OutcomeRecord; expires?: ReturnType<typeof setTimeout> }
@@ -254,6 +255,7 @@ export class ConversationSession {
           audioFinalized: false,
           pendingDeliveries: 0,
           input: null,
+          inputRetirement: null,
           inputAborting: false,
           lastUtterance: 0,
           output: null,
@@ -303,9 +305,9 @@ export class ConversationSession {
     provider: ConversationProvider,
     pending?: Promise<void>,
   ): void {
-    if (pending && this.nativeCleanupPendingConnect === pending) return;
+    if (this.nativeCleanupOwner === provider) return;
     this.nativeQuarantined = true;
-    this.nativeCleanupPendingConnect = pending ?? null;
+    this.nativeCleanupOwner = provider;
     this.nativeCleanup = (async () => {
       if (pending) {
         // Cancellation must reach the adapter even if connect never settles.
@@ -325,7 +327,7 @@ export class ConversationSession {
         await provider.disconnect();
       }
       if (this.nativeProvider === provider) this.nativeProvider = null;
-      this.nativeCleanupPendingConnect = null;
+      this.nativeCleanupOwner = null;
       this.nativeQuarantined = false;
     })();
     // Start cancellation need not await cleanup, but a rejected disconnect
@@ -533,41 +535,50 @@ export class ConversationSession {
   }
   private abortNativeInput(op: NativeOperation, reason: string): Promise<void> {
     const input = op.input;
-    if (!input) return Promise.resolve();
+    if (!input) return op.inputRetirement ?? Promise.resolve();
     clearTimeout(input.timer);
     op.input = null;
     op.inputAborting = true;
     op.authorityEpoch++;
     op.committed = false;
     op.entitlement = null;
+    let confirmDiscard!: () => void;
+    let failDiscard!: () => void;
+    const discard = new Promise<void>((resolve, reject) => {
+      confirmDiscard = resolve;
+      failDiscard = reject;
+    });
+    const retirement = within(
+      discard.then(() => true),
+      5_000,
+      false,
+    ).then(
+      (confirmed) => {
+        if (!confirmed) {
+          if (this.currentNative(op.id) === op)
+            void this.endNative(op.id, "INPUT_DISCARD_FAILED");
+        } else if (this.currentNative(op.id) === op) {
+          op.inputAborting = false;
+        }
+      },
+      () => {
+        if (this.currentNative(op.id) === op)
+          void this.endNative(op.id, "INPUT_DISCARD_FAILED");
+      },
+    );
+    op.inputRetirement = retirement;
+    try {
+      Promise.resolve(op.native.discardNativeInput()).then(
+        confirmDiscard,
+        failDiscard,
+      );
+    } catch {
+      failDiscard();
+    }
     this.observe(() =>
       this.observer.nativeInputAborted?.(op.id, input.id, reason),
     );
-    try {
-      const discard = op.native.discardNativeInput();
-      return within(
-        Promise.resolve(discard).then(() => true),
-        5_000,
-        false,
-      ).then(
-        (confirmed) => {
-          if (!confirmed) {
-            if (this.currentNative(op.id) === op)
-              void this.endNative(op.id, "INPUT_DISCARD_FAILED");
-          } else if (this.currentNative(op.id) === op) {
-            op.inputAborting = false;
-          }
-        },
-        () => {
-          if (this.currentNative(op.id) === op)
-            void this.endNative(op.id, "INPUT_DISCARD_FAILED");
-        },
-      );
-    } catch {
-      if (this.currentNative(op.id) === op)
-        void this.endNative(op.id, "INPUT_DISCARD_FAILED");
-      return Promise.resolve();
-    }
+    return retirement;
   }
   nativeResponse(id: string, responseId: string): boolean {
     const op = this.currentNative(id);
