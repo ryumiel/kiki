@@ -669,12 +669,29 @@ export class OpenAIProvider
     const dispatch = () => {
       output.timer = null;
       if (!conn.alive || conn.output !== output || !conn.bound) return;
-      if (output.queue.length) {
-        const chunk = output.queue[0]!;
-        const pcm = chunk.subarray(0, FRAME_SAMPLES * 2);
-        if (pcm.length === chunk.length) output.queue.shift();
-        else output.queue[0] = chunk.subarray(pcm.length);
-        output.queuedBytes -= pcm.length;
+      if (output.queuedBytes) {
+        const frameBytes = Math.min(output.queuedBytes, FRAME_SAMPLES * 2);
+        if (
+          frameBytes < FRAME_SAMPLES * 2 &&
+          !output.finalReceived &&
+          !output.generationDone
+        )
+          return;
+        const pcm = Buffer.allocUnsafe(frameBytes);
+        let copied = 0;
+        while (copied < frameBytes) {
+          const chunk = output.queue[0];
+          if (!chunk) {
+            this.fail(conn);
+            return;
+          }
+          const take = Math.min(chunk.length, frameBytes - copied);
+          chunk.copy(pcm, copied, 0, take);
+          copied += take;
+          if (take === chunk.length) output.queue.shift();
+          else output.queue[0] = chunk.subarray(take);
+        }
+        output.queuedBytes -= frameBytes;
         const startSample = output.delivered;
         output.delivered += pcm.length / 2;
         if (

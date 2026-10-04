@@ -26,6 +26,7 @@ async function fixture(
   },
   mintStatus = 200,
   mintDelayMs = 0,
+  mintPadding = 0,
 ) {
   const dir = await mkdtemp(join(realpathSync(tmpdir()), "kiki-openai-"));
   await chmod(dir, 0o700);
@@ -52,7 +53,10 @@ async function fixture(
           ? { Location: "https://elsewhere.invalid" }
           : {}),
       });
-      setTimeout(() => res.end(JSON.stringify(mint)), mintDelayMs);
+      setTimeout(
+        () => res.end(`${JSON.stringify(mint)}${" ".repeat(mintPadding)}`),
+        mintDelayMs,
+      );
     });
   });
   const wss = new WebSocketServer({ noServer: true });
@@ -754,6 +758,96 @@ onDarwin(
   },
 );
 
+onDarwin(
+  "paces identical PCM independently of provider delta boundaries",
+  async () => {
+    const pcm = Buffer.alloc(1008 * 2);
+    for (let sample = 0; sample < 1008; sample++)
+      pcm.writeInt16LE((sample * 31) % 32768, sample * 2);
+    async function deliver(chunkSamples: number) {
+      const f = await fixture();
+      const frames: Array<{
+        operationId: string;
+        responseId: string;
+        itemId: string;
+        contentIndex: number;
+        startSample: number;
+        pcm: Buffer;
+        at: number;
+      }> = [];
+      const order: string[] = [];
+      f.provider.native!.onNativeResponse(() => true);
+      f.provider.native!.onNativeAudio((event) => {
+        frames.push({ ...event, pcm: Buffer.from(event.pcm), at: Date.now() });
+        order.push(`audio:${event.startSample}:${event.pcm.length / 2}`);
+        return true;
+      });
+      f.provider.native!.onNativeOutputDone((_op, _response, samples) => {
+        order.push(`final:${samples}`);
+        return true;
+      });
+      f.provider.native!.onNativeGenerationDone(() => {
+        order.push("generation");
+        return true;
+      });
+      const pending = f.provider.connect();
+      await vi.waitFor(() =>
+        expect(f.received[0]).toMatchObject({ type: "session.update" }),
+      );
+      f.send({
+        type: "session.updated",
+        session: (f.received[0] as { session: object }).session,
+      });
+      await pending;
+      f.provider.native!.bindNativeOperation!("op");
+      f.send({ type: "response.created", response: { id: "r1" } });
+      for (let sample = 0; sample < 1008; sample += chunkSamples) {
+        f.send({
+          type: "response.output_audio.delta",
+          response_id: "r1",
+          item_id: "item",
+          content_index: 0,
+          delta: pcm
+            .subarray(sample * 2, Math.min(sample + chunkSamples, 1008) * 2)
+            .toString("base64"),
+        });
+      }
+      f.send({
+        type: "response.output_audio.done",
+        response_id: "r1",
+        item_id: "item",
+        content_index: 0,
+      });
+      f.send({
+        type: "response.done",
+        response: { id: "r1", status: "completed" },
+      });
+      await vi.waitFor(() => expect(order.at(-1)).toBe("generation"));
+      return { frames, order };
+    }
+    const aligned = await deliver(480);
+    const fragmented = await deliver(48);
+    const expectedOrder = [
+      "audio:0:480",
+      "audio:480:480",
+      "audio:960:48",
+      "final:1008",
+      "generation",
+    ];
+    expect(aligned.order).toEqual(expectedOrder);
+    expect(fragmented.order).toEqual(expectedOrder);
+    expect(fragmented.frames.map(({ at, ...frame }) => frame)).toEqual(
+      aligned.frames.map(({ at, ...frame }) => frame),
+    );
+    expect(Buffer.concat(fragmented.frames.map((frame) => frame.pcm))).toEqual(
+      pcm,
+    );
+    expect(
+      fragmented.frames.at(-1)!.at - fragmented.frames[0]!.at,
+    ).toBeLessThan(250);
+  },
+);
+
 onDarwin.each(["incomplete", "in_progress", undefined])(
   "never dispatches an item with status %s",
   async (status) => {
@@ -925,10 +1019,23 @@ onDarwin(
       "OPENAI_SETUP_FAILED",
     );
     expect(unsafe.requests).toHaveLength(0);
-    const oversized = await fixture({
-      value: "x".repeat(65_537),
+    const eligible = {
+      value: "fake-ephemeral",
       expires_at: Math.floor(Date.now() / 1000) + 60,
+    };
+    const paddingAtLimit = 65_536 - Buffer.byteLength(JSON.stringify(eligible));
+    const legal = await fixture(eligible, 200, 0, paddingAtLimit);
+    const pending = legal.provider.connect();
+    await vi.waitFor(() =>
+      expect(legal.received[0]).toMatchObject({ type: "session.update" }),
+    );
+    legal.send({
+      type: "session.updated",
+      session: (legal.received[0] as { session: object }).session,
     });
+    await pending;
+    expect(legal.upgrades).toHaveLength(1);
+    const oversized = await fixture(eligible, 200, 0, paddingAtLimit + 1);
     await expect(oversized.provider.connect()).rejects.toThrow(
       "OPENAI_SETUP_FAILED",
     );

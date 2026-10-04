@@ -40,7 +40,14 @@ onDarwin("rejects unsafe source mode and oversized source", async () => {
   await chmod(path, 0o644);
   await expect(readAccessToken(path)).rejects.toThrow("OPENAI_SOURCE_UNSAFE");
   await chmod(path, 0o600);
-  await writeFile(path, "x".repeat(65_537));
+  const valid = JSON.stringify({
+    tokens: { access_token: "fake-access", refresh_token: "never-forward" },
+  });
+  const atLimit = valid.padEnd(65_536, " ");
+  expect(Buffer.byteLength(atLimit)).toBe(65_536);
+  await writeFile(path, atLimit);
+  await expect(readAccessToken(path)).resolves.toBe("fake-access");
+  await writeFile(path, `${atLimit} `);
   await expect(readAccessToken(path)).rejects.toThrow("OPENAI_SOURCE_UNSAFE");
 });
 onDarwin(
