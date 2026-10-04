@@ -202,6 +202,7 @@ it.each([
   ],
   ["negative index", { itemId: "item", contentIndex: -1, finalSamples: 1 }],
   ["fractional count", { itemId: "item", contentIndex: 0, finalSamples: 1.5 }],
+  ["negative count", { itemId: "item", contentIndex: 0, finalSamples: -1 }],
   ["zero count", { itemId: "item", contentIndex: 0, finalSamples: 0 }],
   [
     "over-cap count",
@@ -251,11 +252,18 @@ it("rejects stale, mismatched and duplicate generation completion without advanc
   const op = await start(session, provider);
   commit(session, op);
   expect(provider.emitNativeResponse(op, "r1")).toBe(true);
-  expect(provider.emitNativeGenerationDone("stale", "r1")).toBe(false);
-  expect(provider.emitNativeGenerationDone(op, "other")).toBe(false);
-  expect(provider.emitNativeGenerationDone(op, "r1")).toBe(true);
-  expect(provider.emitNativeGenerationDone(op, "r1")).toBe(false);
+  const output = { itemId: "item", contentIndex: 0, finalSamples: 1 };
+  expect(provider.emitNativeGenerationDone("stale", "r1", output)).toBe(false);
+  expect(provider.emitNativeGenerationDone(op, "other", output)).toBe(false);
+  expect(provider.emitNativeGenerationDone(op, "r1", output)).toBe(true);
+  expect(provider.emitNativeGenerationDone(op, "r1", output)).toBe(false);
+  expect(
+    provider.emitNativeAudio(op, "r1", "item", 0, 0, Buffer.alloc(2)),
+  ).toBe(true);
+  expect(provider.emitNativeOutputDone(op, "r1", 1)).toBe(true);
+  expect(session.nativePlayback(op, 1, 1, "complete")).toBe(true);
   expect(session.nativeOperationId()).toBe(op);
+  expect(session.nativePress(op, 2)).toBe(true);
 });
 
 it("rejects generation metadata that differs from delivered identity or count", async () => {
