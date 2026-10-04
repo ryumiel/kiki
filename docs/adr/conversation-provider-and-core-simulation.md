@@ -119,10 +119,10 @@ qualification remain implementation work.
 The Rio native session seam now owns operation admission, playback accounting and
 bounded observed outcomes. A direct OpenAI adapter uses the explicit personal
 credential source and has local fake HTTP/WebSocket qualification; live compatibility
-remains pending. The intended local
-client contract is registered, but its gateway/device consumers and runtime
-conformance integration remain new work. Committed schema fixtures and
-profile checks validate the intended contract independently of those consumers. Core schemas remain unchanged; a future
+remains pending. The Rio private gateway is implemented; Rust device/media and
+runtime integration remain separate work. The local client contract is registered.
+Committed schema fixtures and profile checks validate wire behavior independently
+of runtime consumers. Core schemas remain unchanged; a future
 native worker needs its own evidence and design before implementation.
 
 Existing Windows local speech and Grok behavior remain available. A first Mac

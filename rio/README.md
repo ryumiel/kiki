@@ -151,19 +151,24 @@ the first OpenAI adapter. Rio-owned native WebRTC is a future alternative only w
 a demonstrated compatibility or media need justifies it, as recorded in the
 [provider transport decision](../docs/adr/realtime-provider-transport.md).
 Client transport is an independent choice. See [architecture.md](architecture.md) for the
-implementation gaps and [native-client behavior](../docs/specs/native-client-voice-session.md)
-for acceptance requirements. The current CLI does not expose this future client service.
+implementation boundaries and [native-client behavior](../docs/specs/native-client-voice-session.md)
+for acceptance requirements. The Rio CLI exposes the private gateway when
+`RIO_CLOUD_SOURCE=native_client` selects it at startup.
 Credential renewal, real audio/tool round trips, reconnect, Windows hardware and live-provider
 qualification remain separate work; direct personal authentication feasibility is accepted.
 
-## Intended local native-client service
+## Local native-client gateway
 
-This configuration describes new implementation work, not runnable support yet.
 Keep the existing Node service and default `RIO_PROVIDER=grok`. Explicitly select
-`RIO_PROVIDER=openai` for the new adapter and `RIO_CLOUD_SOURCE=native_client` for
-the private local client endpoint; `legacy` remains the cloud-source default.
+`RIO_CLOUD_SOURCE=native_client` for the private local endpoint; `legacy` remains
+the cloud-source default. `RIO_PROVIDER=openai` selects the direct adapter with
+local fake qualification. `RIO_PROVIDER=deterministic` selects a native test
+double; a configured provider without native media reports `not_ready` at Start.
+The gateway does not connect a provider until an explicit admitted Start.
+Native endpoint startup currently requires macOS ACL inspection; legacy mode
+remains available on other platforms.
 An invalid selection fails startup rather than silently changing provider/source.
-Use the same Kiki data directory in the desktop and Rio. The
+Use the same absolute Kiki data directory in the desktop and Rio. The
 [client IPC owner](../docs/ipc/native-client.md) specifies the socket, permissions
 and limits. Operator startup of Rio and simulated Core is sufficient; no daemon
 installer, automatic supervisor or new port allocation is required.
