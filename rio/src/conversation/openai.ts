@@ -22,6 +22,7 @@ const MAX_WIRE = 65_536;
 const MAX_BUFFER = 2 * 1024 * 1024;
 const MAX_SAMPLES = 1_440_000;
 const FRAME_SAMPLES = 480;
+const MAX_TOOL_CALLS = 64;
 const failure = () => new Error("OPENAI_SETUP_FAILED");
 const safeId = (value: unknown): value is string =>
   typeof value === "string" && value.length > 0 && value.length <= 128;
@@ -111,6 +112,12 @@ type Connection = {
   canceling: string | null;
   responseDone: boolean;
   pendingTools: number;
+  toolOutputs: Array<{ callId: string; output: string }>;
+  toolOutputBytes: number;
+  continuationEarned: boolean;
+  continuationSent: boolean;
+  generationAccepted: boolean;
+  retiredResponseId: string | null;
   staged: number;
   awaitingClear: boolean;
   calls: Set<string>;
@@ -199,6 +206,12 @@ export class OpenAIProvider
       canceling: null,
       responseDone: false,
       pendingTools: 0,
+      toolOutputs: [],
+      toolOutputBytes: 0,
+      continuationEarned: false,
+      continuationSent: false,
+      generationAccepted: false,
+      retiredResponseId: null,
       staged: 0,
       awaitingClear: false,
       calls: new Set(),
@@ -445,6 +458,12 @@ export class OpenAIProvider
       conn.responseId = response.id;
       conn.responseDone = false;
       conn.pendingTools = 0;
+      conn.toolOutputs = [];
+      conn.toolOutputBytes = 0;
+      conn.continuationEarned = false;
+      conn.continuationSent = false;
+      conn.generationAccepted = false;
+      conn.retiredResponseId = null;
       conn.output = null;
       conn.calls.clear();
       return;
@@ -471,7 +490,8 @@ export class OpenAIProvider
       } else {
         if (!this.nativeGenerationDone(conn.bound!, responseId))
           throw failure();
-        if (!conn.pendingTools) conn.responseId = null;
+        conn.generationAccepted = true;
+        this.flushToolResults(conn, responseId);
       }
       return;
     }
@@ -495,6 +515,7 @@ export class OpenAIProvider
         conn.calls.has(item.call_id)
       )
         return;
+      if (conn.calls.size >= MAX_TOOL_CALLS) throw failure();
       let args: unknown;
       try {
         args = JSON.parse(item.arguments);
@@ -503,12 +524,13 @@ export class OpenAIProvider
       }
       conn.calls.add(item.call_id);
       conn.pendingTools++;
+      const callId = item.call_id;
       const operationId = conn.bound!;
       const currentResponse = conn.responseId;
       void this.nativeTool({
         operationId,
         responseId: currentResponse!,
-        callId: item.call_id,
+        callId,
         name: item.name,
         arguments: args,
       }).then(
@@ -519,23 +541,27 @@ export class OpenAIProvider
             !conn.alive ||
             conn.bound !== operationId ||
             currentResponse !== conn.responseId ||
-            !conn.ready
+            !conn.ready ||
+            conn.canceling
           ) {
-            if (conn.responseDone && !conn.pendingTools) conn.responseId = null;
+            this.flushToolResults(conn, currentResponse!);
             return;
           }
           try {
-            this.send(conn, {
-              type: "conversation.item.create",
-              item: {
-                type: "function_call_output",
-                call_id: item.call_id,
-                output: result.output,
-              },
+            if (
+              typeof result.output !== "string" ||
+              Buffer.byteLength(result.output) > MAX_WIRE ||
+              conn.toolOutputBytes + Buffer.byteLength(result.output) >
+                MAX_BUFFER
+            )
+              throw failure();
+            conn.toolOutputs.push({
+              callId,
+              output: result.output,
             });
-            if (result.continueResponse)
-              this.send(conn, { type: "response.create" });
-            if (conn.responseDone && !conn.pendingTools) conn.responseId = null;
+            conn.toolOutputBytes += Buffer.byteLength(result.output);
+            conn.continuationEarned ||= result.continueResponse;
+            this.flushToolResults(conn, currentResponse!);
           } catch {
             this.fail(conn);
           }
@@ -687,16 +713,54 @@ export class OpenAIProvider
             return;
           }
           output.generationEmitted = true;
-          if (!conn.pendingTools) conn.responseId = null;
+          conn.generationAccepted = true;
+          this.flushToolResults(conn, output.responseId);
         }
       }
     };
     output.timer = setTimeout(dispatch, 20);
   }
+  private flushToolResults(conn: Connection, responseId: string): void {
+    if (
+      !conn.alive ||
+      !conn.ready ||
+      !conn.bound ||
+      conn.canceling ||
+      conn.responseId !== responseId ||
+      !conn.responseDone ||
+      !conn.generationAccepted ||
+      conn.pendingTools !== 0 ||
+      conn.continuationSent ||
+      conn.retiredResponseId !== responseId
+    )
+      return;
+    conn.continuationSent = true;
+    try {
+      for (const result of conn.toolOutputs) {
+        this.send(conn, {
+          type: "conversation.item.create",
+          item: {
+            type: "function_call_output",
+            call_id: result.callId,
+            output: result.output,
+          },
+        });
+      }
+      conn.toolOutputs = [];
+      conn.toolOutputBytes = 0;
+      if (conn.continuationEarned) this.send(conn, { type: "response.create" });
+      conn.responseId = null;
+    } catch {
+      this.fail(conn);
+    }
+  }
   private fail(conn: Connection): void {
     if (!conn.alive) return;
     conn.alive = false;
     conn.ready = false;
+    conn.toolOutputs = [];
+    conn.toolOutputBytes = 0;
+    conn.continuationEarned = false;
     if (conn.deadline) clearTimeout(conn.deadline);
     if (conn.output?.timer) clearTimeout(conn.output.timer);
     conn.request?.destroy();
@@ -731,6 +795,20 @@ export class OpenAIProvider
     const conn = this.active;
     if (!conn?.ready || conn.bound || !safeId(operationId)) throw failure();
     conn.bound = operationId;
+  }
+  notifyNativeResponseRetired(operationId: string, responseId: string): void {
+    const conn = this.active;
+    if (
+      !conn?.alive ||
+      !conn.ready ||
+      conn.bound !== operationId ||
+      conn.responseId !== responseId ||
+      conn.canceling ||
+      conn.continuationSent
+    )
+      return;
+    conn.retiredResponseId = responseId;
+    this.flushToolResults(conn, responseId);
   }
   updateContext(context: ProviderContext): void {
     const conn = this.active;
@@ -795,6 +873,9 @@ export class OpenAIProvider
   async cancelNativeResponse(responseId: string): Promise<void> {
     const conn = this.active;
     if (!conn?.ready || conn.responseId !== responseId) return;
+    conn.toolOutputs = [];
+    conn.toolOutputBytes = 0;
+    conn.continuationEarned = false;
     if (conn.output?.timer) clearTimeout(conn.output.timer);
     if (conn.output) {
       conn.output.queue = [];

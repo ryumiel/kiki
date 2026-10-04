@@ -107,6 +107,9 @@ responses need no output identity. The observer receives identified output compl
 after accepted frames. Optional observers receive identified input abort, output
 abort and operation ended facts after the relevant authority is revoked. The
 identified native input-abort entry rejects stale operation or utterance IDs.
+The session signals normal response retirement only after generation, tool
+delivery and any actual client playback finish; the adapter then sends one
+continuation for earned tool results. Cancellation and End revoke that path.
 These internal facts are available to a future gateway; observer failure cannot
 block discard, response retirement or disconnect. The playback timer runs only
 for received unplayed samples.

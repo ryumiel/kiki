@@ -53,6 +53,7 @@ export interface NativeTranscriptEvent {
 /** Optional identified native-operation adapter; legacy adapters do not implement it. */
 export interface NativeConversationProvider {
   bindNativeOperation?(operationId: string): void;
+  notifyNativeResponseRetired?(operationId: string, responseId: string): void;
   appendNativeInput(audio: Buffer): void;
   commitNativeInput(): void;
   discardNativeInput(): Promise<void> | void;

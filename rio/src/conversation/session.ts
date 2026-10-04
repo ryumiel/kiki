@@ -618,10 +618,25 @@ export class ConversationSession {
     return true;
   }
   private finishNativeResponse(op: NativeOperation): void {
-    if (op.generationDone && !op.output && op.pendingDeliveries === 0) {
+    const responseId = op.responseId;
+    if (
+      responseId &&
+      this.currentNative(op.id) === op &&
+      op.ready &&
+      !op.reconciling &&
+      op.generationDone &&
+      !op.output &&
+      op.pendingDeliveries === 0
+    ) {
       op.responseId = null;
       if (op.responseTimer) clearTimeout(op.responseTimer);
       op.responseTimer = null;
+      try {
+        op.native.notifyNativeResponseRetired?.(op.id, responseId);
+      } catch {
+        if (this.currentNative(op.id) === op)
+          void this.endNative(op.id, "RESPONSE_RETIREMENT_NOTIFY_FAILED");
+      }
     }
   }
   nativeGenerationDone(id: string, responseId: string): boolean {

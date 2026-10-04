@@ -9,7 +9,8 @@ import { CONTRACT_VERSION } from "../contracts/index";
 import { configuredProvider } from "./config";
 import { OpenAIProvider } from "./openai";
 import { INITIAL_AIRBRIDGE_PROFILE } from "./policy";
-import { ConversationSession } from "./session";
+import { type ConversationObserver, ConversationSession } from "./session";
+import type { ToolDispatcher } from "./tools";
 import { CONVERSATION_TOOLS } from "./tools";
 
 const cleanup: Array<() => Promise<void>> = [];
@@ -114,6 +115,354 @@ async function fixture(
     send: (event: object) => sockets[0]!.send(JSON.stringify(event)),
   };
 }
+
+async function startedToolTurn(
+  f: Awaited<ReturnType<typeof fixture>>,
+  sendToolRequest: ToolDispatcher["sendToolRequest"],
+  observer: ConversationObserver = {},
+) {
+  const session = new ConversationSession({ sendToolRequest }, observer);
+  cleanup.push(async () => {
+    await session.close();
+  });
+  const pending = session.startNative(f.provider, true);
+  await vi.waitFor(() =>
+    expect(f.received[0]).toMatchObject({ type: "session.update" }),
+  );
+  f.send({
+    type: "session.updated",
+    session: (f.received[0] as { session: object }).session,
+  });
+  const op = await pending;
+  if (!op) throw new Error("fixture Start failed");
+  expect(session.nativePress(op, 1)).toBe(true);
+  expect(session.nativeInput(op, 1, 0, Buffer.alloc(960))).toBe(true);
+  expect(session.nativeRelease(op, 1, 480)).toBe(true);
+  await vi.waitFor(() =>
+    expect(
+      f.received.filter(
+        (e) => (e as { type: string }).type === "response.create",
+      ),
+    ).toHaveLength(1),
+  );
+  f.send({ type: "response.created", response: { id: "r1" } });
+  await vi.waitFor(() => expect(f.provider.getIsResponding()).toBe(true));
+  return { session, op };
+}
+
+function completedToolItem(callId: string) {
+  return {
+    type: "response.output_item.done",
+    response_id: "r1",
+    item: {
+      type: "function_call",
+      status: "completed",
+      call_id: callId,
+      name: "execute_comm",
+      arguments: JSON.stringify({ intent: "COMMS.TANKER_REQUEST_REFUEL" }),
+    },
+  };
+}
+
+onDarwin(
+  "waits for the proposing generation before one fast tool continuation",
+  async () => {
+    const f = await fixture();
+    const dispatch = vi.fn(async () => ({
+      version: CONTRACT_VERSION,
+      executed: true,
+      trace_id: "fast",
+    }));
+    const { session, op } = await startedToolTurn(f, dispatch);
+    f.send(completedToolItem("c1"));
+    await vi.waitFor(() => expect(dispatch).toHaveBeenCalledTimes(1));
+    await new Promise((resolve) => setTimeout(resolve, 40));
+    expect(
+      f.received.filter(
+        (e) => (e as { type: string }).type === "response.create",
+      ),
+    ).toHaveLength(1);
+    f.send({
+      type: "response.done",
+      response: { id: "r1", status: "completed" },
+    });
+    await vi.waitFor(() =>
+      expect(
+        f.received.filter(
+          (e) => (e as { type: string }).type === "response.create",
+        ),
+      ).toHaveLength(2),
+    );
+    f.send({ type: "response.created", response: { id: "r2" } });
+    await vi.waitFor(() => expect(f.provider.getIsResponding()).toBe(true));
+    expect(session.nativeOperationId()).toBe(op);
+    f.provider.notifyNativeResponseRetired(op, "r1");
+    expect(
+      f.received.filter(
+        (e) => (e as { type: string }).type === "response.create",
+      ),
+    ).toHaveLength(2);
+    expect(f.provider.getStatus().state).toBe("connected");
+  },
+);
+
+onDarwin("sends two tool outputs before one continuation", async () => {
+  const f = await fixture();
+  let trace = 0;
+  const dispatch = vi.fn(async () => ({
+    version: CONTRACT_VERSION,
+    executed: true,
+    trace_id: `core-${++trace}`,
+  }));
+  const { session, op } = await startedToolTurn(f, dispatch);
+  f.send(completedToolItem("c1"));
+  f.send(completedToolItem("c2"));
+  await vi.waitFor(() => expect(dispatch).toHaveBeenCalledTimes(2));
+  f.send({
+    type: "response.done",
+    response: { id: "r1", status: "completed" },
+  });
+  await vi.waitFor(() =>
+    expect(
+      f.received.filter(
+        (e) =>
+          (e as { type: string }).type === "function_call_output" ||
+          ((e as { type: string }).type === "conversation.item.create" &&
+            (e as { item?: { type?: string } }).item?.type ===
+              "function_call_output"),
+      ),
+    ).toHaveLength(2),
+  );
+  await vi.waitFor(() =>
+    expect(
+      f.received.filter(
+        (e) => (e as { type: string }).type === "response.create",
+      ),
+    ).toHaveLength(2),
+  );
+  f.send({ type: "response.created", response: { id: "r2" } });
+  await vi.waitFor(() => expect(f.provider.getIsResponding()).toBe(true));
+  expect(session.nativeOperationId()).toBe(op);
+  expect(f.provider.getStatus().state).toBe("connected");
+});
+
+onDarwin(
+  "waits for every tool result before one coalesced continuation",
+  async () => {
+    const f = await fixture();
+    let settle!: (value: {
+      version: typeof CONTRACT_VERSION;
+      executed: boolean;
+      trace_id: string;
+    }) => void;
+    let calls = 0;
+    const dispatch = vi.fn((_intent, _args, hooks) => {
+      calls++;
+      hooks?.onSent(`multi-${calls}`);
+      if (calls === 1)
+        return new Promise<Parameters<typeof settle>[0]>((resolve) => {
+          settle = resolve;
+        });
+      return Promise.resolve({
+        version: CONTRACT_VERSION,
+        executed: true,
+        trace_id: "multi-2",
+      });
+    }) as ToolDispatcher["sendToolRequest"];
+    const { session, op } = await startedToolTurn(f, dispatch);
+    f.send(completedToolItem("c1"));
+    f.send(completedToolItem("c2"));
+    await vi.waitFor(() => expect(dispatch).toHaveBeenCalledTimes(2));
+    f.send({
+      type: "response.done",
+      response: { id: "r1", status: "completed" },
+    });
+    await new Promise((resolve) => setTimeout(resolve, 40));
+    expect(
+      f.received.filter(
+        (e) => (e as { type: string }).type === "response.create",
+      ),
+    ).toHaveLength(1);
+    settle({ version: CONTRACT_VERSION, executed: true, trace_id: "multi-1" });
+    await vi.waitFor(() =>
+      expect(
+        f.received.filter(
+          (e) => (e as { type: string }).type === "response.create",
+        ),
+      ).toHaveLength(2),
+    );
+    const continuation = f.received.findIndex(
+      (e, index) =>
+        index >
+          f.received.findIndex(
+            (first) => (first as { type: string }).type === "response.create",
+          ) && (e as { type: string }).type === "response.create",
+    );
+    const outputs = f.received
+      .slice(0, continuation)
+      .filter(
+        (e) =>
+          (e as { item?: { type?: string } }).item?.type ===
+          "function_call_output",
+      )
+      .map((e) => (e as { item: { call_id: string } }).item.call_id);
+    expect(outputs.sort()).toEqual(["c1", "c2"]);
+    f.send({ type: "response.created", response: { id: "r2" } });
+    await vi.waitFor(() => expect(f.provider.getIsResponding()).toBe(true));
+    expect(session.nativeOperationId()).toBe(op);
+  },
+);
+
+onDarwin(
+  "waits through audio drain and client playback before tool continuation",
+  async () => {
+    const f = await fixture();
+    const dispatch = vi.fn(async () => ({
+      version: CONTRACT_VERSION,
+      executed: true,
+      trace_id: "audio-tool",
+    }));
+    let output: { id: number; samples: number } | null = null;
+    const { session, op } = await startedToolTurn(f, dispatch, {
+      nativeAudio: () => true,
+      nativeOutputDone: (_op, id, samples) => {
+        output = { id, samples };
+      },
+    });
+    f.send(completedToolItem("c1"));
+    f.send({
+      type: "response.output_audio.delta",
+      response_id: "r1",
+      item_id: "item",
+      content_index: 0,
+      delta: Buffer.alloc(960).toString("base64"),
+    });
+    f.send({
+      type: "response.output_audio.done",
+      response_id: "r1",
+      item_id: "item",
+      content_index: 0,
+    });
+    await vi.waitFor(() => expect(output).toEqual({ id: 1, samples: 480 }));
+    await vi.waitFor(() => expect(dispatch).toHaveBeenCalledTimes(1));
+    expect(
+      f.received.filter(
+        (e) => (e as { type: string }).type === "response.create",
+      ),
+    ).toHaveLength(1);
+    f.send({
+      type: "response.done",
+      response: { id: "r1", status: "completed" },
+    });
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(
+      f.received.filter(
+        (e) => (e as { type: string }).type === "response.create",
+      ),
+    ).toHaveLength(1);
+    const played = output as { id: number; samples: number } | null;
+    if (!played) throw new Error("fixture output missing");
+    expect(
+      session.nativePlayback(op, played.id, played.samples, "complete"),
+    ).toBe(true);
+    await vi.waitFor(() =>
+      expect(
+        f.received.filter(
+          (e) => (e as { type: string }).type === "response.create",
+        ),
+      ).toHaveLength(2),
+    );
+    f.send({ type: "response.created", response: { id: "r2" } });
+    await vi.waitFor(() => expect(f.provider.getIsResponding()).toBe(true));
+    expect(session.nativeOperationId()).toBe(op);
+  },
+);
+
+onDarwin(
+  "continues when the tool result arrives after generation completion",
+  async () => {
+    const f = await fixture();
+    let settle!: (value: {
+      version: typeof CONTRACT_VERSION;
+      executed: boolean;
+      trace_id: string;
+    }) => void;
+    const dispatch = vi.fn((_intent, _args, hooks) => {
+      hooks?.onSent("late");
+      return new Promise<Parameters<typeof settle>[0]>((resolve) => {
+        settle = resolve;
+      });
+    }) as ToolDispatcher["sendToolRequest"];
+    const { session, op } = await startedToolTurn(f, dispatch);
+    f.send(completedToolItem("c1"));
+    await vi.waitFor(() => expect(dispatch).toHaveBeenCalledTimes(1));
+    f.send({
+      type: "response.done",
+      response: { id: "r1", status: "completed" },
+    });
+    await new Promise((resolve) => setTimeout(resolve, 40));
+    expect(
+      f.received.filter(
+        (e) => (e as { type: string }).type === "response.create",
+      ),
+    ).toHaveLength(1);
+    settle({ version: CONTRACT_VERSION, executed: true, trace_id: "late" });
+    await vi.waitFor(() =>
+      expect(
+        f.received.filter(
+          (e) => (e as { type: string }).type === "response.create",
+        ),
+      ).toHaveLength(2),
+    );
+    f.send({ type: "response.created", response: { id: "r2" } });
+    await vi.waitFor(() => expect(f.provider.getIsResponding()).toBe(true));
+    expect(session.nativeOperationId()).toBe(op);
+  },
+);
+
+onDarwin.each(["cancel", "End"])(
+  "does not continue a tool result after %s",
+  async (retirement) => {
+    const f = await fixture();
+    let settle!: (value: {
+      version: typeof CONTRACT_VERSION;
+      executed: boolean;
+      trace_id: string;
+    }) => void;
+    const dispatch = vi.fn((_intent, _args, hooks) => {
+      hooks?.onSent("stale");
+      return new Promise<Parameters<typeof settle>[0]>((resolve) => {
+        settle = resolve;
+      });
+    }) as ToolDispatcher["sendToolRequest"];
+    const { session, op } = await startedToolTurn(f, dispatch);
+    f.send(completedToolItem("c1"));
+    await vi.waitFor(() => expect(dispatch).toHaveBeenCalledTimes(1));
+    if (retirement === "End") {
+      await session.endNative(op);
+    } else {
+      expect(session.nativeReady(op, false)).toBe(true);
+      await vi.waitFor(() =>
+        expect(f.received).toContainEqual({
+          type: "response.cancel",
+          response_id: "r1",
+        }),
+      );
+      f.send({
+        type: "response.done",
+        response: { id: "r1", status: "cancelled" },
+      });
+    }
+    f.provider.notifyNativeResponseRetired(op, "r1");
+    settle({ version: CONTRACT_VERSION, executed: true, trace_id: "stale" });
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(
+      f.received.filter(
+        (e) => (e as { type: string }).type === "response.create",
+      ),
+    ).toHaveLength(1);
+  },
+);
 
 onDarwin(
   "mints a fake client secret once, waits for matching configuration, and commits nonempty input once",

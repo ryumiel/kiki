@@ -110,6 +110,113 @@ it("completes a text-only generation without output and allows a renewed turn", 
   expect(session.nativePress(op, 2)).toBe(true);
 });
 
+it("notifies normal response retirement once after generation and actual playback", async () => {
+  const { provider, session } = fixture();
+  const notify = vi.fn();
+  provider.native!.notifyNativeResponseRetired = notify;
+  const op = await start(session, provider);
+  commit(session, op);
+  expect(provider.emitNativeResponse(op, "played")).toBe(true);
+  expect(
+    provider.emitNativeAudio(op, "played", "item", 0, 0, Buffer.alloc(960)),
+  ).toBe(true);
+  expect(provider.emitNativeOutputDone(op, "played", 480)).toBe(true);
+  expect(provider.emitNativeGenerationDone(op, "played")).toBe(true);
+  expect(notify).not.toHaveBeenCalled();
+  expect(session.nativePlayback(op, 1, 480, "complete")).toBe(true);
+  expect(notify).toHaveBeenCalledExactlyOnceWith(op, "played");
+  expect(provider.emitNativeGenerationDone(op, "played")).toBe(false);
+  expect(notify).toHaveBeenCalledTimes(1);
+});
+
+it("notifies after the final pending tool delivery but before its promise resolves", async () => {
+  let settle!: (value: InternalToolResponse) => void;
+  const send = vi.fn(
+    (
+      _intent: Intent,
+      _args: Record<string, unknown>,
+      hooks?: DispatchAuthority,
+    ) => {
+      hooks?.onSent("late-tool");
+      return new Promise<InternalToolResponse>((resolve) => {
+        settle = resolve;
+      });
+    },
+  );
+  const { provider, session } = fixture(send);
+  let delivered = false;
+  const notify = vi.fn(() => {
+    expect(delivered).toBe(false);
+  });
+  provider.native!.notifyNativeResponseRetired = notify;
+  const op = await start(session, provider);
+  commit(session, op);
+  expect(provider.emitNativeResponse(op, "tool")).toBe(true);
+  const proposal = provider.proposeNative({
+    operationId: op,
+    responseId: "tool",
+    callId: "c1",
+    name: "execute_comm",
+    arguments: { intent: "COMMS.TANKER_REQUEST_REFUEL" },
+  });
+  await vi.waitFor(() => expect(send).toHaveBeenCalledTimes(1));
+  expect(provider.emitNativeGenerationDone(op, "tool")).toBe(true);
+  expect(notify).not.toHaveBeenCalled();
+  settle({ version: CONTRACT_VERSION, executed: true, trace_id: "late-tool" });
+  expect((await proposal)?.continueResponse).toBe(true);
+  delivered = true;
+  expect(notify).toHaveBeenCalledExactlyOnceWith(op, "tool");
+});
+
+it("ends a current operation when normal retirement notification throws", async () => {
+  const provider = new DeterministicProvider(true);
+  const ended = vi.fn();
+  const session = new ConversationSession(
+    { sendToolRequest: vi.fn() },
+    { nativeOperationEnded: ended },
+  );
+  sessions.push(session);
+  provider.native!.notifyNativeResponseRetired = () => {
+    throw new Error("unsafe details");
+  };
+  const op = await start(session, provider);
+  commit(session, op);
+  expect(provider.emitNativeResponse(op, "r1")).toBe(true);
+  provider.emitNativeGenerationDone(op, "r1");
+  expect(session.nativeOperationId()).toBeNull();
+  expect(ended).toHaveBeenCalledWith(op, "RESPONSE_RETIREMENT_NOTIFY_FAILED");
+});
+
+it("does not revive admission after End is called reentrantly from retirement notification", async () => {
+  const { provider, session } = fixture();
+  let op!: string;
+  const notify = vi.fn(() => {
+    void session.endNative(op);
+  });
+  provider.native!.notifyNativeResponseRetired = notify;
+  op = await start(session, provider);
+  commit(session, op);
+  expect(provider.emitNativeResponse(op, "r1")).toBe(true);
+  provider.emitNativeGenerationDone(op, "r1");
+  expect(notify).toHaveBeenCalledExactlyOnceWith(op, "r1");
+  expect(session.nativeOperationId()).toBeNull();
+  expect(provider.emitNativeResponse(op, "late")).toBe(false);
+});
+
+it("does not notify normal retirement on End or cancellation", async () => {
+  const { provider, session } = fixture();
+  const notify = vi.fn();
+  provider.native!.notifyNativeResponseRetired = notify;
+  const op = await start(session, provider);
+  commit(session, op);
+  expect(provider.emitNativeResponse(op, "r1")).toBe(true);
+  expect(session.nativeReady(op, false)).toBe(true);
+  await vi.waitFor(() => expect(session.nativeReady(op, true)).toBe(true));
+  expect(notify).not.toHaveBeenCalled();
+  await session.endNative(op);
+  expect(notify).not.toHaveBeenCalled();
+});
+
 it("reports identified output completion once and does not time out caught-up playback", async () => {
   vi.useFakeTimers();
   const provider = new DeterministicProvider(true);
