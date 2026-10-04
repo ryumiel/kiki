@@ -17,6 +17,10 @@ use std::sync::{
 };
 use std::thread::{self, JoinHandle};
 
+// Held by test bodies until their media owners and callback workers are dropped.
+#[cfg(test)]
+pub(crate) static TEST_MEDIA_LOCK: Mutex<()> = Mutex::new(());
+
 const WIRE_RATE: u64 = 24_000;
 const FRAME: usize = 480;
 const INPUT_CAP: u64 = 480_000;
@@ -558,6 +562,20 @@ impl CaptureCallback {
             self.failed.store(true, Ordering::Release);
         }
     }
+
+    #[cfg(test)]
+    fn wait_for_handoff(&self) {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(1);
+        // The test thread has finished producing. The SPSC observer may read
+        // indices while the worker owns the consumer; it never reads samples.
+        while unsafe { &*self.producer.ring.get() }.occupied_len() != 0 {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "capture worker did not take samples"
+            );
+            thread::yield_now();
+        }
+    }
 }
 
 fn capture_worker(
@@ -977,6 +995,7 @@ pub(crate) struct PlaybackSession {
     queue: Arc<Mutex<PlaybackQueue>>,
     stream: Arc<Mutex<Option<cpal::Stream>>>,
     generation: Arc<AtomicU64>,
+    #[cfg(target_os = "macos")]
     accounting: Accounting,
     monitor_stop: Arc<AtomicBool>,
     monitor: Option<JoinHandle<()>>,
@@ -1017,6 +1036,7 @@ impl PlaybackSession {
             queue: Arc::new(Mutex::new(PlaybackQueue::new(operation, output, rate)?)),
             stream: Arc::new(Mutex::new(None)),
             generation: Arc::new(AtomicU64::new(1)),
+            #[cfg(target_os = "macos")]
             accounting: Accounting::fixture(1),
             monitor_stop: Arc::new(AtomicBool::new(false)),
             monitor: None,
@@ -1862,6 +1882,7 @@ mod tests {
 
     #[test]
     fn changed_output_route_rejects_original_device_progress_and_readiness() {
+        let _media_guard = TEST_MEDIA_LOCK.lock();
         let mut media = DeviceMedia::test_ready();
         media.begin_output_test(OP, "1", 48_000).unwrap();
         let session = media.output.as_mut().unwrap();
@@ -1885,6 +1906,7 @@ mod tests {
 
     #[test]
     fn changed_default_identity_is_rejected_before_notification_arrives() {
+        let _media_guard = TEST_MEDIA_LOCK.lock();
         let mut media = DeviceMedia::test_ready();
         media.begin_output_test(OP, "1", 48_000).unwrap();
         timing::test_default_output(2);
@@ -1896,6 +1918,7 @@ mod tests {
 
     #[test]
     fn listener_removal_failure_is_visible_on_interrupt_and_revokes_successor() {
+        let _media_guard = TEST_MEDIA_LOCK.lock();
         let mut media = DeviceMedia::test_ready();
         media.begin_output_test(OP, "1", 48_000).unwrap();
         media.output.as_ref().unwrap().route.test_fail_remove();
@@ -1910,6 +1933,7 @@ mod tests {
 
     #[test]
     fn route_change_during_accounting_rolls_back_provisional_cursor() {
+        let _media_guard = TEST_MEDIA_LOCK.lock();
         let mut session = PlaybackSession::test_started(OP, "1", 48_000).unwrap();
         session.queue(OP, "1", 0, &[1; 480]).unwrap();
         session.done(OP, "1", 480).unwrap();
@@ -1927,6 +1951,7 @@ mod tests {
 
     #[test]
     fn route_away_and_back_cannot_restore_readiness() {
+        let _media_guard = TEST_MEDIA_LOCK.lock();
         let mut media = DeviceMedia::test_ready();
         media.begin_output_test(OP, "1", 48_000).unwrap();
         timing::test_default_output(2);
@@ -1939,6 +1964,7 @@ mod tests {
 
     #[test]
     fn callback_silences_on_route_notification_without_native_query() {
+        let _media_guard = TEST_MEDIA_LOCK.lock();
         let mut session = PlaybackSession::test_started(OP, "1", 48_000).unwrap();
         session.queue(OP, "1", 0, &[1; 480]).unwrap();
         let callback = session.callback_for_test();
@@ -1951,6 +1977,7 @@ mod tests {
 
     #[test]
     fn unknown_default_route_revokes_readiness() {
+        let _media_guard = TEST_MEDIA_LOCK.lock();
         let mut media = DeviceMedia::test_ready();
         media.begin_output_test(OP, "1", 48_000).unwrap();
         timing::test_default_output(0);
@@ -1962,6 +1989,7 @@ mod tests {
 
     #[test]
     fn failed_end_cleanup_revokes_readiness_and_retains_owner() {
+        let _media_guard = TEST_MEDIA_LOCK.lock();
         let mut media = DeviceMedia::test_ready();
         media.begin_output_test(OP, "1", 48_000).unwrap();
         media.output.as_ref().unwrap().route.test_fail_remove();
@@ -1972,6 +2000,7 @@ mod tests {
 
     #[test]
     fn capture_finalizes_two_frames_and_a_tail() {
+        let _media_guard = TEST_MEDIA_LOCK.lock();
         let mut capture = CaptureConversion::new(24_000, 1).unwrap();
         capture.push_interleaved(&vec![0.25; 967]).unwrap();
         let final_audio = capture.finish().unwrap();
@@ -1984,6 +2013,7 @@ mod tests {
 
     #[test]
     fn submitted_playback_waits_for_measured_deadline() {
+        let _media_guard = TEST_MEDIA_LOCK.lock();
         let mut playback = PlaybackQueue::new("op", "out", 48_000).unwrap();
         playback.queue("op", "out", 0, &vec![100; 480]).unwrap();
         playback.done("op", "out", 480).unwrap();
@@ -2002,6 +2032,7 @@ mod tests {
 
     #[test]
     fn conversion_mixes_channels_and_preserves_non_wire_rate_tail() {
+        let _media_guard = TEST_MEDIA_LOCK.lock();
         let mut capture = CaptureConversion::new(48_000, 2).unwrap();
         for _ in 0..2 {
             capture.push_interleaved(&[0.5, -0.5].repeat(967)).unwrap();
@@ -2021,6 +2052,7 @@ mod tests {
 
     #[test]
     fn conversion_rejects_partial_raw_frames_and_input_cap() {
+        let _media_guard = TEST_MEDIA_LOCK.lock();
         let mut capture = CaptureConversion::new(24_000, 2).unwrap();
         assert_eq!(capture.push_interleaved(&[0.0]), Err(MediaError::Loss));
         let mut capture = CaptureConversion::new(24_000, 1).unwrap();
@@ -2030,6 +2062,7 @@ mod tests {
 
     #[test]
     fn playback_rejects_gap_final_mismatch_and_retired_identity() {
+        let _media_guard = TEST_MEDIA_LOCK.lock();
         let mut playback = PlaybackQueue::new("op", "out", 48_000).unwrap();
         playback.queue("op", "out", 0, &[42; 7]).unwrap();
         assert_eq!(playback.done("op", "out", 8), Err(MediaError::Sequence));
@@ -2049,6 +2082,7 @@ mod tests {
 
     #[test]
     fn playback_faults_on_changed_or_regressing_timing() {
+        let _media_guard = TEST_MEDIA_LOCK.lock();
         let mut playback = PlaybackQueue::new("op", "out", 48_000).unwrap();
         let accounting = Accounting::fixture(1);
         playback.poll(10, &accounting).unwrap();
@@ -2086,6 +2120,7 @@ mod tests {
 
     #[test]
     fn admitted_callback_worker_drains_and_loss_aborts_release() {
+        let _media_guard = TEST_MEDIA_LOCK.lock();
         let mut capture = CaptureSession::test_admitted("op", "utterance", 24_000, 1).unwrap();
         capture.callback().on_samples(&vec![0.1; 967]);
         let final_audio = capture.release("op", "utterance").unwrap();
@@ -2100,6 +2135,7 @@ mod tests {
 
     #[test]
     fn native_selected_input_change_aborts_final_release() {
+        let _media_guard = TEST_MEDIA_LOCK.lock();
         let mut capture = CaptureSession::test_admitted("op", "utterance", 24_000, 1).unwrap();
         capture.callback().on_samples(&[0.1; 7]);
         timing::test_input_change();
@@ -2111,6 +2147,7 @@ mod tests {
 
     #[test]
     fn native_input_change_survives_end_cleanup() {
+        let _media_guard = TEST_MEDIA_LOCK.lock();
         let mut media = DeviceMedia::test_ready();
         media.admit_test(OP, "1", 24_000, 1).unwrap();
         timing::test_input_change();
@@ -2121,6 +2158,7 @@ mod tests {
 
     #[test]
     fn capture_worker_join_failure_revokes_owner_on_end() {
+        let _media_guard = TEST_MEDIA_LOCK.lock();
         let mut media = DeviceMedia::test_ready();
         media.admit_test(OP, "1", 24_000, 1).unwrap();
         let capture = media.input.as_mut().unwrap();
@@ -2133,6 +2171,7 @@ mod tests {
 
     #[test]
     fn playback_monitor_join_failure_revokes_owner_on_end() {
+        let _media_guard = TEST_MEDIA_LOCK.lock();
         let mut media = DeviceMedia::test_ready();
         media.begin_output_test(OP, "1", 48_000).unwrap();
         media.output.as_mut().unwrap().monitor =
@@ -2144,6 +2183,7 @@ mod tests {
 
     #[test]
     fn old_playback_callback_cannot_resume_after_interrupt() {
+        let _media_guard = TEST_MEDIA_LOCK.lock();
         let mut session = PlaybackSession::test_started("op", "out", 48_000).unwrap();
         session.queue("op", "out", 0, &[11; 480]).unwrap();
         let callback = session.callback_for_test();
@@ -2159,6 +2199,7 @@ mod tests {
 
     #[test]
     fn wrong_interrupt_identity_keeps_current_output_active() {
+        let _media_guard = TEST_MEDIA_LOCK.lock();
         let mut media = DeviceMedia::test_ready();
         media.begin_output_test(OP, "1", 48_000).unwrap();
         assert_eq!(media.interrupt(OP, "2"), Err(MediaError::Identity));
@@ -2168,6 +2209,7 @@ mod tests {
 
     #[test]
     fn non_integral_device_rate_drains_exact_wire_tail() {
+        let _media_guard = TEST_MEDIA_LOCK.lock();
         let mut playback = PlaybackQueue::new("op", "out", 44_100).unwrap();
         playback.queue("op", "out", 0, &[1; 480]).unwrap();
         playback.queue("op", "out", 480, &[1; 480]).unwrap();
@@ -2190,6 +2232,7 @@ mod tests {
 
     #[test]
     fn repeated_reports_do_not_hide_blocked_progress() {
+        let _media_guard = TEST_MEDIA_LOCK.lock();
         let mut playback = PlaybackQueue::new("op", "out", 48_000).unwrap();
         playback.queue("op", "out", 0, &[1; 480]).unwrap();
         let accounting = Accounting::fixture(1);
@@ -2205,6 +2248,7 @@ mod tests {
 
     #[test]
     fn missing_accounting_faults_before_advancing_and_queue_is_bounded() {
+        let _media_guard = TEST_MEDIA_LOCK.lock();
         let mut playback = PlaybackQueue::new("op", "out", 48_000).unwrap();
         for start in (0..48_000).step_by(480) {
             playback.queue("op", "out", start, &[1; 480]).unwrap();
@@ -2223,6 +2267,7 @@ mod tests {
 
     #[test]
     fn ready_has_no_capture_and_repeated_admission_is_denied() {
+        let _media_guard = TEST_MEDIA_LOCK.lock();
         let mut media = DeviceMedia::test_ready();
         assert!(!media.is_capturing());
         media.admit_test(OP, "1", 24_000, 1).unwrap();
@@ -2231,12 +2276,9 @@ mod tests {
             media.admit_test(OP, "2", 24_000, 1),
             Err(MediaError::Identity)
         );
-        media
-            .input
-            .as_ref()
-            .unwrap()
-            .callback()
-            .on_samples(&[0.2; 7]);
+        let callback = media.input.as_ref().unwrap().callback();
+        callback.on_samples(&[0.2; 7]);
+        callback.wait_for_handoff();
         assert_eq!(media.release(OP, "1").unwrap().final_samples, 7);
         assert!(!media.is_capturing());
         assert_eq!(
@@ -2247,6 +2289,7 @@ mod tests {
 
     #[test]
     fn retired_output_cannot_reopen_until_explicit_new_operation() {
+        let _media_guard = TEST_MEDIA_LOCK.lock();
         let mut media = DeviceMedia::test_ready();
         media.output = Some(PlaybackSession::test_started(OP, "1", 48_000).unwrap());
         assert_eq!(media.interrupt(OP, "1"), Ok(0));
@@ -2262,6 +2305,7 @@ mod tests {
 
     #[test]
     fn measured_completion_releases_healthy_output_for_successor() {
+        let _media_guard = TEST_MEDIA_LOCK.lock();
         let mut media = DeviceMedia::test_ready();
         media.begin_output_test(OP, "1", 48_000).unwrap();
         let session = media.output.as_mut().unwrap();
@@ -2285,6 +2329,7 @@ mod tests {
 
     #[test]
     fn completed_output_cleanup_fault_retains_owner_and_revokes_readiness() {
+        let _media_guard = TEST_MEDIA_LOCK.lock();
         let mut media = DeviceMedia::test_ready();
         media.begin_output_test(OP, "1", 48_000).unwrap();
         let session = media.output.as_mut().unwrap();
@@ -2300,6 +2345,7 @@ mod tests {
 
     #[test]
     fn complete_967_waits_for_both_submitted_ranges() {
+        let _media_guard = TEST_MEDIA_LOCK.lock();
         let mut playback = PlaybackQueue::new("op", "out", 48_000).unwrap();
         for (start, length) in [(0, 480), (480, 480), (960, 7)] {
             playback
@@ -2339,6 +2385,7 @@ mod tests {
 
     #[test]
     fn range_metadata_overflow_revokes_the_output() {
+        let _media_guard = TEST_MEDIA_LOCK.lock();
         let mut playback = PlaybackQueue::new("op", "out", 48_000).unwrap();
         playback.queue("op", "out", 0, &[1; 480]).unwrap();
         let accounting = Accounting::fixture(1);
@@ -2359,6 +2406,7 @@ mod tests {
 
     #[test]
     fn bad_position_retires_actual_output_and_rejects_late_data() {
+        let _media_guard = TEST_MEDIA_LOCK.lock();
         let mut media = DeviceMedia::test_ready();
         media.begin_output_test(OP, "1", 48_000).unwrap();
         assert_eq!(
@@ -2377,6 +2425,7 @@ mod tests {
 
     #[test]
     fn device_owner_rejects_malformed_wire_identities_before_activation() {
+        let _media_guard = TEST_MEDIA_LOCK.lock();
         let mut media = DeviceMedia::test_ready();
         media.end();
         assert_eq!(media.new_operation("short"), Err(MediaError::Identity));
@@ -2394,6 +2443,7 @@ mod tests {
 
     #[test]
     fn measured_monitor_step_updates_the_same_progress_read_by_client() {
+        let _media_guard = TEST_MEDIA_LOCK.lock();
         let mut session = PlaybackSession::test_started(OP, "1", 48_000).unwrap();
         session.queue(OP, "1", 0, &[1; 480]).unwrap();
         session.done(OP, "1", 480).unwrap();
@@ -2418,6 +2468,7 @@ mod tests {
 
     #[test]
     fn actual_callback_handoff_preserves_967_tail_until_measured_drain() {
+        let _media_guard = TEST_MEDIA_LOCK.lock();
         let mut session = PlaybackSession::test_started(OP, "1", 44_100).unwrap();
         for (start, length) in [(0, 480), (480, 480), (960, 7)] {
             session.queue(OP, "1", start, &vec![1; length]).unwrap();
@@ -2450,6 +2501,7 @@ mod tests {
 
     #[test]
     fn actual_callback_handoff_saturation_fails_closed() {
+        let _media_guard = TEST_MEDIA_LOCK.lock();
         let mut session = PlaybackSession::test_started(OP, "1", 48_000).unwrap();
         session.queue(OP, "1", 0, &[1; 480]).unwrap();
         let callback = session.callback_for_test();
@@ -2466,6 +2518,7 @@ mod tests {
 
     #[test]
     fn delivery_limit_includes_monitor_ranges_and_callback_handoff() {
+        let _media_guard = TEST_MEDIA_LOCK.lock();
         let mut session = PlaybackSession::test_started(OP, "1", 48_000).unwrap();
         session.queue(OP, "1", 0, &[1; 480]).unwrap();
         let callback = session.callback_for_test();
@@ -2485,6 +2538,7 @@ mod tests {
 
     #[test]
     fn actual_capture_handoff_saturation_aborts() {
+        let _media_guard = TEST_MEDIA_LOCK.lock();
         let (producer, _consumer) = HeapRb::<RawPacket>::new(1).split();
         let failed = Arc::new(AtomicBool::new(false));
         let callback = CaptureCallback {
@@ -2501,6 +2555,7 @@ mod tests {
 
     #[test]
     fn missing_accounting_revokes_device_readiness_until_recreated() {
+        let _media_guard = TEST_MEDIA_LOCK.lock();
         let mut media = DeviceMedia::test_ready();
         media.begin_output_test(OP, "1", 48_000).unwrap();
         let mut unknown = Accounting::fixture(1);
@@ -2530,6 +2585,7 @@ mod tests {
 
     #[test]
     fn callback_fault_is_visible_before_monitor_poll() {
+        let _media_guard = TEST_MEDIA_LOCK.lock();
         let mut media = DeviceMedia::test_ready();
         media.begin_output_test(OP, "1", 48_000).unwrap();
         let callback = media.output.as_ref().unwrap().callback_for_test();
@@ -2544,6 +2600,7 @@ mod tests {
 
     #[test]
     fn callback_fault_denies_more_output_before_monitor_poll() {
+        let _media_guard = TEST_MEDIA_LOCK.lock();
         let mut media = DeviceMedia::test_ready();
         media.begin_output_test(OP, "1", 48_000).unwrap();
         media
@@ -2564,6 +2621,7 @@ mod tests {
 
     #[test]
     fn interrupt_after_output_fault_keeps_successor_admission_revoked() {
+        let _media_guard = TEST_MEDIA_LOCK.lock();
         let mut media = DeviceMedia::test_ready();
         media.begin_output_test(OP, "1", 48_000).unwrap();
         media
@@ -2587,6 +2645,7 @@ mod tests {
 
     #[test]
     fn interrupt_after_timing_fault_returns_conservative_cursor() {
+        let _media_guard = TEST_MEDIA_LOCK.lock();
         let mut media = DeviceMedia::test_ready();
         media.begin_output_test(OP, "1", 48_000).unwrap();
         let mut unknown = Accounting::fixture(1);

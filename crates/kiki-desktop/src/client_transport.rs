@@ -1548,6 +1548,7 @@ mod tests {
 
     #[test]
     fn actual_socket_hello_media_ready_and_start_precede_capture() {
+        let _media_guard = crate::native_media::TEST_MEDIA_LOCK.lock();
         let (_root, path, listener) = endpoint();
         let state = snapshot(&path);
         let transport = ClientTransport::spawn(path, Arc::clone(&state));
@@ -1601,6 +1602,7 @@ mod tests {
 
     #[test]
     fn absent_rio_recovers_then_only_explicit_start_begins_operation() {
+        let _media_guard = crate::native_media::TEST_MEDIA_LOCK.lock();
         let (_root, path, listener) = endpoint();
         drop(listener);
         fs::remove_file(&path).unwrap();
@@ -1656,6 +1658,7 @@ mod tests {
 
     #[test]
     fn unsafe_socket_mode_sends_no_bytes() {
+        let _media_guard = crate::native_media::TEST_MEDIA_LOCK.lock();
         let (_root, path, listener) = endpoint();
         fs::set_permissions(&path, fs::Permissions::from_mode(0o666)).unwrap();
         let state = snapshot(&path);
@@ -1669,6 +1672,7 @@ mod tests {
 
     #[test]
     fn rejected_hello_version_never_admits_media() {
+        let _media_guard = crate::native_media::TEST_MEDIA_LOCK.lock();
         let (_root, path, listener) = endpoint();
         let state = snapshot(&path);
         let transport = ClientTransport::spawn(path, Arc::clone(&state));
@@ -1700,6 +1704,7 @@ mod tests {
 
     #[test]
     fn release_while_press_pending_commits_empty_without_opening_microphone() {
+        let _media_guard = crate::native_media::TEST_MEDIA_LOCK.lock();
         let (_root, path, listener) = endpoint();
         let state = snapshot(&path);
         let transport = ClientTransport::spawn(path, Arc::clone(&state));
@@ -1747,6 +1752,7 @@ mod tests {
 
     #[test]
     fn admitted_capture_sends_contiguous_full_frames_before_exact_release() {
+        let _media_guard = crate::native_media::TEST_MEDIA_LOCK.lock();
         let (_root, path, listener) = endpoint();
         let state = snapshot(&path);
         let transport = ClientTransport::spawn(path, Arc::clone(&state));
@@ -1808,6 +1814,7 @@ mod tests {
 
     #[test]
     fn saturated_media_is_purged_for_end_without_truncating_a_partial_line() {
+        let _media_guard = crate::native_media::TEST_MEDIA_LOCK.lock();
         let (_tx, rx) = mpsc::sync_channel(1);
         let (_end_tx, end_rx) = mpsc::sync_channel(1);
         let state = snapshot(Path::new("/private/tmp/unused.sock"));
@@ -1847,6 +1854,7 @@ mod tests {
 
     #[test]
     fn accepted_revoked_media_readiness_keeps_fault_visible_and_capture_off() {
+        let _media_guard = crate::native_media::TEST_MEDIA_LOCK.lock();
         let (_tx, rx) = mpsc::sync_channel(1);
         let (_end_tx, end_rx) = mpsc::sync_channel(1);
         let state = snapshot(Path::new("/private/tmp/unused.sock"));
@@ -1883,6 +1891,7 @@ mod tests {
 
     #[test]
     fn late_accepted_ready_cannot_override_newer_revocation() {
+        let _media_guard = crate::native_media::TEST_MEDIA_LOCK.lock();
         let (_tx, rx) = mpsc::sync_channel(1);
         let (_end_tx, end_rx) = mpsc::sync_channel(1);
         let state = snapshot(Path::new("/private/tmp/unused.sock"));
@@ -1911,6 +1920,7 @@ mod tests {
 
     #[test]
     fn repeated_end_retains_original_unsent_line_until_acknowledged() {
+        let _media_guard = crate::native_media::TEST_MEDIA_LOCK.lock();
         let (_tx, rx) = mpsc::sync_channel(1);
         let (_end_tx, end_rx) = mpsc::sync_channel(1);
         let state = snapshot(Path::new("/private/tmp/unused.sock"));
@@ -1953,6 +1963,7 @@ mod tests {
 
     #[test]
     fn queued_start_deadline_revokes_attachment_and_fails_waiter() {
+        let _media_guard = crate::native_media::TEST_MEDIA_LOCK.lock();
         let (_tx, rx) = mpsc::sync_channel(1);
         let (_end_tx, end_rx) = mpsc::sync_channel(1);
         let state = snapshot(Path::new("/private/tmp/unused.sock"));
@@ -1983,6 +1994,7 @@ mod tests {
 
     #[test]
     fn server_silence_revokes_attachment_without_replay() {
+        let _media_guard = crate::native_media::TEST_MEDIA_LOCK.lock();
         let (_tx, rx) = mpsc::sync_channel(1);
         let (_end_tx, end_rx) = mpsc::sync_channel(1);
         let state = snapshot(Path::new("/private/tmp/unused.sock"));
@@ -2004,6 +2016,7 @@ mod tests {
 
     #[test]
     fn generation_done_waits_for_measured_drain_and_retired_audio_stays_silent() {
+        let _media_guard = crate::native_media::TEST_MEDIA_LOCK.lock();
         let (_tx, rx) = mpsc::sync_channel(1);
         let (_end_tx, end_rx) = mpsc::sync_channel(1);
         let state = snapshot(Path::new("/private/tmp/unused.sock"));
@@ -2048,6 +2061,7 @@ mod tests {
 
     #[test]
     fn one_dimensional_final_count_mismatch_aborts_without_complete() {
+        let _media_guard = crate::native_media::TEST_MEDIA_LOCK.lock();
         let (_tx, rx) = mpsc::sync_channel(1);
         let (_end_tx, end_rx) = mpsc::sync_channel(1);
         let state = snapshot(Path::new("/private/tmp/unused.sock"));
@@ -2085,6 +2099,7 @@ mod tests {
 
     #[test]
     fn failed_device_cleanup_keeps_owner_and_blocks_reattachment() {
+        let _media_guard = crate::native_media::TEST_MEDIA_LOCK.lock();
         let (_tx, rx) = mpsc::sync_channel(1);
         let (_end_tx, end_rx) = mpsc::sync_channel(1);
         let state = snapshot(Path::new("/private/tmp/unused.sock"));
@@ -2116,6 +2131,7 @@ mod tests {
 
     #[test]
     fn failed_output_interruption_cannot_admit_successor_press() {
+        let _media_guard = crate::native_media::TEST_MEDIA_LOCK.lock();
         let (_tx, rx) = mpsc::sync_channel(1);
         let (_end_tx, end_rx) = mpsc::sync_channel(1);
         let state = snapshot(Path::new("/private/tmp/unused.sock"));

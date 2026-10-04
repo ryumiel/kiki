@@ -812,6 +812,7 @@ mod tests {
 
     #[test]
     fn failed_output_registration_never_marks_listener_owned() {
+        let _media_guard = super::super::TEST_MEDIA_LOCK.lock();
         let watch = OutputWatch::fixture();
         assert_eq!(watch.accept_registration(-1), Err(MediaError::Device));
         assert!(!watch.registered.load(Ordering::Acquire));
