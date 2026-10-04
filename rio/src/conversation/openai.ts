@@ -91,8 +91,10 @@ type Output = {
   delivered: number;
   queue: Buffer[];
   queuedBytes: number;
-  final: boolean;
+  finalReceived: boolean;
+  finalEmitted: boolean;
   generationDone: boolean;
+  generationEmitted: boolean;
   timer: ReturnType<typeof setTimeout> | null;
 };
 type Connection = {
@@ -205,7 +207,7 @@ export class OpenAIProvider
     this.active = conn;
     this.state = "connecting";
     const started = Date.now();
-    this.connecting = new Promise<void>((resolve, reject) => {
+    const attempt = new Promise<void>((resolve, reject) => {
       conn.setupReject = reject;
       conn.deadline = setTimeout(() => this.fail(conn), SETUP_MS);
       void (async () => {
@@ -277,12 +279,13 @@ export class OpenAIProvider
         }
       })();
     });
-    void this.connecting
+    this.connecting = attempt;
+    void attempt
       .finally(() => {
-        if (this.active === conn) this.connecting = null;
+        if (this.connecting === attempt) this.connecting = null;
       })
       .catch(() => {});
-    return this.connecting;
+    return attempt;
   }
   private assertAlive(conn: Connection): void {
     if (!conn.alive || this.active !== conn) throw failure();
@@ -484,6 +487,7 @@ export class OpenAIProvider
         responseId !== conn.responseId ||
         !record(item) ||
         item.type !== "function_call" ||
+        item.status !== "completed" ||
         !safeId(item.call_id) ||
         !safeId(item.name) ||
         typeof item.arguments !== "string" ||
@@ -567,8 +571,10 @@ export class OpenAIProvider
           delivered: 0,
           queue: [],
           queuedBytes: 0,
-          final: false,
+          finalReceived: false,
+          finalEmitted: false,
           generationDone: false,
+          generationEmitted: false,
           timer: null,
         };
       if (
@@ -596,7 +602,8 @@ export class OpenAIProvider
         event.content_index !== conn.output.contentIndex
       )
         throw failure();
-      conn.output.final = true;
+      if (conn.output.finalReceived) throw failure();
+      conn.output.finalReceived = true;
       this.drain(conn);
       return;
     }
@@ -657,11 +664,11 @@ export class OpenAIProvider
         }
         output.timer = setTimeout(dispatch, 20);
       } else {
-        if (output.generationDone && !output.final) {
+        if (output.generationDone && !output.finalReceived) {
           this.fail(conn);
           return;
         }
-        if (output.final) {
+        if (output.finalReceived && !output.finalEmitted) {
           if (
             !this.nativeOutputDone(
               conn.bound,
@@ -672,13 +679,14 @@ export class OpenAIProvider
             this.fail(conn);
             return;
           }
-          output.final = false;
+          output.finalEmitted = true;
         }
-        if (output.generationDone) {
+        if (output.generationDone && !output.generationEmitted) {
           if (!this.nativeGenerationDone(conn.bound, output.responseId)) {
             this.fail(conn);
             return;
           }
+          output.generationEmitted = true;
           if (!conn.pendingTools) conn.responseId = null;
         }
       }

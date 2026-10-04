@@ -55,9 +55,12 @@ PCM transport is optional in the implemented provider interface. Grok consumes a
 supports operation-scoped input, response/item audio, cancellation and history
 reconciliation. The deterministic adapter exercises that session boundary without
 real audio or a client socket. Native transcript delivery is checked against
-the client codec's 4,096-character wire bound before reaching observers. It is neither a desktop client implementation nor
-an OpenAI provider adapter. Kiki implements no personal credential reader/refresh owner
-or native WebRTC stack. Provider credentials must not enter Core control messages.
+the client codec's 4,096-character wire bound before reaching observers. The
+deterministic adapter is neither a desktop client implementation nor an OpenAI
+provider adapter. The direct adapter reads an explicitly selected private
+personal source on macOS; the original sign-in tool remains the refresh owner. Kiki
+implements no native WebRTC stack. Provider credentials must not enter Core control
+messages.
 
 The accepted transition is specified below; the current optional PCM/native capability
 is an internal seam, not a frozen native-client contract.

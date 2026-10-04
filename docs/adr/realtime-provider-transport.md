@@ -34,8 +34,10 @@ has local fake integration evidence; live qualification remains separate.
 
 ## Consequences
 
-The direct adapter is not implemented. Its connection, input commit, interruption
-and recovery behavior must be tested before claiming a working live route.
+The direct adapter is implemented with local fake HTTP/WebSocket and private-file
+qualification. Live credential compatibility and provider behavior remain pending
+before claiming a working live route.
+
 Changing provider transport does not require changing the client wire contract
 or Core authority. Provider-specific behavior remains owned by
 [Rio architecture](../../rio/architecture.md).

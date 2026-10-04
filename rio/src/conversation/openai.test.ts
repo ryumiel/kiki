@@ -215,6 +215,7 @@ onDarwin(
       response_id: "r1",
       item: {
         type: "function_call",
+        status: "completed",
         call_id: "c1",
         name: "execute_comm",
         arguments: JSON.stringify({ intent: "COMMS.TANKER_REQUEST_REFUEL" }),
@@ -297,6 +298,110 @@ onDarwin(
       "final:1440",
       "generation",
     ]);
+  },
+);
+
+onDarwin(
+  "keeps an early audio final until a later generation completion",
+  async () => {
+    const f = await fixture();
+    const events: string[] = [];
+    f.provider.native!.onNativeResponse(() => true);
+    f.provider.native!.onNativeAudio(() => {
+      events.push("audio");
+      return true;
+    });
+    f.provider.native!.onNativeOutputDone(() => {
+      events.push("final");
+      return true;
+    });
+    f.provider.native!.onNativeGenerationDone(() => {
+      events.push("generation");
+      return true;
+    });
+    const pending = f.provider.connect();
+    await vi.waitFor(() =>
+      expect(f.received[0]).toMatchObject({ type: "session.update" }),
+    );
+    f.send({
+      type: "session.updated",
+      session: (f.received[0] as { session: object }).session,
+    });
+    await pending;
+    f.provider.native!.bindNativeOperation!("op");
+    f.send({ type: "response.created", response: { id: "r1" } });
+    f.send({
+      type: "response.output_audio.delta",
+      response_id: "r1",
+      item_id: "item",
+      content_index: 0,
+      delta: Buffer.alloc(960).toString("base64"),
+    });
+    f.send({
+      type: "response.output_audio.done",
+      response_id: "r1",
+      item_id: "item",
+      content_index: 0,
+    });
+    await vi.waitFor(() => expect(events).toEqual(["audio", "final"]));
+    f.send({
+      type: "response.done",
+      response: { id: "r1", status: "completed" },
+    });
+    await vi.waitFor(() => expect(events).toContain("generation"));
+    expect(events).toEqual(["audio", "final", "generation"]);
+    expect(f.provider.getStatus().state).toBe("connected");
+  },
+);
+
+onDarwin.each(["incomplete", "in_progress", undefined])(
+  "never dispatches an item with status %s",
+  async (status) => {
+    const f = await fixture();
+    const dispatch = vi.fn(async () => ({
+      version: CONTRACT_VERSION,
+      executed: true,
+      trace_id: "unexpected",
+    }));
+    const session = new ConversationSession({ sendToolRequest: dispatch });
+    cleanup.push(async () => {
+      await session.close();
+    });
+    const pending = session.startNative(f.provider, true);
+    await vi.waitFor(() =>
+      expect(f.received[0]).toMatchObject({ type: "session.update" }),
+    );
+    f.send({
+      type: "session.updated",
+      session: (f.received[0] as { session: object }).session,
+    });
+    const op = await pending;
+    expect(op).toBeTruthy();
+    expect(session.nativePress(op!, 1)).toBe(true);
+    expect(session.nativeInput(op!, 1, 0, Buffer.alloc(960))).toBe(true);
+    expect(session.nativeRelease(op!, 1, 480)).toBe(true);
+    await vi.waitFor(() =>
+      expect(f.received).toContainEqual({ type: "response.create" }),
+    );
+    f.send({ type: "response.created", response: { id: "r1" } });
+    await vi.waitFor(() => expect(f.provider.getIsResponding()).toBe(true));
+    f.send({
+      type: "response.output_item.done",
+      response_id: "r1",
+      item: {
+        type: "function_call",
+        ...(status === undefined ? {} : { status }),
+        call_id: "c1",
+        name: "execute_comm",
+        arguments: JSON.stringify({ intent: "COMMS.TANKER_REQUEST_REFUEL" }),
+      },
+    });
+    f.send({
+      type: "response.done",
+      response: { id: "r1", status: "completed" },
+    });
+    await vi.waitFor(() => expect(f.provider.getIsResponding()).toBe(false));
+    expect(dispatch).not.toHaveBeenCalled();
   },
 );
 
@@ -447,6 +552,55 @@ onDarwin("cancels pending mint and fences its late completion", async () => {
 });
 
 onDarwin(
+  "admits a fresh explicit Start after the source is repaired",
+  async () => {
+    const f = await fixture();
+    await chmod(f.path, 0o644);
+    const session = new ConversationSession({ sendToolRequest: vi.fn() });
+    cleanup.push(async () => {
+      await session.close();
+    });
+    expect(await session.startNative(f.provider, true)).toBeNull();
+    expect(f.requests).toHaveLength(0);
+    await chmod(f.path, 0o600);
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    const fresh = session.startNative(f.provider, true);
+    await vi.waitFor(() =>
+      expect(f.received[0]).toMatchObject({ type: "session.update" }),
+    );
+    f.send({
+      type: "session.updated",
+      session: (f.received[0] as { session: object }).session,
+    });
+    expect(await fresh).toBeTruthy();
+    expect(f.requests).toHaveLength(1);
+  },
+);
+
+onDarwin(
+  "allows a fresh explicit setup after pending mint is cancelled",
+  async () => {
+    const f = await fixture(undefined, 200, 150);
+    const first = f.provider.connect();
+    void first.catch(() => {});
+    await vi.waitFor(() => expect(f.requests).toHaveLength(1));
+    await f.provider.disconnect();
+    await expect(first).rejects.toThrow("OPENAI_SETUP_FAILED");
+    const fresh = f.provider.connect();
+    await vi.waitFor(() => expect(f.requests).toHaveLength(2));
+    await vi.waitFor(() =>
+      expect(f.received[0]).toMatchObject({ type: "session.update" }),
+    );
+    f.send({
+      type: "session.updated",
+      session: (f.received[0] as { session: object }).session,
+    });
+    await fresh;
+    expect(f.provider.getStatus().state).toBe("connected");
+  },
+);
+
+onDarwin(
   "rejects a mismatched effective configuration before binding or input",
   async () => {
     const f = await fixture();
@@ -522,6 +676,7 @@ onDarwin(
       response_id: "r1",
       item: {
         type: "function_call",
+        status: "completed",
         call_id: "c1",
         name: "execute_comm",
         arguments: "{",
