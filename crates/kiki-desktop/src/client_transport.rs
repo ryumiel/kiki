@@ -124,6 +124,7 @@ struct Line {
     sent: usize,
     media: bool,
     end: bool,
+    request_id: Option<i32>,
 }
 
 struct Pending {
@@ -132,6 +133,14 @@ struct Pending {
     reply: Option<Reply>,
     requested_ready: Option<bool>,
     empty_release: bool,
+    sent: bool,
+    operation_id: Option<String>,
+}
+
+struct RetiredRequest {
+    kind: &'static str,
+    deadline: Instant,
+    operation_id: Option<String>,
 }
 
 struct Output {
@@ -163,7 +172,7 @@ struct Worker {
     media_bytes: usize,
     control_bytes: usize,
     pending: HashMap<i32, Pending>,
-    retired_requests: HashSet<i32>,
+    retired_requests: HashMap<i32, RetiredRequest>,
     end_in_flight: bool,
     end_fenced: bool,
     end_completed: bool,
@@ -214,7 +223,7 @@ impl Worker {
             media_bytes: 0,
             control_bytes: 0,
             pending: HashMap::new(),
-            retired_requests: HashSet::new(),
+            retired_requests: HashMap::new(),
             end_in_flight: false,
             end_fenced: false,
             end_completed: false,
@@ -434,7 +443,15 @@ impl Worker {
         fields: Value,
         reply: Option<Reply>,
     ) -> Result<i32, ()> {
-        if kind != "end" && self.pending.len() >= MAX_CONTROL {
+        if kind != "end"
+            && self
+                .pending
+                .values()
+                .filter(|pending| pending.kind != "end")
+                .count()
+                + self.retired_requests.len()
+                >= MAX_CONTROL
+        {
             if let Some(reply) = reply {
                 let _ = reply.send(Err(unavailable("control capacity exhausted")));
             }
@@ -449,6 +466,9 @@ impl Worker {
             .then(|| fields["ready"].as_bool())
             .flatten();
         let empty_release = kind == "ptt_release" && fields["final_samples"] == 0;
+        let operation_id = (kind == "outcomes")
+            .then(|| fields["operation_id"].as_str().map(str::to_owned))
+            .flatten();
         let mut value = fields;
         value["type"] = json!(kind);
         value["request_id"] = json!(id);
@@ -473,6 +493,8 @@ impl Worker {
                 reply,
                 requested_ready,
                 empty_release,
+                sent: false,
+                operation_id,
             },
         );
         if kind == "media_ready" {
@@ -485,6 +507,9 @@ impl Worker {
     }
     fn queue(&mut self, value: Value, media: bool) -> Result<(), ()> {
         let end = value["type"] == "end";
+        let request_id = value["request_id"]
+            .as_i64()
+            .and_then(|id| id.try_into().ok());
         let bytes = native_client::encode(Direction::Client, &value).map_err(|_| ())?;
         let length = bytes.len();
         if self.media_bytes + self.control_bytes + length > TOTAL_LIMIT
@@ -506,6 +531,7 @@ impl Worker {
             sent: 0,
             media,
             end,
+            request_id,
         });
         Ok(())
     }
@@ -519,6 +545,11 @@ impl Worker {
                 }
                 Ok(count) => {
                     self.last_write_progress = Instant::now();
+                    if let Some(id) = line.request_id {
+                        if let Some(pending) = self.pending.get_mut(&id) {
+                            pending.sent = true;
+                        }
+                    }
                     line.sent += count;
                     if line.media {
                         self.media_bytes -= count;
@@ -635,7 +666,9 @@ impl Worker {
             "outcomes_snapshot" => {
                 let id = value["request_id"].as_i64().unwrap_or_default() as i32;
                 if let Some(pending) = self.pending.remove(&id) {
-                    if pending.kind != "outcomes" {
+                    if pending.kind != "outcomes"
+                        || value["operation_id"].as_str() != pending.operation_id.as_deref()
+                    {
                         self.disconnect("unexpected outcome completion");
                         return;
                     }
@@ -652,6 +685,12 @@ impl Worker {
                     }
                     if let Some(reply) = pending.reply {
                         let _ = reply.send(Ok(self.snapshot.lock().clone()));
+                    }
+                } else if let Some(retired) = self.retired_requests.remove(&id) {
+                    if retired.kind != "outcomes"
+                        || value["operation_id"].as_str() != retired.operation_id.as_deref()
+                    {
+                        self.disconnect("unexpected outcome completion");
                     }
                 } else {
                     self.disconnect("unknown outcome completion");
@@ -692,8 +731,10 @@ impl Worker {
     fn reply(&mut self, value: Value) {
         let id = value["request_id"].as_i64().unwrap_or_default() as i32;
         let Some(pending) = self.pending.remove(&id) else {
-            if self.retired_requests.remove(&id) {
-                return;
+            if let Some(retired) = self.retired_requests.remove(&id) {
+                if retired.kind != "outcomes" {
+                    return;
+                }
             }
             self.disconnect("unmatched Rio reply");
             return;
@@ -811,7 +852,13 @@ impl Worker {
             self.end_in_flight = false;
             self.end_completed = true;
             if let Some(op) = self.ended_operation.clone() {
-                let _ = self.issue("outcomes", json!({"operation_id":op}), None);
+                if self
+                    .issue("outcomes", json!({"operation_id":op}), None)
+                    .is_err()
+                {
+                    self.disconnect("cannot query retained outcomes");
+                    return;
+                }
             }
         } else if pending.kind == "end" {
             self.end_in_flight = false;
@@ -1241,7 +1288,16 @@ impl Worker {
                 self.pending.insert(id, pending);
                 continue;
             }
-            self.retired_requests.insert(id);
+            if pending.sent {
+                self.retired_requests.insert(
+                    id,
+                    RetiredRequest {
+                        kind: pending.kind,
+                        deadline: pending.deadline,
+                        operation_id: pending.operation_id,
+                    },
+                );
+            }
             if let Some(reply) = pending.reply {
                 let _ = reply.send(Err(unavailable("operation ended")));
             }
@@ -1310,6 +1366,14 @@ impl Worker {
             .map(|p| p.kind)
         {
             self.disconnect(&format!("Rio {kind} deadline expired"));
+            return;
+        }
+        if self
+            .retired_requests
+            .values()
+            .any(|retired| retired.deadline <= Instant::now())
+        {
+            self.disconnect("Rio retired completion deadline expired");
         }
     }
     fn disconnect(&mut self, reason: &str) {
@@ -1844,6 +1908,8 @@ mod tests {
                     reply: None,
                     requested_ready: None,
                     empty_release,
+                    sent: false,
+                    operation_id: None,
                 },
             );
             worker.reply(json!({"type":"reply","request_id":1,"result":result,
@@ -2066,6 +2132,344 @@ mod tests {
     }
 
     #[test]
+    fn sent_outcomes_snapshot_after_another_end_keeps_attachment() {
+        let _media_guard = crate::native_media::TEST_MEDIA_LOCK.lock();
+        let (_tx, rx) = mpsc::sync_channel(1);
+        let (_end_tx, end_rx) = mpsc::sync_channel(1);
+        let state = snapshot(Path::new("/private/tmp/unused.sock"));
+        let mut worker = Worker::new(
+            PathBuf::new(),
+            Arc::clone(&state),
+            rx,
+            end_rx,
+            Arc::new(AtomicBool::new(false)),
+            Arc::new(AtomicBool::new(false)),
+        );
+        let (socket, peer) = UnixStream::pair().unwrap();
+        socket.set_nonblocking(true).unwrap();
+        peer.set_read_timeout(Some(Duration::from_secs(1))).unwrap();
+        worker.socket = Some(socket);
+        worker.decoder = Some(Decoder::new(Direction::Server).unwrap());
+        worker.hello = true;
+        worker.operation = Some(OP.into());
+        state.lock().operation_active = true;
+        let mut reader = BufReader::new(peer);
+        let (first_tx, first_rx) = oneshot::channel();
+        worker.command(Command::End(Some(first_tx)));
+        worker.write();
+        let first = read(&mut reader, "end");
+        send(
+            &mut reader,
+            json!({"type":"reply","request_id":first["request_id"],
+            "result":"ok","operation_id":null,"reason":"operation_ended"}),
+        );
+        worker.read();
+        assert!(first_rx.blocking_recv().unwrap().is_ok());
+        worker.write();
+        let old_query = read(&mut reader, "outcomes");
+        let (second_tx, second_rx) = oneshot::channel();
+        worker.command(Command::End(Some(second_tx)));
+        worker.write();
+        let second = read(&mut reader, "end");
+        send(
+            &mut reader,
+            json!({"type":"outcomes_snapshot",
+            "request_id":old_query["request_id"],"operation_id":OP,
+            "retention":"not_retained","records":[]}),
+        );
+        worker.read();
+        assert!(
+            worker.hello,
+            "late retired query disconnected the attachment"
+        );
+        assert!(worker.pending.contains_key(
+            &second["request_id"]
+                .as_i64()
+                .unwrap_or_default()
+                .try_into()
+                .unwrap()
+        ));
+        send(
+            &mut reader,
+            json!({"type":"reply","request_id":second["request_id"],
+            "result":"ok","operation_id":null,"reason":"operation_ended"}),
+        );
+        worker.read();
+        assert!(second_rx.blocking_recv().unwrap().is_ok());
+        assert!(worker.hello);
+    }
+
+    #[test]
+    fn partially_transmitted_control_line_finishes_before_end() {
+        let _media_guard = crate::native_media::TEST_MEDIA_LOCK.lock();
+        let (_tx, rx) = mpsc::sync_channel(1);
+        let (_end_tx, end_rx) = mpsc::sync_channel(1);
+        let state = snapshot(Path::new("/private/tmp/unused.sock"));
+        let mut worker = Worker::new(
+            PathBuf::new(),
+            state,
+            rx,
+            end_rx,
+            Arc::new(AtomicBool::new(false)),
+            Arc::new(AtomicBool::new(false)),
+        );
+        worker.hello = true;
+        let id = worker
+            .issue("outcomes", json!({"operation_id":OP}), None)
+            .unwrap();
+        let original = worker.writer.front().unwrap().bytes.clone();
+        let (socket, peer) = UnixStream::pair().unwrap();
+        peer.set_read_timeout(Some(Duration::from_secs(1))).unwrap();
+        worker.socket = Some(socket);
+        worker
+            .socket
+            .as_mut()
+            .unwrap()
+            .write_all(&original[..3])
+            .unwrap();
+        worker.writer.front_mut().unwrap().sent = 3;
+        worker.control_bytes -= 3;
+        worker.pending.get_mut(&id).unwrap().sent = true;
+        worker.command(Command::End(None));
+        assert_eq!(worker.writer.front().unwrap().bytes, original);
+        assert_eq!(worker.writer.front().unwrap().sent, 3);
+        assert!(worker.retired_requests.contains_key(&id));
+        worker.write();
+        let mut reader = BufReader::new(peer);
+        let completed = read(&mut reader, "outcomes");
+        assert_eq!(completed["request_id"], id);
+        let end = read(&mut reader, "end");
+        assert!(end["request_id"].as_i64().unwrap() > i64::from(id));
+    }
+
+    #[test]
+    fn repeated_acknowledged_end_drops_wholly_unsent_query_metadata() {
+        let _media_guard = crate::native_media::TEST_MEDIA_LOCK.lock();
+        let (_tx, rx) = mpsc::sync_channel(1);
+        let (_end_tx, end_rx) = mpsc::sync_channel(1);
+        let state = snapshot(Path::new("/private/tmp/unused.sock"));
+        let mut worker = Worker::new(
+            PathBuf::new(),
+            state,
+            rx,
+            end_rx,
+            Arc::new(AtomicBool::new(false)),
+            Arc::new(AtomicBool::new(false)),
+        );
+        let (socket, peer) = UnixStream::pair().unwrap();
+        worker.socket = Some(socket);
+        peer.set_read_timeout(Some(Duration::from_secs(1))).unwrap();
+        let mut reader = BufReader::new(peer);
+        worker.hello = true;
+        worker.operation = Some(OP.into());
+        for _ in 0..(MAX_CONTROL + 2) {
+            worker.command(Command::End(None));
+            worker.write();
+            let end = read(&mut reader, "end");
+            worker.reply(json!({"type":"reply","request_id":end["request_id"],
+                "result":"ok","operation_id":null,"reason":"operation_ended"}));
+            assert!(worker.writer.iter().any(|line| line.sent == 0
+                && serde_json::from_slice::<Value>(&line.bytes).unwrap()["type"] == "outcomes"));
+        }
+        worker.local_end();
+        assert!(
+            worker.retired_requests.is_empty(),
+            "unsent queries have no reply source"
+        );
+        assert!(worker.hello);
+    }
+
+    #[test]
+    fn sent_retirements_count_against_control_admission() {
+        let _media_guard = crate::native_media::TEST_MEDIA_LOCK.lock();
+        let (_tx, rx) = mpsc::sync_channel(1);
+        let (_end_tx, end_rx) = mpsc::sync_channel(1);
+        let state = snapshot(Path::new("/private/tmp/unused.sock"));
+        let mut worker = Worker::new(
+            PathBuf::new(),
+            Arc::clone(&state),
+            rx,
+            end_rx,
+            Arc::new(AtomicBool::new(false)),
+            Arc::new(AtomicBool::new(false)),
+        );
+        let (socket, peer) = UnixStream::pair().unwrap();
+        worker.socket = Some(socket);
+        peer.set_read_timeout(Some(Duration::from_secs(1))).unwrap();
+        let mut reader = BufReader::new(peer);
+        worker.hello = true;
+        for _ in 0..MAX_CONTROL {
+            worker
+                .issue("outcomes", json!({"operation_id":OP}), None)
+                .unwrap();
+            worker.write();
+            let _ = read(&mut reader, "outcomes");
+            worker.local_end();
+        }
+        assert!(worker
+            .issue("outcomes", json!({"operation_id":OP}), None)
+            .is_err());
+        let end_id = worker
+            .issue("end", json!({"operation_id":null}), None)
+            .unwrap();
+        worker.ended_operation = Some(OP.into());
+        worker.reply(json!({"type":"reply","request_id":end_id,
+            "result":"ok","operation_id":null,"reason":"operation_ended"}));
+        assert!(!worker.hello, "outcomes capacity failure was not visible");
+        assert!(state
+            .lock()
+            .recovery
+            .contains("cannot query retained outcomes"));
+    }
+
+    #[test]
+    fn sent_retirement_keeps_its_queued_deadline() {
+        let _media_guard = crate::native_media::TEST_MEDIA_LOCK.lock();
+        let (_tx, rx) = mpsc::sync_channel(1);
+        let (_end_tx, end_rx) = mpsc::sync_channel(1);
+        let state = snapshot(Path::new("/private/tmp/unused.sock"));
+        let mut worker = Worker::new(
+            PathBuf::new(),
+            Arc::clone(&state),
+            rx,
+            end_rx,
+            Arc::new(AtomicBool::new(false)),
+            Arc::new(AtomicBool::new(false)),
+        );
+        worker.decoder = Some(Decoder::new(Direction::Server).unwrap());
+        let (socket, peer) = UnixStream::pair().unwrap();
+        worker.socket = Some(socket);
+        peer.set_read_timeout(Some(Duration::from_secs(1))).unwrap();
+        let mut reader = BufReader::new(peer);
+        worker.hello = true;
+        let id = worker
+            .issue("outcomes", json!({"operation_id":OP}), None)
+            .unwrap();
+        worker.write();
+        let _ = read(&mut reader, "outcomes");
+        worker.pending.get_mut(&id).unwrap().deadline = Instant::now() - TICK;
+        worker.local_end();
+        worker.check_deadlines();
+        assert!(
+            !worker.hello,
+            "retired sent query escaped its queued deadline"
+        );
+        assert!(state.lock().recovery.contains("deadline"));
+    }
+
+    #[test]
+    fn retired_completions_require_known_id_kind_and_outcomes_identity() {
+        let _media_guard = crate::native_media::TEST_MEDIA_LOCK.lock();
+        for (kind, mut completion, survives) in [
+            (
+                "outcomes",
+                json!({"type":"outcomes_snapshot","request_id":1,
+                "operation_id":OP,"retention":"not_retained","records":[]}),
+                true,
+            ),
+            (
+                "outcomes",
+                json!({"type":"outcomes_snapshot","request_id":1,
+                "operation_id":"fedcba9876543210fedcba9876543210",
+                "retention":"not_retained","records":[]}),
+                false,
+            ),
+            (
+                "outcomes",
+                json!({"type":"reply","request_id":1,"result":"invalid",
+                "operation_id":null,"reason":"input_invalid"}),
+                false,
+            ),
+            (
+                "media_ready",
+                json!({"type":"outcomes_snapshot","request_id":1,
+                "operation_id":OP,"retention":"not_retained","records":[]}),
+                false,
+            ),
+            (
+                "media_ready",
+                json!({"type":"reply","request_id":1,
+                "result":"not_ready","operation_id":null,"reason":"media_not_ready"}),
+                true,
+            ),
+        ] {
+            let (_tx, rx) = mpsc::sync_channel(1);
+            let (_end_tx, end_rx) = mpsc::sync_channel(1);
+            let state = snapshot(Path::new("/private/tmp/unused.sock"));
+            let mut worker = Worker::new(
+                PathBuf::new(),
+                state,
+                rx,
+                end_rx,
+                Arc::new(AtomicBool::new(false)),
+                Arc::new(AtomicBool::new(false)),
+            );
+            worker.hello = true;
+            worker.decoder = Some(Decoder::new(Direction::Server).unwrap());
+            let (socket, peer) = UnixStream::pair().unwrap();
+            worker.socket = Some(socket);
+            peer.set_read_timeout(Some(Duration::from_secs(1))).unwrap();
+            let mut reader = BufReader::new(peer);
+            let fields = if kind == "outcomes" {
+                json!({"operation_id":OP})
+            } else {
+                json!({"ready":true})
+            };
+            let id = worker.issue(kind, fields, None).unwrap();
+            worker.write();
+            let _ = read(&mut reader, kind);
+            worker.local_end();
+            completion["request_id"] = json!(id);
+            worker.receive(completion.clone());
+            assert_eq!(worker.hello, survives);
+            if survives {
+                worker.receive(completion);
+                assert!(!worker.hello, "duplicate completion was accepted");
+            }
+        }
+
+        let (_tx, rx) = mpsc::sync_channel(1);
+        let (_end_tx, end_rx) = mpsc::sync_channel(1);
+        let state = snapshot(Path::new("/private/tmp/unused.sock"));
+        let mut worker = Worker::new(
+            PathBuf::new(),
+            state,
+            rx,
+            end_rx,
+            Arc::new(AtomicBool::new(false)),
+            Arc::new(AtomicBool::new(false)),
+        );
+        worker.hello = true;
+        worker.receive(json!({"type":"outcomes_snapshot","request_id":1,
+            "operation_id":OP,"retention":"not_retained","records":[]}));
+        assert!(!worker.hello, "unknown completion retained attachment");
+    }
+
+    #[test]
+    fn live_outcomes_snapshot_rejects_wrong_operation_identity() {
+        let _media_guard = crate::native_media::TEST_MEDIA_LOCK.lock();
+        let (_tx, rx) = mpsc::sync_channel(1);
+        let (_end_tx, end_rx) = mpsc::sync_channel(1);
+        let state = snapshot(Path::new("/private/tmp/unused.sock"));
+        let mut worker = Worker::new(
+            PathBuf::new(),
+            state,
+            rx,
+            end_rx,
+            Arc::new(AtomicBool::new(false)),
+            Arc::new(AtomicBool::new(false)),
+        );
+        worker.hello = true;
+        let id = worker
+            .issue("outcomes", json!({"operation_id":OP}), None)
+            .unwrap();
+        worker.receive(json!({"type":"outcomes_snapshot","request_id":id,
+            "operation_id":"fedcba9876543210fedcba9876543210",
+            "retention":"not_retained","records":[]}));
+        assert!(!worker.hello);
+    }
+
+    #[test]
     fn queued_start_deadline_revokes_attachment_and_fails_waiter() {
         let _media_guard = crate::native_media::TEST_MEDIA_LOCK.lock();
         let (_tx, rx) = mpsc::sync_channel(1);
@@ -2089,6 +2493,8 @@ mod tests {
                 reply: Some(reply),
                 requested_ready: None,
                 empty_release: false,
+                sent: false,
+                operation_id: None,
             },
         );
         worker.check_deadlines();
