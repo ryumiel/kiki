@@ -863,6 +863,15 @@ impl Worker {
                     return;
                 }
             }
+            if !self.ready_sent
+                && self.media.as_ref().is_some_and(DeviceMedia::is_ready)
+                && self
+                    .issue("media_ready", json!({"ready":true}), None)
+                    .is_err()
+            {
+                self.disconnect("cannot renew media readiness after End");
+                return;
+            }
         } else if pending.kind == "end" {
             self.end_in_flight = false;
             self.end_completed = true;
@@ -2089,6 +2098,155 @@ mod tests {
         assert!(!state.lock().input_ready);
         assert!(!state.lock().output_ready);
         assert_eq!(state.lock().recovery, "device playback fault");
+    }
+
+    fn end_during_initial_readiness(sent: bool) {
+        let _media_guard = crate::native_media::TEST_MEDIA_LOCK.lock();
+        let (_tx, rx) = mpsc::sync_channel(1);
+        let (_end_tx, end_rx) = mpsc::sync_channel(1);
+        let state = snapshot(Path::new("/private/tmp/unused.sock"));
+        let mut worker = Worker::new(
+            PathBuf::new(),
+            Arc::clone(&state),
+            rx,
+            end_rx,
+            Arc::new(AtomicBool::new(false)),
+            Arc::new(AtomicBool::new(false)),
+        );
+        let (socket, peer) = UnixStream::pair().unwrap();
+        socket.set_nonblocking(true).unwrap();
+        peer.set_read_timeout(Some(Duration::from_secs(1))).unwrap();
+        worker.socket = Some(socket);
+        worker.decoder = Some(Decoder::new(Direction::Server).unwrap());
+        worker.hello = true;
+        worker.prepare_media();
+        let old_id = worker.readiness_request.unwrap();
+        let mut reader = BufReader::new(peer);
+        if sent {
+            worker.write();
+            let old = read(&mut reader, "media_ready");
+            assert_eq!(old["request_id"], old_id);
+            assert_eq!(old["ready"], true);
+        }
+        worker.command(Command::End(None));
+        assert!(!worker.media.as_ref().unwrap().is_capturing());
+        assert!(!worker.ready_sent);
+        assert_eq!(worker.readiness_request, None);
+        assert_eq!(worker.retired_requests.contains_key(&old_id), sent);
+        worker.write();
+        let end = read(&mut reader, "end");
+        assert_eq!(end["operation_id"], Value::Null);
+        if sent {
+            send(
+                &mut reader,
+                json!({"type":"reply","request_id":old_id,
+                "result":"ok","operation_id":null,"reason":"media_updated"}),
+            );
+            worker.read();
+            assert!(!worker.retired_requests.contains_key(&old_id));
+            assert!(!worker.ready_sent, "retired readiness reopened admission");
+        } else {
+            assert!(!worker.pending.contains_key(&old_id));
+            assert!(!worker.retired_requests.contains_key(&old_id));
+        }
+        send(
+            &mut reader,
+            json!({"type":"reply","request_id":end["request_id"],
+            "result":"ok","operation_id":null,"reason":"operation_ended"}),
+        );
+        worker.read();
+        assert!(worker.end_completed);
+        assert!(!worker.ready_sent, "retired readiness reopened admission");
+        let (early_tx, mut early_rx) = oneshot::channel();
+        worker.command(Command::Start(early_tx));
+        assert!(early_rx.try_recv().unwrap().is_err());
+        let fresh_id = worker
+            .readiness_request
+            .expect("End did not renew readiness");
+        assert!(fresh_id > old_id);
+        worker.write();
+        let fresh = read(&mut reader, "media_ready");
+        assert_eq!(fresh["request_id"], fresh_id);
+        assert_eq!(fresh["ready"], true);
+        send(
+            &mut reader,
+            json!({"type":"reply","request_id":fresh_id,
+            "result":"ok","operation_id":null,"reason":"media_updated"}),
+        );
+        worker.read();
+        assert!(worker.ready_sent);
+        assert!(!worker.media.as_ref().unwrap().is_capturing());
+        let (start_tx, mut start_rx) = oneshot::channel();
+        worker.command(Command::Start(start_tx));
+        worker.write();
+        let start = read(&mut reader, "start");
+        send(
+            &mut reader,
+            json!({"type":"reply","request_id":start["request_id"],
+            "result":"ok","operation_id":OP,"reason":"operation_started"}),
+        );
+        worker.read();
+        assert!(start_rx.try_recv().unwrap().unwrap().operation_active);
+        assert!(!worker.media.as_ref().unwrap().is_capturing());
+    }
+
+    #[test]
+    fn end_renews_sent_initial_readiness_without_accepting_old_ack() {
+        end_during_initial_readiness(true);
+    }
+
+    #[test]
+    fn end_renews_wholly_unsent_initial_readiness() {
+        end_during_initial_readiness(false);
+    }
+
+    #[test]
+    fn end_does_not_renew_readiness_after_device_cleanup_failure() {
+        let _media_guard = crate::native_media::TEST_MEDIA_LOCK.lock();
+        let (_tx, rx) = mpsc::sync_channel(1);
+        let (_end_tx, end_rx) = mpsc::sync_channel(1);
+        let state = snapshot(Path::new("/private/tmp/unused.sock"));
+        let mut worker = Worker::new(
+            PathBuf::new(),
+            Arc::clone(&state),
+            rx,
+            end_rx,
+            Arc::new(AtomicBool::new(false)),
+            Arc::new(AtomicBool::new(false)),
+        );
+        let (socket, peer) = UnixStream::pair().unwrap();
+        socket.set_nonblocking(true).unwrap();
+        peer.set_read_timeout(Some(Duration::from_secs(1))).unwrap();
+        worker.socket = Some(socket);
+        worker.decoder = Some(Decoder::new(Direction::Server).unwrap());
+        worker.hello = true;
+        worker.ready_sent = true;
+        worker.operation = Some(OP.into());
+        let mut media = DeviceMedia::test_idle();
+        media.new_operation(OP).unwrap();
+        media.begin_output_test(OP, "1", 48_000).unwrap();
+        media.test_fail_output_cleanup();
+        worker.media = Some(media);
+        let mut reader = BufReader::new(peer);
+        worker.command(Command::End(None));
+        assert!(!worker.media.as_ref().unwrap().is_ready());
+        worker.write();
+        let end = read(&mut reader, "end");
+        send(
+            &mut reader,
+            json!({"type":"reply","request_id":end["request_id"],
+            "result":"ok","operation_id":null,"reason":"operation_ended"}),
+        );
+        worker.read();
+        assert!(!worker.ready_sent);
+        assert_eq!(worker.readiness_request, None);
+        assert!(!state.lock().output_ready);
+        assert!(worker.writer.iter().all(|line| {
+            serde_json::from_slice::<Value>(&line.bytes).unwrap()["type"] != "media_ready"
+        }));
+        let (start_tx, mut start_rx) = oneshot::channel();
+        worker.command(Command::Start(start_tx));
+        assert!(start_rx.try_recv().unwrap().is_err());
     }
 
     #[test]
