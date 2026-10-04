@@ -148,6 +148,7 @@ export function ClientView({
           onPointerUp={() => ptt(false)}
           onPointerCancel={() => ptt(false)}
           onPointerLeave={() => ptt(false)}
+          onBlur={() => ptt(false)}
           onKeyDown={(e) => {
             if (e.key === " " || e.key === "Enter") ptt(true);
           }}

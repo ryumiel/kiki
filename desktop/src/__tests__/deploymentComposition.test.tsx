@@ -170,6 +170,41 @@ describe("deployment composition", () => {
     );
   });
 
+  it("releases keyboard PTT when focus leaves its button before keyup", async () => {
+    const active = {
+      ...client,
+      service_ready: true,
+      authorized: true,
+      provider_ready: true,
+      input_ready: true,
+      output_ready: true,
+      operation_active: true,
+    };
+    invoke.mockImplementation((command: string) => {
+      if (command === "get_bootstrap") return Promise.resolve(bootstrap);
+      if (command === "get_client_snapshot") return Promise.resolve(active);
+      if (command === "client_ptt") return Promise.resolve(active);
+      throw new Error(`unexpected command: ${command}`);
+    });
+    render(<App />);
+    const ptt = await screen.findByRole("button", { name: "PTT" });
+    await waitFor(() => expect(ptt.hasAttribute("disabled")).toBe(false));
+    ptt.focus();
+    fireEvent.keyDown(ptt, { key: " " });
+    fireEvent.keyDown(ptt, { key: "Tab" });
+    const selector = screen.getByLabelText("Mode after restart");
+    selector.focus();
+    expect(document.activeElement).toBe(selector);
+    fireEvent.keyUp(selector, { key: " " });
+    await waitFor(() =>
+      expect(
+        invoke.mock.calls
+          .filter(([name]) => name === "client_ptt")
+          .map(([, args]) => args),
+      ).toEqual([{ pressed: true }, { pressed: false }]),
+    );
+  });
+
   it("refreshes an observed attachment fault without a local runtime call", async () => {
     let healthy = true;
     invoke.mockImplementation((command: string) => {
