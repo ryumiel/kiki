@@ -503,8 +503,11 @@ export class OpenAIProvider
     }
     if (type === "response.output_item.done") {
       const item = event.item;
+      const currentResponse = conn.responseId;
       if (
-        responseId !== conn.responseId ||
+        !safeId(responseId) ||
+        !safeId(currentResponse) ||
+        responseId !== currentResponse ||
         !record(item) ||
         item.type !== "function_call" ||
         item.status !== "completed" ||
@@ -526,10 +529,9 @@ export class OpenAIProvider
       conn.pendingTools++;
       const callId = item.call_id;
       const operationId = conn.bound!;
-      const currentResponse = conn.responseId;
       void this.nativeTool({
         operationId,
-        responseId: currentResponse!,
+        responseId: currentResponse,
         callId,
         name: item.name,
         arguments: args,
@@ -544,7 +546,7 @@ export class OpenAIProvider
             !conn.ready ||
             conn.canceling
           ) {
-            this.flushToolResults(conn, currentResponse!);
+            this.flushToolResults(conn, currentResponse);
             return;
           }
           try {
@@ -561,7 +563,7 @@ export class OpenAIProvider
             });
             conn.toolOutputBytes += Buffer.byteLength(result.output);
             conn.continuationEarned ||= result.continueResponse;
-            this.flushToolResults(conn, currentResponse!);
+            this.flushToolResults(conn, currentResponse);
           } catch {
             this.fail(conn);
           }

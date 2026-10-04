@@ -64,6 +64,30 @@ it("requires a committed turn and installs current context before synchronous re
   expect(provider.emitNativeResponse(op, "extra")).toBe(false);
 });
 
+it("rejects missing response identities before admission and still accepts the real response", async () => {
+  const { provider, session, send } = fixture();
+  const op = await start(session, provider);
+  commit(session, op);
+  const valid = {
+    operationId: op,
+    responseId: "r1",
+    callId: "c1",
+    name: "execute_comm",
+    arguments: { intent: "COMMS.TANKER_REQUEST_REFUEL" },
+  };
+  for (const responseId of [null, undefined, "", 7, "stale"]) {
+    const invalid: Record<string, unknown> = { ...valid, responseId };
+    if (responseId === undefined) delete invalid.responseId;
+    expect(
+      await Reflect.apply(provider.proposeNative, provider, [invalid]),
+    ).toBeNull();
+  }
+  expect(send).not.toHaveBeenCalled();
+  expect(provider.emitNativeResponse(op, "r1")).toBe(true);
+  expect(await provider.proposeNative(valid)).not.toBeNull();
+  expect(send).toHaveBeenCalledTimes(1);
+});
+
 it("binds the session operation once before initial context and joins active Start", async () => {
   const { provider, session } = fixture();
   const order: string[] = [];

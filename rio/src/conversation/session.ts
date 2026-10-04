@@ -598,6 +598,7 @@ export class ConversationSession {
       op.inputAborting ||
       op.reconciling ||
       op.responseId ||
+      typeof responseId !== "string" ||
       !responseId ||
       responseId.length > 128 ||
       op.responseIds.has(responseId)
@@ -925,6 +926,10 @@ export class ConversationSession {
     const op = this.currentNative(proposal.operationId);
     if (
       !op ||
+      typeof op.responseId !== "string" ||
+      !op.responseId ||
+      typeof proposal.responseId !== "string" ||
+      !proposal.responseId ||
       op.responseId !== proposal.responseId ||
       !op.ready ||
       !op.committed ||
@@ -947,6 +952,10 @@ export class ConversationSession {
     const authorized = () =>
       this.currentNative(op.id) === op &&
       op.authorityEpoch === authorityEpoch &&
+      typeof op.responseId === "string" &&
+      op.responseId.length > 0 &&
+      typeof proposal.responseId === "string" &&
+      proposal.responseId.length > 0 &&
       op.responseId === proposal.responseId &&
       op.ready &&
       op.committed &&

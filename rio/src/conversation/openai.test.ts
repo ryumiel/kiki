@@ -165,6 +165,57 @@ function completedToolItem(callId: string) {
 }
 
 onDarwin(
+  "rejects tool events before a response identity is admitted",
+  async () => {
+    const f = await fixture();
+    const dispatch = vi.fn(async () => ({
+      version: CONTRACT_VERSION,
+      executed: true,
+      trace_id: "admitted",
+    }));
+    const session = new ConversationSession({ sendToolRequest: dispatch });
+    cleanup.push(async () => session.close());
+    const pending = session.startNative(f.provider, true);
+    await vi.waitFor(() =>
+      expect(f.received[0]).toMatchObject({ type: "session.update" }),
+    );
+    f.send({
+      type: "session.updated",
+      session: (f.received[0] as { session: object }).session,
+    });
+    const op = await pending;
+    if (!op) throw new Error("fixture Start failed");
+    expect(session.nativePress(op, 1)).toBe(true);
+    expect(session.nativeInput(op, 1, 0, Buffer.alloc(960))).toBe(true);
+    expect(session.nativeRelease(op, 1, 480)).toBe(true);
+    await vi.waitFor(() =>
+      expect(
+        f.received.filter(
+          (e) => (e as { type: string }).type === "response.create",
+        ),
+      ).toHaveLength(1),
+    );
+    const valid = completedToolItem("c1");
+    for (const responseId of [null, undefined, "", 7, "stale"]) {
+      const invalid: Record<string, unknown> = {
+        ...valid,
+        response_id: responseId,
+      };
+      if (responseId === undefined) delete invalid.response_id;
+      f.send(invalid);
+    }
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(dispatch).not.toHaveBeenCalled();
+    expect(session.nativeOperationId()).toBe(op);
+    expect(f.provider.getStatus().state).toBe("connected");
+    f.send({ type: "response.created", response: { id: "r1" } });
+    await vi.waitFor(() => expect(f.provider.getIsResponding()).toBe(true));
+    f.send(valid);
+    await vi.waitFor(() => expect(dispatch).toHaveBeenCalledTimes(1));
+  },
+);
+
+onDarwin(
   "waits for the proposing generation before one fast tool continuation",
   async () => {
     const f = await fixture();
