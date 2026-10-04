@@ -632,6 +632,47 @@ itMac(
 );
 
 itMac(
+  "pre-hello heartbeats cannot extend the five-second hello deadline",
+  async () => {
+    const f = await fixture();
+    const closed = new Promise<void>((resolve) =>
+      f.socket.once("close", resolve),
+    );
+    f.send({ type: "heartbeat" });
+    await Promise.race([
+      closed,
+      new Promise<never>((_, reject) =>
+        setTimeout(
+          () =>
+            reject(new Error("pre-hello heartbeat kept the attachment alive")),
+          300,
+        ),
+      ),
+    ]);
+  },
+);
+
+itMac(
+  "post-hello heartbeat refreshes attachment liveness",
+  async () => {
+    const f = await fixture();
+    f.send({ type: "hello", request_id: 1, version: 1 });
+    await f.until(() => f.messages.some((m) => m.request_id === 1));
+    const now = Date.now();
+    const clock = vi.spyOn(Date, "now").mockReturnValue(now + 5_100);
+    try {
+      f.send({ type: "heartbeat" });
+      await new Promise((resolve) => setTimeout(resolve, 1_100));
+      expect(f.socket.destroyed).toBe(false);
+      expect(f.messages.some((m) => m.type === "heartbeat")).toBe(true);
+    } finally {
+      clock.mockRestore();
+    }
+  },
+  2_000,
+);
+
+itMac(
   "bounds operation identities retained for late outcomes",
   async () => {
     const f = await fixture();

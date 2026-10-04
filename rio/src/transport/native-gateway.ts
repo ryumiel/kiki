@@ -449,12 +449,12 @@ export class NativeGateway {
 
   private receive(a: Attachment, message: ClientMessage): void {
     if (a.revoked) return;
-    a.lastReceived = Date.now();
-    if (message.type === "heartbeat") return;
     if (!a.hello && message.type !== "hello") {
       this.revoke(a);
       return;
     }
+    a.lastReceived = Date.now();
+    if (message.type === "heartbeat") return;
     if ("request_id" in message) {
       if (message.request_id <= a.lastRequest) {
         this.revoke(a);
