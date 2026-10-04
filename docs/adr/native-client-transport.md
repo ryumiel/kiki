@@ -35,9 +35,9 @@ the first journey does not need network discovery or pairing infrastructure.
 ## Consequences
 
 Both consumers must enforce the same contract, including macOS socket path
-limits. Both must bound buffering and keep End responsive; the contract does not
-prescribe a queue size or flow-control algorithm. This is intended behavior;
-neither the local Rio gateway nor the Rust client transport is implemented yet.
-Contract fixtures
-are available, but runtime and device qualification remain necessary. Windows or
+limits. Both must bound buffering and keep End responsive. The Rio gateway now
+owns a private exclusive socket and bounded FIFO writer; its queue sizes and
+timeouts are recorded in the [IPC owner](../ipc/native-client.md). Rust client
+transport and device qualification remain separate work. Contract fixtures
+and Rio gateway tests are available, but integrated qualification remains necessary. Windows or
 remote clients require their own transport decision before implementation.

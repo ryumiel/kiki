@@ -1,7 +1,7 @@
 # Native-Client Voice Session
 
-**Status:** Accepted intended behavior; native-client service and direct OpenAI
-integration are not implemented.
+**Status:** Accepted intended behavior; Rio private gateway and session are
+implemented. Direct OpenAI and device/media integration remain separate work.
 
 ## Purpose and scope
 
@@ -259,8 +259,8 @@ or default switch is established by passing the Mac client journey.
 | Evidence system and stable reference | Checked concern and result | Follow-up owner |
 | --- | --- | --- |
 | Git source: [provider interface](../../rio/src/conversation/provider.ts) | Inspected: optional identified native adapter events, input, cancellation and history reconciliation coexist with legacy provider callbacks | [Rio architecture](../../rio/architecture.md) |
-| Git source: [session](../../rio/src/conversation/session.ts), [native session tests](../../rio/src/conversation/native-session.test.ts) | Inspected: operation admission, input/output accounting, identified retirement facts, pending-connect cancellation and independent bounded observed outcomes are implemented at the Rio session seam; gateway/device integration remains pending | Rio session implementation |
-| Git source: [composition](../../rio/src/index.ts), [audio ingress](../../rio/src/transport/audio-ws.ts) | Inspected: current output goes to Core and legacy input is not the native-client service | Rio composition and future client contract |
+| Git source: [session](../../rio/src/conversation/session.ts), [native session tests](../../rio/src/conversation/native-session.test.ts) | Inspected: operation admission, input/output accounting, identified retirement facts, pending-connect cancellation and independent bounded observed outcomes are implemented at the Rio session seam | Rio session implementation |
+| Git source: [gateway](../../rio/src/transport/native-gateway.ts), [gateway tests](../../rio/src/transport/native-gateway.test.ts), [composition](../../rio/src/index.ts) | Inspected: the private Rio socket admits one native attachment, dispatches commands through the session and routes native audio only to that attachment; device and live-provider integration remain pending | [Native-client IPC](../ipc/native-client.md) |
 | Git tests: [control-loop simulation](../../rio/tests/sim/control-loop.ts) | Existing Core validation/fault fixture; not run as native-client qualification and does not prove NC-01–NC-08 | Rio/client integration verification |
 | Git source: [desktop startup](../../crates/kiki-desktop/src/main.rs) | Independent client composition now skips local Core preflight and RuntimeWiring; live transport/media integration and real-device qualification remain pending | [Desktop architecture boundaries](../../desktop/README.md#architecture-boundaries) |
 | Repository decision: [ADR-021](../adr/conversation-provider-and-core-simulation.md) | Accepted ownership direction; v1 transport selected; runtime and deployment qualification pending | Rio adapter and runtime composition |

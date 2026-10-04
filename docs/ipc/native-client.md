@@ -3,11 +3,13 @@
 ## Scope and authority
 
 This is the intended v1 boundary for one Kiki Rust/Tauri client and Rio on the
-same Mac. Stateless Rio and desktop wire codecs, Rio's native session/provider seam
-and independent desktop client presentation are implemented. Gateway, live provider
-adapter and device media integration remain future work. The desktop displays the intended endpoint but does not
-attach to it. Rio remains Node/TypeScript;
+same Mac. Stateless Rio and desktop wire codecs, Rio's native session/provider seam,
+private Rio gateway and independent desktop client presentation are implemented.
+Live provider and device media integration remain separate work. Rio remains Node/TypeScript;
 Core retains cockpit validation and execution through the existing Core–Rio IPC.
+The private gateway currently supports macOS because startup requires a bounded
+macOS ACL inspection; other platforms fail startup in native mode. Legacy Rio
+source selection remains available on those platforms.
 
 [Message schema](../../contracts/native-client.schema.json) owns directional JSON
 shapes. [Profile](../../contracts/native-client-v1.json) owns fixed transport,
@@ -22,9 +24,9 @@ frame or tool dispatch. The Rio session uses a 10 s provider setup deadline,
 30 s response generation deadline, 5 s playback-progress deadline,
 5 s provider-history reconciliation deadline,
 and 60 s settled-outcome retention. Unconfirmed setup/cleanup quarantines a new
-Start. The gateway, live provider adapter and Rust media client must select and
-test compatible scheduling, transit and queue budgets when implementing their
-paths. Do not add a separate lifecycle model or policy-validation service.
+Start. The gateway's scheduling and queue budgets are below. The live provider
+adapter and Rust media client must qualify their own paths against them. Do not
+add a separate lifecycle model or policy-validation service.
 
 ## Local connection and trust
 
@@ -38,16 +40,24 @@ The endpoint and its parent must be private to the current user: socket mode
 0600 and private parent mode 0700. Path handling must prevent another local user
 from replacing an ancestor or endpoint, including through symlinks or ACL-granted
 write access. Reject unsafe paths rather than repairing another user's files.
-An existing endpoint must be a socket. Root and malicious processes running as
+An existing endpoint of any type, including a stale socket, refuses startup with
+manual recovery guidance. Root and malicious processes running as
 the same user are outside this isolation boundary.
 
+Rio's gateway validates existing ancestors, including macOS ACLs, then creates
+missing current-user private directories with mode 0700. Existing private-chain
+directories must already be current-user owned 0700. The socket is mode 0600.
 Rio's gateway owns exclusive endpoint creation and cleanup. Concurrent starts
-must not unlink a live service's socket; the client never removes it. Choose the
-OS-backed ownership and safe filesystem operations in the gateway implementation
-and test them against actual concurrent processes. Path permissions provide local
-authentication; no pairing, reusable token, discovery or LAN listener is required.
+cannot unlink a live service's socket; the client never removes it. Startup
+refuses a preexisting path, and cleanup checks the bound socket and created
+directory identities before removal. Concurrent-process tests exercise this refusal.
+Path permissions provide local authentication; no pairing, reusable token,
+discovery or LAN listener is required.
 
 Accept one client attachment. Reject a second without disrupting the first.
+At most four secondary rejection sockets wait for a valid hello or their five-second
+deadline; further attempts close immediately. Gateway shutdown destroys all
+pending rejection sockets.
 Loss of the owning attachment ends voice authority. Reattachment may recover an
 idle view and retained outcomes, but only explicit Start creates new authority.
 
@@ -87,20 +97,27 @@ its final count must match what Rio received. Gaps, overflow or incomplete input
 abort the utterance rather than committing a partial turn. Apply the profile's
 cumulative input cap before provider append. Never wrap sample counters.
 
-Both consumers need bounded queues and loss detection. Slow media must not prevent
-End from revoking authority. The gateway and Rust writer must implement ordering
-and cancellation together; separate priority queues are not a protocol requirement.
-They must choose compatible request deadlines, including provider setup and reply
-transit, and test saturation and timeout behavior through the real transport.
+Both consumers need bounded queues and loss detection. Rio's writer keeps one FIFO
+for media and control and counts queued plus Node-owned pending bytes: at most
+512 KiB total, of which media may use at most 384 KiB and control 128 KiB.
+Socket backpressure stops further writes until drain; five seconds blocked closes
+the attachment. It purges unsent old output frames/completion on retirement;
+already written bytes require identity fencing by the client. More than 120,000
+accepted unplayed PCM samples ends the current operation with an output failure.
+Slow media cannot defer End's synchronous revocation.
 
 ## Commands and operation ownership
 
 Request IDs correlate commands with terminal replies; an outcomes query returns
-an `outcomes_snapshot`. IDs must be unique within an attachment, fit the schema
-and never wrap. No consecutive allocation, reserved terminal slot or generic
-one-command scheduler is prescribed. Do not replay commands automatically after
+an `outcomes_snapshot`. IDs are strictly increasing positive i32 within an
+attachment; they may skip, but cannot repeat or wrap. Replay or out-of-order
+requests close the attachment. At most 15 non-End control completions can be
+pending, reserving a sixteenth place for End. One Start and one press
+reconciliation may be pending. Do not replay commands automatically after
 a lost reply. The gateway owns admission and completion, including cancellation
 of pending queries without inventing replies outside their declared shape.
+An outcomes query at the control admission threshold still returns an
+`outcomes_snapshot`; if a completion cannot fit, the attachment closes.
 
 Hello and media readiness precede Start. Readiness means devices are usable;
 it does not start capture. A new Start allocates a random 128-bit operation ID
@@ -112,7 +129,13 @@ End revokes input, output and tool admission before asynchronous cleanup. A null
 operation ID targets this connection's pending Start or current operation, so
 cancellation works before Start returns an ID. Late callbacks cannot revive an
 ended operation. Repeated End is harmless; a stale identity cannot cancel another
-operation. A new Start must not overlap unfinished provider cleanup.
+operation. While one End cleanup is pending, further Ends receive `busy` with
+`end_pending` and do not start more cleanup work. A new Start must not overlap
+unfinished provider cleanup. The gateway retains at most 128 operation IDs on
+one attachment for routing late outcomes. An ended ID leaves that routing set
+60 s after the operation ends; at capacity a fresh Start receives `capacity` with
+`outcome_history_capacity` until a retained ID expires. The current operation
+remains usable at capacity.
 At the Rio session seam, cancellation starts provider disconnect while connect
 is pending. Rio keeps the source quarantined until late connect settles and
 any resulting allocation is disconnected. The gateway still owns wire replies
@@ -136,10 +159,27 @@ ingress and native ingress are mutually exclusive, selected at Rio startup.
 Independent Windows local fast-lane actions remain available.
 
 Status communicates current readiness and activity, not inferred success from a
-previous reply. A status without an operation cannot claim active input/output.
-The gateway and desktop must establish initial status delivery, update triggers
-and the distinction between provider generation and audible playback as part of
-their implementation, then record that shared behavior here.
+previous reply. Rio sends the successful hello reply before initial status.
+It reports `unavailable` without a healthy operation, `connecting` during Start,
+and `ready` for a current operation. Core is `ready` only with authenticated
+control and synchronized state. `input_active` means an admitted press;
+`output_active` means identified accepted audio still pending playback or abort,
+independent of provider generation. A status without an operation claims neither.
+Rio updates status on readiness, Start begin/result, press/release/abort, first
+audio, output completion, playback progress/terminal, operation retirement and
+Core changes. A one-second heartbeat/poll also refreshes status. Every valid
+received message refreshes the five-second liveness window; hello has the same
+five-second deadline. Transport expiry revokes the attachment and current voice
+operation before cleanup waits. The client also sends heartbeat every second
+and applies the five-second server silence window.
+
+The Rio session's 10 s setup budget begins when Start is admitted; provider
+setup has its own 9 s entry budget. Compatible client deadlines begin when each
+request is queued: Start 12 s, End 7 s, press 12 s, other commands 2 s. On a
+Start or press timeout, the client closes the attachment, stops media, and does
+not replay the uncertain command. End and disconnect revoke authority before
+waiting for the session's bounded cleanup. A late reply or callback cannot
+restore an earlier attachment.
 
 ## Output and interruption
 
@@ -159,9 +199,10 @@ output is retired abnormally, including the five-second unplayed backlog bound.
 It revokes response and output authority before notifying the observer. Normal
 played completion remains separate, and a response without accepted audio has
 no output identity. Operation closure also reports an identified ended fact;
-provider loss reports unavailable through the existing health observer. A
-gateway may map these facts to the existing wire shapes and status; the session
-seam does not publish them on the wire.
+provider loss reports unavailable through the existing health observer. The
+gateway maps those facts to `input_aborted`, `output_abort` and status after
+purging unsent media for the retired output. The session seam itself does not
+publish them on the wire.
 
 Rio maps output identities to provider items. `output_done` means generation and
 transmission of that output have finished; provider response-generation completion is
@@ -184,8 +225,8 @@ ends the operation before another response can be admitted.
 
 The media client and provider adapter must implement bounded buffering and test
 realistic output bursts, blocked playback and interruption through their actual
-paths. This document does not select a credit-window algorithm or driver-buffer
-formula before those implementations exist. Transcript text is bounded display
+paths. No driver-buffer formula is selected before device implementation.
+Transcript text is bounded display
 content, not execution evidence or durable history.
 
 ## Required schema formats
