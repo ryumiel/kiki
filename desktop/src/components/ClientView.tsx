@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   type BootstrapSnapshot,
   type ClientSnapshot,
@@ -19,26 +19,76 @@ export function ClientView({
 }) {
   const [client, setClient] = useState<ClientSnapshot | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const refreshId = useRef(0);
+  const refreshBusy = useRef(false);
+  const commandId = useRef(0);
+  const stateEpoch = useRef(0);
+  const mounted = useRef(true);
+  const held = useRef(false);
   useEffect(() => {
     let active = true;
-    void getClientSnapshot()
-      .then((snapshot) => {
-        if (active) setClient(snapshot);
-      })
-      .catch((e) => {
-        if (active) setError(String(e));
-      });
+    mounted.current = true;
+    const refresh = () => {
+      if (refreshBusy.current) return;
+      refreshBusy.current = true;
+      const current = ++refreshId.current;
+      const epoch = stateEpoch.current;
+      void getClientSnapshot()
+        .then((snapshot) => {
+          if (
+            active &&
+            current === refreshId.current &&
+            epoch === stateEpoch.current
+          ) {
+            setClient(snapshot);
+          }
+        })
+        .catch((e) => {
+          if (active && current === refreshId.current) setError(String(e));
+        })
+        .finally(() => {
+          refreshBusy.current = false;
+        });
+    };
+    refresh();
+    const timer = window.setInterval(refresh, 200);
+    const release = () => {
+      if (held.current) {
+        held.current = false;
+        void clientPtt(false).catch(() => {});
+      }
+    };
+    window.addEventListener("blur", release);
     return () => {
       active = false;
+      mounted.current = false;
+      refreshId.current++;
+      commandId.current++;
+      window.clearInterval(timer);
+      window.removeEventListener("blur", release);
+      release();
     };
   }, []);
   async function run(action: () => Promise<ClientSnapshot>) {
+    const current = ++commandId.current;
     try {
       setError(null);
-      setClient(await action());
+      const snapshot = await action();
+      if (mounted.current && current === commandId.current) {
+        stateEpoch.current++;
+        setClient(snapshot);
+      }
     } catch (e) {
-      setError(String(e));
+      if (mounted.current && current === commandId.current) {
+        stateEpoch.current++;
+        setError(String(e));
+      }
     }
+  }
+  function ptt(pressed: boolean) {
+    if (held.current === pressed) return;
+    held.current = pressed;
+    void run(() => clientPtt(pressed));
   }
   return (
     <main className="tab-content client-view">
@@ -68,7 +118,6 @@ export function ClientView({
             bootstrap.restart_required ||
             !client.service_ready ||
             !client.authorized ||
-            !client.provider_ready ||
             !client.input_ready ||
             !client.output_ready
           }
@@ -79,7 +128,10 @@ export function ClientView({
         <button
           type="button"
           disabled={!client}
-          onClick={() => void run(endClient)}
+          onClick={() => {
+            ptt(false);
+            void run(endClient);
+          }}
         >
           End
         </button>
@@ -92,16 +144,15 @@ export function ClientView({
             !client.input_ready ||
             !client.output_ready
           }
-          onPointerDown={() => void run(() => clientPtt(true))}
-          onPointerUp={() => void run(() => clientPtt(false))}
-          onPointerLeave={() => void run(() => clientPtt(false))}
+          onPointerDown={() => ptt(true)}
+          onPointerUp={() => ptt(false)}
+          onPointerCancel={() => ptt(false)}
+          onPointerLeave={() => ptt(false)}
           onKeyDown={(e) => {
-            if (e.key === " " || e.key === "Enter")
-              void run(() => clientPtt(true));
+            if (e.key === " " || e.key === "Enter") ptt(true);
           }}
           onKeyUp={(e) => {
-            if (e.key === " " || e.key === "Enter")
-              void run(() => clientPtt(false));
+            if (e.key === " " || e.key === "Enter") ptt(false);
           }}
         >
           PTT

@@ -1,7 +1,12 @@
-//! Owned presentation state for the first Rio client. Live transport belongs to #303.
+//! Desktop projection of the bounded native Rio attachment.
+#[cfg(target_os = "macos")]
+use crate::client_transport::{ClientTransport, Command};
 use crate::error::{DesktopCommandError, DesktopErrorCode};
 use parking_lot::Mutex;
 use serde::Serialize;
+#[cfg(target_os = "macos")]
+use std::path::PathBuf;
+use std::sync::Arc;
 use tauri::State;
 use ts_rs::TS;
 
@@ -29,7 +34,9 @@ pub struct ClientSnapshot {
 }
 
 pub struct ClientState {
-    inner: Mutex<ClientSnapshot>,
+    inner: Arc<Mutex<ClientSnapshot>>,
+    #[cfg(target_os = "macos")]
+    transport: Option<ClientTransport>,
 }
 
 impl ClientState {
@@ -40,6 +47,21 @@ impl ClientState {
             crate::native_media::available_devices(false),
         )
     }
+    #[cfg(target_os = "macos")]
+    pub fn attached(endpoint: String) -> Self {
+        let mut state = Self::unavailable(endpoint.clone());
+        {
+            let mut snapshot = state.inner.lock();
+            snapshot.recovery = "Checking the private Rio endpoint".into();
+            snapshot.input_ready = false;
+            snapshot.output_ready = false;
+        }
+        state.transport = Some(ClientTransport::spawn(
+            PathBuf::from(endpoint),
+            Arc::clone(&state.inner),
+        ));
+        state
+    }
     fn with_inventory(endpoint: String, inputs: Vec<String>, outputs: Vec<String>) -> Self {
         let selected_input = inputs.first().cloned();
         let selected_output = outputs.first().cloned();
@@ -49,7 +71,7 @@ impl ClientState {
             "Native client device media is unsupported on this platform. Use local-runtime mode."
         };
         Self {
-            inner: Mutex::new(ClientSnapshot {
+            inner: Arc::new(Mutex::new(ClientSnapshot {
                 endpoint,
                 service_ready: false,
                 authorized: false,
@@ -68,7 +90,9 @@ impl ClientState {
                 observed_actions: vec![],
                 recovery: recovery.into(),
                 restart_required: false,
-            }),
+            })),
+            #[cfg(target_os = "macos")]
+            transport: None,
         }
     }
     pub fn snapshot(&self) -> ClientSnapshot {
@@ -97,12 +121,20 @@ impl ClientState {
         Ok(s.clone())
     }
     pub fn end(&self) -> ClientSnapshot {
+        #[cfg(target_os = "macos")]
+        if let Some(transport) = &self.transport {
+            transport.end_now();
+        }
         let mut s = self.inner.lock();
         s.operation_active = false;
         s.ptt_pressed = false;
         s.clone()
     }
     pub fn close_for_restart(&self) {
+        #[cfg(target_os = "macos")]
+        if let Some(transport) = &self.transport {
+            transport.stop();
+        }
         let mut s = self.inner.lock();
         s.operation_active = false;
         s.ptt_pressed = false;
@@ -148,6 +180,86 @@ impl ClientState {
         }
         Ok(s.clone())
     }
+    #[cfg(target_os = "macos")]
+    async fn dispatch(
+        &self,
+        command: impl FnOnce(
+            tokio::sync::oneshot::Sender<Result<ClientSnapshot, DesktopCommandError>>,
+        ) -> Command,
+    ) -> Result<ClientSnapshot, DesktopCommandError> {
+        let transport = self
+            .transport
+            .as_ref()
+            .ok_or_else(|| denied("client transport unavailable"))?;
+        let (send, receive) = tokio::sync::oneshot::channel();
+        transport.send(command(send))?;
+        receive.await.map_err(|_| denied("client worker stopped"))?
+    }
+    #[cfg(target_os = "macos")]
+    pub async fn start_attached(&self) -> Result<ClientSnapshot, DesktopCommandError> {
+        if self.transport.is_none() {
+            return self.start();
+        }
+        if self.snapshot().restart_required {
+            return Err(denied("restart Kiki before starting a new operation"));
+        }
+        self.dispatch(Command::Start).await
+    }
+    #[cfg(target_os = "macos")]
+    pub async fn end_attached(&self) -> Result<ClientSnapshot, DesktopCommandError> {
+        if self.transport.is_none() {
+            return Ok(self.end());
+        }
+        self.transport.as_ref().unwrap().mark_end();
+        self.dispatch(|reply| Command::End(Some(reply))).await
+    }
+    #[cfg(target_os = "macos")]
+    pub async fn ptt_attached(&self, pressed: bool) -> Result<ClientSnapshot, DesktopCommandError> {
+        if self.transport.is_none() {
+            return self.ptt(pressed);
+        }
+        if self.snapshot().restart_required {
+            return Err(denied("restart Kiki before using PTT"));
+        }
+        self.dispatch(|reply| Command::Ptt(pressed, reply)).await
+    }
+    #[cfg(target_os = "macos")]
+    pub async fn select_attached(
+        &self,
+        kind: String,
+        name: String,
+    ) -> Result<ClientSnapshot, DesktopCommandError> {
+        if self.transport.is_none() {
+            return self.select_device(&kind, &name);
+        }
+        if name.len() > 256 || self.snapshot().restart_required {
+            return Err(denied(
+                "cannot select device until restart or with a long name",
+            ));
+        }
+        self.dispatch(|reply| Command::Select(kind, name, reply))
+            .await
+    }
+    #[cfg(not(target_os = "macos"))]
+    pub async fn start_attached(&self) -> Result<ClientSnapshot, DesktopCommandError> {
+        self.start()
+    }
+    #[cfg(not(target_os = "macos"))]
+    pub async fn end_attached(&self) -> Result<ClientSnapshot, DesktopCommandError> {
+        Ok(self.end())
+    }
+    #[cfg(not(target_os = "macos"))]
+    pub async fn ptt_attached(&self, pressed: bool) -> Result<ClientSnapshot, DesktopCommandError> {
+        self.ptt(pressed)
+    }
+    #[cfg(not(target_os = "macos"))]
+    pub async fn select_attached(
+        &self,
+        kind: String,
+        name: String,
+    ) -> Result<ClientSnapshot, DesktopCommandError> {
+        self.select_device(&kind, &name)
+    }
     #[cfg(test)]
     pub(crate) fn ready_fixture(endpoint: String, core_ready: bool) -> Self {
         let state = Self::unavailable(endpoint);
@@ -186,27 +298,31 @@ pub fn get_client_snapshot(state: State<'_, ClientState>) -> ClientSnapshot {
     state.snapshot()
 }
 #[tauri::command]
-pub fn client_start(state: State<'_, ClientState>) -> Result<ClientSnapshot, DesktopCommandError> {
-    state.start()
+pub async fn client_start(
+    state: State<'_, ClientState>,
+) -> Result<ClientSnapshot, DesktopCommandError> {
+    state.start_attached().await
 }
 #[tauri::command]
-pub fn client_end(state: State<'_, ClientState>) -> ClientSnapshot {
-    state.end()
+pub async fn client_end(
+    state: State<'_, ClientState>,
+) -> Result<ClientSnapshot, DesktopCommandError> {
+    state.end_attached().await
 }
 #[tauri::command]
-pub fn client_ptt(
+pub async fn client_ptt(
     pressed: bool,
     state: State<'_, ClientState>,
 ) -> Result<ClientSnapshot, DesktopCommandError> {
-    state.ptt(pressed)
+    state.ptt_attached(pressed).await
 }
 #[tauri::command]
-pub fn client_select_device(
+pub async fn client_select_device(
     kind: String,
     name: String,
     state: State<'_, ClientState>,
 ) -> Result<ClientSnapshot, DesktopCommandError> {
-    state.select_device(&kind, &name)
+    state.select_attached(kind, name).await
 }
 
 pub fn command_allowed(command: &str, has_client: bool) -> bool {

@@ -40,7 +40,8 @@ const client = {
   available_outputs: [],
   transcript: [],
   observed_actions: [],
-  recovery: "Transport pending #303",
+  recovery:
+    "Rio unavailable; start the separately configured native Rio service",
   restart_required: false,
 };
 
@@ -55,7 +56,7 @@ describe("deployment composition", () => {
     expect(
       await screen.findByText("Rio client", { selector: "h1" }),
     ).toBeDefined();
-    expect(await screen.findByText(/Transport pending #303/)).toBeDefined();
+    expect(await screen.findByText(/Rio unavailable/)).toBeDefined();
     expect(
       screen.getByRole("button", { name: "Start" }).hasAttribute("disabled"),
     ).toBe(true);
@@ -102,5 +103,100 @@ describe("deployment composition", () => {
       "get_client_snapshot",
       "save_deployment_mode",
     ]);
+  });
+
+  it("permits initial Start before provider readiness and keeps a delayed rejection visible", async () => {
+    let rejectStart: (reason: Error) => void = () => {};
+    const ready = {
+      ...client,
+      service_ready: true,
+      authorized: true,
+      input_ready: true,
+      output_ready: true,
+      selected_input: "mic",
+      selected_output: "speaker",
+      available_inputs: ["mic"],
+      available_outputs: ["speaker"],
+      recovery: "Rio media ready; Start is available",
+    };
+    invoke.mockImplementation((command: string) => {
+      if (command === "get_bootstrap") return Promise.resolve(bootstrap);
+      if (command === "get_client_snapshot") return Promise.resolve(ready);
+      if (command === "client_start")
+        return new Promise((_resolve, reject) => {
+          rejectStart = reject;
+        });
+      throw new Error(`unexpected command: ${command}`);
+    });
+    render(<App />);
+    const start = await screen.findByRole("button", { name: "Start" });
+    await waitFor(() => expect(start.hasAttribute("disabled")).toBe(false));
+    fireEvent.click(start);
+    await new Promise((resolve) => setTimeout(resolve, 260));
+    rejectStart(new Error("Rio not_ready: configure_native_provider"));
+    expect(await screen.findByRole("alert")).toHaveProperty(
+      "textContent",
+      expect.stringContaining("configure_native_provider"),
+    );
+  });
+
+  it("releases a pending press on pointer cancel", async () => {
+    const active = {
+      ...client,
+      service_ready: true,
+      authorized: true,
+      provider_ready: true,
+      input_ready: true,
+      output_ready: true,
+      operation_active: true,
+    };
+    invoke.mockImplementation((command: string) => {
+      if (command === "get_bootstrap") return Promise.resolve(bootstrap);
+      if (command === "get_client_snapshot") return Promise.resolve(active);
+      if (command === "client_ptt") return Promise.resolve(active);
+      throw new Error(`unexpected command: ${command}`);
+    });
+    render(<App />);
+    const ptt = await screen.findByRole("button", { name: "PTT" });
+    await waitFor(() => expect(ptt.hasAttribute("disabled")).toBe(false));
+    fireEvent.pointerDown(ptt);
+    fireEvent.pointerCancel(ptt);
+    await waitFor(() =>
+      expect(
+        invoke.mock.calls
+          .filter(([name]) => name === "client_ptt")
+          .map(([, args]) => args),
+      ).toEqual([{ pressed: true }, { pressed: false }]),
+    );
+  });
+
+  it("refreshes an observed attachment fault without a local runtime call", async () => {
+    let healthy = true;
+    invoke.mockImplementation((command: string) => {
+      if (command === "get_bootstrap") return Promise.resolve(bootstrap);
+      if (command === "get_client_snapshot")
+        return Promise.resolve(
+          healthy
+            ? {
+                ...client,
+                service_ready: true,
+                authorized: true,
+                input_ready: true,
+                output_ready: true,
+                recovery: "Rio media ready; Start is available",
+              }
+            : { ...client, recovery: "Rio heartbeat timed out" },
+        );
+      throw new Error(`unexpected command: ${command}`);
+    });
+    render(<App />);
+    expect(await screen.findByText(/Rio media ready/)).toBeDefined();
+    healthy = false;
+    expect(await screen.findByText(/Rio heartbeat timed out/)).toBeDefined();
+    expect(
+      invoke.mock.calls.every(([name]) =>
+        ["get_bootstrap", "get_client_snapshot"].includes(name),
+      ),
+    ).toBe(true);
   });
 });

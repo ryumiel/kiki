@@ -4,10 +4,9 @@
 
 This is the intended v1 boundary for one Kiki Rust/Tauri client and Rio on the
 same Mac. Stateless Rio and desktop wire codecs, Rio's native session/provider seam,
-private Rio gateway and independent desktop client presentation are implemented.
+private Rio gateway and independent desktop client transport are implemented.
 The desktop Rust device component has bounded CPAL capture/playback and conservative
-macOS timing. Live provider and desktop transport/media integration remain separate
-work; the desktop displays the endpoint but does not yet attach to it.
+macOS timing. Live provider and physical device qualification remain separate work.
 Rio remains Node/TypeScript;
 Core retains cockpit validation and execution through the existing Core–Rio IPC.
 The private gateway currently supports macOS because startup requires a bounded
@@ -28,7 +27,7 @@ frame or tool dispatch. The Rio session uses a 10 s provider setup deadline,
 5 s provider-history reconciliation deadline,
 and 60 s settled-outcome retention. Unconfirmed setup/cleanup quarantines a new
 Start. The gateway's scheduling and queue budgets are below. The live provider
-adapter and Rust media client must qualify their own paths against them. Do not
+adapter must qualify its own path against them. Do not
 add a separate lifecycle model or policy-validation service.
 
 ## Local connection and trust
@@ -108,6 +107,19 @@ the attachment. It purges unsent old output frames/completion on retirement;
 already written bytes require identity fencing by the client. More than 120,000
 accepted unplayed PCM samples ends the current operation with an output failure.
 Slow media cannot defer End's synchronous revocation.
+
+The Rust client validates the absolute socket path, existing ancestor owner and
+mode, socket owner and mode, and bounded macOS ACL output before connecting or
+sending hello. It never creates or removes the endpoint. The worker waits for
+the matching accepted hello before reporting authorization or sending device
+readiness. Its writer counts queued and partly written bytes within the same
+512 KiB total, 384 KiB media and 128 KiB control limits, reserving 256 control
+bytes for End. End uses a separate one-slot admission channel and stops local
+media before waiting for Rio. Wholly unsent retired lines are purged; any
+partly written line finishes before End to keep the NDJSON stream parseable.
+Five seconds without write progress closes the attachment. The client sends a
+heartbeat each second and closes after five seconds without a valid incoming
+message.
 
 ## Commands and operation ownership
 
@@ -263,8 +275,9 @@ revokes readiness and stops/flushes the affected output. Interruption fences
 callbacks, drops the stream and returns the last conservative cursor before
 later data can resume it. Retired IDs stay suppressed within the operation; at
 256 retired IDs, a fresh operation is required. These are software timing bounds,
-not acoustic device qualification. The native-client transport will consume
-these results and own wire reporting when it is integrated.
+not acoustic device qualification. The native-client worker consumes measured
+progress for identified wire reports and sends complete only after measured
+drain and successful normal output cleanup.
 
 Press during output and End stop local playback promptly. Rio retires old response
 authority before successor input or further tool dispatch, and reconciles provider
@@ -275,9 +288,10 @@ Rio retains up to 128 admitted provider response IDs per operation, including
 completed and interrupted responses. Reusing one is rejected; reaching the limit
 ends the operation before another response can be admitted.
 
-The media client and provider adapter must implement bounded buffering and test
-realistic output bursts, blocked playback and interruption through their actual
-paths. No driver-buffer formula is selected before device implementation.
+The provider adapter must test realistic output bursts, blocked playback and
+interruption through its actual path. The desktop device tests cover bounded
+capture, output queues and conservative measured progress without claiming
+physical playback qualification.
 Transcript text is bounded display
 content, not execution evidence or durable history.
 
@@ -411,6 +425,14 @@ Implementation tests belong beside the production boundary they exercise:
   cancellation of provider work.
 - Rust client: device readiness, wire parsing, capture/playback and stale audio
   suppression, including device-backed playback measurements.
+
+The desktop worker's Unix-socket tests exercise its production encoder,
+decoder, command queue and attachment loop against a local fixture server.
+They cover trust rejection before connection, hello and media readiness before
+Start, admitted capture and exact release, pending-press empty release, queued
+deadline, and End under saturated media. The device suite checks callback
+handoff, measured drain, interruption and cleanup faults without opening a
+physical device.
 
 Shared fixtures establish message compatibility between consumers. Integration
 qualification exercises those consumers together; it must not substitute a

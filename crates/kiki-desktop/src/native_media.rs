@@ -1456,7 +1456,7 @@ impl DeviceMedia {
         Err(MediaError::Unsupported)
     }
     #[cfg(test)]
-    fn test_ready() -> Self {
+    pub(crate) fn test_ready() -> Self {
         Self {
             input_id: "fixture input".into(),
             output_id: "fixture output".into(),
@@ -1468,6 +1468,13 @@ impl DeviceMedia {
             retired: HashSet::new(),
             retired_inputs: HashSet::new(),
         }
+    }
+    #[cfg(test)]
+    pub(crate) fn test_idle() -> Self {
+        let mut media = Self::test_ready();
+        media.operation.clear();
+        media.ended = true;
+        media
     }
     pub(crate) fn is_capturing(&self) -> bool {
         self.input.is_some()
@@ -1528,7 +1535,7 @@ impl DeviceMedia {
         }
     }
     #[cfg(test)]
-    fn admit_test(
+    pub(crate) fn admit_test(
         &mut self,
         operation: &str,
         utterance: &str,
@@ -1550,6 +1557,14 @@ impl DeviceMedia {
             operation, utterance, rate, channels,
         )?);
         Ok(())
+    }
+    #[cfg(test)]
+    pub(crate) fn test_capture_samples(&self, samples: &[f32]) {
+        self.input
+            .as_ref()
+            .expect("test capture admitted")
+            .callback()
+            .on_samples(samples);
     }
     pub(crate) fn release(
         &mut self,
@@ -1578,7 +1593,7 @@ impl DeviceMedia {
         }
     }
     #[cfg(test)]
-    fn begin_output_test(
+    pub(crate) fn begin_output_test(
         &mut self,
         operation: &str,
         output: &str,
@@ -1587,6 +1602,24 @@ impl DeviceMedia {
         self.validate_new_output(operation, output)?;
         self.output = Some(PlaybackSession::test_started(operation, output, rate)?);
         Ok(())
+    }
+    #[cfg(test)]
+    pub(crate) fn test_drain_output(&mut self, device_frames: usize) {
+        let session = self.output.as_mut().expect("test output admitted");
+        session
+            .callback_for_test()
+            .render(&mut vec![0.0; device_frames], 1, 1_000_000_000);
+        session
+            .monitor_step(1_100_000_000, 2.0, Accounting::fixture(1))
+            .unwrap();
+    }
+    #[cfg(test)]
+    pub(crate) fn test_fail_output_cleanup(&mut self) {
+        self.output
+            .as_ref()
+            .expect("test output admitted")
+            .route
+            .test_fail_remove();
     }
     fn validate_new_output(&self, operation: &str, output: &str) -> Result<(), MediaError> {
         if self.retired.contains(output) {
@@ -1656,6 +1689,31 @@ impl DeviceMedia {
             self.retire_faulted_output();
         }
         result
+    }
+    /// Release a normally drained output so the next response can use the same
+    /// healthy device owner. A completed cursor is established by `progress`.
+    pub(crate) fn finish_output(
+        &mut self,
+        operation: &str,
+        output: &str,
+    ) -> Result<(), MediaError> {
+        let session = self.output.as_ref().ok_or(MediaError::Identity)?;
+        let queue = session.queue.lock();
+        if queue.operation != operation || queue.output != output {
+            return Err(MediaError::Identity);
+        }
+        drop(queue);
+        if !self.progress()?.complete {
+            return Err(MediaError::Sequence);
+        }
+        let mut session = self.output.take().ok_or(MediaError::Identity)?;
+        self.retired.insert(output.to_owned());
+        if session.stop_stream().is_some() || session.cleanup_fault {
+            self.ready = false;
+            self.output = Some(session);
+            return Err(MediaError::Stream);
+        }
+        Ok(())
     }
     pub(crate) fn interrupt(&mut self, operation: &str, output: &str) -> Result<u64, MediaError> {
         if self.retired.contains(output) {
@@ -2203,6 +2261,44 @@ mod tests {
         media.end();
         media.new_operation(NEXT_OP).unwrap();
         media.begin_output_test(NEXT_OP, "1", 48_000).unwrap();
+    }
+
+    #[test]
+    fn measured_completion_releases_healthy_output_for_successor() {
+        let mut media = DeviceMedia::test_ready();
+        media.begin_output_test(OP, "1", 48_000).unwrap();
+        let session = media.output.as_mut().unwrap();
+        session.queue(OP, "1", 0, &[1; 480]).unwrap();
+        session.done(OP, "1", 480).unwrap();
+        session
+            .callback_for_test()
+            .render(&mut [0.0; 960], 1, 1_000_000_000);
+        session
+            .monitor_step(1_100_000_000, 2.0, Accounting::fixture(1))
+            .unwrap();
+        assert_eq!(media.progress().unwrap().cursor, 480);
+        assert_eq!(media.finish_output(OP, "1"), Ok(()));
+        assert!(media.is_ready());
+        assert_eq!(
+            media.begin_output_test(OP, "1", 48_000),
+            Err(MediaError::Retired)
+        );
+        media.begin_output_test(OP, "2", 48_000).unwrap();
+    }
+
+    #[test]
+    fn completed_output_cleanup_fault_retains_owner_and_revokes_readiness() {
+        let mut media = DeviceMedia::test_ready();
+        media.begin_output_test(OP, "1", 48_000).unwrap();
+        let session = media.output.as_mut().unwrap();
+        session.done(OP, "1", 0).unwrap();
+        session
+            .monitor_step(1_000_000_000, 2.0, Accounting::fixture(1))
+            .unwrap();
+        session.route.test_fail_remove();
+        assert_eq!(media.finish_output(OP, "1"), Err(MediaError::Stream));
+        assert!(media.output.is_some());
+        assert!(!media.is_ready());
     }
 
     #[test]
