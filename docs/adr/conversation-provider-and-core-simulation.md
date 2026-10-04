@@ -113,16 +113,18 @@ recovery may discard an utterance rather than risk replay or mixed input.
 
 The deterministic native-media adapter remains an internal test double, not a
 client protocol or OpenAI integration. Desktop client mode now has independent
-bootstrap, shutdown ownership and fixture-backed presentation; local-runtime
-composition remains the default. Live client transport, media and device
-qualification remain implementation work.
+bootstrap, shutdown ownership, private Rio socket transport, bounded native
+capture/playback and fixture-backed presentation; local-runtime composition
+remains the default. Actual gateway-to-client integration and physical device
+qualification remain separate work.
 The Rio native session seam now owns operation admission, playback accounting and
 bounded observed outcomes with a deterministic provider fixture. The live provider
 adapter and credential owner remain separate work. The Rio private gateway is
-implemented; Rust device/media and runtime integration remain separate work.
+implemented alongside the Rust client transport and device/media software.
 The local client contract is registered. Committed schema fixtures and
-profile checks validate wire behavior independently of runtime consumers. Core schemas remain unchanged; a future
-native worker needs its own evidence and design before implementation.
+profile checks validate wire behavior independently of runtime consumers. The
+native worker has software fixture evidence; live-provider and physical-device
+qualification remain pending. Core schemas remain unchanged.
 
 Existing Windows local speech and Grok behavior remain available. A first Mac
 client does not establish Windows OpenAI support, and Windows parity is required

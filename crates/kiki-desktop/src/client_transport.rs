@@ -131,6 +131,7 @@ struct Pending {
     deadline: Instant,
     reply: Option<Reply>,
     requested_ready: Option<bool>,
+    empty_release: bool,
 }
 
 struct Output {
@@ -447,6 +448,7 @@ impl Worker {
         let requested_ready = (kind == "media_ready")
             .then(|| fields["ready"].as_bool())
             .flatten();
+        let empty_release = kind == "ptt_release" && fields["final_samples"] == 0;
         let mut value = fields;
         value["type"] = json!(kind);
         value["request_id"] = json!(id);
@@ -470,6 +472,7 @@ impl Worker {
                 deadline,
                 reply,
                 requested_ready,
+                empty_release,
             },
         );
         if kind == "media_ready" {
@@ -788,7 +791,19 @@ impl Worker {
                 }
             }
         } else if pending.kind == "ptt_release" {
-            if result != "ok" || operation.as_deref() != self.operation.as_deref() {
+            if pending.empty_release
+                && result == "invalid"
+                && operation.is_none()
+                && value["reason"] == "input_invalid"
+                && self.operation.is_some()
+                && !self.end_fenced
+            {
+                return;
+            }
+            if pending.empty_release
+                || result != "ok"
+                || operation.as_deref() != self.operation.as_deref()
+            {
                 self.disconnect("Rio rejected the input release");
                 return;
             }
@@ -1747,7 +1762,96 @@ mod tests {
         assert_eq!(release["final_samples"], 0);
         assert_eq!(release["utterance_id"], press["utterance_id"]);
         assert!(!state.lock().ptt_pressed);
+        send(
+            &mut reader,
+            json!({"type":"reply","request_id":release["request_id"],
+            "result":"invalid","operation_id":null,"reason":"input_invalid"}),
+        );
+        send(
+            &mut reader,
+            json!({"type":"status","provider":"connecting","core":"unavailable",
+            "operation_id":OP,"input_active":false,"output_active":false,
+            "reason":"input_released"}),
+        );
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while state.lock().provider_ready && Instant::now() < deadline {
+            thread::sleep(TICK);
+        }
+        let after_empty = state.lock().clone();
+        assert!(!after_empty.provider_ready, "Rio status was not processed");
+        assert!(
+            after_empty.operation_active,
+            "empty input ended the operation"
+        );
+        assert!(after_empty.authorized);
+        assert!(!after_empty.ptt_pressed);
+        let (next_tx, next_rx) = oneshot::channel();
+        transport.send(Command::Ptt(true, next_tx)).unwrap();
+        let next = read(&mut reader, "ptt_press");
+        assert_eq!(next["operation_id"], OP);
+        assert_eq!(next["utterance_id"], 2);
+        let (next_release_tx, next_release_rx) = oneshot::channel();
+        transport
+            .send(Command::Ptt(false, next_release_tx))
+            .unwrap();
+        assert!(
+            !next_release_rx
+                .blocking_recv()
+                .unwrap()
+                .unwrap()
+                .ptt_pressed
+        );
+        send(
+            &mut reader,
+            json!({"type":"reply","request_id":next["request_id"],
+            "result":"ok","operation_id":OP,"reason":"input_admitted"}),
+        );
+        assert!(!next_rx.blocking_recv().unwrap().unwrap().ptt_pressed);
+        let next_empty = read(&mut reader, "ptt_release");
+        assert_eq!(next_empty["utterance_id"], 2);
+        assert_eq!(next_empty["final_samples"], 0);
+        assert_eq!(state.lock().operation_generation, 1);
         transport.stop();
+    }
+
+    #[test]
+    fn rejected_nonempty_and_unexpected_empty_replies_revoke_the_operation() {
+        let _media_guard = crate::native_media::TEST_MEDIA_LOCK.lock();
+        for (empty_release, result, operation, reason) in [
+            (false, "invalid", Value::Null, "input_invalid"),
+            (true, "invalid", json!(OP), "input_invalid"),
+            (true, "invalid", Value::Null, "other_reason"),
+            (true, "ok", json!(OP), "input_committed"),
+        ] {
+            let (_tx, rx) = mpsc::sync_channel(1);
+            let (_end_tx, end_rx) = mpsc::sync_channel(1);
+            let state = snapshot(Path::new("/private/tmp/unused.sock"));
+            let mut worker = Worker::new(
+                PathBuf::new(),
+                Arc::clone(&state),
+                rx,
+                end_rx,
+                Arc::new(AtomicBool::new(false)),
+                Arc::new(AtomicBool::new(false)),
+            );
+            worker.operation = Some(OP.into());
+            state.lock().operation_active = true;
+            worker.pending.insert(
+                1,
+                Pending {
+                    kind: "ptt_release",
+                    deadline: Instant::now() + Duration::from_secs(2),
+                    reply: None,
+                    requested_ready: None,
+                    empty_release,
+                },
+            );
+            worker.reply(json!({"type":"reply","request_id":1,"result":result,
+                "operation_id":operation,"reason":reason}));
+            assert!(!state.lock().operation_active);
+            assert!(!state.lock().authorized);
+            assert!(state.lock().recovery.contains("rejected the input release"));
+        }
     }
 
     #[test]
@@ -1984,6 +2088,7 @@ mod tests {
                 deadline: Instant::now() - TICK,
                 reply: Some(reply),
                 requested_ready: None,
+                empty_release: false,
             },
         );
         worker.check_deadlines();
