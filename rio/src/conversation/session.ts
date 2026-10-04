@@ -848,6 +848,7 @@ export class ConversationSession {
       return true;
     }
     let confirmed = false;
+    let failureReason = "CANCEL_FAILED";
     try {
       const cancel = Promise.resolve(
         op.native.cancelNativeResponse(responseId),
@@ -865,6 +866,7 @@ export class ConversationSession {
       });
       await cancel;
       if (output) {
+        failureReason = "UNRELIABLE_HISTORY";
         const reconcile = Promise.resolve(
           op.native.reconcileNativeHistory(
             output.itemId,
@@ -885,7 +887,8 @@ export class ConversationSession {
       confirmed = true;
       if (this.currentNative(op.id) === op) op.reconciling = false;
     } catch {
-      if (this.currentNative(op.id) === op) void this.endNative(op.id);
+      if (this.currentNative(op.id) === op)
+        void this.endNative(op.id, failureReason);
     } finally {
       finish(confirmed);
     }

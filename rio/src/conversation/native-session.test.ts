@@ -1538,6 +1538,48 @@ it.each([
   expect(await session.startNative(provider, true)).toBeNull();
 });
 
+it.each([
+  ["rejected cancellation", "CANCEL_FAILED"],
+  ["thrown cancellation", "CANCEL_FAILED"],
+  ["false reconciliation", "UNRELIABLE_HISTORY"],
+  ["rejected reconciliation", "UNRELIABLE_HISTORY"],
+] as const)("reports the actual %s cause when retirement ends the operation", async (failure, reason) => {
+  const provider = new DeterministicProvider(true);
+  const ended = vi.fn();
+  const session = new ConversationSession(
+    { sendToolRequest: vi.fn() },
+    { nativeAudio: () => true, nativeOperationEnded: ended },
+  );
+  sessions.push(session);
+  const op = await start(session, provider);
+  commit(session, op);
+  expect(provider.emitNativeResponse(op, "response")).toBe(true);
+  expect(
+    provider.emitNativeAudio(op, "response", "item", 0, 0, Buffer.alloc(960)),
+  ).toBe(true);
+  const native = provider.native;
+  if (!native) throw new Error("fixture native adapter missing");
+  if (failure === "rejected cancellation")
+    vi.spyOn(native, "cancelNativeResponse").mockRejectedValue(
+      new Error("provider private cancellation detail"),
+    );
+  if (failure === "thrown cancellation")
+    vi.spyOn(native, "cancelNativeResponse").mockImplementation(() => {
+      throw new Error("provider private cancellation detail");
+    });
+  if (failure === "false reconciliation")
+    vi.spyOn(native, "reconcileNativeHistory").mockResolvedValue(false);
+  if (failure === "rejected reconciliation")
+    vi.spyOn(native, "reconcileNativeHistory").mockRejectedValue(
+      new Error("provider private history detail"),
+    );
+
+  expect(session.nativePlayback(op, 1, 0, "aborted")).toBe(true);
+  await vi.waitFor(() => expect(session.nativeOperationId()).toBeNull());
+  expect(ended).toHaveBeenCalledExactlyOnceWith(op, reason);
+  expect(await session.startNative(provider, true)).toBeNull();
+});
+
 it("does not extend playback deadline with unchanged progress", async () => {
   vi.useFakeTimers();
   const { provider, session } = fixture();
