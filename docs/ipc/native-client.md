@@ -118,6 +118,11 @@ is pending. Rio keeps the source quarantined until late connect settles and
 any resulting allocation is disconnected. The gateway still owns wire replies
 and status.
 
+Rio keeps a closed operation fenced until its actual input discard, response
+cancellation and history reconciliation settle alongside provider cleanup. The
+five-second caller deadlines can return before that work settles; a failed
+confirmation keeps fresh Start quarantined.
+
 PTT is admitted only in a ready operation. Utterance and output identities must
 not be reused within an operation. No input is sent before press acknowledgement;
 release submits at most one nonempty turn. Abort, device loss and finite held-PTT

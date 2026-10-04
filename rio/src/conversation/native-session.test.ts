@@ -1449,12 +1449,93 @@ it("ends an operation when uncommitted input discard misses its deadline", async
   expect(await session.startNative(provider, true)).toBeNull();
   finishCleanup();
   await vi.advanceTimersByTimeAsync(0);
-  const fresh = await start(session, provider);
-  expect(fresh).not.toBe(op);
+  expect(await session.startNative(provider, true)).toBeNull();
   finishDiscard();
   await vi.advanceTimersByTimeAsync(0);
+  const fresh = await start(session, provider);
+  expect(fresh).not.toBe(op);
   expect(session.nativePress(op, 2)).toBe(false);
   expect(session.nativePress(fresh, 1)).toBe(true);
+});
+
+it.each([
+  "cancellation",
+  "reconciliation",
+] as const)("keeps ended %s work fenced past its deadline until it settles", async (phase) => {
+  vi.useFakeTimers();
+  const { provider, session } = fixture();
+  const op = await start(session, provider);
+  commit(session, op);
+  expect(provider.emitNativeResponse(op, "response-one")).toBe(true);
+  expect(
+    provider.emitNativeAudio(
+      op,
+      "response-one",
+      "item-one",
+      0,
+      0,
+      Buffer.alloc(960),
+    ),
+  ).toBe(true);
+  const native = provider.native;
+  if (!native) throw new Error("fixture native adapter missing");
+  let settle!: () => void;
+  const pending = new Promise<void>((resolve) => {
+    settle = resolve;
+  });
+  const reconcile = vi.spyOn(native, "reconcileNativeHistory");
+  if (phase === "cancellation")
+    vi.spyOn(native, "cancelNativeResponse").mockReturnValue(pending);
+  else
+    reconcile.mockImplementation(async () => {
+      await pending;
+      return true;
+    });
+  const ended = session.endNative(op);
+  expect(await ended).toBe(true);
+  await vi.advanceTimersByTimeAsync(5_001);
+  expect(await session.startNative(provider, true)).toBeNull();
+  settle();
+  await vi.advanceTimersByTimeAsync(0);
+  const fresh = await start(session, provider);
+  expect(fresh).not.toBe(op);
+});
+
+it.each([
+  "discard",
+  "cancellation",
+  "reconciliation",
+] as const)("keeps ended %s failure quarantined after cleanup confirms", async (phase) => {
+  const { provider, session } = fixture();
+  const op = await start(session, provider);
+  const native = provider.native;
+  if (!native) throw new Error("fixture native adapter missing");
+  if (phase === "discard") {
+    expect(session.nativePress(op, 1)).toBe(true);
+    vi.spyOn(native, "discardNativeInput").mockRejectedValue(
+      new Error("discard failed"),
+    );
+  } else {
+    commit(session, op);
+    expect(provider.emitNativeResponse(op, "response-one")).toBe(true);
+    expect(
+      provider.emitNativeAudio(
+        op,
+        "response-one",
+        "item-one",
+        0,
+        0,
+        Buffer.alloc(960),
+      ),
+    ).toBe(true);
+    if (phase === "cancellation")
+      vi.spyOn(native, "cancelNativeResponse").mockRejectedValue(
+        new Error("cancel failed"),
+      );
+    else vi.spyOn(native, "reconcileNativeHistory").mockResolvedValue(false);
+  }
+  expect(await session.endNative(op)).toBe(true);
+  expect(await session.startNative(provider, true)).toBeNull();
 });
 
 it("does not extend playback deadline with unchanged progress", async () => {
@@ -1503,7 +1584,14 @@ it("discards stale output completion without retiring current output", async () 
 });
 
 it("rejects output over the cumulative cap before observer delivery", async () => {
-  const { provider, session, output } = fixture();
+  const provider = new DeterministicProvider(true);
+  const output = vi.fn(() => true);
+  const outputAbort = vi.fn();
+  const session = new ConversationSession(
+    { sendToolRequest: vi.fn() },
+    { nativeAudio: output, nativeOutputAborted: outputAbort },
+  );
+  sessions.push(session);
   const op = await start(session, provider);
   commit(session, op);
   provider.emitNativeResponse(op, "response-one");
@@ -1518,6 +1606,7 @@ it("rejects output over the cumulative cap before observer delivery", async () =
     ),
   ).toBe(false);
   expect(output).not.toHaveBeenCalled();
+  expect(outputAbort).not.toHaveBeenCalled();
   expect(session.nativeOperationId()).toBeNull();
 });
 

@@ -61,14 +61,14 @@ type NativeOperation = {
   audioFinalized: boolean;
   pendingDeliveries: number;
   input: NativeInput | null;
-  inputRetirement: Promise<void> | null;
+  inputRetirement: Promise<boolean> | null;
   inputAborting: boolean;
   lastUtterance: number;
   output: NativeOutput | null;
   lastOutput: number;
   calls: Set<string>;
   reconciling: boolean;
-  responseRetirement: Promise<void> | null;
+  responseRetirement: Promise<boolean> | null;
 };
 const positiveId = (value: number) =>
   Number.isSafeInteger(value) && value > 0 && value <= 2_147_483_647;
@@ -357,8 +357,15 @@ export class ConversationSession {
     this.scheduleNativeCleanup(op.provider);
     const inputRetirement = this.abortNativeInput(op, reason);
     const responseRetirement = this.retireNativeResponse(op, reason);
-    void Promise.all([inputRetirement, responseRetirement]).then(() => {
-      this.nativeRetiring = false;
+    void Promise.all([
+      inputRetirement,
+      responseRetirement,
+      this.nativeCleanup.then(
+        () => true,
+        () => false,
+      ),
+    ]).then((confirmed) => {
+      if (confirmed.every(Boolean)) this.nativeRetiring = false;
     });
     this.observe(() => this.observer.nativeOperationEnded?.(op.id, reason));
     return this.nativeCleanupWait();
@@ -533,52 +540,43 @@ export class ConversationSession {
     this.abortNativeInput(op, "INPUT_ABORTED");
     return true;
   }
-  private abortNativeInput(op: NativeOperation, reason: string): Promise<void> {
+  private abortNativeInput(
+    op: NativeOperation,
+    reason: string,
+  ): Promise<boolean> {
     const input = op.input;
-    if (!input) return op.inputRetirement ?? Promise.resolve();
+    if (!input) return op.inputRetirement ?? Promise.resolve(true);
     clearTimeout(input.timer);
     op.input = null;
     op.inputAborting = true;
     op.authorityEpoch++;
     op.committed = false;
     op.entitlement = null;
-    let confirmDiscard!: () => void;
-    let failDiscard!: () => void;
-    const discard = new Promise<void>((resolve, reject) => {
-      confirmDiscard = resolve;
-      failDiscard = reject;
+    let settleDiscard!: (confirmed: boolean) => void;
+    const discard = new Promise<boolean>((resolve) => {
+      settleDiscard = resolve;
     });
-    const retirement = within(
-      discard.then(() => true),
-      5_000,
-      false,
-    ).then(
-      (confirmed) => {
-        if (!confirmed) {
-          if (this.currentNative(op.id) === op)
-            void this.endNative(op.id, "INPUT_DISCARD_FAILED");
-        } else if (this.currentNative(op.id) === op) {
-          op.inputAborting = false;
-        }
-      },
-      () => {
+    void within(discard, 5_000, false).then((confirmed) => {
+      if (!confirmed) {
         if (this.currentNative(op.id) === op)
           void this.endNative(op.id, "INPUT_DISCARD_FAILED");
-      },
-    );
-    op.inputRetirement = retirement;
+      } else if (this.currentNative(op.id) === op) {
+        op.inputAborting = false;
+      }
+    });
+    op.inputRetirement = discard;
     try {
       Promise.resolve(op.native.discardNativeInput()).then(
-        confirmDiscard,
-        failDiscard,
+        () => settleDiscard(true),
+        () => settleDiscard(false),
       );
     } catch {
-      failDiscard();
+      settleDiscard(false);
     }
     this.observe(() =>
       this.observer.nativeInputAborted?.(op.id, input.id, reason),
     );
-    return retirement;
+    return discard;
   }
   nativeResponse(id: string, responseId: string): boolean {
     const op = this.currentNative(id);
@@ -690,7 +688,7 @@ export class ConversationSession {
       return false;
     }
     if (!op.output) {
-      if (event.startSample !== 0) {
+      if (event.startSample !== 0 || samples > 1_440_000) {
         void this.endNative(op.id, "INVALID_OUTPUT");
         return false;
       }
@@ -822,8 +820,8 @@ export class ConversationSession {
   private async retireNativeResponse(
     op: NativeOperation,
     reason: string,
-  ): Promise<void> {
-    if (op.reconciling) return op.responseRetirement ?? Promise.resolve();
+  ): Promise<boolean> {
+    if (op.reconciling) return op.responseRetirement ?? Promise.resolve(true);
     op.authorityEpoch++;
     const responseId = op.responseId;
     const output = op.output;
@@ -832,8 +830,8 @@ export class ConversationSession {
     op.responseId = null;
     op.output = null;
     op.reconciling = true;
-    let finish!: () => void;
-    op.responseRetirement = new Promise<void>((resolve) => {
+    let finish!: (confirmed: boolean) => void;
+    op.responseRetirement = new Promise<boolean>((resolve) => {
       finish = resolve;
     });
     for (const cancel of this.pending) cancel();
@@ -846,39 +844,52 @@ export class ConversationSession {
       );
     if (!responseId) {
       op.reconciling = false;
-      finish();
-      return;
+      finish(true);
+      return true;
     }
+    let confirmed = false;
     try {
-      const cancel = await within(
-        Promise.resolve(op.native.cancelNativeResponse(responseId)).then(
+      const cancel = Promise.resolve(
+        op.native.cancelNativeResponse(responseId),
+      );
+      void within(
+        cancel.then(
           () => true,
+          () => false,
         ),
         5_000,
         false,
-      );
-      if (!cancel) throw new Error("CANCEL_TIMEOUT");
-      if (
-        output &&
-        !(await within(
-          Promise.resolve(
-            op.native.reconcileNativeHistory(
-              output.itemId,
-              output.contentIndex,
-              output.played,
-            ),
+      ).then((timely) => {
+        if (!timely && this.currentNative(op.id) === op)
+          void this.endNative(op.id, "CANCEL_TIMEOUT");
+      });
+      await cancel;
+      if (output) {
+        const reconcile = Promise.resolve(
+          op.native.reconcileNativeHistory(
+            output.itemId,
+            output.contentIndex,
+            output.played,
           ),
+        );
+        void within(
+          reconcile.then(Boolean, () => false),
           5_000,
           false,
-        ))
-      )
-        throw new Error("UNRELIABLE_HISTORY");
+        ).then((timely) => {
+          if (!timely && this.currentNative(op.id) === op)
+            void this.endNative(op.id, "UNRELIABLE_HISTORY");
+        });
+        if (!(await reconcile)) throw new Error("UNRELIABLE_HISTORY");
+      }
+      confirmed = true;
       if (this.currentNative(op.id) === op) op.reconciling = false;
     } catch {
       if (this.currentNative(op.id) === op) void this.endNative(op.id);
     } finally {
-      finish();
+      finish(confirmed);
     }
+    return confirmed;
   }
   private async nativeProposal(
     proposal: NativeToolProposal,

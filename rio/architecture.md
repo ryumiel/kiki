@@ -88,9 +88,12 @@ and connection acknowledgement. Start joins pending work or returns the active I
 End revokes authority before cleanup. A pending Start initiates adapter disconnect
 without waiting for connect to settle; late allocation receives a second disconnect,
 and Start remains quarantined until both are confirmed. Setup and cleanup retain
-10 s and 5 s caller bounds. Unconfirmed work quarantines a new Start. Native
-input uses monotonic utterance IDs, contiguous profile frames, a 480,000-sample
-cap and a 20 s held deadline. Invalid current input is discarded without commit.
+10 s and 5 s caller bounds. Input discard, response cancellation and history
+reconciliation retain the Start fence until the underlying work settles, even
+after a caller deadline. Failed confirmation keeps the source quarantined.
+Native input uses monotonic utterance IDs, contiguous profile frames, a
+480,000-sample cap and a 20 s held deadline. Invalid current input is discarded
+without commit.
 Identified response audio maps to one provider item/content timeline, with a
 1,440,000-sample cap, 30 s generation deadline and 5 s playback progress deadline.
 The session installs cached context at Start and immediately before an accepted
