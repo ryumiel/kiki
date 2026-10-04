@@ -900,7 +900,7 @@ onDarwin(
 onDarwin(
   "rejects redirects and millisecond expiry before opening a socket",
   async () => {
-    const redirected = await fixture({}, 302);
+    const redirected = await fixture(undefined, 302);
     await expect(redirected.provider.connect()).rejects.toThrow(
       "OPENAI_SETUP_FAILED",
     );
