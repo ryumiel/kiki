@@ -10,6 +10,7 @@ import { existsSync, mkdtempSync, rmSync, statSync } from "node:fs";
 import http from "node:http";
 import net from "node:net";
 import path from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
 import WebSocket from "ws";
 import { CONTRACT_VERSION } from "../../src/contracts/index";
 import { DeterministicProvider } from "../../src/conversation/deterministic";
@@ -23,22 +24,39 @@ import { NativeGateway } from "../../src/transport/native-gateway";
 
 const root = path.resolve(__dirname, "../../..");
 const token = "kiki-native-offline-fixture-token";
-const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+const cancellation = new AbortController();
+const sleep = (ms: number) =>
+  delay(ms, undefined, { signal: cancellation.signal });
 const within = async <T>(
   work: Promise<T>,
   label: string,
   ms = 7000,
+  cancellable = true,
 ): Promise<T> => {
   let timer: NodeJS.Timeout | undefined;
+  let abort: (() => void) | undefined;
   try {
     return await Promise.race([
       work,
+      ...(cancellable
+        ? [
+            new Promise<never>((_, reject) => {
+              abort = () => reject(cancellation.signal.reason);
+              if (cancellation.signal.aborted) abort();
+              else
+                cancellation.signal.addEventListener("abort", abort, {
+                  once: true,
+                });
+            }),
+          ]
+        : []),
       new Promise<never>((_, reject) => {
         timer = setTimeout(() => reject(new Error(`${label} timed out`)), ms);
       }),
     ]);
   } finally {
     if (timer) clearTimeout(timer);
+    if (abort) cancellation.signal.removeEventListener("abort", abort);
   }
 };
 function childExit(child: ChildProcessWithoutNullStreams): Promise<void> {
@@ -56,6 +74,7 @@ async function until(
 ) {
   const deadline = Date.now() + ms;
   while (Date.now() < deadline) {
+    cancellation.signal.throwIfAborted();
     if (await predicate()) return;
     await sleep(10);
   }
@@ -185,10 +204,10 @@ class Peer {
     const exit = childExit(this.child);
     this.child.kill("SIGINT");
     try {
-      await within(exit, "child stop", 2000);
+      await within(exit, "child stop", 2000, false);
     } catch {
       this.child.kill("SIGKILL");
-      await within(exit, "child kill", 1000);
+      await within(exit, "child kill", 1000, false);
     }
   }
 }
@@ -709,7 +728,18 @@ async function main() {
   if (cleanupFailures.length)
     throw new AggregateError(cleanupFailures, "native test cleanup failed");
 }
-void main().catch((error) => {
-  console.error(error);
+const cancel = (signal: NodeJS.Signals) => {
   process.exitCode = 1;
-});
+  cancellation.abort(new Error(`offline qualification cancelled by ${signal}`));
+};
+process.on("SIGINT", cancel);
+process.on("SIGTERM", cancel);
+void main()
+  .catch((error) => {
+    console.error(error);
+    process.exitCode = 1;
+  })
+  .finally(() => {
+    process.off("SIGINT", cancel);
+    process.off("SIGTERM", cancel);
+  });
