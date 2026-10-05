@@ -263,3 +263,30 @@ effective configuration, identified tool continuation, paced audio, cancellation
 history truncation, unsafe source rejection and failure cleanup. Clear, cancel and
 truncate acknowledgements each have a 1-second bound. The personal live compatibility
 smoke remains pending; fixture success does not establish live provider support.
+
+### Live OpenAI compatibility probe
+
+Run this only with an authorized personal route and prerecorded raw PCM16LE mono
+24 kHz input. From the repository root, after installing Rio's existing dependencies:
+
+```bash
+cd rio
+node -r ts-node/register tests/sim/live-openai.ts --live-openai \
+  --auth-path /absolute/private/codex-auth.json \
+  --pcm-path /absolute/path/prerecorded-24khz-mono-s16le.pcm
+```
+
+The auth path must be the canonical absolute path to the existing private source;
+the probe uses the production credential reader and does not alter that source.
+The input must be a nonempty, even-byte raw PCM file of at most 128 KiB, with no
+WAV header. The probe sends it in bounded chunks; a final partial chunk is valid.
+Missing opt-in, invalid paths, unsupported platforms, and malformed input fail
+before credential or network effects. No microphone, speaker, or Core service is
+involved. A synthetic result for `COMMS.GROUND_POWER_ON` requests one continuation;
+received output is counted and discarded, then cancelled and reconciled at zero
+played samples. A pass means configuration, the expected tool continuation,
+nonzero output, cancellation, history reconciliation and disconnect were observed.
+It does not claim audible playback. The 45-second total deadline and any failure
+produce a fixed stage report on stdout with numeric counts; errors, credentials,
+transcripts and media are never printed or persisted. Exit status is zero only
+for a complete pass.
