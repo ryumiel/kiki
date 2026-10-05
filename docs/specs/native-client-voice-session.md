@@ -3,7 +3,7 @@
 **Status:** Accepted intended behavior; Rio gateway/session and desktop transport
 have offline actual-peer qualification. The direct OpenAI adapter has local fake
 qualification. After two tool-stage failures, the third authorized live probe
-passed the bounded adapter criteria. A separate physical client journey failed;
+passed the bounded adapter criteria. Two separate physical client journeys failed;
 physical/live client qualification remains pending under
 [#306](https://github.com/ryumiel/kiki/issues/306).
 
@@ -216,8 +216,8 @@ only when a concrete compatibility or media need justifies it; no worker protoco
 or dual-transport implementation is required now. Direct intended personal
 authentication feasibility is accepted. Local fake fixtures exercise the selected
 credential/connect recipe without implementing a competing OAuth refresh owner.
-The third personal live probe passed the bounded adapter criteria; the separate
-physical client journey failed, and physical/live client qualification remains
+The third personal live probe passed the bounded adapter criteria; both separate
+physical client journeys failed, and physical/live client qualification remains
 pending.
 
 ### Scope restraint
@@ -324,9 +324,57 @@ With live elapsed time unknown, the coordinator identity-checked and terminated
 only the owned desktop process with SIGTERM. External Rio/Core survived that
 exit; this is a cleanup observation, not a normal UI quit pass. The coordinator
 then sent SIGINT only to owned Rio/Core processes and verified their processes,
-ports and socket were gone. No further live attempt followed.
+ports and socket were gone.
 
-The current physical count is one failed journey, with zero measured acoustic
+A second, separately authorized physical journey on the same date used source
+revision `ce7cfa21fd80c51fe6d3c40555321b3e02170fa1` with a rebuilt normal
+`Kiki.app` bundle (Tauri desktop), whose packaged microphone purpose string was
+verified. It used production Rio with the same personal route/profile,
+authenticated simulated Core and selected built-in microphone and speakers. It failed after one
+operation and one observed capture admission/release. The conservative elapsed
+upper bound was 71.1 seconds, within the 120-second guided limit; no second Start
+was attempted. The operator reported no audible reply, new window or microphone
+permission prompt. A partial provider transcript and `Outcomes: not_retained`
+were visible; neither confirms a Core action or audible playback.
+
+Fixed phase records showed capture admission, worker and release results
+`complete`, with capture release pause, join and listener removal `complete`.
+The playback monitor result was `Timing` / `failed`; its exact failing timing
+predicate remains unknown. Playback monitor pause, teardown join and listener
+removal logged `complete`. Later playback control and teardown route results
+were failures; these returned results are distinct from the observed cleanup
+operations. The UI subsequently showed “output sequence failed”, then after End
+“Device cleanup failed; restart Kiki”. These observations do not establish the
+first cause or prove that actual pause, join or listener cleanup failed.
+
+The second journey ended with a normal desktop Cmd+Q quit, confirmed by the
+desktop process being absent. External Core/Rio survived independently; the
+coordinator then requested SIGINT only for owned Core/Rio processes and verified
+owned processes, ports and socket were absent.
+
+A separately authorized, output-only local diagnostic at the same `ce7cfa21`
+source used temporary test-only instrumentation through the production
+`PlaybackSession`, CPAL and CoreAudio timing path with the built-in 48 kHz stereo
+output. It supplied zero-valued samples and used no microphone, provider,
+authentication, Core or Rio. One run exited on its own with status 101 within a
+0.771-second process lifetime, without a supervisor kill; the driver ran for
+64 ms. At `poll_checked`, the device sample value regressed from 61,252,320,452
+to 3,556,180,023 while host time advanced 51,617,125 ns, accounting stayed
+unchanged and the sample rate remained 48,000. This identified a sample-regression
+`Timing` failure in that diagnostic; it does not establish the exact failure of
+physical attempt two. The owned process was verified absent, and temporary source
+instrumentation was restored byte-for-byte to HEAD. This was a local diagnostic,
+with no audible or acoustic qualification claim.
+
+Separate source review of [playback teardown](../../crates/kiki-desktop/src/native_media.rs)
+and the [output route listener](../../crates/kiki-desktop/src/native_media/timing.rs)
+shows that successful listener `finish` sets `registered` false. A subsequent
+route `check` in repeated teardown then returns `Device`, even though listener
+removal succeeded. This establishes a way for the returned cleanup category to
+be misleading; it does not attribute every observed cleanup-category failure to
+that sequence.
+
+The current physical count is two journeys, both failed, with zero measured acoustic
 trials; latency distributions and targets are unavailable. Fast or interrupted
 audible output, device
 route changes, unavailable-service timing and credential revocation remain

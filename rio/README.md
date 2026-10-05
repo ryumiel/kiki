@@ -375,7 +375,7 @@ bounded adapter exchange with synthetic input/result, without devices or Core.
 The 8,634 ms is total probe elapsed time, not acoustic stop latency. The two
 prior failures retain their separate observations and unknowns.
 
-The subsequent physical client journey failed separately. A partial provider
-transcript does not prove audible output or tool completion/execution. Its
+Two subsequent physical client journeys failed separately. A partial provider
+transcript does not prove audible output or tool completion/execution. Their
 actual-device observations, cleanup and remaining qualification gates are
 owned by the [spec qualification record](../docs/specs/native-client-voice-session.md#qualification-record-2026-10-05).
