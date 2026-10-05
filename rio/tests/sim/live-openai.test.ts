@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import { EventEmitter } from "node:events";
 import { realpathSync } from "node:fs";
 import { chmod, mkdtemp, rm, writeFile } from "node:fs/promises";
@@ -47,6 +48,8 @@ function fake(
     reconcile: 0,
     results: 0,
     retired: 0,
+    proposals: 0,
+    continuationCreates: 0,
   };
   let tool!: Parameters<NativeConversationProvider["onNativeToolProposal"]>[0];
   let response!: Parameters<NativeConversationProvider["onNativeResponse"]>[0];
@@ -101,6 +104,7 @@ function fake(
   } as NativeConversationProvider;
   async function flow() {
     response("live-probe", "response-1");
+    calls.proposals++;
     const first = await tool({
       operationId: "live-probe",
       responseId: "response-1",
@@ -110,6 +114,7 @@ function fake(
     });
     if (first) calls.results++;
     if (mode === "duplicate") {
+      calls.proposals++;
       const second = await tool({
         operationId: "live-probe",
         responseId: "response-1",
@@ -124,6 +129,7 @@ function fake(
     if (!first.continueResponse || calls.retired !== 1) return;
     observe?.("tool-output", "call-1");
     observe?.("response-create");
+    calls.continuationCreates++;
     response("live-probe", "response-2");
     audio({
       operationId: "live-probe",
@@ -193,6 +199,50 @@ test("invalid admission rejects before factory and credential/network effects", 
   await writeFile(valid.pcmPath, Buffer.alloc(3));
   assert.equal((await runProbe(valid, dependencies)).stage, "admission");
   assert.equal(factories, 0);
+});
+
+test("recognizable RIFF/WAVE input rejects before provider creation", async () => {
+  const options = await input(44);
+  const wave = Buffer.alloc(44);
+  wave.write("RIFF", 0, "ascii");
+  wave.write("WAVE", 8, "ascii");
+  await writeFile(options.pcmPath, wave);
+  let factories = 0;
+  const report = await runProbe(options, {
+    platform: "darwin",
+    createProvider: () => {
+      factories++;
+      return fake().provider;
+    },
+  });
+  assert.equal(report.outcome, "fail");
+  assert.equal(report.stage, "admission");
+  assert.equal(report.disconnected, false);
+  assert.equal(factories, 0);
+});
+
+test("importing the probe entry file starts no credential or network work", () => {
+  const child = spawnSync(
+    process.execPath,
+    [
+      "-r",
+      "ts-node/register",
+      "-e",
+      "const https=require('node:https'); https.request=()=>{throw Error('NETWORK')}; const fs=require('node:fs/promises'); fs.open=()=>{throw Error('SOURCE')}; require('./tests/sim/live-openai.ts')",
+    ],
+    {
+      cwd: join(__dirname, "../.."),
+      encoding: "utf8",
+      timeout: 3_000,
+      env: {
+        ...process.env,
+        RIO_CODEX_AUTH_PATH: "/missing/private/source.json",
+      },
+    },
+  );
+  assert.equal(child.error, undefined);
+  assert.equal(child.status, 0, child.stderr);
+  assert.equal(child.stdout, "");
 });
 
 test("one tool result continues to counted audio, then cancels and reconciles at zero playback", async () => {
@@ -319,12 +369,15 @@ test("deadline and signal each disconnect a stalled connect", async () => {
 test("duplicate and unexpected tool proposals never earn another continuation", async () => {
   for (const mode of ["duplicate", "unexpected"] as const) {
     const f = fake(mode);
-    const report = await runProbe(await input(), {
-      platform: "darwin",
-      createProvider: () => f.provider,
-    });
+    const report = await runProbe(await input(), offline(f));
     assert.equal(report.outcome, "fail");
-    assert.equal(f.calls.results <= 1, true);
+    assert.equal(report.stage, mode === "duplicate" ? "continuation" : "tool");
+    assert.equal(report.toolCount, mode === "duplicate" ? 1 : 0);
+    assert.equal(f.calls.proposals, mode === "duplicate" ? 2 : 1);
+    assert.equal(f.calls.results, mode === "duplicate" ? 1 : 0);
+    assert.equal(f.calls.continuationCreates, 0);
+    assert.equal(f.calls.connect, 1);
+    assert.equal(f.calls.commit, 1);
     assert.equal(f.calls.disconnect, 1);
   }
 });

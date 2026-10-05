@@ -91,6 +91,13 @@ async function readPcm(path: string): Promise<Buffer> {
       after.mtimeMs !== stat.mtimeMs
     )
       throw Error();
+    // This operator input is raw PCM; reject the common container signature.
+    if (
+      pcm.length >= 12 &&
+      pcm.toString("ascii", 0, 4) === "RIFF" &&
+      pcm.toString("ascii", 8, 12) === "WAVE"
+    )
+      throw Error();
     return pcm;
   } finally {
     await file.close();
