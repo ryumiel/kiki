@@ -374,6 +374,23 @@ removal succeeded. This establishes a way for the returned cleanup category to
 be misleading; it does not attribute every observed cleanup-category failure to
 that sequence.
 
+One separately authorized corrected output-only diagnostic at source revision
+`ed5c625b91d2df8a96ed4a0e1095e74281c3cfe3` passed through the same production
+playback path with zero-valued samples and the default built-in 48 kHz stereo
+output. It used no microphone, provider, authentication, Core or Rio. The process
+exited with status 0 in 1.161 seconds, without a supervisor kill; the driver ran
+for 287 ms. Runtime snapshots showed no startup sample baseline and a zero
+delivery cursor, followed by an observed baseline and a valid later sample.
+Source review of [playback step](../../crates/kiki-desktop/src/native_media.rs)
+establishes that delivery observation precedes the clock query; the snapshots
+alone do not prove that causal ordering. Completion recorded 4,800 wire samples
+received, submitted and rendered, 9,600 device frames generated and delivered,
+and final count 4,800. Explicit cleanup recorded no error category, stream and
+monitor absent, and `cleanup_fault` false; Drop returned and the owned process
+was verified absent. The temporary driver was restored exactly to the reviewed
+source revision. This diagnostic establishes neither audible/acoustic
+qualification nor that physical attempt two is fixed.
+
 The current physical count is two journeys, both failed, with zero measured acoustic
 trials; latency distributions and targets are unavailable. Fast or interrupted
 audible output, device
