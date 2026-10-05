@@ -2,8 +2,9 @@
 
 **Status:** Accepted intended behavior; Rio gateway/session and desktop transport
 have offline actual-peer qualification. The direct OpenAI adapter has local fake
-qualification. Two authorized live compatibility probes failed at their tool stage;
-physical device and live provider compatibility remain pending under
+qualification. After two tool-stage failures, the third authorized live probe
+passed the bounded adapter criteria. A separate physical client journey failed;
+physical/live client qualification remains pending under
 [#306](https://github.com/ryumiel/kiki/issues/306).
 
 ## Purpose and scope
@@ -214,8 +215,10 @@ WebSocket is the first provider transport. Native WebRTC remains a future option
 only when a concrete compatibility or media need justifies it; no worker protocol
 or dual-transport implementation is required now. Direct intended personal
 authentication feasibility is accepted. Local fake fixtures exercise the selected
-credential/connect recipe without implementing a competing OAuth refresh owner;
-personal live compatibility remains pending.
+credential/connect recipe without implementing a competing OAuth refresh owner.
+The third personal live probe passed the bounded adapter criteria; the separate
+physical client journey failed, and physical/live client qualification remains
+pending.
 
 ### Scope restraint
 
