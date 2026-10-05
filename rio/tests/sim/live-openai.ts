@@ -35,7 +35,7 @@ type FailureReason =
   | "tool_correlation"
   | "tool_name"
   | "tool_intent"
-  | "audio_before_continuation"
+  | "initial_audio_correlation"
   | "invalid_audio"
   | "generation_without_tool"
   | "output_correlation"
@@ -85,6 +85,8 @@ export type ProbeResult = {
   elapsedMs: number;
   toolCount: number;
   audioSamples: number;
+  initialAudioSamples: number;
+  initialReconciled: boolean;
   continued: boolean;
   cancelled: boolean;
   reconciled: boolean;
@@ -131,6 +133,8 @@ export async function runProbe(
     elapsedMs: 0,
     toolCount: 0,
     audioSamples: 0,
+    initialAudioSamples: 0,
+    initialReconciled: false,
     continued: false,
     cancelled: false,
     reconciled: false,
@@ -149,7 +153,7 @@ export async function runProbe(
   });
   // The deadline can fire during any provider operation.
   void done.catch(() => {});
-  // A failure is deliberately reported only as the fixed current stage.
+  // Preserve the first fixed local reason through later failures and cleanup.
   const fail = (reason: FailureReason) => {
     if (!stopped) {
       result.failureReason ??= reason;
@@ -333,6 +337,54 @@ export async function runProbe(
     });
     let firstResponse: string | undefined;
     let audioIdentity: { itemId: string; contentIndex: number } | undefined;
+    let initialIdentity: { itemId: string; contentIndex: number } | undefined;
+    let initialGeneration:
+      | { itemId: string; contentIndex: number; finalSamples: number }
+      | undefined;
+    let initialFinalSamples: number | undefined;
+    let initialRetiring = false;
+    const retireInitial = () => {
+      if (
+        failed ||
+        stopped ||
+        initialRetiring ||
+        !initialGeneration ||
+        initialFinalSamples === undefined ||
+        !initialIdentity ||
+        !firstResponse ||
+        result.toolCount !== 1
+      )
+        return;
+      if (
+        initialFinalSamples !== initialGeneration.finalSamples ||
+        result.initialAudioSamples !== initialFinalSamples
+      ) {
+        fail("initial_audio_correlation");
+        return;
+      }
+      const responseToRetire = firstResponse;
+      const identity = initialIdentity;
+      initialRetiring = true;
+      result.stage = "reconcile";
+      void (async () => {
+        try {
+          const acknowledged = await native.reconcileNativeHistory(
+            identity.itemId,
+            identity.contentIndex,
+            0,
+          );
+          if (failed || stopped) return;
+          if (!acknowledged) {
+            fail("operation_failure");
+            return;
+          }
+          result.initialReconciled = true;
+          native.notifyNativeResponseRetired?.(OPERATION, responseToRetire);
+        } catch {
+          fail("operation_failure");
+        }
+      })();
+    };
     native.onNativeResponse((operationId, responseId) => {
       if (stopped || failed) return false;
       if (operationId !== OPERATION || (firstResponse && secondResponse)) {
@@ -385,7 +437,7 @@ export async function runProbe(
         continueResponse: true,
       };
     });
-    native.onNativeGenerationDone((operationId, responseId) => {
+    native.onNativeGenerationDone((operationId, responseId, output) => {
       if (stopped || failed) return false;
       if (operationId !== OPERATION) {
         fail("response_correlation");
@@ -396,15 +448,50 @@ export async function runProbe(
           fail("generation_without_tool");
           return false;
         }
-        native.notifyNativeResponseRetired?.(OPERATION, responseId);
+        if (output) {
+          if (
+            (initialIdentity &&
+              (output.itemId !== initialIdentity.itemId ||
+                output.contentIndex !== initialIdentity.contentIndex)) ||
+            output.finalSamples < 1 ||
+            (initialFinalSamples !== undefined &&
+              initialFinalSamples !== output.finalSamples)
+          ) {
+            fail("initial_audio_correlation");
+            return false;
+          }
+          initialGeneration = {
+            itemId: output.itemId,
+            contentIndex: output.contentIndex,
+            finalSamples: output.finalSamples,
+          };
+          retireInitial();
+        } else if (initialIdentity) {
+          fail("initial_audio_correlation");
+          return false;
+        } else native.notifyNativeResponseRetired?.(OPERATION, responseId);
         return true;
       }
       if (responseId === secondResponse) return true;
       fail("output_correlation");
       return false;
     });
-    native.onNativeOutputDone((operationId, responseId) => {
+    native.onNativeOutputDone((operationId, responseId, finalSamples) => {
       if (stopped || failed) return false;
+      if (responseId === firstResponse) {
+        if (
+          operationId !== OPERATION ||
+          !initialIdentity ||
+          finalSamples !== result.initialAudioSamples ||
+          (initialGeneration && finalSamples !== initialGeneration.finalSamples)
+        ) {
+          fail("initial_audio_correlation");
+          return false;
+        }
+        initialFinalSamples = finalSamples;
+        retireInitial();
+        return true;
+      }
       if (operationId !== OPERATION || responseId !== secondResponse) {
         fail("output_correlation");
         return false;
@@ -414,13 +501,10 @@ export async function runProbe(
     native.onNativeTranscript(() => true);
     native.onNativeAudio((event) => {
       if (stopped || failed) return false;
-      if (!secondResponse) {
-        fail("audio_before_continuation");
-        return false;
-      }
       if (
         event.operationId !== OPERATION ||
-        event.responseId !== secondResponse
+        (event.responseId !== firstResponse &&
+          event.responseId !== secondResponse)
       ) {
         fail("output_correlation");
         return false;
@@ -432,6 +516,30 @@ export async function runProbe(
       ) {
         fail("invalid_audio");
         return false;
+      }
+      if (event.responseId === firstResponse) {
+        if (
+          secondResponse ||
+          initialFinalSamples !== undefined ||
+          event.startSample !== result.initialAudioSamples ||
+          (initialGeneration &&
+            (initialGeneration.itemId !== event.itemId ||
+              initialGeneration.contentIndex !== event.contentIndex ||
+              result.initialAudioSamples + event.pcm.length / 2 >
+                initialGeneration.finalSamples)) ||
+          (initialIdentity &&
+            (initialIdentity.itemId !== event.itemId ||
+              initialIdentity.contentIndex !== event.contentIndex))
+        ) {
+          fail("initial_audio_correlation");
+          return false;
+        }
+        initialIdentity ??= {
+          itemId: event.itemId,
+          contentIndex: event.contentIndex,
+        };
+        result.initialAudioSamples += event.pcm.length / 2;
+        return true;
       }
       if (
         audioIdentity &&

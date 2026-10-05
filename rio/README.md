@@ -291,10 +291,14 @@ buffer after admission and sends it in bounded chunks. It accepts no media-file
 path. Missing opt-in, invalid auth-path syntax, extra flags, and unsupported
 platforms fail before credential or network effects. No microphone, speaker, or
 Core service is involved. A synthetic result for `COMMS.GROUND_POWER_ON` requests
-one continuation. Received output is counted and discarded, then cancelled and
-reconciled at zero
-played samples. A pass means configuration, the expected tool continuation,
-nonzero output, cancellation, history reconciliation and disconnect were observed.
+one continuation. The provider may produce identified audio on its first
+response; the probe counts and discards it separately, waits for generation and
+drain completion, then reconciles that item at zero played samples before
+retiring the response. First-response audio never satisfies the output check.
+The continuation must produce nonzero audio, which the probe counts and discards,
+then cancels and reconciles at zero played samples. A pass means configuration,
+the expected tool continuation, nonzero continuation output, cancellation,
+history reconciliation and disconnect were observed.
 It does not claim audible playback. The 45-second total deadline and any failure
 produce a fixed stage report on stdout with numeric counts; errors, credentials,
 transcripts and media are never printed or persisted. Exit status is zero only
@@ -303,8 +307,11 @@ for a complete pass.
 The current report includes a fixed `failureReason` only on failure and an
 `observed` aggregate of safe wire-event counts, a fixed response terminal-status
 category, and socket error/close booleans captured before local disconnect. The
-first local failure reason is retained through cleanup. These observations do
-not reveal provider error details or establish a remote failure cause; the
+first local failure reason is retained through cleanup. `initialAudioSamples`
+and `initialReconciled` describe only first-response discard and its history
+acknowledgement; `audioSamples` and `reconciled` describe the continuation.
+These observations do not reveal provider error details or establish a remote
+failure cause; the
 allowlisted fields and values live in [the probe source](tests/sim/live-openai.ts).
 The first recorded attempt below predates these diagnostics, so its cause
 remains unknown.

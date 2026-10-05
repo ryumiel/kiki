@@ -46,10 +46,17 @@ function fake(
     | "wrong-intent"
     | "response-mismatch"
     | "early-audio"
+    | "initial-audio-tool"
+    | "initial-truncate-failure"
+    | "initial-truncate-pending"
     | "generation-no-tool"
     | "output-mismatch"
     | "invalid-audio" = "success",
 ) {
+  let acknowledgeInitial!: (acknowledged: boolean) => void;
+  const initialAcknowledgement = new Promise<boolean>((resolve) => {
+    acknowledgeInitial = resolve;
+  });
   let observe:
     | ((
         kind: "request" | "ack" | "response-create" | "tool-output",
@@ -63,6 +70,7 @@ function fake(
     commit: 0,
     cancel: 0,
     reconcile: 0,
+    initialReconcile: 0,
     results: 0,
     retired: 0,
     proposals: 0,
@@ -75,6 +83,9 @@ function fake(
     NativeConversationProvider["onNativeGenerationDone"]
   >[0];
   let audio!: Parameters<NativeConversationProvider["onNativeAudio"]>[0];
+  let nativeOutputDone!: Parameters<
+    NativeConversationProvider["onNativeOutputDone"]
+  >[0];
   let health: (connected: boolean) => void = () => {};
   const native = {
     bindNativeOperation: () => {},
@@ -95,12 +106,17 @@ function fake(
       observe?.("ack", "response-2");
     },
     reconcileNativeHistory: async (
-      _item: string,
+      item: string,
       _index: number,
       played: number,
     ) => {
       assert.equal(played, 0);
       calls.reconcile++;
+      if (item === "initial-audio") {
+        calls.initialReconcile++;
+        if (mode === "initial-truncate-pending") return initialAcknowledgement;
+        return mode !== "initial-truncate-failure";
+      }
       return true;
     },
     notifyNativeResponseRetired: () => {
@@ -118,7 +134,9 @@ function fake(
     onNativeAudio: (callback: typeof audio) => {
       audio = callback;
     },
-    onNativeOutputDone: () => {},
+    onNativeOutputDone: (callback: typeof nativeOutputDone) => {
+      nativeOutputDone = callback;
+    },
     onNativeTranscript: () => {},
   } as NativeConversationProvider;
   async function flow() {
@@ -129,17 +147,32 @@ function fake(
       )
     )
       return;
-    if (mode === "early-audio") {
+    if (
+      mode === "early-audio" ||
+      mode === "initial-audio-tool" ||
+      mode === "initial-truncate-failure" ||
+      mode === "initial-truncate-pending"
+    ) {
       calls.audioEvents++;
-      audio({
-        operationId: "live-probe",
-        responseId: "response-1",
-        itemId: "audio-1",
-        contentIndex: 0,
-        startSample: 0,
-        pcm: Buffer.alloc(960),
-      });
-      return;
+      assert.equal(
+        audio({
+          operationId: "live-probe",
+          responseId: "response-1",
+          itemId: "initial-audio",
+          contentIndex: 0,
+          startSample: 0,
+          pcm: Buffer.alloc(960),
+        }),
+        true,
+      );
+      if (mode === "early-audio") {
+        generation("live-probe", "response-1", {
+          itemId: "initial-audio",
+          contentIndex: 0,
+          finalSamples: 480,
+        });
+        return;
+      }
     }
     if (mode === "generation-no-tool") {
       generation("live-probe", "response-1");
@@ -171,7 +204,19 @@ function fake(
       if (second) calls.results++;
     }
     if (!first || mode === "duplicate") return;
-    generation("live-probe", "response-1");
+    if (
+      mode === "initial-audio-tool" ||
+      mode === "initial-truncate-failure" ||
+      mode === "initial-truncate-pending"
+    ) {
+      generation("live-probe", "response-1", {
+        itemId: "initial-audio",
+        contentIndex: 0,
+        finalSamples: 480,
+      });
+      nativeOutputDone("live-probe", "response-1", 480);
+      await new Promise<void>((resolve) => setImmediate(resolve));
+    } else generation("live-probe", "response-1");
     if (!first.continueResponse || calls.retired !== 1) return;
     observe?.("tool-output", "call-1");
     observe?.("response-create");
@@ -207,6 +252,7 @@ function fake(
   return {
     provider,
     calls,
+    acknowledgeInitial,
     setObserve: (callback: typeof observe) => {
       observe = callback;
     },
@@ -430,12 +476,60 @@ test("deadline and signal each disconnect a stalled connect", async () => {
   }
 });
 
+test("initial audio is separate from continuation and requires a tool", async () => {
+  const valid = fake("initial-audio-tool");
+  const report = await runProbe(await input(), offline(valid));
+  assert.equal(report.outcome, "pass");
+  assert.equal(report.initialAudioSamples, 480);
+  assert.equal(report.initialReconciled, true);
+  assert.equal(report.audioSamples, 480);
+  assert.equal(valid.calls.initialReconcile, 1);
+  assert.equal(valid.calls.cancel, 1);
+
+  const missing = fake("early-audio");
+  const missingReport = await runProbe(await input(), offline(missing));
+  assert.equal(missingReport.outcome, "fail");
+  assert.equal(missingReport.failureReason, "generation_without_tool");
+  assert.equal(missingReport.initialAudioSamples, 480);
+  assert.equal(missingReport.audioSamples, 0);
+  assert.equal(missing.calls.cancel, 0);
+
+  const unacknowledged = fake("initial-truncate-failure");
+  const failedReport = await runProbe(await input(), offline(unacknowledged));
+  assert.equal(failedReport.outcome, "fail");
+  assert.equal(failedReport.initialReconciled, false);
+  assert.equal(unacknowledged.calls.continuationCreates, 0);
+});
+
+test("late initial truncate acknowledgement cannot retire after deadline or signal", async () => {
+  for (const signalCase of [false, true]) {
+    const f = fake("initial-truncate-pending");
+    const controller = new AbortController();
+    const options = await input();
+    if (signalCase) setTimeout(() => controller.abort(), 15);
+    const report = await runProbe(options, {
+      ...offline(f),
+      deadlineMs: 30,
+      signal: controller.signal,
+    });
+    assert.equal(report.failureReason, signalCase ? "signal" : "deadline");
+    assert.equal(f.calls.initialReconcile, 1);
+    assert.equal(report.initialReconciled, false);
+    assert.equal(report.audioSamples, 0);
+    assert.equal(report.disconnected, true);
+    f.acknowledgeInitial(true);
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    assert.equal(f.calls.retired, 0);
+    assert.equal(f.calls.continuationCreates, 0);
+    assert.equal(report.initialReconciled, false);
+  }
+});
+
 test("fixed local reasons reflect the first rejected callback boundary", async () => {
   for (const [mode, reason] of [
     ["unexpected", "tool_name"],
     ["wrong-intent", "tool_intent"],
     ["response-mismatch", "response_correlation"],
-    ["early-audio", "audio_before_continuation"],
     ["generation-no-tool", "generation_without_tool"],
     ["output-mismatch", "output_correlation"],
     ["invalid-audio", "invalid_audio"],
@@ -446,11 +540,6 @@ test("fixed local reasons reflect the first rejected callback boundary", async (
     assert.equal(report.failureReason, reason);
     assert.equal(report.disconnected, true);
     assert.equal(JSON.stringify(report).includes("Bearer secret"), false);
-    if (mode === "early-audio") {
-      assert.equal(f.calls.audioEvents, 1);
-      assert.equal(f.calls.proposals, 0);
-      assert.equal(report.audioSamples, 0);
-    }
     if (mode === "unexpected" || mode === "wrong-intent") {
       assert.equal(f.calls.proposals, 1);
       assert.equal(report.toolCount, 0);
@@ -484,6 +573,12 @@ test("production adapter requires correlated tool continuation and cancellation"
     "provider-error",
     "socket-error",
     "socket-close",
+    "initial-gen-first",
+    "initial-drain-first",
+    "initial-audio-first",
+    "initial-only",
+    "initial-no-second-audio",
+    "initial-truncate-failure",
   ] as const) {
     const completeBeforeAudio = scenario === "completed";
     const options = await input();
@@ -502,6 +597,11 @@ test("production adapter requires correlated tool continuation and cancellation"
     let truncates = 0;
     let toolOutputs = 0;
     let responseCreates = 0;
+    let retiredAfterInitialAck = false;
+    let initialAcked = false;
+    let initialDeliveredSamples = 0;
+    let initialGenerationSeen = false;
+    let initialDrainSeen = false;
     const report = await runProbe(options, {
       platform: "darwin",
       deadlineMs: 2_000,
@@ -554,6 +654,7 @@ test("production adapter requires correlated tool continuation and cancellation"
         socket.send = (data, callback) => {
           const message = JSON.parse(data) as {
             type: string;
+            response_id?: string;
             session?: object;
             item?: { type?: string; call_id?: string };
           };
@@ -562,6 +663,8 @@ test("production adapter requires correlated tool continuation and cancellation"
             message.type === "conversation.item.create" &&
             message.item?.type === "function_call_output"
           ) {
+            if (scenario.startsWith("initial-"))
+              assert.equal(initialAcked, true);
             toolOutputs++;
             observe("tool-output", message.item.call_id);
           }
@@ -599,11 +702,15 @@ test("production adapter requires correlated tool continuation and cancellation"
                   name: "execute_comm",
                   arguments: '{"intent":"COMMS.GROUND_POWER_ON"}',
                 };
-                emit({
-                  type: "response.output_item.done",
-                  response_id: "r1",
-                  item,
-                });
+                if (
+                  scenario !== "initial-only" &&
+                  scenario !== "initial-audio-first"
+                )
+                  emit({
+                    type: "response.output_item.done",
+                    response_id: "r1",
+                    item,
+                  });
                 if (scenario === "unsolicited") {
                   emit({ type: "response.created", response: { id: "r2" } });
                   emit({
@@ -615,14 +722,83 @@ test("production adapter requires correlated tool continuation and cancellation"
                   });
                   return;
                 }
-                emit({
-                  type: "response.done",
-                  response: { id: "r1", status: "completed", output: [item] },
-                });
+                if (scenario.startsWith("initial-")) {
+                  emit({
+                    type: "response.output_audio.delta",
+                    response_id: "r1",
+                    item_id: "initial-item",
+                    content_index: 0,
+                    delta: Buffer.alloc(960).toString("base64"),
+                  });
+                  const initialDone = () =>
+                    emit({
+                      type: "response.output_audio.done",
+                      response_id: "r1",
+                      item_id: "initial-item",
+                      content_index: 0,
+                    });
+                  const generationDone = () =>
+                    emit({
+                      type: "response.done",
+                      response: {
+                        id: "r1",
+                        status: "completed",
+                        output:
+                          scenario === "initial-only"
+                            ? [
+                                {
+                                  id: "initial-item",
+                                  type: "message",
+                                  role: "assistant",
+                                  status: "completed",
+                                  content: [
+                                    { type: "output_audio", transcript: "" },
+                                  ],
+                                },
+                              ]
+                            : [
+                                item,
+                                {
+                                  id: "initial-item",
+                                  type: "message",
+                                  role: "assistant",
+                                  status: "completed",
+                                  content: [
+                                    { type: "output_audio", transcript: "" },
+                                  ],
+                                },
+                              ],
+                      },
+                    });
+                  if (scenario === "initial-drain-first") {
+                    initialDone();
+                    setTimeout(generationDone, 60);
+                  } else if (scenario === "initial-audio-first") {
+                    setTimeout(() => {
+                      emit({
+                        type: "response.output_item.done",
+                        response_id: "r1",
+                        item,
+                      });
+                      generationDone();
+                      initialDone();
+                    }, 60);
+                  } else {
+                    generationDone();
+                    initialDone();
+                  }
+                } else
+                  emit({
+                    type: "response.done",
+                    response: { id: "r1", status: "completed", output: [item] },
+                  });
               });
             if (responses === 2)
               queueMicrotask(() => {
+                if (scenario.startsWith("initial-"))
+                  retiredAfterInitialAck = initialAcked;
                 emit({ type: "response.created", response: { id: "r2" } });
+                if (scenario === "initial-no-second-audio") return;
                 emit({
                   type: "response.output_audio.delta",
                   response_id: "r2",
@@ -657,6 +833,7 @@ test("production adapter requires correlated tool continuation and cancellation"
               });
           }
           if (message.type === "response.cancel") {
+            assert.equal(message.response_id, "r2");
             cancelRequests++;
             observe("request", "r2");
             queueMicrotask(() => {
@@ -679,6 +856,24 @@ test("production adapter requires correlated tool continuation and cancellation"
           }
           if (message.type === "conversation.item.truncate") {
             truncates++;
+            if ((message as { item_id?: string }).item_id === "initial-item") {
+              assert.equal(initialGenerationSeen, true);
+              assert.equal(initialDrainSeen, true);
+              assert.equal(initialDeliveredSamples, 480);
+              assert.equal(toolOutputs, 0);
+              assert.equal(responseCreates, 1);
+              if (scenario === "initial-truncate-failure") return;
+              queueMicrotask(() => {
+                initialAcked = true;
+                emit({
+                  type: "conversation.item.truncated",
+                  item_id: "initial-item",
+                  content_index: 0,
+                  audio_end_ms: 0,
+                });
+              });
+              return;
+            }
             queueMicrotask(() =>
               emit({
                 type: "conversation.item.truncated",
@@ -689,7 +884,7 @@ test("production adapter requires correlated tool continuation and cancellation"
             );
           }
         };
-        return new OpenAIProvider(path, {
+        const adapter = new OpenAIProvider(path, {
           request: (_url, _options, callback) => {
             const request = new EventEmitter() as EventEmitter & {
               end: (body?: string) => void;
@@ -717,25 +912,74 @@ test("production adapter requires correlated tool continuation and cancellation"
             return socket as unknown as WebSocket;
           },
         });
+        const registerAudio = adapter.onNativeAudio.bind(adapter);
+        adapter.onNativeAudio = (callback) =>
+          registerAudio((event) => {
+            if (event.responseId === "r1")
+              initialDeliveredSamples += event.pcm.length / 2;
+            return callback(event);
+          });
+        const registerTool = adapter.onNativeToolProposal.bind(adapter);
+        adapter.onNativeToolProposal = (callback) =>
+          registerTool((proposal) => {
+            if (scenario === "initial-audio-first")
+              assert.equal(initialDeliveredSamples, 480);
+            return callback(proposal);
+          });
+        const registerGeneration = adapter.onNativeGenerationDone.bind(adapter);
+        adapter.onNativeGenerationDone = (callback) =>
+          registerGeneration((operation, response, output) => {
+            if (response === "r1") {
+              if (scenario === "initial-gen-first")
+                assert.equal(initialDrainSeen, false);
+              initialGenerationSeen = true;
+            }
+            return callback(operation, response, output);
+          });
+        const registerDrain = adapter.onNativeOutputDone.bind(adapter);
+        adapter.onNativeOutputDone = (callback) =>
+          registerDrain((operation, response, samples) => {
+            if (response === "r1") {
+              if (scenario === "initial-drain-first")
+                assert.equal(initialGenerationSeen, false);
+              initialDrainSeen = true;
+            }
+            return callback(operation, response, samples);
+          });
+        return adapter;
       },
     });
-    assert.equal(report.outcome, scenario === "valid" ? "pass" : "fail");
+    const initialPass =
+      scenario === "initial-gen-first" ||
+      scenario === "initial-drain-first" ||
+      scenario === "initial-audio-first";
+    assert.equal(
+      report.outcome,
+      scenario === "valid" || initialPass ? "pass" : "fail",
+      `${scenario}: ${JSON.stringify(report)}`,
+    );
     assert.equal(
       report.failureReason,
-      scenario === "valid"
+      scenario === "valid" || initialPass
         ? undefined
         : scenario === "unsolicited"
           ? "wire_order"
           : scenario === "completed"
             ? "operation_failure"
-            : "provider_unavailable",
+            : scenario === "initial-only"
+              ? "generation_without_tool"
+              : scenario === "initial-truncate-failure"
+                ? "provider_unavailable"
+                : scenario === "initial-no-second-audio"
+                  ? "deadline"
+                  : "provider_unavailable",
     );
     assert.equal(
       report.observed.providerErrors,
       scenario === "provider-error" ? 1 : 0,
     );
-    if (scenario === "valid" || scenario === "completed") {
-      assert.equal(report.observed.audioDeltas, 1);
+    if (scenario === "valid" || scenario === "completed" || initialPass) {
+      assert.equal(report.observed.audioDeltas, initialPass ? 2 : 1);
       assert.equal(report.observed.responseDone, 2);
     }
     if (scenario === "provider-error") {
@@ -748,21 +992,27 @@ test("production adapter requires correlated tool continuation and cancellation"
         scenario === "socket-error" ||
         scenario === "socket-close"
         ? 0
-        : 2,
+        : scenario === "initial-only" || scenario === "initial-truncate-failure"
+          ? 1
+          : 2,
     );
     assert.equal(
       report.observed.completedToolItems,
       scenario === "provider-error" ||
         scenario === "socket-error" ||
-        scenario === "socket-close"
+        scenario === "socket-close" ||
+        scenario === "initial-only"
         ? 0
         : 1,
     );
     assert.equal(
       report.observed.terminalStatus,
-      scenario === "valid"
+      scenario === "valid" || initialPass
         ? "cancelled"
-        : scenario === "completed"
+        : scenario === "completed" ||
+            scenario === "initial-only" ||
+            scenario === "initial-truncate-failure" ||
+            scenario === "initial-no-second-audio"
           ? "completed"
           : scenario === "provider-error" ||
               scenario === "socket-error" ||
@@ -773,20 +1023,56 @@ test("production adapter requires correlated tool continuation and cancellation"
     assert.equal(report.observed.socketError, scenario === "socket-error");
     assert.equal(
       report.observed.socketClose,
-      scenario !== "valid" && scenario !== "completed",
+      scenario !== "valid" &&
+        scenario !== "completed" &&
+        scenario !== "initial-no-second-audio" &&
+        !initialPass,
     );
     assert.equal(JSON.stringify(report).includes("Bearer secret"), false);
-    assert.equal(report.cancelled, scenario === "valid");
-    assert.equal(cancelRequests, scenario === "valid" ? 1 : 0);
-    assert.equal(truncates, scenario === "valid" ? 1 : 0);
+    assert.equal(report.cancelled, scenario === "valid" || initialPass);
+    assert.equal(cancelRequests, scenario === "valid" || initialPass ? 1 : 0);
+    assert.equal(
+      truncates,
+      scenario === "valid"
+        ? 1
+        : initialPass
+          ? 2
+          : scenario === "initial-truncate-failure" ||
+              scenario === "initial-no-second-audio"
+            ? 1
+            : 0,
+    );
     assert.equal(
       toolOutputs,
-      scenario === "valid" || scenario === "completed" ? 1 : 0,
+      scenario === "valid" ||
+        scenario === "completed" ||
+        initialPass ||
+        scenario === "initial-no-second-audio"
+        ? 1
+        : 0,
     );
     assert.equal(
       responseCreates,
-      scenario === "valid" || scenario === "completed" ? 2 : 1,
+      scenario === "valid" ||
+        scenario === "completed" ||
+        initialPass ||
+        scenario === "initial-no-second-audio"
+        ? 2
+        : 1,
     );
+    if (initialPass) {
+      assert.equal(report.initialAudioSamples, 480);
+      assert.equal(report.initialReconciled, true);
+      assert.equal(report.audioSamples, 480);
+      assert.equal(retiredAfterInitialAck, true);
+    }
+    if (scenario === "initial-no-second-audio") {
+      assert.equal(report.initialAudioSamples, 480);
+      assert.equal(report.initialReconciled, true);
+      assert.equal(report.audioSamples, 0);
+      assert.equal(cancelRequests, 0);
+      assert.equal(retiredAfterInitialAck, true);
+    }
     assert.equal(report.disconnected, true);
   }
 });
