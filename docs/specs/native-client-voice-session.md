@@ -2,8 +2,11 @@
 
 **Status:** Accepted intended behavior; Rio gateway/session and desktop transport
 have offline actual-peer qualification. The direct OpenAI adapter has local fake
-qualification. Physical device and live provider compatibility remain pending
-under [#306](https://github.com/ryumiel/kiki/issues/306).
+qualification. After two tool-stage failures, the third authorized live probe
+passed the bounded adapter criteria. Four physical client journeys include two
+failures, a reply with jitter/crackling and a fourth operator-reported smooth reply.
+The scoped first-Mac journey passed; review and publication remain pending under
+[#306](https://github.com/ryumiel/kiki/issues/306).
 
 ## Purpose and scope
 
@@ -213,8 +216,11 @@ WebSocket is the first provider transport. Native WebRTC remains a future option
 only when a concrete compatibility or media need justifies it; no worker protocol
 or dual-transport implementation is required now. Direct intended personal
 authentication feasibility is accepted. Local fake fixtures exercise the selected
-credential/connect recipe without implementing a competing OAuth refresh owner;
-personal live compatibility remains pending.
+credential/connect recipe without implementing a competing OAuth refresh owner.
+The third personal live probe passed the bounded adapter criteria. Four physical
+client journeys include two failures, jitter/crackling in the third and an
+operator-reported smooth reply in the fourth. The scoped first-Mac journey passed;
+review and publication remain pending.
 
 ### Scope restraint
 
@@ -257,15 +263,222 @@ route, dependency and source revisions. Qualify headset and speaker/echo handlin
 separately; provider-side WebRTC alone proves neither. No new Windows OpenAI availability
 or default switch is established by passing the Mac client journey.
 
+### Qualification record (2026-10-05)
+
+The first source revision was `e9b8b801f9c64ce91ad82b78ad15782ed8190d9c`
+on Apple Silicon macOS 26.6.2 (25G83). Node was 26.10.0, npm 12.2.0,
+Cargo 1.99.0, and the Rio lockfile installed TypeScript 5.9.3, Vitest
+4.1.11, ws 8.21.0 and ts-node 10.9.2. The available device inventory
+listed only default MacBook Air Microphone and MacBook Air Speakers, each
+at 48 kHz; no headset was listed. No microphone capture or speaker playback
+was activated. The selected route was `openai-personal` with profile
+`gpt-realtime-2.1` / `marin` / `en` / `ptt` through the production credential
+reader. [Rio's probe record](../../rio/README.md#live-openai-compatibility-probe)
+owns the fixed synthetic input, invocation and safe results. The first
+attempt failed at stage `tool`, with zero accepted tools and zero counted
+audio samples. Its safe report predates wire-event diagnostics, so raw
+arrival and the cause remain unknown. The second attempt used source revision
+`fb3a549a92ac2a7b368dfac05e12f54f553dd3a0` with the same route,
+profile, fixture, platform, device inventory and installed versions. It
+also failed at stage `tool`: one response was created and one wire audio
+delta arrived, but zero tool items were completed before the local probe
+rejected audio before the required tool-result continuation. It accepted
+zero tools and counted zero audio samples. The second report observed no
+provider error event or socket error before cleanup; it does not explain
+why audio arrived or prove a tool item could never follow. Neither attempt
+establishes a Core action, continuation or audible result.
+
+Both earlier live failures stopped their planned physical journeys at the
+prerequisite, with zero physical or acoustic trials at those revisions. A
+third, separately authorized adapter invocation on 2026-10-05 (Asia/Seoul) at
+`8eb04bd30ee47645c7d04deff12f2b369a45c5ab` passed with the same personal
+route, profile and fixed fixture. It observed one expected synthetic tool/result
+continuation, separately discarded initial and continuation audio, cancellation,
+zero-playback reconciliation and disconnect. [Rio's probe record](../../rio/README.md#live-openai-compatibility-probe)
+owns its counts and safe report. This device-free adapter pass establishes
+neither Core execution nor physical playback; all probe elapsed times are total
+run duration, not acoustic stop latency.
+
+A separately authorized physical journey on the same date and source revision
+used the actual Tauri Rust client, production Rio with OpenAI, and authenticated
+simulated Core. The selected defaults were `coreaudio:BuiltInMicrophoneDevice`
+(MacBook Air Microphone, 48 kHz mono) and `coreaudio:BuiltInSpeakerDevice`
+(MacBook Air Speakers, 48 kHz stereo). Before Start, the screenshot showed Rio,
+authorization, input, output and Core ready, with the operation idle and PTT
+disabled. The operator reported pressing PTT, seeing a new window, speaking a
+Texaco refueling request and releasing PTT. The window identity and microphone
+consent are unknown. The guided limit was at most 120 seconds, two operations
+and three utterances; actual elapsed time and operation count were not confirmed,
+so measured compliance with those limits is not established.
+
+The final screenshot showed the operation idle, provider/input/output
+unavailable, Start/PTT disabled, and “Device cleanup failed; restart Kiki”.
+Rio remained authorized/ready and Core actions ready. A partial provider
+transcript was visible and three Observed actions entries showed `not_retained`.
+These observations establish one failed operator physical journey and no
+successful physical qualification. Audible playback, tool completion/execution,
+the End sequence and a fresh Start are unconfirmed. The failure cause remains
+unknown: the local End path can emit that recovery label when media is not ready
+after End, including after an earlier fault; the label alone does not identify
+cleanup as the originating fault.
+
+With live elapsed time unknown, the coordinator identity-checked and terminated
+only the owned desktop process with SIGTERM. External Rio/Core survived that
+exit; this is a cleanup observation, not a normal UI quit pass. The coordinator
+then sent SIGINT only to owned Rio/Core processes and verified their processes,
+ports and socket were gone.
+
+A second, separately authorized physical journey on the same date used source
+revision `ce7cfa21fd80c51fe6d3c40555321b3e02170fa1` with a rebuilt normal
+`Kiki.app` bundle (Tauri desktop), whose packaged microphone purpose string was
+verified. It used production Rio with the same personal route/profile,
+authenticated simulated Core and selected built-in microphone and speakers. It failed after one
+operation and one observed capture admission/release. The conservative elapsed
+upper bound was 71.1 seconds, within the 120-second guided limit; no second Start
+was attempted. The operator reported no audible reply, new window or microphone
+permission prompt. A partial provider transcript and `Outcomes: not_retained`
+were visible; neither confirms a Core action or audible playback.
+
+Fixed phase records showed capture admission, worker and release results
+`complete`, with capture release pause, join and listener removal `complete`.
+The playback monitor result was `Timing` / `failed`; its exact failing timing
+predicate remains unknown. Playback monitor pause, teardown join and listener
+removal logged `complete`. Later playback control and teardown route results
+were failures; these returned results are distinct from the observed cleanup
+operations. The UI subsequently showed “output sequence failed”, then after End
+“Device cleanup failed; restart Kiki”. These observations do not establish the
+first cause or prove that actual pause, join or listener cleanup failed.
+
+The second journey ended with a normal desktop Cmd+Q quit, confirmed by the
+desktop process being absent. External Core/Rio survived independently; the
+coordinator then requested SIGINT only for owned Core/Rio processes and verified
+owned processes, ports and socket were absent.
+
+A separately authorized, output-only local diagnostic at the same `ce7cfa21`
+source used temporary test-only instrumentation through the production
+`PlaybackSession`, CPAL and CoreAudio timing path with the built-in 48 kHz stereo
+output. It supplied zero-valued samples and used no microphone, provider,
+authentication, Core or Rio. One run exited on its own with status 101 within a
+0.771-second process lifetime, without a supervisor kill; the driver ran for
+64 ms. At `poll_checked`, the device sample value regressed from 61,252,320,452
+to 3,556,180,023 while host time advanced 51,617,125 ns, accounting stayed
+unchanged and the sample rate remained 48,000. This identified a sample-regression
+`Timing` failure in that diagnostic; it does not establish the exact failure of
+physical attempt two. The owned process was verified absent, and temporary source
+instrumentation was restored byte-for-byte to HEAD. This was a local diagnostic,
+with no audible or acoustic qualification claim.
+
+Separate source review of [playback teardown](../../crates/kiki-desktop/src/native_media.rs)
+and the [output route listener](../../crates/kiki-desktop/src/native_media/timing.rs)
+shows that successful listener `finish` sets `registered` false. A subsequent
+route `check` in repeated teardown then returns `Device`, even though listener
+removal succeeded. This establishes a way for the returned cleanup category to
+be misleading; it does not attribute every observed cleanup-category failure to
+that sequence.
+
+One separately authorized corrected output-only diagnostic at source revision
+`ed5c625b91d2df8a96ed4a0e1095e74281c3cfe3` passed through the same production
+playback path with zero-valued samples and the default built-in 48 kHz stereo
+output. It used no microphone, provider, authentication, Core or Rio. The process
+exited with status 0 in 1.161 seconds, without a supervisor kill; the driver ran
+for 287 ms. Runtime snapshots showed no startup sample baseline and a zero
+delivery cursor, followed by an observed baseline and a valid later sample.
+Source review of [playback step](../../crates/kiki-desktop/src/native_media.rs)
+establishes that delivery observation precedes the clock query; the snapshots
+alone do not prove that causal ordering. Completion recorded 4,800 wire samples
+received, submitted and rendered, 9,600 device frames generated and delivered,
+and final count 4,800. Explicit cleanup recorded no error category, stream and
+monitor absent, and `cleanup_fault` false; Drop returned and the owned process
+was verified absent. The temporary driver was restored exactly to the reviewed
+source revision. This diagnostic establishes neither audible/acoustic
+qualification nor that physical attempt two is fixed.
+
+A third, separately authorized physical journey used source revision
+`5531691f426420e73212f446a39c9446b0a39c9c` with the normal `Kiki.app`
+bundle, production Rio personal route/profile, authenticated simulated Core and
+the same built-in devices. It used one operation and one observed capture
+admission/release. The conservative pre-Start to post-End observation bound was
+107.9 seconds; no second Start, interruption timing or acoustic measurement was
+attempted. The operator heard a reply with jitter/crackling. A buffer problem was
+an operator hypothesis, not a verified cause. The UI showed
+`COMMS.TANKER_REQUEST_REFUEL: EXECUTED`. The fresh isolated Core log contained
+exactly one simulated execution of `COMMS.TANKER_REQUEST_REFUEL`, and Rio recorded
+sending the matching intent. Together these corroborate an in-memory simulated
+Core action; they establish neither real DCS execution nor exact trace correlation.
+
+After End, the operation was idle, the provider unavailable and both devices
+ready. Capture admission/release and actual capture/playback pause, join and
+listener removal logged `complete`; no `Timing` phase failure was observed.
+Repeated teardown route results reported `Device` failures, distinct from the
+completed actual cleanup operations. CUA Cmd+Q reported “App quit”, but the bounded
+preparation supervisor expired after 300 seconds during post-End handling. All
+owned processes were already absent at the post-quit check, so external service
+survival and attribution of exit solely to GUI quit were not established. No
+manual SIGINT was sent. The supervisor recorded Core, Rio and desktop exit codes
+0; owned processes, ports and socket were verified absent.
+
+A fourth, explicitly operator-approved physical journey on 2026-10-06
+(Asia/Seoul) used source revision `db54ad48cd6b668105041e63bce0b8979e0fea78`
+with a normal rebuilt `Kiki.app`, unchanged production personal route/profile and
+the same built-in microphone and speakers. It used two operations and one
+observed capture admission/release. The conservative approval-to-post-GUI-quit
+observation bound was 106.4 seconds. The operator reported “Smooth reply”. The UI
+showed `COMMS.TANKER_REQUEST_REFUEL: EXECUTED`, corroborated by exactly one
+simulated Core execution of that intent; this was an in-memory simulated action,
+not DCS execution.
+
+The first End left the operation idle with devices and Core ready. A fresh second
+Start became active with the provider ready and PTT available, then End returned
+to ready without another utterance. Actual capture/playback pause, join and
+listener removal logged `complete`, with no `Timing` failure observed. Two known
+repeated-teardown route results reported `Device` failures, distinct from actual
+cleanup; no UI cleanup fault was observed. CUA Cmd+Q produced a normal desktop
+exit: desktop was absent while independent Core/Rio were alive, verified before
+the supervisor bound. The coordinator then requested owned-process cleanup. All
+three processes exited with status 0, and owned processes, ports and socket were
+verified absent, with no deadline overlap.
+
+An earlier pre-Start preparation expired while the machine was locked, without
+operator approval or an attempt; it is excluded from the physical journey count.
+The available device inventory listed no headset; no new inventory was taken for
+this journey. The smooth reply establishes an operator observation during normal
+built-in-speaker use, without establishing echo handling or headset qualification.
+No acoustic samples or interruption timing were measured.
+
+On 2026-10-06, the operator narrowed #306 acceptance to the live adapter exchange
+(configuration, versions, tool-result/audio continuation, cancellation and close)
+and the real PTT → Core-validated simulated action → truthful audio/UI → End/fresh
+Start journey. Acoustic last-sample timing and distributions, a broader fault
+campaign, and separate headset/echo qualification are not acceptance gates for
+issue #306. The recorded adapter pass and fourth physical journey meet the retained
+main-journey scope: the scoped first-Mac journey passed. Review and publication
+remain pending, and the issue remains open. The broader intended behavior and technical safeguards in this
+specification are unchanged; unmeasured or untested behavior below remains an
+evidence limitation.
+
+The current physical count is four journeys, without full qualification of the
+broader intended behavior, with zero measured acoustic trials; latency distributions and targets are unavailable. Fast or interrupted
+audible output, device
+route changes, unavailable-service timing and credential revocation remain
+unqualified live. Headset and echo handling remain separately unqualified;
+no headset, DCS, LAN or WebRTC qualification is established. Existing software
+tests exercise bounded stopping and fault paths but cannot establish the last
+audible sample. A simulated Core result must be identified as simulated execution
+rather than a DCS effect; the third and fourth journeys corroborated in-memory
+simulated Core actions, while any DCS effect remains unconfirmed in this record. An authentication
+rejection can substantiate failure only; it cannot count as tool or playback
+success. These broader limitations do not block the retained #306 acceptance
+scope; they do not establish complete NC-01–NC-08 qualification.
+
 ## Evidence pointers and agent context
 
 | Evidence system and stable reference | Checked concern and result | Follow-up owner |
 | --- | --- | --- |
 | Git source: [provider interface](../../rio/src/conversation/provider.ts) | Inspected: optional identified native adapter events, input, cancellation and history reconciliation coexist with legacy provider callbacks | [Rio architecture](../../rio/architecture.md) |
 | Git source: [session](../../rio/src/conversation/session.ts), [native session tests](../../rio/src/conversation/native-session.test.ts) | Inspected: operation admission, input/output accounting, identified retirement facts, pending-connect cancellation and independent bounded observed outcomes are implemented at the Rio session seam | Rio session implementation |
-| Git source: [gateway](../../rio/src/transport/native-gateway.ts), [gateway tests](../../rio/src/transport/native-gateway.test.ts), [composition](../../rio/src/index.ts), [actual-peer runner](../../rio/tests/sim/native-client.ts) | The offline runner exercises the Rust worker with production Rio and authenticated Core simulation, including production source selection; live-provider and physical-device qualification remain #306 | [Native-client IPC](../ipc/native-client.md) |
+| Git source: [gateway](../../rio/src/transport/native-gateway.ts), [gateway tests](../../rio/src/transport/native-gateway.test.ts), [composition](../../rio/src/index.ts), [actual-peer runner](../../rio/tests/sim/native-client.ts) | The offline runner exercises the Rust worker with production Rio and authenticated Core simulation, including production source selection; the retained #306 main journey is met; broader physical qualification remains limited | [Native-client IPC](../ipc/native-client.md) |
 | Git tests: [control-loop simulation](../../rio/tests/sim/control-loop.ts) | Existing Core validation/fault fixture; not run as native-client qualification and does not prove NC-01–NC-08 | Rio/client integration verification |
-| Git source: [desktop startup](../../crates/kiki-desktop/src/main.rs), [client worker](../../crates/kiki-desktop/src/client_transport.rs), [device owner](../../crates/kiki-desktop/src/native_media.rs) | Independent client composition skips local Core preflight and RuntimeWiring; software socket, admission, capture and measured playback tests exercise desktop ownership. Physical device and live provider qualification remain pending | [Desktop architecture boundaries](../../desktop/README.md#architecture-boundaries) |
+| Git source: [desktop startup](../../crates/kiki-desktop/src/main.rs), [client worker](../../crates/kiki-desktop/src/client_transport.rs), [device owner](../../crates/kiki-desktop/src/native_media.rs) | Independent client composition skips local Core preflight and RuntimeWiring; software socket, admission, capture and measured playback tests exercise desktop ownership. The retained #306 main journey is met; broader physical qualification remains limited | [Desktop architecture boundaries](../../desktop/README.md#architecture-boundaries) |
 | Repository decision: [ADR-021](../adr/conversation-provider-and-core-simulation.md) | Accepted ownership direction; v1 transport selected; runtime and deployment qualification pending | Rio adapter and runtime composition |
 
 Preserve Core authority, existing Windows/local/Grok behavior and no replay in subsequent

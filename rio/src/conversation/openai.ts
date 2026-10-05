@@ -144,6 +144,9 @@ type Output = {
   generationDone: boolean;
   generationEmitted: boolean;
   timer: ReturnType<typeof setTimeout> | null;
+  deadline: number | null;
+  pacingRetired: boolean;
+  dispatching: boolean;
 };
 type Connection = {
   alive: boolean;
@@ -703,6 +706,9 @@ export class OpenAIProvider
           generationDone: false,
           generationEmitted: false,
           timer: null,
+          deadline: null,
+          pacingRetired: false,
+          dispatching: false,
         };
       if (
         !output ||
@@ -791,71 +797,103 @@ export class OpenAIProvider
   }
   private drain(conn: Connection): void {
     const output = conn.output;
-    if (!output || output.timer || !conn.alive) return;
+    if (!output || output.timer || output.dispatching || !conn.alive) return;
+    const current = () =>
+      conn.alive &&
+      conn.output === output &&
+      !!conn.bound &&
+      !output.pacingRetired;
+    const eligible = () =>
+      output.queuedBytes >= FRAME_SAMPLES * 2 ||
+      (output.queuedBytes > 0 &&
+        (output.finalReceived || output.generationDone));
+    const schedule = () => {
+      if (!current()) return;
+      if (!eligible()) output.deadline = null;
+      if (output.queuedBytes && !eligible()) return;
+      output.deadline ??= performance.now() + 20;
+      output.timer = setTimeout(
+        dispatch,
+        Math.max(0, output.deadline - performance.now()),
+      );
+    };
     const dispatch = () => {
       output.timer = null;
-      if (!conn.alive || conn.output !== output || !conn.bound) return;
-      if (output.queuedBytes) {
-        const frameBytes = Math.min(output.queuedBytes, FRAME_SAMPLES * 2);
-        if (
-          frameBytes < FRAME_SAMPLES * 2 &&
-          !output.finalReceived &&
-          !output.generationDone
-        )
-          return;
-        const pcm = Buffer.allocUnsafe(frameBytes);
-        let copied = 0;
-        while (copied < frameBytes) {
-          const chunk = output.queue[0];
-          if (!chunk) {
-            this.fail(conn);
-            return;
+      if (!current() || !conn.bound) return;
+      output.dispatching = true;
+      try {
+        let emitted = 0;
+        while (eligible() && current()) {
+          const frameBytes = Math.min(output.queuedBytes, FRAME_SAMPLES * 2);
+          const pcm = Buffer.allocUnsafe(frameBytes);
+          let copied = 0;
+          while (copied < frameBytes) {
+            const chunk = output.queue[0];
+            if (!chunk) {
+              this.fail(conn);
+              return;
+            }
+            const take = Math.min(chunk.length, frameBytes - copied);
+            chunk.copy(pcm, copied, 0, take);
+            copied += take;
+            if (take === chunk.length) output.queue.shift();
+            else output.queue[0] = chunk.subarray(take);
           }
-          const take = Math.min(chunk.length, frameBytes - copied);
-          chunk.copy(pcm, copied, 0, take);
-          copied += take;
-          if (take === chunk.length) output.queue.shift();
-          else output.queue[0] = chunk.subarray(take);
-        }
-        output.queuedBytes -= frameBytes;
-        const startSample = output.delivered;
-        output.delivered += pcm.length / 2;
-        if (
-          !this.nativeAudio({
-            operationId: conn.bound,
-            responseId: output.responseId,
-            itemId: output.itemId,
-            contentIndex: output.contentIndex,
-            startSample,
-            pcm,
-          })
-        ) {
-          this.fail(conn);
-          return;
-        }
-        output.timer = setTimeout(dispatch, 20);
-      } else {
-        if (output.generationDone && !output.finalReceived) return;
-        if (output.finalReceived && !output.finalEmitted) {
+          output.queuedBytes -= frameBytes;
+          const startSample = output.delivered;
+          output.delivered += pcm.length / 2;
           if (
-            !this.nativeOutputDone(
-              conn.bound,
-              output.responseId,
-              output.samples,
-            )
+            !this.nativeAudio({
+              operationId: conn.bound,
+              responseId: output.responseId,
+              itemId: output.itemId,
+              contentIndex: output.contentIndex,
+              startSample,
+              pcm,
+            })
           ) {
             this.fail(conn);
             return;
           }
-          output.finalEmitted = true;
+          output.deadline =
+            (output.deadline ?? performance.now()) + pcm.length / 2 / 24;
+          if (!current()) return;
+          emitted += 1;
+          if (emitted === 2 || performance.now() < output.deadline) break;
         }
-        if (output.generationDone && !output.generationEmitted) {
-          output.generationEmitted = true;
-          this.flushToolResults(conn, output.responseId);
+        if (!current()) return;
+        if (output.queuedBytes) {
+          // Bound overdue work in this turn and discard excess wall-time debt.
+          if (emitted === 2 && output.deadline! <= performance.now())
+            output.deadline = performance.now() + 20;
+          schedule();
+        } else {
+          output.deadline = null;
+          if (output.generationDone && !output.finalReceived) return;
+          if (output.finalReceived && !output.finalEmitted) {
+            if (
+              !this.nativeOutputDone(
+                conn.bound,
+                output.responseId,
+                output.samples,
+              )
+            ) {
+              this.fail(conn);
+              return;
+            }
+            output.finalEmitted = true;
+            if (!current()) return;
+          }
+          if (output.generationDone && !output.generationEmitted) {
+            output.generationEmitted = true;
+            this.flushToolResults(conn, output.responseId);
+          }
         }
+      } finally {
+        output.dispatching = false;
       }
     };
-    output.timer = setTimeout(dispatch, 20);
+    schedule();
   }
   private flushToolResults(conn: Connection, responseId: string): void {
     if (
@@ -1018,6 +1056,8 @@ export class OpenAIProvider
       conn.output.queue = [];
       conn.output.queuedBytes = 0;
       conn.output.timer = null;
+      conn.output.deadline = null;
+      conn.output.pacingRetired = true;
     }
     const completed = conn.responseDone;
     if (!completed) conn.canceling = responseId;

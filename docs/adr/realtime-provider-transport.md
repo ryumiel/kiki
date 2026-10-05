@@ -34,9 +34,16 @@ has local fake integration evidence; live qualification remains separate.
 
 ## Consequences
 
-The direct adapter is implemented with local fake HTTP/WebSocket and private-file
-qualification. Live credential compatibility and provider behavior remain pending
-before claiming a working live route.
+The direct adapter has local fake HTTP/WebSocket and private-file qualification
+plus a bounded live compatibility pass for the selected `openai-personal` route
+and `gpt-realtime-2.1` / `marin` / `en` / `ptt` profile. The
+[Rio probe record](../../rio/README.md#live-openai-compatibility-probe) owns the
+tested source revision and evidence for synthetic tool/result continuation,
+discarded audio, cancellation, reconciliation and disconnect. That result does
+not qualify other revisions, profiles or credential routes, physical playback,
+acoustic timing or live DCS behavior. The
+[native-client qualification record](../specs/native-client-voice-session.md#qualification-record-2026-10-05)
+owns the separate device observations and remaining unqualified scenarios.
 
 Changing provider transport does not require changing the client wire contract
 or Core authority. Provider-specific behavior remains owned by

@@ -154,8 +154,9 @@ command.
 | `CARGO_BUILD_JOBS=2 RUST_TEST_THREADS=1 cargo test -p kiki-speech --no-default-features ptt_dispatcher::tests::e2e_dispatched_simple_produces_correct_tool_request -- --exact` | Independent Rust local speech/PTT recognition-to-tool path. |
 
 These are software-boundary checks. [Issue #306](https://github.com/ryumiel/kiki/issues/306)
-owns physical microphone, speaker, route, audible latency and live provider
-qualification. [Issue #317](https://github.com/ryumiel/kiki/issues/317) owns
+owns the live adapter exchange and physical PTT-to-simulated-action/audio journey;
+acoustic timing and separate headset/echo qualification are outside its retained
+acceptance gates. [Issue #317](https://github.com/ryumiel/kiki/issues/317) owns
 compatibility retirement. The OpenAI adapter is not required for this offline
 test.
 
@@ -257,9 +258,127 @@ configuration acknowledgement, synthetic tool/result continuation, audio, cancel
 and close. Record observed behavior before claiming live support. No speculative
 WebRTC worker or two-transport bake-off is required.
 
-The current fake-only qualification uses private temporary source files and local
+The offline qualification uses private temporary source files and local
 HTTP/WebSocket fixtures against the production reader and adapter. It covers mint,
 effective configuration, identified tool continuation, paced audio, cancellation,
 history truncation, unsafe source rejection and failure cleanup. Clear, cancel and
-truncate acknowledgements each have a 1-second bound. The personal live compatibility
-smoke remains pending; fixture success does not establish live provider support.
+truncate acknowledgements each have a 1-second bound. The third personal live compatibility
+probe passed the adapter criteria below; fixture or adapter success does not
+establish physical client qualification.
+
+### Live OpenAI compatibility probe
+
+For offline proof and a separately authorized live check, use these commands from
+the repository root after installing Rio's existing dependencies. The live check
+requires an authorized personal route:
+
+```bash
+cd rio
+node -r ts-node/register --test tests/sim/live-openai.test.ts
+node -r ts-node/register tests/sim/live-openai.ts --live-openai \
+  --auth-path /absolute/private/codex-auth.json
+```
+
+The first command is the offline probe regression suite; it uses local fake
+transports and never opens the personal route. Run the second command only for
+the authorized live compatibility check.
+
+The auth path must be the canonical absolute path to the existing private source;
+the probe uses the production credential reader and does not alter that source.
+The sole input is the [embedded prerecorded fixture](tests/sim/live-openai.fixture.ts):
+nonprivate macOS TTS saying "Request ground power on," sourced from
+the checked-in fixture module with its SHA-256 recorded there. It is raw
+PCM16LE mono 24 kHz, 39,040 samples (1.6266667 seconds). The probe decodes a fresh
+buffer after admission and sends it in bounded chunks. It accepts no media-file
+path. Missing opt-in, invalid auth-path syntax, extra flags, and unsupported
+platforms fail before credential or network effects. No microphone, speaker, or
+Core service is involved. A synthetic result for `COMMS.GROUND_POWER_ON` requests
+one continuation. The provider may produce identified audio on its first
+response; the probe counts and discards it separately, waits for generation and
+drain completion, then reconciles that item at zero played samples before
+retiring the response. First-response audio never satisfies the output check.
+The continuation must produce nonzero audio, which the probe counts and discards,
+then cancels and reconciles at zero played samples. A pass means configuration,
+the expected tool continuation, nonzero continuation output, cancellation,
+history reconciliation and disconnect were observed.
+It does not claim audible playback. The 45-second total deadline and any failure
+produce a fixed stage report on stdout with numeric counts; errors, credentials,
+transcripts and media are never printed or persisted. Exit status is zero only
+for a complete pass.
+
+The current report includes a fixed `failureReason` only on failure and an
+`observed` aggregate of safe wire-event counts, a fixed response terminal-status
+category, and socket error/close booleans captured before local disconnect. The
+first local failure reason is retained through cleanup. `initialAudioSamples`
+and `initialReconciled` describe only first-response discard and its history
+acknowledgement; `audioSamples` and `reconciled` describe the continuation.
+These observations do not reveal provider error details or establish a remote
+failure cause; the
+allowlisted fields and values live in [the probe source](tests/sim/live-openai.ts).
+The first recorded attempt below predates these diagnostics, so its cause
+remains unknown.
+
+On 2026-10-05 (Asia/Seoul), the first authorized live invocation of the command above
+used the existing private personal credential source without modifying it. The
+fixed input was PCM16LE mono 24 kHz, 78,080 bytes / 39,040 samples, SHA-256
+`71a6e8155da84683b3bac62ddfc42a7024d3f0a4431f5e27c04bb19facf46558`.
+On Apple Silicon macOS 26.6.2 (25G83), source revision
+`e9b8b801f9c64ce91ad82b78ad15782ed8190d9c`, Node 26.10.0, npm 12.2.0,
+and Rio's installed lockfile (TypeScript 5.9.3, Vitest 4.1.11, ws 8.21.0,
+ts-node 10.9.2), the safe report identified route `openai-personal`, profile
+`gpt-realtime-2.1` / `marin` / `en` / `ptt`, outcome `fail`, stage `tool`,
+elapsedMs `3595`, toolCount `0`, audioSamples `0`, continued `false`,
+cancelled `false`, reconciled `false`, disconnected `true`, and exit status 1.
+The driver reached connect/configuration return and invoked input append/commit;
+the report does not prove provider acceptance of that input or the exact
+effective configuration. It gives no failure cause. The probe observed zero
+accepted tools and counted zero audio samples; no synthetic-result continuation,
+cancellation, or reconciliation succeeded. The 3,595 ms is total probe elapsed
+time, not stop latency. No physical journey
+followed this attempt.
+
+A second, separately authorized invocation on 2026-10-05 (Asia/Seoul) used
+the same fixed fixture, private credential source, route, profile, platform,
+devices and installed dependency versions, with source revision
+`fb3a549a92ac2a7b368dfac05e12f54f553dd3a0`. Its safe report was
+`fail` at stage `tool`, elapsedMs `3813`, toolCount `0`, audioSamples `0`,
+continued `false`, cancelled `false`, reconciled `false`, disconnected
+`true`, exit status 1, and failureReason `audio_before_continuation`.
+Before cleanup it observed providerErrors `0`, responseCreated `1`,
+completedToolItems `0`, audioDeltas `1`, responseDone `0`, terminalStatus
+`absent`, socketError `false` and socketClose `false`. The local probe
+rejected an audio callback before the required tool-result continuation.
+One wire audio event arrived, while zero audio samples were accepted and
+counted. No completed tool item was observed before stopping; that does not
+prove one could never follow. The safe report does not explain why the
+provider produced audio. It observed no provider error event or transport
+error before cleanup. No synthetic result, continuation, cancellation or
+reconciliation succeeded. Disconnect returned and the process exited.
+The 3,813 ms is total probe elapsed time, not audible stop latency.
+Live provider and physical-device qualification remain open; neither
+attempt activated microphone capture, speaker playback or Core execution.
+
+A third, separately authorized invocation on 2026-10-05 (Asia/Seoul) used
+source revision `8eb04bd30ee47645c7d04deff12f2b369a45c5ab`, the same fixed
+fixture, personal route and profile. Its safe report was `pass` at stage
+`disconnect`, elapsedMs `8634`, toolCount `1`, audioSamples `480`,
+initialAudioSamples `67200`, initialReconciled `true`, continued `true`,
+cancelled `true`, reconciled `true`, disconnected `true`, and exit status 0.
+Before local disconnect it observed providerErrors `0`, responseCreated `2`,
+completedToolItems `1`, audioDeltas `13`, responseDone `2`, terminalStatus
+`cancelled`, socketError `false` and socketClose `false`. The expected
+`execute_comm` proposal for `COMMS.GROUND_POWER_ON` received the synthetic
+rejection `PROBE_ONLY`. First-response audio was counted and discarded, then
+reconciled at zero played samples before the earned continuation. The
+continuation's 480 samples were also discarded; cancellation acknowledgement,
+zero-playback reconciliation and disconnect completed. This qualifies the
+bounded adapter exchange with synthetic input/result, without devices or Core.
+The 8,634 ms is total probe elapsed time, not acoustic stop latency. The two
+prior failures retain their separate observations and unknowns.
+
+Four subsequent physical client journeys include two failures, jitter/crackling
+in the third and an operator-reported smooth reply in the fourth. The third and
+fourth corroborated in-memory simulated Core actions, without real DCS execution. Their
+actual-device observations, cleanup, retained #306 main-journey acceptance and
+non-gating evidence limitations are
+owned by the [spec qualification record](../docs/specs/native-client-voice-session.md#qualification-record-2026-10-05).

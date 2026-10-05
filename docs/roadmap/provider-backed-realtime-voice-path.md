@@ -30,12 +30,22 @@ suppression, timeouts, uncertain outcomes, reconnect/resync and provider replace
 
 Durable behavior and commands are owned by [Rio architecture](../../rio/architecture.md),
 [Rio README](../../rio/README.md) and [Core-Rio IPC](../ipc/core-rio.md).
-Direct OpenAI integration, native-client admission/playback, the bounded outcome ledger
-and credential ownership remain new work. Accepted client behavior lives in the
+Direct OpenAI integration, native-client admission/playback and the bounded outcome ledger
+have offline implementation evidence. Accepted client behavior lives in the
 [native-client spec](../specs/native-client-voice-session.md). Direct intended personal
-authentication is accepted as feasible; credential lifecycle and actual media/tool behavior
-still require qualification. Existing offline evidence does not establish live-provider,
-Windows/DCS hardware or real-network behavior.
+authentication is accepted as feasible. After two tool-stage failures, the third
+authorized live adapter probe passed with synthetic input/result and discarded
+audio. Four physical client journeys include two failures, jitter/crackling in the
+third and an operator-reported smooth reply in the fourth, with simulated Core
+actions corroborated in the latter two. The fourth also observed fresh Start/End
+and normal GUI quit leaving external services alive. Full physical qualification,
+DCS execution, acoustic latency, headset and echo handling remain unqualified.
+The scoped first-Mac journey passed; review and publication remain pending.
+The operator's 2026-10-06 scope decision excludes acoustic timing, the broader fault
+campaign and separate headset/echo qualification from #306 acceptance gates. The
+[spec qualification record](../specs/native-client-voice-session.md#qualification-record-2026-10-05)
+owns the evidence and non-gating limitations. Existing offline evidence does not
+establish live-provider, Windows/DCS hardware or real-network behavior.
 
 ## Pilot-Visible Outcomes
 
@@ -81,8 +91,8 @@ qualification; no OAuth-feasibility milestone or transport bake-off is required.
 
 ## Key Risks / Unknowns
 
-- Current Tauri startup requires local runtime/ports; client mode needs independent
-  startup, shutdown, settings/readiness presentation and platform device qualification.
+- Client-mode startup now bypasses local runtime and port preflight. Physical
+  device behavior, readiness presentation and shutdown still need live qualification.
 - Existing provider tests do not establish client admission, actual playback accounting or
   independent outcome retention; these need explicit new verification.
 - A native WebRTC peer must expose external audio and complete tool events. Neither library
