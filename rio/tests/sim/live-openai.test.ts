@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import { EventEmitter } from "node:events";
 import { realpathSync } from "node:fs";
 import { chmod, mkdtemp, rm, writeFile } from "node:fs/promises";
@@ -15,6 +16,12 @@ import type {
   NativeConversationProvider,
 } from "../../src/conversation/provider";
 import { runCli, runProbe } from "./live-openai";
+import {
+  PRERECORDED_PCM_BYTES,
+  PRERECORDED_PCM_SAMPLES,
+  PRERECORDED_PCM_SHA256,
+  prerecordedPcm,
+} from "./live-openai.fixture";
 
 const dirs: string[] = [];
 afterEach(async () => {
@@ -22,16 +29,20 @@ afterEach(async () => {
     await rm(dir, { recursive: true, force: true });
 });
 
-async function input(bytes = 960) {
+async function input() {
   const dir = await mkdtemp(join(tmpdir(), "kiki-live-probe-test-"));
   dirs.push(dir);
-  const pcmPath = join(dir, "input.pcm");
-  await writeFile(pcmPath, Buffer.alloc(bytes));
-  return { optIn: true, authPath: join(dir, "auth.json"), pcmPath };
+  return { optIn: true, authPath: join(dir, "auth.json") };
 }
 
 function fake(
-  mode: "success" | "error" | "hang" | "duplicate" | "unexpected" = "success",
+  mode:
+    | "success"
+    | "error"
+    | "hang"
+    | "duplicate"
+    | "unexpected"
+    | "no-cancel-evidence" = "success",
 ) {
   let observe:
     | ((
@@ -72,7 +83,7 @@ function fake(
     discardNativeInput: () => {},
     cancelNativeResponse: async () => {
       calls.cancel++;
-      observe?.("request", "response-2");
+      if (mode !== "no-cancel-evidence") observe?.("request", "response-2");
       observe?.("ack", "response-2");
     },
     reconcileNativeHistory: async (
@@ -196,28 +207,59 @@ test("invalid admission rejects before factory and credential/network effects", 
       .stage,
     "admission",
   );
-  await writeFile(valid.pcmPath, Buffer.alloc(3));
-  assert.equal((await runProbe(valid, dependencies)).stage, "admission");
   assert.equal(factories, 0);
 });
 
-test("recognizable RIFF/WAVE input rejects before provider creation", async () => {
-  const options = await input(44);
-  const wave = Buffer.alloc(44);
-  wave.write("RIFF", 0, "ascii");
-  wave.write("WAVE", 8, "ascii");
-  await writeFile(options.pcmPath, wave);
+test("fixed prerecorded PCM source has approved identity and format", () => {
+  const first = prerecordedPcm();
+  const second = prerecordedPcm();
+  assert.notStrictEqual(first, second);
+  assert.equal(
+    PRERECORDED_PCM_SHA256,
+    "71a6e8155da84683b3bac62ddfc42a7024d3f0a4431f5e27c04bb19facf46558",
+  );
+  assert.equal(PRERECORDED_PCM_BYTES, 78_080);
+  assert.equal(PRERECORDED_PCM_SAMPLES, 39_040);
+  assert.equal(first.length, PRERECORDED_PCM_BYTES);
+  assert.equal(first.length / 2, PRERECORDED_PCM_SAMPLES);
+  assert.equal(first.length % 2, 0);
+  assert.notEqual(first.toString("ascii", 0, 4), "RIFF");
+  assert.equal(
+    createHash("sha256").update(first).digest("hex"),
+    PRERECORDED_PCM_SHA256,
+  );
+  first.fill(0);
+  assert.equal(
+    createHash("sha256").update(second).digest("hex"),
+    PRERECORDED_PCM_SHA256,
+  );
+});
+
+test("obsolete and extra PCM flags reject before provider creation", async () => {
+  const options = await input();
   let factories = 0;
-  const report = await runProbe(options, {
+  const dependencies = {
     platform: "darwin",
     createProvider: () => {
       factories++;
       return fake().provider;
     },
-  });
-  assert.equal(report.outcome, "fail");
-  assert.equal(report.stage, "admission");
-  assert.equal(report.disconnected, false);
+  };
+  for (const flags of [
+    [
+      "--live-openai",
+      "--auth-path",
+      options.authPath,
+      "--pcm-path",
+      "/tmp/old.pcm",
+    ],
+    ["--live-openai", "--auth-path", options.authPath, "--extra", "value"],
+  ]) {
+    const report = await runCli(flags, dependencies);
+    assert.equal(report.outcome, "fail");
+    assert.equal(report.stage, "admission");
+    assert.equal(report.disconnected, false);
+  }
   assert.equal(factories, 0);
 });
 
@@ -247,7 +289,7 @@ test("importing the probe entry file starts no credential or network work", () =
 
 test("one tool result continues to counted audio, then cancels and reconciles at zero playback", async () => {
   const f = fake();
-  const report = await runProbe(await input(1922), {
+  const report = await runProbe(await input(), {
     ...offline(f),
   });
   assert.equal(report.outcome, "pass");
@@ -275,41 +317,20 @@ test("one tool result continues to counted audio, then cancels and reconciles at
     ],
     [1, 1, 1, 1, 1, 1, 1],
   );
-  assert.equal(f.calls.append, 3); // partial final even-byte frame
+  assert.equal(f.calls.append, 82); // 81 full frames and one even-byte tail
 });
 
-test("completed audio without a cancel request cannot pass", async () => {
-  const f = fake();
-  const report = await runProbe(await input(), {
-    platform: "darwin",
-    createProvider: () => f.provider,
-  });
+test("missing cancel-request evidence fails after audio without reconciling", async () => {
+  const f = fake("no-cancel-evidence");
+  const report = await runProbe(await input(), offline(f));
   assert.equal(report.outcome, "fail");
+  assert.equal(report.stage, "cancel");
+  assert.equal(report.audioSamples > 0, true);
+  assert.equal(f.calls.cancel, 1);
   assert.equal(report.cancelled, false);
+  assert.equal(report.reconciled, false);
+  assert.equal(f.calls.reconcile, 0);
   assert.equal(f.calls.disconnect, 1);
-});
-
-test("admission deadline stops a delayed read before provider creation", async () => {
-  const options = await input();
-  let release!: (pcm: Buffer) => void;
-  let created = 0;
-  const late = new Promise<Buffer>((resolve) => {
-    release = resolve;
-  });
-  const report = await runProbe(options, {
-    platform: "darwin",
-    deadlineMs: 10,
-    readPcm: () => late,
-    createProvider: () => {
-      created++;
-      return fake().provider;
-    },
-  });
-  assert.equal(report.stage, "admission");
-  assert.equal(report.outcome, "fail");
-  release(Buffer.alloc(960));
-  await new Promise<void>((resolve) => setImmediate(resolve));
-  assert.equal(created, 0);
 });
 
 test("CLI signal aborts a stalled operation and removes handlers", async () => {
@@ -317,13 +338,7 @@ test("CLI signal aborts a stalled operation and removes handlers", async () => {
   const emitter = new EventEmitter();
   const f = fake("hang");
   const pending = runCli(
-    [
-      "--live-openai",
-      "--auth-path",
-      options.authPath,
-      "--pcm-path",
-      options.pcmPath,
-    ],
+    ["--live-openai", "--auth-path", options.authPath],
     { platform: "darwin", createProvider: () => f.provider },
     emitter,
   );

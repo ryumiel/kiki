@@ -1,6 +1,4 @@
 /** Explicit, bounded operator probe. Importing this module has no live effects. */
-import { constants } from "node:fs";
-import { open } from "node:fs/promises";
 import https from "node:https";
 import { isAbsolute, resolve } from "node:path";
 import WebSocket from "ws";
@@ -11,9 +9,8 @@ import {
 } from "../../src/conversation/policy";
 import type { ConversationProvider } from "../../src/conversation/provider";
 import { CONVERSATION_TOOLS } from "../../src/conversation/tools";
+import { prerecordedPcm } from "./live-openai.fixture";
 
-// Keep encoded appends far below the adapter's 2 MiB WebSocket buffer bound.
-const LIMIT_BYTES = 128 * 1024;
 const DEADLINE_MS = 45_000;
 const OPERATION = "live-probe";
 type Stage =
@@ -45,7 +42,6 @@ export type ProbeResult = {
 export type ProbeOptions = {
   optIn: boolean;
   authPath: string;
-  pcmPath: string;
 };
 export type ProbeDependencies = {
   platform?: string;
@@ -56,53 +52,11 @@ export type ProbeDependencies = {
       id?: string,
     ) => void,
   ) => ConversationProvider;
-  readPcm?: (path: string) => Promise<Buffer>;
   signal?: AbortSignal;
   deadlineMs?: number;
 };
 
 const canonical = (path: string) => isAbsolute(path) && resolve(path) === path;
-async function readPcm(path: string): Promise<Buffer> {
-  const file = await open(
-    path,
-    constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK,
-  );
-  try {
-    const stat = await file.stat();
-    if (
-      !stat.isFile() ||
-      stat.size < 2 ||
-      stat.size > LIMIT_BYTES ||
-      stat.size % 2
-    )
-      throw Error();
-    const pcm = Buffer.alloc(stat.size);
-    let used = 0;
-    while (used < pcm.length) {
-      const { bytesRead } = await file.read(pcm, used, pcm.length - used, used);
-      if (!bytesRead) throw Error();
-      used += bytesRead;
-    }
-    const after = await file.stat();
-    if (
-      after.dev !== stat.dev ||
-      after.ino !== stat.ino ||
-      after.size !== stat.size ||
-      after.mtimeMs !== stat.mtimeMs
-    )
-      throw Error();
-    // This operator input is raw PCM; reject the common container signature.
-    if (
-      pcm.length >= 12 &&
-      pcm.toString("ascii", 0, 4) === "RIFF" &&
-      pcm.toString("ascii", 8, 12) === "WAVE"
-    )
-      throw Error();
-    return pcm;
-  } finally {
-    await file.close();
-  }
-}
 
 export async function runProbe(
   options: ProbeOptions,
@@ -132,7 +86,7 @@ export async function runProbe(
     finish = resolve;
     rejectDone = () => reject(Error());
   });
-  // The deadline may fire while admission I/O is still pending.
+  // The deadline can fire during any provider operation.
   void done.catch(() => {});
   // A failure is deliberately reported only as the fixed current stage.
   const fail = () => {
@@ -146,8 +100,7 @@ export async function runProbe(
     if (
       (dependencies.platform ?? process.platform) !== "darwin" ||
       !options.optIn ||
-      !canonical(options.authPath) ||
-      !canonical(options.pcmPath)
+      !canonical(options.authPath)
     )
       return result;
     const remaining =
@@ -155,10 +108,7 @@ export async function runProbe(
     if (remaining <= 0 || dependencies.signal?.aborted) return result;
     timer = setTimeout(fail, remaining);
     dependencies.signal?.addEventListener("abort", onAbort, { once: true });
-    const pcm = await Promise.race([
-      (dependencies.readPcm ?? readPcm)(options.pcmPath),
-      done as Promise<never>,
-    ]);
+    const pcm = prerecordedPcm();
     if (failed || dependencies.signal?.aborted) return result;
     let secondResponse: string | undefined;
     let expectedCallId: string | undefined;
@@ -421,13 +371,12 @@ export async function runProbe(
 
 function parseArgs(args: string[]): ProbeOptions | null {
   if (
-    args.length !== 5 ||
+    args.length !== 3 ||
     args[0] !== "--live-openai" ||
-    args[1] !== "--auth-path" ||
-    args[3] !== "--pcm-path"
+    args[1] !== "--auth-path"
   )
     return null;
-  return { optIn: true, authPath: args[2] ?? "", pcmPath: args[4] ?? "" };
+  return { optIn: true, authPath: args[2] ?? "" };
 }
 
 type SignalSource = {
@@ -447,7 +396,6 @@ export async function runCli(
   const options = parseArgs(args) ?? {
     optIn: false,
     authPath: "",
-    pcmPath: "",
   };
   try {
     return await runProbe(options, {

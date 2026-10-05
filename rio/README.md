@@ -268,14 +268,13 @@ smoke remains pending; fixture success does not establish live provider support.
 
 For offline proof and a separately authorized live check, use these commands from
 the repository root after installing Rio's existing dependencies. The live check
-requires an authorized personal route and prerecorded raw PCM16LE mono 24 kHz input:
+requires an authorized personal route:
 
 ```bash
 cd rio
 node -r ts-node/register --test tests/sim/live-openai.test.ts
 node -r ts-node/register tests/sim/live-openai.ts --live-openai \
-  --auth-path /absolute/private/codex-auth.json \
-  --pcm-path /absolute/path/prerecorded-24khz-mono-s16le.pcm
+  --auth-path /absolute/private/codex-auth.json
 ```
 
 The first command is the offline probe regression suite; it uses local fake
@@ -284,12 +283,16 @@ the authorized live compatibility check.
 
 The auth path must be the canonical absolute path to the existing private source;
 the probe uses the production credential reader and does not alter that source.
-The input must be a nonempty, even-byte raw PCM file of at most 128 KiB, with no
-WAV header. The probe sends it in bounded chunks; a final partial chunk is valid.
-Missing opt-in, invalid paths, unsupported platforms, and malformed input fail
-before credential or network effects. No microphone, speaker, or Core service is
-involved. A synthetic result for `COMMS.GROUND_POWER_ON` requests one continuation;
-received output is counted and discarded, then cancelled and reconciled at zero
+The sole input is the [embedded prerecorded fixture](tests/sim/live-openai.fixture.ts):
+nonprivate macOS TTS saying "Request ground power on," sourced from
+`.ephemeral/306-prerecorded.pcm` with its SHA-256 recorded in the module. It is raw
+PCM16LE mono 24 kHz, 39,040 samples (1.6266667 seconds). The probe decodes a fresh
+buffer after admission and sends it in bounded chunks. It accepts no media-file
+path. Missing opt-in, invalid auth-path syntax, extra flags, and unsupported
+platforms fail before credential or network effects. No microphone, speaker, or
+Core service is involved. A synthetic result for `COMMS.GROUND_POWER_ON` requests
+one continuation. Received output is counted and discarded, then cancelled and
+reconciled at zero
 played samples. A pass means configuration, the expected tool continuation,
 nonzero output, cancellation, history reconciliation and disconnect were observed.
 It does not claim audible playback. The 45-second total deadline and any failure
