@@ -3,7 +3,8 @@
 **Status:** Accepted intended behavior; Rio gateway/session and desktop transport
 have offline actual-peer qualification. The direct OpenAI adapter has local fake
 qualification. After two tool-stage failures, the third authorized live probe
-passed the bounded adapter criteria. Two separate physical client journeys failed;
+passed the bounded adapter criteria. Of three physical client journeys, the first
+two failed and the third produced an audible reply with jitter/crackling;
 physical/live client qualification remains pending under
 [#306](https://github.com/ryumiel/kiki/issues/306).
 
@@ -216,9 +217,9 @@ only when a concrete compatibility or media need justifies it; no worker protoco
 or dual-transport implementation is required now. Direct intended personal
 authentication feasibility is accepted. Local fake fixtures exercise the selected
 credential/connect recipe without implementing a competing OAuth refresh owner.
-The third personal live probe passed the bounded adapter criteria; both separate
-physical client journeys failed, and physical/live client qualification remains
-pending.
+The third personal live probe passed the bounded adapter criteria. Three separate
+physical client journeys include two failures and an audible reply with
+jitter/crackling in the third; physical/live client qualification remains pending.
 
 ### Scope restraint
 
@@ -391,7 +392,32 @@ was verified absent. The temporary driver was restored exactly to the reviewed
 source revision. This diagnostic establishes neither audible/acoustic
 qualification nor that physical attempt two is fixed.
 
-The current physical count is two journeys, both failed, with zero measured acoustic
+A third, separately authorized physical journey used source revision
+`5531691f426420e73212f446a39c9446b0a39c9c` with the normal `Kiki.app`
+bundle, production Rio personal route/profile, authenticated simulated Core and
+the same built-in devices. It used one operation and one observed capture
+admission/release. The conservative pre-Start to post-End observation bound was
+107.9 seconds; no second Start, interruption timing or acoustic measurement was
+attempted. The operator heard a reply with jitter/crackling. A buffer problem was
+an operator hypothesis, not a verified cause. The UI showed
+`COMMS.TANKER_REQUEST_REFUEL: EXECUTED`. The fresh isolated Core log contained
+exactly one simulated execution of `COMMS.TANKER_REQUEST_REFUEL`, and Rio recorded
+sending the matching intent. Together these corroborate an in-memory simulated
+Core action; they establish neither real DCS execution nor exact trace correlation.
+
+After End, the operation was idle, the provider unavailable and both devices
+ready. Capture admission/release and actual capture/playback pause, join and
+listener removal logged `complete`; no `Timing` phase failure was observed.
+Repeated teardown route results reported `Device` failures, distinct from the
+completed actual cleanup operations. CUA Cmd+Q reported “App quit”, but the bounded
+preparation supervisor expired after 300 seconds during post-End handling. All
+owned processes were already absent at the post-quit check, so external service
+survival and attribution of exit solely to GUI quit were not established. No
+manual SIGINT was sent. The supervisor recorded Core, Rio and desktop exit codes
+0; owned processes, ports and socket were verified absent.
+
+The current physical count is three journeys, with no full qualification pass and
+zero measured acoustic
 trials; latency distributions and targets are unavailable. Fast or interrupted
 audible output, device
 route changes, unavailable-service timing and credential revocation remain
@@ -399,7 +425,8 @@ unqualified live. Headset and speaker/echo handling remain separately unqualifie
 no headset, DCS, LAN or WebRTC qualification is established. Existing software
 tests exercise bounded stopping and fault paths but cannot establish the last
 audible sample. A simulated Core result must be identified as simulated execution
-rather than a DCS effect; this journey confirmed neither. An authentication
+rather than a DCS effect; the third journey corroborated an in-memory simulated
+Core action, while any DCS effect remains unconfirmed in this record. An authentication
 rejection can substantiate failure only; it cannot count as tool or playback
 success. NC-01–NC-08 acceptance and physical/live qualification remain pending under [#306](https://github.com/ryumiel/kiki/issues/306).
 

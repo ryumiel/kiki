@@ -375,7 +375,8 @@ bounded adapter exchange with synthetic input/result, without devices or Core.
 The 8,634 ms is total probe elapsed time, not acoustic stop latency. The two
 prior failures retain their separate observations and unknowns.
 
-Two subsequent physical client journeys failed separately. A partial provider
-transcript does not prove audible output or tool completion/execution. Their
+Three subsequent physical client journeys include two failures and a third
+audible reply with jitter/crackling and a corroborated in-memory simulated Core
+action. This establishes no real DCS execution. Their
 actual-device observations, cleanup and remaining qualification gates are
 owned by the [spec qualification record](../docs/specs/native-client-voice-session.md#qualification-record-2026-10-05).

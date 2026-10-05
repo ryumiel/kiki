@@ -1,6 +1,6 @@
 # Kiki Desktop
 
-> **Status**: Local-runtime desktop and macOS Rio client transport have offline actual-peer qualification. The third live adapter probe passed; two physical client journeys failed. Physical/live client qualification remains [#306](https://github.com/ryumiel/kiki/issues/306).
+> **Status**: Local-runtime desktop and macOS Rio client transport have offline actual-peer qualification. The third live adapter probe passed; three physical client journeys include two failures and an audible reply with jitter/crackling. Physical/live client qualification remains [#306](https://github.com/ryumiel/kiki/issues/306).
 > **Location**: `desktop/` (frontend), `crates/kiki-desktop/` (Tauri backend)
 > **Framework**: Tauri 2.0 + React + TypeScript
 
@@ -60,8 +60,9 @@ device tests do not activate a
 microphone or speaker; #306 owns physical qualification.
 The [qualification record](../docs/specs/native-client-voice-session.md#qualification-record-2026-10-05)
 records the two earlier adapter failures, the separate third adapter pass and
-two failed journeys with built-in devices. Audible playback and Core actions
-were unconfirmed; zero acoustic trials were measured. Physical recovery and
+three journeys with built-in devices. The third produced an audible reply with
+jitter/crackling and a corroborated simulated Core action; zero acoustic trials were
+measured. Full physical qualification, recovery and
 headset/speaker qualification remain open.
 
 Native media [operation and cleanup logs](../crates/kiki-desktop/src/native_media.rs)

@@ -35,8 +35,10 @@ have offline implementation evidence. Accepted client behavior lives in the
 [native-client spec](../specs/native-client-voice-session.md). Direct intended personal
 authentication is accepted as feasible. After two tool-stage failures, the third
 authorized live adapter probe passed with synthetic input/result and discarded
-audio. Two separate physical client journeys failed; audible playback, Core actions,
-recovery and acoustic latency remain unqualified. The [spec qualification record](../specs/native-client-voice-session.md#qualification-record-2026-10-05)
+audio. Three separate physical client journeys include two failures and a third
+audible reply with jitter/crackling and a corroborated in-memory simulated Core
+action. Full physical qualification, DCS execution, recovery and acoustic latency
+remain open. The [spec qualification record](../specs/native-client-voice-session.md#qualification-record-2026-10-05)
 owns the evidence and remaining gates. Existing offline evidence does not
 establish live-provider, Windows/DCS hardware or real-network behavior.
 
