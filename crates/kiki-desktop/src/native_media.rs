@@ -1716,6 +1716,27 @@ impl DeviceMedia {
             .route
             .test_fail_remove();
     }
+    #[cfg(test)]
+    pub(crate) fn test_publish_output_fault_on_stop(&mut self) {
+        let session = self.output.as_mut().expect("test output admitted");
+        let stop = Arc::clone(&session.monitor_stop);
+        let queue = Arc::clone(&session.queue);
+        let faulted = Arc::clone(&session.faulted);
+        let latest = Arc::clone(&session.latest);
+        let (entered_tx, entered_rx) = std::sync::mpsc::sync_channel(1);
+        session.monitor = Some(thread::spawn(move || {
+            entered_tx.send(()).unwrap();
+            // Model an iteration past its stop check. Stop releases publication,
+            // and joining the monitor establishes completion without sleeps.
+            while !stop.load(Ordering::Acquire) {
+                thread::yield_now();
+            }
+            let _ = queue.lock().fail::<()>(MediaError::Timing);
+            faulted.store(true, Ordering::Release);
+            *latest.lock() = Err(MediaError::Timing);
+        }));
+        entered_rx.recv().unwrap();
+    }
     #[cfg(all(test, target_os = "macos"))]
     pub(crate) fn test_output_timing_fault(&mut self) {
         let mut accounting = Accounting::fixture(1);
@@ -1800,28 +1821,51 @@ impl DeviceMedia {
     }
     /// Release a normally drained output so the next response can use the same
     /// healthy device owner. A completed cursor is established by `progress`.
+    #[cfg(test)]
     pub(crate) fn finish_output(
         &mut self,
         operation: &str,
         output: &str,
     ) -> Result<(), MediaError> {
-        let session = self.output.as_ref().ok_or(MediaError::Identity)?;
+        self.finish_output_observed(operation, output).0
+    }
+    pub(crate) fn finish_output_observed(
+        &mut self,
+        operation: &str,
+        output: &str,
+    ) -> (Result<(), MediaError>, Option<MediaError>) {
+        let Some(session) = self.output.as_ref() else {
+            return (Err(MediaError::Identity), None);
+        };
         let queue = session.queue.lock();
         if queue.operation != operation || queue.output != output {
-            return Err(MediaError::Identity);
+            return (Err(MediaError::Identity), None);
         }
         drop(queue);
-        if !self.progress()?.complete {
-            return Err(MediaError::Sequence);
+        match self.progress() {
+            Ok(progress) if progress.complete => {}
+            Ok(_) => return (Err(MediaError::Sequence), None),
+            Err(error) => return (Err(error), None),
         }
-        let mut session = self.output.take().ok_or(MediaError::Identity)?;
+        let Some(mut session) = self.output.take() else {
+            return (Err(MediaError::Identity), None);
+        };
         self.retired.insert(output.to_owned());
-        if session.stop_stream().is_some() || session.cleanup_fault {
+        let cleanup_error = session.stop_stream();
+        // Completion can overlap an already-running monitor iteration. Carry
+        // its settled evidence independently of the existing cleanup result.
+        let fault = session.queue.lock().fault.or_else(|| {
+            session
+                .faulted
+                .load(Ordering::Acquire)
+                .then(|| callback_error(&session.fault_code))
+        });
+        if cleanup_error.is_some() || session.cleanup_fault {
             self.ready = false;
             self.output = Some(session);
-            return Err(MediaError::Stream);
+            return (Err(MediaError::Stream), fault);
         }
-        Ok(())
+        (Ok(()), fault)
     }
     #[cfg(test)]
     pub(crate) fn interrupt(&mut self, operation: &str, output: &str) -> Result<u64, MediaError> {
@@ -2006,24 +2050,7 @@ mod tests {
         let _media_guard = TEST_MEDIA_LOCK.lock();
         let mut media = DeviceMedia::test_ready();
         media.begin_output_test(OP, "1", 48_000).unwrap();
-        let session = media.output.as_mut().unwrap();
-        let stop = Arc::clone(&session.monitor_stop);
-        let queue = Arc::clone(&session.queue);
-        let faulted = Arc::clone(&session.faulted);
-        let latest = Arc::clone(&session.latest);
-        let (entered_tx, entered_rx) = std::sync::mpsc::sync_channel(1);
-        session.monitor = Some(thread::spawn(move || {
-            entered_tx.send(()).unwrap();
-            // Model an iteration past its stop check. End's stop flag releases
-            // publication, and joining the monitor establishes completion.
-            while !stop.load(Ordering::Acquire) {
-                thread::yield_now();
-            }
-            let _ = queue.lock().fail::<()>(MediaError::Timing);
-            faulted.store(true, Ordering::Release);
-            *latest.lock() = Err(MediaError::Timing);
-        }));
-        entered_rx.recv().unwrap();
+        media.test_publish_output_fault_on_stop();
         assert_eq!(media.end(), Some(MediaError::Timing));
         assert!(!media.is_ready());
         assert!(

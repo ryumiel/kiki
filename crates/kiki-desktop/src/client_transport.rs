@@ -1143,10 +1143,16 @@ impl Worker {
                 }
                 if done {
                     let retired = self.media.as_mut().map(|m| {
-                        m.finish_output(
+                        m.finish_output_observed(
                             self.operation.as_deref().unwrap_or_default(),
                             &id.to_string(),
                         )
+                    });
+                    let retired = retired.map(|(result, fault)| {
+                        if let Some(error) = fault {
+                            self.media_fault("output retirement", error);
+                        }
+                        result
                     });
                     if self.media_failed("output retirement", retired) {
                         self.output_fault("output cleanup failed");
@@ -1833,6 +1839,55 @@ mod tests {
             worker.local_end();
             assert_eq!(worker.snapshot.lock().recovery, original);
             assert!(original.contains("output interruption / Timing"));
+        }
+    }
+
+    #[test]
+    fn completed_output_retains_fault_published_during_retirement_join() {
+        let _media_guard = crate::native_media::TEST_MEDIA_LOCK.lock();
+        for cleanup_failed in [false, true] {
+            let mut worker = diagnostic_worker();
+            worker.media = Some(DeviceMedia::test_idle());
+            worker.media.as_mut().unwrap().new_operation(OP).unwrap();
+            worker.operation = Some(OP.into());
+            worker.output_audio(&json!({"operation_id":OP,"output_id":1,
+                "start_sample":0,"pcm_base64":STANDARD.encode([0u8; 960])}));
+            worker.output_done(&json!({"operation_id":OP,"output_id":1,"final_samples":480}));
+            let media = worker.media.as_mut().unwrap();
+            media.test_drain_output(960);
+            media.test_publish_output_fault_on_stop();
+            if cleanup_failed {
+                media.test_fail_output_cleanup();
+            }
+            worker.last_progress = Instant::now() - Duration::from_millis(100);
+            worker.poll_media();
+            assert_eq!(
+                worker.first_media_fault,
+                Some(MediaFault {
+                    phase: "output retirement",
+                    error: MediaError::Timing
+                })
+            );
+            assert!(worker.output.is_none());
+            assert_eq!(worker.media.as_ref().unwrap().is_ready(), !cleanup_failed);
+            let playback: Value = worker
+                .writer
+                .iter()
+                .filter_map(|line| serde_json::from_slice::<Value>(&line.bytes).ok())
+                .find(|value| value["type"] == "playback")
+                .unwrap();
+            assert_eq!(playback["played_samples"], 480);
+            assert_eq!(
+                playback["state"],
+                if cleanup_failed {
+                    "aborted"
+                } else {
+                    "complete"
+                }
+            );
+            let original = worker.snapshot.lock().recovery.clone();
+            worker.local_end();
+            assert_eq!(worker.snapshot.lock().recovery, original);
         }
     }
 
