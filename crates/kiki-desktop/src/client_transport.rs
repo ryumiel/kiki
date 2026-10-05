@@ -1176,10 +1176,16 @@ impl Worker {
     fn output_fault(&mut self, reason: &str) {
         if let Some(output) = self.output.take() {
             let interrupted = self.media.as_mut().map(|m| {
-                m.interrupt(
+                m.interrupt_observed(
                     self.operation.as_deref().unwrap_or_default(),
                     &output.id.to_string(),
                 )
+            });
+            let interrupted = interrupted.map(|(result, fault)| {
+                if let Some(error) = fault {
+                    self.media_fault("output interruption", error);
+                }
+                result
             });
             let cursor = match interrupted {
                 Some(Ok(cursor)) => cursor,
@@ -1202,10 +1208,13 @@ impl Worker {
         let Some(output) = self.output.take() else {
             return Ok((None, 0));
         };
-        let result = self.media.as_mut().ok_or(())?.interrupt(
+        let (result, fault) = self.media.as_mut().ok_or(())?.interrupt_observed(
             self.operation.as_deref().unwrap_or_default(),
             &output.id.to_string(),
         );
+        if let Some(error) = fault {
+            self.media_fault("output interruption", error);
+        }
         let cursor = match result {
             Ok(cursor) => cursor,
             Err(error) => {
@@ -1793,6 +1802,38 @@ mod tests {
         assert_eq!(worker.snapshot.lock().recovery, original);
         worker.attach();
         assert_eq!(worker.snapshot.lock().recovery, original);
+    }
+
+    #[test]
+    fn interruption_before_progress_preserves_monitor_fault_through_end() {
+        let _media_guard = crate::native_media::TEST_MEDIA_LOCK.lock();
+        for cleanup_failed in [false, true] {
+            let mut worker = diagnostic_worker();
+            worker.media = Some(DeviceMedia::test_idle());
+            worker.media.as_mut().unwrap().new_operation(OP).unwrap();
+            worker.operation = Some(OP.into());
+            worker.output_audio(&json!({"operation_id":OP,"output_id":1,
+                "start_sample":0,"pcm_base64":STANDARD.encode([0u8; 960])}));
+            worker.media.as_mut().unwrap().test_output_timing_fault();
+            if cleanup_failed {
+                worker.media.as_mut().unwrap().test_fail_output_cleanup();
+                assert_eq!(worker.interrupt_output(), Err(()));
+            } else {
+                assert_eq!(worker.interrupt_output(), Ok((Some(1), 0)));
+            }
+            assert!(worker.output.is_none());
+            assert_eq!(
+                worker.first_media_fault,
+                Some(MediaFault {
+                    phase: "output interruption",
+                    error: MediaError::Timing
+                })
+            );
+            let original = worker.snapshot.lock().recovery.clone();
+            worker.local_end();
+            assert_eq!(worker.snapshot.lock().recovery, original);
+            assert!(original.contains("output interruption / Timing"));
+        }
     }
 
     #[test]
