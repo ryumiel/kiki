@@ -33,7 +33,10 @@ function fake(
   mode: "success" | "error" | "hang" | "duplicate" | "unexpected" = "success",
 ) {
   let observe:
-    | ((kind: "request" | "ack", responseId: string) => void)
+    | ((
+        kind: "request" | "ack" | "response-create" | "tool-output",
+        id?: string,
+      ) => void)
     | undefined;
   const calls = {
     connect: 0,
@@ -58,6 +61,7 @@ function fake(
     },
     commitNativeInput: () => {
       calls.commit++;
+      observe?.("response-create");
       queueMicrotask(() => {
         void flow();
       });
@@ -118,6 +122,8 @@ function fake(
     if (!first || mode === "duplicate") return;
     generation("live-probe", "response-1");
     if (!first.continueResponse || calls.retired !== 1) return;
+    observe?.("tool-output", "call-1");
+    observe?.("response-create");
     response("live-probe", "response-2");
     audio({
       operationId: "live-probe",
@@ -154,7 +160,10 @@ const offline = (f: ReturnType<typeof fake>) => ({
   platform: "darwin",
   createProvider: (
     _path: string,
-    observe: (kind: "request" | "ack", responseId: string) => void,
+    observe: (
+      kind: "request" | "ack" | "response-create" | "tool-output",
+      id?: string,
+    ) => void,
   ) => {
     // Match the fake provider's acknowledgement to the probe's observation seam.
     f.setObserve(observe);
@@ -320,10 +329,11 @@ test("duplicate and unexpected tool proposals never earn another continuation", 
   }
 });
 
-test("production adapter requires an observed cancel request and acknowledgement", {
+test("production adapter requires correlated tool continuation and cancellation", {
   skip: process.platform !== "darwin",
 }, async () => {
-  for (const completeBeforeAudio of [true, false]) {
+  for (const scenario of ["completed", "valid", "unsolicited"] as const) {
+    const completeBeforeAudio = scenario === "completed";
     const options = await input();
     const privateDir = await mkdtemp(
       join(realpathSync(tmpdir()), "kiki-probe-auth-"),
@@ -338,6 +348,8 @@ test("production adapter requires an observed cancel request and acknowledgement
     );
     let cancelRequests = 0;
     let truncates = 0;
+    let toolOutputs = 0;
+    let responseCreates = 0;
     const report = await runProbe(options, {
       platform: "darwin",
       deadlineMs: 2_000,
@@ -372,13 +384,23 @@ test("production adapter requires an observed cancel request and acknowledgement
           const message = JSON.parse(data) as {
             type: string;
             session?: object;
+            item?: { type?: string; call_id?: string };
           };
           callback?.();
+          if (
+            message.type === "conversation.item.create" &&
+            message.item?.type === "function_call_output"
+          ) {
+            toolOutputs++;
+            observe("tool-output", message.item.call_id);
+          }
           if (message.type === "session.update")
             queueMicrotask(() =>
               emit({ type: "session.updated", session: message.session }),
             );
           if (message.type === "response.create") {
+            responseCreates++;
+            observe("response-create");
             responses++;
             if (responses === 1)
               queueMicrotask(() => {
@@ -396,6 +418,17 @@ test("production adapter requires an observed cancel request and acknowledgement
                   response_id: "r1",
                   item,
                 });
+                if (scenario === "unsolicited") {
+                  emit({ type: "response.created", response: { id: "r2" } });
+                  emit({
+                    type: "response.output_audio.delta",
+                    response_id: "r2",
+                    item_id: "audio-item",
+                    content_index: 0,
+                    delta: Buffer.alloc(960).toString("base64"),
+                  });
+                  return;
+                }
                 emit({
                   type: "response.done",
                   response: { id: "r1", status: "completed", output: [item] },
@@ -500,10 +533,12 @@ test("production adapter requires an observed cancel request and acknowledgement
         });
       },
     });
-    assert.equal(report.outcome, completeBeforeAudio ? "fail" : "pass");
-    assert.equal(report.cancelled, !completeBeforeAudio);
-    assert.equal(cancelRequests, completeBeforeAudio ? 0 : 1);
-    assert.equal(truncates, completeBeforeAudio ? 0 : 1);
+    assert.equal(report.outcome, scenario === "valid" ? "pass" : "fail");
+    assert.equal(report.cancelled, scenario === "valid");
+    assert.equal(cancelRequests, scenario === "valid" ? 1 : 0);
+    assert.equal(truncates, scenario === "valid" ? 1 : 0);
+    assert.equal(toolOutputs, scenario === "unsolicited" ? 0 : 1);
+    assert.equal(responseCreates, scenario === "unsolicited" ? 1 : 2);
     assert.equal(report.disconnected, true);
   }
 });

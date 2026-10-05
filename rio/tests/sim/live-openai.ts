@@ -51,7 +51,10 @@ export type ProbeDependencies = {
   platform?: string;
   createProvider?: (
     authPath: string,
-    observeCancellation: (kind: "request" | "ack", responseId: string) => void,
+    observeWire: (
+      kind: "request" | "ack" | "response-create" | "tool-output",
+      id?: string,
+    ) => void,
   ) => ConversationProvider;
   readPcm?: (path: string) => Promise<Buffer>;
   signal?: AbortSignal;
@@ -151,13 +154,32 @@ export async function runProbe(
     ]);
     if (failed || dependencies.signal?.aborted) return result;
     let secondResponse: string | undefined;
+    let expectedCallId: string | undefined;
+    let responseCreates = 0;
+    let toolOutputSeen = false;
+    let continuationCreateSeen = false;
     let cancellationRequest = false;
     let cancellationAck = false;
-    const observeCancellation = (
-      kind: "request" | "ack",
-      responseId: string,
+    const observeWire = (
+      kind: "request" | "ack" | "response-create" | "tool-output",
+      id?: string,
     ) => {
-      if (!stopped && responseId === secondResponse) {
+      if (stopped || failed) return;
+      if (kind === "response-create") {
+        responseCreates++;
+        if (responseCreates === 2 && toolOutputSeen)
+          continuationCreateSeen = true;
+        else if (responseCreates !== 1) fail();
+      } else if (kind === "tool-output") {
+        if (
+          !expectedCallId ||
+          id !== expectedCallId ||
+          toolOutputSeen ||
+          secondResponse
+        )
+          fail();
+        else toolOutputSeen = true;
+      } else if (id === secondResponse) {
         if (kind === "request") cancellationRequest = true;
         if (kind === "ack" && cancellationRequest) cancellationAck = true;
       }
@@ -183,7 +205,15 @@ export async function runProbe(
                 const message = JSON.parse(String(data)) as {
                   type?: string;
                   response_id?: string;
+                  item?: { type?: string; call_id?: string };
                 };
+                if (message.type === "response.create")
+                  observe("response-create");
+                if (
+                  message.type === "conversation.item.create" &&
+                  message.item?.type === "function_call_output"
+                )
+                  observe("tool-output", message.item.call_id);
                 if (message.type === "response.cancel" && message.response_id)
                   observe("request", message.response_id);
               } catch {
@@ -212,7 +242,7 @@ export async function runProbe(
             return socket;
           },
         }))
-    )(options.authPath, observeCancellation);
+    )(options.authPath, observeWire);
     provider = nativeProvider;
     const native = nativeProvider.native;
     if (!native?.bindNativeOperation) return result;
@@ -231,8 +261,17 @@ export async function runProbe(
         fail();
         return false;
       }
-      if (!firstResponse) firstResponse = responseId;
-      else {
+      if (!firstResponse) {
+        if (responseCreates !== 1) {
+          fail();
+          return false;
+        }
+        firstResponse = responseId;
+      } else {
+        if (!toolOutputSeen || !continuationCreateSeen) {
+          fail();
+          return false;
+        }
         secondResponse = responseId;
         result.continued = true;
         result.stage = "audio";
@@ -254,6 +293,7 @@ export async function runProbe(
         return null;
       }
       result.toolCount = 1;
+      expectedCallId = proposal.callId;
       result.stage = "continuation";
       return {
         output: '{"success":false,"outcome":"rejected","reason":"PROBE_ONLY"}',
