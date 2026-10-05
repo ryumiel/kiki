@@ -127,6 +127,38 @@ late results, uncertain connection loss, reconnect/resync and provider replaceme
 processes and ports are closed in cleanup. Provider unit tests additionally cover interruption,
 old-session events, pending limits and shutdown without a consuming UI.
 
+## Offline native-client qualification
+
+On Apple Silicon macOS, from the repository root:
+
+```bash
+git lfs pull
+npm --prefix rio ci
+npm --prefix rio run test:offline-native
+```
+
+The last command builds the existing `kiki-desktop` test executable and
+`kiki-headless` simulation with `--no-default-features`, using two Cargo jobs.
+It then starts the actual Rust client worker, the production Rio
+gateway/session/coordinator/state clients, and authenticated Core simulation on
+isolated loopback ports. It uses private `/private/tmp` directories, a public
+fixture token, and software media devices; it reads no provider credentials or
+normal app data. Missing build prerequisites or unsupported platforms fail the
+command.
+
+| Evidence command | Boundary checked |
+| --- | --- |
+| `npm --prefix rio run test:offline-native` | Actual Rust/Rio/Core attach, Ready, Start, contiguous 967-sample PTT, recorded Core action, separate Rio/Core rejection, observed outcome, media-pressure End, fresh Start, pending-Start cancellation and 10-second setup timeout; production Rio native mode receives competing legacy audio frames while the Rust client remains admitted, and external Rio/Core survive client quit. |
+| `npm --prefix rio test -- src/transport/native-gateway.test.ts src/conversation/native-session.test.ts src/transport/native-writer.test.ts src/transport/native-endpoint.test.ts src/transport/native-source.test.ts src/transport/audio-ws.test.ts` | Owner cases for partial/oversize frames, noncontiguous input, silent peers, bounded queues, output bursts, unseen-output interruption, closure before/after dispatch, correlation loss, retention/expiry, restart loss and stale callbacks. The production legacy admission gate is tested with both contenders otherwise able to submit, so only the selected source calls through. |
+| `npm --prefix rio run test:simulation` | Separate Rio/Core process faults, authenticated simulation and no replay. |
+| `CARGO_BUILD_JOBS=2 RUST_TEST_THREADS=1 cargo test -p kiki-speech --no-default-features ptt_dispatcher::tests::e2e_dispatched_simple_produces_correct_tool_request -- --exact` | Independent Rust local speech/PTT recognition-to-tool path. |
+
+These are software-boundary checks. [Issue #306](https://github.com/ryumiel/kiki/issues/306)
+owns physical microphone, speaker, route, audible latency and live provider
+qualification. [Issue #317](https://github.com/ryumiel/kiki/issues/317) owns
+compatibility retirement. The OpenAI adapter is not required for this offline
+test.
+
 ## Deployment boundary
 
 One explicitly launched Rio CLI owns the conversation in this simulation deployment; do not

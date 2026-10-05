@@ -15,7 +15,8 @@
     "simulate:transcripts": "node -r ts-node/register tests/sim/transcript.ts",
     "text-test": "npx tsx src/cli-text.ts",
     "simulation": "node -r ts-node/register src/cli-simulation.ts",
-    "test:simulation": "node -r ts-node/register tests/sim/control-loop.ts"
+    "test:simulation": "node -r ts-node/register tests/sim/control-loop.ts",
+    "test:offline-native": "node -r ts-node/register tests/sim/native-client.ts"
   },
   "dependencies": {
     "dotenv": "^16.4.0",

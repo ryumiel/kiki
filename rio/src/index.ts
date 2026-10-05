@@ -10,7 +10,10 @@ import { resolveAppPaths } from "./paths";
 import { startAudioServer } from "./transport/audio-ws";
 import { nativeEndpointPath } from "./transport/native-endpoint";
 import { NativeGateway } from "./transport/native-gateway";
-import { selectCloudSource } from "./transport/native-source";
+import {
+  gateLegacyCloudStart,
+  selectCloudSource,
+} from "./transport/native-source";
 import { loadIpcToken } from "./transport/token";
 
 const log = createLogger("rio:index");
@@ -142,33 +145,33 @@ function startLocalAudioServer() {
   return startAudioServer({
     port: Number(process.env.AUDIO_WS_PORT ?? "8080"),
     token: ipcToken,
-    onStart: (channel) => {
-      if (
-        cloudSource !== "legacy" ||
-        !provider?.pcm ||
-        (!channel?.is_fallback && channel?.recipient_type !== "SystemAgent")
-      )
+    onStart: (channel) =>
+      gateLegacyCloudStart(cloudSource, () => {
+        if (
+          !provider?.pcm ||
+          (!channel?.is_fallback && channel?.recipient_type !== "SystemAgent")
+        )
+          return false;
+        if (channel?.is_fallback && conversation.isPressed() && !fallback)
+          return false;
+        if (
+          channel?.is_fallback &&
+          !conversation.isPressed() &&
+          provider.getIsResponding()
+        )
+          return false;
+        if (
+          conversation.press({
+            channel,
+            state: buildStateContextPrompt(stateClient.getState()),
+          })
+        ) {
+          fallback = channel?.is_fallback === true;
+          coordinator.sendRioStatus("listening");
+          return true;
+        }
         return false;
-      if (channel?.is_fallback && conversation.isPressed() && !fallback)
-        return false;
-      if (
-        channel?.is_fallback &&
-        !conversation.isPressed() &&
-        provider.getIsResponding()
-      )
-        return false;
-      if (
-        conversation.press({
-          channel,
-          state: buildStateContextPrompt(stateClient.getState()),
-        })
-      ) {
-        fallback = channel?.is_fallback === true;
-        coordinator.sendRioStatus("listening");
-        return true;
-      }
-      return false;
-    },
+      }),
     onEnd: () => conversation.cancelInput(),
     onAudio: (audio, channel, final) => {
       if (!conversation.isPressed()) return;

@@ -1474,6 +1474,38 @@ it("retires a response before queued dispatch and keeps an actual Core result af
   });
 });
 
+it("forgets retained outcomes across a fresh Rio session instance", async () => {
+  const { provider, session } = fixture(async (_intent, _args, hooks) => {
+    hooks?.onSent("trace-before-restart");
+    return {
+      version: CONTRACT_VERSION,
+      executed: true,
+      trace_id: "trace-before-restart",
+    };
+  });
+  const op = await start(session, provider);
+  commit(session, op);
+  expect(provider.emitNativeResponse(op, "response-before-restart")).toBe(true);
+  await provider.proposeNative({
+    operationId: op,
+    responseId: "response-before-restart",
+    callId: "before-restart",
+    name: "execute_comm",
+    arguments: { intent: "COMMS.TANKER_REQUEST_REFUEL", recipient: "Texaco" },
+  });
+  expect(session.nativeOutcomes(op)).toMatchObject({
+    status: "retained",
+    records: [{ trace_id: "trace-before-restart", result: "executed" }],
+  });
+  await session.close();
+  const restarted = new ConversationSession({ sendToolRequest: vi.fn() });
+  sessions.push(restarted);
+  expect(restarted.nativeOutcomes(op)).toEqual({
+    status: "not_retained",
+    records: [],
+  });
+});
+
 it("bounds output and refuses impossible played cursors", async () => {
   const { provider, session, output } = fixture();
   const op = await start(session, provider);
