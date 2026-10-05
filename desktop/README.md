@@ -64,6 +64,13 @@ one failed journey with built-in devices. Audible playback and tool execution
 were unconfirmed; zero acoustic trials were measured. Physical recovery and
 headset/speaker qualification remain open.
 
+Client recovery text retains the first observed local media phase and error
+category through End and later status updates. Local logs report cleanup outcome
+separately; a later cleanup failure does not identify the original fault. These
+categories describe observed media evidence, while the physical cause remains
+unknown. A healthy new operation or device owner clears the retained fault.
+The qualification record above remains the evidence for earlier trials.
+
 ## Current UI Model
 
 - Navigation is grouped into **Pre-Flight**, **Settings**, and **Monitor & Debug** surfaces.

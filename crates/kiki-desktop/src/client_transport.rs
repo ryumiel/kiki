@@ -1,7 +1,7 @@
 //! One attachment and its device owner. The UI only exchanges bounded commands
 //! and snapshots with this worker; no provider or service process lives here.
 use crate::client::ClientSnapshot;
-use crate::error::{DesktopCommandError, DesktopErrorCode};
+use crate::error::{DesktopCommandError, DesktopErrorCode, NativeMediaError as MediaError};
 use crate::native_client::{self, Decoder, Direction};
 use crate::native_media::{DeviceMedia, FinalAudio};
 use base64::{engine::general_purpose::STANDARD, Engine as _};
@@ -111,16 +111,45 @@ impl ClientTransport {
         let mut owner = self.join.lock();
         if owner.as_ref().is_some_and(thread::JoinHandle::is_finished) {
             if owner.take().is_some_and(|join| join.join().is_err()) {
-                self.snapshot.lock().recovery = "Native client worker cleanup failed".into();
+                log::warn!("native client cleanup outcome=failed");
+                let mut snapshot = self.snapshot.lock();
+                if !snapshot.recovery.starts_with("Local media fault (") {
+                    snapshot.recovery = "Native client worker cleanup failed".into();
+                }
             }
         } else {
-            self.snapshot.lock().recovery = "Native client worker is still cleaning up".into();
+            log::warn!("native client cleanup outcome=pending");
+            let mut snapshot = self.snapshot.lock();
+            if !snapshot.recovery.starts_with("Local media fault (") {
+                snapshot.recovery = "Native client worker is still cleaning up".into();
+            }
         }
     }
 }
 
 fn unavailable(message: impl Into<String>) -> DesktopCommandError {
     DesktopCommandError::state(DesktopErrorCode::ClientUnavailable, message)
+}
+
+// Fixed local evidence only; this never contains provider or device payloads.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct MediaFault {
+    phase: &'static str,
+    error: MediaError,
+}
+
+fn set_recovery(
+    snapshot: &mut ClientSnapshot,
+    fault: Option<MediaFault>,
+    status: impl Into<String>,
+) {
+    snapshot.recovery = match fault {
+        Some(fault) => format!(
+            "Local media fault ({} / {:?}); restart Kiki",
+            fault.phase, fault.error
+        ),
+        None => status.into(),
+    };
 }
 
 struct Line {
@@ -191,6 +220,7 @@ struct Worker {
     output: Option<Output>,
     retired_outputs: HashSet<i32>,
     media: Option<DeviceMedia>,
+    first_media_fault: Option<MediaFault>,
     hello: bool,
     ready_sent: bool,
     readiness_request: Option<i32>,
@@ -242,6 +272,7 @@ impl Worker {
             output: None,
             retired_outputs: HashSet::new(),
             media: None,
+            first_media_fault: None,
             hello: false,
             ready_sent: false,
             readiness_request: None,
@@ -252,6 +283,30 @@ impl Worker {
             next_attach: now,
             last_progress: now,
             held_since: None,
+        }
+    }
+    fn status(&self, status: impl Into<String>) {
+        set_recovery(&mut self.snapshot.lock(), self.first_media_fault, status);
+    }
+    fn media_fault(&mut self, phase: &'static str, error: MediaError) {
+        if self.first_media_fault.is_none() {
+            self.first_media_fault = Some(MediaFault { phase, error });
+            log::warn!("native media fault phase={phase} category={error:?}");
+        }
+        self.status("");
+    }
+    fn media_failed<T>(
+        &mut self,
+        phase: &'static str,
+        result: Option<Result<T, MediaError>>,
+    ) -> bool {
+        match result {
+            Some(Ok(_)) => false,
+            Some(Err(error)) => {
+                self.media_fault(phase, error);
+                true
+            }
+            None => true,
         }
     }
     fn run(&mut self) {
@@ -290,18 +345,18 @@ impl Worker {
     fn attach(&mut self) {
         self.next_attach = Instant::now() + Duration::from_secs(1);
         if self.media.as_ref().is_some_and(|media| !media.is_ready()) {
-            self.snapshot.lock().recovery = "Device cleanup or route failed; restart Kiki".into();
+            self.status("Device cleanup or route failed; restart Kiki");
             return;
         }
         if let Err(reason) = inspect_endpoint(&self.path) {
-            self.snapshot.lock().recovery = reason;
+            self.status(reason);
             return;
         }
         #[cfg(unix)]
         match UnixStream::connect(&self.path) {
             Ok(socket) => {
                 if socket.set_nonblocking(true).is_err() {
-                    self.snapshot.lock().recovery = "cannot configure client socket".into();
+                    self.status("cannot configure client socket");
                     return;
                 }
                 self.socket = Some(socket);
@@ -312,10 +367,8 @@ impl Worker {
                     self.disconnect("cannot send hello");
                 }
             }
-            Err(_) => {
-                self.snapshot.lock().recovery =
-                    "Rio is unavailable; start the separately configured native Rio service".into()
-            }
+            Err(_) => self
+                .status("Rio is unavailable; start the separately configured native Rio service"),
         }
     }
     fn command(&mut self, command: Command) {
@@ -765,7 +818,11 @@ impl Worker {
                 let mut s = self.snapshot.lock();
                 s.service_ready = true;
                 s.authorized = true;
-                s.recovery = "Connected; check devices, then Start".into();
+                set_recovery(
+                    &mut s,
+                    self.first_media_fault,
+                    "Connected; check devices, then Start",
+                );
             }
             self.prepare_media();
         } else if pending.kind == "media_ready" {
@@ -774,20 +831,22 @@ impl Worker {
                 && pending.requested_ready == Some(true)
                 && self.media.as_ref().is_some_and(DeviceMedia::is_ready);
             if result != "ok" {
-                self.snapshot.lock().recovery = "Rio rejected media readiness".into();
+                self.status("Rio rejected media readiness");
             } else if self.ready_sent {
                 let mut snapshot = self.snapshot.lock();
                 snapshot.input_ready = true;
                 snapshot.output_ready = true;
-                snapshot.recovery = "Rio media ready; Start is available".into();
+                set_recovery(
+                    &mut snapshot,
+                    self.first_media_fault,
+                    "Rio media ready; Start is available",
+                );
             }
         } else if pending.kind == "start" && result == "ok" && !self.end_fenced {
             if let Some(op) = operation.clone() {
-                if self
-                    .media
-                    .as_mut()
-                    .is_some_and(|m| m.new_operation(&op).is_ok())
-                {
+                let admitted = self.media.as_mut().map(|m| m.new_operation(&op));
+                if !self.media_failed("operation admission", admitted) {
+                    self.first_media_fault = None;
                     self.operation = Some(op);
                     self.retired_outputs.clear();
                     self.next_utterance = 0;
@@ -800,7 +859,7 @@ impl Worker {
                     s.operation_generation = generation;
                     s.operation_active = true;
                     s.provider_ready = true;
-                    s.recovery = "Voice operation ready".into();
+                    set_recovery(&mut s, self.first_media_fault, "Voice operation ready");
                 } else {
                     self.local_end();
                     self.disconnect("device owner cannot begin voice operation");
@@ -822,13 +881,14 @@ impl Worker {
                 self.pressed = Some(utterance);
                 if self.desired_hold {
                     let op = self.operation.clone().unwrap_or_default();
-                    if self.media.as_mut().is_some_and(|m| {
+                    let admitted = self.media.as_mut().map(|m| {
                         #[cfg(test)]
                         if self.snapshot.lock().selected_input.as_deref() == Some("fixture mic") {
-                            return m.admit_test(&op, &utterance.to_string(), 24_000, 1).is_ok();
+                            return m.admit_test(&op, &utterance.to_string(), 24_000, 1);
                         }
-                        m.admit(&op, &utterance.to_string()).is_ok()
-                    }) {
+                        m.admit(&op, &utterance.to_string())
+                    });
+                    if !self.media_failed("capture admission", admitted) {
                         self.held_since = Some(Instant::now());
                         self.snapshot.lock().ptt_pressed = true;
                     } else {
@@ -881,10 +941,10 @@ impl Worker {
             self.end_completed = true;
         }
         if result != "ok" && pending.kind != "hello" {
-            self.snapshot.lock().recovery = format!(
+            self.status(format!(
                 "Rio {result}: {}",
                 value["reason"].as_str().unwrap_or("unknown")
-            );
+            ));
         }
         if let Some(reply) = pending.reply {
             let response = if result == "ok" {
@@ -906,6 +966,8 @@ impl Worker {
         #[cfg(test)]
         if input.as_deref() == Some("fixture mic") && output.as_deref() == Some("fixture speaker") {
             self.media = Some(DeviceMedia::test_idle());
+            self.first_media_fault = None;
+            self.status("Connected; check devices, then Start");
             let _ = self.issue("media_ready", json!({"ready":true}), None);
             return;
         }
@@ -913,13 +975,15 @@ impl Worker {
             (Some(input), Some(output)) => match DeviceMedia::ready(&input, &output) {
                 Ok(media) => {
                     self.media = Some(media);
+                    self.first_media_fault = None;
+                    self.status("Connected; check devices, then Start");
                     let _ = self.issue("media_ready", json!({"ready":true}), None);
                 }
                 Err(error) => {
-                    self.snapshot.lock().recovery = format!("Device media unavailable: {error}");
+                    self.media_fault("device preparation", error);
                 }
             },
-            _ => self.snapshot.lock().recovery = "Choose available input and output devices".into(),
+            _ => self.status("Choose available input and output devices"),
         }
     }
     fn output_audio(&mut self, value: &Value) {
@@ -952,25 +1016,25 @@ impl Worker {
             .map(|b| i16::from_le_bytes([b[0], b[1]]))
             .collect();
         if self.output.is_none() {
-            if start != 0
-                || self.media.as_mut().is_none_or(|m| {
+            let admitted = if start == 0 {
+                self.media.as_mut().map(|m| {
                     #[cfg(test)]
                     if self.snapshot.lock().selected_output.as_deref() == Some("fixture speaker") {
-                        return m
-                            .begin_output_test(
-                                self.operation.as_deref().unwrap_or_default(),
-                                &id.to_string(),
-                                48_000,
-                            )
-                            .is_err();
+                        return m.begin_output_test(
+                            self.operation.as_deref().unwrap_or_default(),
+                            &id.to_string(),
+                            48_000,
+                        );
                     }
                     m.begin_output(
                         self.operation.as_deref().unwrap_or_default(),
                         &id.to_string(),
                     )
-                    .is_err()
                 })
-            {
+            } else {
+                None
+            };
+            if self.media_failed("output admission", admitted) {
                 self.output_fault("output admission failed");
                 return;
             }
@@ -982,20 +1046,23 @@ impl Worker {
                 last_report: Instant::now(),
             });
         }
-        if self
+        let accepted = if self
             .output
             .as_ref()
-            .is_none_or(|o| o.id != id || o.count != start)
-            || self.media.as_mut().is_none_or(|m| {
+            .is_some_and(|o| !(o.id != id || o.count != start))
+        {
+            self.media.as_mut().map(|m| {
                 m.queue_output(
                     self.operation.as_deref().unwrap_or_default(),
                     &id.to_string(),
                     start,
                     &pcm,
                 )
-                .is_err()
             })
-        {
+        } else {
+            None
+        };
+        if self.media_failed("output queue", accepted) {
             self.output_fault("output sequence failed");
             return;
         }
@@ -1019,19 +1086,22 @@ impl Worker {
         let Some(count) = value["final_samples"].as_u64() else {
             return;
         };
-        if self
+        let accepted = if self
             .output
             .as_ref()
-            .is_none_or(|o| o.id != id || o.count != count)
-            || self.media.as_mut().is_none_or(|m| {
+            .is_some_and(|o| !(o.id != id || o.count != count))
+        {
+            self.media.as_mut().map(|m| {
                 m.done_output(
                     self.operation.as_deref().unwrap_or_default(),
                     &id.to_string(),
                     count,
                 )
-                .is_err()
             })
-        {
+        } else {
+            None
+        };
+        if self.media_failed("output final", accepted) {
             self.output_fault("output final count failed");
             return;
         }
@@ -1071,17 +1141,17 @@ impl Worker {
                 if send {
                     output.last_report = Instant::now();
                 }
-                if done
-                    && self.media.as_mut().is_none_or(|m| {
+                if done {
+                    let retired = self.media.as_mut().map(|m| {
                         m.finish_output(
                             self.operation.as_deref().unwrap_or_default(),
                             &id.to_string(),
                         )
-                        .is_err()
-                    })
-                {
-                    self.output_fault("output cleanup failed");
-                    return;
+                    });
+                    if self.media_failed("output retirement", retired) {
+                        self.output_fault("output cleanup failed");
+                        return;
+                    }
                 }
                 if send {
                     let state = if done { "complete" } else { "playing" };
@@ -1096,45 +1166,53 @@ impl Worker {
                     self.output = None;
                 }
             }
-            Some(Err(_)) => self.output_fault("device playback fault"),
+            Some(Err(error)) => {
+                self.media_fault("output progress", error);
+                self.output_fault("device playback fault");
+            }
             None => self.output_fault("device playback unavailable"),
         }
     }
     fn output_fault(&mut self, reason: &str) {
         if let Some(output) = self.output.take() {
-            let cursor = self
-                .media
-                .as_mut()
-                .and_then(|m| {
-                    m.interrupt(
-                        self.operation.as_deref().unwrap_or_default(),
-                        &output.id.to_string(),
-                    )
-                    .ok()
-                })
-                .unwrap_or(output.played);
+            let interrupted = self.media.as_mut().map(|m| {
+                m.interrupt(
+                    self.operation.as_deref().unwrap_or_default(),
+                    &output.id.to_string(),
+                )
+            });
+            let cursor = match interrupted {
+                Some(Ok(cursor)) => cursor,
+                Some(Err(error)) => {
+                    self.media_fault("output interruption", error);
+                    output.played
+                }
+                None => output.played,
+            };
             self.retired_outputs.insert(output.id);
             if self.queue(json!({"type":"playback","operation_id":self.operation,"output_id":output.id,"played_samples":cursor,"state":"aborted"}), false).is_err() {
                 self.disconnect("cannot report aborted playback");
                 return;
             }
         }
-        self.snapshot.lock().recovery = reason.into();
+        self.status(reason);
         self.revoke_readiness();
     }
     fn interrupt_output(&mut self) -> Result<(Option<i32>, u64), ()> {
         let Some(output) = self.output.take() else {
             return Ok((None, 0));
         };
-        let cursor = self
-            .media
-            .as_mut()
-            .ok_or(())?
-            .interrupt(
-                self.operation.as_deref().unwrap_or_default(),
-                &output.id.to_string(),
-            )
-            .map_err(|_| ())?;
+        let result = self.media.as_mut().ok_or(())?.interrupt(
+            self.operation.as_deref().unwrap_or_default(),
+            &output.id.to_string(),
+        );
+        let cursor = match result {
+            Ok(cursor) => cursor,
+            Err(error) => {
+                self.media_fault("output interruption", error);
+                return Err(());
+            }
+        };
         self.retired_outputs.insert(output.id);
         Ok((Some(output.id), cursor))
     }
@@ -1148,9 +1226,18 @@ impl Worker {
             return;
         };
         let final_audio = if self.media.as_ref().is_some_and(DeviceMedia::is_capturing) {
-            self.media
+            match self
+                .media
                 .as_mut()
-                .and_then(|m| m.release(&operation, &utterance.to_string()).ok())
+                .map(|m| m.release(&operation, &utterance.to_string()))
+            {
+                Some(Ok(audio)) => Some(audio),
+                Some(Err(error)) => {
+                    self.media_fault("capture release", error);
+                    None
+                }
+                None => None,
+            }
         } else {
             Some(FinalAudio {
                 frames: vec![],
@@ -1248,9 +1335,7 @@ impl Worker {
         self.held_since = None;
         self.desired_hold = false;
         self.snapshot.lock().ptt_pressed = false;
-        if let Some(media) = self.media.as_mut() {
-            media.end();
-        }
+        self.end_media("capture abort");
         if partial_media {
             self.disconnect("input retired during partial wire frame");
             return;
@@ -1262,19 +1347,31 @@ impl Worker {
                 None,
             );
         }
-        self.snapshot.lock().recovery = reason.into();
+        self.status(reason);
         self.revoke_readiness();
+    }
+    fn end_media(&mut self, phase: &'static str) {
+        if let Some(media) = self.media.as_mut() {
+            let error = media.end();
+            if let Some(error) = error {
+                self.media_fault(phase, error);
+            }
+        }
     }
     fn local_end(&mut self) {
         self.readiness_request = None;
+        self.end_media("operation end");
         if let Some(media) = self.media.as_mut() {
-            media.end();
             if !media.is_ready() {
                 self.ready_sent = false;
                 let mut snapshot = self.snapshot.lock();
                 snapshot.input_ready = false;
                 snapshot.output_ready = false;
-                snapshot.recovery = "Device cleanup failed; restart Kiki".into();
+                set_recovery(
+                    &mut snapshot,
+                    self.first_media_fault,
+                    "Device cleanup failed; restart Kiki",
+                );
             }
         }
         self.desired_hold = false;
@@ -1430,7 +1527,7 @@ impl Worker {
         s.core_ready = false;
         s.input_ready = false;
         s.output_ready = false;
-        s.recovery = reason.into();
+        set_recovery(&mut s, self.first_media_fault, reason);
         s.transcript.clear();
         s.observed_actions.clear();
         self.next_attach = Instant::now() + Duration::from_secs(1);
@@ -1639,6 +1736,116 @@ mod tests {
             thread::sleep(TICK);
         }
         panic!("attachment was not ready: {}", state.lock().recovery);
+    }
+
+    fn diagnostic_worker() -> Worker {
+        let (_tx, rx) = mpsc::sync_channel(1);
+        let (_end_tx, end_rx) = mpsc::sync_channel(1);
+        Worker::new(
+            PathBuf::new(),
+            snapshot(Path::new("/private/tmp/unused.sock")),
+            rx,
+            end_rx,
+            Arc::new(AtomicBool::new(false)),
+            Arc::new(AtomicBool::new(false)),
+        )
+    }
+
+    #[test]
+    fn observed_output_fault_survives_end_cleanup_status_and_failed_start() {
+        let _media_guard = crate::native_media::TEST_MEDIA_LOCK.lock();
+        let mut worker = diagnostic_worker();
+        worker.media = Some(DeviceMedia::test_idle());
+        worker.media.as_mut().unwrap().new_operation(OP).unwrap();
+        worker.operation = Some(OP.into());
+        worker.hello = true;
+        worker.output_audio(&json!({"operation_id":OP,"output_id":1,
+            "start_sample":0,"pcm_base64":STANDARD.encode([0u8; 960])}));
+        worker.media.as_mut().unwrap().test_output_timing_fault();
+        worker.media.as_mut().unwrap().test_fail_output_cleanup();
+        worker.last_progress = Instant::now() - Duration::from_millis(100);
+        worker.poll_media();
+        assert_eq!(
+            worker.first_media_fault,
+            Some(MediaFault {
+                phase: "output progress",
+                error: MediaError::Timing
+            })
+        );
+        let original = worker.snapshot.lock().recovery.clone();
+        assert!(original.contains("output progress / Timing"));
+        assert!(!original.contains("cleanup"));
+        worker.local_end();
+        assert!(worker.media.is_some());
+        assert!(!worker.media.as_ref().unwrap().is_ready());
+        assert_eq!(worker.snapshot.lock().recovery, original);
+        let ready_id = worker
+            .issue("media_ready", json!({"ready":false}), None)
+            .unwrap();
+        worker.reply(
+            json!({"type":"reply","request_id":ready_id,"result":"invalid",
+            "operation_id":null,"reason":"media_unavailable"}),
+        );
+        let start_id = worker.issue("start", json!({}), None).unwrap();
+        worker.reply(json!({"type":"reply","request_id":start_id,"result":"ok",
+            "operation_id":"abcdef0123456789abcdef0123456789","reason":"started"}));
+        assert!(worker.operation.is_none());
+        assert_eq!(worker.snapshot.lock().recovery, original);
+        worker.attach();
+        assert_eq!(worker.snapshot.lock().recovery, original);
+    }
+
+    #[test]
+    fn healthy_new_owner_and_successful_start_clear_old_fault() {
+        let _media_guard = crate::native_media::TEST_MEDIA_LOCK.lock();
+        let mut worker = diagnostic_worker();
+        worker.media_fault("capture release", MediaError::Loss);
+        worker.snapshot.lock().selected_input = None;
+        worker.prepare_media();
+        assert!(
+            worker.first_media_fault.is_some(),
+            "missing selection cannot clear evidence"
+        );
+        worker.snapshot.lock().selected_input = Some("fixture mic".into());
+        worker.prepare_media();
+        assert!(worker.first_media_fault.is_none());
+        assert!(!worker
+            .snapshot
+            .lock()
+            .recovery
+            .contains("Local media fault"));
+        // An ordinary End permits a new operation; only successful admission
+        // clears retained evidence, including after a rejected Start reply.
+        worker.media_fault("capture release", MediaError::Loss);
+        let failed = worker.issue("start", json!({}), None).unwrap();
+        worker.reply(
+            json!({"type":"reply","request_id":failed,"result":"invalid",
+            "operation_id":null,"reason":"not_ready"}),
+        );
+        assert!(worker.first_media_fault.is_some());
+        let started = worker.issue("start", json!({}), None).unwrap();
+        worker.reply(json!({"type":"reply","request_id":started,"result":"ok",
+            "operation_id":OP,"reason":"started"}));
+        assert!(worker.first_media_fault.is_none());
+        assert_eq!(worker.snapshot.lock().recovery, "Voice operation ready");
+        worker.local_end();
+        assert!(worker.media.as_ref().unwrap().is_ready());
+        assert!(worker.first_media_fault.is_none());
+    }
+
+    #[test]
+    fn transport_rejection_and_missing_media_do_not_invent_device_evidence() {
+        let _media_guard = crate::native_media::TEST_MEDIA_LOCK.lock();
+        let mut worker = diagnostic_worker();
+        worker.operation = Some(OP.into());
+        worker.output_audio(&json!({"operation_id":OP,"output_id":1,
+            "start_sample":0,"pcm_base64":"!"}));
+        assert!(worker.first_media_fault.is_none());
+        assert_eq!(worker.snapshot.lock().recovery, "invalid PCM");
+        worker.output_audio(&json!({"operation_id":OP,"output_id":1,
+            "start_sample":0,"pcm_base64":STANDARD.encode([0u8; 960])}));
+        assert!(worker.first_media_fault.is_none());
+        assert_eq!(worker.snapshot.lock().recovery, "output admission failed");
     }
 
     #[test]

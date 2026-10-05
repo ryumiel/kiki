@@ -773,8 +773,9 @@ impl CaptureSession {
         }
         joined
     }
-    fn abort(&mut self) -> bool {
-        let lost = self.failed.load(Ordering::Acquire) || timing::input_revision() != self.revision;
+    fn abort(&mut self) -> Option<MediaError> {
+        let lost = self.failed.load(Ordering::Acquire);
+        let changed = timing::input_revision() != self.revision;
         self.failed.store(true, Ordering::Release);
         let pause_failed = self
             .stream
@@ -793,10 +794,25 @@ impl CaptureSession {
         });
         #[cfg(not(target_os = "macos"))]
         let removal_failed = false;
-        lost || pause_failed
-            || join_failed
-            || removal_failed
-            || timing::input_revision() != self.revision
+        log::info!(
+            "native media cleanup phase=capture abort outcome={}",
+            if pause_failed || join_failed || removal_failed {
+                "failed"
+            } else {
+                "complete"
+            }
+        );
+        if lost {
+            Some(MediaError::Loss)
+        } else if changed {
+            Some(MediaError::Device)
+        } else if pause_failed || join_failed {
+            Some(MediaError::Stream)
+        } else if removal_failed || timing::input_revision() != self.revision {
+            Some(MediaError::Device)
+        } else {
+            None
+        }
     }
 }
 
@@ -1221,8 +1237,8 @@ impl PlaybackSession {
             Ok(())
         })();
         if let Err(error) = started {
-            let cleanup_error = session.stop_stream();
-            return Err(cleanup_error.unwrap_or(error));
+            session.stop_stream();
+            return Err(error);
         }
         Ok(session)
     }
@@ -1376,11 +1392,13 @@ impl PlaybackSession {
     }
     fn stop_fault(&mut self, error: MediaError) -> MediaError {
         self.faulted.store(true, Ordering::Release);
-        let cleanup_error = self.stop_stream();
-        let effective = cleanup_error.unwrap_or(error);
-        let _ = self.queue.lock().fail::<()>(effective);
-        *self.latest.lock() = Err(effective);
-        effective
+        // The operation fault was observed before teardown. Cleanup is separate
+        // evidence and must not substitute its category for the original fault.
+        let first = self.queue.lock().fault.unwrap_or(error);
+        self.stop_stream();
+        let _ = self.queue.lock().fail::<()>(first);
+        *self.latest.lock() = Err(first);
+        first
     }
     fn stop_stream(&mut self) -> Option<MediaError> {
         self.generation.fetch_add(1, Ordering::AcqRel);
@@ -1398,13 +1416,22 @@ impl PlaybackSession {
         let route_failed = self.route.check().is_err();
         let remove_failed = self.route.finish().is_err();
         self.cleanup_fault |= pause_failed || join_failed || remove_failed;
-        if remove_failed || route_failed {
+        let error = if remove_failed || route_failed {
             Some(MediaError::Device)
         } else if pause_failed || join_failed {
             Some(MediaError::Stream)
         } else {
             None
-        }
+        };
+        log::info!(
+            "native media cleanup phase=output stream outcome={}",
+            if self.cleanup_fault || error.is_some() {
+                "failed"
+            } else {
+                "complete"
+            }
+        );
+        error
     }
 }
 
@@ -1642,6 +1669,18 @@ impl DeviceMedia {
             .route
             .test_fail_remove();
     }
+    #[cfg(all(test, target_os = "macos"))]
+    pub(crate) fn test_output_timing_fault(&mut self) {
+        let mut accounting = Accounting::fixture(1);
+        accounting.buffer_frames = 0;
+        assert_eq!(
+            self.output
+                .as_ref()
+                .expect("test output admitted")
+                .monitor_step(10, 100.0, accounting),
+            Err(MediaError::Timing)
+        );
+    }
     fn validate_new_output(&self, operation: &str, output: &str) -> Result<(), MediaError> {
         if self.retired.contains(output) {
             return Err(MediaError::Retired);
@@ -1764,10 +1803,15 @@ impl DeviceMedia {
         }
         result
     }
-    fn retire_faulted_output(&mut self) {
+    fn retire_faulted_output(&mut self) -> Option<MediaError> {
         if let Some(mut session) = self.output.take() {
             self.retired.insert(session.queue.lock().output.clone());
             let faulted_before_stop = session.faulted.load(Ordering::Acquire);
+            let first_fault = session
+                .queue
+                .lock()
+                .fault
+                .or_else(|| faulted_before_stop.then(|| callback_error(&session.fault_code)));
             let cleanup_error = session.stop_stream();
             if faulted_before_stop
                 || session.faulted.load(Ordering::Acquire)
@@ -1775,21 +1819,31 @@ impl DeviceMedia {
             {
                 self.ready = false;
             }
+            let cleanup_error = cleanup_error.or(if session.cleanup_fault {
+                Some(MediaError::Stream)
+            } else {
+                None
+            });
             if session.cleanup_fault {
                 self.output = Some(session);
             }
+            return first_fault.or(cleanup_error);
         }
+        None
     }
-    pub(crate) fn end(&mut self) {
+    pub(crate) fn end(&mut self) -> Option<MediaError> {
         self.ready = self.is_ready();
+        let mut error = None;
         if let Some(mut capture) = self.input.take() {
             self.retired_inputs.insert(capture.utterance.clone());
-            if capture.abort() {
+            error = capture.abort();
+            if error.is_some() {
                 self.ready = false;
             }
         }
-        self.retire_faulted_output();
+        let output_error = self.retire_faulted_output();
         self.ended = true;
+        error.or(output_error)
     }
 }
 
@@ -1884,6 +1938,36 @@ mod tests {
     use super::*;
     const OP: &str = "0123456789abcdef0123456789abcdef";
     const NEXT_OP: &str = "fedcba9876543210fedcba9876543210";
+
+    #[test]
+    fn operation_fault_survives_failed_stream_cleanup() {
+        let _media_guard = TEST_MEDIA_LOCK.lock();
+        let mut session = PlaybackSession::test_started(OP, "1", 48_000).unwrap();
+        session.monitor = Some(thread::spawn(|| panic!("fixture cleanup failure")));
+        assert_eq!(session.stop_fault(MediaError::Timing), MediaError::Timing);
+        assert!(session.cleanup_fault);
+        assert_eq!(session.poll(), Err(MediaError::Timing));
+        assert_eq!(session.stop_fault(MediaError::Device), MediaError::Timing);
+        let mut media = DeviceMedia::test_ready();
+        media.output = Some(session);
+        assert_eq!(media.end(), Some(MediaError::Timing));
+        assert!(media.output.as_ref().unwrap().cleanup_fault);
+        assert_eq!(
+            media.output.as_ref().unwrap().queue.lock().fault,
+            Some(MediaError::Timing)
+        );
+    }
+
+    #[test]
+    fn capture_abort_retains_observed_loss_before_cleanup() {
+        let _media_guard = TEST_MEDIA_LOCK.lock();
+        let mut capture = CaptureSession::test_admitted(OP, "1", 24_000, 1).unwrap();
+        capture.failed.store(true, Ordering::Release);
+        capture.closing.store(true, Ordering::Release);
+        let _ = capture.worker.take().unwrap().join();
+        capture.worker = Some(thread::spawn(|| panic!("fixture cleanup failure")));
+        assert_eq!(capture.abort(), Some(MediaError::Loss));
+    }
 
     #[test]
     fn changed_output_route_rejects_original_device_progress_and_readiness() {
