@@ -3,8 +3,8 @@
 **Status:** Accepted intended behavior; Rio gateway/session and desktop transport
 have offline actual-peer qualification. The direct OpenAI adapter has local fake
 qualification. After two tool-stage failures, the third authorized live probe
-passed the bounded adapter criteria. Of three physical client journeys, the first
-two failed and the third produced an audible reply with jitter/crackling;
+passed the bounded adapter criteria. Four physical client journeys include two
+failures, a reply with jitter/crackling and a fourth operator-reported smooth reply;
 physical/live client qualification remains pending under
 [#306](https://github.com/ryumiel/kiki/issues/306).
 
@@ -217,9 +217,10 @@ only when a concrete compatibility or media need justifies it; no worker protoco
 or dual-transport implementation is required now. Direct intended personal
 authentication feasibility is accepted. Local fake fixtures exercise the selected
 credential/connect recipe without implementing a competing OAuth refresh owner.
-The third personal live probe passed the bounded adapter criteria. Three separate
-physical client journeys include two failures and an audible reply with
-jitter/crackling in the third; physical/live client qualification remains pending.
+The third personal live probe passed the bounded adapter criteria. Four physical
+client journeys include two failures, jitter/crackling in the third and an
+operator-reported smooth reply in the fourth; physical/live client qualification
+remains pending.
 
 ### Scope restraint
 
@@ -416,17 +417,44 @@ survival and attribution of exit solely to GUI quit were not established. No
 manual SIGINT was sent. The supervisor recorded Core, Rio and desktop exit codes
 0; owned processes, ports and socket were verified absent.
 
-The current physical count is three journeys, with no full qualification pass and
-zero measured acoustic
-trials; latency distributions and targets are unavailable. Fast or interrupted
+A fourth, explicitly operator-approved physical journey on 2026-10-06
+(Asia/Seoul) used source revision `db54ad48cd6b668105041e63bce0b8979e0fea78`
+with a normal rebuilt `Kiki.app`, unchanged production personal route/profile and
+the same built-in microphone and speakers. It used two operations and one
+observed capture admission/release. The conservative approval-to-post-GUI-quit
+observation bound was 106.4 seconds. The operator reported “Smooth reply”. The UI
+showed `COMMS.TANKER_REQUEST_REFUEL: EXECUTED`, corroborated by exactly one
+simulated Core execution of that intent; this was an in-memory simulated action,
+not DCS execution.
+
+The first End left the operation idle with devices and Core ready. A fresh second
+Start became active with the provider ready and PTT available, then End returned
+to ready without another utterance. Actual capture/playback pause, join and
+listener removal logged `complete`, with no `Timing` failure observed. Two known
+repeated-teardown route results reported `Device` failures, distinct from actual
+cleanup; no UI cleanup fault was observed. CUA Cmd+Q produced a normal desktop
+exit: desktop was absent while independent Core/Rio were alive, verified before
+the supervisor bound. The coordinator then requested owned-process cleanup. All
+three processes exited with status 0, and owned processes, ports and socket were
+verified absent, with no deadline overlap.
+
+An earlier pre-Start preparation expired while the machine was locked, without
+operator approval or an attempt; it is excluded from the physical journey count.
+The available device inventory listed no headset; no new inventory was taken for
+this journey. The smooth reply establishes an operator observation during normal
+built-in-speaker use, without establishing echo handling or headset qualification.
+No acoustic samples or interruption timing were measured.
+
+The current physical count is four journeys, with no full qualification pass and
+zero measured acoustic trials; latency distributions and targets are unavailable. Fast or interrupted
 audible output, device
 route changes, unavailable-service timing and credential revocation remain
-unqualified live. Headset and speaker/echo handling remain separately unqualified;
+unqualified live. Headset and echo handling remain separately unqualified;
 no headset, DCS, LAN or WebRTC qualification is established. Existing software
 tests exercise bounded stopping and fault paths but cannot establish the last
 audible sample. A simulated Core result must be identified as simulated execution
-rather than a DCS effect; the third journey corroborated an in-memory simulated
-Core action, while any DCS effect remains unconfirmed in this record. An authentication
+rather than a DCS effect; the third and fourth journeys corroborated in-memory
+simulated Core actions, while any DCS effect remains unconfirmed in this record. An authentication
 rejection can substantiate failure only; it cannot count as tool or playback
 success. NC-01–NC-08 acceptance and physical/live qualification remain pending under [#306](https://github.com/ryumiel/kiki/issues/306).
 

@@ -375,8 +375,8 @@ bounded adapter exchange with synthetic input/result, without devices or Core.
 The 8,634 ms is total probe elapsed time, not acoustic stop latency. The two
 prior failures retain their separate observations and unknowns.
 
-Three subsequent physical client journeys include two failures and a third
-audible reply with jitter/crackling and a corroborated in-memory simulated Core
-action. This establishes no real DCS execution. Their
+Four subsequent physical client journeys include two failures, jitter/crackling
+in the third and an operator-reported smooth reply in the fourth. The third and
+fourth corroborated in-memory simulated Core actions, without real DCS execution. Their
 actual-device observations, cleanup and remaining qualification gates are
 owned by the [spec qualification record](../docs/specs/native-client-voice-session.md#qualification-record-2026-10-05).
