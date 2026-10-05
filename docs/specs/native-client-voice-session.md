@@ -2,8 +2,9 @@
 
 **Status:** Accepted intended behavior; Rio gateway/session and desktop transport
 have offline actual-peer qualification. The direct OpenAI adapter has local fake
-qualification. Physical device and live provider compatibility remain pending
-under [#306](https://github.com/ryumiel/kiki/issues/306).
+qualification. One authorized live compatibility probe failed at its tool stage;
+physical device and live provider compatibility remain pending under
+[#306](https://github.com/ryumiel/kiki/issues/306).
 
 ## Purpose and scope
 
@@ -256,6 +257,39 @@ latency distributions, target platform, devices, provider profile/transport, cre
 route, dependency and source revisions. Qualify headset and speaker/echo handling
 separately; provider-side WebRTC alone proves neither. No new Windows OpenAI availability
 or default switch is established by passing the Mac client journey.
+
+### Qualification record (2026-10-05)
+
+The source revision was `e9b8b801f9c64ce91ad82b78ad15782ed8190d9c`
+on Apple Silicon macOS 26.6.2 (25G83). Node was 26.10.0, npm 12.2.0,
+Cargo 1.99.0, and the Rio lockfile installed TypeScript 5.9.3, Vitest
+4.1.11, ws 8.21.0 and ts-node 10.9.2. The available device inventory
+listed only default MacBook Air Microphone and MacBook Air Speakers, each
+at 48 kHz; no headset was listed. No microphone capture or speaker playback
+was activated. The selected route was `openai-personal` with profile
+`gpt-realtime-2.1` / `marin` / `en` / `ptt` through the production credential
+reader. [Rio's probe record](../../rio/README.md#live-openai-compatibility-probe)
+owns the fixed synthetic input, invocation and safe result. It reports one
+failed live attempt at stage `tool`, with zero observed tools and zero output
+samples. The cause is unknown. A failed attempt does not establish a provider
+tool, Core action, continuation or audible result.
+
+The live failure stopped the planned physical journey at its prerequisite.
+There were zero physical trials: no actual-device PTT, Core-validated
+simulation through the desktop client, DCS action, UI journey, live output
+interruption, End/fresh Start, or acoustic timing was run. Counts for audible
+stop latency and other physical/acoustic measures are zero trials;
+distributions and targets are unavailable. The probe's elapsed time is not
+interruption latency. Fast output, interrupted output, device route change,
+unavailable-service timing and credential revocation remain unqualified live.
+Headset and speaker/echo handling remain separately unqualified; inventory
+of built-in speakers does not qualify either route. Existing software tests
+exercise bounded stopping and related fault paths, but cannot establish the
+last audible sample. A simulated Core result, if observed in a future run,
+must be identified as simulated execution rather than a DCS effect. An
+authentication rejection, if later observed, can substantiate failure only;
+it cannot be counted as tool or playback success. NC-01–NC-08 acceptance and
+physical/live qualification remain pending under [#306](https://github.com/ryumiel/kiki/issues/306).
 
 ## Evidence pointers and agent context
 

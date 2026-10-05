@@ -257,12 +257,12 @@ configuration acknowledgement, synthetic tool/result continuation, audio, cancel
 and close. Record observed behavior before claiming live support. No speculative
 WebRTC worker or two-transport bake-off is required.
 
-The current fake-only qualification uses private temporary source files and local
+The offline qualification uses private temporary source files and local
 HTTP/WebSocket fixtures against the production reader and adapter. It covers mint,
 effective configuration, identified tool continuation, paced audio, cancellation,
 history truncation, unsafe source rejection and failure cleanup. Clear, cancel and
 truncate acknowledgements each have a 1-second bound. The personal live compatibility
-smoke remains pending; fixture success does not establish live provider support.
+smoke has failed; fixture success does not establish live provider support.
 
 ### Live OpenAI compatibility probe
 
@@ -285,7 +285,7 @@ The auth path must be the canonical absolute path to the existing private source
 the probe uses the production credential reader and does not alter that source.
 The sole input is the [embedded prerecorded fixture](tests/sim/live-openai.fixture.ts):
 nonprivate macOS TTS saying "Request ground power on," sourced from
-`.ephemeral/306-prerecorded.pcm` with its SHA-256 recorded in the module. It is raw
+the checked-in fixture module with its SHA-256 recorded there. It is raw
 PCM16LE mono 24 kHz, 39,040 samples (1.6266667 seconds). The probe decodes a fresh
 buffer after admission and sends it in bounded chunks. It accepts no media-file
 path. Missing opt-in, invalid auth-path syntax, extra flags, and unsupported
@@ -299,3 +299,22 @@ It does not claim audible playback. The 45-second total deadline and any failure
 produce a fixed stage report on stdout with numeric counts; errors, credentials,
 transcripts and media are never printed or persisted. Exit status is zero only
 for a complete pass.
+
+On 2026-10-05 (Asia/Seoul), one authorized live invocation of the command above
+used the existing private personal credential source without modifying it. The
+fixed input was PCM16LE mono 24 kHz, 78,080 bytes / 39,040 samples, SHA-256
+`71a6e8155da84683b3bac62ddfc42a7024d3f0a4431f5e27c04bb19facf46558`.
+On Apple Silicon macOS 26.6.2 (25G83), source revision
+`e9b8b801f9c64ce91ad82b78ad15782ed8190d9c`, Node 26.10.0, npm 12.2.0,
+and Rio's installed lockfile (TypeScript 5.9.3, Vitest 4.1.11, ws 8.21.0,
+ts-node 10.9.2), the safe report identified route `openai-personal`, profile
+`gpt-realtime-2.1` / `marin` / `en` / `ptt`, outcome `fail`, stage `tool`,
+elapsedMs `3595`, toolCount `0`, audioSamples `0`, continued `false`,
+cancelled `false`, reconciled `false`, disconnected `true`, and exit status 1.
+The driver reached connect/configuration return and invoked input append/commit;
+the report does not prove provider acceptance of that input or the exact
+effective configuration. It gives no failure cause. The probe observed zero
+accepted tools and counted zero audio samples; no synthetic-result continuation,
+cancellation, or reconciliation succeeded. The
+3,595 ms is total probe elapsed time, not stop latency. The live compatibility
+gate therefore remains open; no retry or physical journey followed this result.

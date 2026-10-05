@@ -30,12 +30,14 @@ suppression, timeouts, uncertain outcomes, reconnect/resync and provider replace
 
 Durable behavior and commands are owned by [Rio architecture](../../rio/architecture.md),
 [Rio README](../../rio/README.md) and [Core-Rio IPC](../ipc/core-rio.md).
-Direct OpenAI integration, native-client admission/playback, the bounded outcome ledger
-and credential ownership remain new work. Accepted client behavior lives in the
+Direct OpenAI integration, native-client admission/playback and the bounded outcome ledger
+have offline implementation evidence. Accepted client behavior lives in the
 [native-client spec](../specs/native-client-voice-session.md). Direct intended personal
-authentication is accepted as feasible; credential lifecycle and actual media/tool behavior
-still require qualification. Existing offline evidence does not establish live-provider,
-Windows/DCS hardware or real-network behavior.
+authentication is accepted as feasible. One authorized live compatibility probe
+failed at the tool stage, so live media/tool behavior and the physical client
+journey remain unqualified. The [spec qualification record](../specs/native-client-voice-session.md#qualification-record-2026-10-05)
+owns the evidence and remaining gates. Existing offline evidence does not
+establish live-provider, Windows/DCS hardware or real-network behavior.
 
 ## Pilot-Visible Outcomes
 
