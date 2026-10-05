@@ -735,6 +735,13 @@ impl CaptureSession {
         Ok(session)
     }
     fn release(&mut self, operation: &str, utterance: &str) -> Result<FinalAudio, MediaError> {
+        self.release_with_cleanup_outcome(operation, utterance).0
+    }
+    fn release_with_cleanup_outcome(
+        &mut self,
+        operation: &str,
+        utterance: &str,
+    ) -> (Result<FinalAudio, MediaError>, &'static str) {
         let identity_ok = operation == self.operation && utterance == self.utterance;
         let pause_failed = self
             .stream
@@ -742,36 +749,42 @@ impl CaptureSession {
             .is_some_and(|stream| stream.pause().is_err());
         self.stream.take();
         self.closing.store(true, Ordering::Release);
-        let joined = self
-            .worker
-            .take()
-            .ok_or(MediaError::Stream)?
-            .join()
-            .map_err(|_| MediaError::Stream)?;
+        let joined = match self.worker.take().map(JoinHandle::join) {
+            Some(Ok(joined)) => joined,
+            None | Some(Err(_)) => {
+                log::info!("native media cleanup phase=capture release outcome=failed");
+                return (Err(MediaError::Stream), "failed");
+            }
+        };
         let changed = timing::input_revision() != self.revision || self.revision == u64::MAX;
         #[cfg(target_os = "macos")]
-        let watch_result = if let Some(mut watch) = self.input_watch.take() {
+        let (watch_result, removal_failed) = if let Some(mut watch) = self.input_watch.take() {
             let checked = watch.check();
             let removed = watch.finish();
-            checked.and(removed)
+            (checked.and(removed), removed.is_err())
         } else {
-            Ok(())
+            (Ok(()), false)
         };
         #[cfg(not(target_os = "macos"))]
-        let watch_result: Result<(), MediaError> = Ok(());
-        if !identity_ok {
-            return Err(MediaError::Identity);
-        }
-        if pause_failed {
-            return Err(MediaError::Stream);
-        }
-        if changed || timing::input_revision() != self.revision || watch_result.is_err() {
-            return Err(MediaError::Device);
-        }
-        if self.failed.load(Ordering::Acquire) {
-            return Err(MediaError::Loss);
-        }
-        joined
+        let (watch_result, removal_failed): (Result<(), MediaError>, bool) = (Ok(()), false);
+        let outcome = if pause_failed || removal_failed {
+            "failed"
+        } else {
+            "complete"
+        };
+        log::info!("native media cleanup phase=capture release outcome={outcome}");
+        let result = if !identity_ok {
+            Err(MediaError::Identity)
+        } else if pause_failed {
+            Err(MediaError::Stream)
+        } else if changed || timing::input_revision() != self.revision || watch_result.is_err() {
+            Err(MediaError::Device)
+        } else if self.failed.load(Ordering::Acquire) {
+            Err(MediaError::Loss)
+        } else {
+            joined
+        };
+        (result, outcome)
     }
     fn abort(&mut self) -> Option<MediaError> {
         let lost = self.failed.load(Ordering::Acquire);
@@ -1050,6 +1063,21 @@ fn output_rings() -> (
     )
 }
 
+#[cfg(test)]
+static TEST_MONITOR_PAUSE_FAILURE: AtomicBool = AtomicBool::new(false);
+
+fn stop_monitor_stream(live: &mut Option<cpal::Stream>) -> &'static str {
+    let pause_failed = live
+        .as_ref()
+        .is_some_and(|current| current.pause().is_err());
+    #[cfg(test)]
+    let pause_failed = pause_failed | TEST_MONITOR_PAUSE_FAILURE.swap(false, Ordering::AcqRel);
+    live.take();
+    let outcome = if pause_failed { "failed" } else { "complete" };
+    log::info!("native media cleanup phase=output monitor outcome={outcome}");
+    outcome
+}
+
 impl PlaybackSession {
     #[cfg(test)]
     fn test_started(operation: &str, output: &str, rate: u32) -> Result<Self, MediaError> {
@@ -1222,10 +1250,7 @@ impl PlaybackSession {
                                 faulted.store(true, Ordering::Release);
                                 generation.fetch_add(1, Ordering::AcqRel);
                                 let mut live = stream.lock();
-                                if let Some(current) = live.as_ref() {
-                                    let _ = current.pause();
-                                }
-                                live.take();
+                                stop_monitor_stream(&mut live);
                                 let _ = queue.lock().fail::<()>(error);
                                 *latest.lock() = Err(error);
                                 break;
@@ -1841,12 +1866,15 @@ impl DeviceMedia {
         if let Some(mut session) = self.output.take() {
             self.retired.insert(session.queue.lock().output.clone());
             let faulted_before_stop = session.faulted.load(Ordering::Acquire);
-            let first_fault = session
-                .queue
-                .lock()
-                .fault
-                .or_else(|| faulted_before_stop.then(|| callback_error(&session.fault_code)));
             let cleanup_error = session.stop_stream();
+            // A monitor iteration already in progress can publish while stop
+            // joins it. Read settled evidence before dropping this owner.
+            let first_fault = session.queue.lock().fault.or_else(|| {
+                session
+                    .faulted
+                    .load(Ordering::Acquire)
+                    .then(|| callback_error(&session.fault_code))
+            });
             if faulted_before_stop
                 || session.faulted.load(Ordering::Acquire)
                 || cleanup_error.is_some()
@@ -1972,6 +2000,61 @@ mod tests {
     use super::*;
     const OP: &str = "0123456789abcdef0123456789abcdef";
     const NEXT_OP: &str = "fedcba9876543210fedcba9876543210";
+
+    #[test]
+    fn end_retains_fault_published_by_in_flight_monitor_during_join() {
+        let _media_guard = TEST_MEDIA_LOCK.lock();
+        let mut media = DeviceMedia::test_ready();
+        media.begin_output_test(OP, "1", 48_000).unwrap();
+        let session = media.output.as_mut().unwrap();
+        let stop = Arc::clone(&session.monitor_stop);
+        let queue = Arc::clone(&session.queue);
+        let faulted = Arc::clone(&session.faulted);
+        let latest = Arc::clone(&session.latest);
+        let (entered_tx, entered_rx) = std::sync::mpsc::sync_channel(1);
+        session.monitor = Some(thread::spawn(move || {
+            entered_tx.send(()).unwrap();
+            // Model an iteration past its stop check. End's stop flag releases
+            // publication, and joining the monitor establishes completion.
+            while !stop.load(Ordering::Acquire) {
+                thread::yield_now();
+            }
+            let _ = queue.lock().fail::<()>(MediaError::Timing);
+            faulted.store(true, Ordering::Release);
+            *latest.lock() = Err(MediaError::Timing);
+        }));
+        entered_rx.recv().unwrap();
+        assert_eq!(media.end(), Some(MediaError::Timing));
+        assert!(!media.is_ready());
+        assert!(
+            media.output.is_none(),
+            "successful cleanup still releases owner"
+        );
+    }
+
+    #[test]
+    fn capture_release_records_failed_join_before_empty_abort_cleanup() {
+        let _media_guard = TEST_MEDIA_LOCK.lock();
+        let mut capture = CaptureSession::test_admitted(OP, "1", 24_000, 1).unwrap();
+        capture.closing.store(true, Ordering::Release);
+        capture.worker.take().unwrap().join().unwrap().unwrap();
+        capture.worker = Some(thread::spawn(|| panic!("fixture release join failure")));
+        let (result, outcome) = capture.release_with_cleanup_outcome(OP, "1");
+        assert_eq!(result.err(), Some(MediaError::Stream));
+        assert_eq!(outcome, "failed");
+        assert!(capture.worker.is_none());
+        assert_eq!(capture.abort(), None);
+    }
+
+    #[test]
+    fn monitor_teardown_records_pause_failure_at_stream_consumption() {
+        let _media_guard = TEST_MEDIA_LOCK.lock();
+        let stream = Mutex::new(None);
+        TEST_MONITOR_PAUSE_FAILURE.store(true, Ordering::Release);
+        assert_eq!(stop_monitor_stream(&mut stream.lock()), "failed");
+        assert!(stream.lock().is_none());
+        assert_eq!(stop_monitor_stream(&mut stream.lock()), "complete");
+    }
 
     #[test]
     fn route_fault_and_repeated_teardown_report_successful_cleanup() {
