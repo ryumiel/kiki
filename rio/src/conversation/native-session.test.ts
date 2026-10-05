@@ -2329,3 +2329,20 @@ it("reconciles a verified press cursor before admitting successor input", async 
   );
   expect(session.nativePress(op, 2)).toBe(true);
 });
+
+it("records required deterministic binding and retirement only at the current completed boundary", async () => {
+  const { provider, session } = fixture();
+  const op = await start(session, provider);
+  expect(Reflect.get(provider, "nativeOperationBindings")).toEqual([op]);
+  commit(session, op);
+  expect(provider.emitNativeResponse(op, "r1")).toBe(true);
+  expect(Reflect.get(provider, "nativeResponseRetirements")).toEqual([]);
+  expect(provider.emitNativeGenerationDone(op, "r1")).toBe(true);
+  expect(Reflect.get(provider, "nativeResponseRetirements")).toEqual([
+    { operationId: op, responseId: "r1" },
+  ]);
+  await session.endNative(op);
+  expect(provider.emitNativeGenerationDone(op, "stale")).toBe(false);
+  expect(Reflect.get(provider, "nativeOperationBindings")).toEqual([op]);
+  expect(Reflect.get(provider, "nativeResponseRetirements")).toHaveLength(1);
+});

@@ -11,7 +11,7 @@ import http from "node:http";
 import net from "node:net";
 import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
-import WebSocket from "ws";
+import WebSocket, { WebSocketServer } from "ws";
 import { CONTRACT_VERSION } from "../../src/contracts/index";
 import { DeterministicProvider } from "../../src/conversation/deterministic";
 import { ConversationSession } from "../../src/conversation/session";
@@ -97,22 +97,25 @@ async function health(url: string): Promise<boolean> {
     req.on("error", () => resolve(false));
   });
 }
-async function openSocket(url: string): Promise<WebSocket> {
-  const deadline = Date.now() + 7000;
-  let lastError: unknown;
-  while (Date.now() < deadline) {
-    const socket = new WebSocket(url);
-    socket.on("error", () => {});
-    try {
-      await within(once(socket, "open"), "legacy audio ingress open", 500);
-      return socket;
-    } catch (error) {
-      lastError = error;
-      socket.terminate();
-      await sleep(25);
-    }
+async function assertSocketRefused(url: string): Promise<void> {
+  const socket = new WebSocket(url);
+  try {
+    const result = await within(
+      new Promise<"open" | "refused">((resolve) => {
+        socket.once("open", () => resolve("open"));
+        socket.once("error", () => resolve("refused"));
+      }),
+      "native composition has no legacy PCM listener",
+      1000,
+    );
+    assert.equal(
+      result,
+      "refused",
+      "native composition allocated legacy PCM ingress",
+    );
+  } finally {
+    socket.terminate();
   }
-  throw new Error(`legacy audio ingress did not open: ${lastError}`);
 }
 type PeerEvent = {
   event: string;
@@ -259,6 +262,11 @@ async function productionSourceRace(
   stateUrl: string,
 ) {
   const audioPort = await port();
+  const coreAudio = new WebSocketServer({ port: 0, host: "127.0.0.1" });
+  await once(coreAudio, "listening");
+  let coreAudioConnections = 0;
+  coreAudio.on("connection", () => coreAudioConnections++);
+  const coreAudioUrl = `ws://127.0.0.1:${(coreAudio.address() as net.AddressInfo).port}`;
   const sourceRoot = mkdtempSync("/private/tmp/kiki-source-");
   const endpoint = path.join(sourceRoot, "runtime/rio-client/control.sock");
   const rio = new Peer(
@@ -272,10 +280,10 @@ async function productionSourceRace(
       CORE_WS_URL: coreUrl,
       CORE_HTTP_URL: stateUrl,
       AUDIO_WS_PORT: String(audioPort),
+      CORE_AUDIO_WS_URL: coreAudioUrl,
     },
     path.join(root, "rio"),
   );
-  let socket: WebSocket | undefined;
   let client: Peer | undefined;
   let testError: unknown;
   const cleanupFailures: unknown[] = [];
@@ -284,31 +292,7 @@ async function productionSourceRace(
       () => existsSync(endpoint),
       `production native endpoint: ${rio.diagnostic}`,
     );
-    socket = await openSocket(`ws://127.0.0.1:${audioPort}/?token=${token}`);
-    const channel = {
-      channel: "TX4",
-      radio_name: null,
-      frequency_mhz: null,
-      recipient: null,
-      recipient_type: "SystemAgent",
-      recipient_category: null,
-    };
-    socket.send(
-      JSON.stringify({
-        type: "ptt_start",
-        session_id: 1,
-        ptt_channel: channel,
-      }),
-    );
-    socket.send(
-      JSON.stringify({
-        audio_chunk: [1, 2, 3],
-        context: null,
-        ptt_channel: channel,
-        timestamp_ms: 1,
-        is_last: true,
-      }),
-    );
+    await assertSocketRefused(`ws://127.0.0.1:${audioPort}/?token=${token}`);
     client = new Peer(
       workerBinary,
       [
@@ -332,7 +316,13 @@ async function productionSourceRace(
     assert.equal(
       (await client.event("start")).snapshot.operation_active,
       true,
-      "native ingress retains Start while legacy cloud ingress races",
+      "native ingress admits Start without legacy audio resources",
+    );
+    await assertSocketRefused(`ws://127.0.0.1:${audioPort}/?token=${token}`);
+    assert.equal(
+      coreAudioConnections,
+      0,
+      "native composition connected Core audio",
     );
     client.send({ op: "press" });
     await client.event("press");
@@ -347,6 +337,12 @@ async function productionSourceRace(
     await within(childExit(client.child), "production client quit", 3000);
     assert.equal(client.child.exitCode, 0);
     assert.equal(
+      coreAudioConnections,
+      0,
+      "native Core audio remained disabled",
+    );
+    await assertSocketRefused(`ws://127.0.0.1:${audioPort}/?token=${token}`);
+    assert.equal(
       rio.child.exitCode,
       null,
       "production Rio process survives client quit",
@@ -357,15 +353,16 @@ async function productionSourceRace(
       "Core survives production client quit",
     );
     console.log(
-      "PASS production native-source process: client admitted with competing legacy frames; Rio and Core survive client quit",
+      "PASS production native-source process: client admitted without legacy PCM or Core audio; Rio and Core survive client quit",
     );
   } catch (error) {
     testError = error;
   } finally {
     for (const cleanup of [
       () => client?.stop(),
-      () => {
-        socket?.terminate();
+      async () => {
+        for (const socket of coreAudio.clients) socket.terminate();
+        await new Promise<void>((resolve) => coreAudio.close(() => resolve()));
       },
       () => rio.stop(),
       () => {

@@ -174,7 +174,10 @@ discarding. It reports an `input_aborted` fact only for a retired current lease;
 stale aborts cannot affect a newer utterance.
 
 Only the configured native source may own the cloud operation. Legacy cloud
-ingress and native ingress are mutually exclusive, selected at Rio startup.
+ingress and native ingress are mutually exclusive, selected at Rio startup under
+the [deployment matrix](../arch/rio-boundary.md#deployment-and-resource-matrix).
+Native composition allocates no legacy PCM listener/output or Core audio socket;
+this allocation rule changes neither local client wire messages nor PCM encoding.
 Independent Windows local fast-lane actions remain available.
 
 Status communicates current readiness and activity, not inferred success from a

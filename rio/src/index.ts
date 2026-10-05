@@ -1,6 +1,5 @@
 import { CONTRACT_VERSION } from "./contracts/index";
 import { configuredProvider } from "./conversation/config";
-import { DeterministicProvider } from "./conversation/deterministic";
 import { PcmOutput } from "./conversation/pcm-output";
 import { ConversationSession } from "./conversation/session";
 import { RioCoordinator } from "./coordinator/coordinator";
@@ -10,14 +9,12 @@ import { resolveAppPaths } from "./paths";
 import { startAudioServer } from "./transport/audio-ws";
 import { nativeEndpointPath } from "./transport/native-endpoint";
 import { NativeGateway } from "./transport/native-gateway";
-import {
-  gateLegacyCloudStart,
-  selectCloudSource,
-} from "./transport/native-source";
+import { selectServiceComposition } from "./transport/native-source";
 import { loadIpcToken } from "./transport/token";
 
 const log = createLogger("rio:index");
-const cloudSource = selectCloudSource(process.env.RIO_CLOUD_SOURCE);
+const composition = selectServiceComposition();
+const cloudSource = composition.source;
 const nativePaths = cloudSource === "native_client" ? resolveAppPaths() : null;
 if (nativePaths) nativeEndpointPath(nativePaths.root);
 const ipcToken = loadIpcToken();
@@ -25,16 +22,21 @@ const coordinator = new RioCoordinator(
   process.env.CORE_WS_URL ?? "ws://127.0.0.1:7200",
   {
     audioUrl: process.env.CORE_AUDIO_WS_URL ?? null,
+    controlOnly: cloudSource === "native_client",
   },
 );
 const stateClient = new CoreStateClient(
   process.env.CORE_HTTP_URL ?? "http://127.0.0.1:7201",
 );
-let provider = cloudSource === "legacy" ? configuredProvider() : null;
+let provider =
+  cloudSource === "legacy" ? configuredProvider(composition) : null;
 let gateway: NativeGateway | null = null;
-const pcmOutput = new PcmOutput((bytes, final) =>
-  coordinator.sendAudioResponseBinary(bytes, 24000, final),
-);
+const pcmOutput =
+  cloudSource === "legacy"
+    ? new PcmOutput((bytes, final) =>
+        coordinator.sendAudioResponseBinary(bytes, 24000, final),
+      )
+    : null;
 let fallback = false;
 const conversation = new ConversationSession(
   {
@@ -73,7 +75,7 @@ const conversation = new ConversationSession(
           terminalReason ?? (ready ? "provider_ready" : "provider_unavailable"),
         );
       } else if (!ready) {
-        pcmOutput.reset();
+        pcmOutput?.reset();
         fallback = false;
         coordinator.sendRioStatus("idle");
         coordinator.sendTranscript(
@@ -92,7 +94,7 @@ const conversation = new ConversationSession(
         gateway?.refreshStatus("response_done");
         return;
       }
-      pcmOutput.reset();
+      pcmOutput?.reset();
       if (!conversation.isPressed() && !conversation.isResponding())
         coordinator.sendRioStatus("idle");
     },
@@ -115,10 +117,10 @@ if (nativePaths)
 if (cloudSource === "legacy")
   provider?.pcm?.onAudio((base64) => {
     coordinator.sendRioStatus("responding");
-    pcmOutput.append(Buffer.from(base64, "base64"));
+    pcmOutput?.append(Buffer.from(base64, "base64"));
   });
 if (cloudSource === "legacy")
-  provider?.pcm?.onAudioDone(() => pcmOutput.finish());
+  provider?.pcm?.onAudioDone(() => pcmOutput?.finish());
 coordinator.onConnectionChanged((ready) => {
   // A replacement control connection requires a new authoritative baseline.
   stateClient.disconnect();
@@ -145,33 +147,32 @@ function startLocalAudioServer() {
   return startAudioServer({
     port: Number(process.env.AUDIO_WS_PORT ?? "8080"),
     token: ipcToken,
-    onStart: (channel) =>
-      gateLegacyCloudStart(cloudSource, () => {
-        if (
-          !provider?.pcm ||
-          (!channel?.is_fallback && channel?.recipient_type !== "SystemAgent")
-        )
-          return false;
-        if (channel?.is_fallback && conversation.isPressed() && !fallback)
-          return false;
-        if (
-          channel?.is_fallback &&
-          !conversation.isPressed() &&
-          provider.getIsResponding()
-        )
-          return false;
-        if (
-          conversation.press({
-            channel,
-            state: buildStateContextPrompt(stateClient.getState()),
-          })
-        ) {
-          fallback = channel?.is_fallback === true;
-          coordinator.sendRioStatus("listening");
-          return true;
-        }
+    onStart: (channel) => {
+      if (
+        !provider?.pcm ||
+        (!channel?.is_fallback && channel?.recipient_type !== "SystemAgent")
+      )
         return false;
-      }),
+      if (channel?.is_fallback && conversation.isPressed() && !fallback)
+        return false;
+      if (
+        channel?.is_fallback &&
+        !conversation.isPressed() &&
+        provider.getIsResponding()
+      )
+        return false;
+      if (
+        conversation.press({
+          channel,
+          state: buildStateContextPrompt(stateClient.getState()),
+        })
+      ) {
+        fallback = channel?.is_fallback === true;
+        coordinator.sendRioStatus("listening");
+        return true;
+      }
+      return false;
+    },
     onEnd: () => conversation.cancelInput(),
     onAudio: (audio, channel, final) => {
       if (!conversation.isPressed()) return;
@@ -207,13 +208,10 @@ void (async () => {
     // Bind the validated private chain before configuredProvider can create
     // generic application directories with ordinary umask permissions.
     await gateway.listen();
-    provider =
-      process.env.RIO_PROVIDER === "deterministic"
-        ? new DeterministicProvider(true)
-        : configuredProvider();
+    provider = configuredProvider(composition);
     gateway.setProvider(provider);
   }
-  audioServer = startLocalAudioServer();
+  if (cloudSource === "legacy") audioServer = startLocalAudioServer();
   void coordinator
     .connectToCore()
     .catch((error) =>

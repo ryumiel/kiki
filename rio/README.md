@@ -20,14 +20,14 @@ files. For deterministic text/tool input and a device-free deployment, use the s
 below. The native-media variant is an internal provider test double, not a native-client
 or live OpenAI integration.
 
-`RIO_PROVIDER=openai` explicitly selects the direct WebSocket adapter. Set an absolute
+`RIO_CLOUD_SOURCE=native_client RIO_PROVIDER=openai` explicitly selects the direct WebSocket adapter. Set an absolute
 `RIO_CODEX_AUTH_PATH` to a private source covered by the recipe below. Selection alone
 does not read credentials; Start reads the source once for a new operation. The current
 reader verifies ownership, modes, ancestors, opened-file identity and ACLs on macOS;
 it fails closed on hosts without those checks. Grok remains the default.
 
 Core endpoints default to command WS `7200` and state HTTP/SSE `7201`, configurable with
-`CORE_WS_URL` and `CORE_HTTP_URL`. Normal service composition exposes PCM input on `8080`;
+`CORE_WS_URL` and `CORE_HTTP_URL`. Legacy service composition exposes PCM input on `8080`;
 the simulation CLI exposes no media endpoint.
 
 ## Supported conversation tools
@@ -148,16 +148,16 @@ command.
 
 | Evidence command | Boundary checked |
 | --- | --- |
-| `npm --prefix rio run test:offline-native` | Actual Rust/Rio/Core attach, Ready, Start, contiguous 967-sample PTT, recorded Core action, separate Rio/Core rejection, observed outcome, media-pressure End, fresh Start, pending-Start cancellation and 10-second setup timeout; production Rio native mode receives competing legacy audio frames while the Rust client remains admitted, and external Rio/Core survive client quit. |
-| `npm --prefix rio test -- src/transport/native-gateway.test.ts src/conversation/native-session.test.ts src/transport/native-writer.test.ts src/transport/native-endpoint.test.ts src/transport/native-source.test.ts src/transport/audio-ws.test.ts` | Owner cases for partial/oversize frames, noncontiguous input, silent peers, bounded queues, output bursts, unseen-output interruption, closure before/after dispatch, correlation loss, retention/expiry, restart loss and stale callbacks. The production legacy admission gate is tested with both contenders otherwise able to submit, so only the selected source calls through. |
+| `npm --prefix rio run test:offline-native` | Actual Rust/Rio/Core attach, Ready, Start, contiguous 967-sample PTT, recorded Core action, separate Rio/Core rejection, observed outcome, media-pressure End, fresh Start, pending-Start cancellation and 10-second setup timeout; production Rio native mode admits the Rust client with no legacy PCM listener or Core audio connection despite inherited audio settings, and external Rio/Core survive client quit. |
+| `npm --prefix rio test -- src/transport/native-gateway.test.ts src/conversation/native-session.test.ts src/transport/native-writer.test.ts src/transport/native-endpoint.test.ts src/transport/native-source.test.ts src/transport/audio-ws.test.ts` | Owner cases for partial/oversize frames, noncontiguous input, silent peers, bounded queues, output bursts, unseen-output interruption, closure before/after dispatch, correlation loss, retention/expiry, restart loss and stale callbacks. Production startup rejects unsupported selector pairs before allocation; coordinator tests verify retained audio and control-only sockets. |
 | `npm --prefix rio run test:simulation` | Separate Rio/Core process faults, authenticated simulation and no replay. |
 | `CARGO_BUILD_JOBS=2 RUST_TEST_THREADS=1 cargo test -p kiki-speech --no-default-features ptt_dispatcher::tests::e2e_dispatched_simple_produces_correct_tool_request -- --exact` | Independent Rust local speech/PTT recognition-to-tool path. |
 
 These are software-boundary checks. [Issue #306](https://github.com/ryumiel/kiki/issues/306)
 owns the live adapter exchange and physical PTT-to-simulated-action/audio journey;
 acoustic timing and separate headset/echo qualification are outside its retained
-acceptance gates. [Issue #317](https://github.com/ryumiel/kiki/issues/317) owns
-compatibility retirement. The OpenAI adapter is not required for this offline
+acceptance gates. Native compatibility resources are retired under the
+[deployment matrix](../docs/arch/rio-boundary.md#deployment-and-resource-matrix). The OpenAI adapter is not required for this offline
 test.
 
 ## Deployment boundary
@@ -192,11 +192,14 @@ qualification remain separate work; direct personal authentication feasibility i
 
 ## Local native-client gateway
 
-Keep the existing Node service and default `RIO_PROVIDER=grok`. Explicitly select
-`RIO_CLOUD_SOURCE=native_client` for the private local endpoint; `legacy` remains
-the cloud-source default. `RIO_PROVIDER=openai` selects the direct adapter with
+The [deployment matrix](../docs/arch/rio-boundary.md#deployment-and-resource-matrix)
+owns supported selector pairs and resources. Omitted selectors retain legacy/Grok.
+Select `RIO_CLOUD_SOURCE=native_client` with an explicit native provider for the
+private local endpoint. `RIO_PROVIDER=openai` selects the direct adapter with
 local fake qualification. `RIO_PROVIDER=deterministic` selects a native test
-double; a configured provider without native media reports `not_ready` at Start.
+double. Unsupported pairs fail startup before credentials or resource allocation.
+Native mode allocates no legacy PCM listener/output or Core audio socket and ignores
+inherited `AUDIO_WS_PORT` and `CORE_AUDIO_WS_URL`.
 The gateway does not connect a provider until an explicit admitted Start.
 Native endpoint startup currently requires macOS ACL inspection; legacy mode
 remains available on other platforms.

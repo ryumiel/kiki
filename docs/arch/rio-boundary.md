@@ -14,16 +14,31 @@ Rio is the orchestration layer of the system. It handles high-level intelligence
 ## Conversation and media providers
 
 The implemented [conversation provider boundary](../../rio/src/conversation/provider.ts)
-separates orchestration from provider wire payloads, authentication and media. Grok is
-the current live adapter; the deterministic native-media adapter is an offline test
-double. Neither implements the native-client service described below.
+separates orchestration from provider wire payloads, authentication and media.
+Grok remains the default live adapter; OpenAI serves the explicitly selected
+native client composition, and deterministic adapters provide offline proof.
 
-[ADR-021](../adr/conversation-provider-and-core-simulation.md) assigns the intended
-OpenAI Realtime session directly to Rio. Kiki's Rust/Tauri desktop is the first
-native client: Rust owns devices, capture/playback, PTT and client transport; the
-frontend owns session controls and presentation. Rio owns client admission, conversation policy, provider
-operations and credentials. Core remains the only cockpit authority. This is an
-accepted transition, not a description of shipped OpenAI/client support.
+[ADR-021](../adr/conversation-provider-and-core-simulation.md) assigns the
+OpenAI Realtime session directly to Rio. Rust owns devices, capture/playback,
+PTT and client transport; the frontend owns controls and presentation. Rio owns
+admission, conversation policy, provider operations and credentials. Core remains
+the only cockpit authority.
+
+### Deployment and resource matrix
+
+| Composition | Selectors | Rio resources | Retained consumers |
+|-------------|-----------|---------------|--------------------|
+| Local runtime / legacy service | `RIO_CLOUD_SOURCE=legacy` (default), `RIO_PROVIDER=grok` (default) or `deterministic` | PCM listener/output and Core control/state/audio | Local-runtime desktop, Grok and Windows local speech |
+| Independent native client / service | `RIO_CLOUD_SOURCE=native_client`, `RIO_PROVIDER=openai` or `deterministic` | Private local gateway and Core control/state; no legacy PCM listener/output or Core audio socket | Rust/Tauri client; deterministic native adapter for offline verification |
+| Offline text/tool simulation | Explicit simulation CLI | Core control/state; no client media listener | Device-free deterministic simulation |
+
+Source and provider names and pairings are validated before provider construction,
+credential access, directory creation or endpoint allocation. Unsupported settings
+fail startup explicitly with supported-route guidance; no fallback selects another
+provider or composition. Missing Grok credentials retain local-only availability.
+Native mode ignores inherited `AUDIO_WS_PORT` and `CORE_AUDIO_WS_URL`, including
+handshake discovery and reconnect. Local-runtime and Windows support are retained
+compositions, not temporary migration paths. Wire protocols remain unchanged.
 
 ```mermaid
 flowchart LR
@@ -34,7 +49,7 @@ flowchart LR
     C <--> W[Windows local speech and VR]
 ```
 
-The diagram shows intended ownership. The first client hop is the
+The diagram shows native composition ownership. The first client hop is the
 [private same-Mac protocol](../ipc/native-client.md); the provider hop is direct
 WebSocket from Node/TypeScript Rio. Native WebRTC remains a future alternative
 when evidence requires it, not a worker implementation prerequisite. The Rust
@@ -55,8 +70,8 @@ ports, starting DCS services or supervising Rio implicitly. The existing desktop
 local-runtime mode remains a separate composition; client shutdown closes only
 its attachment and device resources, never remote Core/Rio processes. Mode changes
 require ending the old operation and releasing its resources before new admission.
-Current desktop startup still creates local RuntimeWiring; this separation is new
-work owned by the [desktop module](../../desktop/README.md).
+The [desktop module](../../desktop/README.md) selects client mode before local
+Core preflight and RuntimeWiring; local-runtime mode retains its bootstrap.
 
 Deployment must select one Rio owner: local runtime supervision or an external
 service, never both. Simulation already omits supervision; an external-owner path

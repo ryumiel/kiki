@@ -278,7 +278,7 @@ export class ConversationSession {
           reconciling: false,
           responseRetirement: null,
         };
-        adapter.bindNativeOperation?.(id);
+        adapter.bindNativeOperation(id);
         if (
           epoch !== this.nativeEpoch ||
           !providerHealthy ||
@@ -680,7 +680,7 @@ export class ConversationSession {
         this.clearPendingResponse(op);
       }
       try {
-        op.native.notifyNativeResponseRetired?.(op.id, responseId);
+        op.native.notifyNativeResponseRetired(op.id, responseId);
       } catch {
         if (this.currentNative(op.id) === op)
           void this.endNative(op.id, "RESPONSE_RETIREMENT_NOTIFY_FAILED");

@@ -74,6 +74,7 @@ export class RioCoordinator {
   private pendingRequests: Map<string, PendingRequest> = new Map();
   private coreUrl: string;
   private audioUrl: string | null;
+  private readonly controlOnly: boolean;
   // Two independent backoff instances share the rio:coordinator logger
   // namespace, so each is constructed with an explicit `name` discriminator
   // so operators can tell control and audio reconnect lines apart in logs.
@@ -125,11 +126,14 @@ export class RioCoordinator {
     options?: {
       token?: string | null;
       audioUrl?: string | null;
+      /** Native composition owns its media; all other callers retain Core audio. */
+      controlOnly?: boolean;
       requestTimeoutMs?: number;
     },
   ) {
     this.coreUrl = coreUrl;
     this.audioUrl = options?.audioUrl ?? null;
+    this.controlOnly = options?.controlOnly ?? false;
     this.token = options?.token ?? null;
     this.explicitToken = options?.token != null;
     this.requestTimeoutMs = options?.requestTimeoutMs ?? 10_000;
@@ -435,6 +439,7 @@ export class RioCoordinator {
   }
 
   private connectAudioSocket(): void {
+    if (this.controlOnly) return;
     // Re-enable audio backoff scheduling on every entry. Mirrors
     // xai-realtime.ts:connect()'s resume() call — does NOT touch the stored
     // delay, so a caller-driven reconnect mid-cycle preserves the
@@ -602,6 +607,7 @@ export class RioCoordinator {
           this.connectionCallback(false);
           return;
         }
+        if (this.controlOnly) return;
         if (typeof message.audio_ws_port === "number") {
           this.audioWsPort = message.audio_ws_port;
           log.info(

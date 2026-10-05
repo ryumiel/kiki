@@ -328,7 +328,7 @@ export async function runProbe(
     )(options.authPath, observeWire);
     provider = nativeProvider;
     const native = nativeProvider.native;
-    if (!native?.bindNativeOperation) {
+    if (!native) {
       fail("operation_failure");
       return result;
     }
@@ -379,7 +379,7 @@ export async function runProbe(
             return;
           }
           result.initialReconciled = true;
-          native.notifyNativeResponseRetired?.(OPERATION, responseToRetire);
+          native.notifyNativeResponseRetired(OPERATION, responseToRetire);
         } catch {
           fail("operation_failure");
         }
@@ -469,7 +469,7 @@ export async function runProbe(
         } else if (initialIdentity) {
           fail("initial_audio_correlation");
           return false;
-        } else native.notifyNativeResponseRetired?.(OPERATION, responseId);
+        } else native.notifyNativeResponseRetired(OPERATION, responseId);
         return true;
       }
       if (responseId === secondResponse) return true;

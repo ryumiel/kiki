@@ -161,7 +161,11 @@ Rio uses `PttChannelContext` to build a system prompt for the AI:
 Rio now forwards accepted PCM through the optional media surface of its selected provider
 adapter. `ConversationSession` owns first-press/release handling, a bounded held-PTT deadline,
 and interruption requests; the provider adapter owns wire response creation and cancellation.
-The existing fallback/SystemAgent routing remains in the service composition.
+The existing fallback/SystemAgent routing remains in the legacy service composition.
+The [deployment matrix](../arch/rio-boundary.md#deployment-and-resource-matrix)
+retains this protocol and its local-runtime/Grok consumers; native composition
+allocates no listener/output for it or Core audio socket. JSON chunk encoding is
+retained alongside binary audio.
 
 The accepted native-client direction puts microphone, playback and client transport
 in Kiki's Rust desktop client layer, presentation in its Tauri frontend, and the
