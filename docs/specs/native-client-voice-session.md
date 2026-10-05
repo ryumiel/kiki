@@ -270,8 +270,9 @@ was activated. The selected route was `openai-personal` with profile
 `gpt-realtime-2.1` / `marin` / `en` / `ptt` through the production credential
 reader. [Rio's probe record](../../rio/README.md#live-openai-compatibility-probe)
 owns the fixed synthetic input, invocation and safe result. It reports one
-failed live attempt at stage `tool`, with zero observed tools and zero output
-samples. The cause is unknown. A failed attempt does not establish a provider
+failed live attempt at stage `tool`, with zero accepted tools and zero counted
+audio samples. The safe report does not establish whether raw provider events
+arrived. The cause is unknown. A failed attempt does not establish a provider
 tool, Core action, continuation or audible result.
 
 The live failure stopped the planned physical journey at its prerequisite.

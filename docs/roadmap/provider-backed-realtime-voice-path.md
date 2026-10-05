@@ -83,8 +83,8 @@ qualification; no OAuth-feasibility milestone or transport bake-off is required.
 
 ## Key Risks / Unknowns
 
-- Current Tauri startup requires local runtime/ports; client mode needs independent
-  startup, shutdown, settings/readiness presentation and platform device qualification.
+- Client-mode startup now bypasses local runtime and port preflight. Physical
+  device behavior, readiness presentation and shutdown still need live qualification.
 - Existing provider tests do not establish client admission, actual playback accounting or
   independent outcome retention; these need explicit new verification.
 - A native WebRTC peer must expose external audio and complete tool events. Neither library
