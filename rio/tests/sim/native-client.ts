@@ -118,6 +118,8 @@ type PeerEvent = {
   event: string;
   accepted?: boolean;
   snapshot: {
+    authorized: boolean;
+    recovery: string;
     operation_active: boolean;
     core_ready: boolean;
     observed_actions: string[];
@@ -657,9 +659,17 @@ async function main() {
     await until(() => slow.configuration !== null, "timeout Start reached Rio");
     const timeoutStarted = Date.now();
     worker.send({ op: "start_result" });
+    const setupTimeout = await worker.event("start_result", () => true, 11_500);
+    assert.equal(setupTimeout.accepted, false);
     assert.equal(
-      (await worker.event("start_result", () => true, 14_000)).accepted,
-      false,
+      setupTimeout.snapshot.authorized,
+      true,
+      "Rio setup rejection must preserve the attachment, not use the client timeout",
+    );
+    assert.equal(
+      setupTimeout.snapshot.recovery,
+      "Rio not_ready: provider_unavailable",
+      "Start must settle from the actual gateway rejection",
     );
     assert(
       Date.now() - timeoutStarted >= 9_000,
