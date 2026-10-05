@@ -26,6 +26,57 @@ type Stage =
   | "cancel"
   | "reconcile"
   | "disconnect";
+type FailureReason =
+  | "admission"
+  | "deadline"
+  | "signal"
+  | "provider_unavailable"
+  | "response_correlation"
+  | "tool_correlation"
+  | "tool_name"
+  | "tool_intent"
+  | "audio_before_continuation"
+  | "invalid_audio"
+  | "generation_without_tool"
+  | "output_correlation"
+  | "wire_order"
+  | "operation_failure";
+type TerminalStatus =
+  | "completed"
+  | "failed"
+  | "incomplete"
+  | "cancelled"
+  | "other"
+  | "absent";
+type WireObservation = {
+  providerErrors: number;
+  responseCreated: number;
+  completedToolItems: number;
+  audioDeltas: number;
+  responseDone: number;
+  terminalStatus: TerminalStatus;
+  socketError: boolean;
+  socketClose: boolean;
+};
+type WireKind =
+  | "request"
+  | "ack"
+  | "response-create"
+  | "tool-output"
+  | "provider-error"
+  | "response-created"
+  | "completed-tool-item"
+  | "audio-delta"
+  | "response-done"
+  | "socket-error"
+  | "socket-close";
+const terminalStatus = (value: unknown): TerminalStatus =>
+  value === "completed" ||
+  value === "failed" ||
+  value === "incomplete" ||
+  value === "cancelled"
+    ? value
+    : "other";
 export type ProbeResult = {
   route: "openai-personal";
   profile: "gpt-realtime-2.1/marin/en/ptt";
@@ -38,6 +89,8 @@ export type ProbeResult = {
   cancelled: boolean;
   reconciled: boolean;
   disconnected: boolean;
+  failureReason?: FailureReason;
+  observed: WireObservation;
 };
 export type ProbeOptions = {
   optIn: boolean;
@@ -47,10 +100,7 @@ export type ProbeDependencies = {
   platform?: string;
   createProvider?: (
     authPath: string,
-    observeWire: (
-      kind: "request" | "ack" | "response-create" | "tool-output",
-      id?: string,
-    ) => void,
+    observeWire: (kind: WireKind, value?: string) => void,
   ) => ConversationProvider;
   signal?: AbortSignal;
   deadlineMs?: number;
@@ -63,6 +113,16 @@ export async function runProbe(
   dependencies: ProbeDependencies = {},
 ): Promise<ProbeResult> {
   const began = Date.now();
+  const observed: WireObservation = {
+    providerErrors: 0,
+    responseCreated: 0,
+    completedToolItems: 0,
+    audioDeltas: 0,
+    responseDone: 0,
+    terminalStatus: "absent",
+    socketError: false,
+    socketClose: false,
+  };
   const result: ProbeResult = {
     route: "openai-personal",
     profile: "gpt-realtime-2.1/marin/en/ptt",
@@ -75,6 +135,7 @@ export async function runProbe(
     cancelled: false,
     reconciled: false,
     disconnected: false,
+    observed: { ...observed },
   };
   let provider: ConversationProvider | undefined;
   let timer: ReturnType<typeof setTimeout> | undefined;
@@ -89,27 +150,36 @@ export async function runProbe(
   // The deadline can fire during any provider operation.
   void done.catch(() => {});
   // A failure is deliberately reported only as the fixed current stage.
-  const fail = () => {
+  const fail = (reason: FailureReason) => {
     if (!stopped) {
+      result.failureReason ??= reason;
       failed = true;
       rejectDone();
     }
   };
-  const onAbort = () => fail();
+  const onAbort = () => fail("signal");
   try {
     if (
       (dependencies.platform ?? process.platform) !== "darwin" ||
       !options.optIn ||
       !canonical(options.authPath)
-    )
+    ) {
+      result.failureReason = "admission";
       return result;
+    }
     const remaining =
       (dependencies.deadlineMs ?? DEADLINE_MS) - (Date.now() - began);
-    if (remaining <= 0 || dependencies.signal?.aborted) return result;
-    timer = setTimeout(fail, remaining);
+    if (remaining <= 0 || dependencies.signal?.aborted) {
+      result.failureReason = remaining <= 0 ? "deadline" : "signal";
+      return result;
+    }
+    timer = setTimeout(() => fail("deadline"), remaining);
     dependencies.signal?.addEventListener("abort", onAbort, { once: true });
     const pcm = prerecordedPcm();
-    if (failed || dependencies.signal?.aborted) return result;
+    if (failed || dependencies.signal?.aborted) {
+      if (dependencies.signal?.aborted) fail("signal");
+      return result;
+    }
     let secondResponse: string | undefined;
     let expectedCallId: string | undefined;
     let responseCreates = 0;
@@ -117,26 +187,44 @@ export async function runProbe(
     let continuationCreateSeen = false;
     let cancellationRequest = false;
     let cancellationAck = false;
-    const observeWire = (
-      kind: "request" | "ack" | "response-create" | "tool-output",
-      id?: string,
-    ) => {
-      if (stopped || failed) return;
+    const observeWire = (kind: WireKind, value?: string) => {
+      if (stopped) return;
+      const bump = (count: number) => Math.min(count + 1, 1_000_000);
+      if (kind === "provider-error") {
+        observed.providerErrors = bump(observed.providerErrors);
+        fail("provider_unavailable");
+      } else if (kind === "response-created")
+        observed.responseCreated = bump(observed.responseCreated);
+      else if (kind === "completed-tool-item")
+        observed.completedToolItems = bump(observed.completedToolItems);
+      else if (kind === "audio-delta")
+        observed.audioDeltas = bump(observed.audioDeltas);
+      else if (kind === "response-done") {
+        observed.responseDone = bump(observed.responseDone);
+        observed.terminalStatus = terminalStatus(value);
+      } else if (kind === "socket-error") {
+        observed.socketError = true;
+        fail("provider_unavailable");
+      } else if (kind === "socket-close") {
+        observed.socketClose = true;
+        fail("provider_unavailable");
+      }
+      if (failed) return;
       if (kind === "response-create") {
         responseCreates++;
         if (responseCreates === 2 && toolOutputSeen)
           continuationCreateSeen = true;
-        else if (responseCreates !== 1) fail();
+        else if (responseCreates !== 1) fail("wire_order");
       } else if (kind === "tool-output") {
         if (
           !expectedCallId ||
-          id !== expectedCallId ||
+          value !== expectedCallId ||
           toolOutputSeen ||
           secondResponse
         )
-          fail();
+          fail("tool_correlation");
         else toolOutputSeen = true;
-      } else if (id === secondResponse) {
+      } else if (value === secondResponse) {
         if (kind === "request") cancellationRequest = true;
         if (kind === "ack" && cancellationRequest) cancellationAck = true;
       }
@@ -181,8 +269,28 @@ export async function runProbe(
               try {
                 const message = JSON.parse(raw.toString()) as {
                   type?: string;
+                  item?: { type?: string; status?: string };
                   response?: { id?: string; status?: string };
                 };
+                if (message.type === "error") observe("provider-error");
+                if (message.type === "response.created")
+                  observe("response-created");
+                if (
+                  message.type === "response.output_item.done" &&
+                  message.item?.type === "function_call" &&
+                  message.item.status === "completed"
+                )
+                  observe("completed-tool-item");
+                if (
+                  message.type === "response.output_audio.delta" ||
+                  message.type === "response.audio.delta"
+                )
+                  observe("audio-delta");
+                if (message.type === "response.done")
+                  observe(
+                    "response-done",
+                    terminalStatus(message.response?.status),
+                  );
                 if (
                   message.type === "response.done" &&
                   message.response?.status === "cancelled" &&
@@ -193,8 +301,22 @@ export async function runProbe(
                 /* Adapter owns message validation. */
               }
             });
+            socket.on("error", () => {
+              try {
+                observe("socket-error");
+              } catch {
+                /* Observation cannot intercept adapter handling. */
+              }
+            });
+            socket.on("close", () => {
+              try {
+                observe("socket-close");
+              } catch {
+                /* Observation cannot intercept adapter handling. */
+              }
+            });
             socket.on("open", () => {
-              if (!stopped) result.stage = "configuration";
+              if (!stopped && !failed) result.stage = "configuration";
             });
             return socket;
           },
@@ -202,31 +324,30 @@ export async function runProbe(
     )(options.authPath, observeWire);
     provider = nativeProvider;
     const native = nativeProvider.native;
-    if (!native?.bindNativeOperation) return result;
+    if (!native?.bindNativeOperation) {
+      fail("operation_failure");
+      return result;
+    }
     nativeProvider.onHealth((connected) => {
-      if (!connected && !stopped) fail();
+      if (!connected && !stopped) fail("provider_unavailable");
     });
     let firstResponse: string | undefined;
     let audioIdentity: { itemId: string; contentIndex: number } | undefined;
     native.onNativeResponse((operationId, responseId) => {
-      if (
-        stopped ||
-        failed ||
-        operationId !== OPERATION ||
-        (firstResponse && secondResponse)
-      ) {
-        fail();
+      if (stopped || failed) return false;
+      if (operationId !== OPERATION || (firstResponse && secondResponse)) {
+        fail("response_correlation");
         return false;
       }
       if (!firstResponse) {
         if (responseCreates !== 1) {
-          fail();
+          fail("wire_order");
           return false;
         }
         firstResponse = responseId;
       } else {
         if (!toolOutputSeen || !continuationCreateSeen) {
-          fail();
+          fail("wire_order");
           return false;
         }
         secondResponse = responseId;
@@ -236,17 +357,24 @@ export async function runProbe(
       return true;
     });
     native.onNativeToolProposal(async (proposal) => {
+      if (stopped || failed) return null;
       if (
-        stopped ||
-        failed ||
         proposal.operationId !== OPERATION ||
         proposal.responseId !== firstResponse ||
-        proposal.name !== "execute_comm" ||
-        (proposal.arguments as { intent?: unknown } | null)?.intent !==
-          "COMMS.GROUND_POWER_ON" ||
         result.toolCount !== 0
       ) {
-        fail();
+        fail("tool_correlation");
+        return null;
+      }
+      if (proposal.name !== "execute_comm") {
+        fail("tool_name");
+        return null;
+      }
+      if (
+        (proposal.arguments as { intent?: unknown } | null)?.intent !==
+        "COMMS.GROUND_POWER_ON"
+      ) {
+        fail("tool_intent");
         return null;
       }
       result.toolCount = 1;
@@ -258,35 +386,59 @@ export async function runProbe(
       };
     });
     native.onNativeGenerationDone((operationId, responseId) => {
-      if (stopped || failed || operationId !== OPERATION) {
-        fail();
+      if (stopped || failed) return false;
+      if (operationId !== OPERATION) {
+        fail("response_correlation");
         return false;
       }
-      if (responseId === firstResponse && result.toolCount === 1) {
+      if (responseId === firstResponse) {
+        if (result.toolCount !== 1) {
+          fail("generation_without_tool");
+          return false;
+        }
         native.notifyNativeResponseRetired?.(OPERATION, responseId);
         return true;
       }
-      return responseId === secondResponse;
+      if (responseId === secondResponse) return true;
+      fail("output_correlation");
+      return false;
     });
-    native.onNativeOutputDone(
-      (operationId, responseId) =>
-        operationId === OPERATION && responseId === secondResponse,
-    );
+    native.onNativeOutputDone((operationId, responseId) => {
+      if (stopped || failed) return false;
+      if (operationId !== OPERATION || responseId !== secondResponse) {
+        fail("output_correlation");
+        return false;
+      }
+      return true;
+    });
     native.onNativeTranscript(() => true);
     native.onNativeAudio((event) => {
+      if (stopped || failed) return false;
+      if (!secondResponse) {
+        fail("audio_before_continuation");
+        return false;
+      }
       if (
-        stopped ||
-        failed ||
         event.operationId !== OPERATION ||
-        event.responseId !== secondResponse ||
+        event.responseId !== secondResponse
+      ) {
+        fail("output_correlation");
+        return false;
+      }
+      if (
         !Buffer.isBuffer(event.pcm) ||
         !event.pcm.length ||
-        event.pcm.length % 2 ||
-        (audioIdentity &&
-          (audioIdentity.itemId !== event.itemId ||
-            audioIdentity.contentIndex !== event.contentIndex))
+        event.pcm.length % 2
       ) {
-        fail();
+        fail("invalid_audio");
+        return false;
+      }
+      if (
+        audioIdentity &&
+        (audioIdentity.itemId !== event.itemId ||
+          audioIdentity.contentIndex !== event.contentIndex)
+      ) {
+        fail("output_correlation");
         return false;
       }
       result.audioSamples += event.pcm.length / 2;
@@ -301,7 +453,7 @@ export async function runProbe(
           await native.cancelNativeResponse(event.responseId);
           if (failed || stopped) return;
           if (!cancellationRequest || !cancellationAck) {
-            fail();
+            fail("operation_failure");
             return;
           }
           result.cancelled = true;
@@ -313,10 +465,10 @@ export async function runProbe(
           );
           if (failed || stopped) return;
           result.reconciled = reconciled;
-          if (!result.reconciled) fail();
+          if (!result.reconciled) fail("operation_failure");
           else finish();
         } catch {
-          fail();
+          fail("operation_failure");
         }
       })();
       return true;
@@ -347,9 +499,11 @@ export async function runProbe(
     )
       result.outcome = "pass";
   } catch {
+    fail("operation_failure");
     result.outcome = "fail";
   } finally {
     stopped = true;
+    result.observed = { ...observed };
     if (timer) clearTimeout(timer);
     dependencies.signal?.removeEventListener("abort", onAbort);
     if (provider) {
@@ -360,11 +514,13 @@ export async function runProbe(
       } catch {
         result.outcome = "fail";
         result.stage = "disconnect";
+        result.failureReason ??= "operation_failure";
       }
     }
     if (result.outcome === "pass" && !result.disconnected)
       result.outcome = "fail";
     result.elapsedMs = Math.max(0, Date.now() - began);
+    if (result.outcome === "pass") delete result.failureReason;
   }
   return result;
 }

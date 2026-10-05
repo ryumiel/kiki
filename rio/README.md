@@ -300,6 +300,14 @@ produce a fixed stage report on stdout with numeric counts; errors, credentials,
 transcripts and media are never printed or persisted. Exit status is zero only
 for a complete pass.
 
+The current report includes a fixed `failureReason` only on failure and an
+`observed` aggregate of safe wire-event counts, a fixed response terminal-status
+category, and socket error/close booleans captured before local disconnect. The
+first local failure reason is retained through cleanup. These observations do
+not reveal provider error details or establish a remote failure cause; the
+allowlisted fields and values live in [the probe source](tests/sim/live-openai.ts).
+The recorded attempt below predates these diagnostics, so its cause remains unknown.
+
 On 2026-10-05 (Asia/Seoul), one authorized live invocation of the command above
 used the existing private personal credential source without modifying it. The
 fixed input was PCM16LE mono 24 kHz, 78,080 bytes / 39,040 samples, SHA-256

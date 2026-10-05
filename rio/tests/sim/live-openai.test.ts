@@ -42,7 +42,13 @@ function fake(
     | "hang"
     | "duplicate"
     | "unexpected"
-    | "no-cancel-evidence" = "success",
+    | "no-cancel-evidence"
+    | "wrong-intent"
+    | "response-mismatch"
+    | "early-audio"
+    | "generation-no-tool"
+    | "output-mismatch"
+    | "invalid-audio" = "success",
 ) {
   let observe:
     | ((
@@ -61,6 +67,7 @@ function fake(
     retired: 0,
     proposals: 0,
     continuationCreates: 0,
+    audioEvents: 0,
   };
   let tool!: Parameters<NativeConversationProvider["onNativeToolProposal"]>[0];
   let response!: Parameters<NativeConversationProvider["onNativeResponse"]>[0];
@@ -68,6 +75,7 @@ function fake(
     NativeConversationProvider["onNativeGenerationDone"]
   >[0];
   let audio!: Parameters<NativeConversationProvider["onNativeAudio"]>[0];
+  let health: (connected: boolean) => void = () => {};
   const native = {
     bindNativeOperation: () => {},
     appendNativeInput: () => {
@@ -114,14 +122,41 @@ function fake(
     onNativeTranscript: () => {},
   } as NativeConversationProvider;
   async function flow() {
-    response("live-probe", "response-1");
+    if (
+      !response(
+        mode === "response-mismatch" ? "Bearer secret operation" : "live-probe",
+        "response-1",
+      )
+    )
+      return;
+    if (mode === "early-audio") {
+      calls.audioEvents++;
+      audio({
+        operationId: "live-probe",
+        responseId: "response-1",
+        itemId: "audio-1",
+        contentIndex: 0,
+        startSample: 0,
+        pcm: Buffer.alloc(960),
+      });
+      return;
+    }
+    if (mode === "generation-no-tool") {
+      generation("live-probe", "response-1");
+      return;
+    }
     calls.proposals++;
     const first = await tool({
       operationId: "live-probe",
       responseId: "response-1",
       callId: "call-1",
       name: mode === "unexpected" ? "execute_checklist" : "execute_comm",
-      arguments: { intent: "COMMS.GROUND_POWER_ON" },
+      arguments: {
+        intent:
+          mode === "wrong-intent"
+            ? "Bearer secret intent"
+            : "COMMS.GROUND_POWER_ON",
+      },
     });
     if (first) calls.results++;
     if (mode === "duplicate") {
@@ -142,13 +177,15 @@ function fake(
     observe?.("response-create");
     calls.continuationCreates++;
     response("live-probe", "response-2");
+    calls.audioEvents++;
     audio({
       operationId: "live-probe",
-      responseId: "response-2",
+      responseId:
+        mode === "output-mismatch" ? "Bearer secret response" : "response-2",
       itemId: "audio-1",
       contentIndex: 0,
       startSample: 0,
-      pcm: Buffer.alloc(960),
+      pcm: Buffer.alloc(mode === "invalid-audio" ? 3 : 960),
     });
   }
   const provider = {
@@ -161,8 +198,11 @@ function fake(
     },
     disconnect: async () => {
       calls.disconnect++;
+      health(false);
     },
-    onHealth: () => {},
+    onHealth: (callback: typeof health) => {
+      health = callback;
+    },
   } as unknown as ConversationProvider;
   return {
     provider,
@@ -200,6 +240,10 @@ test("invalid admission rejects before factory and credential/network effects", 
   };
   assert.equal(
     (await runProbe({ ...valid, optIn: false }, dependencies)).stage,
+    "admission",
+  );
+  assert.equal(
+    (await runProbe({ ...valid, optIn: false }, dependencies)).failureReason,
     "admission",
   );
   assert.equal(
@@ -293,6 +337,7 @@ test("one tool result continues to counted audio, then cancels and reconciles at
     ...offline(f),
   });
   assert.equal(report.outcome, "pass");
+  assert.equal(report.failureReason, undefined);
   assert.equal(report.stage, "disconnect");
   assert.deepEqual(
     [
@@ -324,6 +369,7 @@ test("missing cancel-request evidence fails after audio without reconciling", as
   const f = fake("no-cancel-evidence");
   const report = await runProbe(await input(), offline(f));
   assert.equal(report.outcome, "fail");
+  assert.equal(report.failureReason, "operation_failure");
   assert.equal(report.stage, "cancel");
   assert.equal(report.audioSamples > 0, true);
   assert.equal(f.calls.cancel, 1);
@@ -345,6 +391,7 @@ test("CLI signal aborts a stalled operation and removes handlers", async () => {
   setTimeout(() => emitter.emit("SIGTERM"), 5);
   const report = await pending;
   assert.equal(report.outcome, "fail");
+  assert.equal(report.failureReason, "signal");
   assert.equal(report.stage, "connect");
   assert.equal(report.disconnected, true);
   assert.equal(f.calls.disconnect, 1);
@@ -361,6 +408,7 @@ test("secret-bearing connect errors are fixed and cleanup runs", async () => {
   assert.equal(report.outcome, "fail");
   assert.equal(report.stage, "connect");
   assert.equal(JSON.stringify(report).includes("secret"), false);
+  assert.equal(report.failureReason, "operation_failure");
   assert.equal(f.calls.disconnect, 1);
 });
 
@@ -376,8 +424,37 @@ test("deadline and signal each disconnect a stalled connect", async () => {
       signal: controller.signal,
     });
     assert.equal(report.outcome, "fail");
+    assert.equal(report.failureReason, signalCase ? "signal" : "deadline");
     assert.equal(report.stage, "connect");
     assert.equal(f.calls.disconnect, 1);
+  }
+});
+
+test("fixed local reasons reflect the first rejected callback boundary", async () => {
+  for (const [mode, reason] of [
+    ["unexpected", "tool_name"],
+    ["wrong-intent", "tool_intent"],
+    ["response-mismatch", "response_correlation"],
+    ["early-audio", "audio_before_continuation"],
+    ["generation-no-tool", "generation_without_tool"],
+    ["output-mismatch", "output_correlation"],
+    ["invalid-audio", "invalid_audio"],
+  ] as const) {
+    const f = fake(mode);
+    const report = await runProbe(await input(), offline(f));
+    assert.equal(report.outcome, "fail");
+    assert.equal(report.failureReason, reason);
+    assert.equal(report.disconnected, true);
+    assert.equal(JSON.stringify(report).includes("Bearer secret"), false);
+    if (mode === "early-audio") {
+      assert.equal(f.calls.audioEvents, 1);
+      assert.equal(f.calls.proposals, 0);
+      assert.equal(report.audioSamples, 0);
+    }
+    if (mode === "unexpected" || mode === "wrong-intent") {
+      assert.equal(f.calls.proposals, 1);
+      assert.equal(report.toolCount, 0);
+    }
   }
 });
 
@@ -400,7 +477,14 @@ test("duplicate and unexpected tool proposals never earn another continuation", 
 test("production adapter requires correlated tool continuation and cancellation", {
   skip: process.platform !== "darwin",
 }, async () => {
-  for (const scenario of ["completed", "valid", "unsolicited"] as const) {
+  for (const scenario of [
+    "completed",
+    "valid",
+    "unsolicited",
+    "provider-error",
+    "socket-error",
+    "socket-close",
+  ] as const) {
     const completeBeforeAudio = scenario === "completed";
     const options = await input();
     const privateDir = await mkdtemp(
@@ -432,12 +516,29 @@ test("production adapter requires correlated tool continuation and cancellation"
         socket.bufferedAmount = 0;
         socket.terminate = () => {
           socket.readyState = WebSocket.CLOSED;
+          socket.emit("close");
         };
         socket.on("message", (raw: Buffer) => {
           const event = JSON.parse(raw.toString()) as {
             type?: string;
+            item?: { type?: string; status?: string };
             response?: { id?: string; status?: string };
           };
+          if (event.type === "error") observe("provider-error");
+          if (event.type === "response.created") observe("response-created");
+          if (
+            event.type === "response.output_item.done" &&
+            event.item?.type === "function_call" &&
+            event.item.status === "completed"
+          )
+            observe("completed-tool-item");
+          if (
+            event.type === "response.output_audio.delta" ||
+            event.type === "response.audio.delta"
+          )
+            observe("audio-delta");
+          if (event.type === "response.done")
+            observe("response-done", event.response?.status);
           if (
             event.type === "response.done" &&
             event.response?.status === "cancelled" &&
@@ -445,6 +546,8 @@ test("production adapter requires correlated tool continuation and cancellation"
           )
             observe("ack", event.response.id);
         });
+        socket.on("error", () => observe("socket-error"));
+        socket.on("close", () => observe("socket-close"));
         const emit = (message: object) =>
           socket.emit("message", Buffer.from(JSON.stringify(message)));
         let responses = 0;
@@ -472,6 +575,21 @@ test("production adapter requires correlated tool continuation and cancellation"
             responses++;
             if (responses === 1)
               queueMicrotask(() => {
+                if (scenario === "provider-error") {
+                  emit({
+                    type: "error",
+                    error: { message: "Bearer secret provider message" },
+                  });
+                  return;
+                }
+                if (scenario === "socket-error") {
+                  socket.emit("error", Error("Bearer secret socket error"));
+                  return;
+                }
+                if (scenario === "socket-close") {
+                  socket.emit("close");
+                  return;
+                }
                 emit({ type: "response.created", response: { id: "r1" } });
                 const item = {
                   id: "tool-item",
@@ -602,11 +720,73 @@ test("production adapter requires correlated tool continuation and cancellation"
       },
     });
     assert.equal(report.outcome, scenario === "valid" ? "pass" : "fail");
+    assert.equal(
+      report.failureReason,
+      scenario === "valid"
+        ? undefined
+        : scenario === "unsolicited"
+          ? "wire_order"
+          : scenario === "completed"
+            ? "operation_failure"
+            : "provider_unavailable",
+    );
+    assert.equal(
+      report.observed.providerErrors,
+      scenario === "provider-error" ? 1 : 0,
+    );
+    if (scenario === "valid" || scenario === "completed") {
+      assert.equal(report.observed.audioDeltas, 1);
+      assert.equal(report.observed.responseDone, 2);
+    }
+    if (scenario === "provider-error") {
+      assert.equal(report.observed.audioDeltas, 0);
+      assert.equal(report.observed.responseDone, 0);
+    }
+    assert.equal(
+      report.observed.responseCreated,
+      scenario === "provider-error" ||
+        scenario === "socket-error" ||
+        scenario === "socket-close"
+        ? 0
+        : 2,
+    );
+    assert.equal(
+      report.observed.completedToolItems,
+      scenario === "provider-error" ||
+        scenario === "socket-error" ||
+        scenario === "socket-close"
+        ? 0
+        : 1,
+    );
+    assert.equal(
+      report.observed.terminalStatus,
+      scenario === "valid"
+        ? "cancelled"
+        : scenario === "completed"
+          ? "completed"
+          : scenario === "provider-error" ||
+              scenario === "socket-error" ||
+              scenario === "socket-close"
+            ? "absent"
+            : "absent",
+    );
+    assert.equal(report.observed.socketError, scenario === "socket-error");
+    assert.equal(
+      report.observed.socketClose,
+      scenario !== "valid" && scenario !== "completed",
+    );
+    assert.equal(JSON.stringify(report).includes("Bearer secret"), false);
     assert.equal(report.cancelled, scenario === "valid");
     assert.equal(cancelRequests, scenario === "valid" ? 1 : 0);
     assert.equal(truncates, scenario === "valid" ? 1 : 0);
-    assert.equal(toolOutputs, scenario === "unsolicited" ? 0 : 1);
-    assert.equal(responseCreates, scenario === "unsolicited" ? 1 : 2);
+    assert.equal(
+      toolOutputs,
+      scenario === "valid" || scenario === "completed" ? 1 : 0,
+    );
+    assert.equal(
+      responseCreates,
+      scenario === "valid" || scenario === "completed" ? 2 : 1,
+    );
     assert.equal(report.disconnected, true);
   }
 });
