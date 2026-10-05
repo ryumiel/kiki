@@ -116,19 +116,23 @@ client protocol or OpenAI integration. Desktop client mode now has independent
 bootstrap, shutdown ownership, private Rio socket transport, bounded native
 capture/playback and fixture-backed presentation; local-runtime composition
 remains the default. Actual gateway-to-client integration and physical device
-qualification remain separate work.
+qualification are separate evidence scopes.
 The Rio native session seam now owns operation admission, playback accounting and
 bounded observed outcomes. A direct OpenAI adapter uses the explicit personal
-credential source and has local fake HTTP/WebSocket qualification; live compatibility
-remains pending. The Rio private gateway is implemented alongside the Rust client
+credential source and has local fake HTTP/WebSocket qualification plus a bounded
+live compatibility pass for the selected route, profile and source revision in
+the [Rio probe record](../../rio/README.md#live-openai-compatibility-probe).
+That synthetic adapter exchange does not qualify other routes or profiles,
+Core execution or physical playback. The Rio private gateway is implemented alongside the Rust client
 transport and device/media software. The local client contract is registered.
 Committed schema fixtures and profile checks validate wire behavior independently
-of runtime consumers. The native worker has software fixture evidence; actual
-client-to-gateway integration, live-provider and physical-device qualification remain
-pending. Core schemas remain unchanged.
+of runtime consumers. The native worker has software fixture evidence; the
+[native-client qualification record](../specs/native-client-voice-session.md#qualification-record-2026-10-05)
+owns actual client-to-gateway, live-provider and physical-device observations
+and their remaining limits. Core schemas remain unchanged.
 
 Existing Windows local speech and Grok behavior remain available. A first Mac
 client does not establish Windows OpenAI support, and Windows parity is required
-before changing its default. Windows/DCS, real-network and live-provider
+before changing its default. Windows/DCS, real-network and broader live-provider
 qualification remain separate delivery gates in the
 [existing roadmap](../roadmap/provider-backed-realtime-voice-path.md).
