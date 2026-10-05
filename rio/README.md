@@ -266,15 +266,21 @@ smoke remains pending; fixture success does not establish live provider support.
 
 ### Live OpenAI compatibility probe
 
-Run this only with an authorized personal route and prerecorded raw PCM16LE mono
-24 kHz input. From the repository root, after installing Rio's existing dependencies:
+For offline proof and a separately authorized live check, use these commands from
+the repository root after installing Rio's existing dependencies. The live check
+requires an authorized personal route and prerecorded raw PCM16LE mono 24 kHz input:
 
 ```bash
 cd rio
+node -r ts-node/register --test tests/sim/live-openai.test.ts
 node -r ts-node/register tests/sim/live-openai.ts --live-openai \
   --auth-path /absolute/private/codex-auth.json \
   --pcm-path /absolute/path/prerecorded-24khz-mono-s16le.pcm
 ```
+
+The first command is the offline probe regression suite; it uses local fake
+transports and never opens the personal route. Run the second command only for
+the authorized live compatibility check.
 
 The auth path must be the canonical absolute path to the existing private source;
 the probe uses the production credential reader and does not alter that source.

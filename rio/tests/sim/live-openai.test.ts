@@ -1,13 +1,19 @@
 import assert from "node:assert/strict";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { EventEmitter } from "node:events";
+import { realpathSync } from "node:fs";
+import { chmod, mkdtemp, rm, writeFile } from "node:fs/promises";
+import type { ClientRequest, IncomingMessage } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { PassThrough } from "node:stream";
 import { afterEach, test } from "node:test";
+import WebSocket from "ws";
+import { OpenAIProvider } from "../../src/conversation/openai";
 import type {
   ConversationProvider,
   NativeConversationProvider,
 } from "../../src/conversation/provider";
-import { runProbe } from "./live-openai";
+import { runCli, runProbe } from "./live-openai";
 
 const dirs: string[] = [];
 afterEach(async () => {
@@ -26,6 +32,9 @@ async function input(bytes = 960) {
 function fake(
   mode: "success" | "error" | "hang" | "duplicate" | "unexpected" = "success",
 ) {
+  let observe:
+    | ((kind: "request" | "ack", responseId: string) => void)
+    | undefined;
   const calls = {
     connect: 0,
     disconnect: 0,
@@ -56,6 +65,8 @@ function fake(
     discardNativeInput: () => {},
     cancelNativeResponse: async () => {
       calls.cancel++;
+      observe?.("request", "response-2");
+      observe?.("ack", "response-2");
     },
     reconcileNativeHistory: async (
       _item: string,
@@ -130,8 +141,26 @@ function fake(
     },
     onHealth: () => {},
   } as unknown as ConversationProvider;
-  return { provider, calls };
+  return {
+    provider,
+    calls,
+    setObserve: (callback: typeof observe) => {
+      observe = callback;
+    },
+  };
 }
+
+const offline = (f: ReturnType<typeof fake>) => ({
+  platform: "darwin",
+  createProvider: (
+    _path: string,
+    observe: (kind: "request" | "ack", responseId: string) => void,
+  ) => {
+    // Match the fake provider's acknowledgement to the probe's observation seam.
+    f.setObserve(observe);
+    return f.provider;
+  },
+});
 
 test("invalid admission rejects before factory and credential/network effects", async () => {
   const valid = await input();
@@ -160,8 +189,7 @@ test("invalid admission rejects before factory and credential/network effects", 
 test("one tool result continues to counted audio, then cancels and reconciles at zero playback", async () => {
   const f = fake();
   const report = await runProbe(await input(1922), {
-    platform: "darwin",
-    createProvider: () => f.provider,
+    ...offline(f),
   });
   assert.equal(report.outcome, "pass");
   assert.equal(report.stage, "disconnect");
@@ -189,6 +217,65 @@ test("one tool result continues to counted audio, then cancels and reconciles at
     [1, 1, 1, 1, 1, 1, 1],
   );
   assert.equal(f.calls.append, 3); // partial final even-byte frame
+});
+
+test("completed audio without a cancel request cannot pass", async () => {
+  const f = fake();
+  const report = await runProbe(await input(), {
+    platform: "darwin",
+    createProvider: () => f.provider,
+  });
+  assert.equal(report.outcome, "fail");
+  assert.equal(report.cancelled, false);
+  assert.equal(f.calls.disconnect, 1);
+});
+
+test("admission deadline stops a delayed read before provider creation", async () => {
+  const options = await input();
+  let release!: (pcm: Buffer) => void;
+  let created = 0;
+  const late = new Promise<Buffer>((resolve) => {
+    release = resolve;
+  });
+  const report = await runProbe(options, {
+    platform: "darwin",
+    deadlineMs: 10,
+    readPcm: () => late,
+    createProvider: () => {
+      created++;
+      return fake().provider;
+    },
+  });
+  assert.equal(report.stage, "admission");
+  assert.equal(report.outcome, "fail");
+  release(Buffer.alloc(960));
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  assert.equal(created, 0);
+});
+
+test("CLI signal aborts a stalled operation and removes handlers", async () => {
+  const options = await input();
+  const emitter = new EventEmitter();
+  const f = fake("hang");
+  const pending = runCli(
+    [
+      "--live-openai",
+      "--auth-path",
+      options.authPath,
+      "--pcm-path",
+      options.pcmPath,
+    ],
+    { platform: "darwin", createProvider: () => f.provider },
+    emitter,
+  );
+  setTimeout(() => emitter.emit("SIGTERM"), 5);
+  const report = await pending;
+  assert.equal(report.outcome, "fail");
+  assert.equal(report.stage, "connect");
+  assert.equal(report.disconnected, true);
+  assert.equal(f.calls.disconnect, 1);
+  assert.equal(emitter.listenerCount("SIGINT"), 0);
+  assert.equal(emitter.listenerCount("SIGTERM"), 0);
 });
 
 test("secret-bearing connect errors are fixed and cleanup runs", async () => {
@@ -230,5 +317,193 @@ test("duplicate and unexpected tool proposals never earn another continuation", 
     assert.equal(report.outcome, "fail");
     assert.equal(f.calls.results <= 1, true);
     assert.equal(f.calls.disconnect, 1);
+  }
+});
+
+test("production adapter requires an observed cancel request and acknowledgement", {
+  skip: process.platform !== "darwin",
+}, async () => {
+  for (const completeBeforeAudio of [true, false]) {
+    const options = await input();
+    const privateDir = await mkdtemp(
+      join(realpathSync(tmpdir()), "kiki-probe-auth-"),
+    );
+    dirs.push(privateDir);
+    await chmod(privateDir, 0o700);
+    options.authPath = join(privateDir, "auth.json");
+    await writeFile(
+      options.authPath,
+      JSON.stringify({ tokens: { access_token: "fake-access" } }),
+      { mode: 0o600 },
+    );
+    let cancelRequests = 0;
+    let truncates = 0;
+    const report = await runProbe(options, {
+      platform: "darwin",
+      deadlineMs: 2_000,
+      createProvider: (path, observe) => {
+        const socket = new EventEmitter() as EventEmitter & {
+          readyState: number;
+          bufferedAmount: number;
+          send: (data: string, callback?: (error?: Error) => void) => void;
+          terminate: () => void;
+        };
+        socket.readyState = WebSocket.OPEN;
+        socket.bufferedAmount = 0;
+        socket.terminate = () => {
+          socket.readyState = WebSocket.CLOSED;
+        };
+        socket.on("message", (raw: Buffer) => {
+          const event = JSON.parse(raw.toString()) as {
+            type?: string;
+            response?: { id?: string; status?: string };
+          };
+          if (
+            event.type === "response.done" &&
+            event.response?.status === "cancelled" &&
+            event.response.id
+          )
+            observe("ack", event.response.id);
+        });
+        const emit = (message: object) =>
+          socket.emit("message", Buffer.from(JSON.stringify(message)));
+        let responses = 0;
+        socket.send = (data, callback) => {
+          const message = JSON.parse(data) as {
+            type: string;
+            session?: object;
+          };
+          callback?.();
+          if (message.type === "session.update")
+            queueMicrotask(() =>
+              emit({ type: "session.updated", session: message.session }),
+            );
+          if (message.type === "response.create") {
+            responses++;
+            if (responses === 1)
+              queueMicrotask(() => {
+                emit({ type: "response.created", response: { id: "r1" } });
+                const item = {
+                  id: "tool-item",
+                  type: "function_call",
+                  status: "completed",
+                  call_id: "call-1",
+                  name: "execute_comm",
+                  arguments: '{"intent":"COMMS.GROUND_POWER_ON"}',
+                };
+                emit({
+                  type: "response.output_item.done",
+                  response_id: "r1",
+                  item,
+                });
+                emit({
+                  type: "response.done",
+                  response: { id: "r1", status: "completed", output: [item] },
+                });
+              });
+            if (responses === 2)
+              queueMicrotask(() => {
+                emit({ type: "response.created", response: { id: "r2" } });
+                emit({
+                  type: "response.output_audio.delta",
+                  response_id: "r2",
+                  item_id: "audio-item",
+                  content_index: 0,
+                  delta: Buffer.alloc(960).toString("base64"),
+                });
+                if (completeBeforeAudio) {
+                  emit({
+                    type: "response.output_audio.done",
+                    response_id: "r2",
+                    item_id: "audio-item",
+                    content_index: 0,
+                  });
+                  emit({
+                    type: "response.done",
+                    response: {
+                      id: "r2",
+                      status: "completed",
+                      output: [
+                        {
+                          id: "audio-item",
+                          type: "message",
+                          role: "assistant",
+                          status: "completed",
+                          content: [{ type: "output_audio", transcript: "" }],
+                        },
+                      ],
+                    },
+                  });
+                }
+              });
+          }
+          if (message.type === "response.cancel") {
+            cancelRequests++;
+            observe("request", "r2");
+            queueMicrotask(() => {
+              emit({
+                type: "response.done",
+                response: {
+                  id: "r2",
+                  status: "cancelled",
+                  output: [
+                    {
+                      id: "audio-item",
+                      type: "message",
+                      role: "assistant",
+                      content: [{ type: "output_audio", transcript: "" }],
+                    },
+                  ],
+                },
+              });
+            });
+          }
+          if (message.type === "conversation.item.truncate") {
+            truncates++;
+            queueMicrotask(() =>
+              emit({
+                type: "conversation.item.truncated",
+                item_id: "audio-item",
+                content_index: 0,
+                audio_end_ms: 0,
+              }),
+            );
+          }
+        };
+        return new OpenAIProvider(path, {
+          request: (_url, _options, callback) => {
+            const request = new EventEmitter() as EventEmitter & {
+              end: (body?: string) => void;
+              destroy: () => void;
+            };
+            request.destroy = () => {};
+            request.end = () =>
+              queueMicrotask(() => {
+                const response = new PassThrough() as PassThrough &
+                  IncomingMessage;
+                response.statusCode = 200;
+                response.headers = {};
+                callback(response);
+                response.end(
+                  JSON.stringify({
+                    value: "fake-ephemeral",
+                    expires_at: Date.now() / 1000 + 60,
+                  }),
+                );
+              });
+            return request as ClientRequest;
+          },
+          websocket: () => {
+            queueMicrotask(() => socket.emit("open"));
+            return socket as unknown as WebSocket;
+          },
+        });
+      },
+    });
+    assert.equal(report.outcome, completeBeforeAudio ? "fail" : "pass");
+    assert.equal(report.cancelled, !completeBeforeAudio);
+    assert.equal(cancelRequests, completeBeforeAudio ? 0 : 1);
+    assert.equal(truncates, completeBeforeAudio ? 0 : 1);
+    assert.equal(report.disconnected, true);
   }
 });

@@ -49,7 +49,11 @@ export type ProbeOptions = {
 };
 export type ProbeDependencies = {
   platform?: string;
-  createProvider?: (authPath: string) => ConversationProvider;
+  createProvider?: (
+    authPath: string,
+    observeCancellation: (kind: "request" | "ack", responseId: string) => void,
+  ) => ConversationProvider;
+  readPcm?: (path: string) => Promise<Buffer>;
   signal?: AbortSignal;
   deadlineMs?: number;
 };
@@ -118,6 +122,8 @@ export async function runProbe(
     finish = resolve;
     rejectDone = () => reject(Error());
   });
+  // The deadline may fire while admission I/O is still pending.
+  void done.catch(() => {});
   // A failure is deliberately reported only as the fixed current stage.
   const fail = () => {
     if (!stopped) {
@@ -134,11 +140,31 @@ export async function runProbe(
       !canonical(options.pcmPath)
     )
       return result;
-    const pcm = await readPcm(options.pcmPath);
-    if (dependencies.signal?.aborted) return result;
+    const remaining =
+      (dependencies.deadlineMs ?? DEADLINE_MS) - (Date.now() - began);
+    if (remaining <= 0 || dependencies.signal?.aborted) return result;
+    timer = setTimeout(fail, remaining);
+    dependencies.signal?.addEventListener("abort", onAbort, { once: true });
+    const pcm = await Promise.race([
+      (dependencies.readPcm ?? readPcm)(options.pcmPath),
+      done as Promise<never>,
+    ]);
+    if (failed || dependencies.signal?.aborted) return result;
+    let secondResponse: string | undefined;
+    let cancellationRequest = false;
+    let cancellationAck = false;
+    const observeCancellation = (
+      kind: "request" | "ack",
+      responseId: string,
+    ) => {
+      if (!stopped && responseId === secondResponse) {
+        if (kind === "request") cancellationRequest = true;
+        if (kind === "ack" && cancellationRequest) cancellationAck = true;
+      }
+    };
     const nativeProvider = (
       dependencies.createProvider ??
-      ((path) =>
+      ((path, observe) =>
         new OpenAIProvider(path, {
           request: (url, requestOptions, callback) => {
             result.stage = "mint";
@@ -147,29 +173,61 @@ export async function runProbe(
           websocket: (url, protocols, socketOptions) => {
             result.stage = "upgrade";
             const socket = new WebSocket(url, protocols, socketOptions);
+            const send = socket.send.bind(socket);
+            socket.send = ((
+              data: string,
+              callback?: (error?: Error) => void,
+            ) => {
+              send(data, callback);
+              try {
+                const message = JSON.parse(String(data)) as {
+                  type?: string;
+                  response_id?: string;
+                };
+                if (message.type === "response.cancel" && message.response_id)
+                  observe("request", message.response_id);
+              } catch {
+                /* Adapter owns message validation. */
+              }
+            }) as typeof socket.send;
+            socket.on("message", (raw) => {
+              try {
+                const message = JSON.parse(raw.toString()) as {
+                  type?: string;
+                  response?: { id?: string; status?: string };
+                };
+                if (
+                  message.type === "response.done" &&
+                  message.response?.status === "cancelled" &&
+                  message.response.id
+                )
+                  observe("ack", message.response.id);
+              } catch {
+                /* Adapter owns message validation. */
+              }
+            });
             socket.on("open", () => {
-              result.stage = "configuration";
+              if (!stopped) result.stage = "configuration";
             });
             return socket;
           },
         }))
-    )(options.authPath);
+    )(options.authPath, observeCancellation);
     provider = nativeProvider;
     const native = nativeProvider.native;
     if (!native?.bindNativeOperation) return result;
-    const remaining =
-      (dependencies.deadlineMs ?? DEADLINE_MS) - (Date.now() - began);
-    if (remaining <= 0) return result;
-    timer = setTimeout(fail, remaining);
-    dependencies.signal?.addEventListener("abort", onAbort, { once: true });
     nativeProvider.onHealth((connected) => {
       if (!connected && !stopped) fail();
     });
     let firstResponse: string | undefined;
-    let secondResponse: string | undefined;
     let audioIdentity: { itemId: string; contentIndex: number } | undefined;
     native.onNativeResponse((operationId, responseId) => {
-      if (operationId !== OPERATION || (firstResponse && secondResponse)) {
+      if (
+        stopped ||
+        failed ||
+        operationId !== OPERATION ||
+        (firstResponse && secondResponse)
+      ) {
         fail();
         return false;
       }
@@ -183,6 +241,8 @@ export async function runProbe(
     });
     native.onNativeToolProposal(async (proposal) => {
       if (
+        stopped ||
+        failed ||
         proposal.operationId !== OPERATION ||
         proposal.responseId !== firstResponse ||
         proposal.name !== "execute_comm" ||
@@ -201,7 +261,7 @@ export async function runProbe(
       };
     });
     native.onNativeGenerationDone((operationId, responseId) => {
-      if (operationId !== OPERATION) {
+      if (stopped || failed || operationId !== OPERATION) {
         fail();
         return false;
       }
@@ -218,6 +278,8 @@ export async function runProbe(
     native.onNativeTranscript(() => true);
     native.onNativeAudio((event) => {
       if (
+        stopped ||
+        failed ||
         event.operationId !== OPERATION ||
         event.responseId !== secondResponse ||
         !Buffer.isBuffer(event.pcm) ||
@@ -240,14 +302,20 @@ export async function runProbe(
       void (async () => {
         try {
           await native.cancelNativeResponse(event.responseId);
-          if (failed) return;
+          if (failed || stopped) return;
+          if (!cancellationRequest || !cancellationAck) {
+            fail();
+            return;
+          }
           result.cancelled = true;
           result.stage = "reconcile";
-          result.reconciled = await native.reconcileNativeHistory(
+          const reconciled = await native.reconcileNativeHistory(
             event.itemId,
             event.contentIndex,
             0,
           );
+          if (failed || stopped) return;
+          result.reconciled = reconciled;
           if (!result.reconciled) fail();
           else finish();
         } catch {
@@ -315,13 +383,38 @@ function parseArgs(args: string[]): ProbeOptions | null {
   return { optIn: true, authPath: args[2] ?? "", pcmPath: args[4] ?? "" };
 }
 
-if (require.main === module) {
-  const options = parseArgs(process.argv.slice(2)) ?? {
+type SignalSource = {
+  on(event: "SIGINT" | "SIGTERM", callback: () => void): unknown;
+  off(event: "SIGINT" | "SIGTERM", callback: () => void): unknown;
+};
+
+export async function runCli(
+  args: string[],
+  dependencies: ProbeDependencies = {},
+  signals: SignalSource = process,
+): Promise<ProbeResult> {
+  const controller = new AbortController();
+  const onSignal = () => controller.abort();
+  signals.on("SIGINT", onSignal);
+  signals.on("SIGTERM", onSignal);
+  const options = parseArgs(args) ?? {
     optIn: false,
     authPath: "",
     pcmPath: "",
   };
-  void runProbe(options).then((result) => {
+  try {
+    return await runProbe(options, {
+      ...dependencies,
+      signal: controller.signal,
+    });
+  } finally {
+    signals.off("SIGINT", onSignal);
+    signals.off("SIGTERM", onSignal);
+  }
+}
+
+if (require.main === module) {
+  void runCli(process.argv.slice(2)).then((result) => {
     process.stdout.write(`${JSON.stringify(result)}\n`);
     process.exitCode = result.outcome === "pass" ? 0 : 1;
   });
