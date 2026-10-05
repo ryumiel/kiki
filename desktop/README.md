@@ -64,12 +64,13 @@ one failed journey with built-in devices. Audible playback and tool execution
 were unconfirmed; zero acoustic trials were measured. Physical recovery and
 headset/speaker qualification remain open.
 
-Client recovery text retains the first observed local media phase and error
-category through End and later status updates. Local logs report cleanup outcome
-separately; a later cleanup failure does not identify the original fault. These
-categories describe observed media evidence, while the physical cause remains
-unknown. A healthy new operation or device owner clears the retained fault.
-The qualification record above remains the evidence for earlier trials.
+Native media [operation and cleanup logs](../crates/kiki-desktop/src/native_media.rs)
+use fixed phase, category, and outcome values through the existing local logger.
+Observed worker/control results and actual pause, join, or listener-removal
+outcomes are separate evidence; returned boundary errors retain ordinary error
+precedence. Client recovery text reflects ordinary status updates and does not
+retain a first fault. Logs do not establish first cause, complete chronology,
+acoustic timing, or physical cause; missing evidence remains unknown.
 
 ## Current UI Model
 
