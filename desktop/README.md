@@ -1,6 +1,6 @@
 # Kiki Desktop
 
-> **Status**: Local-runtime desktop and independent macOS Rio client transport, controls and device media implemented; live provider and physical qualification pending
+> **Status**: Local-runtime desktop and macOS Rio client transport have offline actual-peer qualification; live provider and physical qualification remain [#306](https://github.com/ryumiel/kiki/issues/306)
 > **Location**: `desktop/` (frontend), `crates/kiki-desktop/` (Tauri backend)
 > **Framework**: Tauri 2.0 + React + TypeScript
 

@@ -1,9 +1,9 @@
 # Native-Client Voice Session
 
-**Status:** Accepted intended behavior; Rio private gateway/session and the
-desktop native transport/device path are implemented. The direct OpenAI adapter
-has local fake qualification; actual client-to-gateway integration, physical device
-qualification and live provider compatibility remain pending.
+**Status:** Accepted intended behavior; Rio gateway/session and desktop transport
+have offline actual-peer qualification. The direct OpenAI adapter has local fake
+qualification. Physical device and live provider compatibility remain pending
+under [#306](https://github.com/ryumiel/kiki/issues/306).
 
 ## Purpose and scope
 
@@ -263,7 +263,7 @@ or default switch is established by passing the Mac client journey.
 | --- | --- | --- |
 | Git source: [provider interface](../../rio/src/conversation/provider.ts) | Inspected: optional identified native adapter events, input, cancellation and history reconciliation coexist with legacy provider callbacks | [Rio architecture](../../rio/architecture.md) |
 | Git source: [session](../../rio/src/conversation/session.ts), [native session tests](../../rio/src/conversation/native-session.test.ts) | Inspected: operation admission, input/output accounting, identified retirement facts, pending-connect cancellation and independent bounded observed outcomes are implemented at the Rio session seam | Rio session implementation |
-| Git source: [gateway](../../rio/src/transport/native-gateway.ts), [gateway tests](../../rio/src/transport/native-gateway.test.ts), [composition](../../rio/src/index.ts) | Inspected: the private Rio socket admits one native attachment, dispatches commands through the session and routes native audio only to that attachment; actual client-to-gateway integration, live-provider and physical-device qualification remain pending | [Native-client IPC](../ipc/native-client.md) |
+| Git source: [gateway](../../rio/src/transport/native-gateway.ts), [gateway tests](../../rio/src/transport/native-gateway.test.ts), [composition](../../rio/src/index.ts), [actual-peer runner](../../rio/tests/sim/native-client.ts) | The offline runner exercises the Rust worker with production Rio and authenticated Core simulation, including production source selection; live-provider and physical-device qualification remain #306 | [Native-client IPC](../ipc/native-client.md) |
 | Git tests: [control-loop simulation](../../rio/tests/sim/control-loop.ts) | Existing Core validation/fault fixture; not run as native-client qualification and does not prove NC-01–NC-08 | Rio/client integration verification |
 | Git source: [desktop startup](../../crates/kiki-desktop/src/main.rs), [client worker](../../crates/kiki-desktop/src/client_transport.rs), [device owner](../../crates/kiki-desktop/src/native_media.rs) | Independent client composition skips local Core preflight and RuntimeWiring; software socket, admission, capture and measured playback tests exercise desktop ownership. Physical device and live provider qualification remain pending | [Desktop architecture boundaries](../../desktop/README.md#architecture-boundaries) |
 | Repository decision: [ADR-021](../adr/conversation-provider-and-core-simulation.md) | Accepted ownership direction; v1 transport selected; runtime and deployment qualification pending | Rio adapter and runtime composition |

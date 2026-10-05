@@ -6,9 +6,10 @@ This is the intended v1 boundary for one Kiki Rust/Tauri client and Rio on the
 same Mac. Stateless Rio and desktop wire codecs, Rio's native session/provider seam,
 private Rio gateway and independent desktop client transport are implemented.
 The desktop Rust device component has bounded CPAL capture/playback and conservative
-macOS timing. The direct provider adapter has local fake qualification; actual
-client-to-gateway integration, live provider compatibility and physical device
-qualification remain separate work. Rio remains Node/TypeScript;
+macOS timing. The direct provider adapter has local fake qualification and the
+Rust worker/Rio gateway/Core simulation path has offline actual-peer qualification.
+Live provider compatibility and physical device qualification remain [#306](https://github.com/ryumiel/kiki/issues/306).
+Rio remains Node/TypeScript;
 Core retains cockpit validation and execution through the existing Core–Rio IPC.
 The private gateway currently supports macOS because startup requires a bounded
 macOS ACL inspection; other platforms fail startup in native mode. Legacy Rio
@@ -447,3 +448,8 @@ Shared fixtures establish message compatibility between consumers. Integration
 qualification exercises those consumers together; it must not substitute a
 second implementation of their state machine. Runtime-dependent wire changes
 must update this guide, schema and affected consumers together.
+
+Run `npm --prefix rio run test:offline-native` on Apple Silicon macOS for the
+actual Rust worker, Rio gateway/session and authenticated simulated Core path.
+The [Rio runbook](../../rio/README.md#offline-native-client-qualification)
+maps its combined evidence separately from the owner tests above.

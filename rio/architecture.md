@@ -291,3 +291,8 @@ starts no Rio supervisor, so this deployment has one explicit conversation owner
 These checks establish offline macOS process/protocol behavior only. They do not establish
 Windows/DCS execution, LAN/firewall behavior, real-network security performance, live Grok,
 live OpenAI, the intended Kiki desktop client mode, microphone/playback or VR qualification.
+
+The [offline native-client runner](README.md#offline-native-client-qualification)
+also exercises the production Rust worker, native Rio gateway/session/coordinator,
+authenticated Core simulation and production source selection. It proves a
+software client boundary; physical devices and live providers remain #306.

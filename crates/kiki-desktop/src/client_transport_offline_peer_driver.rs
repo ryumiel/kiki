@@ -1,0 +1,144 @@
+//! Private process entrypoint for the offline actual-peer qualification.
+use super::*;
+use std::io::{self, BufRead};
+
+fn report(event: &str, snapshot: &Arc<Mutex<ClientSnapshot>>) {
+    println!(
+        "\n{}",
+        json!({"event": event, "snapshot": snapshot.lock().clone()})
+    );
+    io::stdout().flush().expect("flush event");
+}
+
+fn response(
+    mut reply: oneshot::Receiver<Result<ClientSnapshot, DesktopCommandError>>,
+) -> ClientSnapshot {
+    let deadline = Instant::now() + Duration::from_secs(7);
+    loop {
+        match reply.try_recv() {
+            Ok(result) => return result.expect("worker command rejected"),
+            Err(oneshot::error::TryRecvError::Closed) => panic!("worker command channel closed"),
+            Err(oneshot::error::TryRecvError::Empty) => {
+                assert!(Instant::now() < deadline, "worker command timed out");
+                thread::sleep(TICK);
+            }
+        }
+    }
+}
+
+#[test]
+#[ignore = "run only as an owned child of rio/tests/sim/native-client.ts"]
+fn offline_native_peer_driver() {
+    let _guard = crate::native_media::TEST_MEDIA_LOCK.lock();
+    let endpoint = std::env::var("KIKI_NATIVE_ENDPOINT").expect("explicit private endpoint");
+    let path = PathBuf::from(&endpoint);
+    assert!(path.is_absolute(), "endpoint must be absolute");
+    let snapshot = Arc::new(Mutex::new(ClientSnapshot {
+        endpoint,
+        service_ready: false,
+        authorized: false,
+        provider_ready: false,
+        input_ready: true,
+        output_ready: true,
+        core_ready: false,
+        operation_active: false,
+        operation_generation: 0,
+        ptt_pressed: false,
+        selected_input: Some("fixture mic".into()),
+        selected_output: Some("fixture speaker".into()),
+        available_inputs: vec!["fixture mic".into()],
+        available_outputs: vec!["fixture speaker".into()],
+        transcript: vec![],
+        observed_actions: vec![],
+        recovery: String::new(),
+        restart_required: false,
+    }));
+    let worker = ClientTransport::spawn(path, Arc::clone(&snapshot));
+    let deadline = Instant::now() + Duration::from_secs(7);
+    while !snapshot.lock().recovery.contains("Start is available") {
+        assert!(
+            Instant::now() < deadline,
+            "worker did not become ready: {}",
+            snapshot.lock().recovery
+        );
+        thread::sleep(TICK);
+    }
+    report("ready", &snapshot);
+    let stdin = io::stdin();
+    let mut pending_start = None;
+    for line in stdin.lock().lines() {
+        let line = line.expect("read test command");
+        assert!(line.len() <= 1024, "test command too large");
+        let command: Value = serde_json::from_str(&line).expect("test command JSON");
+        let op = command["op"].as_str().expect("test command op");
+        match op {
+            "start_async" => {
+                assert!(pending_start.is_none(), "only one pending Start");
+                let (tx, rx) = oneshot::channel();
+                worker.send(Command::Start(tx)).expect("send pending Start");
+                pending_start = Some(rx);
+                report(op, &snapshot);
+            }
+            "start_result" => {
+                let mut rx = pending_start.take().expect("pending Start required");
+                let deadline = Instant::now() + Duration::from_secs(13);
+                let outcome = loop {
+                    match rx.try_recv() {
+                        Ok(value) => break value.is_ok(),
+                        Err(oneshot::error::TryRecvError::Closed) => break false,
+                        Err(oneshot::error::TryRecvError::Empty) => {
+                            assert!(Instant::now() < deadline, "pending Start did not settle");
+                            thread::sleep(TICK);
+                        }
+                    }
+                };
+                println!(
+                    "\n{}",
+                    json!({"event": op, "accepted": outcome, "snapshot": snapshot.lock().clone()})
+                );
+                io::stdout().flush().expect("flush pending Start result");
+            }
+            "start" | "press" | "release" => {
+                let (tx, rx) = oneshot::channel();
+                worker
+                    .send(match op {
+                        "start" => Command::Start(tx),
+                        "press" => Command::Ptt(true, tx),
+                        _ => Command::Ptt(false, tx),
+                    })
+                    .expect("send worker command");
+                let _ = response(rx);
+                report(op, &snapshot);
+            }
+            "samples" => {
+                let count = command["count"].as_u64().expect("sample count") as usize;
+                assert!(
+                    (1..=48_000).contains(&count),
+                    "sample count outside fixture bounds"
+                );
+                worker
+                    .send(Command::InjectSamples(vec![0.25; count]))
+                    .expect("inject fixture samples");
+                report(op, &snapshot);
+            }
+            "snapshot" => report(op, &snapshot),
+            "end" => {
+                let (tx, rx) = oneshot::channel();
+                worker.mark_end();
+                worker.send(Command::End(Some(tx))).expect("send End");
+                let _ = response(rx);
+                report(op, &snapshot);
+            }
+            "quit" => {
+                report(op, &snapshot);
+                break;
+            }
+            _ => panic!("unsupported private test command: {op}"),
+        }
+    }
+    worker.stop();
+    assert!(
+        !snapshot.lock().operation_active,
+        "worker retained an operation"
+    );
+}

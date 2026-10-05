@@ -23,6 +23,10 @@ use std::thread;
 use std::time::{Duration, Instant};
 use tokio::sync::oneshot;
 
+#[cfg(all(test, target_os = "macos"))]
+#[path = "client_transport_offline_peer_driver.rs"]
+mod client_transport_offline_peer_driver;
+
 const TICK: Duration = Duration::from_millis(10);
 const SILENCE: Duration = Duration::from_secs(5);
 const MEDIA_LIMIT: usize = 384 * 1024;

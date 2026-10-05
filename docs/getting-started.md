@@ -517,6 +517,9 @@ powershell -ExecutionPolicy Bypass -File scripts/run-tests.ps1
 # Rio tests
 npm --prefix rio test
 
+# Apple Silicon offline native-client integration (builds test peers)
+npm --prefix rio run test:offline-native
+
 # Codegen regression tests for the ts-rs import injector and enum version owners
 npm run test:codegen
 ```

@@ -6,3 +6,11 @@ export function selectCloudSource(value: string | undefined): CloudSource {
   if (source === "legacy" || source === "native_client") return source;
   throw new Error(`Unsupported RIO_CLOUD_SOURCE: ${source}`);
 }
+
+/** Internal admission wrapper used by the legacy audio server composition. */
+export function gateLegacyCloudStart(
+  source: CloudSource,
+  submit: () => boolean,
+): boolean {
+  return source === "legacy" && submit();
+}
