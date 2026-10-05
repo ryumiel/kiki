@@ -306,9 +306,10 @@ category, and socket error/close booleans captured before local disconnect. The
 first local failure reason is retained through cleanup. These observations do
 not reveal provider error details or establish a remote failure cause; the
 allowlisted fields and values live in [the probe source](tests/sim/live-openai.ts).
-The recorded attempt below predates these diagnostics, so its cause remains unknown.
+The first recorded attempt below predates these diagnostics, so its cause
+remains unknown.
 
-On 2026-10-05 (Asia/Seoul), one authorized live invocation of the command above
+On 2026-10-05 (Asia/Seoul), the first authorized live invocation of the command above
 used the existing private personal credential source without modifying it. The
 fixed input was PCM16LE mono 24 kHz, 78,080 bytes / 39,040 samples, SHA-256
 `71a6e8155da84683b3bac62ddfc42a7024d3f0a4431f5e27c04bb19facf46558`.
@@ -323,6 +324,27 @@ The driver reached connect/configuration return and invoked input append/commit;
 the report does not prove provider acceptance of that input or the exact
 effective configuration. It gives no failure cause. The probe observed zero
 accepted tools and counted zero audio samples; no synthetic-result continuation,
-cancellation, or reconciliation succeeded. The
-3,595 ms is total probe elapsed time, not stop latency. The live compatibility
-gate therefore remains open; no retry or physical journey followed this result.
+cancellation, or reconciliation succeeded. The 3,595 ms is total probe elapsed
+time, not stop latency. No physical journey
+followed this attempt.
+
+A second, separately authorized invocation on 2026-10-05 (Asia/Seoul) used
+the same fixed fixture, private credential source, route, profile, platform,
+devices and installed dependency versions, with source revision
+`fb3a549a92ac2a7b368dfac05e12f54f553dd3a0`. Its safe report was
+`fail` at stage `tool`, elapsedMs `3813`, toolCount `0`, audioSamples `0`,
+continued `false`, cancelled `false`, reconciled `false`, disconnected
+`true`, exit status 1, and failureReason `audio_before_continuation`.
+Before cleanup it observed providerErrors `0`, responseCreated `1`,
+completedToolItems `0`, audioDeltas `1`, responseDone `0`, terminalStatus
+`absent`, socketError `false` and socketClose `false`. The local probe
+rejected an audio callback before the required tool-result continuation.
+One wire audio event arrived, while zero audio samples were accepted and
+counted. No completed tool item was observed before stopping; that does not
+prove one could never follow. The safe report does not explain why the
+provider produced audio. It observed no provider error event or transport
+error before cleanup. No synthetic result, continuation, cancellation or
+reconciliation succeeded. Disconnect returned and the process exited.
+The 3,813 ms is total probe elapsed time, not audible stop latency.
+Live provider and physical-device qualification remain open; neither
+attempt activated microphone capture, speaker playback or Core execution.

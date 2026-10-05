@@ -2,7 +2,7 @@
 
 **Status:** Accepted intended behavior; Rio gateway/session and desktop transport
 have offline actual-peer qualification. The direct OpenAI adapter has local fake
-qualification. One authorized live compatibility probe failed at its tool stage;
+qualification. Two authorized live compatibility probes failed at their tool stage;
 physical device and live provider compatibility remain pending under
 [#306](https://github.com/ryumiel/kiki/issues/306).
 
@@ -260,7 +260,7 @@ or default switch is established by passing the Mac client journey.
 
 ### Qualification record (2026-10-05)
 
-The source revision was `e9b8b801f9c64ce91ad82b78ad15782ed8190d9c`
+The first source revision was `e9b8b801f9c64ce91ad82b78ad15782ed8190d9c`
 on Apple Silicon macOS 26.6.2 (25G83). Node was 26.10.0, npm 12.2.0,
 Cargo 1.99.0, and the Rio lockfile installed TypeScript 5.9.3, Vitest
 4.1.11, ws 8.21.0 and ts-node 10.9.2. The available device inventory
@@ -269,13 +269,21 @@ at 48 kHz; no headset was listed. No microphone capture or speaker playback
 was activated. The selected route was `openai-personal` with profile
 `gpt-realtime-2.1` / `marin` / `en` / `ptt` through the production credential
 reader. [Rio's probe record](../../rio/README.md#live-openai-compatibility-probe)
-owns the fixed synthetic input, invocation and safe result. It reports one
-failed live attempt at stage `tool`, with zero accepted tools and zero counted
-audio samples. The safe report does not establish whether raw provider events
-arrived. The cause is unknown. A failed attempt does not establish a provider
-tool, Core action, continuation or audible result.
+owns the fixed synthetic input, invocation and safe results. The first
+attempt failed at stage `tool`, with zero accepted tools and zero counted
+audio samples. Its safe report predates wire-event diagnostics, so raw
+arrival and the cause remain unknown. The second attempt used source revision
+`fb3a549a92ac2a7b368dfac05e12f54f553dd3a0` with the same route,
+profile, fixture, platform, device inventory and installed versions. It
+also failed at stage `tool`: one response was created and one wire audio
+delta arrived, but zero tool items were completed before the local probe
+rejected audio before the required tool-result continuation. It accepted
+zero tools and counted zero audio samples. The second report observed no
+provider error event or socket error before cleanup; it does not explain
+why audio arrived or prove a tool item could never follow. Neither attempt
+establishes a Core action, continuation or audible result.
 
-The live failure stopped the planned physical journey at its prerequisite.
+Both live failures stopped the planned physical journey at its prerequisite.
 There were zero physical trials: no actual-device PTT, Core-validated
 simulation through the desktop client, DCS action, UI journey, live output
 interruption, End/fresh Start, or acoustic timing was run. Counts for audible

@@ -33,7 +33,7 @@ Durable behavior and commands are owned by [Rio architecture](../../rio/architec
 Direct OpenAI integration, native-client admission/playback and the bounded outcome ledger
 have offline implementation evidence. Accepted client behavior lives in the
 [native-client spec](../specs/native-client-voice-session.md). Direct intended personal
-authentication is accepted as feasible. One authorized live compatibility probe
+authentication is accepted as feasible. Two authorized live compatibility probes
 failed at the tool stage, so live media/tool behavior and the physical client
 journey remain unqualified. The [spec qualification record](../specs/native-client-voice-session.md#qualification-record-2026-10-05)
 owns the evidence and remaining gates. Existing offline evidence does not
