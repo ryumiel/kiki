@@ -19,6 +19,11 @@ export class DeterministicProvider implements ConversationProvider {
   readonly capabilities: ProviderCapabilities;
   readonly native?: NativeConversationProvider;
   readonly nativeInput: Buffer[] = [];
+  readonly nativeOperationBindings: string[] = [];
+  readonly nativeResponseRetirements: Array<{
+    operationId: string;
+    responseId: string;
+  }> = [];
   nativeCommits = 0;
   nativeReconciles = true;
   private nativeTool: (
@@ -60,6 +65,12 @@ export class DeterministicProvider implements ConversationProvider {
       reconnect: "manual",
       interruption: "cancel-response",
     };
+  }
+  bindNativeOperation(operationId: string) {
+    this.nativeOperationBindings.push(operationId);
+  }
+  notifyNativeResponseRetired(operationId: string, responseId: string) {
+    this.nativeResponseRetirements.push({ operationId, responseId });
   }
   appendNativeInput(audio: Buffer) {
     this.nativeInput.push(Buffer.from(audio));

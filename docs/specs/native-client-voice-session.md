@@ -5,8 +5,9 @@ have offline actual-peer qualification. The direct OpenAI adapter has local fake
 qualification. After two tool-stage failures, the third authorized live probe
 passed the bounded adapter criteria. Four physical client journeys include two
 failures, a reply with jitter/crackling and a fourth operator-reported smooth reply.
-The scoped first-Mac journey passed; review and publication remain pending under
-[#306](https://github.com/ryumiel/kiki/issues/306).
+The scoped first-Mac journey was delivered under
+[#306](https://github.com/ryumiel/kiki/issues/306); broader qualification remains
+limited to the observations recorded below.
 
 ## Purpose and scope
 
@@ -63,7 +64,10 @@ loss revokes all media authority. No separate lease service, media ticket,
 capability registry or observer role is required in v1.
 
 Native client versus legacy cloud input is selected in Rio process configuration;
-changing source requires restart and ends the old operation. There is no seamless
+the [deployment matrix](../arch/rio-boundary.md#deployment-and-resource-matrix)
+owns valid source/provider pairs. Native composition allocates no competing legacy
+PCM ingress/output or Core audio socket. Invalid pairs fail before resource or
+credential side effects. Changing source requires restart and ends the old operation. There is no seamless
 handover. Windows local fast-lane actions remain available independently. The native
 client requests SystemAgent conversation; it cannot submit arbitrary Core tools,
 provider instructions, credentials or function results, fabricate cockpit state, or

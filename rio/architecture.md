@@ -15,6 +15,14 @@ adapters. `GrokProvider` wraps the existing xAI WebSocket implementation; the ex
 selected `DeterministicProvider` is an offline test double. No routing or automatic provider
 failover exists. Selection changes require session replacement or process restart.
 
+Service resource selection follows the
+[canonical deployment matrix](../docs/arch/rio-boundary.md#deployment-and-resource-matrix).
+Native composition creates only its private gateway and Core control/state
+connections; the coordinator receives an internal control-only option that also
+fences discovered audio and reconnect. Legacy composition retains PCM and
+fallback/SystemAgent handling. Invalid selector pairs fail before allocation or
+provider setup.
+
 Source layout under `rio/src/`: `conversation/` (session, providers, tool mapping), `coordinator/`
 (`RioCoordinator` as the Core WS client, plus the intent recognition, templates, slots, and grading
 modules kept for the simulation harness), `core/` (`CoreStateClient`, the HTTP/SSE unified-state
@@ -52,8 +60,12 @@ provider response-create/cancel operations.
 
 PCM transport is optional in the implemented provider interface. Grok consumes and produces
 24 kHz PCM through `provider.pcm`. The optional identified native provider extension
-supports operation-scoped input, response/item audio, cancellation and history
-reconciliation. The deterministic adapter exercises that session boundary without
+requires operation binding and response retirement notifications alongside
+operation-scoped input, response/item audio, cancellation and history reconciliation.
+Binding follows setup and admission identity allocation. Normal retirement carries
+the current operation/response IDs after generation, tool delivery and playback
+complete. Observers and text/tool-only output metadata remain optional. The
+deterministic adapter exercises that session boundary without
 real audio or a client socket. Native transcript delivery is checked against
 the client codec's 4,096-character wire bound before reaching observers. The
 deterministic adapter is neither a desktop client implementation nor an OpenAI
@@ -62,8 +74,9 @@ personal source on macOS; the original sign-in tool remains the refresh owner. K
 implements no native WebRTC stack. Provider credentials must not enter Core control
 messages.
 
-The accepted transition is specified below; the current optional PCM/native capability
-is an internal seam, not a frozen native-client contract.
+The optional PCM/native capabilities select internal provider media. Once a native
+adapter is present, its operation binding and retirement methods are mandatory;
+client wire behavior remains owned by the native-client contract.
 
 The intended initial native profile is `gpt-realtime-2.1`, `marin`, English aviation PTT,
 represented in `conversation/policy.ts`. It does not alter Core schemas. The reported Airbridge
@@ -189,11 +202,12 @@ gating remain Core decisions.
 
 ## Intended Rio-owned Realtime transition
 
-This section tracks the accepted transition under
+This section describes the implemented native composition under
 [ADR-021](../docs/adr/conversation-provider-and-core-simulation.md). The Rio
 session/provider, bounded outcome seam, private Unix gateway and direct adapter
-are implemented. Device transport and live provider qualification remain separate
-work. Cross-module topology belongs to
+are implemented. The [qualification record](../docs/specs/native-client-voice-session.md#qualification-record-2026-10-05)
+records the scoped first-Mac journey and its broader device/provider limits.
+Cross-module topology belongs to
 [Rio boundary](../docs/arch/rio-boundary.md), and observable lifecycle requirements
 belong to the [native-client spec](../docs/specs/native-client-voice-session.md).
 Kiki's existing Rust/Tauri desktop is the first client. Its Rust client layer owns

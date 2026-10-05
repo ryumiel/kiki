@@ -860,7 +860,7 @@ onDarwin(
       session: { ...update.session, id: "server-generated" },
     });
     await pending;
-    f.provider.native!.bindNativeOperation!("op-one");
+    f.provider.native!.bindNativeOperation("op-one");
     f.provider.native!.appendNativeInput(Buffer.alloc(0));
     f.provider.native!.commitNativeInput();
     expect(f.received).toHaveLength(1);
@@ -994,7 +994,7 @@ onDarwin(
       session: (f.received[0] as { session: object }).session,
     });
     await pending;
-    f.provider.native!.bindNativeOperation!("op");
+    f.provider.native!.bindNativeOperation("op");
     f.send({ type: "response.created", response: { id: "r1" } });
     f.send({
       type: "response.output_audio.delta",
@@ -1225,7 +1225,7 @@ onDarwin(
       session: (f.received[0] as { session: object }).session,
     });
     await pending;
-    f.provider.native!.bindNativeOperation!("op");
+    f.provider.native!.bindNativeOperation("op");
     f.send({ type: "response.created", response: { id: "r1" } });
     f.send({
       type: "response.output_audio.delta",
@@ -1274,7 +1274,7 @@ onDarwin(
       session: (f.received[0] as { session: object }).session,
     });
     await connecting;
-    f.provider.native!.bindNativeOperation!("op");
+    f.provider.native!.bindNativeOperation("op");
     f.send({ type: "response.created", response: { id: "r1" } });
     f.send({
       type: "response.output_audio.delta",
@@ -1355,7 +1355,7 @@ onDarwin(
         session: (f.received[0] as { session: object }).session,
       });
       await pending;
-      f.provider.native!.bindNativeOperation!("op");
+      f.provider.native!.bindNativeOperation("op");
       f.send({ type: "response.created", response: { id: "r1" } });
       for (let sample = 0; sample < 1008; sample += chunkSamples) {
         f.send({
@@ -1479,7 +1479,7 @@ onDarwin(
       session: (f.received[0] as { session: object }).session,
     });
     await pending;
-    f.provider.native!.bindNativeOperation!("op");
+    f.provider.native!.bindNativeOperation("op");
     f.send({ type: "response.created", response: { id: "r1" } });
     f.send({
       type: "response.output_audio.delta",
@@ -1569,7 +1569,7 @@ onDarwin.each(["in-flight delta", "cancelled terminal only"])(
       session: (f.received[0] as { session: object }).session,
     });
     await connecting;
-    f.provider.native!.bindNativeOperation!("op");
+    f.provider.native!.bindNativeOperation("op");
     f.send({ type: "response.created", response: { id: "r1" } });
     await created;
     const cancelling = f.provider.native!.cancelNativeResponse("r1");
@@ -1642,7 +1642,7 @@ onDarwin(
       session: (f.received[0] as { session: object }).session,
     });
     await connecting;
-    f.provider.native!.bindNativeOperation!("op");
+    f.provider.native!.bindNativeOperation("op");
     f.send({ type: "response.created", response: { id: "r1" } });
     await created;
     const cancelling = f.provider.native!.cancelNativeResponse("r1");
@@ -2009,7 +2009,7 @@ onDarwin(
       },
     });
     await expect(pending).rejects.toThrow("OPENAI_SETUP_FAILED");
-    expect(() => f.provider.native!.bindNativeOperation!("op")).toThrow(
+    expect(() => f.provider.native!.bindNativeOperation("op")).toThrow(
       "OPENAI_SETUP_FAILED",
     );
   },
@@ -2028,7 +2028,7 @@ onDarwin(
       session: (f.received[0] as { session: object }).session,
     });
     await pending;
-    f.provider.native!.bindNativeOperation!("op");
+    f.provider.native!.bindNativeOperation("op");
     f.provider.native!.appendNativeInput(Buffer.alloc(960));
     const clear = f.provider.native!.discardNativeInput();
     expect(() =>
@@ -2058,7 +2058,7 @@ onDarwin(
       session: (f.received[0] as { session: object }).session,
     });
     await pending;
-    f.provider.native!.bindNativeOperation!("op");
+    f.provider.native!.bindNativeOperation("op");
     f.send({ type: "response.created", response: { id: "r1" } });
     f.send({
       type: "response.output_item.done",
@@ -2079,6 +2079,7 @@ onDarwin(
 it("selects OpenAI without reading the configured source", () => {
   vi.stubEnv("RIO_PROVIDER", "openai");
   vi.stubEnv("RIO_CODEX_AUTH_PATH", "/definitely/missing/private.json");
+  vi.stubEnv("RIO_CLOUD_SOURCE", "native_client");
   expect(configuredProvider()).toBeInstanceOf(OpenAIProvider);
   vi.unstubAllEnvs();
 });

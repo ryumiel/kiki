@@ -15,6 +15,10 @@ Lightweight VR-ready native desktop application for Kiki. It handles audio captu
 
 ## Intended Rio client mode
 
+The [Rio deployment matrix](../docs/arch/rio-boundary.md#deployment-and-resource-matrix)
+distinguishes retained local-runtime/Grok media from the independent native service.
+Client mode uses the private gateway and never requires legacy PCM or Core audio.
+
 The existing Rust/Tauri desktop is Kiki's first native Rio client under
 [ADR-021](../docs/adr/conversation-provider-and-core-simulation.md). The
 independent composition reads `desktop-client.json` before local Core port
