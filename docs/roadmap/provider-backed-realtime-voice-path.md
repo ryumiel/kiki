@@ -39,8 +39,12 @@ audio. Four physical client journeys include two failures, jitter/crackling in t
 third and an operator-reported smooth reply in the fourth, with simulated Core
 actions corroborated in the latter two. The fourth also observed fresh Start/End
 and normal GUI quit leaving external services alive. Full physical qualification,
-DCS execution, acoustic latency, headset and echo handling remain open. The [spec qualification record](../specs/native-client-voice-session.md#qualification-record-2026-10-05)
-owns the evidence and remaining gates. Existing offline evidence does not
+DCS execution, acoustic latency, headset and echo handling remain unqualified.
+The scoped first-Mac journey passed; review and publication remain pending.
+The operator's 2026-10-06 scope decision excludes acoustic timing, the broader fault
+campaign and separate headset/echo qualification from #306 acceptance gates. The
+[spec qualification record](../specs/native-client-voice-session.md#qualification-record-2026-10-05)
+owns the evidence and non-gating limitations. Existing offline evidence does not
 establish live-provider, Windows/DCS hardware or real-network behavior.
 
 ## Pilot-Visible Outcomes

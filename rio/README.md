@@ -154,8 +154,9 @@ command.
 | `CARGO_BUILD_JOBS=2 RUST_TEST_THREADS=1 cargo test -p kiki-speech --no-default-features ptt_dispatcher::tests::e2e_dispatched_simple_produces_correct_tool_request -- --exact` | Independent Rust local speech/PTT recognition-to-tool path. |
 
 These are software-boundary checks. [Issue #306](https://github.com/ryumiel/kiki/issues/306)
-owns physical microphone, speaker, route, audible latency and live provider
-qualification. [Issue #317](https://github.com/ryumiel/kiki/issues/317) owns
+owns the live adapter exchange and physical PTT-to-simulated-action/audio journey;
+acoustic timing and separate headset/echo qualification are outside its retained
+acceptance gates. [Issue #317](https://github.com/ryumiel/kiki/issues/317) owns
 compatibility retirement. The OpenAI adapter is not required for this offline
 test.
 
@@ -378,5 +379,6 @@ prior failures retain their separate observations and unknowns.
 Four subsequent physical client journeys include two failures, jitter/crackling
 in the third and an operator-reported smooth reply in the fourth. The third and
 fourth corroborated in-memory simulated Core actions, without real DCS execution. Their
-actual-device observations, cleanup and remaining qualification gates are
+actual-device observations, cleanup, retained #306 main-journey acceptance and
+non-gating evidence limitations are
 owned by the [spec qualification record](../docs/specs/native-client-voice-session.md#qualification-record-2026-10-05).

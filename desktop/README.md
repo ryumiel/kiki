@@ -1,6 +1,6 @@
 # Kiki Desktop
 
-> **Status**: Local-runtime desktop and macOS Rio client transport have offline actual-peer qualification. The third live adapter probe passed; four physical client journeys include two failures, jitter/crackling and an operator-reported smooth reply. Physical/live client qualification remains [#306](https://github.com/ryumiel/kiki/issues/306).
+> **Status**: Local-runtime desktop and macOS Rio client transport have offline actual-peer qualification. The third live adapter probe passed; four physical client journeys include two failures, jitter/crackling and an operator-reported smooth reply. The scoped first-Mac journey for [#306](https://github.com/ryumiel/kiki/issues/306) passed; review and publication remain pending.
 > **Location**: `desktop/` (frontend), `crates/kiki-desktop/` (Tauri backend)
 > **Framework**: Tauri 2.0 + React + TypeScript
 
@@ -57,14 +57,16 @@ is used.
 Keep the [native-client spec](../docs/specs/native-client-voice-session.md) as behavior
 owner. Live provider and real-device qualification remain separate. Automated
 device tests do not activate a
-microphone or speaker; #306 owns physical qualification.
+microphone or speaker; #306 owns the recorded physical main journey.
 The [qualification record](../docs/specs/native-client-voice-session.md#qualification-record-2026-10-05)
 records the two earlier adapter failures, the separate third adapter pass and
 four journeys with built-in devices. The fourth produced an operator-reported
 smooth reply and a corroborated simulated Core action, with a fresh Start/End and
 normal GUI quit leaving external services alive. Zero acoustic trials were
 measured. The inventory listed no headset; built-in-speaker use does not qualify
-echo handling. Full physical qualification, headset and echo handling remain open.
+echo handling. Acoustic timing, the broader fault campaign and separate headset/echo
+qualification are evidence limitations rather than #306 acceptance gates, following
+the operator's 2026-10-06 scope decision in the linked record.
 
 Native media [operation and cleanup logs](../crates/kiki-desktop/src/native_media.rs)
 use fixed phase, category, and outcome values through the existing local logger.
