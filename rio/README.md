@@ -261,8 +261,9 @@ The offline qualification uses private temporary source files and local
 HTTP/WebSocket fixtures against the production reader and adapter. It covers mint,
 effective configuration, identified tool continuation, paced audio, cancellation,
 history truncation, unsafe source rejection and failure cleanup. Clear, cancel and
-truncate acknowledgements each have a 1-second bound. The personal live compatibility
-smoke has failed; fixture success does not establish live provider support.
+truncate acknowledgements each have a 1-second bound. The third personal live compatibility
+probe passed the adapter criteria below; fixture or adapter success does not
+establish physical client qualification.
 
 ### Live OpenAI compatibility probe
 
@@ -355,3 +356,26 @@ reconciliation succeeded. Disconnect returned and the process exited.
 The 3,813 ms is total probe elapsed time, not audible stop latency.
 Live provider and physical-device qualification remain open; neither
 attempt activated microphone capture, speaker playback or Core execution.
+
+A third, separately authorized invocation on 2026-10-05 (Asia/Seoul) used
+source revision `8eb04bd30ee47645c7d04deff12f2b369a45c5ab`, the same fixed
+fixture, personal route and profile. Its safe report was `pass` at stage
+`disconnect`, elapsedMs `8634`, toolCount `1`, audioSamples `480`,
+initialAudioSamples `67200`, initialReconciled `true`, continued `true`,
+cancelled `true`, reconciled `true`, disconnected `true`, and exit status 0.
+Before local disconnect it observed providerErrors `0`, responseCreated `2`,
+completedToolItems `1`, audioDeltas `13`, responseDone `2`, terminalStatus
+`cancelled`, socketError `false` and socketClose `false`. The expected
+`execute_comm` proposal for `COMMS.GROUND_POWER_ON` received the synthetic
+rejection `PROBE_ONLY`. First-response audio was counted and discarded, then
+reconciled at zero played samples before the earned continuation. The
+continuation's 480 samples were also discarded; cancellation acknowledgement,
+zero-playback reconciliation and disconnect completed. This qualifies the
+bounded adapter exchange with synthetic input/result, without devices or Core.
+The 8,634 ms is total probe elapsed time, not acoustic stop latency. The two
+prior failures retain their separate observations and unknowns.
+
+The subsequent physical client journey failed separately. A partial provider
+transcript does not prove audible output or tool completion/execution. Its
+actual-device observations, cleanup and remaining qualification gates are
+owned by the [spec qualification record](../docs/specs/native-client-voice-session.md#qualification-record-2026-10-05).

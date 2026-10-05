@@ -283,22 +283,57 @@ provider error event or socket error before cleanup; it does not explain
 why audio arrived or prove a tool item could never follow. Neither attempt
 establishes a Core action, continuation or audible result.
 
-Both live failures stopped the planned physical journey at its prerequisite.
-There were zero physical trials: no actual-device PTT, Core-validated
-simulation through the desktop client, DCS action, UI journey, live output
-interruption, End/fresh Start, or acoustic timing was run. Counts for audible
-stop latency and other physical/acoustic measures are zero trials;
-distributions and targets are unavailable. The probe's elapsed time is not
-interruption latency. Fast output, interrupted output, device route change,
-unavailable-service timing and credential revocation remain unqualified live.
-Headset and speaker/echo handling remain separately unqualified; inventory
-of built-in speakers does not qualify either route. Existing software tests
-exercise bounded stopping and related fault paths, but cannot establish the
-last audible sample. A simulated Core result, if observed in a future run,
-must be identified as simulated execution rather than a DCS effect. An
-authentication rejection, if later observed, can substantiate failure only;
-it cannot be counted as tool or playback success. NC-01–NC-08 acceptance and
-physical/live qualification remain pending under [#306](https://github.com/ryumiel/kiki/issues/306).
+Both earlier live failures stopped their planned physical journeys at the
+prerequisite, with zero physical or acoustic trials at those revisions. A
+third, separately authorized adapter invocation on 2026-10-05 (Asia/Seoul) at
+`8eb04bd30ee47645c7d04deff12f2b369a45c5ab` passed with the same personal
+route, profile and fixed fixture. It observed one expected synthetic tool/result
+continuation, separately discarded initial and continuation audio, cancellation,
+zero-playback reconciliation and disconnect. [Rio's probe record](../../rio/README.md#live-openai-compatibility-probe)
+owns its counts and safe report. This device-free adapter pass establishes
+neither Core execution nor physical playback; all probe elapsed times are total
+run duration, not acoustic stop latency.
+
+A separately authorized physical journey on the same date and source revision
+used the actual Tauri Rust client, production Rio with OpenAI, and authenticated
+simulated Core. The selected defaults were `coreaudio:BuiltInMicrophoneDevice`
+(MacBook Air Microphone, 48 kHz mono) and `coreaudio:BuiltInSpeakerDevice`
+(MacBook Air Speakers, 48 kHz stereo). Before Start, the screenshot showed Rio,
+authorization, input, output and Core ready, with the operation idle and PTT
+disabled. The operator reported pressing PTT, seeing a new window, speaking a
+Texaco refueling request and releasing PTT. The window identity and microphone
+consent are unknown. The guided limit was at most 120 seconds, two operations
+and three utterances; actual elapsed time and operation count were not confirmed,
+so measured compliance with those limits is not established.
+
+The final screenshot showed the operation idle, provider/input/output
+unavailable, Start/PTT disabled, and “Device cleanup failed; restart Kiki”.
+Rio remained authorized/ready and Core actions ready. A partial provider
+transcript was visible and three Observed actions entries showed `not_retained`.
+These observations establish one failed operator physical journey and no
+successful physical qualification. Audible playback, tool completion/execution,
+the End sequence and a fresh Start are unconfirmed. The failure cause remains
+unknown: the local End path can emit that recovery label when media is not ready
+after End, including after an earlier fault; the label alone does not identify
+cleanup as the originating fault.
+
+With live elapsed time unknown, the coordinator identity-checked and terminated
+only the owned desktop process with SIGTERM. External Rio/Core survived that
+exit; this is a cleanup observation, not a normal UI quit pass. The coordinator
+then sent SIGINT only to owned Rio/Core processes and verified their processes,
+ports and socket were gone. No further live attempt followed.
+
+The current physical count is one failed journey, with zero measured acoustic
+trials; latency distributions and targets are unavailable. Fast or interrupted
+audible output, device
+route changes, unavailable-service timing and credential revocation remain
+unqualified live. Headset and speaker/echo handling remain separately unqualified;
+no headset, DCS, LAN or WebRTC qualification is established. Existing software
+tests exercise bounded stopping and fault paths but cannot establish the last
+audible sample. A simulated Core result must be identified as simulated execution
+rather than a DCS effect; this journey confirmed neither. An authentication
+rejection can substantiate failure only; it cannot count as tool or playback
+success. NC-01–NC-08 acceptance and physical/live qualification remain pending under [#306](https://github.com/ryumiel/kiki/issues/306).
 
 ## Evidence pointers and agent context
 
