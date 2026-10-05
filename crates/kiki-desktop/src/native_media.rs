@@ -444,11 +444,26 @@ impl PlaybackQueue {
     fn poll(&mut self, now_ns: u64, accounting: &Accounting) -> Result<Progress, MediaError> {
         self.poll_checked(now_ns, now_ns as f64, accounting)
     }
+    #[cfg(test)]
     fn poll_checked(
         &mut self,
         now_ns: u64,
         device_sample: f64,
         accounting: &Accounting,
+    ) -> Result<Progress, MediaError> {
+        self.poll_observed(
+            now_ns,
+            device_sample,
+            accounting,
+            self.last_callback_ns.is_some(),
+        )
+    }
+    fn poll_observed(
+        &mut self,
+        now_ns: u64,
+        device_sample: f64,
+        accounting: &Accounting,
+        delivery_observed: bool,
     ) -> Result<Progress, MediaError> {
         if self.revoked {
             return Err(self.fault.unwrap_or(MediaError::Retired));
@@ -470,12 +485,15 @@ impl PlaybackQueue {
         }
         self.accounting = Some(accounting.clone());
         self.last_clock = Some(now_ns);
-        self.last_device_sample = Some(device_sample);
+        if self.last_device_sample.is_some() || delivery_observed {
+            self.last_device_sample = Some(device_sample);
+        }
         let before = self.rendered;
-        while self
-            .ranges
-            .front()
-            .is_some_and(|range| range.deadline_ns <= now_ns)
+        while self.last_device_sample.is_some()
+            && self
+                .ranges
+                .front()
+                .is_some_and(|range| range.deadline_ns <= now_ns)
         {
             let range = self.ranges.pop_front().ok_or(MediaError::Timing)?;
             if range.end_wire < self.rendered {
@@ -1229,12 +1247,26 @@ impl PlaybackSession {
                 .play()
                 .map_err(|_| MediaError::Stream)?;
             session.route.check()?;
-            let (live_accounting, now, sample) = timing::query(&uid, config.sample_rate)?;
-            session.route.check()?;
-            if live_accounting != session.accounting {
-                return Err(MediaError::Timing);
-            }
-            session.monitor_step(now, sample, live_accounting)?;
+            Self::step(
+                &session.queue,
+                &session.deliveries,
+                &session.metadata_slots,
+                &session.latest,
+                (&session.faulted, &session.fault_code),
+                &session.route,
+                || {
+                    let (accounting, now, sample) = timing::query(&uid, config.sample_rate)?;
+                    session.route.check()?;
+                    if accounting != session.accounting {
+                        return Err(MediaError::Timing);
+                    }
+                    Ok(ClockReading {
+                        now,
+                        sample,
+                        accounting,
+                    })
+                },
+            )?;
             let queue = Arc::clone(&session.queue);
             let latest = Arc::clone(&session.latest);
             let stream = Arc::clone(&session.stream);
@@ -1255,25 +1287,19 @@ impl PlaybackSession {
                             if stop.load(Ordering::Acquire) {
                                 break;
                             }
-                            let result = route
-                                .check()
-                                .and_then(|()| timing::query(&uid, rate))
-                                .and_then(|(accounting, now, sample)| {
+                            let result = Self::step(
+                                &queue,
+                                &deliveries,
+                                &metadata_slots,
+                                &latest,
+                                (&faulted, &fault_code),
+                                &route,
+                                || {
+                                    let (accounting, now, sample) = timing::query(&uid, rate)?;
                                     route.check()?;
-                                    Self::step(
-                                        &queue,
-                                        &deliveries,
-                                        &metadata_slots,
-                                        &latest,
-                                        (&faulted, &fault_code),
-                                        &route,
-                                        ClockReading {
-                                            now,
-                                            sample,
-                                            accounting,
-                                        },
-                                    )
-                                });
+                                    Ok(ClockReading { now, sample, accounting })
+                                },
+                            );
                             if let Err(error) = result {
                                 log::info!("native media phase=playback_monitor_result category={error:?} outcome=failed");
                                 faulted.store(true, Ordering::Release);
@@ -1367,9 +1393,17 @@ impl PlaybackSession {
         latest: &Arc<Mutex<Result<Progress, MediaError>>>,
         fault: (&Arc<AtomicBool>, &Arc<AtomicU8>),
         route: &timing::OutputWatch,
-        reading: ClockReading,
+        query: impl FnOnce() -> Result<ClockReading, MediaError>,
     ) -> Result<(), MediaError> {
         let (faulted, fault_code) = fault;
+        route.check()?;
+        // Observe delivery before requesting the clock. A callback published during
+        // the query can supply deadlines, but cannot qualify that earlier reading.
+        let delivery_observed = {
+            let queue = queue.lock();
+            queue.last_callback_ns.is_some() || !deliveries.lock().is_empty()
+        };
+        let reading = query()?;
         route.check()?;
         if faulted.load(Ordering::Acquire) {
             return Err(callback_error(fault_code));
@@ -1386,7 +1420,12 @@ impl PlaybackSession {
                 }
             }
             let before = queue.ranges.len();
-            let progress = queue.poll_checked(reading.now, reading.sample, &reading.accounting)?;
+            let progress = queue.poll_observed(
+                reading.now,
+                reading.sample,
+                &reading.accounting,
+                delivery_observed,
+            )?;
             metadata_slots.fetch_sub(before - queue.ranges.len(), Ordering::AcqRel);
             Ok(progress)
         })();
@@ -1405,6 +1444,7 @@ impl PlaybackSession {
         *latest.lock() = result;
         result.map(|_| ())
     }
+    #[cfg(test)]
     fn monitor_step(
         &self,
         now: u64,
@@ -1418,10 +1458,12 @@ impl PlaybackSession {
             &self.latest,
             (&self.faulted, &self.fault_code),
             &self.route,
-            ClockReading {
-                now,
-                sample,
-                accounting,
+            || {
+                Ok(ClockReading {
+                    now,
+                    sample,
+                    accounting,
+                })
             },
         )
     }
@@ -2142,7 +2184,7 @@ mod tests {
         session
             .callback_for_test()
             .render(&mut [0.0; 960], 1, 1_000_000_000);
-        session.route.test_change_on_check(2);
+        session.route.test_change_on_check(3);
         assert_eq!(
             session.monitor_step(1_100_000_000, 2.0, Accounting::fixture(1)),
             Err(MediaError::Device)
@@ -2211,6 +2253,197 @@ mod tests {
             final_audio.frames.iter().map(Vec::len).collect::<Vec<_>>(),
             [480, 480, 7]
         );
+    }
+
+    #[test]
+    fn startup_sample_history_waits_for_observed_delivery() {
+        let _media_guard = TEST_MEDIA_LOCK.lock();
+        let mut session = PlaybackSession::test_started(OP, "1", 48_000).unwrap();
+        session
+            .monitor_step(
+                1_276_090_009_437_416,
+                61_252_320_452.0,
+                Accounting::fixture(1),
+            )
+            .unwrap();
+        assert_eq!(session.queue.lock().last_device_sample, None);
+        session.queue(OP, "1", 0, &[1; 480]).unwrap();
+        session.done(OP, "1", 480).unwrap();
+        session
+            .callback_for_test()
+            .render(&mut [0.0; 960], 1, 1_276_090_050_000_000);
+        session
+            .monitor_step(
+                1_276_090_061_054_541,
+                3_556_180_023.0,
+                Accounting::fixture(1),
+            )
+            .unwrap();
+        assert_eq!(
+            session.queue.lock().last_device_sample,
+            Some(3_556_180_023.0)
+        );
+        assert_eq!(
+            session.poll().unwrap(),
+            Progress {
+                cursor: 0,
+                complete: false
+            }
+        );
+        assert_eq!(
+            session.monitor_step(
+                1_276_090_061_054_542,
+                3_556_180_022.0,
+                Accounting::fixture(1)
+            ),
+            Err(MediaError::Timing)
+        );
+    }
+
+    #[test]
+    fn delivery_during_clock_query_cannot_anchor_that_reading() {
+        let _media_guard = TEST_MEDIA_LOCK.lock();
+        let mut session = PlaybackSession::test_started(OP, "1", 48_000).unwrap();
+        session.queue(OP, "1", 0, &[1; 480]).unwrap();
+        session.done(OP, "1", 480).unwrap();
+        let callback = session.callback_for_test();
+        PlaybackSession::step(
+            &session.queue,
+            &session.deliveries,
+            &session.metadata_slots,
+            &session.latest,
+            (&session.faulted, &session.fault_code),
+            &session.route,
+            || {
+                let reading = ClockReading {
+                    now: 1_100_000_000,
+                    sample: 100.0,
+                    accounting: Accounting::fixture(1),
+                };
+                callback.render(&mut [0.0; 960], 1, 1_000_000_000);
+                Ok(reading)
+            },
+        )
+        .unwrap();
+        assert_eq!(session.queue.lock().last_device_sample, None);
+        assert_eq!(session.queue.lock().ranges.len(), 1);
+        assert_eq!(session.metadata_slots.load(Ordering::Acquire), 1);
+        assert_eq!(
+            session.poll().unwrap(),
+            Progress {
+                cursor: 0,
+                complete: false
+            }
+        );
+        session
+            .monitor_step(1_100_000_001, 99.0, Accounting::fixture(1))
+            .unwrap();
+        assert_eq!(
+            session.poll().unwrap(),
+            Progress {
+                cursor: 480,
+                complete: true
+            }
+        );
+        assert_eq!(session.metadata_slots.load(Ordering::Acquire), 0);
+    }
+
+    #[test]
+    fn unanchored_nonempty_output_still_times_out_without_delivery() {
+        let _media_guard = TEST_MEDIA_LOCK.lock();
+        let mut session = PlaybackSession::test_started(OP, "1", 48_000).unwrap();
+        session.queue(OP, "1", 0, &[1; 480]).unwrap();
+        session.done(OP, "1", 480).unwrap();
+        for tick in 0..20 {
+            session
+                .monitor_step(
+                    tick * 100_000_000,
+                    100.0 - tick as f64,
+                    Accounting::fixture(1),
+                )
+                .unwrap();
+            assert_eq!(
+                session.poll().unwrap(),
+                Progress {
+                    cursor: 0,
+                    complete: false
+                }
+            );
+            assert_eq!(session.queue.lock().last_device_sample, None);
+        }
+        assert_eq!(
+            session.monitor_step(2_000_000_000, 0.0, Accounting::fixture(1)),
+            Err(MediaError::NoProgress)
+        );
+        assert_eq!(session.poll(), Err(MediaError::NoProgress));
+    }
+
+    #[test]
+    fn startup_clock_validation_preserves_host_accounting_and_sample_guards() {
+        let _media_guard = TEST_MEDIA_LOCK.lock();
+        for invalid in [f64::NAN, f64::INFINITY, -1.0] {
+            let session = PlaybackSession::test_started(OP, "1", 48_000).unwrap();
+            assert_eq!(
+                session.monitor_step(10, invalid, Accounting::fixture(1)),
+                Err(MediaError::Timing)
+            );
+            assert_eq!(session.queue.lock().last_device_sample, None);
+        }
+        let session = PlaybackSession::test_started(OP, "1", 48_000).unwrap();
+        session
+            .monitor_step(10, 100.0, Accounting::fixture(1))
+            .unwrap();
+        assert_eq!(
+            session.monitor_step(9, 100.0, Accounting::fixture(1)),
+            Err(MediaError::Timing)
+        );
+        let session = PlaybackSession::test_started(OP, "1", 48_000).unwrap();
+        session
+            .monitor_step(10, 100.0, Accounting::fixture(1))
+            .unwrap();
+        let mut changed = Accounting::fixture(1);
+        changed.stream_ids = vec![2];
+        assert_eq!(
+            session.monitor_step(11, 100.0, changed),
+            Err(MediaError::Timing)
+        );
+    }
+
+    #[test]
+    fn first_eligible_reading_rejects_regressing_callback_metadata() {
+        let _media_guard = TEST_MEDIA_LOCK.lock();
+        let mut session = PlaybackSession::test_started(OP, "1", 48_000).unwrap();
+        session
+            .monitor_step(10, 100.0, Accounting::fixture(1))
+            .unwrap();
+        session.queue(OP, "1", 0, &[1; 2]).unwrap();
+        let callback = session.callback_for_test();
+        callback.render(&mut [0.0; 2], 1, 10);
+        callback.render(&mut [0.0; 2], 1, 9);
+        assert_eq!(
+            session.monitor_step(11, 99.0, Accounting::fixture(1)),
+            Err(MediaError::Timing)
+        );
+        assert_eq!(session.queue.lock().last_device_sample, None);
+        assert_eq!(session.queue.lock().rendered, 0);
+    }
+
+    #[test]
+    fn empty_output_can_complete_without_a_sample_anchor() {
+        let _media_guard = TEST_MEDIA_LOCK.lock();
+        let mut session = PlaybackSession::test_started(OP, "1", 48_000).unwrap();
+        session.done(OP, "1", 0).unwrap();
+        session
+            .monitor_step(10, 100.0, Accounting::fixture(1))
+            .unwrap();
+        assert_eq!(
+            session.poll().unwrap(),
+            Progress {
+                cursor: 0,
+                complete: true
+            }
+        );
+        assert_eq!(session.queue.lock().last_device_sample, None);
     }
 
     #[test]
@@ -2296,6 +2529,10 @@ mod tests {
             Err(MediaError::Timing)
         );
         let mut playback = PlaybackQueue::new("op", "out", 48_000).unwrap();
+        playback.queue("op", "out", 0, &[1]).unwrap();
+        playback
+            .render_for_test(&mut [0.0; 2], 1, 10, &accounting)
+            .unwrap();
         playback.poll_checked(10, 100.0, &accounting).unwrap();
         assert_eq!(
             playback.poll_checked(11, 99.0, &accounting),
