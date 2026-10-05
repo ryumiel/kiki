@@ -2,6 +2,18 @@
 
 ## Data Flow
 
+Rio client mode follows a separate bootstrap branch: `main.rs` installs
+`ClientState` without constructing `RuntimeWiring` or probing local Core ports.
+`client.rs` preserves the Tauri snapshot/command surface. Its private
+`client_transport.rs` worker validates and attaches to Rio's Unix socket, owns
+the bounded command writer and deadlines, and calls `native_media.rs` only
+after matching admission. React polls the existing snapshot every 200 ms and
+holds no socket or media authority. End, mode change and quit signal local
+media revocation before remote cleanup; the worker retains bounded shutdown
+ownership and reports cleanup failures through recovery state.
+
+The local-runtime branch remains:
+
 ```text
 main()
     ↓ (resolves NetworkConfig via kiki_core::bootstrap::resolve_network_config)

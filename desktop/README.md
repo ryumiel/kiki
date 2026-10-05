@@ -1,6 +1,6 @@
 # Kiki Desktop
 
-> **Status**: Local-runtime desktop and independent Rio client presentation implemented; live client transport/media pending
+> **Status**: Local-runtime desktop and independent macOS Rio client transport, controls and device media implemented; live provider and physical qualification pending
 > **Location**: `desktop/` (frontend), `crates/kiki-desktop/` (Tauri backend)
 > **Framework**: Tauri 2.0 + React + TypeScript
 
@@ -18,8 +18,9 @@ Lightweight VR-ready native desktop application for Kiki. It handles audio captu
 The existing Rust/Tauri desktop is Kiki's first native Rio client under
 [ADR-021](../docs/adr/conversation-provider-and-core-simulation.md). The
 independent composition reads `desktop-client.json` before local Core port
-checks and `RuntimeWiring`. Its in-process presentation fixture has no live
-service connection, media or device integration; #303 owns those features.
+checks and `RuntimeWiring`. Its Rust worker attaches to the private Rio socket,
+checks local trust and protocol version, then drives admitted PTT capture and
+measured playback through the bounded CPAL device owner.
 
 The Rust client layer owns device selection, microphone permission/capture, PTT,
 client control/media transport, playback and progress reporting. The React/Tauri
@@ -37,19 +38,26 @@ Do not implement hot composition swapping. Until restart, the current mode remai
 visible and in force. Missing configuration keeps existing local-runtime behavior;
 invalid mode/configuration fails visibly without starting another composition.
 
-Client mode opens a window with Start/End, gated PTT, fixture device selection,
+Client mode opens a window with Start/End, gated PTT, device ID selection,
 Rio/provider/Core readiness, transcript and observed-action feedback. Local-only
 commands are rejected by Tauri before runtime State lookup. The window displays
-the intended private socket path but does not connect yet. Production reports
-transport/device readiness unavailable and explains that #303 integration is
-needed. End/quit release only owned client state and leave external services alone.
+the private socket path and refreshed service, provider, device and Core
+readiness. Start is available when the service and devices are ready, even
+before provider readiness; Rio's Start reply grants the operation. End/quit
+release only owned client state and leave external services alone.
 
-When live integration arrives, Rust will own the connection and bounded media
-queues; frontend stores will consume explicit client events instead of requiring
-Core-store hydration. Device permission/readiness will precede capture. Use the
-IPC owner's conservative playback method; no continuous pre-roll is needed.
+Rust owns the connection and calls the bounded device component only after
+utterance/output admission; React polls the existing client snapshot without
+Core-store hydration. Readiness opens no input stream. The device stage checks conservative CoreAudio
+timing every 50 ms for output progress, watches the system default-output route
+during playback, and watches selected input properties during admitted capture.
+Callback handoffs use preallocated bounded rings;
+the worker consumes that progress for wire reporting. No continuous pre-roll
+is used.
 Keep the [native-client spec](../docs/specs/native-client-voice-session.md) as behavior
-owner. Live transport, media, permission and real-device qualification remain unimplemented.
+owner. Live provider and real-device qualification remain separate. Automated
+device tests do not activate a
+microphone or speaker; #306 owns physical qualification.
 
 ## Current UI Model
 

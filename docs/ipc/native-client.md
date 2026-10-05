@@ -4,10 +4,11 @@
 
 This is the intended v1 boundary for one Kiki Rust/Tauri client and Rio on the
 same Mac. Stateless Rio and desktop wire codecs, Rio's native session/provider seam,
-private Rio gateway and independent desktop client presentation are implemented.
-The direct provider adapter has local fake qualification; live provider compatibility
-and device media integration remain separate work. The desktop displays the
-intended endpoint but does not attach to it. Rio remains Node/TypeScript;
+private Rio gateway and independent desktop client transport are implemented.
+The desktop Rust device component has bounded CPAL capture/playback and conservative
+macOS timing. The direct provider adapter has local fake qualification; actual
+client-to-gateway integration, live provider compatibility and physical device
+qualification remain separate work. Rio remains Node/TypeScript;
 Core retains cockpit validation and execution through the existing Core–Rio IPC.
 The private gateway currently supports macOS because startup requires a bounded
 macOS ACL inspection; other platforms fail startup in native mode. Legacy Rio
@@ -29,7 +30,7 @@ frame or tool dispatch. The Rio session uses a 10 s provider setup deadline,
 and 60 s settled-outcome retention. Unconfirmed setup/cleanup quarantines a new
 Start. The direct provider adapter uses a 9 s aggregate setup deadline and 1 s
 clear/cancel/truncate acknowledgement deadlines. The gateway's scheduling and
-queue budgets are below; live provider and Rust media paths must qualify against
+queue budgets are below; live provider and physical media paths must qualify against
 these budgets. Do not add a separate lifecycle model or policy-validation service.
 
 ## Local connection and trust
@@ -109,6 +110,19 @@ the attachment. It purges unsent old output frames/completion on retirement;
 already written bytes require identity fencing by the client. More than 120,000
 accepted unplayed PCM samples ends the current operation with an output failure.
 Slow media cannot defer End's synchronous revocation.
+
+The Rust client validates the absolute socket path, existing ancestor owner and
+mode, socket owner and mode, and bounded macOS ACL output before connecting or
+sending hello. It never creates or removes the endpoint. The worker waits for
+the matching accepted hello before reporting authorization or sending device
+readiness. Its writer counts queued and partly written bytes within the same
+512 KiB total, 384 KiB media and 128 KiB control limits, reserving 256 control
+bytes for End. End uses a separate one-slot admission channel and stops local
+media before waiting for Rio. Wholly unsent retired lines are purged; any
+partly written line finishes before End to keep the NDJSON stream parseable.
+Five seconds without write progress closes the attachment. The client sends a
+heartbeat each second and closes after five seconds without a valid incoming
+message.
 
 ## Commands and operation ownership
 
@@ -221,6 +235,56 @@ conservative rendered positions in the wire sample timebase, with complete only
 after playback drains. Queued samples must not be reported as heard. The device
 implementation owns resampling, buffering measurement and progress reporting.
 
+The desktop device component enumerates selected CPAL device IDs and usable
+formats without opening an input stream at Ready. Only a successful utterance
+admission starts its input stream. The audio callback transfers at most 8,192
+raw samples per chunk through a preallocated 16-packet SPSC ring. A worker mixes
+channels, resamples to the profile's 24 kHz PCM16 mono and emits full frames plus
+one final tail. Release stops the input stream, joins and drains the worker,
+then returns the exact contiguous sample count. Callback loss, conversion failure
+or the profile input cap aborts the utterance without a successful partial count.
+Selected-input CoreAudio alive, rate and input-stream configuration changes
+invalidate the capture through a process-lifetime revision listener. The worker
+checks that revision within 50 ms; release also checks the selected UID and
+configuration before it can succeed. Listener registration or removal failure
+revokes device readiness.
+
+For output, the desktop device owner admits identified, contiguous wire frames
+and final counts before queueing. Pending plus submitted audio is limited to
+48,000 wire samples, with at most 256 delivery ranges. The CPAL output
+callback consumes preconverted device frames from a bounded ring and transfers
+primitive delivery records through a separate 256-entry ring. Neither audio
+callback allocates, blocks or queries device properties. Submitted samples are
+not marked rendered. On macOS, each submitted range is assigned a conservative
+deadline
+from the callback host timestamp, callback buffer duration, CoreAudio buffer
+size, device latency, safety offset and maximum output-stream latency. Polling
+checks the selected UID, alive state, sample rate, output stream set, those
+latencies and the device host clock before advancing a contiguous 24 kHz cursor.
+A system-default-output listener is installed before stream construction. Its
+notification revision and the current default device are checked before and
+after activation and around each accounting update. A changed default route,
+including a change away and back, invalidates playback even if the originally
+selected device still reports unchanged accounting. The callback uses only the
+atomic revision to silence stale output; native route queries run off the
+callback. Unknown route identity or listener setup/removal failure revokes
+readiness and requires a fresh device owner.
+Rounding and a complete-range rule can delay progress, never advance it beyond
+measured delivery. A matching final count completes only after all pending audio
+and measured ranges drain; empty output can complete at zero.
+
+The device component checks progress and current CoreAudio accounting every
+50 ms while output is active, and exposes the latest measured result to its
+caller. A two-second interval without measurable progress, unknown or
+changed accounting, clock regression, device error, sequence failure or overflow
+revokes readiness and stops/flushes the affected output. Interruption fences
+callbacks, drops the stream and returns the last conservative cursor before
+later data can resume it. Retired IDs stay suppressed within the operation; at
+256 retired IDs, a fresh operation is required. These are software timing bounds,
+not acoustic device qualification. The native-client worker consumes measured
+progress for identified wire reports and sends complete only after measured
+drain and successful normal output cleanup.
+
 Press during output and End stop local playback promptly. Rio retires old response
 authority before successor input or further tool dispatch, and reconciles provider
 history using the played position. Stale frames and completions cannot revive old
@@ -233,9 +297,10 @@ Rio retains up to 128 admitted provider response IDs per operation, including
 completed and interrupted responses. Reusing one is rejected; reaching the limit
 ends the operation before another response can be admitted.
 
-The media client and provider adapter must implement bounded buffering and test
-realistic output bursts, blocked playback and interruption through their actual
-paths. No driver-buffer formula is selected before device implementation.
+The provider adapter must test realistic output bursts, blocked playback and
+interruption through its actual path. The desktop device tests cover bounded
+capture, output queues and conservative measured progress without claiming
+physical playback qualification.
 Transcript text is bounded display
 content, not execution evidence or durable history.
 
@@ -369,6 +434,14 @@ Implementation tests belong beside the production boundary they exercise:
   cancellation of provider work.
 - Rust client: device readiness, wire parsing, capture/playback and stale audio
   suppression, including device-backed playback measurements.
+
+The desktop worker's Unix-socket tests exercise its production encoder,
+decoder, command queue and attachment loop against a local fixture server.
+They cover trust rejection before connection, hello and media readiness before
+Start, admitted capture and exact release, pending-press empty release, queued
+deadline, and End under saturated media. The device suite checks callback
+handoff, measured drain, interruption and cleanup faults without opening a
+physical device.
 
 Shared fixtures establish message compatibility between consumers. Integration
 qualification exercises those consumers together; it must not substitute a

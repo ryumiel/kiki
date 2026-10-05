@@ -1,0 +1,2700 @@
+//! Bounded native-client device media. No stream exists before explicit admission.
+
+use crate::error::NativeMediaError as MediaError;
+use cpal::traits::StreamTrait;
+#[cfg(target_os = "macos")]
+use cpal::traits::{DeviceTrait, HostTrait};
+use parking_lot::Mutex;
+use ringbuf::{
+    traits::{Consumer, Observer, Producer, Split},
+    HeapCons, HeapProd, HeapRb,
+};
+use std::cell::UnsafeCell;
+use std::collections::{HashSet, VecDeque};
+use std::sync::{
+    atomic::{AtomicBool, AtomicU64, AtomicU8, AtomicUsize, Ordering},
+    Arc,
+};
+use std::thread::{self, JoinHandle};
+
+// Held by test bodies until their media owners and callback workers are dropped.
+#[cfg(test)]
+pub(crate) static TEST_MEDIA_LOCK: Mutex<()> = Mutex::new(());
+
+#[cfg(test)]
+struct CaptureEmptyHook {
+    observed: std::sync::mpsc::SyncSender<()>,
+    resume: std::sync::mpsc::Receiver<()>,
+}
+
+#[cfg(test)]
+static TEST_CAPTURE_EMPTY_HOOK: Mutex<Option<CaptureEmptyHook>> = Mutex::new(None);
+
+const WIRE_RATE: u64 = 24_000;
+const FRAME: usize = 480;
+const INPUT_CAP: u64 = 480_000;
+const OUTPUT_CAP: u64 = 48_000;
+const DEVICE_SAMPLE_CAP: usize = 768_000;
+const RANGE_CAP: usize = 256;
+const RETIRED_CAP: usize = 256;
+
+fn valid_operation(id: &str) -> bool {
+    id.len() == 32
+        && id
+            .bytes()
+            .all(|byte| byte.is_ascii_hexdigit() && !byte.is_ascii_uppercase())
+}
+fn valid_media_id(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= 10
+        && (id.len() == 1 || !id.starts_with('0'))
+        && id.bytes().all(|byte| byte.is_ascii_digit())
+        && id
+            .parse::<u32>()
+            .is_ok_and(|value| (1..=i32::MAX as u32).contains(&value))
+}
+
+pub(crate) struct FinalAudio {
+    pub frames: Vec<Vec<i16>>,
+    pub final_samples: u64,
+}
+
+/// Worker-owned conversion. The callback only transfers bounded raw buffers.
+struct CaptureConversion {
+    input_rate: u64,
+    channels: usize,
+    input_frames: u64,
+    next_wire: u64,
+    previous: f32,
+    frames: Vec<Vec<i16>>,
+    partial: Vec<i16>,
+}
+
+impl CaptureConversion {
+    fn new(input_rate: u32, channels: usize) -> Result<Self, MediaError> {
+        if !(8_000..=384_000).contains(&input_rate) || !(1..=32).contains(&channels) {
+            return Err(MediaError::Device);
+        }
+        Ok(Self {
+            input_rate: u64::from(input_rate),
+            channels,
+            input_frames: 0,
+            next_wire: 0,
+            previous: 0.0,
+            frames: Vec::new(),
+            partial: Vec::with_capacity(FRAME),
+        })
+    }
+
+    fn emit(&mut self, value: f32) -> Result<(), MediaError> {
+        if !value.is_finite() || self.next_wire >= INPUT_CAP {
+            return Err(if value.is_finite() {
+                MediaError::Overflow
+            } else {
+                MediaError::Loss
+            });
+        }
+        self.partial
+            .push((value.clamp(-1.0, 1.0) * i16::MAX as f32).round() as i16);
+        self.next_wire = self.next_wire.checked_add(1).ok_or(MediaError::Overflow)?;
+        if self.partial.len() == FRAME {
+            self.frames.push(std::mem::replace(
+                &mut self.partial,
+                Vec::with_capacity(FRAME),
+            ));
+        }
+        Ok(())
+    }
+
+    fn push_interleaved(&mut self, input: &[f32]) -> Result<(), MediaError> {
+        if !input.len().is_multiple_of(self.channels) {
+            return Err(MediaError::Loss);
+        }
+        for channel_frame in input.chunks_exact(self.channels) {
+            let mut sum = 0.0f64;
+            for &sample in channel_frame {
+                if !sample.is_finite() {
+                    return Err(MediaError::Loss);
+                }
+                sum += f64::from(sample);
+            }
+            let current = (sum / self.channels as f64) as f32;
+            let index = self.input_frames;
+            let current_position = index.checked_mul(WIRE_RATE).ok_or(MediaError::Overflow)?;
+            while self
+                .next_wire
+                .checked_mul(self.input_rate)
+                .ok_or(MediaError::Overflow)?
+                <= current_position
+            {
+                let target = self.next_wire * self.input_rate;
+                let value = if index == 0 {
+                    current
+                } else {
+                    let prior = (index - 1) * WIRE_RATE;
+                    let fraction = (target - prior) as f32 / WIRE_RATE as f32;
+                    self.previous + (current - self.previous) * fraction
+                };
+                self.emit(value)?;
+            }
+            self.previous = current;
+            self.input_frames = index.checked_add(1).ok_or(MediaError::Overflow)?;
+        }
+        Ok(())
+    }
+
+    fn finish(mut self) -> Result<FinalAudio, MediaError> {
+        let target = self
+            .input_frames
+            .checked_mul(WIRE_RATE)
+            .ok_or(MediaError::Overflow)?
+            .checked_add(self.input_rate - 1)
+            .ok_or(MediaError::Overflow)?
+            / self.input_rate;
+        if target > INPUT_CAP {
+            return Err(MediaError::Overflow);
+        }
+        while self.next_wire < target {
+            self.emit(self.previous)?;
+        }
+        if !self.partial.is_empty() {
+            self.frames.push(self.partial);
+        }
+        Ok(FinalAudio {
+            frames: self.frames,
+            final_samples: self.next_wire,
+        })
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Accounting {
+    uid: String,
+    sample_rate: u32,
+    buffer_frames: u32,
+    device_latency: u32,
+    safety_offset: u32,
+    stream_latency: u32,
+    stream_ids: Vec<u32>,
+}
+
+impl Accounting {
+    fn delay_frames(&self) -> Result<u64, MediaError> {
+        if self.uid.is_empty() || self.sample_rate == 0 || self.buffer_frames == 0 {
+            return Err(MediaError::Timing);
+        }
+        [
+            self.buffer_frames,
+            self.device_latency,
+            self.safety_offset,
+            self.stream_latency,
+        ]
+        .into_iter()
+        .try_fold(0u64, |sum, part| {
+            sum.checked_add(u64::from(part)).ok_or(MediaError::Timing)
+        })
+    }
+    #[cfg(test)]
+    fn fixture(delay: u32) -> Self {
+        Self {
+            uid: "fixture".into(),
+            sample_rate: 48_000,
+            buffer_frames: delay,
+            device_latency: 0,
+            safety_offset: 0,
+            stream_latency: 0,
+            stream_ids: vec![1],
+        }
+    }
+}
+
+#[derive(Debug)]
+struct SubmittedRange {
+    end_wire: u64,
+    deadline_ns: u64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Progress {
+    pub cursor: u64,
+    pub complete: bool,
+}
+
+/// The CPAL callback and caller share this bounded queue. Its deadlines are
+/// device/host-clock evidence, never callback dequeue counts alone.
+struct PlaybackQueue {
+    operation: String,
+    output: String,
+    rate: u32,
+    received: u64,
+    submitted: u64,
+    rendered: u64,
+    device_generated: u64,
+    device_consumed: u64,
+    pending: VecDeque<f32>,
+    ranges: VecDeque<SubmittedRange>,
+    final_count: Option<u64>,
+    accounting: Option<Accounting>,
+    last_clock: Option<u64>,
+    last_device_sample: Option<f64>,
+    last_callback_ns: Option<u64>,
+    wait_started_ns: Option<u64>,
+    last_progress_ns: Option<u64>,
+    retired: HashSet<String>,
+    revoked: bool,
+    fault: Option<MediaError>,
+}
+
+impl PlaybackQueue {
+    fn new(operation: &str, output: &str, rate: u32) -> Result<Self, MediaError> {
+        if operation.is_empty() || output.is_empty() || !(24_000..=384_000).contains(&rate) {
+            return Err(MediaError::Identity);
+        }
+        Ok(Self {
+            operation: operation.into(),
+            output: output.into(),
+            rate,
+            received: 0,
+            submitted: 0,
+            rendered: 0,
+            device_generated: 0,
+            device_consumed: 0,
+            pending: VecDeque::new(),
+            ranges: VecDeque::with_capacity(RANGE_CAP),
+            final_count: None,
+            accounting: None,
+            last_clock: None,
+            last_device_sample: None,
+            last_callback_ns: None,
+            wait_started_ns: None,
+            last_progress_ns: None,
+            retired: HashSet::new(),
+            revoked: false,
+            fault: None,
+        })
+    }
+    fn check(&self, operation: &str, output: &str) -> Result<(), MediaError> {
+        if self.retired.contains(output) {
+            return Err(MediaError::Retired);
+        }
+        if self.revoked {
+            return Err(self.fault.unwrap_or(MediaError::Retired));
+        }
+        if operation != self.operation || output != self.output {
+            return Err(MediaError::Identity);
+        }
+        Ok(())
+    }
+    fn fail<T>(&mut self, error: MediaError) -> Result<T, MediaError> {
+        self.revoked = true;
+        self.fault = Some(error);
+        self.pending.clear();
+        self.ranges.clear();
+        Err(error)
+    }
+    fn queue(
+        &mut self,
+        operation: &str,
+        output: &str,
+        start: u64,
+        pcm: &[i16],
+    ) -> Result<(), MediaError> {
+        self.check(operation, output)?;
+        if pcm.is_empty()
+            || pcm.len() > FRAME
+            || self.final_count.is_some()
+            || start != self.received
+        {
+            return self.fail(MediaError::Sequence);
+        }
+        if self.received == self.rendered {
+            self.wait_started_ns = None;
+            self.last_progress_ns = None;
+        }
+        let end = self
+            .received
+            .checked_add(pcm.len() as u64)
+            .ok_or(MediaError::Overflow)?;
+        if end.checked_sub(self.rendered).ok_or(MediaError::Overflow)? > OUTPUT_CAP {
+            return self.fail(MediaError::Overflow);
+        }
+        for (offset, &sample) in pcm.iter().enumerate() {
+            let wire_end = start + offset as u64 + 1;
+            let device_end = wire_end
+                .checked_mul(u64::from(self.rate))
+                .ok_or(MediaError::Overflow)?
+                / WIRE_RATE;
+            let frames = device_end
+                .checked_sub(self.device_generated)
+                .ok_or(MediaError::Timing)?;
+            for _ in 0..frames {
+                self.pending.push_back(sample as f32 / 32_768.0);
+            }
+            self.device_generated = device_end;
+        }
+        self.received = end;
+        Ok(())
+    }
+    fn done(&mut self, operation: &str, output: &str, count: u64) -> Result<(), MediaError> {
+        self.check(operation, output)?;
+        if self.final_count.is_some() || count != self.received {
+            return self.fail(MediaError::Sequence);
+        }
+        self.final_count = Some(count);
+        Ok(())
+    }
+    #[cfg(test)]
+    fn render_for_test(
+        &mut self,
+        out: &mut [f32],
+        channels: usize,
+        callback_ns: u64,
+        accounting: &Accounting,
+    ) -> Result<(), MediaError> {
+        out.fill(0.0);
+        if channels == 0 || !out.len().is_multiple_of(channels) {
+            return self.fail(MediaError::Timing);
+        }
+        let mut consumed = 0usize;
+        for frame in out.chunks_exact_mut(channels) {
+            let Some(sample) = self.pending.pop_front() else {
+                break;
+            };
+            frame.fill(sample);
+            consumed += 1;
+        }
+        if consumed == 0 {
+            return Ok(());
+        }
+        self.record_delivery(
+            Delivery {
+                frames: u32::try_from(consumed).map_err(|_| MediaError::Overflow)?,
+                buffer_frames: u32::try_from(out.len() / channels)
+                    .map_err(|_| MediaError::Overflow)?,
+                callback_ns,
+            },
+            accounting,
+        )
+    }
+    fn record_delivery(
+        &mut self,
+        delivery: Delivery,
+        accounting: &Accounting,
+    ) -> Result<(), MediaError> {
+        if self.revoked {
+            return Err(self.fault.unwrap_or(MediaError::Retired));
+        }
+        if self
+            .last_callback_ns
+            .is_some_and(|last| delivery.callback_ns < last)
+            || accounting.sample_rate != self.rate
+            || self
+                .accounting
+                .as_ref()
+                .is_some_and(|old| old != accounting)
+        {
+            return self.fail(MediaError::Timing);
+        }
+        self.last_callback_ns = Some(delivery.callback_ns);
+        self.accounting = Some(accounting.clone());
+        self.device_consumed = self
+            .device_consumed
+            .checked_add(u64::from(delivery.frames))
+            .ok_or(MediaError::Overflow)?;
+        if self.device_consumed > self.device_generated {
+            return self.fail(MediaError::Timing);
+        }
+        let completed = self
+            .device_consumed
+            .checked_mul(WIRE_RATE)
+            .ok_or(MediaError::Overflow)?
+            / u64::from(self.rate);
+        let end_wire = if self.device_consumed == self.device_generated {
+            self.received
+        } else {
+            completed.min(self.received)
+        };
+        if end_wire > self.submitted {
+            if self.ranges.len() == RANGE_CAP {
+                return self.fail(MediaError::Overflow);
+            }
+            let delay = accounting
+                .delay_frames()?
+                .checked_add(u64::from(delivery.buffer_frames))
+                .ok_or(MediaError::Timing)?;
+            let ns = delay
+                .checked_mul(1_000_000_000)
+                .ok_or(MediaError::Timing)?
+                .checked_add(u64::from(self.rate) - 1)
+                .ok_or(MediaError::Timing)?
+                / u64::from(self.rate);
+            let deadline_ns = delivery
+                .callback_ns
+                .checked_add(ns)
+                .ok_or(MediaError::Timing)?;
+            self.ranges.push_back(SubmittedRange {
+                end_wire,
+                deadline_ns,
+            });
+            self.submitted = end_wire;
+        }
+        Ok(())
+    }
+    #[cfg(test)]
+    fn poll(&mut self, now_ns: u64, accounting: &Accounting) -> Result<Progress, MediaError> {
+        self.poll_checked(now_ns, now_ns as f64, accounting)
+    }
+    fn poll_checked(
+        &mut self,
+        now_ns: u64,
+        device_sample: f64,
+        accounting: &Accounting,
+    ) -> Result<Progress, MediaError> {
+        if self.revoked {
+            return Err(self.fault.unwrap_or(MediaError::Retired));
+        }
+        if self
+            .accounting
+            .as_ref()
+            .is_some_and(|old| old != accounting)
+            || accounting.sample_rate != self.rate
+            || accounting.delay_frames().is_err()
+            || self.last_clock.is_some_and(|last| now_ns < last)
+            || !device_sample.is_finite()
+            || device_sample < 0.0
+            || self
+                .last_device_sample
+                .is_some_and(|last| device_sample < last)
+        {
+            return self.fail(MediaError::Timing);
+        }
+        self.accounting = Some(accounting.clone());
+        self.last_clock = Some(now_ns);
+        self.last_device_sample = Some(device_sample);
+        let before = self.rendered;
+        while self
+            .ranges
+            .front()
+            .is_some_and(|range| range.deadline_ns <= now_ns)
+        {
+            let range = self.ranges.pop_front().ok_or(MediaError::Timing)?;
+            if range.end_wire < self.rendered {
+                return self.fail(MediaError::Timing);
+            }
+            self.rendered = range.end_wire;
+        }
+        if self.rendered > before {
+            self.last_progress_ns = Some(now_ns);
+        }
+        if self.received > self.rendered {
+            let base = self
+                .last_progress_ns
+                .unwrap_or(*self.wait_started_ns.get_or_insert(now_ns));
+            if now_ns.saturating_sub(base) >= 2_000_000_000 {
+                return self.fail(MediaError::NoProgress);
+            }
+        }
+        Ok(Progress {
+            cursor: self.rendered,
+            complete: self.final_count == Some(self.received)
+                && self.pending.is_empty()
+                && self.ranges.is_empty()
+                && self.rendered == self.received,
+        })
+    }
+    fn retire(&mut self, operation: &str, output: &str) -> Result<u64, MediaError> {
+        if self.retired.contains(output) {
+            return Err(MediaError::Retired);
+        }
+        if operation != self.operation || output != self.output {
+            return Err(MediaError::Identity);
+        }
+        if self.retired.len() >= RETIRED_CAP {
+            return self.fail(MediaError::Overflow);
+        }
+        self.retired.insert(output.into());
+        self.pending.clear();
+        self.ranges.clear();
+        self.revoked = true;
+        self.fault = None;
+        Ok(self.rendered)
+    }
+}
+
+const RAW_CALLBACK_CAP: usize = 8192;
+const RAW_QUEUE_CHUNKS: usize = 16;
+
+struct RawPacket {
+    len: usize,
+    samples: [f32; RAW_CALLBACK_CAP],
+}
+
+struct CaptureProducer {
+    busy: AtomicBool,
+    ring: UnsafeCell<HeapProd<RawPacket>>,
+}
+// The atomic guard gives the ring exactly one producer even if a host reenters
+// its callback. Reentry fails the utterance instead of racing the ring.
+unsafe impl Sync for CaptureProducer {}
+
+#[derive(Clone)]
+struct CaptureCallback {
+    producer: Arc<CaptureProducer>,
+    failed: Arc<AtomicBool>,
+}
+
+impl CaptureCallback {
+    fn on_samples(&self, samples: &[f32]) {
+        if self.failed.load(Ordering::Acquire) {
+            return;
+        }
+        if samples.len() > RAW_CALLBACK_CAP || samples.is_empty() {
+            self.failed.store(true, Ordering::Release);
+            return;
+        }
+        if self.producer.busy.swap(true, Ordering::AcqRel) {
+            self.failed.store(true, Ordering::Release);
+            return;
+        }
+        let mut packet = RawPacket {
+            len: samples.len(),
+            samples: [0.0; RAW_CALLBACK_CAP],
+        };
+        packet.samples[..samples.len()].copy_from_slice(samples);
+        // SAFETY: busy excludes every other producer, and only the worker owns
+        // the consumer. RawPacket is fixed-size and has no callback-owned heap.
+        let pushed = unsafe { &mut *self.producer.ring.get() }
+            .try_push(packet)
+            .is_ok();
+        self.producer.busy.store(false, Ordering::Release);
+        if !pushed {
+            self.failed.store(true, Ordering::Release);
+        }
+    }
+}
+
+fn capture_worker(
+    mut receiver: HeapCons<RawPacket>,
+    failed: Arc<AtomicBool>,
+    closing: Arc<AtomicBool>,
+    revision: u64,
+    rate: u32,
+    channels: usize,
+) -> Result<FinalAudio, MediaError> {
+    let mut conversion = CaptureConversion::new(rate, channels)?;
+    loop {
+        if timing::input_revision() != revision || revision == u64::MAX {
+            failed.store(true, Ordering::Release);
+            return Err(MediaError::Device);
+        }
+        // A close observed before the empty pop guarantees the producer has
+        // finished publishing; an empty pop before close must be retried.
+        let closing_observed = closing.load(Ordering::Acquire);
+        let Some(raw) = receiver.try_pop() else {
+            #[cfg(test)]
+            let hook = TEST_CAPTURE_EMPTY_HOOK.lock().take();
+            #[cfg(test)]
+            if let Some(hook) = hook {
+                let _ = hook.observed.send(());
+                let _ = hook.resume.recv_timeout(std::time::Duration::from_secs(5));
+            }
+            if closing_observed {
+                break;
+            }
+            thread::park_timeout(std::time::Duration::from_millis(10));
+            continue;
+        };
+        if let Err(error) = conversion.push_interleaved(&raw.samples[..raw.len]) {
+            failed.store(true, Ordering::Release);
+            return Err(error);
+        }
+    }
+    if failed.load(Ordering::Acquire) {
+        return Err(MediaError::Loss);
+    }
+    if timing::input_revision() != revision {
+        return Err(MediaError::Device);
+    }
+    conversion.finish()
+}
+
+/// One admitted utterance. Release closes CPAL before draining the worker.
+pub(crate) struct CaptureSession {
+    operation: String,
+    utterance: String,
+    stream: Option<cpal::Stream>,
+    closing: Arc<AtomicBool>,
+    #[cfg(test)]
+    test_callback: CaptureCallback,
+    worker: Option<JoinHandle<Result<FinalAudio, MediaError>>>,
+    failed: Arc<AtomicBool>,
+    revision: u64,
+    #[cfg(target_os = "macos")]
+    input_watch: Option<timing::InputWatch>,
+}
+
+impl CaptureSession {
+    fn spawn(
+        operation: &str,
+        utterance: &str,
+        rate: u32,
+        channels: usize,
+    ) -> Result<(Self, CaptureCallback), MediaError> {
+        if operation.is_empty() || utterance.is_empty() {
+            return Err(MediaError::Identity);
+        }
+        CaptureConversion::new(rate, channels)?;
+        let (producer, receiver) = HeapRb::<RawPacket>::new(RAW_QUEUE_CHUNKS).split();
+        let failed = Arc::new(AtomicBool::new(false));
+        let closing = Arc::new(AtomicBool::new(false));
+        let worker_failed = Arc::clone(&failed);
+        let worker_closing = Arc::clone(&closing);
+        let revision = timing::input_revision();
+        let worker = thread::Builder::new()
+            .name("kiki-client-capture".into())
+            .spawn(move || {
+                capture_worker(
+                    receiver,
+                    worker_failed,
+                    worker_closing,
+                    revision,
+                    rate,
+                    channels,
+                )
+            })
+            .map_err(|_| MediaError::Stream)?;
+        let callback = CaptureCallback {
+            producer: Arc::new(CaptureProducer {
+                busy: AtomicBool::new(false),
+                ring: UnsafeCell::new(producer),
+            }),
+            failed: Arc::clone(&failed),
+        };
+        Ok((
+            Self {
+                operation: operation.into(),
+                utterance: utterance.into(),
+                stream: None,
+                closing,
+                #[cfg(test)]
+                test_callback: callback.clone(),
+                worker: Some(worker),
+                failed,
+                revision,
+                #[cfg(target_os = "macos")]
+                input_watch: None,
+            },
+            callback,
+        ))
+    }
+    #[cfg(test)]
+    fn test_admitted(
+        operation: &str,
+        utterance: &str,
+        rate: u32,
+        channels: usize,
+    ) -> Result<Self, MediaError> {
+        Self::spawn(operation, utterance, rate, channels).map(|(session, _)| session)
+    }
+    #[cfg(test)]
+    fn callback(&self) -> CaptureCallback {
+        self.test_callback.clone()
+    }
+    #[cfg(target_os = "macos")]
+    fn start(operation: &str, utterance: &str, device_id: &str) -> Result<Self, MediaError> {
+        let device = find_device(device_id, true)?;
+        let supported = device
+            .default_input_config()
+            .map_err(|_| MediaError::Device)?;
+        let format = supported.sample_format();
+        let config: cpal::StreamConfig = supported.into();
+        let uid = device.id().map_err(|_| MediaError::Device)?.1;
+        let watch = timing::InputWatch::start(&uid, config.sample_rate, config.channels as usize)?;
+        let (mut session, callback) = Self::spawn(
+            operation,
+            utterance,
+            config.sample_rate,
+            config.channels as usize,
+        )?;
+        session.input_watch = Some(watch);
+        let fault = Arc::clone(&session.failed);
+        let stream = match format {
+            cpal::SampleFormat::F32 => device.build_input_stream(
+                &config,
+                move |data: &[f32], _| callback.on_samples(data),
+                move |_| {
+                    fault.store(true, Ordering::Release);
+                },
+                None,
+            ),
+            _ => return Err(MediaError::Device),
+        }
+        .map_err(|_| MediaError::Stream)?;
+        stream.play().map_err(|_| MediaError::Stream)?;
+        session.stream = Some(stream);
+        Ok(session)
+    }
+    fn release(&mut self, operation: &str, utterance: &str) -> Result<FinalAudio, MediaError> {
+        let identity_ok = operation == self.operation && utterance == self.utterance;
+        let pause_failed = self
+            .stream
+            .as_ref()
+            .is_some_and(|stream| stream.pause().is_err());
+        self.stream.take();
+        self.closing.store(true, Ordering::Release);
+        let joined = self
+            .worker
+            .take()
+            .ok_or(MediaError::Stream)?
+            .join()
+            .map_err(|_| MediaError::Stream)?;
+        let changed = timing::input_revision() != self.revision || self.revision == u64::MAX;
+        #[cfg(target_os = "macos")]
+        let watch_result = if let Some(mut watch) = self.input_watch.take() {
+            let checked = watch.check();
+            let removed = watch.finish();
+            checked.and(removed)
+        } else {
+            Ok(())
+        };
+        #[cfg(not(target_os = "macos"))]
+        let watch_result: Result<(), MediaError> = Ok(());
+        if !identity_ok {
+            return Err(MediaError::Identity);
+        }
+        if pause_failed {
+            return Err(MediaError::Stream);
+        }
+        if changed || timing::input_revision() != self.revision || watch_result.is_err() {
+            return Err(MediaError::Device);
+        }
+        if self.failed.load(Ordering::Acquire) {
+            return Err(MediaError::Loss);
+        }
+        joined
+    }
+    fn abort(&mut self) -> bool {
+        let lost = self.failed.load(Ordering::Acquire) || timing::input_revision() != self.revision;
+        self.failed.store(true, Ordering::Release);
+        let pause_failed = self
+            .stream
+            .as_ref()
+            .is_some_and(|stream| stream.pause().is_err());
+        self.stream.take();
+        self.closing.store(true, Ordering::Release);
+        let join_failed = self
+            .worker
+            .take()
+            .is_some_and(|worker| worker.join().is_err());
+        #[cfg(target_os = "macos")]
+        let removal_failed = self.input_watch.take().is_some_and(|mut watch| {
+            let changed = watch.check().is_err();
+            changed | watch.finish().is_err()
+        });
+        #[cfg(not(target_os = "macos"))]
+        let removal_failed = false;
+        lost || pause_failed
+            || join_failed
+            || removal_failed
+            || timing::input_revision() != self.revision
+    }
+}
+
+impl Drop for CaptureSession {
+    fn drop(&mut self) {
+        let _ = self.abort();
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn find_device(id: &str, input: bool) -> Result<cpal::Device, MediaError> {
+    let parsed: cpal::DeviceId = id.parse().map_err(|_| MediaError::Device)?;
+    let host = cpal::default_host();
+    let device = host.device_by_id(&parsed).ok_or(MediaError::Device)?;
+    let supported = if input {
+        device.supports_input()
+    } else {
+        device.supports_output()
+    };
+    if !supported || device.id().map_err(|_| MediaError::Device)?.to_string() != id {
+        return Err(MediaError::Device);
+    }
+    Ok(device)
+}
+
+/// Enumeration reads capabilities and stable IDs; it never builds a stream.
+pub(crate) fn available_devices(input: bool) -> Vec<String> {
+    #[cfg(target_os = "macos")]
+    {
+        let host = cpal::default_host();
+        let devices = if input {
+            host.input_devices().map(|v| v.collect::<Vec<_>>())
+        } else {
+            host.output_devices().map(|v| v.collect::<Vec<_>>())
+        };
+        devices
+            .unwrap_or_default()
+            .into_iter()
+            .filter_map(|device| {
+                let config = if input {
+                    device.default_input_config()
+                } else {
+                    device.default_output_config()
+                }
+                .ok()?;
+                if config.sample_format() != cpal::SampleFormat::F32
+                    || (!input && !(24_000..=384_000).contains(&config.sample_rate()))
+                {
+                    return None;
+                }
+                if input {
+                    CaptureConversion::new(config.sample_rate(), config.channels() as usize)
+                        .ok()?;
+                    timing::check_input(
+                        &device.id().ok()?.1,
+                        config.sample_rate(),
+                        config.channels() as usize,
+                    )
+                    .ok()?;
+                } else {
+                    timing::properties(&device.id().ok()?.1, config.sample_rate()).ok()?;
+                }
+                device.id().ok().map(|id| id.to_string())
+            })
+            .collect()
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = input;
+        Vec::new()
+    }
+}
+
+#[derive(Clone, Copy)]
+struct Delivery {
+    frames: u32,
+    buffer_frames: u32,
+    callback_ns: u64,
+}
+
+struct ClockReading {
+    now: u64,
+    sample: f64,
+    accounting: Accounting,
+}
+
+struct OutputRings {
+    busy: AtomicBool,
+    samples: UnsafeCell<HeapCons<f32>>,
+    deliveries: UnsafeCell<HeapProd<Delivery>>,
+}
+// CPAL normally serializes stream callbacks. A reentrant call fails closed
+// before accessing either SPSC end, so the UnsafeCells remain single-owner.
+unsafe impl Sync for OutputRings {}
+
+fn callback_error(code: &AtomicU8) -> MediaError {
+    match code.load(Ordering::Acquire) {
+        2 => MediaError::Overflow,
+        3 => MediaError::Stream,
+        4 => MediaError::Device,
+        _ => MediaError::Timing,
+    }
+}
+
+fn mark_callback_error(faulted: &AtomicBool, code: &AtomicU8, error: MediaError) {
+    let value = match error {
+        MediaError::Overflow => 2,
+        MediaError::Stream => 3,
+        MediaError::Device => 4,
+        _ => 1,
+    };
+    let _ = code.compare_exchange(0, value, Ordering::AcqRel, Ordering::Acquire);
+    faulted.store(true, Ordering::Release);
+}
+
+#[derive(Clone)]
+struct PlaybackCallback {
+    rings: Arc<OutputRings>,
+    generation: Arc<AtomicU64>,
+    token: u64,
+    faulted: Arc<AtomicBool>,
+    fault_code: Arc<AtomicU8>,
+    metadata_slots: Arc<AtomicUsize>,
+    route_revision: u64,
+}
+impl PlaybackCallback {
+    fn render(&self, buffer: &mut [f32], channels: usize, callback_ns: u64) {
+        buffer.fill(0.0);
+        if self.generation.load(Ordering::Acquire) != self.token
+            || self.faulted.load(Ordering::Acquire)
+            || timing::output_revision() != self.route_revision
+        {
+            if timing::output_revision() != self.route_revision {
+                mark_callback_error(&self.faulted, &self.fault_code, MediaError::Device);
+            }
+            return;
+        }
+        if channels == 0
+            || !buffer.len().is_multiple_of(channels)
+            || self.rings.busy.swap(true, Ordering::AcqRel)
+        {
+            mark_callback_error(&self.faulted, &self.fault_code, MediaError::Timing);
+            return;
+        }
+        // SAFETY: busy permits one callback at a time; the control side owns
+        // the sample producer and delivery consumer. Neither ring operation
+        // allocates, blocks, or drops heap-backed elements.
+        let samples = unsafe { &mut *self.rings.samples.get() };
+        let deliveries = unsafe { &mut *self.rings.deliveries.get() };
+        if deliveries.is_full()
+            || self
+                .metadata_slots
+                .try_update(Ordering::AcqRel, Ordering::Acquire, |used| {
+                    (used < RANGE_CAP).then_some(used + 1)
+                })
+                .is_err()
+        {
+            mark_callback_error(&self.faulted, &self.fault_code, MediaError::Overflow);
+            self.rings.busy.store(false, Ordering::Release);
+            return;
+        }
+        let mut frames = 0usize;
+        for frame in buffer.chunks_exact_mut(channels) {
+            let Some(sample) = samples.try_pop() else {
+                break;
+            };
+            frame.fill(sample);
+            frames += 1;
+        }
+        if frames == 0 {
+            self.metadata_slots.fetch_sub(1, Ordering::AcqRel);
+        }
+        if frames > 0
+            && (frames > u32::MAX as usize
+                || buffer.len() / channels > u32::MAX as usize
+                || deliveries
+                    .try_push(Delivery {
+                        frames: frames as u32,
+                        buffer_frames: (buffer.len() / channels) as u32,
+                        callback_ns,
+                    })
+                    .is_err())
+        {
+            buffer.fill(0.0);
+            mark_callback_error(&self.faulted, &self.fault_code, MediaError::Overflow);
+        }
+        if self.generation.load(Ordering::Acquire) != self.token
+            || self.faulted.load(Ordering::Acquire)
+            || timing::output_revision() != self.route_revision
+        {
+            buffer.fill(0.0);
+            if timing::output_revision() != self.route_revision {
+                mark_callback_error(&self.faulted, &self.fault_code, MediaError::Device);
+            }
+        }
+        self.rings.busy.store(false, Ordering::Release);
+    }
+}
+
+pub(crate) struct PlaybackSession {
+    queue: Arc<Mutex<PlaybackQueue>>,
+    stream: Arc<Mutex<Option<cpal::Stream>>>,
+    generation: Arc<AtomicU64>,
+    #[cfg(target_os = "macos")]
+    accounting: Accounting,
+    monitor_stop: Arc<AtomicBool>,
+    monitor: Option<JoinHandle<()>>,
+    latest: Arc<Mutex<Result<Progress, MediaError>>>,
+    faulted: Arc<AtomicBool>,
+    fault_code: Arc<AtomicU8>,
+    samples: HeapProd<f32>,
+    deliveries: Arc<Mutex<HeapCons<Delivery>>>,
+    callback_rings: Arc<OutputRings>,
+    metadata_slots: Arc<AtomicUsize>,
+    route: Arc<timing::OutputWatch>,
+    cleanup_fault: bool,
+}
+
+fn output_rings() -> (
+    HeapProd<f32>,
+    Arc<OutputRings>,
+    Arc<Mutex<HeapCons<Delivery>>>,
+) {
+    let (samples, sample_consumer) = HeapRb::<f32>::new(DEVICE_SAMPLE_CAP).split();
+    let (delivery_producer, deliveries) = HeapRb::<Delivery>::new(RANGE_CAP).split();
+    (
+        samples,
+        Arc::new(OutputRings {
+            busy: AtomicBool::new(false),
+            samples: UnsafeCell::new(sample_consumer),
+            deliveries: UnsafeCell::new(delivery_producer),
+        }),
+        Arc::new(Mutex::new(deliveries)),
+    )
+}
+
+impl PlaybackSession {
+    #[cfg(test)]
+    fn test_started(operation: &str, output: &str, rate: u32) -> Result<Self, MediaError> {
+        let (samples, callback_rings, deliveries) = output_rings();
+        Ok(Self {
+            queue: Arc::new(Mutex::new(PlaybackQueue::new(operation, output, rate)?)),
+            stream: Arc::new(Mutex::new(None)),
+            generation: Arc::new(AtomicU64::new(1)),
+            #[cfg(target_os = "macos")]
+            accounting: Accounting::fixture(1),
+            monitor_stop: Arc::new(AtomicBool::new(false)),
+            monitor: None,
+            latest: Arc::new(Mutex::new(Ok(Progress {
+                cursor: 0,
+                complete: false,
+            }))),
+            faulted: Arc::new(AtomicBool::new(false)),
+            fault_code: Arc::new(AtomicU8::new(0)),
+            samples,
+            deliveries,
+            callback_rings,
+            metadata_slots: Arc::new(AtomicUsize::new(0)),
+            route: Arc::new(timing::OutputWatch::fixture()),
+            cleanup_fault: false,
+        })
+    }
+    fn callback(&self) -> PlaybackCallback {
+        PlaybackCallback {
+            rings: Arc::clone(&self.callback_rings),
+            generation: Arc::clone(&self.generation),
+            token: self.generation.load(Ordering::Acquire),
+            faulted: Arc::clone(&self.faulted),
+            fault_code: Arc::clone(&self.fault_code),
+            metadata_slots: Arc::clone(&self.metadata_slots),
+            route_revision: self.route.revision(),
+        }
+    }
+    #[cfg(test)]
+    fn callback_for_test(&self) -> PlaybackCallback {
+        self.callback()
+    }
+    #[cfg(target_os = "macos")]
+    fn start(operation: &str, output: &str, device_id: &str) -> Result<Self, MediaError> {
+        let device = find_device(device_id, false)?;
+        let uid = device.id().map_err(|_| MediaError::Device)?.1;
+        let supported = device
+            .default_output_config()
+            .map_err(|_| MediaError::Device)?;
+        if supported.sample_format() != cpal::SampleFormat::F32 {
+            return Err(MediaError::Device);
+        }
+        let config: cpal::StreamConfig = supported.into();
+        let accounting = timing::properties(&uid, config.sample_rate)?;
+        let mut queue = PlaybackQueue::new(operation, output, config.sample_rate)?;
+        queue.accounting = Some(accounting.clone());
+        let route = Arc::new(timing::OutputWatch::start(&uid, config.sample_rate)?);
+        let (samples, callback_rings, deliveries) = output_rings();
+        let mut session = Self {
+            queue: Arc::new(Mutex::new(queue)),
+            stream: Arc::new(Mutex::new(None)),
+            generation: Arc::new(AtomicU64::new(1)),
+            accounting,
+            monitor_stop: Arc::new(AtomicBool::new(false)),
+            monitor: None,
+            latest: Arc::new(Mutex::new(Ok(Progress {
+                cursor: 0,
+                complete: false,
+            }))),
+            faulted: Arc::new(AtomicBool::new(false)),
+            fault_code: Arc::new(AtomicU8::new(0)),
+            samples,
+            deliveries,
+            callback_rings,
+            metadata_slots: Arc::new(AtomicUsize::new(0)),
+            route,
+            cleanup_fault: false,
+        };
+        let started = (|| -> Result<(), MediaError> {
+            session.route.check()?;
+            let callback = session.callback();
+            let channels = config.channels as usize;
+            let timestamp_faulted = Arc::clone(&session.faulted);
+            let timestamp_code = Arc::clone(&session.fault_code);
+            let stream_faulted = Arc::clone(&session.faulted);
+            let stream_code = Arc::clone(&session.fault_code);
+            let stream = device
+                .build_output_stream(
+                    &config,
+                    move |data: &mut [f32], info| {
+                        let timestamp = info.timestamp();
+                        let callback_ns = timestamp
+                            .callback
+                            .duration_since(&cpal::StreamInstant::new(0, 0))
+                            .and_then(|d| u64::try_from(d.as_nanos()).ok());
+                        if let Some(now) = callback_ns {
+                            callback.render(data, channels, now);
+                        } else {
+                            data.fill(0.0);
+                            mark_callback_error(
+                                &timestamp_faulted,
+                                &timestamp_code,
+                                MediaError::Timing,
+                            );
+                        }
+                    },
+                    {
+                        move |_| {
+                            mark_callback_error(&stream_faulted, &stream_code, MediaError::Stream);
+                        }
+                    },
+                    None,
+                )
+                .map_err(|_| MediaError::Stream)?;
+            *session.stream.lock() = Some(stream);
+            session.route.check()?;
+            session
+                .stream
+                .lock()
+                .as_ref()
+                .ok_or(MediaError::Stream)?
+                .play()
+                .map_err(|_| MediaError::Stream)?;
+            session.route.check()?;
+            let (live_accounting, now, sample) = timing::query(&uid, config.sample_rate)?;
+            session.route.check()?;
+            if live_accounting != session.accounting {
+                return Err(MediaError::Timing);
+            }
+            session.monitor_step(now, sample, live_accounting)?;
+            let queue = Arc::clone(&session.queue);
+            let latest = Arc::clone(&session.latest);
+            let stream = Arc::clone(&session.stream);
+            let stop = Arc::clone(&session.monitor_stop);
+            let generation = Arc::clone(&session.generation);
+            let faulted = Arc::clone(&session.faulted);
+            let fault_code = Arc::clone(&session.fault_code);
+            let deliveries = Arc::clone(&session.deliveries);
+            let metadata_slots = Arc::clone(&session.metadata_slots);
+            let rate = config.sample_rate;
+            let route = Arc::clone(&session.route);
+            session.monitor = Some(
+                thread::Builder::new()
+                    .name("kiki-client-playback-clock".into())
+                    .spawn(move || {
+                        while !stop.load(Ordering::Acquire) {
+                            thread::park_timeout(std::time::Duration::from_millis(50));
+                            if stop.load(Ordering::Acquire) {
+                                break;
+                            }
+                            let result = route
+                                .check()
+                                .and_then(|()| timing::query(&uid, rate))
+                                .and_then(|(accounting, now, sample)| {
+                                    route.check()?;
+                                    Self::step(
+                                        &queue,
+                                        &deliveries,
+                                        &metadata_slots,
+                                        &latest,
+                                        (&faulted, &fault_code),
+                                        &route,
+                                        ClockReading {
+                                            now,
+                                            sample,
+                                            accounting,
+                                        },
+                                    )
+                                });
+                            if let Err(error) = result {
+                                faulted.store(true, Ordering::Release);
+                                generation.fetch_add(1, Ordering::AcqRel);
+                                let mut live = stream.lock();
+                                if let Some(current) = live.as_ref() {
+                                    let _ = current.pause();
+                                }
+                                live.take();
+                                let _ = queue.lock().fail::<()>(error);
+                                *latest.lock() = Err(error);
+                                break;
+                            }
+                        }
+                    })
+                    .map_err(|_| MediaError::Stream)?,
+            );
+            session.route.check()?;
+            Ok(())
+        })();
+        if let Err(error) = started {
+            let cleanup_error = session.stop_stream();
+            return Err(cleanup_error.unwrap_or(error));
+        }
+        Ok(session)
+    }
+    fn queue(
+        &mut self,
+        operation: &str,
+        output: &str,
+        start: u64,
+        pcm: &[i16],
+    ) -> Result<(), MediaError> {
+        self.ensure_callback_healthy()?;
+        let result = (|| {
+            let mut queue = self.queue.lock();
+            queue.queue(operation, output, start, pcm)?;
+            while let Some(sample) = queue.pending.pop_front() {
+                if self.samples.try_push(sample).is_err() {
+                    return queue.fail(MediaError::Overflow);
+                }
+            }
+            Ok(())
+        })();
+        if let Err(error) = result {
+            if error != MediaError::Retired {
+                return Err(self.stop_fault(error));
+            }
+        }
+        if let Err(error) = self.route.check() {
+            return Err(self.stop_fault(error));
+        }
+        result
+    }
+    fn done(&mut self, operation: &str, output: &str, count: u64) -> Result<(), MediaError> {
+        self.ensure_callback_healthy()?;
+        let result = self.queue.lock().done(operation, output, count);
+        if let Err(error) = result {
+            if error != MediaError::Retired {
+                return Err(self.stop_fault(error));
+            }
+        }
+        if let Err(error) = self.route.check() {
+            return Err(self.stop_fault(error));
+        }
+        result
+    }
+    fn ensure_callback_healthy(&mut self) -> Result<(), MediaError> {
+        if let Err(error) = self.route.check() {
+            return Err(self.stop_fault(error));
+        }
+        if self.faulted.load(Ordering::Acquire) {
+            let error = self
+                .queue
+                .lock()
+                .fault
+                .unwrap_or_else(|| callback_error(&self.fault_code));
+            Err(self.stop_fault(error))
+        } else {
+            Ok(())
+        }
+    }
+    fn step(
+        queue: &Arc<Mutex<PlaybackQueue>>,
+        deliveries: &Arc<Mutex<HeapCons<Delivery>>>,
+        metadata_slots: &Arc<AtomicUsize>,
+        latest: &Arc<Mutex<Result<Progress, MediaError>>>,
+        fault: (&Arc<AtomicBool>, &Arc<AtomicU8>),
+        route: &timing::OutputWatch,
+        reading: ClockReading,
+    ) -> Result<(), MediaError> {
+        let (faulted, fault_code) = fault;
+        route.check()?;
+        if faulted.load(Ordering::Acquire) {
+            return Err(callback_error(fault_code));
+        }
+        let mut queue = queue.lock();
+        let mut deliveries = deliveries.lock();
+        let confirmed_rendered = queue.rendered;
+        let result = (|| {
+            while let Some(delivery) = deliveries.try_pop() {
+                let before = queue.ranges.len();
+                queue.record_delivery(delivery, &reading.accounting)?;
+                if queue.ranges.len() == before {
+                    metadata_slots.fetch_sub(1, Ordering::AcqRel);
+                }
+            }
+            let before = queue.ranges.len();
+            let progress = queue.poll_checked(reading.now, reading.sample, &reading.accounting)?;
+            metadata_slots.fetch_sub(before - queue.ranges.len(), Ordering::AcqRel);
+            Ok(progress)
+        })();
+        if route.check().is_err() {
+            queue.rendered = confirmed_rendered;
+            let _ = queue.fail::<()>(MediaError::Device);
+            faulted.store(true, Ordering::Release);
+            *latest.lock() = Err(MediaError::Device);
+            return Err(MediaError::Device);
+        }
+        drop(deliveries);
+        drop(queue);
+        if result.is_err() {
+            faulted.store(true, Ordering::Release);
+        }
+        *latest.lock() = result;
+        result.map(|_| ())
+    }
+    fn monitor_step(
+        &self,
+        now: u64,
+        sample: f64,
+        accounting: Accounting,
+    ) -> Result<(), MediaError> {
+        Self::step(
+            &self.queue,
+            &self.deliveries,
+            &self.metadata_slots,
+            &self.latest,
+            (&self.faulted, &self.fault_code),
+            &self.route,
+            ClockReading {
+                now,
+                sample,
+                accounting,
+            },
+        )
+    }
+    fn poll(&mut self) -> Result<Progress, MediaError> {
+        self.ensure_callback_healthy()?;
+        if self.faulted.load(Ordering::Acquire) {
+            return Err(self
+                .queue
+                .lock()
+                .fault
+                .unwrap_or_else(|| callback_error(&self.fault_code)));
+        }
+        let result = *self.latest.lock();
+        if let Err(error) = self.route.check() {
+            return Err(self.stop_fault(error));
+        }
+        result
+    }
+    fn interrupt(&mut self, operation: &str, output: &str) -> Result<u64, MediaError> {
+        let route_fault = self.route.check().is_err();
+        let cleanup_error = self.stop_stream();
+        let result = self.queue.lock().retire(operation, output);
+        if route_fault {
+            Err(MediaError::Device)
+        } else if let Some(error) = cleanup_error {
+            Err(error)
+        } else {
+            result
+        }
+    }
+    fn stop_fault(&mut self, error: MediaError) -> MediaError {
+        self.faulted.store(true, Ordering::Release);
+        let cleanup_error = self.stop_stream();
+        let effective = cleanup_error.unwrap_or(error);
+        let _ = self.queue.lock().fail::<()>(effective);
+        *self.latest.lock() = Err(effective);
+        effective
+    }
+    fn stop_stream(&mut self) -> Option<MediaError> {
+        self.generation.fetch_add(1, Ordering::AcqRel);
+        self.monitor_stop.store(true, Ordering::Release);
+        let pause_failed = {
+            let mut live = self.stream.lock();
+            let failed = live.as_ref().is_some_and(|stream| stream.pause().is_err());
+            live.take();
+            failed
+        };
+        let join_failed = self
+            .monitor
+            .take()
+            .is_some_and(|monitor| monitor.join().is_err());
+        let route_failed = self.route.check().is_err();
+        let remove_failed = self.route.finish().is_err();
+        self.cleanup_fault |= pause_failed || join_failed || remove_failed;
+        if remove_failed || route_failed {
+            Some(MediaError::Device)
+        } else if pause_failed || join_failed {
+            Some(MediaError::Stream)
+        } else {
+            None
+        }
+    }
+}
+
+impl Drop for PlaybackSession {
+    fn drop(&mut self) {
+        self.stop_stream();
+        let mut queue = self.queue.lock();
+        queue.pending.clear();
+        queue.ranges.clear();
+        queue.revoked = true;
+    }
+}
+
+/// Device owner for one explicitly established voice operation. This contains
+/// actual CPAL sessions and cannot create input while only Ready.
+pub(crate) struct DeviceMedia {
+    #[cfg(target_os = "macos")]
+    input_id: String,
+    #[cfg(target_os = "macos")]
+    output_id: String,
+    operation: String,
+    ended: bool,
+    ready: bool,
+    input: Option<CaptureSession>,
+    output: Option<PlaybackSession>,
+    retired: HashSet<String>,
+    retired_inputs: HashSet<String>,
+}
+
+impl DeviceMedia {
+    #[cfg(target_os = "macos")]
+    pub(crate) fn ready(input_id: &str, output_id: &str) -> Result<Self, MediaError> {
+        if !available_devices(true).iter().any(|id| id == input_id)
+            || !available_devices(false).iter().any(|id| id == output_id)
+        {
+            return Err(MediaError::Device);
+        }
+        let input = find_device(input_id, true)?;
+        let input_config = input
+            .default_input_config()
+            .map_err(|_| MediaError::Device)?;
+        CaptureConversion::new(input_config.sample_rate(), input_config.channels() as usize)?;
+        timing::check_input(
+            &input.id().map_err(|_| MediaError::Device)?.1,
+            input_config.sample_rate(),
+            input_config.channels() as usize,
+        )?;
+        let output = find_device(output_id, false)?;
+        let output_config = output
+            .default_output_config()
+            .map_err(|_| MediaError::Device)?;
+        timing::properties(
+            &output.id().map_err(|_| MediaError::Device)?.1,
+            output_config.sample_rate(),
+        )?;
+        Ok(Self {
+            input_id: input_id.into(),
+            output_id: output_id.into(),
+            operation: String::new(),
+            ended: true,
+            ready: true,
+            input: None,
+            output: None,
+            retired: HashSet::new(),
+            retired_inputs: HashSet::new(),
+        })
+    }
+    #[cfg(test)]
+    pub(crate) fn test_ready() -> Self {
+        Self {
+            #[cfg(target_os = "macos")]
+            input_id: "fixture input".into(),
+            #[cfg(target_os = "macos")]
+            output_id: "fixture output".into(),
+            operation: "0123456789abcdef0123456789abcdef".into(),
+            ended: false,
+            ready: true,
+            input: None,
+            output: None,
+            retired: HashSet::new(),
+            retired_inputs: HashSet::new(),
+        }
+    }
+    #[cfg(all(test, target_os = "macos"))]
+    pub(crate) fn test_idle() -> Self {
+        let mut media = Self::test_ready();
+        media.operation.clear();
+        media.ended = true;
+        media
+    }
+    pub(crate) fn is_capturing(&self) -> bool {
+        self.input.is_some()
+    }
+    pub(crate) fn is_ready(&self) -> bool {
+        self.ready
+            && self.input.as_ref().is_none_or(|capture| {
+                !capture.failed.load(Ordering::Acquire)
+                    && timing::input_revision() == capture.revision
+            })
+            && self.output.as_ref().is_none_or(|playback| {
+                !playback.faulted.load(Ordering::Acquire)
+                    && !playback.cleanup_fault
+                    && playback.route.check().is_ok()
+            })
+    }
+    pub(crate) fn new_operation(&mut self, operation: &str) -> Result<(), MediaError> {
+        if !self.is_ready() {
+            return Err(MediaError::Device);
+        }
+        if !valid_operation(operation)
+            || operation == self.operation
+            || !self.ended
+            || self.input.is_some()
+            || self.output.is_some()
+        {
+            return Err(MediaError::Identity);
+        }
+        self.operation = operation.into();
+        self.ended = false;
+        self.retired.clear();
+        self.retired_inputs.clear();
+        Ok(())
+    }
+    #[cfg(target_os = "macos")]
+    pub(crate) fn admit(&mut self, operation: &str, utterance: &str) -> Result<(), MediaError> {
+        if !self.is_ready() {
+            return Err(MediaError::Device);
+        }
+        if self.ended
+            || operation != self.operation
+            || !valid_operation(operation)
+            || !valid_media_id(utterance)
+            || self.input.is_some()
+            || self.retired_inputs.contains(utterance)
+            || self.retired_inputs.len() >= RETIRED_CAP
+        {
+            return Err(MediaError::Identity);
+        }
+        match CaptureSession::start(operation, utterance, &self.input_id) {
+            Ok(capture) => {
+                self.input = Some(capture);
+                Ok(())
+            }
+            Err(error) => {
+                self.ready = false;
+                Err(error)
+            }
+        }
+    }
+    #[cfg(test)]
+    pub(crate) fn admit_test(
+        &mut self,
+        operation: &str,
+        utterance: &str,
+        rate: u32,
+        channels: usize,
+    ) -> Result<(), MediaError> {
+        if !self.is_ready() {
+            return Err(MediaError::Device);
+        }
+        if self.ended
+            || operation != self.operation
+            || self.input.is_some()
+            || self.retired_inputs.contains(utterance)
+            || self.retired_inputs.len() >= RETIRED_CAP
+        {
+            return Err(MediaError::Identity);
+        }
+        self.input = Some(CaptureSession::test_admitted(
+            operation, utterance, rate, channels,
+        )?);
+        Ok(())
+    }
+    #[cfg(all(test, target_os = "macos"))]
+    pub(crate) fn test_capture_samples(&self, samples: &[f32]) {
+        self.input
+            .as_ref()
+            .expect("test capture admitted")
+            .callback()
+            .on_samples(samples);
+    }
+    pub(crate) fn release(
+        &mut self,
+        operation: &str,
+        utterance: &str,
+    ) -> Result<FinalAudio, MediaError> {
+        let mut capture = self.input.take().ok_or(MediaError::Identity)?;
+        self.retired_inputs.insert(capture.utterance.clone());
+        let result = capture.release(operation, utterance);
+        if result.is_err() {
+            self.ready = false;
+        }
+        result
+    }
+    #[cfg(target_os = "macos")]
+    pub(crate) fn begin_output(&mut self, operation: &str, output: &str) -> Result<(), MediaError> {
+        self.validate_new_output(operation, output)?;
+        match PlaybackSession::start(operation, output, &self.output_id) {
+            Ok(playback) => {
+                self.output = Some(playback);
+                Ok(())
+            }
+            Err(error) => {
+                self.ready = false;
+                Err(error)
+            }
+        }
+    }
+    #[cfg(test)]
+    pub(crate) fn begin_output_test(
+        &mut self,
+        operation: &str,
+        output: &str,
+        rate: u32,
+    ) -> Result<(), MediaError> {
+        self.validate_new_output(operation, output)?;
+        self.output = Some(PlaybackSession::test_started(operation, output, rate)?);
+        Ok(())
+    }
+    #[cfg(all(test, target_os = "macos"))]
+    pub(crate) fn test_drain_output(&mut self, device_frames: usize) {
+        let session = self.output.as_mut().expect("test output admitted");
+        session
+            .callback_for_test()
+            .render(&mut vec![0.0; device_frames], 1, 1_000_000_000);
+        session
+            .monitor_step(1_100_000_000, 2.0, Accounting::fixture(1))
+            .unwrap();
+    }
+    #[cfg(all(test, target_os = "macos"))]
+    pub(crate) fn test_fail_output_cleanup(&mut self) {
+        self.output
+            .as_ref()
+            .expect("test output admitted")
+            .route
+            .test_fail_remove();
+    }
+    fn validate_new_output(&self, operation: &str, output: &str) -> Result<(), MediaError> {
+        if self.retired.contains(output) {
+            return Err(MediaError::Retired);
+        }
+        if !self.is_ready() {
+            return Err(MediaError::Device);
+        }
+        if self.retired.len() >= RETIRED_CAP {
+            return Err(MediaError::Overflow);
+        }
+        if self.ended
+            || !valid_operation(operation)
+            || !valid_media_id(output)
+            || operation != self.operation
+            || self.output.is_some()
+        {
+            return Err(MediaError::Identity);
+        }
+        Ok(())
+    }
+    pub(crate) fn queue_output(
+        &mut self,
+        operation: &str,
+        output: &str,
+        start: u64,
+        pcm: &[i16],
+    ) -> Result<(), MediaError> {
+        if self.retired.contains(output) {
+            return Err(MediaError::Retired);
+        }
+        let result = self
+            .output
+            .as_mut()
+            .ok_or(MediaError::Identity)?
+            .queue(operation, output, start, pcm);
+        if result.is_err_and(|error| error != MediaError::Retired) {
+            self.ready = false;
+            self.retire_faulted_output();
+        }
+        result
+    }
+    #[cfg(target_os = "macos")]
+    pub(crate) fn done_output(
+        &mut self,
+        operation: &str,
+        output: &str,
+        count: u64,
+    ) -> Result<(), MediaError> {
+        if self.retired.contains(output) {
+            return Err(MediaError::Retired);
+        }
+        let result = self
+            .output
+            .as_mut()
+            .ok_or(MediaError::Identity)?
+            .done(operation, output, count);
+        if result.is_err_and(|error| error != MediaError::Retired) {
+            self.ready = false;
+            self.retire_faulted_output();
+        }
+        result
+    }
+    pub(crate) fn progress(&mut self) -> Result<Progress, MediaError> {
+        let result = self.output.as_mut().ok_or(MediaError::Identity)?.poll();
+        if result.is_err() {
+            self.ready = false;
+            self.retire_faulted_output();
+        }
+        result
+    }
+    /// Release a normally drained output so the next response can use the same
+    /// healthy device owner. A completed cursor is established by `progress`.
+    pub(crate) fn finish_output(
+        &mut self,
+        operation: &str,
+        output: &str,
+    ) -> Result<(), MediaError> {
+        let session = self.output.as_ref().ok_or(MediaError::Identity)?;
+        let queue = session.queue.lock();
+        if queue.operation != operation || queue.output != output {
+            return Err(MediaError::Identity);
+        }
+        drop(queue);
+        if !self.progress()?.complete {
+            return Err(MediaError::Sequence);
+        }
+        let mut session = self.output.take().ok_or(MediaError::Identity)?;
+        self.retired.insert(output.to_owned());
+        if session.stop_stream().is_some() || session.cleanup_fault {
+            self.ready = false;
+            self.output = Some(session);
+            return Err(MediaError::Stream);
+        }
+        Ok(())
+    }
+    pub(crate) fn interrupt(&mut self, operation: &str, output: &str) -> Result<u64, MediaError> {
+        if self.retired.contains(output) {
+            return Err(MediaError::Retired);
+        }
+        if self.retired.len() >= RETIRED_CAP {
+            return Err(MediaError::Overflow);
+        }
+        {
+            let session = self.output.as_ref().ok_or(MediaError::Identity)?;
+            let queue = session.queue.lock();
+            if queue.operation != operation || queue.output != output {
+                return Err(MediaError::Identity);
+            }
+        }
+        let mut session = self.output.take().ok_or(MediaError::Identity)?;
+        let faulted_before_stop = session.faulted.load(Ordering::Acquire);
+        let actual = session.queue.lock().output.clone();
+        let result = session.interrupt(operation, output);
+        self.retired.insert(actual);
+        if faulted_before_stop || session.faulted.load(Ordering::Acquire) || result.is_err() {
+            self.ready = false;
+        }
+        if session.cleanup_fault {
+            self.output = Some(session);
+        }
+        result
+    }
+    fn retire_faulted_output(&mut self) {
+        if let Some(mut session) = self.output.take() {
+            self.retired.insert(session.queue.lock().output.clone());
+            let faulted_before_stop = session.faulted.load(Ordering::Acquire);
+            let cleanup_error = session.stop_stream();
+            if faulted_before_stop
+                || session.faulted.load(Ordering::Acquire)
+                || cleanup_error.is_some()
+            {
+                self.ready = false;
+            }
+            if session.cleanup_fault {
+                self.output = Some(session);
+            }
+        }
+    }
+    pub(crate) fn end(&mut self) {
+        self.ready = self.is_ready();
+        if let Some(mut capture) = self.input.take() {
+            self.retired_inputs.insert(capture.utterance.clone());
+            if capture.abort() {
+                self.ready = false;
+            }
+        }
+        self.retire_faulted_output();
+        self.ended = true;
+    }
+}
+
+impl Drop for DeviceMedia {
+    fn drop(&mut self) {
+        self.end();
+    }
+}
+
+#[cfg(target_os = "macos")]
+mod timing;
+#[cfg(not(target_os = "macos"))]
+mod timing {
+    use super::MediaError;
+    use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
+    static INPUT_REVISION: AtomicU64 = AtomicU64::new(0);
+    static OUTPUT_REVISION: AtomicU64 = AtomicU64::new(0);
+    static TEST_DEFAULT_OUTPUT: AtomicU32 = AtomicU32::new(1);
+    pub(super) fn output_revision() -> u64 {
+        OUTPUT_REVISION.load(Ordering::Acquire)
+    }
+    pub(super) struct OutputWatch {
+        revision: u64,
+        default_id: u32,
+        remove_failed: AtomicBool,
+        trip_check: AtomicUsize,
+    }
+    impl OutputWatch {
+        #[cfg(test)]
+        pub(super) fn fixture() -> Self {
+            Self {
+                revision: output_revision(),
+                default_id: TEST_DEFAULT_OUTPUT.load(Ordering::Acquire),
+                remove_failed: AtomicBool::new(false),
+                trip_check: AtomicUsize::new(0),
+            }
+        }
+        pub(super) fn revision(&self) -> u64 {
+            self.revision
+        }
+        pub(super) fn check(&self) -> Result<(), MediaError> {
+            if self
+                .trip_check
+                .try_update(Ordering::AcqRel, Ordering::Acquire, |left| {
+                    left.checked_sub(1)
+                })
+                .is_ok_and(|left| left == 1)
+            {
+                OUTPUT_REVISION.fetch_add(1, Ordering::AcqRel);
+            }
+            (self.revision != u64::MAX
+                && self.revision == output_revision()
+                && self.default_id == TEST_DEFAULT_OUTPUT.load(Ordering::Acquire))
+            .then_some(())
+            .ok_or(MediaError::Device)
+        }
+        pub(super) fn finish(&self) -> Result<(), MediaError> {
+            if self.remove_failed.load(Ordering::Acquire) {
+                Err(MediaError::Device)
+            } else {
+                Ok(())
+            }
+        }
+        #[cfg(test)]
+        pub(super) fn test_fail_remove(&self) {
+            self.remove_failed.store(true, Ordering::Release);
+        }
+        #[cfg(test)]
+        pub(super) fn test_change_on_check(&self, ordinal: usize) {
+            self.trip_check.store(ordinal, Ordering::Release);
+        }
+    }
+    pub(super) fn input_revision() -> u64 {
+        INPUT_REVISION.load(Ordering::Acquire)
+    }
+    #[cfg(test)]
+    pub(super) fn test_input_change() {
+        INPUT_REVISION.fetch_add(1, Ordering::AcqRel);
+    }
+    #[cfg(test)]
+    pub(super) fn test_output_change() {
+        OUTPUT_REVISION.fetch_add(1, Ordering::AcqRel);
+    }
+    #[cfg(test)]
+    pub(super) fn test_default_output(id: u32) {
+        TEST_DEFAULT_OUTPUT.store(id, Ordering::Release);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    const OP: &str = "0123456789abcdef0123456789abcdef";
+    const NEXT_OP: &str = "fedcba9876543210fedcba9876543210";
+
+    #[test]
+    fn changed_output_route_rejects_original_device_progress_and_readiness() {
+        let _media_guard = TEST_MEDIA_LOCK.lock();
+        let mut media = DeviceMedia::test_ready();
+        media.begin_output_test(OP, "1", 48_000).unwrap();
+        let session = media.output.as_mut().unwrap();
+        session.queue(OP, "1", 0, &[1; 480]).unwrap();
+        session.done(OP, "1", 480).unwrap();
+        session
+            .callback_for_test()
+            .render(&mut [0.0; 960], 1, 1_000_000_000);
+        session
+            .monitor_step(1_100_000_000, 2.0, Accounting::fixture(1))
+            .unwrap();
+        assert_eq!(session.poll().unwrap().cursor, 480);
+        timing::test_output_change();
+        assert!(!media.is_ready());
+        assert_eq!(media.progress(), Err(MediaError::Device));
+        assert_eq!(
+            media.begin_output_test(OP, "2", 48_000),
+            Err(MediaError::Device)
+        );
+    }
+
+    #[test]
+    fn changed_default_identity_is_rejected_before_notification_arrives() {
+        let _media_guard = TEST_MEDIA_LOCK.lock();
+        let mut media = DeviceMedia::test_ready();
+        media.begin_output_test(OP, "1", 48_000).unwrap();
+        timing::test_default_output(2);
+        let result = media.progress();
+        timing::test_default_output(1);
+        assert_eq!(result, Err(MediaError::Device));
+        assert!(!media.is_ready());
+    }
+
+    #[test]
+    fn listener_removal_failure_is_visible_on_interrupt_and_revokes_successor() {
+        let _media_guard = TEST_MEDIA_LOCK.lock();
+        let mut media = DeviceMedia::test_ready();
+        media.begin_output_test(OP, "1", 48_000).unwrap();
+        media.output.as_ref().unwrap().route.test_fail_remove();
+        assert_eq!(media.interrupt(OP, "1"), Err(MediaError::Device));
+        assert!(media.output.is_some(), "failed cleanup retains its owner");
+        assert!(!media.is_ready());
+        assert_eq!(
+            media.begin_output_test(OP, "2", 48_000),
+            Err(MediaError::Device)
+        );
+    }
+
+    #[test]
+    fn route_change_during_accounting_rolls_back_provisional_cursor() {
+        let _media_guard = TEST_MEDIA_LOCK.lock();
+        let mut session = PlaybackSession::test_started(OP, "1", 48_000).unwrap();
+        session.queue(OP, "1", 0, &[1; 480]).unwrap();
+        session.done(OP, "1", 480).unwrap();
+        session
+            .callback_for_test()
+            .render(&mut [0.0; 960], 1, 1_000_000_000);
+        session.route.test_change_on_check(2);
+        assert_eq!(
+            session.monitor_step(1_100_000_000, 2.0, Accounting::fixture(1)),
+            Err(MediaError::Device)
+        );
+        assert_eq!(session.queue.lock().rendered, 0);
+        assert_eq!(session.poll(), Err(MediaError::Device));
+    }
+
+    #[test]
+    fn route_away_and_back_cannot_restore_readiness() {
+        let _media_guard = TEST_MEDIA_LOCK.lock();
+        let mut media = DeviceMedia::test_ready();
+        media.begin_output_test(OP, "1", 48_000).unwrap();
+        timing::test_default_output(2);
+        timing::test_output_change();
+        timing::test_default_output(1);
+        timing::test_output_change();
+        assert!(!media.is_ready());
+        assert_eq!(media.progress(), Err(MediaError::Device));
+    }
+
+    #[test]
+    fn callback_silences_on_route_notification_without_native_query() {
+        let _media_guard = TEST_MEDIA_LOCK.lock();
+        let mut session = PlaybackSession::test_started(OP, "1", 48_000).unwrap();
+        session.queue(OP, "1", 0, &[1; 480]).unwrap();
+        let callback = session.callback_for_test();
+        timing::test_output_change();
+        let mut buffer = [1.0; 960];
+        callback.render(&mut buffer, 1, 1_000_000_000);
+        assert!(buffer.iter().all(|sample| *sample == 0.0));
+        assert_eq!(session.poll(), Err(MediaError::Device));
+    }
+
+    #[test]
+    fn unknown_default_route_revokes_readiness() {
+        let _media_guard = TEST_MEDIA_LOCK.lock();
+        let mut media = DeviceMedia::test_ready();
+        media.begin_output_test(OP, "1", 48_000).unwrap();
+        timing::test_default_output(0);
+        let result = media.progress();
+        timing::test_default_output(1);
+        assert_eq!(result, Err(MediaError::Device));
+        assert!(!media.is_ready());
+    }
+
+    #[test]
+    fn failed_end_cleanup_revokes_readiness_and_retains_owner() {
+        let _media_guard = TEST_MEDIA_LOCK.lock();
+        let mut media = DeviceMedia::test_ready();
+        media.begin_output_test(OP, "1", 48_000).unwrap();
+        media.output.as_ref().unwrap().route.test_fail_remove();
+        media.end();
+        assert!(!media.is_ready());
+        assert!(media.output.is_some());
+    }
+
+    #[test]
+    fn capture_finalizes_two_frames_and_a_tail() {
+        let _media_guard = TEST_MEDIA_LOCK.lock();
+        let mut capture = CaptureConversion::new(24_000, 1).unwrap();
+        capture.push_interleaved(&vec![0.25; 967]).unwrap();
+        let final_audio = capture.finish().unwrap();
+        assert_eq!(final_audio.final_samples, 967);
+        assert_eq!(
+            final_audio.frames.iter().map(Vec::len).collect::<Vec<_>>(),
+            [480, 480, 7]
+        );
+    }
+
+    #[test]
+    fn submitted_playback_waits_for_measured_deadline() {
+        let _media_guard = TEST_MEDIA_LOCK.lock();
+        let mut playback = PlaybackQueue::new("op", "out", 48_000).unwrap();
+        playback.queue("op", "out", 0, &vec![100; 480]).unwrap();
+        playback.done("op", "out", 480).unwrap();
+        let mut buffer = vec![0.0; 960];
+        let accounting = Accounting::fixture(1);
+        playback
+            .render_for_test(&mut buffer, 1, 1_000_000_000, &accounting)
+            .unwrap();
+        assert_eq!(playback.poll(1_010_000_000, &accounting).unwrap().cursor, 0);
+        assert_eq!(
+            playback.poll(1_100_000_000, &accounting).unwrap().cursor,
+            480
+        );
+        assert!(playback.poll(1_100_000_000, &accounting).unwrap().complete);
+    }
+
+    #[test]
+    fn conversion_mixes_channels_and_preserves_non_wire_rate_tail() {
+        let _media_guard = TEST_MEDIA_LOCK.lock();
+        let mut capture = CaptureConversion::new(48_000, 2).unwrap();
+        for _ in 0..2 {
+            capture.push_interleaved(&[0.5, -0.5].repeat(967)).unwrap();
+        }
+        let final_audio = capture.finish().unwrap();
+        assert_eq!(final_audio.final_samples, 967);
+        assert_eq!(
+            final_audio.frames.iter().map(Vec::len).collect::<Vec<_>>(),
+            [480, 480, 7]
+        );
+        assert!(final_audio
+            .frames
+            .iter()
+            .flatten()
+            .all(|sample| *sample == 0));
+    }
+
+    #[test]
+    fn conversion_rejects_partial_raw_frames_and_input_cap() {
+        let _media_guard = TEST_MEDIA_LOCK.lock();
+        let mut capture = CaptureConversion::new(24_000, 2).unwrap();
+        assert_eq!(capture.push_interleaved(&[0.0]), Err(MediaError::Loss));
+        let mut capture = CaptureConversion::new(24_000, 1).unwrap();
+        capture.push_interleaved(&vec![0.0; 480_000]).unwrap();
+        assert_eq!(capture.push_interleaved(&[0.0]), Err(MediaError::Overflow));
+    }
+
+    #[test]
+    fn playback_rejects_gap_final_mismatch_and_retired_identity() {
+        let _media_guard = TEST_MEDIA_LOCK.lock();
+        let mut playback = PlaybackQueue::new("op", "out", 48_000).unwrap();
+        playback.queue("op", "out", 0, &[42; 7]).unwrap();
+        assert_eq!(playback.done("op", "out", 8), Err(MediaError::Sequence));
+        let mut playback = PlaybackQueue::new("op", "out", 48_000).unwrap();
+        assert_eq!(
+            playback.queue("op", "out", 1, &[42]),
+            Err(MediaError::Sequence)
+        );
+        let mut playback = PlaybackQueue::new("op", "out", 48_000).unwrap();
+        assert_eq!(playback.retire("op", "out"), Ok(0));
+        assert_eq!(
+            playback.queue("op", "out", 0, &[1]),
+            Err(MediaError::Retired)
+        );
+        assert_eq!(playback.done("op", "out", 0), Err(MediaError::Retired));
+    }
+
+    #[test]
+    fn playback_faults_on_changed_or_regressing_timing() {
+        let _media_guard = TEST_MEDIA_LOCK.lock();
+        let mut playback = PlaybackQueue::new("op", "out", 48_000).unwrap();
+        let accounting = Accounting::fixture(1);
+        playback.poll(10, &accounting).unwrap();
+        assert_eq!(playback.poll(9, &accounting), Err(MediaError::Timing));
+        let mut playback = PlaybackQueue::new("op", "out", 48_000).unwrap();
+        playback.poll(10, &accounting).unwrap();
+        assert_eq!(
+            playback.poll(11, &Accounting::fixture(2)),
+            Err(MediaError::Timing)
+        );
+        let mut playback = PlaybackQueue::new("op", "out", 48_000).unwrap();
+        playback.poll_checked(10, 100.0, &accounting).unwrap();
+        assert_eq!(
+            playback.poll_checked(11, 99.0, &accounting),
+            Err(MediaError::Timing)
+        );
+        let mut playback = PlaybackQueue::new("op", "out", 48_000).unwrap();
+        playback.poll_checked(10, 100.0, &accounting).unwrap();
+        let mut changed_stream = accounting.clone();
+        changed_stream.stream_ids = vec![2];
+        assert_eq!(
+            playback.poll_checked(11, 101.0, &changed_stream),
+            Err(MediaError::Timing)
+        );
+        let mut playback = PlaybackQueue::new("op", "out", 48_000).unwrap();
+        playback.queue("op", "out", 0, &[1; 2]).unwrap();
+        playback
+            .render_for_test(&mut [0.0; 2], 1, 10, &accounting)
+            .unwrap();
+        assert_eq!(
+            playback.render_for_test(&mut [0.0; 2], 1, 9, &accounting),
+            Err(MediaError::Timing)
+        );
+    }
+
+    #[test]
+    fn admitted_callback_worker_drains_and_loss_aborts_release() {
+        let _media_guard = TEST_MEDIA_LOCK.lock();
+        let mut capture = CaptureSession::test_admitted("op", "utterance", 24_000, 1).unwrap();
+        capture.callback().on_samples(&vec![0.1; 967]);
+        let final_audio = capture.release("op", "utterance").unwrap();
+        assert_eq!(final_audio.final_samples, 967);
+        let mut capture = CaptureSession::test_admitted("op", "utterance", 24_000, 1).unwrap();
+        capture.callback().on_samples(&vec![0.1; 9000]);
+        assert_eq!(
+            capture.release("op", "utterance").err(),
+            Some(MediaError::Loss)
+        );
+    }
+
+    #[test]
+    fn release_drains_packet_published_after_worker_observes_empty() {
+        let _media_guard = TEST_MEDIA_LOCK.lock();
+        let (observed_tx, observed_rx) = std::sync::mpsc::sync_channel(1);
+        let (resume_tx, resume_rx) = std::sync::mpsc::sync_channel(1);
+        *TEST_CAPTURE_EMPTY_HOOK.lock() = Some(CaptureEmptyHook {
+            observed: observed_tx,
+            resume: resume_rx,
+        });
+        let mut capture = CaptureSession::test_admitted("op", "utterance", 24_000, 1).unwrap();
+        let observed = observed_rx
+            .recv_timeout(std::time::Duration::from_secs(2))
+            .is_ok();
+        capture.callback().on_samples(&[0.2; 7]);
+        let closing = Arc::clone(&capture.closing);
+        let release = thread::spawn(move || capture.release("op", "utterance"));
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+        while !closing.load(Ordering::Acquire) && std::time::Instant::now() < deadline {
+            thread::yield_now();
+        }
+        let closed = closing.load(Ordering::Acquire);
+        let resumed = resume_tx.send(()).is_ok();
+        let audio = release.join().unwrap().unwrap();
+        assert!(observed, "worker did not reach the empty-pop barrier");
+        assert!(
+            closed,
+            "release did not close capture before worker resumed"
+        );
+        assert!(resumed, "worker timed out before the barrier was released");
+        assert_eq!(audio.final_samples, 7);
+    }
+
+    #[test]
+    fn native_selected_input_change_aborts_final_release() {
+        let _media_guard = TEST_MEDIA_LOCK.lock();
+        let mut capture = CaptureSession::test_admitted("op", "utterance", 24_000, 1).unwrap();
+        capture.callback().on_samples(&[0.1; 7]);
+        timing::test_input_change();
+        assert_eq!(
+            capture.release("op", "utterance").err(),
+            Some(MediaError::Device)
+        );
+    }
+
+    #[test]
+    fn native_input_change_survives_end_cleanup() {
+        let _media_guard = TEST_MEDIA_LOCK.lock();
+        let mut media = DeviceMedia::test_ready();
+        media.admit_test(OP, "1", 24_000, 1).unwrap();
+        timing::test_input_change();
+        media.end();
+        assert!(!media.is_ready());
+        assert_eq!(media.new_operation(NEXT_OP), Err(MediaError::Device));
+    }
+
+    #[test]
+    fn capture_worker_join_failure_revokes_owner_on_end() {
+        let _media_guard = TEST_MEDIA_LOCK.lock();
+        let mut media = DeviceMedia::test_ready();
+        media.admit_test(OP, "1", 24_000, 1).unwrap();
+        let capture = media.input.as_mut().unwrap();
+        capture.closing.store(true, Ordering::Release);
+        capture.worker.take().unwrap().join().unwrap().unwrap();
+        capture.worker = Some(thread::spawn(|| panic!("controlled worker failure")));
+        media.end();
+        assert!(!media.is_ready());
+    }
+
+    #[test]
+    fn playback_monitor_join_failure_revokes_owner_on_end() {
+        let _media_guard = TEST_MEDIA_LOCK.lock();
+        let mut media = DeviceMedia::test_ready();
+        media.begin_output_test(OP, "1", 48_000).unwrap();
+        media.output.as_mut().unwrap().monitor =
+            Some(thread::spawn(|| panic!("controlled monitor failure")));
+        media.end();
+        assert!(!media.is_ready());
+        assert!(media.output.is_some(), "failed join retains its owner");
+    }
+
+    #[test]
+    fn old_playback_callback_cannot_resume_after_interrupt() {
+        let _media_guard = TEST_MEDIA_LOCK.lock();
+        let mut session = PlaybackSession::test_started("op", "out", 48_000).unwrap();
+        session.queue("op", "out", 0, &[11; 480]).unwrap();
+        let callback = session.callback_for_test();
+        assert_eq!(session.interrupt("op", "out").unwrap(), 0);
+        let mut buffer = vec![1.0; 960];
+        callback.render(&mut buffer, 1, 1_000_000_000);
+        assert!(buffer.iter().all(|v| *v == 0.0));
+        assert_eq!(
+            session.queue("op", "out", 0, &[11]),
+            Err(MediaError::Retired)
+        );
+    }
+
+    #[test]
+    fn wrong_interrupt_identity_keeps_current_output_active() {
+        let _media_guard = TEST_MEDIA_LOCK.lock();
+        let mut media = DeviceMedia::test_ready();
+        media.begin_output_test(OP, "1", 48_000).unwrap();
+        assert_eq!(media.interrupt(OP, "2"), Err(MediaError::Identity));
+        assert!(media.output.is_some());
+        assert!(media.is_ready());
+    }
+
+    #[test]
+    fn non_integral_device_rate_drains_exact_wire_tail() {
+        let _media_guard = TEST_MEDIA_LOCK.lock();
+        let mut playback = PlaybackQueue::new("op", "out", 44_100).unwrap();
+        playback.queue("op", "out", 0, &[1; 480]).unwrap();
+        playback.queue("op", "out", 480, &[1; 480]).unwrap();
+        playback.queue("op", "out", 960, &[1; 7]).unwrap();
+        playback.done("op", "out", 967).unwrap();
+        let mut accounting = Accounting::fixture(1);
+        accounting.sample_rate = 44_100;
+        let mut output = vec![0.0; 2000];
+        playback
+            .render_for_test(&mut output, 1, 1_000_000_000, &accounting)
+            .unwrap();
+        assert_eq!(
+            playback.poll(1_200_000_000, &accounting).unwrap(),
+            Progress {
+                cursor: 967,
+                complete: true
+            }
+        );
+    }
+
+    #[test]
+    fn repeated_reports_do_not_hide_blocked_progress() {
+        let _media_guard = TEST_MEDIA_LOCK.lock();
+        let mut playback = PlaybackQueue::new("op", "out", 48_000).unwrap();
+        playback.queue("op", "out", 0, &[1; 480]).unwrap();
+        let accounting = Accounting::fixture(1);
+        for tick in 0..20 {
+            let now = tick * 100_000_000;
+            playback.poll(now, &accounting).unwrap();
+        }
+        assert_eq!(
+            playback.poll(2_000_000_000, &accounting),
+            Err(MediaError::NoProgress)
+        );
+    }
+
+    #[test]
+    fn missing_accounting_faults_before_advancing_and_queue_is_bounded() {
+        let _media_guard = TEST_MEDIA_LOCK.lock();
+        let mut playback = PlaybackQueue::new("op", "out", 48_000).unwrap();
+        for start in (0..48_000).step_by(480) {
+            playback.queue("op", "out", start, &[1; 480]).unwrap();
+        }
+        assert_eq!(
+            playback.queue("op", "out", 48_000, &[1]),
+            Err(MediaError::Overflow)
+        );
+        let mut playback = PlaybackQueue::new("op", "out", 48_000).unwrap();
+        playback.queue("op", "out", 0, &[1; 480]).unwrap();
+        let mut unknown = Accounting::fixture(1);
+        unknown.buffer_frames = 0;
+        assert_eq!(playback.poll(10, &unknown), Err(MediaError::Timing));
+        assert_eq!(playback.rendered, 0);
+    }
+
+    #[test]
+    fn ready_has_no_capture_and_repeated_admission_is_denied() {
+        let _media_guard = TEST_MEDIA_LOCK.lock();
+        let mut media = DeviceMedia::test_ready();
+        assert!(!media.is_capturing());
+        media.admit_test(OP, "1", 24_000, 1).unwrap();
+        assert!(media.is_capturing());
+        assert_eq!(
+            media.admit_test(OP, "2", 24_000, 1),
+            Err(MediaError::Identity)
+        );
+        let callback = media.input.as_ref().unwrap().callback();
+        callback.on_samples(&[0.2; 7]);
+        assert_eq!(media.release(OP, "1").unwrap().final_samples, 7);
+        assert!(!media.is_capturing());
+        assert_eq!(
+            media.admit_test(OP, "1", 24_000, 1),
+            Err(MediaError::Identity)
+        );
+    }
+
+    #[test]
+    fn retired_output_cannot_reopen_until_explicit_new_operation() {
+        let _media_guard = TEST_MEDIA_LOCK.lock();
+        let mut media = DeviceMedia::test_ready();
+        media.output = Some(PlaybackSession::test_started(OP, "1", 48_000).unwrap());
+        assert_eq!(media.interrupt(OP, "1"), Ok(0));
+        assert_eq!(
+            media.begin_output_test(OP, "1", 48_000),
+            Err(MediaError::Retired)
+        );
+        assert_eq!(media.new_operation(NEXT_OP), Err(MediaError::Identity));
+        media.end();
+        media.new_operation(NEXT_OP).unwrap();
+        media.begin_output_test(NEXT_OP, "1", 48_000).unwrap();
+    }
+
+    #[test]
+    fn measured_completion_releases_healthy_output_for_successor() {
+        let _media_guard = TEST_MEDIA_LOCK.lock();
+        let mut media = DeviceMedia::test_ready();
+        media.begin_output_test(OP, "1", 48_000).unwrap();
+        let session = media.output.as_mut().unwrap();
+        session.queue(OP, "1", 0, &[1; 480]).unwrap();
+        session.done(OP, "1", 480).unwrap();
+        session
+            .callback_for_test()
+            .render(&mut [0.0; 960], 1, 1_000_000_000);
+        session
+            .monitor_step(1_100_000_000, 2.0, Accounting::fixture(1))
+            .unwrap();
+        assert_eq!(media.progress().unwrap().cursor, 480);
+        assert_eq!(media.finish_output(OP, "1"), Ok(()));
+        assert!(media.is_ready());
+        assert_eq!(
+            media.begin_output_test(OP, "1", 48_000),
+            Err(MediaError::Retired)
+        );
+        media.begin_output_test(OP, "2", 48_000).unwrap();
+    }
+
+    #[test]
+    fn completed_output_cleanup_fault_retains_owner_and_revokes_readiness() {
+        let _media_guard = TEST_MEDIA_LOCK.lock();
+        let mut media = DeviceMedia::test_ready();
+        media.begin_output_test(OP, "1", 48_000).unwrap();
+        let session = media.output.as_mut().unwrap();
+        session.done(OP, "1", 0).unwrap();
+        session
+            .monitor_step(1_000_000_000, 2.0, Accounting::fixture(1))
+            .unwrap();
+        session.route.test_fail_remove();
+        assert_eq!(media.finish_output(OP, "1"), Err(MediaError::Stream));
+        assert!(media.output.is_some());
+        assert!(!media.is_ready());
+    }
+
+    #[test]
+    fn complete_967_waits_for_both_submitted_ranges() {
+        let _media_guard = TEST_MEDIA_LOCK.lock();
+        let mut playback = PlaybackQueue::new("op", "out", 48_000).unwrap();
+        for (start, length) in [(0, 480), (480, 480), (960, 7)] {
+            playback
+                .queue("op", "out", start, &vec![1; length])
+                .unwrap();
+        }
+        playback.done("op", "out", 967).unwrap();
+        let accounting = Accounting::fixture(1);
+        playback
+            .render_for_test(&mut vec![0.0; 960], 1, 1_000_000_000, &accounting)
+            .unwrap();
+        assert_eq!(
+            playback.poll(1_030_000_000, &accounting).unwrap(),
+            Progress {
+                cursor: 480,
+                complete: false
+            }
+        );
+        playback
+            .render_for_test(&mut vec![0.0; 974], 1, 1_040_000_000, &accounting)
+            .unwrap();
+        assert_eq!(
+            playback.poll(1_050_000_000, &accounting).unwrap(),
+            Progress {
+                cursor: 480,
+                complete: false
+            }
+        );
+        assert_eq!(
+            playback.poll(1_100_000_000, &accounting).unwrap(),
+            Progress {
+                cursor: 967,
+                complete: true
+            }
+        );
+    }
+
+    #[test]
+    fn range_metadata_overflow_revokes_the_output() {
+        let _media_guard = TEST_MEDIA_LOCK.lock();
+        let mut playback = PlaybackQueue::new("op", "out", 48_000).unwrap();
+        playback.queue("op", "out", 0, &[1; 480]).unwrap();
+        let accounting = Accounting::fixture(1);
+        for tick in 0..RANGE_CAP {
+            playback
+                .render_for_test(&mut [0.0; 2], 1, tick as u64, &accounting)
+                .unwrap();
+        }
+        assert_eq!(
+            playback.render_for_test(&mut [0.0; 2], 1, RANGE_CAP as u64, &accounting),
+            Err(MediaError::Overflow)
+        );
+        assert_eq!(
+            playback.poll(1_000_000, &accounting),
+            Err(MediaError::Overflow)
+        );
+    }
+
+    #[test]
+    fn bad_position_retires_actual_output_and_rejects_late_data() {
+        let _media_guard = TEST_MEDIA_LOCK.lock();
+        let mut media = DeviceMedia::test_ready();
+        media.begin_output_test(OP, "1", 48_000).unwrap();
+        assert_eq!(
+            media.queue_output(OP, "1", 1, &[1]),
+            Err(MediaError::Sequence)
+        );
+        assert_eq!(
+            media.queue_output(OP, "1", 0, &[1]),
+            Err(MediaError::Retired)
+        );
+        assert_eq!(
+            media.begin_output_test(OP, "1", 48_000),
+            Err(MediaError::Retired)
+        );
+    }
+
+    #[test]
+    fn device_owner_rejects_malformed_wire_identities_before_activation() {
+        let _media_guard = TEST_MEDIA_LOCK.lock();
+        let mut media = DeviceMedia::test_ready();
+        media.end();
+        assert_eq!(media.new_operation("short"), Err(MediaError::Identity));
+        media.new_operation(NEXT_OP).unwrap();
+        assert_eq!(
+            media.begin_output_test(NEXT_OP, "0", 48_000),
+            Err(MediaError::Identity)
+        );
+        assert_eq!(
+            media.begin_output_test(NEXT_OP, "01", 48_000),
+            Err(MediaError::Identity)
+        );
+        assert!(media.output.is_none());
+    }
+
+    #[test]
+    fn measured_monitor_step_updates_the_same_progress_read_by_client() {
+        let _media_guard = TEST_MEDIA_LOCK.lock();
+        let mut session = PlaybackSession::test_started(OP, "1", 48_000).unwrap();
+        session.queue(OP, "1", 0, &[1; 480]).unwrap();
+        session.done(OP, "1", 480).unwrap();
+        session
+            .callback_for_test()
+            .render(&mut [0.0; 960], 1, 1_000_000_000);
+        session
+            .monitor_step(1_010_000_000, 100.0, Accounting::fixture(1))
+            .unwrap();
+        assert_eq!(session.poll().unwrap().cursor, 0);
+        session
+            .monitor_step(1_100_000_000, 200.0, Accounting::fixture(1))
+            .unwrap();
+        assert_eq!(
+            session.poll().unwrap(),
+            Progress {
+                cursor: 480,
+                complete: true
+            }
+        );
+    }
+
+    #[test]
+    fn actual_callback_handoff_preserves_967_tail_until_measured_drain() {
+        let _media_guard = TEST_MEDIA_LOCK.lock();
+        let mut session = PlaybackSession::test_started(OP, "1", 44_100).unwrap();
+        for (start, length) in [(0, 480), (480, 480), (960, 7)] {
+            session.queue(OP, "1", start, &vec![1; length]).unwrap();
+        }
+        session.done(OP, "1", 967).unwrap();
+        let mut output = vec![0.0; 2_000];
+        let callback = session.callback_for_test();
+        let held_control = session.queue.lock();
+        callback.render(&mut output, 1, 1_000_000_000);
+        drop(held_control);
+        assert!(!session.faulted.load(Ordering::Acquire));
+        assert!(output.iter().any(|sample| *sample != 0.0));
+        let mut accounting = Accounting::fixture(1);
+        accounting.sample_rate = 44_100;
+        session
+            .monitor_step(1_010_000_000, 1.0, accounting.clone())
+            .unwrap();
+        assert_eq!(session.poll().unwrap().cursor, 0);
+        session
+            .monitor_step(1_200_000_000, 2.0, accounting)
+            .unwrap();
+        assert_eq!(
+            session.poll().unwrap(),
+            Progress {
+                cursor: 967,
+                complete: true
+            }
+        );
+    }
+
+    #[test]
+    fn actual_callback_handoff_saturation_fails_closed() {
+        let _media_guard = TEST_MEDIA_LOCK.lock();
+        let mut session = PlaybackSession::test_started(OP, "1", 48_000).unwrap();
+        session.queue(OP, "1", 0, &[1; 480]).unwrap();
+        let callback = session.callback_for_test();
+        for tick in 0..RANGE_CAP {
+            callback.render(&mut [0.0; 1], 1, tick as u64);
+        }
+        assert!(!session.faulted.load(Ordering::Acquire));
+        let mut output = [1.0];
+        callback.render(&mut output, 1, RANGE_CAP as u64);
+        assert_eq!(output, [0.0]);
+        assert!(session.faulted.load(Ordering::Acquire));
+        assert_eq!(session.poll(), Err(MediaError::Overflow));
+    }
+
+    #[test]
+    fn delivery_limit_includes_monitor_ranges_and_callback_handoff() {
+        let _media_guard = TEST_MEDIA_LOCK.lock();
+        let mut session = PlaybackSession::test_started(OP, "1", 48_000).unwrap();
+        session.queue(OP, "1", 0, &[1; 480]).unwrap();
+        let callback = session.callback_for_test();
+        for tick in 0..128 {
+            callback.render(&mut [0.0; 2], 1, 1_000_000_000 + tick);
+        }
+        session
+            .monitor_step(1_000_000_000, 1.0, Accounting::fixture(1))
+            .unwrap();
+        for tick in 128..RANGE_CAP {
+            callback.render(&mut [0.0; 2], 1, 1_000_000_000 + tick as u64);
+        }
+        assert_eq!(session.metadata_slots.load(Ordering::Acquire), RANGE_CAP);
+        callback.render(&mut [0.0; 2], 1, 1_000_000_000 + RANGE_CAP as u64);
+        assert!(session.faulted.load(Ordering::Acquire));
+    }
+
+    #[test]
+    fn actual_capture_handoff_saturation_aborts() {
+        let _media_guard = TEST_MEDIA_LOCK.lock();
+        let (producer, _consumer) = HeapRb::<RawPacket>::new(1).split();
+        let failed = Arc::new(AtomicBool::new(false));
+        let callback = CaptureCallback {
+            producer: Arc::new(CaptureProducer {
+                busy: AtomicBool::new(false),
+                ring: UnsafeCell::new(producer),
+            }),
+            failed: Arc::clone(&failed),
+        };
+        callback.on_samples(&[0.1; 7]);
+        callback.on_samples(&[0.1; 7]);
+        assert!(failed.load(Ordering::Acquire));
+    }
+
+    #[test]
+    fn missing_accounting_revokes_device_readiness_until_recreated() {
+        let _media_guard = TEST_MEDIA_LOCK.lock();
+        let mut media = DeviceMedia::test_ready();
+        media.begin_output_test(OP, "1", 48_000).unwrap();
+        let mut unknown = Accounting::fixture(1);
+        unknown.buffer_frames = 0;
+        assert_eq!(
+            media
+                .output
+                .as_ref()
+                .unwrap()
+                .monitor_step(10, 100.0, unknown),
+            Err(MediaError::Timing)
+        );
+        assert!(!media.is_ready());
+        assert_eq!(
+            media.admit_test(OP, "2", 24_000, 1),
+            Err(MediaError::Device)
+        );
+        assert_eq!(media.progress(), Err(MediaError::Timing));
+        assert!(!media.ready);
+        assert_eq!(
+            media.begin_output_test(OP, "2", 48_000),
+            Err(MediaError::Device)
+        );
+        media.end();
+        assert_eq!(media.new_operation(NEXT_OP), Err(MediaError::Device));
+    }
+
+    #[test]
+    fn callback_fault_is_visible_before_monitor_poll() {
+        let _media_guard = TEST_MEDIA_LOCK.lock();
+        let mut media = DeviceMedia::test_ready();
+        media.begin_output_test(OP, "1", 48_000).unwrap();
+        let callback = media.output.as_ref().unwrap().callback_for_test();
+        callback.render(&mut [0.0; 2], 0, 10);
+        assert!(!media.is_ready());
+        assert_eq!(media.progress(), Err(MediaError::Timing));
+        assert_eq!(
+            media.begin_output_test(OP, "2", 48_000),
+            Err(MediaError::Device)
+        );
+    }
+
+    #[test]
+    fn callback_fault_denies_more_output_before_monitor_poll() {
+        let _media_guard = TEST_MEDIA_LOCK.lock();
+        let mut media = DeviceMedia::test_ready();
+        media.begin_output_test(OP, "1", 48_000).unwrap();
+        media
+            .output
+            .as_ref()
+            .unwrap()
+            .callback_for_test()
+            .render(&mut [0.0; 2], 0, 10);
+        assert_eq!(
+            media.queue_output(OP, "1", 0, &[1]),
+            Err(MediaError::Timing)
+        );
+        assert_eq!(
+            media.queue_output(OP, "1", 0, &[1]),
+            Err(MediaError::Retired)
+        );
+    }
+
+    #[test]
+    fn interrupt_after_output_fault_keeps_successor_admission_revoked() {
+        let _media_guard = TEST_MEDIA_LOCK.lock();
+        let mut media = DeviceMedia::test_ready();
+        media.begin_output_test(OP, "1", 48_000).unwrap();
+        media
+            .output
+            .as_ref()
+            .unwrap()
+            .callback_for_test()
+            .render(&mut [0.0; 2], 0, 10);
+        assert!(!media.is_ready());
+        assert_eq!(media.interrupt(OP, "1"), Ok(0));
+        assert!(!media.is_ready());
+        assert_eq!(
+            media.admit_test(OP, "2", 24_000, 1),
+            Err(MediaError::Device)
+        );
+        assert_eq!(
+            media.begin_output_test(OP, "2", 48_000),
+            Err(MediaError::Device)
+        );
+    }
+
+    #[test]
+    fn interrupt_after_timing_fault_returns_conservative_cursor() {
+        let _media_guard = TEST_MEDIA_LOCK.lock();
+        let mut media = DeviceMedia::test_ready();
+        media.begin_output_test(OP, "1", 48_000).unwrap();
+        let mut unknown = Accounting::fixture(1);
+        unknown.buffer_frames = 0;
+        assert_eq!(
+            media
+                .output
+                .as_ref()
+                .unwrap()
+                .monitor_step(10, 1.0, unknown),
+            Err(MediaError::Timing)
+        );
+        assert_eq!(media.interrupt(OP, "1"), Ok(0));
+        assert!(!media.is_ready());
+    }
+}

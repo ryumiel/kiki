@@ -13,7 +13,7 @@ Responsibilities:
 - desktop-only configuration and environment editing commands
 - preview and VR command forwarding on Windows
 - Tauri event-bus / UX event bridging
-- early deployment composition and fixture-backed Rio client presentation
+- early deployment composition and private Rio client attachment, device media and presentation
 
 ## Public API
 
@@ -21,7 +21,8 @@ All `#[tauri::command]` functions are exported to the frontend via IPC:
 
 ### Deployment and Rio client presentation
 Deployment commands expose the running composition, configuration errors and
-restart state; client commands operate only on owned fixture presentation. See
+restart state; client commands exchange bounded requests with the Rust socket
+worker and return its observed snapshot or a typed error. See
 [bootstrap.rs](bootstrap.rs) and [client.rs](client.rs) for their source-owned
 command declarations.
 
@@ -112,7 +113,9 @@ before `AppState` extraction.
 
 - **`audio.rs`** — re-export shim for `kiki_runtime::audio` plus Tauri device-enumeration commands and local voice-sample playback wrapper.
 - **`bootstrap.rs`** — strict `desktop-client.json` reader and restart-based mode persistence before local runtime construction.
-- **`client.rs`** — bounded in-process client presentation state and command allowlist; production has no transport/media attachment.
+- **`client.rs`** — existing snapshot shape, Tauri commands and deployment command allowlist.
+- **`client_transport.rs`** — private attachment worker: endpoint trust, hello, command deadlines, bounded writer, media admission, lifecycle and outcome projection.
+- **`native_media.rs`** — CPAL device owner for admitted capture and conservatively measured playback.
 - **`bridge.rs`** — re-export shim for `kiki_runtime::bridge::stream`.
 - **`ptt.rs`** — re-export shim for `kiki_runtime::ptt`.
 - **`supervisor.rs`** — re-export shim for `kiki_runtime::supervisor`.

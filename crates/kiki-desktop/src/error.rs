@@ -4,6 +4,30 @@ use kiki_runtime::{RuntimeError, WiringError};
 use serde::Serialize;
 use ts_rs::TS;
 
+/// Private native-client device faults, mapped to operation abort and recovery.
+#[cfg(any(target_os = "macos", test))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+pub(crate) enum NativeMediaError {
+    #[error("device identity or format is unavailable")]
+    Device,
+    #[error("media admission or identity is invalid")]
+    Identity,
+    #[error("media frame is noncontiguous or has an invalid final count")]
+    Sequence,
+    #[error("media queue or sample limit exceeded")]
+    Overflow,
+    #[error("audio callback or conversion lost data")]
+    Loss,
+    #[error("device timing is unavailable, changed, or regressed")]
+    Timing,
+    #[error("playback made no measurable progress")]
+    NoProgress,
+    #[error("media identity was retired")]
+    Retired,
+    #[error("device stream failed")]
+    Stream,
+}
+
 #[derive(Debug, Clone, Copy, Serialize, PartialEq, Eq, TS)]
 #[ts(export)]
 #[ts(export_to = "../../../desktop/src/contracts/")]

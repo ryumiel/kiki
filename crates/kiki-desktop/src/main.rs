@@ -5,12 +5,22 @@ mod audio;
 mod bootstrap;
 mod bridge;
 mod client;
+#[cfg(target_os = "macos")]
+mod client_transport;
 mod commands;
 mod env_config;
 mod error;
 mod events;
-#[allow(dead_code)] // Wire codec is consumed by the native-client runtime in a later issue.
+#[cfg(any(target_os = "macos", test))]
 mod native_client;
+#[cfg(any(target_os = "macos", test))]
+mod native_media;
+#[cfg(all(not(target_os = "macos"), not(test)))]
+mod native_media {
+    pub(crate) fn available_devices(_: bool) -> Vec<String> {
+        Vec::new()
+    }
+}
 mod overlay_bridge;
 mod platform;
 mod ptt;
@@ -249,6 +259,9 @@ fn main() {
             .map_err(std::io::Error::from)?;
             if deployment_mode != Some(DeploymentMode::LocalRuntime) {
                 if deployment_mode == Some(DeploymentMode::RioClient) {
+                    #[cfg(target_os = "macos")]
+                    app.manage(client::ClientState::attached(client_endpoint.clone()));
+                    #[cfg(not(target_os = "macos"))]
                     app.manage(client::ClientState::unavailable(client_endpoint.clone()));
                 }
                 if let Some(window) = app.get_webview_window("main") {
@@ -415,6 +428,7 @@ fn main() {
 
         if let Some(client) = app_handle.try_state::<client::ClientState>() {
             client.end();
+            client.close_for_restart();
         }
         let Some(state) = app_handle.try_state::<AppState>() else {
             return;
