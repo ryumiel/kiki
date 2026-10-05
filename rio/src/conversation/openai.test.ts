@@ -16,6 +16,173 @@ import { CONVERSATION_TOOLS } from "./tools";
 
 const cleanup: Array<() => Promise<void>> = [];
 const onDarwin = it.skipIf(process.platform !== "darwin");
+
+it("synthetic media deadlines bound lateness while preserving PCM", () => {
+  // Exercise the production drain without sockets, credentials, or wall time.
+  // Lateness is injected at every dispatch; it is not an observed device trace.
+  const pcm = Buffer.alloc(480 * 50 * 2);
+  for (let sample = 0; sample < pcm.length / 2; sample++)
+    pcm.writeInt16LE(1 + (sample % 30_000), sample * 2);
+  function deliver(
+    chunkSamples: number,
+    latenessMs: number,
+    handlerMs: number,
+  ) {
+    let now = 0;
+    const timers: Array<{ due: number; dispatch: () => void }> = [];
+    const frames: Array<{ at: number; start: number; pcm: Buffer }> = [];
+    const provider = new OpenAIProvider("unused-offline-fixture");
+    provider.onNativeAudio((event) => {
+      frames.push({ at: now, start: event.startSample, pcm: event.pcm });
+      now += handlerMs;
+      return true;
+    });
+    provider.onNativeOutputDone(() => true);
+    const queue: Buffer[] = [];
+    for (let sample = 0; sample < pcm.length / 2; sample += chunkSamples)
+      queue.push(pcm.subarray(sample * 2, (sample + chunkSamples) * 2));
+    const output = {
+      responseId: "r1",
+      itemId: "item",
+      contentIndex: 0,
+      samples: pcm.length / 2,
+      delivered: 0,
+      queue,
+      queuedBytes: pcm.length,
+      finalReceived: true,
+      finalEmitted: false,
+      generationDone: false,
+      generationEmitted: false,
+      timer: null,
+    };
+    const clock = vi.spyOn(performance, "now").mockImplementation(() => now);
+    const timer = vi.spyOn(globalThis, "setTimeout").mockImplementation(((
+      dispatch: () => void,
+      delay: number,
+    ) => {
+      timers.push({ due: now + delay, dispatch });
+      return {} as ReturnType<typeof setTimeout>;
+    }) as typeof setTimeout);
+    try {
+      Reflect.get(provider, "drain").call(provider, {
+        alive: true,
+        bound: "op",
+        output,
+      });
+      // Stop after the last audio packet; final notification is outside this
+      // producer-rate fixture's scope.
+      while (frames.length < 50) {
+        const next = timers.shift();
+        if (!next)
+          throw new Error("drain stopped before all PCM was delivered");
+        now = next.due + latenessMs;
+        next.dispatch();
+      }
+      expect(Buffer.concat(frames.map((frame) => frame.pcm))).toEqual(pcm);
+      expect(frames.map((frame) => frame.start)).toEqual(
+        Array.from({ length: 50 }, (_, index) => index * 480),
+      );
+      expect(output.queuedBytes).toBe(0);
+      return frames.map((frame) => frame.at);
+    } finally {
+      timer.mockRestore();
+      clock.mockRestore();
+    }
+  }
+  const nominal = deliver(480, 0, 0);
+  expect(deliver(48, 0, 0)).toEqual(nominal);
+  const smallDelay = deliver(480, 2, 0);
+  const delayed = deliver(48, 20, 0);
+  const handlerWork = deliver(480, 0, 2);
+  expect(nominal).toEqual(Array.from({ length: 50 }, (_, i) => (i + 1) * 20));
+  expect(smallDelay).toEqual(
+    Array.from({ length: 50 }, (_, i) => (i + 1) * 20 + 2),
+  );
+  expect(handlerWork).toEqual(nominal);
+  const severe = deliver(48, 200, 0);
+  for (let i = 0; i < severe.length; i += 2) {
+    expect(severe[i + 1]).toBe(severe[i]);
+    if (i > 0) expect(severe[i] - severe[i - 1]).toBe(220);
+  }
+  expect(delayed[49] - nominal[49]).toBeLessThanOrEqual(20);
+  expect(smallDelay[49] - nominal[49]).toBe(2);
+});
+
+it("resets pacing debt on starvation and fences canceled or replaced dispatches", () => {
+  let now = 0;
+  const clock = vi.spyOn(performance, "now").mockImplementation(() => now);
+  const timers: Array<{ due: number; dispatch: () => void }> = [];
+  const timer = vi.spyOn(globalThis, "setTimeout").mockImplementation(((
+    dispatch: () => void,
+    delay: number,
+  ) => {
+    timers.push({ due: now + delay, dispatch });
+    return {} as ReturnType<typeof setTimeout>;
+  }) as typeof setTimeout);
+  const provider = new OpenAIProvider("unused-offline-fixture");
+  const output = {
+    responseId: "r1",
+    itemId: "item",
+    contentIndex: 0,
+    samples: 1440,
+    delivered: 0,
+    queue: [Buffer.alloc(960, 1)],
+    queuedBytes: 960,
+    finalReceived: false,
+    finalEmitted: false,
+    generationDone: false,
+    generationEmitted: false,
+    timer: null,
+    deadline: null,
+    pacingRetired: false,
+  };
+  const conn = { alive: true, bound: "op", output };
+  const emitted: number[] = [];
+  provider.onNativeAudio(() => {
+    emitted.push(now);
+    Reflect.get(provider, "drain").call(provider, conn);
+    return true;
+  });
+  const drain = () => Reflect.get(provider, "drain").call(provider, conn);
+  try {
+    drain();
+    now = 22;
+    timers.shift()!.dispatch();
+    expect(emitted).toEqual([22]);
+    expect(output.deadline).toBeNull();
+    now = 1000;
+    output.queue.push(Buffer.alloc(96, 2));
+    output.queuedBytes = 96;
+    drain();
+    expect(timers).toHaveLength(0);
+    output.queue.push(Buffer.alloc(1824, 3));
+    output.queuedBytes += 1824;
+    drain();
+    expect(timers[0].due).toBe(1020);
+    // Cancellation within the first catch-up emission revokes the next frame.
+    provider.onNativeAudio(() => {
+      emitted.push(now);
+      output.pacingRetired = true;
+      return true;
+    });
+    now = 1200;
+    timers.shift()!.dispatch();
+    expect(emitted).toEqual([22, 1200]);
+    expect(output.delivered).toBe(960);
+    expect(timers).toHaveLength(0);
+    output.pacingRetired = false;
+    drain();
+    const stale = timers.shift()!;
+    conn.output = { ...output, responseId: "r2" };
+    now = stale.due;
+    stale.dispatch();
+    expect(emitted).toEqual([22, 1200]);
+  } finally {
+    timer.mockRestore();
+    clock.mockRestore();
+  }
+});
+
 afterEach(async () => {
   for (const fn of cleanup.splice(0).reverse()) await fn();
 });
@@ -876,7 +1043,10 @@ onDarwin(
       f,
       vi.fn(),
       { nativeAudio: audio, nativeOutputDone: done },
-      () => vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] }),
+      () =>
+        vi.useFakeTimers({
+          toFake: ["setTimeout", "clearTimeout", "performance"],
+        }),
     ));
     try {
       for (let start = 0; start < 744_000; start += 12_000) {
@@ -935,7 +1105,10 @@ onDarwin(
       f,
       vi.fn(),
       { nativeAudio: audio },
-      () => vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] }),
+      () =>
+        vi.useFakeTimers({
+          toFake: ["setTimeout", "clearTimeout", "performance"],
+        }),
     );
     session = started.session;
     try {
@@ -1502,7 +1675,7 @@ onDarwin(
   async () => {
     const f = await fixture();
     const { session, op } = await startedToolTurn(f, vi.fn());
-    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
     try {
       f.send({
         type: "response.output_audio.delta",
@@ -1587,7 +1760,7 @@ onDarwin(
     let retiredSocket: WebSocket | null = null;
     f.send(completedToolItem("c1"));
     await vi.waitFor(() => expect(dispatch).toHaveBeenCalledTimes(1));
-    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
     try {
       f.send({
         type: "response.output_audio.delta",

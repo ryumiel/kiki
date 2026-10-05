@@ -976,6 +976,8 @@ struct ClockReading {
 
 struct OutputRings {
     busy: AtomicBool,
+    admitted: AtomicBool,
+    final_published: AtomicBool,
     samples: UnsafeCell<HeapCons<f32>>,
     deliveries: UnsafeCell<HeapProd<Delivery>>,
 }
@@ -1012,6 +1014,7 @@ struct PlaybackCallback {
     fault_code: Arc<AtomicU8>,
     metadata_slots: Arc<AtomicUsize>,
     route_revision: u64,
+    rate: u32,
 }
 impl PlaybackCallback {
     fn render(&self, buffer: &mut [f32], channels: usize, callback_ns: u64) {
@@ -1037,6 +1040,34 @@ impl PlaybackCallback {
         // allocates, blocks, or drops heap-backed elements.
         let samples = unsafe { &mut *self.rings.samples.get() };
         let deliveries = unsafe { &mut *self.rings.deliveries.get() };
+        if !self.rings.admitted.load(Ordering::Acquire) {
+            let demand = buffer.len() / channels;
+            let reserve = usize::try_from(self.rate)
+                .ok()
+                .and_then(|rate| rate.checked_mul(20))
+                .and_then(|frames| frames.checked_add(999))
+                .map(|frames| frames / 1000)
+                .and_then(|frames| frames.checked_add(demand));
+            let capacity = OUTPUT_CAP
+                .checked_mul(u64::from(self.rate))
+                .map(|frames| frames / WIRE_RATE)
+                .and_then(|frames| usize::try_from(frames).ok());
+            let Some(reserve) = reserve.filter(|&frames| {
+                frames <= DEVICE_SAMPLE_CAP && capacity.is_some_and(|cap| frames <= cap)
+            }) else {
+                mark_callback_error(&self.faulted, &self.fault_code, MediaError::Overflow);
+                self.rings.busy.store(false, Ordering::Release);
+                return;
+            };
+            // Acquire final before inspecting the ring: final publication follows
+            // every PCM push, including short tails. Held silence is no Delivery.
+            let final_published = self.rings.final_published.load(Ordering::Acquire);
+            if !final_published && samples.occupied_len() < reserve {
+                self.rings.busy.store(false, Ordering::Release);
+                return;
+            }
+            self.rings.admitted.store(true, Ordering::Release);
+        }
         if deliveries.is_full()
             || self
                 .metadata_slots
@@ -1117,6 +1148,8 @@ fn output_rings() -> (
         samples,
         Arc::new(OutputRings {
             busy: AtomicBool::new(false),
+            admitted: AtomicBool::new(false),
+            final_published: AtomicBool::new(false),
             samples: UnsafeCell::new(sample_consumer),
             deliveries: UnsafeCell::new(delivery_producer),
         }),
@@ -1159,6 +1192,7 @@ impl PlaybackSession {
             fault_code: Arc::clone(&self.fault_code),
             metadata_slots: Arc::clone(&self.metadata_slots),
             route_revision: self.route.revision(),
+            rate: self.queue.lock().rate,
         }
     }
     #[cfg(test)]
@@ -1361,6 +1395,13 @@ impl PlaybackSession {
     fn done(&mut self, operation: &str, output: &str, count: u64) -> Result<(), MediaError> {
         self.ensure_callback_healthy()?;
         let result = self.queue.lock().done(operation, output, count);
+        if result.is_ok() {
+            // Control-side calls are serialized through &mut self. queue() has
+            // published all PCM to the SPSC ring before final becomes visible.
+            self.callback_rings
+                .final_published
+                .store(true, Ordering::Release);
+        }
         if let Err(error) = result {
             if error != MediaError::Retired {
                 return Err(self.stop_fault(error));
@@ -2417,6 +2458,7 @@ mod tests {
             .monitor_step(10, 100.0, Accounting::fixture(1))
             .unwrap();
         session.queue(OP, "1", 0, &[1; 2]).unwrap();
+        session.done(OP, "1", 2).unwrap();
         let callback = session.callback_for_test();
         callback.render(&mut [0.0; 2], 1, 10);
         callback.render(&mut [0.0; 2], 1, 9);
@@ -2936,6 +2978,257 @@ mod tests {
         );
     }
 
+    // Virtual 48 kHz mono device with 512-frame callbacks. Packet arrivals are
+    // in device-frame time, independent of callback execution and wall clocks.
+    // This measures callback buffer silence, not DAC timing or a live attempt.
+    fn synthetic_packet_playback(interval: usize, prefill_packets: usize) -> (usize, usize) {
+        let mut session = PlaybackSession::test_started(OP, "1", 48_000).unwrap();
+        let callback = session.callback_for_test();
+        let pcm: Vec<i16> = (0..FRAME * 50).map(|i| (1 + i % 30_000) as i16).collect();
+        let mut packets = 0;
+        let mut played = Vec::new();
+        let mut nonzero = 0;
+        for tick in 0..220 {
+            let time = prefill_packets * interval + tick * 512;
+            while packets < 50 && (packets + 1) * interval <= time {
+                let start = packets * FRAME;
+                session
+                    .queue(OP, "1", start as u64, &pcm[start..start + FRAME])
+                    .unwrap();
+                packets += 1;
+            }
+            let mut buffer = [0.0; 512];
+            callback.render(
+                &mut buffer,
+                1,
+                1_000_000_000 + time as u64 * 1_000_000_000 / 48_000,
+            );
+            assert!(!session.faulted.load(Ordering::Acquire));
+            nonzero += buffer.iter().filter(|&&sample| sample != 0.0).count();
+            played.extend(buffer);
+            if nonzero == pcm.len() * 2 {
+                break;
+            }
+        }
+        assert_eq!(packets, 50);
+        let expected: Vec<f32> = pcm
+            .iter()
+            .flat_map(|&sample| [sample as f32 / 32_768.0; 2])
+            .collect();
+        assert_eq!(
+            played
+                .iter()
+                .copied()
+                .filter(|&sample| sample != 0.0)
+                .collect::<Vec<_>>(),
+            expected
+        );
+        assert_eq!(session.queue.lock().received, pcm.len() as u64);
+        assert_eq!(session.queue.lock().device_generated, expected.len() as u64);
+        let first = played.iter().position(|&sample| sample != 0.0).unwrap();
+        let last = played.iter().rposition(|&sample| sample != 0.0).unwrap();
+        let interior = played[first..=last]
+            .iter()
+            .filter(|&&sample| sample == 0.0)
+            .count();
+        (first, interior)
+    }
+
+    #[test]
+    fn startup_reserve_uses_actual_callback_demand_and_opens_once() {
+        let _media_guard = TEST_MEDIA_LOCK.lock();
+        let mut session = PlaybackSession::test_started(OP, "1", 48_000).unwrap();
+        session.queue(OP, "1", 0, &[11; FRAME]).unwrap();
+        session.queue(OP, "1", FRAME as u64, &[11; FRAME]).unwrap();
+        let callback = session.callback_for_test();
+        // 1920 published samples cannot cover 1024 callback frames +960 reserve.
+        let mut large = [1.0; 2048];
+        callback.render(&mut large, 2, 1_000_000_000);
+        assert_eq!(large, [0.0; 2048]);
+        assert!(!session.callback_rings.admitted.load(Ordering::Acquire));
+        let mut buffer = [0.0; 512];
+        callback.render(&mut buffer, 1, 1_010_000_000);
+        assert!(buffer.iter().all(|&sample| sample == 11.0 / 32768.0));
+        assert!(session.callback_rings.admitted.load(Ordering::Acquire));
+        // Remaining 1408 frames are below the original threshold, but admitted
+        // playback proceeds without a second gate or repeated rebuffering.
+        callback.render(&mut buffer, 1, 1_020_000_000);
+        assert!(buffer.iter().all(|&sample| sample == 11.0 / 32768.0));
+        assert_eq!(session.deliveries.lock().occupied_len(), 2);
+    }
+
+    #[test]
+    fn startup_reserve_over_capacity_fails_closed() {
+        let _media_guard = TEST_MEDIA_LOCK.lock();
+        let mut session = PlaybackSession::test_started(OP, "1", 48_000).unwrap();
+        session.queue(OP, "1", 0, &[1; FRAME]).unwrap();
+        let callback = session.callback_for_test();
+        let mut buffer = vec![1.0; OUTPUT_CAP as usize * 2];
+        callback.render(&mut buffer, 1, 1_000_000_000);
+        assert!(buffer.iter().all(|&sample| sample == 0.0));
+        assert_eq!(session.poll(), Err(MediaError::Overflow));
+        assert!(session.deliveries.lock().is_empty());
+    }
+
+    #[test]
+    fn startup_reserve_holds_evidence_and_still_times_out() {
+        let _media_guard = TEST_MEDIA_LOCK.lock();
+        let mut session = PlaybackSession::test_started(OP, "1", 48_000).unwrap();
+        session.queue(OP, "1", 0, &[1; FRAME]).unwrap();
+        let callback = session.callback_for_test();
+        let mut buffer = [1.0; 512];
+        callback.render(&mut buffer, 1, 1_000_000_000);
+        assert_eq!(buffer, [0.0; 512]);
+        assert!(session.deliveries.lock().is_empty());
+        assert_eq!(session.metadata_slots.load(Ordering::Acquire), 0);
+        session
+            .monitor_step(1_000_000_000, 100.0, Accounting::fixture(1))
+            .unwrap();
+        {
+            let queue = session.queue.lock();
+            assert_eq!((queue.submitted, queue.rendered), (0, 0));
+            assert_eq!(queue.last_device_sample, None);
+        }
+        assert_eq!(
+            session.monitor_step(3_000_000_000, 200.0, Accounting::fixture(1)),
+            Err(MediaError::NoProgress)
+        );
+        callback.render(&mut buffer, 1, 3_000_000_000);
+        assert_eq!(buffer, [0.0; 512]);
+    }
+
+    #[test]
+    fn short_final_releases_reserve_and_cancel_before_open_stays_silent() {
+        let _media_guard = TEST_MEDIA_LOCK.lock();
+        for rate in [44_100, 48_000] {
+            let mut session = PlaybackSession::test_started(OP, "1", rate).unwrap();
+            session.queue(OP, "1", 0, &[11; 7]).unwrap();
+            let callback = session.callback_for_test();
+            let mut buffer = [0.0; 512];
+            callback.render(&mut buffer, 1, 1_000_000_000);
+            assert_eq!(buffer, [0.0; 512]);
+            session.done(OP, "1", 7).unwrap();
+            callback.render(&mut buffer, 1, 1_010_000_000);
+            let frames = 7 * rate as usize / WIRE_RATE as usize;
+            assert!(buffer[..frames]
+                .iter()
+                .all(|&sample| sample == 11.0 / 32768.0));
+            assert!(buffer[frames..].iter().all(|&sample| sample == 0.0));
+            let mut accounting = Accounting::fixture(1);
+            accounting.sample_rate = rate;
+            session
+                .monitor_step(1_010_000_000, 100.0, accounting.clone())
+                .unwrap();
+            assert_eq!(session.queue.lock().rendered, 0);
+            session
+                .monitor_step(2_000_000_000, 200.0, accounting)
+                .unwrap();
+            assert_eq!(
+                session.poll().unwrap(),
+                Progress {
+                    cursor: 7,
+                    complete: true
+                }
+            );
+        }
+        let mut session = PlaybackSession::test_started(OP, "1", 48_000).unwrap();
+        session.queue(OP, "1", 0, &[11; FRAME]).unwrap();
+        let callback = session.callback_for_test();
+        assert_eq!(session.interrupt(OP, "1"), Ok(0));
+        let mut buffer = [1.0; 512];
+        callback.render(&mut buffer, 1, 1_000_000_000);
+        assert_eq!(buffer, [0.0; 512]);
+        assert!(session.deliveries.lock().is_empty());
+    }
+
+    #[test]
+    fn synthetic_corrected_cadence_reserve() {
+        let _media_guard = TEST_MEDIA_LOCK.lock();
+        // A fixed +2ms offset models the corrected producer (no rate drift).
+        for (phase, lateness) in
+            (0..512).flat_map(|phase| [0, 96].map(|lateness| (phase, lateness)))
+        {
+            let mut session = PlaybackSession::test_started(OP, "1", 48_000).unwrap();
+            let callback = session.callback_for_test();
+            let mut packets = 0;
+            let mut played = Vec::new();
+            for tick in 0..110 {
+                let time = phase + tick * 512;
+                while packets < 50 && (packets + 1) * 960 + lateness <= time {
+                    session
+                        .queue(OP, "1", (packets * FRAME) as u64, &[1; FRAME])
+                        .unwrap();
+                    packets += 1;
+                    if packets == 50 {
+                        session.done(OP, "1", (50 * FRAME) as u64).unwrap();
+                    }
+                }
+                let mut buffer = [0.0; 512];
+                callback.render(
+                    &mut buffer,
+                    1,
+                    1_000_000_000 + time as u64 * 1_000_000_000 / 48_000,
+                );
+                played.extend(buffer);
+            }
+            let first = played.iter().position(|&sample| sample != 0.0).unwrap();
+            let last = played.iter().rposition(|&sample| sample != 0.0).unwrap();
+            assert_eq!(
+                played[first..=last]
+                    .iter()
+                    .filter(|&&sample| sample == 0.0)
+                    .count(),
+                0,
+                "phase={phase}, lateness={lateness}"
+            );
+            assert_eq!(
+                played.iter().filter(|&&sample| sample != 0.0).count(),
+                FRAME * 50 * 2
+            );
+        }
+    }
+
+    #[test]
+    fn synthetic_relative_timer_gaps_under_device_consumption() {
+        let _media_guard = TEST_MEDIA_LOCK.lock();
+        let nominal = synthetic_packet_playback(960, 0);
+        let delayed_two_ms = synthetic_packet_playback(1056, 0);
+        let delayed_twenty_ms = synthetic_packet_playback(1920, 0);
+        let nominal_prefilled = synthetic_packet_playback(960, 2);
+        let delayed_prefilled = synthetic_packet_playback(1056, 2);
+        eprintln!("synthetic (leading, interior) zero frames: nominal={nominal:?}, +2ms={delayed_two_ms:?}, +20ms={delayed_twenty_ms:?}, nominal_two_packet_prefill={nominal_prefilled:?}, +2ms_two_packet_prefill={delayed_prefilled:?}");
+        assert!(nominal.0 >= 1920);
+        assert_eq!(nominal.1, 0); // Production reserve covers nominal callback phase.
+        assert!(delayed_two_ms.1 > nominal.1);
+        assert!(delayed_twenty_ms.1 > delayed_two_ms.1);
+        assert_eq!(nominal_prefilled, (0, 0));
+        assert!(delayed_prefilled.1 > 0); // Finite reserve cannot cure rate drift.
+    }
+
+    #[test]
+    fn synthetic_resampling_is_continuous_across_packet_boundaries() {
+        let pcm: Vec<i16> = (0..1008).map(|i| (i + 1) as i16).collect();
+        for rate in [44_100, 48_000] {
+            let convert = |packet: usize| {
+                let mut queue = PlaybackQueue::new(OP, "1", rate).unwrap();
+                for start in (0..pcm.len()).step_by(packet) {
+                    queue
+                        .queue(
+                            OP,
+                            "1",
+                            start as u64,
+                            &pcm[start..(start + packet).min(pcm.len())],
+                        )
+                        .unwrap();
+                }
+                assert_eq!(queue.received, 1008);
+                assert_eq!(queue.device_generated, 1008 * u64::from(rate) / WIRE_RATE);
+                queue.pending
+            };
+            assert_eq!(convert(480), convert(48));
+        }
+    }
+
     #[test]
     fn actual_callback_handoff_preserves_967_tail_until_measured_drain() {
         let _media_guard = TEST_MEDIA_LOCK.lock();
@@ -2974,6 +3267,7 @@ mod tests {
         let _media_guard = TEST_MEDIA_LOCK.lock();
         let mut session = PlaybackSession::test_started(OP, "1", 48_000).unwrap();
         session.queue(OP, "1", 0, &[1; 480]).unwrap();
+        session.done(OP, "1", 480).unwrap();
         let callback = session.callback_for_test();
         for tick in 0..RANGE_CAP {
             callback.render(&mut [0.0; 1], 1, tick as u64);
@@ -2991,6 +3285,7 @@ mod tests {
         let _media_guard = TEST_MEDIA_LOCK.lock();
         let mut session = PlaybackSession::test_started(OP, "1", 48_000).unwrap();
         session.queue(OP, "1", 0, &[1; 480]).unwrap();
+        session.done(OP, "1", 480).unwrap();
         let callback = session.callback_for_test();
         for tick in 0..128 {
             callback.render(&mut [0.0; 2], 1, 1_000_000_000 + tick);
