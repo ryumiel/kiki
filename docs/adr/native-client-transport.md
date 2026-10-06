@@ -40,6 +40,10 @@ owns a private exclusive socket and bounded FIFO writer; its queue sizes and
 timeouts are recorded in the [IPC owner](../ipc/native-client.md). The Rust
 desktop client now implements the private stream, bounded writer and deadlines,
 and prompt local End revocation. Contract fixtures, Rio gateway tests and Rust
-worker socket tests provide software evidence; actual client-to-gateway
-integration and physical-device qualification remain pending. Windows or remote
-clients require their own transport decision before implementation.
+worker socket tests provide software evidence. The
+[native-client qualification record](../specs/native-client-voice-session.md#qualification-record-2026-10-05)
+records offline actual-peer integration and a passed scoped same-Mac journey
+using built-in devices and simulated Core. Broader physical qualification,
+Windows/DCS and network operation, headset/echo handling and acoustic timing
+remain unqualified. Windows or remote clients require their own transport
+decision before implementation.
