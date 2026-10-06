@@ -217,13 +217,15 @@ See [Delivery Sequencing](#delivery-sequencing) for the current milestone orderi
 ## Delivery Sequencing
 
 Current delivery is organized into sequential milestones based on dependency ordering and
-risk reduction. Voice safety (confidence gating, irreversible single-word commands) and
-release automation (zero CD pipeline today) are the most significant operational gaps.
-These gaps are addressed before new feature scope.
+risk reduction. With confidence gating in the delivered baseline, remaining voice-safety
+follow-through (flight-phase filtering and irreversible single-word commands) and release
+automation (zero CD pipeline today) remain operational priorities for later feature work.
 
-**Safety and cleanup.** Close follow-through gaps and operational defects: voice confidence
-gating, flight-phase filtering, provider tool-catalog parity, and owning-doc cleanup. These are
-prerequisites that de-risk everything after.
+**Safety and cleanup.** The delivered baseline includes speech confidence gating,
+Rio connection recovery, and defensive runtime input checks. Desktop and Rio dependency
+audits pass at the existing moderate threshold. Foundations can proceed from this baseline;
+flight-phase filtering and provider qualification remain follow-through in their owning
+roadmap items above.
 
 **Foundations (linearized: tech debt → gauge DX → event model).** Three sequential
 phases, each clearing the path for the next. First, resolve data pipeline tech debt
