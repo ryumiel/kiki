@@ -111,11 +111,13 @@ See [Delivery Sequencing](#delivery-sequencing) for the current milestone orderi
 ### Provider-Backed Realtime Voice Path
 
 - **Status:** `Active follow-through`
-- **Outcome:** The provider boundary, shared tool path and offline macOS two-process simulation
-  are implemented. Rio-owned OpenAI integration and Kiki's Rust/Tauri desktop client mode are the
-  accepted follow-through, with WebSocket adapter qualification, client lifecycle/playback and
-  outcome retention still to implement. Live-provider, Windows/DCS and real-network
-  qualification remain separate gates.
+- **Current baseline:** Rio-owned direct OpenAI WebSocket integration, the private native gateway,
+  independent Rust/Tauri client mode, local PTT, measured playback and bounded observed outcomes
+  are shipped. Offline actual-peer verification and the scoped first-Mac physical journey with
+  simulated Core are recorded in the [native-client spec](../specs/native-client-voice-session.md#qualification-record-2026-10-05).
+- **Remaining follow-through:** protected Mac Rio/client ↔ Windows Core/DCS deployment, real DCS
+  effects, sustained use and device recovery, declared platform parity and broader tool coverage.
+  Arbitrary-network, broader headset/echo and acoustic latency evidence remain limited.
 - **Roadmap doc:** [provider-backed-realtime-voice-path.md](provider-backed-realtime-voice-path.md)
 - **Primary dependencies:** [../ipc/desktop-rio-audio.md](../ipc/desktop-rio-audio.md),
   [../ipc/core-rio.md](../ipc/core-rio.md), and
@@ -240,11 +242,12 @@ Domain event payloads are designed aware of the plugin architecture's `plugins.d
 namespace ([RFC § 11](../arch/plugin-architecture-rfc.md#11-unifiedstate-schema-evolution))
 but implemented independently.
 
-**Provider-backed cross-platform voice.** Select and implement a Rio-owned OpenAI
-transport against simulated Core, then deliver Kiki's Rust/Tauri client journey on
-one Mac with startup independent of local Core/runtime. Airbridge changes are not
-a delivery dependency. Next qualify Mac Rio/Kiki desktop with Windows Core/DCS using protected existing control/state
-interfaces and explicit external Rio ownership. See the
+**Provider-backed cross-platform voice.** The Rio-owned OpenAI WebSocket adapter and
+independent Rust/Tauri client journey on one Mac with simulated Core are shipped,
+including scoped physical qualification. Next qualify Mac Rio/Kiki desktop with
+Windows Core/DCS using protected existing control/state interfaces and explicit
+external Rio ownership, then sustained use, device recovery and declared platform
+parity. Airbridge changes are not a delivery dependency. See the
 [provider roadmap](provider-backed-realtime-voice-path.md) for delivery gates. Existing
 Windows/local/Grok operation remains available; the Mac client does not imply Windows
 OpenAI parity or change its default.

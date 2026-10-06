@@ -80,15 +80,19 @@ client wire behavior remains owned by the native-client contract.
 
 The intended initial native profile is `gpt-realtime-2.1`, `marin`, English aviation PTT,
 represented in `conversation/policy.ts`. It does not alter Core schemas. The reported Airbridge
-experiment established compatibility for its tested account/model/conditions; production audio,
-tool round trips, credential renewal, reconnect reliability and entitlement remain separate
-qualification work. OAuth feasibility is not a prerequisite for this offline preparation.
+experiment established compatibility for its tested account/model/conditions. Kiki's
+scoped live adapter and physical voice/tool evidence is recorded in the spec;
+credential renewal, sustained reconnect reliability and broader entitlement remain
+separate qualification work. OAuth feasibility is not a prerequisite for the
+shipped native path.
 
 ## Lifecycle and recovery
 
 This section describes the implemented Rio session, native gateway and provider
-boundary. The direct adapter has local fake qualification; device transport and
-live provider compatibility remain separate work.
+boundary. The direct adapter has local fake verification and a passed bounded
+live exchange; the desktop has offline actual-peer verification and a scoped
+physical journey with simulated Core. The [spec qualification record](../docs/specs/native-client-voice-session.md#qualification-record-2026-10-05)
+owns the evidence and broader limits.
 
 | Lifecycle | Authority and terminal behavior |
 |-----------|----------------------------------|
@@ -236,7 +240,8 @@ unchanged and is selected instead of the native source, never concurrently.
 
 Use direct WebSocket as the first OpenAI transport, reusing the current `ws`
 dependency and 24 kHz mono PCM16 seam, matching the
-[audio profile](../contracts/native-client-v1.json). This is an implementation choice, not a live compatibility
+[audio profile](../contracts/native-client-v1.json). The bounded live exchange is
+recorded separately in the spec; transport choice alone is not a compatibility
 claim. The adapter owns configuration acknowledgement, explicit PTT commit,
 response creation/cancellation and output-to-provider-item mapping. Keep the
 existing validated tool path and supported subset. Provider wire events and
@@ -268,9 +273,9 @@ No callback from an old operation/response can dispatch, resume speech or releas
 new input. Already-dispatched actions can finish and update the map after End.
 The profile owns wire limits. The Rio runtime budgets are recorded in
 [local client IPC](../docs/ipc/native-client.md); gateway and device consumers
-still need their own finite scheduling and queue budgets and tests.
+implement finite scheduling and queue budgets with owner tests.
 
-Current output routes to Core. In native source mode route transcripts, status and
+Legacy output routes to Core. Native source mode routes transcripts, status and
 identified output to the client instead. Core remains the authoritative action and
 state service; clients cannot submit arbitrary tools or radio-routing claims.
 Static source selection preserves the Windows local fast lane and healthy existing
@@ -309,4 +314,6 @@ live OpenAI, the intended Kiki desktop client mode, microphone/playback or VR qu
 The [offline native-client runner](README.md#offline-native-client-qualification)
 also exercises the production Rust worker, native Rio gateway/session/coordinator,
 authenticated Core simulation and production source selection. It proves a
-software client boundary; physical devices and live providers remain #306.
+software client boundary. The [spec qualification record](../docs/specs/native-client-voice-session.md#qualification-record-2026-10-05)
+separately records the passed bounded live exchange and scoped built-in-device
+journey with simulated Core, plus broader qualification limits.

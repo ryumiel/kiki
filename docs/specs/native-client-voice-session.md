@@ -5,9 +5,8 @@ have offline actual-peer qualification. The direct OpenAI adapter has local fake
 qualification. After two tool-stage failures, the third authorized live probe
 passed the bounded adapter criteria. Four physical client journeys include two
 failures, a reply with jitter/crackling and a fourth operator-reported smooth reply.
-The scoped first-Mac journey was delivered under
-[#306](https://github.com/ryumiel/kiki/issues/306); broader qualification remains
-limited to the observations recorded below.
+The shipped same-Mac software and scoped physical baseline use simulated Core;
+broader qualification remains limited to the observations recorded below.
 
 ## Purpose and scope
 
@@ -152,7 +151,7 @@ A sent request, spoken acknowledgement or provider completion is never proof of 
 Timeout, lost connection or lost correlation remains unknown. Simulation execution means
 recorded simulated execution, not a DCS effect.
 
-Rio must add a bounded in-memory outcome ledger separate from provider-delivery promises,
+Rio must retain a bounded in-memory outcome ledger separate from provider-delivery promises,
 correlated by Core trace and originating operation. It retains only results actually
 observed within the coordinator's correlation window. It does not recover late responses
 already discarded by that coordinator. After End, a client may inspect retained outcomes
@@ -223,8 +222,8 @@ authentication feasibility is accepted. Local fake fixtures exercise the selecte
 credential/connect recipe without implementing a competing OAuth refresh owner.
 The third personal live probe passed the bounded adapter criteria. Four physical
 client journeys include two failures, jitter/crackling in the third and an
-operator-reported smooth reply in the fourth. The scoped first-Mac journey passed;
-review and publication remain pending.
+operator-reported smooth reply in the fourth. The scoped first-Mac journey is
+delivered; its qualification limits are recorded below.
 
 ### Scope restraint
 
@@ -449,16 +448,14 @@ this journey. The smooth reply establishes an operator observation during normal
 built-in-speaker use, without establishing echo handling or headset qualification.
 No acoustic samples or interruption timing were measured.
 
-On 2026-10-06, the operator narrowed #306 acceptance to the live adapter exchange
-(configuration, versions, tool-result/audio continuation, cancellation and close)
-and the real PTT → Core-validated simulated action → truthful audio/UI → End/fresh
-Start journey. Acoustic last-sample timing and distributions, a broader fault
-campaign, and separate headset/echo qualification are not acceptance gates for
-issue #306. The recorded adapter pass and fourth physical journey meet the retained
-main-journey scope: the scoped first-Mac journey passed. Review and publication
-remain pending, and the issue remains open. The broader intended behavior and technical safeguards in this
-specification are unchanged; unmeasured or untested behavior below remains an
-evidence limitation.
+The scoped first-Mac baseline covers the live adapter exchange (configuration,
+versions, tool-result/audio continuation, cancellation and close) and the real
+PTT → Core-validated simulated action → truthful audio/UI → End/fresh Start journey.
+The recorded adapter pass and fourth physical journey establish that scoped baseline.
+Acoustic last-sample timing and distributions, a broader fault campaign, and
+separate headset/echo qualification are outside its acceptance gates. The broader
+intended behavior and technical safeguards in this specification are unchanged;
+unmeasured or untested behavior below remains an evidence limitation.
 
 The current physical count is four journeys, without full qualification of the
 broader intended behavior, with zero measured acoustic trials; latency distributions and targets are unavailable. Fast or interrupted
@@ -471,8 +468,8 @@ audible sample. A simulated Core result must be identified as simulated executio
 rather than a DCS effect; the third and fourth journeys corroborated in-memory
 simulated Core actions, while any DCS effect remains unconfirmed in this record. An authentication
 rejection can substantiate failure only; it cannot count as tool or playback
-success. These broader limitations do not block the retained #306 acceptance
-scope; they do not establish complete NC-01–NC-08 qualification.
+success. These broader limitations do not block the scoped first-Mac baseline;
+they do not establish complete NC-01–NC-08 qualification.
 
 ## Evidence pointers and agent context
 
@@ -480,10 +477,10 @@ scope; they do not establish complete NC-01–NC-08 qualification.
 | --- | --- | --- |
 | Git source: [provider interface](../../rio/src/conversation/provider.ts) | Inspected: optional identified native adapter events, input, cancellation and history reconciliation coexist with legacy provider callbacks | [Rio architecture](../../rio/architecture.md) |
 | Git source: [session](../../rio/src/conversation/session.ts), [native session tests](../../rio/src/conversation/native-session.test.ts) | Inspected: operation admission, input/output accounting, identified retirement facts, pending-connect cancellation and independent bounded observed outcomes are implemented at the Rio session seam | Rio session implementation |
-| Git source: [gateway](../../rio/src/transport/native-gateway.ts), [gateway tests](../../rio/src/transport/native-gateway.test.ts), [composition](../../rio/src/index.ts), [actual-peer runner](../../rio/tests/sim/native-client.ts) | The offline runner exercises the Rust worker with production Rio and authenticated Core simulation, including production source selection; the retained #306 main journey is met; broader physical qualification remains limited | [Native-client IPC](../ipc/native-client.md) |
+| Git source: [gateway](../../rio/src/transport/native-gateway.ts), [gateway tests](../../rio/src/transport/native-gateway.test.ts), [composition](../../rio/src/index.ts), [actual-peer runner](../../rio/tests/sim/native-client.ts) | The offline runner exercises the Rust worker with production Rio and authenticated Core simulation, including production source selection; the scoped first-Mac journey is delivered; broader physical qualification remains limited | [Native-client IPC](../ipc/native-client.md) |
 | Git tests: [control-loop simulation](../../rio/tests/sim/control-loop.ts) | Existing Core validation/fault fixture; not run as native-client qualification and does not prove NC-01–NC-08 | Rio/client integration verification |
-| Git source: [desktop startup](../../crates/kiki-desktop/src/main.rs), [client worker](../../crates/kiki-desktop/src/client_transport.rs), [device owner](../../crates/kiki-desktop/src/native_media.rs) | Independent client composition skips local Core preflight and RuntimeWiring; software socket, admission, capture and measured playback tests exercise desktop ownership. The retained #306 main journey is met; broader physical qualification remains limited | [Desktop architecture boundaries](../../desktop/README.md#architecture-boundaries) |
-| Repository decision: [ADR-021](../adr/conversation-provider-and-core-simulation.md) | Accepted ownership direction; v1 transport selected; runtime and deployment qualification pending | Rio adapter and runtime composition |
+| Git source: [desktop startup](../../crates/kiki-desktop/src/main.rs), [client worker](../../crates/kiki-desktop/src/client_transport.rs), [device owner](../../crates/kiki-desktop/src/native_media.rs) | Independent client composition skips local Core preflight and RuntimeWiring; software socket, admission, capture and measured playback tests exercise desktop ownership. The scoped first-Mac journey is delivered; broader physical qualification remains limited | [Desktop architecture boundaries](../../desktop/README.md#architecture-boundaries) |
+| Repository decision: [ADR-021](../adr/conversation-provider-and-core-simulation.md) | Implemented ownership direction and v1 transport; broader deployment qualification remains limited | Rio adapter and runtime composition |
 
 Preserve Core authority, existing Windows/local/Grok behavior and no replay in subsequent
 work. Do not infer the new semantics from the current `native` capability or session

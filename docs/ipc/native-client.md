@@ -8,7 +8,9 @@ private Rio gateway and independent desktop client transport are implemented.
 The desktop Rust device component has bounded CPAL capture/playback and conservative
 macOS timing. The direct provider adapter has local fake qualification and the
 Rust worker/Rio gateway/Core simulation path has offline actual-peer qualification.
-Live provider compatibility and physical device qualification remain [#306](https://github.com/ryumiel/kiki/issues/306).
+The bounded live adapter exchange and scoped built-in-device first-Mac journey
+with simulated Core passed. The [spec qualification record](../specs/native-client-voice-session.md#qualification-record-2026-10-05)
+owns that evidence and remaining physical, network and Windows/DCS limitations.
 Rio remains Node/TypeScript;
 Core retains cockpit validation and execution through the existing Core–Rio IPC.
 The private gateway currently supports macOS because startup requires a bounded
