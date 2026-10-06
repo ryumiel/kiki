@@ -149,14 +149,14 @@ command.
 | Evidence command | Boundary checked |
 | --- | --- |
 | `npm --prefix rio run test:offline-native` | Actual Rust/Rio/Core attach, Ready, Start, contiguous 967-sample PTT, recorded Core action, separate Rio/Core rejection, observed outcome, media-pressure End, fresh Start, pending-Start cancellation and 10-second setup timeout; production Rio native mode admits the Rust client with no legacy PCM listener or Core audio connection despite inherited audio settings, and external Rio/Core survive client quit. |
-| `npm --prefix rio test -- src/transport/native-gateway.test.ts src/conversation/native-session.test.ts src/transport/native-writer.test.ts src/transport/native-endpoint.test.ts src/transport/native-source.test.ts src/transport/audio-ws.test.ts` | Owner cases for partial/oversize frames, noncontiguous input, silent peers, bounded queues, output bursts, unseen-output interruption, closure before/after dispatch, correlation loss, retention/expiry, restart loss and stale callbacks. Production startup rejects unsupported selector pairs before allocation; coordinator tests verify retained audio and control-only sockets. |
+| `npm --prefix rio test -- src/transport/native-client.test.ts src/transport/native-gateway.test.ts src/conversation/native-session.test.ts src/transport/native-writer.test.ts src/transport/native-endpoint.test.ts src/transport/native-source.test.ts src/transport/audio-ws.test.ts` | Owner cases for partial/oversize frames, noncontiguous input, silent peers, bounded queues, output bursts, unseen-output interruption, closure before/after dispatch, correlation loss, retention/expiry, restart loss and stale callbacks. Production startup rejects unsupported selector pairs before allocation; coordinator tests verify retained audio and control-only sockets. |
 | `npm --prefix rio run test:simulation` | Separate Rio/Core process faults, authenticated simulation and no replay. |
 | `CARGO_BUILD_JOBS=2 RUST_TEST_THREADS=1 cargo test -p kiki-speech --no-default-features ptt_dispatcher::tests::e2e_dispatched_simple_produces_correct_tool_request -- --exact` | Independent Rust local speech/PTT recognition-to-tool path. |
 
-These are software-boundary checks. [Issue #306](https://github.com/ryumiel/kiki/issues/306)
-owns the live adapter exchange and physical PTT-to-simulated-action/audio journey;
-acoustic timing and separate headset/echo qualification are outside its retained
-acceptance gates. Native compatibility resources are retired under the
+These are software-boundary checks. The [spec qualification record](../docs/specs/native-client-voice-session.md#qualification-record-2026-10-05)
+owns the passed live adapter exchange and scoped physical PTT-to-simulated-action/audio
+journey; acoustic timing and separate headset/echo qualification remain outside
+that baseline's acceptance gates. Native compatibility resources are retired under the
 [deployment matrix](../docs/arch/rio-boundary.md#deployment-and-resource-matrix). The OpenAI adapter is not required for this offline
 test.
 
@@ -176,7 +176,7 @@ state endpoints, with a privately paired IPC token. Plain WebSocket/HTTP is **no
 protection on a LAN. This task adds no TLS gateway and qualifies no LAN, firewall or Windows
 behavior. See [Core-Rio IPC](../docs/ipc/core-rio.md) for protocol and security ownership.
 
-The accepted next direction is a Rio-owned OpenAI adapter and Kiki's existing
+The shipped native composition uses a Rio-owned OpenAI adapter and Kiki's existing
 Rust/Tauri desktop in client mode, independent of local Core/runtime startup.
 Rust owns devices/audio and client transport; the frontend owns presentation.
 Airbridge changes are not a delivery dependency. Direct WebSocket is selected for
@@ -187,8 +187,11 @@ Client transport is an independent choice. See [architecture.md](architecture.md
 implementation boundaries and [native-client behavior](../docs/specs/native-client-voice-session.md)
 for acceptance requirements. The Rio CLI exposes the private gateway when
 `RIO_CLOUD_SOURCE=native_client` selects it at startup.
-Credential renewal, real audio/tool round trips, reconnect, Windows hardware and live-provider
-qualification remain separate work; direct personal authentication feasibility is accepted.
+The bounded live adapter exchange and scoped built-in-device voice/tool round trip
+with simulated Core passed. Credential renewal/revocation, sustained reconnect/device
+recovery, protected Mac↔Windows Core/DCS, real DCS effects, Windows OpenAI parity,
+arbitrary-network behavior and broader headset/echo or acoustic evidence remain
+unqualified; the linked spec owns those limits.
 
 ## Local native-client gateway
 
@@ -238,7 +241,7 @@ and [native transport](https://github.com/hyungchulc/voice-relay/blob/edb7598d00
    The adapter requires at least 10 seconds of eligibility before upgrade and
    uses a 9-second aggregate setup deadline inside the session's 10-second Start
    deadline.
-   This response recipe remains subject to the personal-route compatibility smoke.
+   The bounded live adapter probe recorded below exercised this response recipe.
 3. Open `wss://api.openai.com/v1/realtime?model=...` using subprotocols `realtime`
    and `openai-insecure-api-key.<temporary credential>`. Provider model/voice
    remain owned by the existing Rio policy; no model migration is implied.
@@ -358,8 +361,8 @@ provider produced audio. It observed no provider error event or transport
 error before cleanup. No synthetic result, continuation, cancellation or
 reconciliation succeeded. Disconnect returned and the process exited.
 The 3,813 ms is total probe elapsed time, not audible stop latency.
-Live provider and physical-device qualification remain open; neither
-attempt activated microphone capture, speaker playback or Core execution.
+Neither of these two failed attempts activated microphone capture, speaker
+playback or Core execution; the later adapter and physical evidence follows.
 
 A third, separately authorized invocation on 2026-10-05 (Asia/Seoul) used
 source revision `8eb04bd30ee47645c7d04deff12f2b369a45c5ab`, the same fixed
@@ -382,6 +385,6 @@ prior failures retain their separate observations and unknowns.
 Four subsequent physical client journeys include two failures, jitter/crackling
 in the third and an operator-reported smooth reply in the fourth. The third and
 fourth corroborated in-memory simulated Core actions, without real DCS execution. Their
-actual-device observations, cleanup, retained #306 main-journey acceptance and
+actual-device observations, cleanup, scoped first-Mac acceptance and
 non-gating evidence limitations are
 owned by the [spec qualification record](../docs/specs/native-client-voice-session.md#qualification-record-2026-10-05).
