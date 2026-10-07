@@ -189,21 +189,26 @@ pub fn save_deployment_mode(
 #[cfg(test)]
 mod tests {
     use super::*;
-    fn path() -> PathBuf {
-        std::env::temp_dir()
-            .join(format!(
-                "kiki-bootstrap-{}-{}",
-                std::process::id(),
-                std::time::SystemTime::now()
-                    .duration_since(std::time::UNIX_EPOCH)
-                    .unwrap()
-                    .as_nanos()
-            ))
-            .join("config/desktop-client.json")
+    struct Fixture {
+        root: tempfile::TempDir,
+        path: PathBuf,
     }
+
+    impl Fixture {
+        fn new() -> Self {
+            let root = tempfile::Builder::new()
+                .prefix("kiki-bootstrap-")
+                .tempdir()
+                .unwrap();
+            let path = root.path().join("config/desktop-client.json");
+            Self { root, path }
+        }
+    }
+
     #[test]
     fn missing_defaults_and_invalid_values_fail_closed() {
-        let path = path();
+        let fixture = Fixture::new();
+        let path = fixture.path.clone();
         assert_eq!(
             BootstrapState::at(path.clone()).mode(),
             Some(DeploymentMode::LocalRuntime)
@@ -218,11 +223,11 @@ mod tests {
             fs::write(&path, data).unwrap();
             assert_eq!(BootstrapState::at(path.clone()).mode(), None);
         }
-        fs::remove_dir_all(path.parent().unwrap().parent().unwrap()).unwrap();
     }
     #[test]
     fn unreadable_configuration_is_a_visible_error() {
-        let path = path();
+        let fixture = Fixture::new();
+        let path = fixture.path.clone();
         fs::create_dir_all(&path).unwrap();
         let state = BootstrapState::at(path.clone());
         assert_eq!(state.mode(), None);
@@ -233,20 +238,20 @@ mod tests {
             .as_ref()
             .unwrap()
             .contains("desktop-client.json"));
-        fs::remove_dir_all(path.parent().unwrap().parent().unwrap()).unwrap();
     }
     #[cfg(unix)]
     #[test]
     fn dangling_config_symlink_is_not_treated_as_missing() {
-        let path = path();
+        let fixture = Fixture::new();
+        let path = fixture.path.clone();
         fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::os::unix::fs::symlink(path.with_extension("missing"), &path).unwrap();
         assert_eq!(BootstrapState::at(path.clone()).mode(), None);
-        fs::remove_dir_all(path.parent().unwrap().parent().unwrap()).unwrap();
     }
     #[test]
     fn save_requires_restart_and_reloads_fresh_mode() {
-        let path = path();
+        let fixture = Fixture::new();
+        let path = fixture.path.clone();
         let state = BootstrapState::at(path.clone());
         let saved = state.save(DeploymentMode::RioClient, None).unwrap();
         assert_eq!(saved.current_mode, Some(DeploymentMode::LocalRuntime));
@@ -255,11 +260,11 @@ mod tests {
             BootstrapState::at(path.clone()).mode(),
             Some(DeploymentMode::RioClient)
         );
-        fs::remove_dir_all(path.parent().unwrap().parent().unwrap()).unwrap();
     }
     #[test]
     fn failed_save_keeps_running_mode_and_has_no_pending_claim() {
-        let target = path();
+        let fixture = Fixture::new();
+        let target = fixture.path.clone();
         let state = BootstrapState::at(target.clone());
         let blocked = target.parent().unwrap();
         fs::create_dir_all(blocked.parent().unwrap()).unwrap();
@@ -267,12 +272,12 @@ mod tests {
         assert!(state.save(DeploymentMode::RioClient, None).is_err());
         assert_eq!(state.mode(), Some(DeploymentMode::LocalRuntime));
         assert!(!state.snapshot.lock().restart_required);
-        fs::remove_dir_all(blocked.parent().unwrap()).unwrap();
     }
 
     #[test]
     fn mode_change_closes_client_and_repeated_launch_reloads_persisted_choice() {
-        let path = path();
+        let fixture = Fixture::new();
+        let path = fixture.path.clone();
         fs::create_dir_all(path.parent().unwrap()).unwrap();
         fs::write(&path, "{\"deployment_mode\":\"rio_client\"}").unwrap();
         for _ in 0..3 {
@@ -290,6 +295,64 @@ mod tests {
                 .unwrap();
             assert!(client.start().is_err());
         }
-        fs::remove_dir_all(path.parent().unwrap().parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn parallel_fixtures_preserve_siblings_during_cleanup() {
+        use std::sync::{Arc, Barrier};
+
+        const WORKERS: usize = 16;
+        let start = Arc::new(Barrier::new(WORKERS));
+        let mut fixtures = std::thread::scope(|scope| {
+            let handles: Vec<_> = (0..WORKERS)
+                .map(|index| {
+                    let start = Arc::clone(&start);
+                    scope.spawn(move || {
+                        start.wait();
+                        let fixture = Fixture::new();
+                        let state = BootstrapState::at(fixture.path.clone());
+                        if index % 2 == 0 {
+                            state.save(DeploymentMode::RioClient, None).unwrap();
+                        } else {
+                            fs::write(fixture.path.parent().unwrap(), "not a directory").unwrap();
+                            assert!(state.save(DeploymentMode::RioClient, None).is_err());
+                            assert_eq!(state.mode(), Some(DeploymentMode::LocalRuntime));
+                            assert!(!state.snapshot.lock().restart_required);
+                        }
+                        fixture
+                    })
+                })
+                .collect();
+            handles
+                .into_iter()
+                .map(|handle| handle.join().unwrap())
+                .collect::<Vec<_>>()
+        });
+        let roots: Vec<_> = fixtures
+            .iter()
+            .map(|fixture| fixture.root.path().to_path_buf())
+            .collect();
+        let unique: std::collections::HashSet<_> = roots.iter().collect();
+        assert_eq!(unique.len(), WORKERS);
+
+        let first = fixtures.remove(0);
+        first.root.close().unwrap();
+        assert!(!roots[0].exists());
+        for (index, fixture) in fixtures.into_iter().enumerate() {
+            assert!(fixture.root.path().is_dir());
+            if (index + 1) % 2 == 0 {
+                assert_eq!(
+                    BootstrapState::at(fixture.path.clone()).mode(),
+                    Some(DeploymentMode::RioClient)
+                );
+            } else {
+                assert_eq!(
+                    fs::read_to_string(fixture.path.parent().unwrap()).unwrap(),
+                    "not a directory"
+                );
+            }
+            fixture.root.close().unwrap();
+        }
+        assert!(roots.iter().all(|root| !root.exists()));
     }
 }
