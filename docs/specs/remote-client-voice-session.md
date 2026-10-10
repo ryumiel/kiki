@@ -68,7 +68,7 @@ connection loss, without a client-side training replica. Define
 what requires an offline peer test and what requires a physical Mac/iOS test.
 No new implementation or remote security/physical qualification is claimed here.
 
-The [boundary ADR](../adr/activity-capability-and-client-boundaries.md) owns the
-client-only decision. The [platform roadmap](../roadmap/pluggable-platform-architecture.md)
+The [remote-client deployment ADR](../adr/remote-client-deployment.md) owns the
+client-only and network-scope decisions. The [platform roadmap](../roadmap/pluggable-platform-architecture.md)
 owns delivery order; [General voice chat](general-voice-chat.md) owns its existing
 mode and readiness behavior.

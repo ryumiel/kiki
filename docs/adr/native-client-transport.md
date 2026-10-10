@@ -17,11 +17,19 @@ backpressure, with tests at those production boundaries. They document shared
 semantics in the IPC owner when implementation establishes them.
 Client transport can change independently of Rio's provider connection.
 
+The General contract update supports one native protocol version shared by Rio
+and the client. Update both peers together; reject mismatches before operation
+admission with update guidance. No backward compatibility, version negotiation,
+or fallback decoder is required. The IPC owner defines exact fields and version
+values. Preserving DCS behavior on the updated pair does not imply old-wire support.
+
 ## Rationale
 
 One ordered local stream avoids cross-socket ordering and keeps the first client
 within the OS user boundary. Existing JSON tools and audio codecs are sufficient;
 the first journey does not need network discovery or pairing infrastructure.
+A single supported version lets paired local consumers evolve together without
+maintaining old decoders or negotiation machinery.
 
 ## Rejected alternatives
 
@@ -29,10 +37,16 @@ the first journey does not need network discovery or pairing infrastructure.
   without a measured need in the bounded local stream.
 - LAN/WebSocket endpoint: adds network exposure and pairing requirements outside
   the first same-Mac client scope.
+- Support old native protocol peers: adds maintenance without an independently
+  released-client requirement; an explicit update error is sufficient.
 - Bespoke binary envelope: adds a codec before JSON framing has shown a practical
   limitation.
 
 ## Consequences
+
+General mode reporting and its single-version admission behavior still require
+the contract update described in [native-client IPC](../ipc/native-client.md#general-mode-contract-design);
+this decision does not extend the implemented v1 schema.
 
 Both consumers must enforce the same contract, including macOS socket path
 limits. Both must bound buffering and keep End responsive. The Rio gateway now

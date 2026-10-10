@@ -96,8 +96,11 @@ It changes no canonical Core schemas and grants Rio no simulation authority.
 
 ## Intended Activity and Capability transition
 
-[Activity, Capability, and Client Boundaries](../adr/activity-capability-and-client-boundaries.md)
-owns the accepted decision and alternatives. Rio is the Host: its existing
+[Activity and Capability Authorization](../adr/activity-capability-and-client-boundaries.md)
+owns domain authorization and alternatives. The
+[provider decision](../adr/conversation-provider-and-core-simulation.md) owns
+Host/client authority, and the [remote-client deployment decision](../adr/remote-client-deployment.md)
+owns iOS roles and network boundaries. Rio is the Host: its existing
 session engine retains provider connections, operation identity, admission,
 interruption, and outcome ownership. Clients retain UI, capture, and playback.
 Activities select purpose and permissions; capabilities own domain state and

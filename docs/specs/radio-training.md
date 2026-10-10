@@ -77,5 +77,7 @@ remain the design outputs needed before implementation issues. Those outputs
 must add acceptance scenarios and verification expectations to this spec.
 The [platform roadmap](../roadmap/pluggable-platform-architecture.md) owns delivery
 order; the [boundary ADR](../adr/activity-capability-and-client-boundaries.md)
-owns domain and Host/client authority. Source inspection does not establish
+owns domain authorization; the
+[provider decision](../adr/conversation-provider-and-core-simulation.md) owns
+Host/client authority. Source inspection does not establish
 Kiki implementation or physical qualification.

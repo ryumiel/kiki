@@ -1,12 +1,11 @@
-# Activity, Capability, and Client Boundaries
+# Activity and Capability Authorization
 
 ## Context
 
-Kiki's DCS voice path already separates Rio conversation ownership from Core
-cockpit authority. General conversation and military/naval radio practice for
-the F-14 audience need that voice foundation without a running simulator.
-Future iOS access introduces a client network boundary independently of whether
-domain execution moves to another machine.
+Kiki's DCS voice path already separates conversation from cockpit authority.
+General conversation and military/naval radio practice for the F-14 audience
+need domain permissions that do not depend on a running simulator or on which
+capabilities happen to be connected.
 
 ## Decision
 
@@ -15,87 +14,66 @@ General, Radio Training, and DCS are the accepted Activity direction.
 Capabilities provide domain functionality and own domain state and validation;
 registration or connectivity does not itself grant an Activity execution rights.
 
-Rio implements the Host role, retaining conversation, provider, and operation
-ownership established by
-[the provider decision](conversation-provider-and-core-simulation.md).
-Clients own user interaction and physical media. iOS is client-only: it does not
-host Rio, provider credentials, or capability execution. Client-to-Rio transport
-and remote capability transport are distinct design and trust boundaries.
-The [remote-client scope](../specs/remote-client-voice-session.md) limits initial
-iOS access to a user-managed LAN; wider access is the user's VPN/Tailscale
-responsibility, with no public-network hardening project in this delivery.
+General and Radio Training do not require Core or DCS and cannot dispatch DCS
+actions. Training owns scenario truth and evaluation rather than treating
+generated dialogue as authoritative domain state. Clients do not become owners
+of training state merely by connecting. DCS uses its existing authoritative
+domain backend; this decision does not relocate it.
 
-General and Radio Training do not require Core or DCS. DCS remains a first-party
-integration whose existing Core backend owns cockpit state and execution. A
-future adapter must preserve that authority and uncertain-outcome/no-replay
-semantics. Training owns scenario truth rather than treating generated dialogue
-as authoritative domain state.
-
-The first General delivery uses explicit process configuration rather than a
-runtime Activity framework. Rio owns the selected mode; the client learns it
-through a single-version protocol, not independent local configuration. The
-[General spec](../specs/general-voice-chat.md) owns exact selection, default,
-readiness, and version-mismatch behavior. These architectural boundaries do not
-require a capability registry in that delivery.
-
-Client and Host must use the same supported version of their selected protocol.
-Backward compatibility and version negotiation are not delivery requirements;
-mismatches are rejected explicitly. Existing DCS behavior remains supported on
-the current matching software pair; preserving it does not imply old-wire support.
-
-Training remains Host-owned. Client connectivity does not replicate scenario
-state or evaluator results into a client authority. The
-[training spec](../specs/radio-training.md) owns fresh-drill recovery; the
-[remote-client spec](../specs/remote-client-voice-session.md) owns its iOS journey.
+These authorization boundaries do not require a generic capability registry or
+live Activity switching. The first General delivery uses the smallest explicit
+configuration seam; the [General spec](../specs/general-voice-chat.md) owns
+selection, default, readiness, and lifecycle behavior. The
+[training spec](../specs/radio-training.md) owns the limited drill state lifetime
+and fresh-drill recovery behavior.
 
 ## Rationale
 
-Reusing Rio and the existing native session lifecycle limits regression risk and
-lets General prove independence from Core before training adds domain behavior.
 Separating Activity permission from capability availability prevents a connected
-DCS backend from gaining unintended authority in another Activity.
+DCS backend from gaining unintended authority in another Activity. Keeping
+scenario truth with the training domain prevents generated dialogue or client
+state from overriding the selected exercise and evaluator.
 
-One authoritative mode avoids a client presenting General while its Host is
-configured for DCS. Process-scoped selection avoids introducing live transition
-semantics before the first independent conversation works. Separate client and
-capability transports let iOS access proceed without a remote DCS runtime.
+A direct local seam can establish these boundaries before a second concrete
+consumer justifies a reusable framework. General proves independence from Core
+before training adds domain behavior.
 
-A single supported protocol version lets Host and client evolve together without
-maintaining fallback decoders or negotiation machinery. Keeping the drill on the
-Host allows the same exercise to run through Mac or iOS audio without another
-state model. Fresh-drill recovery keeps the first delivery bounded.
+One Rio-authoritative Activity selection avoids a client presenting General
+while its Host is configured for DCS. Process-scoped selection avoids introducing
+live transition semantics before the first independent conversation works.
+Keeping drill truth on the Host lets the same exercise use Mac or iOS audio
+without a second state model; fresh-drill recovery bounds the initial lifecycle
+without persistence or resume machinery.
 
 ## Rejected alternatives
 
 - Require simulated Core for all voice use: retains a cockpit dependency for
   conversations that need no cockpit state or actions.
-- Replace Rio with a new Host daemon: duplicates existing lifecycle ownership.
+- Grant execution rights from registration or connectivity: exposes domain
+  actions unrelated to the selected Activity.
 - Build the registry and Activity switching before General: adds mechanisms
   unnecessary for its bounded behavior.
-- Configure client and Host mode independently: permits misleading mode and
+- Configure client and Host Activity independently: permits misleading mode and
   readiness presentation.
-- Treat every capability boundary as a network boundary: couples domain
-  separation to deployment and unnecessarily blocks local training.
-- Put provider or capability execution on iOS: contradicts the client-only
-  boundary and distributes credentials and session authority.
-- Support old protocol peers or negotiate versions: unnecessary maintenance for
-  the initial paired-client delivery; explicit mismatch errors are sufficient.
-- Synchronize training progress to clients: duplicates state ownership without
-  an offline or cross-Host requirement.
+- Treat generated dialogue or client progress as training truth: duplicates
+  domain authority without an offline or cross-Host requirement.
 
 ## Consequences
 
-The selected architecture is not yet fully implemented. General requires
-composition separation and native-client mode reporting; existing wire schemas
-remain unchanged until the contract design lands. The
-[Rio boundary](../arch/rio-boundary.md) distinguishes current and intended shape.
+The authorization model is accepted direction, not implemented support. General
+requires composition separation and authoritative mode reporting; existing wire
+schemas remain unchanged until contract design lands. Training begins with
+selected existing material and a direct integration, not a framework. Detailed
+training acceptance behavior remains pending in its owning spec.
 
-Training begins by adapting existing material under the
-[training scope](../specs/radio-training.md), not by implementing a framework.
-The selected drill/feedback lifecycle and minimal LAN client/media contract
-need detailed specifications before implementation slicing. Live Activity
-transitions, persistent learning systems, and generalized client security
-infrastructure are not first-delivery prerequisites. The [platform roadmap](../roadmap/pluggable-platform-architecture.md)
-owns their sequencing. Acceptance of this direction does not claim that the
-older plugin RFC's trait system, raw-ingest relay, marketplace, or dynamic
-loading is required or accepted.
+The [provider decision](conversation-provider-and-core-simulation.md) owns
+provider, client-media, and cockpit authority. The independently changeable
+[remote-client deployment decision](remote-client-deployment.md) owns iOS roles
+and network boundaries; [native-client transport](native-client-transport.md)
+owns local transport policy. The [Rio boundary](../arch/rio-boundary.md) owns
+topology, and the [platform roadmap](../roadmap/pluggable-platform-architecture.md)
+owns sequencing. These references do not make deployment choices part of
+Activity authorization.
+
+The older plugin RFC's trait system, raw-ingest relay, marketplace, and dynamic
+loading are not required or accepted by this decision.

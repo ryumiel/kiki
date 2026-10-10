@@ -41,8 +41,9 @@ these budgets. Do not add a separate lifecycle model or policy-validation servic
 The current schema has no authoritative conversation-mode report and represents
 Core readiness only as ready or unavailable. It does not yet express the
 [General requirements](../specs/general-voice-chat.md#gv-01--explicit-general-configuration).
-The accepted [boundary decision](../adr/activity-capability-and-client-boundaries.md)
-requires a contract update before General gateway/client integration ships.
+The [native transport decision](../adr/native-client-transport.md) owns the
+single-version policy. General requires a contract update before gateway/client
+integration ships.
 
 Contract design must specify mode reporting, applicable readiness, and one
 supported version shared by client and Rio. Update the schema/profile, registered

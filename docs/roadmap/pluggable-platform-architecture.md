@@ -73,6 +73,7 @@ These later decisions do not block slicing the specified General delivery.
 - [General voice behavior](../specs/general-voice-chat.md)
 - [Native lifecycle](../specs/native-client-voice-session.md)
 - [Activity/Capability decision](../adr/activity-capability-and-client-boundaries.md)
+- [Remote-client deployment](../adr/remote-client-deployment.md)
 - [Rio topology and transition](../arch/rio-boundary.md)
 - [Native-client IPC](../ipc/native-client.md)
 - [Contract authority registry](../../contracts/README.md)

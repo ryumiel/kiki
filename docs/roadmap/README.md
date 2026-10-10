@@ -30,10 +30,10 @@ durable implementation detail belongs in [../arch/overview.md](../arch/overview.
 
 ## Roadmap Item Inventory
 
-Foundations and structural health are sequenced before feature follow-through. New features built
-on unresolved error propagation, incomplete CI coverage, or opaque observability carry hidden
-risk; fixing the substrate first reduces that risk for everything that follows.
-See [Delivery Sequencing](#delivery-sequencing) for the current milestone ordering.
+This inventory groups target outcomes; its order does not set delivery priority.
+[Delivery Sequencing](#delivery-sequencing) owns the current General-first order.
+Foundation and structural-health work blocks a delivery only when a concrete
+dependency is identified.
 
 ### Unstructured Error Types
 
@@ -208,7 +208,7 @@ See [Delivery Sequencing](#delivery-sequencing) for the current milestone orderi
 - **Current delivery:** [General voice chat](../specs/general-voice-chat.md),
   without Core/DCS, tools, Activity switching, or a capability registry.
 - **Roadmap doc:** [pluggable-platform-architecture.md](pluggable-platform-architecture.md)
-- **Decision:** [Activity, Capability, and Client Boundaries](../adr/activity-capability-and-client-boundaries.md)
+- **Decision:** [Activity and Capability Authorization](../adr/activity-capability-and-client-boundaries.md)
 - **Later design:** Reorganize a small approved subset from the sibling training
   project for a simple local drill. iOS is LAN-only; users manage wider
   VPN/Tailscale access. Detailed drill and client behavior still need design;

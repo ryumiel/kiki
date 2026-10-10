@@ -1,0 +1,62 @@
+# Remote Client Deployment
+
+## Context
+
+A future iOS client needs access to the qualified Host voice experience without
+moving conversation or domain execution onto the phone. Client networking and
+remote DCS execution have different deployment needs and can evolve independently
+of Activity authorization.
+
+## Decision
+
+The iOS application is a client only. It connects to Rio on the Host and does
+not host Rio, provider credentials, or capability execution. The
+[provider decision](conversation-provider-and-core-simulation.md) remains the
+owner of conversation, provider, and physical-media authority; this record
+selects the remote deployment roles under that boundary.
+
+Client-to-Host transport and remote capability transport are separate design
+and trust boundaries. The first iOS delivery supports a user-managed LAN.
+Users arrange wider access through their own VPN or Tailscale connection; Kiki
+does not manage or qualify those tools. Public-network hardening is not part
+of this delivery. Actual access assumptions and minimal connection behavior
+must be specified accurately, without claiming that LAN membership proves
+peer identity or protects traffic.
+
+Host and iOS client use one supported remote protocol version. Mismatched peers
+are rejected before operation admission with update guidance; no backward
+compatibility, negotiation, or fallback decoder is required. Exact wire fields
+and limits belong in the future remote IPC/contract owner.
+
+## Rationale
+
+Keeping iOS client-only reuses the qualified Host experience and avoids
+distributing provider credentials or domain execution. Separating the two
+network boundaries lets iOS proceed without a remote DCS runtime. A LAN scope
+and one supported protocol version limit the initial deployment and maintenance
+burden to the concrete paired-client use case.
+
+## Rejected alternatives
+
+- Put provider or capability execution on iOS: distributes credentials and
+  authority instead of reusing the Host experience.
+- Require remote DCS transport before iOS: couples independent deployment needs.
+- Provide public internet exposure or managed VPN access: expands the bounded
+  LAN delivery into a networking service.
+- Negotiate with old remote peers: adds compatibility machinery where both
+  peers can update together.
+
+## Consequences
+
+Remote support is not implemented or qualified by this decision. Minimal setup,
+foreground media behavior, access assumptions, and the remote wire design remain
+pending. The [remote-client spec](../specs/remote-client-voice-session.md) owns
+behavior and physical qualification, including a Host-owned drill and explicit
+fresh-drill recovery. The [Activity/Capability decision](activity-capability-and-client-boundaries.md)
+owns domain authorization and training truth; network connectivity grants no
+additional authority.
+
+The [Rio boundary](../arch/rio-boundary.md) owns intended topology; the
+[platform roadmap](../roadmap/pluggable-platform-architecture.md) owns sequencing.
+Local socket transport remains independently owned by
+[native-client transport](native-client-transport.md).
