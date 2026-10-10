@@ -49,8 +49,7 @@ semantics and the required codec/allowlist formats. The existing
 [`fixtures/native-client.json`](fixtures/native-client.json) and checks the profile
 wire bounds. Codec tests beside `rio/src/transport/native-client.ts` and
 `crates/kiki-desktop/src/native_client.rs` run the shared fixtures through both
-actual receive and send APIs. Runtime consumers own admission checks and behavioral tests;
-the existing generator does not yet consume this schema.
+actual receive and send APIs. Runtime consumers own admission checks and behavioral tests.
 
 ### Generated verification artifacts
 

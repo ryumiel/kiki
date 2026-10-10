@@ -269,6 +269,7 @@ pub(crate) enum CodecError {
     Terminal,
 }
 
+#[cfg(target_os = "macos")]
 pub(crate) fn protocol_version() -> Result<u32, CodecError> {
     let profile: Value = serde_json::from_str(PROFILE).map_err(|_| CodecError::Contract)?;
     profile["version"]

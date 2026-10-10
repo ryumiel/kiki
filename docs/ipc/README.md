@@ -11,7 +11,7 @@ Use these docs for behavior, sequencing, and integration guidance.
 
 ## Sub-modules
 
-- [Local native client](native-client.md) — intended same-Mac desktop–Rio v1 protocol and contract ownership.
+- [Local native client](native-client.md) — implemented same-Mac desktop–Rio v2 protocol and contract ownership.
 - [Core <-> Rio](core-rio.md): WebSocket command/control IPC with optional capability snapshots, plus related HTTP/SSE state-stream guidance.
 - [Desktop -> Rio Audio](desktop-rio-audio.md): PTT-gated audio streaming with channel context, session metadata, and fallback-audio handoff.
 - [VAICOM <-> DCS UDP](vaicom-dcs-udp.md): VAICOM transport ports, wire frames, state chunks, and event flow between Kiki and patched DCS Lua.

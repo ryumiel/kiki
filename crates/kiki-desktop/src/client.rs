@@ -12,6 +12,8 @@ use ts_rs::TS;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, TS)]
 #[serde(rename_all = "lowercase")]
+// Native transport is macOS-only; retain modes in the all-platform DTO shape.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub enum ConversationMode {
     Dcs,
     General,
