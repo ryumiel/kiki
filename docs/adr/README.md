@@ -14,6 +14,7 @@ current registry so that `git log --follow` can recover prior history (AFDS §8.
 
 | Record | Summary |
 |-----|---------|
+| [activity-capability-and-client-boundaries.md](activity-capability-and-client-boundaries.md) | Activities grant domain capabilities; Rio owns Host sessions, clients own media, and General starts without a plugin framework or Core dependency. |
 | [aircraft-data-architecture.md](aircraft-data-architecture.md) | Introduce per-aircraft JSON definition files and device-ID-based TX mapping to replace scattered hardcoded F-14 data. |
 | [bios-telemetry-state-ownership.md](bios-telemetry-state-ownership.md) | Eliminate `CoreRuntime.snapshot` and consolidate to a single authoritative write path through `WorldModel.snapshot_v2`. |
 | [channel-assignment-rules.md](channel-assignment-rules.md) | Define the normative TX-slot to recipient-resolution rules for PTT channel handling. |

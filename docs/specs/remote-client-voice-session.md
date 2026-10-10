@@ -1,0 +1,74 @@
+# Remote Client Voice Session
+
+**Status:** Accepted LAN-only scope; connection procedure, wire contract, and
+platform behavior still need bounded design before implementation slicing.
+
+## Purpose and scope
+
+An iOS client connects to Rio on a user-managed local network. Kiki provides
+client UI, PTT capture, and playback while Rio retains provider credentials,
+conversation ownership, and domain execution authority.
+
+The first network delivery supports local-network use only. Users who need
+access from elsewhere arrange their own VPN or Tailscale connection. Kiki does
+not install, configure, manage, or qualify those tools, and does not provide
+public internet exposure, NAT traversal, relays, or a hosted service.
+
+## First-delivery boundaries
+
+Assume a user-managed trusted network. Public-network hardening and a general
+security platform are outside this delivery. Do not require device enrollment
+management, certificate infrastructure, account systems, discovery services, or
+revocation administration without a concrete local-use requirement.
+
+The connection/protocol design must state the actual bind/reachability and access
+assumptions and the minimum setup the user performs. LAN-only scope is not a
+claim that arbitrary LAN peers are authenticated or that network transport is
+already protected. These facts must be described accurately without turning
+hardening into a prerequisite project.
+
+Reuse the existing single voice owner, explicit Start/PTT/End, interruption,
+bounded media, and fresh-authority reconnect semantics from the
+[native-client specification](native-client-voice-session.md). Preserve provider
+credential ownership and rejection of invalid or stale inputs. Do not add
+seamless device handoff, multi-user hosting, or background/lock-screen operation
+unless the bounded iOS design identifies it as necessary for initial use.
+
+Training state stays entirely on the Host: active card, drill progress, expected
+response, and evaluation. iOS sends voice/control input and receives responses;
+it does not maintain a training-state replica or synchronize progress. No
+training-specific state protocol is required. The iOS delivery qualifies both
+General conversation and one already-qualified local training drill through the
+same client voice path.
+
+Connection loss ends the voice operation under the existing bounded-loss rules.
+For the first training delivery, the interrupted drill is abandoned; reconnect
+requires explicit Start and a fresh drill. Do not resume or replay pending
+speech. Persistent progress, offline training, cross-Host progress, and seamless
+device handoff are outside this delivery.
+
+Remote client design can proceed against General voice chat. A real training
+journey is a final qualification input, not a prerequisite for client transport
+design or a reason to introduce a remote training-state system.
+
+## Design outputs and verification
+
+The remaining design work defines a minimal connection procedure, initial iOS
+foreground interaction/audio behavior, and a single-version remote protocol. Exact
+wire fields and transport choices belong in the future remote IPC/contract owner.
+Client and Host must use the same supported remote protocol version; reject
+mismatches explicitly before operation admission. No backward compatibility,
+version negotiation, or old-peer fallback is required. Do not silently expose
+the private Unix socket protocol over the network.
+
+Acceptance examples must cover connection, Start/PTT/playback, interruption,
+End, unavailable Host, version mismatch, and disconnect followed by explicit
+recovery. Include one Host-owned training drill and fresh-drill recovery after
+connection loss, without a client-side training replica. Define
+what requires an offline peer test and what requires a physical Mac/iOS test.
+No new implementation or remote security/physical qualification is claimed here.
+
+The [boundary ADR](../adr/activity-capability-and-client-boundaries.md) owns the
+client-only decision. The [platform roadmap](../roadmap/pluggable-platform-architecture.md)
+owns delivery order; [General voice chat](general-voice-chat.md) owns its existing
+mode and readiness behavior.

@@ -26,6 +26,11 @@ sessions, multiple sinks/observers, full voice-history restoration, automatic pr
 failover, generic extensions and expanded COMMS/Jester coverage are non-goals.
 Existing Windows/local/Grok behavior remains governed by its current owners.
 
+[General voice chat](general-voice-chat.md) specifies the separate intended
+DCS-free conversation configuration. It reuses the shared native lifecycle
+while replacing Core-dependent readiness and excluding action tools; the
+qualification recorded here does not qualify that configuration.
+
 An **attachment** is an authenticated client connection. A **voice operation** begins
 with explicit Start and ends with End or loss/expiry. An **utterance** is one admitted
 PTT capture. A **response** is provider work whose tools/output can be retired

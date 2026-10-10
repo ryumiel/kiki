@@ -15,6 +15,11 @@ Lightweight VR-ready native desktop application for Kiki. It handles audio captu
 
 ## Intended Rio client mode
 
+The [General voice spec](../docs/specs/general-voice-chat.md) defines the next
+DCS-free configuration. Its intended client presentation derives mode from Rio
+and treats Core readiness as not applicable. The current client described below
+does not yet implement that mode-reporting contract.
+
 The [Rio deployment matrix](../docs/arch/rio-boundary.md#deployment-and-resource-matrix)
 distinguishes retained local-runtime/Grok media from the independent native service.
 Client mode uses the private gateway and never requires legacy PCM or Core audio.

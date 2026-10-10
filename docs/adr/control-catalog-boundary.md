@@ -41,4 +41,4 @@ the existing JSON schema remains authoritative for the wire format.
 ## Related
 
 - [DCS-BIOS catalog and subscriptions](../arch/dcs-bios-catalog-and-subscriptions.md)
-- [Plugin architecture RFC](../arch/plugin-architecture-rfc.md)
+- [Activity, Capability, and Client boundaries](activity-capability-and-client-boundaries.md)

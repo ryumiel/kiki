@@ -1,143 +1,108 @@
-# Pluggable Platform Architecture Roadmap
+# Activity and Capability Platform Roadmap
 
-> **Status:** Exploratory
-> **Affected areas:** `kiki-core`, `kiki-runtime`, `kiki-dcs`, `kiki-api`, `kiki-speech`, `kiki-vr`
+> **Status:** Active
+> **Affected areas:** Rio, native clients, Core integration, contracts and IPC
 
 ## Goal
 
-Transform Kiki from a DCS-specific voice companion into a pluggable voice companion
-platform where applications (DCS, music players, racing sims, debrief tools) and
-renderers (VR overlay, 3D avatar, desktop HUD) are composable plugins that can run
-locally or on remote machines.
+Deliver a voice companion that supports General conversation, military/naval
+Radio Training for the F-14 audience, and retained DCS integration through the
+accepted Activity/Capability boundaries. Deliver Mac-local General first, local
+Radio Training next, and remote iOS client access afterward.
 
 ## Why This Is A Roadmap Item
 
-This work affects nearly every crate boundary in the workspace. It redefines what
-`kiki-core` owns, how `kiki-runtime` assembles subsystems, and how the audio/speech
-pipeline discovers what it can do. It must be shaped carefully before committing to
-delivery, and it spans many PRs across multiple crates.
-
-The strongest concrete driver is **cross-platform deployment**: DCS and VR hardware
-live on Windows, but the recognition engine, AI service, and desktop UI could run on
-macOS or Linux. A pluggable architecture makes the plugin boundary the network
-boundary, enabling split-machine deployment as a natural consequence rather than a
-bespoke relay protocol.
+The outcome crosses session composition, domain behavior, native-client
+contracts, presentation, and physical qualification. It requires multiple
+reviewable changes; a generic plugin framework is not itself the user outcome.
 
 ## Current Status
 
-Kiki is a working DCS World voice companion for the F-14 Tomcat. The domain logic in
-`kiki-core` is conceptually generic in places (checklists, overlays, transcripts, rule
-engine) but still DCS-bound in others (aircraft definitions, intent catalog with
-VAICOM execution metadata, closed `RecipientClass` enum, F-14-specific
-`ContextSnapshotV2`). The `ToolBridge` still uses hardcoded intent-prefix dispatching.
-
-No non-DCS integration exists today. No second aircraft has been added despite the
-multi-aircraft data architecture being declared complete.
-
-**Next step:** Foundation work (data pipeline tech debt, gauge DX tooling, domain-scoped
-event model) is sequenced before Phase 0.5. The typed relay builds on a cleaner data
-layer. See [roadmap README](README.md#delivery-sequencing) for milestone ordering and
-[RFC section 9](../arch/plugin-architecture-rfc.md#9-delivery-strategy) for Phase 0.5
-design.
-
-The narrower [Rio-owned voice path](provider-backed-realtime-voice-path.md) keeps
-Core/DCS on Windows and uses existing protected Core control/state interfaces.
-It can deliver a Mac native client without this raw-ingest relay or general plugin
-extraction; this roadmap's broader platform outcome remains exploratory.
+The existing same-Mac native voice path has scoped qualification with simulated
+Core. Rio still composes Core dependencies and fixed DCS policy/tools. General
+is specified but not implemented or physically qualified. The
+[boundary decision](../adr/activity-capability-and-client-boundaries.md) is
+accepted direction; it does not claim the target architecture already ships.
 
 ## Pilot-Visible Outcomes
 
-- **Cross-platform Kiki**: run the brain (recognition, AI, UI) on macOS while DCS and
-  VR run on a Windows machine, connected over the local network.
-- **Multi-application sessions**: control music playback while flying in DCS, or review
-  a TacView debrief with voice commands, without rebuilding or reconfiguring.
-- **New application domains**: racing sim spotter, non-VR game integration, 3D avatar
-  rendering for Rio, each added as independent plugins without core changes.
+- A Mac user can converse with Kiki without Core or DCS.
+- An F-14-oriented learner can later practice military/naval aviation radio
+  exchanges locally without a running simulator.
+- An iOS client can later use a Host's voice experience without hosting Rio,
+  provider credentials, or capability execution.
+- Existing DCS operation remains available throughout the transition.
 
 ## Technical Enablers
 
-See [../arch/plugin-architecture-rfc.md](../arch/plugin-architecture-rfc.md) for the
-full architectural exploration. The major capabilities that must exist:
+The first usable outcome is [General voice chat](../specs/general-voice-chat.md),
+using the existing Mac client and Rio lifecycle. Its composition separation and
+single-version mode reporting do not require Activity switching, a capability
+registry, external-action tools, or remote transport.
 
-1. **Plugin trait system** -- `AppPlugin` (context + intents + execution) and
-   `RenderPlugin` (feedback rendering) traits in `kiki-core` with a `PluginRegistry`
-   for lifecycle management.
-2. **Decoupled kiki-core** -- DCS-specific logic (aircraft, comms routing, VAICOM
-   execution metadata, F-14 context model) extracted from `kiki-core` into `kiki-dcs`
-   as the first `AppPlugin` implementation.
-3. **Extensible intent and recipient model** -- `RecipientClass` becomes an open,
-   plugin-contributed registry rather than a closed enum. Intent definitions split
-   recognition data (phrases, routing) from execution metadata (VAICOM IDs, device
-   commands).
-4. **Generic context bus** -- `WorldModel` decoupled from `kiki-dcs` types. Plugins
-   publish typed context through a shared bus; the platform aggregates and serializes
-   for consumers (Rio, API, UI).
-5. **Remote plugin transport** -- `RemoteAppPlugin` and `RemoteRenderPlugin` proxies
-   that bridge the plugin traits over WebSocket, enabling split-machine deployment.
-6. **Flexible audio topology** -- Audio capture and playback sources configurable as
-   local (macOS mic) or remote (VR headset mic on Windows), reusing the existing audio
-   WebSocket protocol.
+Local Radio Training follows General qualification. Its
+[initial scope](../specs/radio-training.md) starts with a small approved exercise
+subset from `fighter-radio-comm-training-docs`, reorganized for Kiki use. Reuse
+existing card/readback/feedback material before designing new mechanisms. Select
+the exercise, content ownership/version boundary, minimal feedback, and simple
+drill lifecycle. Neither a generalized registry nor live Activity switching is
+required for the first training delivery.
+
+Remote iOS access then extends the local voice experience over a user-managed
+LAN. The [remote-client scope](../specs/remote-client-voice-session.md) excludes
+public-network hardening and product-managed VPN/Tailscale access. Users arrange
+wider reachability themselves. Design the smallest connection/media protocol
+needed for the existing voice lifecycle; no device-management or remote-training
+state platform is required. Client networking remains separate from remote DCS
+execution and generalized remote capability hosting.
 
 ## Key Risks / Unknowns
 
-- **Premature generalization**: the project has exactly one application domain (DCS)
-  and one aircraft (F-14). Abstracting before proving the boundaries with a second
-  concrete integration risks designing traits that do not fit real use cases. This is
-  the primary risk and the reason the status is Exploratory.
-- **Speech pipeline adaptation**: the grammar/recognition system partitions by
-  `RecipientClass`. Multi-plugin grammar composition introduces collision and
-  disambiguation challenges. The Vosk recognizer requires all phrases at session start;
-  dynamic grammar changes require recognizer re-initialization.
-- **Complexity cost**: plugin indirection adds dynamic dispatch, serialization
-  boundaries, and debugging difficulty. The current codebase benefits from typed,
-  direct access patterns.
-- **Network latency for audio**: when audio hardware is remote (VR headset on Windows),
-  audio must stream over the network to the recognition engine. At ~48 KB/s (24kHz
-  PCM16) this is low bandwidth, but adds latency to the recognition path.
+- Native mode reporting needs a contract change and explicit version-mismatch tests.
+- Making Core optional must not weaken DCS validation or unknown/no-replay rules.
+- Offline tests cannot establish physical Mac microphone/playback usability.
+- The selected training subset, content adaptation, minimal feedback, and drill
+  lifecycle still need concrete acceptance scenarios.
+- LAN connection setup, remote media/protocol design, and physical iOS
+  qualification remain open; public-network hardening is excluded.
+
+These later decisions do not block slicing the specified General delivery.
 
 ## Dependencies
 
-- [code-driven-rule-engine tech debt](../tech-debt/code-driven-rule-engine.md) --
-  beneficial but not a hard gate; can proceed concurrently
-- [ADR-005 Headless Core Mode](../adr/headless-core-composition.md) -- established
-  the kiki-core independence invariant that this work extends
-- [ADR-009 Aircraft Data Architecture](../adr/aircraft-data-architecture.md)
-  -- the multi-aircraft data model is the starting point for plugin-contributed vehicle
-  definitions; adding a second aircraft can proceed concurrently as independent
-  validation
-- [ADR-013 Dedicated Audio WebSocket](../adr/core-rio-audio-transport.md) --
-  the two-connection pattern (control + audio) that the plugin transport must follow
-- [Plugin Architecture RFC](../arch/plugin-architecture-rfc.md) -- the full
-  architectural exploration document
+- [General voice behavior](../specs/general-voice-chat.md)
+- [Native lifecycle](../specs/native-client-voice-session.md)
+- [Activity/Capability decision](../adr/activity-capability-and-client-boundaries.md)
+- [Rio topology and transition](../arch/rio-boundary.md)
+- [Native-client IPC](../ipc/native-client.md)
+- [Contract authority registry](../../contracts/README.md)
 
 ## Exit Criteria
 
-1. `kiki-core` contains zero DCS-specific imports, types, or constants.
-2. DCS support is delivered entirely through a `kiki-dcs` crate implementing the plugin
-   traits, with no behavioral regression.
-3. At least one non-DCS `AppPlugin` runs in production (even a minimal one like music
-   control or a training/practice mode).
-4. The system runs across two machines (macOS brain + Windows DCS/VR) using the remote
-   plugin transport.
-5. The plugin traits, wire protocol, and context bus are documented in `contracts/` and
-   `docs/ipc/`.
+- General satisfies its owning spec, including a physical same-Mac journey with
+  Core absent and preserved DCS regression behavior.
+- Local military/naval Radio Training satisfies an accepted behavior spec and
+  qualifies an explicit scenario without Core or DCS.
+- Remote iOS client access satisfies its accepted contract and behavior spec,
+  including physical General conversation, one Host-owned training drill, and
+  fresh-drill recovery after connection loss; no training synchronization is required.
+- General and Training cannot dispatch DCS actions; domain state remains with
+  its owner. A capability registry is not required to prove that behavior.
+- Owning architecture, specs, contracts, and module docs describe the delivered
+  behavior and its limits.
 
 ## Non-Goals
 
-- Dynamic plugin loading at runtime (`.so`/`.dll` hot-reload). Plugins are statically
-  linked workspace crates, selected by feature flags or binary target.
-- A third-party plugin marketplace or SDK. The plugin traits are an internal
-  architecture boundary, not a public API.
-- Replacing Rio's role as the AI conversation layer. Non-sim integrations (music,
-  TacView) may route through Rio tool calls rather than implementing full `AppPlugin`
-  traits.
-- Completing all listed application plugins (music, racing, avatar, TacView). This
-  roadmap item succeeds when the platform supports plugins; individual plugins are
-  separate efforts.
+- Dynamic plugin loading, a marketplace, or a public plugin SDK.
+- Relocating DCS crates or the world model merely to demonstrate a boundary.
+- Requiring remote DCS/capability execution before remote client access.
+- Treating the earlier plugin RFC's full traits, renderer extensions, or typed
+  raw-ingest relay as accepted requirements of this delivery.
+- Changing Windows/DCS defaults or bundling CI/governance/release policy reform.
 
 ## Closeout Rule
 
-When this item completes, durable architectural results should move to
-`docs/arch/plugin-architecture.md` (graduating from the RFC), relevant ADRs, and updated
-`contracts/`. Because roadmap items stay forward-looking, this file should then be
-retired or reduced to a roadmap index pointer once those owning docs exist.
+Keep implementation truth in the linked owners. When these outcomes are
+qualified, reduce this roadmap to remaining outcome-level work or retire it
+through the repository workflow; issue status and evidence history stay in
+GitHub rather than becoming a parallel tracker here.

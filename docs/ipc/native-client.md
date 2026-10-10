@@ -36,6 +36,21 @@ clear/cancel/truncate acknowledgement deadlines. The gateway's scheduling and
 queue budgets are below; live provider and physical media paths must qualify against
 these budgets. Do not add a separate lifecycle model or policy-validation service.
 
+## General mode contract design
+
+The current schema has no authoritative conversation-mode report and represents
+Core readiness only as ready or unavailable. It does not yet express the
+[General requirements](../specs/general-voice-chat.md#gv-01--explicit-general-configuration).
+The accepted [boundary decision](../adr/activity-capability-and-client-boundaries.md)
+requires a contract update before General gateway/client integration ships.
+
+Contract design must specify mode reporting, applicable readiness, and one
+supported version shared by client and Rio. Update the schema/profile, registered
+consumers, and fixtures together. Matching peers must work; a mismatched version
+must fail before operation admission with update guidance. No old-version
+support, negotiation, or fallback decoder is required. This section records design
+requirements, not an extension to the currently implemented v1 wire protocol.
+
 ## Local connection and trust
 
 Use one Unix-domain stream socket at the profile's relative path under the same

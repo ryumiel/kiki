@@ -102,6 +102,12 @@ raw DCS relay or general extension extraction.
 
 ## Consequences
 
+The [Activity/Capability boundary decision](activity-capability-and-client-boundaries.md)
+extends these ownership rules to General and Radio Training without requiring
+Core. The simulation composition below remains the DCS preparation path; it is
+not a prerequisite for those Activities. This record continues to own provider,
+client-media, and cockpit authority rather than General's selection behavior.
+
 Provider-independent orchestration and real Core validation can be tested on
 macOS without cloud credentials, Vosk, DCS or hardware. Explicit adapters expose
 the unavailable boundaries rather than replacing Core with canned success.

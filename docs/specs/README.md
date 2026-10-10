@@ -13,7 +13,11 @@ For system architecture, see [../arch/overview.md](../arch/overview.md). For con
 - [persona-boundaries.md](persona-boundaries.md) — persona goals, allowed style variation, and non-negotiable safety boundaries
 - [comms-intents.md](comms-intents.md) — comm intent and checklist spec entry point
 - [native-client-voice-session.md](native-client-voice-session.md) — intended Kiki desktop client mode, Start/End, PTT, ownership, playback, reconnect and action outcomes
+- [general-voice-chat.md](general-voice-chat.md) — intended same-Mac general voice conversation without Core, DCS, or action tools
 - [system-actions.md](system-actions.md) — system actions behavior spec
+
+- [radio-training.md](radio-training.md) — simple local drill scope and reuse of sibling training materials
+- [remote-client-voice-session.md](remote-client-voice-session.md) — LAN-only iOS scope and user-managed wider access
 
 ## Notes
 

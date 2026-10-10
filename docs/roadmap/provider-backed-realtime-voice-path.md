@@ -57,8 +57,10 @@ When this roadmap item closes:
 
 ## Technical Enablers
 
-The shipped same-Mac software and scoped physical baseline enable the remaining
-qualification work in this order:
+The [platform roadmap](pluggable-platform-architecture.md) now owns the next
+voice delivery: General, local military/naval Radio Training, then remote iOS
+access. The following order applies within remaining DCS/provider qualification;
+it is not a prerequisite for General:
 
 1. Qualify Mac Rio/client with Windows Core/DCS over protected existing control/state
    surfaces, including external Rio ownership, resync and truthful real DCS execution

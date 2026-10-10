@@ -52,6 +52,14 @@ an action recorded by the in-memory executor, not a DCS effect.
 
 ## Provider and media boundary
 
+The preceding composition and tool flow describe the implemented DCS baseline.
+The [intended General transition](../docs/arch/rio-boundary.md#intended-activity-and-capability-transition)
+reuses `ConversationSession` and native media while separating policy/tool
+configuration and Core resource allocation. The
+[General spec](../docs/specs/general-voice-chat.md) owns behavior, and the
+[local IPC owner](../docs/ipc/native-client.md#general-mode-contract-design)
+owns the required contract design. This is not an implemented General route.
+
 [The internal provider interface](src/conversation/provider.ts) covers configuration,
 capabilities, health, context, turns, interruption, transcripts and complete tool proposals.
 The proposal promise delivers the correlated result; `null` suppresses obsolete or duplicate
