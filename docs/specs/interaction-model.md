@@ -5,6 +5,13 @@
 
 This document captures the intended interaction model for Kiki as a voice-first VR companion. It describes product behavior and operating constraints, not implementation ownership or runtime topology.
 
+The context-first, two-lane, and VR rules below govern DCS interaction. They do
+not impose cockpit context, a fast lane, or VR on standalone
+[General voice chat](general-voice-chat.md). The accepted wider Activity/Capability
+direction is owned by the
+[boundary decision](../adr/activity-capability-and-client-boundaries.md), with
+delivery sequencing in the [platform roadmap](../roadmap/pluggable-platform-architecture.md).
+
 For current system architecture, see [../arch/overview.md](../arch/overview.md). For the specs bucket index, see [README.md](README.md). For concrete comm intent behavior, see [comms-intents.md](comms-intents.md).
 
 ## Product Intent

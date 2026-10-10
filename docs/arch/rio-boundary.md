@@ -3,7 +3,10 @@
 This document defines the architectural boundaries and dependency rules for **Rio**.
 
 ## Definition
-Rio is the orchestration layer of the system. It handles high-level intelligence, voice interaction, prompt construction, and best-effort intent recognition while remaining dependent on Core-owned contracts and state.
+Rio is the orchestration layer of the system. It handles high-level intelligence,
+voice interaction, prompt construction, and best-effort intent recognition.
+Its DCS integration depends on Core-owned contracts and state; the intended
+General and Radio Training compositions do not require Core.
 
 ## Boundary Summary
 
@@ -25,6 +28,9 @@ admission, conversation policy, provider operations and credentials. Core remain
 the only cockpit authority.
 
 ### Deployment and resource matrix
+
+This matrix describes implemented compositions. The intended General transition
+is described below; no General startup selector is implemented by this document.
 
 | Composition | Selectors | Rio resources | Retained consumers |
 |-------------|-----------|---------------|--------------------|
@@ -57,8 +63,8 @@ desktop owns physical devices and is not a provider worker.
 The [native-client behavior spec](../specs/native-client-voice-session.md) owns Start,
 End, PTT, ownership, playback, reconnect and observed action outcomes.
 
-The first target is the Kiki desktop client, Rio and a separately launched simulated
-Core on one Mac. The distributed target leaves Core/DCS on Windows and puts Rio
+The delivered first native target uses the Kiki desktop client, Rio and a separately
+launched simulated Core on one Mac. The distributed DCS target leaves Core/DCS on Windows and puts Rio
 and the Kiki desktop client on the Mac, using protected
 existing Core control/state interfaces. Raw DCS relay, moving WorldModel to macOS,
 and a general extension platform are not prerequisites. Existing Windows local/Grok
@@ -87,6 +93,39 @@ The shared validated tool path, lifecycle owners, supported subset and retry lim
 specified in [Rio architecture](../../rio/architecture.md) and [Rio README](../../rio/README.md).
 The explicit macOS simulation uses real Core validation and a simulated execution boundary.
 It changes no canonical Core schemas and grants Rio no simulation authority.
+
+## Intended Activity and Capability transition
+
+[Activity and Capability Authorization](../adr/activity-capability-and-client-boundaries.md)
+owns domain authorization and alternatives. The
+[provider decision](../adr/conversation-provider-and-core-simulation.md) owns
+Host/client authority, and the [remote-client deployment decision](../adr/remote-client-deployment.md)
+owns iOS roles and network boundaries. Rio is the Host: its existing
+session engine retains provider connections, operation identity, admission,
+interruption, and outcome ownership. Clients retain UI, capture, and playback.
+Activities select purpose and permissions; capabilities own domain state and
+validation. Connectivity alone never authorizes a tool.
+
+The first transition is the existing same-Mac client connected to Rio in
+[General mode](../specs/general-voice-chat.md), with no Core resources or action
+tools. Reuse the existing session and native media implementation, introducing
+only configuration separation and authoritative mode reporting. The normal DCS
+composition remains available; no DCS implementation relocation is required.
+
+Radio Training later supplies a domain capability independent of Core; DCS uses
+an adapter around its existing authoritative backend. A minimal capability seam
+is justified by those consumers, not by hypothetical plugins. iOS later connects
+as a client to Rio; client networking is separate from remote DCS/capability
+execution. The first [training scope](../specs/radio-training.md) reuses selected sibling
+content through a minimal local integration; a registry is not required first.
+The initial [iOS scope](../specs/remote-client-voice-session.md) is LAN-only, with
+wider VPN/Tailscale connectivity managed by the user. The Host owns training
+state and evaluation; clients carry voice/control without training-state
+synchronization. The first drill is abandoned on connection loss and starts fresh
+after explicit recovery. Native and remote clients each use the single supported
+version of their respective protocol; mismatches fail without old-peer fallback.
+Detailed drill content and remote wire design remain to be specified. The [platform roadmap](../roadmap/pluggable-platform-architecture.md)
+owns sequencing; the earlier plugin RFC does not define this accepted transition.
 
 ## Strict Boundaries
 To maintain system modularity and prevent tight coupling with simulation-specific protocols, the following boundary rules are enforced:

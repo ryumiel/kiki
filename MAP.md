@@ -25,6 +25,7 @@
 - What is the overall system architecture? → [docs/arch/overview.md](docs/arch/overview.md)
 - Where is the unified DCS data plane architecture? → [docs/arch/unified-dcs-data-plane.md](docs/arch/unified-dcs-data-plane.md)
 - Where is the Core vs Rio boundary? → [docs/arch/rio-boundary.md](docs/arch/rio-boundary.md)
+- How do Activities authorize domain capabilities? → [docs/adr/activity-capability-and-client-boundaries.md](docs/adr/activity-capability-and-client-boundaries.md)
 - Where are decision records indexed? → [docs/adr/README.md](docs/adr/README.md)
 - Why does headless mode live in `kiki-runtime` + `kiki-headless`? → [docs/adr/headless-core-composition.md](docs/adr/headless-core-composition.md)
 - What are the normative PTT channel assignment rules? → [docs/adr/channel-assignment-rules.md](docs/adr/channel-assignment-rules.md)
@@ -35,7 +36,6 @@
 - Where is the wire-format naming convention decision documented? → [docs/adr/wire-format-naming-convention.md](docs/adr/wire-format-naming-convention.md)
 - Where is the contract source-of-truth policy documented? → [docs/adr/contract-source-of-truth.md](docs/adr/contract-source-of-truth.md)
 - Where are provider ownership and explicit Core simulation decisions recorded? → [docs/adr/conversation-provider-and-core-simulation.md](docs/adr/conversation-provider-and-core-simulation.md)
-- Why are DCS-BIOS subscriptions behind a domain catalog boundary? → [docs/adr/control-catalog-boundary.md](docs/adr/control-catalog-boundary.md)
 - Where is external harness integration documented? → [docs/harness/README.md](docs/harness/README.md)
 - Where is known structural debt tracked? → [docs/tech-debt/README.md](docs/tech-debt/README.md)
 
@@ -104,6 +104,7 @@
 - Where are Rust ops tools documented? → [crates/kiki-tools/README.md](crates/kiki-tools/README.md)
 - Where is Rio documented? → [rio/README.md](rio/README.md)
 - Where is intended Kiki desktop client-mode voice behavior documented? → [docs/specs/native-client-voice-session.md](docs/specs/native-client-voice-session.md)
+- Where is DCS-free general voice chat specified? → [docs/specs/general-voice-chat.md](docs/specs/general-voice-chat.md)
 
 ## Codegen
 

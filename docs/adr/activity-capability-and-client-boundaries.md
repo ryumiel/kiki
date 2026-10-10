@@ -1,0 +1,79 @@
+# Activity and Capability Authorization
+
+## Context
+
+Kiki's DCS voice path already separates conversation from cockpit authority.
+General conversation and military/naval radio practice for the F-14 audience
+need domain permissions that do not depend on a running simulator or on which
+capabilities happen to be connected.
+
+## Decision
+
+Activities express the user's purpose and determine permitted functionality.
+General, Radio Training, and DCS are the accepted Activity direction.
+Capabilities provide domain functionality and own domain state and validation;
+registration or connectivity does not itself grant an Activity execution rights.
+
+General and Radio Training do not require Core or DCS and cannot dispatch DCS
+actions. Training owns scenario truth and evaluation rather than treating
+generated dialogue as authoritative domain state. Clients do not become owners
+of training state merely by connecting. DCS uses its existing authoritative
+domain backend; this decision does not relocate it.
+
+These authorization boundaries do not require a generic capability registry or
+live Activity switching. The first General delivery uses the smallest explicit
+configuration seam; the [General spec](../specs/general-voice-chat.md) owns
+selection, default, readiness, and lifecycle behavior. The
+[training spec](../specs/radio-training.md) owns the limited drill state lifetime
+and fresh-drill recovery behavior.
+
+## Rationale
+
+Separating Activity permission from capability availability prevents a connected
+DCS backend from gaining unintended authority in another Activity. Keeping
+scenario truth with the training domain prevents generated dialogue or client
+state from overriding the selected exercise and evaluator.
+
+A direct local seam can establish these boundaries before a second concrete
+consumer justifies a reusable framework. General proves independence from Core
+before training adds domain behavior.
+
+One Rio-authoritative Activity selection avoids a client presenting General
+while its Host is configured for DCS. Process-scoped selection avoids introducing
+live transition semantics before the first independent conversation works.
+Keeping drill truth on the Host lets the same exercise use Mac or iOS audio
+without a second state model; fresh-drill recovery bounds the initial lifecycle
+without persistence or resume machinery.
+
+## Rejected alternatives
+
+- Require simulated Core for all voice use: retains a cockpit dependency for
+  conversations that need no cockpit state or actions.
+- Grant execution rights from registration or connectivity: exposes domain
+  actions unrelated to the selected Activity.
+- Build the registry and Activity switching before General: adds mechanisms
+  unnecessary for its bounded behavior.
+- Configure client and Host Activity independently: permits misleading mode and
+  readiness presentation.
+- Treat generated dialogue or client progress as training truth: duplicates
+  domain authority without an offline or cross-Host requirement.
+
+## Consequences
+
+The authorization model is accepted direction, not implemented support. General
+requires composition separation and authoritative mode reporting; existing wire
+schemas remain unchanged until contract design lands. Training begins with
+selected existing material and a direct integration, not a framework. Detailed
+training acceptance behavior remains pending in its owning spec.
+
+The [provider decision](conversation-provider-and-core-simulation.md) owns
+provider, client-media, and cockpit authority. The independently changeable
+[remote-client deployment decision](remote-client-deployment.md) owns iOS roles
+and network boundaries; [native-client transport](native-client-transport.md)
+owns local transport policy. The [Rio boundary](../arch/rio-boundary.md) owns
+topology, and the [platform roadmap](../roadmap/pluggable-platform-architecture.md)
+owns sequencing. These references do not make deployment choices part of
+Activity authorization.
+
+The older plugin RFC's trait system, raw-ingest relay, marketplace, and dynamic
+loading are not required or accepted by this decision.

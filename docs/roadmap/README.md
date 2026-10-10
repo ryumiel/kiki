@@ -30,10 +30,10 @@ durable implementation detail belongs in [../arch/overview.md](../arch/overview.
 
 ## Roadmap Item Inventory
 
-Foundations and structural health are sequenced before feature follow-through. New features built
-on unresolved error propagation, incomplete CI coverage, or opaque observability carry hidden
-risk; fixing the substrate first reduces that risk for everything that follows.
-See [Delivery Sequencing](#delivery-sequencing) for the current milestone ordering.
+This inventory groups target outcomes; its order does not set delivery priority.
+[Delivery Sequencing](#delivery-sequencing) owns the current General-first order.
+Foundation and structural-health work blocks a delivery only when a concrete
+dependency is identified.
 
 ### Unstructured Error Types
 
@@ -200,28 +200,27 @@ See [Delivery Sequencing](#delivery-sequencing) for the current milestone orderi
   [../../desktop/README.md](../../desktop/README.md), and
   [ADR-015](../adr/gauge-denormalization-tuning.md) (gauge tooling).
 
-### Pluggable Platform Architecture
+### Activity and Capability Platform
 
-- **Status:** `Exploratory`
-- **Outcome:** Transform Kiki from a DCS-specific voice companion into a pluggable platform where
-  applications (DCS, music, racing sims) and renderers (VR overlay, 3D avatar) are composable
-  plugins that can run locally or on remote machines. The strongest concrete driver is cross-platform
-  split deployment: brain on macOS, DCS/VR on Windows.
-- **Roadmap doc:**
-  [pluggable-platform-architecture.md](pluggable-platform-architecture.md)
-- **Architecture RFC:**
-  [../arch/plugin-architecture-rfc.md](../arch/plugin-architecture-rfc.md)
-- **Next step:** Evaluate Phase 0.5 typed relay when raw ingest must move across hosts.
-  The Rio-owned native-client path uses existing Core control/state surfaces and does not
-  depend on that extraction. Full plugin traits remain deferred until a second use case
-  arrives. See [Delivery Sequencing](#delivery-sequencing).
+- **Status:** `Active`
+- **Outcome:** Mac-local General conversation, followed by local military/naval
+  Radio Training for the F-14 audience, then remote iOS client access.
+- **Current delivery:** [General voice chat](../specs/general-voice-chat.md),
+  without Core/DCS, tools, Activity switching, or a capability registry.
+- **Roadmap doc:** [pluggable-platform-architecture.md](pluggable-platform-architecture.md)
+- **Decision:** [Activity and Capability Authorization](../adr/activity-capability-and-client-boundaries.md)
+- **Later design:** Reorganize a small approved subset from the sibling training
+  project for a simple local drill. iOS is LAN-only; users manage wider
+  VPN/Tailscale access. Detailed drill and client behavior still need design;
+  neither a framework nor public-network hardening expands General scope.
 
 ## Delivery Sequencing
 
-Current delivery is organized into sequential milestones based on dependency ordering and
-risk reduction. With confidence gating in the delivered baseline, remaining voice-safety
-follow-through (flight-phase filtering and irreversible single-word commands) and release
-automation (zero CD pipeline today) remain operational priorities for later feature work.
+The next delivery is Mac-local General voice chat, then local military/naval
+Radio Training, then remote iOS client access, as owned by the
+[platform roadmap](pluggable-platform-architecture.md). Existing DCS, safety,
+foundation, and release work remains follow-through; it is not a prerequisite
+for the bounded General delivery unless a concrete dependency is identified.
 
 **Safety and cleanup.** The delivered baseline includes speech confidence gating,
 Rio connection recovery, and defensive runtime input checks. Desktop and Rio dependency
@@ -238,32 +237,26 @@ authoritative write path. Then, deliver gauge denormalization tuning infrastruct
 CLI tooling), which is self-contained in `kiki-dcs` and does not depend on the event model.
 Finally, finish desktop follow-through on top of the domain-scoped event model: mode-based layout,
 dev-mode gating, and legacy compatibility cleanup.
-Domain event payloads are designed aware of the plugin architecture's `plugins.dcs.*`
-namespace ([RFC § 11](../arch/plugin-architecture-rfc.md#11-unifiedstate-schema-evolution))
-but implemented independently.
+Domain event payloads follow the current [UI signal model](../arch/ui-observability.md).
+No speculative plugin namespace migration is a prerequisite.
 
 **Provider-backed cross-platform voice.** The Rio-owned OpenAI WebSocket adapter and
 independent Rust/Tauri client journey on one Mac with simulated Core are shipped,
-including scoped physical qualification. Next qualify Mac Rio/Kiki desktop with
-Windows Core/DCS using protected existing control/state interfaces and explicit
-external Rio ownership, then sustained use, device recovery and declared platform
-parity. Airbridge changes are not a delivery dependency. See the
+including scoped physical qualification. DCS-free General is the next voice
+outcome under the platform roadmap. Protected Mac Rio/Kiki desktop with Windows
+Core/DCS, explicit external Rio ownership, sustained use, device recovery, and
+platform parity remain DCS follow-through rather than prerequisites for General. Airbridge changes are not a delivery dependency. See the
 [provider roadmap](provider-backed-realtime-voice-path.md) for delivery gates. Existing
 Windows/local/Grok operation remains available; the Mac client does not imply Windows
 OpenAI parity or change its default.
-
-**Raw-ingest platform extraction.** The exploratory Plugin Phase 0.5 relay
-(`kiki-transport` + `kiki-relay`) moves raw source ingest so WorldModel can live elsewhere.
-It depends on a clean data layer, but is a separate direction: neither it nor general
-plugin extraction is a prerequisite for the Rio-owned voice/client deployment.
 
 **Frontend and remaining follow-through.** Desktop mode layout (Flying, Setup, Review
 composite views), flight-phase intent filtering, and legacy event deprecation. This depends
 on the foundations event model (composite views consume domain events), not on cross-platform
 deployment — these can overlap if bandwidth permits.
 
-**Backlog.** Desktop Review mode, Telemetry Group B expansion, plugin full traits (when
-second use case arrives), release pipeline maturation, xAI tool catalog expansion.
+**Backlog.** Desktop Review mode, Telemetry Group B expansion, release pipeline
+maturation, xAI tool catalog expansion.
 
 ## Future Direction
 

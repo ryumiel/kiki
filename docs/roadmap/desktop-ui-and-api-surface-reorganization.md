@@ -103,12 +103,6 @@ IntentTestingTab, DashboardView, and dev PTT controls from TranscriptView.
 - **Store split overhead.** The focused store layer adds subscription coordination across
   `connectionStore`, `connectivityStore`, and `flightStore`. The benefit must continue to outweigh
   the complexity for the component set we actually have.
-- **Plugin namespace evolution.** Domain event payloads are designed aware of the plugin
-  architecture's `plugins.dcs.*` namespace (see
-  [plugin-architecture-rfc.md § 11](../arch/plugin-architecture-rfc.md#11-unifiedstate-schema-evolution)).
-  Event payload field naming should use structures compatible with the future namespace
-  so that reconciliation at Plugin Phase 1 is a mapping exercise, not a redesign.
-  Implementation proceeds independently without plugin dependencies.
 
 ## Dependencies
 

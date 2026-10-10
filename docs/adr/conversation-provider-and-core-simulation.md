@@ -15,7 +15,8 @@ contract authority defined by [ADR-020](contract-source-of-truth.md).
 
 ## Decision
 
-Rio owns the logical conversation and the OpenAI Realtime provider session directly,
+Rio implements the Host role and owns the logical conversation and the OpenAI
+Realtime provider session directly,
 including provider authentication, wire events, response creation, recovery and
 provider media transport through its adapter boundary. Rio also owns context,
 supported tool mapping and correlation. Kiki's existing Rust/Tauri desktop is the
@@ -76,6 +77,9 @@ raw DCS relay or general extension extraction.
 
 ## Rejected alternatives
 
+- Replace Rio with a second Host daemon: duplicates existing conversation and
+  provider ownership instead of reusing its session lifecycle.
+
 - Keep Grok-specific calls in Rio composition: rejected because a second provider
   would duplicate orchestration, validation and lifecycle policy.
 - Require PCM for every provider: rejected because native provider media inside
@@ -101,6 +105,14 @@ raw DCS relay or general extension extraction.
   needed for this deployment.
 
 ## Consequences
+
+The [Activity/Capability boundary decision](activity-capability-and-client-boundaries.md)
+extends these ownership rules to General and Radio Training without requiring
+Core. The simulation composition below remains the DCS preparation path; it is
+not a prerequisite for those Activities. This record continues to own provider,
+client-media, and cockpit authority rather than General's selection behavior.
+The [remote-client deployment decision](remote-client-deployment.md) selects the
+iOS deployment roles and network boundary without redefining those authorities.
 
 Provider-independent orchestration and real Core validation can be tested on
 macOS without cloud credentials, Vosk, DCS or hardware. Explicit adapters expose
