@@ -8,10 +8,10 @@ const validateNativeClientContract = () => {
   const root = path.resolve(__dirname, "../../contracts");
   const load = (file) =>
     JSON.parse(fs.readFileSync(path.join(root, file), "utf8"));
-  const profile = load("native-client-v1.json");
+  const profile = load("native-client-v2.json");
   const schema = load("native-client.schema.json");
   const fixtures = load("fixtures/native-client.json");
-  assert.equal(profile.version, 1);
+  assert.equal(profile.version, 2);
   assert.equal(profile.transport, "unix_stream_ndjson");
   assert.equal(profile.socket_relative_path, "runtime/rio-client/control.sock");
   // Darwin sun_path has 104 bytes; reserve one for the NUL terminator.

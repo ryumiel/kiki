@@ -505,6 +505,199 @@ export interface CapabilityRequest {
   reason: string;
 }
 
+export type NativeClientMessage =
+  | {
+      type: "hello";
+      request_id: number;
+      version: number;
+    }
+  | {
+      type: "media_ready";
+      request_id: number;
+      ready: boolean;
+    }
+  | {
+      type: "start";
+      request_id: number;
+    }
+  | {
+      type: "end";
+      request_id: number;
+      operation_id: string | null;
+    }
+  | {
+      type: "ptt_press";
+      request_id: number;
+      operation_id: string;
+      utterance_id: number;
+      interrupted_output_id: number | null;
+      played_samples: number;
+    }
+  | {
+      type: "ptt_release";
+      request_id: number;
+      operation_id: string;
+      utterance_id: number;
+      final_samples: number;
+    }
+  | {
+      type: "input_abort";
+      request_id: number;
+      operation_id: string;
+      utterance_id: number;
+    }
+  | {
+      type: "outcomes";
+      request_id: number;
+      operation_id: string;
+    }
+  | {
+      type: "input_audio";
+      operation_id: string;
+      utterance_id: number;
+      start_sample: number;
+      pcm_base64: string;
+    }
+  | {
+      type: "playback";
+      operation_id: string;
+      output_id: number;
+      played_samples: number;
+      state: "playing" | "complete" | "aborted";
+    }
+  | {
+      type: "heartbeat";
+    };
+
+export type NativeServerMessage =
+  | {
+      type: "hello_reply";
+      request_id: number;
+      version: number;
+      result: "ok" | "invalid" | "busy";
+      mode: "dcs" | "general";
+      reason: string;
+    }
+  | {
+      type: "reply";
+      request_id: number;
+      result:
+        | "ok"
+        | "busy"
+        | "not_ready"
+        | "stale"
+        | "invalid"
+        | "not_retained"
+        | "capacity";
+      operation_id: string | null;
+      reason: string;
+    }
+  | (
+      | {
+          type: "status";
+          provider: "unavailable" | "connecting" | "ready";
+          core: "ready" | "unavailable";
+          operation_id: string | null;
+          input_active: boolean;
+          output_active: boolean;
+          reason: string;
+          mode: "dcs";
+        }
+      | {
+          type: "status";
+          provider: "unavailable" | "connecting" | "ready";
+          core: "not_applicable";
+          operation_id: string | null;
+          input_active: boolean;
+          output_active: boolean;
+          reason: string;
+          mode: "general";
+        }
+    )
+  | {
+      type: "output_audio";
+      operation_id: string;
+      output_id: number;
+      start_sample: number;
+      pcm_base64: string;
+    }
+  | {
+      type: "output_done";
+      operation_id: string;
+      output_id: number;
+      final_samples: number;
+    }
+  | {
+      type: "output_abort";
+      operation_id: string;
+      output_id: number;
+      reason: string;
+    }
+  | {
+      type: "input_aborted";
+      operation_id: string;
+      utterance_id: number;
+      reason: string;
+    }
+  | {
+      type: "transcript";
+      operation_id: string;
+      speaker: "pilot" | "rio";
+      text: string;
+      final: boolean;
+    }
+  | {
+      type: "outcome";
+      record: {
+        trace_id: string;
+        operation_id: string;
+        result: "executed" | "rejected" | "unknown";
+        reason: string;
+        intent_id: string;
+      };
+    }
+  | (
+      | {
+          type: "outcomes_snapshot";
+          request_id: number;
+          operation_id: string;
+          retention: "retained";
+          /**
+           * @minItems 1
+           * @maxItems 128
+           */
+          records: [
+            {
+              trace_id: string;
+              operation_id: string;
+              result: "executed" | "rejected" | "unknown";
+              reason: string;
+              intent_id: string;
+            },
+            ...{
+              trace_id: string;
+              operation_id: string;
+              result: "executed" | "rejected" | "unknown";
+              reason: string;
+              intent_id: string;
+            }[],
+          ];
+        }
+      | {
+          type: "outcomes_snapshot";
+          request_id: number;
+          operation_id: string;
+          retention: "not_retained";
+          /**
+           * @maxItems 0
+           */
+          records: [];
+        }
+    )
+  | {
+      type: "heartbeat";
+    };
+
 export type StateCommsFrame = StateFrame & {
   payload: StateCommsPayload;
 };

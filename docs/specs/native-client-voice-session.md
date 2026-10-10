@@ -65,7 +65,7 @@ provider credentials.
 The exact protocol version is checked before Ready. The authenticated local
 connection owns input and output; a second connection receives busy. Connection
 loss revokes all media authority. No separate lease service, media ticket,
-capability registry or observer role is required in v1.
+capability registry or observer role is required in the native boundary.
 
 Native client versus legacy cloud input is selected in Rio process configuration;
 the [deployment matrix](../arch/rio-boundary.md#deployment-and-resource-matrix)
@@ -90,7 +90,7 @@ input, unconfirmed discard, or lost readiness carries no response or tool author
 An actual tool result may earn one continuation while the same committed turn remains
 current; each admission consumes its entitlement.
 
-The ordered v1 transport accepts only contiguous audio; gaps or duplicates abort. Missing
+The ordered native transport accepts only contiguous audio; gaps or duplicates abort. Missing
 input, including a missing final segment, reaches a bounded deadline and aborts the
 utterance explicitly; partial speech is not silently committed. Empty release stays
 idle. Held PTT has a finite deadline; expiry, explicit input abort, device change or
@@ -213,8 +213,8 @@ continue to govern cockpit interaction. The
 [legacy desktop audio protocol](../ipc/desktop-rio-audio.md) is not the new client
 protocol and must not be silently extended.
 
-The [v1 message schema](../../contracts/native-client.schema.json) and
-[profile](../../contracts/native-client-v1.json) now define the local boundary.
+The [v2 message schema](../../contracts/native-client.schema.json) and
+[profile](../../contracts/native-client-v2.json) now define the local boundary.
 [Local client IPC](../ipc/native-client.md) describes shared behavior and wire
 limits. Actual gateway, session, adapter and media implementations own stateful
 validation, finite runtime budgets and their tests.
@@ -233,7 +233,7 @@ delivered; its qualification limits are recorded below.
 ### Scope restraint
 
 Implement only the same-Mac Start/PTT/interrupt/End journey and truthful Core
-outcomes. Use existing modules and fixed v1 choices before adding abstractions.
+outcomes. Use existing modules and fixed native choices before adding abstractions.
 No LAN client support, discovery, pairing UI, dynamic capabilities, live source
 handover, durable history, generalized result queries or speculative worker
 framework is required. New abstractions need a concrete acceptance case in this

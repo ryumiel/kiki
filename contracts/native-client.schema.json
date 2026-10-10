@@ -1,8 +1,8 @@
 {
   "$schema": "http://json-schema.org/draft-07/schema#",
   "$id": "https://kiki.local/contracts/native-client.schema.json",
-  "title": "Kiki local native client v1",
-  "description": "Intended contract; no runtime implementation yet. Validate direction using definitions/client or definitions/server. Semantic transitions and framing are owned by docs/ipc/native-client.md. The kiki-* formats are required assertions, defined in docs/ipc/native-client.md and checked by rio/scripts/native-client-formats.cjs; validators must register them and reject unknown formats.",
+  "title": "Kiki local native client v2",
+  "description": "Validate direction using definitions/client or definitions/server. Semantic transitions and framing are owned by docs/ipc/native-client.md. The kiki-* formats are required assertions, defined in docs/ipc/native-client.md and checked by rio/scripts/native-client-formats.cjs; validators must register them and reject unknown formats.",
   "definitions": {
     "client": {
       "oneOf": [
@@ -330,6 +330,45 @@
           "type": "object",
           "properties": {
             "type": {
+              "const": "hello_reply"
+            },
+            "request_id": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 2147483647
+            },
+            "version": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 2147483647
+            },
+            "result": {
+              "enum": ["ok", "invalid", "busy"]
+            },
+            "mode": {
+              "enum": ["dcs", "general"]
+            },
+            "reason": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128,
+              "format": "kiki-safe-text"
+            }
+          },
+          "required": [
+            "type",
+            "request_id",
+            "version",
+            "result",
+            "mode",
+            "reason"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
               "const": "reply"
             },
             "request_id": {
@@ -387,7 +426,7 @@
               "enum": ["unavailable", "connecting", "ready"]
             },
             "core": {
-              "enum": ["unavailable", "ready"]
+              "enum": ["unavailable", "ready", "not_applicable"]
             },
             "operation_id": {
               "anyOf": [
@@ -413,6 +452,9 @@
               "minLength": 1,
               "maxLength": 128,
               "format": "kiki-safe-text"
+            },
+            "mode": {
+              "enum": ["dcs", "general"]
             }
           },
           "required": [
@@ -422,7 +464,8 @@
             "operation_id",
             "input_active",
             "output_active",
-            "reason"
+            "reason",
+            "mode"
           ],
           "additionalProperties": false,
           "allOf": [
@@ -441,6 +484,29 @@
                   },
                   "output_active": {
                     "const": false
+                  }
+                }
+              }
+            },
+            {
+              "if": {
+                "properties": {
+                  "mode": {
+                    "const": "dcs"
+                  }
+                }
+              },
+              "then": {
+                "properties": {
+                  "core": {
+                    "enum": ["ready", "unavailable"]
+                  }
+                }
+              },
+              "else": {
+                "properties": {
+                  "core": {
+                    "const": "not_applicable"
                   }
                 }
               }

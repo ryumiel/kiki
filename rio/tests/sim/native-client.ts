@@ -12,6 +12,7 @@ import net from "node:net";
 import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import WebSocket, { WebSocketServer } from "ws";
+import type { ClientSnapshot } from "../../../desktop/src/contracts/ClientSnapshot";
 import { CONTRACT_VERSION } from "../../src/contracts/index";
 import { DeterministicProvider } from "../../src/conversation/deterministic";
 import { ConversationSession } from "../../src/conversation/session";
@@ -120,13 +121,7 @@ async function assertSocketRefused(url: string): Promise<void> {
 type PeerEvent = {
   event: string;
   accepted?: boolean;
-  snapshot: {
-    authorized: boolean;
-    recovery: string;
-    operation_active: boolean;
-    core_ready: boolean;
-    observed_actions: string[];
-  };
+  snapshot: ClientSnapshot;
 };
 class Peer {
   readonly child: ChildProcessWithoutNullStreams;
@@ -490,6 +485,7 @@ async function main() {
       conversation,
       provider,
       () => coreCoordinator.isReady() && coreState.isSynchronized(),
+      "dcs",
     );
     await gateway.listen();
     worker = new Peer(
@@ -507,6 +503,8 @@ async function main() {
     );
     const ready = await worker.event("ready");
     assert.equal(ready.snapshot.operation_active, false);
+    assert.equal(ready.snapshot.conversation_mode, "dcs");
+    assert.equal(ready.snapshot.core_applicable, true);
     worker.send({ op: "start" });
     const started = await worker.event("start");
     assert.equal(started.snapshot.operation_active, true);

@@ -228,7 +228,7 @@ controls and presentation. Desktop client mode must attach to Rio without starti
 a local Core/runtime or competing Rio supervisor. Its composition is owned by
 [the desktop module](../desktop/README.md); no Airbridge change is required.
 
-### Minimal v1 composition
+### Minimal native composition
 
 Keep one Node/TypeScript service. `index.ts` composes the existing conversation,
 provider and Core clients with one local native-client endpoint. Use ordinary
@@ -237,7 +237,11 @@ actor framework or generalized session registry for one controller.
 
 The [local client protocol](../docs/ipc/native-client.md),
 [message schema](../contracts/native-client.schema.json) and
-[profile](../contracts/native-client-v1.json) define the selected same-Mac boundary.
+[profile](../contracts/native-client-v2.json) define the selected same-Mac boundary.
+Production selects DCS explicitly. Dedicated v2 hello admission binds Rio mode
+before devices or operations; status retains that mode and Core applicability.
+See the [IPC owner](../docs/ipc/native-client.md#general-mode-contract-design)
+for mismatch, loss and reconnect semantics. General startup remains separate.
 A private Unix socket carries ordered JSON control and short base64 PCM frames.
 The connection is the input/output owner. Fixed protocol/audio version replaces
 generic capability negotiation. Bounded queues with reserved control handling
@@ -248,7 +252,7 @@ unchanged and is selected instead of the native source, never concurrently.
 
 Use direct WebSocket as the first OpenAI transport, reusing the current `ws`
 dependency and 24 kHz mono PCM16 seam, matching the
-[audio profile](../contracts/native-client-v1.json). The bounded live exchange is
+[audio profile](../contracts/native-client-v2.json). The bounded live exchange is
 recorded separately in the spec; transport choice alone is not a compatibility
 claim. The adapter owns configuration acknowledgement, explicit PTT commit,
 response creation/cancellation and output-to-provider-item mapping. Keep the

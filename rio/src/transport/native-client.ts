@@ -2,7 +2,7 @@
 import { types } from "node:util";
 
 const schema: RootSchema = require("../../../contracts/native-client.schema.json");
-const profile: Profile = require("../../../contracts/native-client-v1.json");
+const profile: Profile = require("../../../contracts/native-client-v2.json");
 
 type Direction = "client" | "server";
 interface Schema {

@@ -1,4 +1,5 @@
 import type { Socket } from "node:net";
+import type { NativeClientMessage } from "../contracts/generated-types";
 import type { ConversationProvider } from "../conversation/provider";
 import type { ConversationSession } from "../conversation/session";
 import { encodeNativeClient, NativeClientDecoder } from "./native-client";
@@ -9,54 +10,13 @@ import {
 } from "./native-endpoint";
 import { NativeWriter } from "./native-writer";
 
-const nativeProfile: { limits: { outcome_capacity: number } } =
-  require("../../../contracts/native-client-v1.json");
+const nativeProfile: { version: number; limits: { outcome_capacity: number } } =
+  require("../../../contracts/native-client-v2.json");
 const OUTCOME_ROUTING_RETENTION_MS = 60_000;
 const MAX_PENDING_REJECTIONS = 4;
 
-// NativeClientDecoder validates the client direction before delivering a value.
-type ClientMessage =
-  | { type: "hello"; request_id: number; version: number }
-  | { type: "media_ready"; request_id: number; ready: boolean }
-  | { type: "start"; request_id: number }
-  | { type: "end"; request_id: number; operation_id: string | null }
-  | {
-      type: "ptt_press";
-      request_id: number;
-      operation_id: string;
-      utterance_id: number;
-      interrupted_output_id: number | null;
-      played_samples: number;
-    }
-  | {
-      type: "ptt_release";
-      request_id: number;
-      operation_id: string;
-      utterance_id: number;
-      final_samples: number;
-    }
-  | {
-      type: "input_abort";
-      request_id: number;
-      operation_id: string;
-      utterance_id: number;
-    }
-  | { type: "outcomes"; request_id: number; operation_id: string }
-  | {
-      type: "input_audio";
-      operation_id: string;
-      utterance_id: number;
-      start_sample: number;
-      pcm_base64: string;
-    }
-  | {
-      type: "playback";
-      operation_id: string;
-      output_id: number;
-      played_samples: number;
-      state: "playing" | "complete" | "aborted";
-    }
-  | { type: "heartbeat" };
+// Decoder validates the generated client union before delivery.
+type ClientMessage = NativeClientMessage;
 type Output = { id: number; samples: number; played: number; done: boolean };
 type OwnedOperation = { expiresAt: number | null; lastOutputId: number };
 type Attachment = {
@@ -92,6 +52,7 @@ export class NativeGateway {
     private readonly session: ConversationSession,
     private provider: ConversationProvider | null,
     private readonly coreReady: () => boolean,
+    private readonly mode: "dcs" | "general",
   ) {}
 
   get path(): string {
@@ -306,7 +267,13 @@ export class NativeGateway {
         : a.startPending
           ? "connecting"
           : "unavailable",
-      core: this.coreReady() ? "ready" : "unavailable",
+      mode: this.mode,
+      core:
+        this.mode === "general"
+          ? "not_applicable"
+          : this.coreReady()
+            ? "ready"
+            : "unavailable",
       operation_id: operation,
       input_active: !!operation && a.pressed !== null,
       output_active: !!operation && a.output !== null,
@@ -382,11 +349,16 @@ export class NativeGateway {
         replied = true;
         socket.end(
           encodeNativeClient("server", {
-            type: "reply",
+            type: "hello_reply",
             request_id: message.request_id,
-            result: "busy",
-            operation_id: null,
-            reason: "attachment_busy",
+            version: nativeProfile.version,
+            mode: this.mode,
+            result:
+              message.version === nativeProfile.version ? "busy" : "invalid",
+            reason:
+              message.version === nativeProfile.version
+                ? "attachment_busy"
+                : "unsupported_version",
           }),
           () => socket.destroy(),
         );
@@ -468,7 +440,7 @@ export class NativeGateway {
         this.revoke(a);
         return;
       }
-      if (message.version !== 1) {
+      if (message.version !== nativeProfile.version) {
         this.rejectedSockets.add(a.socket);
         const timer = setTimeout(() => a.socket.destroy(), 5_000);
         timer.unref();
@@ -478,10 +450,11 @@ export class NativeGateway {
         });
         a.socket.end(
           encodeNativeClient("server", {
-            type: "reply",
+            type: "hello_reply",
             request_id: message.request_id,
+            version: nativeProfile.version,
+            mode: this.mode,
             result: "invalid",
-            operation_id: null,
             reason: "unsupported_version",
           }),
           () => a.socket.destroy(),
@@ -492,7 +465,14 @@ export class NativeGateway {
         return;
       }
       a.hello = true;
-      this.reply(a, message.request_id, "ok", null, "version_accepted");
+      a.writer.send({
+        type: "hello_reply",
+        request_id: message.request_id,
+        version: nativeProfile.version,
+        result: "ok",
+        mode: this.mode,
+        reason: "version_accepted",
+      });
       this.status(a, "connected");
       return;
     }

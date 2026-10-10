@@ -168,6 +168,13 @@ export async function generateTypes(rootDir) {
     },
   ];
 
+  const nativeSchema = JSON.parse(
+    fs.readFileSync(
+      path.join(contractsDir, "native-client.schema.json"),
+      "utf8",
+    ),
+  );
+
   const jstsOptions = {
     bannerComment: "",
     additionalProperties: false,
@@ -190,6 +197,55 @@ export async function generateTypes(rootDir) {
 
     const ts = await compile(resolved, title, jstsOptions);
     generatedBlocks.push(ts.trim());
+  }
+
+  // JSTS drops object fields when allOf contains validation-only conditionals.
+  // Preserve the base shape and expand finite enum conditions from the owner.
+  // Numeric bounds and null-dependent invariants remain codec assertions.
+  function nativeTypeShape(node) {
+    if (node == null || typeof node !== "object") return node;
+    if (Array.isArray(node)) return node.map(nativeTypeShape);
+    const { allOf, ...base } = node;
+    if (allOf) {
+      if (!allOf.every((rule) => rule.if && rule.then))
+        throw new Error("Unsupported native type projection");
+      const conditional = allOf.find((rule) => {
+        const conditions = Object.entries(rule.if.properties ?? {});
+        if (conditions.length !== 1 || !rule.else) return false;
+        const [key, condition] = conditions[0];
+        return (
+          Object.hasOwn(condition, "const") && base.properties?.[key]?.enum
+        );
+      });
+      if (conditional) {
+        const [[key, condition]] = Object.entries(conditional.if.properties);
+        return {
+          oneOf: base.properties[key].enum.map((value) => {
+            const branch =
+              value === condition.const ? conditional.then : conditional.else;
+            const properties = structuredClone(base.properties);
+            for (const [name, constraint] of Object.entries(branch.properties))
+              properties[name] = { ...properties[name], ...constraint };
+            properties[key] = { const: value };
+            return nativeTypeShape({ ...base, properties });
+          }),
+        };
+      }
+    }
+    return Object.fromEntries(
+      Object.entries(base).map(([key, value]) => [key, nativeTypeShape(value)]),
+    );
+  }
+
+  for (const [direction, title] of [
+    ["client", "NativeClientMessage"],
+    ["server", "NativeServerMessage"],
+  ]) {
+    const resolved = nativeTypeShape(
+      fullyResolve(nativeSchema.definitions[direction], nativeSchema),
+    );
+    resolved.title = title;
+    generatedBlocks.push((await compile(resolved, title, jstsOptions)).trim());
   }
 
   // ---------------------------------------------------------------------------
