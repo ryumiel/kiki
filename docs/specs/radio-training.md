@@ -54,16 +54,21 @@ persistent progress, and richer transitions require a later concrete need.
 
 ## Source evidence and next decisions
 
-The source repository was inspected at revision
-`247d494500299ca61850fdc41416f2d6db559bf9`:
+The private source repository `ryumiel/fighter-radio-comm-training-docs` was
+inspected at revision `247d494500299ca61850fdc41416f2d6db559bf9`. Source access
+requires repository permission; these are restricted provenance references,
+not public links. Content adaptation must record any access gap and preserve
+the approved source/export policy when selecting material for Kiki.
 
-- [Source registry](https://github.com/ryumiel/fighter-radio-comm-training-docs/blob/247d494500299ca61850fdc41416f2d6db559bf9/sources/source_index.yaml)
+Paths below are relative to that source repository at the inspected revision:
+
+- `sources/source_index.yaml`
   owns source classifications and export policies.
-- [F-14B Fallon tower card](https://github.com/ryumiel/fighter-radio-comm-training-docs/blob/247d494500299ca61850fdc41416f2d6db559bf9/scenarios/custom/tower/knfl-tw-l2-0001.yaml)
+- `scenarios/custom/tower/knfl-tw-l2-0001.yaml`
   provides approved pilot-first/readback material with required items and checks.
   It is a candidate, not the selected first exercise or newly verified real-world
   procedure evidence.
-- [Training prompt](https://github.com/ryumiel/fighter-radio-comm-training-docs/blob/247d494500299ca61850fdc41416f2d6db559bf9/sources/training_prompts/fighter_radio_training_agent_prompt.md)
+- `sources/training_prompts/fighter_radio_training_agent_prompt.md`
   supplies reusable recipient/instructor and voice-feedback behavior; adapt only
   what the chosen exercise requires.
 
