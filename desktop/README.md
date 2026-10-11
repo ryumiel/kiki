@@ -96,8 +96,9 @@ Native media [operation and cleanup logs](../crates/kiki-desktop/src/native_medi
 use fixed phase, category, and outcome values through the existing local logger.
 Observed worker/control results and actual pause, join, or listener-removal
 outcomes are separate evidence; returned boundary errors retain ordinary error
-precedence. Client recovery text reflects ordinary status updates and does not
-retain a first fault. Logs do not establish first cause, complete chronology,
+precedence. Client recovery text follows ordinary status updates while local
+media is ready; an unresolved local-media fault stays visible while local
+readiness is revoked. Logs do not establish first cause, complete chronology,
 acoustic timing, or physical cause; missing evidence remains unknown.
 
 ## Current UI Model
