@@ -167,9 +167,9 @@ describe("deployment composition", () => {
       throw new Error(`unexpected command: ${command}`);
     });
     render(<App />);
-    expect(await screen.findByText(/Conversation mode: Unknown/)).toBeDefined();
+    expect(await screen.findByText(/Update both Rio/)).toBeDefined();
+    expect(screen.getByText(/Conversation mode: Unknown/)).toBeDefined();
     expect(screen.getByText("Core actions: unknown")).toBeDefined();
-    expect(screen.getByText(/Update both Rio/)).toBeDefined();
     for (const name of ["Start", "PTT"])
       expect(
         screen.getByRole("button", { name }).hasAttribute("disabled"),
