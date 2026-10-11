@@ -124,6 +124,40 @@ fn offline_native_peer_driver() {
                 report(op, &snapshot);
             }
             "snapshot" => report(op, &snapshot),
+            "media" => {
+                let (tx, mut rx) = oneshot::channel();
+                worker
+                    .send(Command::InspectMedia(tx))
+                    .expect("inspect media");
+                let deadline = Instant::now() + Duration::from_secs(2);
+                let media = loop {
+                    match rx.try_recv() {
+                        Ok(value) => break value,
+                        Err(oneshot::error::TryRecvError::Empty) => {
+                            assert!(Instant::now() < deadline, "media inspection timed out");
+                            thread::sleep(TICK);
+                        }
+                        Err(error) => panic!("media inspection failed: {error}"),
+                    }
+                };
+                println!(
+                    "\n{}",
+                    json!({"event": op, "media": media, "snapshot": snapshot.lock().clone()})
+                );
+                io::stdout().flush().expect("flush media report");
+            }
+            "drain" => {
+                let frames = command["frames"].as_u64().expect("device frames") as usize;
+                assert!((1..=48_000).contains(&frames), "bounded device frames");
+                worker
+                    .send(Command::DrainOutput(frames))
+                    .expect("drain output");
+                report(op, &snapshot);
+            }
+            "input_fault" => {
+                worker.send(Command::FailInput).expect("fail input");
+                report(op, &snapshot);
+            }
             "end" => {
                 let (tx, rx) = oneshot::channel();
                 worker.mark_end();

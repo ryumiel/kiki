@@ -273,6 +273,12 @@ or default switch is established by passing the Mac client journey.
 
 ### Qualification record (2026-10-05)
 
+The following record qualifies the scoped simulated-Core baseline. Core-free
+General uses the same native lifecycle but has a separate
+[qualification boundary](general-voice-chat.md#qualification-boundary); General
+software fixtures and physical observations must not inherit this record's
+simulated-Core result.
+
 The first source revision was `e9b8b801f9c64ce91ad82b78ad15782ed8190d9c`
 on Apple Silicon macOS 26.6.2 (25G83). Node was 26.10.0, npm 12.2.0,
 Cargo 1.99.0, and the Rio lockfile installed TypeScript 5.9.3, Vitest

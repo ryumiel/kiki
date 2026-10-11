@@ -1,7 +1,7 @@
 # General Voice Chat
 
-**Status:** Intended behavior for the first DCS-free Mac delivery; implementation
-and physical qualification are not established by this specification.
+**Status:** Implemented General software; physical same-Mac qualification remains
+required before the first DCS-free delivery is complete.
 
 ## Purpose and scope
 
@@ -121,8 +121,36 @@ are not replayed. Reconnection alone does not resume a conversation.
 Offline fixtures do not substitute for physical microphone/playback evidence.
 The physical qualification records the tested configuration and observed limits
 in the review/evidence system. It establishes no unmeasured latency guarantee.
-The Rio and desktop owners named below own missing implementation and physical
-qualification evidence; no such result is claimed here.
+The qualification boundary below separates reproducible software proof from the
+required physical result.
+
+## Qualification boundary
+
+The [actual-peer runner](../../rio/tests/sim/native-client.ts) has a Core-free
+General phase using the production Rust transport/device worker, production Rio
+gateway/session and deterministic native provider. Its production startup case
+counts attempted Core control/state/audio connections without implementing Core
+or simulator behavior. The separate DCS regression phase starts simulated Core
+only after General finishes. The [Rio runbook](../../rio/README.md#offline-native-client-qualification)
+owns commands and fixture limits.
+
+| Requirement | Reproducible software evidence |
+| --- | --- |
+| GV-01 | [Composition fixtures](../../rio/src/transport/native-source.test.ts), [startup fixtures](../../rio/src/index.test.ts), and the actual-peer General mode/readiness assertions; [Rust transport fixtures](../../crates/kiki-desktop/src/client_transport.rs) and [desktop presentation fixtures](../../desktop/src/__tests__/deploymentComposition.test.tsx) cover peer/version and display boundaries. |
+| GV-02 | Production General startup admits the Rust client with no Core token, process or connection attempts; Core actions are reported not applicable. |
+| GV-03 | Actual-peer General configuration advertises no tools and rejects DCS/unknown proposals with zero domain dispatch; [native session fixtures](../../rio/src/conversation/native-session.test.ts) and [provider configuration](../../rio/src/conversation/config.ts) own route/policy checks. |
+| GV-04 | Actual-peer PTT commits, fixture playback progress, interruption, End/fresh Start and retired callback rejection; shared lifecycle fixtures retain bounded-resource cases. |
+| GV-05 | Actual-peer provider loss and Rio absence stop capture; local media loss revokes readiness and denies fresh Start. Corrected provider/Rio readiness or an explicit client restart remains idle until Start, with no uncommitted speech replay. |
+| DCS regression | The runner's distinct DCS journey retains authenticated Core validation/action outcomes; the root full local gate retains existing Rust, Rio, desktop and contract checks. |
+
+These software fixtures activate neither a real microphone nor audible speaker
+playback. The native OpenAI current English profile still requires a separately
+observed same-Mac journey with multiple turns, audible replies, interruption,
+End and a fresh conversation. Record its tested revision, Mac/audio configuration,
+explicit Core absence and operator observations in the issue/PR evidence system.
+No physical General pass, acoustic latency, echo/headset qualification or physical
+failure campaign is inferred from this harness or from the earlier simulated-Core
+[native-client qualification](native-client-voice-session.md#qualification-record-2026-10-05).
 
 ## Contract authority and evidence
 

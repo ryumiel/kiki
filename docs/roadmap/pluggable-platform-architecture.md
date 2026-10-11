@@ -19,8 +19,10 @@ reviewable changes; a generic plugin framework is not itself the user outcome.
 ## Current Status
 
 The existing same-Mac native voice path has scoped qualification with simulated
-Core. Rio still composes Core dependencies and fixed DCS policy/tools. General
-is specified but not implemented or physically qualified. The
+Core. General now has separate Core-free Rio composition, authoritative native
+mode reporting and client readiness, with reproducible actual-peer software
+qualification. Its required real microphone and audible-playback journey remains
+the delivery gate; General is not yet declared complete. The
 [boundary decision](../adr/activity-capability-and-client-boundaries.md) is
 accepted direction; it does not claim the target architecture already ships.
 
@@ -58,8 +60,9 @@ execution and generalized remote capability hosting.
 
 ## Key Risks / Unknowns
 
-- Native mode reporting needs a contract change and explicit version-mismatch tests.
-- Making Core optional must not weaken DCS validation or unknown/no-replay rules.
+- Native mode reporting uses one supported protocol version; mismatched peers
+  must be updated together.
+- Core-free General must retain DCS validation and unknown/no-replay regressions.
 - Offline tests cannot establish physical Mac microphone/playback usability.
 - The selected training subset, content adaptation, minimal feedback, and drill
   lifecycle still need concrete acceptance scenarios.

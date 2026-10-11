@@ -1787,6 +1787,14 @@ impl DeviceMedia {
             .callback()
             .on_samples(samples);
     }
+    #[cfg(all(test, target_os = "macos"))]
+    pub(crate) fn test_fail_input(&self) {
+        self.input
+            .as_ref()
+            .expect("test capture admitted")
+            .failed
+            .store(true, Ordering::Release);
+    }
     pub(crate) fn release(
         &mut self,
         operation: &str,

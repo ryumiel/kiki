@@ -1,4 +1,4 @@
-/** Offline native boundary: the Rust test worker, Rio owners, and simulated Core. */
+/** General runs Core-free; the separate DCS regression uses simulated Core. */
 import assert from "node:assert/strict";
 import {
   type ChildProcessWithoutNullStreams,
@@ -122,6 +122,11 @@ type PeerEvent = {
   event: string;
   accepted?: boolean;
   snapshot: ClientSnapshot;
+  media?: {
+    capturing: boolean;
+    output_active: boolean;
+    played_samples: number;
+  };
 };
 class Peer {
   readonly child: ChildProcessWithoutNullStreams;
@@ -384,6 +389,583 @@ async function productionSourceRace(
     throw new AggregateError(cleanupFailures, "source race cleanup failed");
 }
 
+async function generalProductionStartup(workerBinary: string) {
+  // These TCP counters supply no Core protocol, state or simulator behavior.
+  // Any control, HTTP or audio connection is a General composition failure.
+  const attempted = { connections: 0 };
+  const sentinel = net.createServer((socket) => {
+    attempted.connections++;
+    socket.destroy();
+  });
+  await new Promise<void>((resolve) =>
+    sentinel.listen(0, "127.0.0.1", resolve),
+  );
+  const corePort = (sentinel.address() as net.AddressInfo).port;
+  const audioPort = await port();
+  const sourceRoot = mkdtempSync("/private/tmp/kiki-general-source-");
+  const endpoint = path.join(sourceRoot, "runtime/rio-client/control.sock");
+  const rio = new Peer(
+    process.execPath,
+    ["-r", "ts-node/register", "src/index.ts"],
+    {
+      KIKI_DATA_DIR: sourceRoot,
+      RIO_CONVERSATION_MODE: "general",
+      RIO_CLOUD_SOURCE: "native_client",
+      RIO_PROVIDER: "deterministic",
+      CORE_WS_URL: `ws://127.0.0.1:${corePort}`,
+      CORE_HTTP_URL: `http://127.0.0.1:${corePort}`,
+      CORE_AUDIO_WS_URL: `ws://127.0.0.1:${corePort}`,
+      AUDIO_WS_PORT: String(audioPort),
+      // No IPC token: General must not authenticate with Core.
+    },
+    path.join(root, "rio"),
+  );
+  let client: Peer | undefined;
+  let testError: unknown;
+  const cleanupFailures: unknown[] = [];
+  try {
+    await until(() => existsSync(endpoint), "production General endpoint");
+    await assertSocketRefused(`ws://127.0.0.1:${audioPort}`);
+    client = new Peer(
+      workerBinary,
+      [
+        "--ignored",
+        "--exact",
+        "client_transport::client_transport_offline_peer_driver::offline_native_peer_driver",
+        "--nocapture",
+      ],
+      {
+        KIKI_DATA_DIR: sourceRoot,
+        KIKI_NATIVE_ENDPOINT: endpoint,
+      },
+    );
+    const ready = (await client.event("ready")).snapshot;
+    assert.equal(ready.conversation_mode, "general");
+    assert.equal(ready.core_applicable, false);
+    assert.equal(ready.core_ready, false);
+    client.send({ op: "start" });
+    const started = (await client.event("start")).snapshot;
+    assert.equal(started.operation_active, true);
+    assert.equal(started.provider_ready, true);
+    client.send({ op: "press" });
+    await client.event("press");
+    client.send({ op: "samples", count: 967 });
+    await client.event("samples");
+    client.send({ op: "release" });
+    await client.event("release");
+    client.send({ op: "end" });
+    assert.equal((await client.event("end")).snapshot.operation_active, false);
+    client.send({ op: "start" });
+    assert.equal((await client.event("start")).snapshot.operation_active, true);
+    client.send({ op: "end" });
+    await client.event("end");
+    client.send({ op: "quit" });
+    await client.event("quit");
+    await within(childExit(client.child), "General client quit", 3000);
+    assert.equal(client.child.exitCode, 0);
+    await sleep(1100);
+    assert.equal(rio.child.exitCode, null, "external Rio survives client quit");
+    assert.equal(
+      attempted.connections,
+      0,
+      "General made no Core connection/authentication/reconnect attempt",
+    );
+    await assertSocketRefused(`ws://127.0.0.1:${audioPort}`);
+    console.log(
+      "PASS production General startup with no Core token/process, zero Core control/state/audio attempts and no legacy PCM listener; Rio survives client quit",
+    );
+  } catch (error) {
+    testError = error;
+  } finally {
+    for (const cleanup of [
+      () => client?.stop(),
+      () => rio.stop(),
+      () => new Promise<void>((resolve) => sentinel.close(() => resolve())),
+      () => {
+        if (
+          (rio.child.exitCode === null && rio.child.signalCode === null) ||
+          (client &&
+            client.child.exitCode === null &&
+            client.child.signalCode === null)
+        )
+          throw new Error(
+            `retaining root for live General peer: ${sourceRoot}`,
+          );
+        rmSync(sourceRoot, { recursive: true, force: true });
+      },
+    ]) {
+      try {
+        await cleanup();
+      } catch (error) {
+        cleanupFailures.push(error);
+      }
+    }
+  }
+  if (testError || cleanupFailures.length)
+    throw new AggregateError(
+      [...(testError ? [testError] : []), ...cleanupFailures],
+      "General startup or cleanup failed",
+    );
+}
+
+async function generalJourney(workerBinary: string) {
+  const privateRoot = mkdtempSync("/private/tmp/kiki-general-");
+  let worker: Peer | undefined;
+  let gateway: NativeGateway | undefined;
+  let session: ConversationSession | undefined;
+  const provider = new DeterministicProvider(true);
+  let testError: unknown;
+  const cleanupFailures: unknown[] = [];
+  let dispatches = 0;
+  const cancelledResponses: string[] = [];
+  const cancelResponse = provider.cancelNativeResponse.bind(provider);
+  provider.cancelNativeResponse = (id) => {
+    cancelledResponses.push(id);
+    cancelResponse(id);
+  };
+  try {
+    session = new ConversationSession(
+      {
+        sendToolRequest: async () => {
+          dispatches++;
+          throw new Error("General attempted domain dispatch");
+        },
+      },
+      {
+        nativeTranscript: (id, speaker, text, final) =>
+          gateway?.nativeTranscript(id, speaker, text, final),
+        nativeAudio: (id, output, start, pcm) =>
+          gateway?.nativeAudio(id, output, start, pcm) ?? false,
+        nativeOutputDone: (id, output, samples) =>
+          gateway?.nativeOutputDone(id, output, samples),
+        nativeInputAborted: (id, utterance, reason) =>
+          gateway?.nativeInputAborted(id, utterance, reason),
+        nativeOutputAborted: (id, output, reason) =>
+          gateway?.nativeOutputAborted(id, output, reason),
+        nativeOperationEnded: (id, reason) =>
+          gateway?.nativeOperationEnded(id, reason),
+        nativeOutcome: (record) => gateway?.nativeOutcome(record),
+        health: () => gateway?.refreshStatus("provider_changed"),
+      },
+      10_000,
+      "general",
+    );
+    gateway = new NativeGateway(
+      privateRoot,
+      session,
+      provider,
+      () => false,
+      "general",
+    );
+    await gateway.listen();
+    worker = new Peer(
+      workerBinary,
+      [
+        "--ignored",
+        "--exact",
+        "client_transport::client_transport_offline_peer_driver::offline_native_peer_driver",
+        "--nocapture",
+      ],
+      {
+        KIKI_NATIVE_ENDPOINT: gateway.path,
+        KIKI_DATA_DIR: privateRoot,
+      },
+    );
+    let client = worker;
+    const snapshot = async () => {
+      client.send({ op: "snapshot" });
+      return (await client.event("snapshot")).snapshot;
+    };
+    const media = async () => {
+      client.send({ op: "media" });
+      const event = await client.event("media");
+      assert(event.media);
+      return event.media;
+    };
+    const ready = (await client.event("ready")).snapshot;
+    assert.equal(ready.conversation_mode, "general");
+    assert.equal(ready.core_applicable, false);
+    assert.equal(ready.core_ready, false);
+    assert.equal(ready.operation_active, false);
+    assert.equal((await media()).capturing, false);
+    client.send({ op: "start" });
+    const started = (await client.event("start")).snapshot;
+    assert.equal(started.operation_active, true);
+    assert.equal(started.provider_ready, true);
+    assert.equal(
+      (await media()).capturing,
+      false,
+      "Start never opens the microphone",
+    );
+    const operation = session.nativeOperationId();
+    assert(operation);
+    assert.deepEqual(provider.configuration?.tools, []);
+    assert.match(
+      provider.configuration?.instructions ?? "",
+      /general conversation companion/,
+    );
+    assert.equal(provider.configuration?.profile?.language, "en");
+    client.send({ op: "press" });
+    assert.equal((await client.event("press")).snapshot.ptt_pressed, true);
+    assert.equal((await media()).capturing, true);
+    client.send({ op: "samples", count: 967 });
+    await client.event("samples");
+    client.send({ op: "release" });
+    await client.event("release");
+    await until(() => provider.nativeCommits === 1, "General PTT commit");
+    assert.equal((await media()).capturing, false);
+    assert.equal(
+      provider.emitNativeResponse(operation, "general-response"),
+      true,
+    );
+    assert.equal(
+      provider.emitNativeTranscript(
+        operation,
+        "general-response",
+        "rio",
+        "Hello there",
+        true,
+      ),
+      true,
+    );
+    await until(
+      async () =>
+        (await snapshot()).transcript.some((line) =>
+          line.includes("Hello there"),
+        ),
+      "General transcript",
+    );
+    assert.equal(
+      provider.emitNativeAudio(
+        operation,
+        "general-response",
+        "general-item",
+        0,
+        0,
+        Buffer.alloc(4000),
+      ),
+      true,
+    );
+    await until(
+      async () => (await media()).output_active,
+      "General fixture playback admitted",
+    );
+    client.send({ op: "drain", frames: 960 });
+    await client.event("drain");
+    await until(
+      async () => (await media()).played_samples > 0,
+      "measured fixture playback",
+    );
+    for (const name of ["execute_comm", "unknown_tool"]) {
+      const result = await provider.proposeNative({
+        operationId: operation,
+        responseId: "general-response",
+        callId: name,
+        name,
+        arguments: { intent: "COMMS.TANKER_REQUEST_REFUEL" },
+      });
+      assert(result);
+      assert.equal(JSON.parse(result.output).reason, "TOOLS_DISABLED");
+    }
+    client.send({ op: "press" });
+    await client.event("press");
+    assert.equal((await media()).output_active, false, "PTT interrupts output");
+    await until(
+      () => cancelledResponses.includes("general-response"),
+      "interrupted response cancellation",
+    );
+    assert.equal(
+      provider.emitNativeAudio(
+        operation,
+        "general-response",
+        "general-item",
+        0,
+        2000,
+        Buffer.alloc(100),
+      ),
+      false,
+    );
+    assert.equal(
+      provider.emitNativeTranscript(
+        operation,
+        "general-response",
+        "rio",
+        "retired response",
+        true,
+      ),
+      false,
+    );
+    client.send({ op: "samples", count: 480 });
+    await client.event("samples");
+    client.send({ op: "release" });
+    await client.event("release");
+    await until(
+      () => provider.nativeCommits === 2,
+      "interrupted turn commits once",
+    );
+    client.send({ op: "end" });
+    assert.equal((await client.event("end")).snapshot.operation_active, false);
+    await until(
+      () => session?.nativeOperationId() === null,
+      "General End retires authority",
+    );
+    assert.equal((await media()).capturing, false);
+    assert.equal((await media()).output_active, false);
+    assert.equal(
+      provider.emitNativeResponse(operation, "late-after-end"),
+      false,
+    );
+    client.send({ op: "start" });
+    const fresh = (await client.event("start")).snapshot;
+    assert(fresh.operation_generation > started.operation_generation);
+    const nextOperation = session.nativeOperationId();
+    assert(nextOperation && nextOperation !== operation);
+    assert.equal(
+      provider.emitNativeTranscript(
+        operation,
+        null,
+        "pilot",
+        "retired input",
+        true,
+      ),
+      false,
+    );
+    assert.equal((await media()).capturing, false);
+    assert.equal(provider.nativeCommits, 2, "fresh Start replays no input");
+    client.send({ op: "press" });
+    await client.event("press");
+    client.send({ op: "samples", count: 480 });
+    await client.event("samples");
+    client.send({ op: "release" });
+    await client.event("release");
+    await until(() => provider.nativeCommits === 3, "fresh operation turn");
+    assert.equal(
+      provider.emitNativeResponse(nextOperation, "fresh-response"),
+      true,
+    );
+    assert.equal(
+      provider.emitNativeTranscript(
+        nextOperation,
+        "fresh-response",
+        "rio",
+        "Fresh conversation",
+        true,
+      ),
+      true,
+    );
+    await until(
+      async () =>
+        (await snapshot()).transcript.some((line) =>
+          line.includes("Fresh conversation"),
+        ),
+      "fresh operation transcript",
+    );
+    assert.equal(
+      provider.emitNativeGenerationDone(nextOperation, "fresh-response"),
+      true,
+    );
+    client.send({ op: "press" });
+    await client.event("press");
+    client.send({ op: "samples", count: 480 });
+    await client.event("samples");
+    assert.equal(
+      (await media()).capturing,
+      true,
+      "unreleased speech remains locally owned",
+    );
+    assert.equal(
+      provider.nativeInput.length,
+      0,
+      "client uploads only on release",
+    );
+    provider.fail();
+    await until(
+      async () => !(await snapshot()).operation_active,
+      "provider loss stops operation",
+    );
+    assert.equal((await media()).capturing, false);
+    await until(
+      () => provider.nativeInput.length === 0,
+      "provider loss discards buffered speech",
+    );
+    client.send({ op: "end" });
+    await client.event("end");
+    await provider.connect();
+    gateway.refreshStatus("provider_restored");
+    assert.equal(
+      (await snapshot()).operation_active,
+      false,
+      "provider recovery cannot resume",
+    );
+    assert.equal(
+      provider.nativeCommits,
+      3,
+      "provider failure discards uncommitted speech",
+    );
+    await until(async () => {
+      const state = await snapshot();
+      return state.authorized && state.input_ready && state.output_ready;
+    }, "provider recovery attachment readiness");
+    client.send({ op: "start" });
+    await client.event("start");
+    client.send({ op: "press" });
+    await client.event("press");
+    client.send({ op: "samples", count: 480 });
+    await client.event("samples");
+    assert.equal(
+      (await media()).capturing,
+      true,
+      "unreleased speech remains locally owned",
+    );
+    assert.equal(
+      provider.nativeInput.length,
+      0,
+      "client uploads only on release",
+    );
+    client.send({ op: "input_fault" });
+    await client.event("input_fault");
+    await until(
+      async () => !(await snapshot()).input_ready,
+      "local media fault revokes readiness",
+    );
+    assert.equal((await media()).capturing, false);
+    await until(
+      () => provider.nativeInput.length === 0,
+      "media loss discards buffered speech",
+    );
+    assert.equal(provider.nativeCommits, 3, "media fault never commits speech");
+    client.send({ op: "end" });
+    await client.event("end");
+    await until(
+      () => session?.nativeOperationId() === null,
+      "End after media fault",
+    );
+    client.send({ op: "start_async" });
+    await client.event("start_async");
+    client.send({ op: "start_result" });
+    assert.equal(
+      (await client.event("start_result")).accepted,
+      false,
+      "unready media denies fresh Start",
+    );
+    // A failed device owner requires an explicit app restart; reconnect alone
+    // must not silently replace it or resume speech.
+    await client.stop();
+    worker = new Peer(
+      workerBinary,
+      [
+        "--ignored",
+        "--exact",
+        "client_transport::client_transport_offline_peer_driver::offline_native_peer_driver",
+        "--nocapture",
+      ],
+      {
+        KIKI_NATIVE_ENDPOINT: gateway.path,
+        KIKI_DATA_DIR: privateRoot,
+      },
+    );
+    client = worker;
+    assert.equal(
+      (await client.event("ready")).snapshot.operation_active,
+      false,
+    );
+    assert.equal(provider.nativeCommits, 3);
+    client.send({ op: "start" });
+    await client.event("start");
+    client.send({ op: "press" });
+    await client.event("press");
+    client.send({ op: "samples", count: 480 });
+    await client.event("samples");
+    assert.equal(
+      (await media()).capturing,
+      true,
+      "unreleased speech remains locally owned",
+    );
+    assert.equal(
+      provider.nativeInput.length,
+      0,
+      "client uploads only on release",
+    );
+    await gateway.close();
+    gateway = undefined;
+    await until(
+      async () => !(await snapshot()).authorized,
+      "Rio absence clears authority",
+    );
+    assert.match((await snapshot()).recovery, /Rio/);
+    assert.equal((await snapshot()).operation_active, false);
+    assert.equal((await media()).capturing, false);
+    assert.equal(
+      provider.nativeInput.length,
+      0,
+      "Rio loss discards buffered speech",
+    );
+    assert.equal(provider.nativeCommits, 3, "Rio loss does not commit speech");
+    gateway = new NativeGateway(
+      privateRoot,
+      session,
+      provider,
+      () => false,
+      "general",
+    );
+    await gateway.listen();
+    await until(
+      async () => (await snapshot()).recovery.includes("Start is available"),
+      "Rio reattach and media recovery",
+    );
+    assert.equal(
+      (await snapshot()).operation_active,
+      false,
+      "reattachment cannot resume",
+    );
+    assert.equal((await media()).capturing, false);
+    assert.equal(provider.nativeCommits, 3);
+    client.send({ op: "start" });
+    assert.equal((await client.event("start")).snapshot.operation_active, true);
+    assert.equal(provider.nativeCommits, 3);
+    assert.equal(
+      provider.emitNativeResponse(nextOperation, "late-after-recovery"),
+      false,
+    );
+    assert.equal(dispatches, 0);
+    client.send({ op: "end" });
+    await client.event("end");
+    console.log(
+      "PASS Core-free General actual Rust/Rio gateway/session: mode, PTT, fixture playback, interruption, End/fresh Start, stale fencing, provider/media/Rio loss and explicit recovery without replay (no physical audio)",
+    );
+  } catch (error) {
+    testError = error;
+  } finally {
+    for (const cleanup of [
+      () => worker?.stop(),
+      () => gateway?.close(),
+      () => session?.close(),
+      () => {
+        if (
+          worker &&
+          worker.child.exitCode === null &&
+          worker.child.signalCode === null
+        )
+          throw new Error(
+            `retaining root for live General client: ${privateRoot}`,
+          );
+        rmSync(privateRoot, { recursive: true, force: true });
+      },
+    ]) {
+      try {
+        await cleanup();
+      } catch (error) {
+        cleanupFailures.push(error);
+      }
+    }
+  }
+  if (testError || cleanupFailures.length)
+    throw new AggregateError(
+      [...(testError ? [testError] : []), ...cleanupFailures],
+      "General journey or cleanup failed",
+    );
+}
+
 async function main() {
   if (process.platform !== "darwin" || process.arch !== "arm64")
     throw new Error(
@@ -401,6 +983,9 @@ async function main() {
     ],
     "kiki-desktop",
   );
+  await generalProductionStartup(workerBinary);
+  await generalJourney(workerBinary);
+  if (process.argv.includes("--general-only")) return;
   const coreBinary = builtBinary(
     ["build", "-p", "kiki-headless", "--no-default-features"],
     "kiki-headless",
@@ -661,9 +1246,9 @@ async function main() {
       true,
       "Rio setup rejection must preserve the attachment, not use the client timeout",
     );
-    assert.equal(
+    assert.match(
       setupTimeout.snapshot.recovery,
-      "Rio not_ready: provider_unavailable",
+      /^Rio provider unavailable \(provider_unavailable\)/,
       "Start must settle from the actual gateway rejection",
     );
     assert(
