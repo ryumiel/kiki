@@ -47,8 +47,9 @@ maintaining old decoders or negotiation machinery.
 The [native-client schema](../../contracts/native-client.schema.json) and
 [v2 profile](../../contracts/native-client-v2.json) implement mode reporting and
 single-version admission. The [IPC owner](../ipc/native-client.md#general-mode-contract-design)
-defines attachment mode custody and loss behavior. Production remains DCS;
-General startup and client UX require their separately scoped integration.
+defines attachment mode custody and loss behavior. Production defaults to DCS
+and supports explicitly selected native General startup. Client UX and physical
+General qualification require their separately scoped integration.
 
 Both consumers must enforce the same contract, including macOS socket path
 limits. Both must bound buffering and keep End responsive. The Rio gateway now

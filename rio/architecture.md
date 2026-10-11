@@ -241,10 +241,12 @@ actor framework or generalized session registry for one controller.
 The [local client protocol](../docs/ipc/native-client.md),
 [message schema](../contracts/native-client.schema.json) and
 [profile](../contracts/native-client-v2.json) define the selected same-Mac boundary.
-Production selects DCS explicitly. Dedicated v2 hello admission binds Rio mode
-before devices or operations; status retains that mode and Core applicability.
-See the [IPC owner](../docs/ipc/native-client.md#general-mode-contract-design)
-for mismatch, loss and reconnect semantics. General startup remains separate.
+Production defaults to DCS and supports explicitly selected native General.
+Dedicated v2 hello admission binds Rio mode before devices or operations; status
+retains that mode and Core applicability. See the
+[IPC owner](../docs/ipc/native-client.md#general-mode-contract-design) for mismatch,
+loss and reconnect semantics. Client UX and physical General qualification remain
+separately owned work.
 A private Unix socket carries ordered JSON control and short base64 PCM frames.
 The connection is the input/output owner. Fixed protocol/audio version replaces
 generic capability negotiation. Bounded queues with reserved control handling
