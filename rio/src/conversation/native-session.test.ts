@@ -2421,3 +2421,104 @@ it.each([
   expect(send).not.toHaveBeenCalled();
   expect(session.nativeOutcomes(op).records).toEqual([]);
 });
+
+async function completedPlaybackBeforeGeneration() {
+  const f = fixture();
+  const op = await start(f.session, f.provider);
+  commit(f.session, op);
+  expect(f.provider.emitNativeResponse(op, "response-one")).toBe(true);
+  expect(
+    f.provider.emitNativeAudio(
+      op,
+      "response-one",
+      "item-one",
+      0,
+      0,
+      Buffer.alloc(960),
+    ),
+  ).toBe(true);
+  expect(f.provider.emitNativeOutputDone(op, "response-one", 480)).toBe(true);
+  expect(f.session.nativePlayback(op, 1, 480, "complete")).toBe(true);
+  return { ...f, op };
+}
+
+it.each([
+  "cancellation",
+  "reconciliation",
+] as const)("retains completed playback through pending %s without duplicate cursor delivery", async (phase) => {
+  const { session, provider, op } = await completedPlaybackBeforeGeneration();
+  let settle!: () => void;
+  const pending = new Promise<void>((resolve) => {
+    settle = resolve;
+  });
+  const native = provider.native;
+  if (!native) throw new Error("fixture native adapter missing");
+  const cancel = vi.spyOn(native, "cancelNativeResponse");
+  const reconcile = vi.spyOn(native, "reconcileNativeHistory");
+  if (phase === "cancellation") cancel.mockReturnValue(pending);
+  else
+    reconcile.mockImplementation(async () => {
+      await pending;
+      return true;
+    });
+  session.interrupt();
+  session.interrupt();
+  expect(cancel).toHaveBeenCalledTimes(1);
+  expect(session.nativePress(op, 2)).toBe(false);
+  if (phase === "reconciliation")
+    await vi.waitFor(() =>
+      expect(reconcile).toHaveBeenCalledWith("item-one", 0, 480),
+    );
+  else expect(reconcile).not.toHaveBeenCalled();
+  // End cannot release a fresh operation until the same retirement settles.
+  expect(await session.endNative(op)).toBe(true);
+  expect(await session.startNative(provider, true)).toBeNull();
+  settle();
+  await vi.waitFor(() => expect(reconcile).toHaveBeenCalledTimes(1));
+  expect(reconcile).toHaveBeenCalledWith("item-one", 0, 480);
+  let fresh: string | null = null;
+  await vi.waitFor(async () => {
+    fresh = await session.startNative(provider, true);
+    expect(fresh).toBeTruthy();
+  });
+  if (!fresh) throw new Error("fixture fresh operation missing");
+  expect(fresh).not.toBe(op);
+  expect(
+    provider.emitNativeGenerationDone(op, "response-one", {
+      itemId: "item-one",
+      contentIndex: 0,
+      finalSamples: 480,
+    }),
+  ).toBe(false);
+  expect(session.nativePress(fresh, 1)).toBe(true);
+  expect(reconcile).toHaveBeenCalledTimes(1);
+});
+
+it("keeps completed-playback history failure revoked", async () => {
+  const { session, provider, op } = await completedPlaybackBeforeGeneration();
+  const reconcile = vi
+    .spyOn(provider, "reconcileNativeHistory")
+    .mockResolvedValue(false);
+  session.interrupt();
+  await vi.waitFor(() => expect(session.nativeOperationId()).toBeNull());
+  expect(reconcile).toHaveBeenCalledExactlyOnceWith("item-one", 0, 480);
+  expect(session.nativePress(op, 2)).toBe(false);
+  expect(await session.startNative(provider, true)).toBeNull();
+});
+
+it("does not reuse completed playback in a later response with no audio history", async () => {
+  const { session, provider, op } = await completedPlaybackBeforeGeneration();
+  expect(
+    provider.emitNativeGenerationDone(op, "response-one", {
+      itemId: "item-one",
+      contentIndex: 0,
+      finalSamples: 480,
+    }),
+  ).toBe(true);
+  commit(session, op, 2);
+  expect(provider.emitNativeResponse(op, "response-two")).toBe(true);
+  const reconcile = vi.spyOn(provider, "reconcileNativeHistory");
+  session.interrupt();
+  await vi.waitFor(() => expect(session.nativePress(op, 3)).toBe(true));
+  expect(reconcile).not.toHaveBeenCalled();
+});

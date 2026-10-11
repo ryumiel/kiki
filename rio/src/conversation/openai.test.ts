@@ -1476,6 +1476,75 @@ onDarwin.each(["incomplete", "in_progress", undefined])(
 );
 
 onDarwin(
+  "reconciles completed client playback before provider terminal retirement releases input",
+  async () => {
+    const f = await fixture();
+    const outputDone = vi.fn();
+    const { session, op } = await startedToolTurn(f, vi.fn(), {
+      nativeAudio: () => true,
+      nativeOutputDone: outputDone,
+    });
+    f.send({
+      type: "response.output_audio.delta",
+      response_id: "r1",
+      item_id: "item",
+      content_index: 0,
+      delta: Buffer.alloc(960).toString("base64"),
+    });
+    f.send({
+      type: "response.output_audio.done",
+      response_id: "r1",
+      item_id: "item",
+      content_index: 0,
+    });
+    await vi.waitFor(() => expect(outputDone).toHaveBeenCalledWith(op, 1, 480));
+    // Only this exact client playback report earns the retained completed cursor.
+    expect(session.nativePlayback(op, 1, 480, "complete")).toBe(true);
+    const reconcile = vi.spyOn(f.provider, "reconcileNativeHistory");
+    session.interrupt();
+    expect(session.nativePress(op, 2)).toBe(false);
+    await vi.waitFor(() =>
+      expect(f.received).toContainEqual({
+        type: "response.cancel",
+        event_id: expect.any(String),
+        response_id: "r1",
+      }),
+    );
+    f.send({
+      type: "response.done",
+      response: {
+        id: "r1",
+        status: "completed",
+        output: [terminalAudioItem()],
+      },
+    });
+    await vi.waitFor(() =>
+      expect(reconcile).toHaveBeenCalledWith("item", 0, 480),
+    );
+    expect(reconcile).toHaveBeenCalledTimes(1);
+    await vi.waitFor(() =>
+      expect(f.received).toContainEqual({
+        type: "conversation.item.truncate",
+        item_id: "item",
+        content_index: 0,
+        audio_end_ms: 20,
+      }),
+    );
+    expect(session.nativePress(op, 2)).toBe(false);
+    session.interrupt();
+    expect(reconcile).toHaveBeenCalledTimes(1);
+    f.send({
+      type: "conversation.item.truncated",
+      item_id: "item",
+      content_index: 0,
+      audio_end_ms: 20,
+    });
+    await vi.waitFor(() => expect(session.nativePress(op, 2)).toBe(true));
+    expect(f.provider.getStatus().state).toBe("connected");
+  },
+);
+
+onDarwin(
   "confirms identified cancel and played-sample truncation without replaying stale audio",
   async () => {
     const f = await fixture();

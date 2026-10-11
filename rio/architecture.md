@@ -283,8 +283,12 @@ starts zero-sample truncation for unheard audio or returns pending history so th
 session can supply the desktop's conservative played cursor through the existing
 reconciliation call. The desktop stops the actual sink before reporting that
 cursor; queued or delivered samples are only bounds, not playback evidence.
-The session's retirement fence prevents a successor input lease until the history
-acknowledgement succeeds. Each asynchronous completion must match its exact
+The session snapshots either active partial playback or its retained exact
+client-completed cursor before revocation. That retained cursor belongs to the
+current response and is reset when another response starts; it is still reconciled
+when playback completion precedes the provider terminal. The session's retirement
+fence prevents a successor input lease until the history acknowledgement succeeds.
+Each asynchronous completion must match its exact
 attachment, operation, response, effect identity and stage. Repeated or conflicting
 current terminals and later incompatible audio identities close the attachment;
 they cannot replace the sealed history while truncation is pending. End and

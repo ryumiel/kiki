@@ -949,9 +949,26 @@ export class ConversationSession {
     reason: string,
   ): Promise<boolean> {
     if (op.reconciling) return op.responseRetirement ?? Promise.resolve(true);
-    op.authorityEpoch++;
     const responseId = op.responseId;
     const output = op.output;
+    // nativeResponse resets completedOutput, and nativePlayback retains it only
+    // after exact client completion. Its samples are therefore a measured cursor
+    // for this response, even when playback finishes before provider generation.
+    const completed = responseId ? op.completedOutput : null;
+    const history = output
+      ? {
+          itemId: output.itemId,
+          contentIndex: output.contentIndex,
+          played: output.played,
+        }
+      : completed
+        ? {
+            itemId: completed.itemId,
+            contentIndex: completed.contentIndex,
+            played: completed.samples,
+          }
+        : null;
+    op.authorityEpoch++;
     op.committed = false;
     this.clearPendingResponse(op);
     op.responseId = null;
@@ -992,13 +1009,13 @@ export class ConversationSession {
           void this.endNative(op.id, "CANCEL_TIMEOUT");
       });
       await cancel;
-      if (output) {
+      if (history) {
         failureReason = "UNRELIABLE_HISTORY";
         const reconcile = Promise.resolve(
           op.native.reconcileNativeHistory(
-            output.itemId,
-            output.contentIndex,
-            output.played,
+            history.itemId,
+            history.contentIndex,
+            history.played,
           ),
         );
         void within(
