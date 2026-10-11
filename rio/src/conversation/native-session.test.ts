@@ -7,6 +7,7 @@ import type {
 } from "../coordinator/coordinator";
 import { encodeNativeClient } from "../transport/native-client";
 import { DeterministicProvider } from "./deterministic";
+import { GENERAL_CONVERSATION_INSTRUCTIONS } from "./policy";
 import { ConversationSession } from "./session";
 import type { ToolDispatcher } from "./tools";
 
@@ -2345,4 +2346,78 @@ it("records required deterministic binding and retirement only at the current co
   expect(provider.emitNativeGenerationDone(op, "stale")).toBe(false);
   expect(Reflect.get(provider, "nativeOperationBindings")).toEqual([op]);
   expect(Reflect.get(provider, "nativeResponseRetirements")).toHaveLength(1);
+});
+
+it.each([
+  "execute_comm",
+  "unknown_tool",
+])("General rejects %s across interruption, End and recovery without domain dispatch", async (name) => {
+  const provider = new DeterministicProvider(true);
+  const send = vi.fn();
+  const session = new ConversationSession(
+    { sendToolRequest: send },
+    {},
+    10_000,
+    "general",
+  );
+  sessions.push(session);
+  const op = await start(session, provider);
+  expect(provider.configuration).toEqual({
+    instructions: GENERAL_CONVERSATION_INSTRUCTIONS,
+    tools: [],
+    profile: expect.objectContaining({ language: "en", turnMode: "ptt" }),
+  });
+  commit(session, op);
+  expect(provider.emitNativeResponse(op, "r1")).toBe(true);
+  const proposal = {
+    operationId: op,
+    responseId: "r1",
+    callId: "c1",
+    name,
+    arguments: { intent: "COMMS.TANKER_REQUEST_REFUEL" },
+  };
+  const result = await provider.proposeNative(proposal);
+  expect(JSON.parse(result!.output)).toEqual({
+    success: false,
+    outcome: "rejected",
+    reason: "TOOLS_DISABLED",
+  });
+  expect(await provider.proposeNative(proposal)).toBeNull();
+  const pending = provider.proposeNative({ ...proposal, callId: "c2" });
+  session.interrupt();
+  expect(await pending).toBeNull();
+  expect(
+    await provider.proposeNative({ ...proposal, callId: "c3" }),
+  ).toBeNull();
+  await session.endNative(op);
+  expect(
+    await provider.proposeNative({ ...proposal, callId: "c4" }),
+  ).toBeNull();
+  const fresh = await start(session, provider);
+  expect(fresh).not.toBe(op);
+  expect(provider.nativeInput).toEqual([]);
+  expect(
+    await provider.proposeNative({ ...proposal, callId: "c5" }),
+  ).toBeNull();
+  commit(session, fresh);
+  expect(provider.emitNativeResponse(fresh, "fresh-response")).toBe(true);
+  provider.fail();
+  expect(
+    await provider.proposeNative({
+      ...proposal,
+      operationId: fresh,
+      responseId: "fresh-response",
+      callId: "c6",
+    }),
+  ).toBeNull();
+  await session.endNative(null);
+  let recovered: string | null = null;
+  await vi.waitFor(async () => {
+    recovered = await session.startNative(provider, true);
+    expect(recovered).not.toBeNull();
+  });
+  expect(recovered).not.toBe(fresh);
+  expect(provider.nativeInput).toEqual([]);
+  expect(send).not.toHaveBeenCalled();
+  expect(session.nativeOutcomes(op).records).toEqual([]);
 });

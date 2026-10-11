@@ -135,20 +135,17 @@ sequencing. This specification owns General behavior only.
 
 - [Contract registry](../../contracts/README.md),
   [native-client schema](../../contracts/native-client.schema.json), and
-  [local client IPC](../ipc/native-client.md) own existing wire behavior. General
-  requires a contract change for authoritative mode reporting and applicable
-  readiness semantics. This specification establishes that requirement without
-  defining wire fields. The contract design must select fields and a
-  single supported version with matching-peer and version-mismatch fixtures
-  satisfying GV-01, before gateway/client implementations depend on the change. The
-  registry and IPC owners govern that design; existing wire behavior must not
-  be silently reinterpreted.
+  [local client IPC](../ipc/native-client.md) own existing wire behavior and
+  implement v2 authoritative mode reporting and applicable Core readiness.
+  Their schema/profile and matching-peer/version-mismatch fixtures own those
+  choices; this specification does not redefine wire fields or compatibility.
 - [Rio composition](../../rio/src/index.ts),
   [conversation policy](../../rio/src/conversation/policy.ts), and
   [session](../../rio/src/conversation/session.ts) provide source evidence of
   Core composition and fixed DCS policy/tool configuration at baseline commit
   `3bdce3ccb15aaa95d817def50106580eb8667997`. Inspection establishes the gap;
-  it does not establish that General is implemented.
+  current Rio composition separates General policy/tools and Core resources.
+  Component tests do not establish desktop or physical General qualification.
 - [Rio architecture](../../rio/architecture.md) owns session/provider composition;
   [desktop documentation](../../desktop/README.md) owns client deployment and
   controls. Their current implementation descriptions remain distinct from

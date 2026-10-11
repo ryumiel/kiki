@@ -41,11 +41,12 @@ these budgets. Do not add a separate lifecycle model or policy-validation servic
 The [native transport decision](../adr/native-client-transport.md) requires one
 supported version shared by Rio and the client. The schema/profile implement v2
 mode reporting for the [General requirements](../specs/general-voice-chat.md#gv-01--explicit-general-configuration).
-Production Rio composition explicitly selects DCS; General startup remains
-separate work. The [desktop client](../../desktop/README.md#rio-client-mode)
-projects the accepted mode, marks General Core actions not applicable, and
-preserves explicit voice recovery. Protocol peer fixtures establish this client
-behavior independently of General Rio composition or physical qualification.
+The [Rio composition](../../rio/src/transport/native-source.ts) selects DCS by
+default and supports explicit General startup. The
+[desktop client](../../desktop/README.md#rio-client-mode) projects the accepted
+mode, marks General Core actions not applicable, and preserves explicit voice
+recovery. Protocol peer fixtures establish this client behavior; joined General
+integration and physical qualification remain separate.
 
 Rio alone selects mode. A successful dedicated `hello_reply` binds that mode to
 the attachment before service authorization or device preparation. Each status
@@ -409,7 +410,9 @@ A General contract representation instead binds General in hello and status:
 {"type":"status","mode":"general","provider":"unavailable","core":"not_applicable","operation_id":null,"input_active":false,"output_active":false,"reason":"connected"}
 ```
 
-These General examples describe the contract; they do not enable a General runtime.
+These examples describe the contract. Explicit General startup is owned by
+[Rio composition](../../rio/src/transport/native-source.ts); they do not establish
+desktop or physical General qualification.
 
 ### Complete input
 

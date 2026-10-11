@@ -47,13 +47,14 @@ maintaining old decoders or negotiation machinery.
 The [native-client schema](../../contracts/native-client.schema.json) and
 [v2 profile](../../contracts/native-client-v2.json) implement mode reporting and
 single-version admission. The [IPC owner](../ipc/native-client.md#general-mode-contract-design)
-defines attachment mode custody and loss behavior. The
+defines attachment mode custody and loss behavior.
+[Rio composition](../../rio/architecture.md#minimal-native-composition) owns
+startup selection and provider integration; production defaults to DCS and
+supports explicitly selected native General startup. The
 [desktop client](../../desktop/README.md#rio-client-mode) presents Rio's
 authoritative mode, applicable Core-action readiness and explicit recovery.
-[Rio composition](../../rio/architecture.md#minimal-native-composition) owns
-startup selection and provider integration. Desktop protocol peer fixtures
-provide consumer software evidence; General integration and physical
-qualification remain separate.
+Desktop protocol peer fixtures provide consumer software evidence; joined
+General integration and physical qualification remain separate.
 
 Both consumers must enforce the same contract, including macOS socket path
 limits. Both must bound buffering and keep End responsive. The Rio gateway now
