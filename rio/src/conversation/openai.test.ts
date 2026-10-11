@@ -1716,6 +1716,53 @@ async function pendingCancelFixture() {
   ) as { event_id: string };
   return { ...f, cancellation, cancelId: cancel.event_id };
 }
+onDarwin.each(["matching", "different item", "different content"])(
+  "validates %s audio identity while zero truncation is pending",
+  async (identity) => {
+    const f = await pendingCancelFixture();
+    const audio = vi.fn(() => true);
+    f.provider.native!.onNativeAudio(audio);
+    f.send({
+      type: "response.done",
+      response: {
+        id: "r1",
+        status: "completed",
+        output: [terminalAudioItem()],
+      },
+    });
+    await vi.waitFor(() =>
+      expect(f.received).toContainEqual({
+        type: "conversation.item.truncate",
+        item_id: "item",
+        content_index: 0,
+        audio_end_ms: 0,
+      }),
+    );
+    f.send({
+      type: "response.output_audio.delta",
+      response_id: "r1",
+      item_id: identity === "different item" ? "other" : "item",
+      content_index: identity === "different content" ? 1 : 0,
+      delta: Buffer.alloc(960).toString("base64"),
+    });
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(f.provider.getStatus().state).toBe(
+      identity === "matching" ? "connected" : "idle",
+    );
+    if (identity === "matching") {
+      f.send({
+        type: "conversation.item.truncated",
+        item_id: "item",
+        content_index: 0,
+        audio_end_ms: 0,
+      });
+      expect(await f.cancellation).toBe(true);
+      expect(f.provider.getStatus().state).toBe("connected");
+    } else expect(await f.cancellation).toBe(false);
+    expect(audio).not.toHaveBeenCalled();
+  },
+);
+
 function noActiveCancelError(eventId: string) {
   return {
     type: "error",

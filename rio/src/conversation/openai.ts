@@ -650,6 +650,13 @@ export class OpenAIProvider
           contentIndex: event.content_index as number,
         };
         if (
+          conn.cancelTerminal &&
+          (conn.cancelTerminal.length !== 1 ||
+            conn.cancelTerminal[0].itemId !== identity.itemId ||
+            conn.cancelTerminal[0].contentIndex !== identity.contentIndex)
+        )
+          throw failure();
+        if (
           !conn.cancelEvidence.some(
             (known) =>
               known.itemId === identity.itemId &&
