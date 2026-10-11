@@ -27,6 +27,8 @@ async function fixture(
       nativeOutputAborted: (...args) => gateway.nativeOutputAborted(...args),
       nativeOperationEnded: (...args) => gateway.nativeOperationEnded(...args),
     },
+    10_000,
+    mode,
   );
   gateway = new NativeGateway(root, session, provider, () => coreReady, mode);
   await gateway.listen();
@@ -195,10 +197,10 @@ itMac("rejects a second client without replacing the owner", async () => {
   expect(f.messages.find((m) => m.request_id === 2).result).toBe("ok");
 });
 
-itMac(
-  "preserves input order, emits frames before exact done and keeps an outcomes snapshot after End",
-  async () => {
-    const f = await fixture();
+itMac.each(["dcs", "general"] as const)(
+  "%s preserves input order, emits frames before exact done and keeps an outcomes snapshot after End",
+  async (mode) => {
+    const f = await fixture(false, mode, mode === "dcs");
     f.send({ type: "hello", request_id: 1, version: 2 });
     f.send({ type: "media_ready", request_id: 2, ready: true });
     f.send({ type: "start", request_id: 3 });
@@ -265,10 +267,10 @@ itMac(
   },
 );
 
-itMac(
-  "discards retired playback completion while successor input continues",
-  async () => {
-    const f = await fixture();
+itMac.each(["dcs", "general"] as const)(
+  "%s discards retired playback completion while successor input continues",
+  async (mode) => {
+    const f = await fixture(false, mode, mode === "dcs");
     f.send({ type: "hello", request_id: 1, version: 2 });
     f.send({ type: "media_ready", request_id: 2, ready: true });
     f.send({ type: "start", request_id: 3 });

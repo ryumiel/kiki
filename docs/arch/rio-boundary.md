@@ -29,22 +29,25 @@ the only cockpit authority.
 
 ### Deployment and resource matrix
 
-This matrix describes implemented compositions. The intended General transition
-is described below; no General startup selector is implemented by this document.
+This matrix describes implemented compositions. The
+[process composition source](../../rio/src/transport/native-source.ts) owns the
+complete selector set and accepted combinations. Omitted mode preserves DCS;
+General requires explicit selection and the native source.
 
 | Composition | Selectors | Rio resources | Retained consumers |
 |-------------|-----------|---------------|--------------------|
 | Local runtime / legacy service | `RIO_CLOUD_SOURCE=legacy` (default), `RIO_PROVIDER=grok` (default) or `deterministic` | PCM listener/output and Core control/state/audio | Local-runtime desktop, Grok and Windows local speech |
-| Independent native client / service | `RIO_CLOUD_SOURCE=native_client`, `RIO_PROVIDER=openai` or `deterministic` | Private local gateway and Core control/state; no legacy PCM listener/output or Core audio socket | Rust/Tauri client; deterministic native adapter for offline verification |
+| DCS native client / service | `RIO_CLOUD_SOURCE=native_client`, `RIO_PROVIDER=openai` or `deterministic` | Private local gateway and Core control/state; no legacy PCM listener/output or Core audio socket | Rust/Tauri client; deterministic native adapter for offline verification |
+| General native client / service | `RIO_CONVERSATION_MODE=general`, `RIO_CLOUD_SOURCE=native_client`, `RIO_PROVIDER=openai` or `deterministic` | Private local gateway, neutral policy, no tools or Core resources/token access | Same-Mac client and deterministic component fixtures; physical General qualification remains separate |
 | Offline text/tool simulation | Explicit simulation CLI | Core control/state; no client media listener | Device-free deterministic simulation |
 
-Source and provider names and pairings are validated before provider construction,
+Mode, source and provider names and combinations are validated before provider construction,
 credential access, directory creation or endpoint allocation. Unsupported settings
 fail startup explicitly with supported-route guidance; no fallback selects another
 provider or composition. Missing Grok credentials retain local-only availability.
 Native mode ignores inherited `AUDIO_WS_PORT` and `CORE_AUDIO_WS_URL`, including
 handshake discovery and reconnect. Local-runtime and Windows support are retained
-compositions, not temporary migration paths. Wire protocols remain unchanged.
+compositions, not temporary migration paths. Both native modes use the accepted v2 contract.
 
 ```mermaid
 flowchart LR
@@ -55,7 +58,7 @@ flowchart LR
     C <--> W[Windows local speech and VR]
 ```
 
-The diagram shows native composition ownership. The first client hop is the
+The diagram shows DCS native composition ownership; General omits the Core hop. The first client hop is the
 [private same-Mac protocol](../ipc/native-client.md); the provider hop is direct
 WebSocket from Node/TypeScript Rio. Native WebRTC remains a future alternative
 when evidence requires it, not a worker implementation prerequisite. The Rust
@@ -84,7 +87,7 @@ service, never both. Simulation already omits supervision; an external-owner pat
 for the ordinary runtime is future work. Client, Rio, provider and Core synchronization
 health remain separately observable. Client access uses the OS-owned private local
 socket; provider authentication and Core peer authorization remain separate.
-There is no network client listener in v1. Future cross-host Core links require
+There is no network client listener in the local native protocol. Future cross-host Core links require
 explicit protection under the Core–Rio owner. Client contracts are registered in
 [the contract registry](../../contracts/README.md); native-worker protocol design
 is deferred until a demonstrated need selects that option.
@@ -106,10 +109,11 @@ interruption, and outcome ownership. Clients retain UI, capture, and playback.
 Activities select purpose and permissions; capabilities own domain state and
 validation. Connectivity alone never authorizes a tool.
 
-The first transition is the existing same-Mac client connected to Rio in
-[General mode](../specs/general-voice-chat.md), with no Core resources or action
-tools. Reuse the existing session and native media implementation, introducing
-only configuration separation and authoritative mode reporting. The normal DCS
+Rio implements the first transition with explicit process-scoped
+[General mode](../specs/general-voice-chat.md), no Core resources or action tools,
+and the existing session/native media lifecycle. Authoritative mode reporting
+uses the accepted native contract. Desktop behavior and joined physical
+qualification remain separately owned requirements. The normal DCS
 composition remains available; no DCS implementation relocation is required.
 
 Radio Training later supplies a domain capability independent of Core; DCS uses
