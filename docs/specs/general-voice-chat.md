@@ -1,7 +1,7 @@
 # General Voice Chat
 
-**Status:** Implemented General software; physical same-Mac qualification remains
-required before the first DCS-free delivery is complete.
+**Status:** Implemented and qualified for the scoped same-Mac General journey
+with native OpenAI and the current English profile, without Core or DCS.
 
 ## Purpose and scope
 
@@ -144,13 +144,19 @@ owns commands and fixture limits.
 | DCS regression | The runner's distinct DCS journey retains authenticated Core validation/action outcomes; the root full local gate retains existing Rust, Rio, desktop and contract checks. |
 
 These software fixtures activate neither a real microphone nor audible speaker
-playback. The native OpenAI current English profile still requires a separately
-observed same-Mac journey with multiple turns, audible replies, interruption,
-End and a fresh conversation. Record its tested revision, Mac/audio configuration,
-explicit Core absence and operator observations in the issue/PR evidence system.
-No physical General pass, acoustic latency, echo/headset qualification or physical
-failure campaign is inferred from this harness or from the earlier simulated-Core
-[native-client qualification](native-client-voice-session.md#qualification-record-2026-10-05).
+playback. A separately observed same-Mac journey with native OpenAI and the current
+English profile demonstrated multiple conversational turns, loud and clear
+audible replies, PTT interruption, End, and a fresh conversation after Start.
+Core was absent and reported not applicable. The tested revision, Mac/audio
+configuration and operator observations belong in the issue/PR evidence system.
+
+This result qualifies that scoped General journey. It establishes no acoustic
+latency, echo/headset qualification, sustained-use reliability or physical
+failure campaign. Earlier provider drops remain observations with unresolved
+causes; a later successful interruption does not establish their cause or
+guarantee their elimination. Neither this harness nor the earlier simulated-Core
+[native-client qualification](native-client-voice-session.md#qualification-record-2026-10-05)
+substitutes for the separate General operator observations.
 
 ## Contract authority and evidence
 

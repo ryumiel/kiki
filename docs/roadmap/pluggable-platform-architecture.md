@@ -21,8 +21,10 @@ reviewable changes; a generic plugin framework is not itself the user outcome.
 The existing same-Mac native voice path has scoped qualification with simulated
 Core. General now has separate Core-free Rio composition, authoritative native
 mode reporting and client readiness, with reproducible actual-peer software
-qualification. Its required real microphone and audible-playback journey remains
-the delivery gate; General is not yet declared complete. The
+qualification and a separately observed real microphone and audible-playback
+journey. The scoped Mac-local General outcome is qualified; local Radio Training
+is the next delivery. Training scenario/content ownership and remote iOS design
+and qualification remain open. The
 [boundary decision](../adr/activity-capability-and-client-boundaries.md) is
 accepted direction; it does not claim the target architecture already ships.
 

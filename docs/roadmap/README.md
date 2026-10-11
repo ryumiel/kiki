@@ -205,8 +205,10 @@ dependency is identified.
 - **Status:** `Active`
 - **Outcome:** Mac-local General conversation, followed by local military/naval
   Radio Training for the F-14 audience, then remote iOS client access.
-- **Current delivery:** [General voice chat](../specs/general-voice-chat.md),
-  without Core/DCS, tools, Activity switching, or a capability registry.
+- **Delivered:** [General voice chat](../specs/general-voice-chat.md), including
+  its scoped same-Mac physical journey without Core/DCS or action tools.
+- **Next delivery:** Local [Radio Training](../specs/radio-training.md); exercise
+  selection, content ownership, feedback and drill acceptance remain open.
 - **Roadmap doc:** [pluggable-platform-architecture.md](pluggable-platform-architecture.md)
 - **Decision:** [Activity and Capability Authorization](../adr/activity-capability-and-client-boundaries.md)
 - **Later design:** Reorganize a small approved subset from the sibling training
@@ -216,11 +218,12 @@ dependency is identified.
 
 ## Delivery Sequencing
 
-The next delivery is Mac-local General voice chat, then local military/naval
-Radio Training, then remote iOS client access, as owned by the
+Mac-local General voice chat is qualified for its scoped same-Mac journey. The
+next delivery is local military/naval Radio Training, then remote iOS client
+access, as owned by the
 [platform roadmap](pluggable-platform-architecture.md). Existing DCS, safety,
 foundation, and release work remains follow-through; it is not a prerequisite
-for the bounded General delivery unless a concrete dependency is identified.
+for the next local Training delivery unless a concrete dependency is identified.
 
 **Safety and cleanup.** The delivered baseline includes speech confidence gating,
 Rio connection recovery, and defensive runtime input checks. Desktop and Rio dependency
@@ -242,8 +245,9 @@ No speculative plugin namespace migration is a prerequisite.
 
 **Provider-backed cross-platform voice.** The Rio-owned OpenAI WebSocket adapter and
 independent Rust/Tauri client journey on one Mac with simulated Core are shipped,
-including scoped physical qualification. DCS-free General is the next voice
-outcome under the platform roadmap. Protected Mac Rio/Kiki desktop with Windows
+including scoped physical qualification. DCS-free General also has its separate
+scoped same-Mac qualification; local Training is next under the platform roadmap.
+Protected Mac Rio/Kiki desktop with Windows
 Core/DCS, explicit external Rio ownership, sustained use, device recovery, and
 platform parity remain DCS follow-through rather than prerequisites for General. Airbridge changes are not a delivery dependency. See the
 [provider roadmap](provider-backed-realtime-voice-path.md) for delivery gates. Existing

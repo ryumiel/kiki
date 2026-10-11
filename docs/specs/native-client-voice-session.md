@@ -26,7 +26,7 @@ sessions, multiple sinks/observers, full voice-history restoration, automatic pr
 failover, generic extensions and expanded COMMS/Jester coverage are non-goals.
 Existing Windows/local/Grok behavior remains governed by its current owners.
 
-[General voice chat](general-voice-chat.md) specifies the separate intended
+[General voice chat](general-voice-chat.md) owns the separately qualified
 DCS-free conversation configuration. It reuses the shared native lifecycle
 while replacing Core-dependent readiness and excluding action tools; the
 qualification recorded here does not qualify that configuration.
