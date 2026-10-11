@@ -13,3 +13,8 @@ export const INITIAL_AIRBRIDGE_PROFILE = {
   language: "en",
   turnMode: "ptt",
 } as const;
+
+export const GENERAL_CONVERSATION_INSTRUCTIONS = `You are Kiki, a general conversation companion.
+Keep responses brief and use English for push-to-talk conversation.
+You have no action tools or access to live cockpit state.
+Do not claim to perform external actions or access live systems.`;

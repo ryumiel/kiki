@@ -10,17 +10,17 @@ Core owns authoritative state, units, recipient resolution, eligibility and exec
 Frontends request operations and display results; they do not acquire simulation authority.
 
 `index.ts` composes `ConversationSession`, a selected `ConversationProvider`,
-`RioCoordinator` and `CoreStateClient`. Provider authentication and wire encoding stay in
+`RioCoordinator` and `CoreStateClient` only in DCS mode. Provider authentication and wire encoding stay in
 adapters. `GrokProvider` wraps the existing xAI WebSocket implementation; the explicitly
 selected `DeterministicProvider` is an offline test double. No routing or automatic provider
 failover exists. Selection changes require session replacement or process restart.
 
 Service resource selection follows the
 [canonical deployment matrix](../docs/arch/rio-boundary.md#deployment-and-resource-matrix).
-Native composition creates only its private gateway and Core control/state
-connections; the coordinator receives an internal control-only option that also
+General native composition creates its private gateway without Core resources
+or token loading. DCS native composition retains Core control/state connections; the coordinator receives an internal control-only option that also
 fences discovered audio and reconnect. Legacy composition retains PCM and
-fallback/SystemAgent handling. Invalid selector pairs fail before allocation or
+fallback/SystemAgent handling. Invalid mode/source/provider combinations fail before allocation or
 provider setup.
 
 Source layout under `rio/src/`: `conversation/` (session, providers, tool mapping), `coordinator/`
@@ -31,7 +31,7 @@ WebSocket client), `transport/` (the audio server, binary audio codec, and bind/
 `validation/` (tool request and response schema validation), and `contracts/`
 (generated types and constants).
 
-The shared tool path is:
+The DCS tool path is:
 
 1. A complete provider proposal carries its provider call ID.
 2. `conversation/tools.ts` validates the advertised arguments and maps the supported intent.
@@ -52,13 +52,16 @@ an action recorded by the in-memory executor, not a DCS effect.
 
 ## Provider and media boundary
 
-The preceding composition and tool flow describe the implemented DCS baseline.
-The [intended General transition](../docs/arch/rio-boundary.md#intended-activity-and-capability-transition)
-reuses `ConversationSession` and native media while separating policy/tool
-configuration and Core resource allocation. The
+General reuses `ConversationSession`, the native gateway and the OpenAI or
+deterministic native adapter. Process mode selects neutral policy and an empty
+tool catalog, independently fencing proposals before domain dispatch. Native
+operation/response identity, interruption epochs, deduplication and pending-result
+retirement still govern rejected proposals, including late callbacks after End.
+General allocates no Core coordinator, state cache, audio socket or token reader;
+Core state cannot enter its conversation context. The
 [General spec](../docs/specs/general-voice-chat.md) owns behavior, and the
-[local IPC owner](../docs/ipc/native-client.md#general-mode-contract-design)
-owns the required contract design. This is not an implemented General route.
+[local IPC owner](../docs/ipc/native-client.md) owns authoritative v2 mode and
+Core applicability. General component proof does not establish physical usability.
 
 [The internal provider interface](src/conversation/provider.ts) covers configuration,
 capabilities, health, context, turns, interruption, transcripts and complete tool proposals.
@@ -86,7 +89,7 @@ The optional PCM/native capabilities select internal provider media. Once a nati
 adapter is present, its operation binding and retirement methods are mandatory;
 client wire behavior remains owned by the native-client contract.
 
-The intended initial native profile is `gpt-realtime-2.1`, `marin`, English aviation PTT,
+The intended initial native profile is `gpt-realtime-2.1`, `marin`, English PTT (aviation policy in DCS, ordinary conversation in General),
 represented in `conversation/policy.ts`. It does not alter Core schemas. The reported Airbridge
 experiment established compatibility for its tested account/model/conditions. Kiki's
 scoped live adapter and physical voice/tool evidence is recorded in the spec;

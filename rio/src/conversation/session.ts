@@ -1,7 +1,12 @@
 import { randomBytes, randomUUID } from "node:crypto";
 import type { InternalToolResponse } from "../coordinator/coordinator";
 import { encodeNativeClient } from "../transport/native-client";
-import { CONVERSATION_INSTRUCTIONS, INITIAL_AIRBRIDGE_PROFILE } from "./policy";
+import type { ConversationMode } from "../transport/native-source";
+import {
+  CONVERSATION_INSTRUCTIONS,
+  GENERAL_CONVERSATION_INSTRUCTIONS,
+  INITIAL_AIRBRIDGE_PROFILE,
+} from "./policy";
 import type {
   ConversationProvider,
   NativeAudioEvent,
@@ -174,6 +179,7 @@ export class ConversationSession {
     private readonly core: ToolDispatcher,
     private readonly observer: ConversationObserver = {},
     private readonly timeoutMs = 10_000,
+    private readonly mode: ConversationMode = "dcs",
   ) {}
 
   nativeOperationId(): string | null {
@@ -214,8 +220,11 @@ export class ConversationSession {
           return null;
         }
         provider.configure({
-          instructions: CONVERSATION_INSTRUCTIONS,
-          tools: CONVERSATION_TOOLS,
+          instructions:
+            this.mode === "general"
+              ? GENERAL_CONVERSATION_INSTRUCTIONS
+              : CONVERSATION_INSTRUCTIONS,
+          tools: this.mode === "general" ? [] : CONVERSATION_TOOLS,
           profile: INITIAL_AIRBRIDGE_PROFILE,
         });
         adapter.onNativeToolProposal((proposal) =>
@@ -1054,7 +1063,10 @@ export class ConversationSession {
       !op.input &&
       !op.inputAborting &&
       !op.reconciling;
-    const validated = validateProposal(proposal);
+    const validated =
+      this.mode === "general"
+        ? { reason: "TOOLS_DISABLED" }
+        : validateProposal(proposal);
     if ("reason" in validated) {
       op.pendingDeliveries++;
       return new Promise<ProviderToolResult | null>((resolve) => {
@@ -1204,8 +1216,11 @@ export class ConversationSession {
   async replace(
     provider: ConversationProvider,
     config: ProviderSessionConfig = {
-      instructions: CONVERSATION_INSTRUCTIONS,
-      tools: CONVERSATION_TOOLS,
+      instructions:
+        this.mode === "general"
+          ? GENERAL_CONVERSATION_INSTRUCTIONS
+          : CONVERSATION_INSTRUCTIONS,
+      tools: this.mode === "general" ? [] : CONVERSATION_TOOLS,
     },
   ): Promise<void> {
     if (
@@ -1262,6 +1277,15 @@ export class ConversationSession {
           return null;
         }
         this.calls.add(proposal.callId);
+        if (this.mode === "general")
+          return {
+            output: JSON.stringify({
+              success: false,
+              outcome: "rejected",
+              reason: "TOOLS_DISABLED",
+            }),
+            continueResponse: true,
+          };
         if (this.pending.size >= 32)
           return {
             output: JSON.stringify({

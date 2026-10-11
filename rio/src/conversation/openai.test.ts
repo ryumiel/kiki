@@ -9,7 +9,10 @@ import { CONTRACT_VERSION } from "../contracts/index";
 import { RioCoordinator } from "../coordinator/coordinator";
 import { configuredProvider } from "./config";
 import { OpenAIProvider } from "./openai";
-import { INITIAL_AIRBRIDGE_PROFILE } from "./policy";
+import {
+  GENERAL_CONVERSATION_INSTRUCTIONS,
+  INITIAL_AIRBRIDGE_PROFILE,
+} from "./policy";
 import { type ConversationObserver, ConversationSession } from "./session";
 import type { ToolDispatcher } from "./tools";
 import { CONVERSATION_TOOLS } from "./tools";
@@ -2083,3 +2086,32 @@ it("selects OpenAI without reading the configured source", () => {
   expect(configuredProvider()).toBeInstanceOf(OpenAIProvider);
   vi.unstubAllEnvs();
 });
+
+onDarwin(
+  "General configures the native OpenAI wire with neutral policy and no tools",
+  async () => {
+    const f = await fixture();
+    const dispatch = vi.fn();
+    const session = new ConversationSession(
+      { sendToolRequest: dispatch },
+      {},
+      10_000,
+      "general",
+    );
+    cleanup.push(() => session.close());
+    const pending = session.startNative(f.provider, true);
+    await vi.waitFor(() =>
+      expect(f.received[0]).toMatchObject({ type: "session.update" }),
+    );
+    const update = f.received[0] as { session: object };
+    expect(update.session).toMatchObject({
+      instructions: GENERAL_CONVERSATION_INSTRUCTIONS,
+      tools: [],
+    });
+    f.send({ type: "session.updated", session: update.session });
+    const op = await pending;
+    expect(op).toBeTruthy();
+    expect(dispatch).not.toHaveBeenCalled();
+    await session.endNative(op);
+  },
+);

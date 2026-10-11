@@ -30,9 +30,37 @@ Core endpoints default to command WS `7200` and state HTTP/SSE `7201`, configura
 `CORE_WS_URL` and `CORE_HTTP_URL`. Legacy service composition exposes PCM input on `8080`;
 the simulation CLI exposes no media endpoint.
 
-## Supported conversation tools
+## General voice without Core
 
-`execute_comm` is shared by every adapter. Its enum is selected from canonical generated
+The [process composition source](src/transport/native-source.ts) owns selectors
+and supported combinations. DCS remains the default. For General on the Mac,
+select the mode and native source/provider explicitly, using the same absolute
+Kiki data directory as the desktop client:
+
+```bash
+RIO_CONVERSATION_MODE=general RIO_CLOUD_SOURCE=native_client RIO_PROVIDER=openai \
+  KIKI_DATA_DIR=/absolute/private/kiki-data \
+  RIO_CODEX_AUTH_PATH=/absolute/private/auth.json npm run dev
+```
+
+The credential recipe below still applies. For offline component tests, replace
+`openai` with `deterministic`; that fixture does not generate live replies.
+General allocates no Core resources and does not read the Core IPC token, even
+when Core addresses or credentials are inherited. It advertises no tools and
+rejects every proposed action before domain dispatch. Its
+[session policy](src/conversation/policy.ts) uses ordinary English conversation.
+
+Mode is fixed until Rio restarts. Attach the desktop client, make local media
+ready and explicitly Start; attachment does not enable microphone capture.
+After End, a fresh Start creates a new operation. For provider or credential
+failure, repair that component and explicitly Start again; do not launch Core
+as General recovery. Retired speech is not replayed. General component tests do
+not establish desktop presentation or physical microphone/playback qualification;
+the [General specification](../docs/specs/general-voice-chat.md) owns those limits.
+
+## Supported DCS conversation tools
+
+`execute_comm` is shared by every DCS adapter. Its enum is selected from canonical generated
 intent identifiers and its arguments are validated before Core dispatch:
 
 - `COMMS.TANKER_REQUEST_REFUEL`
@@ -43,7 +71,7 @@ intent identifiers and its arguments are validated before Core dispatch:
 - `COMMS.GROUND_POWER_ON`
 - `COMMS.ATC_INBOUND`
 
-`execute_checklist` is also shared by every adapter. It exposes only canonical checklist IDs
+`execute_checklist` is also shared by every DCS adapter. It exposes only canonical checklist IDs
 and one explicit pilot action: `start`, `advance`, or `abort`. Rio rejects malformed proposals
 before dispatch and reports only the correlated Core result; unclear checklist identity or action
 must be clarified rather than progressed automatically. Core remains responsible for radio units,
@@ -209,7 +237,7 @@ remains available on other platforms.
 An invalid selection fails startup rather than silently changing provider/source.
 Use the same absolute Kiki data directory in the desktop and Rio. The
 [client IPC owner](../docs/ipc/native-client.md) specifies the socket, permissions
-and limits. Operator startup of Rio and simulated Core is sufficient; no daemon
+and limits. Operator startup of Rio is sufficient for General; DCS separately uses Core. No daemon
 installer, automatic supervisor or new port allocation is required.
 
 ### Personal-route credential recipe

@@ -1,6 +1,8 @@
+export type ConversationMode = "dcs" | "general";
 export type CloudSource = "legacy" | "native_client";
 export type ProviderSelection = "grok" | "openai" | "deterministic";
 export interface ServiceComposition {
+  mode: ConversationMode;
   source: CloudSource;
   provider: ProviderSelection;
 }
@@ -16,17 +18,21 @@ export function selectCloudSource(value: string | undefined): CloudSource {
 export function selectServiceComposition(
   sourceValue = process.env.RIO_CLOUD_SOURCE,
   providerValue = process.env.RIO_PROVIDER,
+  modeValue = process.env.RIO_CONVERSATION_MODE,
 ): ServiceComposition {
+  const mode = modeValue ?? "dcs";
   const source = sourceValue ?? "legacy";
   const provider = providerValue ?? "grok";
   if (
-    (source === "legacy" &&
+    (mode === "dcs" || mode === "general") &&
+    ((mode === "dcs" &&
+      source === "legacy" &&
       (provider === "grok" || provider === "deterministic")) ||
-    (source === "native_client" &&
-      (provider === "openai" || provider === "deterministic"))
+      (source === "native_client" &&
+        (provider === "openai" || provider === "deterministic")))
   )
-    return { source, provider };
+    return { mode, source, provider };
   throw new Error(
-    `Unsupported Rio composition RIO_CLOUD_SOURCE=${source} RIO_PROVIDER=${provider}. Supported routes: legacy + grok (default), legacy + deterministic, native_client + openai, native_client + deterministic. Set both selectors explicitly for native service.`,
+    `Unsupported Rio composition RIO_CONVERSATION_MODE=${mode} RIO_CLOUD_SOURCE=${source} RIO_PROVIDER=${provider}. Supported routes: legacy + grok (default), legacy + deterministic, native_client + openai, native_client + deterministic. DCS is the default mode; General requires RIO_CONVERSATION_MODE=general and an explicit native route. Set both source/provider selectors explicitly for native service.`,
   );
 }
