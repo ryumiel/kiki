@@ -78,7 +78,7 @@ impl ClientState {
         let selected_input = inputs.first().cloned();
         let selected_output = outputs.first().cloned();
         let recovery = if cfg!(target_os = "macos") {
-            "Native client service transport is pending #303. Start Rio separately when integration is available."
+            "Rio is unavailable. Start the separately configured native Rio service, then explicitly Start a new operation."
         } else {
             "Native client device media is unsupported on this platform. Use local-runtime mode."
         };
@@ -122,6 +122,7 @@ impl ClientState {
         }
         if !s.service_ready
             || !s.authorized
+            || !mode_is_bound(&s)
             || !s.provider_ready
             || !s.input_ready
             || !s.output_ready
@@ -160,6 +161,7 @@ impl ClientState {
             || !s.operation_active
             || !s.service_ready
             || !s.authorized
+            || !mode_is_bound(&s)
             || !s.provider_ready
             || !s.input_ready
             || !s.output_ready
@@ -299,6 +301,13 @@ impl ClientState {
     }
 }
 
+fn mode_is_bound(snapshot: &ClientSnapshot) -> bool {
+    matches!(
+        (snapshot.conversation_mode, snapshot.core_applicable),
+        (Some(ConversationMode::Dcs), Some(true)) | (Some(ConversationMode::General), Some(false))
+    )
+}
+
 fn denied(message: &str) -> DesktopCommandError {
     DesktopCommandError::state(DesktopErrorCode::ClientUnavailable, message)
 }
@@ -360,6 +369,37 @@ pub fn command_allowed(command: &str, has_client: bool) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn general_uses_bound_mode_without_core_and_unknown_mode_denies_controls() {
+        let state = ClientState::ready_fixture("remote".into(), false);
+        {
+            let mut s = state.inner.lock();
+            s.conversation_mode = Some(ConversationMode::General);
+            s.core_applicable = Some(false);
+        }
+        let first = state.start().unwrap();
+        assert_eq!(first.conversation_mode, Some(ConversationMode::General));
+        assert_eq!(first.core_applicable, Some(false));
+        assert!(!first.core_ready);
+        assert!(!first.ptt_pressed);
+        assert!(state.ptt(true).unwrap().ptt_pressed);
+        state.end();
+        assert!(state.start().unwrap().operation_generation > first.operation_generation);
+        state.end();
+        for (mode, applicable) in [
+            (None, None),
+            (Some(ConversationMode::General), Some(true)),
+            (Some(ConversationMode::Dcs), Some(false)),
+        ] {
+            let mut s = state.inner.lock();
+            s.conversation_mode = mode;
+            s.core_applicable = applicable;
+            drop(s);
+            assert!(state.start().is_err());
+            assert!(state.ptt(true).is_err());
+        }
+    }
+
     #[test]
     fn fixture_operation_is_idempotent_and_ptt_is_explicit() {
         let state = ClientState::ready_fixture("remote".into(), false);

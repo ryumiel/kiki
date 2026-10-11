@@ -202,7 +202,7 @@ End or quitting client mode closes the client operation, capture and playback; i
 does not stop the Rio service or Core processes. Switching deployment mode closes the active operation and releases client resources,
 then requires a desktop restart. Any service management
 uses explicitly selected process ownership, never inferred ownership of a remote
-service. The [desktop owner](../../desktop/README.md#intended-rio-client-mode) defines the
+service. The [desktop owner](../../desktop/README.md#rio-client-mode) defines the
 startup setting and visible mode controls.
 
 ## Contract authority and implementation boundaries

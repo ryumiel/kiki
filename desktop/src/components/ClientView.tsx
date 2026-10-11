@@ -90,11 +90,29 @@ export function ClientView({
     held.current = pressed;
     void run(() => clientPtt(pressed));
   }
+  const mode =
+    client?.service_ready &&
+    client.authorized &&
+    ((client.conversation_mode === "general" &&
+      client.core_applicable === false) ||
+      (client.conversation_mode === "dcs" && client.core_applicable === true))
+      ? client.conversation_mode
+      : null;
+  const restartRequired =
+    bootstrap.restart_required || client?.restart_required;
   return (
     <main className="tab-content client-view">
       <h1>Rio client</h1>
       <DeploymentSettings bootstrap={bootstrap} onChange={onBootstrap} />
       <p>Endpoint: {client?.endpoint ?? "Loading…"}</p>
+      <p>
+        Conversation mode:{" "}
+        {mode === "general"
+          ? "General"
+          : mode === "dcs"
+            ? "DCS"
+            : "Unknown — connect to a compatible Rio service"}
+      </p>
       <p>
         Rio service: {client?.service_ready ? "ready" : "unavailable"}
         {"; "}
@@ -102,20 +120,34 @@ export function ClientView({
       </p>
       <p>
         Operation: {client?.operation_active ? "active" : "idle"}; provider:{" "}
-        {client?.provider_ready ? "ready" : "unavailable"}
+        {client?.provider_ready
+          ? "ready"
+          : client?.operation_active
+            ? "unavailable"
+            : "not started"}
       </p>
       <p>
         Input device: {client?.input_ready ? "ready" : "unavailable"}; output
         device: {client?.output_ready ? "ready" : "unavailable"}
       </p>
-      <p>Core actions: {client?.core_ready ? "ready" : "unavailable"}</p>
+      <p>
+        Core actions:{" "}
+        {mode === "general"
+          ? "not applicable"
+          : mode === "dcs"
+            ? client?.core_ready
+              ? "ready"
+              : "unavailable"
+            : "unknown"}
+      </p>
       <p>{client?.recovery ?? "Checking client state…"}</p>
       <div>
         <button
           type="button"
           disabled={
             !client ||
-            bootstrap.restart_required ||
+            !mode ||
+            restartRequired ||
             !client.service_ready ||
             !client.authorized ||
             !client.input_ready ||
@@ -139,7 +171,8 @@ export function ClientView({
           type="button"
           disabled={
             !client?.operation_active ||
-            bootstrap.restart_required ||
+            !mode ||
+            restartRequired ||
             !client.provider_ready ||
             !client.input_ready ||
             !client.output_ready
@@ -199,17 +232,24 @@ export function ClientView({
           <p>No transcript</p>
         )}
       </section>
-      <section>
-        <h2>Observed actions</h2>
-        {client?.observed_actions.length ? (
-          <pre>{client.observed_actions.join("\n")}</pre>
-        ) : (
-          <p>
-            No observed actions; Core readiness is independent of voice
-            readiness.
-          </p>
-        )}
-      </section>
+      {mode === "general" ? (
+        <p>
+          General conversation has no action tools and does not require Core or
+          DCS.
+        </p>
+      ) : mode === "dcs" ? (
+        <section>
+          <h2>Observed actions</h2>
+          {client?.observed_actions.length ? (
+            <pre>{client.observed_actions.join("\n")}</pre>
+          ) : (
+            <p>
+              No observed actions; Core readiness is independent of voice
+              readiness.
+            </p>
+          )}
+        </section>
+      ) : null}
       <p>
         Core and Rio runtime controls, patching, local capture, VR and intent
         testing are unavailable in Rio client mode.

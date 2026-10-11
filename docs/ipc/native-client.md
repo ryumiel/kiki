@@ -42,8 +42,11 @@ The [native transport decision](../adr/native-client-transport.md) requires one
 supported version shared by Rio and the client. The schema/profile implement v2
 mode reporting for the [General requirements](../specs/general-voice-chat.md#gv-01--explicit-general-configuration).
 The [Rio composition](../../rio/src/transport/native-source.ts) selects DCS by
-default and supports explicit General startup. Client UX and joined physical
-General qualification remain separately owned work.
+default and supports explicit General startup. The
+[desktop client](../../desktop/README.md#rio-client-mode) projects the accepted
+mode, marks General Core actions not applicable, and preserves explicit voice
+recovery. Protocol peer fixtures establish this client behavior; joined General
+integration and physical qualification remain separate.
 
 Rio alone selects mode. A successful dedicated `hello_reply` binds that mode to
 the attachment before service authorization or device preparation. Each status

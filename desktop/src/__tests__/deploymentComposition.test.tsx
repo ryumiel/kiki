@@ -7,6 +7,7 @@ import {
 } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import App from "../App";
+import type { ClientSnapshot } from "../core/deploymentApi";
 
 const invoke = vi.hoisted(() => vi.fn());
 vi.mock("@tauri-apps/api/core", () => ({ invoke }));
@@ -48,6 +49,257 @@ const client = {
 };
 
 describe("deployment composition", () => {
+  it.each([
+    [
+      false,
+      false,
+      "Rio is unavailable. Start the separately configured native Rio service",
+    ],
+    [
+      true,
+      true,
+      "Rio provider unavailable. Check credentials/authentication in Rio, then explicitly Start a new operation.",
+    ],
+    [
+      true,
+      false,
+      "Client media unavailable. Check microphone permission and input/output devices, then explicitly Start a new operation.",
+    ],
+  ])("shows actionable recovery without resuming or launching services", async (service, media, recovery) => {
+    invoke.mockImplementation((command: string) => {
+      if (command === "get_bootstrap") return Promise.resolve(bootstrap);
+      if (command === "get_client_snapshot")
+        return Promise.resolve({
+          ...client,
+          service_ready: service,
+          authorized: service,
+          conversation_mode: service ? "general" : null,
+          core_applicable: service ? false : null,
+          input_ready: media,
+          output_ready: media,
+          recovery,
+        });
+      throw new Error(`unexpected command: ${command}`);
+    });
+    render(<App />);
+    expect(await screen.findByText(recovery)).toBeDefined();
+    expect(
+      screen.getByRole("button", { name: "PTT" }).hasAttribute("disabled"),
+    ).toBe(true);
+    expect(
+      screen.getByRole("button", { name: "Start" }).hasAttribute("disabled"),
+    ).toBe(!(service && media));
+    expect(invoke.mock.calls.map(([name]) => name)).toEqual([
+      "get_bootstrap",
+      "get_client_snapshot",
+    ]);
+  });
+
+  it.each([
+    ["general", false, false, "not applicable"],
+    ["dcs", true, false, "unavailable"],
+    ["dcs", true, true, "ready"],
+  ] as const)("presents %s from Rio with applicable Core feedback", async (mode, applicable, coreReady, label) => {
+    const ready: ClientSnapshot = {
+      ...client,
+      service_ready: true,
+      authorized: true,
+      input_ready: true,
+      output_ready: true,
+      core_ready: coreReady,
+      conversation_mode: mode,
+      core_applicable: applicable,
+    };
+    invoke.mockImplementation((command: string) => {
+      if (command === "get_bootstrap") return Promise.resolve(bootstrap);
+      if (command === "get_client_snapshot") return Promise.resolve(ready);
+      throw new Error(`unexpected command: ${command}`);
+    });
+    render(<App />);
+    expect(
+      await screen.findByText(
+        `Conversation mode: ${mode === "general" ? "General" : "DCS"}`,
+      ),
+    ).toBeDefined();
+    expect(screen.getByText(`Core actions: ${label}`)).toBeDefined();
+    expect(
+      screen.getByRole("button", { name: "Start" }).hasAttribute("disabled"),
+    ).toBe(false);
+    expect(
+      screen.getByRole("button", { name: "PTT" }).hasAttribute("disabled"),
+    ).toBe(true);
+    expect(!!screen.queryByRole("heading", { name: "Observed actions" })).toBe(
+      mode === "dcs",
+    );
+    expect(screen.getByRole("heading", { name: "Transcript" })).toBeDefined();
+    expect(invoke.mock.calls.map(([name]) => name)).toEqual([
+      "get_bootstrap",
+      "get_client_snapshot",
+    ]);
+  });
+
+  it.each([
+    { conversation_mode: null, core_applicable: null },
+    { conversation_mode: "general", core_applicable: true },
+    { conversation_mode: "dcs", core_applicable: false },
+    { conversation_mode: "general", core_applicable: false, authorized: false },
+    {
+      conversation_mode: "general",
+      core_applicable: false,
+      service_ready: false,
+    },
+  ])("never infers usable General from unknown or invalid attachment %j", async (projection) => {
+    invoke.mockImplementation((command: string) => {
+      if (command === "get_bootstrap") return Promise.resolve(bootstrap);
+      if (command === "get_client_snapshot")
+        return Promise.resolve({
+          ...client,
+          service_ready: true,
+          authorized: true,
+          provider_ready: true,
+          input_ready: true,
+          output_ready: true,
+          operation_active: true,
+          ...projection,
+          recovery:
+            "Rio native client handshake is incompatible. Update both Rio and the client",
+        });
+      throw new Error(`unexpected command: ${command}`);
+    });
+    render(<App />);
+    expect(await screen.findByText(/Update both Rio/)).toBeDefined();
+    expect(screen.getByText(/Conversation mode: Unknown/)).toBeDefined();
+    expect(screen.getByText("Core actions: unknown")).toBeDefined();
+    for (const name of ["Start", "PTT"])
+      expect(
+        screen.getByRole("button", { name }).hasAttribute("disabled"),
+      ).toBe(true);
+  });
+
+  it("runs General voice controls and recovers only through explicit fresh Start", async () => {
+    let current: ClientSnapshot = {
+      ...client,
+      service_ready: true,
+      authorized: true,
+      input_ready: true,
+      output_ready: true,
+      conversation_mode: "general",
+      core_applicable: false,
+      recovery: "Rio media ready; Start is available",
+    };
+    invoke.mockImplementation(
+      (command: string, args?: { pressed: boolean }) => {
+        if (command === "get_bootstrap") return Promise.resolve(bootstrap);
+        if (command === "get_client_snapshot")
+          return Promise.resolve({ ...current });
+        if (command === "client_start")
+          current = {
+            ...current,
+            operation_active: true,
+            operation_generation: current.operation_generation + 1,
+            provider_ready: true,
+            recovery: "Voice operation ready",
+          };
+        else if (command === "client_ptt")
+          current = { ...current, ptt_pressed: args?.pressed ?? false };
+        else if (command === "client_end")
+          current = {
+            ...current,
+            operation_active: false,
+            ptt_pressed: false,
+            provider_ready: false,
+          };
+        else throw new Error(`unexpected command: ${command}`);
+        return Promise.resolve({ ...current });
+      },
+    );
+    render(<App />);
+    const start = await screen.findByRole("button", { name: "Start" });
+    const ptt = screen.getByRole("button", { name: "PTT" });
+    await waitFor(() => expect(start.hasAttribute("disabled")).toBe(false));
+    fireEvent.click(start);
+    await waitFor(() => expect(ptt.hasAttribute("disabled")).toBe(false));
+    fireEvent.pointerDown(ptt);
+    fireEvent.pointerUp(ptt);
+    await waitFor(() =>
+      expect(
+        invoke.mock.calls.filter(([name]) => name === "client_ptt"),
+      ).toHaveLength(2),
+    );
+    fireEvent.click(screen.getByRole("button", { name: "End" }));
+    await waitFor(() => expect(ptt.hasAttribute("disabled")).toBe(true));
+    current = {
+      ...current,
+      service_ready: false,
+      authorized: false,
+      conversation_mode: null,
+      core_applicable: null,
+      recovery:
+        "Rio is unavailable; start the separately configured native Rio service",
+    };
+    expect(await screen.findByText(/Rio is unavailable/)).toBeDefined();
+    current = {
+      ...current,
+      service_ready: true,
+      authorized: true,
+      conversation_mode: "general",
+      core_applicable: false,
+      recovery: "Rio media ready; Start is available",
+    };
+    expect(await screen.findByText(/Rio media ready/)).toBeDefined();
+    expect(
+      invoke.mock.calls.filter(([name]) => name === "client_start"),
+    ).toHaveLength(1);
+    expect(ptt.hasAttribute("disabled")).toBe(true);
+    fireEvent.click(start);
+    await waitFor(() => expect(ptt.hasAttribute("disabled")).toBe(false));
+    expect(current.operation_generation).toBe(2);
+    expect(
+      invoke.mock.calls.every(([name]) =>
+        [
+          "get_bootstrap",
+          "get_client_snapshot",
+          "client_start",
+          "client_end",
+          "client_ptt",
+        ].includes(name),
+      ),
+    ).toBe(true);
+  });
+
+  it.each([
+    "input_ready",
+    "output_ready",
+    "restart_required",
+  ] as const)("gates General controls on %s", async (field) => {
+    invoke.mockImplementation((command: string) => {
+      if (command === "get_bootstrap") return Promise.resolve(bootstrap);
+      if (command === "get_client_snapshot")
+        return Promise.resolve({
+          ...client,
+          service_ready: true,
+          authorized: true,
+          provider_ready: true,
+          input_ready: true,
+          output_ready: true,
+          operation_active: true,
+          conversation_mode: "general",
+          core_applicable: false,
+          [field]: field === "restart_required",
+        });
+      throw new Error(`unexpected command: ${command}`);
+    });
+    render(<App />);
+    await screen.findByText("Conversation mode: General");
+    for (const name of ["Start", "PTT"])
+      expect(
+        screen.getByRole("button", { name }).hasAttribute("disabled"),
+      ).toBe(true);
+    expect(
+      screen.getByRole("button", { name: "End" }).hasAttribute("disabled"),
+    ).toBe(false);
+  });
+
   it("routes client mode without invoking Core hydration and shows denial reasons", async () => {
     invoke.mockImplementation((command: string) => {
       if (command === "get_bootstrap") return Promise.resolve(bootstrap);
@@ -113,6 +365,8 @@ describe("deployment composition", () => {
       ...client,
       service_ready: true,
       authorized: true,
+      conversation_mode: "dcs",
+      core_applicable: true,
       input_ready: true,
       output_ready: true,
       selected_input: "mic",
@@ -147,6 +401,8 @@ describe("deployment composition", () => {
       ...client,
       service_ready: true,
       authorized: true,
+      conversation_mode: "dcs",
+      core_applicable: true,
       provider_ready: true,
       input_ready: true,
       output_ready: true,
@@ -177,6 +433,8 @@ describe("deployment composition", () => {
       ...client,
       service_ready: true,
       authorized: true,
+      conversation_mode: "dcs",
+      core_applicable: true,
       provider_ready: true,
       input_ready: true,
       output_ready: true,
@@ -218,6 +476,8 @@ describe("deployment composition", () => {
                 ...client,
                 service_ready: true,
                 authorized: true,
+                conversation_mode: "dcs",
+                core_applicable: true,
                 input_ready: true,
                 output_ready: true,
                 recovery: "Rio media ready; Start is available",

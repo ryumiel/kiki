@@ -661,10 +661,25 @@ impl Worker {
                 let mut s = self.snapshot.lock();
                 s.core_ready = value["core"] == "ready";
                 s.provider_ready = !self.end_fenced && value["provider"] == "ready";
+                let reason = value["reason"].as_str().unwrap_or("unknown");
                 if let Some(op) = self.operation.as_deref() {
                     if value["operation_id"].as_str() != Some(op) {
                         drop(s);
                         self.local_end();
+                        // Rio retired authority; connectivity cannot resume this operation.
+                        let mut s = self.snapshot.lock();
+                        if s.input_ready && s.output_ready {
+                            s.recovery = recovery_guidance(reason).unwrap_or_else(|| {
+                                format!("Voice operation ended ({reason}). Explicitly Start a new operation when ready.")
+                            });
+                        }
+                        return;
+                    }
+                }
+                // Ordinary status/heartbeat updates must not hide a local media fault.
+                if s.input_ready && s.output_ready {
+                    if let Some(guidance) = recovery_guidance(reason) {
+                        s.recovery = guidance;
                     }
                 }
             }
@@ -926,19 +941,18 @@ impl Worker {
             self.end_completed = true;
         }
         if result != "ok" && pending.kind != "hello" {
-            self.snapshot.lock().recovery = format!(
-                "Rio {result}: {}",
-                value["reason"].as_str().unwrap_or("unknown")
-            );
+            let reason = value["reason"].as_str().unwrap_or("unknown");
+            self.snapshot.lock().recovery =
+                recovery_guidance(reason).unwrap_or_else(|| format!("Rio {result}: {reason}"));
         }
         if let Some(reply) = pending.reply {
             let response = if result == "ok" {
                 Ok(self.snapshot.lock().clone())
             } else {
-                Err(unavailable(format!(
-                    "Rio {result}: {}",
-                    value["reason"].as_str().unwrap_or("unknown")
-                )))
+                let reason = value["reason"].as_str().unwrap_or("unknown");
+                Err(unavailable(
+                    recovery_guidance(reason).unwrap_or_else(|| format!("Rio {result}: {reason}")),
+                ))
             };
             let _ = reply.send(response);
         }
@@ -1490,6 +1504,18 @@ impl Worker {
     }
 }
 
+fn recovery_guidance(reason: &str) -> Option<String> {
+    match reason {
+        "configure_native_provider" | "provider_unavailable" | "PROVIDER_LOST" => Some(format!(
+            "Rio provider unavailable ({reason}). Check the provider configuration, credentials/authentication and connection in Rio, then explicitly Start a new operation."
+        )),
+        "media_not_ready" | "READINESS_LOST" => Some(format!(
+            "Client media unavailable ({reason}). Check microphone permission and input/output devices, then explicitly Start a new operation when ready."
+        )),
+        _ => None,
+    }
+}
+
 fn inspect_endpoint(path: &Path) -> Result<(), String> {
     #[cfg(not(target_os = "macos"))]
     {
@@ -1699,55 +1725,59 @@ mod tests {
     #[test]
     fn actual_socket_hello_media_ready_and_start_precede_capture() {
         let _media_guard = crate::native_media::TEST_MEDIA_LOCK.lock();
-        let (_root, path, listener) = endpoint();
-        let state = snapshot(&path);
-        let transport = ClientTransport::spawn(path, Arc::clone(&state));
-        let (socket, _) = listener.accept().unwrap();
-        socket
-            .set_read_timeout(Some(Duration::from_secs(3)))
-            .unwrap();
-        let mut reader = BufReader::new(socket);
-        let hello = read(&mut reader, "hello");
-        assert_eq!(hello["version"], 2);
-        send(
-            &mut reader,
-            json!({"type":"hello_reply","version":2,"mode":"dcs","request_id":hello["request_id"],"result":"ok","reason":"version_accepted"}),
-        );
-        let ready = read(&mut reader, "media_ready");
-        assert_eq!(ready["ready"], true);
-        send(
-            &mut reader,
-            json!({"type":"reply","request_id":ready["request_id"],"result":"ok","operation_id":null,"reason":"media_updated"}),
-        );
-        send(
-            &mut reader,
-            json!({"type":"status","mode":"dcs","provider":"unavailable","core":"unavailable","operation_id":null,"input_active":false,"output_active":false,"reason":"connected"}),
-        );
-        wait_ready(&state);
-        assert!(!state.lock().provider_ready);
-        assert!(!state.lock().ptt_pressed);
-        let (tx, rx) = oneshot::channel();
-        transport.send(Command::Start(tx)).unwrap();
-        let start = read(&mut reader, "start");
-        assert!(!state.lock().ptt_pressed);
-        send(
-            &mut reader,
-            json!({"type":"reply","request_id":start["request_id"],"result":"ok","operation_id":OP,"reason":"operation_started"}),
-        );
-        assert!(rx.blocking_recv().unwrap().unwrap().operation_active);
-        transport.end_now();
-        let end = read(&mut reader, "end");
-        assert!(end["operation_id"].is_null());
-        assert!(!state.lock().operation_active);
-        send(
-            &mut reader,
-            json!({"type":"reply","request_id":end["request_id"],"result":"ok","operation_id":null,"reason":"operation_ended"}),
-        );
-        transport.stop();
-        assert!(
-            transport.join.lock().is_none(),
-            "owned worker joins on shutdown"
-        );
+        for mode in ["dcs", "general"] {
+            let (_root, path, listener) = endpoint();
+            let state = snapshot(&path);
+            let transport = ClientTransport::spawn(path, Arc::clone(&state));
+            let (socket, _) = listener.accept().unwrap();
+            socket
+                .set_read_timeout(Some(Duration::from_secs(3)))
+                .unwrap();
+            let mut reader = BufReader::new(socket);
+            let hello = read(&mut reader, "hello");
+            assert_eq!(hello["version"], 2);
+            send(
+                &mut reader,
+                json!({"type":"hello_reply","version":2,"mode":mode,"request_id":hello["request_id"],"result":"ok","reason":"version_accepted"}),
+            );
+            let ready = read(&mut reader, "media_ready");
+            assert_eq!(ready["ready"], true);
+            send(
+                &mut reader,
+                json!({"type":"reply","request_id":ready["request_id"],"result":"ok","operation_id":null,"reason":"media_updated"}),
+            );
+            send(
+                &mut reader,
+                json!({"type":"status","mode":mode,"provider":"unavailable","core":if mode == "general" { "not_applicable" } else { "unavailable" },"operation_id":null,"input_active":false,"output_active":false,"reason":"connected"}),
+            );
+            wait_ready(&state);
+            assert_eq!(state.lock().core_applicable, Some(mode == "dcs"));
+            assert!(!state.lock().core_ready);
+            assert!(!state.lock().provider_ready);
+            assert!(!state.lock().ptt_pressed);
+            let (tx, rx) = oneshot::channel();
+            transport.send(Command::Start(tx)).unwrap();
+            let start = read(&mut reader, "start");
+            assert!(!state.lock().ptt_pressed);
+            send(
+                &mut reader,
+                json!({"type":"reply","request_id":start["request_id"],"result":"ok","operation_id":OP,"reason":"operation_started"}),
+            );
+            assert!(rx.blocking_recv().unwrap().unwrap().operation_active);
+            transport.end_now();
+            let end = read(&mut reader, "end");
+            assert!(end["operation_id"].is_null());
+            assert!(!state.lock().operation_active);
+            send(
+                &mut reader,
+                json!({"type":"reply","request_id":end["request_id"],"result":"ok","operation_id":null,"reason":"operation_ended"}),
+            );
+            transport.stop();
+            assert!(
+                transport.join.lock().is_none(),
+                "owned worker joins on shutdown"
+            );
+        }
     }
 
     #[test]
@@ -1804,6 +1834,191 @@ mod tests {
         );
         assert!(rx.blocking_recv().unwrap().unwrap().operation_active);
         transport.stop();
+    }
+
+    #[test]
+    fn general_peer_failure_interruption_end_and_fresh_start_preserve_authority() {
+        let _media_guard = crate::native_media::TEST_MEDIA_LOCK.lock();
+        let (_root, path, listener) = endpoint();
+        let state = snapshot(&path);
+        let transport = ClientTransport::spawn(path, Arc::clone(&state));
+        let (socket, _) = listener.accept().unwrap();
+        socket
+            .set_read_timeout(Some(Duration::from_secs(3)))
+            .unwrap();
+        let mut peer = BufReader::new(socket);
+        let hello = read(&mut peer, "hello");
+        send(
+            &mut peer,
+            json!({"type":"hello_reply","version":2,"mode":"general",
+            "request_id":hello["request_id"],"result":"ok","reason":"version_accepted"}),
+        );
+        let ready = read(&mut peer, "media_ready");
+        send(
+            &mut peer,
+            json!({"type":"reply","request_id":ready["request_id"],
+            "result":"ok","operation_id":null,"reason":"media_updated"}),
+        );
+        wait_ready(&state);
+        assert_eq!(
+            state.lock().conversation_mode,
+            Some(ConversationMode::General)
+        );
+        assert_eq!(state.lock().core_applicable, Some(false));
+        assert!(!state.lock().ptt_pressed);
+
+        for reason in [
+            "configure_native_provider",
+            "provider_unavailable",
+            "media_not_ready",
+        ] {
+            let (tx, rx) = oneshot::channel();
+            transport.send(Command::Start(tx)).unwrap();
+            let start = read(&mut peer, "start");
+            send(
+                &mut peer,
+                json!({"type":"reply","request_id":start["request_id"],
+                "result":"not_ready","operation_id":null,"reason":reason}),
+            );
+            assert!(rx.blocking_recv().unwrap().is_err());
+            let guidance = if reason == "media_not_ready" {
+                "microphone permission"
+            } else {
+                "credentials/authentication"
+            };
+            assert!(state.lock().recovery.contains(guidance));
+            assert!(!state.lock().operation_active);
+            assert!(!state.lock().ptt_pressed);
+        }
+        let (tx, rx) = oneshot::channel();
+        transport.send(Command::Start(tx)).unwrap();
+        let start = read(&mut peer, "start");
+        send(
+            &mut peer,
+            json!({"type":"reply","request_id":start["request_id"],
+            "result":"ok","operation_id":OP,"reason":"operation_started"}),
+        );
+        let first = rx.blocking_recv().unwrap().unwrap();
+        assert!(first.operation_active);
+        assert!(!first.ptt_pressed);
+        // PTT interrupts the admitted output through the production device owner.
+        send(
+            &mut peer,
+            json!({"type":"output_audio","operation_id":OP,"output_id":1,
+            "start_sample":0,"pcm_base64":STANDARD.encode([0u8;960])}),
+        );
+        thread::sleep(TICK * 3);
+        let (tx, rx) = oneshot::channel();
+        transport.send(Command::Ptt(true, tx)).unwrap();
+        let press = read(&mut peer, "ptt_press");
+        assert_eq!(press["interrupted_output_id"], 1);
+        send(
+            &mut peer,
+            json!({"type":"reply","request_id":press["request_id"],
+            "result":"ok","operation_id":OP,"reason":"input_admitted"}),
+        );
+        assert!(rx.blocking_recv().unwrap().unwrap().ptt_pressed);
+        let (tx, rx) = oneshot::channel();
+        transport.send(Command::Ptt(false, tx)).unwrap();
+        assert!(!rx.blocking_recv().unwrap().unwrap().ptt_pressed);
+        let release = read(&mut peer, "ptt_release");
+        assert_eq!(release["final_samples"], 0);
+        send(
+            &mut peer,
+            json!({"type":"reply","request_id":release["request_id"],
+            "result":"invalid","operation_id":null,"reason":"input_invalid"}),
+        );
+        let (tx, rx) = oneshot::channel();
+        transport.send(Command::End(Some(tx))).unwrap();
+        let end = read(&mut peer, "end");
+        assert!(!state.lock().operation_active);
+        send(
+            &mut peer,
+            json!({"type":"reply","request_id":end["request_id"],
+            "result":"ok","operation_id":null,"reason":"operation_ended"}),
+        );
+        assert!(!rx.blocking_recv().unwrap().unwrap().operation_active);
+        let outcomes = read(&mut peer, "outcomes");
+        send(
+            &mut peer,
+            json!({"type":"outcomes_snapshot","request_id":outcomes["request_id"],
+            "operation_id":OP,"retention":"not_retained","records":[]}),
+        );
+        const NEXT: &str = "abcdef0123456789abcdef0123456789";
+        let (tx, rx) = oneshot::channel();
+        transport.send(Command::Start(tx)).unwrap();
+        let start = read(&mut peer, "start");
+        send(
+            &mut peer,
+            json!({"type":"reply","request_id":start["request_id"],
+            "result":"ok","operation_id":NEXT,"reason":"operation_started"}),
+        );
+        assert!(
+            rx.blocking_recv().unwrap().unwrap().operation_generation > first.operation_generation
+        );
+        send(
+            &mut peer,
+            json!({"type":"status","mode":"general","core":"not_applicable",
+            "provider":"unavailable","operation_id":null,"input_active":false,
+            "output_active":false,"reason":"PROVIDER_LOST"}),
+        );
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while state.lock().operation_active && Instant::now() < deadline {
+            thread::sleep(TICK);
+        }
+        assert!(!state.lock().operation_active);
+        assert!(state.lock().recovery.contains("credentials/authentication"));
+        send(
+            &mut peer,
+            json!({"type":"status","mode":"general","core":"not_applicable",
+            "provider":"unavailable","operation_id":null,"input_active":false,
+            "output_active":false,"reason":"connected"}),
+        );
+        send(
+            &mut peer,
+            json!({"type":"output_audio","operation_id":NEXT,"output_id":2,
+            "start_sample":0,"pcm_base64":STANDARD.encode([0u8;960])}),
+        );
+        thread::sleep(TICK * 3);
+        assert!(!state.lock().operation_active);
+        assert!(!state.lock().ptt_pressed);
+        assert_eq!(
+            state.lock().conversation_mode,
+            Some(ConversationMode::General)
+        );
+        transport.stop();
+    }
+
+    #[test]
+    fn provider_status_never_hides_revoked_media_readiness() {
+        let _media_guard = crate::native_media::TEST_MEDIA_LOCK.lock();
+        let (_tx, rx) = mpsc::sync_channel(1);
+        let (_end_tx, end_rx) = mpsc::sync_channel(1);
+        let state = snapshot(Path::new("/private/tmp/unused.sock"));
+        let mut worker = Worker::new(
+            PathBuf::new(),
+            Arc::clone(&state),
+            rx,
+            end_rx,
+            Arc::new(AtomicBool::new(false)),
+            Arc::new(AtomicBool::new(false)),
+        );
+        worker.hello = true;
+        worker.mode = Some(ConversationMode::General);
+        state.lock().input_ready = false;
+        state.lock().output_ready = false;
+        state.lock().recovery = "Device media unavailable: microphone permission denied".into();
+        worker.receive(
+            json!({"type":"status","mode":"general","core":"not_applicable",
+            "provider":"unavailable","operation_id":null,"input_active":false,
+            "output_active":false,"reason":"provider_unavailable"}),
+        );
+        assert!(state
+            .lock()
+            .recovery
+            .contains("microphone permission denied"));
+        assert!(!state.lock().input_ready);
+        assert!(!state.lock().operation_active);
     }
 
     #[test]
