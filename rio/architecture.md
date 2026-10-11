@@ -269,10 +269,15 @@ credentials remain private to the adapter.
 
 The [OpenAI adapter](src/conversation/openai.ts) reconciles an identified
 response after local cancellation even when provider generation finishes
-naturally before cancellation is acknowledged. The validated terminal audio
-identity settles retirement; it does not restore generation or delivery of
-retired speech. Played-sample truncation still precedes the successor input
-lease, and ambiguous terminal history still closes the provider attachment.
+naturally before cancellation is acknowledged. Each wire cancellation carries
+an adapter-private request identity. The adapter tolerates one schema-valid
+`response_cancel_not_active` error of type `invalid_request_error` only when it
+correlates to that request on the same attachment. Retained request evidence is
+limited to 64 entries and expires after the existing one-second acknowledgement
+bound; replacement clears it. The error itself never acknowledges retirement.
+The validated terminal audio identity settles retirement; it does not restore
+generation or delivery of retired speech. Played-sample truncation still precedes
+the successor input lease, and ambiguous terminal history still closes the provider attachment.
 The [adapter fixtures](src/conversation/openai.test.ts) cover this completion
 race independently of physical qualification.
 

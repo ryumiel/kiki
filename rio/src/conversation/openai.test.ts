@@ -814,6 +814,7 @@ onDarwin.each(["cancel", "End"])(
       await vi.waitFor(() =>
         expect(f.received).toContainEqual({
           type: "response.cancel",
+          event_id: expect.any(String),
           response_id: "r1",
         }),
       );
@@ -1496,6 +1497,7 @@ onDarwin(
     await vi.waitFor(() =>
       expect(f.received).toContainEqual({
         type: "response.cancel",
+        event_id: expect.any(String),
         response_id: "r1",
       }),
     );
@@ -1550,93 +1552,396 @@ onDarwin(
   },
 );
 
-onDarwin(
-  "retires a naturally completed response while its cancellation is pending",
-  async () => {
-    const f = await fixture();
-    const audio = vi.fn(() => true);
-    const generation = vi.fn(() => false);
-    f.provider.native!.onNativeResponse(() => true);
-    f.provider.native!.onNativeAudio(audio);
-    f.provider.native!.onNativeGenerationDone(generation);
-    const connecting = f.provider.connect();
-    await vi.waitFor(() =>
-      expect(f.received[0]).toMatchObject({ type: "session.update" }),
-    );
-    f.send({
-      type: "session.updated",
-      session: (f.received[0] as { session: object }).session,
-    });
-    await connecting;
-    f.provider.native!.bindNativeOperation("op");
-    f.send({ type: "response.created", response: { id: "r1" } });
+onDarwin.each([
+  "error before terminal",
+  "terminal before error",
+  "successor before error",
+])("retires a naturally completed response with %s", async (ordering) => {
+  const f = await fixture();
+  const audio = vi.fn(() => true);
+  const generation = vi.fn(() => false);
+  const tool = vi.fn(async () => null);
+  f.provider.native!.onNativeToolProposal(tool);
+  f.provider.native!.onNativeResponse(() => true);
+  f.provider.native!.onNativeAudio(audio);
+  f.provider.native!.onNativeGenerationDone(generation);
+  const connecting = f.provider.connect();
+  await vi.waitFor(() =>
+    expect(f.received[0]).toMatchObject({ type: "session.update" }),
+  );
+  f.send({
+    type: "session.updated",
+    session: (f.received[0] as { session: object }).session,
+  });
+  await connecting;
+  f.provider.native!.bindNativeOperation("op");
+  f.send({ type: "response.created", response: { id: "r1" } });
+  f.send({
+    type: "response.output_audio.delta",
+    response_id: "r1",
+    item_id: "item",
+    content_index: 0,
+    delta: Buffer.alloc(960).toString("base64"),
+  });
+  await vi.waitFor(() => expect(audio).toHaveBeenCalledTimes(1));
+  const cancellation = Promise.resolve(
+    f.provider.native!.cancelNativeResponse("r1"),
+  ).then(
+    () => true,
+    () => false,
+  );
+  await vi.waitFor(() =>
+    expect(f.received).toContainEqual({
+      type: "response.cancel",
+      event_id: expect.any(String),
+      response_id: "r1",
+    }),
+  );
+  const cancel = f.received.find(
+    (event) => (event as { type: string }).type === "response.cancel",
+  ) as { event_id: string };
+  const expectedError = {
+    type: "error",
+    event_id: "server-error",
+    error: {
+      type: "invalid_request_error",
+      code: "response_cancel_not_active",
+      message:
+        ordering === "terminal before error"
+          ? "different provider prose"
+          : "Cancellation failed: no active response found",
+      param: null,
+      event_id: cancel.event_id,
+    },
+  };
+  if (ordering === "error before terminal") {
+    f.send(expectedError);
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(f.provider.getStatus().state).toBe("connected");
+    expect(f.provider.getIsResponding()).toBe(true);
+  }
+  // Generation won the race with cancellation, after the session retired it.
+  f.send({
+    type: "response.output_audio.done",
+    response_id: "r1",
+    item_id: "item",
+    content_index: 0,
+  });
+  f.send({
+    type: "response.done",
+    response: {
+      id: "r1",
+      status: "completed",
+      output: [terminalAudioItem()],
+    },
+  });
+  expect(await cancellation).toBe(true);
+  if (ordering === "terminal before error") f.send(expectedError);
+  expect(generation).not.toHaveBeenCalled();
+  const reconciled = f.provider.native!.reconcileNativeHistory("item", 0, 240);
+  await vi.waitFor(() =>
+    expect(f.received).toContainEqual({
+      type: "conversation.item.truncate",
+      item_id: "item",
+      content_index: 0,
+      audio_end_ms: 10,
+    }),
+  );
+  f.send({
+    type: "conversation.item.truncated",
+    item_id: "item",
+    content_index: 0,
+    audio_end_ms: 10,
+  });
+  expect(await reconciled).toBe(true);
+  if (ordering === "successor before error") {
+    f.send({ type: "response.created", response: { id: "r2" } });
+    f.send(expectedError);
+  }
+  f.send({
+    type: "response.output_audio.delta",
+    response_id: "r1",
+    item_id: "item",
+    content_index: 0,
+    delta: Buffer.alloc(960).toString("base64"),
+  });
+  f.send({
+    type: "response.output_audio.done",
+    response_id: "r1",
+    item_id: "item",
+    content_index: 0,
+  });
+  f.send({
+    type: "response.done",
+    response: { id: "r1", status: "completed", output: [terminalAudioItem()] },
+  });
+  f.send(completedToolItem("retired-call"));
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  expect(generation).not.toHaveBeenCalled();
+  expect(tool).not.toHaveBeenCalled();
+  expect(audio).toHaveBeenCalledTimes(1);
+  expect(f.provider.getStatus().state).toBe("connected");
+});
+
+async function pendingCancelFixture() {
+  const f = await fixture();
+  f.provider.native!.onNativeResponse(() => true);
+  const connecting = f.provider.connect();
+  await vi.waitFor(() =>
+    expect(f.received[0]).toMatchObject({ type: "session.update" }),
+  );
+  f.send({
+    type: "session.updated",
+    session: (f.received[0] as { session: object }).session,
+  });
+  await connecting;
+  f.provider.native!.bindNativeOperation("op");
+  f.send({ type: "response.created", response: { id: "r1" } });
+  await vi.waitFor(() => expect(f.provider.getIsResponding()).toBe(true));
+  const cancellation = Promise.resolve(
+    f.provider.native!.cancelNativeResponse("r1"),
+  ).then(
+    () => true,
+    () => false,
+  );
+  await vi.waitFor(() =>
+    expect(
+      f.received.some(
+        (e) => (e as { type: string }).type === "response.cancel",
+      ),
+    ).toBe(true),
+  );
+  const cancel = f.received.find(
+    (e) => (e as { type: string }).type === "response.cancel",
+  ) as { event_id: string };
+  return { ...f, cancellation, cancelId: cancel.event_id };
+}
+function noActiveCancelError(eventId: string) {
+  return {
+    type: "error",
+    event_id: "server-error",
+    error: {
+      type: "invalid_request_error",
+      code: "response_cancel_not_active",
+      message: "Cancellation failed: no active response found",
+      param: null,
+      event_id: eventId,
+    },
+  };
+}
+
+onDarwin.each([
+  "wrong request",
+  "unknown code",
+  "null code",
+  "wrong type",
+  "missing outer id",
+  "bad outer id",
+  "missing details",
+  "bad message",
+  "bad param",
+  "missing request",
+])("closes a cancellation for %s error evidence", async (invalid) => {
+  const f = await pendingCancelFixture();
+  const event: Record<string, unknown> = noActiveCancelError(f.cancelId);
+  const details = event.error as Record<string, unknown>;
+  switch (invalid) {
+    case "wrong request":
+      details.event_id = "other-cancel";
+      break;
+    case "unknown code":
+      details.code = "unrelated_error";
+      break;
+    case "null code":
+      details.code = null;
+      break;
+    case "wrong type":
+      details.type = "server_error";
+      break;
+    case "missing outer id":
+      delete event.event_id;
+      break;
+    case "bad outer id":
+      event.event_id = 1;
+      break;
+    case "missing details":
+      delete event.error;
+      break;
+    case "bad message":
+      details.message = 1;
+      break;
+    case "bad param":
+      details.param = [];
+      break;
+    case "missing request":
+      delete details.event_id;
+      break;
+  }
+  f.send(event);
+  expect(await f.cancellation).toBe(false);
+  expect(f.provider.getStatus().state).toBe("idle");
+});
+
+onDarwin.each([
+  "missing terminal",
+  "wrong response",
+  "ambiguous audio",
+  "mismatched audio",
+])("no-active cancellation error cannot retire %s history", async (invalid) => {
+  const f = await pendingCancelFixture();
+  f.send(noActiveCancelError(f.cancelId));
+  if (invalid === "mismatched audio")
     f.send({
       type: "response.output_audio.delta",
       response_id: "r1",
-      item_id: "item",
+      item_id: "observed",
       content_index: 0,
       delta: Buffer.alloc(960).toString("base64"),
     });
-    await vi.waitFor(() => expect(audio).toHaveBeenCalledTimes(1));
-    const cancellation = Promise.resolve(
-      f.provider.native!.cancelNativeResponse("r1"),
-    ).then(
-      () => true,
-      () => false,
-    );
-    await vi.waitFor(() =>
-      expect(f.received).toContainEqual({
-        type: "response.cancel",
-        response_id: "r1",
-      }),
-    );
-    // Generation won the race with cancellation, after the session retired it.
+  if (invalid !== "missing terminal")
     f.send({
-      type: "response.output_audio.done",
-      response_id: "r1",
-      item_id: "item",
-      content_index: 0,
+      type: "response.done",
+      response: {
+        id: invalid === "wrong response" ? "other-response" : "r1",
+        status: "completed",
+        output:
+          invalid === "ambiguous audio"
+            ? [terminalAudioItem(), terminalAudioItem("other")]
+            : invalid === "mismatched audio"
+              ? [terminalAudioItem()]
+              : [],
+      },
     });
+  await f.cancellation;
+  expect(f.provider.getStatus().state).toBe("idle");
+  expect(
+    f.received.some(
+      (e) => (e as { type: string }).type === "conversation.item.truncate",
+    ),
+  ).toBe(false);
+});
+
+onDarwin.each(["duplicate", "expired", "cancelled terminal", "replacement"])(
+  "closes unsupported %s cancellation error",
+  async (invalid) => {
+    const f = await pendingCancelFixture();
     f.send({
       type: "response.done",
       response: {
         id: "r1",
-        status: "completed",
-        output: [terminalAudioItem()],
+        status: invalid === "cancelled terminal" ? "cancelled" : "completed",
+        output: [],
       },
     });
-    expect(await cancellation).toBe(true);
-    expect(generation).not.toHaveBeenCalled();
-    const reconciled = f.provider.native!.reconcileNativeHistory(
-      "item",
-      0,
-      240,
-    );
-    await vi.waitFor(() =>
-      expect(f.received).toContainEqual({
-        type: "conversation.item.truncate",
-        item_id: "item",
-        content_index: 0,
-        audio_end_ms: 10,
-      }),
-    );
-    f.send({
-      type: "conversation.item.truncated",
-      item_id: "item",
-      content_index: 0,
-      audio_end_ms: 10,
-    });
-    expect(await reconciled).toBe(true);
-    f.send({
-      type: "response.output_audio.delta",
-      response_id: "r1",
-      item_id: "item",
-      content_index: 0,
-      delta: Buffer.alloc(960).toString("base64"),
-    });
-    await new Promise((resolve) => setTimeout(resolve, 50));
-    expect(audio).toHaveBeenCalledTimes(1);
-    expect(f.provider.getStatus().state).toBe("connected");
+    expect(await f.cancellation).toBe(true);
+    if (invalid === "replacement") {
+      await f.provider.disconnect();
+      const connecting = f.provider.connect();
+      await vi.waitFor(() =>
+        expect(
+          f.received.filter(
+            (e) => (e as { type: string }).type === "session.update",
+          ),
+        ).toHaveLength(2),
+      );
+      f.sockets[1].send(
+        JSON.stringify({
+          type: "session.updated",
+          session: (f.received[0] as { session: object }).session,
+        }),
+      );
+      await connecting;
+      f.sockets[1].send(JSON.stringify(noActiveCancelError(f.cancelId)));
+    } else {
+      if (invalid === "expired")
+        await new Promise((resolve) => setTimeout(resolve, 1010));
+      f.send(noActiveCancelError(f.cancelId));
+      if (invalid === "duplicate") {
+        await new Promise((resolve) => setTimeout(resolve, 20));
+        expect(f.provider.getStatus().state).toBe("connected");
+        f.send(noActiveCancelError(f.cancelId));
+      }
+    }
+    await vi.waitFor(() => expect(f.provider.getStatus().state).toBe("idle"));
+  },
+);
+
+onDarwin(
+  "rejects overlapping cancellation attempts without overwriting evidence",
+  async () => {
+    const f = await pendingCancelFixture();
+    await expect(
+      f.provider.native!.cancelNativeResponse("r1"),
+    ).rejects.toThrow();
+    expect(await f.cancellation).toBe(false);
+    expect(f.provider.getStatus().state).toBe("idle");
+    expect(
+      f.received.filter(
+        (e) => (e as { type: string }).type === "response.cancel",
+      ),
+    ).toHaveLength(1);
+  },
+);
+
+onDarwin(
+  "bounds retained cancellation requests without evicting live evidence",
+  async () => {
+    const f = await pendingCancelFixture();
+    const now = vi.spyOn(Date, "now").mockReturnValue(Date.now());
+    try {
+      f.send({
+        type: "response.done",
+        response: { id: "r1", status: "completed", output: [] },
+      });
+      expect(await f.cancellation).toBe(true);
+      for (let i = 2; i <= 65; i++) {
+        const id = `r${i}`;
+        f.send({ type: "response.created", response: { id } });
+        await vi.waitFor(
+          () => expect(f.provider.getIsResponding()).toBe(true),
+          { interval: 1 },
+        );
+        const cancel = Promise.resolve(
+          f.provider.native!.cancelNativeResponse(id),
+        ).then(
+          () => true,
+          () => false,
+        );
+        if (i === 65) {
+          expect(await cancel).toBe(false);
+          break;
+        }
+        await vi.waitFor(
+          () =>
+            expect(
+              f.received.filter(
+                (e) => (e as { type: string }).type === "response.cancel",
+              ),
+            ).toHaveLength(i),
+          { interval: 1 },
+        );
+        f.send({
+          type: "response.done",
+          response: { id, status: "completed", output: [] },
+        });
+        expect(await cancel).toBe(true);
+      }
+      expect(f.provider.getStatus().state).toBe("idle");
+      expect(
+        f.received.filter(
+          (e) => (e as { type: string }).type === "response.cancel",
+        ),
+      ).toHaveLength(64);
+      const ids = f.received
+        .filter((e) => (e as { type: string }).type === "response.cancel")
+        .map((e) => (e as { event_id: string }).event_id);
+      expect(new Set(ids).size).toBe(64);
+      expect(ids.every((id) => typeof id === "string" && id.length > 0)).toBe(
+        true,
+      );
+    } finally {
+      now.mockRestore();
+    }
   },
 );
 
@@ -1669,6 +1974,7 @@ onDarwin.each(["in-flight delta", "cancelled terminal only"])(
     await vi.waitFor(() =>
       expect(f.received).toContainEqual({
         type: "response.cancel",
+        event_id: expect.any(String),
         response_id: "r1",
       }),
     );
@@ -1742,6 +2048,7 @@ onDarwin(
     await vi.waitFor(() =>
       expect(f.received).toContainEqual({
         type: "response.cancel",
+        event_id: expect.any(String),
         response_id: "r1",
       }),
     );
