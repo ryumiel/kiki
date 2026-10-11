@@ -533,8 +533,19 @@ export class OpenAIProvider
       : event.response_id;
     if (type === "response.done") {
       if (!safeId(responseId) || responseId !== conn.responseId) return;
-      if (record(event.response) && event.response.status === "cancelled") {
-        conn.cancelTerminal = terminalAudio(event.response.output);
+      if (
+        record(event.response) &&
+        (event.response.status === "cancelled" ||
+          (conn.canceling === responseId &&
+            event.response.status === "completed"))
+      ) {
+        // Natural completion can win the wire race after local retirement.
+        // Its terminal identity still reconciles history; it must not restore
+        // generation admission or deliver the retired output.
+        conn.cancelTerminal = terminalAudio(
+          event.response.output,
+          event.response.status === "completed",
+        );
         this.ack(conn, `cancel:${responseId}`);
         return;
       }

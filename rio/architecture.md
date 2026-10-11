@@ -267,6 +267,15 @@ response creation/cancellation and output-to-provider-item mapping. Keep the
 existing validated tool path and supported subset. Provider wire events and
 credentials remain private to the adapter.
 
+The [OpenAI adapter](src/conversation/openai.ts) reconciles an identified
+response after local cancellation even when provider generation finishes
+naturally before cancellation is acknowledged. The validated terminal audio
+identity settles retirement; it does not restore generation or delivery of
+retired speech. Played-sample truncation still precedes the successor input
+lease, and ambiguous terminal history still closes the provider attachment.
+The [adapter fixtures](src/conversation/openai.test.ts) cover this completion
+race independently of physical qualification.
+
 Native WebRTC remains an alternative if a demonstrated compatibility or media
 requirement justifies it. Do not build a worker, worker IPC, native library wrapper
 or two production transports in advance. Any later worker must remain headless

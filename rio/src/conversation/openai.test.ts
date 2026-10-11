@@ -1550,6 +1550,96 @@ onDarwin(
   },
 );
 
+onDarwin(
+  "retires a naturally completed response while its cancellation is pending",
+  async () => {
+    const f = await fixture();
+    const audio = vi.fn(() => true);
+    const generation = vi.fn(() => false);
+    f.provider.native!.onNativeResponse(() => true);
+    f.provider.native!.onNativeAudio(audio);
+    f.provider.native!.onNativeGenerationDone(generation);
+    const connecting = f.provider.connect();
+    await vi.waitFor(() =>
+      expect(f.received[0]).toMatchObject({ type: "session.update" }),
+    );
+    f.send({
+      type: "session.updated",
+      session: (f.received[0] as { session: object }).session,
+    });
+    await connecting;
+    f.provider.native!.bindNativeOperation("op");
+    f.send({ type: "response.created", response: { id: "r1" } });
+    f.send({
+      type: "response.output_audio.delta",
+      response_id: "r1",
+      item_id: "item",
+      content_index: 0,
+      delta: Buffer.alloc(960).toString("base64"),
+    });
+    await vi.waitFor(() => expect(audio).toHaveBeenCalledTimes(1));
+    const cancellation = Promise.resolve(
+      f.provider.native!.cancelNativeResponse("r1"),
+    ).then(
+      () => true,
+      () => false,
+    );
+    await vi.waitFor(() =>
+      expect(f.received).toContainEqual({
+        type: "response.cancel",
+        response_id: "r1",
+      }),
+    );
+    // Generation won the race with cancellation, after the session retired it.
+    f.send({
+      type: "response.output_audio.done",
+      response_id: "r1",
+      item_id: "item",
+      content_index: 0,
+    });
+    f.send({
+      type: "response.done",
+      response: {
+        id: "r1",
+        status: "completed",
+        output: [terminalAudioItem()],
+      },
+    });
+    expect(await cancellation).toBe(true);
+    expect(generation).not.toHaveBeenCalled();
+    const reconciled = f.provider.native!.reconcileNativeHistory(
+      "item",
+      0,
+      240,
+    );
+    await vi.waitFor(() =>
+      expect(f.received).toContainEqual({
+        type: "conversation.item.truncate",
+        item_id: "item",
+        content_index: 0,
+        audio_end_ms: 10,
+      }),
+    );
+    f.send({
+      type: "conversation.item.truncated",
+      item_id: "item",
+      content_index: 0,
+      audio_end_ms: 10,
+    });
+    expect(await reconciled).toBe(true);
+    f.send({
+      type: "response.output_audio.delta",
+      response_id: "r1",
+      item_id: "item",
+      content_index: 0,
+      delta: Buffer.alloc(960).toString("base64"),
+    });
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(audio).toHaveBeenCalledTimes(1);
+    expect(f.provider.getStatus().state).toBe("connected");
+  },
+);
+
 onDarwin.each(["in-flight delta", "cancelled terminal only"])(
   "reconciles audio learned from %s to zero",
   async (source) => {
