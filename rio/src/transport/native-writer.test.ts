@@ -87,6 +87,7 @@ it("reserves a finite control budget under a paused real socket", async () => {
   const writer = new NativeWriter(peer, (reason) => failures.push(reason));
   const status = {
     type: "status",
+    mode: "dcs",
     provider: "unavailable",
     core: "unavailable",
     operation_id: null,
@@ -122,4 +123,21 @@ it("reports a socket that stays blocked for five seconds", async () => {
   expect(writer.send(frame, "media")).toBe(true);
   await vi.advanceTimersByTimeAsync(5_000);
   expect(failures).toEqual(["output_blocked"]);
+});
+
+it("counts dedicated hello_reply against the finite completion budget", async () => {
+  const { peer } = await pair();
+  const writer = new NativeWriter(peer, () => {});
+  expect(
+    writer.send({
+      type: "hello_reply",
+      request_id: 1,
+      version: 2,
+      result: "ok",
+      mode: "dcs",
+      reason: "version_accepted",
+    }),
+  ).toBe(true);
+  expect(writer.pendingCompletions).toBe(1);
+  writer.close();
 });

@@ -4,8 +4,8 @@ import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
-
 import { generateEnums } from "./generate-enums.js";
+import { generateTypes } from "./generate-types.js";
 
 const repoRoot = path.resolve(
   path.dirname(fileURLToPath(import.meta.url)),
@@ -156,5 +156,34 @@ test("stream fixture examples use their owning version defaults", () => {
     if (frame.payload.kind === "dcs_bios_delta") {
       assert.equal(frame.payload.version, deltaVersion, file);
     }
+  }
+});
+
+test("native directional generation preserves typed variants and mode applicability", async () => {
+  const root = fixtureRoot();
+  try {
+    await generateTypes(root);
+    const generated = fs.readFileSync(
+      path.join(root, "rio/src/contracts/generated-types.ts"),
+      "utf8",
+    );
+    const native = generated.slice(
+      generated.indexOf("export type NativeClientMessage"),
+    );
+    assert.match(native, /type: "ptt_press"/);
+    assert.match(native, /type: "status"/);
+    assert.match(native, /mode: "dcs"/);
+    assert.match(native, /mode: "general"/);
+    assert.match(native, /core: "not_applicable"/);
+    assert.doesNotMatch(native, /\[k: string\]/);
+    assert.equal(
+      generated,
+      fs.readFileSync(
+        path.join(root, "desktop/src/contracts/generated-types.ts"),
+        "utf8",
+      ),
+    );
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
   }
 });

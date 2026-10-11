@@ -7,7 +7,7 @@ import * as net from "node:net";
 import * as path from "node:path";
 
 const profile: { socket_relative_path: string; max_socket_path_bytes: number } =
-  require("../../../contracts/native-client-v1.json");
+  require("../../../contracts/native-client-v2.json");
 
 export interface NativeEndpoint {
   readonly path: string;

@@ -1,5 +1,5 @@
 {
-  "version": 1,
+  "version": 2,
   "transport": "unix_stream_ndjson",
   "socket_relative_path": "runtime/rio-client/control.sock",
   "audio": {

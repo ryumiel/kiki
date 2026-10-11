@@ -10,6 +10,15 @@ use std::sync::Arc;
 use tauri::State;
 use ts_rs::TS;
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, TS)]
+#[serde(rename_all = "lowercase")]
+// Native transport is macOS-only; retain modes in the all-platform DTO shape.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub enum ConversationMode {
+    Dcs,
+    General,
+}
+
 #[derive(Clone, Debug, Serialize, TS)]
 #[ts(export, export_to = "../../../desktop/src/contracts/")]
 pub struct ClientSnapshot {
@@ -20,6 +29,9 @@ pub struct ClientSnapshot {
     pub input_ready: bool,
     pub output_ready: bool,
     pub core_ready: bool,
+    #[ts(inline)]
+    pub conversation_mode: Option<ConversationMode>,
+    pub core_applicable: Option<bool>,
     pub operation_active: bool,
     pub operation_generation: u32,
     pub ptt_pressed: bool,
@@ -79,6 +91,8 @@ impl ClientState {
                 input_ready: selected_input.is_some(),
                 output_ready: selected_output.is_some(),
                 core_ready: false,
+                conversation_mode: None,
+                core_applicable: None,
                 operation_active: false,
                 operation_generation: 0,
                 ptt_pressed: false,
@@ -271,6 +285,8 @@ impl ClientState {
             s.input_ready = true;
             s.output_ready = true;
             s.core_ready = core_ready;
+            s.conversation_mode = Some(ConversationMode::Dcs);
+            s.core_applicable = Some(true);
             s.available_inputs = vec!["fixture mic".into()];
             s.available_outputs = vec!["fixture speaker".into()];
             s.selected_input = Some("fixture mic".into());

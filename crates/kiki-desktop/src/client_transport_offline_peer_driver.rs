@@ -41,6 +41,8 @@ fn offline_native_peer_driver() {
         input_ready: true,
         output_ready: true,
         core_ready: false,
+        conversation_mode: None,
+        core_applicable: None,
         operation_active: false,
         operation_generation: 0,
         ptt_pressed: false,

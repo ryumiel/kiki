@@ -50,6 +50,7 @@ export class NativeWriter {
       this.controlBytes + (kind === "control" ? bytes.length : 0);
     const nextMedia = this.mediaBytes + (kind === "media" ? bytes.length : 0);
     const completion =
+      (message as { type?: unknown }).type === "hello_reply" ||
       (message as { type?: unknown }).type === "reply" ||
       (message as { type?: unknown }).type === "outcomes_snapshot";
     if (

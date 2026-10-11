@@ -111,6 +111,7 @@ if (nativePaths)
     conversation,
     null,
     () => coordinator.isReady() && stateClient.isSynchronized(),
+    "dcs",
   );
 
 // PCM is optional media transport; a native endpoint keeps its media locally.

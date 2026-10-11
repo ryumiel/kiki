@@ -12,7 +12,10 @@ is the operational reference.
   in [contracts/README.md](../../contracts/README.md).
   `scripts/codegen/generate-types.js` compiles only the schemas its own two
   lists name: the URN schemas it loads for `$ref` resolution and the
-  generation entries. `scripts/codegen/generate-enums.js` reads the intent
+  generation entries, plus the native schema client/server definitions for
+  `NativeClientMessage` and `NativeServerMessage`. Native enum conditionals
+  become discriminated type variants; numeric and null-dependent invariants
+  remain runtime codec assertions. `scripts/codegen/generate-enums.js` reads the intent
   catalog under `contracts/intents/` plus the data files it names. It requires
   the envelope, stream-frame, delta, and unified-state version owners declared
   in [contracts/README.md](../../contracts/README.md), then emits their

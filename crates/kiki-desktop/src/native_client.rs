@@ -42,6 +42,28 @@ mod tests {
     }
 
     #[test]
+    fn dedicated_handshake_and_mode_consistency() {
+        for mode in ["dcs", "general"] {
+            let hello = json!({"type":"hello_reply","request_id":1,"version":2,"result":"ok","mode":mode,"reason":"version_accepted"});
+            assert!(encode(Direction::Server, &hello).is_ok());
+            let status = json!({"type":"status","mode":mode,"provider":"unavailable","core":if mode == "dcs" { "unavailable" } else { "not_applicable" },"operation_id":null,"input_active":false,"output_active":false,"reason":"connected"});
+            assert!(encode(Direction::Server, &status).is_ok());
+            for bad_mode in [Value::Null, json!("unknown")] {
+                let mut bad = status.clone();
+                bad["mode"] = bad_mode;
+                assert!(encode(Direction::Server, &bad).is_err());
+            }
+            let mut bad = status;
+            bad["core"] = json!(if mode == "dcs" {
+                "not_applicable"
+            } else {
+                "ready"
+            });
+            assert!(encode(Direction::Server, &bad).is_err());
+        }
+    }
+
+    #[test]
     fn fragmented_coalesced_and_terminal_errors() {
         let mut decoder = Decoder::new(Direction::Client).unwrap();
         let mut seen = Vec::new();
@@ -73,7 +95,7 @@ mod tests {
     fn bounded_unsupported_hello_and_serialization() {
         assert!(encode(
             Direction::Client,
-            &json!({"type":"hello","request_id":1,"version":2})
+            &json!({"type":"hello","request_id":1,"version":3})
         )
         .is_ok());
         assert!(encode(
@@ -197,7 +219,7 @@ use serde_json::Value;
 use std::collections::HashSet;
 
 const SCHEMA: &str = include_str!("../../../contracts/native-client.schema.json");
-const PROFILE: &str = include_str!("../../../contracts/native-client-v1.json");
+const PROFILE: &str = include_str!("../../../contracts/native-client-v2.json");
 const KEYWORDS: &[&str] = &[
     "$schema",
     "$id",
@@ -245,6 +267,16 @@ pub(crate) enum CodecError {
     Line,
     #[error("native client decoder failed")]
     Terminal,
+}
+
+#[cfg(target_os = "macos")]
+pub(crate) fn protocol_version() -> Result<u32, CodecError> {
+    let profile: Value = serde_json::from_str(PROFILE).map_err(|_| CodecError::Contract)?;
+    profile["version"]
+        .as_u64()
+        .filter(|v| *v > 0 && *v <= i32::MAX as u64)
+        .map(|v| v as u32)
+        .ok_or(CodecError::Contract)
 }
 
 struct Contract {

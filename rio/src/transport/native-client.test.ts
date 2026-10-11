@@ -36,6 +36,41 @@ describe("native client wire codec", () => {
     });
   }
 
+  it("accepts dedicated v2 handshake and mode-consistent statuses", () => {
+    for (const mode of ["dcs", "general"]) {
+      const hello = {
+        type: "hello_reply",
+        request_id: 1,
+        version: 2,
+        result: "ok",
+        mode,
+        reason: "version_accepted",
+      };
+      expect(encodeNativeClient("server", hello)).toEqual(line(hello));
+      const status = {
+        type: "status",
+        mode,
+        provider: "unavailable",
+        core: mode === "dcs" ? "unavailable" : "not_applicable",
+        operation_id: null,
+        input_active: false,
+        output_active: false,
+        reason: "connected",
+      };
+      expect(encodeNativeClient("server", status)).toEqual(line(status));
+      for (const invalid of [
+        { ...status, mode: undefined },
+        { ...status, mode: "unknown" },
+        { ...status, core: mode === "dcs" ? "not_applicable" : "ready" },
+      ]) {
+        expect(() => encodeNativeClient("server", invalid)).toThrow();
+        expect(() =>
+          new NativeClientDecoder("server", () => {}).push(line(invalid)),
+        ).toThrow();
+      }
+    }
+  });
+
   it("delivers fragmented UTF-8 and coalesced lines one by one", () => {
     const messages: unknown[] = [];
     const decoder = new NativeClientDecoder("server", (value) =>
@@ -75,7 +110,7 @@ describe("native client wire codec", () => {
   });
 
   it("accepts a bounded unsupported hello version and enforces serialization cap", () => {
-    const hello = { type: "hello", request_id: 1, version: 2 };
+    const hello = { type: "hello", request_id: 1, version: 3 };
     expect(encodeNativeClient("client", hello)).toEqual(line(hello));
     expect(() =>
       encodeNativeClient("client", { ...hello, version: 2147483648 }),

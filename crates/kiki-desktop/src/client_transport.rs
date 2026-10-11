@@ -1,6 +1,6 @@
 //! One attachment and its device owner. The UI only exchanges bounded commands
 //! and snapshots with this worker; no provider or service process lives here.
-use crate::client::ClientSnapshot;
+use crate::client::{ClientSnapshot, ConversationMode};
 use crate::error::{DesktopCommandError, DesktopErrorCode};
 use crate::native_client::{self, Decoder, Direction};
 use crate::native_media::{DeviceMedia, FinalAudio};
@@ -192,6 +192,7 @@ struct Worker {
     retired_outputs: HashSet<i32>,
     media: Option<DeviceMedia>,
     hello: bool,
+    mode: Option<ConversationMode>,
     ready_sent: bool,
     readiness_request: Option<i32>,
     last_received: Instant,
@@ -243,6 +244,7 @@ impl Worker {
             retired_outputs: HashSet::new(),
             media: None,
             hello: false,
+            mode: None,
             ready_sent: false,
             readiness_request: None,
             last_received: now,
@@ -308,7 +310,14 @@ impl Worker {
                 self.decoder = Decoder::new(Direction::Server).ok();
                 self.last_received = Instant::now();
                 self.last_heartbeat = Instant::now();
-                if self.issue("hello", json!({"version":1}), None).is_err() {
+                let Ok(version) = crate::native_client::protocol_version() else {
+                    self.disconnect("Native client profile is invalid");
+                    return;
+                };
+                if self
+                    .issue("hello", json!({"version":version}), None)
+                    .is_err()
+                {
                     self.disconnect("cannot send hello");
                 }
             }
@@ -599,12 +608,15 @@ impl Worker {
                                 .is_ok()
                         });
                         if !valid {
-                            self.disconnect("Rio sent an invalid native client frame");
+                            self.disconnect("Rio sent an incompatible native client frame. Update both Rio and the client");
                             return;
                         }
                         self.last_received = Instant::now();
                         for value in values {
                             self.receive(value);
+                            if self.socket.is_none() {
+                                return;
+                            }
                         }
                     }
                     Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => return,
@@ -616,6 +628,13 @@ impl Worker {
             }
         }
     }
+    fn wire_mode(value: &Value) -> Option<ConversationMode> {
+        match value["mode"].as_str()? {
+            "dcs" => Some(ConversationMode::Dcs),
+            "general" => Some(ConversationMode::General),
+            _ => None,
+        }
+    }
     fn receive(&mut self, value: Value) {
         if self.urgent_end.swap(false, Ordering::AcqRel) {
             self.local_end();
@@ -623,14 +642,22 @@ impl Worker {
             self.end_completed = false;
         }
         let kind = value["type"].as_str().unwrap_or_default();
-        if !self.hello && kind != "reply" {
-            self.disconnect("Rio sent a message before hello acceptance");
+        if !self.hello && kind != "hello_reply" {
+            self.disconnect(
+                "Rio native client handshake is incompatible. Update both Rio and the client",
+            );
             return;
         }
         match kind {
-            "reply" => self.reply(value),
+            "reply" | "hello_reply" => self.reply(value),
             "heartbeat" => {}
             "status" => {
+                if Self::wire_mode(&value) != self.mode {
+                    self.disconnect(
+                        "Rio changed conversation mode. Update both Rio and the client",
+                    );
+                    return;
+                }
                 let mut s = self.snapshot.lock();
                 s.core_ready = value["core"] == "ready";
                 s.provider_ready = !self.end_fenced && value["provider"] == "ready";
@@ -732,16 +759,26 @@ impl Worker {
         }
     }
     fn reply(&mut self, value: Value) {
-        let id = value["request_id"].as_i64().unwrap_or_default() as i32;
+        let id = value["request_id"].as_f64().unwrap_or_default() as i32;
         let Some(pending) = self.pending.remove(&id) else {
             if let Some(retired) = self.retired_requests.remove(&id) {
                 if retired.kind != "outcomes" {
                     return;
                 }
             }
-            self.disconnect("unmatched Rio reply");
+            self.disconnect(if value["type"] == "hello_reply" {
+                "Rio native client handshake is incompatible. Update both Rio and the client"
+            } else {
+                "unmatched Rio reply"
+            });
             return;
         };
+        if (pending.kind == "hello") != (value["type"] == "hello_reply") {
+            self.disconnect(
+                "Rio native client handshake is incompatible. Update both Rio and the client",
+            );
+            return;
+        }
         if pending.kind == "outcomes" {
             self.disconnect("unexpected outcome completion");
             return;
@@ -752,17 +789,25 @@ impl Worker {
             return;
         }
         if pending.kind == "hello" {
-            if result != "ok" || operation.is_some() {
-                self.disconnect(if value["reason"] == "unsupported_version" {
-                    "Rio native client version is incompatible"
-                } else {
-                    "Rio denied native attachment"
-                });
+            let version_matches = crate::native_client::protocol_version()
+                .is_ok_and(|version| value["version"].as_f64() == Some(f64::from(version)));
+            let mode = Self::wire_mode(&value);
+            if !version_matches || mode.is_none() || result != "ok" {
+                self.disconnect(
+                    if !version_matches || value["reason"] == "unsupported_version" {
+                        "Rio native client version is incompatible. Update both Rio and the client"
+                    } else {
+                        "Rio denied native attachment"
+                    },
+                );
                 return;
             }
+            self.mode = mode;
             self.hello = true;
             {
                 let mut s = self.snapshot.lock();
+                s.conversation_mode = self.mode;
+                s.core_applicable = Some(mode == Some(ConversationMode::Dcs));
                 s.service_ready = true;
                 s.authorized = true;
                 s.recovery = "Connected; check devices, then Start".into();
@@ -1393,6 +1438,21 @@ impl Worker {
         }
     }
     fn disconnect(&mut self, reason: &str) {
+        // Revoke the public attachment projection before cleanup or socket loss.
+        {
+            let mut s = self.snapshot.lock();
+            s.service_ready = false;
+            s.authorized = false;
+            s.provider_ready = false;
+            s.core_ready = false;
+            s.conversation_mode = None;
+            s.core_applicable = None;
+            s.input_ready = false;
+            s.output_ready = false;
+            s.recovery = reason.into();
+        }
+        self.hello = false;
+        self.mode = None;
         self.local_end();
         #[cfg(unix)]
         {
@@ -1402,7 +1462,6 @@ impl Worker {
             let _had_partial_line = decoder.buffered_bytes() != 0;
             let _ = decoder.finish();
         }
-        self.hello = false;
         self.ready_sent = false;
         self.readiness_request = None;
         self.end_in_flight = false;
@@ -1424,12 +1483,6 @@ impl Worker {
             }
         }
         let mut s = self.snapshot.lock();
-        s.service_ready = false;
-        s.authorized = false;
-        s.provider_ready = false;
-        s.core_ready = false;
-        s.input_ready = false;
-        s.output_ready = false;
         s.recovery = reason.into();
         s.transcript.clear();
         s.observed_actions.clear();
@@ -1446,7 +1499,7 @@ fn inspect_endpoint(path: &Path) -> Result<(), String> {
     #[cfg(target_os = "macos")]
     {
         let profile: Value =
-            serde_json::from_str(include_str!("../../../contracts/native-client-v1.json"))
+            serde_json::from_str(include_str!("../../../contracts/native-client-v2.json"))
                 .map_err(|_| "Native client profile is invalid")?;
         let max_path = profile["max_socket_path_bytes"]
             .as_u64()
@@ -1580,6 +1633,8 @@ mod tests {
             input_ready: true,
             output_ready: true,
             core_ready: false,
+            conversation_mode: None,
+            core_applicable: None,
             operation_active: false,
             operation_generation: 0,
             ptt_pressed: false,
@@ -1653,10 +1708,10 @@ mod tests {
             .unwrap();
         let mut reader = BufReader::new(socket);
         let hello = read(&mut reader, "hello");
-        assert_eq!(hello["version"], 1);
+        assert_eq!(hello["version"], 2);
         send(
             &mut reader,
-            json!({"type":"reply","request_id":hello["request_id"],"result":"ok","operation_id":null,"reason":"version_accepted"}),
+            json!({"type":"hello_reply","version":2,"mode":"dcs","request_id":hello["request_id"],"result":"ok","reason":"version_accepted"}),
         );
         let ready = read(&mut reader, "media_ready");
         assert_eq!(ready["ready"], true);
@@ -1666,7 +1721,7 @@ mod tests {
         );
         send(
             &mut reader,
-            json!({"type":"status","provider":"unavailable","core":"unavailable","operation_id":null,"input_active":false,"output_active":false,"reason":"connected"}),
+            json!({"type":"status","mode":"dcs","provider":"unavailable","core":"unavailable","operation_id":null,"input_active":false,"output_active":false,"reason":"connected"}),
         );
         wait_ready(&state);
         assert!(!state.lock().provider_ready);
@@ -1731,7 +1786,7 @@ mod tests {
         let hello = read(&mut reader, "hello");
         send(
             &mut reader,
-            json!({"type":"reply","request_id":hello["request_id"],"result":"ok","operation_id":null,"reason":"version_accepted"}),
+            json!({"type":"hello_reply","version":2,"mode":"dcs","request_id":hello["request_id"],"result":"ok","reason":"version_accepted"}),
         );
         let ready = read(&mut reader, "media_ready");
         send(
@@ -1766,6 +1821,117 @@ mod tests {
     }
 
     #[test]
+    fn general_handshake_projects_applicability_with_integral_wire_numbers() {
+        let _media_guard = crate::native_media::TEST_MEDIA_LOCK.lock();
+        let (_root, path, listener) = endpoint();
+        let state = snapshot(&path);
+        let transport = ClientTransport::spawn(path, Arc::clone(&state));
+        let (socket, _) = listener.accept().unwrap();
+        socket
+            .set_read_timeout(Some(Duration::from_secs(2)))
+            .unwrap();
+        let mut reader = BufReader::new(socket);
+        let hello = read(&mut reader, "hello");
+        send(
+            &mut reader,
+            json!({"type":"hello_reply","version":2.0,"mode":"general","request_id":hello["request_id"].as_f64().unwrap(),"result":"ok","reason":"version_accepted"}),
+        );
+        read(&mut reader, "media_ready");
+        assert_eq!(
+            state.lock().conversation_mode,
+            Some(ConversationMode::General)
+        );
+        assert_eq!(state.lock().core_applicable, Some(false));
+        send(
+            &mut reader,
+            json!({"type":"status","mode":"general","core":"not_applicable","provider":"unavailable","operation_id":null,"input_active":false,"output_active":false,"reason":"connected"}),
+        );
+        thread::sleep(TICK * 2);
+        assert!(state.lock().authorized);
+        assert!(!state.lock().core_ready);
+        transport.stop();
+    }
+
+    #[test]
+    fn invalid_handshakes_never_prepare_media() {
+        let _media_guard = crate::native_media::TEST_MEDIA_LOCK.lock();
+        for mut response in [
+            json!({"type":"hello_reply","version":1,"mode":"dcs","result":"ok","reason":"version_accepted"}),
+            json!({"type":"hello_reply","version":2,"mode":"dcs","request_id":99,"result":"ok","reason":"version_accepted"}),
+            json!({"type":"hello_reply","version":2,"result":"ok","reason":"version_accepted"}),
+            json!({"type":"hello_reply","version":2,"mode":"unknown","result":"ok","reason":"version_accepted"}),
+            json!({"type":"reply","result":"ok","operation_id":null,"reason":"version_accepted"}),
+        ] {
+            let (_root, path, listener) = endpoint();
+            let state = snapshot(&path);
+            let transport = ClientTransport::spawn(path, Arc::clone(&state));
+            let (socket, _) = listener.accept().unwrap();
+            socket
+                .set_read_timeout(Some(Duration::from_secs(2)))
+                .unwrap();
+            let mut reader = BufReader::new(socket);
+            let hello = read(&mut reader, "hello");
+            if response["request_id"].is_null() {
+                response["request_id"] = hello["request_id"].clone();
+            }
+            reader
+                .get_mut()
+                .write_all(format!("{}\n", response).as_bytes())
+                .unwrap();
+            let mut line = String::new();
+            assert_eq!(
+                reader.read_line(&mut line).unwrap(),
+                0,
+                "no media preparation after incompatible handshake"
+            );
+            assert!(!state.lock().authorized);
+            assert!(state.lock().recovery.contains("Update both"));
+            transport.stop();
+        }
+    }
+
+    #[test]
+    fn changed_status_mode_disconnects_and_reconnect_starts_unknown() {
+        let _media_guard = crate::native_media::TEST_MEDIA_LOCK.lock();
+        let (_root, path, listener) = endpoint();
+        let state = snapshot(&path);
+        let transport = ClientTransport::spawn(path, Arc::clone(&state));
+        let (socket, _) = listener.accept().unwrap();
+        socket
+            .set_read_timeout(Some(Duration::from_secs(3)))
+            .unwrap();
+        let mut reader = BufReader::new(socket);
+        let hello = read(&mut reader, "hello");
+        send(
+            &mut reader,
+            json!({"type":"hello_reply","version":2,"mode":"dcs","request_id":hello["request_id"],"result":"ok","reason":"version_accepted"}),
+        );
+        read(&mut reader, "media_ready");
+        assert_eq!(
+            serde_json::to_value(&*state.lock()).unwrap()["conversation_mode"],
+            "dcs"
+        );
+        send(
+            &mut reader,
+            json!({"type":"status","mode":"general","core":"not_applicable","provider":"unavailable","operation_id":null,"input_active":false,"output_active":false,"reason":"connected"}),
+        );
+        let mut line = String::new();
+        assert_eq!(reader.read_line(&mut line).unwrap(), 0);
+        assert!(!state.lock().authorized);
+        assert!(serde_json::to_value(&*state.lock()).unwrap()["conversation_mode"].is_null());
+        assert!(serde_json::to_value(&*state.lock()).unwrap()["core_applicable"].is_null());
+        let (socket, _) = listener.accept().unwrap();
+        socket
+            .set_read_timeout(Some(Duration::from_secs(3)))
+            .unwrap();
+        let mut reader = BufReader::new(socket);
+        read(&mut reader, "hello");
+        assert!(!state.lock().authorized);
+        assert!(serde_json::to_value(&*state.lock()).unwrap()["conversation_mode"].is_null());
+        transport.stop();
+    }
+
+    #[test]
     fn rejected_hello_version_never_admits_media() {
         let _media_guard = crate::native_media::TEST_MEDIA_LOCK.lock();
         let (_root, path, listener) = endpoint();
@@ -1779,8 +1945,8 @@ mod tests {
         let hello = read(&mut reader, "hello");
         send(
             &mut reader,
-            json!({"type":"reply","request_id":hello["request_id"],
-            "result":"invalid","operation_id":null,"reason":"unsupported_version"}),
+            json!({"type":"hello_reply","version":2,"mode":"dcs","request_id":hello["request_id"],
+            "result":"invalid","reason":"unsupported_version"}),
         );
         let deadline = Instant::now() + Duration::from_secs(1);
         while Instant::now() < deadline && !state.lock().recovery.contains("incompatible") {
@@ -1811,7 +1977,7 @@ mod tests {
         let hello = read(&mut reader, "hello");
         send(
             &mut reader,
-            json!({"type":"reply","request_id":hello["request_id"],"result":"ok","operation_id":null,"reason":"version_accepted"}),
+            json!({"type":"hello_reply","version":2,"mode":"dcs","request_id":hello["request_id"],"result":"ok","reason":"version_accepted"}),
         );
         let ready = read(&mut reader, "media_ready");
         send(
@@ -1849,7 +2015,7 @@ mod tests {
         );
         send(
             &mut reader,
-            json!({"type":"status","provider":"connecting","core":"unavailable",
+            json!({"type":"status","mode":"dcs","provider":"connecting","core":"unavailable",
             "operation_id":OP,"input_active":false,"output_active":false,
             "reason":"input_released"}),
         );
@@ -1950,7 +2116,7 @@ mod tests {
         let hello = read(&mut reader, "hello");
         send(
             &mut reader,
-            json!({"type":"reply","request_id":hello["request_id"],"result":"ok","operation_id":null,"reason":"version_accepted"}),
+            json!({"type":"hello_reply","version":2,"mode":"dcs","request_id":hello["request_id"],"result":"ok","reason":"version_accepted"}),
         );
         let ready = read(&mut reader, "media_ready");
         send(

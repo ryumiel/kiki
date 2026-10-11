@@ -35,8 +35,12 @@ wire values are independent of application and package versions.
 
 `checklist-action.schema.json` owns the strict action object for checklist tool requests. `tool-request.schema.json` conditionally applies it to canonical `CHK.*` and legacy `CHECKLIST.*` envelopes; checklist content remains owned by `checklists.json`.
 
-`native-client.schema.json` owns the intended v1 local desktop–Rio JSON messages.
-`native-client-v1.json` owns its fixed transport/audio profile and wire limits.
+`native-client.schema.json` owns the implemented v2 local desktop–Rio JSON messages.
+`native-client-v2.json` owns its supported version, fixed transport/audio profile
+and wire limits. Directional `NativeClientMessage` and `NativeServerMessage` types
+in Rio and desktop `generated-types.ts` are generated from the schema definitions
+by `scripts/codegen/generate-types.js`; codecs remain authoritative for runtime
+conditional validation.
 These are consumer-facing data contracts. The stateless Rio and desktop codecs
 load them for directional validation, bounded serialization and framing.
 The [local client IPC guide](../docs/ipc/native-client.md) owns ordering and lifecycle
@@ -45,8 +49,7 @@ semantics and the required codec/allowlist formats. The existing
 [`fixtures/native-client.json`](fixtures/native-client.json) and checks the profile
 wire bounds. Codec tests beside `rio/src/transport/native-client.ts` and
 `crates/kiki-desktop/src/native_client.rs` run the shared fixtures through both
-actual receive and send APIs. Runtime consumers own admission checks and behavioral tests;
-the existing generator does not yet consume this schema.
+actual receive and send APIs. Runtime consumers own admission checks and behavioral tests.
 
 ### Generated verification artifacts
 

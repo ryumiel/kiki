@@ -65,7 +65,7 @@ provider credentials.
 The exact protocol version is checked before Ready. The authenticated local
 connection owns input and output; a second connection receives busy. Connection
 loss revokes all media authority. No separate lease service, media ticket,
-capability registry or observer role is required in v1.
+capability registry or observer role is required in the native boundary.
 
 Native client versus legacy cloud input is selected in Rio process configuration;
 the [deployment matrix](../arch/rio-boundary.md#deployment-and-resource-matrix)
@@ -90,7 +90,7 @@ input, unconfirmed discard, or lost readiness carries no response or tool author
 An actual tool result may earn one continuation while the same committed turn remains
 current; each admission consumes its entitlement.
 
-The ordered v1 transport accepts only contiguous audio; gaps or duplicates abort. Missing
+The ordered native transport accepts only contiguous audio; gaps or duplicates abort. Missing
 input, including a missing final segment, reaches a bounded deadline and aborts the
 utterance explicitly; partial speech is not silently committed. Empty release stays
 idle. Held PTT has a finite deadline; expiry, explicit input abort, device change or
@@ -213,8 +213,8 @@ continue to govern cockpit interaction. The
 [legacy desktop audio protocol](../ipc/desktop-rio-audio.md) is not the new client
 protocol and must not be silently extended.
 
-The [v1 message schema](../../contracts/native-client.schema.json) and
-[profile](../../contracts/native-client-v1.json) now define the local boundary.
+The [v2 message schema](../../contracts/native-client.schema.json) and
+[profile](../../contracts/native-client-v2.json) now define the local boundary.
 [Local client IPC](../ipc/native-client.md) describes shared behavior and wire
 limits. Actual gateway, session, adapter and media implementations own stateful
 validation, finite runtime budgets and their tests.
@@ -233,7 +233,7 @@ delivered; its qualification limits are recorded below.
 ### Scope restraint
 
 Implement only the same-Mac Start/PTT/interrupt/End journey and truthful Core
-outcomes. Use existing modules and fixed v1 choices before adding abstractions.
+outcomes. Use existing modules and fixed native choices before adding abstractions.
 No LAN client support, discovery, pairing UI, dynamic capabilities, live source
 handover, durable history, generalized result queries or speculative worker
 framework is required. New abstractions need a concrete acceptance case in this
@@ -485,7 +485,7 @@ they do not establish complete NC-01–NC-08 qualification.
 | Git source: [gateway](../../rio/src/transport/native-gateway.ts), [gateway tests](../../rio/src/transport/native-gateway.test.ts), [composition](../../rio/src/index.ts), [actual-peer runner](../../rio/tests/sim/native-client.ts) | The offline runner exercises the Rust worker with production Rio and authenticated Core simulation, including production source selection; the scoped first-Mac journey is delivered; broader physical qualification remains limited | [Native-client IPC](../ipc/native-client.md) |
 | Git tests: [control-loop simulation](../../rio/tests/sim/control-loop.ts) | Existing Core validation/fault fixture; not run as native-client qualification and does not prove NC-01–NC-08 | Rio/client integration verification |
 | Git source: [desktop startup](../../crates/kiki-desktop/src/main.rs), [client worker](../../crates/kiki-desktop/src/client_transport.rs), [device owner](../../crates/kiki-desktop/src/native_media.rs) | Independent client composition skips local Core preflight and RuntimeWiring; software socket, admission, capture and measured playback tests exercise desktop ownership. The scoped first-Mac journey is delivered; broader physical qualification remains limited | [Desktop architecture boundaries](../../desktop/README.md#architecture-boundaries) |
-| Repository decision: [ADR-021](../adr/conversation-provider-and-core-simulation.md) | Implemented ownership direction and v1 transport; broader deployment qualification remains limited | Rio adapter and runtime composition |
+| Repository decision: [ADR-021](../adr/conversation-provider-and-core-simulation.md) | Implemented ownership direction; the [local client IPC](../ipc/native-client.md) owns the current transport contract; broader deployment qualification remains limited | Rio adapter and runtime composition |
 
 Preserve Core authority, existing Windows/local/Grok behavior and no replay in subsequent
 work. Do not infer the new semantics from the current `native` capability or session

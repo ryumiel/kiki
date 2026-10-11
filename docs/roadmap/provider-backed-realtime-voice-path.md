@@ -74,7 +74,7 @@ it is not a prerequisite for General:
    full COMMS/Jester parity is outside the initial native-client scope.
 
 The [local client contract](../ipc/native-client.md) fixes a private same-Mac
-connection and bounded v1 behavior. Preserve the initial profile owned by
+connection and bounded v2 behavior. Preserve the initial profile owned by
 [Rio policy](../../rio/src/conversation/policy.ts); no model migration is implied.
 Do not add LAN client discovery, dynamic negotiation, durable history or a native
 worker without a demonstrated requirement. Native WebRTC remains an alternative

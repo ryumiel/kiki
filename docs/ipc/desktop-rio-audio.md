@@ -170,7 +170,7 @@ retained alongside binary audio.
 The accepted native-client direction puts microphone, playback and client transport
 in Kiki's Rust desktop client layer, presentation in its Tauri frontend, and the
 provider connection inside Rio. Desktop client mode must work without a local
-Core/runtime bootstrap; the existing local-runtime desktop composition remains. The [local native-client boundary](native-client.md) has its own intended v1
+Core/runtime bootstrap; the existing local-runtime desktop composition remains. The [local native-client boundary](native-client.md) has its own implemented v2
 contract; it does not extend this legacy PCM protocol. The offline simulation CLI carries no audio. See
 [Rio architecture](../../rio/architecture.md) for current seams and transition gaps, and
 [native-client behavior](../specs/native-client-voice-session.md) for intended lifecycle

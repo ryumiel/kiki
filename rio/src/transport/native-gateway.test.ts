@@ -10,7 +10,11 @@ const itMac = it.skipIf(process.platform !== "darwin");
 afterEach(async () => {
   for (const close of cleanup.splice(0)) await close();
 });
-async function fixture(allowHalfOpen = false) {
+async function fixture(
+  allowHalfOpen = false,
+  mode: "dcs" | "general" = "dcs",
+  coreReady = true,
+) {
   const root = mkdtempSync("/private/tmp/kg-");
   chmodSync(root, 0o700);
   const provider = new DeterministicProvider(true);
@@ -24,7 +28,7 @@ async function fixture(allowHalfOpen = false) {
       nativeOperationEnded: (...args) => gateway.nativeOperationEnded(...args),
     },
   );
-  gateway = new NativeGateway(root, session, provider, () => true);
+  gateway = new NativeGateway(root, session, provider, () => coreReady, mode);
   await gateway.listen();
   cleanup.push(async () => {
     await gateway.close();
@@ -60,10 +64,12 @@ itMac(
   "admits hello, readiness and Start through a real private socket",
   async () => {
     const f = await fixture();
-    f.send({ type: "hello", request_id: 1, version: 1 });
+    f.send({ type: "hello", request_id: 1, version: 2 });
     await f.until(() => f.messages.some((m) => m.type === "status"));
     expect(f.messages[0]).toMatchObject({
-      type: "reply",
+      type: "hello_reply",
+      version: 2,
+      mode: "dcs",
       request_id: 1,
       result: "ok",
     });
@@ -84,22 +90,85 @@ itMac(
   "returns a schema-valid unsupported-version reply and then closes",
   async () => {
     const f = await fixture();
-    f.send({ type: "hello", request_id: 1, version: 2 });
+    f.send({ type: "hello", request_id: 1, version: 3 });
     await f.until(() => f.messages.some((m) => m.request_id === 1));
     expect(f.messages[0]).toEqual({
-      type: "reply",
+      type: "hello_reply",
+      version: 2,
+      mode: "dcs",
       request_id: 1,
       result: "invalid",
-      operation_id: null,
       reason: "unsupported_version",
     });
     await f.until(() => f.socket.readableEnded || f.socket.destroyed);
   },
 );
 
+itMac(
+  "rejects pipelined commands after version mismatch before provider allocation",
+  async () => {
+    const f = await fixture();
+    f.socket.write(
+      [
+        { type: "hello", request_id: 1, version: 1 },
+        { type: "media_ready", request_id: 2, ready: true },
+        { type: "start", request_id: 3 },
+      ]
+        .map((m) => `${JSON.stringify(m)}\n`)
+        .join(""),
+    );
+    await f.until(() => f.socket.readableEnded || f.socket.destroyed);
+    expect(f.messages).toEqual([
+      {
+        type: "hello_reply",
+        request_id: 1,
+        version: 2,
+        mode: "dcs",
+        result: "invalid",
+        reason: "unsupported_version",
+      },
+    ]);
+    expect(f.provider.configuration).toBeNull();
+    expect(f.session.nativeOperationId()).toBeNull();
+  },
+);
+
+itMac(
+  "checks version before busy without disturbing the accepted attachment",
+  async () => {
+    const f = await fixture();
+    f.send({ type: "hello", request_id: 1, version: 2 });
+    await f.until(() => f.messages.some((m) => m.type === "status"));
+    const second = net.connect(f.gateway.path);
+    cleanup.push(async () => {
+      second.destroy();
+    });
+    const reply = await new Promise<any>((resolve, reject) => {
+      second.once("data", (bytes) =>
+        resolve(JSON.parse(bytes.toString().trim())),
+      );
+      second.once("error", reject);
+      second.write(
+        `${JSON.stringify({ type: "hello", request_id: 1, version: 1 })}\n${JSON.stringify({ type: "start", request_id: 2 })}\n`,
+      );
+    });
+    expect(reply).toEqual({
+      type: "hello_reply",
+      request_id: 1,
+      version: 2,
+      mode: "dcs",
+      result: "invalid",
+      reason: "unsupported_version",
+    });
+    f.send({ type: "media_ready", request_id: 2, ready: true });
+    await f.until(() => f.messages.some((m) => m.request_id === 2));
+    expect(f.messages.find((m) => m.request_id === 2).result).toBe("ok");
+  },
+);
+
 itMac("rejects a second client without replacing the owner", async () => {
   const f = await fixture();
-  f.send({ type: "hello", request_id: 1, version: 1 });
+  f.send({ type: "hello", request_id: 1, version: 2 });
   await f.until(() => f.messages.some((m) => m.type === "status"));
   const second = net.connect(f.gateway.path);
   cleanup.push(async () => {
@@ -111,10 +180,16 @@ itMac("rejects a second client without replacing the owner", async () => {
     );
     second.once("error", reject);
     second.write(
-      `${JSON.stringify({ type: "hello", request_id: 7, version: 1 })}\n`,
+      `${JSON.stringify({ type: "hello", request_id: 7, version: 2 })}\n`,
     );
   });
-  expect(reply).toMatchObject({ type: "reply", request_id: 7, result: "busy" });
+  expect(reply).toMatchObject({
+    type: "hello_reply",
+    version: 2,
+    mode: "dcs",
+    request_id: 7,
+    result: "busy",
+  });
   f.send({ type: "media_ready", request_id: 2, ready: true });
   await f.until(() => f.messages.some((m) => m.request_id === 2));
   expect(f.messages.find((m) => m.request_id === 2).result).toBe("ok");
@@ -124,7 +199,7 @@ itMac(
   "preserves input order, emits frames before exact done and keeps an outcomes snapshot after End",
   async () => {
     const f = await fixture();
-    f.send({ type: "hello", request_id: 1, version: 1 });
+    f.send({ type: "hello", request_id: 1, version: 2 });
     f.send({ type: "media_ready", request_id: 2, ready: true });
     f.send({ type: "start", request_id: 3 });
     await f.until(() =>
@@ -194,7 +269,7 @@ itMac(
   "discards retired playback completion while successor input continues",
   async () => {
     const f = await fixture();
-    f.send({ type: "hello", request_id: 1, version: 1 });
+    f.send({ type: "hello", request_id: 1, version: 2 });
     f.send({ type: "media_ready", request_id: 2, ready: true });
     f.send({ type: "start", request_id: 3 });
     await f.until(() => f.messages.some((m) => m.request_id === 3));
@@ -294,7 +369,7 @@ itMac(
   "discards old-operation playback after outcome routing expires",
   async () => {
     const f = await fixture();
-    f.send({ type: "hello", request_id: 1, version: 1 });
+    f.send({ type: "hello", request_id: 1, version: 2 });
     f.send({ type: "media_ready", request_id: 2, ready: true });
     f.send({ type: "start", request_id: 3 });
     await f.until(() => f.messages.some((m) => m.request_id === 3));
@@ -409,7 +484,7 @@ itMac(
 
 itMac("rejects an out-of-range cursor for the current output", async () => {
   const f = await fixture();
-  f.send({ type: "hello", request_id: 1, version: 1 });
+  f.send({ type: "hello", request_id: 1, version: 2 });
   f.send({ type: "media_ready", request_id: 2, ready: true });
   f.send({ type: "start", request_id: 3 });
   await f.until(() => f.messages.some((m) => m.request_id === 3));
@@ -466,7 +541,7 @@ itMac("rejects an out-of-range cursor for the current output", async () => {
 
 itMac("closes an attachment on request replay or wrong direction", async () => {
   const f = await fixture();
-  f.send({ type: "hello", request_id: 1, version: 1 });
+  f.send({ type: "hello", request_id: 1, version: 2 });
   await f.until(() => f.messages.some((m) => m.type === "status"));
   f.send({ type: "media_ready", request_id: 1, ready: true });
   await f.until(() => f.socket.destroyed);
@@ -484,7 +559,7 @@ itMac(
   "does not commit a partial input when its sample cursor jumps",
   async () => {
     const f = await fixture();
-    f.send({ type: "hello", request_id: 1, version: 1 });
+    f.send({ type: "hello", request_id: 1, version: 2 });
     f.send({ type: "media_ready", request_id: 2, ready: true });
     f.send({ type: "start", request_id: 3 });
     await f.until(() =>
@@ -523,7 +598,7 @@ itMac(
           connect = resolve;
         }),
     );
-    f.send({ type: "hello", request_id: 1, version: 1 });
+    f.send({ type: "hello", request_id: 1, version: 2 });
     f.send({ type: "media_ready", request_id: 2, ready: true });
     f.send({ type: "start", request_id: 3 });
     await f.until(() =>
@@ -548,7 +623,7 @@ itMac(
   "reserves End admission when pending control replies saturate",
   async () => {
     const f = await fixture();
-    f.send({ type: "hello", request_id: 1, version: 1 });
+    f.send({ type: "hello", request_id: 1, version: 2 });
     f.send({ type: "media_ready", request_id: 2, ready: true });
     f.send({ type: "start", request_id: 3 });
     await f.until(() =>
@@ -591,7 +666,7 @@ itMac(
           connect = resolve;
         }),
     );
-    f.send({ type: "hello", request_id: 1, version: 1 });
+    f.send({ type: "hello", request_id: 1, version: 2 });
     f.send({ type: "media_ready", request_id: 2, ready: true });
     f.send({ type: "start", request_id: 3 });
     await f.until(() => f.messages.some((m) => m.provider === "connecting"));
@@ -614,7 +689,7 @@ itMac(
       await new Promise((resolve) => setTimeout(resolve, 9_500));
       await originalConnect();
     });
-    f.send({ type: "hello", request_id: 1, version: 1 });
+    f.send({ type: "hello", request_id: 1, version: 2 });
     f.send({ type: "media_ready", request_id: 2, ready: true });
     const heartbeat = setInterval(() => f.send({ type: "heartbeat" }), 500);
     try {
@@ -644,7 +719,7 @@ itMac(
   "retires identified output before acknowledging a new press",
   async () => {
     const f = await fixture();
-    f.send({ type: "hello", request_id: 1, version: 1 });
+    f.send({ type: "hello", request_id: 1, version: 2 });
     f.send({ type: "media_ready", request_id: 2, ready: true });
     f.send({ type: "start", request_id: 3 });
     await f.until(() =>
@@ -731,7 +806,7 @@ itMac(
 
 itMac("End cancels a press waiting for history reconciliation", async () => {
   const f = await fixture();
-  f.send({ type: "hello", request_id: 1, version: 1 });
+  f.send({ type: "hello", request_id: 1, version: 2 });
   f.send({ type: "media_ready", request_id: 2, ready: true });
   f.send({ type: "start", request_id: 3 });
   await f.until(() =>
@@ -804,7 +879,7 @@ itMac(
   "ends the operation visibly when unplayed output exceeds five seconds",
   async () => {
     const f = await fixture();
-    f.send({ type: "hello", request_id: 1, version: 1 });
+    f.send({ type: "hello", request_id: 1, version: 2 });
     f.send({ type: "media_ready", request_id: 2, ready: true });
     f.send({ type: "start", request_id: 3 });
     await f.until(() =>
@@ -858,7 +933,7 @@ itMac(
   "End revokes promptly while a paused reader holds queued media",
   async () => {
     const f = await fixture();
-    f.send({ type: "hello", request_id: 1, version: 1 });
+    f.send({ type: "hello", request_id: 1, version: 2 });
     f.send({ type: "media_ready", request_id: 2, ready: true });
     f.send({ type: "start", request_id: 3 });
     await f.until(() =>
@@ -913,7 +988,7 @@ itMac(
   "expires an owning attachment after five seconds without valid client messages",
   async () => {
     const f = await fixture();
-    f.send({ type: "hello", request_id: 1, version: 1 });
+    f.send({ type: "hello", request_id: 1, version: 2 });
     await f.until(() => f.messages.some((m) => m.type === "status"));
     await new Promise<void>((resolve, reject) => {
       const timer = setTimeout(
@@ -954,7 +1029,7 @@ itMac(
   "post-hello heartbeat refreshes attachment liveness",
   async () => {
     const f = await fixture();
-    f.send({ type: "hello", request_id: 1, version: 1 });
+    f.send({ type: "hello", request_id: 1, version: 2 });
     await f.until(() => f.messages.some((m) => m.request_id === 1));
     const now = Date.now();
     const clock = vi.spyOn(Date, "now").mockReturnValue(now + 5_100);
@@ -974,7 +1049,7 @@ itMac(
   "bounds operation identities retained for late outcomes",
   async () => {
     const f = await fixture();
-    f.send({ type: "hello", request_id: 1, version: 1 });
+    f.send({ type: "hello", request_id: 1, version: 2 });
     f.send({ type: "media_ready", request_id: 2, ready: true });
     await f.until(() => f.messages.some((m) => m.request_id === 2));
     for (let index = 0; index < 128; index++) {
@@ -1018,7 +1093,7 @@ itMac(
   "bounds repeated End requests while the first cleanup is pending",
   async () => {
     const f = await fixture();
-    f.send({ type: "hello", request_id: 1, version: 1 });
+    f.send({ type: "hello", request_id: 1, version: 2 });
     f.send({ type: "media_ready", request_id: 2, ready: true });
     f.send({ type: "start", request_id: 3 });
     await f.until(() =>
@@ -1061,7 +1136,7 @@ itMac(
 
 itMac("a stale End does not block the current operation's End", async () => {
   const f = await fixture();
-  f.send({ type: "hello", request_id: 1, version: 1 });
+  f.send({ type: "hello", request_id: 1, version: 2 });
   f.send({ type: "media_ready", request_id: 2, ready: true });
   f.send({ type: "start", request_id: 3 });
   await f.until(() => f.messages.some((m) => m.request_id === 3));
@@ -1082,7 +1157,7 @@ itMac("a stale End does not block the current operation's End", async () => {
 for (const staleCommand of ["ptt_release", "input_abort"] as const) {
   itMac(`stale ${staleCommand} preserves successor input`, async () => {
     const f = await fixture();
-    f.send({ type: "hello", request_id: 1, version: 1 });
+    f.send({ type: "hello", request_id: 1, version: 2 });
     f.send({ type: "media_ready", request_id: 2, ready: true });
     f.send({ type: "start", request_id: 3 });
     await f.until(() => f.messages.some((m) => m.request_id === 3));
@@ -1147,7 +1222,7 @@ itMac(
   "empty release retires its lease and leaves the next utterance usable",
   async () => {
     const f = await fixture();
-    f.send({ type: "hello", request_id: 1, version: 1 });
+    f.send({ type: "hello", request_id: 1, version: 2 });
     f.send({ type: "media_ready", request_id: 2, ready: true });
     f.send({ type: "start", request_id: 3 });
     await f.until(() => f.messages.some((m) => m.request_id === 3));
@@ -1212,12 +1287,14 @@ itMac(
   "flushes unsupported hello and closes a half-open peer during shutdown",
   async () => {
     const f = await fixture(true);
-    f.send({ type: "hello", request_id: 1, version: 2 });
+    f.send({ type: "hello", request_id: 1, version: 3 });
     await f.until(() => f.messages.some((m) => m.request_id === 1));
     expect(f.messages.find((m) => m.request_id === 1)).toMatchObject({
       result: "invalid",
       reason: "unsupported_version",
-      operation_id: null,
+      type: "hello_reply",
+      version: 2,
+      mode: "dcs",
     });
     const shutdown = f.gateway.close();
     try {
@@ -1241,7 +1318,7 @@ itMac(
   "keeps outcomes_snapshot shape at control capacity and across End",
   async () => {
     const f = await fixture();
-    f.send({ type: "hello", request_id: 1, version: 1 });
+    f.send({ type: "hello", request_id: 1, version: 2 });
     f.send({ type: "media_ready", request_id: 2, ready: true });
     f.send({ type: "start", request_id: 3 });
     await f.until(() => f.messages.some((m) => m.request_id === 3));
@@ -1270,7 +1347,7 @@ itMac(
   "bounds pending second-client rejections and drains them on shutdown",
   async () => {
     const f = await fixture();
-    f.send({ type: "hello", request_id: 1, version: 1 });
+    f.send({ type: "hello", request_id: 1, version: 2 });
     await f.until(() => f.messages.some((m) => m.type === "status"));
     const extras = Array.from({ length: 12 }, () =>
       net.connect(f.gateway.path),
@@ -1310,3 +1387,35 @@ itMac(
     }
   },
 );
+
+itMac("reports General applicability from immutable gateway mode", async () => {
+  const f = await fixture(false, "general", false);
+  f.send({ type: "hello", request_id: 1, version: 2 });
+  await f.until(() => f.messages.some((m) => m.type === "status"));
+  expect(f.messages[0]).toMatchObject({
+    type: "hello_reply",
+    version: 2,
+    mode: "general",
+    result: "ok",
+  });
+  expect(f.messages.find((m) => m.type === "status")).toMatchObject({
+    mode: "general",
+    core: "not_applicable",
+  });
+});
+
+itMac("DCS Core unavailability does not block voice Start", async () => {
+  const f = await fixture(false, "dcs", false);
+  f.send({ type: "hello", request_id: 1, version: 2 });
+  f.send({ type: "media_ready", request_id: 2, ready: true });
+  f.send({ type: "start", request_id: 3 });
+  await f.until(() =>
+    f.messages.some((m) => m.request_id === 3 && m.result === "ok"),
+  );
+  expect(
+    f.messages
+      .filter((m) => m.type === "status")
+      .every((m) => m.mode === "dcs" && m.core === "unavailable"),
+  ).toBe(true);
+  expect(f.provider.configuration).not.toBeNull();
+});

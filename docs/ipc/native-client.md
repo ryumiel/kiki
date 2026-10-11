@@ -2,7 +2,7 @@
 
 ## Scope and authority
 
-This is the intended v1 boundary for one Kiki Rust/Tauri client and Rio on the
+This is the implemented v2 boundary for one Kiki Rust/Tauri client and Rio on the
 same Mac. Stateless Rio and desktop wire codecs, Rio's native session/provider seam,
 private Rio gateway and independent desktop client transport are implemented.
 The desktop Rust device component has bounded CPAL capture/playback and conservative
@@ -18,7 +18,7 @@ macOS ACL inspection; other platforms fail startup in native mode. Legacy Rio
 source selection remains available on those platforms.
 
 [Message schema](../../contracts/native-client.schema.json) owns directional JSON
-shapes. [Profile](../../contracts/native-client-v1.json) owns fixed transport,
+shapes. [Profile](../../contracts/native-client-v2.json) owns fixed transport,
 audio and wire-size limits. [Behavior](../specs/native-client-voice-session.md)
 owns pilot-visible requirements; [Rio architecture](../../rio/architecture.md)
 owns provider/tool responsibilities. The schema and codec tests establish wire
@@ -38,19 +38,27 @@ these budgets. Do not add a separate lifecycle model or policy-validation servic
 
 ## General mode contract design
 
-The current schema has no authoritative conversation-mode report and represents
-Core readiness only as ready or unavailable. It does not yet express the
-[General requirements](../specs/general-voice-chat.md#gv-01--explicit-general-configuration).
-The [native transport decision](../adr/native-client-transport.md) owns the
-single-version policy. General requires a contract update before gateway/client
-integration ships.
+The [native transport decision](../adr/native-client-transport.md) requires one
+supported version shared by Rio and the client. The schema/profile implement v2
+mode reporting for the [General requirements](../specs/general-voice-chat.md#gv-01--explicit-general-configuration).
+Production composition explicitly selects DCS; General startup and client UX
+remain separate work.
 
-Contract design must specify mode reporting, applicable readiness, and one
-supported version shared by client and Rio. Update the schema/profile, registered
-consumers, and fixtures together. Matching peers must work; a mismatched version
-must fail before operation admission with update guidance. No old-version
-support, negotiation, or fallback decoder is required. This section records design
-requirements, not an extension to the currently implemented v1 wire protocol.
+Rio alone selects mode. A successful dedicated `hello_reply` binds that mode to
+the attachment before service authorization or device preparation. Each status
+must carry the same mode. The schema rejects missing/unknown mode and inconsistent
+Core applicability: DCS reports ready/unavailable; General reports not_applicable.
+A changed valid mode ends the attachment. Loss clears known mode, applicability
+and media authority; reconnect begins unknown and requires a fresh handshake.
+Do not infer General from absent Core or a local label. Core action readiness
+remains independent of DCS voice Start.
+
+Update both peers together. Version equality precedes primary or busy admission.
+Mismatches close without admitting pipelined commands or allocating media/provider
+resources. The client requires a correlated dedicated `hello_reply` with matching
+profile version and valid mode; an ordinary reply cannot complete hello. Invalid
+wire or incompatible handshake closes with guidance to update both peers. No
+old-version support, negotiation, or fallback decoder is provided.
 
 ## Local connection and trust
 
@@ -104,8 +112,8 @@ produces no wire bytes; a rejected receive clears its partial line and makes
 that decoder terminal without delivering the rejected message.
 Hello precedes other commands. Its envelope accepts bounded positive integer
 versions; Rio supports only the profile version. For a valid hello with an
-unsupported version, send a matching `reply` with result `invalid`, null
-operation ID and reason `unsupported_version`, then close without admitting other
+unsupported version, send a correlated `hello_reply` with result `invalid`, the supported
+profile version, selected mode and reason `unsupported_version`, then close without admitting other
 commands. The client surfaces incompatibility rather than generic connection
 loss. Malformed envelopes remain protocol errors that close the attachment and
 revoke its operation.
@@ -365,7 +373,7 @@ sanitized codes or summaries, never raw payloads or credentials.
 
 ## Payload examples and sequence
 
-These are schema-valid v1 examples, not captured runtime traffic. Each object is
+These are schema-valid v2 examples, not captured runtime traffic. Each object is
 one UTF-8 line followed by LF on the socket; formatting below is for readability.
 The schema remains authoritative. This abbreviated sequence assumes valid local
 socket permissions and omits heartbeats and status notifications.
@@ -375,12 +383,30 @@ socket permissions and omits heartbeats and status notifications.
 Client sends hello; Rio accepts the version with the matching request ID.
 
 ```json
-{"type":"hello","request_id":1,"version":1}
+{"type":"hello","request_id":1,"version":2}
 ```
 
 ```json
-{"type":"reply","request_id":1,"result":"ok","operation_id":null,"reason":"version_accepted"}
+{"type":"hello_reply","request_id":1,"version":2,"result":"ok","mode":"dcs","reason":"version_accepted"}
 ```
+
+The accepted DCS attachment reports Core action readiness separately:
+
+```json
+{"type":"status","mode":"dcs","provider":"unavailable","core":"unavailable","operation_id":null,"input_active":false,"output_active":false,"reason":"connected"}
+```
+
+A General contract representation instead binds General in hello and status:
+
+```json
+{"type":"hello_reply","request_id":1,"version":2,"result":"ok","mode":"general","reason":"version_accepted"}
+```
+
+```json
+{"type":"status","mode":"general","provider":"unavailable","core":"not_applicable","operation_id":null,"input_active":false,"output_active":false,"reason":"connected"}
+```
+
+These General examples describe the contract; they do not enable a General runtime.
 
 ### Complete input
 

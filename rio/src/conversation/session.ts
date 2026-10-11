@@ -22,7 +22,7 @@ import {
 const nativeProfile: {
   audio: { max_frame_samples: number };
   limits: { outcome_capacity: number; max_utterance_samples: number };
-} = require("../../../contracts/native-client-v1.json");
+} = require("../../../contracts/native-client-v2.json");
 const MAX_NATIVE_RESPONSE_IDS = 128;
 type OutcomeRecord = {
   trace_id: string;

@@ -31,6 +31,8 @@ const client = {
   input_ready: false,
   output_ready: false,
   core_ready: false,
+  conversation_mode: null,
+  core_applicable: null,
   operation_active: false,
   operation_generation: 0,
   ptt_pressed: false,

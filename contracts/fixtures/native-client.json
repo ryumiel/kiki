@@ -6,7 +6,7 @@
     "message": {
       "type": "hello",
       "request_id": 1,
-      "version": 1
+      "version": 2
     }
   },
   {
@@ -139,7 +139,8 @@
       "operation_id": "0123456789abcdef0123456789abcdef",
       "input_active": false,
       "output_active": false,
-      "reason": "ready"
+      "reason": "ready",
+      "mode": "dcs"
     }
   },
   {
@@ -249,7 +250,7 @@
     "message": {
       "type": "hello",
       "request_id": 1,
-      "version": 2
+      "version": 3
     }
   },
   {
@@ -674,7 +675,8 @@
       "operation_id": null,
       "input_active": false,
       "output_active": false,
-      "reason": "ready"
+      "reason": "ready",
+      "mode": "dcs"
     }
   },
   {
@@ -688,7 +690,8 @@
       "operation_id": null,
       "input_active": true,
       "output_active": false,
-      "reason": "ready"
+      "reason": "ready",
+      "mode": "dcs"
     }
   },
   {
@@ -702,7 +705,8 @@
       "operation_id": null,
       "input_active": false,
       "output_active": true,
-      "reason": "ready"
+      "reason": "ready",
+      "mode": "dcs"
     }
   },
   {
@@ -790,6 +794,246 @@
           "reason": "completed"
         }
       ]
+    }
+  },
+  {
+    "name": "server hello_reply dcs",
+    "direction": "server",
+    "valid": true,
+    "message": {
+      "type": "hello_reply",
+      "request_id": 1,
+      "version": 2,
+      "result": "ok",
+      "mode": "dcs",
+      "reason": "version_accepted"
+    }
+  },
+  {
+    "name": "hello_reply dcs missing mode",
+    "direction": "server",
+    "valid": false,
+    "message": {
+      "type": "hello_reply",
+      "request_id": 1,
+      "version": 2,
+      "result": "ok",
+      "reason": "version_accepted"
+    }
+  },
+  {
+    "name": "hello_reply dcs unknown mode",
+    "direction": "server",
+    "valid": false,
+    "message": {
+      "type": "hello_reply",
+      "request_id": 1,
+      "version": 2,
+      "result": "ok",
+      "mode": "unknown",
+      "reason": "version_accepted"
+    }
+  },
+  {
+    "name": "server status dcs",
+    "direction": "server",
+    "valid": true,
+    "message": {
+      "type": "status",
+      "mode": "dcs",
+      "provider": "unavailable",
+      "core": "unavailable",
+      "operation_id": null,
+      "input_active": false,
+      "output_active": false,
+      "reason": "connected"
+    }
+  },
+  {
+    "name": "status dcs missing mode",
+    "direction": "server",
+    "valid": false,
+    "message": {
+      "type": "status",
+      "provider": "unavailable",
+      "core": "unavailable",
+      "operation_id": null,
+      "input_active": false,
+      "output_active": false,
+      "reason": "connected"
+    }
+  },
+  {
+    "name": "status dcs unknown mode",
+    "direction": "server",
+    "valid": false,
+    "message": {
+      "type": "status",
+      "mode": "unknown",
+      "provider": "unavailable",
+      "core": "unavailable",
+      "operation_id": null,
+      "input_active": false,
+      "output_active": false,
+      "reason": "connected"
+    }
+  },
+  {
+    "name": "dcs contradictory core",
+    "direction": "server",
+    "valid": false,
+    "message": {
+      "type": "status",
+      "mode": "dcs",
+      "provider": "unavailable",
+      "core": "not_applicable",
+      "operation_id": null,
+      "input_active": false,
+      "output_active": false,
+      "reason": "connected"
+    }
+  },
+  {
+    "name": "server hello_reply general",
+    "direction": "server",
+    "valid": true,
+    "message": {
+      "type": "hello_reply",
+      "request_id": 1,
+      "version": 2,
+      "result": "ok",
+      "mode": "general",
+      "reason": "version_accepted"
+    }
+  },
+  {
+    "name": "hello_reply general missing mode",
+    "direction": "server",
+    "valid": false,
+    "message": {
+      "type": "hello_reply",
+      "request_id": 1,
+      "version": 2,
+      "result": "ok",
+      "reason": "version_accepted"
+    }
+  },
+  {
+    "name": "hello_reply general unknown mode",
+    "direction": "server",
+    "valid": false,
+    "message": {
+      "type": "hello_reply",
+      "request_id": 1,
+      "version": 2,
+      "result": "ok",
+      "mode": "unknown",
+      "reason": "version_accepted"
+    }
+  },
+  {
+    "name": "server status general",
+    "direction": "server",
+    "valid": true,
+    "message": {
+      "type": "status",
+      "mode": "general",
+      "provider": "unavailable",
+      "core": "not_applicable",
+      "operation_id": null,
+      "input_active": false,
+      "output_active": false,
+      "reason": "connected"
+    }
+  },
+  {
+    "name": "status general missing mode",
+    "direction": "server",
+    "valid": false,
+    "message": {
+      "type": "status",
+      "provider": "unavailable",
+      "core": "not_applicable",
+      "operation_id": null,
+      "input_active": false,
+      "output_active": false,
+      "reason": "connected"
+    }
+  },
+  {
+    "name": "status general unknown mode",
+    "direction": "server",
+    "valid": false,
+    "message": {
+      "type": "status",
+      "mode": "unknown",
+      "provider": "unavailable",
+      "core": "not_applicable",
+      "operation_id": null,
+      "input_active": false,
+      "output_active": false,
+      "reason": "connected"
+    }
+  },
+  {
+    "name": "general contradictory core",
+    "direction": "server",
+    "valid": false,
+    "message": {
+      "type": "status",
+      "mode": "general",
+      "provider": "unavailable",
+      "core": "ready",
+      "operation_id": null,
+      "input_active": false,
+      "output_active": false,
+      "reason": "connected"
+    }
+  },
+  {
+    "name": "bounded unsupported server version 1",
+    "direction": "server",
+    "valid": true,
+    "message": {
+      "type": "hello_reply",
+      "request_id": 1,
+      "version": 1,
+      "result": "ok",
+      "mode": "general",
+      "reason": "version_accepted"
+    }
+  },
+  {
+    "name": "bounded unsupported client version 1",
+    "direction": "client",
+    "valid": true,
+    "message": {
+      "type": "hello",
+      "request_id": 1,
+      "version": 1
+    }
+  },
+  {
+    "name": "bounded unsupported server version 3",
+    "direction": "server",
+    "valid": true,
+    "message": {
+      "type": "hello_reply",
+      "request_id": 1,
+      "version": 3,
+      "result": "ok",
+      "mode": "general",
+      "reason": "version_accepted"
+    }
+  },
+  {
+    "name": "bounded unsupported client version 3",
+    "direction": "client",
+    "valid": true,
+    "message": {
+      "type": "hello",
+      "request_id": 1,
+      "version": 3
     }
   }
 ]
