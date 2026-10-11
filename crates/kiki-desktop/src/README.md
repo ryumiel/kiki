@@ -30,6 +30,24 @@ Client/error compositions admit only bootstrap, client (client composition only)
 window and diagnostic commands. Runtime-only commands receive a typed denial
 before `AppState` extraction.
 
+The [client snapshot](client.rs) projects Rio's accepted handshake mode and Core
+applicability through the registered TypeScript mirror. Mode is unknown before
+authorization and after loss. [ClientView](../../../desktop/src/components/ClientView.tsx)
+shows General Core actions as not applicable and preserves DCS action feedback;
+neither UI nor Rust local readiness consumers infer General from absent Core.
+The [socket worker](client_transport.rs) grants initial Start after matching
+handshake and acknowledged device readiness, independently of Core and before
+provider operation readiness. Start and reattachment do not capture audio.
+
+Provider failure/retirement guidance points to Rio configuration, credentials
+and connectivity; media failures point to microphone permission and devices.
+Ordinary provider status cannot hide revoked local media readiness. Operation
+loss stops owned media, and restored connectivity requires explicit fresh Start.
+The [desktop module](../../../desktop/README.md#rio-client-mode) owns the operator
+run guidance. Production transport peer fixtures cover General/DCS controls and
+recovery; device fixtures and frontend tests establish software behavior only.
+Physical General qualification remains a separate scope.
+
 ### Audio Management
 - `start_audio_capture(device_name: Option<String>)` — Begin microphone input
 - `stop_audio_capture()` — Stop capture

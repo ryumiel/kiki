@@ -13,12 +13,15 @@ Lightweight VR-ready native desktop application for Kiki. It handles audio captu
 - Shared runtime services for desktop and headless live under `crates/kiki-runtime/`.
 - Desktop-to-Rio audio transport is documented in [docs/ipc/desktop-rio-audio.md](../docs/ipc/desktop-rio-audio.md).
 
-## Intended Rio client mode
+## Rio client mode
 
-The [General voice spec](../docs/specs/general-voice-chat.md) defines the next
-DCS-free configuration. Its intended client presentation derives mode from Rio
-and treats Core readiness as not applicable. The current client described below
-does not yet implement that mode-reporting contract.
+The client displays the conversation mode bound by Rio through the
+[native-client contract](../docs/ipc/native-client.md). General displays Core
+actions as not applicable and hides DCS observed-action feedback; DCS retains
+its independent Core-action readiness. Unknown or inconsistent mode reports
+cannot enable voice controls. The [General voice spec](../docs/specs/general-voice-chat.md)
+owns DCS-free behavior; client protocol fixtures do not establish real-Rio or
+physical General qualification.
 
 The [Rio deployment matrix](../docs/arch/rio-boundary.md#deployment-and-resource-matrix)
 distinguishes retained local-runtime/Grok media from the independent native service.
@@ -51,9 +54,20 @@ Client mode opens a window with Start/End, gated PTT, device ID selection,
 Rio/provider/Core readiness, transcript and observed-action feedback. Local-only
 commands are rejected by Tauri before runtime State lookup. The window displays
 the private socket path and refreshed service, provider, device and Core
-readiness. Start is available when the service and devices are ready, even
+readiness. Start is available when Rio has authorized a compatible mode and the
+service and devices are ready, even
 before provider readiness; Rio's Start reply grants the operation. End/quit
 release only owned client state and leave external services alone.
+
+Recovery guidance distinguishes a missing Rio service, provider configuration or
+credentials/authentication problems, and local microphone/playback readiness.
+Start Rio separately when unavailable; check provider configuration, credentials
+and connectivity in Rio for provider failures. For media loss, check microphone
+permission and selected devices; use End and device selection or restart Kiki
+when cleanup requires it. Correcting a fault or reconnecting restores an idle
+attachment only. Explicitly Start a new operation; no retired input or output
+is replayed and no recovery action launches Core, Rio or a provider session in
+the client. General never asks the user to start Core.
 
 Rust owns the connection and calls the bounded device component only after
 utterance/output admission; React polls the existing client snapshot without

@@ -41,8 +41,11 @@ these budgets. Do not add a separate lifecycle model or policy-validation servic
 The [native transport decision](../adr/native-client-transport.md) requires one
 supported version shared by Rio and the client. The schema/profile implement v2
 mode reporting for the [General requirements](../specs/general-voice-chat.md#gv-01--explicit-general-configuration).
-Production composition explicitly selects DCS; General startup and client UX
-remain separate work.
+Production Rio composition explicitly selects DCS; General startup remains
+separate work. The [desktop client](../../desktop/README.md#rio-client-mode)
+projects the accepted mode, marks General Core actions not applicable, and
+preserves explicit voice recovery. Protocol peer fixtures establish this client
+behavior independently of General Rio composition or physical qualification.
 
 Rio alone selects mode. A successful dedicated `hello_reply` binds that mode to
 the attachment before service authorization or device preparation. Each status
