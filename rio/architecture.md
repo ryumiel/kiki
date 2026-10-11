@@ -245,8 +245,11 @@ Production defaults to DCS and supports explicitly selected native General.
 Dedicated v2 hello admission binds Rio mode before devices or operations; status
 retains that mode and Core applicability. See the
 [IPC owner](../docs/ipc/native-client.md#general-mode-contract-design) for mismatch,
-loss and reconnect semantics. Client UX and physical General qualification remain
-separately owned work.
+loss and reconnect semantics. The
+[desktop client](../desktop/README.md#rio-client-mode) presents Rio's authoritative
+mode, applicable Core-action readiness and explicit recovery. Desktop protocol
+peer fixtures establish this consumer behavior; joined General integration and
+physical qualification remain separate.
 A private Unix socket carries ordered JSON control and short base64 PCM frames.
 The connection is the input/output owner. Fixed protocol/audio version replaces
 generic capability negotiation. Bounded queues with reserved control handling
