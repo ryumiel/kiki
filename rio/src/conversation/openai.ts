@@ -3,6 +3,15 @@ import type { ClientRequest, IncomingMessage, RequestOptions } from "node:http";
 import https from "node:https";
 import WebSocket from "ws";
 import { readAccessToken } from "./openai-credentials";
+import {
+  type AudioIdentity,
+  createRetirement,
+  progressRetirement,
+  RETIREMENT_ACK_MS,
+  type RetirementEffect,
+  type RetirementState,
+  retiring,
+} from "./openai-retirement";
 import type {
   ConversationProvider,
   NativeAudioEvent,
@@ -18,13 +27,12 @@ import type {
 const MINT_URL = "https://api.openai.com/v1/realtime/client_secrets";
 const MODEL = "gpt-realtime-2.1";
 const SETUP_MS = 9_000;
-const ACK_MS = 1_000;
+const ACK_MS = RETIREMENT_ACK_MS;
 const MAX_WIRE = 65_536;
 const MAX_BUFFER = 2 * 1024 * 1024;
 const MAX_SAMPLES = 1_440_000;
 const FRAME_SAMPLES = 480;
 const MAX_TOOL_CALLS = 64;
-const MAX_CANCEL_REQUESTS = 64;
 const failure = () => new Error("OPENAI_SETUP_FAILED");
 const safeId = (value: unknown): value is string =>
   typeof value === "string" && value.length > 0 && value.length <= 128;
@@ -81,7 +89,6 @@ function effectiveMatches(
   );
 }
 type Message = Record<string, unknown>;
-type AudioIdentity = { itemId: string; contentIndex: number };
 function terminalAudio(output: unknown, completed = false): AudioIdentity[] {
   if (!Array.isArray(output)) throw failure();
   const audio: AudioIdentity[] = [];
@@ -150,12 +157,6 @@ type Output = {
   pacingRetired: boolean;
   dispatching: boolean;
 };
-type CancelRequest = {
-  responseId: string;
-  expiresAt: number;
-  errorSeen: boolean;
-  completed: boolean | null;
-};
 type Connection = {
   alive: boolean;
   ready: boolean;
@@ -167,12 +168,8 @@ type Connection = {
   pending: Map<string, Pending>;
   output: Output | null;
   responseId: string | null;
-  canceling: string | null;
-  cancelRequests: Map<string, CancelRequest>;
-  cancelEvidence: AudioIdentity[];
-  cancelTerminal: AudioIdentity[] | null;
-  responseDone: boolean;
-  terminalAudio: AudioIdentity[] | null;
+  retirement: RetirementState;
+  retirementTimer: ReturnType<typeof setTimeout> | null;
   pendingTools: number;
   toolOutputs: Array<{ callId: string; output: string }>;
   toolOutputBytes: number;
@@ -266,12 +263,8 @@ export class OpenAIProvider
       pending: new Map(),
       output: null,
       responseId: null,
-      canceling: null,
-      cancelRequests: new Map(),
-      cancelEvidence: [],
-      cancelTerminal: null,
-      responseDone: false,
-      terminalAudio: null,
+      retirement: createRetirement(randomUUID()),
+      retirementTimer: null,
       pendingTools: 0,
       toolOutputs: [],
       toolOutputBytes: 0,
@@ -510,13 +503,95 @@ export class OpenAIProvider
       this.fail(conn);
     }
   }
-  private pruneCancelRequests(conn: Connection): void {
-    for (const [id, request] of conn.cancelRequests) {
-      if (request.expiresAt <= Date.now()) conn.cancelRequests.delete(id);
+  private retirementTarget(
+    conn: Connection,
+    response = conn.retirement.target?.response,
+  ) {
+    if (!conn.bound || !response) throw failure();
+    return {
+      attachment: conn.retirement.attachment,
+      operation: conn.bound,
+      response,
+    };
+  }
+  private progress(
+    conn: Connection,
+    event: Parameters<typeof progressRetirement>[1],
+  ) {
+    const result = progressRetirement(conn.retirement, event);
+    conn.retirement = result.state;
+    if (conn.retirementTimer) clearTimeout(conn.retirementTimer);
+    conn.retirementTimer = null;
+    // The cancel/reconcile caller returns between these stages. Bound that
+    // handoff too, without holding cancellation open for the caller's cursor.
+    if (result.state.phase === "pending-history") {
+      const deadline = result.state.deadline;
+      if (deadline === null) throw failure();
+      const target = result.state.target;
+      conn.retirementTimer = setTimeout(
+        () => {
+          if (
+            !conn.alive ||
+            conn.retirement.phase !== "pending-history" ||
+            conn.retirement.deadline !== deadline ||
+            conn.retirement.target !== target
+          )
+            return;
+          try {
+            if (!target) throw failure();
+            this.progress(conn, {
+              type: "expire",
+              target,
+              phase: "pending-history",
+              deadline,
+              now: Date.now(),
+            });
+          } catch {
+            this.fail(conn);
+          }
+        },
+        Math.max(0, deadline - Date.now()),
+      );
+    }
+    return result.effect;
+  }
+  private async retirementEffects(
+    conn: Connection,
+    effect: RetirementEffect | null,
+  ): Promise<void> {
+    while (effect) {
+      const current = effect;
+      if (
+        !conn.alive ||
+        this.active !== conn ||
+        conn.bound !== current.target.operation ||
+        conn.retirement.effect !== current
+      )
+        throw failure();
+      if (current.kind === "cancel") {
+        await this.pendingAck(conn, `cancel:${current.target.response}`, {
+          type: "response.cancel",
+          event_id: current.id,
+          response_id: current.target.response,
+        });
+      } else {
+        if (!current.audio) throw failure();
+        await this.truncate(
+          conn,
+          current.audio.itemId,
+          current.audio.contentIndex,
+          current.playedSamples,
+        );
+      }
+      if (!conn.alive || this.active !== conn) throw failure();
+      effect = this.progress(conn, {
+        type: "complete",
+        effect: current,
+        now: Date.now(),
+      });
     }
   }
   private cancelError(conn: Connection, event: Message): void {
-    this.pruneCancelRequests(conn);
     const error = event.error;
     if (
       !conn.ready ||
@@ -531,12 +606,12 @@ export class OpenAIProvider
       !safeId(error.event_id)
     )
       throw failure();
-    const request = conn.cancelRequests.get(error.event_id);
-    if (!request || request.errorSeen || request.completed === false)
-      throw failure();
-    request.errorSeen = true;
-    // This error acknowledges no history. Only the matching terminal can
-    // resolve the pending cancellation, whose original deadline still applies.
+    this.progress(conn, {
+      type: "expected-error",
+      eventId: error.event_id,
+      now: Date.now(),
+    });
+    // Expected error evidence never acknowledges terminal or history effects.
   }
   private event(conn: Connection, event: Message): void {
     const type = event.type;
@@ -545,7 +620,7 @@ export class OpenAIProvider
       return;
     }
     if (type === "response.created") {
-      if (conn.canceling) throw failure();
+      if (retiring(conn.retirement)) throw failure();
       const response = event.response;
       if (
         !record(response) ||
@@ -554,8 +629,10 @@ export class OpenAIProvider
       )
         throw failure();
       conn.responseId = response.id;
-      conn.responseDone = false;
-      conn.terminalAudio = null;
+      this.progress(conn, {
+        type: "start",
+        target: this.retirementTarget(conn, response.id),
+      });
       conn.pendingTools = 0;
       conn.toolOutputs = [];
       conn.toolOutputBytes = 0;
@@ -564,8 +641,6 @@ export class OpenAIProvider
       conn.generationAccepted = false;
       conn.retiredResponseId = null;
       conn.output = null;
-      conn.cancelEvidence = [];
-      conn.cancelTerminal = null;
       conn.calls.clear();
       return;
     }
@@ -573,47 +648,44 @@ export class OpenAIProvider
       ? event.response.id
       : event.response_id;
     if (type === "response.done") {
-      if (!safeId(responseId) || responseId !== conn.responseId) return;
+      if (!safeId(responseId)) return;
+      const retirement = retiring(conn.retirement);
       if (
-        record(event.response) &&
-        (event.response.status === "cancelled" ||
-          (conn.canceling === responseId &&
-            event.response.status === "completed"))
-      ) {
-        // Natural completion can win the wire race after local retirement.
-        // Its terminal identity still reconciles history; it must not restore
-        // generation admission or deliver the retired output.
-        conn.cancelTerminal = terminalAudio(
-          event.response.output,
-          event.response.status === "completed",
-        );
-        for (const request of conn.cancelRequests.values()) {
-          if (request.responseId !== responseId || request.completed !== null)
-            continue;
-          request.completed = event.response.status === "completed";
-          if (request.errorSeen && !request.completed) throw failure();
-        }
+        responseId !==
+        (retirement ? conn.retirement.target?.response : conn.responseId)
+      )
+        return;
+      if (
+        !record(event.response) ||
+        (event.response.status !== "completed" &&
+          !(retirement && event.response.status === "cancelled"))
+      )
+        throw failure();
+      const terminal = terminalAudio(
+        event.response.output,
+        event.response.status === "completed",
+      );
+      if (!retirement) {
+        if (terminal.length > 1) throw failure();
+        if (terminal.length === 1) {
+          if (
+            !conn.output ||
+            conn.output.itemId !== terminal[0].itemId ||
+            conn.output.contentIndex !== terminal[0].contentIndex
+          )
+            throw failure();
+        } else if (conn.output) throw failure();
+      }
+      this.progress(conn, {
+        type: "terminal",
+        target: this.retirementTarget(conn, responseId),
+        audio: terminal,
+        completed: event.response.status === "completed",
+      });
+      if (retirement) {
         this.ack(conn, `cancel:${responseId}`);
         return;
       }
-      if (
-        !record(event.response) ||
-        event.response.status !== "completed" ||
-        conn.responseDone
-      )
-        throw failure();
-      const terminal = terminalAudio(event.response.output, true);
-      if (terminal.length > 1) throw failure();
-      if (terminal.length === 1) {
-        if (
-          !conn.output ||
-          conn.output.itemId !== terminal[0].itemId ||
-          conn.output.contentIndex !== terminal[0].contentIndex
-        )
-          throw failure();
-      } else if (conn.output) throw failure();
-      conn.responseDone = true;
-      conn.terminalAudio = terminal;
       if (conn.output) {
         conn.output.generationDone = true;
         this.confirmGeneration(conn);
@@ -627,17 +699,33 @@ export class OpenAIProvider
       return;
     }
     if (type === "conversation.item.truncated") {
+      const effect = conn.retirement.effect;
+      if (!effect || effect.kind !== "truncate") return;
+      if (
+        !safeId(event.item_id) ||
+        !Number.isSafeInteger(event.content_index) ||
+        (event.content_index as number) < 0 ||
+        !Number.isSafeInteger(event.audio_end_ms) ||
+        (event.audio_end_ms as number) < 0
+      )
+        throw failure();
+      if (
+        effect.audio?.itemId !== event.item_id ||
+        effect.audio.contentIndex !== event.content_index ||
+        Math.floor(effect.playedSamples / 24) !== event.audio_end_ms
+      )
+        return;
       const key = `truncate:${event.item_id}:${event.content_index}:${event.audio_end_ms}`;
       this.ack(conn, key);
       return;
     }
-    if (conn.canceling) {
+    if (retiring(conn.retirement)) {
       if (
         (type === "response.output_audio.delta" ||
           type === "response.audio.delta" ||
           type === "response.output_audio.done" ||
           type === "response.audio.done") &&
-        responseId === conn.canceling
+        responseId === conn.retirement.target?.response
       ) {
         if (
           !safeId(event.item_id) ||
@@ -649,22 +737,11 @@ export class OpenAIProvider
           itemId: event.item_id,
           contentIndex: event.content_index as number,
         };
-        if (
-          conn.cancelTerminal &&
-          (conn.cancelTerminal.length !== 1 ||
-            conn.cancelTerminal[0].itemId !== identity.itemId ||
-            conn.cancelTerminal[0].contentIndex !== identity.contentIndex)
-        )
-          throw failure();
-        if (
-          !conn.cancelEvidence.some(
-            (known) =>
-              known.itemId === identity.itemId &&
-              known.contentIndex === identity.contentIndex,
-          )
-        )
-          conn.cancelEvidence.push(identity);
-        if (conn.cancelEvidence.length > 1) throw failure();
+        this.progress(conn, {
+          type: "evidence",
+          target: this.retirementTarget(conn),
+          audio: identity,
+        });
       }
       return;
     }
@@ -711,7 +788,7 @@ export class OpenAIProvider
             conn.bound !== operationId ||
             currentResponse !== conn.responseId ||
             !conn.ready ||
-            conn.canceling
+            retiring(conn.retirement)
           ) {
             this.flushToolResults(conn, currentResponse);
             return;
@@ -806,7 +883,8 @@ export class OpenAIProvider
         throw failure();
       if (conn.output.finalReceived) throw failure();
       conn.output.finalReceived = true;
-      if (conn.responseDone) this.confirmGeneration(conn);
+      if (conn.retirement.terminalCompleted === true)
+        this.confirmGeneration(conn);
       this.drain(conn);
       return;
     }
@@ -842,15 +920,15 @@ export class OpenAIProvider
     const output = conn.output;
     if (
       !output ||
-      !conn.responseDone ||
+      !(conn.retirement.terminalCompleted === true) ||
       !output.finalReceived ||
       conn.generationAccepted ||
       !conn.bound ||
       !conn.responseId ||
       output.samples < 1 ||
-      conn.terminalAudio?.length !== 1 ||
-      conn.terminalAudio[0].itemId !== output.itemId ||
-      conn.terminalAudio[0].contentIndex !== output.contentIndex
+      conn.retirement.terminal?.length !== 1 ||
+      conn.retirement.terminal[0].itemId !== output.itemId ||
+      conn.retirement.terminal[0].contentIndex !== output.contentIndex
     )
       return;
     if (
@@ -968,9 +1046,9 @@ export class OpenAIProvider
       !conn.alive ||
       !conn.ready ||
       !conn.bound ||
-      conn.canceling ||
+      retiring(conn.retirement) ||
       conn.responseId !== responseId ||
-      !conn.responseDone ||
+      !(conn.retirement.terminalCompleted === true) ||
       !conn.generationAccepted ||
       conn.pendingTools !== 0 ||
       conn.continuationSent ||
@@ -1014,7 +1092,10 @@ export class OpenAIProvider
       pending.reject();
     }
     conn.pending.clear();
-    conn.cancelRequests.clear();
+    this.progress(conn, {
+      type: "close",
+      attachment: conn.retirement.attachment,
+    });
     conn.setupReject?.(failure());
     conn.setupReject = null;
     if (this.active === conn) {
@@ -1047,7 +1128,7 @@ export class OpenAIProvider
       !conn.ready ||
       conn.bound !== operationId ||
       conn.responseId !== responseId ||
-      conn.canceling ||
+      retiring(conn.retirement) ||
       conn.continuationSent
     )
       return;
@@ -1117,7 +1198,7 @@ export class OpenAIProvider
   async cancelNativeResponse(responseId: string): Promise<void> {
     const conn = this.active;
     if (!conn?.ready || conn.responseId !== responseId) return;
-    if (conn.canceling) {
+    if (retiring(conn.retirement)) {
       this.fail(conn);
       throw failure();
     }
@@ -1132,65 +1213,29 @@ export class OpenAIProvider
       conn.output.deadline = null;
       conn.output.pacingRetired = true;
     }
-    const completed = conn.responseDone;
-    if (!completed) conn.canceling = responseId;
     try {
-      if (!completed) {
-        this.pruneCancelRequests(conn);
-        if (conn.cancelRequests.size >= MAX_CANCEL_REQUESTS) throw failure();
-        const eventId = randomUUID();
-        conn.cancelRequests.set(eventId, {
-          responseId,
-          expiresAt: Date.now() + ACK_MS,
-          errorSeen: false,
-          completed: null,
-        });
-        await this.pendingAck(conn, `cancel:${responseId}`, {
-          type: "response.cancel",
-          event_id: eventId,
-          response_id: responseId,
-        });
-      }
+      const effect = this.progress(conn, {
+        type: "reserve",
+        target: this.retirementTarget(conn, responseId),
+        effectId: randomUUID(),
+        now: Date.now(),
+        known: conn.output
+          ? {
+              itemId: conn.output.itemId,
+              contentIndex: conn.output.contentIndex,
+            }
+          : null,
+        delivered: conn.output?.delivered ?? 0,
+      });
+      await this.retirementEffects(conn, effect);
       if (!conn.alive || this.active !== conn) throw failure();
-      const terminal = completed ? conn.terminalAudio : conn.cancelTerminal;
-      if (!terminal || terminal.length > 1) {
-        // Closure revokes the unknown history before another turn can enter.
+      if (conn.retirement.phase === "failed") {
+        // Preserve closure-only cancellation for decoded but unreliable history.
+        // Health revocation ends the session; no history or lease is confirmed.
         this.fail(conn);
         return;
-      }
-      const known = conn.output
-        ? { itemId: conn.output.itemId, contentIndex: conn.output.contentIndex }
-        : null;
-      const identities = [
-        ...conn.cancelEvidence,
-        ...terminal,
-        ...(known ? [known] : []),
-      ];
-      if (
-        (identities.length > 0 && terminal.length === 0) ||
-        identities.some(
-          (value) =>
-            terminal.length > 0 &&
-            (value.itemId !== terminal[0].itemId ||
-              value.contentIndex !== terminal[0].contentIndex),
-        )
-      ) {
-        this.fail(conn);
-        return;
-      }
-      if (
-        terminal.length === 1 &&
-        (!conn.output || conn.output.delivered === 0)
-      ) {
-        await this.truncate(
-          conn,
-          terminal[0].itemId,
-          terminal[0].contentIndex,
-          0,
-        );
       }
       conn.responseId = null;
-      conn.canceling = null;
     } catch {
       this.fail(conn);
       throw failure();
@@ -1202,22 +1247,22 @@ export class OpenAIProvider
     playedSamples: number,
   ): Promise<boolean> {
     const conn = this.active;
-    const output = conn?.output;
-    if (
-      !conn?.ready ||
-      !output ||
-      output.itemId !== itemId ||
-      output.contentIndex !== contentIndex ||
-      !Number.isSafeInteger(playedSamples) ||
-      playedSamples < 0 ||
-      playedSamples > output.delivered
-    ) {
-      if (conn) this.fail(conn);
-      return false;
-    }
+    if (!conn?.ready) return false;
     try {
-      await this.truncate(conn, itemId, contentIndex, playedSamples);
-      return true;
+      const effect = this.progress(conn, {
+        type: "reconcile",
+        target: this.retirementTarget(conn),
+        audio: { itemId, contentIndex },
+        playedSamples,
+        effectId: randomUUID(),
+        now: Date.now(),
+      });
+      await this.retirementEffects(conn, effect);
+      return (
+        conn.alive &&
+        this.active === conn &&
+        conn.retirement.phase === "settled"
+      );
     } catch {
       this.fail(conn);
       return false;

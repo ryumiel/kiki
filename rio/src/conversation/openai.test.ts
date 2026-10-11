@@ -1078,11 +1078,14 @@ onDarwin(
       });
       for (
         let tick = 0;
-        tick < 100 && !Reflect.get(f.provider, "active")?.responseDone;
+        tick < 100 &&
+        !Reflect.get(f.provider, "active")?.retirement?.terminalCompleted;
         tick++
       )
         await new Promise<void>((resolve) => setImmediate(resolve));
-      expect(Reflect.get(f.provider, "active")?.responseDone).toBe(true);
+      expect(
+        Reflect.get(f.provider, "active")?.retirement?.terminalCompleted,
+      ).toBe(true);
       expect(audio).not.toHaveBeenCalled();
       await vi.advanceTimersByTimeAsync(31_100);
       expect(audio).toHaveBeenCalledTimes(1_550);
@@ -1133,11 +1136,14 @@ onDarwin(
       });
       for (
         let tick = 0;
-        tick < 40 && !Reflect.get(f.provider, "active")?.responseDone;
+        tick < 40 &&
+        !Reflect.get(f.provider, "active")?.retirement?.terminalCompleted;
         tick++
       )
         await new Promise<void>((resolve) => setImmediate(resolve));
-      expect(Reflect.get(f.provider, "active")?.responseDone).toBe(true);
+      expect(
+        Reflect.get(f.provider, "active")?.retirement?.terminalCompleted,
+      ).toBe(true);
       await vi.advanceTimersByTimeAsync(30_001);
       expect(audio).toHaveBeenCalledOnce();
       expect(session.nativeOperationId()).toBeNull();
@@ -1296,7 +1302,9 @@ onDarwin(
       },
     });
     await vi.waitFor(() =>
-      expect(Reflect.get(f.provider, "active")?.responseDone).toBe(true),
+      expect(
+        Reflect.get(f.provider, "active")?.retirement?.terminalCompleted,
+      ).toBe(true),
     );
     expect(generation).not.toHaveBeenCalled();
     f.send({
@@ -1683,7 +1691,7 @@ onDarwin.each([
   expect(f.provider.getStatus().state).toBe("connected");
 });
 
-async function pendingCancelFixture() {
+async function pendingCancelFixture(delivered = false) {
   const f = await fixture();
   f.provider.native!.onNativeResponse(() => true);
   const connecting = f.provider.connect();
@@ -1698,6 +1706,18 @@ async function pendingCancelFixture() {
   f.provider.native!.bindNativeOperation("op");
   f.send({ type: "response.created", response: { id: "r1" } });
   await vi.waitFor(() => expect(f.provider.getIsResponding()).toBe(true));
+  if (delivered) {
+    const audio = vi.fn(() => true);
+    f.provider.native!.onNativeAudio(audio);
+    f.send({
+      type: "response.output_audio.delta",
+      response_id: "r1",
+      item_id: "item",
+      content_index: 0,
+      delta: Buffer.alloc(960).toString("base64"),
+    });
+    await vi.waitFor(() => expect(audio).toHaveBeenCalledTimes(1));
+  }
   const cancellation = Promise.resolve(
     f.provider.native!.cancelNativeResponse("r1"),
   ).then(
@@ -1760,6 +1780,147 @@ onDarwin.each(["matching", "different item", "different content"])(
       expect(f.provider.getStatus().state).toBe("connected");
     } else expect(await f.cancellation).toBe(false);
     expect(audio).not.toHaveBeenCalled();
+  },
+);
+
+onDarwin.each(["repeated", "conflicting"])(
+  "rejects a %s terminal while zero truncation is pending",
+  async (kind) => {
+    const f = await pendingCancelFixture();
+    f.send({
+      type: "response.done",
+      response: {
+        id: "r1",
+        status: "completed",
+        output: [terminalAudioItem()],
+      },
+    });
+    await vi.waitFor(() =>
+      expect(f.received).toContainEqual({
+        type: "conversation.item.truncate",
+        item_id: "item",
+        content_index: 0,
+        audio_end_ms: 0,
+      }),
+    );
+    f.send({
+      type: "response.done",
+      response: {
+        id: "r1",
+        status: "completed",
+        output: [terminalAudioItem(kind === "conflicting" ? "other" : "item")],
+      },
+    });
+    f.send({
+      type: "conversation.item.truncated",
+      item_id: "item",
+      content_index: 0,
+      audio_end_ms: 0,
+    });
+    expect(await f.cancellation).toBe(false);
+    expect(f.provider.getStatus().state).toBe("idle");
+  },
+);
+
+onDarwin.each([
+  ["pending history", "repeated"],
+  ["pending history", "conflicting"],
+  ["measured truncation", "repeated"],
+  ["measured truncation", "conflicting"],
+])(
+  "rejects a %s %s terminal without releasing its history",
+  async (phase, kind) => {
+    const f = await pendingCancelFixture(true);
+    f.send({
+      type: "response.done",
+      response: {
+        id: "r1",
+        status: "completed",
+        output: [terminalAudioItem()],
+      },
+    });
+    expect(await f.cancellation).toBe(true);
+    let reconcile: Promise<boolean> | undefined;
+    if (phase === "measured truncation") {
+      reconcile = Promise.resolve(
+        f.provider.native!.reconcileNativeHistory("item", 0, 240),
+      );
+      await vi.waitFor(() =>
+        expect(f.received).toContainEqual({
+          type: "conversation.item.truncate",
+          item_id: "item",
+          content_index: 0,
+          audio_end_ms: 10,
+        }),
+      );
+    }
+    f.send({
+      type: "response.done",
+      response: {
+        id: "r1",
+        status: "completed",
+        output: [terminalAudioItem(kind === "conflicting" ? "other" : "item")],
+      },
+    });
+    f.send({
+      type: "conversation.item.truncated",
+      item_id: "item",
+      content_index: 0,
+      audio_end_ms: 10,
+    });
+    await vi.waitFor(() => expect(f.provider.getStatus().state).toBe("idle"));
+    if (reconcile) expect(await reconcile).toBe(false);
+  },
+);
+
+onDarwin(
+  "bounds a missing measured-history handoff without restoring delivery",
+  async () => {
+    const f = await pendingCancelFixture(true);
+    f.send({
+      type: "response.done",
+      response: {
+        id: "r1",
+        status: "completed",
+        output: [terminalAudioItem()],
+      },
+    });
+    expect(await f.cancellation).toBe(true);
+    expect(f.provider.getStatus().state).toBe("connected");
+    await vi.waitFor(() => expect(f.provider.getStatus().state).toBe("idle"), {
+      timeout: 1500,
+    });
+  },
+);
+
+onDarwin.each(["content index", "end time"])(
+  "rejects a malformed truncation acknowledgement %s",
+  async (dimension) => {
+    const f = await pendingCancelFixture();
+    f.send({
+      type: "response.done",
+      response: {
+        id: "r1",
+        status: "completed",
+        output: [terminalAudioItem()],
+      },
+    });
+    await vi.waitFor(() =>
+      expect(f.received).toContainEqual({
+        type: "conversation.item.truncate",
+        item_id: "item",
+        content_index: 0,
+        audio_end_ms: 0,
+      }),
+    );
+    f.send({
+      type: "conversation.item.truncated",
+      item_id: "item",
+      content_index: dimension === "content index" ? "0" : 0,
+      audio_end_ms: dimension === "end time" ? "0" : 0,
+    });
+    expect(await f.cancellation).toBe(false);
+    expect(f.provider.getStatus().state).toBe("idle");
   },
 );
 
@@ -2147,7 +2308,8 @@ onDarwin(
       });
       for (
         let tick = 0;
-        tick < 40 && !Reflect.get(f.provider, "active")?.responseDone;
+        tick < 40 &&
+        !Reflect.get(f.provider, "active")?.retirement?.terminalCompleted;
         tick++
       )
         await new Promise<void>((resolve) => setImmediate(resolve));
@@ -2220,7 +2382,7 @@ onDarwin(
       for (let tick = 0; tick < 20 && active?.output?.samples !== 480; tick++)
         await new Promise<void>((resolve) => setImmediate(resolve));
       expect(active).toMatchObject({
-        responseDone: false,
+        retirement: { terminalCompleted: null },
         output: { samples: 480, delivered: 0, queuedBytes: 960 },
       });
       retiredSocket = active.socket;

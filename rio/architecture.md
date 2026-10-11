@@ -269,17 +269,38 @@ credentials remain private to the adapter.
 
 The [OpenAI adapter](src/conversation/openai.ts) reconciles an identified
 response after local cancellation even when provider generation finishes
-naturally before cancellation is acknowledged. Each wire cancellation carries
-an adapter-private request identity. The adapter tolerates one schema-valid
-`response_cancel_not_active` error of type `invalid_request_error` only when it
-correlates to that request on the same attachment. Retained request evidence is
-limited to 64 entries and expires after the existing one-second acknowledgement
-bound; replacement clears it. The error itself never acknowledges retirement.
-The validated terminal audio identity settles retirement; it does not restore
-generation or delivery of retired speech. Played-sample truncation still precedes
-the successor input lease, and ambiguous terminal history still closes the provider attachment.
-The [adapter fixtures](src/conversation/openai.test.ts) cover this completion
-race independently of physical qualification.
+naturally before cancellation is acknowledged. Its private
+[retirement progression](src/conversation/openai-retirement.ts) owns the reserved
+attachment, operation and response, one sealed terminal audio history, cancellation
+receipts and stage-bound effects. The adapter retains wire decoding, WebSocket
+writes, clocks, promises, paced PCM and resource cleanup. Synchronous session
+callbacks keep their existing authority checks; already admitted tool results and
+paced frames cannot regain delivery authority after local retirement.
+
+Cancellation, terminal observation and reliable history are separate facts. A
+cancel effect waits for one validated matching terminal. Its completion either
+starts zero-sample truncation for unheard audio or returns pending history so the
+session can supply the desktop's conservative played cursor through the existing
+reconciliation call. The desktop stops the actual sink before reporting that
+cursor; queued or delivered samples are only bounds, not playback evidence.
+The session's retirement fence prevents a successor input lease until the history
+acknowledgement succeeds. Each asynchronous completion must match its exact
+attachment, operation, response, effect identity and stage. Repeated or conflicting
+current terminals and later incompatible audio identities close the attachment;
+they cannot replace the sealed history while truncation is pending. End and
+replacement revoke pending progression and its resources.
+
+Each wire cancellation carries an adapter-private request identity. The adapter
+tolerates one schema-valid `response_cancel_not_active` error of type
+`invalid_request_error` only when it correlates to that request on the same
+attachment. Retained request evidence is limited to 64 entries and expires after
+the existing one-second acknowledgement bound; replacement clears it. This error
+never acknowledges terminal or history effects, extends their deadlines, or
+restores generation or retired speech. Missing acknowledgements and the pending
+history handoff are bounded; ambiguous history fails closed. The
+[adapter fixtures](src/conversation/openai.test.ts) and
+[retirement tests](src/conversation/openai-retirement.test.ts) cover these stages
+independently of physical qualification.
 
 Native WebRTC remains an alternative if a demonstrated compatibility or media
 requirement justifies it. Do not build a worker, worker IPC, native library wrapper
