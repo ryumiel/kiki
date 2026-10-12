@@ -26,7 +26,7 @@ sessions, multiple sinks/observers, full voice-history restoration, automatic pr
 failover, generic extensions and expanded COMMS/Jester coverage are non-goals.
 Existing Windows/local/Grok behavior remains governed by its current owners.
 
-[General voice chat](general-voice-chat.md) specifies the separate intended
+[General voice chat](general-voice-chat.md) owns the separately qualified
 DCS-free conversation configuration. It reuses the shared native lifecycle
 while replacing Core-dependent readiness and excluding action tools; the
 qualification recorded here does not qualify that configuration.
@@ -272,6 +272,12 @@ separately; provider-side WebRTC alone proves neither. No new Windows OpenAI ava
 or default switch is established by passing the Mac client journey.
 
 ### Qualification record (2026-10-05)
+
+The following record qualifies the scoped simulated-Core baseline. Core-free
+General uses the same native lifecycle but has a separate
+[qualification boundary](general-voice-chat.md#qualification-boundary); General
+software fixtures and physical observations must not inherit this record's
+simulated-Core result.
 
 The first source revision was `e9b8b801f9c64ce91ad82b78ad15782ed8190d9c`
 on Apple Silicon macOS 26.6.2 (25G83). Node was 26.10.0, npm 12.2.0,

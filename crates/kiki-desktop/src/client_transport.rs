@@ -43,6 +43,12 @@ pub(crate) enum Command {
     Select(String, String, Reply),
     #[cfg(test)]
     InjectSamples(Vec<f32>),
+    #[cfg(all(test, target_os = "macos"))]
+    InspectMedia(oneshot::Sender<Value>),
+    #[cfg(all(test, target_os = "macos"))]
+    DrainOutput(usize),
+    #[cfg(all(test, target_os = "macos"))]
+    FailInput,
     Stop,
 }
 
@@ -334,6 +340,26 @@ impl Worker {
             Command::InjectSamples(samples) => {
                 if let Some(media) = &self.media {
                     media.test_capture_samples(&samples);
+                }
+            }
+            #[cfg(all(test, target_os = "macos"))]
+            Command::InspectMedia(reply) => {
+                let _ = reply.send(json!({
+                    "capturing": self.media.as_ref().is_some_and(DeviceMedia::is_capturing),
+                    "output_active": self.output.is_some(),
+                    "played_samples": self.output.as_ref().map_or(0, |output| output.played)
+                }));
+            }
+            #[cfg(all(test, target_os = "macos"))]
+            Command::DrainOutput(frames) => {
+                if let Some(media) = &mut self.media {
+                    media.test_drain_output(frames);
+                }
+            }
+            #[cfg(all(test, target_os = "macos"))]
+            Command::FailInput => {
+                if let Some(media) = &self.media {
+                    media.test_fail_input();
                 }
             }
             Command::End(reply) => {

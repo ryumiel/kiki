@@ -20,8 +20,10 @@ The client displays the conversation mode bound by Rio through the
 actions as not applicable and hides DCS observed-action feedback; DCS retains
 its independent Core-action readiness. Unknown or inconsistent mode reports
 cannot enable voice controls. The [General voice spec](../docs/specs/general-voice-chat.md)
-owns DCS-free behavior; client protocol fixtures do not establish real-Rio or
-physical General qualification.
+owns DCS-free behavior and its [qualification boundary](../docs/specs/general-voice-chat.md#qualification-boundary).
+The actual-peer General harness exercises this Rust client with production Rio
+without Core. Its fixture input/output does not establish real microphone or
+audible playback qualification.
 
 The [Rio deployment matrix](../docs/arch/rio-boundary.md#deployment-and-resource-matrix)
 distinguishes retained local-runtime/Grok media from the independent native service.

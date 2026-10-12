@@ -267,6 +267,52 @@ response creation/cancellation and output-to-provider-item mapping. Keep the
 existing validated tool path and supported subset. Provider wire events and
 credentials remain private to the adapter.
 
+The [OpenAI adapter](src/conversation/openai.ts) reconciles an identified
+response after local cancellation even when provider generation finishes
+naturally before cancellation is acknowledged. Its private
+[retirement progression](src/conversation/openai-retirement.ts) owns the reserved
+attachment, operation and response, one sealed terminal audio history, cancellation
+receipts and stage-bound effects. The adapter retains wire decoding, WebSocket
+writes, clocks, promises, paced PCM and resource cleanup. Synchronous session
+callbacks keep their existing authority checks; already admitted tool results and
+paced frames cannot regain delivery authority after local retirement.
+
+Cancellation, terminal observation and reliable history are separate facts. A
+cancel effect waits for one validated matching terminal. Its completion either
+starts zero-sample truncation for unheard audio or returns pending history so the
+session can supply the desktop's conservative played cursor through the existing
+reconciliation call. The desktop stops the actual sink before reporting that
+cursor; queued or delivered samples are only bounds, not playback evidence.
+The session snapshots either active partial playback or its retained exact
+client-completed cursor before revocation. That retained cursor belongs to the
+current response and is reset when another response starts; it is still reconciled
+when playback completion precedes the provider terminal. The session's retirement
+fence prevents a successor input lease until the history acknowledgement succeeds.
+Each asynchronous completion must match its exact
+attachment, operation, response, effect identity and stage. Repeated or conflicting
+current terminals and later incompatible audio identities close the attachment;
+they cannot replace the sealed history while truncation is pending. End revokes
+session input, output and tool authority synchronously, then gives required
+retirement work its bounded opportunity on the old attachment before disconnect.
+Fresh Start requires input discard, response/history retirement and that exact
+owned cleanup to confirm; failed or timed-out confirmation remains quarantined
+through late success. Pending-connect cancellation retains immediate disconnect
+and late-allocation cleanup. The [native-client IPC guide](../docs/ipc/native-client.md)
+owns the closure and quarantine rules. Attachment replacement revokes pending
+adapter effects and their resources.
+
+Each wire cancellation carries an adapter-private request identity. The adapter
+tolerates one schema-valid `response_cancel_not_active` error of type
+`invalid_request_error` only when it correlates to that request on the same
+attachment. Retained request evidence is limited to 64 entries and expires after
+the existing one-second acknowledgement bound; replacement clears it. This error
+never acknowledges terminal or history effects, extends their deadlines, or
+restores generation or retired speech. Missing acknowledgements and the pending
+history handoff are bounded; ambiguous history fails closed. The
+[adapter fixtures](src/conversation/openai.test.ts) and
+[retirement tests](src/conversation/openai-retirement.test.ts) cover these stages
+independently of physical qualification.
+
 Native WebRTC remains an alternative if a demonstrated compatibility or media
 requirement justifies it. Do not build a worker, worker IPC, native library wrapper
 or two production transports in advance. Any later worker must remain headless

@@ -187,6 +187,7 @@ it("revokes pending authority synchronously on End before disconnect settles", a
   expect(session.nativeOperationId()).toBeNull();
   expect(provider.emitNativeResponse(op, "late")).toBe(false);
   expect(session.nativePress(op, 2)).toBe(false);
+  await vi.waitFor(() => expect(finish).toBeTypeOf("function"));
   finish();
   expect(await ending).toBe(true);
 });
@@ -1139,10 +1140,10 @@ it("retains deferred input discard before a reentrant End can admit Start", asyn
   expect(session.nativePress(op, 1)).toBe(true);
   expect(session.nativeInput(op, 1, 0, Buffer.alloc(2))).toBe(true);
   expect(session.nativeAbortInput(op, 1)).toBe(true);
-  expect(await ending).toBe(true);
   expect(discard).toHaveBeenCalledTimes(1);
   expect(await session.startNative(provider, true)).toBeNull();
   finishDiscard();
+  expect(await ending).toBe(true);
   await vi.waitFor(async () => {
     expect(await session.startNative(provider, true)).toMatch(/^[0-9a-f]{32}$/);
   });
@@ -1168,9 +1169,9 @@ it("retains input retirement before discard synchronously reenters End", async (
   expect(session.nativePress(op, 1)).toBe(true);
   expect(session.nativeInput(op, 1, 0, Buffer.alloc(2))).toBe(true);
   expect(session.nativeAbortInput(op, 1)).toBe(true);
-  expect(await ending).toBe(true);
   expect(await session.startNative(provider, true)).toBeNull();
   finishDiscard();
+  expect(await ending).toBe(true);
 });
 
 it("rejects stale identified abort without touching a newer utterance", async () => {
@@ -1245,7 +1246,7 @@ it("retires unplayed output and operation before reentrant observers on provider
   expect(operationDuringEnd).toBeNull();
   expect(lateResponseAccepted).toBe(false);
   expect(health).toHaveBeenCalledWith(false, "PROVIDER_LOST");
-  expect(disconnect).toHaveBeenCalledTimes(1);
+  await vi.waitFor(() => expect(disconnect).toHaveBeenCalledTimes(1));
 });
 
 it("reports backlog retirement without claiming output completion or restoring tools", async () => {
@@ -1358,9 +1359,10 @@ it("holds fresh Start until ended response retirement is confirmed", async () =>
       finishCancel = resolve;
     }),
   );
-  expect(await session.endNative(op)).toBe(true);
+  const ending = session.endNative(op);
   expect(await session.startNative(provider, true)).toBeNull();
   finishCancel();
+  expect(await ending).toBe(true);
   await vi.waitFor(async () => {
     expect(await session.startNative(provider, true)).toMatch(/^[0-9a-f]{32}$/);
   });
@@ -1396,9 +1398,9 @@ it("holds fresh Start when an output observer ends an in-flight retirement", asy
     provider.emitNativeAudio(op, "response", "item", 0, 0, Buffer.alloc(2)),
   ).toBe(true);
   expect(session.nativePlayback(op, 1, 0, "aborted")).toBe(true);
-  expect(await ending).toBe(true);
   expect(await session.startNative(provider, true)).toBeNull();
   finishCancel();
+  expect(await ending).toBe(true);
   await vi.waitFor(async () => {
     expect(await session.startNative(provider, true)).toMatch(/^[0-9a-f]{32}$/);
   });
@@ -1971,16 +1973,14 @@ it("ends an operation when uncommitted input discard misses its deadline", async
   expect(await session.startNative(provider, true)).toBeNull();
   finishDiscard();
   await vi.advanceTimersByTimeAsync(0);
-  const fresh = await start(session, provider);
-  expect(fresh).not.toBe(op);
+  expect(await session.startNative(provider, true)).toBeNull();
   expect(session.nativePress(op, 2)).toBe(false);
-  expect(session.nativePress(fresh, 1)).toBe(true);
 });
 
 it.each([
   "cancellation",
   "reconciliation",
-] as const)("keeps ended %s work fenced past its deadline until it settles", async (phase) => {
+] as const)("starts shutdown by the bound and keeps late ended %s success quarantined", async (phase) => {
   vi.useFakeTimers();
   const { provider, session } = fixture();
   const op = await start(session, provider);
@@ -2010,14 +2010,17 @@ it.each([
       await pending;
       return true;
     });
+  const disconnect = vi.spyOn(provider, "disconnect");
   const ended = session.endNative(op);
-  expect(await ended).toBe(true);
+  expect(disconnect).not.toHaveBeenCalled();
   await vi.advanceTimersByTimeAsync(5_001);
+  expect(disconnect).toHaveBeenCalledTimes(1);
+  expect(await ended).toBe(true);
   expect(await session.startNative(provider, true)).toBeNull();
   settle();
   await vi.advanceTimersByTimeAsync(0);
-  const fresh = await start(session, provider);
-  expect(fresh).not.toBe(op);
+  expect(await session.startNative(provider, true)).toBeNull();
+  if (phase === "cancellation") expect(reconcile).not.toHaveBeenCalled();
 });
 
 it.each([
@@ -2420,4 +2423,128 @@ it.each([
   expect(provider.nativeInput).toEqual([]);
   expect(send).not.toHaveBeenCalled();
   expect(session.nativeOutcomes(op).records).toEqual([]);
+});
+
+async function completedPlaybackBeforeGeneration() {
+  const f = fixture();
+  const op = await start(f.session, f.provider);
+  commit(f.session, op);
+  expect(f.provider.emitNativeResponse(op, "response-one")).toBe(true);
+  expect(
+    f.provider.emitNativeAudio(
+      op,
+      "response-one",
+      "item-one",
+      0,
+      0,
+      Buffer.alloc(960),
+    ),
+  ).toBe(true);
+  expect(f.provider.emitNativeOutputDone(op, "response-one", 480)).toBe(true);
+  expect(f.session.nativePlayback(op, 1, 480, "complete")).toBe(true);
+  return { ...f, op };
+}
+
+it.each([
+  "cancellation",
+  "reconciliation",
+] as const)("retains completed playback through pending %s without duplicate cursor delivery", async (phase) => {
+  const { session, provider, op } = await completedPlaybackBeforeGeneration();
+  let settle!: () => void;
+  const pending = new Promise<void>((resolve) => {
+    settle = resolve;
+  });
+  const native = provider.native;
+  if (!native) throw new Error("fixture native adapter missing");
+  const cancel = vi.spyOn(native, "cancelNativeResponse");
+  const reconcile = vi.spyOn(native, "reconcileNativeHistory");
+  if (phase === "cancellation") cancel.mockReturnValue(pending);
+  else
+    reconcile.mockImplementation(async () => {
+      await pending;
+      return true;
+    });
+  session.interrupt();
+  session.interrupt();
+  expect(cancel).toHaveBeenCalledTimes(1);
+  expect(session.nativePress(op, 2)).toBe(false);
+  if (phase === "reconciliation")
+    await vi.waitFor(() =>
+      expect(reconcile).toHaveBeenCalledWith("item-one", 0, 480),
+    );
+  else expect(reconcile).not.toHaveBeenCalled();
+  // End cannot release a fresh operation until the same retirement settles.
+  const ending = session.endNative(op);
+  expect(await session.startNative(provider, true)).toBeNull();
+  settle();
+  expect(await ending).toBe(true);
+  await vi.waitFor(() => expect(reconcile).toHaveBeenCalledTimes(1));
+  expect(reconcile).toHaveBeenCalledWith("item-one", 0, 480);
+  let fresh: string | null = null;
+  await vi.waitFor(async () => {
+    fresh = await session.startNative(provider, true);
+    expect(fresh).toBeTruthy();
+  });
+  if (!fresh) throw new Error("fixture fresh operation missing");
+  expect(fresh).not.toBe(op);
+  expect(
+    provider.emitNativeGenerationDone(op, "response-one", {
+      itemId: "item-one",
+      contentIndex: 0,
+      finalSamples: 480,
+    }),
+  ).toBe(false);
+  expect(session.nativePress(fresh, 1)).toBe(true);
+  expect(reconcile).toHaveBeenCalledTimes(1);
+});
+
+it("keeps completed-playback history failure revoked", async () => {
+  const { session, provider, op } = await completedPlaybackBeforeGeneration();
+  const reconcile = vi
+    .spyOn(provider, "reconcileNativeHistory")
+    .mockResolvedValue(false);
+  session.interrupt();
+  await vi.waitFor(() => expect(session.nativeOperationId()).toBeNull());
+  expect(reconcile).toHaveBeenCalledExactlyOnceWith("item-one", 0, 480);
+  expect(session.nativePress(op, 2)).toBe(false);
+  expect(await session.startNative(provider, true)).toBeNull();
+});
+
+it("does not reuse completed playback in a later response with no audio history", async () => {
+  const { session, provider, op } = await completedPlaybackBeforeGeneration();
+  expect(
+    provider.emitNativeGenerationDone(op, "response-one", {
+      itemId: "item-one",
+      contentIndex: 0,
+      finalSamples: 480,
+    }),
+  ).toBe(true);
+  commit(session, op, 2);
+  expect(provider.emitNativeResponse(op, "response-two")).toBe(true);
+  const reconcile = vi.spyOn(provider, "reconcileNativeHistory");
+  session.interrupt();
+  await vi.waitFor(() => expect(session.nativePress(op, 3)).toBe(true));
+  expect(reconcile).not.toHaveBeenCalled();
+});
+
+it("keeps late exact cleanup confirmation quarantined after End's existing deadline", async () => {
+  vi.useFakeTimers();
+  const { provider, session } = fixture();
+  const op = await start(session, provider);
+  let finish!: () => void;
+  const disconnect = vi.spyOn(provider, "disconnect").mockReturnValue(
+    new Promise<void>((resolve) => {
+      finish = resolve;
+    }),
+  );
+  const ending = session.endNative(op);
+  await vi.advanceTimersByTimeAsync(4_000);
+  expect(session.nativeOperationId()).toBeNull();
+  expect(await session.endNative(op)).toBe(false);
+  expect(disconnect).toHaveBeenCalledTimes(1);
+  await vi.advanceTimersByTimeAsync(1_001);
+  expect(await ending).toBe(false);
+  finish();
+  await vi.advanceTimersByTimeAsync(0);
+  expect(await session.startNative(provider, true)).toBeNull();
 });

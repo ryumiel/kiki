@@ -165,17 +165,29 @@ npm --prefix rio ci
 npm --prefix rio run test:offline-native
 ```
 
-The last command builds the existing `kiki-desktop` test executable and
-`kiki-headless` simulation with `--no-default-features`, using two Cargo jobs.
-It then starts the actual Rust client worker, the production Rio
-gateway/session/coordinator/state clients, and authenticated Core simulation on
-isolated loopback ports. It uses private `/private/tmp` directories, a public
-fixture token, and software media devices; it reads no provider credentials or
-normal app data. Missing build prerequisites or unsupported platforms fail the
-command.
+The [runner](tests/sim/native-client.ts) first builds the existing Rust client
+test executable with `--no-default-features` and two Cargo jobs. It exercises
+General against the production Rio process and a separately controlled production
+gateway/session with the deterministic native provider. This phase starts no
+Core or simulated Core, supplies no Core authentication token, and counts any
+attempted control/state/audio connections using TCP sentinels that implement no
+Core behavior. General mode/readiness, PTT, measured fixture playback,
+interruption, End/fresh Start, stale callbacks and provider/media/Rio loss are
+checked through the actual Rust worker. A failed device owner is recovered by
+explicit client restart; provider and Rio recovery remain idle until Start.
+
+For the Core-free phase alone, append `-- --general-only` to the command above.
+The default then builds and starts authenticated Core simulation for the
+separate DCS regression journey. Both phases use private `/private/tmp`
+directories and software media; neither reads provider credentials or normal
+app data. Missing prerequisites and unsupported platforms fail the command.
+Fixture playback establishes software accounting, not audible output. The
+[General qualification boundary](../docs/specs/general-voice-chat.md#qualification-boundary)
+owns the distinct real microphone/playback requirement.
 
 | Evidence command | Boundary checked |
 | --- | --- |
+| `npm --prefix rio run test:offline-native -- --general-only` | Production Rust/Rio General without Core: startup with zero Core connection attempts, authoritative mode and readiness, PTT, measured fixture output/interruption, End/fresh Start, stale fencing, tool rejection, provider/media/Rio failure and explicit recovery without input replay. No microphone or speaker is activated. |
 | `npm --prefix rio run test:offline-native` | Actual Rust/Rio/Core attach, Ready, Start, contiguous 967-sample PTT, recorded Core action, separate Rio/Core rejection, observed outcome, media-pressure End, fresh Start, pending-Start cancellation and 10-second setup timeout; production Rio native mode admits the Rust client with no legacy PCM listener or Core audio connection despite inherited audio settings, and external Rio/Core survive client quit. |
 | `npm --prefix rio test -- src/transport/native-client.test.ts src/transport/native-gateway.test.ts src/conversation/native-session.test.ts src/transport/native-writer.test.ts src/transport/native-endpoint.test.ts src/transport/native-source.test.ts src/transport/audio-ws.test.ts` | Owner cases for partial/oversize frames, noncontiguous input, silent peers, bounded queues, output bursts, unseen-output interruption, closure before/after dispatch, correlation loss, retention/expiry, restart loss and stale callbacks. Production startup rejects unsupported selector pairs before allocation; coordinator tests verify retained audio and control-only sockets. |
 | `npm --prefix rio run test:simulation` | Separate Rio/Core process faults, authenticated simulation and no replay. |
