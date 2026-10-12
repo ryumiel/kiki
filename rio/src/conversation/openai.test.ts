@@ -1631,6 +1631,227 @@ onDarwin(
 );
 
 onDarwin.each([
+  "ambiguous audio",
+  "zero-played audio",
+  "absent media",
+] as const)(
+  "requires truthful End cancellation confirmation for %s after cleanup",
+  async (history) => {
+    const f = await fixture();
+    const audio = vi.fn(() => true);
+    const dispatch = vi.fn();
+    const { session, op } = await startedToolTurn(f, dispatch, {
+      nativeAudio: audio,
+    });
+    const cancel = vi.spyOn(f.provider, "cancelNativeResponse");
+    const reconcile = vi.spyOn(f.provider, "reconcileNativeHistory");
+    const disconnect = vi.spyOn(f.provider, "disconnect");
+    const oldAttachment = Reflect.get(f.provider, "active");
+    const ending = session.endNative(op);
+    expect(session.nativeOperationId()).toBeNull();
+    await vi.waitFor(() =>
+      expect(f.received).toContainEqual({
+        type: "response.cancel",
+        event_id: expect.any(String),
+        response_id: "r1",
+      }),
+    );
+    f.send({
+      type: "response.done",
+      response: {
+        id: "r1",
+        status: "cancelled",
+        output:
+          history === "absent media"
+            ? []
+            : history === "ambiguous audio"
+              ? [terminalAudioItem(), terminalAudioItem("second")]
+              : [terminalAudioItem()],
+      },
+    });
+    if (history === "zero-played audio") {
+      await vi.waitFor(() =>
+        expect(f.received).toContainEqual({
+          type: "conversation.item.truncate",
+          item_id: "item",
+          content_index: 0,
+          audio_end_ms: 0,
+        }),
+      );
+      expect(disconnect).not.toHaveBeenCalled();
+      expect(await session.startNative(f.provider, true)).toBeNull();
+      f.send({
+        type: "conversation.item.truncated",
+        item_id: "item",
+        content_index: 0,
+        audio_end_ms: 0,
+      });
+    }
+    expect(await ending).toBe(true);
+    expect(disconnect).toHaveBeenCalledTimes(1);
+    expect(oldAttachment.alive).toBe(false);
+    expect(oldAttachment.socket.readyState).not.toBe(WebSocket.OPEN);
+    expect(reconcile).not.toHaveBeenCalled();
+    expect(audio).not.toHaveBeenCalled();
+    expect(dispatch).not.toHaveBeenCalled();
+    const count = f.received.length;
+    const starting = session.startNative(f.provider, true);
+    if (history === "ambiguous audio") {
+      const admitted = vi.fn();
+      void starting.then(admitted);
+      await vi.waitFor(() => expect(admitted).toHaveBeenCalledWith(null));
+      await expect(cancel.mock.results[0].value).rejects.toThrow(
+        "OPENAI_SETUP_FAILED",
+      );
+      expect(f.requests).toHaveLength(1);
+      expect(f.sockets).toHaveLength(1);
+      expect(f.received).toHaveLength(count);
+    } else {
+      await expect(cancel.mock.results[0].value).resolves.toBeUndefined();
+      await vi.waitFor(() =>
+        expect(f.received[count]).toMatchObject({ type: "session.update" }),
+      );
+      f.sockets[1].send(
+        JSON.stringify({
+          type: "session.updated",
+          session: (f.received[count] as { session: object }).session,
+        }),
+      );
+      const fresh = await starting;
+      expect(fresh).toBeTruthy();
+      expect(fresh).not.toBe(op);
+      expect(f.sockets).toHaveLength(2);
+      expect(await session.endNative(fresh)).toBe(true);
+    }
+  },
+);
+
+onDarwin.each(["unavailable", "mismatched", "stale"] as const)(
+  "rejects %s cancellation without touching the current attachment",
+  async (target) => {
+    const f = await fixture();
+    cleanup.push(() => f.provider.disconnect());
+    const health = vi.fn();
+    f.provider.onHealth(health);
+    let retiredSocket: WebSocket | null = null;
+    let oldCancellation: Promise<boolean> | null = null;
+    if (target !== "unavailable") {
+      f.provider.onNativeResponse(() => true);
+      const connecting = f.provider.connect();
+      await vi.waitFor(() =>
+        expect(f.received[0]).toMatchObject({ type: "session.update" }),
+      );
+      f.send({
+        type: "session.updated",
+        session: (f.received[0] as { session: object }).session,
+      });
+      await connecting;
+      f.provider.bindNativeOperation("op");
+      f.send({ type: "response.created", response: { id: "r1" } });
+      await vi.waitFor(() => expect(f.provider.getIsResponding()).toBe(true));
+      if (target === "stale") {
+        retiredSocket = Reflect.get(f.provider, "active").socket;
+        oldCancellation = f.provider.cancelNativeResponse("r1").then(
+          () => true,
+          () => false,
+        );
+        await vi.waitFor(() =>
+          expect(f.received).toContainEqual({
+            type: "response.cancel",
+            event_id: expect.any(String),
+            response_id: "r1",
+          }),
+        );
+        // Allocate the replacement before the old rejection continuation runs.
+        const disconnecting = f.provider.disconnect();
+        const count = f.received.length;
+        const connecting = f.provider.connect();
+        await disconnecting;
+        await vi.waitFor(() =>
+          expect(f.received[count]).toMatchObject({ type: "session.update" }),
+        );
+        f.sockets[1].send(
+          JSON.stringify({
+            type: "session.updated",
+            session: (f.received[count] as { session: object }).session,
+          }),
+        );
+        await connecting;
+        f.provider.bindNativeOperation("successor");
+        f.sockets[1].send(
+          JSON.stringify({ type: "response.created", response: { id: "r2" } }),
+        );
+        await vi.waitFor(() => expect(f.provider.getIsResponding()).toBe(true));
+      }
+    }
+    const current = Reflect.get(f.provider, "active");
+    const received = f.received.length;
+    const healthCount = health.mock.calls.length;
+    await expect(
+      f.provider.cancelNativeResponse(target === "mismatched" ? "other" : "r1"),
+    ).rejects.toThrow("OPENAI_SETUP_FAILED");
+    if (oldCancellation) expect(await oldCancellation).toBe(false);
+    retiredSocket?.emit(
+      "message",
+      Buffer.from(
+        JSON.stringify({
+          type: "response.done",
+          response: {
+            id: "r1",
+            status: "cancelled",
+            output: [terminalAudioItem()],
+          },
+        }),
+      ),
+    );
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    expect(f.received).toHaveLength(received);
+    expect(health).toHaveBeenCalledTimes(healthCount);
+    expect(Reflect.get(f.provider, "active")).toBe(current);
+    if (current) {
+      expect(current.alive).toBe(true);
+      expect(current.responseId).toBe(target === "stale" ? "r2" : "r1");
+      expect(current.retirement.phase).toBe("generating");
+      expect(f.provider.getStatus().state).toBe("connected");
+    }
+  },
+);
+
+onDarwin(
+  "owns interrupt cancellation rejection while reporting provider loss",
+  async () => {
+    const f = await fixture();
+    const health = vi.fn();
+    const { session, op } = await startedToolTurn(f, vi.fn(), { health });
+    const disconnect = vi.spyOn(f.provider, "disconnect");
+    f.provider.interrupt();
+    await vi.waitFor(() =>
+      expect(f.received).toContainEqual({
+        type: "response.cancel",
+        event_id: expect.any(String),
+        response_id: "r1",
+      }),
+    );
+    f.send({
+      type: "response.done",
+      response: {
+        id: "r1",
+        status: "cancelled",
+        output: [terminalAudioItem(), terminalAudioItem("second")],
+      },
+    });
+    await vi.waitFor(() => expect(disconnect).toHaveBeenCalledTimes(1));
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    expect(health).toHaveBeenCalledWith(false, "PROVIDER_LOST");
+    expect(f.provider.getStatus().state).toBe("idle");
+    expect(session.nativeOperationId()).toBeNull();
+    expect(session.nativePress(op, 2)).toBe(false);
+    expect(await session.startNative(f.provider, true)).toBeNull();
+    // Vitest also observes any unhandled rejection from this void wrapper.
+  },
+);
+
+onDarwin.each([
   "cancel",
   "zero truncate",
   "pending history",
@@ -2615,7 +2836,12 @@ onDarwin(
     f.provider.native!.bindNativeOperation("op");
     f.send({ type: "response.created", response: { id: "r1" } });
     await created;
-    const cancelling = f.provider.native!.cancelNativeResponse("r1");
+    const cancelling = Promise.resolve(
+      f.provider.native!.cancelNativeResponse("r1"),
+    ).then(
+      () => true,
+      () => false,
+    );
     await vi.waitFor(() =>
       expect(f.received).toContainEqual({
         type: "response.cancel",
@@ -2631,7 +2857,7 @@ onDarwin(
         output: [terminalAudioItem("first"), terminalAudioItem("second")],
       },
     });
-    await cancelling;
+    expect(await cancelling).toBe(false);
     expect(f.provider.getStatus().state).toBe("idle");
     expect(
       f.received.filter(
@@ -2711,7 +2937,7 @@ onDarwin(
 );
 
 onDarwin(
-  "closes unreliable unheard buffered history before admitting a successor",
+  "quarantines unreliable unheard history while fencing a healthy successor",
   async () => {
     const f = await fixture();
     let settle!: (value: {
@@ -2784,11 +3010,19 @@ onDarwin(
     } finally {
       vi.useRealTimers();
     }
+    expect(await session.startNative(f.provider, true)).toBeNull();
+    const successor = new ConversationSession(
+      { sendToolRequest: dispatch },
+      {
+        nativeAudio: audio,
+      },
+    );
+    cleanup.push(() => successor.close());
     await writeFile(
       f.path,
       JSON.stringify({ tokens: { access_token: "fake-fresh" } }),
     );
-    const fresh = session.startNative(f.provider, true);
+    const fresh = successor.startNative(f.provider, true);
     await vi.waitFor(() =>
       expect(
         f.received.filter(
@@ -2822,7 +3056,9 @@ onDarwin(
     f.provider.notifyNativeResponseRetired(op, "r1");
     settle({ version: CONTRACT_VERSION, executed: true, trace_id: "unheard" });
     await new Promise<void>((resolve) => setImmediate(resolve));
-    expect(session.nativeOperationId()).toBe(next);
+    expect(session.nativeOperationId()).toBeNull();
+    expect(await session.startNative(f.provider, true)).toBeNull();
+    expect(successor.nativeOperationId()).toBe(next);
     expect(f.provider.getStatus().state).toBe("connected");
     expect(audio).not.toHaveBeenCalled();
     expect(

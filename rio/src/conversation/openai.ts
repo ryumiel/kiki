@@ -583,7 +583,13 @@ export class OpenAIProvider
           current.playedSamples,
         );
       }
-      if (!conn.alive || this.active !== conn) throw failure();
+      if (
+        !conn.alive ||
+        this.active !== conn ||
+        conn.bound !== current.target.operation ||
+        conn.retirement.effect !== current
+      )
+        throw failure();
       effect = this.progress(conn, {
         type: "complete",
         effect: current,
@@ -1197,7 +1203,14 @@ export class OpenAIProvider
   }
   async cancelNativeResponse(responseId: string): Promise<void> {
     const conn = this.active;
-    if (!conn?.ready || conn.responseId !== responseId) return;
+    if (
+      !conn?.alive ||
+      !conn.ready ||
+      !conn.bound ||
+      !safeId(responseId) ||
+      conn.responseId !== responseId
+    )
+      throw failure();
     if (retiring(conn.retirement)) {
       this.fail(conn);
       throw failure();
@@ -1229,12 +1242,13 @@ export class OpenAIProvider
       });
       await this.retirementEffects(conn, effect);
       if (!conn.alive || this.active !== conn) throw failure();
-      if (conn.retirement.phase === "failed") {
-        // Preserve closure-only cancellation for decoded but unreliable history.
-        // Health revocation ends the session; no history or lease is confirmed.
-        this.fail(conn);
-        return;
-      }
+      // Only validated settlement or the caller's measured-history handoff
+      // confirms this stage. Attachment closure cannot confirm cancellation.
+      if (
+        conn.retirement.phase !== "settled" &&
+        conn.retirement.phase !== "pending-history"
+      )
+        throw failure();
       conn.responseId = null;
     } catch {
       this.fail(conn);
@@ -1291,7 +1305,8 @@ export class OpenAIProvider
   }
   interrupt(): void {
     const id = this.active?.responseId;
-    if (id) void this.cancelNativeResponse(id);
+    // Cancellation owns failure/health reporting for its captured attachment.
+    if (id) void this.cancelNativeResponse(id).catch(() => {});
   }
   abortInput(): void {
     void this.discardNativeInput();
