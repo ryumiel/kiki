@@ -1545,6 +1545,300 @@ onDarwin(
 );
 
 onDarwin(
+  "confirms completed playback history before End disconnect and admits a distinct Start",
+  async () => {
+    const f = await fixture();
+    const outputDone = vi.fn();
+    const dispatch = vi.fn();
+    const { session, op } = await startedToolTurn(f, dispatch, {
+      nativeAudio: () => true,
+      nativeOutputDone: outputDone,
+    });
+    f.send({
+      type: "response.output_audio.delta",
+      response_id: "r1",
+      item_id: "item",
+      content_index: 0,
+      delta: Buffer.alloc(960).toString("base64"),
+    });
+    f.send({
+      type: "response.output_audio.done",
+      response_id: "r1",
+      item_id: "item",
+      content_index: 0,
+    });
+    await vi.waitFor(() => expect(outputDone).toHaveBeenCalledWith(op, 1, 480));
+    expect(session.nativePlayback(op, 1, 480, "complete")).toBe(true);
+    const disconnect = vi.spyOn(f.provider, "disconnect");
+    const ended = session.endNative(op);
+    expect(session.nativeOperationId()).toBeNull();
+    expect(session.nativePress(op, 2)).toBe(false);
+    expect(await session.startNative(f.provider, true)).toBeNull();
+    expect(disconnect).not.toHaveBeenCalled();
+    await vi.waitFor(() =>
+      expect(f.received).toContainEqual({
+        type: "response.cancel",
+        event_id: expect.any(String),
+        response_id: "r1",
+      }),
+    );
+    f.send({
+      type: "response.done",
+      response: {
+        id: "r1",
+        status: "completed",
+        output: [terminalAudioItem()],
+      },
+    });
+    await vi.waitFor(() =>
+      expect(f.received).toContainEqual({
+        type: "conversation.item.truncate",
+        item_id: "item",
+        content_index: 0,
+        audio_end_ms: 20,
+      }),
+    );
+    expect(disconnect).not.toHaveBeenCalled();
+    f.send({
+      type: "conversation.item.truncated",
+      item_id: "item",
+      content_index: 0,
+      audio_end_ms: 20,
+    });
+    expect(await ended).toBe(true);
+    expect(disconnect).toHaveBeenCalledTimes(1);
+    expect(await f.provider.reconcileNativeHistory("item", 0, 480)).toBe(false);
+    const count = f.received.length;
+    const starting = session.startNative(f.provider, true);
+    await vi.waitFor(() =>
+      expect(f.received[count]).toMatchObject({ type: "session.update" }),
+    );
+    f.sockets[1].send(
+      JSON.stringify({
+        type: "session.updated",
+        session: (f.received[count] as { session: object }).session,
+      }),
+    );
+    const fresh = await starting;
+    expect(fresh).toBeTruthy();
+    expect(fresh).not.toBe(op);
+    expect(f.sockets).toHaveLength(2);
+    expect(session.nativePlayback(op, 1, 480, "complete")).toBe(false);
+    expect(session.nativePress(op, 2)).toBe(false);
+    expect(dispatch).not.toHaveBeenCalled();
+    expect(await session.endNative(fresh)).toBe(true);
+  },
+);
+
+onDarwin.each([
+  "cancel",
+  "zero truncate",
+  "pending history",
+  "measured truncate",
+  "active partial",
+] as const)(
+  "closes End from the actual adapter %s stage before fresh attachment",
+  async (stage) => {
+    const f = await fixture();
+    const audio = vi.fn(() => true);
+    const done = vi.fn();
+    const dispatch = vi.fn();
+    const { session, op } = await startedToolTurn(f, dispatch, {
+      nativeAudio: audio,
+      nativeOutputDone: done,
+    });
+    if (stage !== "zero truncate") {
+      f.send({
+        type: "response.output_audio.delta",
+        response_id: "r1",
+        item_id: "item",
+        content_index: 0,
+        delta: Buffer.alloc(960).toString("base64"),
+      });
+      await vi.waitFor(() => expect(audio).toHaveBeenCalledTimes(1));
+      if (stage === "active partial")
+        expect(session.nativePlayback(op, 1, 240, "playing")).toBe(true);
+      else {
+        f.send({
+          type: "response.output_audio.done",
+          response_id: "r1",
+          item_id: "item",
+          content_index: 0,
+        });
+        await vi.waitFor(() => expect(done).toHaveBeenCalledWith(op, 1, 480));
+        expect(session.nativePlayback(op, 1, 480, "complete")).toBe(true);
+      }
+    }
+    let releaseHistory!: () => void;
+    const actualReconcile = f.provider.reconcileNativeHistory.bind(f.provider);
+    const reconcile = vi.spyOn(f.provider, "reconcileNativeHistory");
+    if (stage === "pending history") {
+      const handoff = new Promise<void>((resolve) => {
+        releaseHistory = resolve;
+      });
+      reconcile.mockImplementation(async (...args) => {
+        await handoff;
+        return actualReconcile(...args);
+      });
+    }
+    const disconnect = vi.spyOn(f.provider, "disconnect");
+    session.interrupt();
+    await vi.waitFor(() =>
+      expect(f.received).toContainEqual({
+        type: "response.cancel",
+        event_id: expect.any(String),
+        response_id: "r1",
+      }),
+    );
+    let ending: Promise<boolean> | undefined;
+    if (stage === "cancel" || stage === "active partial")
+      ending = session.endNative(op);
+    f.send({
+      type: "response.done",
+      response: {
+        id: "r1",
+        status: "cancelled",
+        output: [terminalAudioItem()],
+      },
+    });
+    if (stage === "pending history") {
+      await vi.waitFor(() =>
+        expect(reconcile).toHaveBeenCalledExactlyOnceWith("item", 0, 480),
+      );
+      ending = session.endNative(op);
+      expect(disconnect).not.toHaveBeenCalled();
+      releaseHistory();
+    }
+    const ms =
+      stage === "zero truncate" ? 0 : stage === "active partial" ? 10 : 20;
+    await vi.waitFor(() =>
+      expect(f.received).toContainEqual({
+        type: "conversation.item.truncate",
+        item_id: "item",
+        content_index: 0,
+        audio_end_ms: ms,
+      }),
+    );
+    if (!ending) ending = session.endNative(op);
+    expect(session.nativeOperationId()).toBeNull();
+    expect(session.nativePlayback(op, 1, 480, "complete")).toBe(false);
+    expect(await session.startNative(f.provider, true)).toBeNull();
+    expect(disconnect).not.toHaveBeenCalled();
+    f.send(completedToolItem("stale"));
+    f.send({
+      type: "conversation.item.truncated",
+      item_id: "item",
+      content_index: 0,
+      audio_end_ms: ms,
+    });
+    expect(await ending).toBe(true);
+    expect(disconnect).toHaveBeenCalledTimes(1);
+    if (stage === "zero truncate") expect(reconcile).not.toHaveBeenCalled();
+    else
+      expect(reconcile).toHaveBeenCalledExactlyOnceWith(
+        "item",
+        0,
+        stage === "active partial" ? 240 : 480,
+      );
+    const count = f.received.length;
+    const starting = session.startNative(f.provider, true);
+    await vi.waitFor(() =>
+      expect(f.received[count]).toMatchObject({ type: "session.update" }),
+    );
+    f.sockets[1].send(
+      JSON.stringify({
+        type: "session.updated",
+        session: (f.received[count] as { session: object }).session,
+      }),
+    );
+    const fresh = await starting;
+    expect(fresh).toBeTruthy();
+    if (!fresh) throw new Error("fixture fresh Start failed");
+    expect(fresh).not.toBe(op);
+    f.sockets[1].send(
+      JSON.stringify({
+        type: "conversation.item.truncated",
+        item_id: "item",
+        content_index: 0,
+        audio_end_ms: ms,
+      }),
+    );
+    expect(session.nativePress(op, 2)).toBe(false);
+    expect(session.nativePress(fresh, 1)).toBe(true);
+    expect(dispatch).not.toHaveBeenCalled();
+    expect(audio).toHaveBeenCalledTimes(stage === "zero truncate" ? 0 : 1);
+    session.nativeAbortInput(fresh, 1);
+    await vi.waitFor(() =>
+      expect(f.received).toContainEqual({ type: "input_audio_buffer.clear" }),
+    );
+    f.sockets[1].send(JSON.stringify({ type: "input_audio_buffer.cleared" }));
+    expect(await session.endNative(fresh)).toBe(true);
+  },
+);
+
+onDarwin.each(["wrong cursor", "missing acknowledgement"] as const)(
+  "keeps failed actual closure history quarantined after cleanup: %s",
+  async (failure) => {
+    const f = await fixture();
+    const done = vi.fn();
+    const { session, op } = await startedToolTurn(f, vi.fn(), {
+      nativeAudio: () => true,
+      nativeOutputDone: done,
+    });
+    f.send({
+      type: "response.output_audio.delta",
+      response_id: "r1",
+      item_id: "item",
+      content_index: 0,
+      delta: Buffer.alloc(960).toString("base64"),
+    });
+    f.send({
+      type: "response.output_audio.done",
+      response_id: "r1",
+      item_id: "item",
+      content_index: 0,
+    });
+    await vi.waitFor(() => expect(done).toHaveBeenCalledWith(op, 1, 480));
+    expect(session.nativePlayback(op, 1, 480, "complete")).toBe(true);
+    const disconnect = vi.spyOn(f.provider, "disconnect");
+    const ending = session.endNative(op);
+    await vi.waitFor(() =>
+      expect(f.received).toContainEqual({
+        type: "response.cancel",
+        event_id: expect.any(String),
+        response_id: "r1",
+      }),
+    );
+    f.send({
+      type: "response.done",
+      response: {
+        id: "r1",
+        status: "completed",
+        output: [terminalAudioItem()],
+      },
+    });
+    await vi.waitFor(() =>
+      expect(f.received).toContainEqual({
+        type: "conversation.item.truncate",
+        item_id: "item",
+        content_index: 0,
+        audio_end_ms: 20,
+      }),
+    );
+    if (failure === "wrong cursor")
+      f.send({
+        type: "conversation.item.truncated",
+        item_id: "item",
+        content_index: 0,
+        audio_end_ms: 10,
+      });
+    expect(await ending).toBe(true);
+    expect(disconnect).toHaveBeenCalledTimes(1);
+    expect(await session.startNative(f.provider, true)).toBeNull();
+  },
+);
+
+onDarwin(
   "confirms identified cancel and played-sample truncation without replaying stale audio",
   async () => {
     const f = await fixture();

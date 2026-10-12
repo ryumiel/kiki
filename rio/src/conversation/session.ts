@@ -85,6 +85,7 @@ type NativeOperation = {
   calls: Set<string>;
   reconciling: boolean;
   responseRetirement: Promise<boolean> | null;
+  retirementStopped: boolean;
 };
 const positiveId = (value: number) =>
   Number.isSafeInteger(value) && value > 0 && value <= 2_147_483_647;
@@ -286,6 +287,7 @@ export class ConversationSession {
           calls: new Set(),
           reconciling: false,
           responseRetirement: null,
+          retirementStopped: false,
         };
         adapter.bindNativeOperation(id);
         if (
@@ -336,11 +338,16 @@ export class ConversationSession {
   private scheduleNativeCleanup(
     provider: ConversationProvider,
     pending?: Promise<void>,
+    retirement?: Promise<boolean>,
   ): void {
     if (this.nativeCleanupOwner === provider) return;
     this.nativeQuarantined = true;
     this.nativeCleanupOwner = provider;
-    this.nativeCleanup = (async () => {
+    let cleanup!: Promise<void>;
+    cleanup = (async () => {
+      // Closed-operation retirement owns a bounded opportunity on this exact
+      // attachment. Pending-connect cancellation retains its separate path.
+      if (retirement) await retirement;
       if (pending) {
         // Cancellation must reach the adapter even if connect never settles.
         let initial: Promise<boolean>;
@@ -358,10 +365,16 @@ export class ConversationSession {
       } else {
         await provider.disconnect();
       }
+      if (
+        this.nativeCleanup !== cleanup ||
+        this.nativeCleanupOwner !== provider
+      )
+        throw new Error("NATIVE_CLEANUP_UNCONFIRMED");
       if (this.nativeProvider === provider) this.nativeProvider = null;
       this.nativeCleanupOwner = null;
       this.nativeQuarantined = false;
     })();
+    this.nativeCleanup = cleanup;
     // Start cancellation need not await cleanup, but a rejected disconnect
     // must remain a failed confirmation without becoming an unhandled promise.
     void this.nativeCleanup.catch(() => {});
@@ -383,30 +396,45 @@ export class ConversationSession {
     }
     if (operationId !== null && operationId !== op.id) return false;
     this.nativeOperation = null;
-    ++this.nativeEpoch;
+    const epoch = ++this.nativeEpoch;
     this.nativeRetiring = true;
     this.clearPendingResponse(op);
     for (const cancel of this.pending) cancel();
-    this.scheduleNativeCleanup(op.provider);
     const inputRetirement = this.abortNativeInput(op, reason);
     const responseRetirement = this.retireNativeResponse(op, reason);
-    void Promise.all([
-      inputRetirement,
-      responseRetirement,
-      this.nativeCleanup.then(
-        () => true,
-        () => false,
+    const retirement = within(
+      Promise.all([inputRetirement, responseRetirement]).then((confirmed) =>
+        confirmed.every(Boolean),
       ),
-    ]).then((confirmed) => {
-      if (confirmed.every(Boolean)) this.nativeRetiring = false;
+      5_000,
+      false,
+    ).then((confirmed) => {
+      // A late cancellation must never initiate history against a disposed or
+      // successor attachment, and late success cannot undo this deadline.
+      if (!confirmed) op.retirementStopped = true;
+      return confirmed;
+    });
+    this.scheduleNativeCleanup(op.provider, undefined, retirement);
+    const cleanup = this.nativeCleanup;
+    const cleanupConfirmed = this.nativeCleanupWait(cleanup);
+    void Promise.all([retirement, cleanupConfirmed]).then((confirmed) => {
+      if (
+        confirmed.every(Boolean) &&
+        this.nativeEpoch === epoch &&
+        this.nativeCleanup === cleanup &&
+        this.nativeOperation === null &&
+        this.nativeProvider === null &&
+        this.nativeCleanupOwner === null
+      )
+        this.nativeRetiring = false;
     });
     this.observe(() => this.observer.nativeOperationEnded?.(op.id, reason));
-    return this.nativeCleanupWait();
+    return cleanupConfirmed;
   }
-  private async nativeCleanupWait(): Promise<boolean> {
+  private async nativeCleanupWait(cleanup: Promise<void>): Promise<boolean> {
     let timer: ReturnType<typeof setTimeout> | null = null;
     const confirmed = await Promise.race([
-      this.nativeCleanup.then(
+      cleanup.then(
         () => true,
         () => false,
       ),
@@ -612,7 +640,8 @@ export class ConversationSession {
     const discard = new Promise<boolean>((resolve) => {
       settleDiscard = resolve;
     });
-    void within(discard, 5_000, false).then((confirmed) => {
+    const boundedDiscard = within(discard, 5_000, false);
+    void boundedDiscard.then((confirmed) => {
       if (!confirmed) {
         if (this.currentNative(op.id) === op)
           void this.endNative(op.id, "INPUT_DISCARD_FAILED");
@@ -620,7 +649,7 @@ export class ConversationSession {
         op.inputAborting = false;
       }
     });
-    op.inputRetirement = discard;
+    op.inputRetirement = boundedDiscard;
     try {
       Promise.resolve(op.native.discardNativeInput()).then(
         () => settleDiscard(true),
@@ -632,7 +661,7 @@ export class ConversationSession {
     this.observe(() =>
       this.observer.nativeInputAborted?.(op.id, input.id, reason),
     );
-    return discard;
+    return boundedDiscard;
   }
   nativeResponse(id: string, responseId: string): boolean {
     const op = this.currentNative(id);
@@ -997,18 +1026,17 @@ export class ConversationSession {
       const cancel = Promise.resolve(
         op.native.cancelNativeResponse(responseId),
       );
-      void within(
+      const timelyCancel = await within<boolean | null>(
         cancel.then(
           () => true,
           () => false,
         ),
         5_000,
-        false,
-      ).then((timely) => {
-        if (!timely && this.currentNative(op.id) === op)
-          void this.endNative(op.id, "CANCEL_TIMEOUT");
-      });
-      await cancel;
+        null,
+      );
+      if (timelyCancel === null) failureReason = "CANCEL_TIMEOUT";
+      if (!timelyCancel || op.retirementStopped)
+        throw new Error("CANCEL_FAILED");
       if (history) {
         failureReason = "UNRELIABLE_HISTORY";
         const reconcile = Promise.resolve(
@@ -1018,15 +1046,14 @@ export class ConversationSession {
             history.played,
           ),
         );
-        void within(
-          reconcile.then(Boolean, () => false),
-          5_000,
-          false,
-        ).then((timely) => {
-          if (!timely && this.currentNative(op.id) === op)
-            void this.endNative(op.id, "UNRELIABLE_HISTORY");
-        });
-        if (!(await reconcile)) throw new Error("UNRELIABLE_HISTORY");
+        if (
+          !(await within(
+            reconcile.then(Boolean, () => false),
+            5_000,
+            false,
+          ))
+        )
+          throw new Error("UNRELIABLE_HISTORY");
       }
       confirmed = true;
       if (this.currentNative(op.id) === op) op.reconciling = false;

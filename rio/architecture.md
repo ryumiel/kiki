@@ -291,8 +291,15 @@ fence prevents a successor input lease until the history acknowledgement succeed
 Each asynchronous completion must match its exact
 attachment, operation, response, effect identity and stage. Repeated or conflicting
 current terminals and later incompatible audio identities close the attachment;
-they cannot replace the sealed history while truncation is pending. End and
-replacement revoke pending progression and its resources.
+they cannot replace the sealed history while truncation is pending. End revokes
+session input, output and tool authority synchronously, then gives required
+retirement work its bounded opportunity on the old attachment before disconnect.
+Fresh Start requires input discard, response/history retirement and that exact
+owned cleanup to confirm; failed or timed-out confirmation remains quarantined
+through late success. Pending-connect cancellation retains immediate disconnect
+and late-allocation cleanup. The [native-client IPC guide](../docs/ipc/native-client.md)
+owns the closure and quarantine rules. Attachment replacement revokes pending
+adapter effects and their resources.
 
 Each wire cancellation carries an adapter-private request identity. The adapter
 tolerates one schema-valid `response_cancel_not_active` error of type
