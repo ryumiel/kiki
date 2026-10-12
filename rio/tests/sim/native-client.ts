@@ -886,8 +886,16 @@ async function generalJourney(workerBinary: string) {
       0,
       "client uploads only on release",
     );
+    assert.equal((await snapshot()).operation_active, true);
+    const lostOperation = session.nativeOperationId();
+    assert(lostOperation, "Rio loss targets the active Session operation");
     await gateway.close();
     gateway = undefined;
+    assert.equal(
+      session.nativeOperationId(),
+      null,
+      "Rio loss retires Session authority",
+    );
     await until(
       async () => !(await snapshot()).authorized,
       "Rio absence clears authority",
@@ -895,6 +903,7 @@ async function generalJourney(workerBinary: string) {
     assert.match((await snapshot()).recovery, /Rio/);
     assert.equal((await snapshot()).operation_active, false);
     assert.equal((await media()).capturing, false);
+    assert.equal((await media()).output_active, false);
     assert.equal(
       provider.nativeInput.length,
       0,
@@ -918,15 +927,41 @@ async function generalJourney(workerBinary: string) {
       false,
       "reattachment cannot resume",
     );
+    assert.equal(session.nativeOperationId(), null, "reattachment stays idle");
     assert.equal((await media()).capturing, false);
+    assert.equal((await media()).output_active, false);
     assert.equal(provider.nativeCommits, 3);
     client.send({ op: "start" });
     assert.equal((await client.event("start")).snapshot.operation_active, true);
+    const recoveredOperation = session.nativeOperationId();
+    assert(
+      recoveredOperation && recoveredOperation !== lostOperation,
+      "explicit recovery creates a distinct Session operation",
+    );
+    assert.equal((await media()).capturing, false);
+    assert.equal((await media()).output_active, false);
     assert.equal(provider.nativeCommits, 3);
     assert.equal(
-      provider.emitNativeResponse(nextOperation, "late-after-recovery"),
+      provider.emitNativeResponse(lostOperation, "late-after-recovery"),
       false,
     );
+    assert.equal(
+      provider.emitNativeAudio(
+        lostOperation,
+        "late-after-recovery",
+        "lost-item",
+        0,
+        0,
+        Buffer.alloc(4000),
+      ),
+      false,
+    );
+    assert.equal(session.nativeOperationId(), recoveredOperation);
+    assert.equal((await snapshot()).operation_active, true);
+    assert.equal((await media()).capturing, false);
+    assert.equal((await media()).output_active, false);
+    assert.equal(provider.nativeInput.length, 0);
+    assert.equal(provider.nativeCommits, 3, "lost operation replays no speech");
     assert.equal(dispatches, 0);
     client.send({ op: "end" });
     await client.event("end");
