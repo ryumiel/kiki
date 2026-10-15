@@ -207,14 +207,14 @@ dependency is identified.
   Radio Training for the F-14 audience, then remote iOS client access.
 - **Delivered:** [General voice chat](../specs/general-voice-chat.md), including
   its scoped same-Mac physical journey without Core/DCS or action tools.
-- **Next delivery:** Local [Radio Training](../specs/radio-training.md); exercise
-  selection, content ownership, feedback and drill acceptance remain open.
+- **Next delivery:** Local [Radio Training](../specs/radio-training.md); the first drill
+  is specified, with interface approval, implementation and physical qualification
+  still required.
 - **Roadmap doc:** [pluggable-platform-architecture.md](pluggable-platform-architecture.md)
 - **Decision:** [Activity and Capability Authorization](../adr/activity-capability-and-client-boundaries.md)
-- **Later design:** Reorganize a small approved subset from the sibling training
-  project for a simple local drill. iOS is LAN-only; users manage wider
-  VPN/Tailscale access. Detailed drill and client behavior still need design;
-  neither a framework nor public-network hardening expands General scope.
+- **Later design:** iOS is LAN-only; users manage wider VPN/Tailscale access.
+  Remote client behavior and transport still need detailed design; neither a
+  framework nor public-network hardening is a prerequisite for local Training.
 
 ## Delivery Sequencing
 

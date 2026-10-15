@@ -1,83 +1,361 @@
 # Radio Training
 
-**Status:** Accepted initial scope and content-reuse direction; detailed drill
-selection, feedback behavior, and implementation slicing remain pending.
+**Status:** First local drill behavior specified; runtime implementation,
+contract changes, and physical Training qualification are not delivered.
 
-## Purpose and initial scope
+## Purpose and scope
 
-Provide simple Mac-local military/naval radio practice for Kiki's F-14 audience,
-without Core or DCS. Begin with a small approved exercise subset from the sibling
-`fighter-radio-comm-training-docs` project, reorganized for Kiki use. Do not design
-an unrelated curriculum or require its entire content-generation pipeline.
+Provide one short Mac-local naval radio exercise for Kiki's F-14 audience,
+without Core, simulated Core, or DCS. The learner makes a departure call,
+hears a fixed clearance, reads it back, receives concise feedback, and can
+retry or End. This spec owns intended behavior and acceptance, not a general
+curriculum or a real-world airport procedure reference.
 
-The first usable experience is a short voice drill using selected material,
-a learner response, and concise feedback. The exact card/subset and completion
-behavior are selected during content adaptation. Carrier operations are not a
-prerequisite; existing shore-based material is eligible.
+Reuse the scoped [General voice baseline](general-voice-chat.md) and
+[native voice lifecycle](native-client-voice-session.md). The
+[Activity authorization decision](../adr/activity-capability-and-client-boundaries.md)
+permits a direct local integration and owns the prohibition on DCS dispatch.
+The [platform roadmap](../roadmap/pluggable-platform-architecture.md) owns
+sequencing; completing this specification does not deliver Training.
 
-## Content ownership and reuse
+## RT-01 — Selected content and ownership
 
-The source project owns its original cards, source registry, and training prompt.
-Kiki owns its runtime behavior and the explicit mapping from selected content to
-that behavior. Reorganization must identify the source revision, chosen cards,
-required readback elements, and applicable grading rules. Record where the
-maintained content lives and how Kiki consumes a bounded version; do not make a
-particular developer's sibling checkout a runtime dependency.
+Use approved custom card `KNFL-TW-L2-0001`, version `2026.05.26`, from private
+repository `ryumiel/fighter-radio-comm-training-docs` at revision
+`247d494500299ca61850fdc41416f2d6db559bf9`, path
+`scenarios/custom/tower/knfl-tw-l2-0001.yaml`. Its F-14B Fallon departure has
+five required readback items and needs neither new carrier content nor a
+multi-stage flight simulation.
 
-Approved/manual content is the starting point. Generated drafts and the exported
-ChatGPT pack are not interchangeable with source authority. The source's full
-feedback ladder, personal profiles, historical logs, and full-flight planning
-are not automatically Kiki requirements.
+The source repository owns the original card, prompt, and source registry.
+Kiki's maintained, distilled first-drill definition is the content and behavior
+in this specification. The implementation must bundle a fixed local projection
+of this definition with Rio; it must preserve the source card ID, version,
+revision, source path, source-basis IDs, required values, and check mapping.
+No runtime sibling checkout, source-repository build, network fetch, or dynamic
+content loading is permitted. The internal representation and module-local
+location of that bundled projection belong to the implementation; this spec
+introduces no reusable data schema. The implementation PR must name that
+location in Rio's module documentation and test it against these acceptance
+cases. Changing the selected facts requires an explicit spec/content update,
+not following upstream HEAD at runtime.
 
-The content adaptation issue owns selecting the repository-local data destination
-and updating its module/navigation documentation. External procedure knowledge
-belongs in `docs/knowledge/` when needed; Kiki behavior remains in this spec.
-Source export/provenance rules travel with reused material.
+The source-basis IDs are `FIGHTER_RADIO_TRAINING_AGENT_PROMPT`, `AIRPORT_KNFL`,
+and `FAA_AIM_4_2`. At the pinned revision, `sources/source_index.yaml` marks all
+three `distilled_summary_only`. Retain those restrictions with the projection;
+do not import the prompt, source documents, export pack, personal logs, or
+pipeline. The Fallon profile is user-provided training content derived from
+the prompt, not official airport data. The drill must not claim that its
+frequencies or procedure are current real-world instructions.
 
-## First-delivery boundaries
+### Bounded exercise facts
 
-Use existing Rio/native voice behavior and a direct local training integration.
-A general capability registry, live Activity switching, persistent learner
-profiles, curriculum progression, dynamic scenario generation, and live weather
-are not prerequisites. The accepted Activity/Capability architecture remains
-longer-term direction; a framework is not an acceptance criterion for this drill.
+The learner is an F-14B pilot at Fallon, holding short of the assigned runway,
+ready for departure. The recipient is Navy Fallon Tower.
 
-Specify only the start, response, feedback/retry, and end behavior needed by the
-selected exercise. Reuse its required items and checks before inventing a new
-scoring system. Resolve unclear recognition and interrupted-drill behavior
-explicitly, with the existing voice lifecycle as the baseline. The Host owns
-all drill state and evaluation; clients do not replicate or synchronize it.
-Client connection loss ends the voice operation and abandons the current drill.
-Reconnection requires explicit Start and a fresh drill, with no automatic resume
-or replay. This applies to local and later LAN clients. Retention beyond a drill,
-persistent progress, and richer transitions require a later concrete need.
+| Item | Authoritative training value | Readback check |
+| --- | --- | --- |
+| Callsign | Gunfighter One One | `READBACK_CALLSIGN` |
+| Runway | 31 Left | `RUNWAY_READBACK` |
+| Clearance | Cleared for takeoff | `TAKEOFF_CLEARANCE_READBACK` |
+| After-departure heading | 040 degrees | `HEADING_READBACK` |
+| Departure frequency | 360.2 | `FREQUENCY_READBACK` |
+| Wind context | 300 degrees at 8 knots | Not required in the readback |
 
-## Source evidence and next decisions
+The issued instruction contains all six facts, identifies Navy Fallon Tower,
+and directs the learner to contact Departure on the specified frequency after
+departure. These values never vary within or between first-delivery drills.
+Wind, the controller name, and the word Departure are not extra required
+readback items. Kiki must not substitute a different clearance, even if a
+learner asks to change runway, heading, or frequency.
 
-The private source repository `ryumiel/fighter-radio-comm-training-docs` was
-inspected at revision `247d494500299ca61850fdc41416f2d6db559bf9`. Source access
-requires repository permission; these are restricted provenance references,
-not public links. Content adaptation must record any access gap and preserve
-the approved source/export policy when selecting material for Kiki.
+### Bounded adaptations
 
-Paths below are relative to that source repository at the inspected revision:
+Kiki preserves all five required items and six source checks. `BREVITY` is
+advisory: conversational filler does not fail an otherwise correct readback.
+On clear interpreted speech, trigger one advisory when a case-insensitive
+whole word or phrase matches `roger`, `wilco`, `good morning`, `roger that`, or
+`will do`; overlapping matches still produce only one advisory. Other extra
+wording has no brevity consequence in this drill. Make the advisory available
+on a spoken review request; do not implement the source's repeated-minor-error escalation,
+scoring, historical logs, or full feedback ladder. Omitted or incorrect required
+items always block completion, without numerical grades or critical/moderate
+severity labels. This explicitly resolves the source's inconsistent tower
+applicability/severity wording for heading: the card requires it, so Kiki checks
+it regardless of phase labels in the wider rubric.
 
-- `sources/source_index.yaml`
-  owns source classifications and export policies.
-- `scenarios/custom/tower/knfl-tw-l2-0001.yaml`
-  provides approved pilot-first/readback material with required items and checks.
-  It is a candidate, not the selected first exercise or newly verified real-world
-  procedure evidence.
-- `sources/training_prompts/fighter_radio_training_agent_prompt.md`
-  supplies reusable recipient/instructor and voice-feedback behavior; adapt only
-  what the chosen exercise requires.
+The initial-call rules, accepted variations, feedback templates, and completion
+behavior below are Kiki's bounded adaptation, not a claim that the source
+already defines an executable speech evaluator. Existing client transcripts may
+remain visible; this delivery does not impose the source prompt's text-hiding
+rules on the native client.
 
-Content adaptation, bounded feedback requirements, and simple drill lifecycle
-remain the design outputs needed before implementation issues. Those outputs
-must add acceptance scenarios and verification expectations to this spec.
-The [platform roadmap](../roadmap/pluggable-platform-architecture.md) owns delivery
-order; the [boundary ADR](../adr/activity-capability-and-client-boundaries.md)
-owns domain authorization; the
-[provider decision](../adr/conversation-provider-and-core-simulation.md) owns
-Host/client authority. Source inspection does not establish
-Kiki implementation or physical qualification.
+## RT-02 — Selection and exercise sequence
+
+Rio selects Training explicitly at process startup and retains that selection
+until restart. DCS remains the default; absence of Core never selects Training.
+Use the existing native OpenAI route and English voice profile. The client
+identifies Training from Rio's authoritative report, not a local label or Core
+availability. To return to General or DCS, End, restart Rio with that selection,
+reattach, and explicitly Start. No live Activity switch or new scenario picker
+is required: Training has exactly this one drill.
+
+Start creates a fresh Host-owned drill and speaks a brief containing the
+training-only context, callsign, recipient, holding-short position, runway,
+and request to make the departure call. Start does not activate the microphone;
+PTT continues to own capture and commit.
+
+The drill has three behavioral stages, not client-synchronized states:
+
+1. **Initial call:** Require Navy Fallon Tower (Fallon Tower is accepted),
+   Gunfighter One One, holding short of Runway 31 Left, and ready for departure
+   (ready for takeoff is accepted). Do not infer an omitted element from the
+   brief. Apply RT-03 clarification/correction and remain here until accepted.
+2. **Readback:** After an accepted initial call, issue the fixed clearance from
+   RT-01. Evaluate each committed readback against its five required items.
+   Corrections and retries retain the same facts and stage.
+3. **Complete:** After an accepted readback, speak “Readback correct. Drill
+   complete.” Remain in the current voice operation for a short requested review
+   or End. Do not automatically start another drill or drift into General chat.
+   A request for another exercise receives “End, then Start a fresh drill.”
+   End followed by Start repeats the same card with no prior attempt state.
+
+Completion is a Host verdict, not a provider claim or successful audio playback.
+If completion speech is interrupted, the verdict remains complete, but retired
+speech cannot restart. A later review request can confirm completion. End and
+operation loss discard that verdict along with the rest of the drill.
+
+## RT-03 — Evidence, evaluation, and feedback
+
+### Evidence admission
+
+Only a completed PTT turn from the current operation and current stage attempt
+can change the drill; repeated attempts within one stage remain distinct. Host evaluation needs the committed-turn association, heard
+content for required items, explicit omissions, and any uncertainty or competing
+interpretations. A model may extract candidate content and explain a
+Host-approved result; it may not choose the expected values, pass/fail verdict,
+or next stage. Use a bounded interpretation of the current utterance; previous
+answers and scenario expectations must not fill gaps in what was heard.
+
+This is an evidence requirement, not a wire-field definition. Resolve any
+necessary internal interface change under the contract approval gate in RT-05.
+The extraction path must bind evidence to the committed input it interpreted;
+arrival order or an operation ID alone is insufficient when that operation has
+multiple turns. Duplicate delivery cannot evaluate twice. Retired, late,
+unmatched, partial, or superseded input cannot produce a verdict or advance a
+new turn. Missing evidence after the existing operation deadline follows the
+native failure/recovery rules rather than leaving an unbounded pending drill.
+
+The current provider has no usable confidence-score contract. A model's
+confidence assertion is not acoustic proof. If the evidence is missing,
+ambiguous, internally conflicting, or cannot be associated with the turn,
+request “Say again” without recording a learner error or changing stage. If
+that happens on two consecutive current-stage attempts, repeat the pending
+brief or clearance slowly and invite a repeat. The next clear attempt resets
+this bounded clarification count. No separate ASR pipeline is required by this
+specification, but a prompt-only verdict is insufficient.
+
+### Accepted content and normalization
+
+Compare content, not exact sentence strings. Case, punctuation, ordering,
+polite filler, and optional recipient/Departure wording do not affect the five
+readback checks. Use the following bounded equivalences; do not silently guess
+an unlisted or ambiguous pronunciation.
+
+| Item | Accepted equivalent content | Not equivalent |
+| --- | --- | --- |
+| Callsign | Gunfighter One One; Gunfighter 11; Gunfighter eleven | One One alone; another callsign |
+| Runway | Runway three one left; runway thirty-one left; runway 31L | 31 without side; 31 Right; 13 Left |
+| Takeoff | Cleared for takeoff; cleared takeoff | Ready for takeoff; roger/wilco alone; not cleared for takeoff |
+| Heading | Heading zero four zero; heading oh four oh; heading 040; heading forty | Heading 400; 140; digits without enough context to identify heading |
+| Frequency | Frequency/Departure three six zero point two; 360.2; three sixty decimal two | 360.3; 360 without the fractional part |
+
+Number strings in this table describe interpreted spoken content, not a text
+entry feature. Equivalent pronunciation must preserve the full callsign,
+runway side, heading value, and frequency. Ambiguous role assignment between
+numbers requests clarification rather than borrowing the expected value.
+
+An explicit correction within the same committed utterance replaces that item's
+earlier value: “heading zero five zero, correction, heading zero four zero”
+means 040. Contradictory values without an explicit correction are unclear,
+not a certain error. Self-correction in a later PTT turn is a new attempt;
+retired interpretation and feedback cannot override it. Clear negation is not
+an affirmative clearance. Unsupported but possibly equivalent phrasing requests
+clarification; an unambiguously different value is incorrect.
+
+### Verdict and speech rules
+
+Evaluate in this order: evidence eligibility, uncertainty/conflicts, then required
+content. Uncertainty takes precedence over any apparent missing/wrong item;
+do not partially grade a doubtful attempt. With clear evidence, collect all
+missing or incorrect required items in the stable order shown in RT-01. For an
+initial call use recipient, callsign, position/runway, then departure intent.
+
+- All required items match: advance from initial call to the clearance, or from
+  readback to complete. Brevity alone cannot block either transition.
+- A required item is absent: identify it as missing and supply its expected
+  content, then request the complete initial call or readback again.
+- A required item is wrong: identify it as incorrect and supply the issued
+  content, then request the complete transmission again. Do not change facts to
+  agree with the learner.
+- Missing and wrong items may coexist. Speak only the first failing item and
+  request a complete retry; the Host retains the current attempt's full findings
+  for a requested spoken review. Re-evaluate the whole retry, never accumulate
+  partial credit across turns.
+
+Example feedback is “Heading missing. Heading zero four zero. Repeat the
+readback” or “Runway incorrect. Runway three one left. Repeat the readback.”
+An unclear turn receives only clarification, not either correction. Requested
+help may repeat the authorized brief, clearance, expected line, or current
+attempt's findings; it does not count as a learner response or change stage.
+A requested spoken review describes the latest admitted attempt: each required
+item's interpreted value or omission, expected value, and matched/missing/wrong
+outcome, followed by any brevity advisory. For an unclear attempt, say it was
+not evaluated; do not present uncertain words as learner mistakes or reuse an
+earlier attempt's verdict as the current result. A request for content provenance
+identifies the card ID/version, pinned source revision, and training-only status
+from RT-01. Neither review nor provenance requests create persistent records.
+
+Unsupported requests, including changed clearances or cockpit actions, receive
+a short reminder to continue this drill or End. No action is dispatched.
+
+All audible clearances, verdicts, and corrections must be authorized from the
+fixed facts and Host result before delivery. Model-generated “pass,” invented
+instructions, or premature corrective speech must not reach the learner while
+evaluation is pending. Rendering may vary nonessential wording, not required
+values, verdict, or stage. If the selected provider path cannot enforce this
+boundary, it is not a qualified Training implementation; fail the operation
+visibly instead of falling back to unrestricted model coaching. Verification
+must include adversarial output as well as injected tool proposals.
+
+## RT-04 — Interruption, End, and recovery
+
+Retain the existing native PTT admission, measured playback, operation retirement,
+finite queues/deadlines, quarantine, and no-replay rules. The Host owns the card,
+issued values, current stage, latest attempt findings, and bounded clarification
+count only for the active drill. Clients own media and presentation; they do not
+replicate or synchronize evaluation state. Do not persist recordings, attempts,
+learner profiles, or drill progress as a Training feature.
+
+PTT interruption retires the old response and its remaining speech. It does not
+change issued values or erase an already committed Host verdict. If the brief
+or clearance has not finished measured playback, the next committed utterance
+is not graded; after that turn, explicitly repeat the same pending brief or
+clearance and request the response. This is a new response under current
+authority, never resurrection of the retired audio. A deliberate End cancels
+that pending repeat. Interrupted correction feedback retains the readback stage;
+a fresh complete attempt may be evaluated against the same values.
+
+End stops capture/playback and revokes drill authority immediately, then uses
+existing cleanup confirmation before fresh admission. Disconnect, provider loss,
+Rio restart, or any loss of voice-operation authority abandons the drill. Late
+interpretations, verdicts, transcripts, and audio cannot revive it. After the
+underlying problem is corrected, recovery stays idle until explicit Start,
+which begins with the brief and empty attempt state. No automatic resume,
+replay, or restoration of completion is allowed.
+
+## RT-05 — Integration and contract boundaries
+
+Training allocates no Core control/state/audio resources, token lookup, or
+reconnect attempts. Readiness depends on Rio, provider, and local media, with
+Core actions not applicable. DCS tools are neither advertised nor executable;
+unexpected DCS/unknown proposals are rejected before domain dispatch, even if
+Core happens to be running. Any bounded interpretation mechanism has no cockpit
+authority. General and DCS retain their existing behavior and defaults.
+
+The [native-client schema](../../contracts/native-client.schema.json),
+[contract registry](../../contracts/README.md), and
+[native IPC guide](../ipc/native-client.md) own exact mode/reporting fields,
+versions, and matching-peer policy. They currently support DCS/General, not
+Training. A truthful Training report and any changed provider evidence boundary
+need separately approved contract/interface work before implementation; this
+spec does not change or authorize schemas. Clients must not mislabel Training
+as General to avoid that work. No training-state synchronization is needed.
+
+## Acceptance and verification
+
+The following are executable scenario expectations for subsequent tests, not
+claims of passing runtime tests. “Full readback” means all five RT-01 items,
+using RT-03 equivalents. Each case starts with a fresh drill or the stated
+stage; fixtures supply explicit interpretation evidence and fixed expected
+results without a live model acting as the oracle.
+
+| Case | Input or event | Required result |
+| --- | --- | --- |
+| RT-A01 | Initial call contains recipient, full callsign, holding short 31L, ready for departure | Issue the fixed clearance; enter readback, not complete |
+| RT-A02 | Initial call omits holding-short position or gives 31R | Correct the first failing item; remain at initial call |
+| RT-A03 | Full readback, reordered; heading forty, frequency 360.2 | Complete with the authorized completion line |
+| RT-A04 | Full readback except 31R | Runway incorrect; correct to 31L; no completion |
+| RT-A05 | Full readback except no heading | Heading missing; supply 040; no completion |
+| RT-A06 | Full readback except frequency 360.3 | Frequency incorrect; supply 360.2; no completion |
+| RT-A07 | Only callsign, or roger/wilco | Missing required items; no inferred clearance or completion |
+| RT-A08 | Missing/ambiguous evidence, or both 040 and 050 without correction | Say again; no learner-error verdict or advancement; second consecutive unclear turn repeats pending prompt slowly |
+| RT-A09 | Full readback with 050, correction, 040 in the same utterance | Compare final corrected heading 040; complete |
+| RT-A10 | Clear wrong heading plus missing frequency, then retry still omitting frequency | First correct heading; on retry identify frequency; no accumulated partial credit |
+| RT-A11 | Full readback with roger and no wind/controller name | Complete; one brevity advisory on review; no extra required items |
+| RT-A12 | Repeat a turn's evidence, or deliver an older turn's evidence after a new turn | No second verdict; no change from stale evidence |
+| RT-A13 | Interrupt clearance before measured playback finishes; submit a readback | No grade; explicitly reissue unchanged clearance; retired speech stays retired |
+| RT-A14 | Interrupt correction, then give a full correct retry | Retain fixed facts; evaluate only current attempt; complete |
+| RT-A15 | End during brief, feedback, or interpretation | Stop media and revoke authority; no late speech, verdict, or pending repeat |
+| RT-A16 | Client/Rio/provider loss, then readiness restored | Abandon drill; remain idle; explicit Start returns to brief with no saved attempt |
+| RT-A17 | Complete, ask for review, then End/Start | Review only latest attempt; no new exercise until End/Start; fresh brief afterward |
+| RT-A18 | Provider proposes DCS action or invented changed clearance/pass before evaluation | Zero DCS dispatch; unauthorized speech suppressed; no invented facts or progression |
+| RT-A19 | Training startup with no Core/token/DCS, and authoritative mode display | Zero Core connection attempts; Training identified correctly; usable voice readiness |
+| RT-A20 | Existing General/DCS suites and mismatched native peer | Preserve existing behavior; mismatch fails under native contract policy |
+
+Unit fixtures also distinguish listed brevity triggers from unlisted filler and
+verify review of clear versus unclear attempts and requested provenance.
+Unit fixtures cover individual missing/wrong callsign, runway, clearance,
+heading, and frequency, every listed equivalence and negation, help requests,
+uncertainty precedence, and duplicate/late evidence. Integration tests exercise
+these rules through the production Rio session and actual Rust client boundary,
+including controlled hostile provider output and zero dispatch/resource attempts.
+A successful fixture evaluator alone does not prove extraction quality or audio
+usability. Verify the real provider's interpretation/feedback ordering separately.
+
+One bounded physical Mac journey uses the native OpenAI English route with Core
+and DCS absent: Start, initial call, audible clearance, a wrong or missing item
+and specific correction, successful retry, PTT interruption, End during speech,
+and fresh Start. Include a deliberately unclear response that elicits
+clarification without an unsupported learner-error verdict. Record source
+revision, provider configuration, Mac/audio devices, observed results and limits
+in PR evidence. Synthetic ambiguity tests remain necessary: a single physical
+utterance cannot prove general uncertainty detection. No packaging, sustained
+reliability, latency, other-provider, or multilingual claim follows from this run.
+
+For documentation changes, run `npm run validate:docs`, compare the bounded
+facts/checks to the pinned source, and walk the matrix. If adapting source-format
+data later, use the source's `scripts/validate_scenarios.py --input <card>` at
+the pinned revision as applicable; it validates card structure/check registration,
+not learner evaluation or source export permission. Use the repository's full
+local validation before pushing changes. Readiness review must distinguish
+specified behavior from the interface approval and runtime qualification still
+needed before delivery.
+
+## Evidence and agent context
+
+- GitHub [General qualification evidence](https://github.com/ryumiel/kiki/pull/347)
+  supports reuse of the scoped same-Mac media baseline; passed General evidence
+  does not establish any RT acceptance case. This spec owns Training follow-up.
+- The pinned private source paths in RT-01 plus
+  `sources/faa/phraseology_rules.yaml` and
+  `sources/training_prompts/fighter_radio_training_agent_prompt.md` were inspected
+  for content, check mapping, and export policy. Source access is restricted;
+  the training content owner must retain those references and resolve access or
+  export gaps before changing the bundled projection. No current real-world
+  procedure verification is claimed.
+- At Kiki revision `96f019b8c8d96ca16338d5f3dc69af7ab851caa7`, the
+  [OpenAI adapter](../../rio/src/conversation/openai.ts) disables input
+  transcription in session configuration; the
+  [provider boundary](../../rio/src/conversation/provider.ts) exposes transcripts
+  without learner-turn identity or confidence. Existing handlers are not proof
+  of RT-03 evidence admission. Rio's implementation must establish that proof;
+  no provider experiment or physical Training qualification is recorded here.
+
+Preserve the smallest correct drill: no generic capability registry, scenario
+engine, separate instructor/controller services, live Activity switching,
+curriculum, dynamic content, scoring framework, history database, live weather,
+remote/iOS implementation, DCS relocation, new speech pipeline without evidence,
+or distribution/signing work. Keep future wire definitions in their contract
+owner and implementation structure in Rio documentation. Do not turn these
+acceptance requirements into a parallel issue tracker or a new roadmap item.
