@@ -16,7 +16,8 @@ For system architecture, see [../arch/overview.md](../arch/overview.md). For con
 - [general-voice-chat.md](general-voice-chat.md) — intended same-Mac general voice conversation without Core, DCS, or action tools
 - [system-actions.md](system-actions.md) — system actions behavior spec
 
-- [radio-training.md](radio-training.md) — simple local drill scope and reuse of sibling training materials
+- [radio-training.md](radio-training.md) — local drill behavior, evaluation, and lifecycle
+- [radio-training-fallon-departure.md](radio-training-fallon-departure.md) — self-contained Fallon lesson, model exchange, and readback checklist
 - [remote-client-voice-session.md](remote-client-voice-session.md) — LAN-only iOS scope and user-managed wider access
 
 ## Notes

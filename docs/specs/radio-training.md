@@ -28,17 +28,26 @@ five required readback items and needs neither new carrier content nor a
 multi-stage flight simulation.
 
 The source repository owns the original card, prompt, and source registry.
-Kiki's maintained, distilled first-drill definition is the content and behavior
-in this specification. The implementation must bundle a fixed local projection
-of this definition with Rio; it must preserve the source card ID, version,
-revision, source path, source-basis IDs, required values, and check mapping.
-No runtime sibling checkout, source-repository build, network fetch, or dynamic
-content loading is permitted. The internal representation and module-local
-location of that bundled projection belong to the implementation; this spec
-introduces no reusable data schema. The implementation PR must name that
+Kiki owns the maintained [Fallon lesson card](radio-training-fallon-departure.md)
+and this behavior specification. The lesson card owns the selected facts,
+learner brief, model exchange, and teaching examples; this specification owns
+interaction, evaluation, and acceptance. Together they provide all content
+needed to implement, teach, and evaluate this drill from a Kiki checkout.
+External references provide provenance, not unstated requirements or required
+reading for learners, implementers, or evaluators.
+
+The implementation must bundle a fixed local projection of these maintained
+materials with Rio, preserving the source card ID, version, revision, source
+path, source-basis IDs, required values, and check mapping. No runtime sibling
+checkout, source-repository build, network fetch, or dynamic content loading is
+permitted. The internal representation and module-local location of that
+projection belong to implementation; these Markdown materials introduce no
+reusable data schema or runtime loader. The implementation PR must name that
 location in Rio's module documentation and test it against these acceptance
-cases. Changing the selected facts requires an explicit spec/content update,
-not following upstream HEAD at runtime.
+cases. Changing selected facts requires an explicit local content/spec update,
+not following upstream HEAD. An inaccessible external source does not prevent
+using or implementing the checked-in lesson; new source adaptations still
+require provenance and export review.
 
 The source-basis IDs are `FIGHTER_RADIO_TRAINING_AGENT_PROMPT`, `AIRPORT_KNFL`,
 and `FAA_AIM_4_2`. At the pinned revision, `sources/source_index.yaml` marks all
@@ -50,17 +59,9 @@ frequencies or procedure are current real-world instructions.
 
 ### Bounded exercise facts
 
-The learner is an F-14B pilot at Fallon, holding short of the assigned runway,
-ready for departure. The recipient is Navy Fallon Tower.
-
-| Item | Authoritative training value | Readback check |
-| --- | --- | --- |
-| Callsign | Gunfighter One One | `READBACK_CALLSIGN` |
-| Runway | 31 Left | `RUNWAY_READBACK` |
-| Clearance | Cleared for takeoff | `TAKEOFF_CLEARANCE_READBACK` |
-| After-departure heading | 040 degrees | `HEADING_READBACK` |
-| Departure frequency | 360.2 | `FREQUENCY_READBACK` |
-| Wind context | 300 degrees at 8 knots | Not required in the readback |
+The [lesson card's fixed facts](radio-training-fallon-departure.md#fixed-facts-and-readback-checklist)
+are authoritative for this exercise and its check mapping. Its model exchange
+supplies the complete starting brief, initial call, clearance, and readback.
 
 The issued instruction contains all six facts, identifies Navy Fallon Tower,
 and directs the learner to contact Departure on the specified frequency after
@@ -88,14 +89,12 @@ Coach acknowledgements by their role in the pending exchange, not by keyword:
 For this drill, a clear learner transmission containing the case-insensitive
 whole phrase `good morning` produces one brevity advisory, available on
 requested review; repeated occurrences still produce only one advisory, and it
-never blocks advancement. Other extra wording has no
-brevity consequence unless required content is missing, wrong, or unclear under
+never blocks advancement. Other extra wording has no brevity consequence unless required content is missing, wrong, or unclear under
 RT-03. This is a bounded coaching preference, not a general prohibition on
 courtesy or standard acknowledgements. Do not implement the source's repeated
 minor-error escalation, scoring, historical logs, or full feedback ladder.
 Omitted or incorrect required items always block completion, without numerical
-grades or critical/moderate
-severity labels. This explicitly resolves the source's inconsistent tower
+grades or critical/moderate severity labels. This explicitly resolves the source's inconsistent tower
 applicability/severity wording for heading: the card requires it, so Kiki checks
 it regardless of phase labels in the wider rubric.
 
@@ -343,8 +342,10 @@ in PR evidence. Synthetic ambiguity tests remain necessary: a single physical
 utterance cannot prove general uncertainty detection. No packaging, sustained
 reliability, latency, other-provider, or multilingual claim follows from this run.
 
-For documentation changes, run `npm run validate:docs`, compare the bounded
-facts/checks to the pinned source, and walk the matrix. If adapting source-format
+For documentation changes, run `npm run validate:docs` and walk the local
+lesson and acceptance matrix without external access. Confirm that the brief,
+model exchange, checklist, and coaching examples agree. For newly adapted
+source content, compare its facts/checks to the pinned source. If adapting source-format
 data later, use the source's `scripts/validate_scenarios.py --input <card>` at
 the pinned revision as applicable; it validates card structure/check registration,
 not learner evaluation or source export permission. Use the repository's full
@@ -361,8 +362,9 @@ needed before delivery.
   `sources/faa/phraseology_rules.yaml` and
   `sources/training_prompts/fighter_radio_training_agent_prompt.md` were inspected
   for content, check mapping, and export policy. Source access is restricted;
-  the training content owner must retain those references and resolve access or
-  export gaps before changing the bundled projection. No current real-world
+  the training content owner retains those references and resolves access or
+  export gaps before adapting additional source content. Existing local lesson
+  content and acceptance do not require source access. No current real-world
   procedure verification is claimed.
 - Supplemental acknowledgement evidence: the user-provided T-6A Checklist Study
   Guide “Hollywood Script,” TRARONTENNOTE 3710, May 2022, enclosure (1), printed
