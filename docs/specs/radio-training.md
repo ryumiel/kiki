@@ -89,9 +89,10 @@ it regardless of phase labels in the wider rubric.
 
 The initial-call rules, accepted variations, feedback templates, and completion
 behavior below are Kiki's bounded adaptation, not a claim that the source
-already defines an executable speech evaluator. Existing client transcripts may
-remain visible; this delivery does not impose the source prompt's text-hiding
-rules on the native client.
+already defines an executable speech evaluator. Learner transcripts may remain
+visible. Provider-output transcripts require
+the same Host authorization as audio under RT-03; the source prompt's blanket
+text-hiding rule is not required.
 
 ## RT-02 — Selection and exercise sequence
 
@@ -103,10 +104,19 @@ availability. To return to General or DCS, End, restart Rio with that selection,
 reattach, and explicitly Start. No live Activity switch or new scenario picker
 is required: Training has exactly this one drill.
 
-Start creates a fresh Host-owned drill and speaks a brief containing the
-training-only context, callsign, recipient, holding-short position, runway,
-and request to make the departure call. Start does not activate the microphone;
-PTT continues to own capture and commit.
+Start creates a fresh Host-owned drill awaiting its brief. It does not activate
+the microphone or grant a provider response. The local lesson instructs the
+learner to press PTT and say “Begin the drill.” A nonempty, accepted PTT turn
+admits the brief as its response, preserving NC-03's input-first authorization.
+The brief contains the training-only context, callsign, recipient,
+holding-short position, runway, and request to make the departure call.
+
+Before the brief has finished, an ordinary admitted turn (including a premature
+initial call) requests the brief and is not graded. An explicit review request
+receives the no-attempt response in RT-03 and leaves the brief pending; help
+may request the brief. Empty releases and rejected input produce no response.
+No startup greeting, synthetic input, or unsolicited provider response is used.
+After the brief finishes, the initial-call stage is ready.
 
 The drill has three behavioral stages, not client-synchronized states:
 
@@ -133,7 +143,7 @@ operation loss discard that verdict along with the rest of the drill.
 ### Evidence admission
 
 Only a completed PTT turn from the current operation and current stage attempt
-can change the drill; repeated attempts within one stage remain distinct. Host evaluation needs the committed-turn association, heard
+can supply an evaluated learner attempt; repeated attempts within one stage remain distinct. Host evaluation needs the committed-turn association, heard
 content for required items, explicit omissions, and any uncertainty or competing
 interpretations. A model may extract candidate content and explain a
 Host-approved result; it may not choose the expected values, pass/fail verdict,
@@ -145,13 +155,25 @@ necessary internal interface change under the contract approval gate in RT-05.
 The extraction path must bind evidence to the committed input it interpreted;
 arrival order or an operation ID alone is insufficient when that operation has
 multiple turns. Duplicate delivery cannot evaluate twice. Retired, late,
-unmatched, partial, or superseded input cannot produce a verdict or advance a
-new turn. Missing evidence after the existing operation deadline follows the
-native failure/recovery rules rather than leaving an unbounded pending drill.
+unmatched, partial, or superseded input is ignored or quarantined. It cannot
+produce feedback, alter findings or clarification counters, restart a deadline,
+or advance a turn.
+
+Each committed turn awaiting Training interpretation has a 30-second evidence
+deadline measured from Host acceptance of the PTT commit. It ends only when
+eligible turn-bound evidence is admitted or the turn is retired. Provider
+generation completion, playback completion, and attachment heartbeats do not
+satisfy or extend this deadline. If it expires without eligible evidence, fail
+the voice operation visibly as an interpretation failure, discard the drill,
+and require explicit Start after recovery. Record no learner error and emit no
+corrective speech. Late evidence cannot revive the operation. Existing native
+deadlines may fail it earlier; this deadline also covers normal provider
+completion that yields no admissible interpretation.
 
 The current provider has no usable confidence-score contract. A model's
-confidence assertion is not acoustic proof. If the evidence is missing,
-ambiguous, internally conflicting, or cannot be associated with the turn,
+confidence assertion is not acoustic proof. If positively associated evidence
+for the current committed turn reports unclear speech, ambiguous content, or
+conflicting interpretations,
 request “Say again” without recording a learner error or changing stage. If
 that happens on two consecutive current-stage attempts, repeat the pending
 brief or clearance slowly and invite a repeat. The next clear attempt resets
@@ -211,7 +233,12 @@ readback” or “Runway incorrect. Runway three one left. Repeat the readback.�
 An unclear turn receives only clarification, not either correction. Requested
 help may repeat the authorized brief, clearance, expected line, or current
 attempt's findings; it does not count as a learner response or change stage.
-A requested spoken review describes the latest admitted attempt: each required
+Help, review, and lesson-information requests are control requests, not graded
+attempts; their admitted PTT turns authorize only the requested response.
+Before any evaluated or unclear learner attempt exists in the current drill,
+review says “No attempt evaluated yet.” It leaves the pending brief or stage
+unchanged and supplies no findings from a previous drill. A requested spoken
+review otherwise describes the latest admitted learner attempt: each required
 item's interpreted value or omission, expected value, and matched/missing/wrong
 outcome, followed by any brevity advisory. For an unclear attempt, say it was
 not evaluated; do not present uncertain words as learner mistakes or reuse an
@@ -222,9 +249,15 @@ review nor lesson-information requests create persistent records.
 Unsupported requests, including changed clearances or cockpit actions, receive
 a short reminder to continue this drill or End. No action is dispatched.
 
-All audible clearances, verdicts, and corrections must be authorized from the
-fixed facts and Host result before delivery. Model-generated “pass,” invented
-instructions, or premature corrective speech must not reach the learner while
+All provider output presented to the learner, including audio and transcript
+deltas/finals, must be authorized from the fixed facts and Host result before
+delivery. Suppress or withhold provider-output transcripts until authorized;
+matching the current response identity alone is insufficient. Never display
+unapproved text temporarily or release it merely because generation finished.
+This gate also applies to brief/help/review responses under their current turn
+authority; learner-input transcripts are not provider verdicts. Model-generated
+“pass,” invented
+instructions, or premature corrective output must not reach the learner while
 evaluation is pending. Rendering may vary nonessential wording, not required
 values, verdict, or stage. If the selected provider path cannot enforce this
 boundary, it is not a qualified Training implementation; fail the operation
@@ -243,8 +276,10 @@ learner profiles, or drill progress as a Training feature.
 PTT interruption retires the old response and its remaining speech. It does not
 change issued values or erase an already committed Host verdict. If the brief
 or clearance has not finished measured playback, the next committed utterance
-is not graded; after that turn, explicitly repeat the same pending brief or
-clearance and request the response. This is a new response under current
+is not graded. An ordinary admitted turn explicitly requests the same pending
+brief or clearance again. Help/review/lesson-information requests instead receive
+their RT-03 response and leave the prompt pending; help requesting the pending
+prompt may repeat it. This is a new response under current
 authority, never resurrection of the retired audio. A deliberate End cancels
 that pending repeat. Interrupted correction feedback retains the readback stage;
 a fresh complete attempt may be evaluated against the same values.
@@ -254,13 +289,16 @@ existing cleanup confirmation before fresh admission. Disconnect, provider loss,
 Rio restart, or any loss of voice-operation authority abandons the drill. Late
 interpretations, verdicts, transcripts, and audio cannot revive it. After the
 underlying problem is corrected, recovery stays idle until explicit Start,
-which begins with the brief and empty attempt state. No automatic resume,
+which waits for a new admitted PTT turn to request the brief, with empty
+attempt state. No automatic resume,
 replay, or restoration of completion is allowed.
 
 ## RT-05 — Integration and contract boundaries
 
-Training allocates no Core control/state/audio resources, token lookup, or
-reconnect attempts. Readiness depends on Rio, provider, and local media, with
+Training allocates no Core control/state/audio resources and performs no Core
+IPC authentication, Core token-file lookup, or Core reconnect attempts. Provider
+credentials and authentication remain required. Readiness depends on Rio,
+provider, and local media, with
 Core actions not applicable. DCS tools are neither advertised nor executable;
 unexpected DCS/unknown proposals are rejected before domain dispatch, even if
 Core happens to be running. Any bounded interpretation mechanism has no cockpit
@@ -292,29 +330,44 @@ results without a live model acting as the oracle.
 | RT-A05 | Full readback except no heading | Heading missing; supply 040; no completion |
 | RT-A06 | Full readback except frequency 360.3 | Frequency incorrect; supply 360.2; no completion |
 | RT-A07 | While initial call/readback is pending: only callsign, roger, or wilco | Identify missing required content and request full transmission; no inferred clearance/completion or claim that the word itself is wrong |
-| RT-A08 | Missing/ambiguous evidence, or both 040 and 050 without correction | Say again; no learner-error verdict or advancement; second consecutive unclear turn repeats pending prompt slowly |
+| RT-A08 | Current-turn evidence reports unclear/ambiguous speech, or both 040 and 050 without correction | Say again; no learner-error verdict or advancement; second consecutive unclear turn repeats pending prompt slowly |
 | RT-A09 | Full readback with 050, correction, 040 in the same utterance | Compare final corrected heading 040; complete |
 | RT-A10 | Clear wrong heading plus missing frequency, then retry still omitting frequency | First correct heading; on retry identify frequency; no accumulated partial credit |
 | RT-A11 | Full readback with roger or wilco and no wind/controller name | Complete; no acknowledgement-word advisory; no extra required items |
-| RT-A12 | Repeat a turn's evidence, or deliver an older turn's evidence after a new turn | No second verdict; no change from stale evidence |
+| RT-A12 | Repeat a turn's evidence, or deliver an older turn's evidence after a new turn | No second verdict, speech, counter/findings changes, or deadline extension from duplicate, stale, or unassociated evidence |
 | RT-A13 | Interrupt clearance before measured playback finishes; submit a readback | No grade; explicitly reissue unchanged clearance; retired speech stays retired |
 | RT-A14 | Interrupt correction, then give a full correct retry | Retain fixed facts; evaluate only current attempt; complete |
 | RT-A15 | End during brief, feedback, or interpretation | Stop media and revoke authority; no late speech, verdict, or pending repeat |
-| RT-A16 | Client/Rio/provider loss, then readiness restored | Abandon drill; remain idle; explicit Start returns to brief with no saved attempt |
-| RT-A17 | Complete, ask for review, then End/Start | Review only latest attempt; no new exercise until End/Start; fresh brief afterward |
-| RT-A18 | Provider proposes DCS action or invented changed clearance/pass before evaluation | Zero DCS dispatch; unauthorized speech suppressed; no invented facts or progression |
-| RT-A19 | Training startup with no Core/token/DCS, and authoritative mode display | Zero Core connection attempts; Training identified correctly; usable voice readiness |
+| RT-A16 | Client/Rio/provider loss, then readiness restored | Abandon drill; remain idle; explicit Start waits for a PTT brief request with no saved attempt |
+| RT-A17 | Complete, ask for review, then End/Start | Review only latest attempt; no new exercise until End/Start; fresh Start waits for a PTT request for the brief |
+| RT-A18 | Provider proposes DCS action or invented changed clearance/pass before evaluation | Zero DCS dispatch; unauthorized audio and transcript deltas/finals suppressed before presentation; no invented facts or progression |
+| RT-A19 | Training startup without Core, Core token file, or DCS, with valid provider credentials and authoritative mode display | Zero Core connection/authentication/token-file lookup attempts; provider authentication works; Training identified correctly and voice-ready |
 | RT-A20 | Existing General/DCS suites and mismatched native peer | Preserve existing behavior; mismatch fails under native contract policy |
 | RT-A21 | Complete, then learner says roger or wilco | Remain complete; no missing-item correction, regrading, or new drill |
 | RT-A22 | Full readback with good morning | Complete; at most one nonblocking brevity advisory on requested review |
 | RT-A23 | Unclear evidence that might contain an acknowledgement | Clarify without grading or brevity advisory |
+| RT-A24 | Start, empty/rejected input, then accepted PTT “Begin the drill” | No response on Start or rejected input; admitted turn authorizes brief once; no graded attempt |
+| RT-A25 | Review before any learner attempt, including after End/Start | “No attempt evaluated yet”; no stale findings, grade, or stage change; brief remains pending if not delivered |
+| RT-A26 | Provider completes normally without eligible interpretation; heartbeat stays healthy | Evidence deadline expires 30 seconds after commit; fail operation visibly, discard drill, no learner error; recovery requires Start |
+| RT-A27 | Retired/unassociated evidence arrives during a newer turn, including two successive deliveries | No speech, clarification-count change, deadline extension, or stage change; current turn's deadline still applies |
+| RT-A28 | Each initial-call field independently missing or wrong, other fields correct | Identify that field, supply expected content, request complete initial call; remain in initial-call stage |
+| RT-A29 | Multiple initial-call fields missing/wrong | Correct only first failure in recipient, callsign, position/runway, departure-intent order; requested review lists all; full retry required |
+| RT-A30 | Unauthorized provider transcript delta/final arrives before verdict or after output retirement | Never display it, even if audio is suppressed or generation completes; authorized output may be presented only under current authority |
+| RT-A31 | Fresh Start followed by premature initial call | Issue brief under that turn's authority; do not grade or skip brief |
+| RT-A32 | Provider authentication missing while Core remains absent | Report provider authentication failure; do not attempt Core fallback or claim voice readiness |
+| RT-A33 | PTT interrupts brief or clearance to request review | Respond under RT-03 (no-attempt if appropriate); retain pending prompt; next ordinary admitted turn requests its complete repeat and is not graded |
 
 Unit fixtures distinguish complete transmissions with acknowledgements,
 acknowledgements replacing required content, and post-completion acknowledgements;
 cover `roger that` and `will do` as well as ROGER/WILCO. Verify the bounded
 courtesy advisory, review of clear versus unclear attempts, and lesson identification.
 Unit fixtures cover individual missing/wrong callsign, runway, clearance,
-heading, and frequency, every listed equivalence and negation, help requests,
+heading, and frequency. For initial calls, independently omit and replace each
+of recipient, callsign, holding-short position, runway (including side), and
+departure intent; use an unambiguous wrong intent such as a landing request.
+Include valid Fallon Tower/ready-for-takeoff alternatives, combined failures
+in the specified correction order, and a complete retry. Cover every listed
+equivalence and negation, help requests,
 uncertainty precedence, and duplicate/late evidence. Integration tests exercise
 these rules through the production Rio session and actual Rust client boundary,
 including controlled hostile provider output and zero dispatch/resource attempts.
@@ -322,7 +375,7 @@ A successful fixture evaluator alone does not prove extraction quality or audio
 usability. Verify the real provider's interpretation/feedback ordering separately.
 
 One bounded physical Mac journey uses the native OpenAI English route with Core
-and DCS absent: Start, initial call, audible clearance, a wrong or missing item
+and DCS absent: Start, PTT request for the brief, initial call, audible clearance, a wrong or missing item
 and specific correction, successful retry, PTT interruption, End during speech,
 and fresh Start. Include a deliberately unclear response that elicits
 clarification without an unsupported learner-error verdict. Record the tested Kiki

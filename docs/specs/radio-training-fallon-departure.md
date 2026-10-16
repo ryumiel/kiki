@@ -36,6 +36,9 @@ answers from earlier attempts. Wind, the controller name, and the word
 
 ## Learner brief
 
+After Start, press PTT and say “Begin the drill” to hear the brief. Start alone
+does not speak or open the microphone. This request is not a graded attempt.
+
 “You are Gunfighter One One, an F-14B at Fallon, holding short of Runway
 Three One Left, ready for departure. This is a training-only exercise.
 Call Navy Fallon Tower and request departure.”
@@ -91,7 +94,9 @@ If you notice a mistake within your own transmission, explicitly correct it:
 headings without a correction need clarification.
 
 Ask for help to hear the brief, clearance, or expected line again. Help is
-not an evaluated attempt. Ask for review to hear the latest attempt's matched,
+not an evaluated attempt. Before an attempt, review says “No attempt evaluated yet.” Ask for review
+after an attempt to hear its matched,
 missing, or incorrect items; unclear attempts are identified as not evaluated.
 Completion leaves room for review or End. To repeat the same lesson, End and
-then Start; the new drill does not retain earlier attempts.
+then Start and request the brief with PTT; the new drill does not retain earlier
+attempts.
