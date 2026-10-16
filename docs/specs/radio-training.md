@@ -408,13 +408,15 @@ needed before delivery.
 
 The training content owner retains these references for attribution and future
 adaptation. They are not lesson prerequisites or runtime metadata. Kiki's Git
-history tracks changes to the maintained lesson and specification.
+history tracks changes to the maintained lesson and specification. The source
+repository is private: `ryumiel/fighter-radio-comm-training-docs`; paths below
+are repository citations requiring maintainer access, not public web links.
 
-- The approved [Fallon source card](https://github.com/ryumiel/fighter-radio-comm-training-docs/blob/247d494500299ca61850fdc41416f2d6db559bf9/scenarios/custom/tower/knfl-tw-l2-0001.yaml),
+- The approved Fallon source card, `scenarios/custom/tower/knfl-tw-l2-0001.yaml`,
   `KNFL-TW-L2-0001`, version `2026.05.26`, was inspected for the selected facts
   and six checks. This private reference supports the local lesson's adaptation;
   its airport values are training content, not verified current procedures.
-- The private [source registry](https://github.com/ryumiel/fighter-radio-comm-training-docs/blob/247d494500299ca61850fdc41416f2d6db559bf9/sources/source_index.yaml)
+- The private source registry, `sources/source_index.yaml`,
   records `distilled_summary_only` for `FIGHTER_RADIO_TRAINING_AGENT_PROMPT`,
   `AIRPORT_KNFL`, `FAA_AIM_4_2`, and `HOLLYWOOD_SCRIPT_RADIO_REFERENCE`.
   Preserve these adaptation restrictions; do not import manuals, the training
@@ -426,7 +428,7 @@ history tracks changes to the maintained lesson and specification.
   explicit clearance/runway readback for takeoff; pages 32 and 34 use WILCO for
   reporting/exit instructions. These examples support contextual coaching, not
   substitution for the Fallon drill's five required items. The private
-  [distilled reference](https://github.com/ryumiel/fighter-radio-comm-training-docs/blob/247d494500299ca61850fdc41416f2d6db559bf9/sources/scripted_radio/hollywood-script-radio-reference.yaml)
+  distilled reference, `sources/scripted_radio/hollywood-script-radio-reference.yaml`,
   retains page references. No additional aircraft or drill is introduced.
 
 Preserve the smallest correct drill: no generic capability registry, scenario
