@@ -63,9 +63,8 @@ without persistence or resume machinery.
 The authorization model is accepted direction, not implemented support. General
 requires composition separation and authoritative mode reporting; existing wire
 schemas remain unchanged until contract design lands. Training begins with
-selected existing material and a direct integration, not a framework. Its owning
-spec defines first-drill acceptance; interface approval, runtime implementation,
-and physical Training qualification remain ahead.
+selected existing material and a direct integration, not a framework. Detailed
+training acceptance behavior remains pending in its owning spec.
 
 The [provider decision](conversation-provider-and-core-simulation.md) owns
 provider, client-media, and cockpit authority. The independently changeable

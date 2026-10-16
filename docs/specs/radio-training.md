@@ -20,14 +20,6 @@ sequencing; completing this specification does not deliver Training.
 
 ## RT-01 — Selected content and ownership
 
-Use approved custom card `KNFL-TW-L2-0001`, version `2026.05.26`, from private
-repository `ryumiel/fighter-radio-comm-training-docs` at revision
-`247d494500299ca61850fdc41416f2d6db559bf9`, path
-`scenarios/custom/tower/knfl-tw-l2-0001.yaml`. Its F-14B Fallon departure has
-five required readback items and needs neither new carrier content nor a
-multi-stage flight simulation.
-
-The source repository owns the original card, prompt, and source registry.
 Kiki owns the maintained [Fallon lesson card](radio-training-fallon-departure.md)
 and this behavior specification. The lesson card owns the selected facts,
 learner brief, model exchange, and teaching examples; this specification owns
@@ -37,8 +29,8 @@ External references provide provenance, not unstated requirements or required
 reading for learners, implementers, or evaluators.
 
 The implementation must bundle a fixed local projection of these maintained
-materials with Rio, preserving the source card ID, version, revision, source
-path, source-basis IDs, required values, and check mapping. No runtime sibling
+materials with Rio, preserving the required values, check mapping, and teaching
+content. Source attribution remains maintainer evidence. No runtime sibling
 checkout, source-repository build, network fetch, or dynamic content loading is
 permitted. The internal representation and module-local location of that
 projection belong to implementation; these Markdown materials introduce no
@@ -49,13 +41,10 @@ not following upstream HEAD. An inaccessible external source does not prevent
 using or implementing the checked-in lesson; new source adaptations still
 require provenance and export review.
 
-The source-basis IDs are `FIGHTER_RADIO_TRAINING_AGENT_PROMPT`, `AIRPORT_KNFL`,
-and `FAA_AIM_4_2`. At the pinned revision, `sources/source_index.yaml` marks all
-three `distilled_summary_only`. Retain those restrictions with the projection;
-do not import the prompt, source documents, export pack, personal logs, or
-pipeline. The Fallon profile is user-provided training content derived from
-the prompt, not official airport data. The drill must not claim that its
-frequencies or procedure are current real-world instructions.
+The lesson is user-provided training content, not official airport data. It
+must not claim that its frequencies or procedure are current real-world
+instructions. Source attribution and adaptation restrictions are recorded once
+in [Maintainer source evidence](#maintainer-source-evidence).
 
 ### Bounded exercise facts
 
@@ -226,9 +215,9 @@ A requested spoken review describes the latest admitted attempt: each required
 item's interpreted value or omission, expected value, and matched/missing/wrong
 outcome, followed by any brevity advisory. For an unclear attempt, say it was
 not evaluated; do not present uncertain words as learner mistakes or reuse an
-earlier attempt's verdict as the current result. A request for content provenance
-identifies the card ID/version, pinned source revision, and training-only status
-from RT-01. Neither review nor provenance requests create persistent records.
+earlier attempt's verdict as the current result. A request about the lesson
+identifies the Fallon departure exercise and its training-only status. Neither
+review nor lesson-information requests create persistent records.
 
 Unsupported requests, including changed clearances or cockpit actions, receive
 a short reminder to continue this drill or End. No action is dispatched.
@@ -323,7 +312,7 @@ results without a live model acting as the oracle.
 Unit fixtures distinguish complete transmissions with acknowledgements,
 acknowledgements replacing required content, and post-completion acknowledgements;
 cover `roger that` and `will do` as well as ROGER/WILCO. Verify the bounded
-courtesy advisory, review of clear versus unclear attempts, and provenance.
+courtesy advisory, review of clear versus unclear attempts, and lesson identification.
 Unit fixtures cover individual missing/wrong callsign, runway, clearance,
 heading, and frequency, every listed equivalence and negation, help requests,
 uncertainty precedence, and duplicate/late evidence. Integration tests exercise
@@ -336,7 +325,7 @@ One bounded physical Mac journey uses the native OpenAI English route with Core
 and DCS absent: Start, initial call, audible clearance, a wrong or missing item
 and specific correction, successful retry, PTT interruption, End during speech,
 and fresh Start. Include a deliberately unclear response that elicits
-clarification without an unsupported learner-error verdict. Record source
+clarification without an unsupported learner-error verdict. Record the tested Kiki
 revision, provider configuration, Mac/audio devices, observed results and limits
 in PR evidence. Synthetic ambiguity tests remain necessary: a single physical
 utterance cannot prove general uncertainty detection. No packaging, sustained
@@ -345,12 +334,9 @@ reliability, latency, other-provider, or multilingual claim follows from this ru
 For documentation changes, run `npm run validate:docs` and walk the local
 lesson and acceptance matrix without external access. Confirm that the brief,
 model exchange, checklist, and coaching examples agree. For newly adapted
-source content, compare its facts/checks to the pinned source. If adapting source-format
-data later, use the source's `scripts/validate_scenarios.py --input <card>` at
-the pinned revision as applicable; it validates card structure/check registration,
-not learner evaluation or source export permission. Use the repository's full
-local validation before pushing changes. Readiness review must distinguish
-specified behavior from the interface approval and runtime qualification still
+source content, compare its facts/checks and export permissions to the cited
+source evidence. Use the repository's full local validation before pushing
+changes. Readiness review must distinguish specified behavior from the interface approval and runtime qualification still
 needed before delivery.
 
 ## Evidence and agent context
@@ -358,40 +344,37 @@ needed before delivery.
 - GitHub [General qualification evidence](https://github.com/ryumiel/kiki/pull/347)
   supports reuse of the scoped same-Mac media baseline; passed General evidence
   does not establish any RT acceptance case. This spec owns Training follow-up.
-- The pinned private source paths in RT-01 plus
-  `sources/faa/phraseology_rules.yaml` and
-  `sources/training_prompts/fighter_radio_training_agent_prompt.md` were inspected
-  for content, check mapping, and export policy. Source access is restricted;
-  the training content owner retains those references and resolves access or
-  export gaps before adapting additional source content. Existing local lesson
-  content and acceptance do not require source access. No current real-world
-  procedure verification is claimed.
-- Supplemental acknowledgement evidence: the user-provided T-6A Checklist Study
-  Guide “Hollywood Script,” TRARONTENNOTE 3710, May 2022, enclosure (1), printed
-  pages 25, 32, and 34 (also PDF pages 25, 32, and 34), was inspected. Page 25
-  uses ROGER for base-operations acknowledgement while the takeoff exchange
-  explicitly reads back clearance and runway. Pages 32 and 34 use WILCO in
-  reporting/exit-instruction acknowledgements. These contrasting examples
-  support RT-01's contextual coaching; they do not establish that an
-  acknowledgement replaces the Fallon card's five required readback items.
-  The private source repository at the RT-01 revision retains a distilled
-  reference in `sources/scripted_radio/hollywood-script-radio-reference.yaml`,
-  source ID `HOLLYWOOD_SCRIPT_RADIO_REFERENCE`, with page references and
-  `distilled_summary_only` export policy in its source registry. That reference
-  is a summary, not a verbatim copy of every example. The inspected original
-  `hollywood-script.pdf` has SHA-256
-  `9504e2c3e917ff1ba20ea6e3db2c51c1e9997bc4f252c8220bd3f4b1f7f0d8af`;
-  it is not bundled or required at runtime. The training content owner retains
-  source access and resolves provenance/export gaps before future adaptation.
-  This evidence adds no Sherman/T-6A drill, aircraft procedures, or changed
-  Fallon facts, and does not constitute runtime or physical qualification.
-- At Kiki revision `96f019b8c8d96ca16338d5f3dc69af7ab851caa7`, the
-  [OpenAI adapter](../../rio/src/conversation/openai.ts) disables input
+- The [OpenAI adapter](../../rio/src/conversation/openai.ts) disables input
   transcription in session configuration; the
   [provider boundary](../../rio/src/conversation/provider.ts) exposes transcripts
   without learner-turn identity or confidence. Existing handlers are not proof
   of RT-03 evidence admission. Rio's implementation must establish that proof;
   no provider experiment or physical Training qualification is recorded here.
+
+### Maintainer source evidence
+
+The training content owner retains these references for attribution and future
+adaptation. They are not lesson prerequisites or runtime metadata. Kiki's Git
+history tracks changes to the maintained lesson and specification.
+
+- The approved [Fallon source card](https://github.com/ryumiel/fighter-radio-comm-training-docs/blob/247d494500299ca61850fdc41416f2d6db559bf9/scenarios/custom/tower/knfl-tw-l2-0001.yaml),
+  `KNFL-TW-L2-0001`, version `2026.05.26`, was inspected for the selected facts
+  and six checks. This private reference supports the local lesson's adaptation;
+  its airport values are training content, not verified current procedures.
+- The private [source registry](https://github.com/ryumiel/fighter-radio-comm-training-docs/blob/247d494500299ca61850fdc41416f2d6db559bf9/sources/source_index.yaml)
+  records `distilled_summary_only` for `FIGHTER_RADIO_TRAINING_AGENT_PROMPT`,
+  `AIRPORT_KNFL`, `FAA_AIM_4_2`, and `HOLLYWOOD_SCRIPT_RADIO_REFERENCE`.
+  Preserve these adaptation restrictions; do not import manuals, the training
+  prompt, export packs, or personal logs. The training content owner resolves
+  source access and export gaps before adapting additional source content.
+- T-6A Checklist Study Guide “Hollywood Script,” TRARONTENNOTE 3710, May 2022,
+  enclosure (1), printed/PDF pages 25, 32, and 34, was inspected for contextual
+  acknowledgement examples. Page 25 uses ROGER for base operations but an
+  explicit clearance/runway readback for takeoff; pages 32 and 34 use WILCO for
+  reporting/exit instructions. These examples support contextual coaching, not
+  substitution for the Fallon drill's five required items. The private
+  [distilled reference](https://github.com/ryumiel/fighter-radio-comm-training-docs/blob/247d494500299ca61850fdc41416f2d6db559bf9/sources/scripted_radio/hollywood-script-radio-reference.yaml)
+  retains page references. No additional aircraft or drill is introduced.
 
 Preserve the smallest correct drill: no generic capability registry, scenario
 engine, separate instructor/controller services, live Activity switching,

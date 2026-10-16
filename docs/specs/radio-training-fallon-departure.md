@@ -95,18 +95,3 @@ not an evaluated attempt. Ask for review to hear the latest attempt's matched,
 missing, or incorrect items; unclear attempts are identified as not evaluated.
 Completion leaves room for review or End. To repeat the same lesson, End and
 then Start; the new drill does not retain earlier attempts.
-
-## Content identity and provenance
-
-Adapted from approved card `KNFL-TW-L2-0001`, version `2026.05.26`, pinned to
-source revision `247d494500299ca61850fdc41416f2d6db559bf9`. The five required
-checks and advisory `BREVITY` mapping are preserved. Kiki's bounded adaptations
-and [source provenance](radio-training.md#evidence-and-agent-context) record
-source identities, export restrictions, and the Hollywood acknowledgement
-evidence. External materials are supporting evidence, not lesson prerequisites.
-
-This card contains distilled training facts and Kiki-authored explanations,
-not a copied manual, training prompt, dataset transcript, or source export pack.
-Source-basis export restrictions remain `distilled_summary_only`; retain them
-when preparing the later bundled projection. The training content owner
-maintains this card together with the behavior specification.
