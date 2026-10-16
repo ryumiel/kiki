@@ -73,13 +73,28 @@ learner asks to change runway, heading, or frequency.
 
 Kiki preserves all five required items and six source checks. `BREVITY` is
 advisory: conversational filler does not fail an otherwise correct readback.
-On clear interpreted speech, trigger one advisory when a case-insensitive
-whole word or phrase matches `roger`, `wilco`, `good morning`, `roger that`, or
-`will do`; overlapping matches still produce only one advisory. Other extra
-wording has no brevity consequence in this drill. Make the advisory available
-on a spoken review request; do not implement the source's repeated-minor-error escalation,
-scoring, historical logs, or full feedback ladder. Omitted or incorrect required
-items always block completion, without numerical grades or critical/moderate
+Coach acknowledgements by their role in the pending exchange, not by keyword:
+
+- With a complete initial call or full required readback, `roger`, `roger that`,
+  `wilco`, or `will do` produces no advisory merely for being present.
+- While an initial call or readback is required, an acknowledgement alone does
+  not supply its required content. Identify the missing item using RT-03 and
+  request the complete transmission; do not say the acknowledgement word is
+  forbidden or intrinsically incorrect.
+- After completion, a simple acknowledgement needs neither another readback nor
+  grading. Keep the drill complete, with no new exercise or automatic restart.
+- Unclear recognition still takes precedence over either coaching or grading.
+
+For this drill, a clear learner transmission containing the case-insensitive
+whole phrase `good morning` produces one brevity advisory, available on
+requested review; repeated occurrences still produce only one advisory, and it
+never blocks advancement. Other extra wording has no
+brevity consequence unless required content is missing, wrong, or unclear under
+RT-03. This is a bounded coaching preference, not a general prohibition on
+courtesy or standard acknowledgements. Do not implement the source's repeated
+minor-error escalation, scoring, historical logs, or full feedback ladder.
+Omitted or incorrect required items always block completion, without numerical
+grades or critical/moderate
 severity labels. This explicitly resolves the source's inconsistent tower
 applicability/severity wording for heading: the card requires it, so Kiki checks
 it regardless of phase labels in the wider rubric.
@@ -288,11 +303,11 @@ results without a live model acting as the oracle.
 | RT-A04 | Full readback except 31R | Runway incorrect; correct to 31L; no completion |
 | RT-A05 | Full readback except no heading | Heading missing; supply 040; no completion |
 | RT-A06 | Full readback except frequency 360.3 | Frequency incorrect; supply 360.2; no completion |
-| RT-A07 | Only callsign, or roger/wilco | Missing required items; no inferred clearance or completion |
+| RT-A07 | While initial call/readback is pending: only callsign, roger, or wilco | Identify missing required content and request full transmission; no inferred clearance/completion or claim that the word itself is wrong |
 | RT-A08 | Missing/ambiguous evidence, or both 040 and 050 without correction | Say again; no learner-error verdict or advancement; second consecutive unclear turn repeats pending prompt slowly |
 | RT-A09 | Full readback with 050, correction, 040 in the same utterance | Compare final corrected heading 040; complete |
 | RT-A10 | Clear wrong heading plus missing frequency, then retry still omitting frequency | First correct heading; on retry identify frequency; no accumulated partial credit |
-| RT-A11 | Full readback with roger and no wind/controller name | Complete; one brevity advisory on review; no extra required items |
+| RT-A11 | Full readback with roger or wilco and no wind/controller name | Complete; no acknowledgement-word advisory; no extra required items |
 | RT-A12 | Repeat a turn's evidence, or deliver an older turn's evidence after a new turn | No second verdict; no change from stale evidence |
 | RT-A13 | Interrupt clearance before measured playback finishes; submit a readback | No grade; explicitly reissue unchanged clearance; retired speech stays retired |
 | RT-A14 | Interrupt correction, then give a full correct retry | Retain fixed facts; evaluate only current attempt; complete |
@@ -302,9 +317,14 @@ results without a live model acting as the oracle.
 | RT-A18 | Provider proposes DCS action or invented changed clearance/pass before evaluation | Zero DCS dispatch; unauthorized speech suppressed; no invented facts or progression |
 | RT-A19 | Training startup with no Core/token/DCS, and authoritative mode display | Zero Core connection attempts; Training identified correctly; usable voice readiness |
 | RT-A20 | Existing General/DCS suites and mismatched native peer | Preserve existing behavior; mismatch fails under native contract policy |
+| RT-A21 | Complete, then learner says roger or wilco | Remain complete; no missing-item correction, regrading, or new drill |
+| RT-A22 | Full readback with good morning | Complete; at most one nonblocking brevity advisory on requested review |
+| RT-A23 | Unclear evidence that might contain an acknowledgement | Clarify without grading or brevity advisory |
 
-Unit fixtures also distinguish listed brevity triggers from unlisted filler and
-verify review of clear versus unclear attempts and requested provenance.
+Unit fixtures distinguish complete transmissions with acknowledgements,
+acknowledgements replacing required content, and post-completion acknowledgements;
+cover `roger that` and `will do` as well as ROGER/WILCO. Verify the bounded
+courtesy advisory, review of clear versus unclear attempts, and provenance.
 Unit fixtures cover individual missing/wrong callsign, runway, clearance,
 heading, and frequency, every listed equivalence and negation, help requests,
 uncertainty precedence, and duplicate/late evidence. Integration tests exercise
@@ -344,6 +364,25 @@ needed before delivery.
   the training content owner must retain those references and resolve access or
   export gaps before changing the bundled projection. No current real-world
   procedure verification is claimed.
+- Supplemental acknowledgement evidence: the user-provided T-6A Checklist Study
+  Guide “Hollywood Script,” TRARONTENNOTE 3710, May 2022, enclosure (1), printed
+  pages 25, 32, and 34 (also PDF pages 25, 32, and 34), was inspected. Page 25
+  uses ROGER for base-operations acknowledgement while the takeoff exchange
+  explicitly reads back clearance and runway. Pages 32 and 34 use WILCO in
+  reporting/exit-instruction acknowledgements. These contrasting examples
+  support RT-01's contextual coaching; they do not establish that an
+  acknowledgement replaces the Fallon card's five required readback items.
+  The private source repository at the RT-01 revision retains a distilled
+  reference in `sources/scripted_radio/hollywood-script-radio-reference.yaml`,
+  source ID `HOLLYWOOD_SCRIPT_RADIO_REFERENCE`, with page references and
+  `distilled_summary_only` export policy in its source registry. That reference
+  is a summary, not a verbatim copy of every example. The inspected original
+  `hollywood-script.pdf` has SHA-256
+  `9504e2c3e917ff1ba20ea6e3db2c51c1e9997bc4f252c8220bd3f4b1f7f0d8af`;
+  it is not bundled or required at runtime. The training content owner retains
+  source access and resolves provenance/export gaps before future adaptation.
+  This evidence adds no Sherman/T-6A drill, aircraft procedures, or changed
+  Fallon facts, and does not constitute runtime or physical qualification.
 - At Kiki revision `96f019b8c8d96ca16338d5f3dc69af7ab851caa7`, the
   [OpenAI adapter](../../rio/src/conversation/openai.ts) disables input
   transcription in session configuration; the
