@@ -98,7 +98,8 @@ not an affirmative clearance.
 
 Evaluate uncertainty before missing or wrong content. For an unclear current
 attempt, say “Say again,” record no learner error, and retain the stage. After
-two consecutive unclear attempts, repeat the pending brief or clearance slowly.
+two consecutive unclear attempts, slowly repeat the learner brief while awaiting
+the initial call, or the clearance while awaiting the readback.
 A clear attempt resets this count.
 
 For clear attempts, identify all missing or wrong items. Speak the first in
@@ -146,6 +147,14 @@ may remain visible; a model's confidence claim is not proof of clear speech.
 Reuse the native voice lifecycle for PTT, media, retirement, and cleanup.
 Training adds only the following drill behavior:
 
+The brief and clearance must finish measured audible playback before the next
+learner transmission can be graded. Each authorized delivery or repeat has a
+60-second deadline to finish that playback. Text/tool-only completion does not
+satisfy it. Missing or incomplete audio at the deadline visibly fails the
+operation and discards the drill; recovery requires explicit Start, without a
+learner error. Deliberate interruption retires that delivery and follows the
+pending-prompt rules below instead.
+
 - Interrupting an unfinished brief or clearance leaves that prompt pending.
   The next ordinary PTT turn requests its complete repeat and is not graded.
   Help/review instead receives its requested response and leaves the prompt
@@ -189,17 +198,20 @@ tests. Each named scenario starts fresh or at the stated stage.
 | Departure ambiguity | Otherwise complete “request departure” needs clarification without an error or clearance. A complete readiness retry advances; request wording plus readiness also advances. |
 | Complete readback | All five items, including reordered content and listed equivalents, complete the drill. Wind and controller wording are optional. |
 | Correction and retry | Independently omit or change each required item. Correct the first failure and require a full retry; a retry still missing another item cannot pass. Explicit within-turn corrections use the corrected value. |
-| Uncertainty | Ambiguous/conflicting evidence and unsupported possibly equivalent wording receive clarification, never partial grading. Two consecutive unclear attempts repeat the prompt slowly; a clear retry resets the count. |
-| Acknowledgements and courtesy | Check acknowledgement alone, alongside full content, and after completion. Acknowledgement wording alone never blocks progress; required-content and uncertainty rules still apply. Courtesy advice never blocks or repeats within one review. |
-| Help and review | No-attempt review is explicit. Later review describes only the latest attempt, including not-evaluated uncertainty. Control requests do not grade, advance, or consume pending prompts. |
+| Uncertainty | Ambiguous/conflicting evidence and unsupported possibly equivalent wording receive clarification, never partial grading. Two consecutive unclear attempts repeat the learner brief at initial call or clearance at readback slowly; a clear retry resets the count. |
+| Acknowledgements and courtesy | Check acknowledgement alone, alongside full content, and after completion. Acknowledgement wording alone never blocks progress; required-content and uncertainty rules still apply. A clear “good morning” gets exactly one advisory on requested review, without blocking completion. |
+| Help and review | No-attempt review is explicit. Later review describes only the latest attempt, including not-evaluated uncertainty. Help repeats the requested brief, clearance, or expected line; lesson information names the Fallon exercise and its training-only status. Unsupported requests remind the learner to continue or End. These requests do not grade, advance, or consume pending prompts. |
+| Audible prompts | Text/tool-only completion or incomplete audio cannot enable grading. Without complete measured playback within 60 seconds of delivery authorization, fail visibly and require a fresh Start; no learner error. |
 | Interruptions | Interrupted brief/clearance must be repeated before grading. Review can precede that repeat. Interrupted corrections allow retries; interrupted completion stays complete. Retired output never resumes. |
 | End and loss | End or client/Rio/provider loss discards the drill and stops late effects. Recovery requires Start and a fresh brief request, with no retained attempt. |
 | Evidence failure | Duplicate/stale/unassociated evidence has no effect. Even normal provider completion without eligible evidence fails visibly at 30 seconds; no learner-error feedback or automatic recovery. |
-| Authorized output | Hostile provider pass claims, changed facts, premature/retired audio or text fragments, and DCS proposals never reach the learner or dispatch an action. |
+| Authorized output | Hostile provider pass claims, changed facts, premature/retired audio or text fragments, and DCS proposals never reach the learner or dispatch an action. Inject DCS proposals with an authenticated Core reachable (or an equivalent dispatch spy); verify rejection before the Core path and zero Core connection/resource attempts. |
 | Local operation | With Core, its token file, and DCS absent, valid provider credentials allow truthful Training readiness. Missing provider credentials fail visibly. General/DCS and peer-mismatch behavior remain intact. |
 
 Use deterministic fixtures for these outcomes, including every listed accepted
-variation and each required field independently missing or wrong. Exercise
+and rejected variation, including negation and incomplete number values, and each
+required field independently missing or wrong. Ambiguous forms must clarify
+rather than pass or receive a certain-error verdict. Exercise
 current-turn interpretation, hostile output, and isolation through the actual
 Rio/native-client integration, not only a standalone evaluator.
 
