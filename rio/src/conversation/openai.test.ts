@@ -16,6 +16,7 @@ import {
 import { type ConversationObserver, ConversationSession } from "./session";
 import type { ToolDispatcher } from "./tools";
 import { CONVERSATION_TOOLS } from "./tools";
+import { TrainingProvider } from "./training";
 
 const cleanup: Array<() => Promise<void>> = [];
 const onDarwin = it.skipIf(process.platform !== "darwin");
@@ -3320,3 +3321,117 @@ onDarwin(
     await session.endNative(op);
   },
 );
+
+it("Training binds one explicit audio item and metadata response without exposing provider output", async () => {
+  const f = await fixture();
+  const renderer = vi.fn(async () => Buffer.alloc(960));
+  const provider = new TrainingProvider(f.provider, renderer);
+  const transcript = vi.fn();
+  const dispatch = vi.fn();
+  const session = new ConversationSession(
+    { sendToolRequest: dispatch },
+    { nativeAudio: () => true, nativeTranscript: transcript },
+    10_000,
+    "training",
+  );
+  cleanup.push(async () => {
+    await session.close();
+  });
+  const pending = session.startNative(provider, true);
+  await vi.waitFor(() =>
+    expect(f.received[0]).toMatchObject({ type: "session.update" }),
+  );
+  f.send({
+    type: "session.updated",
+    session: (f.received[0] as { session: object }).session,
+  });
+  const op = (await pending)!;
+  expect(op).toBeTruthy();
+  expect(session.nativePress(op, 1)).toBe(true);
+  expect(session.nativeInput(op, 1, 0, Buffer.alloc(960))).toBe(true);
+  expect(session.nativeRelease(op, 1, 480)).toBe(true);
+  await vi.waitFor(() => expect(f.received).toHaveLength(2));
+  const create = f.received[1] as {
+    item: { id: string; content: Array<{ audio: string }> };
+  };
+  expect(Buffer.from(create.item.content[0].audio, "base64").length).toBe(
+    960 + 48_000,
+  );
+  expect(create.item.id.length).toBeLessThanOrEqual(32);
+  expect(create).toMatchObject({
+    type: "conversation.item.create",
+    item: { role: "user", type: "message" },
+  });
+  f.send({
+    type: "conversation.item.added",
+    item: { id: "stale", role: "user", type: "message" },
+  });
+  await new Promise((resolve) => setTimeout(resolve, 30));
+  expect(f.received).toHaveLength(2);
+  f.send({
+    type: "conversation.item.done",
+    item: { id: create.item.id, role: "user", type: "message" },
+  });
+  await vi.waitFor(() => expect(f.received).toHaveLength(3));
+  expect(f.received[2]).toMatchObject({
+    type: "response.create",
+    response: {
+      conversation: "none",
+      input: [{ type: "item_reference", id: create.item.id }],
+      tool_choice: { type: "function", name: "interpret_training_turn" },
+      output_modalities: ["text"],
+      metadata: { training_turn: create.item.id },
+    },
+  });
+  f.send({
+    type: "response.output_audio.delta",
+    response_id: "hostile",
+    delta: Buffer.alloc(960).toString("base64"),
+  });
+  f.send({
+    type: "response.output_audio_transcript.delta",
+    response_id: "hostile",
+    delta: "Passed!",
+  });
+  f.send({
+    type: "response.created",
+    response: {
+      id: "interpreted",
+      metadata: { training_turn: create.item.id },
+    },
+  });
+  f.send({
+    type: "response.done",
+    response: {
+      id: "interpreted",
+      metadata: { training_turn: "old" },
+      status: "completed",
+      output: [],
+    },
+  });
+  await new Promise((resolve) => setTimeout(resolve, 30));
+  expect(renderer).not.toHaveBeenCalled();
+  const result = {
+    type: "response.done",
+    response: {
+      id: "interpreted",
+      metadata: { training_turn: create.item.id },
+      status: "completed",
+      output: [
+        {
+          type: "function_call",
+          name: "interpret_training_turn",
+          arguments: JSON.stringify({
+            text: "Begin the drill",
+            unclear: false,
+          }),
+        },
+      ],
+    },
+  };
+  f.send(result);
+  f.send(result);
+  await vi.waitFor(() => expect(renderer).toHaveBeenCalledTimes(1));
+  expect(transcript.mock.calls.flat()).not.toContain("Passed!");
+  expect(dispatch).not.toHaveBeenCalled();
+});

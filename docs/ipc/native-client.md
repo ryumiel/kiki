@@ -36,25 +36,25 @@ clear/cancel/truncate acknowledgement deadlines. The gateway's scheduling and
 queue budgets are below; live provider and physical media paths must qualify against
 these budgets. Do not add a separate lifecycle model or policy-validation service.
 
-## General mode contract design
+## Conversation mode reporting
 
 The [native transport decision](../adr/native-client-transport.md) requires one
 supported version shared by Rio and the client. The schema/profile implement v2
 mode reporting for the [General requirements](../specs/general-voice-chat.md#gv-01--explicit-general-configuration).
 The [Rio composition](../../rio/src/transport/native-source.ts) selects DCS by
-default and supports explicit General startup. The
+default and supports explicit General or Training startup. The
 [desktop client](../../desktop/README.md#rio-client-mode) projects the accepted
-mode, marks General Core actions not applicable, and preserves explicit voice
+mode, marks General/Training Core actions not applicable, and preserves explicit voice
 recovery. Protocol peer fixtures establish this client behavior; joined General
 integration and physical qualification remain separate.
 
 Rio alone selects mode. A successful dedicated `hello_reply` binds that mode to
 the attachment before service authorization or device preparation. Each status
 must carry the same mode. The schema rejects missing/unknown mode and inconsistent
-Core applicability: DCS reports ready/unavailable; General reports not_applicable.
+Core applicability: DCS reports ready/unavailable; General/Training report not_applicable.
 A changed valid mode ends the attachment. Loss clears known mode, applicability
 and media authority; reconnect begins unknown and requires a fresh handshake.
-Do not infer General from absent Core or a local label. Core action readiness
+Do not infer General or Training from absent Core or a local label. Core action readiness
 remains independent of DCS voice Start.
 
 Update both peers together. Version equality precedes primary or busy admission.
@@ -63,6 +63,16 @@ resources. The client requires a correlated dedicated `hello_reply` with matchin
 profile version and valid mode; an ordinary reply cannot complete hello. Invalid
 wire or incompatible handshake closes with guidance to update both peers. No
 old-version support, negotiation, or fallback decoder is provided.
+
+Training extends the v2 mode enum without changing media framing or profile
+version. Existing v2 clients reject its unknown mode before device/media admission;
+updated clients retain DCS/General v2 interoperability. Update both peers to use
+Training. Its [behavior spec](../specs/radio-training.md) owns the drill and timing.
+Rio's [Training adapter](../../rio/src/conversation/training.ts) owns local speech
+identities and maps them onto the existing output/playback lifecycle. Local
+render identities never enter OpenAI cancellation or history reconciliation.
+Measured client completion, not generation or transcript completion, makes a
+brief or clearance heard. PTT also cancels pending synthesis before first audio.
 
 ## Local connection and trust
 

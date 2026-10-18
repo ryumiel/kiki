@@ -17,6 +17,7 @@ use ts_rs::TS;
 pub enum ConversationMode {
     Dcs,
     General,
+    Training,
 }
 
 #[derive(Clone, Debug, Serialize, TS)]
@@ -304,7 +305,11 @@ impl ClientState {
 fn mode_is_bound(snapshot: &ClientSnapshot) -> bool {
     matches!(
         (snapshot.conversation_mode, snapshot.core_applicable),
-        (Some(ConversationMode::Dcs), Some(true)) | (Some(ConversationMode::General), Some(false))
+        (Some(ConversationMode::Dcs), Some(true))
+            | (
+                Some(ConversationMode::General | ConversationMode::Training),
+                Some(false)
+            )
     )
 }
 
@@ -389,6 +394,7 @@ mod tests {
         for (mode, applicable) in [
             (None, None),
             (Some(ConversationMode::General), Some(true)),
+            (Some(ConversationMode::Training), Some(true)),
             (Some(ConversationMode::Dcs), Some(false)),
         ] {
             let mut s = state.inner.lock();
@@ -398,6 +404,21 @@ mod tests {
             assert!(state.start().is_err());
             assert!(state.ptt(true).is_err());
         }
+    }
+
+    #[test]
+    fn training_uses_bound_mode_without_core() {
+        let state = ClientState::ready_fixture("remote".into(), false);
+        {
+            let mut snapshot = state.inner.lock();
+            snapshot.conversation_mode = Some(ConversationMode::Training);
+            snapshot.core_applicable = Some(false);
+        }
+        let started = state.start().unwrap();
+        assert_eq!(started.conversation_mode, Some(ConversationMode::Training));
+        assert!(!started.core_ready);
+        assert!(state.ptt(true).unwrap().ptt_pressed);
+        state.end();
     }
 
     #[test]

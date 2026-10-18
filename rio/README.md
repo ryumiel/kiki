@@ -58,6 +58,37 @@ as General recovery. Retired speech is not replayed. General component tests do
 not establish desktop presentation or physical microphone/playback qualification;
 the [General specification](../docs/specs/general-voice-chat.md) owns those limits.
 
+## Local Fallon Training
+
+Select `RIO_CONVERSATION_MODE=training` with the same explicit native-client,
+OpenAI, data-directory and authorized credential-source settings shown above.
+Attach the Mac client, Start silently, then use PTT to request the brief. The
+[Training spec](../docs/specs/radio-training.md) owns behavior; the checked-in
+[Fallon card](../docs/specs/radio-training-fallon-departure.md) supplies prompts.
+The card is read locally; no sibling checkout or download is needed.
+
+The [Training adapter](src/conversation/training.ts) owns one active drill and
+local output identities. Its [deterministic evaluator](src/conversation/training-drill.ts)
+authorizes every coaching template. The OpenAI adapter accepts completed PTT
+identity, creates a client-identified audio item, then interprets that single
+item with an out-of-band text-only response forced to the internal
+`interpret_training_turn` data function. This function never dispatches an action
+or authorizes coaching. Exact item/metadata/response association
+and successful terminal completion are required. The interpretation prompt has
+no expected answer or prior-turn context. A fixed half-second of silence frames
+each edge for short-request decoding; it adds no speech and leaves the captured
+20-second utterance limit unchanged. Provider coaching/audio and DCS tools
+have no learner or dispatch authority.
+
+The [local renderer](src/conversation/training-renderer.ts) invokes installed
+Samantha through shell-free `say`, strips speech-command delimiter characters,
+validates bounded mono 24 kHz signed 16-bit little-endian PCM in the resulting
+WAV, and paces native frames. Cancellation revokes authority before killing
+synthesis; temporary audio is discarded. No fallback voice is selected. Client
+measured completion commits prompt delivery; End/loss discards the drill.
+Physical pronunciation, recognition and usability qualification remain separate
+from automated tests and synthetic role simulations.
+
 ## Supported DCS conversation tools
 
 `execute_comm` is shared by every DCS adapter. Its enum is selected from canonical generated
@@ -187,7 +218,7 @@ owns the distinct real microphone/playback requirement.
 
 | Evidence command | Boundary checked |
 | --- | --- |
-| `npm --prefix rio run test:offline-native -- --general-only` | Production Rust/Rio General without Core: startup with zero Core connection attempts, authoritative mode and readiness, PTT, measured fixture output/interruption, End/fresh Start, stale fencing, tool rejection, provider/media/Rio failure and explicit recovery without input replay. No microphone or speaker is activated. |
+| `npm --prefix rio run test:offline-native -- --general-only` | Production Rust/Rio General and Training without Core: startup with zero Core connection attempts, authoritative mode and readiness, PTT, measured fixture output/interruption, End/fresh Start, stale fencing, tool rejection, provider/media/Rio failure and explicit recovery without input replay. Training adds a fixture brief/call/correction/retry/review and fresh drill journey. No microphone or speaker is activated. |
 | `npm --prefix rio run test:offline-native` | Actual Rust/Rio/Core attach, Ready, Start, contiguous 967-sample PTT, recorded Core action, separate Rio/Core rejection, observed outcome, media-pressure End, fresh Start, pending-Start cancellation and 10-second setup timeout; production Rio native mode admits the Rust client with no legacy PCM listener or Core audio connection despite inherited audio settings, and external Rio/Core survive client quit. |
 | `npm --prefix rio test -- src/transport/native-client.test.ts src/transport/native-gateway.test.ts src/conversation/native-session.test.ts src/transport/native-writer.test.ts src/transport/native-endpoint.test.ts src/transport/native-source.test.ts src/transport/audio-ws.test.ts` | Owner cases for partial/oversize frames, noncontiguous input, silent peers, bounded queues, output bursts, unseen-output interruption, closure before/after dispatch, correlation loss, retention/expiry, restart loss and stale callbacks. Production startup rejects unsupported selector pairs before allocation; coordinator tests verify retained audio and control-only sockets. |
 | `npm --prefix rio run test:simulation` | Separate Rio/Core process faults, authenticated simulation and no replay. |
@@ -249,7 +280,7 @@ remains available on other platforms.
 An invalid selection fails startup rather than silently changing provider/source.
 Use the same absolute Kiki data directory in the desktop and Rio. The
 [client IPC owner](../docs/ipc/native-client.md) specifies the socket, permissions
-and limits. Operator startup of Rio is sufficient for General; DCS separately uses Core. No daemon
+and limits. Operator startup of Rio is sufficient for General/Training; DCS separately uses Core. No daemon
 installer, automatic supervisor or new port allocation is required.
 
 ### Personal-route credential recipe

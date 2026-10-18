@@ -2,6 +2,7 @@ import type { PttChannelContext } from "../transport/audio-ws";
 
 export interface ProviderSessionConfig {
   instructions: string;
+  interpretationOnly?: boolean;
   tools: ReadonlyArray<{
     type: "function";
     name: string;
@@ -50,12 +51,26 @@ export interface NativeTranscriptEvent {
   text: string;
   final: boolean;
 }
+export interface NativeTurnIdentity {
+  operationId: string;
+  utteranceId: number;
+  authorityEpoch: number;
+}
+export interface NativeInterpretation extends NativeTurnIdentity {
+  text: string;
+  unclear: boolean;
+}
 /** Optional identified native-operation adapter; legacy adapters do not implement it. */
 export interface NativeConversationProvider {
   bindNativeOperation(operationId: string): void;
   notifyNativeResponseRetired(operationId: string, responseId: string): void;
   appendNativeInput(audio: Buffer): void;
-  commitNativeInput(): void;
+  commitNativeInput(turn?: NativeTurnIdentity): void;
+  onNativeInterpretation?(
+    callback: (event: NativeInterpretation) => void,
+  ): void;
+  completeNativeDelivery?(operationId: string, responseId: string): void;
+  interruptNativePending?(): void;
   discardNativeInput(): Promise<void> | void;
   cancelNativeResponse(responseId: string): Promise<void> | void;
   reconcileNativeHistory(

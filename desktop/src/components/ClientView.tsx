@@ -93,7 +93,8 @@ export function ClientView({
   const mode =
     client?.service_ready &&
     client.authorized &&
-    ((client.conversation_mode === "general" &&
+    (((client.conversation_mode === "general" ||
+      client.conversation_mode === "training") &&
       client.core_applicable === false) ||
       (client.conversation_mode === "dcs" && client.core_applicable === true))
       ? client.conversation_mode
@@ -107,11 +108,13 @@ export function ClientView({
       <p>Endpoint: {client?.endpoint ?? "Loading…"}</p>
       <p>
         Conversation mode:{" "}
-        {mode === "general"
-          ? "General"
-          : mode === "dcs"
-            ? "DCS"
-            : "Unknown — connect to a compatible Rio service"}
+        {mode === "training"
+          ? "Training"
+          : mode === "general"
+            ? "General"
+            : mode === "dcs"
+              ? "DCS"
+              : "Unknown — connect to a compatible Rio service"}
       </p>
       <p>
         Rio service: {client?.service_ready ? "ready" : "unavailable"}
@@ -132,7 +135,7 @@ export function ClientView({
       </p>
       <p>
         Core actions:{" "}
-        {mode === "general"
+        {mode === "general" || mode === "training"
           ? "not applicable"
           : mode === "dcs"
             ? client?.core_ready
@@ -232,7 +235,13 @@ export function ClientView({
           <p>No transcript</p>
         )}
       </section>
-      {mode === "general" ? (
+      {mode === "training" ? (
+        <p>
+          Fallon departure training. Start, then hold PTT and say “Begin the
+          drill”. Request help or review at any time; End discards the drill. No
+          Core or DCS actions.
+        </p>
+      ) : mode === "general" ? (
         <p>
           General conversation has no action tools and does not require Core or
           DCS.

@@ -52,7 +52,7 @@ export class NativeGateway {
     private readonly session: ConversationSession,
     private provider: ConversationProvider | null,
     private readonly coreReady: () => boolean,
-    private readonly mode: "dcs" | "general",
+    private readonly mode: "dcs" | "general" | "training",
   ) {}
 
   get path(): string {
@@ -269,7 +269,7 @@ export class NativeGateway {
           : "unavailable",
       mode: this.mode,
       core:
-        this.mode === "general"
+        this.mode !== "dcs"
           ? "not_applicable"
           : this.coreReady()
             ? "ready"

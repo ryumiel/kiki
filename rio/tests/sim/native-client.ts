@@ -16,6 +16,8 @@ import type { ClientSnapshot } from "../../../desktop/src/contracts/ClientSnapsh
 import { CONTRACT_VERSION } from "../../src/contracts/index";
 import { DeterministicProvider } from "../../src/conversation/deterministic";
 import { ConversationSession } from "../../src/conversation/session";
+import { TrainingProvider } from "../../src/conversation/training";
+import { LESSON } from "../../src/conversation/training-drill";
 import { RioCoordinator } from "../../src/coordinator/coordinator";
 import {
   buildStateContextPrompt,
@@ -389,7 +391,10 @@ async function productionSourceRace(
     throw new AggregateError(cleanupFailures, "source race cleanup failed");
 }
 
-async function generalProductionStartup(workerBinary: string) {
+async function generalProductionStartup(
+  workerBinary: string,
+  mode: "general" | "training" = "general",
+) {
   // These TCP counters supply no Core protocol, state or simulator behavior.
   // Any control, HTTP or audio connection is a General composition failure.
   const attempted = { connections: 0 };
@@ -409,7 +414,7 @@ async function generalProductionStartup(workerBinary: string) {
     ["-r", "ts-node/register", "src/index.ts"],
     {
       KIKI_DATA_DIR: sourceRoot,
-      RIO_CONVERSATION_MODE: "general",
+      RIO_CONVERSATION_MODE: mode,
       RIO_CLOUD_SOURCE: "native_client",
       RIO_PROVIDER: "deterministic",
       CORE_WS_URL: `ws://127.0.0.1:${corePort}`,
@@ -440,7 +445,7 @@ async function generalProductionStartup(workerBinary: string) {
       },
     );
     const ready = (await client.event("ready")).snapshot;
-    assert.equal(ready.conversation_mode, "general");
+    assert.equal(ready.conversation_mode, mode);
     assert.equal(ready.core_applicable, false);
     assert.equal(ready.core_ready, false);
     client.send({ op: "start" });
@@ -506,6 +511,127 @@ async function generalProductionStartup(workerBinary: string) {
       [...(testError ? [testError] : []), ...cleanupFailures],
       "General startup or cleanup failed",
     );
+}
+
+async function trainingJourney(workerBinary: string) {
+  const privateRoot = mkdtempSync("/private/tmp/kiki-training-");
+  const underlying = new DeterministicProvider(true);
+  const provider = new TrainingProvider(underlying, async () =>
+    Buffer.alloc(1920),
+  );
+  let gateway!: NativeGateway;
+  let worker: Peer | undefined;
+  let dispatches = 0;
+  const session = new ConversationSession(
+    {
+      sendToolRequest: async () => {
+        dispatches++;
+        throw new Error("Training attempted dispatch");
+      },
+    },
+    {
+      nativeTranscript: (...args) => gateway.nativeTranscript(...args),
+      nativeAudio: (...args) => gateway.nativeAudio(...args),
+      nativeOutputDone: (...args) => gateway.nativeOutputDone(...args),
+      nativeInputAborted: (...args) => gateway.nativeInputAborted(...args),
+      nativeOutputAborted: (...args) => gateway.nativeOutputAborted(...args),
+      nativeOperationEnded: (...args) => gateway.nativeOperationEnded(...args),
+      health: () => gateway.refreshStatus("provider_changed"),
+    },
+    10_000,
+    "training",
+  );
+  gateway = new NativeGateway(
+    privateRoot,
+    session,
+    provider,
+    () => true,
+    "training",
+  );
+  try {
+    await gateway.listen();
+    worker = new Peer(
+      workerBinary,
+      [
+        "--ignored",
+        "--exact",
+        "client_transport::client_transport_offline_peer_driver::offline_native_peer_driver",
+        "--nocapture",
+      ],
+      { KIKI_NATIVE_ENDPOINT: gateway.path, KIKI_DATA_DIR: privateRoot },
+    );
+    const client = worker;
+    const ready = (await client.event("ready")).snapshot;
+    assert.equal(ready.conversation_mode, "training");
+    assert.equal(ready.core_applicable, false);
+    client.send({ op: "start" });
+    assert.equal((await client.event("start")).snapshot.operation_active, true);
+    let committed = 0;
+    const turn = async (text: string, expected: string) => {
+      client.send({ op: "press" });
+      assert.equal((await client.event("press")).snapshot.ptt_pressed, true);
+      client.send({ op: "samples", count: 967 });
+      await client.event("samples");
+      client.send({ op: "release" });
+      await client.event("release");
+      committed++;
+      await until(
+        () => underlying.nativeCommits === committed,
+        "Training commit",
+      );
+      underlying.emitNativeInterpretation({
+        ...underlying.lastNativeTurn!,
+        text,
+        unclear: false,
+      });
+      await until(async () => {
+        client.send({ op: "snapshot" });
+        return (await client.event("snapshot")).snapshot.transcript.some(
+          (line) => line.includes(expected),
+        );
+      }, "approved Training transcript");
+      await sleep(50);
+      client.send({ op: "drain", frames: 1920 });
+      await client.event("drain");
+      await until(async () => {
+        client.send({ op: "media" });
+        return (await client.event("media")).media?.output_active === false;
+      }, "measured Training playback");
+      await sleep(30);
+    };
+    await turn("Begin the drill", "You are Gunfighter");
+    await turn(LESSON.initial, "Wind three zero zero");
+    await turn(
+      LESSON.readback.replace("heading zero four zero", ""),
+      "Heading missing",
+    );
+    await turn(LESSON.readback, "Readback correct. Drill complete.");
+    await turn("review", "Heading matched");
+    client.send({ op: "end" });
+    await client.event("end");
+    client.send({ op: "start" });
+    assert.equal((await client.event("start")).snapshot.operation_active, true);
+    await turn("review", "No attempt evaluated yet.");
+    assert.equal(dispatches, 0);
+    client.send({ op: "quit" });
+    await client.event("quit");
+    await within(childExit(client.child), "Training client quit", 3000);
+    console.log(
+      "PASS Training actual Rust/Rio peers: mode, Core isolation, silent Start, PTT brief/call/correction/retry/review, measured fixture playback, End/fresh Start (no physical audio)",
+    );
+  } finally {
+    if (worker && worker.child.exitCode === null) worker.child.kill("SIGKILL");
+    if (worker)
+      await within(
+        childExit(worker.child),
+        "Training peer cleanup",
+        3000,
+        false,
+      );
+    await gateway.close();
+    await session.close();
+    rmSync(privateRoot, { recursive: true, force: true });
+  }
 }
 
 async function generalJourney(workerBinary: string) {
@@ -1019,6 +1145,8 @@ async function main() {
     "kiki-desktop",
   );
   await generalProductionStartup(workerBinary);
+  await generalProductionStartup(workerBinary, "training");
+  await trainingJourney(workerBinary);
   await generalJourney(workerBinary);
   if (process.argv.includes("--general-only")) return;
   const coreBinary = builtBinary(

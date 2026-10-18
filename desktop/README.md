@@ -16,7 +16,7 @@ Lightweight VR-ready native desktop application for Kiki. It handles audio captu
 ## Rio client mode
 
 The client displays the conversation mode bound by Rio through the
-[native-client contract](../docs/ipc/native-client.md). General displays Core
+[native-client contract](../docs/ipc/native-client.md). General and Training display Core
 actions as not applicable and hides DCS observed-action feedback; DCS retains
 its independent Core-action readiness. Unknown or inconsistent mode reports
 cannot enable voice controls. The [General voice spec](../docs/specs/general-voice-chat.md)
@@ -69,7 +69,7 @@ permission and selected devices; use End and device selection or restart Kiki
 when cleanup requires it. Correcting a fault or reconnecting restores an idle
 attachment only. Explicitly Start a new operation; no retired input or output
 is replayed and no recovery action launches Core, Rio or a provider session in
-the client. General never asks the user to start Core.
+the client. General and Training never ask the user to start Core.
 
 Rust owns the connection and calls the bounded device component only after
 utterance/output admission; React polls the existing client snapshot without
@@ -127,6 +127,11 @@ acoustic timing, or physical cause; missing evidence remains unknown.
   [docs/arch/ui-observability.md](../docs/arch/ui-observability.md).
 - VR configuration exposes built-in overlay profiles (`Minimal`, `Standard`, `Full HUD`,
   `Custom`) plus live preview; runtime behavior lives in [docs/arch/vr-system.md](../docs/arch/vr-system.md).
+
+Training displays its own mode and a brief Start/PTT guide. It uses the same
+native controls and measured playback as General/DCS. Rio owns all lesson state;
+End/loss discards it. See [Radio Training](../docs/specs/radio-training.md) for the
+exercise and qualification boundary.
 
 ## Runbook and Module Docs
 

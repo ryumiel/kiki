@@ -1,7 +1,7 @@
 # Radio Training
 
-**Status:** First local drill requirements specified; runtime implementation,
-contract changes, and physical Training qualification remain outstanding.
+**Status:** First local drill runtime implemented; physical Training qualification
+and complete delivery evidence remain outstanding.
 
 ## Purpose and scope
 
@@ -40,7 +40,11 @@ required items. Never change the clearance to match a learner's answer.
 
 Training is explicitly selected at Rio startup and identified truthfully to
 the client. DCS remains the default; absence of Core does not select Training.
-Use the existing native OpenAI English voice route. Changing Activity requires
+Use authenticated OpenAI interpretation and Host-authored English coaching rendered
+locally by macOS `say` with installed Samantha. This approved Training-only voice
+route replaces Marin output for this drill; General/DCS keep their existing voice.
+Missing Samantha or failed synthesis fails visibly, with no voice download or
+renderer fallback. Changing Activity requires
 End, Rio restart with the new selection, reattachment, and explicit Start.
 
 1. **Prepare and hear the brief.** Start opens a fresh drill without speaking
@@ -175,8 +179,8 @@ recordings, learner profiles, or persistent training history.
 | Requirement | Current gap and ownership |
 | --- | --- |
 | Run without Core or DCS | Rio must avoid Core resources, authentication, token lookup, and reconnect attempts. Provider authentication is still required; its failure cannot fall back to Core. |
-| Identify Training accurately | The [native-client schema](../../contracts/native-client.schema.json) and [native IPC guide](../ipc/native-client.md) currently support DCS/General. A Training report needs separately approved contract work; do not label it General. |
-| Interpret the current response reliably | The [provider boundary](../../rio/src/conversation/provider.ts) does not establish the turn-bound evidence required above. Rio must demonstrate this path and obtain approval for any interface changes. |
+| Identify Training accurately | The [native-client schema](../../contracts/native-client.schema.json) and [native IPC guide](../ipc/native-client.md) report Training explicitly, with Core not applicable. Unknown modes and incompatible peers fail before media. |
+| Interpret the current response reliably | The [provider boundary](../../rio/src/conversation/provider.ts) carries committed operation/utterance/authority identity. The Training adapter must prove exact input-item and response association; fixture proof does not qualify the live service. |
 | Deliver only approved coaching | Verify that the selected provider path can enforce lesson facts and Host outcomes for both audio and text. Prompt instructions alone are insufficient. |
 | Remain isolated | DCS tools must be unavailable and unexpected proposals rejected before dispatch, even with Core running. Preserve General/DCS behavior and native peer compatibility checks. |
 
@@ -215,7 +219,8 @@ rather than pass or receive a certain-error verdict. Exercise
 current-turn interpretation, hostile output, and isolation through the actual
 Rio/native-client integration, not only a standalone evaluator.
 
-Then qualify one physical Mac journey on the native OpenAI English route:
+Then qualify one physical Mac journey on the authenticated OpenAI interpretation
+and local Samantha output route:
 request the brief, make the call, hear the clearance, receive a correction,
 retry successfully, request review, interrupt speech, End, and Start again.
 Include deliberately unclear speech. Record configuration, audio devices,
@@ -231,9 +236,11 @@ physical qualification remain necessary before claiming delivery.
 
 GitHub [General qualification evidence](https://github.com/ryumiel/kiki/pull/347)
 supports reuse of the same-Mac media baseline, not Training acceptance. The
-[OpenAI adapter](../../rio/src/conversation/openai.ts) currently disables input
-transcription; Rio's provider integration owner must establish current-turn
-interpretation and authorized coaching before qualifying Training.
+[OpenAI adapter](../../rio/src/conversation/openai.ts) uses explicit audio-item
+identity and isolated text-only interpretation for Training;
+[Host-owned local delivery](../../rio/src/conversation/training.ts) suppresses
+provider coaching and sends only approved text and validated synthesized PCM.
+This implementation still requires live and physical qualification evidence.
 
 ### Maintainer source evidence
 

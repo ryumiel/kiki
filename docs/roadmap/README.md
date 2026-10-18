@@ -208,8 +208,8 @@ dependency is identified.
 - **Delivered:** [General voice chat](../specs/general-voice-chat.md), including
   its scoped same-Mac physical journey without Core/DCS or action tools.
 - **Next delivery:** Local [Radio Training](../specs/radio-training.md); the first drill
-  is specified, with interface approval, implementation and physical qualification
-  still required.
+  has a local runtime and actual-peer fixtures; physical qualification and complete
+  delivery evidence remain required.
 - **Roadmap doc:** [pluggable-platform-architecture.md](pluggable-platform-architecture.md)
 - **Decision:** [Activity and Capability Authorization](../adr/activity-capability-and-client-boundaries.md)
 - **Later design:** iOS is LAN-only; users manage wider VPN/Tailscale access.

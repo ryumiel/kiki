@@ -222,10 +222,10 @@ export class ConversationSession {
         }
         provider.configure({
           instructions:
-            this.mode === "general"
+            this.mode !== "dcs"
               ? GENERAL_CONVERSATION_INSTRUCTIONS
               : CONVERSATION_INSTRUCTIONS,
-          tools: this.mode === "general" ? [] : CONVERSATION_TOOLS,
+          tools: this.mode !== "dcs" ? [] : CONVERSATION_TOOLS,
           profile: INITIAL_AIRBRIDGE_PROFILE,
         });
         adapter.onNativeToolProposal((proposal) =>
@@ -519,6 +519,14 @@ export class ConversationSession {
       void this.endNative(id, "INVALID_PLAYBACK");
       return false;
     }
+    if (this.mode === "training" && op.responseId && !op.output) {
+      // Local interpretation/synthesis has no provider-history retirement.
+      op.native.interruptNativePending?.();
+      op.responseId = null;
+      if (op.responseTimer) clearTimeout(op.responseTimer);
+      op.responseTimer = null;
+      this.clearPendingResponse(op);
+    }
     if (op.responseId) {
       void this.retireNativeResponse(op, "INTERRUPTED");
       return false;
@@ -608,7 +616,11 @@ export class ConversationSession {
       clearTimeout(input.timer);
       op.input = null;
       this.grantPendingResponse(op, "initial");
-      op.native.commitNativeInput();
+      op.native.commitNativeInput({
+        operationId: op.id,
+        utteranceId,
+        authorityEpoch,
+      });
       return true;
     } catch {
       op.committed = false;
@@ -963,6 +975,7 @@ export class ConversationSession {
         samples: output.samples,
       };
       op.output = null;
+      op.native.completeNativeDelivery?.(op.id, output.responseId);
       this.finishNativeResponse(op);
       return true;
     }
@@ -1108,7 +1121,7 @@ export class ConversationSession {
       !op.inputAborting &&
       !op.reconciling;
     const validated =
-      this.mode === "general"
+      this.mode !== "dcs"
         ? { reason: "TOOLS_DISABLED" }
         : validateProposal(proposal);
     if ("reason" in validated) {
@@ -1261,10 +1274,10 @@ export class ConversationSession {
     provider: ConversationProvider,
     config: ProviderSessionConfig = {
       instructions:
-        this.mode === "general"
+        this.mode !== "dcs"
           ? GENERAL_CONVERSATION_INSTRUCTIONS
           : CONVERSATION_INSTRUCTIONS,
-      tools: this.mode === "general" ? [] : CONVERSATION_TOOLS,
+      tools: this.mode !== "dcs" ? [] : CONVERSATION_TOOLS,
     },
   ): Promise<void> {
     if (
@@ -1321,7 +1334,7 @@ export class ConversationSession {
           return null;
         }
         this.calls.add(proposal.callId);
-        if (this.mode === "general")
+        if (this.mode !== "dcs")
           return {
             output: JSON.stringify({
               success: false,

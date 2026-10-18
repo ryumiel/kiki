@@ -35,7 +35,9 @@ wire values are independent of application and package versions.
 
 `checklist-action.schema.json` owns the strict action object for checklist tool requests. `tool-request.schema.json` conditionally applies it to canonical `CHK.*` and legacy `CHECKLIST.*` envelopes; checklist content remains owned by `checklists.json`.
 
-`native-client.schema.json` owns the implemented v2 local desktop–Rio JSON messages.
+`native-client.schema.json` owns the implemented v2 local desktop–Rio JSON messages,
+including DCS, General and Training mode reporting. Training extends the enum;
+older clients reject it before media, while the fixed v2 media profile is retained.
 `native-client-v2.json` owns its supported version, fixed transport/audio profile
 and wire limits. Directional `NativeClientMessage` and `NativeServerMessage` types
 in Rio and desktop `generated-types.ts` are generated from the schema definitions

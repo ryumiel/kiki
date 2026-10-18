@@ -2,8 +2,10 @@ import type {
   ConversationProvider,
   NativeAudioEvent,
   NativeConversationProvider,
+  NativeInterpretation,
   NativeToolProposal,
   NativeTranscriptEvent,
+  NativeTurnIdentity,
   ProviderCapabilities,
   ProviderContext,
   ProviderSessionConfig,
@@ -25,6 +27,15 @@ export class DeterministicProvider implements ConversationProvider {
     responseId: string;
   }> = [];
   nativeCommits = 0;
+  lastNativeTurn: NativeTurnIdentity | null = null;
+  private interpretation: (event: NativeInterpretation) => void = () => {};
+  onNativeInterpretation(callback: (event: NativeInterpretation) => void) {
+    this.interpretation = callback;
+  }
+  emitNativeInterpretation(event: NativeInterpretation) {
+    this.interpretation(event);
+  }
+
   nativeReconciles = true;
   private nativeTool: (
     proposal: NativeToolProposal,
@@ -75,7 +86,8 @@ export class DeterministicProvider implements ConversationProvider {
   appendNativeInput(audio: Buffer) {
     this.nativeInput.push(Buffer.from(audio));
   }
-  commitNativeInput() {
+  commitNativeInput(turn?: NativeTurnIdentity) {
+    this.lastNativeTurn = turn ? { ...turn } : null;
     this.nativeCommits++;
     this.nativeInput.length = 0;
   }

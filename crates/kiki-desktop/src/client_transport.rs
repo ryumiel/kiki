@@ -658,6 +658,7 @@ impl Worker {
         match value["mode"].as_str()? {
             "dcs" => Some(ConversationMode::Dcs),
             "general" => Some(ConversationMode::General),
+            "training" => Some(ConversationMode::Training),
             _ => None,
         }
     }
@@ -1751,7 +1752,7 @@ mod tests {
     #[test]
     fn actual_socket_hello_media_ready_and_start_precede_capture() {
         let _media_guard = crate::native_media::TEST_MEDIA_LOCK.lock();
-        for mode in ["dcs", "general"] {
+        for mode in ["dcs", "general", "training"] {
             let (_root, path, listener) = endpoint();
             let state = snapshot(&path);
             let transport = ClientTransport::spawn(path, Arc::clone(&state));
@@ -1774,7 +1775,7 @@ mod tests {
             );
             send(
                 &mut reader,
-                json!({"type":"status","mode":mode,"provider":"unavailable","core":if mode == "general" { "not_applicable" } else { "unavailable" },"operation_id":null,"input_active":false,"output_active":false,"reason":"connected"}),
+                json!({"type":"status","mode":mode,"provider":"unavailable","core":if mode != "dcs" { "not_applicable" } else { "unavailable" },"operation_id":null,"input_active":false,"output_active":false,"reason":"connected"}),
             );
             wait_ready(&state);
             assert_eq!(state.lock().core_applicable, Some(mode == "dcs"));
