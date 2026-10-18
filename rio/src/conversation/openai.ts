@@ -1246,6 +1246,16 @@ export class OpenAIProvider
         this.training
       )
         throw failure();
+      // Digital silence contains no words. Do not let a speech interpreter
+      // hallucinate a command or answer from an entirely zero-valued capture.
+      if (
+        this.trainingInput.every((chunk) => chunk.every((byte) => byte === 0))
+      ) {
+        this.trainingInput = [];
+        conn.staged = 0;
+        this.interpretation({ ...turn, text: "", unclear: true });
+        return;
+      }
       const item = `tr_${randomUUID().replace(/-/g, "").slice(0, 29)}`;
       // Frame both edges with silence for short-word decoding; never add speech.
       // The captured utterance remains subject to the native 20-second limit.

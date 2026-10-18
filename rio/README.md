@@ -79,6 +79,9 @@ no expected answer or prior-turn context. A fixed half-second of silence frames
 each edge for short-request decoding; it adds no speech and leaves the captured
 20-second utterance limit unchanged. Provider coaching/audio and DCS tools
 have no learner or dispatch authority.
+An entirely zero-valued PCM capture is classified locally as unintelligible,
+without asking the interpreter to infer words from digital silence. This exact
+silence check does not classify background noise or prove speech clarity.
 
 The [local renderer](src/conversation/training-renderer.ts) invokes installed
 Samantha through shell-free `say`, strips speech-command delimiter characters,

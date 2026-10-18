@@ -3322,6 +3322,57 @@ onDarwin(
   },
 );
 
+it("treats digital silence as current-turn uncertainty without asking the interpreter", async () => {
+  const f = await fixture();
+  f.provider.configure({
+    instructions: "test interpretation",
+    tools: [],
+    profile: INITIAL_AIRBRIDGE_PROFILE,
+    interpretationOnly: true,
+  });
+  cleanup.push(() => f.provider.disconnect());
+  const interpreted = vi.fn();
+  f.provider.onNativeInterpretation(interpreted);
+  const pending = f.provider.connect();
+  await vi.waitFor(() =>
+    expect(f.received[0]).toMatchObject({ type: "session.update" }),
+  );
+  f.send({
+    type: "session.updated",
+    session: (f.received[0] as { session: object }).session,
+  });
+  await pending;
+  f.provider.bindNativeOperation("op");
+  for (const utteranceId of [1, 2]) {
+    f.provider.appendNativeInput(Buffer.alloc(960));
+    f.provider.appendNativeInput(Buffer.alloc(960));
+    f.provider.commitNativeInput({
+      operationId: "op",
+      utteranceId,
+      authorityEpoch: utteranceId,
+    });
+    expect(interpreted).toHaveBeenLastCalledWith({
+      operationId: "op",
+      utteranceId,
+      authorityEpoch: utteranceId,
+      text: "",
+      unclear: true,
+    });
+  }
+  expect(interpreted).toHaveBeenCalledTimes(2);
+  expect(f.received).toHaveLength(1);
+  // A nonzero captured sample still requires associated provider evidence.
+  f.provider.appendNativeInput(Buffer.from([1, 0]));
+  f.provider.commitNativeInput({
+    operationId: "op",
+    utteranceId: 3,
+    authorityEpoch: 3,
+  });
+  await vi.waitFor(() => expect(f.received).toHaveLength(2));
+  expect(f.received[1]).toMatchObject({ type: "conversation.item.create" });
+  expect(interpreted).toHaveBeenCalledTimes(2);
+});
+
 it("Training binds one explicit audio item and metadata response without exposing provider output", async () => {
   const f = await fixture();
   const renderer = vi.fn(async () => Buffer.alloc(960));
@@ -3348,7 +3399,7 @@ it("Training binds one explicit audio item and metadata response without exposin
   const op = (await pending)!;
   expect(op).toBeTruthy();
   expect(session.nativePress(op, 1)).toBe(true);
-  expect(session.nativeInput(op, 1, 0, Buffer.alloc(960))).toBe(true);
+  expect(session.nativeInput(op, 1, 0, Buffer.alloc(960, 1))).toBe(true);
   expect(session.nativeRelease(op, 1, 480)).toBe(true);
   await vi.waitFor(() => expect(f.received).toHaveLength(2));
   const create = f.received[1] as {
