@@ -72,6 +72,90 @@ async function fixture(
     renderer,
   };
 }
+it("keeps Training PCM on media deadlines despite timer and handler delays", async () => {
+  const pcm = Buffer.alloc(480 * 50 * 2 + 14);
+  for (let i = 0; i < pcm.length / 2; i++)
+    pcm.writeInt16LE(1 + (i % 30_000), i * 2);
+  for (const [lateness, handlerMs] of [
+    [2, 0],
+    [0, 2],
+    [20, 0],
+    [200, 0],
+  ]) {
+    const f = await fixture(vi.fn<TrainingRenderer>(async () => pcm));
+    let now = 0;
+    const frames: Array<{ at: number; start: number; pcm: Buffer }> = [];
+    const timers: Array<{ due: number; dispatch: () => void }> = [];
+    f.audio.mockImplementation((_op, _id, start, frame) => {
+      frames.push({ at: now, start, pcm: frame });
+      now += handlerMs;
+      // Simulated consumption keeps this producer-clock test below queue caps.
+      return f.session.nativePlayback(
+        f.op,
+        _id,
+        start + frame.length / 2,
+        "playing",
+      );
+    });
+    f.turn(1, "begin");
+    const clock = vi.spyOn(performance, "now").mockImplementation(() => now);
+    const timer = vi.spyOn(globalThis, "setTimeout").mockImplementation(((
+      dispatch: () => void,
+      delay: number,
+    ) => {
+      timers.push({ due: now + delay, dispatch });
+      return {} as ReturnType<typeof setTimeout>;
+    }) as typeof setTimeout);
+    try {
+      await Promise.resolve();
+      await Promise.resolve();
+      while (!f.done.mock.calls.length) {
+        const next = timers.shift();
+        expect(next).toBeTruthy();
+        now = next!.due + lateness;
+        const before = frames.length;
+        next!.dispatch();
+        expect(frames.length - before).toBeLessThanOrEqual(2);
+      }
+      expect(Buffer.concat(frames.map((frame) => frame.pcm))).toEqual(pcm);
+      expect(frames.map((frame) => frame.start)).toEqual(
+        Array.from({ length: 51 }, (_, i) => i * 480),
+      );
+      if (lateness <= 20)
+        expect(frames.at(-1)!.at).toBeLessThanOrEqual(1000 + lateness);
+      expect(f.done.mock.calls[0][2]).toBe(pcm.length / 2);
+    } finally {
+      timer.mockRestore();
+      clock.mockRestore();
+    }
+  }
+});
+
+it("rejects a queued Training audio dispatch after End", async () => {
+  const f = await fixture(
+    vi.fn<TrainingRenderer>(async () => Buffer.alloc(2880)),
+  );
+  f.turn(1, "begin");
+  let dispatch: (() => void) | undefined;
+  const timer = vi.spyOn(globalThis, "setTimeout").mockImplementation(((
+    callback: () => void,
+  ) => {
+    dispatch = callback;
+    return {} as ReturnType<typeof setTimeout>;
+  }) as typeof setTimeout);
+  try {
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(f.audio).toHaveBeenCalledTimes(1);
+    await f.session.close();
+    dispatch!();
+    expect(f.audio).toHaveBeenCalledTimes(1);
+    expect(f.done).not.toHaveBeenCalled();
+  } finally {
+    timer.mockRestore();
+  }
+});
+
 it("performs the real session journey with only approved text and no Core dispatch", async () => {
   const f = await fixture();
   expect(f.transcript).not.toHaveBeenCalled();

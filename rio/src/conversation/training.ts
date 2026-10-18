@@ -219,30 +219,50 @@ export class TrainingProvider
           return;
         }
         let start = 0;
+        let nextFrameAt = performance.now();
         const pump = () => {
+          d.pace = null;
           if (this.delivery !== d || d.abort.signal.aborted) return;
-          const frame = pcm.subarray(
-            start * 2,
-            Math.min(pcm.length, start * 2 + 960),
+          let emitted = 0;
+          do {
+            const frame = pcm.subarray(
+              start * 2,
+              Math.min(pcm.length, start * 2 + 960),
+            );
+            if (
+              !this.audio({
+                operationId: event.operationId,
+                responseId: d.id,
+                itemId: d.item,
+                contentIndex: 0,
+                startSample: start,
+                pcm: frame,
+              })
+            ) {
+              this.fail();
+              return;
+            }
+            start += frame.length / 2;
+            nextFrameAt += frame.length / 2 / 24;
+            if (this.delivery !== d || d.abort.signal.aborted) return;
+            emitted += 1;
+          } while (
+            start < pcm.length / 2 &&
+            emitted < 2 &&
+            performance.now() >= nextFrameAt
           );
-          if (
-            !this.audio({
-              operationId: event.operationId,
-              responseId: d.id,
-              itemId: d.item,
-              contentIndex: 0,
-              startSample: start,
-              pcm: frame,
-            })
-          ) {
-            this.fail();
-            return;
-          }
-          start += frame.length / 2;
-          if (this.delivery !== d) return;
           if (start === pcm.length / 2) {
             if (!this.outputDone(event.operationId, d.id, start)) this.fail();
-          } else d.pace = setTimeout(pump, 20);
+          } else {
+            // Preserve the media clock across ordinary timer/handler delays.
+            // Bound catch-up work after a stall rather than bursting all PCM.
+            if (emitted === 2 && nextFrameAt <= performance.now())
+              nextFrameAt = performance.now() + 20;
+            d.pace = setTimeout(
+              pump,
+              Math.max(0, nextFrameAt - performance.now()),
+            );
+          }
         };
         pump();
       },
