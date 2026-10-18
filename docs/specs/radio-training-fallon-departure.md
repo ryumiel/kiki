@@ -41,10 +41,14 @@ does not speak or open the microphone. This request is not a graded attempt.
 
 “You are Gunfighter One One, an F-14B at Fallon, holding short of Runway
 Three One Left, ready for departure. This is a training-only exercise.
-Call Navy Fallon Tower and request departure.”
+Call Navy Fallon Tower and report that you are ready for departure.”
 
 In the initial call, include the recipient, your callsign, your holding-short
-position and runway, and your departure intent. Listen to the whole clearance
+position and runway, and readiness for departure. Say “ready for departure”
+or “ready for takeoff.” In this drill, “request departure” alone needs
+clarification because it does not explicitly state readiness; it is not graded
+as an incorrect intent. Repeat the complete initial call with the readiness
+wording when asked. Listen to the whole clearance
 before reading it back. In Kiki, use PTT for each transmission; Start alone
 does not turn on the microphone.
 
@@ -71,6 +75,7 @@ items. The exercise ends at that demonstration; no takeoff action is performed.
 
 | Learner response or situation | Teaching response and next step |
 | --- | --- |
+| Initial call otherwise complete but says “request departure” | “Say again. State ready for departure or ready for takeoff in the complete initial call.” No learner-error verdict or clearance; remain at initial call. |
 | Initial call omits the recipient | “Recipient missing. Navy Fallon Tower. Repeat the complete initial call.” |
 | Readback has all five checklist items | Confirm the readback and complete the drill. |
 | Readback has every item except heading | “Heading missing. Heading zero four zero. Repeat the readback.” |

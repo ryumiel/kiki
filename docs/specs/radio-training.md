@@ -109,7 +109,7 @@ the microphone or grant a provider response. The local lesson instructs the
 learner to press PTT and say “Begin the drill.” A nonempty, accepted PTT turn
 admits the brief as its response, preserving NC-03's input-first authorization.
 The brief contains the training-only context, callsign, recipient,
-holding-short position, runway, and request to make the departure call.
+holding-short position, runway, and request to report readiness for departure in the initial call.
 
 Before the brief has finished, an ordinary admitted turn (including a premature
 initial call) requests the brief and is not graded. An explicit review request
@@ -122,7 +122,10 @@ The drill has three behavioral stages, not client-synchronized states:
 
 1. **Initial call:** Require Navy Fallon Tower (Fallon Tower is accepted),
    Gunfighter One One, holding short of Runway 31 Left, and ready for departure
-   (ready for takeoff is accepted). Do not infer an omitted element from the
+   (ready for takeoff is accepted). “Request departure” alone is not an accepted
+   readiness equivalent, even when the other initial-call fields are complete.
+   Treat it as unsupported but possibly equivalent phrasing: request clarification,
+   not a learner-error verdict or clearance. Do not infer an omitted element from the
    brief. Apply RT-03 clarification/correction and remain here until accepted.
 2. **Readback:** After an accepted initial call, issue the fixed clearance from
    RT-01. Evaluate each committed readback against its five required items.
@@ -230,7 +233,14 @@ initial call use recipient, callsign, position/runway, then departure intent.
 
 Example feedback is “Heading missing. Heading zero four zero. Repeat the
 readback” or “Runway incorrect. Runway three one left. Repeat the readback.”
-An unclear turn receives only clarification, not either correction. Requested
+An unclear turn receives only clarification, not either correction. For an
+otherwise complete initial call with “request departure” instead of readiness,
+say “Say again. State ready for departure or ready for takeoff in the complete
+initial call.” Retain the initial-call stage, record no learner error, and use
+the ordinary consecutive-unclear-attempt handling. A later complete initial
+call containing either accepted readiness phrase can advance. The presence of
+“request departure” alongside an accepted readiness phrase is harmless extra
+wording; it does not trigger this clarification. Requested
 help may repeat the authorized brief, clearance, expected line, or current
 attempt's findings; it does not count as a learner response or change stage.
 Help, review, and lesson-information requests are control requests, not graded
@@ -356,6 +366,9 @@ results without a live model acting as the oracle.
 | RT-A31 | Fresh Start followed by premature initial call | Issue brief under that turn's authority; do not grade or skip brief |
 | RT-A32 | Provider authentication missing while Core remains absent | Report provider authentication failure; do not attempt Core fallback or claim voice readiness |
 | RT-A33 | PTT interrupts brief or clearance to request review | Respond under RT-03 (no-attempt if appropriate); retain pending prompt; next ordinary admitted turn requests its complete repeat and is not graded |
+| RT-A34 | Otherwise complete initial call says “request departure” without an accepted readiness phrase | Ask for readiness wording in a complete initial call; no learner-error verdict or clearance; remain initial call and apply unclear-attempt handling |
+| RT-A35 | After RT-A34, complete initial call says “ready for departure” or “ready for takeoff” | Accept either in separate fixtures; reset clarification count and issue the fixed clearance |
+| RT-A36 | Complete initial call includes both “request departure” and an accepted readiness phrase | Accept; extra request wording neither blocks advancement nor triggers an advisory |
 
 Unit fixtures distinguish complete transmissions with acknowledgements,
 acknowledgements replacing required content, and post-completion acknowledgements;
