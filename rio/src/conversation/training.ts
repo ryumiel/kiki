@@ -13,7 +13,7 @@ import type {
   ProviderToolResult,
 } from "./provider";
 import { type Delivery, TrainingDrill } from "./training-drill";
-import { renderTraining, type TrainingRenderer } from "./training-renderer";
+import type { TrainingRenderer } from "./training-renderer";
 
 type LocalDelivery = {
   id: string;
@@ -63,7 +63,11 @@ export class TrainingProvider
   ) => boolean = () => false;
   constructor(
     private readonly interpreter: ConversationProvider,
-    private readonly renderer: TrainingRenderer = renderTraining,
+    private readonly renderer: TrainingRenderer = (text, slow, signal) => {
+      if (!interpreter.native?.renderNativeSpeech)
+        return Promise.reject(new Error("TRAINING_SPEECH_UNAVAILABLE"));
+      return interpreter.native.renderNativeSpeech(text, slow, signal);
+    },
   ) {
     if (!interpreter.native?.onNativeInterpretation)
       throw new Error("TRAINING_INTERPRETER_UNSUPPORTED");
@@ -76,7 +80,8 @@ export class TrainingProvider
       if (!ready) this.retire();
       this.health(ready);
     });
-    // No provider-generated assistant output or tool is authorized in Training.
+    // Ordinary provider output/tools stay suppressed. Only the separate
+    // transcript-validated speech renderer may return approved PCM.
     interpreter.native.onNativeAudio(() => false);
     interpreter.native.onNativeTranscript(() => false);
     interpreter.native.onNativeResponse(() => false);

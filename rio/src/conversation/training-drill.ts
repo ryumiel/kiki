@@ -52,7 +52,7 @@ const expected: Record<string, string> = {
   Heading: "Heading zero four zero",
   Frequency: "Frequency three six zero point two",
 };
-function normalize(text: string): string {
+export function normalizeTrainingText(text: string): string {
   return text
     .toLowerCase()
     .replace(/(\d)\.(\d)/g, "$1 point $2")
@@ -98,7 +98,7 @@ export function evaluateTraining(
   stage: "initial" | "readback",
   speechUnclear = false,
 ): Attempt {
-  let t = normalize(text);
+  let t = normalizeTrainingText(text);
   // A correction replaces only the preceding value for the same named field.
   t = t.replace(
     /\b(heading|runway|frequency|departure)\s+((?:(?:zero|one|two|three|four|five|six|seven|eight|nine|left|right|point|\d+)\s+)+)correction\s+(?:heading|runway|frequency|departure)?\s*/g,
@@ -212,7 +212,7 @@ export class TrainingDrill {
         this.pending = prompt;
       return { text: value, prompt, slow };
     };
-    const t = normalize(text);
+    const t = normalizeTrainingText(text);
     if (unclear && this.stage === "complete") return delivery("Say again.");
     if (/\breview\b/.test(t)) {
       if (!this.latest) return delivery("No attempt evaluated yet.");

@@ -25,6 +25,7 @@ import type {
   ProviderToolProposal,
   ProviderToolResult,
 } from "./provider";
+import { RealtimeTrainingRenderer } from "./training-renderer";
 
 const MINT_URL = "https://api.openai.com/v1/realtime/client_secrets";
 const MODEL = "gpt-realtime-2.1";
@@ -218,6 +219,30 @@ export class OpenAIProvider
     interruption: "cancel-response",
   } as const;
   private config: ProviderSessionConfig | null = null;
+  private readonly trainingSpeech = new RealtimeTrainingRenderer((event) => {
+    const conn = this.active;
+    if (
+      !conn?.alive ||
+      !conn.ready ||
+      !conn.bound ||
+      !this.config?.interpretationOnly
+    )
+      throw failure();
+    if (event.type === "response.cancel") {
+      if (this.trainingCancellations.size >= 128) throw failure();
+      const eventId = randomUUID();
+      this.trainingCancellations.add(eventId);
+      event.event_id = eventId;
+    }
+    this.send(conn, event);
+  });
+  renderNativeSpeech(
+    text: string,
+    slow: boolean,
+    signal: AbortSignal,
+  ): Promise<Buffer> {
+    return this.trainingSpeech.render(text, slow, signal);
+  }
   private trainingInput: Buffer[] = [];
   private trainingCancellations = new Set<string>();
   private training: {
@@ -661,6 +686,7 @@ export class OpenAIProvider
       this.config?.interpretationOnly &&
       type !== "input_audio_buffer.cleared"
     ) {
+      if (this.trainingSpeech.handle(event)) return;
       this.trainingEvent(conn, event);
       return;
     }
@@ -1127,6 +1153,7 @@ export class OpenAIProvider
   private fail(conn: Connection): void {
     if (!conn.alive) return;
     conn.alive = false;
+    if (this.active === conn) this.trainingSpeech.stop();
     conn.ready = false;
     conn.toolOutputs = [];
     conn.toolOutputBytes = 0;

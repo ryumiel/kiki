@@ -40,11 +40,12 @@ required items. Never change the clearance to match a learner's answer.
 
 Training is explicitly selected at Rio startup and identified truthfully to
 the client. DCS remains the default; absence of Core does not select Training.
-Use authenticated OpenAI interpretation and Host-authored English coaching rendered
-locally by macOS `say` with installed Samantha. This approved Training-only voice
-route replaces Marin output for this drill; General/DCS keep their existing voice.
-Missing Samantha or failed synthesis fails visibly, with no voice download or
-renderer fallback. Changing Activity requires
+Use authenticated OpenAI Realtime interpretation and Marin voice output. Rio
+authorizes English coaching from deterministic findings and the fixed lesson.
+The voice response uses isolated context and cannot grade or advance the drill.
+Buffer its audio until successful completion and a matching approved transcript;
+a changed line, invalid audio, or failed generation visibly fails the operation,
+without a local voice fallback. Changing Activity requires
 End, Rio restart with the new selection, reattachment, and explicit Start.
 
 1. **Prepare and hear the brief.** Start opens a fresh drill without speaking
@@ -220,7 +221,7 @@ current-turn interpretation, hostile output, and isolation through the actual
 Rio/native-client integration, not only a standalone evaluator.
 
 Then qualify one physical Mac journey on the authenticated OpenAI interpretation
-and local Samantha output route:
+and Realtime Marin output route:
 request the brief, make the call, hear the clearance, receive a correction,
 retry successfully, request review, interrupt speech, End, and Start again.
 Include deliberately unclear speech. Record configuration, audio devices,

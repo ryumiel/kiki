@@ -3,11 +3,7 @@ import { DeterministicProvider } from "./deterministic";
 import { ConversationSession } from "./session";
 import { TrainingProvider } from "./training";
 import { LESSON } from "./training-drill";
-import {
-  renderTraining,
-  type TrainingRenderer,
-  trainingPcm,
-} from "./training-renderer";
+import type { TrainingRenderer } from "./training-renderer";
 
 const sessions: ConversationSession[] = [];
 afterEach(async () => {
@@ -284,49 +280,3 @@ it("bounds synthesis and audible delivery even while no first audio exists", asy
   await vi.advanceTimersByTimeAsync(30_000);
   expect(f.session.nativeOperationId()).toBeNull();
 });
-function wav(pcm = Buffer.alloc(960)) {
-  const b = Buffer.alloc(44 + pcm.length);
-  b.write("RIFF");
-  b.writeUInt32LE(b.length - 8, 4);
-  b.write("WAVEfmt ", 8);
-  b.writeUInt32LE(16, 16);
-  b.writeUInt16LE(1, 20);
-  b.writeUInt16LE(1, 22);
-  b.writeUInt32LE(24000, 24);
-  b.writeUInt32LE(48000, 28);
-  b.writeUInt16LE(2, 32);
-  b.writeUInt16LE(16, 34);
-  b.write("data", 36);
-  b.writeUInt32LE(pcm.length, 40);
-  pcm.copy(b, 44);
-  return b;
-}
-it("validates actual PCM metadata, size, and nonempty audio", () => {
-  expect(trainingPcm(wav())).toEqual(Buffer.alloc(960));
-  for (const offset of [20, 22, 24, 28, 32, 34]) {
-    const b = wav();
-    b.writeUInt16LE(9, offset);
-    expect(() => trainingPcm(b)).toThrow();
-  }
-  expect(() => trainingPcm(wav(Buffer.alloc(0)))).toThrow();
-  expect(() => trainingPcm(wav().subarray(0, 45))).toThrow();
-});
-it.skipIf(process.platform !== "darwin")(
-  "synthesizes safe plain data and supports abort using actual Samantha",
-  async () => {
-    const pcm = await renderTraining(
-      "Gunfighter One One [[slnc 999999]] heading zero four zero.",
-      false,
-      new AbortController().signal,
-    );
-    expect(pcm.length).toBeGreaterThan(0);
-    const a = new AbortController();
-    const speech = renderTraining(
-      "Runway three one left. ".repeat(80),
-      true,
-      a.signal,
-    );
-    a.abort();
-    await expect(speech).rejects.toThrow();
-  },
-);

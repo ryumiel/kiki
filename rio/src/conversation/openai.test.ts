@@ -17,6 +17,7 @@ import { type ConversationObserver, ConversationSession } from "./session";
 import type { ToolDispatcher } from "./tools";
 import { CONVERSATION_TOOLS } from "./tools";
 import { TrainingProvider } from "./training";
+import { LESSON } from "./training-drill";
 
 const cleanup: Array<() => Promise<void>> = [];
 const onDarwin = it.skipIf(process.platform !== "darwin");
@@ -3371,6 +3372,93 @@ it("treats digital silence as current-turn uncertainty without asking the interp
   await vi.waitFor(() => expect(f.received).toHaveLength(2));
   expect(f.received[1]).toMatchObject({ type: "conversation.item.create" });
   expect(interpreted).toHaveBeenCalledTimes(2);
+});
+
+it.each([
+  false,
+  true,
+])("routes real Training speech events through authorization, cancel=%s", async (cancel) => {
+  const f = await fixture();
+  const provider = new TrainingProvider(f.provider);
+  const audio = vi.fn(() => true);
+  const session = new ConversationSession(
+    { sendToolRequest: vi.fn() },
+    { nativeAudio: audio },
+    10_000,
+    "training",
+  );
+  cleanup.push(() => session.close());
+  const starting = session.startNative(provider, true);
+  await vi.waitFor(() =>
+    expect(f.received[0]).toMatchObject({ type: "session.update" }),
+  );
+  f.send({
+    type: "session.updated",
+    session: (f.received[0] as { session: object }).session,
+  });
+  const op = await starting;
+  if (!op) throw new Error("Start failed");
+  expect(session.nativePress(op, 1)).toBe(true);
+  expect(session.nativeInput(op, 1, 0, Buffer.alloc(960))).toBe(true);
+  expect(session.nativeRelease(op, 1, 480)).toBe(true);
+  await vi.waitFor(() => expect(f.received).toHaveLength(2));
+  const request = f.received[1] as { response: { metadata: object } };
+  expect(request).toMatchObject({
+    type: "response.create",
+    response: { output_modalities: ["audio"], tools: [], input: [] },
+  });
+  f.send({
+    type: "response.created",
+    response: { id: "provider-speech", metadata: request.response.metadata },
+  });
+  f.send({
+    type: "response.output_audio.delta",
+    response_id: "provider-speech",
+    item_id: "spoken",
+    content_index: 0,
+    delta: Buffer.alloc(960).toString("base64"),
+  });
+  await new Promise((resolve) => setTimeout(resolve, 30));
+  expect(audio).not.toHaveBeenCalled();
+  if (cancel) {
+    expect(session.nativePress(op, 2)).toBe(true);
+    await vi.waitFor(() =>
+      expect(f.received.at(-1)).toMatchObject({
+        type: "response.cancel",
+        response_id: "provider-speech",
+      }),
+    );
+  }
+  f.send({
+    type: "response.output_audio.done",
+    response_id: "provider-speech",
+    item_id: "spoken",
+    content_index: 0,
+  });
+  f.send({
+    type: "response.done",
+    response: {
+      id: "provider-speech",
+      status: "completed",
+      metadata: request.response.metadata,
+      audio: {
+        output: { format: { type: "audio/pcm", rate: 24000 }, voice: "marin" },
+      },
+      output: [
+        {
+          id: "spoken",
+          type: "message",
+          role: "assistant",
+          status: "completed",
+          content: [{ type: "output_audio", transcript: LESSON.brief }],
+        },
+      ],
+    },
+  });
+  if (cancel) {
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    expect(audio).not.toHaveBeenCalled();
+  } else await vi.waitFor(() => expect(audio).toHaveBeenCalledOnce());
 });
 
 it("Training binds one explicit audio item and metadata response without exposing provider output", async () => {

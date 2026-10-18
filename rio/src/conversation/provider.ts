@@ -69,6 +69,11 @@ export interface NativeConversationProvider {
   onNativeInterpretation?(
     callback: (event: NativeInterpretation) => void,
   ): void;
+  renderNativeSpeech?(
+    text: string,
+    slow: boolean,
+    signal: AbortSignal,
+  ): Promise<Buffer>;
   completeNativeDelivery?(operationId: string, responseId: string): void;
   interruptNativePending?(): void;
   discardNativeInput(): Promise<void> | void;

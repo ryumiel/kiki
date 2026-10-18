@@ -70,7 +70,9 @@ updated clients retain DCS/General v2 interoperability. Update both peers to use
 Training. Its [behavior spec](../specs/radio-training.md) owns the drill and timing.
 Rio's [Training adapter](../../rio/src/conversation/training.ts) owns local speech
 identities and maps them onto the existing output/playback lifecycle. Local
-render identities never enter OpenAI cancellation or history reconciliation.
+delivery identities never enter OpenAI cancellation or history reconciliation.
+Realtime speech generation owns separate provider IDs; its buffered output is
+released only after the approved transcript and PCM pass validation.
 Measured client completion, not generation or transcript completion, makes a
 brief or clearance heard. PTT also cancels pending synthesis before first audio.
 

@@ -83,12 +83,18 @@ An entirely zero-valued PCM capture is classified locally as unintelligible,
 without asking the interpreter to infer words from digital silence. This exact
 silence check does not classify background noise or prove speech clarity.
 
-The [local renderer](src/conversation/training-renderer.ts) invokes installed
-Samantha through shell-free `say`, strips speech-command delimiter characters,
-validates bounded mono 24 kHz signed 16-bit little-endian PCM in the resulting
-WAV, and paces native frames. Cancellation revokes authority before killing
-synthesis; temporary audio is discarded. No fallback voice is selected. Client
-measured completion commits prompt delivery; End/loss discards the drill.
+The [Realtime renderer](src/conversation/training-renderer.ts) requests Marin
+audio on the authenticated connection, with isolated context containing only
+the Host-approved line and speaking-rate instruction. Deterministic Rio checks
+remain authoritative for grading and progression. The renderer quarantines
+bounded mono 24 kHz signed 16-bit little-endian PCM until successful terminal
+completion and a transcript matching the approved text, allowing the same
+numeric spellings as the lesson evaluator. A changed verdict or clearance fails
+before any generated audio reaches the client. Approved PCM then follows native
+media pacing and measured playback. Cancellation discards buffered speech and
+cancels only the renderer-owned provider response, never a local delivery ID.
+No local voice fallback is selected. Client measured completion commits prompt
+delivery; End/loss discards the drill.
 Physical pronunciation, recognition and usability qualification remain separate
 from automated tests and synthetic role simulations.
 
