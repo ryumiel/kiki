@@ -21,14 +21,15 @@ word-for-word memorization is unnecessary when all required content is present.
 The learner is an F-14B pilot at Fallon, holding short of the assigned runway,
 ready for departure. The recipient is Navy Fallon Tower.
 
-| Item | Authoritative training value | Readback check |
-| --- | --- | --- |
-| Callsign | Gunfighter One One | `READBACK_CALLSIGN` |
-| Runway | 31 Left | `RUNWAY_READBACK` |
-| Clearance | Cleared for takeoff | `TAKEOFF_CLEARANCE_READBACK` |
-| After-departure heading | 040 degrees | `HEADING_READBACK` |
-| Departure frequency | 360.2 | `FREQUENCY_READBACK` |
-| Wind context | 300 degrees at 8 knots | Not required in the readback |
+| Required readback item | Training value |
+| --- | --- |
+| Callsign | Gunfighter One One |
+| Runway | 31 Left |
+| Clearance | Cleared for takeoff |
+| After-departure heading | 040 degrees |
+| Departure frequency | 360.2 |
+
+Wind is 300 degrees at 8 knots; it is context, not a required readback item.
 
 Check all five required items in a single readback. Do not combine partial
 answers from earlier attempts. Wind, the controller name, and the word
