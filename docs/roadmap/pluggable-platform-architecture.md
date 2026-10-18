@@ -23,8 +23,9 @@ Core. General now has separate Core-free Rio composition, authoritative native
 mode reporting and client readiness, with reproducible actual-peer software
 qualification and a separately observed real microphone and audible-playback
 journey. The scoped Mac-local General outcome is qualified; local Radio Training
-is the next delivery. Training scenario/content ownership and remote iOS design
-and qualification remain open. The
+is the next delivery. The first Training drill is specified; implementation,
+required interface approval, and physical qualification remain ahead, followed by remote iOS design
+and qualification. The
 [boundary decision](../adr/activity-capability-and-client-boundaries.md) is
 accepted direction; it does not claim the target architecture already ships.
 
@@ -45,12 +46,11 @@ single-version mode reporting do not require Activity switching, a capability
 registry, external-action tools, or remote transport.
 
 Local Radio Training follows General qualification. Its
-[initial scope](../specs/radio-training.md) starts with a small approved exercise
-subset from `fighter-radio-comm-training-docs`, reorganized for Kiki use. Reuse
-existing card/readback/feedback material before designing new mechanisms. Select
-the exercise, content ownership/version boundary, minimal feedback, and simple
-drill lifecycle. Neither a generalized registry nor live Activity switching is
-required for the first training delivery.
+[owning spec](../specs/radio-training.md) selects one approved exercise from
+`fighter-radio-comm-training-docs` and defines content ownership, bounded
+feedback, drill lifetime, and acceptance. Implement and qualify that direct local
+drill using the existing voice path. Neither a generalized registry nor live
+Activity switching is required for the first training delivery.
 
 Remote iOS access then extends the local voice experience over a user-managed
 LAN. The [remote-client scope](../specs/remote-client-voice-session.md) excludes
@@ -66,8 +66,9 @@ execution and generalized remote capability hosting.
   must be updated together.
 - Core-free General must retain DCS validation and unknown/no-replay regressions.
 - Offline tests cannot establish physical Mac microphone/playback usability.
-- The selected training subset, content adaptation, minimal feedback, and drill
-  lifecycle still need concrete acceptance scenarios.
+- Training still needs approved interface changes, reliable turn-bound evidence
+  and Host-authorized feedback, implementation, and physical qualification against
+  its specified acceptance scenarios.
 - LAN connection setup, remote media/protocol design, and physical iOS
   qualification remain open; public-network hardening is excluded.
 

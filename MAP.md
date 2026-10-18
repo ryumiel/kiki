@@ -8,6 +8,7 @@
 - How do I verify the workspace? → [docs/getting-started.md#verification](docs/getting-started.md#verification)
 - Where is the docs hub? → [docs/README.md](docs/README.md)
 - Where are product and domain specs indexed? → [docs/specs/README.md](docs/specs/README.md)
+- Where is the self-contained Fallon radio lesson? → [docs/specs/radio-training-fallon-departure.md](docs/specs/radio-training-fallon-departure.md)
 - Where is the guidelines bucket index? → [docs/guidelines/README.md](docs/guidelines/README.md)
 - What is the documentation standard for this repo? → [docs/guidelines/documentation-standard.md](docs/guidelines/documentation-standard.md)
 - Where are the documentation review and gardening checklists? → [docs/guidelines/documentation-checklists.md](docs/guidelines/documentation-checklists.md)

@@ -128,7 +128,8 @@ state and evaluation; clients carry voice/control without training-state
 synchronization. The first drill is abandoned on connection loss and starts fresh
 after explicit recovery. Native and remote clients each use the single supported
 version of their respective protocol; mismatches fail without old-peer fallback.
-Detailed drill content and remote wire design remain to be specified. The [platform roadmap](../roadmap/pluggable-platform-architecture.md)
+The training spec defines the first drill; its runtime support and required
+interface changes remain future work. Remote wire design remains to be specified. The [platform roadmap](../roadmap/pluggable-platform-architecture.md)
 owns sequencing; the earlier plugin RFC does not define this accepted transition.
 
 ## Strict Boundaries
