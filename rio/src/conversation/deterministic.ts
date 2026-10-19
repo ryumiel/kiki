@@ -27,6 +27,7 @@ export class DeterministicProvider implements ConversationProvider {
     responseId: string;
   }> = [];
   nativeCommits = 0;
+  readonly nativeTexts: string[] = [];
   lastNativeTurn: NativeTurnIdentity | null = null;
   private interpretation: (event: NativeInterpretation) => void = () => {};
   onNativeInterpretation(callback: (event: NativeInterpretation) => void) {
@@ -90,6 +91,11 @@ export class DeterministicProvider implements ConversationProvider {
     this.lastNativeTurn = turn ? { ...turn } : null;
     this.nativeCommits++;
     this.nativeInput.length = 0;
+  }
+  commitNativeText(turn: NativeTurnIdentity, text: string) {
+    this.lastNativeTurn = { ...turn };
+    this.nativeTexts.push(text);
+    this.nativeCommits++;
   }
   async removeNativePrivateItems(_items: string[]): Promise<void> {}
   discardNativeInput() {

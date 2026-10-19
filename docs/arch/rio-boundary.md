@@ -125,21 +125,27 @@ execution. The first [training scope](../specs/radio-training.md) reuses selecte
 content through a minimal local integration; a registry is not required first.
 The initial [iOS scope](../specs/remote-client-voice-session.md) is LAN-only, with
 wider VPN/Tailscale connectivity managed by the user. The Host owns training
-state. The Scenario Director supplies context and role dialogue; the persistent
-Flight Instructor makes semantic learning assessments using private advisory
-reference checks. Director-backed Training defaults to minimal reasoning for both
-cloud sessions to reduce model deliberation latency. Session setup requires the
-provider to acknowledge the requested effort; other conversation modes retain
-their existing provider configuration. This does not bound cloud response time
-or change who owns semantic assessment. The Role Voice Provider supplies local
-MLX role speech. Training streams accepted microphone frames to the Instructor
-while PTT is held, concurrently with Director context preparation. Release and
-valid current-turn context still gate input commit and response creation.
-Canceling uploaded input requires a clear acknowledgment before the next capture.
-Once an accepted decision has fully validated Director dialogue, local role
-synthesis may overlap source-response retirement; playback remains gated on
-retirement and current-turn authority. Clients carry voice/control without owning training-state synchronization. The first drill is abandoned on connection loss and starts fresh
-after explicit recovery. Native and remote clients each use the single supported
+state. The Scenario Director controls tower behavior and scenario transitions
+from the finalized shared transcript. The Flight Instructor assesses privately
+in parallel and provides requested natural coaching; advisory reference checks
+never gate tower output. The Role Voice Provider supplies local MLX role speech.
+
+A dedicated live transcription session receives microphone frames during PTT.
+Provisional text is associated with its capture; release and the finalized
+current transcript gate dialogue decisions. The Director's text session and the
+Instructor's private assessment session can work concurrently. Public Instructor
+speech uses a separate persistent Realtime voice session so private assessment
+cannot occupy or delay the tower's playback entitlement. Director and Instructor
+use minimal reasoning where configured, without a cloud latency guarantee.
+
+The Host separates scenario state, private learning evidence and measured
+playback. It validates Director actions and allows only one current public
+speaker. Canceling capture, replacing a turn or ending the operation revokes
+late transcript, assessment, dialogue and synthesis effects. Clients carry
+voice/control without owning training-state synchronization. The first drill is
+abandoned on loss of a required dialogue/media connection and starts fresh
+after explicit recovery. Private assessment failure marks evidence unavailable
+without blocking tower behavior. Native and remote clients each use the single supported
 version of their respective protocol; mismatches fail without old-peer fallback.
 The training spec defines the first drill; its runtime support and required
 interface changes remain future work. Remote wire design remains to be specified. The [platform roadmap](../roadmap/pluggable-platform-architecture.md)

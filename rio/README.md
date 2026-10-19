@@ -67,62 +67,48 @@ Attach the Mac client, Start silently, then use PTT to request the brief. The
 [Fallon card](../docs/specs/radio-training-fallon-departure.md) supplies prompts.
 The card is read locally; no sibling checkout or download is needed.
 
-The [Training adapter](src/conversation/training-realtime.ts) coordinates three
-components:
+The [Training adapter](src/conversation/training-directed.ts) coordinates three
+roles:
 
 - [Scenario Director](src/conversation/scenario-director.ts): a persistent
-  text-only model session that supplies startup/per-turn context, selects the
-  speaker, and generates tower dialogue. It cannot award learning progression.
-- Flight Instructor: one persistent Realtime speech-to-speech session with Marin
-  output. It hears pilot PCM directly, coaches and reviews naturally, and makes
-  semantic learning assessments through private structured tools.
+  text model session that controls tower behavior, scenario transitions and
+  speaker routing using the finalized shared transcript and current scene.
+- [Flight Instructor](src/conversation/flight-instructor.ts): private semantic
+  assessment and requested natural coaching. A private text session evaluates
+  attempts independently; a separate persistent Realtime session provides Marin
+  speech for briefings, help and review. Private work never occupies the public
+  voice slot.
 - [Role Voice Provider](src/conversation/role-voice.ts): local MLX Audio synthesis
   for the Director's tower dialogue, with a separate stable voice.
 
-Both cloud sessions use the explicitly configured authorized credential source.
-The Director uses text-only Realtime responses through the existing provider
-transport. End closes both sessions; Start creates fresh conversations. The
-Director receives current Host state before each turn and supplies context to the
-Instructor. Its generated context is subordinate to immutable lesson facts,
-committed turn identity and validated Host state. Neutral per-turn context is
-prepared during accepted PTT capture so Director latency can overlap learner
-speech. Its dedicated context tool cannot return radio dialogue; a separate
-Director tool generates dialogue only after a decision. Accepted microphone frames
-stream to the Instructor’s uncommitted input buffer during capture; release and
-context readiness gate commit and response creation. Discard waits for the
-provider’s clear acknowledgment before another capture is admitted. Preparation
-is tied to the operation, utterance and authority epoch; discarded capture or
-interruption invalidates it. Prepared context may include explicit permission for
-an Instructor response after Rio accepts a briefing, completion, or conversational
-coaching decision. This avoids another Director request for those turns. Permission
-cannot authorize progression or route radio attempts to the Instructor. Radio role
-dialogue still comes from a post-decision Director request; absent permission uses
-the same explicit routing path. Each new context snapshot includes a bounded
-recent conversation: submitted pilot words and only measured-complete assistant
-speech, with truncation indicated. Skipping a routing request does not lose the
-Instructor conversation from the Director's next turn. Once the accepted decision
-and complete Director dialogue are validated, one cancelable MLX synthesis may
-run while the source response retires. Role playback still requires retirement
-and current-turn authority.
+[Shared transcription](src/conversation/live-transcription.ts) sends accepted
+microphone frames to a dedicated live transcription session during PTT. Partial
+text is provisional; only the finalized current turn can drive dialogue after
+release. All cloud connections use the explicitly authorized credential source.
+End closes sessions and invalidates pending work; Start begins fresh.
+
+The Director receives fixed lesson context at startup and current scene, pending
+prompt and measured dialogue each turn. After the final transcript, Director
+behavior and private Instructor assessment run concurrently. The Director need
+not wait for an assessment, tool result or private response retirement before
+local tower playback. A delayed, rejected or disagreeing private assessment
+cannot undo the scenario response. It belongs only to its frozen attempt;
+late results cannot replace a newer assessment. Requested review identifies
+pending or unavailable evidence explicitly.
 
 The [deterministic evaluator](src/conversation/training-drill.ts) supplies private
-advisory findings about the Instructor's interpretation of the current audio.
-The Instructor submits its literal interpretation, uncertainty and semantic decision
-in one private turn tool. Rio computes the reference locally and returns it with
-the accepted decision for coaching and review; no preliminary cloud reference
-request is required. These words are model-derived evidence, not an independent transcription
-guarantee. The model-facing evidence reports pattern matches and example wording, not
-semantic labels such as incorrect or missing. A nonmatch can still express the
-right meaning. Reference results neither award nor veto progression. The Instructor
-records an identified assessment; Rio checks lifecycle prerequisites. The Director
-then coordinates the scenario response. Ordinary exchanges contain natural role
-dialogue, not grading checklists. Explicit help/review may explain findings.
+advisory pattern findings from the shared transcript. Recognition remains
+probabilistic. Pattern matches neither award nor veto scenario transitions or
+learning assessments. The Director proposes scene actions; the Host validates
+turn authority, stage and measured prompt prerequisites. The Instructor supplies
+learning feedback without controlling the tower's response. Ordinary radio
+exchanges contain role dialogue, not grading checklists.
 
-The combined turn request explicitly uses a text-only named tool response.
-Only an authorized Instructor continuation requests audio, with tools disabled;
-tower output remains local. This avoids synthesizing private preambles. Rio also
-withholds any unexpected private routing audio and transcripts until speech is
-authorized.
+Private assessment requests text only and has no public media callbacks.
+Instructor speech is requested only when the Director routes the current turn
+to the Instructor. Tower speech always uses MLX. Neither private grading nor
+provisional transcript deltas authorize public audio.
+
 Only one speaker plays at a time. Instructor speech uses provider identities;
 MLX speech uses Host-local identities and native measured playback. Local role
 items are never sent to OpenAI for truncation. Interrupted prompts remain pending;

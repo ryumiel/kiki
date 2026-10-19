@@ -6,11 +6,14 @@ import {
   selectServiceComposition,
 } from "../transport/native-source";
 import { DeterministicProvider } from "./deterministic";
+import { RealtimeFlightInstructorAssessment } from "./flight-instructor";
 import { GrokProvider } from "./grok";
+import { OpenAILiveTranscription } from "./live-transcription";
 import { OpenAIProvider } from "./openai";
 import type { ConversationProvider } from "./provider";
 import { MlxRoleVoiceProvider } from "./role-voice";
-import { RealtimeScenarioDirector } from "./scenario-director";
+import { RadioScenarioDirector } from "./scenario-director";
+import { DirectorTrainingProvider } from "./training-directed";
 import { PersistentTrainingProvider } from "./training-realtime";
 
 /** Selection is immutable for the process; changes require a new session/restart. */
@@ -23,17 +26,17 @@ export function configuredProvider(
       selection === "deterministic"
         ? new DeterministicProvider(composition.source === "native_client")
         : new OpenAIProvider(process.env.RIO_CODEX_AUTH_PATH ?? "");
-    return composition.mode === "training"
-      ? new PersistentTrainingProvider(
-          provider,
-          selection === "openai"
-            ? new RealtimeScenarioDirector(
-                new OpenAIProvider(process.env.RIO_CODEX_AUTH_PATH ?? ""),
-              )
-            : undefined,
-          selection === "openai" ? new MlxRoleVoiceProvider() : undefined,
-        )
-      : provider;
+    if (composition.mode !== "training") return provider;
+    if (selection === "deterministic")
+      return new PersistentTrainingProvider(provider);
+    const authPath = process.env.RIO_CODEX_AUTH_PATH ?? "";
+    return new DirectorTrainingProvider(
+      provider,
+      new RadioScenarioDirector(new OpenAIProvider(authPath)),
+      new MlxRoleVoiceProvider(),
+      new OpenAILiveTranscription(authPath),
+      new RealtimeFlightInstructorAssessment(new OpenAIProvider(authPath)),
+    );
   }
   if (selection !== "grok")
     throw new Error(`Unsupported RIO_PROVIDER: ${selection}`);

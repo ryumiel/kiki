@@ -80,6 +80,8 @@ export interface NativeConversationProvider {
   prepareNativeTurn?(turn: NativeTurnIdentity): void;
   appendNativeInput(audio: Buffer): void;
   commitNativeInput(turn?: NativeTurnIdentity): void;
+  /** Shared final transcript input for a speech-only native response. */
+  commitNativeText?(turn: NativeTurnIdentity, text: string): void;
   onNativeInterpretation?(
     callback: (event: NativeInterpretation) => void,
   ): void;

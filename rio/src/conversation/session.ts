@@ -859,7 +859,7 @@ export class ConversationSession {
           event.speaker === "rio" ? "kiki" : "pilot",
           event.final,
         );
-      return true;
+      return this.currentNative(op.id) === op;
     } catch {
       void this.endNative(op.id, "TRANSCRIPT_REJECTED");
       return false;

@@ -1419,7 +1419,7 @@ export class OpenAIProvider
     if (!conn) return;
     conn.context = context;
     if (this.config?.interpretationOnly) return;
-    if (!conn.ready || !conn.bound) return;
+    if (!conn.ready || (!conn.bound && !this.config?.textOnly)) return;
     const text = JSON.stringify({
       channel: context.channel,
       state: context.state ?? null,
@@ -1459,6 +1459,41 @@ export class OpenAIProvider
       });
       conn.staged += audio.length;
     }
+  }
+  commitNativeText(turn: NativeTurnIdentity, text: string): void {
+    const conn = this.active;
+    if (
+      !conn?.ready ||
+      conn.bound !== turn.operationId ||
+      conn.awaitingClear ||
+      retiring(conn.retirement) ||
+      conn.staged ||
+      this.config?.textOnly ||
+      !Number.isSafeInteger(turn.utteranceId) ||
+      turn.utteranceId < 1 ||
+      !Number.isSafeInteger(turn.authorityEpoch) ||
+      turn.authorityEpoch < 1 ||
+      typeof text !== "string" ||
+      text.length > 4096
+    )
+      throw failure();
+    this.send(conn, {
+      type: "conversation.item.create",
+      item: {
+        type: "message",
+        role: "user",
+        content: [
+          {
+            type: "input_text",
+            text: text || "[Current PTT contained no usable speech]",
+          },
+        ],
+      },
+    });
+    this.send(conn, {
+      type: "response.create",
+      response: this.responseOptions({ kind: "speech" }),
+    });
   }
   commitNativeInput(turn?: NativeTurnIdentity): void {
     const conn = this.active;

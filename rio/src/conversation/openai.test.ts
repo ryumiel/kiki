@@ -4446,3 +4446,172 @@ it("streams PTT PCM while context is pending and fences a replacement capture on
   expect(JSON.stringify(events)).not.toContain("STALE prior context");
   expect(events.filter((e) => e.type === "response.create")).toHaveLength(1);
 });
+
+it("uses released shared text for speech without staging or committing native audio", async () => {
+  const f = await fixture();
+  cleanup.push(() => f.provider.disconnect());
+  f.provider.configure({
+    profile: INITIAL_AIRBRIDGE_PROFILE,
+    instructions: "Speak only authorized Instructor dialogue",
+    tools: [],
+    reasoningEffort: "minimal",
+  });
+  const connected = f.provider.connect();
+  await vi.waitFor(() => expect(f.received).toHaveLength(1));
+  f.send({
+    type: "session.updated",
+    session: (f.received[0] as { session: object }).session,
+  });
+  await connected;
+  f.provider.bindNativeOperation("op-shared");
+  f.provider.commitNativeText(
+    { operationId: "op-shared", utteranceId: 1, authorityEpoch: 1 },
+    "Why is heading required?",
+  );
+  await vi.waitFor(() => expect(f.received).toHaveLength(3));
+  expect(f.received[1]).toMatchObject({
+    type: "conversation.item.create",
+    item: {
+      role: "user",
+      content: [{ type: "input_text", text: "Why is heading required?" }],
+    },
+  });
+  expect(f.received[2]).toMatchObject({
+    type: "response.create",
+    response: { output_modalities: ["audio"], tool_choice: "none" },
+  });
+  expect(
+    f.received.some((e) =>
+      (e as { type: string }).type.startsWith("input_audio_buffer."),
+    ),
+  ).toBe(false);
+  expect(() =>
+    f.provider.commitNativeText(
+      { operationId: "stale", utteranceId: 2, authorityEpoch: 2 },
+      "bad",
+    ),
+  ).toThrow();
+});
+
+it("shares bounded provisional context with an unbound text-only Director without inference", async () => {
+  const { RadioScenarioDirector } = await import("./scenario-director");
+  const f = await fixture();
+  const director = new RadioScenarioDirector(f.provider);
+  cleanup.push(() => director.disconnect());
+  const connected = director.connect();
+  await vi.waitFor(() => expect(f.received).toHaveLength(1));
+  f.send({
+    type: "session.updated",
+    session: (f.received[0] as { session: object }).session,
+  });
+  await connected;
+  director.observe({
+    phase: "capture",
+    provisional: true,
+    text: "Navy Fallon",
+  });
+  await vi.waitFor(() => expect(f.received).toHaveLength(2));
+  expect(f.received[1]).toMatchObject({
+    type: "conversation.item.create",
+    item: { role: "system" },
+  });
+  expect(
+    f.received.some((e) => (e as { type: string }).type === "response.create"),
+  ).toBe(false);
+  const pending = director.act(
+    {
+      phase: "released",
+      finalTranscript: { text: "Navy Fallon Tower", unclear: false },
+    },
+    new AbortController().signal,
+  );
+  await vi.waitFor(() => expect(f.received).toHaveLength(4));
+  expect(f.received[3]).toMatchObject({
+    type: "response.create",
+    response: {
+      output_modalities: ["text"],
+      tool_choice: { type: "function", name: "radio_scene" },
+    },
+  });
+  f.send({ type: "response.created", response: { id: "scene-1" } });
+  f.send({
+    type: "response.done",
+    response: {
+      id: "scene-1",
+      status: "completed",
+      output: [
+        {
+          type: "function_call",
+          name: "radio_scene",
+          call_id: "scene-call",
+          arguments: JSON.stringify({
+            action: "clarify",
+            speaker: "tower",
+            context: "",
+            dialogue: "Say again your complete call.",
+            slow: false,
+          }),
+        },
+      ],
+    },
+  });
+  await expect(pending).resolves.toMatchObject({
+    action: "clarify",
+    speaker: "tower",
+  });
+});
+
+it("Director required health reports unexpected loss and never reconnects from act", async () => {
+  const { RadioScenarioDirector } = await import("./scenario-director");
+  const f = await fixture();
+  const director = new RadioScenarioDirector(f.provider);
+  cleanup.push(() => director.disconnect());
+  const health = vi.fn();
+  director.onHealth(health);
+  const connected = director.connect();
+  await vi.waitFor(() => expect(f.received).toHaveLength(1));
+  f.send({
+    type: "session.updated",
+    session: (f.received[0] as { session: object }).session,
+  });
+  await connected;
+  expect(health).toHaveBeenLastCalledWith(true);
+  await f.provider.disconnect();
+  expect(health).toHaveBeenLastCalledWith(false);
+  await expect(
+    director.act({ phase: "released" }, new AbortController().signal),
+  ).rejects.toThrow("DIRECTOR_UNAVAILABLE");
+  expect(f.requests).toHaveLength(1);
+});
+it("intentional Director turn cancellation retires its text session without reporting required loss", async () => {
+  const { RadioScenarioDirector } = await import("./scenario-director");
+  const f = await fixture();
+  const director = new RadioScenarioDirector(f.provider);
+  cleanup.push(() => director.disconnect());
+  const health = vi.fn();
+  director.onHealth(health);
+  const connected = director.connect();
+  await vi.waitFor(() => expect(f.received).toHaveLength(1));
+  f.send({
+    type: "session.updated",
+    session: (f.received[0] as { session: object }).session,
+  });
+  await connected;
+  const controller = new AbortController();
+  const request = director.act({ phase: "released" }, controller.signal);
+  const rejected = expect(request).rejects.toThrow();
+  await vi.waitFor(() => expect(f.received).toHaveLength(3));
+  controller.abort();
+  await rejected;
+  expect(health.mock.calls).toEqual([[true]]);
+  const reconnect = director.connect();
+  await vi.waitFor(() => expect(f.received).toHaveLength(4));
+  f.sockets[1].send(
+    JSON.stringify({
+      type: "session.updated",
+      session: (f.received[3] as { session: object }).session,
+    }),
+  );
+  await reconnect;
+  expect(health.mock.calls).toEqual([[true], [true]]);
+});
