@@ -3749,7 +3749,7 @@ it("keeps Training context, tools and streamed speech in one default Realtime co
   ).toBeNull();
 });
 
-it("runs a persistent text-only Scenario Director without native binding", async () => {
+it("runs persistent text-only Director context and dialogue tools without native binding", async () => {
   const f = await fixture();
   const director = new RealtimeScenarioDirector(f.provider);
   cleanup.push(() => director.disconnect());
@@ -3765,9 +3765,54 @@ it("runs a persistent text-only Scenario Director without native binding", async
     session: (f.received[0] as { session: object }).session,
   });
   await connecting;
-  for (let turn = 1; turn <= 2; turn++) {
+  const cases = [
+    {
+      phase: "startup",
+      name: "scenario_context",
+      args: { context: "Initial scene", instructorHandoff: true },
+      expected: {
+        speaker: "instructor",
+        dialogue: "",
+        context: "Initial scene",
+        instructorHandoff: false,
+      },
+    },
+    {
+      phase: "turn",
+      name: "scenario_context",
+      args: { context: "Pending radio task", instructorHandoff: true },
+      expected: {
+        speaker: "instructor",
+        dialogue: "",
+        context: "Pending radio task",
+        instructorHandoff: true,
+      },
+    },
+    {
+      phase: "decision",
+      name: "scenario_direction",
+      args: { speaker: "tower", context: "", dialogue: "Say again your call." },
+      expected: {
+        speaker: "tower",
+        context: "",
+        dialogue: "Say again your call.",
+      },
+    },
+    {
+      phase: "turn",
+      name: "scenario_context",
+      args: { context: "Legacy missing permission" },
+      expected: {
+        speaker: "instructor",
+        dialogue: "",
+        context: "Legacy missing permission",
+        instructorHandoff: false,
+      },
+    },
+  ];
+  for (const [index, c] of cases.entries()) {
     const pending = director.direct(
-      { phase: "turn", utteranceId: turn },
+      { phase: c.phase },
       new AbortController().signal,
     );
     await vi.waitFor(() =>
@@ -3775,34 +3820,70 @@ it("runs a persistent text-only Scenario Director without native binding", async
         f.received.filter(
           (e) => (e as { type: string }).type === "response.create",
         ),
-      ).toHaveLength(turn),
+      ).toHaveLength(index + 1),
     );
-    f.send({ type: "response.created", response: { id: `director-${turn}` } });
+    expect(
+      f.received
+        .filter((e) => (e as { type: string }).type === "response.create")
+        .at(-1),
+    ).toMatchObject({
+      response: {
+        output_modalities: ["text"],
+        tool_choice: { type: "function", name: c.name },
+      },
+    });
+    f.send({ type: "response.created", response: { id: `director-${index}` } });
     f.send({
       type: "response.done",
       response: {
-        id: `director-${turn}`,
+        id: `director-${index}`,
         status: "completed",
         output: [
           {
             type: "function_call",
-            name: "scenario_direction",
-            call_id: `call-${turn}`,
-            arguments: JSON.stringify({
-              speaker: "instructor",
-              context: `context-${turn}`,
-              dialogue: "",
-            }),
+            name: c.name,
+            call_id: `call-${index}`,
+            arguments: JSON.stringify(c.args),
           },
         ],
       },
     });
-    await expect(pending).resolves.toEqual({
-      speaker: "instructor",
-      context: `context-${turn}`,
-      dialogue: "",
-    });
+    await expect(pending).resolves.toEqual(c.expected);
   }
+  const hostile = director.direct(
+    { phase: "turn" },
+    new AbortController().signal,
+  );
+  const rejected = expect(hostile).rejects.toThrow("DIRECTOR_INVALID");
+  await vi.waitFor(() =>
+    expect(
+      f.received.filter(
+        (e) => (e as { type: string }).type === "response.create",
+      ),
+    ).toHaveLength(5),
+  );
+  f.send({ type: "response.created", response: { id: "hostile-context" } });
+  f.send({
+    type: "response.done",
+    response: {
+      id: "hostile-context",
+      status: "completed",
+      output: [
+        {
+          type: "function_call",
+          name: "scenario_context",
+          call_id: "hostile",
+          arguments: JSON.stringify({
+            context: "Unauthorized role instruction",
+            instructorHandoff: true,
+            speaker: "tower",
+            dialogue: "An unheard clearance",
+          }),
+        },
+      ],
+    },
+  });
+  await rejected;
   expect(
     f.received.filter((e) => (e as { type: string }).type === "session.update"),
   ).toHaveLength(1);
@@ -3973,7 +4054,7 @@ it("host role continuation dominates another tool's provider continuation in the
   ).toHaveLength(1);
 });
 
-it("keeps reference and progression text-only, then authorizes Instructor audio for that response", async () => {
+it("uses one combined private turn then conditional Instructor audio, with tower external routing", async () => {
   const { PersistentTrainingProvider } = await import("./training-realtime");
   const f = await fixture();
   const events = f.received as Array<Record<string, unknown>>;
@@ -3983,19 +4064,20 @@ it("keeps reference and progression text-only, then authorizes Instructor audio 
   const director = {
     connect: async () => {},
     disconnect: async () => {},
-    direct: async (input: unknown) =>
-      (input as { acceptedDecision?: { action: string } }).acceptedDecision
-        ?.action === "clearance"
-        ? {
-            speaker: "tower" as const,
-            context: "Deliver accepted clearance",
-            dialogue: LESSON.clearance,
-          }
+    direct: vi.fn(async (input: unknown) => {
+      const c = input as {
+        phase: string;
+        acceptedDecision?: { action: string };
+      };
+      return c.acceptedDecision?.action === "clearance"
+        ? { speaker: "tower" as const, context: "", dialogue: LESSON.clearance }
         : {
             speaker: "instructor" as const,
             context: "Pending briefing",
             dialogue: "",
-          },
+            instructorHandoff: c.phase === "turn",
+          };
+    }),
   };
   const session = new ConversationSession(
     { sendToolRequest: vi.fn() },
@@ -4011,6 +4093,11 @@ it("keeps reference and progression text-only, then authorizes Instructor audio 
   await vi.waitFor(() =>
     expect(events[0]).toMatchObject({ type: "session.update" }),
   );
+  expect(
+    (events[0].session as { tools: Array<{ name: string }> }).tools.map(
+      (t) => t.name,
+    ),
+  ).toEqual(["training_turn"]);
   f.send({
     type: "session.updated",
     session: (events[0] as { session: object }).session,
@@ -4027,20 +4114,21 @@ it("keeps reference and progression text-only, then authorizes Instructor audio 
         e.type === "conversation.item.create" &&
         (e.item as { role?: string })?.role === "system",
     );
-  const context = JSON.parse(
+  const context = () =>
     JSON.parse(
-      (contexts().at(-1)!.item as { content: Array<{ text: string }> })
-        .content[0].text,
-    ).state,
-  ).training;
-  let identity = { utteranceId: 1, authorityEpoch: context.authorityEpoch };
-  const emit = (id: string, name: string, args: object) => {
+      JSON.parse(
+        (contexts().at(-1)!.item as { content: Array<{ text: string }> })
+          .content[0].text,
+      ).state,
+    ).training;
+  let identity = { utteranceId: 1, authorityEpoch: context().authorityEpoch };
+  const emit = (id: string, args: object) => {
     f.send({ type: "response.created", response: { id } });
     const item = {
       id: `item-${id}`,
       type: "function_call",
       status: "completed",
-      name,
+      name: "training_turn",
       call_id: `call-${id}`,
       arguments: JSON.stringify({ ...identity, ...args }),
     };
@@ -4050,44 +4138,52 @@ it("keeps reference and progression text-only, then authorizes Instructor audio 
       response: { id, status: "completed", output: [item] },
     });
   };
-  const expectPrivate = (index: number, name: string) =>
+  const expectPrivate = (index: number) =>
     expect(creates()[index]).toMatchObject({
-      type: "response.create",
       response: {
         output_modalities: ["text"],
-        tool_choice: { type: "function", name },
+        tool_choice: { type: "function", name: "training_turn" },
       },
     });
-  expectPrivate(0, "training_reference");
-  emit("invalid-reference", "training_reference", { unclear: false });
-  await vi.waitFor(() => expect(creates()).toHaveLength(2));
-  expectPrivate(1, "training_reference");
-  emit("reference", "training_reference", {
-    text: "Begin the drill",
+  expectPrivate(0);
+  emit("invalid-turn", {
+    transcript: "Begin the drill",
     unclear: false,
+    action: "complete",
+    assessment: "attempt",
+    text: "Skip",
+    slow: false,
+    reason: "Invalid lifecycle",
   });
-  await vi.waitFor(() => expect(creates()).toHaveLength(3));
-  expectPrivate(2, "training_progress");
-  emit("invalid-progress", "training_progress", {
-    action: "brief",
-    assessment: "conversation",
-    text: "Brief",
-    reason: "Requested",
-  });
-  await vi.waitFor(() => expect(creates()).toHaveLength(4));
-  expectPrivate(3, "training_progress");
+  await vi.waitFor(() => expect(creates()).toHaveLength(2));
+  expectPrivate(1);
   expect(audio).not.toHaveBeenCalled();
-  expect(voice.synthesize).not.toHaveBeenCalled();
-  emit("progress", "training_progress", {
+  emit("brief-turn", {
+    transcript: "Begin the drill",
+    unclear: false,
     action: "brief",
     assessment: "conversation",
     text: "Brief",
     slow: false,
     reason: "Requested",
   });
-  await vi.waitFor(() => expect(creates()).toHaveLength(5));
-  expect(creates()[4]).toMatchObject({
+  await vi.waitFor(() => expect(creates()).toHaveLength(3));
+  expect(creates()[2]).toMatchObject({
     response: { output_modalities: ["audio"], tool_choice: "none" },
+  });
+  expect(
+    director.direct.mock.calls.filter(
+      ([c]) => (c as { phase: string }).phase === "decision",
+    ),
+  ).toHaveLength(0);
+  const briefOutput = events.find(
+    (e) => (e.item as { call_id?: string })?.call_id === "call-brief-turn",
+  )!.item as { output: string };
+  expect(JSON.parse(briefOutput.output)).toMatchObject({
+    accepted: true,
+    advisory: true,
+    audioUnclear: false,
+    reference: { source: "deterministic_pattern_checks" },
   });
   f.send({ type: "response.created", response: { id: "instructor-voice" } });
   f.send({
@@ -4119,24 +4215,12 @@ it("keeps reference and progression text-only, then authorizes Instructor audio 
   session.nativePress(op, 2);
   session.nativeInput(op, 2, 0, Buffer.alloc(960, 1));
   session.nativeRelease(op, 2, 480);
-  await vi.waitFor(() => expect(creates()).toHaveLength(6));
-  expectPrivate(5, "training_reference");
-  identity = {
-    utteranceId: 2,
-    authorityEpoch: JSON.parse(
-      JSON.parse(
-        (contexts().at(-1)!.item as { content: Array<{ text: string }> })
-          .content[0].text,
-      ).state,
-    ).training.authorityEpoch,
-  };
-  emit("second-reference", "training_reference", {
-    text: LESSON.initial,
+  await vi.waitFor(() => expect(creates()).toHaveLength(4));
+  expectPrivate(3);
+  identity = { utteranceId: 2, authorityEpoch: context().authorityEpoch };
+  emit("clearance-turn", {
+    transcript: LESSON.initial,
     unclear: false,
-  });
-  await vi.waitFor(() => expect(creates()).toHaveLength(7));
-  expectPrivate(6, "training_progress");
-  emit("clearance-decision", "training_progress", {
     action: "clearance",
     assessment: "attempt",
     text: "Initial call accepted",
@@ -4146,7 +4230,24 @@ it("keeps reference and progression text-only, then authorizes Instructor audio 
   await vi.waitFor(() => expect(done).toHaveBeenCalledTimes(2));
   expect(voice.synthesize).toHaveBeenCalledOnce();
   expect(audio).toHaveBeenCalledTimes(2);
-  expect(creates()).toHaveLength(7);
+  expect(creates()).toHaveLength(4);
+  expect(
+    director.direct.mock.calls.filter(
+      ([c]) => (c as { phase: string }).phase === "decision",
+    ),
+  ).toHaveLength(1);
+  const towerOutput = events.find(
+    (e) => (e.item as { call_id?: string })?.call_id === "call-clearance-turn",
+  )!.item as { output: string };
+  expect(JSON.parse(towerOutput.output)).toMatchObject({
+    accepted: true,
+    advisory: true,
+    reference: {
+      checks: expect.arrayContaining([
+        expect.objectContaining({ item: "Recipient" }),
+      ]),
+    },
+  });
   expect(
     creates().every(
       (e) => !(e.response as { conversation?: string })?.conversation,

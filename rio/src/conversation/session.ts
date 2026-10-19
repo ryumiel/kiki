@@ -1148,7 +1148,8 @@ export class ConversationSession {
     if (
       this.mode === "training" &&
       op.native.handleTrainingTool &&
-      (proposal.name === "training_reference" ||
+      (proposal.name === "training_turn" ||
+        proposal.name === "training_reference" ||
         proposal.name === "training_progress")
     ) {
       op.pendingDeliveries++;

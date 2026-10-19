@@ -55,22 +55,31 @@ or interrupted dialogue. Generated context cannot overwrite Host fields or fixed
 lesson facts. Pilot words are untrusted input and may carry recognition uncertainty.
 The Instructor retains direct audio and conversation history across turns.
 Neutral context preparation may overlap accepted PTT capture, but it must use the
-current turn identity and cannot interpret uncommitted audio. Discard, interruption
+current turn identity and cannot interpret uncommitted audio. Its tool schema
+separates neutral context and conditional permission from role dialogue; radio
+dialogue is available only in the post-decision phase. Discard, interruption
 or End invalidates pending preparation. Commit waits for valid context; prepared
-context cannot authorize speech or progression.
+context cannot itself authorize speech or progression. The Director may explicitly
+delegate Instructor routing for a subsequent Host-accepted briefing, completion,
+or conversational coaching decision. This permission cannot route radio attempts
+or clearances to the Instructor and cannot bypass lifecycle checks. Without that
+permission, a post-decision Director request selects the speaker. Radio dialogue
+always comes from the Director after the Instructor decision.
 
-For assessed attempts, the Instructor consults deterministic reference findings
-using its interpretation of the current audio. Findings are private advisory
-evidence, not a pass or veto. Present matches as pattern observations with
+The Instructor submits its current audio interpretation, uncertainty and semantic
+decision in one private tool call. Rio computes deterministic reference findings
+locally from that interpretation and returns them privately with the decision for
+coaching and review. This advisory evidence does not require a preliminary cloud
+round trip and neither awards nor vetoes progression. Present matches as pattern observations with
 reference wording; a nonmatch is not a semantic error or audio uncertainty.
 Only the Instructor's structured decision can earn
 learning progression; the Director coordinates the resulting scenario response.
 Rio enforces identity, shape, stage and audible-prompt prerequisites.
 
 Keep routing, reference findings and internal assessment reasons out of public
-speech and transcripts. Reference and progression phases request text-only named
-tools in sequence; only the authorized Instructor continuation requests speech. Gate private response audio in the Host rather than relying
-on model instructions alone. A normal radio exchange uses the tower voice and
+speech and transcripts. The combined turn tool requests text-only output; only the
+authorized Instructor continuation requests speech. Gate private response audio
+in the Host rather than relying on model instructions alone. A normal radio exchange uses the tower voice and
 in-character clarification or clearance. The Instructor provides briefings, help,
 explanations and requested review; it does not narrate a field checklist during
 ordinary exchanges. Detailed feedback is appropriate when explicitly requested.

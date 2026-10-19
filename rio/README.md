@@ -86,14 +86,25 @@ Director receives current Host state before each turn and supplies context to th
 Instructor. Its generated context is subordinate to immutable lesson facts,
 committed turn identity and validated Host state. Neutral per-turn context is
 prepared during accepted PTT capture so Director latency can overlap learner
-speech. Audio remains buffered until release and context readiness. Preparation
+speech. Its dedicated context tool cannot return radio dialogue; a separate
+Director tool generates dialogue only after a decision. Audio remains buffered until release and context readiness. Preparation
 is tied to the operation, utterance and authority epoch; discarded capture or
-interruption invalidates it. The post-decision Director still selects the speaker
-and generates role dialogue after the Instructor decides.
+interruption invalidates it. Prepared context may include explicit permission for
+an Instructor response after Rio accepts a briefing, completion, or conversational
+coaching decision. This avoids another Director request for those turns. Permission
+cannot authorize progression or route radio attempts to the Instructor. Radio role
+dialogue still comes from a post-decision Director request; absent permission uses
+the same explicit routing path. Each new context snapshot includes a bounded
+recent conversation: submitted pilot words and only measured-complete assistant
+speech, with truncation indicated. Skipping a routing request does not lose the
+Instructor conversation from the Director's next turn.
 
 The [deterministic evaluator](src/conversation/training-drill.ts) supplies private
 advisory findings about the Instructor's interpretation of the current audio.
-These words are model-derived evidence, not an independent transcription
+The Instructor submits its literal interpretation, uncertainty and semantic decision
+in one private turn tool. Rio computes the reference locally and returns it with
+the accepted decision for coaching and review; no preliminary cloud reference
+request is required. These words are model-derived evidence, not an independent transcription
 guarantee. The model-facing evidence reports pattern matches and example wording, not
 semantic labels such as incorrect or missing. A nonmatch can still express the
 right meaning. Reference results neither award nor veto progression. The Instructor
@@ -101,7 +112,7 @@ records an identified assessment; Rio checks lifecycle prerequisites. The Direct
 then coordinates the scenario response. Ordinary exchanges contain natural role
 dialogue, not grading checklists. Explicit help/review may explain findings.
 
-Reference and progression requests explicitly use text-only named tool responses.
+The combined turn request explicitly uses a text-only named tool response.
 Only an authorized Instructor continuation requests audio, with tools disabled;
 tower output remains local. This avoids synthesizing private preambles. Rio also
 withholds any unexpected private routing audio and transcripts until speech is

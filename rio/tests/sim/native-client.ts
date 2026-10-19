@@ -16,7 +16,10 @@ import type { ClientSnapshot } from "../../../desktop/src/contracts/ClientSnapsh
 import { CONTRACT_VERSION } from "../../src/contracts/index";
 import { DeterministicProvider } from "../../src/conversation/deterministic";
 import { ConversationSession } from "../../src/conversation/session";
-import { LESSON } from "../../src/conversation/training-drill";
+import {
+  evaluateTraining,
+  LESSON,
+} from "../../src/conversation/training-drill";
 import { PersistentTrainingProvider } from "../../src/conversation/training-realtime";
 import { RioCoordinator } from "../../src/coordinator/coordinator";
 import {
@@ -637,23 +640,20 @@ async function trainingJourney(workerBinary: string) {
         const prompt = context.pending;
         let action = prompt || "coach";
         const assessment = prompt ? "conversation" : "attempt";
-        {
-          const advice = await tool(
-            "training_reference",
-            { text, unclear: false },
-            "reference",
-          );
-          if (
-            !prompt &&
-            advice.reference.checks.every(
-              (f: { patternMatched: boolean }) => f.patternMatched,
-            )
-          )
-            action = context.stage === "initial" ? "clearance" : "complete";
-        }
+        if (
+          !prompt &&
+          evaluateTraining(
+            text,
+            context.stage === "initial" ? "initial" : "readback",
+            false,
+          ).findings.every((f) => f.state === "matched")
+        )
+          action = context.stage === "initial" ? "clearance" : "complete";
         const accepted = await tool(
-          "training_progress",
+          "training_turn",
           {
+            transcript: text,
+            unclear: false,
             action,
             assessment,
             text: expected,
@@ -666,10 +666,11 @@ async function trainingJourney(workerBinary: string) {
         roleAudio = accepted.direction?.speaker === "tower";
         spoken = accepted.prompt || expected;
       } else {
-        await tool("training_reference", { text, unclear: false }, "reference");
         await tool(
-          "training_progress",
+          "training_turn",
           {
+            transcript: text,
+            unclear: false,
             action: "coach",
             assessment: "conversation",
             text: expected,

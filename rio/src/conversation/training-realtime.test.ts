@@ -1,6 +1,6 @@
 import { afterEach, expect, it, vi } from "vitest";
 import { DeterministicProvider } from "./deterministic";
-import type { ScenarioDirector } from "./scenario-director";
+import type { Direction, ScenarioDirector } from "./scenario-director";
 import { ConversationSession } from "./session";
 import { LESSON } from "./training-drill";
 import { PersistentTrainingProvider } from "./training-realtime";
@@ -21,9 +21,14 @@ async function fixture(
     (_op: string, _output: number, _start: number, _pcm: Buffer) => true,
   );
   const done = vi.fn();
+  const transcript = vi.fn();
   const session = new ConversationSession(
     { sendToolRequest: dispatch },
-    { nativeAudio: audio, nativeOutputDone: done },
+    {
+      nativeAudio: audio,
+      nativeOutputDone: done,
+      nativeTranscript: transcript,
+    },
     10000,
     "training",
   );
@@ -32,13 +37,16 @@ async function fixture(
   let utterance = 0;
   let response = 0;
   let current = "";
-  let referenceProvided = false;
-  const turn = () => {
-    referenceProvided = false;
+  let interpretation = { text: "Begin the drill", unclear: false };
+  const interpret = (text: string, unclear = false) => {
+    interpretation = { text, unclear };
+  };
+  const turn = (silent = false) => {
+    interpretation = { text: "Begin the drill", unclear: false };
     expect(session.nativePress(op, ++utterance)).toBe(true);
-    expect(session.nativeInput(op, utterance, 0, Buffer.alloc(960, 1))).toBe(
-      true,
-    );
+    expect(
+      session.nativeInput(op, utterance, 0, Buffer.alloc(960, silent ? 0 : 1)),
+    ).toBe(true);
     expect(session.nativeRelease(op, utterance, 480)).toBe(true);
   };
   const begin = () => {
@@ -47,7 +55,6 @@ async function fixture(
     return current;
   };
   const tool = async (name: string, args: Record<string, unknown>) => {
-    if (name === "training_reference") referenceProvided = true;
     const result = await base.proposeNative({
       operationId: op,
       responseId: current,
@@ -88,22 +95,17 @@ async function fixture(
         session.nativePlayback(op, done.mock.calls.at(-1)![1], 480, "complete"),
       ).toBe(true);
   };
-  const progress = async (action: string, assessment = "conversation") => {
-    if (director && !referenceProvided) {
-      await tool("training_reference", {
-        text: "Begin the drill",
-        unclear: false,
-      });
-      begin();
-    }
-    return tool("training_progress", {
+  const progress = async (action: string, assessment = "conversation") =>
+    tool(director ? "training_turn" : "training_progress", {
+      ...(director
+        ? { transcript: interpretation.text, unclear: interpretation.unclear }
+        : {}),
       action,
       assessment,
       text: "Natural coaching summary",
       slow: false,
       reason: "Model decision",
     });
-  };
   return {
     base,
     p,
@@ -117,7 +119,9 @@ async function fixture(
     tool,
     say,
     progress,
+    interpret,
     done,
+    transcript,
   };
 }
 it("loads lesson at session startup and supplies context before every direct audio commit", async () => {
@@ -274,25 +278,28 @@ it("End and fresh Start reset the provider conversation and Host state", async (
   ).toMatchObject({ stage: "initial", pending: "brief", latest: null });
 });
 
-function architecture() {
+function architecture(instructorHandoff = false) {
   const director = {
     connect: vi.fn(async () => {}),
     disconnect: vi.fn(async () => {}),
-    direct: vi.fn(async (context: unknown, _signal: AbortSignal) => {
-      const c = context as {
-        phase: string;
-        acceptedDecision?: { action: string };
-      };
-      return {
-        speaker:
-          c.acceptedDecision?.action === "clearance"
-            ? ("tower" as const)
-            : ("instructor" as const),
-        context: "Trusted Fallon context",
-        dialogue:
-          c.acceptedDecision?.action === "clearance" ? LESSON.clearance : "",
-      };
-    }),
+    direct: vi.fn(
+      async (context: unknown, _signal: AbortSignal): Promise<Direction> => {
+        const c = context as {
+          phase: string;
+          acceptedDecision?: { action: string };
+        };
+        return {
+          instructorHandoff: instructorHandoff && c.phase === "turn",
+          speaker:
+            c.acceptedDecision?.action === "clearance"
+              ? ("tower" as const)
+              : ("instructor" as const),
+          context: "Trusted Fallon context",
+          dialogue:
+            c.acceptedDecision?.action === "clearance" ? LESSON.clearance : "",
+        };
+      },
+    ),
   };
   const voice = {
     synthesize: vi.fn(async (): Promise<Buffer> => Buffer.alloc(960, 4)),
@@ -316,20 +323,14 @@ it("Director supplies context each turn; gates private preambles and routes towe
     ),
   ).toBe(true);
   expect(f.audio).not.toHaveBeenCalled();
-  await f.tool("training_reference", {
-    text: "Begin the drill",
-    unclear: false,
-  });
-  f.begin();
   await f.progress("brief");
   f.say(LESSON.brief);
   f.turn();
   await vi.waitFor(() => expect(f.base.nativeCommits).toBe(2));
+  f.interpret(LESSON.initial.replace("ready for departure", "ready to depart"));
   f.begin();
-  const privateReference = await f.tool("training_reference", {
-    text: LESSON.initial.replace("ready for departure", "ready to depart"),
-    unclear: false,
-  });
+  const accepted = await f.progress("clearance", "attempt");
+  const privateReference = accepted;
   expect(privateReference.audioUnclear).toBe(false);
   expect(privateReference.reference.checks).toContainEqual({
     item: "Readiness",
@@ -338,9 +339,6 @@ it("Director supplies context each turn; gates private preambles and routes towe
   });
   expect(privateReference.reference.unclear).toBeUndefined();
   expect(privateReference.reference.findings).toBeUndefined();
-  expect(privateReference.reference.patternIncomplete).toBeUndefined();
-  f.begin();
-  const accepted = await f.progress("clearance", "attempt");
   expect(accepted).toMatchObject({
     accepted: true,
     direction: { speaker: "tower" },
@@ -389,8 +387,7 @@ it("End aborts synthesis and prevents late role output without replacing the voi
   f.say(LESSON.brief);
   f.turn();
   await vi.waitFor(() => expect(f.base.nativeCommits).toBe(2));
-  f.begin();
-  await f.tool("training_reference", { text: LESSON.initial, unclear: false });
+  f.interpret(LESSON.initial);
   f.begin();
   await f.progress("clearance", "attempt");
   await vi.waitFor(() => expect(a.voice.synthesize).toHaveBeenCalledOnce());
@@ -482,8 +479,7 @@ it("rejects MLX failure and retires the Training operation without fallback spee
   f.say(LESSON.brief);
   f.turn();
   await vi.waitFor(() => expect(f.base.nativeCommits).toBe(2));
-  f.begin();
-  await f.tool("training_reference", { text: LESSON.initial, unclear: false });
+  f.interpret(LESSON.initial);
   f.begin();
   await f.progress("clearance", "attempt");
   await vi.waitFor(() => expect(a.director.disconnect).toHaveBeenCalled());
@@ -502,8 +498,7 @@ it("interrupts local role playback without cancelling or truncating Instructor i
   f.say(LESSON.brief);
   f.turn();
   await vi.waitFor(() => expect(f.base.nativeCommits).toBe(2));
-  f.begin();
-  await f.tool("training_reference", { text: LESSON.initial, unclear: false });
+  f.interpret(LESSON.initial);
   f.begin();
   await f.progress("clearance", "attempt");
   await vi.waitFor(() => expect(a.voice.synthesize).toHaveBeenCalledOnce());
@@ -522,6 +517,14 @@ it("interrupts local role playback without cancelling or truncating Instructor i
   expect(c.training.pending).toBe("clearance");
   expect(c.training.stage).toBe("initial");
   expect(c.rolePlayback.status).toBe("interrupted");
+  expect(
+    c.recentConversation.some(
+      (entry: { role: string; text: string; delivery: string }) =>
+        entry.role === "rio" &&
+        entry.text === LESSON.clearance &&
+        entry.delivery === "measured_complete",
+    ),
+  ).toBe(false);
 });
 
 it("fresh Director startup receives no prior utterance, grading or role playback", async () => {
@@ -529,11 +532,9 @@ it("fresh Director startup receives no prior utterance, grading or role playback
   const f = await fixture(a.director, a.voice);
   f.turn();
   await vi.waitFor(() => expect(f.base.nativeCommits).toBe(1));
+  f.interpret("Review my previous private attempt");
   f.begin();
-  await f.tool("training_reference", {
-    text: "Review my previous private attempt",
-    unclear: false,
-  });
+  await f.progress("coach", "conversation");
   await f.session.endNative(f.op);
   expect(await f.session.startNative(f.p, true)).toBeTruthy();
   const startup = a.director.direct.mock.calls
@@ -662,4 +663,302 @@ it("End aborts capture preparation before release and cannot inject a late conte
   await Promise.resolve();
   expect(f.base.nativeCommits).toBe(0);
   expect(f.context).toHaveBeenCalledTimes(contexts);
+});
+
+it("combines current audio and semantic decision, with local advisory and conditional Instructor handoff", async () => {
+  const a = architecture(true);
+  const f = await fixture(a.director, a.voice);
+  expect(f.base.configuration?.tools.map((t) => t.name)).toEqual([
+    "training_turn",
+  ]);
+  f.turn();
+  await vi.waitFor(() => expect(f.base.nativeCommits).toBe(1));
+  f.begin();
+  expect(await f.progress("brief")).toMatchObject({
+    accepted: true,
+    advisory: true,
+    direction: { speaker: "instructor", instructorHandoff: true },
+  });
+  expect(
+    a.director.direct.mock.calls.filter(
+      ([c]) => (c as { phase: string }).phase === "decision",
+    ),
+  ).toHaveLength(0);
+  f.say(LESSON.brief);
+  f.turn();
+  await vi.waitFor(() => expect(f.base.nativeCommits).toBe(2));
+  f.interpret("Why read back heading?");
+  f.begin();
+  expect(await f.progress("coach", "conversation")).toMatchObject({
+    accepted: true,
+    direction: { speaker: "instructor" },
+  });
+  f.say("It confirms the assigned direction.");
+  expect(
+    a.director.direct.mock.calls.filter(
+      ([c]) => (c as { phase: string }).phase === "decision",
+    ),
+  ).toHaveLength(0);
+  f.turn();
+  await vi.waitFor(() => expect(f.base.nativeCommits).toBe(3));
+  const context = JSON.parse(f.context.mock.calls.at(-1)![0].state!);
+  expect(context.recentConversation).toMatchObject([
+    { role: "pilot", text: "Why read back heading?", delivery: "submitted" },
+    {
+      role: "rio",
+      text: "It confirms the assigned direction.",
+      delivery: "measured_complete",
+    },
+  ]);
+  f.interpret(LESSON.initial.replace("ready for departure", "ready to depart"));
+  f.begin();
+  const clearance = await f.progress("clearance", "attempt");
+  expect(clearance).toMatchObject({
+    accepted: true,
+    advisory: true,
+    audioUnclear: false,
+    direction: { speaker: "tower" },
+  });
+  expect(
+    clearance.reference.checks.some(
+      (c: { item: string; patternMatched: boolean }) =>
+        c.item === "Readiness" && !c.patternMatched,
+    ),
+  ).toBe(true);
+  expect(
+    clearance.reference.checks.some(
+      (c: { item: string }) => c.item === "Recipient",
+    ),
+  ).toBe(true);
+  expect(
+    a.director.direct.mock.calls.filter(
+      ([c]) => (c as { phase: string }).phase === "decision",
+    ),
+  ).toHaveLength(1);
+  await vi.waitFor(() => expect(f.done).toHaveBeenCalledTimes(3));
+  f.session.nativePlayback(f.op, f.done.mock.calls.at(-1)![1], 480, "complete");
+  f.turn();
+  await vi.waitFor(() => expect(f.base.nativeCommits).toBe(4));
+  f.interpret(
+    LESSON.readback.replace("cleared for takeoff", "cleared to take off"),
+  );
+  f.begin();
+  expect(await f.progress("complete", "attempt")).toMatchObject({
+    accepted: true,
+    stage: "complete",
+    direction: { speaker: "instructor" },
+  });
+  expect(
+    a.director.direct.mock.calls.filter(
+      ([c]) => (c as { phase: string }).phase === "decision",
+    ),
+  ).toHaveLength(1);
+  expect(f.dispatch).not.toHaveBeenCalled();
+});
+it("rejects malformed/illegal combined turns atomically and permits a private same-turn retry", async () => {
+  const a = architecture(true);
+  const f = await fixture(a.director, a.voice);
+  f.turn();
+  await vi.waitFor(() => expect(f.base.nativeCommits).toBe(1));
+  const before = a.director.direct.mock.calls.length;
+  for (const decision of [
+    { action: "skip", assessment: "conversation" },
+    { action: "complete", assessment: "attempt" },
+  ]) {
+    f.begin();
+    expect(
+      await f.tool("training_turn", {
+        transcript: "Unaccepted attempted input",
+        unclear: false,
+        ...decision,
+        text: "Private summary",
+        slow: false,
+        reason: "Invalid lifecycle",
+      }),
+    ).toMatchObject({ accepted: false });
+    expect(f.transcript).not.toHaveBeenCalled();
+    expect(a.director.direct).toHaveBeenCalledTimes(before);
+    expect(a.voice.synthesize).not.toHaveBeenCalled();
+  }
+  f.begin();
+  expect(await f.progress("brief")).toMatchObject({
+    accepted: true,
+    stage: "initial",
+    pending: "brief",
+  });
+  expect(f.transcript).toHaveBeenCalledExactlyOnceWith(
+    f.op,
+    "pilot",
+    "Begin the drill",
+    true,
+  );
+  expect(a.director.direct).toHaveBeenCalledTimes(before);
+});
+it("missing conditional permission requires the Director for an Instructor brief", async () => {
+  const a = architecture(false);
+  const f = await fixture(a.director, a.voice);
+  f.turn();
+  await vi.waitFor(() => expect(f.base.nativeCommits).toBe(1));
+  f.begin();
+  await f.progress("brief");
+  expect(
+    a.director.direct.mock.calls.filter(
+      ([c]) => (c as { phase: string }).phase === "decision",
+    ),
+  ).toHaveLength(1);
+});
+it("End during combined pilot transcript cannot leave a delivery timer or authorize late speech", async () => {
+  const a = architecture(true);
+  const f = await fixture(a.director, a.voice);
+  f.turn();
+  await vi.waitFor(() => expect(f.base.nativeCommits).toBe(1));
+  let ending: Promise<boolean> | undefined;
+  f.transcript.mockImplementationOnce(() => {
+    ending = f.session.endNative(f.op);
+  });
+  f.begin();
+  const turn = f.base.lastNativeTurn!;
+  const result = await f.p.native.handleTrainingTool!({
+    operationId: f.op,
+    responseId: "response-1",
+    callId: "reentrant",
+    name: "training_turn",
+    arguments: {
+      utteranceId: 1,
+      authorityEpoch: turn.authorityEpoch,
+      transcript: "Begin the drill",
+      unclear: false,
+      action: "brief",
+      assessment: "conversation",
+      text: "Brief",
+      slow: false,
+      reason: "Requested",
+    },
+  });
+  expect(result).toBeNull();
+  await ending;
+  expect(Reflect.get(f.p, "deliveryTimer")).toBeNull();
+  expect(a.voice.synthesize).not.toHaveBeenCalled();
+  expect(
+    a.director.direct.mock.calls.filter(
+      ([c]) => (c as { phase: string }).phase === "decision",
+    ),
+  ).toHaveLength(0);
+  expect(await f.session.startNative(f.p, true)).toBeTruthy();
+  expect(Reflect.get(f.p, "deliveryTimer")).toBeNull();
+});
+
+it("conditional Instructor permission never bypasses Director routing for assessed or unclear radio attempts", async () => {
+  const a = architecture(true);
+  const original = a.director.direct.getMockImplementation()!;
+  a.director.direct.mockImplementation(async (context, signal) => {
+    const c = context as {
+      phase: string;
+      acceptedDecision?: { action: string; assessment: string };
+    };
+    if (c.phase === "decision" && c.acceptedDecision?.action === "coach")
+      return {
+        speaker: "tower",
+        context: "",
+        dialogue: "Say again your call.",
+      };
+    return original(context, signal);
+  });
+  const f = await fixture(a.director, a.voice);
+  f.turn();
+  await vi.waitFor(() => expect(f.base.nativeCommits).toBe(1));
+  f.begin();
+  await f.progress("brief");
+  f.say(LESSON.brief);
+  for (const [index, assessment] of ["attempt", "unclear"].entries()) {
+    f.turn();
+    await vi.waitFor(() => expect(f.base.nativeCommits).toBe(index + 2));
+    f.interpret(index === 0 ? "Wrong callsign" : "", index === 1);
+    f.begin();
+    expect(await f.progress("coach", assessment)).toMatchObject({
+      accepted: true,
+      direction: { speaker: "tower" },
+    });
+    await vi.waitFor(() => expect(f.done).toHaveBeenCalledTimes(index + 2));
+    f.session.nativePlayback(
+      f.op,
+      f.done.mock.calls.at(-1)![1],
+      480,
+      "complete",
+    );
+  }
+  expect(
+    a.director.direct.mock.calls.filter(
+      ([c]) => (c as { phase: string }).phase === "decision",
+    ),
+  ).toHaveLength(2);
+  expect(a.voice.synthesize).toHaveBeenCalledTimes(2);
+});
+it("combined grading cannot accept invented speech from digital silence", async () => {
+  const a = architecture(true);
+  const f = await fixture(a.director, a.voice);
+  f.turn();
+  await vi.waitFor(() => expect(f.base.nativeCommits).toBe(1));
+  f.begin();
+  await f.progress("brief");
+  f.say(LESSON.brief);
+  f.turn(true);
+  await vi.waitFor(() => expect(f.base.nativeCommits).toBe(2));
+  f.interpret(LESSON.initial, false);
+  f.begin();
+  const count = f.transcript.mock.calls.length;
+  expect(await f.progress("clearance", "attempt")).toMatchObject({
+    accepted: false,
+    stage: "initial",
+    pending: null,
+  });
+  expect(f.transcript).toHaveBeenCalledTimes(count);
+  expect(a.voice.synthesize).not.toHaveBeenCalled();
+  f.interpret("", true);
+  f.begin();
+  expect(await f.progress("coach", "unclear")).toMatchObject({
+    accepted: true,
+    audioUnclear: true,
+    stage: "initial",
+  });
+});
+it("Director recent history is bounded and only measured Instructor speech is marked heard", async () => {
+  const a = architecture(true);
+  const f = await fixture(a.director, a.voice);
+  f.turn();
+  await vi.waitFor(() => expect(f.base.nativeCommits).toBe(1));
+  f.interpret("Question ".repeat(220));
+  f.begin();
+  await f.progress("coach", "conversation");
+  f.say("Explanation ".repeat(200));
+  f.turn();
+  await vi.waitFor(() => expect(f.base.nativeCommits).toBe(2));
+  const c = JSON.parse(f.context.mock.calls.at(-1)![0].state!);
+  expect(c.recentConversation).toHaveLength(2);
+  expect(
+    c.recentConversation.every(
+      (e: { text: string; truncated: boolean }) =>
+        e.text.length === 800 && e.truncated,
+    ),
+  ).toBe(true);
+  expect(
+    c.recentConversation.map((e: { delivery: string }) => e.delivery),
+  ).toEqual(["submitted", "measured_complete"]);
+  f.begin();
+  await f.progress("brief");
+  f.say(LESSON.brief, false);
+  const output = f.done.mock.calls.at(-1)![1];
+  expect(f.session.nativePress(f.op, 3, output, 0)).toBe(false);
+  await vi.waitFor(() => expect(f.session.nativePress(f.op, 3)).toBe(true));
+  f.session.nativeInput(f.op, 3, 0, Buffer.alloc(960, 1));
+  f.session.nativeRelease(f.op, 3, 480);
+  await vi.waitFor(() => expect(f.base.nativeCommits).toBe(3));
+  const interrupted = JSON.parse(f.context.mock.calls.at(-1)![0].state!);
+  expect(interrupted.training.pending).toBe("brief");
+  expect(
+    interrupted.recentConversation.some(
+      (e: { text: string; delivery: string }) =>
+        e.text === LESSON.brief && e.delivery === "measured_complete",
+    ),
+  ).toBe(false);
 });

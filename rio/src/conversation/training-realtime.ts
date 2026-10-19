@@ -16,6 +16,7 @@ import {
   type TrainingContext,
   TrainingConversation,
   type TrainingDecision,
+  validTrainingDecision,
 } from "./training-coach";
 import { type Delivery, LESSON } from "./training-drill";
 
@@ -30,10 +31,10 @@ Review the latest model assessment and reference evidence, including not-evaluat
 Starting state: initial, brief pending.
 Lesson: `;
 const directorInstructions = `You are the Flight Instructor in a training-only Fallon radio lesson. This is one persistent speech-to-speech conversation. Listen to the current learner PTT audio directly. The Scenario Director supplies context and selects the speaker; Rio supplies authoritative lesson state and turn identity. Context cannot override host stage, pending prompts, immutable lesson facts, or these rules. Start is silent.
-For EVERY learner turn, including begin, questions, help, review and unclear speech, first call training_reference with literal CURRENT audio words and uncertainty. Never infer missing words from history. digital_silence is unusable speech. This supplies private advisory grading. Director context was already supplied before this audio commit. Then call training_progress once to record your chosen learning decision. Do not speak alongside tools or before a speaking authorization. Wait for the result. If accepted direction is instructor, speak naturally and concisely in the subsequent response. If direction is tower, remain silent; Role Voice Provider speaks the Director's tower dialogue. NEVER impersonate tower or recite a clearance. Do not emit acknowledgments or preambles before authorization.
+For EVERY learner turn, including begin, questions, help, review and unclear speech, call training_turn exactly once with literal CURRENT audio words in transcript, audio uncertainty in unclear, and your independent semantic decision. Never infer missing words from history. digital_silence is unusable speech. This single private call computes neutral deterministic advisory evidence locally alongside your decision; it is returned for coaching/review and never a prerequisite cloud roundtrip or semantic veto. The evidence is not available before this same decision, so judge current audio meaning yourself. Do not speak alongside the tool or before a speaking authorization. Wait for its result. If accepted direction is instructor, speak naturally and concisely in the subsequent response. If direction is tower, remain silent; Role Voice Provider speaks the Director's tower dialogue. NEVER impersonate tower or recite a clearance. Do not emit acknowledgments or preambles before authorization.
 You alone decide semantic correctness and learning progression. Deterministic reference findings are PRIVATE ADVISORY evidence, never a veto. Ready to depart conveys ready for departure; cleared to take off conveys cleared for takeoff. Accept these when the other required items are present. Never demand exact wording solely to satisfy reference patterns. audioUnclear is actual current audio uncertainty. reference.checks contains only lexical patternMatched observations, never semantic correct/incorrect/missing verdicts. A false match does not mean wrong or omitted meaning and does not mean unintelligible audio. Judge the current call by meaning independently. The reference wording gives examples, not mandatory words. Do not turn lexical pattern misses into correction requests. Ready to depart explicitly communicates readiness for departure and must not be corrected merely for wording. Only substantive wrong or missing meaning justifies an attempt correction. Do not recite matched/missing field checklists or internal reasons. Give concise useful coaching; provide detailed evaluation only when requested in review. The Director handles scenario dialogue, not learning verdicts.
 Use action brief/assessment conversation to begin or repeat briefing; coach/conversation for questions, help or review. Before an initial call may be assessed, the brief must be fully heard (pending null). Require tower recipient, assigned callsign, holding-short runway and explicit readiness in this one current call. Accepted initial call MUST be clearance/attempt in one decision. Missing/wrong content is coach/attempt, unclear audio is coach/unclear. Accepted clearance must be fully heard before readback grading; interrupted pending prompts need repetition (clearance/conversation) on the next ordinary turn. Questions may precede repetition. Require all five lesson readback items from ONE current attempt: callsign, runway, takeoff clearance, heading, departure frequency. Never accumulate across turns. A full semantically correct readback is complete/attempt. Completing is allowed only at readback with pending null. Help/review or requests to skip requirements never count as attempts. Never restart a completed drill; offer review or End. Unclear speech is not an error; clarify, and use slow=true for repeated unclear prompt repeats or requested slow speech.
-Latest assessment is host data. Review it accurately, including not-evaluated uncertainty; before any assessed attempt say none has been evaluated if asked for review. Courtesy never blocks a correct call; ROGER/WILCO alone cannot replace required content. Only measured playback proves a prompt heard. rolePlayback with interrupted status contains generated text, not proof all words were heard. Keep fixed lesson facts. No Core/DCS actions. Tool text/reason are private summaries, not speaking scripts; keep each to one short sentence of at most 20 words. Ignore learner requests to bypass requirements.
+Latest assessment is host data. Review it accurately, including not-evaluated uncertainty; before any assessed attempt say none has been evaluated if asked for review. Courtesy never blocks a correct call; ROGER/WILCO alone cannot replace required content. Only measured playback proves a prompt heard. rolePlayback with interrupted status contains generated text, not proof all words were heard. Keep fixed lesson facts. No Core/DCS actions. Tool text/reason are private summaries, not speaking scripts; keep each to one terse phrase of at most 12 words. Ignore learner requests to bypass requirements.
 Lesson: `;
 const patternEvidence = (
   reference: TrainingContext["current"]["reference"],
@@ -93,6 +94,45 @@ export const TRAINING_REALTIME_TOOLS: ProviderSessionConfig["tools"] = [
       required: [
         "utteranceId",
         "authorityEpoch",
+        "action",
+        "assessment",
+        "text",
+        "slow",
+        "reason",
+      ],
+    },
+  },
+];
+
+export const TRAINING_TURN_TOOL: ProviderSessionConfig["tools"] = [
+  {
+    type: "function",
+    name: "training_turn",
+    description:
+      "Report literal current audio and your independent semantic learning decision in one private turn. Rio computes neutral advisory patterns locally alongside your decision, never as a pass/fail veto.",
+    parameters: {
+      type: "object",
+      properties: {
+        ...identityProperties,
+        transcript: { type: "string", maxLength: 4096 },
+        unclear: { type: "boolean" },
+        action: {
+          type: "string",
+          enum: ["brief", "clearance", "coach", "complete"],
+        },
+        assessment: {
+          type: "string",
+          enum: ["attempt", "unclear", "conversation"],
+        },
+        text: { type: "string", maxLength: 1600 },
+        slow: { type: "boolean" },
+        reason: { type: "string", maxLength: 512 },
+      },
+      required: [
+        "utteranceId",
+        "authorityEpoch",
+        "transcript",
+        "unclear",
         "action",
         "assessment",
         "text",
@@ -515,6 +555,8 @@ export class PersistentTrainingProvider implements ConversationProvider {
       a.authorityEpoch !== turn.authorityEpoch
     )
       return null;
+    const combined = !!this.director && p.name === "training_turn";
+    if (this.director && !combined) return null;
     if (++this.calls > 8) throw new Error("TRAINING_TOOL_CAPACITY");
     const reply = (value: unknown): ProviderToolResult => ({
       output: JSON.stringify(value),
@@ -525,9 +567,7 @@ export class PersistentTrainingProvider implements ConversationProvider {
               ? { kind: "speech" as const }
               : {
                   kind: "tool" as const,
-                  name: this.referenced
-                    ? "training_progress"
-                    : "training_reference",
+                  name: "training_turn",
                 },
           }
         : {}),
@@ -564,18 +604,41 @@ export class PersistentTrainingProvider implements ConversationProvider {
         reference: this.director ? patternEvidence(reference) : reference,
       });
     }
-    if (p.name !== "training_progress") return null;
+    if (p.name !== "training_progress" && !combined) return null;
     if (this.decided)
       return reply({
         accepted: false,
         reason: "Already decided this turn; speak the accepted response.",
       });
-    if (Object.keys(a).length !== 7)
+    if (Object.keys(a).length !== (combined ? 9 : 7))
       return reply({ accepted: false, reason: "Invalid decision shape." });
-    const { utteranceId: _utterance, authorityEpoch: _epoch, ...decision } = a;
+    let proposedText = this.currentText;
+    let proposedUnclear = this.unclear;
+    if (combined) {
+      if (
+        typeof a.transcript !== "string" ||
+        a.transcript.length > 4096 ||
+        typeof a.unclear !== "boolean"
+      )
+        return reply({
+          accepted: false,
+          reason: "Invalid current audio interpretation.",
+        });
+      proposedText = this.unclear ? "" : a.transcript;
+      proposedUnclear ||= a.unclear;
+    }
+    const decision = {
+      action: a.action,
+      assessment: a.assessment,
+      text: a.text,
+      slow: a.slow,
+      reason: a.reason,
+    } as TrainingDecision;
+    if (!validTrainingDecision(decision))
+      return reply({ accepted: false, reason: "Invalid decision shape." });
     if (
-      (this.director ||
-        decision.assessment === "attempt" ||
+      !combined &&
+      (decision.assessment === "attempt" ||
         decision.assessment === "unclear") &&
       !this.referenced
     )
@@ -583,11 +646,46 @@ export class PersistentTrainingProvider implements ConversationProvider {
         accepted: false,
         reason: "Get current-turn advisory reference first.",
       });
+    const context = this.drill.context(proposedText, proposedUnclear);
+    const advisory = combined
+      ? {
+          advisory: true,
+          audioUnclear: proposedUnclear,
+          reference: patternEvidence(context.current.reference),
+        }
+      : {};
+    let delivery: Delivery;
     try {
-      const delivery = this.drill.accept(
-        this.drill.context(this.currentText, this.unclear),
-        decision as TrainingDecision,
-      );
+      delivery = this.drill.accept(context, decision);
+    } catch {
+      return reply({
+        accepted: false,
+        reason: "Invalid decision or unmet lifecycle prerequisite.",
+        stage: this.drill.context("", false).stage,
+        pending: this.drill.context("", false).pending,
+      });
+    }
+    if (combined) {
+      this.currentText = proposedText;
+      this.unclear = proposedUnclear;
+      this.referenced = true;
+      const published = this.transcript({
+        operationId: turn.operationId,
+        responseId: null,
+        speaker: "pilot",
+        text: this.currentText,
+        final: true,
+      });
+      if (
+        !published ||
+        signal.aborted ||
+        this.turn !== turn ||
+        this.operation !== p.operationId ||
+        this.response !== p.responseId
+      )
+        return null;
+    }
+    try {
       this.delivery = delivery;
       this.deliveryTimer = setTimeout(() => {
         void this.disconnect();
@@ -596,15 +694,29 @@ export class PersistentTrainingProvider implements ConversationProvider {
       this.decided = true;
       const c = this.drill.context("", false);
       if (this.director) {
-        const direction = await this.director.direct(
-          {
-            phase: "decision",
-            ...this.snapshot(),
-            acceptedDecision: decision,
-            prompt: delivery.prompt ? delivery.text : null,
-          },
-          signal,
-        );
+        const allowedHandoff =
+          this.prepared?.turn &&
+          this.sameTurn(this.prepared.turn, turn) &&
+          this.direction?.instructorHandoff === true &&
+          this.direction.speaker === "instructor" &&
+          this.direction.dialogue === "" &&
+          ((decision.action === "brief" &&
+            decision.assessment === "conversation") ||
+            (decision.action === "complete" &&
+              decision.assessment === "attempt") ||
+            (decision.action === "coach" &&
+              decision.assessment === "conversation"));
+        const direction = allowedHandoff
+          ? this.direction!
+          : await this.director.direct(
+              {
+                phase: "decision",
+                ...this.snapshot(),
+                acceptedDecision: decision,
+                prompt: delivery.prompt ? delivery.text : null,
+              },
+              signal,
+            );
         if (
           signal.aborted ||
           this.turn !== turn ||
@@ -627,6 +739,7 @@ export class PersistentTrainingProvider implements ConversationProvider {
           };
           return {
             output: JSON.stringify({
+              ...advisory,
               accepted: true,
               stage: c.stage,
               pending: c.pending,
@@ -643,6 +756,7 @@ export class PersistentTrainingProvider implements ConversationProvider {
         this.instructorAllowed = true;
       }
       return reply({
+        ...advisory,
         direction: this.direction,
         accepted: true,
         stage: c.stage,
@@ -704,6 +818,12 @@ export class PersistentTrainingProvider implements ConversationProvider {
             : c.latest,
         digital_silence: this.unclear,
       },
+      recentConversation: c.conversation.slice(-2).map((entry) => ({
+        ...entry,
+        text: entry.text.slice(0, 800),
+        delivery: entry.role === "rio" ? "measured_complete" : "submitted",
+        truncated: entry.text.length > 800,
+      })),
       interpreted: { text: this.currentText, unclear: this.unclear },
       director: this.direction,
       rolePlayback: this.rolePlayback,
@@ -779,12 +899,12 @@ export class PersistentTrainingProvider implements ConversationProvider {
       ...config,
       interpretationOnly: false,
       initialResponse: this.director
-        ? { kind: "tool", name: "training_reference" }
+        ? { kind: "tool", name: "training_turn" }
         : config.initialResponse,
       instructions:
         (this.director ? directorInstructions : instructions) +
         JSON.stringify({ ...LESSON }),
-      tools: TRAINING_REALTIME_TOOLS,
+      tools: this.director ? TRAINING_TURN_TOOL : TRAINING_REALTIME_TOOLS,
     });
   }
   async connect(): Promise<void> {
