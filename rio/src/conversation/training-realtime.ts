@@ -170,7 +170,6 @@ export class PersistentTrainingProvider implements ConversationProvider {
   private direction: Direction | null = null;
   private instructorAllowed = false;
   private pendingWork = false;
-  private input: Buffer[] = [];
   private prepared: {
     turn: NativeTurnIdentity;
     signal: AbortSignal;
@@ -188,6 +187,9 @@ export class PersistentTrainingProvider implements ConversationProvider {
     text: string;
     slow: boolean;
     sourceResponse: string;
+    turn: NativeTurnIdentity;
+    signal: AbortSignal;
+    audio: Promise<Buffer>;
   } | null = null;
   private roleItems = new Set<string>();
   private roleResponses = new Set<string>();
@@ -240,15 +242,13 @@ export class PersistentTrainingProvider implements ConversationProvider {
         if (!this.director) return;
         if (turn.operationId !== this.operation)
           throw new Error("TRAINING_TURN_INVALID");
-        this.input = [];
         this.silent = true;
         this.beginTurn(turn);
         this.prepareDirection(turn);
       },
       appendNativeInput: (pcm) => {
         if (pcm.some((byte) => byte !== 0)) this.silent = false;
-        if (this.director) this.input.push(Buffer.from(pcm));
-        else n.appendNativeInput(pcm);
+        n.appendNativeInput(pcm);
       },
       discardNativeInput: () => {
         if (this.director) {
@@ -257,7 +257,6 @@ export class PersistentTrainingProvider implements ConversationProvider {
           this.pendingWork = false;
         }
         this.silent = true;
-        this.input = [];
         return n.discardNativeInput();
       },
       commitNativeInput: (turn) => {
@@ -301,8 +300,6 @@ export class PersistentTrainingProvider implements ConversationProvider {
                 channel: null,
                 state: JSON.stringify(this.snapshot()),
               });
-              for (const pcm of this.input) n.appendNativeInput(pcm);
-              this.input = [];
               n.commitNativeInput(turn);
             })
             .catch(() => {
@@ -418,10 +415,11 @@ export class PersistentTrainingProvider implements ConversationProvider {
         if (!this.pendingWork) return false;
         this.controller.abort();
         this.pendingWork = false;
-        this.input = [];
         this.rolePending = null;
         this.delivery = null;
-        return true;
+        if (this.deliveryTimer) clearTimeout(this.deliveryTimer);
+        this.deliveryTimer = null;
+        return Promise.resolve(n.discardNativeInput()).then(() => true);
       },
       interruptNativePending: () => {
         this.controller.abort();
@@ -524,7 +522,6 @@ export class PersistentTrainingProvider implements ConversationProvider {
     this.rolePending = null;
     this.pendingWork = false;
     this.prepared = null;
-    this.input = [];
     this.privateGeneration = null;
     this.privateOutputDone.clear();
     this.direction = null;
@@ -731,11 +728,25 @@ export class PersistentTrainingProvider implements ConversationProvider {
             decision.action === "complete"
           )
             throw new Error("DIRECTOR_ROLE_INVALID");
+          const voice = this.voice;
+          const audio = Promise.resolve().then(() => {
+            if (
+              signal.aborted ||
+              this.turn !== turn ||
+              this.operation !== turn.operationId
+            )
+              throw new Error("ROLE_SYNTHESIS_STALE");
+            return voice.synthesize(direction.dialogue, delivery.slow, signal);
+          });
+          void audio.catch(() => {});
           this.rolePending = {
             response: `role_${randomUUID()}`,
             text: direction.dialogue,
             slow: delivery.slow,
             sourceResponse: p.responseId,
+            turn,
+            signal,
+            audio,
           };
           return {
             output: JSON.stringify({
@@ -834,18 +845,17 @@ export class PersistentTrainingProvider implements ConversationProvider {
     text: string;
     slow: boolean;
     sourceResponse: string;
+    turn: NativeTurnIdentity;
+    signal: AbortSignal;
+    audio: Promise<Buffer>;
   }): Promise<void> {
-    const signal = this.controller.signal;
-    const turn = this.turn;
-    const op = this.operation;
+    const signal = pending.signal;
+    const turn = pending.turn;
+    const op = turn.operationId;
     try {
-      if (!this.voice || !op || !turn || signal.aborted) return;
+      if (signal.aborted || this.turn !== turn || this.operation !== op) return;
       this.pendingWork = true;
-      const pcm = await this.voice.synthesize(
-        pending.text,
-        pending.slow,
-        signal,
-      );
+      const pcm = await pending.audio;
       if (signal.aborted || turn !== this.turn || op !== this.operation) return;
       this.pendingWork = false;
       const response = pending.response;

@@ -87,7 +87,10 @@ Instructor. Its generated context is subordinate to immutable lesson facts,
 committed turn identity and validated Host state. Neutral per-turn context is
 prepared during accepted PTT capture so Director latency can overlap learner
 speech. Its dedicated context tool cannot return radio dialogue; a separate
-Director tool generates dialogue only after a decision. Audio remains buffered until release and context readiness. Preparation
+Director tool generates dialogue only after a decision. Accepted microphone frames
+stream to the Instructor’s uncommitted input buffer during capture; release and
+context readiness gate commit and response creation. Discard waits for the
+provider’s clear acknowledgment before another capture is admitted. Preparation
 is tied to the operation, utterance and authority epoch; discarded capture or
 interruption invalidates it. Prepared context may include explicit permission for
 an Instructor response after Rio accepts a briefing, completion, or conversational
@@ -97,7 +100,10 @@ dialogue still comes from a post-decision Director request; absent permission us
 the same explicit routing path. Each new context snapshot includes a bounded
 recent conversation: submitted pilot words and only measured-complete assistant
 speech, with truncation indicated. Skipping a routing request does not lose the
-Instructor conversation from the Director's next turn.
+Instructor conversation from the Director's next turn. Once the accepted decision
+and complete Director dialogue are validated, one cancelable MLX synthesis may
+run while the source response retires. Role playback still requires retirement
+and current-turn authority.
 
 The [deterministic evaluator](src/conversation/training-drill.ts) supplies private
 advisory findings about the Instructor's interpretation of the current audio.

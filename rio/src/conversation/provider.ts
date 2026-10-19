@@ -91,7 +91,7 @@ export interface NativeConversationProvider {
   ): Promise<Buffer>;
   completeNativeDelivery?(operationId: string, responseId: string): void;
   interruptNativePending?(): void;
-  cancelNativePendingTurn?(): boolean;
+  cancelNativePendingTurn?(): boolean | Promise<boolean>;
   cancelNativePrivateResponse?(responseId: string): Promise<void>;
   removeNativePrivateItems?(items: string[]): Promise<void>;
   discardNativeInput(): Promise<void> | void;

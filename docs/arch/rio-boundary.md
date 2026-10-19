@@ -132,8 +132,13 @@ cloud sessions to reduce model deliberation latency. Session setup requires the
 provider to acknowledge the requested effort; other conversation modes retain
 their existing provider configuration. This does not bound cloud response time
 or change who owns semantic assessment. The Role Voice Provider supplies local
-MLX role speech. Clients
-carry voice/control without owning training-state synchronization. The first drill is abandoned on connection loss and starts fresh
+MLX role speech. Training streams accepted microphone frames to the Instructor
+while PTT is held, concurrently with Director context preparation. Release and
+valid current-turn context still gate input commit and response creation.
+Canceling uploaded input requires a clear acknowledgment before the next capture.
+Once an accepted decision has fully validated Director dialogue, local role
+synthesis may overlap source-response retirement; playback remains gated on
+retirement and current-turn authority. Clients carry voice/control without owning training-state synchronization. The first drill is abandoned on connection loss and starts fresh
 after explicit recovery. Native and remote clients each use the single supported
 version of their respective protocol; mismatches fail without old-peer fallback.
 The training spec defines the first drill; its runtime support and required

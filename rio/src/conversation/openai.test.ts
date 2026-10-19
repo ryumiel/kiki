@@ -4341,3 +4341,108 @@ it("keeps reasoning unspecified by default and rejects unsupported explicit valu
   await connecting;
   expect(f.provider.getStatus().state).toBe("connected");
 });
+
+it("streams PTT PCM while context is pending and fences a replacement capture on clear acknowledgement", async () => {
+  const { PersistentTrainingProvider } = await import("./training-realtime");
+  const f = await fixture();
+  const events = f.received as Array<Record<string, unknown>>;
+  let stale!: (direction: {
+    speaker: "instructor";
+    context: string;
+    dialogue: string;
+  }) => void;
+  const director = {
+    connect: async () => {},
+    disconnect: async () => {},
+    direct: async (input: unknown) => {
+      const c = input as { phase: string; training?: { utteranceId?: number } };
+      if (c.phase === "turn" && c.training?.utteranceId === 1)
+        return new Promise<{
+          speaker: "instructor";
+          context: string;
+          dialogue: string;
+        }>((resolve) => {
+          stale = resolve;
+        });
+      return {
+        speaker: "instructor" as const,
+        context: "Fresh scene",
+        dialogue: "",
+        instructorHandoff: true,
+      };
+    },
+  };
+  const session = new ConversationSession(
+    { sendToolRequest: vi.fn() },
+    { nativeAudio: () => true },
+    10000,
+    "training",
+  );
+  cleanup.push(() => session.close());
+  const starting = session.startNative(
+    new PersistentTrainingProvider(f.provider, director, {
+      synthesize: async () => Buffer.alloc(960),
+    }),
+    true,
+  );
+  await vi.waitFor(() =>
+    expect(events[0]).toMatchObject({ type: "session.update" }),
+  );
+  f.send({
+    type: "session.updated",
+    session: (events[0] as { session: object }).session,
+  });
+  const op = (await starting)!;
+  const appends = () =>
+    events.filter((e) => e.type === "input_audio_buffer.append");
+  const commits = () =>
+    events.filter((e) => e.type === "input_audio_buffer.commit");
+  expect(session.nativePress(op, 1)).toBe(true);
+  expect(session.nativeInput(op, 1, 0, Buffer.alloc(960, 3))).toBe(true);
+  await vi.waitFor(() => expect(appends()).toHaveLength(1));
+  expect(Buffer.from(appends()[0].audio as string, "base64")).toEqual(
+    Buffer.alloc(960, 3),
+  );
+  expect(commits()).toHaveLength(0);
+  expect(events.filter((e) => e.type === "response.create")).toHaveLength(0);
+  expect(session.nativeRelease(op, 1, 480)).toBe(true);
+  expect(commits()).toHaveLength(0);
+  expect(session.nativePress(op, 2)).toBe(false);
+  await vi.waitFor(() =>
+    expect(
+      events.filter((e) => e.type === "input_audio_buffer.clear"),
+    ).toHaveLength(1),
+  );
+  expect(session.nativePress(op, 2)).toBe(false);
+  expect(session.nativeInput(op, 2, 0, Buffer.alloc(960, 7))).toBe(false);
+  stale({
+    speaker: "instructor",
+    context: "STALE prior context",
+    dialogue: "",
+  });
+  await Promise.resolve();
+  await Promise.resolve();
+  expect(appends()).toHaveLength(1);
+  expect(commits()).toHaveLength(0);
+  f.send({ type: "input_audio_buffer.cleared" });
+  await vi.waitFor(() => expect(session.nativePress(op, 2)).toBe(true));
+  expect(session.nativeInput(op, 2, 0, Buffer.alloc(960, 7))).toBe(true);
+  await vi.waitFor(() => expect(appends()).toHaveLength(2));
+  expect(commits()).toHaveLength(0);
+  expect(session.nativeRelease(op, 2, 480)).toBe(true);
+  await vi.waitFor(() => expect(commits()).toHaveLength(1));
+  const clearIndex = events.findIndex(
+    (e) => e.type === "input_audio_buffer.clear",
+  );
+  const lastAppend = events.indexOf(appends()[1]);
+  expect(lastAppend).toBeGreaterThan(clearIndex);
+  const framesAfterClear = events
+    .slice(clearIndex + 1)
+    .filter((e) => e.type === "input_audio_buffer.append");
+  expect(framesAfterClear).toHaveLength(1);
+  expect(Buffer.from(framesAfterClear[0].audio as string, "base64")).toEqual(
+    Buffer.alloc(960, 7),
+  );
+  expect(JSON.stringify(events)).not.toContain("STALE prior context");
+  expect(events.filter((e) => e.type === "response.create")).toHaveLength(1);
+});

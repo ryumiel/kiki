@@ -412,7 +412,8 @@ it("a pending Director turn can be interrupted before provider generation", asyn
   const append = vi.spyOn(f.base, "appendNativeInput");
   f.turn();
   await vi.waitFor(() => expect(a.director.direct).toHaveBeenCalledTimes(2));
-  expect(f.session.nativePress(f.op, 2)).toBe(true);
+  expect(f.session.nativePress(f.op, 2)).toBe(false);
+  await vi.waitFor(() => expect(f.session.nativePress(f.op, 2)).toBe(true));
   resolve({ speaker: "instructor", context: "stale", dialogue: "" });
   await Promise.resolve();
   await Promise.resolve();
@@ -420,7 +421,7 @@ it("a pending Director turn can be interrupted before provider generation", asyn
   f.session.nativeInput(f.op, 2, 0, Buffer.alloc(960, 7));
   f.session.nativeRelease(f.op, 2, 480);
   await vi.waitFor(() => expect(f.base.nativeCommits).toBe(1));
-  expect(append).toHaveBeenCalledExactlyOnceWith(Buffer.alloc(960, 7));
+  expect(append.mock.calls.map(([pcm]) => pcm[0])).toEqual([1, 7]);
 });
 
 it("deletes suppressed Instructor audio with acknowledgment before retiring the response", async () => {
@@ -585,7 +586,7 @@ it("prepares neutral Director context during capture and reuses it once on relea
   });
   await Promise.resolve();
   await Promise.resolve();
-  expect(append).not.toHaveBeenCalled();
+  expect(append).toHaveBeenCalledExactlyOnceWith(Buffer.alloc(960, 7));
   expect(f.base.nativeCommits).toBe(0);
   expect(f.audio).not.toHaveBeenCalled();
   expect(f.session.nativeRelease(f.op, 1, 480)).toBe(true);
@@ -628,7 +629,7 @@ it("aborts capture preparation and fences late context from the next utterance a
   await Promise.resolve();
   await Promise.resolve();
   expect(f.base.nativeCommits).toBe(1);
-  expect(append).toHaveBeenCalledExactlyOnceWith(Buffer.alloc(960, 7));
+  expect(append.mock.calls.map(([pcm]) => pcm[0])).toEqual([3, 7]);
   expect(JSON.stringify(f.context.mock.calls)).not.toContain(
     "STALE prior capture",
   );
@@ -971,4 +972,173 @@ it("defaults only the Director-backed Flight Instructor to minimal reasoning", a
   const a = architecture();
   const training = await fixture(a.director, a.voice);
   expect(training.base.configuration?.reasoningEffort).toBe("minimal");
+});
+
+it("starts one validated MLX synthesis before source retirement but gates all playback until retirement", async () => {
+  const a = architecture(true);
+  let ready!: (pcm: Buffer) => void;
+  a.voice.synthesize = vi.fn(
+    () =>
+      new Promise<Buffer>((resolve) => {
+        ready = resolve;
+      }),
+  );
+  const f = await fixture(a.director, a.voice);
+  f.turn();
+  await vi.waitFor(() => expect(f.base.nativeCommits).toBe(1));
+  f.begin();
+  await f.progress("brief");
+  f.say(LESSON.brief);
+  f.turn();
+  await vi.waitFor(() => expect(f.base.nativeCommits).toBe(2));
+  const response = f.begin();
+  const result = await f.base.proposeNative({
+    operationId: f.op,
+    responseId: response,
+    callId: "warm-role",
+    name: "training_turn",
+    arguments: {
+      utteranceId: 2,
+      authorityEpoch: f.base.lastNativeTurn!.authorityEpoch,
+      transcript: LESSON.initial,
+      unclear: false,
+      action: "clearance",
+      assessment: "attempt",
+      text: "Call accepted",
+      slow: false,
+      reason: "Complete call",
+    },
+  });
+  expect(result?.externalResponse).toBe(true);
+  expect(a.voice.synthesize).toHaveBeenCalledOnce();
+  ready(Buffer.alloc(960, 4));
+  await Promise.resolve();
+  await Promise.resolve();
+  expect(f.done).toHaveBeenCalledTimes(1);
+  expect(f.audio).toHaveBeenCalledTimes(1);
+  expect(f.base.emitNativeGenerationDone(f.op, response)).toBe(true);
+  await vi.waitFor(() => expect(f.done).toHaveBeenCalledTimes(2));
+  expect(a.voice.synthesize).toHaveBeenCalledOnce();
+});
+it("cancels early MLX synthesis before source retirement and fences it from a successor capture", async () => {
+  const a = architecture(true);
+  let ready!: (pcm: Buffer) => void;
+  let signal!: AbortSignal;
+  a.voice.synthesize = vi.fn(
+    (_text?: string, _slow?: boolean, s?: AbortSignal) => {
+      signal = s!;
+      return new Promise<Buffer>((resolve) => {
+        ready = resolve;
+      });
+    },
+  );
+  const f = await fixture(a.director, a.voice);
+  f.turn();
+  await vi.waitFor(() => expect(f.base.nativeCommits).toBe(1));
+  f.begin();
+  await f.progress("brief");
+  f.say(LESSON.brief);
+  f.turn();
+  await vi.waitFor(() => expect(f.base.nativeCommits).toBe(2));
+  const response = f.begin();
+  await f.base.proposeNative({
+    operationId: f.op,
+    responseId: response,
+    callId: "cancel-warm-role",
+    name: "training_turn",
+    arguments: {
+      utteranceId: 2,
+      authorityEpoch: f.base.lastNativeTurn!.authorityEpoch,
+      transcript: LESSON.initial,
+      unclear: false,
+      action: "clearance",
+      assessment: "attempt",
+      text: "Call accepted",
+      slow: false,
+      reason: "Complete call",
+    },
+  });
+  expect(a.voice.synthesize).toHaveBeenCalledOnce();
+  expect(f.session.nativePress(f.op, 3)).toBe(false);
+  await vi.waitFor(() => expect(f.session.nativePress(f.op, 3)).toBe(true));
+  expect(signal.aborted).toBe(true);
+  ready(Buffer.alloc(960, 4));
+  await Promise.resolve();
+  await Promise.resolve();
+  expect(f.audio).toHaveBeenCalledTimes(1);
+  expect(f.done).toHaveBeenCalledTimes(1);
+});
+
+it("End aborts a warming MLX promise and a late rejection cannot affect fresh Start", async () => {
+  const a = architecture(true);
+  let reject!: (error: Error) => void;
+  let signal!: AbortSignal;
+  a.voice.synthesize = vi.fn(
+    (_text?: string, _slow?: boolean, s?: AbortSignal) => {
+      signal = s!;
+      return new Promise<Buffer>((_resolve, fail) => {
+        reject = fail;
+      });
+    },
+  );
+  const f = await fixture(a.director, a.voice);
+  f.turn();
+  await vi.waitFor(() => expect(f.base.nativeCommits).toBe(1));
+  f.begin();
+  await f.progress("brief");
+  f.say(LESSON.brief);
+  f.turn();
+  await vi.waitFor(() => expect(f.base.nativeCommits).toBe(2));
+  const response = f.begin();
+  await f.base.proposeNative({
+    operationId: f.op,
+    responseId: response,
+    callId: "end-warm-role",
+    name: "training_turn",
+    arguments: {
+      utteranceId: 2,
+      authorityEpoch: f.base.lastNativeTurn!.authorityEpoch,
+      transcript: LESSON.initial,
+      unclear: false,
+      action: "clearance",
+      assessment: "attempt",
+      text: "Call accepted",
+      slow: false,
+      reason: "Complete call",
+    },
+  });
+  expect(a.voice.synthesize).toHaveBeenCalledOnce();
+  await f.session.endNative(f.op);
+  expect(signal.aborted).toBe(true);
+  expect(await f.session.startNative(f.p, true)).toBeTruthy();
+  reject(new Error("Late synthesis failure"));
+  await Promise.resolve();
+  await Promise.resolve();
+  expect(f.base.getStatus().state).toBe("connected");
+  expect(f.audio).toHaveBeenCalledTimes(1);
+  expect(f.done).toHaveBeenCalledTimes(1);
+});
+it("a rejected role audio observer cannot mark the clearance heard", async () => {
+  const { TrainingConversation } = await import("./training-coach");
+  const a = architecture(true);
+  const f = await fixture(a.director, a.voice);
+  f.turn();
+  await vi.waitFor(() => expect(f.base.nativeCommits).toBe(1));
+  f.begin();
+  await f.progress("brief");
+  f.say(LESSON.brief);
+  const heard = vi.spyOn(TrainingConversation.prototype, "heard");
+  try {
+    f.audio.mockImplementationOnce(() => false);
+    f.turn();
+    await vi.waitFor(() => expect(f.base.nativeCommits).toBe(2));
+    f.interpret(LESSON.initial);
+    f.begin();
+    await f.progress("clearance", "attempt");
+    await vi.waitFor(() => expect(a.director.disconnect).toHaveBeenCalled());
+    expect(heard).not.toHaveBeenCalled();
+    expect(f.done).toHaveBeenCalledTimes(1);
+  } finally {
+    heard.mockRestore();
+  }
 });

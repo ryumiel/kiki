@@ -493,15 +493,35 @@ export class ConversationSession {
     playedSamples = 0,
   ): boolean {
     const op = this.currentNative(id);
-    if (
-      op?.ready &&
-      !op.responseId &&
-      op.entitlement &&
-      op.native.cancelNativePendingTurn?.()
-    ) {
-      op.committed = false;
-      op.entitlement = null;
-      this.clearPendingResponse(op);
+    if (op?.ready && !op.responseId && op.entitlement && !op.inputAborting) {
+      let cancellation: boolean | Promise<boolean> | undefined;
+      try {
+        cancellation = op.native.cancelNativePendingTurn?.();
+      } catch {
+        void this.endNative(id, "INPUT_DISCARD_FAILED");
+        return false;
+      }
+      if (cancellation) {
+        op.committed = false;
+        op.entitlement = null;
+        op.authorityEpoch++;
+        this.clearPendingResponse(op);
+        if (typeof cancellation !== "boolean") {
+          op.inputAborting = true;
+          const retirement = within(
+            Promise.resolve(cancellation).then(Boolean, () => false),
+            5000,
+            false,
+          );
+          op.inputRetirement = retirement;
+          void retirement.then((confirmed) => {
+            if (this.currentNative(op.id) !== op) return;
+            if (!confirmed) void this.endNative(op.id, "INPUT_DISCARD_FAILED");
+            else op.inputAborting = false;
+          });
+          return false;
+        }
+      }
     }
     if (
       !op ||
