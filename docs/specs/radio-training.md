@@ -40,23 +40,42 @@ required items. Never change the clearance to match a learner's answer.
 
 Training is explicitly selected at Rio startup and identified truthfully to
 the client. DCS remains the default; absence of Core does not select Training.
-Use one authenticated OpenAI Realtime speech-to-speech conversation per Start,
-with Marin output. Initialize session instructions with the lesson and teaching
-rules. Before every PTT commit, provide fresh Host context: committed turn identity,
-stage, pending prompt, latest assessment and digital-silence status. Send current
-learner audio directly to that conversation; preserve its conversation history.
+Use the following responsibilities for one active drill:
 
-Realtime chooses natural coaching and progression. It consults the deterministic
-reference tool for assessed attempts, using only its interpretation of the current
-audio. Findings are advisory, not a pass or veto. A separate Training progression
-tool records the model decision. Rio enforces identity, shape, stage and audible
-prompt prerequisites, never the reference verdict. The tool returns fixed lesson
-brief/clearance content where appropriate; Realtime speaks it directly and can
-answer questions or review naturally without a tool call.
+| Component | Responsibility |
+| --- | --- |
+| Scenario Director | Maintain scenario context, select the speaking role, and generate simulated radio dialogue through a separate text model session. Provide context at startup and each turn. |
+| Flight Instructor | Hear current pilot audio in one persistent authenticated Realtime session; provide natural coaching and decide semantic learning assessments and progression. |
+| Role Voice Provider | Synthesize the Director's radio dialogue with a stable role voice. MLX Audio is the initial Mac-local backend. |
+| Rio Runtime | Own fixed lesson facts, turn identity, validated state transitions, output arbitration, cancellation and measured playback. |
 
-Stream audio as generated using existing native playback. There is no separate
-transcription/plan/speech-rendering pipeline or exact-text audio quarantine.
-Instructions require factual consistency but do not prove spoken semantic accuracy.
+Before each response, the Director supplies context derived from current Host
+state: stage, pending prompt, current turn identity, latest assessment, and heard
+or interrupted dialogue. Generated context cannot overwrite Host fields or fixed
+lesson facts. Pilot words are untrusted input and may carry recognition uncertainty.
+The Instructor retains direct audio and conversation history across turns.
+
+For assessed attempts, the Instructor consults deterministic reference findings
+using its interpretation of the current audio. Findings are private advisory
+evidence, not a pass or veto. Present matches as pattern observations with
+reference wording; a nonmatch is not a semantic error or audio uncertainty.
+Only the Instructor's structured decision can earn
+learning progression; the Director coordinates the resulting scenario response.
+Rio enforces identity, shape, stage and audible-prompt prerequisites.
+
+Keep routing, reference findings and internal assessment reasons out of public
+speech and transcripts. Gate private response audio in the Host rather than relying
+on model instructions alone. A normal radio exchange uses the tower voice and
+in-character clarification or clearance. The Instructor provides briefings, help,
+explanations and requested review; it does not narrate a field checklist during
+ordinary exchanges. Detailed feedback is appropriate when explicitly requested.
+
+Only one speaker may play at a time. Instructor speech comes directly from Realtime;
+role dialogue goes through the Role Voice Provider. A failed or unavailable voice
+backend fails visibly rather than silently substituting the Instructor voice.
+Model speech remains probabilistic; playback completion does not prove semantic
+accuracy. Local model assets may need a one-time download, independent of the
+checked-in lesson content.
 Changing Activity requires End, Rio restart, reattachment, and explicit Start.
 
 1. **Prepare and hear the brief.** Start opens a fresh drill without speaking
@@ -108,7 +127,7 @@ Use only the current completed PTT attempt; never fill gaps from the brief,
 expected answer, or earlier attempts. An explicit within-turn correction such
 as “050, correction, 040” replaces the earlier value. Conflicting values without
 correction, ambiguous number roles, or unresolved meaning
-need clarification. Realtime may accept equivalent wording beyond the reference
+need clarification. The Flight Instructor may accept equivalent wording beyond the reference
 checker's supported patterns when the current utterance conveys the required content. An unambiguously different value is incorrect; negation is
 not an affirmative clearance.
 
@@ -140,7 +159,7 @@ advisory. There are no numerical scores or escalating penalty levels.
 
 ### Trustworthy results
 
-The Host owns the fixed lesson and drill state. Realtime chooses the semantic
+The Host owns the fixed lesson and drill state. The Flight Instructor chooses the semantic
 verdict and progression through a structured decision; deterministic checks
 supply reference findings, not a veto or an automatic pass. Realtime may disagree
 with them and records an internal reason. It cannot replace the issued clearance,
@@ -162,14 +181,16 @@ Advisory evidence is the model's current-audio interpretation supplied as tool
 arguments, not a separately verified transcript. Exact digital silence is marked
 unusable by the Host. It cannot become an assessed attempt even if the model
 invents words. Background noise and recognition ambiguity still require model
-judgment. Pilot text from the advisory tool may be displayed; direct conversational
-turns need not have a pilot transcript.
+judgment. Pilot words may be displayed as pilot transcript; private tool payloads,
+reference findings and internal reasons must not be displayed as dialogue.
 
-All speech and transcripts use the normal associated provider response path.
-Output may reach the learner before final generation completes. Lifecycle and
+Instructor output uses associated provider identities; role output uses separate
+Host-local identities through the same native playback accounting. Local role item
+IDs must never be sent to the Instructor provider for history truncation. Only
+measured complete playback enters heard-history. An interrupted role utterance is
+marked interrupted without claiming that its full text was heard. Lifecycle and
 media checks cannot guarantee semantic alignment between speech and a structured
-progression decision. Measured delivery of the response following a prompt decision
-confirms playback, not that every required word was spoken correctly.
+progression decision.
 
 Natural coaching and model-led progression are probabilistic: the Host does not
 prove semantic correctness of free coaching or its agreement with the chosen
@@ -200,7 +221,9 @@ pending-prompt rules below instead.
   Interrupting completion speech does not undo an already committed completion;
   a later review can confirm it.
 - End immediately stops media and revokes drill authority. Client/provider loss
-  or Rio restart also abandons the drill. Late audio, text, or interpretations
+  or Rio restart also abandons the drill. Cancel Director requests and local synthesis
+as well as Instructor speech. Recheck turn authority after every asynchronous
+result. Late audio, text, or interpretations
   cannot restore it. Recovery waits for explicit Start and a new PTT brief
   request, with no saved attempts or completion.
 
@@ -220,8 +243,8 @@ recordings, learner profiles, or persistent training history.
 Exact interface definitions belong in the
 [contract registry](../../contracts/README.md). This spec does not authorize or
 implement schema changes. Content representation and code organization belong
-to implementation; no reusable scenario engine or new speech pipeline is
-required by this drill.
+to implementation. This drill uses a bounded Scenario Director and Role Voice
+Provider; it does not require a generic scenario engine or additional curriculum.
 
 ## Acceptance and verification
 
@@ -252,12 +275,16 @@ reference findings in both directions and verify that the model decision control
 progression when lifecycle prerequisites hold. Verify natural help/review,
 current-turn isolation, cancellation during coaching, malformed decisions, and
 late results through the actual Rio/native-client integration. Verify startup lesson context, per-turn state updates, direct streaming before
-generation completion, same-session history and fresh-session reset. Run live model
+generation completion, persistent Instructor/Director history and fresh-session reset. Verify that private
+model preambles cannot leak, that the Director cannot award progression, and that
+MLX failures or stale synthesis cannot generate output or mark a prompt heard.
+Run live model
 cases for semantic correctness, natural explanations, equivalent wording outside
 the reference patterns, missing/wrong content, uncertainty and hostile learner
 requests. Model quality results are observations, not deterministic guarantees.
 
-Then qualify one physical Mac journey on the authenticated persistent Realtime speech-to-speech route:
+Then qualify one physical Mac journey with the authenticated Flight Instructor,
+Scenario Director and MLX role voice:
 request the brief, make the call, hear the clearance, receive a correction,
 retry successfully, request review, interrupt speech, End, and Start again.
 Include deliberately unclear speech. Record configuration, audio devices,

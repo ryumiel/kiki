@@ -100,6 +100,13 @@ function extractPorts() {
     { re: /AUDIO_WS_PORT\s*\?\?\s*"(\d+)"/, name: "AUDIO_WS_PORT" },
   ]);
 
+  extract("rio/src/conversation/role-voice.ts", [
+    {
+      re: /RIO_ROLE_VOICE_URL\s*\?\?\s*"http:\/\/127\.0\.0\.1:(\d+)"/,
+      name: "RIO_ROLE_VOICE_URL",
+    },
+  ]);
+
   return defs;
 }
 

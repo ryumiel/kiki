@@ -15,15 +15,22 @@ Capabilities provide domain functionality and own domain state and validation;
 registration or connectivity does not itself grant an Activity execution rights.
 
 General and Radio Training do not require Core or DCS and cannot dispatch DCS
-actions. Training owns the fixed scenario and lifecycle. Its Realtime coach
-chooses semantic verdicts and progression using deterministic grading as advisory
-evidence. Rio accepts identified structured decisions subject to stage and
-measured-playback prerequisites; arbitrary dialogue cannot mutate state. One persistent Realtime conversation
-receives the lesson at session startup and fresh Host context each turn. Advisory
-and progression tools are private to Training; speech streams directly through
-the native provider path. End/loss discards the conversation. Clients do not become owners
-of training state merely by connecting. DCS uses its existing authoritative
-domain backend; this decision does not relocate it.
+actions. Training owns the fixed scenario and lifecycle. Its Scenario Director
+provides startup and per-turn context, coordinates speakers, and generates role
+dialogue through a text model. The Flight Instructor retains a persistent Realtime
+speech-to-speech session and chooses semantic learning assessments and progression.
+Deterministic grading is private advisory evidence. The Director cannot independently
+pass a learner or complete the drill. Rio accepts identified structured decisions
+subject to stage and measured-playback prerequisites; arbitrary dialogue cannot
+mutate state or replace fixed lesson facts.
+
+The Role Voice Provider speaks simulated radio roles; MLX Audio is its initial
+Mac-local implementation. The Flight Instructor speaks through Realtime. Rio
+arbitrates these outputs, hides private routing and grading, and records whether
+speech actually finished playback. End/loss discards both model conversations and
+pending synthesis. Clients do not become owners of training state merely by
+connecting. DCS uses its existing authoritative domain backend; this decision does
+not relocate it.
 
 These authorization boundaries do not require a generic capability registry or
 live Activity switching. The first General delivery uses the smallest explicit

@@ -9,6 +9,8 @@ import { DeterministicProvider } from "./deterministic";
 import { GrokProvider } from "./grok";
 import { OpenAIProvider } from "./openai";
 import type { ConversationProvider } from "./provider";
+import { MlxRoleVoiceProvider } from "./role-voice";
+import { RealtimeScenarioDirector } from "./scenario-director";
 import { PersistentTrainingProvider } from "./training-realtime";
 
 /** Selection is immutable for the process; changes require a new session/restart. */
@@ -22,7 +24,15 @@ export function configuredProvider(
         ? new DeterministicProvider(composition.source === "native_client")
         : new OpenAIProvider(process.env.RIO_CODEX_AUTH_PATH ?? "");
     return composition.mode === "training"
-      ? new PersistentTrainingProvider(provider)
+      ? new PersistentTrainingProvider(
+          provider,
+          selection === "openai"
+            ? new RealtimeScenarioDirector(
+                new OpenAIProvider(process.env.RIO_CODEX_AUTH_PATH ?? ""),
+              )
+            : undefined,
+          selection === "openai" ? new MlxRoleVoiceProvider() : undefined,
+        )
       : provider;
   }
   if (selection !== "grok")

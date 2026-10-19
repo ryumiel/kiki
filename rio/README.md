@@ -67,42 +67,86 @@ Attach the Mac client, Start silently, then use PTT to request the brief. The
 [Fallon card](../docs/specs/radio-training-fallon-departure.md) supplies prompts.
 The card is read locally; no sibling checkout or download is needed.
 
-The [persistent Training adapter](src/conversation/training-realtime.ts) opens
-one authenticated Realtime speech-to-speech session per Start. Session instructions
-contain the fixed lesson, instructor role, progression rules and Training-only
-tools. Learner PTT audio enters the default conversation directly. Before every
-commit, Rio inserts a fresh system context item containing the utterance/authority
-identity, stage, pending prompt, latest assessment and digital-silence status.
-The provider retains conversation history; there is no separate transcription,
-coaching-generation or text-to-speech rendering request on this production path.
+The [Training adapter](src/conversation/training-realtime.ts) coordinates three
+components:
 
-Realtime may answer questions directly. For an assessed attempt it calls
-`training_reference` with its interpretation of the current audio. The
-[deterministic evaluator](src/conversation/training-drill.ts) returns advisory
-field findings. These words are model-derived evidence, not an independent
-transcription guarantee. Reference results neither award nor veto progression.
-`training_progress` records Realtime's assessment and chosen action. The Host
-checks turn identity, shape and lifecycle prerequisites, and returns any fixed
-brief/clearance for the model to speak. An accepted initial call selects clearance;
-an accepted readback selects completion. Private tools cannot reach Core.
-Questions/review do not need a tool call and cannot independently change state.
+- [Scenario Director](src/conversation/scenario-director.ts): a persistent
+  text-only model session that supplies startup/per-turn context, selects the
+  speaker, and generates tower dialogue. It cannot award learning progression.
+- Flight Instructor: one persistent Realtime speech-to-speech session with Marin
+  output. It hears pilot PCM directly, coaches and reviews naturally, and makes
+  semantic learning assessments through private structured tools.
+- [Role Voice Provider](src/conversation/role-voice.ts): local MLX Audio synthesis
+  for the Director's tower dialogue, with a separate stable voice.
 
-Marin audio streams directly through the existing native provider path as it is
-generated. There is no exact-text quarantine or separate speech renderer. The
-model must preserve the lesson's facts in its speech; semantic errors remain
-possible and require live evaluation. Measured playback of the response following
-a prompt decision confirms that prompt's delivery, not semantic accuracy of the
-spoken content. An accepted delivery has a 60-second completion deadline; native
-response/media deadlines can fail sooner. At most eight Training tool calls are
-allowed per committed utterance.
+Both cloud sessions use the explicitly configured authorized credential source.
+The Director uses text-only Realtime responses through the existing provider
+transport. End closes both sessions; Start creates fresh conversations. The
+Director receives current Host state before each turn and supplies context to the
+Instructor. Its generated context is subordinate to immutable lesson facts,
+committed turn identity and validated Host state.
 
-PTT cancels actual provider responses and reconciles heard audio through provider
-history truncation. Interrupted brief/clearance prompts stay pending. End/loss
-closes the session and discards the drill; a new Start creates a fresh conversation.
-Entirely zero PCM is flagged as unusable input and cannot become a graded attempt.
-Pilot text is shown when supplied to the advisory tool; ordinary direct dialogue
-need not produce a pilot transcript. Physical listening and recognition
-qualification remain separate from automated tests and synthetic role simulations.
+The [deterministic evaluator](src/conversation/training-drill.ts) supplies private
+advisory findings about the Instructor's interpretation of the current audio.
+These words are model-derived evidence, not an independent transcription
+guarantee. The model-facing evidence reports pattern matches and example wording, not
+semantic labels such as incorrect or missing. A nonmatch can still express the
+right meaning. Reference results neither award nor veto progression. The Instructor
+records an identified assessment; Rio checks lifecycle prerequisites. The Director
+then coordinates the scenario response. Ordinary exchanges contain natural role
+dialogue, not grading checklists. Explicit help/review may explain findings.
+
+Rio withholds private routing audio and transcripts until speech is authorized.
+Only one speaker plays at a time. Instructor speech uses provider identities;
+MLX speech uses Host-local identities and native measured playback. Local role
+items are never sent to OpenAI for truncation. Interrupted prompts remain pending;
+only complete playback marks a prompt heard. PTT and End cancel pending Director,
+synthesis and playback work, and stale results cannot restore it. Missing or
+invalid MLX output fails visibly without substituting an Instructor voice.
+
+### MLX role voice setup
+
+Run the Role Voice Provider on the same Apple Silicon Mac. The lesson remains
+checked in; MLX model and English language assets require an initial download.
+Use an isolated Python environment. The following package combination supports
+the default Kokoro voice:
+
+```bash
+uv venv --python 3.11 /tmp/kiki-mlx-env
+uv pip install --python /tmp/kiki-mlx-env/bin/python 'mlx-audio[server]==0.5.9' 'misaki[en]==0.9.4'
+VIRTUAL_ENV=/tmp/kiki-mlx-env /tmp/kiki-mlx-env/bin/python -m spacy download en_core_web_sm
+VIRTUAL_ENV=/tmp/kiki-mlx-env /tmp/kiki-mlx-env/bin/python -m mlx_audio.server --host 127.0.0.1 --port 21003
+```
+
+Keep that process running while using Training. Install language assets before
+starting the server; a failed automatic language download can leave a synthesis
+request unfinished. Warm the model before the first drill to avoid download and
+model-load latency:
+
+```bash
+curl --fail --max-time 180 http://127.0.0.1:21003/v1/audio/speech \
+  -H 'Content-Type: application/json' \
+  -d '{"model":"mlx-community/Kokoro-82M-bf16","voice":"am_adam","input":"Navy Fallon Tower.","response_format":"wav"}' \
+  -o /tmp/kiki-role-voice-check.wav
+```
+
+| Variable | Default | Meaning |
+| --- | --- | --- |
+| `RIO_ROLE_VOICE_URL` | `http://127.0.0.1:21003` | Local MLX Audio server base URL; redirects and non-loopback endpoints are rejected. |
+| `RIO_ROLE_VOICE_MODEL` | `mlx-community/Kokoro-82M-bf16` | MLX TTS model identifier. |
+| `RIO_ROLE_VOICE` | `am_adam` | Stable tower voice, distinct from the Instructor's Marin voice. |
+
+The adapter requests WAV and requires mono 24 kHz signed 16-bit PCM; a different
+model must satisfy that format. Role synthesis is bounded and buffered before
+paced native playback; it is not a claim of token-to-audio streaming. MLX is the
+Mac backend, not a Windows deployment solution. Failure to start the local server
+or preload assets cannot silently select another speech backend.
+
+Entirely zero PCM is unusable input and cannot become a graded attempt. Physical
+listening and recognition qualification remain separate from automated tests and
+synthetic role simulations. Model decisions, generated dialogue, and TTS
+pronunciation require live evaluation; successful media delivery alone does not
+prove their semantic accuracy.
 
 ## Supported DCS conversation tools
 

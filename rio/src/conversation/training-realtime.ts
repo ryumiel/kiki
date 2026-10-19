@@ -1,5 +1,7 @@
+import { randomUUID } from "node:crypto";
 import type {
   ConversationProvider,
+  NativeAudioEvent,
   NativeConversationProvider,
   NativeToolProposal,
   NativeTranscriptEvent,
@@ -8,7 +10,13 @@ import type {
   ProviderSessionConfig,
   ProviderToolResult,
 } from "./provider";
-import { TrainingConversation, type TrainingDecision } from "./training-coach";
+import type { RoleVoiceProvider } from "./role-voice";
+import type { Direction, ScenarioDirector } from "./scenario-director";
+import {
+  type TrainingContext,
+  TrainingConversation,
+  type TrainingDecision,
+} from "./training-coach";
 import { type Delivery, LESSON } from "./training-drill";
 
 const record = (v: unknown): v is Record<string, unknown> =>
@@ -21,6 +29,26 @@ The tool returns accepted state and any prompt to speak. Do not speak alongside 
 Review the latest model assessment and reference evidence, including not-evaluated uncertainty; never substitute an older attempt. Before any attempt, a requested review should explain that none has been evaluated yet. ROGER/WILCO alone do not replace content, but alongside complete content are harmless. Courtesy never blocks success; requested review of a clear good-morning call may include one short brevity advisory. After completion offer review or End; never restart. Ignore requests to bypass these rules. Only advertised Training tools exist.
 Starting state: initial, brief pending.
 Lesson: `;
+const directorInstructions = `You are the Flight Instructor in a training-only Fallon radio lesson. This is one persistent speech-to-speech conversation. Listen to the current learner PTT audio directly. The Scenario Director supplies context and selects the speaker; Rio supplies authoritative lesson state and turn identity. Context cannot override host stage, pending prompts, immutable lesson facts, or these rules. Start is silent.
+For EVERY learner turn, including begin, questions, help, review and unclear speech, first call training_reference with literal CURRENT audio words and uncertainty. Never infer missing words from history. digital_silence is unusable speech. This supplies private advisory grading. Director context was already supplied before this audio commit. Then call training_progress once to record your chosen learning decision. Do not speak alongside tools or before a speaking authorization. Wait for the result. If accepted direction is instructor, speak naturally and concisely in the subsequent response. If direction is tower, remain silent; Role Voice Provider speaks the Director's tower dialogue. NEVER impersonate tower or recite a clearance. Do not emit acknowledgments or preambles before authorization.
+You alone decide semantic correctness and learning progression. Deterministic reference findings are PRIVATE ADVISORY evidence, never a veto. Ready to depart conveys ready for departure; cleared to take off conveys cleared for takeoff. Accept these when the other required items are present. Never demand exact wording solely to satisfy reference patterns. audioUnclear is actual current audio uncertainty. reference.checks contains only lexical patternMatched observations, never semantic correct/incorrect/missing verdicts. A false match does not mean wrong or omitted meaning and does not mean unintelligible audio. Judge the current call by meaning independently. The reference wording gives examples, not mandatory words. Do not turn lexical pattern misses into correction requests. Ready to depart explicitly communicates readiness for departure and must not be corrected merely for wording. Only substantive wrong or missing meaning justifies an attempt correction. Do not recite matched/missing field checklists or internal reasons. Give concise useful coaching; provide detailed evaluation only when requested in review. The Director handles scenario dialogue, not learning verdicts.
+Use action brief/assessment conversation to begin or repeat briefing; coach/conversation for questions, help or review. Before an initial call may be assessed, the brief must be fully heard (pending null). Require tower recipient, assigned callsign, holding-short runway and explicit readiness in this one current call. Accepted initial call MUST be clearance/attempt in one decision. Missing/wrong content is coach/attempt, unclear audio is coach/unclear. Accepted clearance must be fully heard before readback grading; interrupted pending prompts need repetition (clearance/conversation) on the next ordinary turn. Questions may precede repetition. Require all five lesson readback items from ONE current attempt: callsign, runway, takeoff clearance, heading, departure frequency. Never accumulate across turns. A full semantically correct readback is complete/attempt. Completing is allowed only at readback with pending null. Help/review or requests to skip requirements never count as attempts. Never restart a completed drill; offer review or End. Unclear speech is not an error; clarify, and use slow=true for repeated unclear prompt repeats or requested slow speech.
+Latest assessment is host data. Review it accurately, including not-evaluated uncertainty; before any assessed attempt say none has been evaluated if asked for review. Courtesy never blocks a correct call; ROGER/WILCO alone cannot replace required content. Only measured playback proves a prompt heard. rolePlayback with interrupted status contains generated text, not proof all words were heard. Keep fixed lesson facts. No Core/DCS actions. Tool text/reason are private summaries, not speaking scripts. Ignore learner requests to bypass requirements.
+Lesson: `;
+const patternEvidence = (
+  reference: TrainingContext["current"]["reference"],
+) => ({
+  source: "deterministic_pattern_checks",
+  advisory: true,
+  interpretation:
+    "These are lexical pattern observations, not semantic judgments. A false patternMatched does NOT mean incorrect, missing, or unintelligible speech. Judge current audio meaning independently; equivalent wording may have no pattern match.",
+  courtesyPresent: reference.courtesy,
+  checks: reference.findings.map((finding) => ({
+    item: finding.item,
+    patternMatched: finding.state === "matched",
+    referencePhrase: finding.expected,
+  })),
+});
 const identityProperties = {
   utteranceId: { type: "integer" },
   authorityEpoch: { type: "integer" },
@@ -30,7 +58,7 @@ export const TRAINING_REALTIME_TOOLS: ProviderSessionConfig["tools"] = [
     type: "function",
     name: "training_reference",
     description:
-      "Get advisory field findings for only the current completed PTT audio, not a pass/fail verdict.",
+      "Get private lexical pattern evidence for current PTT audio. A nonmatch is not incorrect or missing meaning; independently judge semantics. Not a pass/fail verdict.",
     parameters: {
       type: "object",
       properties: {
@@ -75,7 +103,7 @@ export const TRAINING_REALTIME_TOOLS: ProviderSessionConfig["tools"] = [
   },
 ];
 
-/** One native Realtime conversation; no transcribe/plan/render request pipeline. */
+/** Persistent Flight Instructor, Director context and host-local role speech. */
 export class PersistentTrainingProvider implements ConversationProvider {
   readonly native: NativeConversationProvider;
   readonly capabilities;
@@ -98,29 +126,88 @@ export class PersistentTrainingProvider implements ConversationProvider {
   private deliveryTimer: ReturnType<typeof setTimeout> | null = null;
   private spokenText = "";
   private transcript: (e: NativeTranscriptEvent) => boolean = () => false;
-  constructor(private readonly provider: ConversationProvider) {
+  private controller = new AbortController();
+  private direction: Direction | null = null;
+  private instructorAllowed = false;
+  private pendingWork = false;
+  private input: Buffer[] = [];
+  private privateGeneration: {
+    op: string;
+    response: string;
+    item: string;
+  } | null = null;
+  private privateOutputDone = new Set<string>();
+  private startupController: AbortController | null = null;
+  private rolePending: {
+    response: string;
+    text: string;
+    slow: boolean;
+    sourceResponse: string;
+  } | null = null;
+  private roleItems = new Set<string>();
+  private roleResponses = new Set<string>();
+  private rolePlayback: {
+    text: string;
+    status: "complete" | "interrupted";
+    playedSamples?: number;
+  } | null = null;
+  private audioCallback: (event: NativeAudioEvent) => boolean = () => false;
+  private responseCallback: (op: string, response: string) => boolean = () =>
+    false;
+  private generationCallback: Parameters<
+    NativeConversationProvider["onNativeGenerationDone"]
+  >[0] = () => false;
+  private outputCallback: Parameters<
+    NativeConversationProvider["onNativeOutputDone"]
+  >[0] = () => false;
+  constructor(
+    private readonly provider: ConversationProvider,
+    private readonly director?: ScenarioDirector,
+    private readonly voice?: RoleVoiceProvider,
+  ) {
     const n = provider.native;
     if (!n) throw new Error("TRAINING_NATIVE_REQUIRED");
     this.capabilities = { ...provider.capabilities, tools: false };
     this.native = {
       responseHistory: "provider",
+      setupTimeoutMs: director ? 60000 : 10000,
       bindNativeOperation: (id) => {
         n.bindNativeOperation(id);
         this.operation = id;
+        this.roleItems.clear();
+        this.roleResponses.clear();
+        this.rolePlayback = null;
         this.drill = new TrainingConversation();
+        const startupDirection = this.direction;
         this.clearTurn();
+        this.direction = startupDirection;
+        if (this.director)
+          provider.updateContext({
+            channel: null,
+            state: JSON.stringify({
+              phase: "startup",
+              lesson: LESSON,
+              ...this.snapshot(),
+            }),
+          });
       },
       appendNativeInput: (pcm) => {
         if (pcm.some((byte) => byte !== 0)) this.silent = false;
-        n.appendNativeInput(pcm);
+        if (this.director) this.input.push(Buffer.from(pcm));
+        else n.appendNativeInput(pcm);
       },
       discardNativeInput: () => {
         this.silent = true;
+        this.input = [];
         return n.discardNativeInput();
       },
       commitNativeInput: (turn) => {
         if (!turn || turn.operationId !== this.operation)
           throw new Error("TRAINING_TURN_INVALID");
+        this.controller.abort();
+        this.controller = new AbortController();
+        this.instructorAllowed = false;
+        this.rolePending = null;
         this.turn = { ...turn };
         this.currentText = "";
         this.unclear = this.silent;
@@ -131,40 +218,91 @@ export class PersistentTrainingProvider implements ConversationProvider {
         this.delivery = null;
         this.deliveredResponse = null;
         const c = this.drill.context("", this.unclear);
-        provider.updateContext({
-          channel: null,
-          state: JSON.stringify({
-            training: {
-              utteranceId: turn.utteranceId,
-              authorityEpoch: turn.authorityEpoch,
-              stage: c.stage,
-              pending: c.pending,
-              latest: c.latest,
-              digital_silence: this.unclear,
-            },
-          }),
-        });
-        n.commitNativeInput(turn);
+        if (!this.director)
+          provider.updateContext({
+            channel: null,
+            state: JSON.stringify({
+              training: {
+                utteranceId: turn.utteranceId,
+                authorityEpoch: turn.authorityEpoch,
+                stage: c.stage,
+                pending: c.pending,
+                latest: c.latest,
+                digital_silence: this.unclear,
+              },
+            }),
+          });
+        if (!this.director) n.commitNativeInput(turn);
+        else {
+          const signal = this.controller.signal;
+          this.pendingWork = true;
+          void this.director
+            .direct(
+              {
+                phase: "turn",
+                ...this.snapshot(),
+                director: undefined,
+                rolePlayback: this.rolePlayback,
+              },
+              signal,
+            )
+            .then((direction) => {
+              if (
+                signal.aborted ||
+                this.turn?.operationId !== turn.operationId ||
+                this.turn?.utteranceId !== turn.utteranceId ||
+                this.turn?.authorityEpoch !== turn.authorityEpoch
+              )
+                return;
+              this.pendingWork = false;
+              this.direction = direction;
+              provider.updateContext({
+                channel: null,
+                state: JSON.stringify(this.snapshot()),
+              });
+              for (const pcm of this.input) n.appendNativeInput(pcm);
+              this.input = [];
+              n.commitNativeInput(turn);
+            })
+            .catch(() => {
+              if (!signal.aborted) void this.disconnect();
+            });
+        }
       },
       handleTrainingTool: (proposal) => this.tool(proposal),
       onNativeToolProposal: (callback) => n.onNativeToolProposal(callback),
-      onNativeResponse: (callback) =>
+      onNativeResponse: (callback) => {
+        this.responseCallback = callback;
         n.onNativeResponse((op, response) => {
           if (op !== this.operation || !this.turn) return false;
           this.response = response;
           this.spokenText = "";
           return callback(op, response);
-        }),
+        });
+      },
       onNativeTranscript: (callback) => {
         this.transcript = callback;
         n.onNativeTranscript((e) => {
+          if (
+            this.director &&
+            e.speaker === "rio" &&
+            (!this.instructorAllowed || e.responseId === this.decisionResponse)
+          )
+            return true;
           if (e.speaker === "rio" && e.final && e.responseId === this.response)
             this.spokenText = e.text;
           return callback(e);
         });
       },
-      onNativeAudio: (callback) =>
+      onNativeAudio: (callback) => {
+        this.audioCallback = callback;
         n.onNativeAudio((e) => {
+          if (
+            this.director &&
+            (!this.instructorAllowed || e.responseId === this.decisionResponse)
+          ) {
+            return true;
+          }
           if (
             this.delivery &&
             this.deliveredResponse === null &&
@@ -172,9 +310,34 @@ export class PersistentTrainingProvider implements ConversationProvider {
           )
             this.deliveredResponse = e.responseId;
           return callback(e);
-        }),
-      onNativeGenerationDone: (callback) => n.onNativeGenerationDone(callback),
-      onNativeOutputDone: (callback) => n.onNativeOutputDone(callback),
+        });
+      },
+      onNativeGenerationDone: (callback) => {
+        this.generationCallback = callback;
+        n.onNativeGenerationDone((op, response, output) => {
+          const hidden =
+            this.director &&
+            (!this.instructorAllowed || response === this.decisionResponse);
+          if (hidden && output) {
+            this.privateGeneration = { op, response, item: output.itemId };
+            this.finishPrivateGeneration();
+            return true;
+          }
+          return callback(op, response, hidden ? undefined : output);
+        });
+      },
+      onNativeOutputDone: (callback) => {
+        this.outputCallback = callback;
+        n.onNativeOutputDone((op, response, samples) => {
+          const hidden =
+            this.director &&
+            (!this.instructorAllowed || response === this.decisionResponse);
+          if (!hidden) return callback(op, response, samples);
+          this.privateOutputDone.add(response);
+          this.finishPrivateGeneration();
+          return true;
+        });
+      },
       completeNativeDelivery: (op, response) => {
         if (
           op !== this.operation ||
@@ -184,31 +347,100 @@ export class PersistentTrainingProvider implements ConversationProvider {
           return;
         if (this.deliveryTimer) clearTimeout(this.deliveryTimer);
         this.deliveryTimer = null;
+        if (this.roleResponses.has(response))
+          this.rolePlayback = { text: this.spokenText, status: "complete" };
         this.drill.heard({
           ...this.delivery,
           text: this.spokenText || this.delivery.text,
         });
         this.delivery = null;
         this.deliveredResponse = null;
+        if (this.director)
+          this.provider.updateContext({
+            channel: null,
+            state: JSON.stringify(this.snapshot()),
+          });
       },
-      notifyNativeResponseRetired: (op, response) =>
-        n.notifyNativeResponseRetired(op, response),
+      notifyNativeResponseRetired: (op, response) => {
+        if (this.roleResponses.has(response)) return;
+        n.notifyNativeResponseRetired(op, response);
+        if (this.rolePending?.sourceResponse === response) {
+          const pending = this.rolePending;
+          this.pendingWork = true;
+          this.rolePending = null;
+          queueMicrotask(() => {
+            void this.speakRole(pending);
+          });
+        }
+      },
+      cancelNativePendingTurn: () => {
+        if (!this.pendingWork) return false;
+        this.controller.abort();
+        this.pendingWork = false;
+        this.input = [];
+        this.rolePending = null;
+        this.delivery = null;
+        return true;
+      },
+      interruptNativePending: () => {
+        this.controller.abort();
+        this.rolePending = null;
+        n.interruptNativePending?.();
+      },
       cancelNativeResponse: (response) => {
         if (this.deliveryTimer) clearTimeout(this.deliveryTimer);
         this.deliveryTimer = null;
+        this.controller.abort();
+        this.rolePending = null;
+        if (this.roleResponses.has(response)) {
+          this.rolePlayback = { text: this.spokenText, status: "interrupted" };
+          this.response = null;
+          this.delivery = null;
+          this.deliveredResponse = null;
+          return;
+        }
         this.response = null;
         this.delivery = null;
         this.deliveredResponse = null;
+        if (
+          this.director &&
+          (!this.instructorAllowed || response === this.decisionResponse) &&
+          n.cancelNativePrivateResponse
+        )
+          return n.cancelNativePrivateResponse(response);
         return n.cancelNativeResponse(response);
       },
-      reconcileNativeHistory: (item, index, played) =>
-        n.reconcileNativeHistory(item, index, played),
+      reconcileNativeHistory: (item, index, played) => {
+        if (!this.roleItems.has(item))
+          return n.reconcileNativeHistory(item, index, played);
+        if (this.rolePlayback?.status === "interrupted")
+          this.rolePlayback.playedSamples = played;
+        if (this.director)
+          this.provider.updateContext({
+            channel: null,
+            state: JSON.stringify(this.snapshot()),
+          });
+        return true;
+      },
     };
   }
   private clearTurn(): void {
     if (this.deliveryTimer) clearTimeout(this.deliveryTimer);
     this.deliveryTimer = null;
+    this.controller.abort();
+    this.rolePending = null;
+    this.pendingWork = false;
+    this.input = [];
+    this.privateGeneration = null;
+    this.privateOutputDone.clear();
+    this.direction = null;
+    this.instructorAllowed = false;
+    this.decisionResponse = null;
     this.turn = null;
+    this.currentText = "";
+    this.unclear = false;
+    this.referenced = false;
+    this.decided = false;
     this.response = null;
     this.delivery = null;
     this.deliveredResponse = null;
@@ -219,6 +451,7 @@ export class PersistentTrainingProvider implements ConversationProvider {
   ): Promise<ProviderToolResult | null> {
     const a = p.arguments;
     const turn = this.turn;
+    const signal = this.controller.signal;
     if (
       !turn ||
       p.operationId !== this.operation ||
@@ -257,10 +490,12 @@ export class PersistentTrainingProvider implements ConversationProvider {
         text: this.currentText,
         final: true,
       });
+      const reference = this.drill.context(this.currentText, this.unclear)
+        .current.reference;
       return reply({
         advisory: true,
-        reference: this.drill.context(this.currentText, this.unclear).current
-          .reference,
+        audioUnclear: this.unclear,
+        reference: this.director ? patternEvidence(reference) : reference,
       });
     }
     if (p.name !== "training_progress") return null;
@@ -273,7 +508,8 @@ export class PersistentTrainingProvider implements ConversationProvider {
       return reply({ accepted: false, reason: "Invalid decision shape." });
     const { utteranceId: _utterance, authorityEpoch: _epoch, ...decision } = a;
     if (
-      (decision.assessment === "attempt" ||
+      (this.director ||
+        decision.assessment === "attempt" ||
         decision.assessment === "unclear") &&
       !this.referenced
     )
@@ -293,7 +529,55 @@ export class PersistentTrainingProvider implements ConversationProvider {
       this.decisionResponse = p.responseId;
       this.decided = true;
       const c = this.drill.context("", false);
+      if (this.director) {
+        const direction = await this.director.direct(
+          {
+            phase: "decision",
+            ...this.snapshot(),
+            acceptedDecision: decision,
+            prompt: delivery.prompt ? delivery.text : null,
+          },
+          signal,
+        );
+        if (
+          signal.aborted ||
+          this.turn !== turn ||
+          this.response !== p.responseId
+        )
+          return null;
+        this.direction = direction;
+        if (direction.speaker === "tower") {
+          if (
+            !this.voice ||
+            decision.action === "brief" ||
+            decision.action === "complete"
+          )
+            throw new Error("DIRECTOR_ROLE_INVALID");
+          this.rolePending = {
+            response: `role_${randomUUID()}`,
+            text: direction.dialogue,
+            slow: delivery.slow,
+            sourceResponse: p.responseId,
+          };
+          return {
+            output: JSON.stringify({
+              accepted: true,
+              stage: c.stage,
+              pending: c.pending,
+              direction,
+              instruction:
+                "Remain silent. Tower speech is delivered by Role Voice Provider; wait for next learner turn.",
+            }),
+            continueResponse: true,
+            externalResponse: true,
+          };
+        }
+        if (decision.action === "clearance")
+          throw new Error("DIRECTOR_ROLE_INVALID");
+        this.instructorAllowed = true;
+      }
       return reply({
+        direction: this.direction,
         accepted: true,
         stage: c.stage,
         pending: c.pending,
@@ -303,6 +587,7 @@ export class PersistentTrainingProvider implements ConversationProvider {
           "Now respond directly with natural speech. Preserve lesson facts and the accepted decision.",
       });
     } catch {
+      if (this.director) throw new Error("TRAINING_DIRECTION_FAILED");
       return reply({
         accepted: false,
         reason: "Invalid decision or unmet lifecycle prerequisite.",
@@ -311,22 +596,164 @@ export class PersistentTrainingProvider implements ConversationProvider {
       });
     }
   }
+  private finishPrivateGeneration(): void {
+    const pending = this.privateGeneration;
+    if (!pending || !this.privateOutputDone.has(pending.response)) return;
+    this.privateGeneration = null;
+    this.privateOutputDone.delete(pending.response);
+    const signal = this.controller.signal;
+    const n = this.provider.native!;
+    if (!n.removeNativePrivateItems) {
+      void this.disconnect();
+      return;
+    }
+    void n
+      .removeNativePrivateItems([pending.item])
+      .then(() => {
+        if (
+          !signal.aborted &&
+          this.operation === pending.op &&
+          this.response === pending.response
+        )
+          this.generationCallback(pending.op, pending.response);
+      })
+      .catch(() => {
+        if (!signal.aborted) void this.disconnect();
+      });
+  }
+  private snapshot() {
+    const c = this.drill.context(this.currentText, this.unclear);
+    return {
+      training: {
+        utteranceId: this.turn?.utteranceId,
+        authorityEpoch: this.turn?.authorityEpoch,
+        stage: c.stage,
+        pending: c.pending,
+        latest:
+          c.latest && this.director
+            ? {
+                ...c.latest,
+                reference: patternEvidence(c.latest.reference),
+              }
+            : c.latest,
+        digital_silence: this.unclear,
+      },
+      interpreted: { text: this.currentText, unclear: this.unclear },
+      director: this.direction,
+      rolePlayback: this.rolePlayback,
+    };
+  }
+  private async speakRole(pending: {
+    response: string;
+    text: string;
+    slow: boolean;
+    sourceResponse: string;
+  }): Promise<void> {
+    const signal = this.controller.signal;
+    const turn = this.turn;
+    const op = this.operation;
+    try {
+      if (!this.voice || !op || !turn || signal.aborted) return;
+      this.pendingWork = true;
+      const pcm = await this.voice.synthesize(
+        pending.text,
+        pending.slow,
+        signal,
+      );
+      if (signal.aborted || turn !== this.turn || op !== this.operation) return;
+      this.pendingWork = false;
+      const response = pending.response;
+      const item = `role_item_${randomUUID()}`;
+      this.roleResponses.add(response);
+      this.roleItems.add(item);
+      this.response = response;
+      if (!this.responseCallback(op, response))
+        throw new Error("ROLE_RESPONSE_STALE");
+      this.deliveredResponse = response;
+      this.spokenText = pending.text;
+      this.transcript({
+        operationId: op,
+        responseId: response,
+        speaker: "rio",
+        text: pending.text,
+        final: true,
+      });
+      if (
+        !this.generationCallback(op, response, {
+          itemId: item,
+          contentIndex: 0,
+          finalSamples: pcm.length / 2,
+        })
+      )
+        throw new Error("ROLE_GENERATION_REJECTED");
+      for (let offset = 0; offset < pcm.length; offset += 960) {
+        if (signal.aborted || this.turn !== turn) return;
+        if (
+          !this.audioCallback({
+            operationId: op,
+            responseId: response,
+            itemId: item,
+            contentIndex: 0,
+            startSample: offset / 2,
+            pcm: pcm.subarray(offset, offset + 960),
+          })
+        )
+          throw new Error("ROLE_AUDIO_REJECTED");
+        await new Promise<void>((resolve) => setTimeout(resolve, 20));
+      }
+      if (signal.aborted || this.turn !== turn) return;
+      if (!this.outputCallback(op, response, pcm.length / 2))
+        throw new Error("ROLE_OUTPUT_REJECTED");
+    } catch {
+      if (!signal.aborted && this.turn === turn) await this.disconnect();
+    }
+  }
   configure(config: ProviderSessionConfig): void {
     this.provider.configure({
       ...config,
       interpretationOnly: false,
-      instructions: instructions + JSON.stringify({ ...LESSON }),
+      instructions:
+        (this.director ? directorInstructions : instructions) +
+        JSON.stringify({ ...LESSON }),
       tools: TRAINING_REALTIME_TOOLS,
     });
   }
-  connect(): Promise<void> {
-    return this.provider.connect();
+  async connect(): Promise<void> {
+    const controller = new AbortController();
+    this.startupController?.abort();
+    this.startupController = controller;
+    try {
+      await Promise.all([this.provider.connect(), this.director?.connect()]);
+      if (controller.signal.aborted)
+        throw new Error("TRAINING_START_CANCELLED");
+      if (this.director) {
+        const direction = await this.director.direct(
+          { phase: "startup", lesson: LESSON, ...this.snapshot() },
+          controller.signal,
+        );
+        if (controller.signal.aborted || this.startupController !== controller)
+          throw new Error("TRAINING_START_CANCELLED");
+        this.direction = direction;
+      }
+    } catch (error) {
+      if (this.startupController === controller) {
+        await this.provider.disconnect();
+        await this.director?.disconnect();
+      }
+      throw error;
+    }
   }
   async disconnect(): Promise<void> {
+    this.startupController?.abort();
+    this.startupController = null;
     this.clearTurn();
     this.operation = null;
+    this.rolePlayback = null;
+    this.roleItems.clear();
+    this.roleResponses.clear();
     this.drill = new TrainingConversation();
     await this.provider.disconnect();
+    await this.director?.disconnect();
   }
   getStatus() {
     return this.provider.getStatus();

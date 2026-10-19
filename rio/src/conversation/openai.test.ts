@@ -13,6 +13,7 @@ import {
   GENERAL_CONVERSATION_INSTRUCTIONS,
   INITIAL_AIRBRIDGE_PROFILE,
 } from "./policy";
+import { RealtimeScenarioDirector } from "./scenario-director";
 import { type ConversationObserver, ConversationSession } from "./session";
 import type { ToolDispatcher } from "./tools";
 import { CONVERSATION_TOOLS } from "./tools";
@@ -3746,4 +3747,228 @@ it("keeps Training context, tools and streamed speech in one default Realtime co
       ).state,
     ).training.pending,
   ).toBeNull();
+});
+
+it("runs a persistent text-only Scenario Director without native binding", async () => {
+  const f = await fixture();
+  const director = new RealtimeScenarioDirector(f.provider);
+  cleanup.push(() => director.disconnect());
+  const connecting = director.connect();
+  await vi.waitFor(() =>
+    expect(f.received[0]).toMatchObject({
+      type: "session.update",
+      session: { output_modalities: ["text"] },
+    }),
+  );
+  f.send({
+    type: "session.updated",
+    session: (f.received[0] as { session: object }).session,
+  });
+  await connecting;
+  for (let turn = 1; turn <= 2; turn++) {
+    const pending = director.direct(
+      { phase: "turn", utteranceId: turn },
+      new AbortController().signal,
+    );
+    await vi.waitFor(() =>
+      expect(
+        f.received.filter(
+          (e) => (e as { type: string }).type === "response.create",
+        ),
+      ).toHaveLength(turn),
+    );
+    f.send({ type: "response.created", response: { id: `director-${turn}` } });
+    f.send({
+      type: "response.done",
+      response: {
+        id: `director-${turn}`,
+        status: "completed",
+        output: [
+          {
+            type: "function_call",
+            name: "scenario_direction",
+            call_id: `call-${turn}`,
+            arguments: JSON.stringify({
+              speaker: "instructor",
+              context: `context-${turn}`,
+              dialogue: "",
+            }),
+          },
+        ],
+      },
+    });
+    await expect(pending).resolves.toEqual({
+      speaker: "instructor",
+      context: `context-${turn}`,
+      dialogue: "",
+    });
+  }
+  expect(
+    f.received.filter((e) => (e as { type: string }).type === "session.update"),
+  ).toHaveLength(1);
+  expect(
+    f.received.filter(
+      (e) => (e as { type: string }).type === "input_audio_buffer.commit",
+    ),
+  ).toHaveLength(0);
+});
+
+async function privateVoiceTransport() {
+  const f = await fixture();
+  const audio = vi.fn(() => true);
+  f.provider.onNativeResponse(() => true);
+  f.provider.onNativeAudio(audio);
+  f.provider.onNativeGenerationDone(() => true);
+  f.provider.onNativeOutputDone(() => true);
+  cleanup.push(() => f.provider.disconnect());
+  const connecting = f.provider.connect();
+  await vi.waitFor(() =>
+    expect(f.received[0]).toMatchObject({ type: "session.update" }),
+  );
+  f.send({
+    type: "session.updated",
+    session: (f.received[0] as { session: object }).session,
+  });
+  await connecting;
+  f.provider.bindNativeOperation("private-op");
+  f.provider.appendNativeInput(Buffer.alloc(960, 1));
+  f.provider.commitNativeInput();
+  f.send({ type: "response.created", response: { id: "private-response" } });
+  f.send({
+    type: "response.output_audio.delta",
+    response_id: "private-response",
+    item_id: "private-audio",
+    content_index: 0,
+    delta: Buffer.alloc(960).toString("base64"),
+  });
+  await vi.waitFor(() => expect(audio).toHaveBeenCalled());
+  return f;
+}
+it("zero-truncates interrupted hidden audio before allowing a fresh response", async () => {
+  const f = await privateVoiceTransport();
+  const cancelling = f.provider.cancelNativePrivateResponse("private-response");
+  await vi.waitFor(() =>
+    expect(f.received).toContainEqual(
+      expect.objectContaining({ type: "response.cancel" }),
+    ),
+  );
+  f.send({
+    type: "response.done",
+    response: {
+      id: "private-response",
+      status: "cancelled",
+      output: [terminalAudioItem("private-audio")],
+    },
+  });
+  await vi.waitFor(() =>
+    expect(f.received).toContainEqual(
+      expect.objectContaining({
+        type: "conversation.item.truncate",
+        item_id: "private-audio",
+        audio_end_ms: 0,
+      }),
+    ),
+  );
+  f.send({
+    type: "conversation.item.truncated",
+    item_id: "private-audio",
+    content_index: 0,
+    audio_end_ms: 0,
+  });
+  await cancelling;
+  f.send({ type: "response.created", response: { id: "fresh-response" } });
+  await vi.waitFor(() => expect(f.provider.getIsResponding()).toBe(true));
+  expect(f.provider.getStatus().state).toBe("connected");
+});
+it("coordinates PTT during private deletion without truncating the deleted item", async () => {
+  const f = await privateVoiceTransport();
+  f.send({
+    type: "response.output_audio.done",
+    response_id: "private-response",
+    item_id: "private-audio",
+    content_index: 0,
+  });
+  f.send({
+    type: "response.done",
+    response: {
+      id: "private-response",
+      status: "completed",
+      output: [terminalAudioItem("private-audio")],
+    },
+  });
+  await vi.waitFor(() =>
+    expect(Reflect.get(f.provider, "active").retirement.phase).toBe(
+      "completed",
+    ),
+  );
+  const removal = f.provider.removeNativePrivateItems(["private-audio"]);
+  await vi.waitFor(() =>
+    expect(f.received).toContainEqual(
+      expect.objectContaining({
+        type: "conversation.item.delete",
+        item_id: "private-audio",
+      }),
+    ),
+  );
+  const cancelling = f.provider.cancelNativePrivateResponse("private-response");
+  f.send({ type: "conversation.item.deleted", item_id: "private-audio" });
+  await removal;
+  await cancelling;
+  expect(
+    f.received.some(
+      (e) => (e as { type: string }).type === "conversation.item.truncate",
+    ),
+  ).toBe(false);
+  f.send({ type: "response.created", response: { id: "fresh-response" } });
+  await vi.waitFor(() => expect(f.provider.getIsResponding()).toBe(true));
+  expect(f.provider.getStatus().state).toBe("connected");
+});
+
+it("host role continuation dominates another tool's provider continuation in the same response", async () => {
+  const f = await privateVoiceTransport();
+  let calls = 0;
+  f.provider.onNativeToolProposal(async () => ({
+    output: "{}",
+    continueResponse: true,
+    externalResponse: ++calls === 2,
+  }));
+  for (const callId of ["first", "second"])
+    f.send({ ...completedToolItem(callId), response_id: "private-response" });
+  f.send({
+    type: "response.output_audio.done",
+    response_id: "private-response",
+    item_id: "private-audio",
+    content_index: 0,
+  });
+  f.send({
+    type: "response.done",
+    response: {
+      id: "private-response",
+      status: "completed",
+      output: [
+        terminalAudioItem("private-audio"),
+        terminalToolItem("first"),
+        terminalToolItem("second"),
+      ],
+    },
+  });
+  await vi.waitFor(() => expect(calls).toBe(2));
+  await vi.waitFor(() =>
+    expect(Reflect.get(f.provider, "active").generationAccepted).toBe(true),
+  );
+  f.provider.notifyNativeResponseRetired("private-op", "private-response");
+  await vi.waitFor(() =>
+    expect(
+      f.received.filter(
+        (e) =>
+          (e as { item?: { type: string } }).item?.type ===
+          "function_call_output",
+      ),
+    ).toHaveLength(2),
+  );
+  expect(
+    f.received.filter(
+      (e) => (e as { type: string }).type === "response.create",
+    ),
+  ).toHaveLength(1);
 });

@@ -209,7 +209,7 @@ export class ConversationSession {
     const deadline = new Promise<never>((_, reject) => {
       const timer = setTimeout(
         () => reject(new Error("NATIVE_SETUP_TIMEOUT")),
-        10_000,
+        Math.min(60_000, Math.max(10_000, adapter.setupTimeoutMs ?? 10_000)),
       );
       this.nativeSetupTimer = timer;
     });
@@ -493,6 +493,16 @@ export class ConversationSession {
     playedSamples = 0,
   ): boolean {
     const op = this.currentNative(id);
+    if (
+      op?.ready &&
+      !op.responseId &&
+      op.entitlement &&
+      op.native.cancelNativePendingTurn?.()
+    ) {
+      op.committed = false;
+      op.entitlement = null;
+      this.clearPendingResponse(op);
+    }
     if (
       !op ||
       !op.ready ||

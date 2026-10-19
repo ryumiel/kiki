@@ -68,14 +68,16 @@ Training extends the v2 mode enum without changing media framing or profile
 version. Existing v2 clients reject its unknown mode before device/media admission;
 updated clients retain DCS/General v2 interoperability. Update both peers to use
 Training. Its [behavior spec](../specs/radio-training.md) owns the drill and timing.
-Rio's [Training adapter](../../rio/src/conversation/training-realtime.ts) reuses
-actual provider response/item identities and the existing output/playback lifecycle.
-Lesson instructions initialize the persistent session; per-turn Host context and
-Training-only advisory/progression tool results stay in that same conversation.
-Speech streams directly, without a separate render identity or transcript quarantine.
-Measured client completion, not generation/tool completion, marks a prompt heard.
-PTT cancels provider responses even before first audio and truncates unplayed
-provider history using measured playback. End/loss discards the conversation.
+Rio's [Training adapter](../../rio/src/conversation/training-realtime.ts) uses
+provider-owned identities for Flight Instructor output and Host-local identities
+for Role Voice Provider output, with the existing native playback lifecycle.
+The Scenario Director provides startup/per-turn context and role dialogue; private
+routing and grading are withheld from public speech and transcripts. One speaker
+plays at a time. Measured client completion, not generation/tool completion, marks
+a prompt heard. PTT cancels pending Director/synthesis work and active speech.
+Provider history truncation applies only to Instructor output; local role items
+are reconciled in Host state and never sent as provider item IDs. End/loss discards
+both model conversations and pending role output.
 
 ## Local connection and trust
 

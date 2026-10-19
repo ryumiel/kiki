@@ -516,7 +516,31 @@ async function generalProductionStartup(
 async function trainingJourney(workerBinary: string) {
   const privateRoot = mkdtempSync("/private/tmp/kiki-training-");
   const underlying = new DeterministicProvider(true);
-  const provider = new PersistentTrainingProvider(underlying);
+  const provider = new PersistentTrainingProvider(
+    underlying,
+    {
+      connect: async () => {},
+      disconnect: async () => {},
+      direct: async (input) => {
+        const c = input as {
+          acceptedDecision?: { action: string };
+          prompt?: string;
+        };
+        return c.acceptedDecision?.action === "clearance"
+          ? {
+              speaker: "tower",
+              context: "Fallon role context",
+              dialogue: c.prompt || LESSON.clearance,
+            }
+          : {
+              speaker: "instructor",
+              context: "Fallon instructor context",
+              dialogue: "",
+            };
+      },
+    },
+    { synthesize: async () => Buffer.alloc(1920) },
+  );
   let gateway!: NativeGateway;
   let worker: Peer | undefined;
   let dispatches = 0;
@@ -608,19 +632,21 @@ async function trainingJourney(workerBinary: string) {
         return JSON.parse(result.output);
       };
       let spoken = expected;
+      let roleAudio = false;
       if (!/review/.test(text)) {
         const prompt = context.pending;
         let action = prompt || "coach";
         const assessment = prompt ? "conversation" : "attempt";
-        if (!prompt) {
+        {
           const advice = await tool(
             "training_reference",
             { text, unclear: false },
             "reference",
           );
           if (
-            advice.reference.findings.every(
-              (f: { state: string }) => f.state === "matched",
+            !prompt &&
+            advice.reference.checks.every(
+              (f: { patternMatched: boolean }) => f.patternMatched,
             )
           )
             action = context.stage === "initial" ? "clearance" : "complete";
@@ -637,43 +663,59 @@ async function trainingJourney(workerBinary: string) {
           "decision",
         );
         assert.equal(accepted.accepted, true);
+        roleAudio = accepted.direction?.speaker === "tower";
         spoken = accepted.prompt || expected;
+      } else {
+        await tool("training_reference", { text, unclear: false }, "reference");
+        await tool(
+          "training_progress",
+          {
+            action: "coach",
+            assessment: "conversation",
+            text: expected,
+            slow: false,
+            reason: "Offline review",
+          },
+          "decision",
+        );
       }
-      const response = `training-${committed}-voice`;
-      assert.equal(
-        underlying.emitNativeResponse(turnId.operationId, response),
-        true,
-      );
-      underlying.emitNativeTranscript(
-        turnId.operationId,
-        response,
-        "rio",
-        spoken,
-        true,
-      );
-      assert.equal(
-        underlying.emitNativeAudio(
+      if (!roleAudio) {
+        const response = `training-${committed}-voice`;
+        assert.equal(
+          underlying.emitNativeResponse(turnId.operationId, response),
+          true,
+        );
+        underlying.emitNativeTranscript(
           turnId.operationId,
           response,
-          response,
-          0,
-          0,
-          Buffer.alloc(1920),
-        ),
-        true,
-      );
-      assert.equal(
-        underlying.emitNativeGenerationDone(turnId.operationId, response, {
-          itemId: response,
-          contentIndex: 0,
-          finalSamples: 960,
-        }),
-        true,
-      );
-      assert.equal(
-        underlying.emitNativeOutputDone(turnId.operationId, response, 960),
-        true,
-      );
+          "rio",
+          spoken,
+          true,
+        );
+        assert.equal(
+          underlying.emitNativeAudio(
+            turnId.operationId,
+            response,
+            response,
+            0,
+            0,
+            Buffer.alloc(1920),
+          ),
+          true,
+        );
+        assert.equal(
+          underlying.emitNativeGenerationDone(turnId.operationId, response, {
+            itemId: response,
+            contentIndex: 0,
+            finalSamples: 960,
+          }),
+          true,
+        );
+        assert.equal(
+          underlying.emitNativeOutputDone(turnId.operationId, response, 960),
+          true,
+        );
+      }
       await until(async () => {
         client.send({ op: "snapshot" });
         return (await client.event("snapshot")).snapshot.transcript.some(

@@ -4,6 +4,7 @@ import type { TrainingCoach } from "./training-coach";
 export interface ProviderSessionConfig {
   instructions: string;
   interpretationOnly?: boolean;
+  textOnly?: boolean;
   tools: ReadonlyArray<{
     type: "function";
     name: string;
@@ -64,6 +65,7 @@ export interface NativeInterpretation extends NativeTurnIdentity {
 /** Optional identified native-operation adapter; legacy adapters do not implement it. */
 export interface NativeConversationProvider {
   responseHistory?: "provider" | "local";
+  setupTimeoutMs?: number;
   handleTrainingTool?(
     proposal: NativeToolProposal,
   ): Promise<ProviderToolResult | null>;
@@ -82,6 +84,9 @@ export interface NativeConversationProvider {
   ): Promise<Buffer>;
   completeNativeDelivery?(operationId: string, responseId: string): void;
   interruptNativePending?(): void;
+  cancelNativePendingTurn?(): boolean;
+  cancelNativePrivateResponse?(responseId: string): Promise<void>;
+  removeNativePrivateItems?(items: string[]): Promise<void>;
   discardNativeInput(): Promise<void> | void;
   cancelNativeResponse(responseId: string): Promise<void> | void;
   reconcileNativeHistory(
@@ -117,6 +122,8 @@ export interface NativeConversationProvider {
 export interface ProviderToolResult {
   output: string;
   continueResponse: boolean;
+  /** Host emits the continuation audio instead of asking the provider to speak. */
+  externalResponse?: boolean;
 }
 export interface PcmTransport {
   append(audioBase64: string): void;

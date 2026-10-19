@@ -74,6 +74,11 @@ items. The exercise ends at that demonstration; no takeoff action is performed.
 
 ## Coaching and retry practice
 
+These examples describe teaching intent. During a radio exchange the tower uses
+natural radio clarification; the Flight Instructor explains a mistake when help
+or review is requested, or when intervention is useful. Internal field findings
+remain private and are not a required spoken script.
+
 | Learner response or situation | Teaching response and next step |
 | --- | --- |
 | Initial call otherwise complete but says “request departure” | “Say again. State ready for departure or ready for takeoff in the complete initial call.” No learner-error verdict or clearance; remain at initial call. |
@@ -88,8 +93,8 @@ items. The exercise ends at that demonstration; no takeoff action is performed.
 | Speech is unclear, even if an acknowledgement might be present | “Say again.” Clarify without declaring a learner error or advancing. |
 | Full correct readback includes “Good morning” | Complete; on requested review, give one nonblocking advisory to keep the call concise. |
 
-For the acknowledgement-only readback, the first spoken correction is
-“Callsign missing. Gunfighter One One. Repeat the readback.” Acknowledgement
+For an acknowledgement-only readback, request a complete readback with the
+callsign, such as “Gunfighter One One, read back your clearance.” Acknowledgement
 can accompany a full readback but cannot supply its missing items. These
 examples teach the role of an acknowledgement in this exercise; they do not
 create a general ban on ROGER or WILCO.

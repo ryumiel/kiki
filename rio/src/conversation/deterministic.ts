@@ -91,6 +91,7 @@ export class DeterministicProvider implements ConversationProvider {
     this.nativeCommits++;
     this.nativeInput.length = 0;
   }
+  async removeNativePrivateItems(_items: string[]): Promise<void> {}
   discardNativeInput() {
     this.nativeInput.length = 0;
   }

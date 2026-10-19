@@ -58,6 +58,7 @@ const fixedConfig = (config: ProviderSessionConfig) => ({
   model: MODEL,
   instructions: config.instructions,
   tools: config.tools,
+  ...(config.textOnly ? { output_modalities: ["text"] } : {}),
   audio: {
     input: {
       format: { type: "audio/pcm", rate: 24000 },
@@ -184,6 +185,7 @@ type Connection = {
   toolOutputs: Array<{ callId: string; output: string }>;
   toolOutputBytes: number;
   continuationEarned: boolean;
+  externalContinuation: boolean;
   continuationSent: boolean;
   generationAccepted: boolean;
   retiredResponseId: string | null;
@@ -220,6 +222,74 @@ export class OpenAIProvider
     interruption: "cancel-response",
   } as const;
   private config: ProviderSessionConfig | null = null;
+  private privateDeletion: {
+    connection: Connection;
+    response: string;
+    promise: Promise<void>;
+  } | null = null;
+  private textRequest: {
+    connection: Connection;
+    tool?: string;
+    response: string | null;
+    resolve: (text: string) => void;
+    reject: (error: Error) => void;
+    cleanup: () => void;
+  } | null = null;
+  /** Bounded text request in this session's default conversation. */
+  requestText(
+    text: string,
+    signal: AbortSignal,
+    tool?: string,
+  ): Promise<string> {
+    const conn = this.active;
+    if (
+      !conn?.ready ||
+      !this.config?.textOnly ||
+      this.textRequest ||
+      signal.aborted ||
+      text.length > 16000
+    )
+      return Promise.reject(failure());
+    return new Promise((resolve, reject) => {
+      const abort = () => {
+        this.fail(conn);
+      };
+      const timer = setTimeout(abort, 30000);
+      this.textRequest = {
+        connection: conn,
+        tool,
+        response: null,
+        resolve,
+        reject,
+        cleanup: () => {
+          clearTimeout(timer);
+          signal.removeEventListener("abort", abort);
+        },
+      };
+      signal.addEventListener("abort", abort, { once: true });
+      try {
+        this.send(conn, {
+          type: "conversation.item.create",
+          item: {
+            type: "message",
+            role: "user",
+            content: [{ type: "input_text", text }],
+          },
+        });
+        this.send(conn, {
+          type: "response.create",
+          response: {
+            output_modalities: ["text"],
+            max_output_tokens: 1800,
+            ...(tool ? { tool_choice: { type: "function", name: tool } } : {}),
+          },
+        });
+      } catch {
+        this.fail(conn);
+      }
+    });
+  }
+
   private readonly sendTrainingEvent = (
     event: Record<string, unknown>,
   ): void => {
@@ -329,6 +399,7 @@ export class OpenAIProvider
       toolOutputs: [],
       toolOutputBytes: 0,
       continuationEarned: false,
+      externalContinuation: false,
       continuationSent: false,
       generationAccepted: false,
       retiredResponseId: null,
@@ -561,7 +632,7 @@ export class OpenAIProvider
         this.ack(conn, "setup");
         return;
       }
-      if (!conn.ready || !conn.bound) return;
+      if (!conn.ready || (!conn.bound && !this.config?.textOnly)) return;
       this.event(conn, event);
     } catch {
       this.fail(conn);
@@ -693,6 +764,58 @@ export class OpenAIProvider
   }
   private event(conn: Connection, event: Message): void {
     const type = event.type;
+    if (this.config?.textOnly) {
+      const pending = this.textRequest;
+      if (type === "response.created") {
+        if (!pending || !record(event.response) || !safeId(event.response.id))
+          throw failure();
+        pending.response = event.response.id;
+      } else if (type === "response.done") {
+        if (
+          !pending ||
+          !record(event.response) ||
+          event.response.id !== pending.response ||
+          event.response.status !== "completed" ||
+          !Array.isArray(event.response.output)
+        )
+          throw failure();
+        const calls = event.response.output.filter(
+          (item: unknown) => record(item) && item.type === "function_call",
+        );
+        const text = pending.tool
+          ? calls.length === 1 &&
+            calls[0].name === pending.tool &&
+            typeof calls[0].arguments === "string"
+            ? calls[0].arguments
+            : ""
+          : event.response.output
+              .flatMap((item: unknown) =>
+                record(item) && Array.isArray(item.content) ? item.content : [],
+              )
+              .filter(
+                (c: unknown) =>
+                  record(c) &&
+                  (c.type === "output_text" || c.type === "text") &&
+                  typeof c.text === "string",
+              )
+              .map((c: { text: string }) => c.text)
+              .join("");
+        if (!text || text.length > 16000) throw failure();
+        if (pending.tool)
+          this.send(conn, {
+            type: "conversation.item.create",
+            item: {
+              type: "function_call_output",
+              call_id: calls[0].call_id,
+              output: "Direction received; await next scenario update.",
+            },
+          });
+        this.textRequest = null;
+        pending.cleanup();
+        pending.resolve(text);
+      } else if (type === "error") throw failure();
+      return;
+    }
     if (
       this.config?.interpretationOnly &&
       type !== "input_audio_buffer.cleared"
@@ -700,6 +823,10 @@ export class OpenAIProvider
       if (this.trainingCoach.handle(event) || this.trainingSpeech.handle(event))
         return;
       this.trainingEvent(conn, event);
+      return;
+    }
+    if (type === "conversation.item.deleted" && safeId(event.item_id)) {
+      this.ack(conn, `private-delete:${event.item_id}`);
       return;
     }
     if (type === "input_audio_buffer.cleared") {
@@ -724,6 +851,7 @@ export class OpenAIProvider
       conn.toolOutputs = [];
       conn.toolOutputBytes = 0;
       conn.continuationEarned = false;
+      conn.externalContinuation = false;
       conn.continuationSent = false;
       conn.generationAccepted = false;
       conn.retiredResponseId = null;
@@ -893,7 +1021,9 @@ export class OpenAIProvider
               output: result.output,
             });
             conn.toolOutputBytes += Buffer.byteLength(result.output);
-            conn.continuationEarned ||= result.continueResponse;
+            conn.externalContinuation ||= result.externalResponse === true;
+            conn.continuationEarned ||=
+              result.continueResponse && !result.externalResponse;
             this.flushToolResults(conn, currentResponse);
           } catch {
             this.fail(conn);
@@ -1156,13 +1286,20 @@ export class OpenAIProvider
       }
       conn.toolOutputs = [];
       conn.toolOutputBytes = 0;
-      if (conn.continuationEarned) this.send(conn, { type: "response.create" });
+      if (conn.continuationEarned && !conn.externalContinuation)
+        this.send(conn, { type: "response.create" });
       conn.responseId = null;
     } catch {
       this.fail(conn);
     }
   }
   private fail(conn: Connection): void {
+    if (this.textRequest?.connection === conn) {
+      const pending = this.textRequest;
+      this.textRequest = null;
+      pending.cleanup();
+      pending.reject(failure());
+    }
     if (!conn.alive) return;
     conn.alive = false;
     if (this.active === conn) {
@@ -1447,6 +1584,41 @@ export class OpenAIProvider
       });
     }
   }
+  async removeNativePrivateItems(items: string[]): Promise<void> {
+    const conn = this.active;
+    if (
+      !conn?.ready ||
+      !conn.responseId ||
+      items.length !== 1 ||
+      this.privateDeletion ||
+      !conn.output ||
+      conn.output.itemId !== items[0] ||
+      !safeId(items[0])
+    )
+      throw failure();
+    const response = conn.responseId;
+    const output = conn.output;
+    const promise = this.pendingAck(conn, `private-delete:${items[0]}`, {
+      type: "conversation.item.delete",
+      item_id: items[0],
+    }).then(() => {
+      if (this.active !== conn || !conn.alive || conn.responseId !== response)
+        throw failure();
+      this.progress(conn, {
+        type: "private-removed",
+        target: this.retirementTarget(conn, response),
+        audio: { itemId: output.itemId, contentIndex: output.contentIndex },
+      });
+      conn.output = null;
+    });
+    const pending = { connection: conn, response, promise };
+    this.privateDeletion = pending;
+    try {
+      await promise;
+    } finally {
+      if (this.privateDeletion === pending) this.privateDeletion = null;
+    }
+  }
   async discardNativeInput(): Promise<void> {
     const conn = this.active;
     if (!conn?.ready) return;
@@ -1462,6 +1634,28 @@ export class OpenAIProvider
       });
     } finally {
       conn.awaitingClear = false;
+    }
+  }
+  async cancelNativePrivateResponse(responseId: string): Promise<void> {
+    const conn = this.active;
+    if (
+      this.privateDeletion?.connection === conn &&
+      this.privateDeletion.response === responseId
+    )
+      await this.privateDeletion.promise;
+    await this.cancelNativeResponse(responseId);
+    if (!conn || this.active !== conn) throw failure();
+    const audio = conn.retirement.terminal?.[0];
+    if (conn.retirement.phase === "pending-history") {
+      if (
+        !audio ||
+        !(await this.reconcileNativeHistory(
+          audio.itemId,
+          audio.contentIndex,
+          0,
+        ))
+      )
+        throw failure();
     }
   }
   async cancelNativeResponse(responseId: string): Promise<void> {
