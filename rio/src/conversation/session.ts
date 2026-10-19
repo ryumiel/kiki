@@ -555,6 +555,16 @@ export class ConversationSession {
       20_000,
     );
     op.input = { id: utteranceId, samples: 0, timer };
+    try {
+      op.native.prepareNativeTurn?.({
+        operationId: op.id,
+        utteranceId,
+        authorityEpoch: op.authorityEpoch,
+      });
+    } catch {
+      void this.endNative(id, "INPUT_PREPARATION_FAILED");
+      return false;
+    }
     return true;
   }
   nativeInput(

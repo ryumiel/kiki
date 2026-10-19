@@ -84,7 +84,12 @@ The Director uses text-only Realtime responses through the existing provider
 transport. End closes both sessions; Start creates fresh conversations. The
 Director receives current Host state before each turn and supplies context to the
 Instructor. Its generated context is subordinate to immutable lesson facts,
-committed turn identity and validated Host state.
+committed turn identity and validated Host state. Neutral per-turn context is
+prepared during accepted PTT capture so Director latency can overlap learner
+speech. Audio remains buffered until release and context readiness. Preparation
+is tied to the operation, utterance and authority epoch; discarded capture or
+interruption invalidates it. The post-decision Director still selects the speaker
+and generates role dialogue after the Instructor decides.
 
 The [deterministic evaluator](src/conversation/training-drill.ts) supplies private
 advisory findings about the Instructor's interpretation of the current audio.
@@ -96,7 +101,11 @@ records an identified assessment; Rio checks lifecycle prerequisites. The Direct
 then coordinates the scenario response. Ordinary exchanges contain natural role
 dialogue, not grading checklists. Explicit help/review may explain findings.
 
-Rio withholds private routing audio and transcripts until speech is authorized.
+Reference and progression requests explicitly use text-only named tool responses.
+Only an authorized Instructor continuation requests audio, with tools disabled;
+tower output remains local. This avoids synthesizing private preambles. Rio also
+withholds any unexpected private routing audio and transcripts until speech is
+authorized.
 Only one speaker plays at a time. Instructor speech uses provider identities;
 MLX speech uses Host-local identities and native measured playback. Local role
 items are never sent to OpenAI for truncation. Interrupted prompts remain pending;

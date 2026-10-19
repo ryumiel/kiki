@@ -278,7 +278,7 @@ function architecture() {
   const director = {
     connect: vi.fn(async () => {}),
     disconnect: vi.fn(async () => {}),
-    direct: vi.fn(async (context: unknown) => {
+    direct: vi.fn(async (context: unknown, _signal: AbortSignal) => {
       const c = context as {
         phase: string;
         acceptedDecision?: { action: string };
@@ -546,4 +546,120 @@ it("fresh Director startup receives no prior utterance, grading or role playback
   expect(startup.interpreted).toEqual({ text: "", unclear: false });
   expect(startup.training.latest).toBeNull();
   expect(startup.rolePlayback).toBeNull();
+});
+
+it("prepares neutral Director context during capture and reuses it once on release", async () => {
+  const a = architecture();
+  const f = await fixture(a.director, a.voice);
+  let ready!: (
+    direction: Awaited<ReturnType<ScenarioDirector["direct"]>>,
+  ) => void;
+  a.director.direct.mockImplementationOnce(
+    () =>
+      new Promise((resolve) => {
+        ready = resolve;
+      }),
+  );
+  const append = vi.spyOn(f.base, "appendNativeInput");
+  expect(f.session.nativePress(f.op, 1)).toBe(true);
+  expect(a.director.direct).toHaveBeenCalledTimes(2);
+  const preparation = a.director.direct.mock.calls[1];
+  expect(preparation[0]).toMatchObject({
+    phase: "turn",
+    training: {
+      utteranceId: 1,
+      stage: "initial",
+      pending: "brief",
+      latest: null,
+    },
+    interpreted: { text: "", unclear: false },
+  });
+  expect(preparation[1].aborted).toBe(false);
+  f.session.nativeInput(f.op, 1, 0, Buffer.alloc(960, 7));
+  ready({
+    speaker: "instructor",
+    context: "Prepared scene: pending brief",
+    dialogue: "",
+  });
+  await Promise.resolve();
+  await Promise.resolve();
+  expect(append).not.toHaveBeenCalled();
+  expect(f.base.nativeCommits).toBe(0);
+  expect(f.audio).not.toHaveBeenCalled();
+  expect(f.session.nativeRelease(f.op, 1, 480)).toBe(true);
+  await vi.waitFor(() => expect(f.base.nativeCommits).toBe(1));
+  expect(a.director.direct).toHaveBeenCalledTimes(2);
+  expect(preparation[1].aborted).toBe(false);
+  expect(append).toHaveBeenCalledExactlyOnceWith(Buffer.alloc(960, 7));
+  expect(JSON.parse(f.context.mock.calls.at(-1)![0].state!)).toMatchObject({
+    training: { stage: "initial", pending: "brief", latest: null },
+    director: { context: "Prepared scene: pending brief" },
+  });
+});
+it("aborts capture preparation and fences late context from the next utterance and PCM", async () => {
+  const a = architecture();
+  const f = await fixture(a.director, a.voice);
+  let stale!: (
+    direction: Awaited<ReturnType<ScenarioDirector["direct"]>>,
+  ) => void;
+  a.director.direct.mockImplementationOnce(
+    () =>
+      new Promise((resolve) => {
+        stale = resolve;
+      }),
+  );
+  const append = vi.spyOn(f.base, "appendNativeInput");
+  expect(f.session.nativePress(f.op, 1)).toBe(true);
+  f.session.nativeInput(f.op, 1, 0, Buffer.alloc(960, 3));
+  const signal = a.director.direct.mock.calls[1][1];
+  expect(f.session.nativeAbortInput(f.op, 1)).toBe(true);
+  await vi.waitFor(() => expect(signal.aborted).toBe(true));
+  await vi.waitFor(() => expect(f.session.nativePress(f.op, 2)).toBe(true));
+  f.session.nativeInput(f.op, 2, 0, Buffer.alloc(960, 7));
+  f.session.nativeRelease(f.op, 2, 480);
+  await vi.waitFor(() => expect(f.base.nativeCommits).toBe(1));
+  stale({
+    speaker: "instructor",
+    context: "STALE prior capture",
+    dialogue: "",
+  });
+  await Promise.resolve();
+  await Promise.resolve();
+  expect(f.base.nativeCommits).toBe(1);
+  expect(append).toHaveBeenCalledExactlyOnceWith(Buffer.alloc(960, 7));
+  expect(JSON.stringify(f.context.mock.calls)).not.toContain(
+    "STALE prior capture",
+  );
+  expect(
+    JSON.parse(f.context.mock.calls.at(-1)![0].state!).training,
+  ).toMatchObject({
+    utteranceId: 2,
+    stage: "initial",
+    pending: "brief",
+    latest: null,
+  });
+});
+it("End aborts capture preparation before release and cannot inject a late context", async () => {
+  const a = architecture();
+  const f = await fixture(a.director, a.voice);
+  let stale!: (
+    direction: Awaited<ReturnType<ScenarioDirector["direct"]>>,
+  ) => void;
+  a.director.direct.mockImplementationOnce(
+    () =>
+      new Promise((resolve) => {
+        stale = resolve;
+      }),
+  );
+  expect(f.session.nativePress(f.op, 1)).toBe(true);
+  f.session.nativeInput(f.op, 1, 0, Buffer.alloc(960, 3));
+  const signal = a.director.direct.mock.calls[1][1];
+  const contexts = f.context.mock.calls.length;
+  await f.session.endNative(f.op);
+  expect(signal.aborted).toBe(true);
+  stale({ speaker: "instructor", context: "STALE after End", dialogue: "" });
+  await Promise.resolve();
+  await Promise.resolve();
+  expect(f.base.nativeCommits).toBe(0);
+  expect(f.context).toHaveBeenCalledTimes(contexts);
 });

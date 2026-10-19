@@ -1,10 +1,15 @@
 import type { PttChannelContext } from "../transport/audio-ws";
 import type { TrainingCoach } from "./training-coach";
 
+export type ProviderResponseDirective =
+  | { kind: "tool"; name: string }
+  | { kind: "speech" };
+
 export interface ProviderSessionConfig {
   instructions: string;
   interpretationOnly?: boolean;
   textOnly?: boolean;
+  initialResponse?: ProviderResponseDirective;
   tools: ReadonlyArray<{
     type: "function";
     name: string;
@@ -71,6 +76,7 @@ export interface NativeConversationProvider {
   ): Promise<ProviderToolResult | null>;
   bindNativeOperation(operationId: string): void;
   notifyNativeResponseRetired(operationId: string, responseId: string): void;
+  prepareNativeTurn?(turn: NativeTurnIdentity): void;
   appendNativeInput(audio: Buffer): void;
   commitNativeInput(turn?: NativeTurnIdentity): void;
   onNativeInterpretation?(
@@ -124,6 +130,7 @@ export interface ProviderToolResult {
   continueResponse: boolean;
   /** Host emits the continuation audio instead of asking the provider to speak. */
   externalResponse?: boolean;
+  nextResponse?: ProviderResponseDirective;
 }
 export interface PcmTransport {
   append(audioBase64: string): void;

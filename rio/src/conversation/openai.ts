@@ -21,6 +21,7 @@ import type {
   NativeTranscriptEvent,
   NativeTurnIdentity,
   ProviderContext,
+  ProviderResponseDirective,
   ProviderSessionConfig,
   ProviderToolProposal,
   ProviderToolResult,
@@ -186,6 +187,7 @@ type Connection = {
   toolOutputBytes: number;
   continuationEarned: boolean;
   externalContinuation: boolean;
+  continuationDirective: ProviderResponseDirective | null;
   continuationSent: boolean;
   generationAccepted: boolean;
   retiredResponseId: string | null;
@@ -400,6 +402,7 @@ export class OpenAIProvider
       toolOutputBytes: 0,
       continuationEarned: false,
       externalContinuation: false,
+      continuationDirective: null,
       continuationSent: false,
       generationAccepted: false,
       retiredResponseId: null,
@@ -852,6 +855,7 @@ export class OpenAIProvider
       conn.toolOutputBytes = 0;
       conn.continuationEarned = false;
       conn.externalContinuation = false;
+      conn.continuationDirective = null;
       conn.continuationSent = false;
       conn.generationAccepted = false;
       conn.retiredResponseId = null;
@@ -1021,6 +1025,16 @@ export class OpenAIProvider
               output: result.output,
             });
             conn.toolOutputBytes += Buffer.byteLength(result.output);
+            if (result.nextResponse) {
+              if (
+                conn.continuationDirective &&
+                JSON.stringify(conn.continuationDirective) !==
+                  JSON.stringify(result.nextResponse)
+              )
+                throw failure();
+              this.responseOptions(result.nextResponse);
+              conn.continuationDirective = result.nextResponse;
+            }
             conn.externalContinuation ||= result.externalResponse === true;
             conn.continuationEarned ||=
               result.continueResponse && !result.externalResponse;
@@ -1258,6 +1272,20 @@ export class OpenAIProvider
     };
     schedule();
   }
+  private responseOptions(directive: ProviderResponseDirective) {
+    if (directive.kind === "speech")
+      return { output_modalities: ["audio"], tool_choice: "none" };
+    if (
+      directive.kind !== "tool" ||
+      !safeId(directive.name) ||
+      !this.config?.tools.some((tool) => tool.name === directive.name)
+    )
+      throw failure();
+    return {
+      output_modalities: ["text"],
+      tool_choice: { type: "function", name: directive.name },
+    };
+  }
   private flushToolResults(conn: Connection, responseId: string): void {
     if (
       !conn.alive ||
@@ -1287,7 +1315,12 @@ export class OpenAIProvider
       conn.toolOutputs = [];
       conn.toolOutputBytes = 0;
       if (conn.continuationEarned && !conn.externalContinuation)
-        this.send(conn, { type: "response.create" });
+        this.send(conn, {
+          type: "response.create",
+          ...(conn.continuationDirective
+            ? { response: this.responseOptions(conn.continuationDirective) }
+            : {}),
+        });
       conn.responseId = null;
     } catch {
       this.fail(conn);
@@ -1465,7 +1498,12 @@ export class OpenAIProvider
     }
     conn.staged = 0;
     this.send(conn, { type: "input_audio_buffer.commit" });
-    this.send(conn, { type: "response.create" });
+    this.send(conn, {
+      type: "response.create",
+      ...(this.config?.initialResponse
+        ? { response: this.responseOptions(this.config.initialResponse) }
+        : {}),
+    });
   }
   private trainingEvent(conn: Connection, event: Message): void {
     const pending = this.training;

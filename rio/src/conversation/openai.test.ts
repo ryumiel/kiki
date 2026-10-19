@@ -3972,3 +3972,185 @@ it("host role continuation dominates another tool's provider continuation in the
     ),
   ).toHaveLength(1);
 });
+
+it("keeps reference and progression text-only, then authorizes Instructor audio for that response", async () => {
+  const { PersistentTrainingProvider } = await import("./training-realtime");
+  const f = await fixture();
+  const events = f.received as Array<Record<string, unknown>>;
+  const audio = vi.fn(() => true);
+  const done = vi.fn();
+  const voice = { synthesize: vi.fn(async () => Buffer.alloc(960)) };
+  const director = {
+    connect: async () => {},
+    disconnect: async () => {},
+    direct: async (input: unknown) =>
+      (input as { acceptedDecision?: { action: string } }).acceptedDecision
+        ?.action === "clearance"
+        ? {
+            speaker: "tower" as const,
+            context: "Deliver accepted clearance",
+            dialogue: LESSON.clearance,
+          }
+        : {
+            speaker: "instructor" as const,
+            context: "Pending briefing",
+            dialogue: "",
+          },
+  };
+  const session = new ConversationSession(
+    { sendToolRequest: vi.fn() },
+    { nativeAudio: audio, nativeOutputDone: done },
+    10000,
+    "training",
+  );
+  cleanup.push(() => session.close());
+  const starting = session.startNative(
+    new PersistentTrainingProvider(f.provider, director, voice),
+    true,
+  );
+  await vi.waitFor(() =>
+    expect(events[0]).toMatchObject({ type: "session.update" }),
+  );
+  f.send({
+    type: "session.updated",
+    session: (events[0] as { session: object }).session,
+  });
+  const op = (await starting)!;
+  session.nativePress(op, 1);
+  session.nativeInput(op, 1, 0, Buffer.alloc(960, 1));
+  session.nativeRelease(op, 1, 480);
+  const creates = () => events.filter((e) => e.type === "response.create");
+  await vi.waitFor(() => expect(creates()).toHaveLength(1));
+  const contexts = () =>
+    events.filter(
+      (e) =>
+        e.type === "conversation.item.create" &&
+        (e.item as { role?: string })?.role === "system",
+    );
+  const context = JSON.parse(
+    JSON.parse(
+      (contexts().at(-1)!.item as { content: Array<{ text: string }> })
+        .content[0].text,
+    ).state,
+  ).training;
+  let identity = { utteranceId: 1, authorityEpoch: context.authorityEpoch };
+  const emit = (id: string, name: string, args: object) => {
+    f.send({ type: "response.created", response: { id } });
+    const item = {
+      id: `item-${id}`,
+      type: "function_call",
+      status: "completed",
+      name,
+      call_id: `call-${id}`,
+      arguments: JSON.stringify({ ...identity, ...args }),
+    };
+    f.send({ type: "response.output_item.done", response_id: id, item });
+    f.send({
+      type: "response.done",
+      response: { id, status: "completed", output: [item] },
+    });
+  };
+  const expectPrivate = (index: number, name: string) =>
+    expect(creates()[index]).toMatchObject({
+      type: "response.create",
+      response: {
+        output_modalities: ["text"],
+        tool_choice: { type: "function", name },
+      },
+    });
+  expectPrivate(0, "training_reference");
+  emit("invalid-reference", "training_reference", { unclear: false });
+  await vi.waitFor(() => expect(creates()).toHaveLength(2));
+  expectPrivate(1, "training_reference");
+  emit("reference", "training_reference", {
+    text: "Begin the drill",
+    unclear: false,
+  });
+  await vi.waitFor(() => expect(creates()).toHaveLength(3));
+  expectPrivate(2, "training_progress");
+  emit("invalid-progress", "training_progress", {
+    action: "brief",
+    assessment: "conversation",
+    text: "Brief",
+    reason: "Requested",
+  });
+  await vi.waitFor(() => expect(creates()).toHaveLength(4));
+  expectPrivate(3, "training_progress");
+  expect(audio).not.toHaveBeenCalled();
+  expect(voice.synthesize).not.toHaveBeenCalled();
+  emit("progress", "training_progress", {
+    action: "brief",
+    assessment: "conversation",
+    text: "Brief",
+    slow: false,
+    reason: "Requested",
+  });
+  await vi.waitFor(() => expect(creates()).toHaveLength(5));
+  expect(creates()[4]).toMatchObject({
+    response: { output_modalities: ["audio"], tool_choice: "none" },
+  });
+  f.send({ type: "response.created", response: { id: "instructor-voice" } });
+  f.send({
+    type: "response.output_audio.delta",
+    response_id: "instructor-voice",
+    item_id: "voice",
+    content_index: 0,
+    delta: Buffer.alloc(960).toString("base64"),
+  });
+  f.send({
+    type: "response.output_audio.done",
+    response_id: "instructor-voice",
+    item_id: "voice",
+    content_index: 0,
+  });
+  f.send({
+    type: "response.done",
+    response: {
+      id: "instructor-voice",
+      status: "completed",
+      output: [terminalAudioItem("voice")],
+    },
+  });
+  await vi.waitFor(() => expect(done).toHaveBeenCalledOnce());
+  expect(audio).toHaveBeenCalledOnce();
+  expect(
+    session.nativePlayback(op, done.mock.calls[0][1], 480, "complete"),
+  ).toBe(true);
+  session.nativePress(op, 2);
+  session.nativeInput(op, 2, 0, Buffer.alloc(960, 1));
+  session.nativeRelease(op, 2, 480);
+  await vi.waitFor(() => expect(creates()).toHaveLength(6));
+  expectPrivate(5, "training_reference");
+  identity = {
+    utteranceId: 2,
+    authorityEpoch: JSON.parse(
+      JSON.parse(
+        (contexts().at(-1)!.item as { content: Array<{ text: string }> })
+          .content[0].text,
+      ).state,
+    ).training.authorityEpoch,
+  };
+  emit("second-reference", "training_reference", {
+    text: LESSON.initial,
+    unclear: false,
+  });
+  await vi.waitFor(() => expect(creates()).toHaveLength(7));
+  expectPrivate(6, "training_progress");
+  emit("clearance-decision", "training_progress", {
+    action: "clearance",
+    assessment: "attempt",
+    text: "Initial call accepted",
+    slow: false,
+    reason: "Complete call",
+  });
+  await vi.waitFor(() => expect(done).toHaveBeenCalledTimes(2));
+  expect(voice.synthesize).toHaveBeenCalledOnce();
+  expect(audio).toHaveBeenCalledTimes(2);
+  expect(creates()).toHaveLength(7);
+  expect(
+    creates().every(
+      (e) => !(e.response as { conversation?: string })?.conversation,
+    ),
+  ).toBe(true);
+  expect(events.filter((e) => e.type === "session.update")).toHaveLength(1);
+});
