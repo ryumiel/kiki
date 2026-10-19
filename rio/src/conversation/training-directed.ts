@@ -17,13 +17,22 @@ import { RoleAudioPrefetch } from "./role-audio-prefetch";
 import type { RoleVoiceProvider } from "./role-voice";
 import type { TrainingSceneDirector } from "./scenario-director";
 import { evaluateTraining, LESSON } from "./training-drill";
-import { type SceneDirection, TrainingScene } from "./training-scene";
+import {
+  type SceneDirection,
+  type TowerSceneAction,
+  TrainingScene,
+} from "./training-scene";
 
 type DirectorJob = {
   text: string;
   settled: boolean;
   audio: RoleAudioPrefetch;
   result: Promise<SceneDirection | null>;
+  header: { action: TowerSceneAction; slow: boolean } | null;
+  armed: boolean;
+  admitted: boolean;
+  earlyHeader: { action: TowerSceneAction; slow: boolean } | null;
+  earlyPlayback: Promise<void> | null;
 };
 /** Preserve numeric tokens verbatim: signed/decimal values must not collapse. */
 export function normalizeSpeculativeTranscript(text: string): string {
@@ -64,6 +73,7 @@ type Delivery = {
   response: string;
   text: string;
   prompt: "brief" | "clearance" | null;
+  completed?: boolean;
 };
 /** Shared live ASR, independent scene actor, and physically isolated private assessment. */
 export class DirectorTrainingProvider implements ConversationProvider {
@@ -321,7 +331,11 @@ export class DirectorTrainingProvider implements ConversationProvider {
         const delivery = this.delivery;
         this.clearDeliveryTimer();
         this.delivery = null;
-        this.scene.heard(delivery.prompt, delivery.text);
+        this.scene.heard(
+          delivery.prompt,
+          delivery.text,
+          delivery.completed === true,
+        );
         this.share({ phase: "playback", ...this.snapshot() });
         if (!this.roleResponses.has(response))
           n.completeNativeDelivery?.(op, response);
@@ -471,6 +485,11 @@ export class DirectorTrainingProvider implements ConversationProvider {
       settled: false,
       audio,
       result: Promise.resolve(null),
+      header: null,
+      armed: false,
+      admitted: false,
+      earlyHeader: null,
+      earlyPlayback: null,
     };
     // Observe rejection immediately. Speculative invalid output is discarded; authoritative failure stays fail-closed.
     job.result = Promise.resolve()
@@ -479,8 +498,21 @@ export class DirectorTrainingProvider implements ConversationProvider {
         return this.director.act(
           context,
           turn.controller.signal,
-          (prefix, slow) => {
-            if (this.current(turn)) audio.update(prefix, slow);
+          (prefix, slow, action) => {
+            if (!this.current(turn)) return;
+            if (
+              job.admitted &&
+              (!action ||
+                action !== job.earlyHeader?.action ||
+                slow !== job.earlyHeader.slow ||
+                !audio.matches(prefix, slow))
+            ) {
+              void this.disconnect();
+              return;
+            }
+            if (action && ["clearance", "clarify", "complete"].includes(action))
+              job.header = { action, slow };
+            audio.update(prefix, slow);
           },
         );
       })
@@ -496,6 +528,136 @@ export class DirectorTrainingProvider implements ConversationProvider {
         },
       );
     return job;
+  }
+  private promptDeadline(turn: Turn, prompt: "brief" | "clearance" | null) {
+    if (!prompt) return;
+    this.clearDeliveryTimer();
+    this.deliveryTimer = setTimeout(() => {
+      if (this.current(turn)) void this.disconnect();
+    }, 60000);
+    this.deliveryTimer.unref?.();
+  }
+  private armEarly(turn: Turn, job: DirectorJob) {
+    job.armed = true;
+    void job.audio
+      .firstPhrase()
+      .then(() => {
+        if (!this.current(turn) || !job.armed || job.settled || !job.header)
+          return;
+        this.scene.validateTower(job.header.action, turn.unclear);
+        const prompt = this.scene.reserveTower(job.header.action, turn.unclear);
+        job.admitted = true;
+        job.earlyHeader = { ...job.header };
+        if (
+          this.assessment &&
+          this.matches(this.assessment.turn, turn.identity)
+        )
+          this.latestAssessment = this.assessment;
+        this.promptDeadline(turn, prompt);
+        job.earlyPlayback = this.speakEarlyRole(turn, job, prompt).catch(() => {
+          if (this.current(turn)) void this.disconnect();
+        });
+      })
+      .catch(() => {
+        if (this.current(turn) && job.armed && !job.settled)
+          void this.disconnect();
+      });
+  }
+  private async speakEarlyRole(
+    turn: Turn,
+    job: DirectorJob,
+    prompt: "clearance" | null,
+  ) {
+    const response = `role_${randomUUID()}`;
+    const item = `role_item_${randomUUID()}`;
+    this.roleResponses.add(response);
+    this.roleItems.add(item);
+    this.pending = false;
+    if (
+      !this.response(turn.identity.operationId, response) ||
+      !this.current(turn)
+    ) {
+      void this.disconnect();
+      return;
+    }
+    this.delivery = { response, prompt, text: "" };
+    const generation = job.audio.totalSamples().then(
+      (total) => {
+        if (!this.current(turn)) return false;
+        const accepted = this.generated(turn.identity.operationId, response, {
+          itemId: item,
+          contentIndex: 0,
+          finalSamples: total,
+        });
+        if (!accepted) void this.disconnect();
+        return accepted;
+      },
+      () => {
+        if (this.current(turn)) void this.disconnect();
+        return false;
+      },
+    );
+    let samples = 0;
+    let spoken = "";
+    for await (const phrase of job.audio.phrases()) {
+      if (!this.current(turn)) return;
+      const text = [spoken, phrase.text].filter(Boolean).join(" ");
+      if (this.delivery?.response === response) this.delivery.text = text;
+      for (let offset = 0; offset < phrase.pcm.length; offset += 960) {
+        if (!this.current(turn)) return;
+        const pcm = phrase.pcm.subarray(offset, offset + 960);
+        if (
+          !this.audio({
+            operationId: turn.identity.operationId,
+            responseId: response,
+            itemId: item,
+            contentIndex: 0,
+            startSample: samples,
+            pcm,
+          })
+        ) {
+          turn.controller.abort();
+          return;
+        }
+        samples += pcm.length / 2;
+        await new Promise<void>((resolve) => setTimeout(resolve, 20));
+      }
+      if (!this.current(turn)) return;
+      spoken = text;
+      if (
+        !this.transcript({
+          operationId: turn.identity.operationId,
+          responseId: response,
+          speaker: "rio",
+          text: spoken,
+          final: false,
+        }) ||
+        !this.current(turn)
+      ) {
+        turn.controller.abort();
+        return;
+      }
+    }
+    if (!(await generation) || !this.current(turn)) return;
+    const direction = await job.result;
+    if (!direction || !this.current(turn)) return;
+    if (this.delivery?.response === response)
+      this.delivery.text = direction.dialogue;
+    if (
+      !this.transcript({
+        operationId: turn.identity.operationId,
+        responseId: response,
+        speaker: "rio",
+        text: direction.dialogue,
+        final: true,
+      }) ||
+      !this.current(turn)
+    ) {
+      void this.disconnect();
+      return;
+    }
+    if (!this.output(turn.identity.operationId, response, samples))
+      void this.disconnect();
   }
   private async release(turn: Turn) {
     const interpreted = await this.transcription.commit(turn.controller.signal);
@@ -566,8 +728,16 @@ export class DirectorTrainingProvider implements ConversationProvider {
         },
       );
     let job = turn.speculation;
+    if (
+      job &&
+      !turn.unclear &&
+      normalizeSpeculativeTranscript(job.text) ===
+        normalizeSpeculativeTranscript(turn.text)
+    )
+      this.armEarly(turn, job);
     let direction = job ? await job.result : null;
     if (!this.current(turn)) return;
+    if (job?.admitted && !direction) throw new Error("EARLY_DIRECTION_INVALID");
     if (
       !job ||
       !direction ||
@@ -575,20 +745,37 @@ export class DirectorTrainingProvider implements ConversationProvider {
       normalizeSpeculativeTranscript(job.text) !==
         normalizeSpeculativeTranscript(turn.text)
     ) {
-      job?.audio.cancel();
+      if (job) {
+        job.armed = false;
+        job.audio.cancel();
+      }
       job = this.direct(turn, turn.text, turn.unclear, false);
+      this.armEarly(turn, job);
       direction = await job.result;
     }
     if (!this.current(turn)) return;
     if (!direction) throw new Error("DIRECTOR_INVALID");
-    const prompt = this.scene.accept(direction, turn.unclear);
-    if (prompt) {
-      this.clearDeliveryTimer();
-      this.deliveryTimer = setTimeout(() => {
-        if (this.current(turn)) void this.disconnect();
-      }, 60000);
-      this.deliveryTimer.unref?.();
+    job.armed = false;
+    if (job.admitted) {
+      if (
+        !job.earlyHeader ||
+        direction.speaker !== "tower" ||
+        direction.context !== "" ||
+        direction.action !== job.earlyHeader.action ||
+        direction.slow !== job.earlyHeader.slow ||
+        !job.audio.matches(direction.dialogue, direction.slow)
+      )
+        throw new Error("EARLY_DIRECTION_CHANGED");
+      this.scene.accept(direction, turn.unclear, true);
+      if (this.delivery)
+        this.delivery.completed = direction.action === "complete";
+      this.latestAssessment = assessment;
+      job.audio.finish(direction.dialogue, direction.slow);
+      await job.earlyPlayback;
+      return;
     }
+    const prompt = this.scene.accept(direction, turn.unclear);
+    this.promptDeadline(turn, prompt);
     if (direction.action !== "brief" && direction.action !== "instructor")
       this.latestAssessment = assessment;
     if (direction.speaker === "tower") {

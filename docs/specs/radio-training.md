@@ -61,10 +61,20 @@ candidate responses during capture and stream dialogue prefixes to local phrase
 synthesis. Those candidates and PCM remain private: no playback or state changes
 occur during PTT. Release authorizes reuse only when the candidate's entire input
 matches the finalized current transcript under conservative text normalization,
-and its completed action passes current scene validation. Changed words, numbers,
+and its complete streamed routing header passes current scene validation. A
+complete synthesized tower phrase may then play while the rest of the Director
+response is still arriving. No phrase may play on provisional input alone.
+The full response must preserve the admitted action, voice speed and text prefix;
+a later contradiction, malformed response or provider failure ends the drill
+and cancels remaining audio. Already heard audio cannot be retracted.
+Before public admission, incompatible prepared audio can be discarded.
+Changed words, numbers,
 negation or appended corrections require discarding the candidate audio and
 handling the final transcript afresh. Partial text cannot issue a clearance or
-award completion. Speculative responses do not enter conversation history. Discard, interruption and End invalidate transcript,
+award completion. Early clearance delivery reserves a pending prompt; interrupted
+clearance still requires full repetition. Only a fully validated response and
+measured delivery can satisfy an early prompt or complete an early completion
+response. Speculative responses do not enter conversation history. Discard, interruption and End invalidate transcript,
 Director, assessment and synthesis work belonging to that turn.
 
 The Instructor assesses the same finalized transcript and frozen pre-response
@@ -193,8 +203,9 @@ duplicate, stale, partial or unassociated evidence cannot mutate state.
 Existing native response and media deadlines govern every public response.
 Only current operation and finalized turn identity can authorize a Director
 result. Duplicate or stale results cannot mutate state. A malformed or illegal
-Director action fails the operation visibly, without playback or automatic
-model repair. It is a system failure, not a learner error. A malformed private
+Director action fails the operation visibly, without automatic model repair.
+Before early admission it produces no playback; after admission it cancels
+remaining audio without treating the heard prefix as a successful response. It is a system failure, not a learner error. A malformed private
 assessment instead becomes unavailable evidence and cannot stop valid tower
 behavior. The Host retains no hidden retry that can replay an obsolete turn.
 
@@ -239,8 +250,9 @@ pending-prompt rules below instead.
   Help/review instead receives its requested response and leaves the prompt
   pending; help may explicitly request the repeat. Retired audio never resumes.
 - Interrupting a correction permits a fresh full retry with the same facts.
-  Interrupting completion speech does not undo an already committed completion;
-  a later review can confirm it.
+  Early completion speech must finish full validation and measured playback
+  before committing completion. Interruption before that leaves readback active;
+  an already committed completion remains available for review.
 - End immediately stops media and revokes drill authority. Client loss, failure of a required dialogue/media service, or Rio restart
   also abandons the drill. Private assessment failure only marks its evidence
   unavailable and does not revoke otherwise valid tower output. Cancel Director requests and local synthesis
@@ -284,9 +296,10 @@ tests. Each named scenario starts fresh or at the stated stage.
 | Acknowledgements and courtesy | Check acknowledgement alone, alongside full content, and after completion. Acknowledgement wording alone never blocks progress; required-content and uncertainty rules still apply. A clear “good morning” gets exactly one advisory on requested review, without blocking completion. |
 | Help and review | No-attempt review is explicit. Later review describes only the latest attempt, including pending, unavailable or not-evaluated uncertainty. Help repeats the requested brief, clearance, or expected line; lesson information names the Fallon exercise and its training-only status. Unsupported requests remind the learner to continue or End. These requests do not grade, advance, or consume pending prompts. |
 | Audible prompts | Text/tool-only completion or incomplete audio cannot enable grading. Without complete measured playback within 60 seconds of delivery authorization, fail visibly and require a fresh Start; no learner error. |
-| Interruptions | Interrupted brief/clearance must be repeated before grading. Review can precede that repeat. Interrupted corrections allow retries; interrupted completion stays complete. Retired output never resumes. |
+| Interruptions | Interrupted brief/clearance must be repeated before grading. Review can precede that repeat. Interrupted corrections allow retries; early completion requires the full validated response and measured playback before completing the scene. Retired output never resumes. |
 | End and loss | End or loss of the client, Rio or a required dialogue/media service discards the drill and stops late effects. Private assessment failure leaves tower behavior available. Recovery requires Start and a fresh brief request, with no retained attempt. |
 | Speculative overlap | Prepare dialogue and PCM while PTT is held; verify no public response or scene mutation. Matching final text may reuse work; a late negation, numeric correction, appended words or changed scene must discard it. End and new capture fence every late chunk. Synthesis may continue during playback with contiguous sample offsets and final totals only after generation ends. |
+| Early tower playback | Stall Director completion after a valid tower header and complete phrase. Confirm matching final input allows first PCM before response completion, without progression or terminal sample claims. Cancel during the stall; no late chunk may resume. Contradict the header or prefix afterward; end visibly and never mark the prompt heard. |
 | Parallel assessment | Stall or reject the private assessment and verify that valid Director tower dialogue still plays. Late assessment cannot overwrite a newer attempt or scene. Revise provisional transcription and verify that only the final current turn drives dialogue. |
 | Evidence failure | Duplicate/stale/unassociated evidence has no effect. Native response/media deadlines apply; invalid Director output fails the operation without progression, while invalid private assessment is unavailable and cannot veto valid tower output. |
 | Authorized output | Unassociated decisions, illegal progression, retired output and premature progression are rejected. Streaming speech is model-authored and requires live semantic evaluation; fixed lesson data cannot be changed by tools. DCS proposals cannot dispatch an action. Inject DCS proposals with an authenticated Core reachable (or an equivalent dispatch spy); verify rejection before the Core path and zero Core connection/resource attempts. |

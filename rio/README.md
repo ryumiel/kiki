@@ -85,7 +85,8 @@ roles:
 microphone frames to a dedicated live transcription session during PTT. Partial
 text is provisional. Stable partials can start bounded private Director work
 and phrase synthesis during capture. Only released, finalized matching input and
-a completed validated action authorize playback; revised input discards the
+a complete validated tower routing header authorize first-phrase playback;
+the remaining Director response can arrive while that phrase plays. Revised input discards the
 candidate and uses a fresh final request. At most two candidates run while PTT
 is held and a third can use a new sentence-ending transcript update during
 finalization. Release alone never schedules the old partial again.
@@ -117,7 +118,10 @@ exchanges contain role dialogue, not grading checklists.
 Private assessment requests text only and has no public media callbacks.
 Instructor speech is requested only when the Director routes the current turn
 to the Instructor. Tower speech always uses MLX. Neither private grading nor
-provisional transcript deltas authorize public audio.
+provisional transcript deltas authorize public audio. The fully generated
+Director response must preserve the admitted action, speed and dialogue prefix.
+Contradiction or failure after early playback ends the drill; it cannot retract
+already heard audio. Final generation totals require complete validated output.
 
 Only one speaker plays at a time. Instructor speech uses provider identities;
 MLX speech uses Host-local identities and native measured playback. Local role

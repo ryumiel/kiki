@@ -1,9 +1,10 @@
-/** Private synthesis hint only; final scene validation still gates playback. */
+/** Complete routing header plus dialogue prefix; the runtime owns playback admission. */
+export type TowerAction = "clearance" | "clarify" | "complete";
 export function streamedTowerDialogue(
   argumentsText: string,
-): { text: string; slow: boolean } | null {
+): { text: string; slow: boolean; action: TowerAction } | null {
   const header =
-    /^\s*\{\s*"action"\s*:\s*"(?:clearance|clarify|complete)"\s*,\s*"speaker"\s*:\s*"tower"\s*,\s*"slow"\s*:\s*(true|false)\s*,\s*"context"\s*:\s*""\s*,\s*"dialogue"\s*:\s*"/.exec(
+    /^\s*\{\s*"action"\s*:\s*"(clearance|clarify|complete)"\s*,\s*"speaker"\s*:\s*"tower"\s*,\s*"slow"\s*:\s*(true|false)\s*,\s*"context"\s*:\s*""\s*,\s*"dialogue"\s*:\s*"/.exec(
       argumentsText,
     );
   if (!header || argumentsText.length > 16000) return null;
@@ -29,7 +30,9 @@ export function streamedTowerDialogue(
   try {
     let text = JSON.parse(`"${raw.slice(0, end)}"`) as string;
     if (/[\uD800-\uDBFF]$/.test(text)) text = text.slice(0, -1);
-    return text.length <= 1600 ? { text, slow: header[1] === "true" } : null;
+    return text.length <= 1600
+      ? { text, slow: header[2] === "true", action: header[1] as TowerAction }
+      : null;
   } catch {
     return null;
   }

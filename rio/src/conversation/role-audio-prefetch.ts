@@ -1,6 +1,6 @@
 import type { RoleVoiceProvider } from "./role-voice";
 
-type Chunk = { pcm?: Buffer; error?: unknown };
+type Chunk = { pcm?: Buffer; text?: string; error?: unknown };
 /** Bounded private synthesis. Nothing here owns playback or scenario authority. */
 export class RoleAudioPrefetch {
   private readonly controller = new AbortController();
@@ -14,6 +14,7 @@ export class RoleAudioPrefetch {
   private failure: unknown;
   private chain = Promise.resolve();
   private chunks: Promise<Chunk>[] = [];
+  private waiters = new Set<() => void>();
   constructor(
     private readonly voice: RoleVoiceProvider,
     signal: AbortSignal,
@@ -22,6 +23,7 @@ export class RoleAudioPrefetch {
   }
   cancel() {
     this.controller.abort();
+    this.wake();
   }
   update(text: string, slow: boolean) {
     if (this.final || this.invalid || this.signal.aborted) return;
@@ -40,11 +42,13 @@ export class RoleAudioPrefetch {
     while (this.chunks.length < 5) {
       const remaining = text.slice(this.consumed);
       let boundary = 0;
-      for (let index = 35; index < remaining.length; index++) {
+      for (let index = 11; index < remaining.length; index++) {
         if (
-          /[.!?,;:]/.test(remaining[index]) &&
+          (/[.!?]/.test(remaining[index]) ||
+            ((index >= 35 || (this.chunks.length === 0 && index >= 17)) &&
+              /[,;:]/.test(remaining[index]))) &&
           !(
-            /\d/.test(remaining[index - 1] ?? "") &&
+            /\d/.test(remaining[index - 1] ?? "") ||
             /\d/.test(remaining[index + 1] ?? "")
           )
         ) {
@@ -86,6 +90,7 @@ export class RoleAudioPrefetch {
     const tail = text.slice(this.consumed).trim();
     if (tail) this.enqueue(tail, slow);
     if (!this.chunks.length) throw new Error("ROLE_AUDIO_EMPTY");
+    this.wake();
   }
   private enqueue(text: string, slow: boolean) {
     const phrase = text.trim();
@@ -107,7 +112,7 @@ export class RoleAudioPrefetch {
         )
           throw new Error("ROLE_AUDIO_INVALID");
         this.bytes += pcm.length;
-        return { pcm };
+        return { pcm, text: phrase };
       } catch (error) {
         this.failure = error;
         return { error };
@@ -115,27 +120,80 @@ export class RoleAudioPrefetch {
     });
     this.chunks.push(result);
     this.chain = result.then(() => {});
+    this.wake();
+  }
+  private wake() {
+    for (const waiter of [...this.waiters]) waiter();
+  }
+  private changed(): Promise<void> {
+    if (this.signal.aborted)
+      return Promise.reject(new Error("ROLE_AUDIO_CANCELLED"));
+    return new Promise((resolve) => {
+      const wake = () => {
+        this.waiters.delete(wake);
+        this.signal.removeEventListener("abort", wake);
+        resolve();
+      };
+      this.waiters.add(wake);
+      this.signal.addEventListener("abort", wake, { once: true });
+    });
+  }
+  private async chunk(
+    pending: Promise<Chunk>,
+  ): Promise<{ pcm: Buffer; text: string }> {
+    if (this.signal.aborted) throw new Error("ROLE_AUDIO_CANCELLED");
+    const result = await new Promise<Chunk>((resolve, reject) => {
+      const aborted = () => {
+        cleanup();
+        reject(new Error("ROLE_AUDIO_CANCELLED"));
+      };
+      const cleanup = () => this.signal.removeEventListener("abort", aborted);
+      this.signal.addEventListener("abort", aborted, { once: true });
+      void pending.then(
+        (value) => {
+          cleanup();
+          resolve(value);
+        },
+        (error) => {
+          cleanup();
+          reject(error);
+        },
+      );
+    });
+    if (this.signal.aborted) throw new Error("ROLE_AUDIO_CANCELLED");
+    if (result.error || !result.pcm || !result.text)
+      throw result.error ?? new Error("ROLE_AUDIO_INVALID");
+    return { pcm: result.pcm, text: result.text };
+  }
+  async firstPhrase(): Promise<{ pcm: Buffer; text: string }> {
+    while (!this.chunks.length) {
+      if (this.signal.aborted) throw new Error("ROLE_AUDIO_CANCELLED");
+      if (this.final) throw new Error("ROLE_AUDIO_EMPTY");
+      await this.changed();
+    }
+    return this.chunk(this.chunks[0]);
   }
   async totalSamples(): Promise<number> {
-    if (!this.final) throw new Error("ROLE_AUDIO_NOT_FINAL");
-    let samples = 0;
-    for (const chunk of this.chunks) {
-      const result = await chunk;
+    while (!this.final) {
       if (this.signal.aborted) throw new Error("ROLE_AUDIO_CANCELLED");
-      if (result.error || !result.pcm)
-        throw result.error ?? new Error("ROLE_AUDIO_INVALID");
-      samples += result.pcm.length / 2;
+      await this.changed();
     }
+    let samples = 0;
+    for (const pending of this.chunks)
+      samples += (await this.chunk(pending)).pcm.length / 2;
     return samples;
   }
-  async *audio(): AsyncGenerator<Buffer> {
-    if (!this.final) throw new Error("ROLE_AUDIO_NOT_FINAL");
-    for (const chunk of this.chunks) {
-      const result = await chunk;
+  async *phrases(): AsyncGenerator<{ pcm: Buffer; text: string }> {
+    let index = 0;
+    while (true) {
       if (this.signal.aborted) throw new Error("ROLE_AUDIO_CANCELLED");
-      if (result.error || !result.pcm)
-        throw result.error ?? new Error("ROLE_AUDIO_INVALID");
-      yield result.pcm;
+      if (index < this.chunks.length)
+        yield await this.chunk(this.chunks[index++]);
+      else if (this.final) return;
+      else await this.changed();
     }
+  }
+  async *audio(): AsyncGenerator<Buffer> {
+    for await (const phrase of this.phrases()) yield phrase.pcm;
   }
 }

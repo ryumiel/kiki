@@ -15,7 +15,7 @@ it("synthesizes complete phrases early and joins contiguous final audio without 
   const first = "Gunfighter One One, Navy Fallon Tower. ";
   p.update(first, false);
   await settle();
-  expect(synthesize).toHaveBeenCalledTimes(1);
+  expect(synthesize).toHaveBeenCalled();
   p.update(first + "Wind three zero zero at eight knots. ", false);
   p.finish(
     first +
@@ -68,4 +68,46 @@ it("bounds phrase requests and stops local work after cancellation or synthesis 
   canceled.cancel();
   await settle();
   expect(otherVoice.synthesize).not.toHaveBeenCalled();
+});
+it("streams a ready first clause before finalization and waits for later chunks", async () => {
+  const synthesize = vi.fn(async (_text: string) => Buffer.alloc(960, 1));
+  const p = new RoleAudioPrefetch({ synthesize }, new AbortController().signal);
+  p.update("Gunfighter One One,", false);
+  const first = await p.firstPhrase();
+  expect(first.text).toBe("Gunfighter One One,");
+  const iterator = p.phrases();
+  expect((await iterator.next()).value).toMatchObject({
+    text: "Gunfighter One One,",
+  });
+  let settled = false;
+  const next = iterator.next().then((value) => {
+    settled = true;
+    return value;
+  });
+  await settle();
+  expect(settled).toBe(false);
+  p.finish("Gunfighter One One, cleared for takeoff.", false);
+  expect((await next).value).toMatchObject({ text: "cleared for takeoff." });
+  expect((await iterator.next()).done).toBe(true);
+});
+it("cancel wakes phrase, finalization and synthesis waits immediately", async () => {
+  const voice = { synthesize: vi.fn(() => new Promise<Buffer>(() => {})) };
+  const p = new RoleAudioPrefetch(voice, new AbortController().signal);
+  const first = p.firstPhrase();
+  const total = p.totalSamples();
+  const iterator = p.phrases();
+  const next = iterator.next();
+  const assertions = [
+    expect(first).rejects.toThrow("ROLE_AUDIO_CANCELLED"),
+    expect(total).rejects.toThrow("ROLE_AUDIO_CANCELLED"),
+    expect(next).rejects.toThrow("ROLE_AUDIO_CANCELLED"),
+  ];
+  p.cancel();
+  await Promise.all(assertions);
+  const pending = new RoleAudioPrefetch(voice, new AbortController().signal);
+  pending.update("Gunfighter One One,", false);
+  const ready = pending.firstPhrase();
+  const rejected = expect(ready).rejects.toThrow("ROLE_AUDIO_CANCELLED");
+  pending.cancel();
+  await rejected;
 });

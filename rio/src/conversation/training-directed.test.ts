@@ -8,7 +8,7 @@ import {
   normalizeSpeculativeTranscript,
 } from "./training-directed";
 import { LESSON } from "./training-drill";
-import type { SceneDirection } from "./training-scene";
+import type { SceneDirection, TowerSceneAction } from "./training-scene";
 
 const sessions: ConversationSession[] = [];
 afterEach(async () => {
@@ -61,7 +61,11 @@ async function fixture(privateSetup: () => Promise<void> = async () => {}) {
       async (
         _context: unknown,
         _signal: AbortSignal,
-        _onDialogue?: (text: string, slow: boolean) => void,
+        _onDialogue?: (
+          text: string,
+          slow: boolean,
+          action?: TowerSceneAction,
+        ) => void,
       ) => direction,
     ),
     disconnect: vi.fn(async () => {}),
@@ -946,4 +950,284 @@ it("finalizing speculation waits for terminal punctuation on a new trailing part
   } finally {
     vi.useRealTimers();
   }
+});
+it("plays the validated first tower phrase while full Director direction is stalled", async () => {
+  const f = await fixture();
+  await f.brief();
+  const full = deferred<SceneDirection>();
+  f.director.act.mockImplementationOnce((_context, _signal, onDialogue) => {
+    onDialogue?.("Gunfighter One One,", false, "clearance");
+    return full.promise;
+  });
+  f.setText(LESSON.initial);
+  f.capture();
+  f.release();
+  await vi.waitFor(() => expect(f.audio).toHaveBeenCalledTimes(2));
+  expect(f.done).toHaveBeenCalledTimes(1);
+  const operation = Reflect.get(f.session, "nativeOperation");
+  expect(operation.generationDone).toBe(false);
+  expect(operation.expectedOutput).toBeNull();
+  expect((f.provider as any).scene.context()).toMatchObject({
+    stage: "initial",
+    pending: "clearance",
+  });
+  await new Promise((resolve) => setTimeout(resolve, 30));
+  const rio = f.transcript.mock.calls.filter((call) => call[1] === "rio");
+  expect(rio.at(-1)![2]).toBe("Gunfighter One One,");
+  expect(rio.at(-1)![3]).toBe(false);
+  full.resolve(clearance);
+  await vi.waitFor(() => expect(f.done).toHaveBeenCalledTimes(2));
+  const finalSamples = f.done.mock.calls.at(-1)![2];
+  expect(
+    f.audio.mock.calls
+      .slice(1)
+      .reduce((sum, call) => sum + call[3].length / 2, 0),
+  ).toBe(finalSamples);
+  expect(
+    f.session.nativePlayback(
+      f.op,
+      f.done.mock.calls.at(-1)![1],
+      finalSamples,
+      "complete",
+    ),
+  ).toBe(true);
+  expect((f.provider as any).scene.context()).toMatchObject({
+    stage: "readback",
+    pending: null,
+  });
+});
+it.each([
+  "prefix",
+  "speed",
+  "action",
+  "terminal",
+  "context",
+  "malformed",
+])("%s inconsistency after early tower audio ends the operation without fallback", async (kind) => {
+  const f = await fixture();
+  await f.brief();
+  const full = deferred<SceneDirection>();
+  let update:
+    | ((text: string, slow: boolean, action?: TowerSceneAction) => void)
+    | undefined;
+  f.director.act.mockImplementationOnce((_context, _signal, onDialogue) => {
+    update = onDialogue;
+    onDialogue?.("Gunfighter One One,", false, "clearance");
+    return full.promise;
+  });
+  f.setText(LESSON.initial);
+  f.capture();
+  f.release();
+  await vi.waitFor(() => expect(f.audio).toHaveBeenCalledTimes(2));
+  if (kind === "prefix") update?.("Hornet One One,", false, "clearance");
+  else if (kind === "speed") update?.("Gunfighter One One,", true, "clearance");
+  else if (kind === "action") update?.("Gunfighter One One,", false, "clarify");
+  else if (kind === "terminal")
+    full.resolve({ ...clearance, dialogue: "Different terminal words." });
+  else if (kind === "context")
+    full.resolve({ ...clearance, context: "Changed final context" });
+  else full.reject(new Error("malformed terminal"));
+  await vi.waitFor(() => expect(f.provider.getStatus().state).toBe("idle"));
+  full.resolve(clearance);
+  await new Promise((resolve) => setTimeout(resolve, 30));
+  expect(f.director.act).toHaveBeenCalledTimes(2);
+  expect(f.done).toHaveBeenCalledTimes(1);
+  expect((f.provider as any).scene.context()).toMatchObject({
+    stage: "initial",
+    pending: "clearance",
+  });
+});
+it("early clearance interrupted before full direction remains pending and never truncates a provider item", async () => {
+  const f = await fixture();
+  await f.brief();
+  const full = deferred<SceneDirection>();
+  const reconcile = vi.spyOn(f.base, "reconcileNativeHistory");
+  f.director.act.mockImplementationOnce((_context, _signal, onDialogue) => {
+    onDialogue?.("Gunfighter One One,", false, "clearance");
+    return full.promise;
+  });
+  f.setText(LESSON.initial);
+  f.capture();
+  f.release();
+  await vi.waitFor(() => expect(f.audio).toHaveBeenCalledTimes(2));
+  const output = f.audio.mock.calls.at(-1)![1];
+  expect(f.session.nativePress(f.op, 3, output, 240)).toBe(false);
+  await vi.waitFor(() => expect(f.session.nativePress(f.op, 3)).toBe(true));
+  full.resolve(clearance);
+  await Promise.resolve();
+  expect(reconcile).not.toHaveBeenCalled();
+  expect(f.done).toHaveBeenCalledTimes(1);
+  expect((f.provider as any).scene.context()).toMatchObject({
+    stage: "initial",
+    pending: "clearance",
+    playback: { status: "interrupted", playedSamples: 240 },
+  });
+});
+it("early completion advances only after full direction and exact measured playback", async () => {
+  const f = await fixture();
+  await f.brief();
+  f.setDirection(clearance);
+  f.capture();
+  f.release();
+  await vi.waitFor(() => expect(f.done).toHaveBeenCalledTimes(2));
+  expect(
+    f.session.nativePlayback(
+      f.op,
+      f.done.mock.calls.at(-1)![1],
+      f.done.mock.calls.at(-1)![2],
+      "complete",
+    ),
+  ).toBe(true);
+  const full = deferred<SceneDirection>();
+  f.director.act.mockImplementationOnce((_context, _signal, onDialogue) => {
+    onDialogue?.("Readback correct.", false, "complete");
+    return full.promise;
+  });
+  f.setText(LESSON.readback);
+  f.capture();
+  f.release();
+  await vi.waitFor(() => expect(f.audio).toHaveBeenCalledTimes(3));
+  expect((f.provider as any).scene.context()).toMatchObject({
+    stage: "readback",
+    pending: null,
+  });
+  full.resolve({
+    action: "complete",
+    speaker: "tower",
+    context: "",
+    dialogue: "Readback correct. Drill complete.",
+    slow: false,
+  });
+  await vi.waitFor(() => expect(f.done).toHaveBeenCalledTimes(3));
+  expect((f.provider as any).scene.context()).toMatchObject({
+    stage: "readback",
+  });
+  expect(
+    f.session.nativePlayback(
+      f.op,
+      f.done.mock.calls.at(-1)![1],
+      f.done.mock.calls.at(-1)![2],
+      "complete",
+    ),
+  ).toBe(true);
+  expect((f.provider as any).scene.context()).toMatchObject({
+    stage: "complete",
+  });
+});
+it("early streaming waits for final transcript confirmation even if PCM is already ready", async () => {
+  const f = await fixture();
+  await f.brief();
+  const final = deferred<{ text: string; unclear: boolean }>();
+  const full = deferred<SceneDirection>();
+  f.transcriber.commit.mockReturnValueOnce(final.promise);
+  f.director.act.mockImplementationOnce((_context, _signal, onDialogue) => {
+    onDialogue?.("Gunfighter One One,", false, "clearance");
+    return full.promise;
+  });
+  vi.useFakeTimers();
+  try {
+    f.capture();
+    f.partial(LESSON.initial);
+    await vi.advanceTimersByTimeAsync(251);
+    expect(f.voice.synthesize).toHaveBeenCalled();
+    f.release();
+    await vi.advanceTimersByTimeAsync(100);
+    expect(f.audio).toHaveBeenCalledTimes(1);
+    final.resolve({ text: LESSON.initial, unclear: false });
+    await vi.advanceTimersByTimeAsync(30);
+    expect(f.audio).toHaveBeenCalledTimes(2);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+it("interrupted early radio speech owns the latest attempt even before its Director terminal", async () => {
+  const f = await fixture();
+  await f.brief();
+  const full = deferred<SceneDirection>();
+  const privateResult = deferred<PrivateAssessment>();
+  f.assessor.assess.mockReturnValueOnce(privateResult.promise);
+  f.director.act.mockImplementationOnce((_context, _signal, onDialogue) => {
+    onDialogue?.("Gunfighter One One,", false, "clearance");
+    return full.promise;
+  });
+  f.setText(LESSON.initial);
+  f.capture();
+  f.release();
+  await vi.waitFor(() => expect(f.audio).toHaveBeenCalledTimes(2));
+  expect(
+    f.session.nativePress(f.op, 3, f.audio.mock.calls.at(-1)![1], 240),
+  ).toBe(false);
+  await vi.waitFor(() => expect(f.session.nativePress(f.op, 3)).toBe(true));
+  f.setText("Review my latest attempt");
+  f.setDirection({
+    action: "instructor",
+    speaker: "instructor",
+    context: "Review latest attempt",
+    dialogue: "",
+    slow: false,
+  });
+  expect(f.session.nativeInput(f.op, 3, 0, Buffer.alloc(960, 1))).toBe(true);
+  expect(f.session.nativeRelease(f.op, 3, 480)).toBe(true);
+  await vi.waitFor(() => expect(f.base.nativeTexts).toHaveLength(2));
+  expect(JSON.parse(f.base.context!.state!).latestAttempt).toMatchObject({
+    turn: { utteranceId: 2 },
+    status: "unavailable",
+  });
+  full.resolve(clearance);
+  privateResult.resolve({ summary: "late old assessment", result: "correct" });
+  await Promise.resolve();
+  expect(JSON.parse(f.base.context!.state!).latestAttempt).toMatchObject({
+    turn: { utteranceId: 2 },
+    status: "unavailable",
+  });
+});
+it.each([
+  "audio",
+  "transcript",
+])("reentrant End from an early %s observer fences all remaining phrases", async (kind) => {
+  const f = await fixture();
+  await f.brief();
+  const full = deferred<SceneDirection>();
+  f.director.act.mockImplementationOnce((_context, _signal, onDialogue) => {
+    onDialogue?.("Gunfighter One One,", false, "clearance");
+    return full.promise;
+  });
+  if (kind === "audio")
+    f.audio.mockImplementationOnce(() => {
+      void f.session.endNative(f.op);
+      return true;
+    });
+  else
+    f.transcript.mockImplementation((_op, speaker, _text, final) => {
+      if (speaker === "rio" && !final) void f.session.endNative(f.op);
+    });
+  f.setText(LESSON.initial);
+  f.capture();
+  f.release();
+  await vi.waitFor(() => expect(f.provider.getStatus().state).toBe("idle"));
+  full.resolve(clearance);
+  await new Promise((resolve) => setTimeout(resolve, 30));
+  expect(f.audio).toHaveBeenCalledTimes(2);
+  expect(f.done).toHaveBeenCalledTimes(1);
+});
+it("first synthesized phrase validation failure cannot admit public audio or reserve a prompt", async () => {
+  const f = await fixture();
+  await f.brief();
+  const full = deferred<SceneDirection>();
+  f.voice.synthesize.mockResolvedValueOnce(Buffer.alloc(1));
+  f.director.act.mockImplementationOnce((_context, _signal, onDialogue) => {
+    onDialogue?.("Gunfighter One One,", false, "clearance");
+    return full.promise;
+  });
+  f.setText(LESSON.initial);
+  f.capture();
+  f.release();
+  await vi.waitFor(() => expect(f.provider.getStatus().state).toBe("idle"));
+  full.resolve(clearance);
+  expect(f.audio).toHaveBeenCalledTimes(1);
+  expect(f.done).toHaveBeenCalledTimes(1);
+  expect((f.provider as any).scene.context()).toMatchObject({
+    stage: "initial",
+    pending: null,
+  });
 });

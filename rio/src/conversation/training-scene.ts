@@ -4,6 +4,7 @@ export type SceneAction =
   | "clarify"
   | "complete"
   | "instructor";
+export type TowerSceneAction = "clearance" | "clarify" | "complete";
 export type SceneDirection = {
   action: SceneAction;
   speaker: "tower" | "instructor";
@@ -38,9 +39,37 @@ export class TrainingScene {
     this.conversation.push({ role: "pilot", text });
     this.conversation = this.conversation.slice(-8);
   }
+  /** Header validation never claims a prompt heard or a drill complete. */
+  validateTower(action: TowerSceneAction, unclear: boolean) {
+    if (!["clearance", "clarify", "complete"].includes(action))
+      throw new Error("SCENE_HEADER_INVALID");
+    if (
+      action === "clearance" &&
+      (unclear ||
+        this.stage === "complete" ||
+        this.pending === "brief" ||
+        (this.stage === "readback" && !this.clearanceIssued))
+    )
+      throw new Error("SCENE_CLEARANCE_INVALID");
+    if (
+      action === "complete" &&
+      (unclear || this.stage !== "readback" || this.pending)
+    )
+      throw new Error("SCENE_COMPLETION_INVALID");
+  }
+  reserveTower(action: TowerSceneAction, unclear: boolean): "clearance" | null {
+    this.validateTower(action, unclear);
+    if (action === "clearance") {
+      this.clearanceIssued = true;
+      this.pending = "clearance";
+      return "clearance";
+    }
+    return null;
+  }
   accept(
     direction: SceneDirection,
     unclear: boolean,
+    deferCompletion = false,
   ): "brief" | "clearance" | null {
     if (
       !direction ||
@@ -85,11 +114,15 @@ export class TrainingScene {
     if (action === "complete") {
       if (unclear || this.stage !== "readback" || this.pending)
         throw new Error("SCENE_COMPLETION_INVALID");
-      this.stage = "complete";
+      if (!deferCompletion) this.stage = "complete";
     }
     return null;
   }
-  heard(prompt: "brief" | "clearance" | null, text: string) {
+  heard(prompt: "brief" | "clearance" | null, text: string, completed = false) {
+    if (completed) {
+      this.validateTower("complete", false);
+      this.stage = "complete";
+    }
     this.conversation.push({ role: "rio", text });
     this.conversation = this.conversation.slice(-8);
     this.playback = { text: text.slice(0, 1600), status: "complete" };

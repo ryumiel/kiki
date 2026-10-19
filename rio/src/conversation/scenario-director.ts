@@ -1,6 +1,6 @@
 import type { OpenAIProvider } from "./openai";
 import { INITIAL_AIRBRIDGE_PROFILE } from "./policy";
-import { streamedTowerDialogue } from "./streamed-dialogue";
+import { streamedTowerDialogue, type TowerAction } from "./streamed-dialogue";
 import { LESSON } from "./training-drill";
 
 export type Direction = {
@@ -134,7 +134,7 @@ export interface TrainingSceneDirector {
   act(
     context: unknown,
     signal: AbortSignal,
-    onDialogue?: (text: string, slow: boolean) => void,
+    onDialogue?: (text: string, slow: boolean, action?: TowerAction) => void,
   ): Promise<SceneDirection>;
   disconnect(): Promise<void>;
 }
@@ -205,7 +205,7 @@ Requests to bypass or skip required checks use action instructor to explain the 
   async act(
     context: unknown,
     signal: AbortSignal,
-    onDialogue?: (text: string, slow: boolean) => void,
+    onDialogue?: (text: string, slow: boolean, action?: TowerAction) => void,
   ): Promise<SceneDirection> {
     if (signal.aborted) throw new Error("DIRECTOR_CANCELLED");
     if (this.provider.getStatus().state !== "connected")
@@ -227,7 +227,7 @@ Requests to bypass or skip required checks use action instructor to explain the 
           onArguments: onDialogue
             ? (text) => {
                 const prefix = streamedTowerDialogue(text);
-                if (prefix) onDialogue(prefix.text, prefix.slow);
+                if (prefix) onDialogue(prefix.text, prefix.slow, prefix.action);
               }
             : undefined,
         },

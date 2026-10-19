@@ -4665,9 +4665,10 @@ it("streams isolated Director arguments before completion without persisting spe
     expect(prefix).toHaveBeenLastCalledWith(
       "Say again. Full call please.",
       false,
+      "clarify",
     ),
   );
-  expect(prefix.mock.calls[0]).toEqual(["Say again.", false]);
+  expect(prefix.mock.calls[0]).toEqual(["Say again.", false, "clarify"]);
   f.send({
     type: "response.done",
     response: {

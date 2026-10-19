@@ -134,9 +134,12 @@ A dedicated live transcription session receives microphone frames during PTT.
 Provisional text is associated with its capture. The Director may generate private
 candidates during PTT using isolated response context, with dialogue prefixes
 feeding bounded local phrase synthesis. Release, matching finalized input and
-completed action validation gate publication; mismatches discard prepared audio
-and use the final transcript. Speculation cannot enter heard history or mutate
-scenario state. The Director's text session and the
+a complete validated tower routing header gate early phrase publication. The
+Director may continue generating while the first phrase plays. Final action and
+prefix consistency remain required before successful generation or delivery
+completion. Contradiction after playback begins ends the drill; mismatches
+before admission discard prepared audio. Provisional input cannot authorize
+public audio, heard history or progression. The Director's text session and the
 Instructor's private assessment session can work concurrently. Public Instructor
 speech uses a separate persistent Realtime voice session so private assessment
 cannot occupy or delay the tower's playback entitlement. Director and Instructor
