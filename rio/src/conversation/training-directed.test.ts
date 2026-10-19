@@ -604,6 +604,77 @@ it("fresh review exposes no conversational pending job as an attempted call", as
     "latestAttempt",
   );
 });
+it("coalesces recipient and unfinished transmission fragments before speculative generation", async () => {
+  const f = await fixture();
+  vi.useFakeTimers();
+  try {
+    f.capture();
+    for (const partial of [
+      "Navy Fallon Tower",
+      "Navy Fallon Tower, Gunfighter One One",
+      "Navy Fallon Tower. Hornet one one.",
+      "Gunfighter One One, Runway Three One Left.",
+      "Navy Fallon Tower, Gunfighter One One, holding short of runway",
+    ]) {
+      f.partial(partial);
+      await vi.advanceTimersByTimeAsync(600);
+      expect(f.director.act).not.toHaveBeenCalled();
+    }
+    f.partial(LESSON.initial);
+    await vi.advanceTimersByTimeAsync(251);
+    expect(f.director.act).toHaveBeenCalledTimes(1);
+    expect(f.transcriber.commit).not.toHaveBeenCalled();
+    expect(f.audio).not.toHaveBeenCalled();
+  } finally {
+    vi.useRealTimers();
+  }
+});
+it.each([
+  LESSON.readback,
+  "Gunfighter One One, runway Three One Left, cleared for takeoff, heading zero four zero, three six zero point two",
+  "Gunfighter One One, runway 31 left, cleared for takeoff, heading 040, 360.2",
+  "Navy Fallon Tower, Hornet One One, ready to depart",
+])("overlaps complete-looking radio wording without grading it: %s", async (text) => {
+  const f = await fixture();
+  vi.useFakeTimers();
+  try {
+    f.capture();
+    f.partial(text);
+    await vi.advanceTimersByTimeAsync(251);
+    expect(f.director.act).toHaveBeenCalledTimes(1);
+    expect(f.director.act.mock.calls[0][0]).toMatchObject({
+      phase: "speculative",
+      provisionalTranscript: { text },
+    });
+    expect(f.audio).not.toHaveBeenCalled();
+    expect(f.transcriber.commit).not.toHaveBeenCalled();
+  } finally {
+    vi.useRealTimers();
+  }
+});
+it("spends only one pre-release candidate even after a complete-looking correction", async () => {
+  const f = await fixture();
+  vi.useFakeTimers();
+  try {
+    f.capture();
+    f.partial(LESSON.initial);
+    await vi.advanceTimersByTimeAsync(251);
+    f.partial(`${LESSON.initial} Correction, callsign Hornet One One.`);
+    await vi.advanceTimersByTimeAsync(600);
+    expect(f.director.act).toHaveBeenCalledTimes(1);
+    expect(f.audio).not.toHaveBeenCalled();
+    f.setText(`${LESSON.initial} Correction, callsign Hornet One One.`);
+    f.release();
+    await vi.advanceTimersByTimeAsync(100);
+    expect(f.director.act).toHaveBeenCalledTimes(2);
+    expect(f.director.act.mock.calls.at(-1)![0]).toMatchObject({
+      phase: "released",
+      finalTranscript: { text: expect.stringContaining("Hornet") },
+    });
+  } finally {
+    vi.useRealTimers();
+  }
+});
 it("prefetches a matching speculative dialogue privately and reuses it only after final release", async () => {
   const f = await fixture();
   await f.brief();
@@ -692,10 +763,10 @@ it("serial speculative work is bounded and never accepts a scene while PTT remai
   try {
     f.capture();
     for (const tail of ["one", "two", "three", "four", "five"]) {
-      f.partial(`Navy Fallon Tower Gunfighter ${tail}`);
+      f.partial(`Navy Fallon Tower Gunfighter ${tail}, ready to depart.`);
       await vi.advanceTimersByTimeAsync(251);
     }
-    expect(f.director.act).toHaveBeenCalledTimes(2);
+    expect(f.director.act).toHaveBeenCalledTimes(1);
     expect(f.transcriber.commit).not.toHaveBeenCalled();
     expect(f.audio).not.toHaveBeenCalled();
     expect((f.provider as any).scene.context()).toMatchObject({
@@ -751,7 +822,7 @@ it("numeric punctuation is never erased to reuse a speculative candidate", () =>
       normalizeSpeculativeTranscript(b),
     );
 });
-it("reserves the third candidate for late ASR deltas during finalization and selects it once", async () => {
+it("reserves a second candidate for late ASR deltas during finalization and selects it once", async () => {
   const f = await fixture();
   await f.brief();
   const final = deferred<{ text: string; unclear: boolean }>();
@@ -760,19 +831,19 @@ it("reserves the third candidate for late ASR deltas during finalization and sel
   vi.useFakeTimers();
   try {
     f.capture();
-    f.partial("Navy Fallon Tower Gunfighter One");
+    f.partial("Navy Fallon Tower, Gunfighter One One, ready to depart.");
     await vi.advanceTimersByTimeAsync(251);
     f.partial("Navy Fallon Tower Gunfighter One One holding short");
     await vi.advanceTimersByTimeAsync(251);
-    expect(f.director.act).toHaveBeenCalledTimes(3);
+    expect(f.director.act).toHaveBeenCalledTimes(2);
     f.release();
     f.partial(LESSON.initial);
     await vi.advanceTimersByTimeAsync(51);
-    expect(f.director.act).toHaveBeenCalledTimes(4);
+    expect(f.director.act).toHaveBeenCalledTimes(3);
     expect(f.done).toHaveBeenCalledTimes(1);
     final.resolve({ text: LESSON.initial, unclear: false });
     await vi.advanceTimersByTimeAsync(100);
-    expect(f.director.act).toHaveBeenCalledTimes(4);
+    expect(f.director.act).toHaveBeenCalledTimes(3);
     expect(f.done).toHaveBeenCalledTimes(2);
     expect(f.director.act.mock.calls.at(-1)![0]).toMatchObject({
       phase: "speculative",
@@ -881,27 +952,27 @@ it("release never starts a reserved candidate from an old partial; only a new tr
   vi.useFakeTimers();
   try {
     f.capture();
-    f.partial("Begin the first request");
+    f.partial("Begin the drill");
     await vi.advanceTimersByTimeAsync(251);
     f.partial("Begin the second current request");
     await vi.advanceTimersByTimeAsync(251);
-    expect(f.director.act).toHaveBeenCalledTimes(2);
+    expect(f.director.act).toHaveBeenCalledTimes(1);
     f.partial("Begin the third unfinished current request");
     await vi.advanceTimersByTimeAsync(100);
     f.release();
     await vi.advanceTimersByTimeAsync(300);
-    expect(f.director.act).toHaveBeenCalledTimes(2);
+    expect(f.director.act).toHaveBeenCalledTimes(1);
     const completed = "Begin the third completed current request please.";
     f.partial(completed);
     await vi.advanceTimersByTimeAsync(51);
-    expect(f.director.act).toHaveBeenCalledTimes(3);
+    expect(f.director.act).toHaveBeenCalledTimes(2);
     expect(f.director.act.mock.calls.at(-1)![0]).toMatchObject({
       phase: "speculative",
       provisionalTranscript: { text: completed },
     });
     final.resolve({ text: completed, unclear: false });
     await vi.advanceTimersByTimeAsync(0);
-    expect(f.director.act).toHaveBeenCalledTimes(3);
+    expect(f.director.act).toHaveBeenCalledTimes(2);
   } finally {
     vi.useRealTimers();
   }
@@ -915,7 +986,7 @@ it("a candidate settling after release cannot reschedule an unchanged pre-releas
   vi.useFakeTimers();
   try {
     f.capture();
-    f.partial("Begin the initial current request");
+    f.partial("Begin the drill");
     await vi.advanceTimersByTimeAsync(251);
     f.partial("Begin the revised current request please");
     f.release();

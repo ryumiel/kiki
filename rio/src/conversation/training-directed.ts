@@ -54,6 +54,38 @@ export function normalizeSpeculativeTranscript(text: string): string {
     .trim();
 }
 
+/** A scheduling hint only: unusual/unfinished words still receive final inference.
+ * Wait for an ASR sentence boundary or a plausible conversational ending.
+ * Never use field correctness or reference grading to admit speculation.
+ */
+function completeLookingPartial(text: string): boolean {
+  const normalized = normalizeSpeculativeTranscript(text);
+  if (/^(?:begin|start) (?:the )?drill(?: please)?$/.test(normalized))
+    return true;
+  if (/^(?:help|review|repeat|say again|speak slower)(?:\s|$)/.test(normalized))
+    return /[.!?]["'”’)]*\s*$/u.test(text);
+  if (text.split(/\s+/).length < 5) return false;
+  const readyEnding =
+    /\bready (?:for (?:departure|takeoff)|to depart)(?: please)?$/.test(
+      normalized,
+    );
+  // ASR can punctuate each radio clause separately. A recipient/callsign or
+  // runway clause ending in a period is not a useful complete candidate.
+  if (
+    /\b(?:tower|runway|holding short|cleared for takeoff|heading)\b/.test(
+      normalized,
+    )
+  ) {
+    return (
+      readyEnding ||
+      /(?:\b(?:point|decimal)\s+(?:\d+|[a-z]+)|\b\d{2,3}\.\d{1,3})[.!?]?$/i.test(
+        text,
+      )
+    );
+  }
+  return readyEnding || /[.!?]["'”’)]*\s*$/u.test(text);
+}
+
 type Turn = {
   identity: NativeTurnIdentity;
   controller: AbortController;
@@ -516,7 +548,9 @@ export class DirectorTrainingProvider implements ConversationProvider {
       (turn.released &&
         (turn.partial === turn.releasedPartial ||
           !/[.!?]["'”’)]*\s*$/u.test(text))) ||
-      turn.speculativeCount >= (turn.released ? 3 : 2) ||
+      // Spend one candidate while held; reserve one for a new finalizing delta.
+      turn.speculativeCount >= (turn.released ? 2 : 1) ||
+      (!turn.released && !completeLookingPartial(text)) ||
       text.length < 12 ||
       text.split(/\s+/).length < 3 ||
       normalizeSpeculativeTranscript(text) ===

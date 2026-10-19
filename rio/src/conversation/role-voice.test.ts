@@ -6,8 +6,8 @@ const cleanup: Array<() => Promise<void>> = [];
 afterEach(async () => {
   for (const close of cleanup.splice(0)) await close();
 });
-function wav(rate = 24000) {
-  const b = Buffer.alloc(44 + 960);
+function wav(rate = 24000, pcm: Buffer = Buffer.alloc(960, 4)) {
+  const b = Buffer.alloc(44 + pcm.length);
   b.write("RIFF");
   b.writeUInt32LE(b.length - 8, 4);
   b.write("WAVEfmt ", 8);
@@ -19,8 +19,8 @@ function wav(rate = 24000) {
   b.writeUInt16LE(2, 32);
   b.writeUInt16LE(16, 34);
   b.write("data", 36);
-  b.writeUInt32LE(960, 40);
-  b.fill(4, 44);
+  b.writeUInt32LE(pcm.length, 40);
+  pcm.copy(b, 44);
   return b;
 }
 it("accepts only bounded mono24k PCM16 WAV", () => {
@@ -79,4 +79,60 @@ it("rejects remote voice endpoints", () => {
   expect(() => new MlxRoleVoiceProvider("https://example.com")).toThrow(
     "ROLE_VOICE_LOCAL_REQUIRED",
   );
+});
+
+function samples(milliseconds: number, amplitude = 0): Buffer {
+  const pcm = Buffer.alloc(milliseconds * 24 * 2);
+  for (let offset = 0; offset < pcm.length; offset += 2)
+    pcm.writeInt16LE(amplitude, offset);
+  return pcm;
+}
+async function synthesizePcm(pcm: Buffer): Promise<Buffer> {
+  const server = createServer((_req, res) => {
+    res.writeHead(200, { "content-type": "audio/wav" });
+    res.end(wav(24000, pcm));
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  cleanup.push(() => new Promise((resolve) => server.close(() => resolve())));
+  return new MlxRoleVoiceProvider(
+    `http://127.0.0.1:${(server.address() as { port: number }).port}`,
+  ).synthesize("Gunfighter One One", false, new AbortController().signal);
+}
+it("removes initial near-zero padding while preserving 40 ms before quiet onset", async () => {
+  const speech = Buffer.concat([samples(30, -9), samples(80, 1000)]);
+  const pcm = Buffer.concat([samples(300, 8), speech]);
+  expect(await synthesizePcm(pcm)).toEqual(pcm.subarray(260 * 24 * 2));
+});
+it("preserves quiet consonants and internal and trailing pauses", async () => {
+  const speech = Buffer.concat([
+    samples(70, 9),
+    samples(80, 1000),
+    samples(200),
+    samples(40, -2000),
+    samples(100),
+  ]);
+  const pcm = Buffer.concat([samples(200), speech]);
+  expect(await synthesizePcm(pcm)).toEqual(
+    Buffer.concat([samples(40), speech]),
+  );
+});
+it("bounds removal at 300 ms even when initial padding is much longer", async () => {
+  const pcm = Buffer.concat([samples(900), samples(100, 200)]);
+  expect(await synthesizePcm(pcm)).toEqual(pcm.subarray(300 * 24 * 2));
+});
+it("retains short starts, speech already in progress, and entirely silent output", async () => {
+  for (const pcm of [
+    Buffer.concat([samples(30), samples(100, 100)]),
+    samples(100, -9),
+    samples(900),
+    samples(900, 8),
+  ])
+    expect(await synthesizePcm(pcm)).toEqual(pcm);
+});
+it("keeps trimming aligned to complete PCM16 samples", async () => {
+  const pcm = Buffer.concat([samples(300), samples(100, 100)]);
+  pcm.writeInt16LE(-9, 300 * 24 * 2 - 2);
+  const result = await synthesizePcm(pcm);
+  expect(result).toEqual(pcm.subarray((300 * 24 - 1 - 40 * 24) * 2));
+  expect(result.length % 2).toBe(0);
 });

@@ -83,12 +83,12 @@ roles:
 
 [Shared transcription](src/conversation/live-transcription.ts) sends accepted
 microphone frames to a dedicated live transcription session during PTT. Partial
-text is provisional. Stable partials can start bounded private Director work
-and phrase synthesis during capture. Only released, finalized matching input and
+text is provisional. Stable, complete-looking partials can start bounded private
+Director work and phrase synthesis during capture. Only released, finalized matching input and
 a complete validated tower routing header authorize first-phrase playback;
 the remaining Director response can arrive while that phrase plays. Revised input discards the
-candidate and uses a fresh final request. At most two candidates run while PTT
-is held and a third can use a new sentence-ending transcript update during
+candidate and uses a fresh final request. At most one candidate runs while PTT
+is held and a second can use a new sentence-ending transcript update during
 finalization. Release alone never schedules the old partial again.
 Requests run serially. A mismatching final transcript cancels obsolete work and
 recovers its connection before the final retry; it does not wait for the obsolete
@@ -174,8 +174,12 @@ The adapter requests WAV and requires mono 24 kHz signed 16-bit PCM; a different
 model must satisfy that format. The
 [private phrase queue](src/conversation/role-audio-prefetch.ts) feeds decoded
 Director dialogue prefixes to bounded sequential MLX requests. Each WAV phrase
-is validated before paced native playback; remaining phrases can synthesize
-while earlier audio plays. This is incremental phrase synthesis, not a streaming
+is validated before paced native playback. The adapter removes at most 300 ms
+of contiguous initial near-zero padding, retaining 40 ms before the first sample
+above amplitude 8 (signed 16-bit PCM). Entirely silent buffers and internal pauses
+are unchanged. This is conservative padding removal, not speech detection;
+quiet speech and prosody still require listening qualification. Remaining phrases
+can synthesize while earlier audio plays. This is incremental phrase synthesis, not a streaming
 MLX HTTP response. Sample offsets stay contiguous across phrases; generation
 and output totals are published only after the full response finishes. MLX is the
 Mac backend, not a Windows deployment solution. Failure to start the local server

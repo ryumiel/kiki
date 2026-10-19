@@ -62,7 +62,7 @@ export class MlxRoleVoiceProvider implements RoleVoiceProvider {
       await reader.cancel();
     }
     if (signal.aborted) throw new Error("ROLE_VOICE_CANCELLED");
-    return decodeRoleWav(Buffer.concat(chunks));
+    return trimInitialPadding(decodeRoleWav(Buffer.concat(chunks)));
   }
 }
 export function decodeRoleWav(wav: Buffer): Buffer {
@@ -102,4 +102,24 @@ export function decodeRoleWav(wav: Buffer): Buffer {
   if (!format || !pcm?.length || rate !== 24000 || pcm.length > 2_880_000)
     throw new Error("ROLE_VOICE_WAV_FORMAT");
   return Buffer.from(pcm);
+}
+
+/**
+ * Remove only contiguous near-zero padding from the start of a synthesis result.
+ * Keep 40 ms before even very quiet onset (about -72 dBFS), remove at most 300 ms,
+ * and leave entirely silent output untouched. Internal pauses are never scanned
+ * for removal. This is conservative padding removal, not speech detection.
+ */
+function trimInitialPadding(pcm: Buffer): Buffer {
+  const protectedSamples = 24_000 * 0.04;
+  const maximumTrimSamples = 24_000 * 0.3;
+  for (let offset = 0; offset < pcm.length; offset += 2) {
+    if (Math.abs(pcm.readInt16LE(offset)) <= 8) continue;
+    const trimSamples = Math.min(
+      maximumTrimSamples,
+      Math.max(0, offset / 2 - protectedSamples),
+    );
+    return trimSamples ? pcm.subarray(trimSamples * 2) : pcm;
+  }
+  return pcm;
 }

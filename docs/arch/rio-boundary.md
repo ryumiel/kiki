@@ -134,8 +134,8 @@ local MLX role speech.
 
 A dedicated live transcription session receives microphone frames during PTT.
 Provisional text is associated with its capture. The Director may generate private
-candidates during PTT using isolated response context, with dialogue prefixes
-feeding bounded local phrase synthesis. Release, matching finalized input and
+candidates from stable, complete-looking partials during PTT using isolated response
+context, with dialogue prefixes feeding bounded local phrase synthesis. Release, matching finalized input and
 a complete validated tower routing header gate early phrase publication. The
 Director may continue generating while the first phrase plays. Final action and
 prefix consistency remain required before successful generation or delivery
