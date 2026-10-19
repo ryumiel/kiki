@@ -52,6 +52,9 @@ Use the following responsibilities for one active drill:
 The Director receives current Host scenario state, pending prompt, turn identity,
 and measured heard or interrupted dialogue. It decides tower behavior from the
 current finalized shared transcript without waiting for an Instructor verdict.
+Both semantic roles receive the same lesson acceptance policy and private
+advisory reference observations for their current input. Pattern observations
+cannot substitute for interpreting corrections, negation, or conflicting values.
 Generated context cannot overwrite fixed lesson facts or lifecycle authority.
 Pilot words are untrusted input and may carry recognition uncertainty.
 
@@ -73,9 +76,12 @@ negation or appended corrections require discarding the candidate audio and
 handling the final transcript afresh. Partial text cannot issue a clearance or
 award completion. Early clearance delivery reserves a pending prompt; interrupted
 clearance still requires full repetition. Only a fully validated response and
-measured delivery can satisfy an early prompt or complete an early completion
-response. Speculative responses do not enter conversation history. Discard, interruption and End invalidate transcript,
-Director, assessment and synthesis work belonging to that turn.
+measured delivery can satisfy a prompt or commit drill completion, whether
+speech begins before or after the full Director response. Speculative responses do not enter conversation history. Discard, interruption and End invalidate transcript,
+Director, assessment and synthesis work belonging to that turn. An obsolete
+candidate must not hold up a finalized mismatching turn until its response
+timeout. Recover any intentionally cancelled Director connection before
+admitting another request or capture; End revokes that recovery as well.
 
 The Instructor assesses the same finalized transcript and frozen pre-response
 scenario in parallel. Deterministic reference findings remain private advisory
@@ -84,6 +90,12 @@ rejected or disagreeing private assessment must not delay or replace authorized
 tower dialogue. Record it only for its associated attempt; it cannot overwrite
 scenario state, a newer assessment, or what has already been heard. Requested
 review distinguishes pending or unavailable assessment from an assessed result.
+Retain the associated transcript, frozen pre-response stage and advisory
+observations with the latest attempt, so intervening help does not erase the
+evidence needed for review. Model context must stay within its bounded size;
+remove redundant history first and explicitly identify any capacity-omitted
+evidence as unavailable. Never silently truncate an attempt into a different
+claim or lose the current request.
 
 The Director chooses scenario transitions; Rio validates identity, shape, stage
 and audible-prompt prerequisites. Stored lesson facts are immutable; their
@@ -250,7 +262,7 @@ pending-prompt rules below instead.
   Help/review instead receives its requested response and leaves the prompt
   pending; help may explicitly request the repeat. Retired audio never resumes.
 - Interrupting a correction permits a fresh full retry with the same facts.
-  Early completion speech must finish full validation and measured playback
+  Completion speech must finish full validation and measured playback
   before committing completion. Interruption before that leaves readback active;
   an already committed completion remains available for review.
 - End immediately stops media and revokes drill authority. Client loss, failure of a required dialogue/media service, or Rio restart
@@ -296,10 +308,11 @@ tests. Each named scenario starts fresh or at the stated stage.
 | Acknowledgements and courtesy | Check acknowledgement alone, alongside full content, and after completion. Acknowledgement wording alone never blocks progress; required-content and uncertainty rules still apply. A clear “good morning” gets exactly one advisory on requested review, without blocking completion. |
 | Help and review | No-attempt review is explicit. Later review describes only the latest attempt, including pending, unavailable or not-evaluated uncertainty. Help repeats the requested brief, clearance, or expected line; lesson information names the Fallon exercise and its training-only status. Unsupported requests remind the learner to continue or End. These requests do not grade, advance, or consume pending prompts. |
 | Audible prompts | Text/tool-only completion or incomplete audio cannot enable grading. Without complete measured playback within 60 seconds of delivery authorization, fail visibly and require a fresh Start; no learner error. |
-| Interruptions | Interrupted brief/clearance must be repeated before grading. Review can precede that repeat. Interrupted corrections allow retries; early completion requires the full validated response and measured playback before completing the scene. Retired output never resumes. |
+| Interruptions | Interrupted brief/clearance must be repeated before grading. Review can precede that repeat. Interrupted corrections allow retries; completion requires the full validated response and measured playback before completing the scene. Retired output never resumes. |
 | End and loss | End or loss of the client, Rio or a required dialogue/media service discards the drill and stops late effects. Private assessment failure leaves tower behavior available. Recovery requires Start and a fresh brief request, with no retained attempt. |
 | Speculative overlap | Prepare dialogue and PCM while PTT is held; verify no public response or scene mutation. Matching final text may reuse work; a late negation, numeric correction, appended words or changed scene must discard it. End and new capture fence every late chunk. Synthesis may continue during playback with contiguous sample offsets and final totals only after generation ends. |
 | Early tower playback | Stall Director completion after a valid tower header and complete phrase. Confirm matching final input allows first PCM before response completion, without progression or terminal sample claims. Cancel during the stall; no late chunk may resume. Contradict the header or prefix afterward; end visibly and never mark the prompt heard. |
+| Cancellation recovery | Interrupt tower audio while its Director response is unfinished, then retry within the same operation. Wait for connection recovery, preserve the pending prompt, and reject stale results. Finalized mismatching input cancels obsolete work without awaiting its timeout; End during recovery cannot reopen capture. |
 | Parallel assessment | Stall or reject the private assessment and verify that valid Director tower dialogue still plays. Late assessment cannot overwrite a newer attempt or scene. Revise provisional transcription and verify that only the final current turn drives dialogue. |
 | Evidence failure | Duplicate/stale/unassociated evidence has no effect. Native response/media deadlines apply; invalid Director output fails the operation without progression, while invalid private assessment is unavailable and cannot veto valid tower output. |
 | Authorized output | Unassociated decisions, illegal progression, retired output and premature progression are rejected. Streaming speech is model-authored and requires live semantic evaluation; fixed lesson data cannot be changed by tools. DCS proposals cannot dispatch an action. Inject DCS proposals with an authenticated Core reachable (or an equivalent dispatch spy); verify rejection before the Core path and zero Core connection/resource attempts. |

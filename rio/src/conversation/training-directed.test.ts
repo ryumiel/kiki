@@ -408,6 +408,8 @@ it("help preserves latest radio attempt identity and canceled assessment never s
   const pending = deferred<PrivateAssessment>();
   f.assessor.assess.mockReturnValueOnce(pending.promise);
   f.setDirection(clearance);
+  f.setText(LESSON.initial);
+  f.setText(LESSON.initial);
   f.capture();
   f.release();
   await vi.waitFor(() => expect(f.done).toHaveBeenCalledTimes(2));
@@ -434,6 +436,9 @@ it("help preserves latest radio attempt identity and canceled assessment never s
   expect(state.latestAttempt).toMatchObject({
     turn: { utteranceId: 2 },
     status: "unavailable",
+    finalTranscript: { text: LESSON.initial, unclear: false },
+    stage: "initial",
+    reference: { advisory: true, checks: expect.any(Array) },
   });
   expect(state.latestAttempt.value).toBeUndefined();
   pending.resolve({ summary: "stale verdict", result: "correct" });
@@ -566,7 +571,9 @@ it("authorized prompt has a 60 second deadline even while local PCM and playback
     });
     await vi.advanceTimersByTimeAsync(2);
     expect(f.provider.getStatus().state).toBe("idle");
-    expect(f.done).toHaveBeenCalledTimes(1);
+    // Generation completes just before the deadline; without a measured complete
+    // acknowledgement the prompt still times out.
+    expect(f.done).toHaveBeenCalledTimes(2);
     expect((f.provider as any).scene.context()).toMatchObject({
       stage: "initial",
       pending: "clearance",
@@ -1230,4 +1237,178 @@ it("first synthesized phrase validation failure cannot admit public audio or res
     stage: "initial",
     pending: null,
   });
+});
+
+it("known stale stalled speculation is canceled before final inference and recovery gates generation", async () => {
+  const f = await fixture();
+  await f.brief();
+  const obsolete = deferred<SceneDirection>();
+  const recovered = deferred<void>();
+  f.director.act.mockReturnValueOnce(obsolete.promise).mockResolvedValueOnce({
+    ...clearance,
+    action: "clarify",
+    dialogue: "Say again your callsign.",
+  });
+  f.director.connect.mockReturnValueOnce(recovered.promise);
+  f.setText("Navy Fallon Tower Hornet One One ready to depart");
+  f.capture();
+  f.partial(LESSON.initial);
+  await vi.waitFor(() => expect(f.director.act).toHaveBeenCalledTimes(2));
+  const candidateSignal = f.director.act.mock.calls[1][1];
+  f.release();
+  await vi.waitFor(() => expect(candidateSignal.aborted).toBe(true));
+  expect(f.director.act).toHaveBeenCalledTimes(2);
+  recovered.resolve();
+  await vi.waitFor(() => expect(f.director.act).toHaveBeenCalledTimes(3));
+  expect(f.director.act.mock.calls[2][0]).toMatchObject({
+    finalTranscript: { text: expect.stringContaining("Hornet") },
+  });
+  expect(f.director.act.mock.calls[2][1].aborted).toBe(false);
+  await vi.waitFor(() => expect(f.done).toHaveBeenCalledTimes(2));
+  obsolete.resolve(clearance);
+  await Promise.resolve();
+  expect(f.done).toHaveBeenCalledTimes(2);
+});
+it("End during stale candidate recovery fences authoritative regeneration", async () => {
+  const f = await fixture();
+  await f.brief();
+  const obsolete = deferred<SceneDirection>();
+  const recovered = deferred<void>();
+  f.director.act.mockReturnValueOnce(obsolete.promise);
+  f.director.connect.mockReturnValueOnce(recovered.promise);
+  f.setText("A different final call to tower");
+  f.capture();
+  f.partial(LESSON.initial);
+  await vi.waitFor(() => expect(f.director.act).toHaveBeenCalledTimes(2));
+  f.release();
+  await vi.waitFor(() => expect(f.director.connect).toHaveBeenCalledTimes(2));
+  await f.session.endNative(f.op);
+  recovered.resolve();
+  obsolete.resolve(clearance);
+  await Promise.resolve();
+  await Promise.resolve();
+  expect(f.director.act).toHaveBeenCalledTimes(2);
+  expect(f.session.nativeOperationId()).toBeNull();
+  expect(f.audio).toHaveBeenCalledTimes(1);
+});
+it("fallback completion stays readback until measured playback and interruption preserves it", async () => {
+  const f = await fixture();
+  await f.brief();
+  f.setDirection(clearance);
+  f.capture();
+  f.release();
+  await vi.waitFor(() => expect(f.done).toHaveBeenCalledTimes(2));
+  expect(
+    f.session.nativePlayback(
+      f.op,
+      f.done.mock.calls[1][1],
+      f.done.mock.calls[1][2],
+      "complete",
+    ),
+  ).toBe(true);
+  f.setDirection({
+    action: "complete",
+    speaker: "tower",
+    context: "",
+    slow: false,
+    dialogue: "Readback correct. Drill complete.",
+  });
+  f.setText(LESSON.readback);
+  f.capture();
+  f.release();
+  await vi.waitFor(() => expect(f.done).toHaveBeenCalledTimes(3));
+  expect((f.provider as any).scene.stage).toBe("readback");
+  expect(f.session.nativePress(f.op, 4, f.done.mock.calls[2][1], 240)).toBe(
+    false,
+  );
+  await vi.waitFor(() => expect(f.session.nativePress(f.op, 4)).toBe(true));
+  expect((f.provider as any).scene.stage).toBe("readback");
+});
+
+it("bounded private context keeps exact attempt for normal reviews and labels omitted evidence", async () => {
+  const f = await fixture();
+  const record = {
+    turn: { operationId: f.op, utteranceId: 2, authorityEpoch: 2 },
+    status: "available",
+    finalTranscript: {
+      text: "Learner exact words ".repeat(200),
+      unclear: false,
+    },
+    stage: "initial",
+    reference: { advisory: true, checks: [] },
+    value: { summary: "summary", result: "needs_practice" },
+  };
+  Reflect.set(f.provider, "latestAssessment", record);
+  const projection = Reflect.get(f.provider, "contextProjection").bind(
+    f.provider,
+  );
+  const context = {
+    scene: {
+      stage: "readback",
+      pending: null,
+      recentConversation: [
+        { text: "x".repeat(400) },
+        { text: "y".repeat(400) },
+      ],
+      playback: { status: "complete", text: "z".repeat(1600) },
+    },
+    latestAttempt: record,
+    current: {
+      text: "Could you explain my last attempt? ".repeat(100),
+      unclear: false,
+    },
+  };
+  const bounded = projection(context);
+  const encoded = JSON.stringify({
+    channel: null,
+    state: JSON.stringify(bounded),
+  });
+  expect(encoded.length).toBeLessThanOrEqual(8192);
+  expect(bounded.latestAttempt.finalTranscript).toEqual(record.finalTranscript);
+  expect(bounded.current.textSource).toBe("following_current_user_message");
+  expect(record.finalTranscript.text).toHaveLength(4000);
+  const pathological = {
+    ...context,
+    latestAttempt: {
+      ...record,
+      finalTranscript: { text: "\\".repeat(4096), unclear: false },
+    },
+  };
+  const omitted = projection(pathological);
+  expect(
+    JSON.stringify({ channel: null, state: JSON.stringify(omitted) }).length,
+  ).toBeLessThanOrEqual(8192);
+  expect(omitted.latestAttempt).toMatchObject({
+    status: "unavailable",
+    evidenceOmitted: "context_capacity",
+  });
+  expect(pathological.latestAttempt.finalTranscript.text).toHaveLength(4096);
+});
+it("Director advisory observes exact supplied provisional and final words independently", async () => {
+  const f = await fixture();
+  await f.brief();
+  f.setDirection({
+    ...clearance,
+    action: "clarify",
+    dialogue: "Say again your callsign.",
+  });
+  f.capture();
+  f.partial(LESSON.initial);
+  await vi.waitFor(() => expect(f.director.act).toHaveBeenCalledTimes(2));
+  const provisional = f.director.act.mock.calls[1][0] as any;
+  expect(provisional.reference).toMatchObject({ advisory: true });
+  expect(
+    provisional.reference.checks.find((c: any) => c.item === "Callsign")
+      .patternMatched,
+  ).toBe(true);
+  f.setText("Navy Fallon Tower Hornet One One ready for departure");
+  f.release();
+  await vi.waitFor(() => expect(f.director.act).toHaveBeenCalledTimes(3));
+  const final = f.director.act.mock.calls[2][0] as any;
+  expect(
+    final.reference.checks.find((c: any) => c.item === "Callsign")
+      .patternMatched,
+  ).toBe(false);
+  expect(final.finalTranscript.text).toContain("Hornet");
+  expect(final.reference).not.toHaveProperty("result");
 });

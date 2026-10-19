@@ -322,6 +322,14 @@ Rounding and a complete-range rule can delay progress, never advance it beyond
 measured delivery. A matching final count completes only after all pending audio
 and measured ranges drain; empty output can complete at zero.
 
+The output callback counts missing device frames after startup admission and
+before the final count is published. Startup reserve and final tail silence are
+excluded. Control threads report cumulative starvation events and frames with
+the device rate; the callback never formats or logs telemetry. These local
+diagnostics do not change wire playback acknowledgements or prove acoustic
+quality. A continuous cursor can still include audible gaps, so latency tests
+must inspect starvation separately from successful completion.
+
 The device component checks progress and current CoreAudio accounting every
 50 ms while output is active, and exposes the latest measured result to its
 caller. A two-second interval without measurable progress, unknown or

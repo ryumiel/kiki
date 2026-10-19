@@ -978,8 +978,29 @@ struct OutputRings {
     busy: AtomicBool,
     admitted: AtomicBool,
     final_published: AtomicBool,
+    // Callback-only increments; formatting/logging stays on control threads.
+    starvation_frames: AtomicU64,
+    starvation_events: AtomicU64,
+    reported_starvation_events: AtomicU64,
     samples: UnsafeCell<HeapCons<f32>>,
     deliveries: UnsafeCell<HeapProd<Delivery>>,
+}
+impl OutputRings {
+    fn report_starvation(&self, rate: u32) {
+        let events = self.starvation_events.load(Ordering::Acquire);
+        let reported = self.reported_starvation_events.load(Ordering::Acquire);
+        if events > reported
+            && self
+                .reported_starvation_events
+                .compare_exchange(reported, events, Ordering::AcqRel, Ordering::Acquire)
+                .is_ok()
+        {
+            log::info!(
+                "native media phase=playback_starvation category=pre_final device_rate={} events={} frames={}",
+                rate, events, self.starvation_frames.load(Ordering::Acquire)
+            );
+        }
+    }
 }
 // CPAL normally serializes stream callbacks. A reentrant call fails closed
 // before accessing either SPSC end, so the UnsafeCells remain single-owner.
@@ -1113,6 +1134,17 @@ impl PlaybackCallback {
             if timing::output_revision() != self.route_revision {
                 mark_callback_error(&self.faulted, &self.fault_code, MediaError::Device);
             }
+        } else {
+            // Held startup and final tail silence are not starvation. Count
+            // device frames only for a still-current, healthy callback buffer.
+            // Formatting/logging stays outside this callback.
+            let missing = buffer.len() / channels - frames;
+            if missing > 0 && !self.rings.final_published.load(Ordering::Acquire) {
+                self.rings
+                    .starvation_frames
+                    .fetch_add(missing as u64, Ordering::Release);
+                self.rings.starvation_events.fetch_add(1, Ordering::Release);
+            }
         }
         self.rings.busy.store(false, Ordering::Release);
     }
@@ -1150,6 +1182,9 @@ fn output_rings() -> (
             busy: AtomicBool::new(false),
             admitted: AtomicBool::new(false),
             final_published: AtomicBool::new(false),
+            starvation_frames: AtomicU64::new(0),
+            starvation_events: AtomicU64::new(0),
+            reported_starvation_events: AtomicU64::new(0),
             samples: UnsafeCell::new(sample_consumer),
             deliveries: UnsafeCell::new(delivery_producer),
         }),
@@ -1311,6 +1346,7 @@ impl PlaybackSession {
             let deliveries = Arc::clone(&session.deliveries);
             let metadata_slots = Arc::clone(&session.metadata_slots);
             let rate = config.sample_rate;
+            let callback_rings = Arc::clone(&session.callback_rings);
             let route = Arc::clone(&session.route);
             session.monitor = Some(
                 thread::Builder::new()
@@ -1334,6 +1370,7 @@ impl PlaybackSession {
                                     Ok(ClockReading { now, sample, accounting })
                                 },
                             );
+                            callback_rings.report_starvation(rate);
                             if let Err(error) = result {
                                 log::info!("native media phase=playback_monitor_result category={error:?} outcome=failed");
                                 faulted.store(true, Ordering::Release);
@@ -1509,6 +1546,8 @@ impl PlaybackSession {
         )
     }
     fn poll(&mut self) -> Result<Progress, MediaError> {
+        self.callback_rings
+            .report_starvation(self.queue.lock().rate);
         self.ensure_callback_healthy()?;
         if self.faulted.load(Ordering::Acquire) {
             return Err(self
@@ -1592,6 +1631,8 @@ impl PlaybackSession {
             "native media phase=playback_teardown_listener_remove category=device outcome={}",
             if remove_failed { "failed" } else { "complete" }
         );
+        self.callback_rings
+            .report_starvation(self.queue.lock().rate);
         self.cleanup_fault |= pause_failed || join_failed || remove_failed;
         if remove_failed || route_failed {
             Some(MediaError::Device)
@@ -3147,6 +3188,79 @@ mod tests {
         callback.render(&mut buffer, 1, 1_000_000_000);
         assert_eq!(buffer, [0.0; 512]);
         assert!(session.deliveries.lock().is_empty());
+    }
+
+    #[test]
+    fn starvation_counts_only_admitted_pre_final_device_frames() {
+        let _media_guard = TEST_MEDIA_LOCK.lock();
+        let mut session = PlaybackSession::test_started(OP, "1", 48_000).unwrap();
+        let callback = session.callback_for_test();
+        callback.render(&mut [0.0; 1024], 2, 1_000_000_000);
+        assert_eq!(
+            session
+                .callback_rings
+                .starvation_events
+                .load(Ordering::Acquire),
+            0
+        );
+        session.queue(OP, "1", 0, &[11; FRAME]).unwrap();
+        session.queue(OP, "1", FRAME as u64, &[11; FRAME]).unwrap();
+        callback.render(&mut [0.0; 1024], 2, 1_010_000_000);
+        assert_eq!(
+            session
+                .callback_rings
+                .starvation_events
+                .load(Ordering::Acquire),
+            0
+        );
+        callback.render(&mut [0.0; 2048], 2, 1_030_000_000);
+        callback.render(&mut [0.0; 1024], 2, 1_050_000_000);
+        assert_eq!(
+            session
+                .callback_rings
+                .starvation_frames
+                .load(Ordering::Acquire),
+            128
+        );
+        assert_eq!(
+            session
+                .callback_rings
+                .starvation_events
+                .load(Ordering::Acquire),
+            1
+        );
+        callback.render(&mut [0.0; 1024], 2, 1_070_000_000);
+        assert_eq!(
+            session
+                .callback_rings
+                .starvation_frames
+                .load(Ordering::Acquire),
+            640
+        );
+        assert_eq!(
+            session
+                .callback_rings
+                .starvation_events
+                .load(Ordering::Acquire),
+            2
+        );
+        session.done(OP, "1", (FRAME * 2) as u64).unwrap();
+        callback.render(&mut [0.0; 1024], 2, 1_090_000_000);
+        assert_eq!(
+            session
+                .callback_rings
+                .starvation_frames
+                .load(Ordering::Acquire),
+            640
+        );
+        session.callback_rings.report_starvation(48_000);
+        assert_eq!(
+            session
+                .callback_rings
+                .reported_starvation_events
+                .load(Ordering::Acquire),
+            2
+        );
     }
 
     #[test]

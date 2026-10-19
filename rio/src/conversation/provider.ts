@@ -97,6 +97,8 @@ export interface NativeConversationProvider {
   cancelNativePrivateResponse?(responseId: string): Promise<void>;
   removeNativePrivateItems?(items: string[]): Promise<void>;
   discardNativeInput(): Promise<void> | void;
+  /** Synchronously fence operation work before End waits for response retirement. */
+  retireNativeOperation?(): void;
   cancelNativeResponse(responseId: string): Promise<void> | void;
   reconcileNativeHistory(
     itemId: string,

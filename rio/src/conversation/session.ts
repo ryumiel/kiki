@@ -396,6 +396,12 @@ export class ConversationSession {
     }
     if (operationId !== null && operationId !== op.id) return false;
     this.nativeOperation = null;
+    let operationRetired = true;
+    try {
+      op.native.retireNativeOperation?.();
+    } catch {
+      operationRetired = false;
+    }
     const epoch = ++this.nativeEpoch;
     this.nativeRetiring = true;
     this.clearPendingResponse(op);
@@ -403,8 +409,8 @@ export class ConversationSession {
     const inputRetirement = this.abortNativeInput(op, reason);
     const responseRetirement = this.retireNativeResponse(op, reason);
     const retirement = within(
-      Promise.all([inputRetirement, responseRetirement]).then((confirmed) =>
-        confirmed.every(Boolean),
+      Promise.all([inputRetirement, responseRetirement]).then(
+        (confirmed) => operationRetired && confirmed.every(Boolean),
       ),
       5_000,
       false,

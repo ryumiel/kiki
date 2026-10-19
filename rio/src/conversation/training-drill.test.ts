@@ -1,5 +1,10 @@
 import { expect, it } from "vitest";
-import { evaluateTraining, LESSON } from "./training-drill";
+import {
+  evaluateTraining,
+  LESSON,
+  TRAINING_ACCEPTANCE_POLICY,
+  trainingAdvisoryEvidence,
+} from "./training-drill";
 
 const initial =
   "Navy Fallon Tower, Gunfighter One One, holding short of Runway Three One Left, ready for departure";
@@ -13,6 +18,67 @@ it("loads the complete repository-owned prompts", () => {
   expect(LESSON.brief).toContain("You are Gunfighter One One");
   expect(LESSON.clearance).toContain("Wind three zero zero at eight knots");
   expect(LESSON.clearance).toContain("after departure");
+});
+it("shares substantive requirements separately from optional readback context", () => {
+  expect(TRAINING_ACCEPTANCE_POLICY.semanticEquivalents.recipient).toEqual([
+    "Navy Fallon Tower",
+    "Fallon Tower",
+  ]);
+  expect(TRAINING_ACCEPTANCE_POLICY.readbackFacts).toEqual({
+    Callsign: "Gunfighter One One",
+    Runway: "31 Left",
+    Clearance: "Cleared for takeoff",
+    "After-departure heading": "040 degrees",
+    "Departure frequency": "360.2",
+  });
+  expect(TRAINING_ACCEPTANCE_POLICY.readbackRequired).toEqual([
+    "Callsign",
+    "Runway",
+    "Takeoff",
+    "Heading",
+    "Frequency",
+  ]);
+  expect(TRAINING_ACCEPTANCE_POLICY.optionalReadbackContext).toEqual([
+    "Wind",
+    "Controller name",
+    "The word Departure",
+  ]);
+  expect(TRAINING_ACCEPTANCE_POLICY.acknowledgement).toContain(
+    "without penalty",
+  );
+  expect(TRAINING_ACCEPTANCE_POLICY.corrections).toContain(
+    "explicit within-turn correction",
+  );
+});
+it("retains lexical observations without creating a semantic verdict", () => {
+  const evidence = trainingAdvisoryEvidence(readback, "readback");
+  expect(evidence.advisory).toBe(true);
+  expect(evidence.source).toBe("lexical_patterns_not_semantic_verdict");
+  expect(evidence.checks.every((check) => check.patternMatched)).toBe(true);
+  expect(evidence).not.toHaveProperty("result");
+  expect(evidence).not.toHaveProperty("passed");
+  expect(evidence).not.toHaveProperty("lexicalUnclear");
+  expect(
+    trainingAdvisoryEvidence(
+      readback.replace("cleared for takeoff", "cleared to take off"),
+      "readback",
+    ).checks.find((check) => check.item === "Takeoff")?.patternMatched,
+  ).toBe(false);
+});
+it("builds current-turn evidence without carrying a previous bad frequency forward", () => {
+  const incorrect = trainingAdvisoryEvidence(
+    readback.replace("point two", "point three"),
+    "readback",
+  );
+  const corrected = trainingAdvisoryEvidence(readback, "readback");
+  expect(
+    incorrect.checks.find((check) => check.item === "Frequency")
+      ?.patternMatched,
+  ).toBe(false);
+  expect(
+    corrected.checks.find((check) => check.item === "Frequency")
+      ?.patternMatched,
+  ).toBe(true);
 });
 it.each([
   readback,

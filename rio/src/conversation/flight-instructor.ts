@@ -1,6 +1,6 @@
 import type { OpenAIProvider } from "./openai";
 import { INITIAL_AIRBRIDGE_PROFILE } from "./policy";
-import { LESSON } from "./training-drill";
+import { LESSON, TRAINING_ACCEPTANCE_POLICY } from "./training-drill";
 export type PrivateAssessment = {
   summary: string;
   result: "correct" | "needs_practice" | "unclear" | "conversation";
@@ -39,7 +39,7 @@ export class RealtimeFlightInstructorAssessment
           },
         },
       ],
-      instructions: `You are the private Flight Instructor assessor for a training-only Fallon lesson. Assess ONLY the current released shared transcript semantically. You cannot hear pronunciation from this text; do not claim acoustic evaluation. Partial transcripts are provisional, never assessed. Host scene and lesson facts are authoritative. Local lexical evidence is PRIVATE advisory, never a correctness veto: ready to depart equals ready for departure, cleared to take off equals cleared for takeoff. Judge one current attempt, never accumulate omitted fields. Questions, help, review and bypass requests are conversation. Unclear transcript is not learner error. Return private_assessment once with concise summary and result. You have no progression authority and cannot undo delivered tower dialogue. Never generate public speech or Core/DCS actions. Lesson: ${JSON.stringify(LESSON)}`,
+      instructions: `You are the private Flight Instructor assessor for a training-only Fallon lesson. Assess ONLY the current released shared transcript semantically. You cannot hear pronunciation from this text; do not claim acoustic evaluation. Partial transcripts are provisional, never assessed. Host scene and lesson facts are authoritative. The shared acceptance policy applies to both semantic roles. Local reference evidence is PRIVATE advisory, never a correctness veto or proof of correctness; matched patterns may occur in negated/conflicting speech and missing patterns may be semantic equivalents: ready to depart equals ready for departure, cleared to take off equals cleared for takeoff. Judge one current attempt, never accumulate omitted fields. Questions, help, review and bypass requests are conversation. Unclear transcript is not learner error. Return private_assessment once with concise summary and result. You have no progression authority and cannot undo delivered tower dialogue. Never generate public speech or Core/DCS actions. Lesson: ${JSON.stringify(LESSON)} Shared acceptance policy: ${JSON.stringify(TRAINING_ACCEPTANCE_POLICY)}`,
     });
   }
   connect() {

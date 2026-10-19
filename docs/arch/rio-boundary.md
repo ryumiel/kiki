@@ -128,7 +128,9 @@ wider VPN/Tailscale connectivity managed by the user. The Host owns training
 state. The Scenario Director controls tower behavior and scenario transitions
 from the finalized shared transcript. The Flight Instructor assesses privately
 in parallel and provides requested natural coaching; advisory reference checks
-never gate tower output. The Role Voice Provider supplies local MLX role speech.
+never gate tower output. Both semantic roles receive shared lesson acceptance
+policy and private reference observations. The Role Voice Provider supplies
+local MLX role speech.
 
 A dedicated live transcription session receives microphone frames during PTT.
 Provisional text is associated with its capture. The Director may generate private
@@ -138,7 +140,9 @@ a complete validated tower routing header gate early phrase publication. The
 Director may continue generating while the first phrase plays. Final action and
 prefix consistency remain required before successful generation or delivery
 completion. Contradiction after playback begins ends the drill; mismatches
-before admission discard prepared audio. Provisional input cannot authorize
+before admission cancel the obsolete request and prepared audio. Scoped
+cancellation recovers the Director connection before replacement work;
+interruption recovery completes before another capture is admitted. Provisional input cannot authorize
 public audio, heard history or progression. The Director's text session and the
 Instructor's private assessment session can work concurrently. Public Instructor
 speech uses a separate persistent Realtime voice session so private assessment

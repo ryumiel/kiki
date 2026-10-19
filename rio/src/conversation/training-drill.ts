@@ -2,11 +2,14 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 
 // Read the repository-owned card; the source repository is never a runtime input.
-function quote(label: string): string {
-  const card = readFileSync(
+function lessonCard(): string {
+  return readFileSync(
     join(__dirname, "../../../docs/specs/radio-training-fallon-departure.md"),
     "utf8",
   );
+}
+function quote(label: string): string {
+  const card = lessonCard();
   const start = card.indexOf(label);
   const text = card.slice(start).match(/[“"]([^”"]+)[”"]/s)?.[1];
   if (start < 0 || !text) throw new Error("TRAINING_LESSON_INVALID");
@@ -29,6 +32,72 @@ export const LESSON = {
     return quote("**Coach:**");
   },
 };
+/** Shared semantic policy from the repository-owned Fallon lesson card. */
+export const TRAINING_ACCEPTANCE_POLICY = {
+  source: "docs/specs/radio-training-fallon-departure.md",
+  get readbackFacts(): Record<string, string> {
+    const section = lessonCard()
+      .split("## Fixed facts and readback checklist")[1]
+      ?.split("## Learner brief")[0];
+    const rows = [...(section ?? "").matchAll(/^\| ([^|]+) \| ([^|]+) \|$/gm)]
+      .filter((match) => !/^[-: ]+$/.test(match[1]))
+      .slice(1)
+      .map((match) => [match[1].trim(), match[2].trim()]);
+    if (rows.length !== 5) throw new Error("TRAINING_LESSON_INVALID");
+    return Object.fromEntries(rows);
+  },
+  initialRequired: ["Recipient", "Callsign", "Position/runway", "Readiness"],
+  readbackRequired: ["Callsign", "Runway", "Takeoff", "Heading", "Frequency"],
+  optionalReadbackContext: ["Wind", "Controller name", "The word Departure"],
+  semanticEquivalents: {
+    recipient: ["Navy Fallon Tower", "Fallon Tower"],
+    readiness: ["ready for departure", "ready for takeoff", "ready to depart"],
+    takeoff: ["cleared for takeoff", "cleared to take off"],
+    numbers: "Equivalent spoken or written numbers preserve the same value.",
+  },
+  currentTurn:
+    "Require all substantive items in ONE current transmission; never accumulate earlier attempts or carry an earlier error into a corrected retry.",
+  retryScope:
+    "After an incorrect or incomplete initial call or readback, request the complete new initial call or readback in one transmission. You may identify the field needing correction, but never request only that isolated field.",
+  corrections:
+    "An explicit within-turn correction replaces the earlier value for that field; conflicting values without correction need clarification. Negated required content does not satisfy the item.",
+  acknowledgement:
+    "ROGER or WILCO may accompany a complete readback without penalty. Alone they do not supply missing items; request the complete readback with callsign. After completion they do not restart the drill.",
+  courtesy:
+    "Good morning does not block a correct attempt; offer one concision advisory only on requested review.",
+  ambiguity:
+    "Unclear speech and request departure without explicit readiness need clarification, not a learner-error verdict or advancement.",
+} as const;
+
+export type TrainingAdvisoryEvidence = {
+  advisory: true;
+  source: "lexical_patterns_not_semantic_verdict";
+  checks: {
+    item: string;
+    patternMatched: boolean;
+    referencePhrase: string;
+  }[];
+  courtesyPresent: boolean;
+};
+
+/** Private local observations for both semantic roles; never a progression gate. */
+export function trainingAdvisoryEvidence(
+  text: string,
+  stage: "initial" | "readback",
+  speechUnclear = false,
+): TrainingAdvisoryEvidence {
+  const reference = evaluateTraining(text, stage, speechUnclear);
+  return {
+    advisory: true,
+    source: "lexical_patterns_not_semantic_verdict",
+    checks: reference.findings.map((finding) => ({
+      item: finding.item,
+      patternMatched: finding.state === "matched",
+      referencePhrase: finding.expected,
+    })),
+    courtesyPresent: reference.courtesy,
+  };
+}
 export type Delivery = {
   text: string;
   slow: boolean;

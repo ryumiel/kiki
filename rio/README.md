@@ -90,8 +90,9 @@ the remaining Director response can arrive while that phrase plays. Revised inpu
 candidate and uses a fresh final request. At most two candidates run while PTT
 is held and a third can use a new sentence-ending transcript update during
 finalization. Release alone never schedules the old partial again.
-Requests run serially; a wrong prediction can add a wait for its completion
-before the final retry, and speculation increases cloud and local inference work.
+Requests run serially. A mismatching final transcript cancels obsolete work and
+recovers its connection before the final retry; it does not wait for the obsolete
+response timeout. Speculation still increases cloud and local inference work.
 Speculative responses use isolated
 input and never become conversation history. All cloud connections use the explicitly authorized credential source.
 End closes sessions and invalidates pending work; Start begins fresh.
@@ -105,10 +106,14 @@ not wait for an assessment, tool result or private response retirement before
 local tower playback. A delayed, rejected or disagreeing private assessment
 cannot undo the scenario response. It belongs only to its frozen attempt;
 late results cannot replace a newer assessment. Requested review identifies
-pending or unavailable evidence explicitly.
+pending or unavailable evidence explicitly. The latest private attempt retains
+its transcript, frozen stage and reference observations across help turns.
+Bounded context projection removes duplicate history before evidence; any
+remaining omission is explicit and cannot be presented as an assessed result.
 
 The [deterministic evaluator](src/conversation/training-drill.ts) supplies private
-advisory pattern findings from the shared transcript. Recognition remains
+advisory pattern findings from the shared transcript to both semantic roles.
+Both receive the same structured lesson acceptance policy. Recognition remains
 probabilistic. Pattern matches neither award nor veto scenario transitions or
 learning assessments. The Director proposes scene actions; the Host validates
 turn authority, stage and measured prompt prerequisites. The Instructor supplies
@@ -126,9 +131,12 @@ already heard audio. Final generation totals require complete validated output.
 Only one speaker plays at a time. Instructor speech uses provider identities;
 MLX speech uses Host-local identities and native measured playback. Local role
 items are never sent to OpenAI for truncation. Interrupted prompts remain pending;
-only complete playback marks a prompt heard. PTT and End cancel pending Director,
+only complete playback marks a prompt heard or commits drill completion. PTT and End cancel pending Director,
 synthesis and playback work, and stale results cannot restore it. Missing or
 invalid MLX output fails visibly without substituting an Instructor voice.
+Interrupting unfinished Director work waits for connection recovery before
+another capture can start. Tower PCM uses a [monotonic sample clock](src/conversation/pcm-pacer.ts)
+rather than adding a relative delay after every packet; cancellation fences every send.
 
 ### MLX role voice setup
 

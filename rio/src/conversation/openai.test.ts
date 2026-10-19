@@ -4744,3 +4744,235 @@ it.each([
     });
   await rejected;
 });
+
+// Uses the actual Director requestText cancellation and WebSocket retirement.
+async function recoveringTrainingFixture() {
+  const { DeterministicProvider } = await import("./deterministic");
+  const { DirectorTrainingProvider } = await import("./training-directed");
+  const { RadioScenarioDirector } = await import("./scenario-director");
+  const f = await fixture();
+  const base = new DeterministicProvider(true);
+  let text = LESSON.initial;
+  let partial: (text: string) => void = () => {};
+  const director = new RadioScenarioDirector(f.provider);
+  const provider = new DirectorTrainingProvider(
+    base,
+    director,
+    {
+      synthesize: async () => Buffer.alloc(960, 2),
+    },
+    {
+      connect: async () => {},
+      disconnect: async () => {},
+      begin: (_turn, callback) => {
+        partial = callback;
+      },
+      append: () => {},
+      discard: async () => {},
+      commit: async () => ({ text, unclear: false }),
+    },
+    {
+      connect: async () => {},
+      disconnect: async () => {},
+      observe: () => {},
+      assess: async () => ({ summary: "private", result: "conversation" }),
+    },
+  );
+  const audio = vi.fn(
+    (_op: string, _output: number, _start: number, _pcm: Buffer) => true,
+  );
+  const done = vi.fn();
+  const session = new ConversationSession(
+    { sendToolRequest: vi.fn() },
+    {
+      nativeAudio: audio,
+      nativeOutputDone: done,
+    },
+    10000,
+    "training",
+  );
+  cleanup.push(() => session.close());
+  const started = session.startNative(provider, true);
+  await vi.waitFor(() =>
+    expect(f.received[0]).toMatchObject({ type: "session.update" }),
+  );
+  f.send({
+    type: "session.updated",
+    session: (f.received[0] as { session: object }).session,
+  });
+  const op = (await started)!;
+  Reflect.get(provider, "scene").heard("brief", LESSON.brief);
+  const press = (utterance: number) => {
+    expect(session.nativePress(op, utterance)).toBe(true);
+    expect(session.nativeInput(op, utterance, 0, Buffer.alloc(960, 1))).toBe(
+      true,
+    );
+  };
+  const ackReconnect = async () => {
+    await vi.waitFor(() => expect(f.sockets).toHaveLength(2));
+    await vi.waitFor(() =>
+      expect(
+        f.received.filter((e: any) => e.type === "session.update"),
+      ).toHaveLength(2),
+    );
+    const update = f.received
+      .filter((e: any) => e.type === "session.update")
+      .at(-1) as { session: object };
+    f.sockets[1].send(
+      JSON.stringify({ type: "session.updated", session: update.session }),
+    );
+  };
+  const requests = () =>
+    f.received.filter((e: any) => e.type === "response.create");
+  return {
+    ...f,
+    provider,
+    session,
+    op,
+    audio,
+    done,
+    press,
+    ackReconnect,
+    requests,
+    setText: (value: string) => {
+      text = value;
+    },
+    partial: (value: string) => partial(value),
+  };
+}
+it("early tower interruption recovers the real Director transport before same-session retry", async () => {
+  const f = await recoveringTrainingFixture();
+  f.press(1);
+  expect(f.session.nativeRelease(f.op, 1, 480)).toBe(true);
+  await vi.waitFor(() => expect(f.requests()).toHaveLength(1));
+  f.send({ type: "response.created", response: { id: "early-clearance" } });
+  f.send({
+    type: "response.function_call_arguments.delta",
+    response_id: "early-clearance",
+    item_id: "early-item",
+    delta:
+      '{"action":"clearance","speaker":"tower","slow":false,"context":"","dialogue":"Gunfighter One One, ',
+  });
+  await vi.waitFor(() => expect(f.audio).toHaveBeenCalledTimes(1));
+  expect(f.session.nativePress(f.op, 2, f.audio.mock.calls[0][1], 240)).toBe(
+    false,
+  );
+  await vi.waitFor(() => expect(f.sockets).toHaveLength(2));
+  expect(f.session.nativeOperationId()).toBe(f.op);
+  expect(f.session.nativePress(f.op, 2)).toBe(false);
+  await f.ackReconnect();
+  await vi.waitFor(() => expect(f.session.nativePress(f.op, 2)).toBe(true));
+  expect(f.session.nativeInput(f.op, 2, 0, Buffer.alloc(960, 1))).toBe(true);
+  expect(f.session.nativeRelease(f.op, 2, 480)).toBe(true);
+  await vi.waitFor(() => expect(f.requests()).toHaveLength(2));
+  const response = {
+    action: "clearance",
+    speaker: "tower",
+    slow: false,
+    context: "",
+    dialogue: LESSON.clearance,
+  };
+  f.sockets[1].send(
+    JSON.stringify({ type: "response.created", response: { id: "retry" } }),
+  );
+  f.sockets[1].send(
+    JSON.stringify({
+      type: "response.done",
+      response: {
+        id: "retry",
+        status: "completed",
+        output: [
+          {
+            type: "function_call",
+            name: "radio_scene",
+            call_id: "retry-call",
+            arguments: JSON.stringify(response),
+          },
+        ],
+      },
+    }),
+  );
+  await vi.waitFor(() => expect(f.done).toHaveBeenCalledTimes(1));
+  expect(f.session.nativeOperationId()).toBe(f.op);
+  expect(Reflect.get(f.provider, "scene").context()).toMatchObject({
+    stage: "initial",
+    pending: "clearance",
+  });
+});
+it("stalled obsolete request is retired without its terminal response before final Director inference", async () => {
+  const f = await recoveringTrainingFixture();
+  f.press(1);
+  f.partial(LESSON.initial);
+  await vi.waitFor(() => expect(f.requests()).toHaveLength(1));
+  f.setText("Navy Fallon Tower Hornet One One ready for departure");
+  expect(f.session.nativeRelease(f.op, 1, 480)).toBe(true);
+  await vi.waitFor(() => expect(f.sockets).toHaveLength(2));
+  expect(f.requests()).toHaveLength(1);
+  await f.ackReconnect();
+  await vi.waitFor(() => expect(f.requests()).toHaveLength(2));
+  expect(f.session.nativeOperationId()).toBe(f.op);
+  const final = f.requests()[1] as any;
+  expect(JSON.stringify(final.response.input)).toContain("Hornet");
+});
+it("End during real Director recovery cannot revive a retired operation", async () => {
+  const f = await recoveringTrainingFixture();
+  f.press(1);
+  f.partial(LESSON.initial);
+  await vi.waitFor(() => expect(f.requests()).toHaveLength(1));
+  f.setText("Another final call requesting tower clearance");
+  expect(f.session.nativeRelease(f.op, 1, 480)).toBe(true);
+  await vi.waitFor(() => expect(f.sockets).toHaveLength(2));
+  await f.session.endNative(f.op);
+  expect(f.session.nativeOperationId()).toBeNull();
+  expect(f.provider.getStatus().state).toBe("idle");
+  expect(f.requests()).toHaveLength(1);
+  expect(f.audio).not.toHaveBeenCalled();
+});
+it.each([
+  false,
+  true,
+])("End during early tower%s skips or cancels recovery without latching retirement", async (alreadyRecovering) => {
+  const f = await recoveringTrainingFixture();
+  f.press(1);
+  expect(f.session.nativeRelease(f.op, 1, 480)).toBe(true);
+  await vi.waitFor(() => expect(f.requests()).toHaveLength(1));
+  f.send({ type: "response.created", response: { id: "end-early" } });
+  f.send({
+    type: "response.function_call_arguments.delta",
+    response_id: "end-early",
+    item_id: "end-item",
+    delta:
+      '{"action":"clearance","speaker":"tower","slow":false,"context":"","dialogue":"Gunfighter One One, ',
+  });
+  await vi.waitFor(() => expect(f.audio).toHaveBeenCalledTimes(1));
+  if (alreadyRecovering) {
+    expect(f.session.nativePress(f.op, 2, f.audio.mock.calls[0][1], 240)).toBe(
+      false,
+    );
+    await vi.waitFor(() => expect(f.sockets).toHaveLength(2));
+    // Deliberately never acknowledge session.updated for recovery.
+  }
+  await f.session.endNative(f.op);
+  await vi.waitFor(() =>
+    expect(Reflect.get(f.session, "nativeRetiring")).toBe(false),
+  );
+  expect(f.session.nativeOperationId()).toBeNull();
+  expect(f.sockets).toHaveLength(alreadyRecovering ? 2 : 1);
+  expect(f.audio).toHaveBeenCalledTimes(1);
+  const oldCount = f.sockets.length;
+  const restarted = f.session.startNative(f.provider, true);
+  await vi.waitFor(() => expect(f.sockets).toHaveLength(oldCount + 1));
+  const updateCount = oldCount + 1;
+  await vi.waitFor(() =>
+    expect(
+      f.received.filter((e: any) => e.type === "session.update"),
+    ).toHaveLength(updateCount),
+  );
+  const update = f.received
+    .filter((e: any) => e.type === "session.update")
+    .at(-1) as { session: object };
+  f.sockets
+    .at(-1)!
+    .send(JSON.stringify({ type: "session.updated", session: update.session }));
+  expect(await restarted).toBeTruthy();
+});
