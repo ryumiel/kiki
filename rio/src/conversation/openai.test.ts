@@ -4525,10 +4525,12 @@ it("shares bounded provisional context with an unbound text-only Director withou
     },
     new AbortController().signal,
   );
-  await vi.waitFor(() => expect(f.received).toHaveLength(4));
-  expect(f.received[3]).toMatchObject({
+  await vi.waitFor(() => expect(f.received).toHaveLength(3));
+  expect(f.received[2]).toMatchObject({
     type: "response.create",
     response: {
+      conversation: "none",
+      input: [{ type: "message", role: "user" }],
       output_modalities: ["text"],
       tool_choice: { type: "function", name: "radio_scene" },
     },
@@ -4600,18 +4602,144 @@ it("intentional Director turn cancellation retires its text session without repo
   const controller = new AbortController();
   const request = director.act({ phase: "released" }, controller.signal);
   const rejected = expect(request).rejects.toThrow();
-  await vi.waitFor(() => expect(f.received).toHaveLength(3));
+  await vi.waitFor(() => expect(f.received).toHaveLength(2));
   controller.abort();
   await rejected;
   expect(health.mock.calls).toEqual([[true]]);
   const reconnect = director.connect();
-  await vi.waitFor(() => expect(f.received).toHaveLength(4));
+  await vi.waitFor(() => expect(f.received).toHaveLength(3));
   f.sockets[1].send(
     JSON.stringify({
       type: "session.updated",
-      session: (f.received[3] as { session: object }).session,
+      session: (f.received[2] as { session: object }).session,
     }),
   );
   await reconnect;
   expect(health.mock.calls).toEqual([[true], [true]]);
+});
+
+it("streams isolated Director arguments before completion without persisting speculative history", async () => {
+  const { RadioScenarioDirector } = await import("./scenario-director");
+  const f = await fixture();
+  const director = new RadioScenarioDirector(f.provider);
+  cleanup.push(() => director.disconnect());
+  const connected = director.connect();
+  await vi.waitFor(() => expect(f.received).toHaveLength(1));
+  f.send({
+    type: "session.updated",
+    session: (f.received[0] as { session: object }).session,
+  });
+  await connected;
+  const prefix = vi.fn();
+  const pending = director.act(
+    {
+      phase: "speculative",
+      provisionalTranscript: { text: "Navy Fallon Tower" },
+    },
+    new AbortController().signal,
+    prefix,
+  );
+  await vi.waitFor(() => expect(f.received).toHaveLength(2));
+  expect(f.received[1]).toMatchObject({
+    type: "response.create",
+    response: { conversation: "none", input: [{ role: "user" }] },
+  });
+  f.send({ type: "response.created", response: { id: "spec-1" } });
+  const args = JSON.stringify({
+    action: "clarify",
+    speaker: "tower",
+    slow: false,
+    context: "",
+    dialogue: "Say again. Full call please.",
+  });
+  const split = args.indexOf(" Full");
+  for (const delta of [args.slice(0, split), args.slice(split)]) {
+    f.send({
+      type: "response.function_call_arguments.delta",
+      response_id: "spec-1",
+      item_id: "item-spec",
+      delta,
+    });
+  }
+  await vi.waitFor(() =>
+    expect(prefix).toHaveBeenLastCalledWith(
+      "Say again. Full call please.",
+      false,
+    ),
+  );
+  expect(prefix.mock.calls[0]).toEqual(["Say again.", false]);
+  f.send({
+    type: "response.done",
+    response: {
+      id: "spec-1",
+      status: "completed",
+      output: [
+        {
+          id: "item-spec",
+          type: "function_call",
+          name: "radio_scene",
+          call_id: "call-spec",
+          arguments: args,
+        },
+      ],
+    },
+  });
+  await expect(pending).resolves.toMatchObject({ action: "clarify" });
+  expect(f.received).toHaveLength(2);
+});
+
+it.each([
+  "foreign-response",
+  "changed-final",
+])("rejects %s streamed Director arguments", async (kind) => {
+  const { RadioScenarioDirector } = await import("./scenario-director");
+  const f = await fixture();
+  const director = new RadioScenarioDirector(f.provider);
+  cleanup.push(() => director.disconnect());
+  const connected = director.connect();
+  await vi.waitFor(() => expect(f.received).toHaveLength(1));
+  f.send({
+    type: "session.updated",
+    session: (f.received[0] as { session: object }).session,
+  });
+  await connected;
+  const pending = director.act(
+    { phase: "speculative" },
+    new AbortController().signal,
+    () => {},
+  );
+  const rejected = expect(pending).rejects.toThrow();
+  await vi.waitFor(() => expect(f.received).toHaveLength(2));
+  f.send({ type: "response.created", response: { id: "spec-1" } });
+  const args = JSON.stringify({
+    action: "clarify",
+    speaker: "tower",
+    slow: false,
+    context: "",
+    dialogue: "Say again.",
+  });
+  f.send({
+    type: "response.function_call_arguments.delta",
+    response_id: kind === "foreign-response" ? "other" : "spec-1",
+    item_id: "item-spec",
+    delta: args,
+  });
+  if (kind === "changed-final")
+    f.send({
+      type: "response.done",
+      response: {
+        id: "spec-1",
+        status: "completed",
+        output: [
+          {
+            id: "item-spec",
+            type: "function_call",
+            name: "radio_scene",
+            call_id: "call-spec",
+            arguments: args.replace("Say again.", "Proceed."),
+          },
+        ],
+      },
+    });
+  await rejected;
 });

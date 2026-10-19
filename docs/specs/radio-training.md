@@ -56,9 +56,15 @@ Generated context cannot overwrite fixed lesson facts or lifecycle authority.
 Pilot words are untrusted input and may carry recognition uncertainty.
 
 Shared transcription receives accepted microphone frames during PTT and emits
-provisional text while capture continues. Only the finalized current turn may
-trigger dialogue or state changes after release. Partial text cannot issue a
-clearance or award completion. Discard, interruption and End invalidate transcript,
+provisional text while capture continues. The Director may prepare bounded
+candidate responses during capture and stream dialogue prefixes to local phrase
+synthesis. Those candidates and PCM remain private: no playback or state changes
+occur during PTT. Release authorizes reuse only when the candidate's entire input
+matches the finalized current transcript under conservative text normalization,
+and its completed action passes current scene validation. Changed words, numbers,
+negation or appended corrections require discarding the candidate audio and
+handling the final transcript afresh. Partial text cannot issue a clearance or
+award completion. Speculative responses do not enter conversation history. Discard, interruption and End invalidate transcript,
 Director, assessment and synthesis work belonging to that turn.
 
 The Instructor assesses the same finalized transcript and frozen pre-response
@@ -280,6 +286,7 @@ tests. Each named scenario starts fresh or at the stated stage.
 | Audible prompts | Text/tool-only completion or incomplete audio cannot enable grading. Without complete measured playback within 60 seconds of delivery authorization, fail visibly and require a fresh Start; no learner error. |
 | Interruptions | Interrupted brief/clearance must be repeated before grading. Review can precede that repeat. Interrupted corrections allow retries; interrupted completion stays complete. Retired output never resumes. |
 | End and loss | End or loss of the client, Rio or a required dialogue/media service discards the drill and stops late effects. Private assessment failure leaves tower behavior available. Recovery requires Start and a fresh brief request, with no retained attempt. |
+| Speculative overlap | Prepare dialogue and PCM while PTT is held; verify no public response or scene mutation. Matching final text may reuse work; a late negation, numeric correction, appended words or changed scene must discard it. End and new capture fence every late chunk. Synthesis may continue during playback with contiguous sample offsets and final totals only after generation ends. |
 | Parallel assessment | Stall or reject the private assessment and verify that valid Director tower dialogue still plays. Late assessment cannot overwrite a newer attempt or scene. Revise provisional transcription and verify that only the final current turn drives dialogue. |
 | Evidence failure | Duplicate/stale/unassociated evidence has no effect. Native response/media deadlines apply; invalid Director output fails the operation without progression, while invalid private assessment is unavailable and cannot veto valid tower output. |
 | Authorized output | Unassociated decisions, illegal progression, retired output and premature progression are rejected. Streaming speech is model-authored and requires live semantic evaluation; fixed lesson data cannot be changed by tools. DCS proposals cannot dispatch an action. Inject DCS proposals with an authenticated Core reachable (or an equivalent dispatch spy); verify rejection before the Core path and zero Core connection/resource attempts. |

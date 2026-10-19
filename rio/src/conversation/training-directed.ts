@@ -13,20 +13,47 @@ import type {
   ProviderContext,
   ProviderSessionConfig,
 } from "./provider";
+import { RoleAudioPrefetch } from "./role-audio-prefetch";
 import type { RoleVoiceProvider } from "./role-voice";
 import type { TrainingSceneDirector } from "./scenario-director";
 import { evaluateTraining, LESSON } from "./training-drill";
 import { type SceneDirection, TrainingScene } from "./training-scene";
 
+type DirectorJob = {
+  text: string;
+  settled: boolean;
+  audio: RoleAudioPrefetch;
+  result: Promise<SceneDirection | null>;
+};
+/** Preserve numeric tokens verbatim: signed/decimal values must not collapse. */
+export function normalizeSpeculativeTranscript(text: string): string {
+  return text
+    .toLowerCase()
+    .split(/\s+/)
+    .map((token) =>
+      /\p{N}/u.test(token) ? token : token.replace(/[^\p{L}\s]/gu, " "),
+    )
+    .join(" ")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
 type Turn = {
   identity: NativeTurnIdentity;
   controller: AbortController;
   released: boolean;
+  releasedPartial: string | null;
+  finalResolved: boolean;
   silent: boolean;
   text: string;
   unclear: boolean;
   partialUpdates: number;
   lastPartialAt: number;
+  partial: string;
+  partialChangedAt: number;
+  speculativeCount: number;
+  speculation: DirectorJob | null;
+  debounce: ReturnType<typeof setTimeout> | null;
 };
 type AssessmentRecord = {
   turn: NativeTurnIdentity;
@@ -116,11 +143,18 @@ export class DirectorTrainingProvider implements ConversationProvider {
           identity: { ...identity },
           controller: new AbortController(),
           released: false,
+          releasedPartial: null,
+          finalResolved: false,
           silent: true,
           text: "",
           unclear: false,
           partialUpdates: 0,
           lastPartialAt: 0,
+          partial: "",
+          partialChangedAt: 0,
+          speculativeCount: 0,
+          speculation: null,
+          debounce: null,
         };
         this.turn = turn;
         this.pending = false;
@@ -128,9 +162,21 @@ export class DirectorTrainingProvider implements ConversationProvider {
         this.delivery = null;
         this.nextPrompt = null;
         this.transcription.begin(identity, (text) => {
-          if (!this.current(turn) || turn.released) return;
-          const bounded = text.slice(0, 4096);
-          // Context is provisional. No model response or scenario action is requested.
+          if (!this.current(turn) || turn.finalResolved) return;
+          if (text.length > 4096) {
+            if (turn.debounce) clearTimeout(turn.debounce);
+            turn.debounce = null;
+            turn.partial = "";
+            turn.speculation?.audio.cancel();
+            return; // Never turn a truncated utterance into a complete candidate.
+          }
+          const bounded = text;
+          // Provisional planning/synthesis remains private until final ASR and host validation.
+          if (bounded !== turn.partial) {
+            turn.partial = bounded;
+            turn.partialChangedAt = Date.now();
+            this.scheduleSpeculation(turn);
+          }
           if (
             turn.partialUpdates < 8 &&
             Date.now() - turn.lastPartialAt >= 500
@@ -138,7 +184,7 @@ export class DirectorTrainingProvider implements ConversationProvider {
             turn.partialUpdates++;
             turn.lastPartialAt = Date.now();
             this.share({
-              phase: "capture",
+              phase: turn.released ? "finalizing" : "capture",
               turn: identity,
               provisional: true,
               text: bounded,
@@ -185,6 +231,9 @@ export class DirectorTrainingProvider implements ConversationProvider {
         )
           throw new Error("TRAINING_TURN_INVALID");
         turn.released = true;
+        turn.releasedPartial = turn.partial;
+        if (turn.debounce) clearTimeout(turn.debounce);
+        turn.debounce = null;
         this.pending = true;
         void this.release(turn).catch(() => {
           if (this.current(turn)) void this.disconnect();
@@ -315,7 +364,9 @@ export class DirectorTrainingProvider implements ConversationProvider {
   }
   private invalidateTurn() {
     this.clearDeliveryTimer();
+    if (this.turn?.debounce) clearTimeout(this.turn.debounce);
     this.turn?.controller.abort();
+    this.turn?.speculation?.audio.cancel();
     if (this.assessment?.status === "pending")
       this.assessment.status = "unavailable";
   }
@@ -358,10 +409,103 @@ export class DirectorTrainingProvider implements ConversationProvider {
       state: JSON.stringify(context),
     });
   }
+  private scheduleSpeculation(turn: Turn) {
+    if (turn.debounce) clearTimeout(turn.debounce);
+    turn.debounce = null;
+    const text = turn.partial.trim();
+    if (
+      !this.current(turn) ||
+      turn.finalResolved ||
+      (turn.released &&
+        (turn.partial === turn.releasedPartial ||
+          !/[.!?]["'”’)]*\s*$/u.test(text))) ||
+      turn.speculativeCount >= (turn.released ? 3 : 2) ||
+      text.length < 12 ||
+      text.split(/\s+/).length < 3 ||
+      normalizeSpeculativeTranscript(text) ===
+        normalizeSpeculativeTranscript(turn.speculation?.text ?? "")
+    )
+      return;
+    turn.debounce = setTimeout(
+      () => {
+        turn.debounce = null;
+        if (
+          !this.current(turn) ||
+          turn.finalResolved ||
+          (turn.speculation && !turn.speculation.settled)
+        )
+          return;
+        turn.speculation?.audio.cancel();
+        turn.speculativeCount++;
+        const job = this.direct(turn, turn.partial, false, true);
+        turn.speculation = job;
+        void job.result.then(() => {
+          if (this.current(turn) && !turn.finalResolved)
+            this.scheduleSpeculation(turn);
+        });
+      },
+      Math.max(
+        0,
+        turn.partialChangedAt + (turn.released ? 50 : 250) - Date.now(),
+      ),
+    );
+    turn.debounce.unref?.();
+  }
+  private direct(
+    turn: Turn,
+    text: string,
+    unclear: boolean,
+    speculative: boolean,
+  ): DirectorJob {
+    const audio = new RoleAudioPrefetch(this.voice, turn.controller.signal);
+    const context = {
+      phase: speculative ? "speculative" : "released",
+      turn: turn.identity,
+      ...(speculative
+        ? { provisionalTranscript: { text, unclear } }
+        : { finalTranscript: { text, unclear } }),
+      scene: this.scene.context(),
+    };
+    const job: DirectorJob = {
+      text,
+      settled: false,
+      audio,
+      result: Promise.resolve(null),
+    };
+    // Observe rejection immediately. Speculative invalid output is discarded; authoritative failure stays fail-closed.
+    job.result = Promise.resolve()
+      .then(() => {
+        if (!this.current(turn)) return null;
+        return this.director.act(
+          context,
+          turn.controller.signal,
+          (prefix, slow) => {
+            if (this.current(turn)) audio.update(prefix, slow);
+          },
+        );
+      })
+      .then(
+        (direction) => {
+          job.settled = true;
+          return direction;
+        },
+        () => {
+          job.settled = true;
+          audio.cancel();
+          return null;
+        },
+      );
+    return job;
+  }
   private async release(turn: Turn) {
     const interpreted = await this.transcription.commit(turn.controller.signal);
     if (!this.current(turn)) return;
-    turn.text = turn.silent ? "" : interpreted.text.slice(0, 4096);
+    turn.finalResolved = true;
+    if (turn.debounce) clearTimeout(turn.debounce);
+    turn.debounce = null;
+    if (interpreted.text.length > 4096)
+      throw new Error("TRAINING_TRANSCRIPT_TOO_LONG");
+    turn.text = turn.silent ? "" : interpreted.text;
     turn.unclear = turn.silent || interpreted.unclear;
     const before = this.scene.context();
     const reference = evaluateTraining(
@@ -421,8 +565,22 @@ export class DirectorTrainingProvider implements ConversationProvider {
           if (this.current(turn)) assessment.status = "unavailable";
         },
       );
-    const direction = await this.director.act(context, turn.controller.signal);
+    let job = turn.speculation;
+    let direction = job ? await job.result : null;
     if (!this.current(turn)) return;
+    if (
+      !job ||
+      !direction ||
+      turn.unclear ||
+      normalizeSpeculativeTranscript(job.text) !==
+        normalizeSpeculativeTranscript(turn.text)
+    ) {
+      job?.audio.cancel();
+      job = this.direct(turn, turn.text, turn.unclear, false);
+      direction = await job.result;
+    }
+    if (!this.current(turn)) return;
+    if (!direction) throw new Error("DIRECTOR_INVALID");
     const prompt = this.scene.accept(direction, turn.unclear);
     if (prompt) {
       this.clearDeliveryTimer();
@@ -433,9 +591,16 @@ export class DirectorTrainingProvider implements ConversationProvider {
     }
     if (direction.action !== "brief" && direction.action !== "instructor")
       this.latestAssessment = assessment;
-    if (direction.speaker === "tower")
-      await this.speakRole(turn, direction, prompt);
-    else {
+    if (direction.speaker === "tower") {
+      let audio = job.audio;
+      if (!audio.matches(direction.dialogue, direction.slow)) {
+        audio.cancel();
+        audio = new RoleAudioPrefetch(this.voice, turn.controller.signal);
+      }
+      audio.finish(direction.dialogue, direction.slow);
+      await this.speakRole(turn, direction, prompt, audio);
+    } else {
+      job.audio.cancel();
       this.nextPrompt = prompt;
       this.publicSubmitted = true;
       this.instructor.updateContext({
@@ -454,20 +619,9 @@ export class DirectorTrainingProvider implements ConversationProvider {
     turn: Turn,
     direction: SceneDirection,
     prompt: "brief" | "clearance" | null,
+    prefetched: RoleAudioPrefetch,
   ) {
-    const pcm = await this.voice.synthesize(
-      direction.dialogue,
-      direction.slow,
-      turn.controller.signal,
-    );
     if (!this.current(turn)) return;
-    if (
-      !Buffer.isBuffer(pcm) ||
-      !pcm.length ||
-      pcm.length % 2 ||
-      pcm.length > 2_880_000
-    )
-      throw new Error("ROLE_AUDIO_INVALID");
     const response = `role_${randomUUID()}`;
     const item = `role_item_${randomUUID()}`;
     this.roleResponses.add(response);
@@ -490,33 +644,48 @@ export class DirectorTrainingProvider implements ConversationProvider {
       !this.current(turn)
     )
       return;
-    if (
-      !this.generated(turn.identity.operationId, response, {
-        itemId: item,
-        contentIndex: 0,
-        finalSamples: pcm.length / 2,
-      }) ||
-      !this.current(turn)
-    )
-      return;
-    for (let offset = 0; offset < pcm.length; offset += 960) {
-      if (!this.current(turn)) return;
-      if (
-        !this.audio({
-          operationId: turn.identity.operationId,
-          responseId: response,
+    const generation = prefetched.totalSamples().then(
+      (total) => {
+        if (!this.current(turn)) return false;
+        const accepted = this.generated(turn.identity.operationId, response, {
           itemId: item,
           contentIndex: 0,
-          startSample: offset / 2,
-          pcm: pcm.subarray(offset, offset + 960),
-        })
-      )
-        return;
-      await new Promise<void>((resolve) => setTimeout(resolve, 20));
+          finalSamples: total,
+        });
+        if (!accepted) turn.controller.abort();
+        return accepted;
+      },
+      () => {
+        if (this.current(turn)) void this.disconnect();
+        return false;
+      },
+    );
+    let samples = 0;
+    for await (const pcm of prefetched.audio()) {
+      if (!this.current(turn)) return;
+      for (let offset = 0; offset < pcm.length; offset += 960) {
+        if (!this.current(turn)) return;
+        const frame = pcm.subarray(offset, offset + 960);
+        if (
+          !this.audio({
+            operationId: turn.identity.operationId,
+            responseId: response,
+            itemId: item,
+            contentIndex: 0,
+            startSample: samples,
+            pcm: frame,
+          })
+        )
+          return;
+        samples += frame.length / 2;
+        await new Promise<void>((resolve) => setTimeout(resolve, 20));
+      }
     }
-    if (this.current(turn))
-      this.output(turn.identity.operationId, response, pcm.length / 2);
+    if (!this.current(turn)) return;
+    if (!(await generation) || !this.current(turn)) return;
+    this.output(turn.identity.operationId, response, samples);
   }
+
   private async discard() {
     const submitted = this.publicSubmitted;
     const epoch = this.lifecycle;

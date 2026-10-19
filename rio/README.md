@@ -83,13 +83,23 @@ roles:
 
 [Shared transcription](src/conversation/live-transcription.ts) sends accepted
 microphone frames to a dedicated live transcription session during PTT. Partial
-text is provisional; only the finalized current turn can drive dialogue after
-release. All cloud connections use the explicitly authorized credential source.
+text is provisional. Stable partials can start bounded private Director work
+and phrase synthesis during capture. Only released, finalized matching input and
+a completed validated action authorize playback; revised input discards the
+candidate and uses a fresh final request. At most two candidates run while PTT
+is held and a third can use a new sentence-ending transcript update during
+finalization. Release alone never schedules the old partial again.
+Requests run serially; a wrong prediction can add a wait for its completion
+before the final retry, and speculation increases cloud and local inference work.
+Speculative responses use isolated
+input and never become conversation history. All cloud connections use the explicitly authorized credential source.
 End closes sessions and invalidates pending work; Start begins fresh.
 
 The Director receives fixed lesson context at startup and current scene, pending
-prompt and measured dialogue each turn. After the final transcript, Director
-behavior and private Instructor assessment run concurrently. The Director need
+prompt and measured dialogue each turn. At release, matching speculative work
+can be reused while the private Instructor assesses the final transcript.
+Without a reusable candidate, final Director generation and assessment run
+concurrently. The Director need
 not wait for an assessment, tool result or private response retirement before
 local tower playback. A delayed, rejected or disagreeing private assessment
 cannot undo the scenario response. It belongs only to its frozen attempt;
@@ -149,8 +159,13 @@ curl --fail --max-time 180 http://127.0.0.1:21003/v1/audio/speech \
 | `RIO_ROLE_VOICE` | `am_adam` | Stable tower voice, distinct from the Instructor's Marin voice. |
 
 The adapter requests WAV and requires mono 24 kHz signed 16-bit PCM; a different
-model must satisfy that format. Role synthesis is bounded and buffered before
-paced native playback; it is not a claim of token-to-audio streaming. MLX is the
+model must satisfy that format. The
+[private phrase queue](src/conversation/role-audio-prefetch.ts) feeds decoded
+Director dialogue prefixes to bounded sequential MLX requests. Each WAV phrase
+is validated before paced native playback; remaining phrases can synthesize
+while earlier audio plays. This is incremental phrase synthesis, not a streaming
+MLX HTTP response. Sample offsets stay contiguous across phrases; generation
+and output totals are published only after the full response finishes. MLX is the
 Mac backend, not a Windows deployment solution. Failure to start the local server
 or preload assets cannot silently select another speech backend.
 

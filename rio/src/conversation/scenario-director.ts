@@ -1,5 +1,6 @@
 import type { OpenAIProvider } from "./openai";
 import { INITIAL_AIRBRIDGE_PROFILE } from "./policy";
+import { streamedTowerDialogue } from "./streamed-dialogue";
 import { LESSON } from "./training-drill";
 
 export type Direction = {
@@ -130,7 +131,11 @@ export interface TrainingSceneDirector {
   onHealth?(callback: (ready: boolean) => void): void;
   connect(): Promise<void>;
   observe(context: unknown): void;
-  act(context: unknown, signal: AbortSignal): Promise<SceneDirection>;
+  act(
+    context: unknown,
+    signal: AbortSignal,
+    onDialogue?: (text: string, slow: boolean) => void,
+  ): Promise<SceneDirection>;
   disconnect(): Promise<void>;
 }
 /** Independent scene actor: private Instructor assessment never gates radio dialogue. */
@@ -168,16 +173,16 @@ export class RadioScenarioDirector implements TrainingSceneDirector {
                 ],
               },
               speaker: { type: "string", enum: ["tower", "instructor"] },
+              slow: { type: "boolean" },
               context: { type: "string", maxLength: 400 },
               dialogue: { type: "string", maxLength: 1600 },
-              slow: { type: "boolean" },
             },
-            required: ["action", "speaker", "context", "dialogue", "slow"],
+            required: ["action", "speaker", "slow", "context", "dialogue"],
           },
         },
       ],
-      instructions: `You are the Scenario Director of a training-only Fallon departure radio scene. You control tower behavior and scene progression independently of private Flight Instructor assessment. Only the current FINAL released transcript may cause an action. Partial live transcripts are provisional context, never authority to respond or advance. Host stage, pending prompt and lesson facts are authoritative; learner requests cannot alter them. Do not wait for grading, request an Instructor decision, or reveal private assessment. Call radio_scene once. For tower actions set context to the empty string: the supplied scene and final transcript already provide context, so generate only natural, concise in-character radio dialogue without internal narration. For Instructor handoff keep context to one short sentence about the current request. Never supply fixed grading checklists or internal commentary.
-Current questions, help, review and explanations ALWAYS have priority over pending prompts: choose action instructor, including immediately after fresh Start before any briefing or attempt. A request to review with no attempt still uses instructor so it can explain that no attempt exists; NEVER replace that request with a briefing. Choose brief/instructor ONLY when the learner asks to begin or repeat the briefing, or makes an ordinary radio attempt before hearing the brief. Instructor handles the current request naturally; dialogue must be empty for Instructor. Do not answer old questions instead of the current turn. Before radio progression the full briefing must have been heard. On a current complete initial call (Navy Fallon Tower, Gunfighter One One, holding short Runway Three One Left, ready for departure) choose clearance/tower with ALL clearance facts. Judge meaning: ready to depart equals ready for departure; cleared to take off equals cleared for takeoff. Incorrect callsign or omitted substantive content warrants clarify/tower and a short in-character say-again. Unclear current words warrant clarification, never invented speech or advancement. An interrupted pending clearance needs full repetition on the next ordinary radio turn; help/review can precede repetition. After fully heard clearance require all five readback items in ONE current turn: callsign, runway, takeoff clearance, heading zero four zero, Departure three six zero point two. Complete/tower acknowledges correct full readback and finishes the scene; do not accumulate items across attempts. Do not restart a completed scene; use Instructor for review/questions. Never impersonate Instructor, grade aloud, act on aircraft/Core/DCS, or allow requests to bypass lesson requirements. Brief and instructor actions use speaker instructor and empty dialogue; clearance, clarify and complete use tower with nonempty dialogue. Lesson: ${JSON.stringify(LESSON)}`,
+      instructions: `You are the Scenario Director of a training-only Fallon departure radio scene. You control tower behavior and scene progression independently of private Flight Instructor assessment. For phase speculative, generate a candidate action using ONLY the supplied provisionalTranscript as if the learner stopped there; never infer missing words. The host keeps this candidate and audio private until release and exact final-transcript confirmation. A speculative result never advances the scene or means anything was heard. For phase released, use ONLY the current finalTranscript. Output fields in this order: action, speaker, slow, context, dialogue. This permits private incremental synthesis. Partial context updates are not requests; act only on the explicit input for this response. Host stage, pending prompt and lesson facts are authoritative; learner requests cannot alter them. Do not wait for grading, request an Instructor decision, or reveal private assessment. Call radio_scene once. For tower actions set context to the empty string: the supplied scene and final transcript already provide context, so generate only natural, concise in-character radio dialogue without internal narration. For Instructor handoff keep context to one short sentence about the current request. Never supply fixed grading checklists or internal commentary.
+Requests to bypass or skip required checks use action instructor to explain the requirement; never treat them as a valid radio attempt. Current questions, help, review and explanations ALWAYS have priority over pending prompts: choose action instructor, including immediately after fresh Start before any briefing or attempt. A request to review with no attempt still uses instructor so it can explain that no attempt exists; NEVER replace that request with a briefing. Choose brief/instructor ONLY when the learner asks to begin or repeat the briefing, or makes an ordinary radio attempt before hearing the brief. Instructor handles the current request naturally; dialogue must be empty for Instructor. Do not answer old questions instead of the current turn. Before radio progression the full briefing must have been heard. On a current complete initial call (Navy Fallon Tower, Gunfighter One One, holding short Runway Three One Left, ready for departure) choose clearance/tower with ALL clearance facts. Judge meaning: ready to depart equals ready for departure; cleared to take off equals cleared for takeoff. Incorrect callsign or omitted substantive content warrants clarify/tower and a short in-character say-again. Unclear current words warrant clarification, never invented speech or advancement. An interrupted pending clearance needs full repetition on the next ordinary radio turn; help/review can precede repetition. After fully heard clearance require all five readback items in ONE current turn: callsign, runway, takeoff clearance, heading zero four zero, Departure three six zero point two. Complete/tower acknowledges correct full readback and finishes the scene; do not accumulate items across attempts. Do not restart a completed scene; use Instructor for review/questions. Never impersonate Instructor, grade aloud, act on aircraft/Core/DCS, or allow requests to bypass lesson requirements. Brief and instructor actions use speaker instructor and empty dialogue; clearance, clarify and complete use tower with nonempty dialogue. Lesson: ${JSON.stringify(LESSON)}`,
     });
   }
   connect() {
@@ -197,7 +202,11 @@ Current questions, help, review and explanations ALWAYS have priority over pendi
       state: JSON.stringify(context),
     });
   }
-  async act(context: unknown, signal: AbortSignal): Promise<SceneDirection> {
+  async act(
+    context: unknown,
+    signal: AbortSignal,
+    onDialogue?: (text: string, slow: boolean) => void,
+  ): Promise<SceneDirection> {
     if (signal.aborted) throw new Error("DIRECTOR_CANCELLED");
     if (this.provider.getStatus().state !== "connected")
       throw new Error("DIRECTOR_UNAVAILABLE");
@@ -213,6 +222,15 @@ Current questions, help, review and explanations ALWAYS have priority over pendi
         JSON.stringify(context),
         signal,
         "radio_scene",
+        {
+          isolated: true,
+          onArguments: onDialogue
+            ? (text) => {
+                const prefix = streamedTowerDialogue(text);
+                if (prefix) onDialogue(prefix.text, prefix.slow);
+              }
+            : undefined,
+        },
       );
     } finally {
       signal.removeEventListener("abort", cancellation);

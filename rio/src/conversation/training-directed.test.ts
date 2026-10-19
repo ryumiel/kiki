@@ -3,7 +3,10 @@ import { DeterministicProvider } from "./deterministic";
 import type { PrivateAssessment } from "./flight-instructor";
 import type { NativeTurnIdentity } from "./provider";
 import { ConversationSession } from "./session";
-import { DirectorTrainingProvider } from "./training-directed";
+import {
+  DirectorTrainingProvider,
+  normalizeSpeculativeTranscript,
+} from "./training-directed";
 import { LESSON } from "./training-drill";
 import type { SceneDirection } from "./training-scene";
 
@@ -54,7 +57,13 @@ async function fixture(privateSetup: () => Promise<void> = async () => {}) {
     }),
     connect: vi.fn(async () => {}),
     observe: vi.fn(),
-    act: vi.fn(async (_context: unknown, _signal: AbortSignal) => direction),
+    act: vi.fn(
+      async (
+        _context: unknown,
+        _signal: AbortSignal,
+        _onDialogue?: (text: string, slow: boolean) => void,
+      ) => direction,
+    ),
     disconnect: vi.fn(async () => {}),
   };
   const assessor = {
@@ -583,4 +592,358 @@ it("fresh review exposes no conversational pending job as an attempted call", as
   expect(JSON.stringify(f.director.observe.mock.calls)).not.toContain(
     "latestAttempt",
   );
+});
+it("prefetches a matching speculative dialogue privately and reuses it only after final release", async () => {
+  const f = await fixture();
+  await f.brief();
+  f.director.act.mockImplementationOnce(
+    async (_context, _signal, onDialogue) => {
+      onDialogue?.(
+        LESSON.clearance.slice(0, LESSON.clearance.indexOf("Wind")),
+        false,
+      );
+      return clearance;
+    },
+  );
+  f.setText(LESSON.initial);
+  vi.useFakeTimers();
+  try {
+    f.capture();
+    f.partial(LESSON.initial);
+    await vi.advanceTimersByTimeAsync(251);
+    expect(f.director.act).toHaveBeenCalledTimes(2);
+    expect(f.voice.synthesize).toHaveBeenCalled();
+    expect(f.audio).toHaveBeenCalledTimes(1);
+    expect(f.done).toHaveBeenCalledTimes(1);
+    expect((f.provider as any).scene.context()).toMatchObject({
+      stage: "initial",
+      pending: null,
+    });
+    expect(f.assessor.assess).toHaveBeenCalledTimes(1);
+    f.release();
+    await vi.advanceTimersByTimeAsync(200);
+    expect(f.director.act).toHaveBeenCalledTimes(2);
+    expect(f.done).toHaveBeenCalledTimes(2);
+    expect(f.director.act.mock.calls.at(-1)![0]).toMatchObject({
+      phase: "speculative",
+      provisionalTranscript: { text: LESSON.initial },
+    });
+  } finally {
+    vi.useRealTimers();
+  }
+});
+it("a revised final transcript discards speculative PCM and regenerates authoritative dialogue", async () => {
+  const f = await fixture();
+  await f.brief();
+  f.voice.synthesize.mockResolvedValueOnce(Buffer.alloc(960, 7));
+  f.director.act.mockImplementationOnce(
+    async (_context, _signal, onDialogue) => {
+      onDialogue?.("Gunfighter One One, Navy Fallon Tower. ", false);
+      return clearance;
+    },
+  );
+  const corrected = {
+    ...clearance,
+    action: "clarify" as const,
+    dialogue: "Say again your assigned callsign.",
+  };
+  f.director.act.mockResolvedValueOnce(corrected);
+  f.setText(
+    "Navy Fallon Tower Hornet One One holding short Runway Three One Left ready to depart",
+  );
+  vi.useFakeTimers();
+  try {
+    f.capture();
+    f.partial(LESSON.initial);
+    await vi.advanceTimersByTimeAsync(251);
+    expect(f.audio).toHaveBeenCalledTimes(1);
+    f.release();
+    await vi.advanceTimersByTimeAsync(100);
+    expect(f.director.act).toHaveBeenCalledTimes(3);
+    expect(f.director.act.mock.calls.at(-1)![0]).toMatchObject({
+      phase: "released",
+      finalTranscript: { text: expect.stringContaining("Hornet") },
+    });
+    expect(
+      f.audio.mock.calls
+        .slice(1)
+        .every((call) => call[3].equals(Buffer.alloc(960, 2))),
+    ).toBe(true);
+    expect(f.voice.synthesize.mock.calls[0][2].aborted).toBe(true);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+it("serial speculative work is bounded and never accepts a scene while PTT remains held", async () => {
+  const f = await fixture();
+  f.director.act.mockResolvedValue(clearance);
+  vi.useFakeTimers();
+  try {
+    f.capture();
+    for (const tail of ["one", "two", "three", "four", "five"]) {
+      f.partial(`Navy Fallon Tower Gunfighter ${tail}`);
+      await vi.advanceTimersByTimeAsync(251);
+    }
+    expect(f.director.act).toHaveBeenCalledTimes(2);
+    expect(f.transcriber.commit).not.toHaveBeenCalled();
+    expect(f.audio).not.toHaveBeenCalled();
+    expect((f.provider as any).scene.context()).toMatchObject({
+      stage: "initial",
+      pending: "brief",
+    });
+  } finally {
+    vi.useRealTimers();
+  }
+});
+it("canceled speculative inference and late streamed prefixes cannot publish or feed a successor capture", async () => {
+  const f = await fixture();
+  const result = deferred<SceneDirection>();
+  let prefix: ((text: string, slow: boolean) => void) | undefined;
+  f.director.act.mockImplementationOnce((_context, _signal, onDialogue) => {
+    prefix = onDialogue;
+    return result.promise;
+  });
+  vi.useFakeTimers();
+  try {
+    f.capture();
+    f.partial(LESSON.initial);
+    await vi.advanceTimersByTimeAsync(251);
+    expect(f.session.nativeAbortInput(f.op, 1)).toBe(true);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(f.session.nativePress(f.op, 2)).toBe(true);
+    prefix?.(LESSON.clearance, false);
+    result.resolve(clearance);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(f.voice.synthesize).not.toHaveBeenCalled();
+    expect(f.audio).not.toHaveBeenCalled();
+    expect((f.provider as any).scene.context()).toMatchObject({
+      pending: "brief",
+      stage: "initial",
+    });
+  } finally {
+    vi.useRealTimers();
+  }
+});
+it("numeric punctuation is never erased to reuse a speculative candidate", () => {
+  expect(
+    normalizeSpeculativeTranscript("Gunfighter One One, ready to depart."),
+  ).toBe(normalizeSpeculativeTranscript("gunfighter one one ready to depart"));
+  for (const [a, b] of [
+    ["360.2", "3602"],
+    ["-.2", ".2"],
+    ["-040", "040"],
+    ["+040", "040"],
+    [".2", "2"],
+    ["3:1", "31"],
+  ])
+    expect(normalizeSpeculativeTranscript(a)).not.toBe(
+      normalizeSpeculativeTranscript(b),
+    );
+});
+it("reserves the third candidate for late ASR deltas during finalization and selects it once", async () => {
+  const f = await fixture();
+  await f.brief();
+  const final = deferred<{ text: string; unclear: boolean }>();
+  f.transcriber.commit.mockReturnValueOnce(final.promise);
+  f.director.act.mockResolvedValue(clearance);
+  vi.useFakeTimers();
+  try {
+    f.capture();
+    f.partial("Navy Fallon Tower Gunfighter One");
+    await vi.advanceTimersByTimeAsync(251);
+    f.partial("Navy Fallon Tower Gunfighter One One holding short");
+    await vi.advanceTimersByTimeAsync(251);
+    expect(f.director.act).toHaveBeenCalledTimes(3);
+    f.release();
+    f.partial(LESSON.initial);
+    await vi.advanceTimersByTimeAsync(51);
+    expect(f.director.act).toHaveBeenCalledTimes(4);
+    expect(f.done).toHaveBeenCalledTimes(1);
+    final.resolve({ text: LESSON.initial, unclear: false });
+    await vi.advanceTimersByTimeAsync(100);
+    expect(f.director.act).toHaveBeenCalledTimes(4);
+    expect(f.done).toHaveBeenCalledTimes(2);
+    expect(f.director.act.mock.calls.at(-1)![0]).toMatchObject({
+      phase: "speculative",
+      provisionalTranscript: { text: LESSON.initial },
+    });
+  } finally {
+    vi.useRealTimers();
+  }
+});
+it("changed streamed speed discards prefetch and synthesizes final validated speed", async () => {
+  const f = await fixture();
+  await f.brief();
+  f.director.act.mockImplementationOnce(
+    async (_context, _signal, onDialogue) => {
+      onDialogue?.("Gunfighter One One, Navy Fallon Tower. ", false);
+      await Promise.resolve();
+      return { ...clearance, slow: true };
+    },
+  );
+  f.setText(LESSON.initial);
+  vi.useFakeTimers();
+  try {
+    f.capture();
+    f.partial(LESSON.initial);
+    await vi.advanceTimersByTimeAsync(251);
+    f.release();
+    await vi.advanceTimersByTimeAsync(100);
+    expect(f.voice.synthesize.mock.calls[0][1]).toBe(false);
+    expect(f.voice.synthesize.mock.calls.at(-1)![1]).toBe(true);
+    expect(f.voice.synthesize.mock.calls[0][2].aborted).toBe(true);
+    expect(f.done).toHaveBeenCalledTimes(2);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+it("End while a later incremental phrase is pending fences all remaining audio", async () => {
+  const f = await fixture();
+  await f.brief();
+  const later = deferred<Buffer>();
+  f.voice.synthesize
+    .mockResolvedValueOnce(Buffer.alloc(960, 2))
+    .mockReturnValueOnce(later.promise);
+  f.director.act.mockImplementationOnce(
+    async (_context, _signal, onDialogue) => {
+      onDialogue?.(LESSON.clearance, false);
+      return clearance;
+    },
+  );
+  f.setDirection(clearance);
+  f.capture();
+  f.release();
+  await vi.waitFor(() => expect(f.audio).toHaveBeenCalledTimes(2));
+  await f.session.endNative(f.op);
+  later.resolve(Buffer.alloc(960, 9));
+  await new Promise((resolve) => setTimeout(resolve, 30));
+  expect(f.audio).toHaveBeenCalledTimes(2);
+  expect(f.done).toHaveBeenCalledTimes(1);
+});
+it("oversize final text cannot hide a late correction by matching a truncated speculative prefix", async () => {
+  const f = await fixture();
+  await f.brief();
+  f.director.act.mockImplementationOnce(
+    async (_context, _signal, onDialogue) => {
+      onDialogue?.("Gunfighter One One, Navy Fallon Tower. ", false);
+      return clearance;
+    },
+  );
+  f.setText(
+    LESSON.initial +
+      " additional words".repeat(400) +
+      " correction Hornet One One",
+  );
+  vi.useFakeTimers();
+  try {
+    f.capture();
+    f.partial(LESSON.initial);
+    await vi.advanceTimersByTimeAsync(251);
+    expect(f.voice.synthesize).toHaveBeenCalled();
+    expect(f.audio).toHaveBeenCalledTimes(1);
+    f.release();
+    await vi.advanceTimersByTimeAsync(100);
+    expect(f.provider.getStatus().state).toBe("idle");
+    expect(f.audio).toHaveBeenCalledTimes(1);
+    expect(f.done).toHaveBeenCalledTimes(1);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+it("oversize partial text is never submitted as a truncated speculative candidate", async () => {
+  const f = await fixture();
+  vi.useFakeTimers();
+  try {
+    f.capture();
+    f.partial("Navy Fallon Tower " + "long words ".repeat(500));
+    await vi.advanceTimersByTimeAsync(500);
+    expect(f.director.act).not.toHaveBeenCalled();
+    expect(f.voice.synthesize).not.toHaveBeenCalled();
+  } finally {
+    vi.useRealTimers();
+  }
+});
+it("release never starts a reserved candidate from an old partial; only a new trailing delta can", async () => {
+  const f = await fixture();
+  const final = deferred<{ text: string; unclear: boolean }>();
+  f.transcriber.commit.mockReturnValueOnce(final.promise);
+  vi.useFakeTimers();
+  try {
+    f.capture();
+    f.partial("Begin the first request");
+    await vi.advanceTimersByTimeAsync(251);
+    f.partial("Begin the second current request");
+    await vi.advanceTimersByTimeAsync(251);
+    expect(f.director.act).toHaveBeenCalledTimes(2);
+    f.partial("Begin the third unfinished current request");
+    await vi.advanceTimersByTimeAsync(100);
+    f.release();
+    await vi.advanceTimersByTimeAsync(300);
+    expect(f.director.act).toHaveBeenCalledTimes(2);
+    const completed = "Begin the third completed current request please.";
+    f.partial(completed);
+    await vi.advanceTimersByTimeAsync(51);
+    expect(f.director.act).toHaveBeenCalledTimes(3);
+    expect(f.director.act.mock.calls.at(-1)![0]).toMatchObject({
+      phase: "speculative",
+      provisionalTranscript: { text: completed },
+    });
+    final.resolve({ text: completed, unclear: false });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(f.director.act).toHaveBeenCalledTimes(3);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+it("a candidate settling after release cannot reschedule an unchanged pre-release partial", async () => {
+  const f = await fixture();
+  const pending = deferred<SceneDirection>();
+  const final = deferred<{ text: string; unclear: boolean }>();
+  f.director.act.mockReturnValueOnce(pending.promise);
+  f.transcriber.commit.mockReturnValueOnce(final.promise);
+  vi.useFakeTimers();
+  try {
+    f.capture();
+    f.partial("Begin the initial current request");
+    await vi.advanceTimersByTimeAsync(251);
+    f.partial("Begin the revised current request please");
+    f.release();
+    pending.resolve({
+      action: "brief",
+      speaker: "instructor",
+      dialogue: "",
+      context: "",
+      slow: false,
+    });
+    await vi.advanceTimersByTimeAsync(300);
+    expect(f.director.act).toHaveBeenCalledTimes(1);
+    expect(f.base.nativeTexts).toHaveLength(0);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+it("finalizing speculation waits for terminal punctuation on a new trailing partial", async () => {
+  const f = await fixture();
+  const final = deferred<{ text: string; unclear: boolean }>();
+  f.transcriber.commit.mockReturnValueOnce(final.promise);
+  vi.useFakeTimers();
+  try {
+    f.capture();
+    f.partial("Begin the drill");
+    f.release();
+    f.partial("Begin the drill please");
+    await vi.advanceTimersByTimeAsync(100);
+    expect(f.director.act).not.toHaveBeenCalled();
+    const completed = "Begin the drill please.";
+    f.partial(completed);
+    await vi.advanceTimersByTimeAsync(51);
+    expect(f.director.act).toHaveBeenCalledTimes(1);
+    expect(f.base.nativeTexts).toHaveLength(0);
+    final.resolve({ text: completed, unclear: false });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(f.director.act).toHaveBeenCalledTimes(1);
+    expect(f.base.nativeTexts).toEqual([completed]);
+  } finally {
+    vi.useRealTimers();
+  }
 });

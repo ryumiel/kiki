@@ -242,15 +242,20 @@ export class OpenAIProvider
     connection: Connection;
     tool?: string;
     response: string | null;
+    isolated: boolean;
+    arguments: string;
+    argumentItem: string | null;
+    onArguments?: (text: string) => void;
     resolve: (text: string) => void;
     reject: (error: Error) => void;
     cleanup: () => void;
   } | null = null;
-  /** Bounded text request in this session's default conversation. */
+  /** Bounded text request; isolated input keeps speculative results out of history. */
   requestText(
     text: string,
     signal: AbortSignal,
     tool?: string,
+    options?: { isolated?: boolean; onArguments?: (text: string) => void },
   ): Promise<string> {
     const conn = this.active;
     if (
@@ -270,6 +275,10 @@ export class OpenAIProvider
         connection: conn,
         tool,
         response: null,
+        isolated: options?.isolated === true,
+        arguments: "",
+        argumentItem: null,
+        onArguments: options?.onArguments,
         resolve,
         reject,
         cleanup: () => {
@@ -279,18 +288,20 @@ export class OpenAIProvider
       };
       signal.addEventListener("abort", abort, { once: true });
       try {
-        this.send(conn, {
-          type: "conversation.item.create",
-          item: {
-            type: "message",
-            role: "user",
-            content: [{ type: "input_text", text }],
-          },
-        });
+        const input = {
+          type: "message",
+          role: "user",
+          content: [{ type: "input_text", text }],
+        };
+        if (!options?.isolated)
+          this.send(conn, { type: "conversation.item.create", item: input });
         this.send(conn, {
           type: "response.create",
           response: {
             output_modalities: ["text"],
+            ...(options?.isolated
+              ? { conversation: "none", input: [input] }
+              : {}),
             max_output_tokens: 1800,
             ...(tool ? { tool_choice: { type: "function", name: tool } } : {}),
           },
@@ -788,6 +799,24 @@ export class OpenAIProvider
         if (!pending || !record(event.response) || !safeId(event.response.id))
           throw failure();
         pending.response = event.response.id;
+      } else if (
+        type === "response.function_call_arguments.delta" &&
+        pending?.onArguments
+      ) {
+        if (
+          !pending.tool ||
+          !pending.response ||
+          event.response_id !== pending.response ||
+          !safeId(event.item_id) ||
+          typeof event.delta !== "string" ||
+          (pending.argumentItem !== null &&
+            pending.argumentItem !== event.item_id) ||
+          pending.arguments.length + event.delta.length > 16000
+        )
+          throw failure();
+        pending.argumentItem = event.item_id;
+        pending.arguments += event.delta;
+        pending.onArguments(pending.arguments);
       } else if (type === "response.done") {
         if (
           !pending ||
@@ -819,7 +848,15 @@ export class OpenAIProvider
               .map((c: { text: string }) => c.text)
               .join("");
         if (!text || text.length > 16000) throw failure();
-        if (pending.tool)
+        if (
+          pending.onArguments &&
+          pending.arguments &&
+          (!text.startsWith(pending.arguments) ||
+            (pending.argumentItem !== null &&
+              calls[0]?.id !== pending.argumentItem))
+        )
+          throw failure();
+        if (pending.tool && !pending.isolated)
           this.send(conn, {
             type: "conversation.item.create",
             item: {

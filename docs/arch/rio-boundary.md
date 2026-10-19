@@ -131,8 +131,12 @@ in parallel and provides requested natural coaching; advisory reference checks
 never gate tower output. The Role Voice Provider supplies local MLX role speech.
 
 A dedicated live transcription session receives microphone frames during PTT.
-Provisional text is associated with its capture; release and the finalized
-current transcript gate dialogue decisions. The Director's text session and the
+Provisional text is associated with its capture. The Director may generate private
+candidates during PTT using isolated response context, with dialogue prefixes
+feeding bounded local phrase synthesis. Release, matching finalized input and
+completed action validation gate publication; mismatches discard prepared audio
+and use the final transcript. Speculation cannot enter heard history or mutate
+scenario state. The Director's text session and the
 Instructor's private assessment session can work concurrently. Public Instructor
 speech uses a separate persistent Realtime voice session so private assessment
 cannot occupy or delay the tower's playback entitlement. Director and Instructor
