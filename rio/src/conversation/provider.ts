@@ -9,6 +9,7 @@ export interface ProviderSessionConfig {
   instructions: string;
   interpretationOnly?: boolean;
   textOnly?: boolean;
+  reasoningEffort?: "minimal" | "low";
   initialResponse?: ProviderResponseDirective;
   tools: ReadonlyArray<{
     type: "function";

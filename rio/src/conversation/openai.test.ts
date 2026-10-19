@@ -3757,7 +3757,10 @@ it("runs persistent text-only Director context and dialogue tools without native
   await vi.waitFor(() =>
     expect(f.received[0]).toMatchObject({
       type: "session.update",
-      session: { output_modalities: ["text"] },
+      session: {
+        output_modalities: ["text"],
+        reasoning: { effort: "minimal" },
+      },
     }),
   );
   f.send({
@@ -4254,4 +4257,87 @@ it("uses one combined private turn then conditional Instructor audio, with tower
     ),
   ).toBe(true);
   expect(events.filter((e) => e.type === "session.update")).toHaveLength(1);
+});
+
+it.each([
+  "minimal",
+  "low",
+] as const)("explicitly requests and verifies opt-in %s reasoning effort", async (reasoningEffort) => {
+  const f = await fixture();
+  cleanup.push(() => f.provider.disconnect());
+  f.provider.configure({
+    instructions: "test instructions",
+    tools: CONVERSATION_TOOLS,
+    profile: INITIAL_AIRBRIDGE_PROFILE,
+    reasoningEffort,
+  });
+  const connecting = f.provider.connect();
+  await vi.waitFor(() =>
+    expect(f.received[0]).toMatchObject({
+      type: "session.update",
+      session: { reasoning: { effort: reasoningEffort } },
+    }),
+  );
+  f.send({
+    type: "session.updated",
+    session: (f.received[0] as { session: object }).session,
+  });
+  await connecting;
+  expect(f.provider.getStatus().state).toBe("connected");
+});
+it.each([
+  undefined,
+  { effort: "medium" },
+  { effort: "minimal" },
+  null,
+])("rejects missing or mismatched requested reasoning acknowledgement %j", async (reasoning) => {
+  const f = await fixture();
+  cleanup.push(() => f.provider.disconnect());
+  f.provider.configure({
+    instructions: "test instructions",
+    tools: CONVERSATION_TOOLS,
+    profile: INITIAL_AIRBRIDGE_PROFILE,
+    reasoningEffort: "low",
+  });
+  const connected = f.provider.connect().then(
+    () => true,
+    () => false,
+  );
+  await vi.waitFor(() =>
+    expect(f.received[0]).toMatchObject({ type: "session.update" }),
+  );
+  f.send({
+    type: "session.updated",
+    session: { ...(f.received[0] as { session: object }).session, reasoning },
+  });
+  expect(await connected).toBe(false);
+  expect(f.provider.getStatus().state).not.toBe("connected");
+});
+it("keeps reasoning unspecified by default and rejects unsupported explicit values", async () => {
+  const f = await fixture();
+  cleanup.push(() => f.provider.disconnect());
+  expect(() =>
+    f.provider.configure({
+      instructions: "test",
+      tools: [],
+      profile: INITIAL_AIRBRIDGE_PROFILE,
+      reasoningEffort: "high" as "low",
+    }),
+  ).toThrow("OPENAI_SETUP_FAILED");
+  const connecting = f.provider.connect();
+  await vi.waitFor(() =>
+    expect(f.received[0]).toMatchObject({ type: "session.update" }),
+  );
+  expect((f.received[0] as { session: object }).session).not.toHaveProperty(
+    "reasoning",
+  );
+  f.send({
+    type: "session.updated",
+    session: {
+      ...(f.received[0] as { session: object }).session,
+      reasoning: { effort: "medium" },
+    },
+  });
+  await connecting;
+  expect(f.provider.getStatus().state).toBe("connected");
 });

@@ -19,6 +19,7 @@ export class RealtimeScenarioDirector implements ScenarioDirector {
     provider.configure({
       profile: INITIAL_AIRBRIDGE_PROFILE,
       textOnly: true,
+      reasoningEffort: "minimal",
       tools: [
         {
           type: "function",

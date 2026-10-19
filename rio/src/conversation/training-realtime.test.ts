@@ -128,6 +128,7 @@ it("loads lesson at session startup and supplies context before every direct aud
   const f = await fixture();
   expect(f.base.configuration?.instructions).toContain(LESSON.clearance);
   expect(f.base.configuration?.interpretationOnly).toBe(false);
+  expect(f.base.configuration?.reasoningEffort).toBeUndefined();
   expect(f.base.configuration?.tools.map((t) => t.name)).toEqual([
     "training_reference",
     "training_progress",
@@ -671,6 +672,7 @@ it("combines current audio and semantic decision, with local advisory and condit
   expect(f.base.configuration?.tools.map((t) => t.name)).toEqual([
     "training_turn",
   ]);
+  expect(f.base.configuration?.reasoningEffort).toBe("minimal");
   f.turn();
   await vi.waitFor(() => expect(f.base.nativeCommits).toBe(1));
   f.begin();
@@ -961,4 +963,12 @@ it("Director recent history is bounded and only measured Instructor speech is ma
         e.text === LESSON.brief && e.delivery === "measured_complete",
     ),
   ).toBe(false);
+});
+
+it("defaults only the Director-backed Flight Instructor to minimal reasoning", async () => {
+  const legacy = await fixture();
+  expect(legacy.base.configuration?.reasoningEffort).toBeUndefined();
+  const a = architecture();
+  const training = await fixture(a.director, a.voice);
+  expect(training.base.configuration?.reasoningEffort).toBe("minimal");
 });

@@ -898,6 +898,9 @@ export class PersistentTrainingProvider implements ConversationProvider {
     this.provider.configure({
       ...config,
       interpretationOnly: false,
+      reasoningEffort: this.director
+        ? (config.reasoningEffort ?? "minimal")
+        : config.reasoningEffort,
       initialResponse: this.director
         ? { kind: "tool", name: "training_turn" }
         : config.initialResponse,

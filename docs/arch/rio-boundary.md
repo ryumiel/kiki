@@ -127,7 +127,12 @@ The initial [iOS scope](../specs/remote-client-voice-session.md) is LAN-only, wi
 wider VPN/Tailscale connectivity managed by the user. The Host owns training
 state. The Scenario Director supplies context and role dialogue; the persistent
 Flight Instructor makes semantic learning assessments using private advisory
-reference checks. The Role Voice Provider supplies local MLX role speech. Clients
+reference checks. Director-backed Training defaults to minimal reasoning for both
+cloud sessions to reduce model deliberation latency. Session setup requires the
+provider to acknowledge the requested effort; other conversation modes retain
+their existing provider configuration. This does not bound cloud response time
+or change who owns semantic assessment. The Role Voice Provider supplies local
+MLX role speech. Clients
 carry voice/control without owning training-state synchronization. The first drill is abandoned on connection loss and starts fresh
 after explicit recovery. Native and remote clients each use the single supported
 version of their respective protocol; mismatches fail without old-peer fallback.

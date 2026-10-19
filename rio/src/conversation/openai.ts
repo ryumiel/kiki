@@ -59,6 +59,9 @@ const fixedConfig = (config: ProviderSessionConfig) => ({
   model: MODEL,
   instructions: config.instructions,
   tools: config.tools,
+  ...(config.reasoningEffort
+    ? { reasoning: { effort: config.reasoningEffort } }
+    : {}),
   ...(config.textOnly ? { output_modalities: ["text"] } : {}),
   audio: {
     input: {
@@ -80,6 +83,12 @@ function effectiveMatches(
     actual.instructions !== expected.instructions ||
     !Array.isArray(actual.tools) ||
     JSON.stringify(actual.tools) !== JSON.stringify(expected.tools)
+  )
+    return false;
+  if (
+    expected.reasoning &&
+    (!record(actual.reasoning) ||
+      actual.reasoning.effort !== expected.reasoning.effort)
   )
     return false;
   const audio = actual.audio;
@@ -376,6 +385,12 @@ export class OpenAIProvider
       config.profile.voice !== "marin" ||
       config.profile.language !== "en" ||
       config.profile.turnMode !== "ptt"
+    )
+      throw failure();
+    if (
+      config.reasoningEffort !== undefined &&
+      config.reasoningEffort !== "minimal" &&
+      config.reasoningEffort !== "low"
     )
       throw failure();
     this.config = config;
