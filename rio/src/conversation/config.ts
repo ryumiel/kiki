@@ -9,7 +9,7 @@ import { DeterministicProvider } from "./deterministic";
 import { GrokProvider } from "./grok";
 import { OpenAIProvider } from "./openai";
 import type { ConversationProvider } from "./provider";
-import { TrainingProvider } from "./training";
+import { PersistentTrainingProvider } from "./training-realtime";
 
 /** Selection is immutable for the process; changes require a new session/restart. */
 export function configuredProvider(
@@ -22,7 +22,7 @@ export function configuredProvider(
         ? new DeterministicProvider(composition.source === "native_client")
         : new OpenAIProvider(process.env.RIO_CODEX_AUTH_PATH ?? "");
     return composition.mode === "training"
-      ? new TrainingProvider(provider)
+      ? new PersistentTrainingProvider(provider)
       : provider;
   }
   if (selection !== "grok")

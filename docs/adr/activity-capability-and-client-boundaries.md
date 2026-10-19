@@ -18,7 +18,10 @@ General and Radio Training do not require Core or DCS and cannot dispatch DCS
 actions. Training owns the fixed scenario and lifecycle. Its Realtime coach
 chooses semantic verdicts and progression using deterministic grading as advisory
 evidence. Rio accepts identified structured decisions subject to stage and
-measured-playback prerequisites; arbitrary dialogue cannot mutate state. Clients do not become owners
+measured-playback prerequisites; arbitrary dialogue cannot mutate state. One persistent Realtime conversation
+receives the lesson at session startup and fresh Host context each turn. Advisory
+and progression tools are private to Training; speech streams directly through
+the native provider path. End/loss discards the conversation. Clients do not become owners
 of training state merely by connecting. DCS uses its existing authoritative
 domain backend; this decision does not relocate it.
 

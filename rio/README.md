@@ -67,49 +67,42 @@ Attach the Mac client, Start silently, then use PTT to request the brief. The
 [Fallon card](../docs/specs/radio-training-fallon-departure.md) supplies prompts.
 The card is read locally; no sibling checkout or download is needed.
 
-The [Training adapter](src/conversation/training.ts) owns one active drill and
-local output identities. Its [deterministic evaluator](src/conversation/training-drill.ts)
-supplies advisory field findings to the Realtime coach. The OpenAI adapter accepts completed PTT
-identity, creates a client-identified audio item, then interprets that single
-item with an out-of-band text-only response forced to the internal
-`interpret_training_turn` data function. This function never dispatches an action
-or authorizes coaching. Exact item/metadata/response association
-and successful terminal completion are required. The interpretation prompt has
-no expected answer or prior-turn context. A fixed half-second of silence frames
-each edge for short-request decoding; it adds no speech and leaves the captured
-20-second utterance limit unchanged. Unassociated provider coaching/audio and DCS tools
-have no learner or dispatch authority.
-An entirely zero-valued PCM capture is classified locally as unintelligible,
-without asking the interpreter to infer words from digital silence. This exact
-silence check does not classify background noise or prove speech clarity.
+The [persistent Training adapter](src/conversation/training-realtime.ts) opens
+one authenticated Realtime speech-to-speech session per Start. Session instructions
+contain the fixed lesson, instructor role, progression rules and Training-only
+tools. Learner PTT audio enters the default conversation directly. Before every
+commit, Rio inserts a fresh system context item containing the utterance/authority
+identity, stage, pending prompt, latest assessment and digital-silence status.
+The provider retains conversation history; there is no separate transcription,
+coaching-generation or text-to-speech rendering request on this production path.
 
-The [Realtime coach](src/conversation/training-coach.ts) receives the current
-transcript and advisory findings, fixed lesson, latest assessment, Host stage
-and pending prompt, and up to eight recent conversation entries. Only fully
-heard assistant responses enter that history. Its identified text-only function
-response chooses natural coaching and progression; reference disagreement does
-not block a valid decision. Rio validates structure and lifecycle prerequisites,
-not semantic correctness. Brief and clearance actions select the fixed card
-text; help, explanations, corrections and completion use model-authored text.
-The coach must assess only the current utterance. Model mistakes remain possible
-and require live evaluation. No model decision can dispatch to Core.
+Realtime may answer questions directly. For an assessed attempt it calls
+`training_reference` with its interpretation of the current audio. The
+[deterministic evaluator](src/conversation/training-drill.ts) returns advisory
+field findings. These words are model-derived evidence, not an independent
+transcription guarantee. Reference results neither award nor veto progression.
+`training_progress` records Realtime's assessment and chosen action. The Host
+checks turn identity, shape and lifecycle prerequisites, and returns any fixed
+brief/clearance for the model to speak. An accepted initial call selects clearance;
+an accepted readback selects completion. Private tools cannot reach Core.
+Questions/review do not need a tool call and cannot independently change state.
 
-The [Realtime renderer](src/conversation/training-renderer.ts) requests Marin
-audio on the authenticated connection, with isolated context containing only
-the accepted coaching text and speaking-rate instruction. The renderer quarantines
-bounded mono 24 kHz signed 16-bit little-endian PCM until successful terminal
-completion and a transcript matching the approved text, allowing the same
-numeric spellings as the lesson evaluator. Speech differing from the accepted text fails
-before any generated audio reaches the client; this checks faithful rendering,
-not the semantic correctness of the coaching decision. Approved PCM then follows native
-media pacing and measured playback. Cancellation discards buffered speech and
-cancels only the active coaching/renderer provider response, never a local
-delivery ID. Coaching and speech each have a 20-second limit within the existing
-native deadlines and combined 60-second delivery deadline.
-No local voice fallback is selected. Client measured completion commits prompt
-delivery; End/loss discards the drill.
-Physical pronunciation, recognition and usability qualification remain separate
-from automated tests and synthetic role simulations.
+Marin audio streams directly through the existing native provider path as it is
+generated. There is no exact-text quarantine or separate speech renderer. The
+model must preserve the lesson's facts in its speech; semantic errors remain
+possible and require live evaluation. Measured playback of the response following
+a prompt decision confirms that prompt's delivery, not semantic accuracy of the
+spoken content. An accepted delivery has a 60-second completion deadline; native
+response/media deadlines can fail sooner. At most eight Training tool calls are
+allowed per committed utterance.
+
+PTT cancels actual provider responses and reconciles heard audio through provider
+history truncation. Interrupted brief/clearance prompts stay pending. End/loss
+closes the session and discards the drill; a new Start creates a fresh conversation.
+Entirely zero PCM is flagged as unusable input and cannot become a graded attempt.
+Pilot text is shown when supplied to the advisory tool; ordinary direct dialogue
+need not produce a pilot transcript. Physical listening and recognition
+qualification remain separate from automated tests and synthetic role simulations.
 
 ## Supported DCS conversation tools
 

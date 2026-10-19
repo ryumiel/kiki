@@ -68,15 +68,14 @@ Training extends the v2 mode enum without changing media framing or profile
 version. Existing v2 clients reject its unknown mode before device/media admission;
 updated clients retain DCS/General v2 interoperability. Update both peers to use
 Training. Its [behavior spec](../specs/radio-training.md) owns the drill and timing.
-Rio's [Training adapter](../../rio/src/conversation/training.ts) owns local speech
-identities and maps them onto the existing output/playback lifecycle. Local
-delivery identities never enter OpenAI cancellation or history reconciliation.
-Realtime coaching and speech generation own separate provider IDs; buffered speech is
-released only after the accepted coaching transcript and PCM pass validation.
-Realtime chooses progression with advisory reference findings; Rio enforces
-the stage and audible-prompt prerequisites before accepting a decision.
-Measured client completion, not generation or transcript completion, makes a
-brief or clearance heard. PTT also cancels pending coaching or synthesis before first audio.
+Rio's [Training adapter](../../rio/src/conversation/training-realtime.ts) reuses
+actual provider response/item identities and the existing output/playback lifecycle.
+Lesson instructions initialize the persistent session; per-turn Host context and
+Training-only advisory/progression tool results stay in that same conversation.
+Speech streams directly, without a separate render identity or transcript quarantine.
+Measured client completion, not generation/tool completion, marks a prompt heard.
+PTT cancels provider responses even before first audio and truncates unplayed
+provider history using measured playback. End/loss discards the conversation.
 
 ## Local connection and trust
 

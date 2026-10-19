@@ -26,7 +26,8 @@ type LocalDelivery = {
   pace: ReturnType<typeof setTimeout> | null;
   result: Delivery | null;
 };
-/** Training-only adapter. Local IDs terminate here and never enter provider history. */
+/** Legacy isolated adapter retained for regression fixtures. Production Training
+ * is selected in config.ts through PersistentTrainingProvider. Local IDs terminate here. */
 export class TrainingProvider
   implements ConversationProvider, NativeConversationProvider
 {

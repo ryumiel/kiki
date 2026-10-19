@@ -63,6 +63,10 @@ export interface NativeInterpretation extends NativeTurnIdentity {
 }
 /** Optional identified native-operation adapter; legacy adapters do not implement it. */
 export interface NativeConversationProvider {
+  responseHistory?: "provider" | "local";
+  handleTrainingTool?(
+    proposal: NativeToolProposal,
+  ): Promise<ProviderToolResult | null>;
   bindNativeOperation(operationId: string): void;
   notifyNativeResponseRetired(operationId: string, responseId: string): void;
   appendNativeInput(audio: Buffer): void;

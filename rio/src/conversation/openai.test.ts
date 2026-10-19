@@ -3605,3 +3605,145 @@ it("Training binds one explicit audio item and metadata response without exposin
   expect(transcript.mock.calls.flat()).not.toContain("Passed!");
   expect(dispatch).not.toHaveBeenCalled();
 });
+
+it("keeps Training context, tools and streamed speech in one default Realtime conversation", async () => {
+  const { PersistentTrainingProvider } = await import("./training-realtime");
+  const f = await fixture();
+  const events = f.received as Array<Record<string, unknown>>;
+  const audio = vi.fn(() => true);
+  const done = vi.fn();
+  const session = new ConversationSession(
+    { sendToolRequest: vi.fn() },
+    { nativeAudio: audio, nativeOutputDone: done },
+    10_000,
+    "training",
+  );
+  cleanup.push(() => session.close());
+  const starting = session.startNative(
+    new PersistentTrainingProvider(f.provider),
+    true,
+  );
+  await vi.waitFor(() =>
+    expect(events[0]).toMatchObject({ type: "session.update" }),
+  );
+  const configured = events[0] as {
+    session: { instructions: string; tools: Array<{ name: string }> };
+  };
+  expect(configured.session.instructions).toContain(LESSON.clearance);
+  expect(configured.session.tools.map((t) => t.name)).toEqual([
+    "training_reference",
+    "training_progress",
+  ]);
+  f.send({ type: "session.updated", session: configured.session });
+  const op = (await starting)!;
+  expect(session.nativePress(op, 1)).toBe(true);
+  expect(session.nativeInput(op, 1, 0, Buffer.alloc(960, 1))).toBe(true);
+  expect(session.nativeRelease(op, 1, 480)).toBe(true);
+  await vi.waitFor(() => expect(events).toHaveLength(5));
+  expect(events.slice(1)).toMatchObject([
+    { type: "input_audio_buffer.append" },
+    { type: "conversation.item.create", item: { role: "system" } },
+    { type: "input_audio_buffer.commit" },
+    { type: "response.create" },
+  ]);
+  const ctx = events[2] as { item: { content: Array<{ text: string }> } };
+  const snapshot = JSON.parse(
+    JSON.parse(ctx.item.content[0].text).state,
+  ).training;
+  expect(snapshot).toMatchObject({
+    stage: "initial",
+    pending: "brief",
+    utteranceId: 1,
+  });
+  f.send({ type: "response.created", response: { id: "training-tool" } });
+  const tool = {
+    id: "tool-item",
+    type: "function_call",
+    status: "completed",
+    name: "training_progress",
+    call_id: "training-call",
+    arguments: JSON.stringify({
+      utteranceId: 1,
+      authorityEpoch: snapshot.authorityEpoch,
+      action: "brief",
+      assessment: "conversation",
+      text: "Provide brief",
+      slow: false,
+      reason: "Requested",
+    }),
+  };
+  f.send({
+    type: "response.output_item.done",
+    response_id: "training-tool",
+    item: tool,
+  });
+  f.send({
+    type: "response.done",
+    response: { id: "training-tool", status: "completed", output: [tool] },
+  });
+  await vi.waitFor(() => expect(events).toHaveLength(7));
+  expect(events[5]).toMatchObject({
+    type: "conversation.item.create",
+    item: { type: "function_call_output", call_id: "training-call" },
+  });
+  expect(events[6]).toEqual({ type: "response.create" });
+  f.send({ type: "response.created", response: { id: "training-voice" } });
+  f.send({
+    type: "response.output_audio.delta",
+    response_id: "training-voice",
+    item_id: "voice-item",
+    content_index: 0,
+    delta: Buffer.alloc(960).toString("base64"),
+  });
+  await vi.waitFor(() => expect(audio).toHaveBeenCalledOnce());
+  // Audio is delivered before terminal generation: no text-to-speech quarantine.
+  f.send({
+    type: "response.output_audio.done",
+    response_id: "training-voice",
+    item_id: "voice-item",
+    content_index: 0,
+  });
+  f.send({
+    type: "response.done",
+    response: {
+      id: "training-voice",
+      status: "completed",
+      output: [
+        {
+          id: "voice-item",
+          type: "message",
+          role: "assistant",
+          status: "completed",
+          content: [{ type: "output_audio", transcript: LESSON.brief }],
+        },
+      ],
+    },
+  });
+  await vi.waitFor(() => expect(done).toHaveBeenCalledOnce());
+  expect(
+    session.nativePlayback(op, done.mock.calls[0][1], 480, "complete"),
+  ).toBe(true);
+  expect(session.nativePress(op, 2)).toBe(true);
+  session.nativeInput(op, 2, 0, Buffer.alloc(960, 1));
+  session.nativeRelease(op, 2, 480);
+  await vi.waitFor(() =>
+    expect(
+      events.filter((e) => e.type === "input_audio_buffer.commit"),
+    ).toHaveLength(2),
+  );
+  const updates = events.filter((e) => e.type === "session.update");
+  expect(updates).toHaveLength(1);
+  const contexts = events.filter(
+    (e) =>
+      e.type === "conversation.item.create" &&
+      (e.item as { role?: string })?.role === "system",
+  );
+  expect(
+    JSON.parse(
+      JSON.parse(
+        (contexts.at(-1)!.item as { content: Array<{ text: string }> })
+          .content[0].text,
+      ).state,
+    ).training.pending,
+  ).toBeNull();
+});
