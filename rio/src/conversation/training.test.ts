@@ -2,9 +2,14 @@ import { afterEach, expect, it, vi } from "vitest";
 import { DeterministicProvider } from "./deterministic";
 import { ConversationSession } from "./session";
 import { TrainingProvider } from "./training";
+import type { TrainingCoach } from "./training-coach";
+import { referenceCoach } from "./training-coach-fixture";
 import { LESSON } from "./training-drill";
 import type { TrainingRenderer } from "./training-renderer";
 
+const flush = async () => {
+  for (let i = 0; i < 12; i++) await Promise.resolve();
+};
 const sessions: ConversationSession[] = [];
 afterEach(async () => {
   for (const s of sessions.splice(0)) await s.close();
@@ -12,9 +17,10 @@ afterEach(async () => {
 });
 async function fixture(
   renderer = vi.fn<TrainingRenderer>(async () => Buffer.alloc(960)),
+  coach: TrainingCoach = referenceCoach,
 ) {
   const underlying = new DeterministicProvider(true);
-  const provider = new TrainingProvider(underlying, renderer);
+  const provider = new TrainingProvider(underlying, renderer, coach);
   const transcript = vi.fn();
   const audio = vi.fn<
     (_op: string, _id: number, _start: number, _pcm: Buffer) => boolean
@@ -47,8 +53,8 @@ async function fixture(
     });
   };
   const heard = async () => {
-    await Promise.resolve();
-    await Promise.resolve();
+    await flush();
+    await flush();
     const call = done.mock.calls.at(-1)!;
     expect(call).toBeTruthy();
     expect(session.nativePlayback(op, call[1], call[2], "complete")).toBe(true);
@@ -103,8 +109,8 @@ it("keeps Training PCM on media deadlines despite timer and handler delays", asy
       return {} as ReturnType<typeof setTimeout>;
     }) as typeof setTimeout);
     try {
-      await Promise.resolve();
-      await Promise.resolve();
+      await flush();
+      await flush();
       while (!f.done.mock.calls.length) {
         const next = timers.shift();
         expect(next).toBeTruthy();
@@ -140,8 +146,8 @@ it("rejects a queued Training audio dispatch after End", async () => {
     return {} as ReturnType<typeof setTimeout>;
   }) as typeof setTimeout);
   try {
-    await Promise.resolve();
-    await Promise.resolve();
+    await flush();
+    await flush();
     expect(f.audio).toHaveBeenCalledTimes(1);
     await f.session.close();
     dispatch!();
@@ -231,10 +237,11 @@ it("PTT cancels synthesis before audio and rejects its late result", async () =>
   );
   const f = await fixture(render);
   f.turn(1, "begin");
+  await flush();
   expect(f.session.nativePress(f.op, 2)).toBe(true);
   expect(render.mock.calls[0][2].aborted).toBe(true);
   finish(Buffer.alloc(960));
-  await Promise.resolve();
+  await flush();
   expect(f.audio).not.toHaveBeenCalled();
 });
 it("interrupted brief stays pending and local IDs never reach provider retirement", async () => {
@@ -244,8 +251,8 @@ it("interrupted brief stays pending and local IDs never reach provider retiremen
   const cancel = vi.spyOn(f.underlying, "cancelNativeResponse");
   const history = vi.spyOn(f.underlying, "reconcileNativeHistory");
   f.turn(1, "begin");
-  await Promise.resolve();
-  await Promise.resolve();
+  await flush();
+  await flush();
   const output = f.audio.mock.calls[0][1];
   expect(f.session.nativePress(f.op, 2, output, 0)).toBe(false);
   await vi.advanceTimersByTimeAsync(0);
@@ -257,7 +264,7 @@ it("interrupted brief stays pending and local IDs never reach provider retiremen
     text: LESSON.initial,
     unclear: false,
   });
-  await Promise.resolve();
+  await flush();
   expect(render.mock.calls[1][0]).toBe(LESSON.brief);
   expect(cancel).not.toHaveBeenCalled();
   expect(history).not.toHaveBeenCalled();
@@ -265,8 +272,8 @@ it("interrupted brief stays pending and local IDs never reach provider retiremen
 it("fails malformed renderer output and requires a fresh Start", async () => {
   const f = await fixture(vi.fn<TrainingRenderer>(async () => Buffer.alloc(0)));
   f.turn(1, "begin");
-  await Promise.resolve();
-  await Promise.resolve();
+  await flush();
+  await flush();
   expect(f.session.nativeOperationId()).toBeNull();
   expect(f.audio).not.toHaveBeenCalled();
 });
@@ -279,4 +286,63 @@ it("bounds synthesis and audible delivery even while no first audio exists", asy
   // Existing native generation deadline is earlier than the Training 60-second deadline.
   await vi.advanceTimersByTimeAsync(30_000);
   expect(f.session.nativeOperationId()).toBeNull();
+});
+
+it("cancels pending coaching before rendering and rejects its late progression decision", async () => {
+  let resolve!: (value: Awaited<ReturnType<TrainingCoach>>) => void;
+  const coach = vi.fn<TrainingCoach>(
+    () =>
+      new Promise((r) => {
+        resolve = r;
+      }),
+  );
+  const renderer = vi.fn<TrainingRenderer>(async () => Buffer.alloc(960));
+  const f = await fixture(renderer, coach);
+  f.turn(1, "begin");
+  expect(coach).toHaveBeenCalledOnce();
+  expect(f.session.nativePress(f.op, 2)).toBe(true);
+  expect(coach.mock.calls[0][1].aborted).toBe(true);
+  resolve({
+    action: "brief",
+    assessment: "conversation",
+    text: "Let's begin",
+    slow: false,
+    reason: "Requested",
+  });
+  await flush();
+  expect(renderer).not.toHaveBeenCalled();
+  expect(f.audio).not.toHaveBeenCalled();
+});
+it("uses model-authored natural coaching and model progression in the actual session", async () => {
+  const coach = vi.fn<TrainingCoach>(async (c) => {
+    if (c.stage === "readback")
+      return {
+        action: "complete",
+        assessment: "attempt",
+        text: "That wording conveys the clearance correctly. You've completed the drill.",
+        slow: false,
+        reason: "Equivalent phrasing despite the literal reference mismatch.",
+      };
+    return referenceCoach(c, new AbortController().signal);
+  });
+  const f = await fixture(undefined, coach);
+  f.turn(1, "Begin");
+  await f.heard();
+  f.turn(2, LESSON.initial);
+  await f.heard();
+  f.turn(
+    3,
+    LESSON.readback.replace("cleared for takeoff", "cleared to take off"),
+  );
+  await f.heard();
+  expect(
+    coach.mock.calls
+      .at(-1)![0]
+      .current.reference.findings.some((f) => f.state !== "matched"),
+  ).toBe(true);
+  expect(f.renderer.mock.calls.at(-1)![0]).toContain("That wording conveys");
+  expect(f.transcript.mock.calls.flat()).toContain(
+    "That wording conveys the clearance correctly. You've completed the drill.",
+  );
+  expect(f.dispatch).not.toHaveBeenCalled();
 });

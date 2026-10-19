@@ -1,5 +1,5 @@
 import { expect, it } from "vitest";
-import { evaluateTraining, LESSON, TrainingDrill } from "./training-drill";
+import { evaluateTraining, LESSON } from "./training-drill";
 
 const initial =
   "Navy Fallon Tower, Gunfighter One One, holding short of Runway Three One Left, ready for departure";
@@ -75,44 +75,6 @@ it("prioritizes ambiguity and explicit readiness clarification", () => {
   ).toBe(true);
   expect(evaluateTraining(readback, "readback", true).unclear).toBe(true);
 });
-it("gates progression on heard prompts and keeps review/help out of grading", () => {
-  const d = new TrainingDrill();
-  expect(d.answer("review").text).toBe("No attempt evaluated yet.");
-  expect(d.answer(initial).text).toBe(LESSON.brief);
-  expect(d.answer(initial).text).toBe(LESSON.brief);
-  expect(d.answer("help clearance").text).toBe(LESSON.clearance);
-  d.heard("clearance");
-  expect(d.answer(initial).text).toBe(LESSON.brief);
-  d.heard("brief");
-  expect(d.answer(initial).text).toBe(LESSON.clearance);
-  expect(d.answer(readback).text).toBe(LESSON.clearance);
-  d.heard("clearance");
-  expect(
-    d.answer(readback.replace("heading zero four zero", "")).text,
-  ).toContain("Heading missing");
-  expect(d.answer("review").text).toContain("Heading missing");
-  expect(d.answer("roger").text).toContain("Callsign missing");
-  expect(d.answer("Good morning " + readback).text).toBe(LESSON.complete);
-  expect(d.answer("review").text.match(/omit good morning/g)).toHaveLength(1);
-  expect(d.answer("wilco").text).toBe("Drill complete.");
-  expect(d.answer("", true).text).toBe("Say again.");
-});
-it("does not accumulate answers and repeats slowly after two unclear attempts", () => {
-  const d = new TrainingDrill();
-  d.answer("begin");
-  d.heard("brief");
-  d.answer(initial);
-  d.heard("clearance");
-  expect(d.answer("maybe heading forty").text).toBe("Say again.");
-  expect(d.answer("review").text).toContain("not evaluated");
-  expect(d.answer("unclear").slow).toBe(true);
-  d.heard("clearance");
-  expect(d.answer("Gunfighter One One").text).toContain("Runway missing");
-  expect(d.answer(readback.replace("Gunfighter One One", "")).text).toContain(
-    "Callsign missing",
-  );
-  expect(d.answer(readback).text).toBe(LESSON.complete);
-});
 
 it.each([
   ["Navy Fallon Tower", "Recipient"],
@@ -146,19 +108,4 @@ it("accepts ready for takeoff, explicit request with readiness, and shortened To
         (f) => f.state === "matched",
       ),
     ).toBe(true);
-});
-it("interrupted slow repeats and requested repeats require complete measured delivery", () => {
-  const d = new TrainingDrill();
-  d.answer("begin");
-  d.heard("brief");
-  expect(d.answer("unclear").text).toBe("Say again.");
-  expect(d.answer("unclear").slow).toBe(true);
-  expect(d.answer(initial).text).toBe(LESSON.brief);
-  d.heard("brief");
-  d.answer(initial);
-  d.heard("clearance");
-  expect(d.answer("help clearance").text).toBe(LESSON.clearance);
-  expect(d.answer(readback).text).toBe(LESSON.clearance);
-  d.heard("clearance");
-  expect(d.answer(readback).text).toBe(LESSON.complete);
 });

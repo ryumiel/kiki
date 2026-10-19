@@ -39,7 +39,7 @@ General and Training require explicit selection and the native source.
 | Local runtime / legacy service | `RIO_CLOUD_SOURCE=legacy` (default), `RIO_PROVIDER=grok` (default) or `deterministic` | PCM listener/output and Core control/state/audio | Local-runtime desktop, Grok and Windows local speech |
 | DCS native client / service | `RIO_CLOUD_SOURCE=native_client`, `RIO_PROVIDER=openai` or `deterministic` | Private local gateway and Core control/state; no legacy PCM listener/output or Core audio socket | Rust/Tauri client; deterministic native adapter for offline verification |
 | General native client / service | `RIO_CONVERSATION_MODE=general`, `RIO_CLOUD_SOURCE=native_client`, `RIO_PROVIDER=openai` or `deterministic` | Private local gateway, neutral policy, no tools or Core resources/token access | Same-Mac client and deterministic component fixtures; physical General qualification remains separate |
-| Training native client / service | `RIO_CONVERSATION_MODE=training`, `RIO_CLOUD_SOURCE=native_client`, `RIO_PROVIDER=openai` or test-only `deterministic` | Private gateway, current-turn interpretation, Host-owned Fallon drill and transcript-validated Realtime Marin rendering; no Core resources/token access | Same-Mac client; actual-peer fixtures and physical qualification have separate evidence |
+| Training native client / service | `RIO_CONVERSATION_MODE=training`, `RIO_CLOUD_SOURCE=native_client`, `RIO_PROVIDER=openai` or test-only `deterministic` | Private gateway, current-turn interpretation, Host-owned Fallon lifecycle, Realtime coaching with advisory checks, and transcript-validated Marin rendering; no Core resources/token access | Same-Mac client; actual-peer fixtures and physical qualification have separate evidence |
 | Offline text/tool simulation | Explicit simulation CLI | Core control/state; no client media listener | Device-free deterministic simulation |
 
 Mode, source and provider names and combinations are validated before provider construction,
@@ -59,7 +59,7 @@ flowchart LR
     C <--> W[Windows local speech and VR]
 ```
 
-The diagram shows DCS native composition ownership; General/Training omit the Core hop; Training renders approved coaching locally. The first client hop is the
+The diagram shows DCS native composition ownership; General/Training omit the Core hop; Training routes accepted Realtime coaching through native playback. The first client hop is the
 [private same-Mac protocol](../ipc/native-client.md); the provider hop is direct
 WebSocket from Node/TypeScript Rio. Native WebRTC remains a future alternative
 when evidence requires it, not a worker implementation prerequisite. The Rust
@@ -125,7 +125,8 @@ execution. The first [training scope](../specs/radio-training.md) reuses selecte
 content through a minimal local integration; a registry is not required first.
 The initial [iOS scope](../specs/remote-client-voice-session.md) is LAN-only, with
 wider VPN/Tailscale connectivity managed by the user. The Host owns training
-state and evaluation; clients carry voice/control without training-state
+state and delegates semantic evaluation to Realtime using advisory reference
+checks; clients carry voice/control without training-state
 synchronization. The first drill is abandoned on connection loss and starts fresh
 after explicit recovery. Native and remote clients each use the single supported
 version of their respective protocol; mismatches fail without old-peer fallback.

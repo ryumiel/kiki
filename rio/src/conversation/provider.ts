@@ -1,4 +1,5 @@
 import type { PttChannelContext } from "../transport/audio-ws";
+import type { TrainingCoach } from "./training-coach";
 
 export interface ProviderSessionConfig {
   instructions: string;
@@ -69,6 +70,7 @@ export interface NativeConversationProvider {
   onNativeInterpretation?(
     callback: (event: NativeInterpretation) => void,
   ): void;
+  coachNativeTraining?: TrainingCoach;
   renderNativeSpeech?(
     text: string,
     slow: boolean,

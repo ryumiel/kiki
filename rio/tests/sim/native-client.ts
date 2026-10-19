@@ -17,6 +17,7 @@ import { CONTRACT_VERSION } from "../../src/contracts/index";
 import { DeterministicProvider } from "../../src/conversation/deterministic";
 import { ConversationSession } from "../../src/conversation/session";
 import { TrainingProvider } from "../../src/conversation/training";
+import { referenceCoach } from "../../src/conversation/training-coach-fixture";
 import { LESSON } from "../../src/conversation/training-drill";
 import { RioCoordinator } from "../../src/coordinator/coordinator";
 import {
@@ -516,8 +517,10 @@ async function generalProductionStartup(
 async function trainingJourney(workerBinary: string) {
   const privateRoot = mkdtempSync("/private/tmp/kiki-training-");
   const underlying = new DeterministicProvider(true);
-  const provider = new TrainingProvider(underlying, async () =>
-    Buffer.alloc(1920),
+  const provider = new TrainingProvider(
+    underlying,
+    async () => Buffer.alloc(1920),
+    referenceCoach,
   );
   let gateway!: NativeGateway;
   let worker: Peer | undefined;

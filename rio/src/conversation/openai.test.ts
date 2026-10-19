@@ -17,6 +17,7 @@ import { type ConversationObserver, ConversationSession } from "./session";
 import type { ToolDispatcher } from "./tools";
 import { CONVERSATION_TOOLS } from "./tools";
 import { TrainingProvider } from "./training";
+import { referenceCoach } from "./training-coach-fixture";
 import { LESSON } from "./training-drill";
 
 const cleanup: Array<() => Promise<void>> = [];
@@ -3402,7 +3403,37 @@ it.each([
   expect(session.nativeInput(op, 1, 0, Buffer.alloc(960))).toBe(true);
   expect(session.nativeRelease(op, 1, 480)).toBe(true);
   await vi.waitFor(() => expect(f.received).toHaveLength(2));
-  const request = f.received[1] as { response: { metadata: object } };
+  const coaching = f.received[1] as { response: { metadata: object } };
+  expect(coaching).toMatchObject({
+    response: { tool_choice: { name: "coach_training_turn" } },
+  });
+  f.send({
+    type: "response.created",
+    response: { id: "coach", metadata: coaching.response.metadata },
+  });
+  f.send({
+    type: "response.done",
+    response: {
+      id: "coach",
+      metadata: coaching.response.metadata,
+      status: "completed",
+      output: [
+        {
+          type: "function_call",
+          name: "coach_training_turn",
+          arguments: JSON.stringify({
+            action: "brief",
+            assessment: "conversation",
+            text: "Let's begin.",
+            slow: false,
+            reason: "Brief requested.",
+          }),
+        },
+      ],
+    },
+  });
+  await vi.waitFor(() => expect(f.received).toHaveLength(3));
+  const request = f.received[2] as { response: { metadata: object } };
   expect(request).toMatchObject({
     type: "response.create",
     response: { output_modalities: ["audio"], tools: [], input: [] },
@@ -3464,7 +3495,7 @@ it.each([
 it("Training binds one explicit audio item and metadata response without exposing provider output", async () => {
   const f = await fixture();
   const renderer = vi.fn(async () => Buffer.alloc(960));
-  const provider = new TrainingProvider(f.provider, renderer);
+  const provider = new TrainingProvider(f.provider, renderer, referenceCoach);
   const transcript = vi.fn();
   const dispatch = vi.fn();
   const session = new ConversationSession(

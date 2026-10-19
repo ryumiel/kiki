@@ -105,7 +105,7 @@
 - Where are Rust ops tools documented? → [crates/kiki-tools/README.md](crates/kiki-tools/README.md)
 - Where is Rio documented? → [rio/README.md](rio/README.md)
 - Where is intended Kiki desktop client-mode voice behavior documented? → [docs/specs/native-client-voice-session.md](docs/specs/native-client-voice-session.md)
-- Where is the local Fallon Training runtime? → [rio/src/conversation/training.ts](rio/src/conversation/training.ts), [evaluator](rio/src/conversation/training-drill.ts), and [renderer](rio/src/conversation/training-renderer.ts)
+- Where is the local Fallon Training runtime? → [rio/src/conversation/training.ts](rio/src/conversation/training.ts), [advisory evaluator](rio/src/conversation/training-drill.ts), [coach](rio/src/conversation/training-coach.ts), and [renderer](rio/src/conversation/training-renderer.ts)
 - Where is DCS-free general voice chat specified? → [docs/specs/general-voice-chat.md](docs/specs/general-voice-chat.md)
 
 ## Codegen

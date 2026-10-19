@@ -15,8 +15,10 @@ Capabilities provide domain functionality and own domain state and validation;
 registration or connectivity does not itself grant an Activity execution rights.
 
 General and Radio Training do not require Core or DCS and cannot dispatch DCS
-actions. Training owns scenario truth and evaluation rather than treating
-generated dialogue as authoritative domain state. Clients do not become owners
+actions. Training owns the fixed scenario and lifecycle. Its Realtime coach
+chooses semantic verdicts and progression using deterministic grading as advisory
+evidence. Rio accepts identified structured decisions subject to stage and
+measured-playback prerequisites; arbitrary dialogue cannot mutate state. Clients do not become owners
 of training state merely by connecting. DCS uses its existing authoritative
 domain backend; this decision does not relocate it.
 
@@ -32,7 +34,9 @@ and fresh-drill recovery behavior.
 Separating Activity permission from capability availability prevents a connected
 DCS backend from gaining unintended authority in another Activity. Keeping
 scenario truth with the training domain prevents generated dialogue or client
-state from overriding the selected exercise and evaluator.
+state from replacing the selected exercise. Model-led evaluation permits natural
+coaching and equivalent wording beyond literal reference checks, at the cost of
+probabilistic semantic decisions that require live evaluation.
 
 A direct local seam can establish these boundaries before a second concrete
 consumer justifies a reusable framework. General proves independence from Core
@@ -55,8 +59,10 @@ without persistence or resume machinery.
   unnecessary for its bounded behavior.
 - Configure client and Host Activity independently: permits misleading mode and
   readiness presentation.
-- Treat generated dialogue or client progress as training truth: duplicates
-  domain authority without an offline or cross-Host requirement.
+- Treat arbitrary dialogue or client progress as training state: bypasses the
+  Host lifecycle and structured decision boundary.
+- Make deterministic matching authoritative for semantic grading: limits natural
+  coaching and acceptance of equivalent wording to the checker's patterns.
 
 ## Consequences
 

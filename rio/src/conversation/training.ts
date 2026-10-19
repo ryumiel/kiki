@@ -12,7 +12,8 @@ import type {
   ProviderToolProposal,
   ProviderToolResult,
 } from "./provider";
-import { type Delivery, TrainingDrill } from "./training-drill";
+import { type TrainingCoach, TrainingConversation } from "./training-coach";
+import { type Delivery } from "./training-drill";
 import type { TrainingRenderer } from "./training-renderer";
 
 type LocalDelivery = {
@@ -23,7 +24,7 @@ type LocalDelivery = {
   interpretation: ReturnType<typeof setTimeout> | null;
   deadline: ReturnType<typeof setTimeout> | null;
   pace: ReturnType<typeof setTimeout> | null;
-  prompt: Delivery["prompt"];
+  result: Delivery | null;
 };
 /** Training-only adapter. Local IDs terminate here and never enter provider history. */
 export class TrainingProvider
@@ -41,7 +42,7 @@ export class TrainingProvider
     interruption: "cancel-response",
   } as const;
   private operation: string | null = null;
-  private drill = new TrainingDrill();
+  private drill = new TrainingConversation();
   private delivery: LocalDelivery | null = null;
   private healthy = false;
   private readonly input: NativeConversationProvider;
@@ -67,6 +68,11 @@ export class TrainingProvider
       if (!interpreter.native?.renderNativeSpeech)
         return Promise.reject(new Error("TRAINING_SPEECH_UNAVAILABLE"));
       return interpreter.native.renderNativeSpeech(text, slow, signal);
+    },
+    private readonly coach: TrainingCoach = (context, signal) => {
+      if (!interpreter.native?.coachNativeTraining)
+        return Promise.reject(new Error("TRAINING_COACH_UNAVAILABLE"));
+      return interpreter.native.coachNativeTraining(context, signal);
     },
   ) {
     if (!interpreter.native?.onNativeInterpretation)
@@ -105,7 +111,7 @@ export class TrainingProvider
   async disconnect(): Promise<void> {
     this.retire();
     this.operation = null;
-    this.drill = new TrainingDrill();
+    this.drill = new TrainingConversation();
     this.lastTurn = 0;
     this.healthy = false;
     await this.interpreter.disconnect();
@@ -122,7 +128,7 @@ export class TrainingProvider
   bindNativeOperation(id: string): void {
     this.input.bindNativeOperation(id);
     this.operation = id;
-    this.drill = new TrainingDrill();
+    this.drill = new TrainingConversation();
     this.lastTurn = 0;
   }
   appendNativeInput(pcm: Buffer): void {
@@ -149,7 +155,7 @@ export class TrainingProvider
       interpretation: null,
       deadline: null,
       pace: null,
-      prompt: null,
+      result: null,
     };
     this.delivery = delivery;
     if (!this.response(turn.operationId, delivery.id)) {
@@ -189,97 +195,110 @@ export class TrainingProvider
       final: true,
     });
     if (this.delivery !== d) return;
-    const result = this.drill.answer(event.text, event.unclear);
-    d.prompt = result.prompt;
+    const context = this.drill.context(event.text, event.unclear);
     d.deadline = setTimeout(() => {
       if (this.delivery === d) this.fail();
     }, 60_000);
-    void this.renderer(result.text, result.slow, d.abort.signal).then(
-      (pcm) => {
-        if (this.delivery !== d || d.abort.signal.aborted) return;
-        if (
-          !Buffer.isBuffer(pcm) ||
-          !pcm.length ||
-          pcm.length % 2 ||
-          pcm.length > 2_880_000
-        ) {
-          this.fail();
-          return;
-        }
-        if (
-          !this.transcript({
-            operationId: event.operationId,
-            responseId: d.id,
-            speaker: "rio",
-            text: result.text,
-            final: true,
-          }) ||
-          !this.generationDone(event.operationId, d.id, {
-            itemId: d.item,
-            contentIndex: 0,
-            finalSamples: pcm.length / 2,
-          })
-        ) {
-          this.fail();
-          return;
-        }
-        let start = 0;
-        let nextFrameAt = performance.now();
-        const pump = () => {
-          d.pace = null;
+    void this.coach(context, d.abort.signal)
+      .then(async (decision) => {
+        if (this.delivery !== d || d.abort.signal.aborted) return null;
+        const result = this.drill.accept(context, decision);
+        d.result = result;
+        const pcm = await this.renderer(
+          result.text,
+          result.slow,
+          d.abort.signal,
+        );
+        return { pcm, result };
+      })
+      .then(
+        (rendered) => {
+          if (!rendered) return;
+          const { pcm, result } = rendered;
           if (this.delivery !== d || d.abort.signal.aborted) return;
-          let emitted = 0;
-          do {
-            const frame = pcm.subarray(
-              start * 2,
-              Math.min(pcm.length, start * 2 + 960),
-            );
-            if (
-              !this.audio({
-                operationId: event.operationId,
-                responseId: d.id,
-                itemId: d.item,
-                contentIndex: 0,
-                startSample: start,
-                pcm: frame,
-              })
-            ) {
-              this.fail();
-              return;
-            }
-            start += frame.length / 2;
-            nextFrameAt += frame.length / 2 / 24;
-            if (this.delivery !== d || d.abort.signal.aborted) return;
-            emitted += 1;
-          } while (
-            start < pcm.length / 2 &&
-            emitted < 2 &&
-            performance.now() >= nextFrameAt
-          );
-          if (start === pcm.length / 2) {
-            if (!this.outputDone(event.operationId, d.id, start)) this.fail();
-          } else {
-            // Preserve the media clock across ordinary timer/handler delays.
-            // Bound catch-up work after a stall rather than bursting all PCM.
-            if (emitted === 2 && nextFrameAt <= performance.now())
-              nextFrameAt = performance.now() + 20;
-            d.pace = setTimeout(
-              pump,
-              Math.max(0, nextFrameAt - performance.now()),
-            );
+          if (
+            !Buffer.isBuffer(pcm) ||
+            !pcm.length ||
+            pcm.length % 2 ||
+            pcm.length > 2_880_000
+          ) {
+            this.fail();
+            return;
           }
-        };
-        pump();
-      },
-      () => {
-        if (this.delivery === d && !d.abort.signal.aborted) this.fail();
-      },
-    );
+          if (
+            !this.transcript({
+              operationId: event.operationId,
+              responseId: d.id,
+              speaker: "rio",
+              text: result.text,
+              final: true,
+            }) ||
+            !this.generationDone(event.operationId, d.id, {
+              itemId: d.item,
+              contentIndex: 0,
+              finalSamples: pcm.length / 2,
+            })
+          ) {
+            this.fail();
+            return;
+          }
+          let start = 0;
+          let nextFrameAt = performance.now();
+          const pump = () => {
+            d.pace = null;
+            if (this.delivery !== d || d.abort.signal.aborted) return;
+            let emitted = 0;
+            do {
+              const frame = pcm.subarray(
+                start * 2,
+                Math.min(pcm.length, start * 2 + 960),
+              );
+              if (
+                !this.audio({
+                  operationId: event.operationId,
+                  responseId: d.id,
+                  itemId: d.item,
+                  contentIndex: 0,
+                  startSample: start,
+                  pcm: frame,
+                })
+              ) {
+                this.fail();
+                return;
+              }
+              start += frame.length / 2;
+              nextFrameAt += frame.length / 2 / 24;
+              if (this.delivery !== d || d.abort.signal.aborted) return;
+              emitted += 1;
+            } while (
+              start < pcm.length / 2 &&
+              emitted < 2 &&
+              performance.now() >= nextFrameAt
+            );
+            if (start === pcm.length / 2) {
+              if (!this.outputDone(event.operationId, d.id, start)) this.fail();
+            } else {
+              // Preserve the media clock across ordinary timer/handler delays.
+              // Bound catch-up work after a stall rather than bursting all PCM.
+              if (emitted === 2 && nextFrameAt <= performance.now())
+                nextFrameAt = performance.now() + 20;
+              d.pace = setTimeout(
+                pump,
+                Math.max(0, nextFrameAt - performance.now()),
+              );
+            }
+          };
+          pump();
+        },
+        () => {
+          if (this.delivery === d && !d.abort.signal.aborted) this.fail();
+        },
+      );
   }
   completeNativeDelivery(operation: string, response: string): void {
     const d = this.delivery;
-    if (d && d.turn.operationId === operation && d.id === response)
-      this.drill.heard(d.prompt);
+    if (d?.result && d.turn.operationId === operation && d.id === response)
+      this.drill.heard(d.result);
   }
   notifyNativeResponseRetired(operation: string, response: string): void {
     if (this.delivery?.id === response && this.operation === operation)

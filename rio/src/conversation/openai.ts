@@ -25,6 +25,7 @@ import type {
   ProviderToolProposal,
   ProviderToolResult,
 } from "./provider";
+import { RealtimeTrainingCoach, type TrainingCoach } from "./training-coach";
 import { RealtimeTrainingRenderer } from "./training-renderer";
 
 const MINT_URL = "https://api.openai.com/v1/realtime/client_secrets";
@@ -219,7 +220,9 @@ export class OpenAIProvider
     interruption: "cancel-response",
   } as const;
   private config: ProviderSessionConfig | null = null;
-  private readonly trainingSpeech = new RealtimeTrainingRenderer((event) => {
+  private readonly sendTrainingEvent = (
+    event: Record<string, unknown>,
+  ): void => {
     const conn = this.active;
     if (
       !conn?.alive ||
@@ -235,7 +238,15 @@ export class OpenAIProvider
       event.event_id = eventId;
     }
     this.send(conn, event);
-  });
+  };
+  private readonly trainingSpeech = new RealtimeTrainingRenderer(
+    this.sendTrainingEvent,
+  );
+  private readonly trainingCoach = new RealtimeTrainingCoach(
+    this.sendTrainingEvent,
+  );
+  coachNativeTraining: TrainingCoach = (context, signal) =>
+    this.trainingCoach.decide(context, signal);
   renderNativeSpeech(
     text: string,
     slow: boolean,
@@ -686,7 +697,8 @@ export class OpenAIProvider
       this.config?.interpretationOnly &&
       type !== "input_audio_buffer.cleared"
     ) {
-      if (this.trainingSpeech.handle(event)) return;
+      if (this.trainingCoach.handle(event) || this.trainingSpeech.handle(event))
+        return;
       this.trainingEvent(conn, event);
       return;
     }
@@ -1153,7 +1165,10 @@ export class OpenAIProvider
   private fail(conn: Connection): void {
     if (!conn.alive) return;
     conn.alive = false;
-    if (this.active === conn) this.trainingSpeech.stop();
+    if (this.active === conn) {
+      this.trainingSpeech.stop();
+      this.trainingCoach.stop();
+    }
     conn.ready = false;
     conn.toolOutputs = [];
     conn.toolOutputBytes = 0;
