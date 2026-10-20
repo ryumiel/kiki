@@ -295,16 +295,16 @@ it("distinguishes briefing delivery and pending clearance repetition from inform
     "Current requests for information, help, review and explanations ALWAYS have priority over pending prompts",
   );
   expect(instructions).toContain(
-    "When the scene is unfinished and no clearance is pending, choose action brief with speaker instructor if the learner asks to begin or repeat the briefing",
+    "an explicit request to begin the drill or repeat the briefing uses action brief, speaker instructor, even when phrased as a question.",
   );
   expect(instructions).toContain(
     "Action instructor does not deliver or complete a briefing.",
   );
   expect(instructions).toContain(
-    "a clear request to repeat that clearance, even when phrased as a question, uses action clearance with speaker tower and the complete fixed clearance.",
+    "A clear request to repeat that clearance, even when phrased as a question, uses action clearance with speaker tower and the complete fixed clearance.",
   );
   expect(instructions).toContain(
-    "While that clearance remains pending, current requests for information, help or review use instructor without consuming it; the next ordinary radio turn with clear current words uses clearance with the complete fixed clearance.",
+    "While a clearance remains pending, current requests for information, help or review use instructor without consuming it; the next ordinary radio turn with clear current words uses clearance with the complete fixed clearance.",
   );
   expect(instructions).toContain(
     "if the supplied current transcript is marked unclear or its words are unclear, choose clarify/tower",
@@ -318,4 +318,180 @@ it("distinguishes briefing delivery and pending clearance repetition from inform
   expect(instructions).toContain(
     "After an incorrect or incomplete initial call or readback, ask for the complete initial call or readback again in one transmission",
   );
+});
+
+it("makes briefing action, heard state, and current readback semantics explicit without extra request fields", () => {
+  const f = fixture(instructorDirection);
+  const instructions = f.configure.mock.calls[0][0].instructions as string;
+  expect(instructions).toContain(
+    "never label their briefing as action instructor",
+  );
+  expect(instructions).toContain(
+    "Repeating a briefing does not reset the host stage",
+  );
+  expect(instructions).toContain(
+    "When scene.pending is null, the briefing has already been heard",
+  );
+  expect(instructions).toContain(
+    "Never rebrief a wrong callsign or incomplete initial call after a heard briefing",
+  );
+  expect(instructions).toContain(
+    "BOTH holding short AND Runway Three One Left",
+  );
+  expect(instructions).toContain(
+    "All five correct in this one turn uses complete/tower",
+  );
+  expect(instructions).toContain(
+    "cleared to takeoff versus cleared to take off versus cleared for takeoff",
+  );
+  expect(instructions).toContain(
+    "never excuse a wrong number, negation, uncorrected conflicting values, unclear speech, or a substantive omission",
+  );
+});
+
+it.each([
+  ["initial", "Can you repeat the briefing?", "brief"],
+  [
+    "initial",
+    "Navy Fallon Tower, Hornet One One, holding short Runway Three One Left, ready to depart",
+    "clarify",
+  ],
+  ["readback", "Can you repeat the briefing?", "brief"],
+  [
+    "readback",
+    "Gunfighter 1-1, Runway 31 Left, cleared to takeoff, heading 040, 360.2",
+    "complete",
+  ],
+  [
+    "readback",
+    "Gunfighter One One, Runway Three One Left, NOT cleared for takeoff, heading zero four zero, three six zero point two",
+    "clarify",
+  ],
+])("preserves current %s facts and exact words independently of prior review: %s", async (stage, text, action) => {
+  const result = {
+    action,
+    speaker: action === "brief" ? "instructor" : "tower",
+    slow: false,
+    context: "",
+    dialogue: action === "brief" ? "" : "Current scene response.",
+  };
+  const f = fixture(result);
+  const context = {
+    phase: "released",
+    scene: {
+      stage,
+      pending: null,
+      playback: {
+        status: "complete",
+        text: "Prior requested review, not a briefing.",
+      },
+      recentConversation: [{ role: "rio", text: "Prior requested review." }],
+    },
+    finalTranscript: { text, unclear: false },
+  };
+  const before = structuredClone(context);
+  await expect(
+    f.director.act(context, new AbortController().signal),
+  ).resolves.toEqual(result);
+  expect(f.provider.requestText).toHaveBeenCalledTimes(1);
+  const sent = JSON.parse(vi.mocked(f.provider.requestText).mock.calls[0][0]);
+  expect(sent.scene).toEqual(context.scene);
+  expect(sent.finalTranscript).toEqual(context.finalTranscript);
+  expect(sent.sceneProtocol).toMatchObject({
+    pendingDelivery: null,
+    currentTransmission: stage === "initial" ? "initial_call" : "readback",
+    retryUnit: stage === "initial" ? "initial_call" : "readback",
+  });
+  expect(context).toEqual(before);
+});
+
+it("prioritizes lifecycle action eligibility over briefing intent and pending-clearance radio evaluation", () => {
+  const f = fixture(instructorDirection);
+  const instructions = f.configure.mock.calls[0][0].instructions as string;
+  expect(instructions).toContain(
+    "Apply host lifecycle eligibility FIRST, before request routing or initial/readback evaluation",
+  );
+  expect(instructions).toContain(
+    "If scene.stage=complete, brief, clearance and complete are ineligible",
+  );
+  expect(instructions).toContain(
+    "If scene.pending=clearance, brief is ineligible even for an explicit repeat-briefing request",
+  );
+  expect(instructions).toContain(
+    "unclear words use clarify/tower first; clear current words use clearance/tower repeating the FULL fixed clearance BEFORE evaluating initial-call/readback correctness",
+  );
+  expect(instructions).toContain(
+    "These pending-clearance rules also apply after intervening help/review",
+  );
+});
+
+it.each([
+  [
+    "speculative",
+    "initial",
+    "clearance",
+    "Gunfighter One One, runway Three One Left, cleared for takeoff, heading zero four zero, three six zero point two",
+    false,
+    "clearance",
+  ],
+  [
+    "released",
+    "initial",
+    "clearance",
+    "Repeat the briefing",
+    false,
+    "instructor",
+  ],
+  ["speculative", "complete", null, "Repeat the briefing", false, "instructor"],
+  [
+    "released",
+    "initial",
+    "clearance",
+    "Uncertain radio words",
+    true,
+    "clarify",
+  ],
+])("preserves lifecycle evidence without overriding the model: %s %s/%s", async (phase, stage, pending, text, unclear, action) => {
+  const result = {
+    action,
+    speaker: action === "instructor" ? "instructor" : "tower",
+    slow: false,
+    context: "",
+    dialogue: action === "instructor" ? "" : "Current scene response.",
+  };
+  const f = fixture(result);
+  const context = {
+    phase,
+    scene: {
+      stage,
+      pending,
+      playback: {
+        status: "interrupted",
+        text: "Gunfighter One One, Navy Fallon Tower",
+      },
+    },
+    ...(phase === "released"
+      ? { finalTranscript: { text, unclear } }
+      : { provisionalTranscript: { text, unclear } }),
+  };
+  const before = structuredClone(context);
+  await expect(
+    f.director.act(context, new AbortController().signal),
+  ).resolves.toEqual(result);
+  expect(f.provider.requestText).toHaveBeenCalledTimes(1);
+  const sent = JSON.parse(vi.mocked(f.provider.requestText).mock.calls[0][0]);
+  expect(sent).toMatchObject(context);
+  expect(sent.sceneProtocol.pendingDelivery).toEqual(
+    pending === null
+      ? null
+      : {
+          prompt: "clearance",
+          action: "clearance",
+          speaker: "tower",
+          scope: "complete_prompt",
+          status: "not_fully_heard",
+        },
+  );
+  expect(sent.sceneProtocol.currentTransmission).toBeNull();
+  expect(context).toEqual(before);
 });

@@ -1,0 +1,174 @@
+import { expect, it, vi } from "vitest";
+import { RealtimeFlightInstructorAssessment } from "./flight-instructor";
+import type { OpenAIProvider } from "./openai";
+import {
+  TRAINING_ACCEPTANCE_POLICY,
+  trainingAdvisoryEvidence,
+} from "./training-drill";
+
+function fixture(result: {
+  summary: string;
+  result: "correct" | "needs_practice" | "conversation" | "unclear";
+}) {
+  const configure = vi.fn();
+  const requestText = vi.fn(
+    async (_text: string, _signal: AbortSignal, _tool: string) =>
+      JSON.stringify(result),
+  );
+  const provider = {
+    configure,
+    requestText,
+    getStatus: () => ({ state: "connected" }),
+  } as unknown as OpenAIProvider;
+  return {
+    configure,
+    requestText,
+    assessor: new RealtimeFlightInstructorAssessment(provider),
+  };
+}
+
+it("clarifies orthographic equivalence without removing semantic checks or privacy", () => {
+  const f = fixture({ summary: "Unused", result: "correct" });
+  const instructions = f.configure.mock.calls[0][0].instructions as string;
+  expect(instructions).toContain(
+    "cleared to take off and cleared to takeoff both express cleared for takeoff",
+  );
+  expect(instructions).toContain(
+    "a false patternMatched flag does not mean a required item is absent or wrong",
+  );
+  expect(instructions).toContain(
+    "do not excuse negation, conflicting uncorrected facts, different values, or missing substantive items",
+  );
+  expect(instructions).toContain(JSON.stringify(TRAINING_ACCEPTANCE_POLICY));
+  expect(instructions).toContain("no progression authority");
+  expect(instructions).toContain("Never generate public speech");
+});
+
+it("preserves the real orthographic regression and advisory miss for model judgment", async () => {
+  // A retained live run treated takeoff spacing as a substantive error.
+  const transcript =
+    "Gunfighter one one runway three one left, cleared to takeoff, heading zero four zero, departure three six zero point two.";
+  const reference = trainingAdvisoryEvidence(transcript, "readback");
+  expect(
+    reference.checks.find((check) => check.item === "Takeoff"),
+  ).toMatchObject({ patternMatched: false });
+  const context = {
+    phase: "released",
+    finalTranscript: { text: transcript, unclear: false },
+    scene: { stage: "readback", pending: null },
+    reference,
+  };
+  const result = {
+    summary:
+      "The complete current transmission supplies the five required facts.",
+    result: "correct" as const,
+  };
+  const f = fixture(result);
+  const signal = new AbortController().signal;
+  await expect(f.assessor.assess(context, signal)).resolves.toEqual(result);
+  expect(f.requestText).toHaveBeenCalledExactlyOnceWith(
+    JSON.stringify(context),
+    signal,
+    "private_assessment",
+  );
+});
+
+it("preserves a substantive model concern even when every lexical pattern matches", async () => {
+  const transcript =
+    "Gunfighter One One, Runway Three One Left, not cleared for takeoff, heading zero four zero, Departure three six zero point two.";
+  // Deliberately optimistic pattern observations must never override semantics.
+  const observations = trainingAdvisoryEvidence(transcript, "readback");
+  const reference = {
+    ...observations,
+    checks: observations.checks.map((check) => ({
+      ...check,
+      patternMatched: true,
+    })),
+  };
+  const result = {
+    summary: "The takeoff clearance was negated in the current readback.",
+    result: "needs_practice" as const,
+  };
+  const f = fixture(result);
+  await expect(
+    f.assessor.assess(
+      {
+        phase: "released",
+        finalTranscript: { text: transcript, unclear: false },
+        reference,
+      },
+      new AbortController().signal,
+    ),
+  ).resolves.toEqual(result);
+  expect(f.requestText).toHaveBeenCalledTimes(1);
+});
+
+it.each([
+  "Begin the drill.",
+  "Could you repeat the briefing?",
+])("preserves conversation intent with absent radio patterns: %s", async (text) => {
+  const result = {
+    summary: "The learner requests briefing delivery, not a radio assessment.",
+    result: "conversation" as const,
+  };
+  const f = fixture(result);
+  const context = {
+    phase: "released",
+    scene: { stage: "initial", pending: null },
+    finalTranscript: { text, unclear: false },
+    reference: trainingAdvisoryEvidence(text, "initial"),
+  };
+  expect(context.reference.checks.every((check) => !check.patternMatched)).toBe(
+    true,
+  );
+  await expect(
+    f.assessor.assess(context, new AbortController().signal),
+  ).resolves.toEqual(result);
+  expect(JSON.parse(f.requestText.mock.calls[0][0])).toEqual(context);
+  const instructions = f.configure.mock.calls[0][0].instructions as string;
+  expect(instructions).toContain("before applying any radio-item checklist");
+  expect(instructions).toContain(
+    "absent radio items are not practice defects in these requests",
+  );
+  expect(instructions).toContain(
+    "these examples are not an exhaustive phrase list",
+  );
+  expect(instructions).toContain(
+    "Only actual radio attempts receive current-turn radio correctness assessment",
+  );
+});
+
+it("preserves supplied uncertainty even when readable fragments suggest a request", async () => {
+  const result = {
+    summary:
+      "The supplied final transcript is uncertain; current intent is not established.",
+    result: "unclear" as const,
+  };
+  const f = fixture(result);
+  const context = {
+    phase: "released",
+    scene: { stage: "initial", pending: "clearance" },
+    finalTranscript: { text: "Could you repeat the clearance?", unclear: true },
+    reference: trainingAdvisoryEvidence(
+      "Could you repeat the clearance?",
+      "initial",
+      true,
+    ),
+  };
+  await expect(
+    f.assessor.assess(context, new AbortController().signal),
+  ).resolves.toEqual(result);
+  expect(JSON.parse(f.requestText.mock.calls[0][0])).toEqual(context);
+  const instructions = f.configure.mock.calls[0][0].instructions as string;
+  expect(instructions).toContain(
+    "First inspect finalTranscript.unclear: when true, return result unclear",
+  );
+  expect(instructions).toContain(
+    "Only when the supplied final transcript is clear, determine its communicative purpose",
+  );
+  expect(
+    instructions.indexOf("First inspect finalTranscript.unclear"),
+  ).toBeLessThan(
+    instructions.indexOf("Only when the supplied final transcript is clear"),
+  );
+});

@@ -120,7 +120,10 @@ action-to-prompt delivery mapping and complete current-transmission retry unit.
 These are lifecycle and lesson facts, not an inferred learner intent or assessment;
 the Director still chooses the action and wording. Only measured delivery of a
 `brief` action satisfies a pending briefing; conversational Instructor delivery
-does not. At release, matching speculative work
+does not. Director instructions distinguish briefing delivery requests from
+informational questions and use host pending state rather than recent dialogue
+to determine whether the briefing was heard. Repeating a briefing preserves
+the host stage and its next radio task. At release, matching speculative work
 can be reused while the private Instructor assesses the final transcript.
 Without a reusable candidate, final Director generation and assessment run
 concurrently. The Director need
@@ -146,8 +149,10 @@ boundary does not erase that history.
 The [deterministic evaluator](src/conversation/training-drill.ts) supplies private
 advisory pattern findings from the shared transcript to both semantic roles.
 Both receive the same structured lesson acceptance policy. Recognition remains
-probabilistic. Pattern matches neither award nor veto scenario transitions or
-learning assessments. The Director proposes scene actions; the Host validates
+probabilistic. Both semantic roles judge current spoken meaning independently
+of transcript spacing and lexical matches; substantive omissions, negation and
+wrong values still require correction. Pattern matches neither award nor veto
+scenario transitions or learning assessments. The Director proposes scene actions; the Host validates
 turn authority, stage and measured prompt prerequisites. The Instructor supplies
 learning feedback without controlling the tower's response. Ordinary radio
 exchanges contain role dialogue, not grading checklists.

@@ -2096,3 +2096,69 @@ it("public review retains a correct semantic judgment without exposing private l
     "patternMatched",
   );
 });
+
+it("a repeated briefing preserves readback stage and supplies its authoritative next task", async () => {
+  const f = await fixture();
+  await f.brief();
+  f.setText(LESSON.initial);
+  f.setDirection(clearance);
+  f.capture();
+  f.release();
+  await vi.waitFor(() => expect(f.done).toHaveBeenCalledTimes(2));
+  expect(
+    f.session.nativePlayback(
+      f.op,
+      f.done.mock.calls[1][1],
+      f.done.mock.calls[1][2],
+      "complete",
+    ),
+  ).toBe(true);
+  expect(Reflect.get(f.provider, "scene").stage).toBe("readback");
+  f.setText("Repeat the briefing");
+  f.setDirection({
+    action: "brief",
+    speaker: "instructor",
+    dialogue: "",
+    context: "Repeat the lesson",
+    slow: false,
+  });
+  f.capture();
+  f.release();
+  await vi.waitFor(() => expect(f.base.nativeTexts).toHaveLength(2));
+  expect(JSON.parse(f.base.context!.state!).scene).toMatchObject({
+    stage: "readback",
+    pending: "brief",
+  });
+  const instructions = f.base.configuration!.instructions;
+  expect(instructions).toContain(
+    "initial requests the complete initial call; readback requests the complete clearance readback",
+  );
+  expect(instructions).toContain(
+    "in readback, replace the lesson card's initial-call task with the full readback task",
+  );
+  f.say("This is training only. Give the complete clearance readback.");
+  expect(Reflect.get(f.provider, "scene").context()).toMatchObject({
+    stage: "readback",
+    pending: null,
+  });
+  f.setText(LESSON.readback);
+  f.setDirection({
+    action: "complete",
+    speaker: "tower",
+    dialogue: "Readback correct. Drill complete.",
+    context: "",
+    slow: false,
+  });
+  f.capture();
+  f.release();
+  await vi.waitFor(() => expect(f.done).toHaveBeenCalledTimes(4));
+  expect(
+    f.session.nativePlayback(
+      f.op,
+      f.done.mock.calls[3][1],
+      f.done.mock.calls[3][2],
+      "complete",
+    ),
+  ).toBe(true);
+  expect(Reflect.get(f.provider, "scene").stage).toBe("complete");
+});
