@@ -21,6 +21,17 @@ import { TrainingProvider } from "./training";
 import { referenceCoach } from "./training-coach-fixture";
 import { LESSON } from "./training-drill";
 
+const timingLog = vi.hoisted(() => vi.fn());
+vi.mock("../logging", () => ({
+  createLogger: () => ({
+    debug: timingLog,
+    info: vi.fn(),
+    warn: vi.fn(),
+    error: vi.fn(),
+    fatal: vi.fn(),
+  }),
+}));
+
 const cleanup: Array<() => Promise<void>> = [];
 const onDarwin = it.skipIf(process.platform !== "darwin");
 
@@ -192,6 +203,7 @@ it("resets pacing debt on starvation and fences canceled or replaced dispatches"
 
 afterEach(async () => {
   for (const fn of cleanup.splice(0).reverse()) await fn();
+  timingLog.mockReset();
 });
 
 async function fixture(
@@ -4975,4 +4987,115 @@ it.each([
     .at(-1)!
     .send(JSON.stringify({ type: "session.updated", session: update.session }));
   expect(await restarted).toBeTruthy();
+});
+
+it.each([
+  "success",
+  "cancelled",
+  "logger-throws",
+])("records private monotonic text timing for %s without changing settlement", async (kind) => {
+  const f = await fixture();
+  f.provider.configure({
+    profile: INITIAL_AIRBRIDGE_PROFILE,
+    textOnly: true,
+    instructions: "PRIVATE-INSTRUCTIONS-é",
+    tools: [],
+  });
+  cleanup.push(() => f.provider.disconnect());
+  const connected = f.provider.connect();
+  await vi.waitFor(() => expect(f.received).toHaveLength(1));
+  f.send({
+    type: "session.updated",
+    session: (f.received[0] as { session: object }).session,
+  });
+  await connected;
+  const controller = new AbortController();
+  const input = JSON.stringify({
+    phase: "released",
+    turn: {
+      operationId: "op-timing",
+      utteranceId: 4,
+      authorityEpoch: 2,
+      ignored: "PRIVATE-TURN",
+    },
+    finalTranscript: { text: "PRIVATE-TRANSCRIPT-é" },
+  });
+  if (kind === "logger-throws")
+    timingLog.mockImplementation(() => {
+      throw new Error("LOGGER");
+    });
+  const onArguments = vi.fn();
+  const pending = f.provider.requestText(
+    input,
+    controller.signal,
+    "radio_scene",
+    { isolated: true, onArguments },
+  );
+  const rejection =
+    kind === "cancelled"
+      ? expect(pending).rejects.toThrow("OPENAI_SETUP_FAILED")
+      : undefined;
+  await vi.waitFor(() => expect(f.received).toHaveLength(2));
+  f.send({ type: "response.created", response: { id: "timing-response" } });
+  f.send({
+    type: "response.function_call_arguments.delta",
+    response_id: "timing-response",
+    item_id: "timing-item",
+    delta: '{"private":"OUTPUT"}',
+  });
+  // Wait for the first validated streamed delta before cancelling or settling.
+  await vi.waitFor(() => expect(onArguments).toHaveBeenCalledOnce());
+  if (kind === "cancelled") {
+    controller.abort();
+    await rejection;
+  } else {
+    f.send({
+      type: "response.done",
+      response: {
+        id: "timing-response",
+        status: "completed",
+        output: [
+          {
+            id: "timing-item",
+            type: "function_call",
+            name: "radio_scene",
+            call_id: "timing-call",
+            arguments: '{"private":"OUTPUT"}',
+          },
+        ],
+      },
+    });
+    await expect(pending).resolves.toBe('{"private":"OUTPUT"}');
+  }
+  const calls = timingLog.mock.calls.filter(
+    (call) => call[1] === "Text request timing",
+  );
+  expect(calls).toHaveLength(1);
+  const metadata = calls[0][0];
+  expect(metadata).toMatchObject({
+    operationId: "op-timing",
+    utteranceId: 4,
+    authorityEpoch: 2,
+    phase: "released",
+    isolated: true,
+    tool: "radio_scene",
+    inputBytes: Buffer.byteLength(input),
+    instructionsBytes: Buffer.byteLength("PRIVATE-INSTRUCTIONS-é"),
+    toolsBytes: 2,
+    outcome: kind === "cancelled" ? "cancelled" : "success",
+  });
+  expect(metadata.requestId).toEqual(expect.any(String));
+  expect(metadata.enqueueAtMonotonicMs).toBeGreaterThanOrEqual(
+    metadata.startedAtMonotonicMs,
+  );
+  expect(metadata.responseCreatedAfterEnqueueMs).toBeGreaterThanOrEqual(0);
+  expect(metadata.firstArgumentsAfterEnqueueMs).toBeGreaterThanOrEqual(
+    metadata.responseCreatedAfterEnqueueMs,
+  );
+  expect(metadata.settledAfterEnqueueMs).toBeGreaterThanOrEqual(
+    metadata.firstArgumentsAfterEnqueueMs,
+  );
+  expect(JSON.stringify(metadata)).not.toMatch(
+    /PRIVATE|OUTPUT|fake-access|fake-ephemeral/,
+  );
 });

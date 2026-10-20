@@ -10,9 +10,21 @@ import {
 import { LESSON } from "./training-drill";
 import type { SceneDirection, TowerSceneAction } from "./training-scene";
 
+const candidateLog = vi.hoisted(() => vi.fn());
+vi.mock("../logging", () => ({
+  createLogger: () => ({
+    debug: candidateLog,
+    info: vi.fn(),
+    warn: vi.fn(),
+    error: vi.fn(),
+    fatal: vi.fn(),
+  }),
+}));
+
 const sessions: ConversationSession[] = [];
 afterEach(async () => {
   for (const session of sessions.splice(0)) await session.close();
+  candidateLog.mockReset();
 });
 const deferred = <T>() => {
   let resolve!: (value: T) => void;
@@ -1482,4 +1494,149 @@ it("Director advisory observes exact supplied provisional and final words indepe
   ).toBe(false);
   expect(final.finalTranscript.text).toContain("Hornet");
   expect(final.reference).not.toHaveProperty("result");
+});
+
+function candidateEvents() {
+  return candidateLog.mock.calls
+    .filter((call) => call[1] === "Training candidate timing")
+    .map((call) => call[0]);
+}
+it("explains held candidate eligibility, stability, and final reuse without transcript telemetry", async () => {
+  const f = await fixture();
+  vi.useFakeTimers();
+  try {
+    f.capture();
+    f.partial("Begin");
+    f.partial("Begin the drill");
+    await vi.advanceTimersByTimeAsync(251);
+    expect(f.audio).not.toHaveBeenCalled();
+    f.release();
+    await vi.advanceTimersByTimeAsync(100);
+    expect(f.director.act).toHaveBeenCalledTimes(1);
+    expect(candidateEvents()).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          event: "rejected",
+          reason: "held_partial_incomplete",
+          whilePttHeld: true,
+        }),
+        expect.objectContaining({
+          event: "scheduled",
+          reason: "eligible",
+          requiredStableMs: 250,
+        }),
+        expect.objectContaining({
+          event: "dispatch",
+          reason: "stable_candidate",
+          whilePttHeld: true,
+        }),
+        expect.objectContaining({
+          event: "reuse",
+          reason: "normalized_final_match",
+          whilePttHeld: false,
+        }),
+        expect.objectContaining({
+          event: "final_comparison",
+          releasedPartialNormalizedMatch: true,
+          latestHeldPartialNormalizedMatch: true,
+          latestCompleteHeldPartialNormalizedMatch: true,
+          candidateNormalizedMatch: true,
+        }),
+      ]),
+    );
+    expect(JSON.stringify(candidateEvents())).not.toContain("Begin the drill");
+    for (const event of candidateEvents()) {
+      expect(event).toMatchObject({
+        operationId: f.op,
+        utteranceId: 1,
+        authorityEpoch: expect.any(Number),
+        stableAgeMs: expect.any(Number),
+        partialCharacters: expect.any(Number),
+      });
+      expect(
+        Object.keys(event).some((key) =>
+          /text|hash|grade|reference|dialogue/i.test(key),
+        ),
+      ).toBe(false);
+    }
+  } finally {
+    vi.useRealTimers();
+  }
+});
+it("records a useful held candidate cancelled by release before its debounce", async () => {
+  const f = await fixture();
+  vi.useFakeTimers();
+  try {
+    f.capture();
+    f.partial("Begin the drill");
+    await vi.advanceTimersByTimeAsync(100);
+    f.release();
+    await vi.advanceTimersByTimeAsync(100);
+    expect(f.director.act).toHaveBeenCalledTimes(1);
+    expect(candidateEvents()).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          event: "released",
+          reason: "debounce_cancelled",
+        }),
+        expect.objectContaining({
+          event: "final_comparison",
+          latestCompleteHeldPartialNormalizedMatch: true,
+          latestCompleteHeldPartialBeforeReleaseMs: 100,
+          candidateNormalizedMatch: null,
+        }),
+        expect.objectContaining({
+          event: "authoritative",
+          reason: "no_reusable_candidate",
+        }),
+      ]),
+    );
+  } finally {
+    vi.useRealTimers();
+  }
+});
+it("records mismatching candidates without weakening speculative final admission", async () => {
+  const f = await fixture();
+  vi.useFakeTimers();
+  try {
+    f.capture();
+    f.partial("Begin the drill");
+    await vi.advanceTimersByTimeAsync(251);
+    f.setText("Begin the corrected drill");
+    f.release();
+    await vi.advanceTimersByTimeAsync(100);
+    expect(f.director.act).toHaveBeenCalledTimes(2);
+    expect(candidateEvents()).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ event: "discard", reason: "final_mismatch" }),
+        expect.objectContaining({
+          event: "final_comparison",
+          candidateNormalizedMatch: false,
+          latestCompleteHeldPartialNormalizedMatch: false,
+        }),
+      ]),
+    );
+    expect(f.audio).not.toHaveBeenCalled();
+  } finally {
+    vi.useRealTimers();
+  }
+});
+it("keeps scheduling and publication intact when candidate logging throws", async () => {
+  const f = await fixture();
+  candidateLog.mockImplementation(() => {
+    throw new Error("logging failed");
+  });
+  vi.useFakeTimers();
+  try {
+    f.capture();
+    f.partial("Begin the drill");
+    await vi.advanceTimersByTimeAsync(251);
+    f.release();
+    await vi.advanceTimersByTimeAsync(100);
+    expect(f.director.act).toHaveBeenCalledTimes(1);
+    expect(f.base.nativeTexts).toEqual(["Begin the drill"]);
+  } finally {
+    candidateLog.mockReset();
+    vi.useRealTimers();
+  }
 });

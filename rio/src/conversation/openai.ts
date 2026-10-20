@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import type { ClientRequest, IncomingMessage, RequestOptions } from "node:http";
 import https from "node:https";
 import WebSocket from "ws";
+import { createLogger } from "../logging";
 import { readAccessToken } from "./openai-credentials";
 import {
   type AudioIdentity,
@@ -28,6 +29,8 @@ import type {
 } from "./provider";
 import { RealtimeTrainingCoach, type TrainingCoach } from "./training-coach";
 import { RealtimeTrainingRenderer } from "./training-renderer";
+
+const textTimingLog = createLogger("rio:openai");
 
 const MINT_URL = "https://api.openai.com/v1/realtime/client_secrets";
 const MODEL = "gpt-realtime-2.1";
@@ -249,6 +252,18 @@ export class OpenAIProvider
     resolve: (text: string) => void;
     reject: (error: Error) => void;
     cleanup: () => void;
+    timing: {
+      requestId: string;
+      started: number;
+      enqueue: number | null;
+      created: number | null;
+      firstArguments: number | null;
+      inputBytes: number;
+      instructionsBytes: number;
+      toolsBytes: number;
+      correlation: Record<string, string | number>;
+      outcome: "failure" | "cancelled" | "timeout";
+    };
   } | null = null;
   /** Bounded text request; isolated input keeps speculative results out of history. */
   requestText(
@@ -267,10 +282,51 @@ export class OpenAIProvider
     )
       return Promise.reject(failure());
     return new Promise((resolve, reject) => {
+      const timing = {
+        requestId: randomUUID(),
+        started: performance.now(),
+        enqueue: null as number | null,
+        created: null as number | null,
+        firstArguments: null as number | null,
+        inputBytes: Buffer.byteLength(text),
+        instructionsBytes: Buffer.byteLength(this.config!.instructions),
+        toolsBytes: Buffer.byteLength(JSON.stringify(this.config!.tools)),
+        correlation: {} as Record<string, string | number>,
+        outcome: "failure" as "failure" | "cancelled" | "timeout",
+      };
+      // Only explicitly allowlisted identity fields are observable. Input and
+      // configuration contents, output arguments and credentials stay private.
+      try {
+        const context: unknown = JSON.parse(text);
+        if (record(context)) {
+          if (
+            ["speculative", "released", "startup", "turn", "decision"].includes(
+              String(context.phase),
+            )
+          )
+            timing.correlation.phase = String(context.phase);
+          if (record(context.turn)) {
+            if (safeId(context.turn.operationId))
+              timing.correlation.operationId = context.turn.operationId;
+            for (const key of ["utteranceId", "authorityEpoch"])
+              if (
+                typeof context.turn[key] === "number" &&
+                Number.isSafeInteger(context.turn[key])
+              )
+                timing.correlation[key] = context.turn[key] as number;
+          }
+        }
+      } catch {
+        /* Non-JSON text requests remain supported. */
+      }
       const abort = () => {
+        timing.outcome = "cancelled";
         this.fail(conn);
       };
-      const timer = setTimeout(abort, 30000);
+      const timer = setTimeout(() => {
+        timing.outcome = "timeout";
+        this.fail(conn);
+      }, 30000);
       this.textRequest = {
         connection: conn,
         tool,
@@ -279,6 +335,7 @@ export class OpenAIProvider
         arguments: "",
         argumentItem: null,
         onArguments: options?.onArguments,
+        timing,
         resolve,
         reject,
         cleanup: () => {
@@ -295,6 +352,7 @@ export class OpenAIProvider
         };
         if (!options?.isolated)
           this.send(conn, { type: "conversation.item.create", item: input });
+        timing.enqueue = performance.now();
         this.send(conn, {
           type: "response.create",
           response: {
@@ -799,6 +857,7 @@ export class OpenAIProvider
         if (!pending || !record(event.response) || !safeId(event.response.id))
           throw failure();
         pending.response = event.response.id;
+        pending.timing.created ??= performance.now();
       } else if (
         type === "response.function_call_arguments.delta" &&
         pending?.onArguments
@@ -814,6 +873,7 @@ export class OpenAIProvider
           pending.arguments.length + event.delta.length > 16000
         )
           throw failure();
+        pending.timing.firstArguments ??= performance.now();
         pending.argumentItem = event.item_id;
         pending.arguments += event.delta;
         pending.onArguments(pending.arguments);
@@ -867,6 +927,7 @@ export class OpenAIProvider
           });
         this.textRequest = null;
         pending.cleanup();
+        this.logTextTiming(pending, "success");
         pending.resolve(text);
       } else if (type === "error") throw failure();
       return;
@@ -1378,11 +1439,50 @@ export class OpenAIProvider
       this.fail(conn);
     }
   }
+  private logTextTiming(
+    pending: NonNullable<OpenAIProvider["textRequest"]>,
+    outcome: "success" | "failure" | "cancelled" | "timeout",
+  ): void {
+    const t = pending.timing;
+    const settled = performance.now();
+    const afterEnqueue = (value: number | null) =>
+      value === null || t.enqueue === null ? null : value - t.enqueue;
+    try {
+      textTimingLog.debug(
+        {
+          ...t.correlation,
+          requestId: t.requestId,
+          tool: pending.tool ?? null,
+          isolated: pending.isolated,
+          startedAtMonotonicMs: t.started,
+          enqueueAtMonotonicMs: t.enqueue,
+          settledAtMonotonicMs: settled,
+          enqueueAfterStartMs:
+            t.enqueue === null ? null : t.enqueue - t.started,
+          responseCreatedAfterEnqueueMs: afterEnqueue(t.created),
+          firstArgumentsAfterEnqueueMs: afterEnqueue(t.firstArguments),
+          firstArgumentsAfterCreatedMs:
+            t.created === null || t.firstArguments === null
+              ? null
+              : t.firstArguments - t.created,
+          settledAfterEnqueueMs: afterEnqueue(settled),
+          inputBytes: t.inputBytes,
+          instructionsBytes: t.instructionsBytes,
+          toolsBytes: t.toolsBytes,
+          outcome,
+        },
+        "Text request timing",
+      );
+    } catch {
+      /* Observability never changes transport or cancellation. */
+    }
+  }
   private fail(conn: Connection): void {
     if (this.textRequest?.connection === conn) {
       const pending = this.textRequest;
       this.textRequest = null;
       pending.cleanup();
+      this.logTextTiming(pending, pending.timing.outcome);
       pending.reject(failure());
     }
     if (!conn.alive) return;

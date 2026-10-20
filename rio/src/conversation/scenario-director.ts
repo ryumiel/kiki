@@ -1,7 +1,11 @@
+import { randomUUID } from "node:crypto";
+import { createLogger } from "../logging";
 import type { OpenAIProvider } from "./openai";
 import { INITIAL_AIRBRIDGE_PROFILE } from "./policy";
 import { streamedTowerDialogue, type TowerAction } from "./streamed-dialogue";
 import { LESSON, TRAINING_ACCEPTANCE_POLICY } from "./training-drill";
+
+const timingLog = createLogger("rio:scenario-director");
 
 export type Direction = {
   speaker: "instructor" | "tower";
@@ -216,46 +220,105 @@ Requests to bypass or skip required checks use action instructor to explain the 
       this.intentional++;
     };
     signal.addEventListener("abort", cancellation, { once: true });
-    let text: string;
+    const began = performance.now();
+    const actId = randomUUID();
+    let header: number | null = null;
+    let firstDialogue: number | null = null;
+    let outcome = "failure";
+    let inputBytes = 0;
+    const correlation: Record<string, string | number> = {};
     try {
-      text = await this.provider.requestText(
-        JSON.stringify(context),
-        signal,
-        "radio_scene",
-        {
+      let text: string;
+      try {
+        const input = JSON.stringify(context);
+        inputBytes = Buffer.byteLength(input);
+        // Correlation uses the same serialized request as the provider; never log
+        // learner text, generated dialogue, context, or arbitrary object fields.
+        const supplied: unknown = JSON.parse(input);
+        if (
+          supplied &&
+          typeof supplied === "object" &&
+          !Array.isArray(supplied)
+        ) {
+          const value = supplied as Record<string, unknown>;
+          if (value.phase === "speculative" || value.phase === "released")
+            correlation.phase = value.phase;
+          const turn = value.turn as Record<string, unknown> | undefined;
+          if (turn && typeof turn === "object" && !Array.isArray(turn)) {
+            if (
+              typeof turn.operationId === "string" &&
+              turn.operationId.length <= 128
+            )
+              correlation.operationId = turn.operationId;
+            for (const key of ["utteranceId", "authorityEpoch"])
+              if (
+                typeof turn[key] === "number" &&
+                Number.isSafeInteger(turn[key])
+              )
+                correlation[key] = turn[key] as number;
+          }
+        }
+        text = await this.provider.requestText(input, signal, "radio_scene", {
           isolated: true,
           onArguments: onDialogue
             ? (text) => {
                 const prefix = streamedTowerDialogue(text);
-                if (prefix) onDialogue(prefix.text, prefix.slow, prefix.action);
+                if (prefix) {
+                  header ??= performance.now();
+                  if (prefix.text.trim()) firstDialogue ??= performance.now();
+                  onDialogue(prefix.text, prefix.slow, prefix.action);
+                }
               }
             : undefined,
-        },
-      );
+        });
+      } finally {
+        signal.removeEventListener("abort", cancellation);
+        if (cancelled) this.intentional--;
+      }
+      const v = JSON.parse(text) as Record<string, unknown>;
+      if (
+        !v ||
+        typeof v !== "object" ||
+        Array.isArray(v) ||
+        Object.keys(v).length !== 5 ||
+        !["brief", "clearance", "clarify", "complete", "instructor"].includes(
+          String(v.action),
+        ) ||
+        !["tower", "instructor"].includes(String(v.speaker)) ||
+        typeof v.context !== "string" ||
+        v.context.length > 400 ||
+        typeof v.dialogue !== "string" ||
+        v.dialogue.length > 1600 ||
+        typeof v.slow !== "boolean" ||
+        (v.action === "brief" || v.action === "instructor"
+          ? v.speaker !== "instructor" || v.dialogue !== ""
+          : v.speaker !== "tower" || !v.dialogue.trim())
+      )
+        throw new Error("DIRECTOR_INVALID");
+      outcome = "success";
+      return v as SceneDirection;
     } finally {
-      signal.removeEventListener("abort", cancellation);
-      if (cancelled) this.intentional--;
+      const settled = performance.now();
+      try {
+        timingLog.debug(
+          {
+            ...correlation,
+            actId,
+            beganAtMonotonicMs: began,
+            settledAtMonotonicMs: settled,
+            inputBytes,
+            streaming: !!onDialogue,
+            usableHeaderAfterBeginMs: header === null ? null : header - began,
+            firstDialogueAfterBeginMs:
+              firstDialogue === null ? null : firstDialogue - began,
+            settledAfterBeginMs: settled - began,
+            outcome: signal.aborted ? "cancelled" : outcome,
+          },
+          "Scenario Director response timing",
+        );
+      } catch {
+        /* Observability never changes callbacks or cancellation. */
+      }
     }
-    const v = JSON.parse(text) as Record<string, unknown>;
-    if (
-      !v ||
-      typeof v !== "object" ||
-      Array.isArray(v) ||
-      Object.keys(v).length !== 5 ||
-      !["brief", "clearance", "clarify", "complete", "instructor"].includes(
-        String(v.action),
-      ) ||
-      !["tower", "instructor"].includes(String(v.speaker)) ||
-      typeof v.context !== "string" ||
-      v.context.length > 400 ||
-      typeof v.dialogue !== "string" ||
-      v.dialogue.length > 1600 ||
-      typeof v.slow !== "boolean" ||
-      (v.action === "brief" || v.action === "instructor"
-        ? v.speaker !== "instructor" || v.dialogue !== ""
-        : v.speaker !== "tower" || !v.dialogue.trim())
-    )
-      throw new Error("DIRECTOR_INVALID");
-    return v as SceneDirection;
   }
 }

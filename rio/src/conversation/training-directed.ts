@@ -97,6 +97,9 @@ type Turn = {
   releasedMonotonic: number | null;
   partialChangedMonotonic: number | null;
   releasedPartial: string | null;
+  heldPartial: string | null;
+  completeHeldPartial: string | null;
+  completeHeldPartialMonotonic: number | null;
   finalResolved: boolean;
   silent: boolean;
   text: string;
@@ -208,6 +211,9 @@ export class DirectorTrainingProvider implements ConversationProvider {
           releasedMonotonic: null,
           partialChangedMonotonic: null,
           releasedPartial: null,
+          heldPartial: null,
+          completeHeldPartial: null,
+          completeHeldPartialMonotonic: null,
           finalResolved: false,
           silent: true,
           text: "",
@@ -230,6 +236,7 @@ export class DirectorTrainingProvider implements ConversationProvider {
           if (text.length > 4096) {
             if (turn.debounce) clearTimeout(turn.debounce);
             turn.debounce = null;
+            this.candidateTiming(turn, "rejected", "oversize_partial");
             turn.partial = "";
             turn.speculation?.audio.cancel();
             return; // Never turn a truncated utterance into a complete candidate.
@@ -240,6 +247,14 @@ export class DirectorTrainingProvider implements ConversationProvider {
             turn.partial = bounded;
             turn.partialChangedAt = Date.now();
             turn.partialChangedMonotonic = performance.now();
+            if (!turn.released) {
+              turn.heldPartial = bounded;
+              if (completeLookingPartial(bounded.trim())) {
+                turn.completeHeldPartial = bounded;
+                turn.completeHeldPartialMonotonic =
+                  turn.partialChangedMonotonic;
+              }
+            }
             this.scheduleSpeculation(turn);
           }
           if (
@@ -298,6 +313,11 @@ export class DirectorTrainingProvider implements ConversationProvider {
         turn.released = true;
         turn.releasedMonotonic = performance.now();
         turn.releasedPartial = turn.partial;
+        this.candidateTiming(
+          turn,
+          "released",
+          turn.debounce ? "debounce_cancelled" : "capture_complete",
+        );
         if (turn.debounce) clearTimeout(turn.debounce);
         turn.debounce = null;
         this.pending = true;
@@ -443,6 +463,8 @@ export class DirectorTrainingProvider implements ConversationProvider {
   }
   private invalidateTurn() {
     this.clearDeliveryTimer();
+    if (this.turn && !this.turn.controller.signal.aborted)
+      this.candidateTiming(this.turn, "cancelled", "turn_invalidated");
     if (this.turn?.debounce) clearTimeout(this.turn.debounce);
     this.turn?.controller.abort();
     this.turn?.speculation?.audio.cancel();
@@ -549,25 +571,82 @@ export class DirectorTrainingProvider implements ConversationProvider {
       state: JSON.stringify(this.contextProjection(context)),
     });
   }
+  /** Metadata only: never log transcript content, fingerprints, or advisory grades. */
+  private candidateTiming(
+    turn: Turn,
+    event: string,
+    reason: string,
+    extra: Record<string, number | boolean | string | null> = {},
+  ) {
+    try {
+      const now = performance.now();
+      log.debug(
+        {
+          ...turn.identity,
+          event,
+          reason,
+          observedMonotonicMs: now,
+          whilePttHeld: !turn.released,
+          finalResolved: turn.finalResolved,
+          partialCharacters: turn.partial.length,
+          partialWords: turn.partial.trim()
+            ? turn.partial.trim().split(/\s+/).length
+            : 0,
+          stableAgeMs:
+            turn.partialChangedMonotonic === null
+              ? null
+              : now - turn.partialChangedMonotonic,
+          requiredStableMs: turn.released ? 50 : 250,
+          sinceBeginMs: now - turn.beganMonotonic,
+          sinceReleaseMs:
+            turn.releasedMonotonic === null
+              ? null
+              : now - turn.releasedMonotonic,
+          speculativeCount: turn.speculativeCount,
+          ...extra,
+        },
+        "Training candidate timing",
+      );
+    } catch {
+      /* Instrumentation must never affect candidate scheduling or authority. */
+    }
+  }
   private scheduleSpeculation(turn: Turn) {
-    if (turn.debounce) clearTimeout(turn.debounce);
+    if (turn.debounce) {
+      this.candidateTiming(turn, "timer_cancelled", "reevaluated");
+      clearTimeout(turn.debounce);
+    }
     turn.debounce = null;
     const text = turn.partial.trim();
-    if (
-      !this.current(turn) ||
-      turn.finalResolved ||
-      (turn.released &&
-        (turn.partial === turn.releasedPartial ||
-          !/[.!?]["'”’)]*\s*$/u.test(text))) ||
-      // Spend one candidate while held; reserve one for a new finalizing delta.
-      turn.speculativeCount >= (turn.released ? 2 : 1) ||
-      (!turn.released && !completeLookingPartial(text)) ||
-      text.length < 12 ||
-      text.split(/\s+/).length < 3 ||
-      normalizeSpeculativeTranscript(text) ===
-        normalizeSpeculativeTranscript(turn.speculation?.text ?? "")
-    )
+    // Preserve the scheduler's ordered guards; these reasons describe hints,
+    // never field correctness or permission to publish provisional output.
+    const reason = !this.current(turn)
+      ? "turn_inactive"
+      : turn.finalResolved
+        ? "final_resolved"
+        : turn.released && turn.partial === turn.releasedPartial
+          ? "unchanged_release_partial"
+          : turn.released && !/[.!?]["'”’)]*\s*$/u.test(text)
+            ? "finalizing_boundary_missing"
+            : turn.speculativeCount >= (turn.released ? 2 : 1)
+              ? "candidate_budget_exhausted"
+              : !turn.released && !completeLookingPartial(text)
+                ? "held_partial_incomplete"
+                : text.length < 12
+                  ? "too_few_characters"
+                  : text.split(/\s+/).length < 3
+                    ? "too_few_words"
+                    : normalizeSpeculativeTranscript(text) ===
+                        normalizeSpeculativeTranscript(
+                          turn.speculation?.text ?? "",
+                        )
+                      ? "same_candidate"
+                      : null;
+    if (reason) {
+      this.candidateTiming(turn, "rejected", reason);
       return;
+    }
+    this.candidateTiming(turn, "scheduled", "eligible");
     turn.debounce = setTimeout(
       () => {
         turn.debounce = null;
@@ -575,8 +654,19 @@ export class DirectorTrainingProvider implements ConversationProvider {
           !this.current(turn) ||
           turn.finalResolved ||
           (turn.speculation && !turn.speculation.settled)
-        )
+        ) {
+          this.candidateTiming(
+            turn,
+            "rejected",
+            !this.current(turn)
+              ? "turn_inactive"
+              : turn.finalResolved
+                ? "final_resolved"
+                : "candidate_in_flight",
+          );
           return;
+        }
+        this.candidateTiming(turn, "dispatch", "stable_candidate");
         turn.speculation?.audio.cancel();
         turn.speculativeCount++;
         const job = this.direct(turn, turn.partial, false, true);
@@ -838,12 +928,33 @@ export class DirectorTrainingProvider implements ConversationProvider {
     const interpreted = await this.transcription.commit(turn.controller.signal);
     if (!this.current(turn)) return;
     turn.finalResolved = true;
+    if (turn.debounce)
+      this.candidateTiming(turn, "timer_cancelled", "final_resolved");
     if (turn.debounce) clearTimeout(turn.debounce);
     turn.debounce = null;
     if (interpreted.text.length > 4096)
       throw new Error("TRAINING_TRANSCRIPT_TOO_LONG");
     turn.text = turn.silent ? "" : interpreted.text;
     turn.unclear = turn.silent || interpreted.unclear;
+    const normalizedFinal = normalizeSpeculativeTranscript(turn.text);
+    const matchesFinal = (partial: string | null) =>
+      partial === null
+        ? null
+        : normalizeSpeculativeTranscript(partial) === normalizedFinal;
+    this.candidateTiming(turn, "final_comparison", "final_confirmed", {
+      unclear: turn.unclear,
+      releasedPartialNormalizedMatch: matchesFinal(turn.releasedPartial),
+      latestHeldPartialNormalizedMatch: matchesFinal(turn.heldPartial),
+      latestCompleteHeldPartialNormalizedMatch: matchesFinal(
+        turn.completeHeldPartial,
+      ),
+      latestCompleteHeldPartialBeforeReleaseMs:
+        turn.completeHeldPartialMonotonic === null ||
+        turn.releasedMonotonic === null
+          ? null
+          : turn.releasedMonotonic - turn.completeHeldPartialMonotonic,
+      candidateNormalizedMatch: matchesFinal(turn.speculation?.text ?? null),
+    });
     const before = this.scene.context();
     const stage = this.scene.stage === "readback" ? "readback" : "initial";
     const evidence = trainingAdvisoryEvidence(turn.text, stage, turn.unclear);
@@ -901,6 +1012,11 @@ export class DirectorTrainingProvider implements ConversationProvider {
         normalizeSpeculativeTranscript(job.text) !==
           normalizeSpeculativeTranscript(turn.text))
     ) {
+      this.candidateTiming(
+        turn,
+        "discard",
+        turn.unclear ? "final_unclear" : "final_mismatch",
+      );
       job.armed = false;
       job.audio.cancel();
       if (!job.settled) {
@@ -910,11 +1026,19 @@ export class DirectorTrainingProvider implements ConversationProvider {
       }
       job = null;
     }
-    if (job) this.armEarly(turn, job);
+    if (job) {
+      this.candidateTiming(turn, "reuse", "normalized_final_match");
+      this.armEarly(turn, job);
+    }
     let direction = job ? await job.result : null;
     if (!this.current(turn)) return;
     if (job?.admitted && !direction) throw new Error("EARLY_DIRECTION_INVALID");
     if (!job || !direction) {
+      this.candidateTiming(
+        turn,
+        "authoritative",
+        job ? "candidate_result_unavailable" : "no_reusable_candidate",
+      );
       if (job) {
         job.armed = false;
         job.audio.cancel();

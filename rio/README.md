@@ -205,6 +205,15 @@ separate when commit acknowledgement arrives later. `rio:training-directed`
 records actual Director dispatch relative to release and the latest partial,
 including local scheduling delay. `rio:role-voice` reports exact cache hits/misses,
 synthesis duration and cache size; miss sizes describe the cache before insertion.
+[Candidate diagnostics](src/conversation/training-directed.ts) explain scheduling
+eligibility and compare provisional candidates with the final transcript using
+metadata only. Eligibility does not imply a candidate will match the final words;
+these diagnostics do not change scheduling, admission or cancellation rules.
+[Provider request timing](src/conversation/openai.ts) and
+[Director scene timing](src/conversation/scenario-director.ts) distinguish the
+server response event, first argument delta, usable routing header and
+first nonempty dialogue text. This separates response startup from incremental header
+assembly; server events do not establish server compute time or network transit.
 These timing messages contain no transcript, audio, credentials or cache keys.
 Physical speaker onset and network transit time require separate measurements.
 
