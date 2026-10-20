@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { afterEach, expect, it, vi } from "vitest";
 import type { OpenAIProvider } from "./openai";
 import { RadioScenarioDirector } from "./scenario-director";
@@ -604,4 +605,20 @@ it.each([
     JSON.parse(vi.mocked(f.provider.requestText).mock.calls[0][0]),
   ).toEqual(context);
   expect(context).toEqual(before);
+});
+
+// Configuration identity only: actual model-output suppression requires measurement.
+it("ends the unchanged semantic prompt with one tool-only output contract", () => {
+  const f = fixture(instructorDirection);
+  const instructions = f.configure.mock.calls[0][0].instructions as string;
+  const suffix =
+    "\n\n" +
+    "Your entire response must consist of exactly one radio_scene function call. Do not create separate assistant message items or text output before, alongside, or after that call, including empty assistant messages. Do not emit acknowledgements, commentary, progress narration, or preambles outside the function arguments. Keep the existing natural role dialogue and current Instructor handoff context in the dialogue and context tool fields; do not move preambles into those fields.";
+  expect(instructions.endsWith(suffix)).toBe(true);
+  expect(instructions.split(suffix)).toHaveLength(2);
+  const semanticBody = instructions.slice(0, -suffix.length);
+  // Frozen original production instructions, including the complete lesson/policy.
+  expect(createHash("sha256").update(semanticBody).digest("hex")).toBe(
+    "5da34a021c26f4797b33b700ba9fccda29612b5f36fc41a95eb481917e15c517",
+  );
 });

@@ -119,7 +119,9 @@ corrections, noise and real microphones before deployment; synthetic samples
 alone do not establish microphone accuracy.
 
 The Director receives fixed lesson context at startup and current scene, pending
-prompt and measured dialogue each turn. The request places the current transcript
+prompt and measured dialogue each turn. Its instructions request only the existing
+function call, with role dialogue and handoff context in their designated fields,
+to avoid unused assistant preambles. The request places the current transcript
 after scene history and advisory evidence so the newest transmission is the last
 input presented to the Director; all context values and confirmation labels are
 preserved. Its request also identifies the existing
