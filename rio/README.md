@@ -89,11 +89,15 @@ a complete validated tower routing header authorize first-phrase playback;
 the remaining Director response can arrive while that phrase plays. Revised input discards the
 candidate and uses a fresh final request. At most one candidate runs while PTT
 is held and a second can use a new transcript update with terminal punctuation
-or an existing complete-looking ending during finalization. Unpunctuated
-readiness and frequency endings can therefore start private work before the
-final transcript arrives. This is only an eligibility hint: the same 50 ms
-stability wait, bounded request budget and final-match admission still apply.
-Release alone never schedules the old partial again.
+or an existing complete-looking ending during finalization. At release, the
+latest complete-looking partial may also replace an existing candidate whose
+normalized words differ, even if that correction arrived while PTT was held.
+The replacement waits for any in-flight candidate to settle and uses the same
+reserved second slot. Unpunctuated readiness and frequency endings can therefore
+start private work before the final transcript arrives. This is only an
+eligibility hint: the same 50 ms stability wait, bounded request budget and
+final-match admission still apply. Release alone does not start a first
+candidate or repeat a candidate with matching words.
 Requests run serially. A mismatching final transcript cancels obsolete work and
 recovers its connection before the final retry; it does not wait for the obsolete
 response timeout. Speculation still increases cloud and local inference work.

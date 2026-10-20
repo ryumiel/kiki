@@ -324,6 +324,8 @@ export class DirectorTrainingProvider implements ConversationProvider {
         void this.release(turn).catch(() => {
           if (this.current(turn)) void this.disconnect();
         });
+        // Commit ASR first; only an existing candidate can use the release slot.
+        if (turn.speculation) this.scheduleSpeculation(turn);
       },
       discardNativeInput: () => this.discard(),
       cancelNativePendingTurn: () => {
@@ -618,13 +620,20 @@ export class DirectorTrainingProvider implements ConversationProvider {
     }
     turn.debounce = null;
     const text = turn.partial.trim();
+    const replacesHeldCandidate =
+      turn.speculation &&
+      completeLookingPartial(text) &&
+      normalizeSpeculativeTranscript(text) !==
+        normalizeSpeculativeTranscript(turn.speculation.text);
     // Preserve the scheduler's ordered guards; these reasons describe hints,
     // never field correctness or permission to publish provisional output.
     const reason = !this.current(turn)
       ? "turn_inactive"
       : turn.finalResolved
         ? "final_resolved"
-        : turn.released && turn.partial === turn.releasedPartial
+        : turn.released &&
+            turn.partial === turn.releasedPartial &&
+            !replacesHeldCandidate
           ? "unchanged_release_partial"
           : turn.released &&
               !/[.!?]["'”’)]*\s*$/u.test(text) &&

@@ -2162,3 +2162,360 @@ it("a repeated briefing preserves readback stage and supplies its authoritative 
   ).toBe(true);
   expect(Reflect.get(f.provider, "scene").stage).toBe("complete");
 });
+
+const staleHeldReadback =
+  "Gunfighter One One runway three one left cleared for takeoff heading zero four zero departure 360.3";
+const correctedHeldReadback = `${staleHeldReadback} correction departure 360.2`;
+const completeReadbackDirection: SceneDirection = {
+  action: "complete",
+  speaker: "tower",
+  slow: false,
+  context: "",
+  dialogue: "Readback correct. Drill complete.",
+};
+const staleReadbackDirection: SceneDirection = {
+  action: "clarify",
+  speaker: "tower",
+  slow: false,
+  context: "",
+  dialogue: "Say again your complete readback.",
+};
+async function heldReplacementFixture() {
+  const f = await fixture();
+  await f.brief();
+  f.setText(LESSON.initial);
+  f.setDirection(clearance);
+  f.capture();
+  f.release();
+  await vi.waitFor(() => expect(f.done).toHaveBeenCalledTimes(2));
+  expect(
+    f.session.nativePlayback(
+      f.op,
+      f.done.mock.calls[1][1],
+      f.done.mock.calls[1][2],
+      "complete",
+    ),
+  ).toBe(true);
+  f.director.act.mockClear();
+  f.voice.synthesize.mockClear();
+  f.audio.mockClear();
+  f.done.mockClear();
+  return f;
+}
+
+it.each([
+  "settled",
+  "in-flight",
+])("replaces a stale %s held candidate from corrected current words at release", async (state) => {
+  const f = await heldReplacementFixture();
+  const final = deferred<{ text: string; unclear: boolean }>();
+  const old = deferred<SceneDirection>();
+  f.transcriber.commit.mockReturnValueOnce(final.promise);
+  f.director.act.mockImplementationOnce((_context, _signal, onDialogue) => {
+    onDialogue?.("Gunfighter One One,", false, "clarify");
+    return old.promise;
+  });
+  f.director.act.mockResolvedValueOnce(completeReadbackDirection);
+  vi.useFakeTimers();
+  try {
+    f.capture();
+    f.partial(staleHeldReadback);
+    await vi.advanceTimersByTimeAsync(250);
+    expect(f.director.act).toHaveBeenCalledTimes(1);
+    if (state === "settled") old.resolve(staleReadbackDirection);
+    await vi.advanceTimersByTimeAsync(1);
+    f.partial(correctedHeldReadback);
+    await vi.advanceTimersByTimeAsync(62);
+    expect(f.director.act).toHaveBeenCalledTimes(1); // Held budget stays one.
+    f.release();
+    expect(f.transcriber.commit).toHaveBeenCalledTimes(3);
+    await vi.advanceTimersByTimeAsync(1);
+    if (state === "in-flight") {
+      expect(f.director.act).toHaveBeenCalledTimes(1);
+      expect(f.director.act.mock.calls[0][1].aborted).toBe(false);
+      old.resolve(staleReadbackDirection);
+      await vi.advanceTimersByTimeAsync(1);
+    }
+    expect(f.director.act).toHaveBeenCalledTimes(2);
+    expect(f.director.act.mock.calls[1][0]).toMatchObject({
+      phase: "speculative",
+      provisionalTranscript: { text: correctedHeldReadback },
+    });
+    expect(f.audio).not.toHaveBeenCalled();
+    expect(f.voice.synthesize.mock.calls[0][2].aborted).toBe(true);
+    final.resolve({ text: correctedHeldReadback, unclear: false });
+    await vi.advanceTimersByTimeAsync(500);
+    expect(f.director.act).toHaveBeenCalledTimes(2);
+    expect(f.done).toHaveBeenCalledTimes(1);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it("release replacement retains the remaining fifty millisecond stability interval", async () => {
+  const f = await heldReplacementFixture();
+  const final = deferred<{ text: string; unclear: boolean }>();
+  f.transcriber.commit.mockReturnValueOnce(final.promise);
+  f.director.act
+    .mockResolvedValueOnce(staleReadbackDirection)
+    .mockResolvedValueOnce(completeReadbackDirection);
+  vi.useFakeTimers();
+  try {
+    f.capture();
+    f.partial(staleHeldReadback);
+    await vi.advanceTimersByTimeAsync(250);
+    f.partial(correctedHeldReadback);
+    await vi.advanceTimersByTimeAsync(10);
+    f.release();
+    await vi.advanceTimersByTimeAsync(39);
+    expect(f.director.act).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(f.director.act).toHaveBeenCalledTimes(2);
+    expect(f.audio).not.toHaveBeenCalled();
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it.each([
+  "same-normalized",
+  "latest-incomplete",
+])("does not replace from %s held words at release", async (kind) => {
+  const f = await heldReplacementFixture();
+  f.transcriber.commit.mockReturnValueOnce(new Promise(() => {}));
+  f.director.act.mockResolvedValueOnce(staleReadbackDirection);
+  vi.useFakeTimers();
+  try {
+    f.capture();
+    f.partial(staleHeldReadback);
+    await vi.advanceTimersByTimeAsync(250);
+    f.partial(correctedHeldReadback); // Earlier complete snapshot must not be reused.
+    f.partial(
+      kind === "same-normalized"
+        ? staleHeldReadback.toUpperCase()
+        : `${correctedHeldReadback} heading zero`,
+    );
+    await vi.advanceTimersByTimeAsync(62);
+    f.release();
+    await vi.advanceTimersByTimeAsync(100);
+    expect(f.director.act).toHaveBeenCalledTimes(1);
+    expect(f.audio).not.toHaveBeenCalled();
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it("a newer post-release partial supersedes the pending release replacement timer", async () => {
+  const f = await heldReplacementFixture();
+  f.transcriber.commit.mockReturnValueOnce(new Promise(() => {}));
+  f.director.act
+    .mockResolvedValueOnce(staleReadbackDirection)
+    .mockResolvedValueOnce(completeReadbackDirection);
+  const latest = `${correctedHeldReadback} correction heading zero four zero departure 360.2`;
+  vi.useFakeTimers();
+  try {
+    f.capture();
+    f.partial(staleHeldReadback);
+    await vi.advanceTimersByTimeAsync(250);
+    f.partial(correctedHeldReadback);
+    f.release();
+    await vi.advanceTimersByTimeAsync(25);
+    f.partial(latest);
+    await vi.advanceTimersByTimeAsync(49);
+    expect(f.director.act).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(f.director.act).toHaveBeenCalledTimes(2);
+    expect(f.director.act.mock.calls[1][0]).toMatchObject({
+      provisionalTranscript: { text: latest },
+    });
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it("caps replacement speculation at two and discards replacement PCM when the actual final changes", async () => {
+  const f = await heldReplacementFixture();
+  const final = deferred<{ text: string; unclear: boolean }>();
+  f.transcriber.commit.mockReturnValueOnce(final.promise);
+  f.director.act
+    .mockResolvedValueOnce(staleReadbackDirection)
+    .mockImplementationOnce(async (_context, _signal, onDialogue) => {
+      onDialogue?.("Readback correct.", false, "complete");
+      return completeReadbackDirection;
+    })
+    .mockResolvedValueOnce(staleReadbackDirection);
+  const actual = `${correctedHeldReadback} correction departure 360.4`;
+  vi.useFakeTimers();
+  try {
+    f.capture();
+    f.partial(staleHeldReadback);
+    await vi.advanceTimersByTimeAsync(250);
+    f.partial(correctedHeldReadback);
+    await vi.advanceTimersByTimeAsync(62);
+    f.release();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(f.director.act).toHaveBeenCalledTimes(2);
+    const replacementSignal = f.voice.synthesize.mock.calls[0][2];
+    expect(replacementSignal.aborted).toBe(false);
+    f.partial(actual);
+    await vi.advanceTimersByTimeAsync(100);
+    expect(f.director.act).toHaveBeenCalledTimes(2);
+    expect(f.audio).not.toHaveBeenCalled();
+    final.resolve({ text: actual, unclear: false });
+    await vi.advanceTimersByTimeAsync(500);
+    expect(f.director.act).toHaveBeenCalledTimes(3);
+    expect(f.director.act.mock.calls[2][0]).toMatchObject({
+      phase: "released",
+      finalTranscript: { text: actual },
+    });
+    expect(replacementSignal.aborted).toBe(true);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it.each([
+  "timer",
+  "old-job-settlement",
+])("final confirmation wins the release replacement %s race", async (race) => {
+  const f = await heldReplacementFixture();
+  const final = deferred<{ text: string; unclear: boolean }>();
+  const old = deferred<SceneDirection>();
+  f.transcriber.commit.mockReturnValueOnce(final.promise);
+  f.director.act
+    .mockReturnValueOnce(old.promise)
+    .mockResolvedValueOnce(completeReadbackDirection);
+  vi.useFakeTimers();
+  try {
+    f.capture();
+    f.partial(staleHeldReadback);
+    await vi.advanceTimersByTimeAsync(250);
+    if (race === "timer") old.resolve(staleReadbackDirection);
+    await vi.advanceTimersByTimeAsync(1);
+    f.partial(correctedHeldReadback);
+    f.release();
+    final.resolve({ text: correctedHeldReadback, unclear: false });
+    await vi.advanceTimersByTimeAsync(100);
+    expect(f.director.act).toHaveBeenCalledTimes(2);
+    expect(f.director.act.mock.calls[1][0]).toMatchObject({
+      phase: "released",
+      finalTranscript: { text: correctedHeldReadback },
+    });
+    old.resolve(staleReadbackDirection);
+    await vi.advanceTimersByTimeAsync(500);
+    expect(f.director.act).toHaveBeenCalledTimes(2);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it.each([
+  "timer",
+  "old-job-settlement",
+])("End and successor operation fence the pending release replacement %s", async (race) => {
+  const f = await heldReplacementFixture();
+  const final = deferred<{ text: string; unclear: boolean }>();
+  const old = deferred<SceneDirection>();
+  let latePrefix:
+    | ((text: string, slow: boolean, action?: TowerSceneAction) => void)
+    | undefined;
+  f.transcriber.commit.mockReturnValueOnce(final.promise);
+  f.director.act.mockImplementationOnce((_context, _signal, onDialogue) => {
+    latePrefix = onDialogue;
+    return old.promise;
+  });
+  vi.useFakeTimers();
+  try {
+    f.capture();
+    f.partial(staleHeldReadback);
+    await vi.advanceTimersByTimeAsync(250);
+    if (race === "timer") old.resolve(staleReadbackDirection);
+    await vi.advanceTimersByTimeAsync(1);
+    f.partial(correctedHeldReadback);
+    f.release();
+    await f.session.endNative(f.op);
+    const successor = await f.session.startNative(f.provider, true);
+    expect(successor).toBeTruthy();
+    const synthesisCount = f.voice.synthesize.mock.calls.length;
+    latePrefix?.("Readback correct.", false, "complete");
+    old.resolve(completeReadbackDirection);
+    final.resolve({ text: correctedHeldReadback, unclear: false });
+    await vi.advanceTimersByTimeAsync(500);
+    expect(f.director.act).toHaveBeenCalledTimes(1);
+    expect(f.voice.synthesize).toHaveBeenCalledTimes(synthesisCount);
+    expect(f.audio).not.toHaveBeenCalled();
+    expect(f.done).not.toHaveBeenCalled();
+    expect(f.session.nativeOperationId()).toBe(successor);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it("End during active release replacement fences its late prefix, result and final from a successor", async () => {
+  const f = await heldReplacementFixture();
+  const final = deferred<{ text: string; unclear: boolean }>();
+  const replacement = deferred<SceneDirection>();
+  let latePrefix:
+    | ((text: string, slow: boolean, action?: TowerSceneAction) => void)
+    | undefined;
+  f.transcriber.commit.mockReturnValueOnce(final.promise);
+  f.director.act
+    .mockResolvedValueOnce(staleReadbackDirection)
+    .mockImplementationOnce((_context, _signal, onDialogue) => {
+      latePrefix = onDialogue;
+      return replacement.promise;
+    });
+  vi.useFakeTimers();
+  try {
+    f.capture();
+    f.partial(staleHeldReadback);
+    await vi.advanceTimersByTimeAsync(250);
+    f.partial(correctedHeldReadback);
+    await vi.advanceTimersByTimeAsync(62);
+    f.release();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(f.director.act).toHaveBeenCalledTimes(2);
+    await f.session.endNative(f.op);
+    expect(f.director.act.mock.calls[1][1].aborted).toBe(true);
+    const successor = await f.session.startNative(f.provider, true);
+    const synthesisCount = f.voice.synthesize.mock.calls.length;
+    latePrefix?.("Readback correct.", false, "complete");
+    replacement.resolve(completeReadbackDirection);
+    final.resolve({ text: correctedHeldReadback, unclear: false });
+    await vi.advanceTimersByTimeAsync(500);
+    expect(f.director.act).toHaveBeenCalledTimes(2);
+    expect(f.voice.synthesize).toHaveBeenCalledTimes(synthesisCount);
+    expect(f.audio).not.toHaveBeenCalled();
+    expect(f.done).not.toHaveBeenCalled();
+    expect(f.session.nativeOperationId()).toBe(successor);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it("synchronous retirement during transcription commit prevents release replacement", async () => {
+  const f = await heldReplacementFixture();
+  const final = deferred<{ text: string; unclear: boolean }>();
+  let retirement: Promise<boolean> | undefined;
+  f.transcriber.commit.mockImplementationOnce(() => {
+    retirement = f.session.endNative(f.op);
+    return final.promise;
+  });
+  f.director.act.mockResolvedValueOnce(staleReadbackDirection);
+  vi.useFakeTimers();
+  try {
+    f.capture();
+    f.partial(staleHeldReadback);
+    await vi.advanceTimersByTimeAsync(250);
+    f.partial(correctedHeldReadback);
+    await vi.advanceTimersByTimeAsync(62);
+    f.release();
+    await retirement;
+    final.resolve({ text: correctedHeldReadback, unclear: false });
+    await vi.advanceTimersByTimeAsync(500);
+    expect(f.director.act).toHaveBeenCalledTimes(1);
+    expect(f.audio).not.toHaveBeenCalled();
+  } finally {
+    vi.useRealTimers();
+  }
+});
