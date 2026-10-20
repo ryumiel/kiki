@@ -45,7 +45,7 @@ export class RoleAudioPrefetch {
       for (let index = 11; index < remaining.length; index++) {
         if (
           (/[.!?]/.test(remaining[index]) ||
-            ((index >= 35 || (this.chunks.length === 0 && index >= 17)) &&
+            ((index >= 35 || (this.chunks.length === 0 && index >= 11)) &&
               /[,;:]/.test(remaining[index]))) &&
           !(
             /\d/.test(remaining[index - 1] ?? "") ||

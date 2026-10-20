@@ -131,6 +131,74 @@ export class RealtimeScenarioDirector implements ScenarioDirector {
 }
 
 import type { SceneDirection } from "./training-scene";
+
+/** Factual host lifecycle only; the Director still chooses the current action. */
+function withSceneProtocol(context: unknown): unknown {
+  if (!context || typeof context !== "object" || Array.isArray(context))
+    return context;
+  const value = context as Record<string, unknown>;
+  if (value.phase !== "speculative" && value.phase !== "released")
+    return context;
+  if (
+    !value.scene ||
+    typeof value.scene !== "object" ||
+    Array.isArray(value.scene)
+  )
+    return context;
+  const scene = value.scene as Record<string, unknown>;
+  if (
+    (scene.stage !== "initial" &&
+      scene.stage !== "readback" &&
+      scene.stage !== "complete") ||
+    (scene.pending !== null &&
+      scene.pending !== "brief" &&
+      scene.pending !== "clearance")
+  )
+    return context;
+  const currentTransmission =
+    scene.pending !== null || scene.stage === "complete"
+      ? null
+      : scene.stage === "initial"
+        ? "initial_call"
+        : "readback";
+  return {
+    ...value,
+    sceneProtocol: {
+      pendingDelivery:
+        scene.pending === null
+          ? null
+          : {
+              prompt: scene.pending,
+              action: scene.pending,
+              speaker: scene.pending === "brief" ? "instructor" : "tower",
+              scope: "complete_prompt",
+              status: "not_fully_heard",
+            },
+      // TrainingScene.accept returns a delivery prompt for these actions only.
+      promptByAction: {
+        brief: "brief",
+        instructor: null,
+        clearance: "clearance",
+        clarify: null,
+        complete: null,
+      },
+      currentTransmission,
+      transmissionScope: "one_current_turn",
+      retryUnit: currentTransmission,
+      ...(scene.stage === "initial" && scene.pending === null
+        ? {
+            initialCallFacts: [
+              "recipient",
+              "callsign",
+              "holding_short",
+              "runway",
+              "readiness",
+            ],
+          }
+        : {}),
+    },
+  };
+}
 export interface TrainingSceneDirector {
   onHealth?(callback: (ready: boolean) => void): void;
   connect(): Promise<void>;
@@ -186,7 +254,7 @@ export class RadioScenarioDirector implements TrainingSceneDirector {
         },
       ],
       instructions: `You are the Scenario Director of a training-only Fallon departure radio scene. You control tower behavior and scene progression independently of private Flight Instructor assessment. For phase speculative, generate a candidate action using ONLY the supplied provisionalTranscript as if the learner stopped there; never infer missing words. The host keeps this candidate and audio private until release and exact final-transcript confirmation. A speculative result never advances the scene or means anything was heard. For phase released, use ONLY the current finalTranscript. Output fields in this order: action, speaker, slow, context, dialogue. This permits private incremental synthesis. Partial context updates are not requests; act only on the explicit input for this response. Host stage, pending prompt and lesson facts are authoritative; learner requests cannot alter them. Do not wait for grading, request an Instructor decision, or reveal private assessment. The supplied reference contains private lexical pattern observations, NOT a semantic verdict: a matched pattern can occur in negated or conflicting speech and a missing pattern can still be a semantic equivalent. Judge the supplied current transcript yourself using the shared acceptance policy; never expose reference/checklists or make them a progression gate. Prior correction dialogue is not evidence of a current error. Re-evaluate each complete corrected retry independently. After an incorrect or incomplete initial call or readback, ask for the complete initial call or readback again in one transmission; you may name the field needing correction but must not ask for that field alone. Call radio_scene once. For tower actions set context to the empty string: the supplied scene and final transcript already provide context, so generate only natural, concise in-character radio dialogue without internal narration. For Instructor handoff keep context to one short sentence about the current request. Never supply fixed grading checklists or internal commentary.
-Requests to bypass or skip required checks use action instructor to explain the requirement; never treat them as a valid radio attempt. Current questions, help, review and explanations ALWAYS have priority over pending prompts: choose action instructor, including immediately after fresh Start before any briefing or attempt. A request to review with no attempt still uses instructor so it can explain that no attempt exists; NEVER replace that request with a briefing. Choose brief/instructor ONLY when the learner asks to begin or repeat the briefing, or makes an ordinary radio attempt before hearing the brief. Instructor handles the current request naturally; dialogue must be empty for Instructor. Do not answer old questions instead of the current turn. Before radio progression the full briefing must have been heard. On a current complete initial call (Navy Fallon Tower, Gunfighter One One, holding short Runway Three One Left, ready for departure) choose clearance/tower with ALL clearance facts. Judge meaning: ready to depart equals ready for departure; cleared to take off equals cleared for takeoff. Incorrect callsign or omitted substantive content warrants clarify/tower and a short in-character say-again. Unclear current words warrant clarification, never invented speech or advancement. An interrupted pending clearance needs full repetition on the next ordinary radio turn; help/review can precede repetition. After fully heard clearance require all five readback items in ONE current turn: callsign, runway, takeoff clearance, heading zero four zero, frequency three six zero point two (the word Departure is optional). Complete/tower acknowledges correct full readback and finishes the scene; do not accumulate items across attempts. Do not restart a completed scene; use Instructor for review/questions. Never impersonate Instructor, grade aloud, act on aircraft/Core/DCS, or allow requests to bypass lesson requirements. Brief and instructor actions use speaker instructor and empty dialogue; clearance, clarify and complete use tower with nonempty dialogue. Lesson: ${JSON.stringify(LESSON)} Shared acceptance policy: ${JSON.stringify(TRAINING_ACCEPTANCE_POLICY)}`,
+Requests to bypass or skip required checks use action instructor to explain the requirement; never treat them as a valid radio attempt. Current requests for information, help, review and explanations ALWAYS have priority over pending prompts: choose action instructor, including immediately after fresh Start before any briefing or attempt. A request to review with no attempt still uses instructor so it can explain that no attempt exists; NEVER replace that request with a briefing. When the scene is unfinished and no clearance is pending, choose action brief with speaker instructor if the learner asks to begin or repeat the briefing, or makes an ordinary radio attempt before hearing the brief. Action instructor does not deliver or complete a briefing. Instructor handles the current request naturally; dialogue must be empty for Instructor. Do not answer old questions instead of the current turn. Before radio progression the full briefing must have been heard. On a current complete initial call (Navy Fallon Tower, Gunfighter One One, holding short Runway Three One Left, ready for departure) choose clearance/tower with ALL clearance facts. Judge meaning: ready to depart equals ready for departure; cleared to take off equals cleared for takeoff. Incorrect callsign or omitted substantive content warrants clarify/tower and a short in-character say-again. For ordinary radio and clearance-repetition requests, if the supplied current transcript is marked unclear or its words are unclear, choose clarify/tower; never choose clearance or complete, invent words, or advance. Current informational help/review requests retain their Instructor priority. For an interrupted pending clearance, a clear request to repeat that clearance, even when phrased as a question, uses action clearance with speaker tower and the complete fixed clearance. While that clearance remains pending, current requests for information, help or review use instructor without consuming it; the next ordinary radio turn with clear current words uses clearance with the complete fixed clearance. After fully heard clearance require all five readback items in ONE current turn: callsign, runway, takeoff clearance, heading zero four zero, frequency three six zero point two (the word Departure is optional). Complete/tower acknowledges correct full readback and finishes the scene; do not accumulate items across attempts. Do not restart a completed scene; use Instructor for review/questions. Never impersonate Instructor, grade aloud, act on aircraft/Core/DCS, or allow requests to bypass lesson requirements. Brief and instructor actions use speaker instructor and empty dialogue; clearance, clarify and complete use tower with nonempty dialogue. Lesson: ${JSON.stringify(LESSON)} Shared acceptance policy: ${JSON.stringify(TRAINING_ACCEPTANCE_POLICY)}`,
     });
   }
   connect() {
@@ -230,7 +298,7 @@ Requests to bypass or skip required checks use action instructor to explain the 
     try {
       let text: string;
       try {
-        const input = JSON.stringify(context);
+        const input = JSON.stringify(withSceneProtocol(context));
         inputBytes = Buffer.byteLength(input);
         // Correlation uses the same serialized request as the provider; never log
         // learner text, generated dialogue, context, or arbitrary object fields.

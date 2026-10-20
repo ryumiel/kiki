@@ -1256,6 +1256,21 @@ export class DirectorTrainingProvider implements ConversationProvider {
     const startup = new AbortController();
     this.startup?.abort();
     this.startup = startup;
+    // Prime only an exact lesson prefix. This request has no turn or playback
+    // authority, and readiness never depends on this optional local work.
+    void Promise.resolve()
+      .then(() => {
+        if (startup.signal.aborted || this.startup !== startup) return;
+        const clearance = LESSON.clearance;
+        const comma = clearance.indexOf(",");
+        if (comma < 0) return;
+        return this.voice.synthesize(
+          clearance.slice(0, comma + 1),
+          false,
+          AbortSignal.any([startup.signal, AbortSignal.timeout(2000)]),
+        );
+      })
+      .catch(() => {});
     // Private setup is independent: failure/slow setup cannot delay public Training.
     void Promise.resolve()
       .then(() => {

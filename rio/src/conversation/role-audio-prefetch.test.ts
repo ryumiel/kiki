@@ -111,3 +111,99 @@ it("cancel wakes phrase, finalization and synthesis waits immediately", async ()
   pending.cancel();
   await rejected;
 });
+
+it.each([
+  ",",
+  ";",
+  ":",
+])("synthesizes a short first clause at %s before finalization", async (separator) => {
+  const synthesize = vi.fn(async (_text: string) => Buffer.alloc(960));
+  const p = new RoleAudioPrefetch({ synthesize }, new AbortController().signal);
+  const first = `Hornet One One${separator}`;
+  p.update(first, false);
+  await settle();
+  expect(synthesize.mock.calls.map((call) => call[0])).toEqual([first]);
+  expect((await p.firstPhrase()).text).toBe(first);
+  const final = `${first} Navy Fallon Tower, cleared for takeoff.`;
+  p.finish(final, false);
+  const phrases = [];
+  for await (const phrase of p.phrases()) phrases.push(phrase.text);
+  expect(phrases).toEqual([first, "Navy Fallon Tower, cleared for takeoff."]);
+  expect(phrases.join(" ")).toBe(final);
+});
+it.each([
+  "Hornet,",
+  "Hornet One,",
+  "Frequency 360.2",
+  "Frequency 360,2",
+  "Frequency 360;2",
+  "Frequency 360:2",
+  "Frequency abc,2",
+])("does not split tiny fragments or digit-adjacent punctuation: %s", async (text) => {
+  const synthesize = vi.fn(async () => Buffer.alloc(960));
+  const p = new RoleAudioPrefetch({ synthesize }, new AbortController().signal);
+  p.update(text, false);
+  await settle();
+  expect(synthesize).not.toHaveBeenCalled();
+  p.finish(text, false);
+  expect((await p.firstPhrase()).text).toBe(text);
+  expect(synthesize).toHaveBeenCalledTimes(1);
+});
+it("keeps later clause boundaries and the six-request budget", async () => {
+  const synthesize = vi.fn(async (_text: string) => Buffer.alloc(960));
+  const p = new RoleAudioPrefetch({ synthesize }, new AbortController().signal);
+  const first = "Hornet One One,";
+  p.update(first + " Navy Fallon Tower,", false);
+  await settle();
+  expect(synthesize.mock.calls.map((call) => call[0])).toEqual([first]);
+  const final =
+    first +
+    " Navy Fallon Tower, cleared for takeoff. " +
+    "Another complete sentence follows. ".repeat(10).trim();
+  p.finish(final, false);
+  const phrases = [];
+  for await (const phrase of p.phrases()) phrases.push(phrase.text);
+  expect(phrases).toHaveLength(6);
+  expect(phrases[1]).toBe("Navy Fallon Tower, cleared for takeoff.");
+  expect(phrases.join(" ")).toBe(final);
+  expect(synthesize).toHaveBeenCalledTimes(6);
+});
+it("cancels a short first clause in flight and never starts queued synthesis", async () => {
+  let resolve!: (value: Buffer) => void;
+  let signal!: AbortSignal;
+  const synthesize = vi.fn(
+    (_text: string, _slow: boolean, received: AbortSignal) => {
+      signal = received;
+      return new Promise<Buffer>((done) => {
+        resolve = done;
+      });
+    },
+  );
+  const p = new RoleAudioPrefetch({ synthesize }, new AbortController().signal);
+  const final =
+    "Hornet One One, Navy Fallon Tower. Runway Three One Left, cleared for takeoff.";
+  p.update(final, false);
+  p.finish(final, false);
+  await settle();
+  expect(synthesize).toHaveBeenCalledTimes(1);
+  const first = p.firstPhrase();
+  const rejected = expect(first).rejects.toThrow("ROLE_AUDIO_CANCELLED");
+  p.cancel();
+  expect(signal.aborted).toBe(true);
+  await rejected;
+  resolve(Buffer.alloc(960));
+  await settle();
+  await expect(p.totalSamples()).rejects.toThrow("ROLE_AUDIO_CANCELLED");
+  expect(synthesize).toHaveBeenCalledTimes(1);
+});
+
+it("accepts a twelve-character first clause at the existing punctuation minimum", async () => {
+  const synthesize = vi.fn(async (_text: string) => Buffer.alloc(960));
+  const p = new RoleAudioPrefetch({ synthesize }, new AbortController().signal);
+  p.update("Hornet One A,", false);
+  await settle();
+  expect(synthesize.mock.calls.map((call) => call[0])).toEqual([
+    "Hornet One A,",
+  ]);
+  p.cancel();
+});

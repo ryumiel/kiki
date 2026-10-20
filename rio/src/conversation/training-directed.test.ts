@@ -35,7 +35,14 @@ const deferred = <T>() => {
   });
   return { promise, resolve, reject };
 };
-async function fixture(privateSetup: () => Promise<void> = async () => {}) {
+async function fixture(
+  privateSetup: () => Promise<void> = async () => {},
+  warmup?: (
+    text: string,
+    slow: boolean,
+    signal: AbortSignal,
+  ) => Promise<Buffer>,
+) {
   const base = new DeterministicProvider(true);
   let partial: (text: string) => void = () => {};
   let text = "Begin the drill";
@@ -98,11 +105,12 @@ async function fixture(privateSetup: () => Promise<void> = async () => {}) {
   };
   const voice = {
     synthesize: vi.fn(
-      async (
-        _text: string,
-        _slow: boolean,
-        _signal: AbortSignal,
-      ): Promise<Buffer> => Buffer.alloc(960, 2),
+      warmup ??
+        (async (
+          _text: string,
+          _slow: boolean,
+          _signal: AbortSignal,
+        ): Promise<Buffer> => Buffer.alloc(960, 2)),
     ),
   };
   const provider = new DirectorTrainingProvider(
@@ -131,6 +139,9 @@ async function fixture(privateSetup: () => Promise<void> = async () => {}) {
   sessions.push(session);
   const op = (await session.startNative(provider, true))!;
   expect(op).toBeTruthy();
+  // Per-turn assertions exclude the independent, private startup warmup.
+  const warmupCalls = voice.synthesize.mock.calls.slice();
+  voice.synthesize.mockClear();
   let utterance = 0;
   let response = 0;
   const capture = (silent = false) => {
@@ -175,6 +186,7 @@ async function fixture(privateSetup: () => Promise<void> = async () => {}) {
     director,
     assessor,
     voice,
+    warmupCalls,
     session,
     op,
     audio,
@@ -305,6 +317,8 @@ it("rejects late Director and private results after End and fresh Start", async 
   await f.session.endNative(f.op);
   const op2 = await f.session.startNative(f.provider, true);
   expect(op2).toBeTruthy();
+  expect(f.voice.synthesize).toHaveBeenCalledTimes(1);
+  f.voice.synthesize.mockClear(); // Successor startup primes its own private cache.
   result.resolve(clearance);
   await Promise.resolve();
   await Promise.resolve();
@@ -1812,4 +1826,93 @@ it("keeps scheduling and publication intact when candidate logging throws", asyn
     candidateLog.mockReset();
     vi.useRealTimers();
   }
+});
+
+it("privately warms exactly the canonical first clearance phrase without delaying readiness", async () => {
+  const synthesis = deferred<Buffer>();
+  const warmup = vi.fn(() => synthesis.promise);
+  const f = await fixture(undefined, warmup);
+  expect(f.warmupCalls).toEqual([
+    [
+      LESSON.clearance.slice(0, LESSON.clearance.indexOf(",") + 1),
+      false,
+      expect.any(AbortSignal),
+    ],
+  ]);
+  expect(f.provider.getStatus().state).not.toBe("idle");
+  expect(f.audio).not.toHaveBeenCalled();
+  expect(f.done).not.toHaveBeenCalled();
+  expect(f.transcript).not.toHaveBeenCalled();
+  expect(f.director.act).not.toHaveBeenCalled();
+  expect(f.base.nativeTexts).toHaveLength(0);
+  synthesis.resolve(Buffer.alloc(960, 8));
+  await Promise.resolve();
+  expect(f.audio).not.toHaveBeenCalled();
+  expect(f.transcript).not.toHaveBeenCalled();
+});
+
+it("ignores startup role synthesis rejection and preserves readiness", async () => {
+  const f = await fixture(undefined, async () => {
+    throw new Error("ROLE_VOICE_UNAVAILABLE");
+  });
+  expect(f.warmupCalls).toHaveLength(1);
+  expect(f.provider.getStatus().state).not.toBe("idle");
+  expect(f.audio).not.toHaveBeenCalled();
+  expect(f.transcript).not.toHaveBeenCalled();
+});
+
+it("aborts private startup synthesis when the operation ends", async () => {
+  const synthesis = deferred<Buffer>();
+  const f = await fixture(undefined, () => synthesis.promise);
+  const signal = f.warmupCalls[0][2];
+  expect(signal.aborted).toBe(false);
+  await f.session.close();
+  expect(signal.aborted).toBe(true);
+  synthesis.resolve(Buffer.alloc(960, 9));
+  await Promise.resolve();
+  expect(f.audio).not.toHaveBeenCalled();
+  expect(f.transcript).not.toHaveBeenCalled();
+  expect(f.director.act).not.toHaveBeenCalled();
+});
+
+it("reconnect retires old warmup without letting its completion affect the successor", async () => {
+  const synthesis = deferred<Buffer>();
+  const f = await fixture(undefined, () => synthesis.promise);
+  const oldSignal = f.warmupCalls[0][2];
+  const nextSynthesis = deferred<Buffer>();
+  f.voice.synthesize.mockReturnValueOnce(nextSynthesis.promise);
+  await f.provider.connect();
+  expect(oldSignal.aborted).toBe(true);
+  expect(f.voice.synthesize).toHaveBeenCalledTimes(1);
+  expect(f.voice.synthesize.mock.calls[0][2].aborted).toBe(false);
+  synthesis.reject(new Error("ROLE_VOICE_CANCELLED"));
+  await Promise.resolve();
+  expect(f.provider.getStatus().state).not.toBe("idle");
+  expect(f.audio).not.toHaveBeenCalled();
+  expect(f.transcript).not.toHaveBeenCalled();
+  nextSynthesis.resolve(Buffer.alloc(960));
+});
+
+it("does not start warmup after startup has already been aborted", async () => {
+  const f = await fixture();
+  const connecting = f.provider.connect();
+  const disconnecting = f.provider.disconnect();
+  await expect(connecting).rejects.toThrow("TRAINING_START_CANCELLED");
+  await disconnecting;
+  expect(f.voice.synthesize).not.toHaveBeenCalled();
+});
+
+it("bounds private startup synthesis with a two second cancellation signal", async () => {
+  const synthesis = deferred<Buffer>();
+  const f = await fixture(undefined, () => synthesis.promise);
+  const signal = f.warmupCalls[0][2];
+  expect(signal.aborted).toBe(false);
+  await vi.waitFor(() => expect(signal.aborted).toBe(true), {
+    timeout: 2500,
+    interval: 50,
+  });
+  expect(f.provider.getStatus().state).not.toBe("idle");
+  expect(f.audio).not.toHaveBeenCalled();
+  expect(f.transcript).not.toHaveBeenCalled();
+  synthesis.reject(new Error("ROLE_VOICE_CANCELLED"));
 });

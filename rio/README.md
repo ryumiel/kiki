@@ -115,7 +115,12 @@ corrections, noise and real microphones before deployment; synthetic samples
 alone do not establish microphone accuracy.
 
 The Director receives fixed lesson context at startup and current scene, pending
-prompt and measured dialogue each turn. At release, matching speculative work
+prompt and measured dialogue each turn. Its request also identifies the existing
+action-to-prompt delivery mapping and complete current-transmission retry unit.
+These are lifecycle and lesson facts, not an inferred learner intent or assessment;
+the Director still chooses the action and wording. Only measured delivery of a
+`brief` action satisfies a pending briefing; conversational Instructor delivery
+does not. At release, matching speculative work
 can be reused while the private Instructor assesses the final transcript.
 Without a reusable candidate, final Director generation and assessment run
 concurrently. The Director need
@@ -191,7 +196,10 @@ The adapter requests WAV and requires mono 24 kHz signed 16-bit PCM; a different
 model must satisfy that format. The
 [private phrase queue](src/conversation/role-audio-prefetch.ts) feeds decoded
 Director dialogue prefixes to bounded sequential MLX requests. Each WAV phrase
-is validated before paced native playback. The adapter removes at most 300 ms
+is validated before paced native playback. The first phrase can end at a
+comma, semicolon or colon after at least 12 characters, allowing short callsigns
+to synthesize before the remaining sentence. Later phrase thresholds and
+numeric-punctuation protection remain in force. The adapter removes at most 300 ms
 of contiguous initial near-zero padding, retaining 40 ms before the first sample
 above amplitude 8 (signed 16-bit PCM). Entirely silent buffers and internal pauses
 are unchanged. This is conservative padding removal, not speech detection;
@@ -210,6 +218,11 @@ in-flight requests, and does not reuse or insert results for aborted calls. The
 cache survives drill restarts on the same provider but is not persisted to disk.
 Cache hits still pass the same turn, finalized-transcript and playback admission
 checks as newly synthesized audio; the cache never selects dialogue or progression.
+Connection setup makes one best-effort private synthesis request for the exact
+callsign prefix from the lesson clearance at normal speed. This warms the same
+cache without delaying readiness or producing playback. The request has a
+two-second timeout and is cancelled when startup is retired. Generated dialogue
+must still match the cached text and speed exactly.
 
 For latency diagnosis, enable `LOG_LEVEL=debug`. The `rio:live-transcription`
 message `Live transcription turn timing` records one metadata-only summary per
