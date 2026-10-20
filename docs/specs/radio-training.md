@@ -292,6 +292,32 @@ implement schema changes. Content representation and code organization belong
 to implementation. This drill uses a bounded Scenario Director and Role Voice
 Provider; it does not require a generic scenario engine or additional curriculum.
 
+## RT-06 — Desktop radio response latency
+
+Normal tower/radio responses must achieve an empirical p95 of at most 2.5 seconds
+from desktop PTT release to first non-silent playback through the desktop output
+device. Qualify this against at least 120 predeclared, representative radio turns
+using the real desktop transport and output path. Use the nearest-rank percentile;
+retain failed turns, missing playback and timeouts in the declared population.
+Missing measurements make qualification incomplete rather than improving a
+percentile calculated only from successful turns. Report Instructor responses and
+deliberate interruption probes separately.
+
+Track first useful instruction separately: an early callsign alone does not count.
+Associate task-bearing public speech with the admitted output and measured device
+cursor. If only phrase boundaries are known, report observed device-cursor bounds and a
+conservative full-phrase-heard upper bound; do not claim an exact instruction-word
+onset. Report measurement resolution, sample size, threshold exceedances and cold
+or warm service conditions. A finite cohort establishes observed acceptance, not
+a guarantee of the service's future tail latency.
+
+Correctness, private advisory grading and cancellation safety remain independent
+acceptance requirements. Faster incorrect, stale or unauthorized speech cannot
+qualify. Device-accounted timing must be identified as such; synthetic microphone
+input does not qualify physical microphone capture or acoustic speaker latency.
+Conservative timing upper bounds can establish the threshold only when those
+bounds satisfy it. Physical usability qualification remains required below.
+
 ## Acceptance and verification
 
 These are requirements for later implementation, not claims of passing runtime

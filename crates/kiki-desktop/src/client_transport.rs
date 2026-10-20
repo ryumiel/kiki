@@ -227,6 +227,9 @@ struct LiveMetrics {
     played: u64,
     queued_while_held: u64,
     output_id: Option<i32>,
+    // Qualification only: retain bounded exact admitted PCM and real cursor observations.
+    pcm: Vec<u8>,
+    cursor_timeline: Vec<(i32, u64, f64)>,
 }
 
 impl Worker {
@@ -377,6 +380,8 @@ impl Worker {
                         "played": self.live_metrics.played,
                         "queued_while_held": self.live_metrics.queued_while_held,
                         "output_id": self.live_metrics.output_id,
+                        "cursor_timeline": self.live_metrics.cursor_timeline,
+                        "completed_pcm_base64": self.live_metrics.completed.then(|| STANDARD.encode(&self.live_metrics.pcm)),
                         "qualification": "actual CPAL/CoreAudio accounted cursor, observed at 50 ms polling; not acoustic onset"
                     }
                 }));
@@ -1148,6 +1153,11 @@ impl Worker {
         #[cfg(all(test, target_os = "macos"))]
         if let Some(released) = self.live_metrics.released {
             self.live_metrics.output_id = Some(id);
+            if self.live_metrics.pcm.len().saturating_add(bytes.len()) <= 5_760_000 {
+                self.live_metrics.pcm.extend_from_slice(&bytes);
+            } else {
+                panic!("qualification PCM bound exceeded");
+            }
             if self.live_metrics.first_pcm_ms.is_none() {
                 self.live_metrics.first_pcm_ms = Some(released.elapsed().as_secs_f64() * 1000.0);
             }
@@ -1224,6 +1234,17 @@ impl Worker {
                 let done = progress.complete && output.done && progress.cursor == output.count;
                 #[cfg(all(test, target_os = "macos"))]
                 {
+                    assert!(
+                        self.live_metrics.cursor_timeline.len() < 2400,
+                        "qualification cursor bound exceeded"
+                    );
+                    if let Some(released) = self.live_metrics.released {
+                        self.live_metrics.cursor_timeline.push((
+                            output.id,
+                            progress.cursor,
+                            released.elapsed().as_secs_f64() * 1000.0,
+                        ));
+                    }
                     self.live_metrics.played = progress.cursor;
                     self.live_metrics.completed = done;
                     if self.live_metrics.first_non_silent_played_ms.is_none()
