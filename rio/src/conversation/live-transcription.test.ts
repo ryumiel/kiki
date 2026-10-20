@@ -16,6 +16,7 @@ const cleanup: Array<() => Promise<void>> = [];
 afterEach(async () => {
   for (const close of cleanup.splice(0).reverse()) await close();
   vi.restoreAllMocks();
+  vi.unstubAllEnvs();
   timingLog.mockReset();
 });
 const test = it.skipIf(process.platform !== "darwin");
@@ -65,7 +66,10 @@ async function fixture(ack = true, clear = true) {
   });
   const wss = new WebSocketServer({ noServer: true });
   const sockets: WebSocket[] = [];
-  const received: Array<{ type: string }> = [];
+  const received: Array<{
+    type: string;
+    session?: { audio: { input: { transcription: { delay: string } } } };
+  }> = [];
   server.on("upgrade", (req, socket, head) =>
     wss.handleUpgrade(req, socket, head, (ws) => wss.emit("connection", ws)),
   );
@@ -135,6 +139,51 @@ const committed = (item_id: string) => ({
   item_id,
 });
 
+for (const requested of [undefined, "low", "minimal"] as const) {
+  test(`snapshots requested transcription delay ${requested ?? "default"} in both session payloads`, async () => {
+    vi.stubEnv("RIO_TRAINING_TRANSCRIPTION_DELAY", requested);
+    const f = await fixture();
+    // Changing configuration after construction cannot split mint and update.
+    vi.stubEnv(
+      "RIO_TRAINING_TRANSCRIPTION_DELAY",
+      requested === "minimal" ? "low" : "minimal",
+    );
+    await f.live.connect();
+    expect(f.bodies[0].session.audio.input.transcription.delay).toBe(
+      requested ?? "low",
+    );
+    expect(
+      f.received.find((event) => event.type === "session.update")?.session,
+    ).toEqual(f.bodies[0].session);
+    // The fixture intentionally omits delay from the server acknowledgement.
+    f.live.begin(turn(1), () => {});
+    f.live.append(speech());
+    const done = f.live.commit(new AbortController().signal);
+    f.send(completed("delay", "Navy Fallon Tower"));
+    let settled = false;
+    void done.then(() => {
+      settled = true;
+    });
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    expect(settled).toBe(false);
+    f.send(committed("delay"));
+    expect(await done).toEqual({ text: "Navy Fallon Tower", unclear: false });
+    expect(timingLog.mock.calls[0][0]).toMatchObject({
+      requestedTranscriptionDelay: requested ?? "low",
+      outcome: "success",
+    });
+  });
+}
+
+for (const invalid of ["", "medium", "MINIMAL", "minimal "]) {
+  it(`rejects invalid explicit transcription delay ${JSON.stringify(invalid)}`, () => {
+    vi.stubEnv("RIO_TRAINING_TRANSCRIPTION_DELAY", invalid);
+    expect(() => new OpenAILiveTranscription("unused")).toThrow(
+      "INVALID_TRAINING_TRANSCRIPTION_DELAY",
+    );
+  });
+}
+
 test("streams capture partials and correlates out-of-order finals across persistent turns", async () => {
   const f = await fixture();
   await f.live.connect();
@@ -172,28 +221,43 @@ test("streams capture partials and correlates out-of-order finals across persist
   expect(f.bodies[0].session.audio.input.transcription.delay).toBe("low");
 });
 
-test("abort clears audio and retires transport before successor capture", async () => {
-  const f = await fixture();
-  await f.live.connect();
-  const controller = new AbortController();
-  f.live.begin(turn(1), () => {});
-  f.live.append(speech());
-  const result = f.live.commit(controller.signal).catch((e) => e.message);
-  controller.abort();
-  expect(await result).toBe("LIVE_TRANSCRIPTION_FAILED");
-  await f.live.discard();
-  expect(f.received.some((e) => e.type === "input_audio_buffer.clear")).toBe(
-    true,
-  );
-  await f.live.connect();
-  f.live.begin(turn(2), () => {});
-  f.live.append(speech());
-  const done = f.live.commit(new AbortController().signal);
-  f.send(committed("fresh"));
-  f.send(completed("fresh", "Fresh transcript"));
-  expect(await done).toEqual({ text: "Fresh transcript", unclear: false });
-  expect(f.sockets).toHaveLength(2);
-});
+for (const delay of ["low", "minimal"] as const) {
+  test(`abort clears audio and retires transport at requested ${delay} delay`, async () => {
+    vi.stubEnv("RIO_TRAINING_TRANSCRIPTION_DELAY", delay);
+    const f = await fixture();
+    await f.live.connect();
+    const controller = new AbortController();
+    f.live.begin(turn(1), () => {});
+    f.live.append(speech());
+    const result = f.live.commit(controller.signal).catch((e) => e.message);
+    controller.abort();
+    expect(await result).toBe("LIVE_TRANSCRIPTION_FAILED");
+    await f.live.discard();
+    expect(f.received.some((e) => e.type === "input_audio_buffer.clear")).toBe(
+      true,
+    );
+    vi.stubEnv(
+      "RIO_TRAINING_TRANSCRIPTION_DELAY",
+      delay === "minimal" ? "low" : "minimal",
+    );
+    await f.live.connect();
+    expect(
+      f.bodies.map((body) => body.session.audio.input.transcription.delay),
+    ).toEqual([delay, delay]);
+    expect(
+      f.received
+        .filter((event) => event.type === "session.update")
+        .map((event) => event.session?.audio.input.transcription.delay),
+    ).toEqual([delay, delay]);
+    f.live.begin(turn(2), () => {});
+    f.live.append(speech());
+    const done = f.live.commit(new AbortController().signal);
+    f.send(committed("fresh"));
+    f.send(completed("fresh", "Fresh transcript"));
+    expect(await done).toEqual({ text: "Fresh transcript", unclear: false });
+    expect(f.sockets).toHaveLength(2);
+  });
+}
 
 test("digital silence cannot expose hallucinated partial or final", async () => {
   const f = await fixture();

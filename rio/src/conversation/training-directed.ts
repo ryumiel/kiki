@@ -626,7 +626,9 @@ export class DirectorTrainingProvider implements ConversationProvider {
         ? "final_resolved"
         : turn.released && turn.partial === turn.releasedPartial
           ? "unchanged_release_partial"
-          : turn.released && !/[.!?]["'”’)]*\s*$/u.test(text)
+          : turn.released &&
+              !/[.!?]["'”’)]*\s*$/u.test(text) &&
+              !completeLookingPartial(text)
             ? "finalizing_boundary_missing"
             : turn.speculativeCount >= (turn.released ? 2 : 1)
               ? "candidate_budget_exhausted"

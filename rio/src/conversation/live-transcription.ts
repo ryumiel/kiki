@@ -28,7 +28,14 @@ const INPUT_LIMIT = 24_000 * 2 * 60;
 const SETUP_MS = 10_000;
 const FINAL_MS = 10_000;
 const CLEAR_MS = 2_000;
-const session = () => ({
+type TranscriptionDelay = "low" | "minimal";
+const requestedDelay = (): TranscriptionDelay => {
+  const value = process.env.RIO_TRAINING_TRANSCRIPTION_DELAY;
+  if (value === undefined) return "low";
+  if (value === "low" || value === "minimal") return value;
+  throw new Error("INVALID_TRAINING_TRANSCRIPTION_DELAY");
+};
+const session = (delay: TranscriptionDelay) => ({
   type: "transcription",
   audio: {
     input: {
@@ -38,7 +45,7 @@ const session = () => ({
         prompt: "A training-only naval aviation radio conversation at Fallon.",
         keywords: ["Navy Fallon Tower", "Gunfighter"],
         languages: ["en"],
-        delay: "low",
+        delay,
       },
       turn_detection: null,
     },
@@ -103,6 +110,7 @@ export class OpenAILiveTranscription implements LiveTranscription {
   private discarding?: Promise<void>;
   private lifecycle = 0;
   private health?: (ready: boolean) => void;
+  private readonly requestedTranscriptionDelay = requestedDelay();
   constructor(
     private readonly authPath: string,
     private readonly fixture: OpenAITransportFixture = {},
@@ -176,7 +184,10 @@ export class OpenAILiveTranscription implements LiveTranscription {
           socket.on("close", () => this.fail(conn));
           socket.on("open", () => {
             if (this.current(conn))
-              this.send(conn, { type: "session.update", session: session() });
+              this.send(conn, {
+                type: "session.update",
+                session: session(this.requestedTranscriptionDelay),
+              });
           });
           socket.on("message", (raw) => {
             if (!this.current(conn)) return;
@@ -484,6 +495,7 @@ export class OpenAILiveTranscription implements LiveTranscription {
         {
           ...turn.identity,
           outcome,
+          requestedTranscriptionDelay: this.requestedTranscriptionDelay,
           beganMonotonicMs: timing.began,
           settledMonotonicMs: settled,
           durationMs: elapsed(settled),
@@ -539,7 +551,9 @@ export class OpenAILiveTranscription implements LiveTranscription {
     access: string,
   ): Promise<Record<string, unknown>> {
     return new Promise((resolve, reject) => {
-      const body = JSON.stringify({ session: session() });
+      const body = JSON.stringify({
+        session: session(this.requestedTranscriptionDelay),
+      });
       const request = (this.fixture.request ?? https.request)(
         "https://api.openai.com/v1/realtime/client_secrets",
         {

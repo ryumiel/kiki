@@ -1016,7 +1016,7 @@ it("a candidate settling after release cannot reschedule an unchanged pre-releas
     vi.useRealTimers();
   }
 });
-it("finalizing speculation waits for terminal punctuation on a new trailing partial", async () => {
+it("finalizing speculation waits for a complete ending or punctuation on a new trailing partial", async () => {
   const f = await fixture();
   const final = deferred<{ text: string; unclear: boolean }>();
   f.transcriber.commit.mockReturnValueOnce(final.promise);
@@ -1025,7 +1025,7 @@ it("finalizing speculation waits for terminal punctuation on a new trailing part
     f.capture();
     f.partial("Begin the drill");
     f.release();
-    f.partial("Begin the drill please");
+    f.partial("Begin the current request");
     await vi.advanceTimersByTimeAsync(100);
     expect(f.director.act).not.toHaveBeenCalled();
     const completed = "Begin the drill please.";
@@ -1037,6 +1037,179 @@ it("finalizing speculation waits for terminal punctuation on a new trailing part
     await vi.advanceTimersByTimeAsync(0);
     expect(f.director.act).toHaveBeenCalledTimes(1);
     expect(f.base.nativeTexts).toEqual([completed]);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+it.each([
+  "Navy Fallon Tower, Gunfighter One One, holding short runway three one left, ready for departure",
+  "Gunfighter One One, runway three one left, cleared for takeoff, heading zero four zero, departure three six zero point two",
+])("prefetches a new complete unpunctuated trailing partial privately: %s", async (completed) => {
+  const f = await fixture();
+  await f.brief();
+  const final = deferred<{ text: string; unclear: boolean }>();
+  f.transcriber.commit.mockReturnValueOnce(final.promise);
+  f.director.act.mockImplementationOnce(
+    async (_context, _signal, onDialogue) => {
+      onDialogue?.("Gunfighter One One,", false, "clearance");
+      return clearance;
+    },
+  );
+  vi.useFakeTimers();
+  try {
+    f.capture();
+    f.partial("Navy Fallon Tower Gunfighter One One holding short");
+    f.release();
+    f.partial(completed);
+    await vi.advanceTimersByTimeAsync(49);
+    expect(f.director.act).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(f.director.act).toHaveBeenCalledTimes(2);
+    expect(f.director.act.mock.calls.at(-1)![0]).toMatchObject({
+      phase: "speculative",
+      provisionalTranscript: { text: completed },
+    });
+    expect(f.voice.synthesize).toHaveBeenCalled();
+    expect(f.audio).toHaveBeenCalledTimes(1);
+    expect(f.done).toHaveBeenCalledTimes(1);
+    expect(f.assessor.assess).toHaveBeenCalledTimes(1);
+    expect((f.provider as any).scene.context()).toMatchObject({
+      stage: "initial",
+      pending: null,
+    });
+    final.resolve({ text: completed, unclear: false });
+    await vi.advanceTimersByTimeAsync(200);
+    expect(f.director.act).toHaveBeenCalledTimes(2);
+    expect(f.done).toHaveBeenCalledTimes(2);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+it.each([
+  [
+    "Navy Fallon Tower Gunfighter One One ready for departure",
+    "Navy Fallon Tower Gunfighter One One ready for departure correction callsign Hornet One One",
+  ],
+  [
+    "Gunfighter One One runway three one left heading zero four zero departure 360.2",
+    "Gunfighter One One runway three one left heading zero four zero departure 360.3",
+  ],
+  [
+    "Gunfighter One One runway three one left heading zero four zero departure 360.2",
+    "Gunfighter One One runway three one left heading zero four zero departure 360.2.",
+  ],
+])("discards private trailing-candidate PCM when the final extends or corrects it: %s", async (candidate, finalText) => {
+  const f = await fixture();
+  await f.brief();
+  const final = deferred<{ text: string; unclear: boolean }>();
+  f.transcriber.commit.mockReturnValueOnce(final.promise);
+  f.voice.synthesize.mockResolvedValueOnce(Buffer.alloc(960, 7));
+  f.director.act.mockImplementationOnce(
+    async (_context, _signal, onDialogue) => {
+      onDialogue?.("Gunfighter One One,", false, "clearance");
+      return clearance;
+    },
+  );
+  f.director.act.mockResolvedValueOnce({
+    ...clearance,
+    action: "clarify",
+    dialogue: "Say again your complete transmission.",
+  });
+  vi.useFakeTimers();
+  try {
+    f.capture();
+    f.release();
+    f.partial(candidate);
+    await vi.advanceTimersByTimeAsync(50);
+    expect(f.director.act).toHaveBeenCalledTimes(2);
+    expect(f.audio).toHaveBeenCalledTimes(1);
+    final.resolve({ text: finalText, unclear: false });
+    await vi.advanceTimersByTimeAsync(200);
+    expect(f.director.act).toHaveBeenCalledTimes(3);
+    expect(f.director.act.mock.calls.at(-1)![0]).toMatchObject({
+      phase: "released",
+      finalTranscript: { text: finalText },
+    });
+    expect(f.voice.synthesize.mock.calls[0][2].aborted).toBe(true);
+    expect(
+      f.audio.mock.calls
+        .slice(1)
+        .every((call) => call[3].equals(Buffer.alloc(960, 2))),
+    ).toBe(true);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+it.each([
+  "Navy Fallon Tower Gunfighter One One ready for departure",
+  "Gunfighter One One runway three one left heading zero four zero departure 360.2",
+])("does not speculate from a complete held snapshot merely because PTT was released: %s", async (text) => {
+  const f = await fixture();
+  const final = deferred<{ text: string; unclear: boolean }>();
+  f.transcriber.commit.mockReturnValueOnce(final.promise);
+  vi.useFakeTimers();
+  try {
+    f.capture();
+    f.partial(text);
+    await vi.advanceTimersByTimeAsync(100);
+    f.release();
+    await vi.advanceTimersByTimeAsync(300);
+    expect(f.director.act).not.toHaveBeenCalled();
+    expect(f.voice.synthesize).not.toHaveBeenCalled();
+  } finally {
+    vi.useRealTimers();
+  }
+});
+it.each([
+  "Navy Fallon Tower Gunfighter One One holding short runway three one left",
+  "Gunfighter One One cleared for takeoff heading zero four zero",
+  "Gunfighter One One runway three one left departure three six zero point",
+])("does not schedule an incomplete unpunctuated trailing clause: %s", async (text) => {
+  const f = await fixture();
+  const final = deferred<{ text: string; unclear: boolean }>();
+  f.transcriber.commit.mockReturnValueOnce(final.promise);
+  vi.useFakeTimers();
+  try {
+    f.capture();
+    f.release();
+    f.partial(text);
+    await vi.advanceTimersByTimeAsync(300);
+    expect(f.director.act).not.toHaveBeenCalled();
+    expect(f.voice.synthesize).not.toHaveBeenCalled();
+  } finally {
+    vi.useRealTimers();
+  }
+});
+it("End fences a new trailing candidate and its late final transcript", async () => {
+  const f = await fixture();
+  const final = deferred<{ text: string; unclear: boolean }>();
+  const result = deferred<SceneDirection>();
+  let prefix:
+    | ((text: string, slow: boolean, action?: TowerSceneAction) => void)
+    | undefined;
+  f.transcriber.commit.mockReturnValueOnce(final.promise);
+  f.director.act.mockImplementationOnce((_context, _signal, onDialogue) => {
+    prefix = onDialogue;
+    return result.promise;
+  });
+  vi.useFakeTimers();
+  try {
+    f.capture();
+    f.release();
+    const text = "Navy Fallon Tower Gunfighter One One ready for departure";
+    f.partial(text);
+    await vi.advanceTimersByTimeAsync(50);
+    expect(f.director.act).toHaveBeenCalledTimes(1);
+    await f.session.endNative(f.op);
+    expect(f.director.act.mock.calls[0][1].aborted).toBe(true);
+    prefix?.("Gunfighter One One,", false, "clearance");
+    result.resolve(clearance);
+    final.resolve({ text, unclear: false });
+    await vi.advanceTimersByTimeAsync(300);
+    expect(f.voice.synthesize).not.toHaveBeenCalled();
+    expect(f.audio).not.toHaveBeenCalled();
+    expect(f.base.nativeTexts).toHaveLength(0);
+    expect(f.assessor.assess).not.toHaveBeenCalled();
   } finally {
     vi.useRealTimers();
   }

@@ -88,14 +88,31 @@ Director work and phrase synthesis during capture. Only released, finalized matc
 a complete validated tower routing header authorize first-phrase playback;
 the remaining Director response can arrive while that phrase plays. Revised input discards the
 candidate and uses a fresh final request. At most one candidate runs while PTT
-is held and a second can use a new sentence-ending transcript update during
-finalization. Release alone never schedules the old partial again.
+is held and a second can use a new transcript update with terminal punctuation
+or an existing complete-looking ending during finalization. Unpunctuated
+readiness and frequency endings can therefore start private work before the
+final transcript arrives. This is only an eligibility hint: the same 50 ms
+stability wait, bounded request budget and final-match admission still apply.
+Release alone never schedules the old partial again.
 Requests run serially. A mismatching final transcript cancels obsolete work and
 recovers its connection before the final retry; it does not wait for the obsolete
 response timeout. Speculation still increases cloud and local inference work.
 Speculative responses use isolated
 input and never become conversation history. All cloud connections use the explicitly authorized credential source.
 End closes sessions and invalidates pending work; Start begins fresh.
+
+The live transcriber defaults to the `low` delay setting. Its Rio-local
+`RIO_TRAINING_TRANSCRIPTION_DELAY` option accepts `low` or `minimal` and is captured
+when the provider is constructed; unsupported explicit values fail configuration.
+See [the implementation](src/conversation/live-transcription.ts) for configuration
+and request construction. Both session creation and update use the requested mode.
+Timing logs identify the requested mode, not a server-confirmed effective setting;
+the service may omit it from the session acknowledgement. `minimal` is an opt-in
+latency experiment with a possible transcription-quality tradeoff. Changing the
+mode does not change the model, context prompt, manual commit, final-transcript
+reconciliation or cancellation gates. Evaluate names, numbers, negation,
+corrections, noise and real microphones before deployment; synthetic samples
+alone do not establish microphone accuracy.
 
 The Director receives fixed lesson context at startup and current scene, pending
 prompt and measured dialogue each turn. At release, matching speculative work
