@@ -2,9 +2,14 @@ import { createServer } from "node:http";
 import { afterEach, expect, it, vi } from "vitest";
 import { decodeRoleWav, MlxRoleVoiceProvider } from "./role-voice";
 
+const logger = vi.hoisted(() => ({ debug: vi.fn() }));
+vi.mock("../logging", () => ({ createLogger: () => logger }));
+
 const cleanup: Array<() => Promise<void>> = [];
 afterEach(async () => {
   for (const close of cleanup.splice(0)) await close();
+  vi.unstubAllGlobals();
+  logger.debug.mockReset();
 });
 function wav(rate = 24000, pcm: Buffer = Buffer.alloc(960, 4)) {
   const b = Buffer.alloc(44 + pcm.length);
@@ -135,4 +140,182 @@ it("keeps trimming aligned to complete PCM16 samples", async () => {
   const result = await synthesizePcm(pcm);
   expect(result).toEqual(pcm.subarray((300 * 24 - 1 - 40 * 24) * 2));
   expect(result.length % 2).toBe(0);
+});
+
+function mockSpeech(pcm = Buffer.alloc(960, 4)) {
+  const request = vi.fn(async () => new Response(wav(24000, pcm)));
+  vi.stubGlobal("fetch", request);
+  return request;
+}
+const liveSignal = () => new AbortController().signal;
+it("reuses only exact text and speed within one immutable voice identity", async () => {
+  const request = mockSpeech();
+  const p = new MlxRoleVoiceProvider();
+  await p.synthesize("Heading zero four zero.", false, liveSignal());
+  await p.synthesize("Heading zero four zero.", false, liveSignal());
+  expect(request).toHaveBeenCalledTimes(1);
+  for (const [text, slow] of [
+    ["Heading zero four zero.", true],
+    ["Heading zero four zero", false],
+    ["heading zero four zero.", false],
+    [" Heading zero four zero.", false],
+    ["Heading zero five zero.", false],
+  ] as const)
+    await p.synthesize(text, slow, liveSignal());
+  for (const other of [
+    new MlxRoleVoiceProvider("http://localhost:21003"),
+    new MlxRoleVoiceProvider(undefined, "another-model"),
+    new MlxRoleVoiceProvider(undefined, undefined, "another-voice"),
+  ])
+    await other.synthesize("Heading zero four zero.", false, liveSignal());
+  expect(request).toHaveBeenCalledTimes(9);
+});
+it("returns isolated copies of successful trimmed PCM on misses and hits", async () => {
+  const pcm = Buffer.concat([samples(300), samples(100, 100)]);
+  const request = mockSpeech(pcm);
+  const p = new MlxRoleVoiceProvider();
+  const expected = pcm.subarray(260 * 24 * 2);
+  const first = await p.synthesize("One", false, liveSignal());
+  expect(first).toEqual(expected);
+  first.fill(127);
+  const second = await p.synthesize("One", false, liveSignal());
+  expect(second).toEqual(expected);
+  second.fill(255);
+  expect(await p.synthesize("One", false, liveSignal())).toEqual(expected);
+  expect(request).toHaveBeenCalledTimes(1);
+});
+it("rejects already aborted hits and misses without touching the cache", async () => {
+  const request = mockSpeech();
+  const p = new MlxRoleVoiceProvider();
+  await p.synthesize("Cached", false, liveSignal());
+  const c = new AbortController();
+  c.abort();
+  await expect(p.synthesize("Cached", false, c.signal)).rejects.toThrow();
+  await expect(p.synthesize("Absent", false, c.signal)).rejects.toThrow();
+  expect(request).toHaveBeenCalledTimes(1);
+  await p.synthesize("Absent", false, liveSignal());
+  expect(request).toHaveBeenCalledTimes(2);
+});
+it("does not retain HTTP failures, invalid WAVs, or canceled completed responses", async () => {
+  const request = mockSpeech();
+  const p = new MlxRoleVoiceProvider();
+  request.mockImplementationOnce(
+    async () => new Response("failure", { status: 503 }),
+  );
+  await expect(p.synthesize("One", false, liveSignal())).rejects.toThrow(
+    "ROLE_VOICE_UNAVAILABLE",
+  );
+  request.mockImplementationOnce(async () => new Response("invalid"));
+  await expect(p.synthesize("One", false, liveSignal())).rejects.toThrow(
+    "ROLE_VOICE_WAV_INVALID",
+  );
+  const c = new AbortController();
+  request.mockImplementationOnce(async () => {
+    c.abort();
+    return new Response(wav());
+  });
+  await expect(p.synthesize("One", false, c.signal)).rejects.toThrow();
+  await p.synthesize("One", false, liveSignal());
+  await p.synthesize("One", false, liveSignal());
+  expect(request).toHaveBeenCalledTimes(4);
+});
+it("keeps in-flight requests independent so one cancellation cannot poison another", async () => {
+  let finish!: (value: Response) => void;
+  const request = mockSpeech();
+  request.mockImplementationOnce(
+    () =>
+      new Promise<Response>((resolve) => {
+        finish = resolve;
+      }),
+  );
+  const p = new MlxRoleVoiceProvider();
+  const c = new AbortController();
+  const first = p.synthesize("One", false, c.signal);
+  const second = await p.synthesize("One", false, liveSignal());
+  c.abort();
+  finish(new Response(wav()));
+  await expect(first).rejects.toThrow();
+  expect(await p.synthesize("One", false, liveSignal())).toEqual(second);
+  expect(request).toHaveBeenCalledTimes(2);
+});
+it("evicts least-recently-used entries at the 64 entry bound", async () => {
+  const request = mockSpeech();
+  const p = new MlxRoleVoiceProvider();
+  for (let i = 0; i < 64; i++)
+    await p.synthesize(`Phrase ${i}`, false, liveSignal());
+  await p.synthesize("Phrase 0", false, liveSignal());
+  await p.synthesize("Phrase 64", false, liveSignal());
+  await p.synthesize("Phrase 0", false, liveSignal());
+  expect(request).toHaveBeenCalledTimes(65);
+  await p.synthesize("Phrase 1", false, liveSignal());
+  expect(request).toHaveBeenCalledTimes(66);
+});
+it("evicts by the 8 MiB byte bound before the entry limit", async () => {
+  const request = mockSpeech(Buffer.alloc(2_880_000, 4));
+  const p = new MlxRoleVoiceProvider();
+  for (const text of ["One", "Two", "Three", "Two", "Three"])
+    await p.synthesize(text, false, liveSignal());
+  expect(request).toHaveBeenCalledTimes(3);
+  await p.synthesize("One", false, liveSignal());
+  expect(request).toHaveBeenCalledTimes(4);
+});
+
+it("accounts for concurrent successful duplicate misses only once", async () => {
+  const pcm = Buffer.alloc(2_880_000, 4);
+  let finish!: (value: Response) => void;
+  const request = mockSpeech(pcm);
+  request.mockImplementationOnce(
+    () =>
+      new Promise<Response>((resolve) => {
+        finish = resolve;
+      }),
+  );
+  const p = new MlxRoleVoiceProvider();
+  const first = p.synthesize("One", false, liveSignal());
+  await p.synthesize("One", false, liveSignal());
+  finish(new Response(wav(24000, pcm)));
+  await first;
+  await p.synthesize("Two", false, liveSignal());
+  await p.synthesize("One", false, liveSignal());
+  expect(request).toHaveBeenCalledTimes(3);
+});
+
+it("contains logging exceptions and logs only cache metadata", async () => {
+  const request = mockSpeech();
+  const p = new MlxRoleVoiceProvider();
+  logger.debug.mockImplementation(() => {
+    throw new Error("observer");
+  });
+  await p.synthesize("Private callsign", false, liveSignal());
+  await p.synthesize("Private callsign", false, liveSignal());
+  expect(request).toHaveBeenCalledTimes(1);
+  expect(logger.debug.mock.calls[0]).toEqual([
+    {
+      cacheHit: false,
+      entries: 0,
+      cachedBytes: 0,
+      synthesisMs: expect.any(Number),
+    },
+    "Role voice synthesis",
+  ]);
+  expect(JSON.stringify(logger.debug.mock.calls)).not.toContain(
+    "Private callsign",
+  );
+});
+it("rechecks cancellation after metadata observers before cache insertion or reuse", async () => {
+  const request = mockSpeech();
+  const p = new MlxRoleVoiceProvider();
+  const miss = new AbortController();
+  logger.debug.mockImplementationOnce(() => miss.abort());
+  await expect(p.synthesize("One", false, miss.signal)).rejects.toThrow(
+    "ROLE_VOICE_CANCELLED",
+  );
+  await p.synthesize("One", false, liveSignal());
+  const hit = new AbortController();
+  logger.debug.mockImplementationOnce(() => hit.abort());
+  await expect(p.synthesize("One", false, hit.signal)).rejects.toThrow(
+    "ROLE_VOICE_CANCELLED",
+  );
+  await p.synthesize("One", false, liveSignal());
+  expect(request).toHaveBeenCalledTimes(2);
 });

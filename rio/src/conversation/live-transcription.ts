@@ -1,6 +1,7 @@
 import type { ClientRequest } from "node:http";
 import * as https from "node:https";
 import WebSocket from "ws";
+import { createLogger } from "../logging";
 import type { OpenAITransportFixture } from "./openai";
 import { readAccessToken } from "./openai-credentials";
 import type { NativeTurnIdentity } from "./provider";
@@ -18,6 +19,8 @@ export interface LiveTranscription {
   discard(): Promise<void>;
   disconnect(): Promise<void>;
 }
+
+const log = createLogger("rio:live-transcription");
 
 const LIMIT = 65_536;
 const TEXT_LIMIT = 8_000;
@@ -44,7 +47,28 @@ const session = () => ({
 const failure = () => new Error("LIVE_TRANSCRIPTION_FAILED");
 const record = (value: unknown): value is Record<string, unknown> =>
   typeof value === "object" && value !== null && !Array.isArray(value);
+type TurnOutcome = "success" | "cancelled" | "failure" | "silence";
+interface TurnTiming {
+  began: number;
+  firstAppend: number | null;
+  lastAppend: number | null;
+  firstSend: number | null;
+  lastSend: number | null;
+  firstPartial: number | null;
+  lastPartial: number | null;
+  commitSend: number | null;
+  commitAck: number | null;
+  finalReceived: number | null;
+  appendCount: number;
+  sendCount: number;
+  partialCount: number;
+  firstSendCallback: number | null;
+  lastSendCallback: number | null;
+  sendCallbackCount: number;
+  maxSendCallbackDelayMs: number;
+}
 interface Turn {
+  timing: TurnTiming;
   identity: NativeTurnIdentity;
   partial: (text: string) => void;
   text: string;
@@ -184,6 +208,25 @@ export class OpenAILiveTranscription implements LiveTranscription {
       throw failure();
     this.turn = {
       identity: { ...identity },
+      timing: {
+        began: performance.now(),
+        firstAppend: null,
+        lastAppend: null,
+        firstSend: null,
+        lastSend: null,
+        firstPartial: null,
+        lastPartial: null,
+        commitSend: null,
+        commitAck: null,
+        finalReceived: null,
+        appendCount: 0,
+        sendCount: 0,
+        partialCount: 0,
+        firstSendCallback: null,
+        lastSendCallback: null,
+        sendCallbackCount: 0,
+        maxSendCallbackDelayMs: 0,
+      },
       partial,
       text: "",
       bytes: 0,
@@ -205,11 +248,19 @@ export class OpenAILiveTranscription implements LiveTranscription {
       this.fail(conn);
       throw failure();
     }
+    const appended = performance.now();
+    turn.timing.firstAppend ??= appended;
+    turn.timing.lastAppend = appended;
+    turn.timing.appendCount++;
     turn.bytes += pcm.length;
     for (let offset = 0; offset < pcm.length; offset += 2) {
       if (Math.abs(pcm.readInt16LE(offset)) > 32) turn.audible = true;
     }
     for (let offset = 0; offset < pcm.length; offset += 24_000) {
+      const sent = performance.now();
+      turn.timing.firstSend ??= sent;
+      turn.timing.lastSend = sent;
+      turn.timing.sendCount++;
       this.send(conn, {
         type: "input_audio_buffer.append",
         audio: pcm.subarray(offset, offset + 24_000).toString("base64"),
@@ -227,6 +278,7 @@ export class OpenAILiveTranscription implements LiveTranscription {
       throw failure();
     }
     if (!turn.audible || turn.bytes < 4_800) {
+      this.settleTurn(undefined, "silence");
       await this.discard();
       if (signal.aborted) throw failure();
       return { text: "", unclear: true };
@@ -240,6 +292,7 @@ export class OpenAILiveTranscription implements LiveTranscription {
       };
       signal.addEventListener("abort", abort, { once: true });
       turn.removeAbort = () => signal.removeEventListener("abort", abort);
+      turn.timing.commitSend = performance.now();
       this.send(conn, { type: "input_audio_buffer.commit" });
     });
   }
@@ -247,7 +300,7 @@ export class OpenAILiveTranscription implements LiveTranscription {
   discard(): Promise<void> {
     if (this.discarding) return this.discarding;
     const conn = this.connection;
-    this.settleTurn(undefined);
+    this.settleTurn(undefined, "cancelled");
     if (!conn) return Promise.resolve();
     const lifecycle = this.lifecycle;
     const operation = (async () => {
@@ -282,7 +335,7 @@ export class OpenAILiveTranscription implements LiveTranscription {
   async disconnect(): Promise<void> {
     this.lifecycle++;
     const conn = this.connection;
-    this.settleTurn(undefined);
+    this.settleTurn(undefined, "cancelled");
     if (conn) this.fail(conn, true);
     await this.discarding?.catch(() => {});
   }
@@ -298,7 +351,20 @@ export class OpenAILiveTranscription implements LiveTranscription {
         conn.socket.bufferedAmount > INPUT_LIMIT
       )
         throw failure();
+      const sent = performance.now();
+      const type = (event as { type?: string }).type;
+      const turn = type === "input_audio_buffer.append" ? this.turn : undefined;
       conn.socket.send(JSON.stringify(event), (error) => {
+        if (turn && this.turn === turn && this.current(conn)) {
+          const callbackAt = performance.now();
+          turn.timing.firstSendCallback ??= callbackAt;
+          turn.timing.lastSendCallback = callbackAt;
+          turn.timing.sendCallbackCount++;
+          turn.timing.maxSendCallbackDelayMs = Math.max(
+            turn.timing.maxSendCallbackDelayMs,
+            callbackAt - sent,
+          );
+        }
         if (error) this.fail(conn);
       });
     } catch {
@@ -363,6 +429,7 @@ export class OpenAILiveTranscription implements LiveTranscription {
     if (event.type === "input_audio_buffer.committed") {
       if (!turn.resolve || turn.acknowledged) throw failure();
       turn.acknowledged = true;
+      turn.timing.commitAck = performance.now();
     } else if (event.type.endsWith(".failed")) throw failure();
     else if (event.type.endsWith(".delta")) {
       if (
@@ -371,6 +438,10 @@ export class OpenAILiveTranscription implements LiveTranscription {
       )
         throw failure();
       turn.text += event.delta;
+      const received = performance.now();
+      turn.timing.firstPartial ??= received;
+      turn.timing.lastPartial = received;
+      turn.timing.partialCount++;
       if (turn.audible) turn.partial(turn.text);
     } else {
       if (
@@ -380,6 +451,7 @@ export class OpenAILiveTranscription implements LiveTranscription {
         turn.final
       )
         throw failure();
+      turn.timing.finalReceived = performance.now();
       const text = event.transcript.trim();
       turn.final = {
         text: turn.audible ? text : "",
@@ -394,12 +466,51 @@ export class OpenAILiveTranscription implements LiveTranscription {
       if (conn.retired.size >= 128) this.fail(conn);
     }
   }
-  private settleTurn(value?: LiveTranscript): void {
+  private settleTurn(
+    value?: LiveTranscript,
+    outcome: TurnOutcome = value ? "success" : "failure",
+  ): void {
     const turn = this.turn;
     this.turn = undefined;
     if (!turn) return;
     clearTimeout(turn.timer);
     turn.removeAbort?.();
+    const settled = performance.now();
+    const timing = turn.timing;
+    const elapsed = (at: number | null) =>
+      at === null ? null : Math.max(0, at - timing.began);
+    try {
+      log.debug(
+        {
+          ...turn.identity,
+          outcome,
+          beganMonotonicMs: timing.began,
+          settledMonotonicMs: settled,
+          durationMs: elapsed(settled),
+          audioDurationMs: turn.bytes / 48,
+          appendCount: timing.appendCount,
+          sendCount: timing.sendCount,
+          partialCount: timing.partialCount,
+          sendCallbackCount: timing.sendCallbackCount,
+          firstSendCallbackMs: elapsed(timing.firstSendCallback),
+          lastSendCallbackMs: elapsed(timing.lastSendCallback),
+          maxSendCallbackDelayMs: timing.maxSendCallbackDelayMs,
+          firstAppendMs: elapsed(timing.firstAppend),
+          lastAppendMs: elapsed(timing.lastAppend),
+          firstSendEnqueueMs: elapsed(timing.firstSend),
+          lastSendEnqueueMs: elapsed(timing.lastSend),
+          firstPartialReceivedMs: elapsed(timing.firstPartial),
+          lastPartialReceivedMs: elapsed(timing.lastPartial),
+          commitSendEnqueueMs: elapsed(timing.commitSend),
+          commitAckReceivedMs: elapsed(timing.commitAck),
+          finalReceivedMs: elapsed(timing.finalReceived),
+          settledMs: elapsed(settled),
+        },
+        "Live transcription turn timing",
+      );
+    } catch {
+      /* Telemetry cannot interrupt settling or cancellation. */
+    }
     if (value) turn.resolve?.(value);
     else turn.reject?.(failure());
   }

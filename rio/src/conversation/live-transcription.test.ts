@@ -7,9 +7,16 @@ import { afterEach, expect, it, vi } from "vitest";
 import WebSocket, { WebSocketServer } from "ws";
 import { OpenAILiveTranscription } from "./live-transcription";
 
+const timingLog = vi.hoisted(() => vi.fn());
+vi.mock("../logging", () => ({
+  createLogger: () => ({ debug: timingLog }),
+}));
+
 const cleanup: Array<() => Promise<void>> = [];
 afterEach(async () => {
   for (const close of cleanup.splice(0).reverse()) await close();
+  vi.restoreAllMocks();
+  timingLog.mockReset();
 });
 const test = it.skipIf(process.platform !== "darwin");
 const turn = (utteranceId: number) => ({
@@ -153,6 +160,13 @@ test("streams capture partials and correlates out-of-order finals across persist
   f.send(completed("second", "Gunfighter"));
   expect(await next).toEqual({ text: "Gunfighter", unclear: false });
   expect(partials).not.toContain("STALE");
+  expect(timingLog).toHaveBeenCalledTimes(2);
+  expect(timingLog.mock.calls[1][0]).toMatchObject({
+    ...turn(2),
+    outcome: "success",
+    partialCount: 0,
+    firstPartialReceivedMs: null,
+  });
   expect(f.sockets).toHaveLength(1);
   expect(f.received.some((e) => e.type === "response.create")).toBe(false);
   expect(f.bodies[0].session.audio.input.transcription.delay).toBe("low");
@@ -194,6 +208,12 @@ test("digital silence cannot expose hallucinated partial or final", async () => 
     unclear: true,
   });
   expect(partials).toEqual([]);
+  expect(timingLog).toHaveBeenCalledTimes(1);
+  expect(timingLog.mock.calls[0][0]).toMatchObject({
+    outcome: "silence",
+    commitSendEnqueueMs: null,
+    finalReceivedMs: null,
+  });
   expect(f.received.some((e) => e.type === "input_audio_buffer.commit")).toBe(
     false,
   );
@@ -386,4 +406,132 @@ test("throwing health observer cannot interrupt failure cleanup", async () => {
   f.sockets[0]?.close();
   expect(await result).toBe("LIVE_TRANSCRIPTION_FAILED");
   await f.live.disconnect();
+});
+
+test("summarizes a monotonic turn timeline without learner content", async () => {
+  const f = await fixture();
+  await f.live.connect();
+  let now = 1000;
+  vi.spyOn(performance, "now").mockImplementation(() => now);
+  const partials: string[] = [];
+  f.live.begin(turn(81), (text) => partials.push(text));
+  now = 1010;
+  f.live.append(speech());
+  await until(() =>
+    f.received.some((e) => e.type === "input_audio_buffer.append"),
+  );
+  now = 1020;
+  f.send(delta("timed", "PRIVATE PILOT WORDS"));
+  await until(() => partials.length === 1);
+  now = 1040;
+  f.live.append(speech());
+  now = 1050;
+  const done = f.live.commit(new AbortController().signal);
+  now = 1070;
+  f.send(completed("timed", "PRIVATE FINAL WORDS"));
+  // Final arrival and commit acknowledgement are independent transport events.
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  expect(timingLog).not.toHaveBeenCalled();
+  now = 1080;
+  f.send(committed("timed"));
+  await done;
+  expect(timingLog).toHaveBeenCalledTimes(1);
+  expect(timingLog.mock.calls[0][0]).toMatchObject({
+    ...turn(81),
+    outcome: "success",
+    beganMonotonicMs: 1000,
+    settledMonotonicMs: 1080,
+    durationMs: 80,
+    audioDurationMs: 400,
+    appendCount: 2,
+    sendCount: 2,
+    partialCount: 1,
+    firstAppendMs: 10,
+    lastAppendMs: 40,
+    firstSendEnqueueMs: 10,
+    lastSendEnqueueMs: 40,
+    firstPartialReceivedMs: 20,
+    lastPartialReceivedMs: 20,
+    commitSendEnqueueMs: 50,
+    finalReceivedMs: 70,
+    commitAckReceivedMs: 80,
+    settledMs: 80,
+  });
+  expect(JSON.stringify(timingLog.mock.calls)).not.toMatch(
+    /PRIVATE|PILOT|fake-access|fake-ephemeral/,
+  );
+});
+
+test("cancellation logs once and isolates the successor timeline", async () => {
+  const f = await fixture();
+  await f.live.connect();
+  f.live.begin(turn(82), () => {});
+  f.live.append(speech());
+  const abort = new AbortController();
+  const failed = f.live.commit(abort.signal).catch(() => {});
+  abort.abort();
+  await failed;
+  await f.live.discard();
+  expect(timingLog.mock.calls[0][0]).toMatchObject({
+    ...turn(82),
+    outcome: "cancelled",
+    finalReceivedMs: null,
+  });
+  f.live.begin(turn(83), () => {});
+  f.live.append(speech());
+  const done = f.live.commit(new AbortController().signal);
+  f.send(committed("successor"));
+  f.send(completed("successor", "fresh"));
+  await done;
+  expect(timingLog).toHaveBeenCalledTimes(2);
+  expect(timingLog.mock.calls[1][0]).toMatchObject({
+    ...turn(83),
+    outcome: "success",
+    partialCount: 0,
+    firstPartialReceivedMs: null,
+    lastPartialReceivedMs: null,
+  });
+});
+
+test("logger exceptions cannot interrupt success or cancellation settlement", async () => {
+  const f = await fixture();
+  await f.live.connect();
+  timingLog.mockImplementation(() => {
+    throw new Error("observer failed");
+  });
+  f.live.begin(turn(84), () => {});
+  f.live.append(speech());
+  const done = f.live.commit(new AbortController().signal);
+  f.send(committed("logger"));
+  f.send(completed("logger", "still succeeds"));
+  expect(await done).toEqual({ text: "still succeeds", unclear: false });
+  f.live.begin(turn(85), () => {});
+  f.live.append(speech());
+  const abort = new AbortController();
+  const failed = f.live.commit(abort.signal).catch((e) => e.message);
+  abort.abort();
+  expect(await failed).toBe("LIVE_TRANSCRIPTION_FAILED");
+  await f.live.discard();
+  expect(timingLog).toHaveBeenCalledTimes(2);
+});
+
+test("transport failure emits one terminal summary with missing stages explicit", async () => {
+  const f = await fixture();
+  await f.live.connect();
+  f.live.begin(turn(86), () => {});
+  f.live.append(speech());
+  const done = f.live
+    .commit(new AbortController().signal)
+    .catch((e) => e.message);
+  f.send({ type: "error", error: { message: "PRIVATE TRANSPORT DETAIL" } });
+  expect(await done).toBe("LIVE_TRANSCRIPTION_FAILED");
+  expect(timingLog).toHaveBeenCalledTimes(1);
+  expect(timingLog.mock.calls[0][0]).toMatchObject({
+    ...turn(86),
+    outcome: "failure",
+    finalReceivedMs: null,
+    firstPartialReceivedMs: null,
+    commitAckReceivedMs: null,
+  });
+  expect(JSON.stringify(timingLog.mock.calls)).not.toContain("PRIVATE");
 });

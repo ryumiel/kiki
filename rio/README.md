@@ -185,6 +185,29 @@ and output totals are published only after the full response finishes. MLX is th
 Mac backend, not a Windows deployment solution. Failure to start the local server
 or preload assets cannot silently select another speech backend.
 
+The Role Voice Provider keeps an in-memory least-recently-used cache of completed,
+validated, trimmed PCM. Keys preserve exact text and speed; endpoint, model and
+voice are immutable for each provider instance. The cache holds at most 64 entries
+and 8 MiB of accounted PCM/key bytes. It returns independent buffers, never shares
+in-flight requests, and does not reuse or insert results for aborted calls. The
+cache survives drill restarts on the same provider but is not persisted to disk.
+Cache hits still pass the same turn, finalized-transcript and playback admission
+checks as newly synthesized audio; the cache never selects dialogue or progression.
+
+For latency diagnosis, enable `LOG_LEVEL=debug`. The `rio:live-transcription`
+message `Live transcription turn timing` records one metadata-only summary per
+settled turn: append/enqueue/local-send completion, partial arrival, commit enqueue
+and acknowledgement, final arrival, settlement, counts, and terminal outcome.
+Times are monotonic offsets from turn begin; missing stages are null. Append is
+Rio receiving PCM, not microphone hardware capture. WebSocket enqueue and send
+callbacks do not measure server receipt. Final arrival and settlement remain
+separate when commit acknowledgement arrives later. `rio:training-directed`
+records actual Director dispatch relative to release and the latest partial,
+including local scheduling delay. `rio:role-voice` reports exact cache hits/misses,
+synthesis duration and cache size; miss sizes describe the cache before insertion.
+These timing messages contain no transcript, audio, credentials or cache keys.
+Physical speaker onset and network transit time require separate measurements.
+
 Entirely zero PCM is unusable input and cannot become a graded attempt. Physical
 listening and recognition qualification remain separate from automated tests and
 synthetic role simulations. Model decisions, generated dialogue, and TTS

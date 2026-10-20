@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { createLogger } from "../logging";
 import type {
   FlightInstructorAssessment,
   PrivateAssessment,
@@ -28,6 +29,8 @@ import {
   type TowerSceneAction,
   TrainingScene,
 } from "./training-scene";
+
+const log = createLogger("rio:training-directed");
 
 type DirectorJob = {
   controller: AbortController;
@@ -90,6 +93,9 @@ type Turn = {
   identity: NativeTurnIdentity;
   controller: AbortController;
   released: boolean;
+  beganMonotonic: number;
+  releasedMonotonic: number | null;
+  partialChangedMonotonic: number | null;
   releasedPartial: string | null;
   finalResolved: boolean;
   silent: boolean;
@@ -198,6 +204,9 @@ export class DirectorTrainingProvider implements ConversationProvider {
           identity: { ...identity },
           controller: new AbortController(),
           released: false,
+          beganMonotonic: performance.now(),
+          releasedMonotonic: null,
+          partialChangedMonotonic: null,
           releasedPartial: null,
           finalResolved: false,
           silent: true,
@@ -230,6 +239,7 @@ export class DirectorTrainingProvider implements ConversationProvider {
           if (bounded !== turn.partial) {
             turn.partial = bounded;
             turn.partialChangedAt = Date.now();
+            turn.partialChangedMonotonic = performance.now();
             this.scheduleSpeculation(turn);
           }
           if (
@@ -286,6 +296,7 @@ export class DirectorTrainingProvider implements ConversationProvider {
         )
           throw new Error("TRAINING_TURN_INVALID");
         turn.released = true;
+        turn.releasedMonotonic = performance.now();
         turn.releasedPartial = turn.partial;
         if (turn.debounce) clearTimeout(turn.debounce);
         turn.debounce = null;
@@ -625,8 +636,34 @@ export class DirectorTrainingProvider implements ConversationProvider {
       });
       if (controller.signal.aborted) resolve(null);
     });
+    const scheduledMonotonic = performance.now();
     const inference = Promise.resolve().then(() => {
       if (!this.current(turn) || controller.signal.aborted) return null;
+      const dispatchedMonotonic = performance.now();
+      try {
+        log.debug(
+          {
+            ...turn.identity,
+            speculative,
+            whilePttHeld: !turn.released,
+            beganMonotonicMs: turn.beganMonotonic,
+            dispatchedMonotonicMs: dispatchedMonotonic,
+            sinceBeginMs: dispatchedMonotonic - turn.beganMonotonic,
+            sinceReleaseMs:
+              turn.releasedMonotonic === null
+                ? null
+                : dispatchedMonotonic - turn.releasedMonotonic,
+            sincePartialChangedMs:
+              turn.partialChangedMonotonic === null
+                ? null
+                : dispatchedMonotonic - turn.partialChangedMonotonic,
+            schedulingDelayMs: dispatchedMonotonic - scheduledMonotonic,
+          },
+          "Training Director dispatch timing",
+        );
+      } catch {
+        /* Telemetry must not affect scheduling, authority, or cancellation. */
+      }
       return this.director.act(
         context,
         controller.signal,
