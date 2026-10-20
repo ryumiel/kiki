@@ -40,86 +40,127 @@ export class MlxRoleVoiceProvider implements RoleVoiceProvider {
     if (!text.trim() || text.length > 1600)
       throw new Error("ROLE_VOICE_INPUT_INVALID");
     if (signal.aborted) throw new Error("ROLE_VOICE_CANCELLED");
-    const started = performance.now();
-    const key = JSON.stringify([text, slow]);
-    const cached = this.cache.get(key);
-    if (cached) {
+    try {
+      const started = performance.now();
+      const key = JSON.stringify([text, slow]);
+      const cached = this.cache.get(key);
+      if (cached) {
+        this.logSynthesis({
+          cacheHit: true,
+          entries: this.cache.size,
+          cachedBytes: this.cachedBytes,
+          synthesisMs: performance.now() - started,
+        });
+        if (signal.aborted) throw new Error("ROLE_VOICE_CANCELLED");
+        this.cache.delete(key);
+        this.cache.set(key, cached);
+        return Buffer.from(cached.pcm);
+      }
+      const response = await fetch(
+        `${this.endpoint.replace(/\/$/, "")}/v1/audio/speech`,
+        {
+          method: "POST",
+          signal: AbortSignal.any([signal, AbortSignal.timeout(30000)]),
+          redirect: "error",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            model: this.model,
+            voice: this.voice,
+            input: text,
+            response_format: "wav",
+            speed: slow ? 0.8 : 1,
+            stream: false,
+          }),
+        },
+      );
+      if (!response.ok || !response.body)
+        throw new Error("ROLE_VOICE_UNAVAILABLE");
+      const reader = response.body.getReader();
+      const chunks: Buffer[] = [];
+      let size = 0;
+      try {
+        while (true) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          size += value.length;
+          if (size > 5_760_044) throw new Error("ROLE_VOICE_TOO_LARGE");
+          chunks.push(Buffer.from(value));
+        }
+      } finally {
+        await reader.cancel();
+      }
+      if (signal.aborted) throw new Error("ROLE_VOICE_CANCELLED");
+      const pcm = trimInitialPadding(decodeRoleWav(Buffer.concat(chunks)));
+      if (signal.aborted) throw new Error("ROLE_VOICE_CANCELLED");
       this.logSynthesis({
-        cacheHit: true,
+        cacheHit: false,
         entries: this.cache.size,
         cachedBytes: this.cachedBytes,
         synthesisMs: performance.now() - started,
       });
       if (signal.aborted) throw new Error("ROLE_VOICE_CANCELLED");
-      this.cache.delete(key);
-      this.cache.set(key, cached);
-      return Buffer.from(cached.pcm);
-    }
-    const response = await fetch(
-      `${this.endpoint.replace(/\/$/, "")}/v1/audio/speech`,
-      {
-        method: "POST",
-        signal: AbortSignal.any([signal, AbortSignal.timeout(30000)]),
-        redirect: "error",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          model: this.model,
-          voice: this.voice,
-          input: text,
-          response_format: "wav",
-          speed: slow ? 0.8 : 1,
-          stream: false,
-        }),
-      },
-    );
-    if (!response.ok || !response.body)
-      throw new Error("ROLE_VOICE_UNAVAILABLE");
-    const reader = response.body.getReader();
-    const chunks: Buffer[] = [];
-    let size = 0;
-    try {
-      while (true) {
-        const { done, value } = await reader.read();
-        if (done) break;
-        size += value.length;
-        if (size > 5_760_044) throw new Error("ROLE_VOICE_TOO_LARGE");
-        chunks.push(Buffer.from(value));
+      const bytes = pcm.length + Buffer.byteLength(key);
+      // A concurrent identical miss may have finished first. Replace it without
+      // counting its bytes twice, and keep the completed result most recent.
+      const previous = this.cache.get(key);
+      if (previous) {
+        this.cachedBytes -= previous.bytes;
+        this.cache.delete(key);
       }
-    } finally {
-      await reader.cancel();
-    }
-    if (signal.aborted) throw new Error("ROLE_VOICE_CANCELLED");
-    const pcm = trimInitialPadding(decodeRoleWav(Buffer.concat(chunks)));
-    if (signal.aborted) throw new Error("ROLE_VOICE_CANCELLED");
-    this.logSynthesis({
-      cacheHit: false,
-      entries: this.cache.size,
-      cachedBytes: this.cachedBytes,
-      synthesisMs: performance.now() - started,
-    });
-    if (signal.aborted) throw new Error("ROLE_VOICE_CANCELLED");
-    const bytes = pcm.length + Buffer.byteLength(key);
-    // A concurrent identical miss may have finished first. Replace it without
-    // counting its bytes twice, and keep the completed result most recent.
-    const previous = this.cache.get(key);
-    if (previous) {
-      this.cachedBytes -= previous.bytes;
-      this.cache.delete(key);
-    }
-    if (bytes <= CACHE_MAX_BYTES) {
-      while (
-        this.cache.size >= CACHE_MAX_ENTRIES ||
-        this.cachedBytes + bytes > CACHE_MAX_BYTES
-      ) {
-        const oldest = this.cache.entries().next().value;
-        if (!oldest) break;
-        this.cachedBytes -= oldest[1].bytes;
-        this.cache.delete(oldest[0]);
+      if (bytes <= CACHE_MAX_BYTES) {
+        while (
+          this.cache.size >= CACHE_MAX_ENTRIES ||
+          this.cachedBytes + bytes > CACHE_MAX_BYTES
+        ) {
+          const oldest = this.cache.entries().next().value;
+          if (!oldest) break;
+          this.cachedBytes -= oldest[1].bytes;
+          this.cache.delete(oldest[0]);
+        }
+        this.cache.set(key, { pcm: Buffer.from(pcm), bytes });
+        this.cachedBytes += bytes;
       }
-      this.cache.set(key, { pcm: Buffer.from(pcm), bytes });
-      this.cachedBytes += bytes;
+      return pcm;
+    } catch (error) {
+      if (!signal.aborted) {
+        let reason = "synthesis_failed";
+        const failure = error as {
+          name?: unknown;
+          message?: unknown;
+          cause?: { code?: unknown };
+        };
+        if (failure?.cause?.code === "ECONNREFUSED")
+          reason = "connection_refused";
+        else if (failure?.cause?.code === "ECONNRESET")
+          reason = "connection_reset";
+        else if (failure?.name === "TimeoutError") reason = "timeout";
+        else if (failure?.message === "ROLE_VOICE_UNAVAILABLE")
+          reason = "http_unavailable";
+        else if (failure?.message === "ROLE_VOICE_TOO_LARGE")
+          reason = "audio_too_large";
+        else if (
+          ["ROLE_VOICE_WAV_FORMAT", "ROLE_VOICE_WAV_INVALID"].includes(
+            String(failure?.message),
+          )
+        )
+          reason = "invalid_audio";
+        try {
+          log.warn(
+            {
+              service: "role_voice_mlx",
+              stage: "synthesis",
+              reason,
+              recovery:
+                "Start or restart the configured local MLX Audio service, verify speech synthesis, then start Training again.",
+            },
+            "Role voice synthesis failed",
+          );
+        } catch {
+          /* Diagnostics must not affect playback or cancellation. */
+        }
+      }
+      throw error;
     }
-    return pcm;
   }
   private logSynthesis(metadata: {
     cacheHit: boolean;

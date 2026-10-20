@@ -11,11 +11,12 @@ import { LESSON } from "./training-drill";
 import type { SceneDirection, TowerSceneAction } from "./training-scene";
 
 const candidateLog = vi.hoisted(() => vi.fn());
+const failureLog = vi.hoisted(() => vi.fn());
 vi.mock("../logging", () => ({
   createLogger: () => ({
     debug: candidateLog,
     info: vi.fn(),
-    warn: vi.fn(),
+    warn: failureLog,
     error: vi.fn(),
     fatal: vi.fn(),
   }),
@@ -25,6 +26,7 @@ const sessions: ConversationSession[] = [];
 afterEach(async () => {
   for (const session of sessions.splice(0)) await session.close();
   candidateLog.mockReset();
+  failureLog.mockReset();
 });
 const deferred = <T>() => {
   let resolve!: (value: T) => void;
@@ -2518,4 +2520,154 @@ it("synchronous retirement during transcription commit prevents release replacem
   } finally {
     vi.useRealTimers();
   }
+});
+
+it("retains the first service failure across teardown and clears it on explicit reconnect", async () => {
+  const f = await fixture();
+  f.director.connect.mockRejectedValueOnce(new Error("SECRET credential"));
+  await expect(f.provider.connect()).rejects.toThrow("SECRET credential");
+  expect(f.provider.getStatus().error).toBe("TRAINING_DIRECTOR_UNAVAILABLE");
+  expect(failureLog).toHaveBeenCalledWith(
+    expect.objectContaining({
+      service: "scenario_director",
+      stage: "connect",
+      reason: "request_failed",
+      advisory: false,
+    }),
+    "Training service failure",
+  );
+  expect(JSON.stringify(failureLog.mock.calls)).not.toContain("SECRET");
+  await f.provider.disconnect();
+  expect(f.provider.getStatus().error).toBe("TRAINING_DIRECTOR_UNAVAILABLE");
+  await f.provider.connect();
+  expect(f.provider.getStatus().error).toBeUndefined();
+});
+it("reports MLX warmup failure as advisory without failing readiness", async () => {
+  const f = await fixture(undefined, async () => {
+    throw new Error("ROLE_VOICE_UNAVAILABLE");
+  });
+  expect(failureLog).toHaveBeenCalledWith(
+    expect.objectContaining({
+      service: "role_voice_mlx",
+      stage: "warmup",
+      advisory: true,
+    }),
+    "Training service failure",
+  );
+  expect(f.provider.getStatus().error).toBeUndefined();
+});
+it("reports private assessment failure without latching a public failure", async () => {
+  const f = await fixture();
+  await f.brief();
+  f.assessor.assess.mockRejectedValue(new Error("SECRET private evidence"));
+  f.setDirection(clearance);
+  f.capture();
+  f.release();
+  await vi.waitFor(() => expect(f.done).toHaveBeenCalledTimes(2));
+  expect(failureLog).toHaveBeenCalledWith(
+    expect.objectContaining({
+      service: "private_assessment",
+      stage: "assessment",
+      advisory: true,
+    }),
+    "Training service failure",
+  );
+  expect(f.provider.getStatus().error).toBeUndefined();
+  expect(JSON.stringify(failureLog.mock.calls)).not.toContain("SECRET");
+});
+it("does not report a retired startup rejection as a service failure", async () => {
+  const f = await fixture();
+  const connecting = deferred<void>();
+  f.director.connect.mockReturnValueOnce(connecting.promise);
+  const pending = f.provider.connect();
+  await f.provider.disconnect();
+  connecting.reject(new Error("OPENAI_SETUP_FAILED"));
+  await expect(pending).rejects.toThrow();
+  expect(failureLog).not.toHaveBeenCalled();
+  expect(f.provider.getStatus().error).toBeUndefined();
+});
+
+it("preserves MLX first-phrase failure before Director cancellation teardown", async () => {
+  const f = await fixture();
+  await f.brief();
+  const full = deferred<SceneDirection>();
+  f.voice.synthesize.mockRejectedValueOnce(
+    new TypeError("SECRET connection", { cause: { code: "ECONNREFUSED" } }),
+  );
+  f.director.act.mockImplementationOnce((_context, signal, onDialogue) => {
+    signal.addEventListener(
+      "abort",
+      () => full.reject(new Error("OPENAI_SETUP_FAILED")),
+      { once: true },
+    );
+    onDialogue?.("Gunfighter One One,", false, "clearance");
+    return full.promise;
+  });
+  f.setText(LESSON.initial);
+  f.capture();
+  f.release();
+  await vi.waitFor(() => expect(f.provider.getStatus().state).toBe("idle"));
+  expect(f.provider.getStatus().error).toBe("TRAINING_ROLE_VOICE_UNAVAILABLE");
+  expect(failureLog.mock.calls[0][0]).toMatchObject({
+    service: "role_voice_mlx",
+    stage: "first_phrase",
+  });
+  expect(JSON.stringify(failureLog.mock.calls)).not.toContain("SECRET");
+});
+
+it("discarded matching Director candidate failure cannot masquerade as MLX failure", async () => {
+  const f = await fixture();
+  await f.brief();
+  const candidate = deferred<SceneDirection>();
+  f.director.act
+    .mockReturnValueOnce(candidate.promise)
+    .mockResolvedValueOnce(clearance);
+  f.setText(LESSON.initial);
+  f.capture();
+  f.partial(LESSON.initial);
+  await vi.waitFor(() => expect(f.director.act).toHaveBeenCalledTimes(2));
+  f.release();
+  await vi.waitFor(() =>
+    expect((f.provider as any).turn.speculation.armed).toBe(true),
+  );
+  candidate.reject(new Error("OPENAI_SETUP_FAILED"));
+  await vi.waitFor(() => expect(f.done).toHaveBeenCalledTimes(2));
+  expect(f.provider.getStatus().error).toBeUndefined();
+  expect(
+    failureLog.mock.calls.filter(([metadata]) => !metadata.advisory),
+  ).toHaveLength(0);
+});
+it.each([
+  new Error("DIRECTOR_INVALID"),
+  new SyntaxError("SECRET malformed tool output"),
+])("classifies invalid Director output as an unsafe response rather than connection loss: %s", async (error) => {
+  const f = await fixture();
+  await f.brief();
+  f.director.act.mockRejectedValue(error);
+  f.capture();
+  f.release();
+  await vi.waitFor(() => expect(f.provider.getStatus().state).toBe("idle"));
+  expect(f.provider.getStatus().error).toBe("TRAINING_RESPONSE_INVALID");
+});
+
+it("reports a changed live Director prefix as unsafe response without blaming MLX", async () => {
+  const f = await fixture();
+  await f.brief();
+  const full = deferred<SceneDirection>();
+  f.director.act.mockImplementationOnce((_context, _signal, onDialogue) => {
+    onDialogue?.("Gunfighter One One", false, "clearance");
+    onDialogue?.("Hornet One One", false, "clearance");
+    return full.promise;
+  });
+  f.setText(LESSON.initial);
+  f.capture();
+  f.release();
+  await vi.waitFor(() => expect(f.provider.getStatus().state).toBe("idle"));
+  expect(f.provider.getStatus().error).toBe("TRAINING_RESPONSE_INVALID");
+  expect(
+    failureLog.mock.calls.some(
+      ([metadata]) => metadata.service === "role_voice_mlx",
+    ),
+  ).toBe(false);
+  full.resolve(clearance);
 });

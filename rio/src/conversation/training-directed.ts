@@ -144,6 +144,7 @@ export class DirectorTrainingProvider implements ConversationProvider {
   private turn: Turn | null = null;
   private lifecycle = 0;
   private connected = false;
+  private failureCode: string | null = null;
   private deliveryTimer: ReturnType<typeof setTimeout> | null = null;
   private startup: AbortController | null = null;
   private pending = false;
@@ -180,10 +181,14 @@ export class DirectorTrainingProvider implements ConversationProvider {
     this.submitSpeech = n.commitNativeText.bind(n);
     this.capabilities = { ...instructor.capabilities, tools: false };
     instructor.onHealth((ready) => {
-      if (!this.voiceReset) this.criticalHealth(ready);
+      if (!this.voiceReset) this.criticalHealth(ready, "flight_instructor");
     });
-    director.onHealth?.((ready) => this.criticalHealth(ready));
-    transcription.onHealth?.((ready) => this.criticalHealth(ready));
+    director.onHealth?.((ready) =>
+      this.criticalHealth(ready, "scenario_director"),
+    );
+    transcription.onHealth?.((ready) =>
+      this.criticalHealth(ready, "transcription"),
+    );
     this.native = {
       responseHistory: "provider",
       setupTimeoutMs: 60000,
@@ -321,8 +326,11 @@ export class DirectorTrainingProvider implements ConversationProvider {
         if (turn.debounce) clearTimeout(turn.debounce);
         turn.debounce = null;
         this.pending = true;
-        void this.release(turn).catch(() => {
-          if (this.current(turn)) void this.disconnect();
+        void this.release(turn).catch((error) => {
+          if (this.current(turn)) {
+            this.failure("training", "turn", error);
+            void this.disconnect();
+          }
         });
         // Commit ASR first; only an existing candidate can use the release slot.
         if (turn.speculation) this.scheduleSpeculation(turn);
@@ -454,8 +462,75 @@ export class DirectorTrainingProvider implements ConversationProvider {
     if (this.deliveryTimer) clearTimeout(this.deliveryTimer);
     this.deliveryTimer = null;
   }
-  private criticalHealth(ready: boolean) {
+  private failure(
+    service: string,
+    stage: string,
+    error?: unknown,
+    advisory = false,
+  ) {
+    const message = error instanceof Error ? error.message : "";
+    if (["ROLE_AUDIO_CANCELLED", "ROLE_VOICE_CANCELLED"].includes(message))
+      return;
+    if (!advisory && !this.failureCode) {
+      const codes: Record<string, string> = {
+        role_voice_mlx: "TRAINING_ROLE_VOICE_UNAVAILABLE",
+        flight_instructor: "TRAINING_INSTRUCTOR_UNAVAILABLE",
+        scenario_director: "TRAINING_DIRECTOR_UNAVAILABLE",
+        transcription: "TRAINING_TRANSCRIPTION_UNAVAILABLE",
+      };
+      const invalid = [
+        "DIRECTOR_INVALID",
+        "EARLY_DIRECTION_INVALID",
+        "EARLY_DIRECTION_CHANGED",
+        "ROLE_PREFIX_INVALID",
+      ];
+      const malformedDirection =
+        service === "scenario_director" &&
+        error instanceof SyntaxError &&
+        (stage === "response" || stage === "candidate");
+      this.failureCode =
+        invalid.includes(message) || malformedDirection
+          ? "TRAINING_RESPONSE_INVALID"
+          : (codes[service] ?? "TRAINING_RESPONSE_INVALID");
+    }
+    const known = [
+      "ROLE_VOICE_UNAVAILABLE",
+      "ROLE_VOICE_TOO_LARGE",
+      "ROLE_VOICE_WAV_FORMAT",
+      "ROLE_VOICE_WAV_INVALID",
+      "DIRECTOR_INVALID",
+      "EARLY_DIRECTION_INVALID",
+      "EARLY_DIRECTION_CHANGED",
+      "OPENAI_SETUP_FAILED",
+      "OPENAI_AUTH_FAILED",
+      "OPENAI_AUTH_REQUIRED",
+    ];
+    const reason = known.includes(message)
+      ? message
+      : error
+        ? "request_failed"
+        : "connection_lost";
+    const recovery =
+      service === "role_voice_mlx"
+        ? "Verify local MLX Audio speech synthesis, then start Training again."
+        : advisory
+          ? service === "private_assessment"
+            ? "Private feedback is unavailable; the radio lesson can continue. Retry review after reconnecting."
+            : "The private candidate was discarded; continue with the final transcript."
+          : "Check the service connection and configured authentication, then start Training again.";
+    try {
+      log.warn(
+        { service, stage, reason, advisory, recovery },
+        "Training service failure",
+      );
+    } catch {
+      /* Diagnostics cannot change authority, playback, or cancellation. */
+    }
+  }
+  private criticalHealth(ready: boolean, service: string) {
     if (ready) return; // Readiness is published only after all required startup promises resolve.
+    if (this.connected || (this.startup && !this.startup.signal.aborted))
+      this.failure(service, "health");
     this.startup?.abort();
     if (this.connected) {
       this.connected = false;
@@ -777,12 +852,24 @@ export class DirectorTrainingProvider implements ConversationProvider {
               slow !== job.earlyHeader.slow ||
               !audio.matches(prefix, slow))
           ) {
+            this.failure(
+              "training",
+              "response_validation",
+              new Error("EARLY_DIRECTION_CHANGED"),
+            );
             void this.disconnect();
             return;
           }
           if (action && ["clearance", "clarify", "complete"].includes(action))
             job.header = { action, slow };
           audio.update(prefix, slow);
+          if (!audio.matches(prefix, slow))
+            this.failure(
+              "training",
+              "response_validation",
+              new Error("ROLE_PREFIX_INVALID"),
+              speculative && !job.admitted,
+            );
         },
       );
     });
@@ -791,7 +878,14 @@ export class DirectorTrainingProvider implements ConversationProvider {
         job.settled = true;
         return direction;
       },
-      () => {
+      (error) => {
+        if (this.current(turn) && !controller.signal.aborted)
+          this.failure(
+            "scenario_director",
+            speculative ? "candidate" : "response",
+            error,
+            speculative && !job.admitted,
+          );
         job.settled = true;
         audio.cancel();
         return null;
@@ -811,6 +905,11 @@ export class DirectorTrainingProvider implements ConversationProvider {
     job.armed = true;
     void job.audio
       .firstPhrase()
+      .catch((error) => {
+        if (this.current(turn) && job.armed && !job.controller.signal.aborted)
+          this.failure("role_voice_mlx", "first_phrase", error);
+        throw error;
+      })
       .then(() => {
         if (!this.current(turn) || !job.armed || job.settled || !job.header)
           return;
@@ -824,13 +923,20 @@ export class DirectorTrainingProvider implements ConversationProvider {
         )
           this.latestAssessment = this.assessment;
         this.promptDeadline(turn, prompt);
-        job.earlyPlayback = this.speakEarlyRole(turn, job, prompt).catch(() => {
-          if (this.current(turn)) void this.disconnect();
-        });
+        job.earlyPlayback = this.speakEarlyRole(turn, job, prompt).catch(
+          (error) => {
+            if (this.current(turn)) {
+              this.failure("role_voice_mlx", "playback", error);
+              void this.disconnect();
+            }
+          },
+        );
       })
-      .catch(() => {
-        if (this.current(turn) && job.armed && !job.settled)
+      .catch((error) => {
+        if (this.current(turn) && job.armed && !job.settled) {
+          this.failure("training", "response_validation", error);
           void this.disconnect();
+        }
       });
   }
   private async speakEarlyRole(
@@ -862,8 +968,11 @@ export class DirectorTrainingProvider implements ConversationProvider {
         if (!accepted) void this.disconnect();
         return accepted;
       },
-      () => {
-        if (this.current(turn)) void this.disconnect();
+      (error) => {
+        if (this.current(turn)) {
+          this.failure("role_voice_mlx", "playback", error);
+          void this.disconnect();
+        }
         return false;
       },
     );
@@ -936,7 +1045,13 @@ export class DirectorTrainingProvider implements ConversationProvider {
       void this.disconnect();
   }
   private async release(turn: Turn) {
-    const interpreted = await this.transcription.commit(turn.controller.signal);
+    const interpreted = await this.transcription
+      .commit(turn.controller.signal)
+      .catch((error) => {
+        if (this.current(turn))
+          this.failure("transcription", "final_transcript", error);
+        throw error;
+      });
     if (!this.current(turn)) return;
     turn.finalResolved = true;
     if (turn.debounce)
@@ -1010,8 +1125,11 @@ export class DirectorTrainingProvider implements ConversationProvider {
           assessment.status = "available";
           assessment.value = value;
         },
-        () => {
-          if (this.current(turn)) assessment.status = "unavailable";
+        (error) => {
+          if (this.current(turn)) {
+            this.failure("private_assessment", "assessment", error, true);
+            assessment.status = "unavailable";
+          }
         },
       );
     let job = turn.speculation;
@@ -1178,8 +1296,11 @@ export class DirectorTrainingProvider implements ConversationProvider {
         if (!accepted) turn.controller.abort();
         return accepted;
       },
-      () => {
-        if (this.current(turn)) void this.disconnect();
+      (error) => {
+        if (this.current(turn)) {
+          this.failure("role_voice_mlx", "playback", error);
+          void this.disconnect();
+        }
         return false;
       },
     );
@@ -1286,6 +1407,7 @@ export class DirectorTrainingProvider implements ConversationProvider {
     });
   }
   async connect() {
+    this.failureCode = null;
     const startup = new AbortController();
     this.startup?.abort();
     this.startup = startup;
@@ -1303,19 +1425,37 @@ export class DirectorTrainingProvider implements ConversationProvider {
           AbortSignal.any([startup.signal, AbortSignal.timeout(2000)]),
         );
       })
-      .catch(() => {});
+      .catch((error) => {
+        if (!startup.signal.aborted && this.startup === startup)
+          this.failure("role_voice_mlx", "warmup", error, true);
+      });
     // Private setup is independent: failure/slow setup cannot delay public Training.
     void Promise.resolve()
       .then(() => {
         if (!startup.signal.aborted && this.startup === startup)
           return this.assessor.connect();
       })
-      .catch(() => {});
+      .catch((error) => {
+        if (!startup.signal.aborted && this.startup === startup)
+          this.failure("private_assessment", "connect", error, true);
+      });
+    const connectRequired = async (
+      name: string,
+      service: { connect(): Promise<void> },
+    ) => {
+      try {
+        await service.connect();
+      } catch (error) {
+        if (!startup.signal.aborted && this.startup === startup)
+          this.failure(name, "connect", error);
+        throw error;
+      }
+    };
     try {
       await Promise.all([
-        this.instructor.connect(),
-        this.director.connect(),
-        this.transcription.connect(),
+        connectRequired("flight_instructor", this.instructor),
+        connectRequired("scenario_director", this.director),
+        connectRequired("transcription", this.transcription),
       ]);
       if (startup.signal.aborted || this.startup !== startup)
         throw new Error("TRAINING_START_CANCELLED");
@@ -1352,7 +1492,10 @@ export class DirectorTrainingProvider implements ConversationProvider {
       throw new Error("TRAINING_RETIREMENT_UNCONFIRMED");
   }
   getStatus() {
-    return this.connected ? this.instructor.getStatus() : { state: "idle" };
+    const status = this.connected
+      ? this.instructor.getStatus()
+      : { state: "idle" };
+    return this.failureCode ? { ...status, error: this.failureCode } : status;
   }
   getIsResponding() {
     return this.pending || this.instructor.getIsResponding();

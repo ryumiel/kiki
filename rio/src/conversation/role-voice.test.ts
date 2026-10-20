@@ -2,7 +2,7 @@ import { createServer } from "node:http";
 import { afterEach, expect, it, vi } from "vitest";
 import { decodeRoleWav, MlxRoleVoiceProvider } from "./role-voice";
 
-const logger = vi.hoisted(() => ({ debug: vi.fn() }));
+const logger = vi.hoisted(() => ({ debug: vi.fn(), warn: vi.fn() }));
 vi.mock("../logging", () => ({ createLogger: () => logger }));
 
 const cleanup: Array<() => Promise<void>> = [];
@@ -10,6 +10,7 @@ afterEach(async () => {
   for (const close of cleanup.splice(0)) await close();
   vi.unstubAllGlobals();
   logger.debug.mockReset();
+  logger.warn.mockReset();
 });
 function wav(rate = 24000, pcm: Buffer = Buffer.alloc(960, 4)) {
   const b = Buffer.alloc(44 + pcm.length);
@@ -318,4 +319,48 @@ it("rechecks cancellation after metadata observers before cache insertion or reu
   );
   await p.synthesize("One", false, liveSignal());
   expect(request).toHaveBeenCalledTimes(2);
+});
+
+it("reports bounded actionable MLX root causes without request contents", async () => {
+  const failure = new TypeError("SECRET URL and transcript", {
+    cause: { code: "ECONNREFUSED" },
+  });
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async () => {
+      throw failure;
+    }),
+  );
+  await expect(
+    new MlxRoleVoiceProvider().synthesize(
+      "PRIVATE learner",
+      false,
+      liveSignal(),
+    ),
+  ).rejects.toBe(failure);
+  expect(logger.warn).toHaveBeenCalledWith(
+    {
+      service: "role_voice_mlx",
+      stage: "synthesis",
+      reason: "connection_refused",
+      recovery: expect.stringContaining("MLX Audio"),
+    },
+    "Role voice synthesis failed",
+  );
+  expect(JSON.stringify(logger.warn.mock.calls)).not.toContain("SECRET");
+  expect(JSON.stringify(logger.warn.mock.calls)).not.toContain("PRIVATE");
+});
+it("does not report intentional MLX cancellation as service failure", async () => {
+  const controller = new AbortController();
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async () => {
+      controller.abort();
+      throw new Error("secret");
+    }),
+  );
+  await expect(
+    new MlxRoleVoiceProvider().synthesize("One", false, controller.signal),
+  ).rejects.toThrow();
+  expect(logger.warn).not.toHaveBeenCalled();
 });

@@ -210,6 +210,21 @@ curl --fail --max-time 180 http://127.0.0.1:21003/v1/audio/speech \
   -o /tmp/kiki-role-voice-check.wav
 ```
 
+Before a live latency qualification, require successful synthesis and valid,
+non-silent decoded PCM from the configured Role Voice Provider. Cloud startup
+readiness alone does not establish local voice availability: the Instructor can
+deliver a briefing while the local MLX service is stopped. Keep the service
+running for the entire cohort and retain failed attempts in the evidence.
+
+Training failure guidance identifies the Role Voice Provider, Flight Instructor,
+Scenario Director or transcription service when the source is known. The first
+required-service failure survives cleanup so subsequent cancellation cannot
+replace it. Rio diagnostics include the service and stage without raw provider
+messages, credentials or learner text. Check local synthesis for a Role Voice
+Provider failure; check the named cloud service's configuration and connectivity
+for a cloud failure, then explicitly Start again. Private-assessment failures
+leave tower responses available and are reported separately as advisory.
+
 | Variable | Default | Meaning |
 | --- | --- | --- |
 | `RIO_ROLE_VOICE_URL` | `http://127.0.0.1:21003` | Local MLX Audio server base URL; redirects and non-loopback endpoints are rejected. |
