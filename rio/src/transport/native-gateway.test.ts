@@ -12,7 +12,7 @@ afterEach(async () => {
 });
 async function fixture(
   allowHalfOpen = false,
-  mode: "dcs" | "general" = "dcs",
+  mode: "dcs" | "general" | "training" = "dcs",
   coreReady = true,
 ) {
   const root = mkdtempSync("/private/tmp/kg-");
@@ -1421,3 +1421,112 @@ itMac("DCS Core unavailability does not block voice Start", async () => {
   ).toBe(true);
   expect(f.provider.configuration).not.toBeNull();
 });
+
+const trainingFailures = [
+  "TRAINING_ROLE_VOICE_UNAVAILABLE",
+  "TRAINING_INSTRUCTOR_UNAVAILABLE",
+  "TRAINING_DIRECTOR_UNAVAILABLE",
+  "TRAINING_TRANSCRIPTION_UNAVAILABLE",
+  "TRAINING_RESPONSE_INVALID",
+];
+
+itMac.each(trainingFailures)(
+  "projects the public startup failure %s without changing the wire shape",
+  async (error) => {
+    const f = await fixture(false, "training");
+    const failedStatus = { state: "idle", error };
+    vi.spyOn(f.provider, "getStatus").mockReturnValue(failedStatus);
+    vi.spyOn(f.provider, "connect").mockRejectedValue(
+      new Error("private detail"),
+    );
+    f.send({ type: "hello", request_id: 1, version: 2 });
+    f.send({ type: "media_ready", request_id: 2, ready: true });
+    f.send({ type: "start", request_id: 3 });
+    await f.until(() => f.messages.some((m) => m.request_id === 3));
+    expect(f.messages.find((m) => m.request_id === 3)).toMatchObject({
+      result: "not_ready",
+      operation_id: null,
+      reason: error,
+    });
+    await f.until(() =>
+      f.messages.some((m) => m.type === "status" && m.reason === error),
+    );
+    expect(f.session.nativeOperationId()).toBeNull();
+  },
+);
+
+itMac(
+  "retains the public runtime cause across generic refreshes without leaking arbitrary errors",
+  async () => {
+    const f = await fixture(false, "training");
+    f.send({ type: "hello", request_id: 1, version: 2 });
+    f.send({ type: "media_ready", request_id: 2, ready: true });
+    f.send({ type: "start", request_id: 3 });
+    await f.until(() => f.messages.some((m) => m.request_id === 3));
+    expect(f.messages.find((m) => m.request_id === 3).result).toBe("ok");
+    const originalStatus = f.provider.getStatus.bind(f.provider);
+    let error = "TRAINING_ROLE_VOICE_UNAVAILABLE";
+    vi.spyOn(f.provider, "getStatus").mockImplementation(() => ({
+      ...originalStatus(),
+      error,
+    }));
+    f.gateway.refreshStatus("provider_unavailable");
+    await f.until(() =>
+      f.messages.some(
+        (m) =>
+          m.type === "status" &&
+          m.provider === "ready" &&
+          m.reason === "provider_unavailable",
+      ),
+    );
+    f.provider.fail();
+    await f.until(() => f.messages.some((m) => m.reason === error));
+    for (const reason of [
+      "provider_unavailable",
+      "PROVIDER_LOST",
+      "provider_changed",
+    ]) {
+      const before = f.messages.length;
+      f.gateway.refreshStatus(reason);
+      await f.until(() => f.messages.length > before);
+      expect(f.messages.at(-1)).toMatchObject({
+        provider: "unavailable",
+        reason: error,
+      });
+    }
+    error = "secret credential detail";
+    f.gateway.refreshStatus("provider_unavailable");
+    await f.until(() => f.messages.at(-1)?.reason === "provider_unavailable");
+    expect(JSON.stringify(f.messages)).not.toContain(error);
+  },
+);
+
+itMac.each(["training", "general", "dcs"] as const)(
+  "does not replace successful Start, normal End, or media failures in %s",
+  async (mode) => {
+    const f = await fixture(false, mode);
+    const originalStatus = f.provider.getStatus.bind(f.provider);
+    vi.spyOn(f.provider, "getStatus").mockImplementation(() => ({
+      ...originalStatus(),
+      error: "TRAINING_ROLE_VOICE_UNAVAILABLE",
+    }));
+    f.send({ type: "hello", request_id: 1, version: 2 });
+    f.send({ type: "media_ready", request_id: 2, ready: true });
+    f.send({ type: "start", request_id: 3 });
+    await f.until(() => f.messages.some((m) => m.request_id === 3));
+    const start = f.messages.find((m) => m.request_id === 3);
+    expect(start).toMatchObject({ result: "ok", reason: "operation_started" });
+    f.send({ type: "end", request_id: 4, operation_id: start.operation_id });
+    await f.until(() => f.messages.some((m) => m.request_id === 4));
+    expect(f.messages.find((m) => m.request_id === 4)).toMatchObject({
+      result: "ok",
+      reason: "operation_ended",
+    });
+    f.gateway.refreshStatus("READINESS_LOST");
+    await f.until(() => f.messages.at(-1)?.reason === "READINESS_LOST");
+    if (mode !== "training") {
+      f.gateway.refreshStatus("provider_unavailable");
+      await f.until(() => f.messages.at(-1)?.reason === "provider_unavailable");
+    }
+  },
+);

@@ -1685,6 +1685,21 @@ fn recovery_guidance(reason: &str) -> Option<String> {
         "configure_native_provider" | "provider_unavailable" | "PROVIDER_LOST" => Some(format!(
             "Rio provider unavailable ({reason}). Check the provider configuration, credentials/authentication and connection in Rio, then explicitly Start a new operation."
         )),
+        "TRAINING_ROLE_VOICE_UNAVAILABLE" => Some(
+            "Training tower audio unavailable. Start or restore the local MLX Audio service and run a synthesis preflight, then explicitly Start a new operation.".into(),
+        ),
+        "TRAINING_INSTRUCTOR_UNAVAILABLE" => Some(
+            "Training Flight Instructor unavailable. Check the Realtime service connection and Rio authentication, then explicitly Start a new operation.".into(),
+        ),
+        "TRAINING_DIRECTOR_UNAVAILABLE" => Some(
+            "Training Scenario Director unavailable. Check the cloud text service connection and Rio authentication, then explicitly Start a new operation.".into(),
+        ),
+        "TRAINING_TRANSCRIPTION_UNAVAILABLE" => Some(
+            "Training transcription unavailable. Check the speech recognition service connection and Rio authentication, then explicitly Start a new operation.".into(),
+        ),
+        "TRAINING_RESPONSE_INVALID" => Some(
+            "Training response could not be used safely. Check Rio diagnostics for the failed response, then explicitly Start a new operation.".into(),
+        ),
         "media_not_ready" | "READINESS_LOST" => Some(format!(
             "Client media unavailable ({reason}). Check microphone permission and input/output devices, then explicitly Start a new operation when ready."
         )),
@@ -2047,6 +2062,11 @@ mod tests {
             "configure_native_provider",
             "provider_unavailable",
             "media_not_ready",
+            "TRAINING_ROLE_VOICE_UNAVAILABLE",
+            "TRAINING_INSTRUCTOR_UNAVAILABLE",
+            "TRAINING_DIRECTOR_UNAVAILABLE",
+            "TRAINING_TRANSCRIPTION_UNAVAILABLE",
+            "TRAINING_RESPONSE_INVALID",
         ] {
             let (tx, rx) = oneshot::channel();
             transport.send(Command::Start(tx)).unwrap();
@@ -2057,10 +2077,14 @@ mod tests {
                 "result":"not_ready","operation_id":null,"reason":reason}),
             );
             assert!(rx.blocking_recv().unwrap().is_err());
-            let guidance = if reason == "media_not_ready" {
-                "microphone permission"
-            } else {
-                "credentials/authentication"
+            let guidance = match reason {
+                "media_not_ready" => "microphone permission",
+                "TRAINING_ROLE_VOICE_UNAVAILABLE" => "MLX Audio",
+                "TRAINING_INSTRUCTOR_UNAVAILABLE" => "Flight Instructor",
+                "TRAINING_DIRECTOR_UNAVAILABLE" => "Scenario Director",
+                "TRAINING_TRANSCRIPTION_UNAVAILABLE" => "speech recognition",
+                "TRAINING_RESPONSE_INVALID" => "Rio diagnostics",
+                _ => "credentials/authentication",
             };
             assert!(state.lock().recovery.contains(guidance));
             assert!(!state.lock().operation_active);
@@ -2163,6 +2187,60 @@ mod tests {
             Some(ConversationMode::General)
         );
         transport.stop();
+    }
+
+    #[test]
+    fn training_failure_guidance_identifies_the_service_and_explicit_restart() {
+        for (reason, service) in [
+            ("TRAINING_ROLE_VOICE_UNAVAILABLE", "MLX Audio"),
+            ("TRAINING_INSTRUCTOR_UNAVAILABLE", "Flight Instructor"),
+            ("TRAINING_DIRECTOR_UNAVAILABLE", "Scenario Director"),
+            ("TRAINING_TRANSCRIPTION_UNAVAILABLE", "speech recognition"),
+            ("TRAINING_RESPONSE_INVALID", "Rio diagnostics"),
+        ] {
+            let guidance = recovery_guidance(reason).unwrap();
+            assert!(guidance.contains(service));
+            assert!(guidance.contains("explicitly Start a new operation"));
+            if reason == "TRAINING_ROLE_VOICE_UNAVAILABLE" {
+                assert!(guidance.contains("synthesis preflight"));
+                assert!(!guidance.contains("authentication"));
+            }
+        }
+        assert!(recovery_guidance("secret credential detail").is_none());
+    }
+
+    #[test]
+    fn training_runtime_failure_guidance_survives_ordinary_status() {
+        let _media_guard = crate::native_media::TEST_MEDIA_LOCK.lock();
+        let (_tx, rx) = mpsc::sync_channel(1);
+        let (_end_tx, end_rx) = mpsc::sync_channel(1);
+        let state = snapshot(Path::new("/private/tmp/unused.sock"));
+        let mut worker = Worker::new(
+            PathBuf::new(),
+            Arc::clone(&state),
+            rx,
+            end_rx,
+            Arc::new(AtomicBool::new(false)),
+            Arc::new(AtomicBool::new(false)),
+        );
+        worker.hello = true;
+        worker.mode = Some(ConversationMode::Training);
+        state.lock().input_ready = true;
+        state.lock().output_ready = true;
+        for reason in [
+            "TRAINING_ROLE_VOICE_UNAVAILABLE",
+            "heartbeat",
+            "provider_changed",
+        ] {
+            worker.receive(
+                json!({"type":"status","mode":"training","core":"not_applicable",
+                "provider":"unavailable","operation_id":null,"input_active":false,
+                "output_active":false,"reason":reason}),
+            );
+            assert!(state.lock().recovery.contains("MLX Audio"));
+            assert!(!state.lock().operation_active);
+            assert!(!state.lock().ptt_pressed);
+        }
     }
 
     #[test]

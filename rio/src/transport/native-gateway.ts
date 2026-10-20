@@ -257,6 +257,29 @@ export class NativeGateway {
       : "operation_failed";
   }
 
+  // Expose only public Training failure identifiers, never provider error text.
+  private providerFailureReason(reason: string): string {
+    if (
+      this.mode !== "training" ||
+      this.session.nativeOperationId() ||
+      (reason !== "provider_unavailable" &&
+        reason !== "PROVIDER_LOST" &&
+        reason !== "provider_changed")
+    )
+      return reason;
+    const error = this.provider?.getStatus().error;
+    switch (error) {
+      case "TRAINING_ROLE_VOICE_UNAVAILABLE":
+      case "TRAINING_INSTRUCTOR_UNAVAILABLE":
+      case "TRAINING_DIRECTOR_UNAVAILABLE":
+      case "TRAINING_TRANSCRIPTION_UNAVAILABLE":
+      case "TRAINING_RESPONSE_INVALID":
+        return error;
+      default:
+        return reason;
+    }
+  }
+
   private status(a: Attachment, reason: string): void {
     if (!a.hello || a.revoked) return;
     const operation = this.session.nativeOperationId();
@@ -277,7 +300,7 @@ export class NativeGateway {
       operation_id: operation,
       input_active: !!operation && a.pressed !== null,
       output_active: !!operation && a.output !== null,
-      reason: this.safe(reason),
+      reason: this.safe(this.providerFailureReason(reason)),
     });
   }
 
@@ -672,7 +695,9 @@ export class NativeGateway {
             message.request_id,
             id ? "ok" : "not_ready",
             id,
-            id ? "operation_started" : "provider_unavailable",
+            id
+              ? "operation_started"
+              : this.providerFailureReason("provider_unavailable"),
           );
           this.status(a, id ? "operation_started" : "provider_unavailable");
         });
