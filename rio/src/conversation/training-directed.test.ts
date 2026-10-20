@@ -464,9 +464,14 @@ it("help preserves latest radio attempt identity and canceled assessment never s
     status: "unavailable",
     finalTranscript: { text: LESSON.initial, unclear: false },
     stage: "initial",
-    reference: { advisory: true, checks: expect.any(Array) },
   });
+  expect(state.latestAttempt.reference).toBeUndefined();
   expect(state.latestAttempt.value).toBeUndefined();
+  const privateRecord = Reflect.get(f.provider, "latestAssessment");
+  expect(privateRecord.reference).toMatchObject({
+    advisory: true,
+    checks: expect.any(Array),
+  });
   pending.resolve({ summary: "stale verdict", result: "correct" });
   await Promise.resolve();
   await Promise.resolve();
@@ -1915,4 +1920,179 @@ it("bounds private startup synthesis with a two second cancellation signal", asy
   expect(f.audio).not.toHaveBeenCalled();
   expect(f.transcript).not.toHaveBeenCalled();
   synthesis.reject(new Error("ROLE_VOICE_CANCELLED"));
+});
+
+it("keeps generic Instructor observations public while preserving private assessor context", async () => {
+  const f = await fixture();
+  expect(JSON.parse(f.base.context!.state!)).not.toHaveProperty(
+    "latestAttempt",
+  );
+  const observe = vi.spyOn(f.base, "updateContext");
+  const record = {
+    status: "available",
+    value: { summary: "PRIVATE_ASSESSOR_FACT", result: "needs_practice" },
+  };
+  const context = {
+    phase: "playback",
+    latestAttempt: record,
+    scene: { stage: "initial" },
+  };
+  Reflect.get(f.provider, "share").call(f.provider, context);
+  const shared = JSON.parse(observe.mock.calls.at(-1)![0].state!);
+  expect(shared).toEqual({ phase: "playback", scene: { stage: "initial" } });
+  expect(f.assessor.observe.mock.calls.at(-1)![0]).toEqual(context);
+  expect(f.director.observe.mock.calls.at(-1)![0]).toEqual(shared);
+  expect(context.latestAttempt).toBe(record);
+});
+
+it("review retains latest evidence but a later briefing sends only lesson and measured delivery context", async () => {
+  const f = await fixture();
+  const observe = vi.spyOn(f.base, "updateContext");
+  await f.brief();
+  f.setText("Navy Fallon Tower, wrong callsign, ready for departure");
+  f.setDirection({
+    action: "clarify",
+    speaker: "tower",
+    dialogue: "Say again the complete initial call.",
+    context: "",
+    slow: false,
+  });
+  f.assessor.assess.mockResolvedValue({
+    summary: "PRIVATE_REVIEW_FACT",
+    result: "needs_practice",
+  });
+  f.capture();
+  f.release();
+  await vi.waitFor(() => expect(f.done).toHaveBeenCalledTimes(2));
+  expect(
+    f.session.nativePlayback(
+      f.op,
+      f.done.mock.calls[1][1],
+      f.done.mock.calls[1][2],
+      "complete",
+    ),
+  ).toBe(true);
+  f.setText("Review my latest attempt");
+  f.setDirection({
+    action: "instructor",
+    speaker: "instructor",
+    dialogue: "",
+    context: "Review the latest attempt",
+    slow: false,
+  });
+  f.capture();
+  f.release();
+  await vi.waitFor(() => expect(f.base.nativeTexts).toHaveLength(2));
+  expect(JSON.parse(f.base.context!.state!).latestAttempt).toMatchObject({
+    status: "available",
+    value: { summary: "PRIVATE_REVIEW_FACT", result: "needs_practice" },
+    turn: { utteranceId: 2 },
+  });
+  const privateRecord = Reflect.get(f.provider, "latestAssessment");
+  const publicAttempt = JSON.parse(f.base.context!.state!).latestAttempt;
+  expect(publicAttempt.reference).toBeUndefined();
+  expect(JSON.stringify(publicAttempt)).not.toContain("patternMatched");
+  expect(privateRecord.reference).toMatchObject({
+    advisory: true,
+    checks: expect.any(Array),
+  });
+  expect(privateRecord.value).toEqual(publicAttempt.value);
+  expect(privateRecord.turn).toEqual(publicAttempt.turn);
+  f.say("OLD_REVIEW_SPEECH");
+  f.setText("Please repeat the lesson briefing");
+  const direction: SceneDirection = {
+    action: "brief",
+    speaker: "instructor",
+    dialogue: "",
+    context: "OLD_REVIEW_AGENDA",
+    slow: false,
+  };
+  f.setDirection(direction);
+  f.capture();
+  f.release();
+  await vi.waitFor(() => expect(f.base.nativeTexts).toHaveLength(3));
+  const briefing = JSON.parse(f.base.context!.state!);
+  expect(briefing).toEqual({
+    turn: expect.objectContaining({ utteranceId: 4 }),
+    scene: {
+      stage: "initial",
+      pending: "brief",
+      playback: { status: "complete" },
+    },
+    direction: { ...direction, context: "" },
+    current: { text: "Please repeat the lesson briefing", unclear: false },
+  });
+  expect(JSON.stringify(briefing)).not.toContain("PRIVATE_REVIEW_FACT");
+  expect(JSON.stringify(briefing)).not.toContain("OLD_REVIEW_SPEECH");
+  expect(direction.context).toBe("OLD_REVIEW_AGENDA");
+  for (const [context] of observe.mock.calls) {
+    const state = JSON.parse(context.state!);
+    if (state.direction?.action !== "instructor")
+      expect(state).not.toHaveProperty("latestAttempt");
+  }
+  expect(JSON.stringify(f.assessor.observe.mock.calls)).toContain(
+    "PRIVATE_REVIEW_FACT",
+  );
+});
+
+it("briefing preserves measured interruption without forwarding interrupted speech", async () => {
+  const f = await fixture();
+  Reflect.get(f.provider, "scene").interrupted(
+    "PRIVATE_INTERRUPTED_SPEECH",
+    240,
+  );
+  f.setText("Repeat the briefing");
+  f.capture();
+  f.release();
+  await vi.waitFor(() => expect(f.base.nativeTexts).toHaveLength(1));
+  const state = JSON.parse(f.base.context!.state!);
+  expect(state.scene.playback).toEqual({
+    status: "interrupted",
+    playedSamples: 240,
+  });
+  expect(JSON.stringify(state)).not.toContain("PRIVATE_INTERRUPTED_SPEECH");
+  expect(state.current.text).toBe("Repeat the briefing");
+});
+
+it("public review retains a correct semantic judgment without exposing private lexical misses", async () => {
+  const f = await fixture();
+  const record = {
+    turn: { operationId: f.op, utteranceId: 17, authorityEpoch: 1 },
+    status: "available",
+    stage: "initial",
+    finalTranscript: {
+      text: "Navy Fallon Tower, Gunfighter One One, holding short runway Three One Left, ready to depart",
+      unclear: false,
+    },
+    reference: {
+      advisory: true,
+      checks: [{ field: "Readiness", patternMatched: false }],
+    },
+    value: {
+      summary: "Complete initial call using an accepted semantic equivalent",
+      result: "correct",
+    },
+  };
+  const before = structuredClone(record);
+  Reflect.set(f.provider, "latestAssessment", record);
+  f.setText("Review my latest attempt");
+  f.setDirection({
+    action: "instructor",
+    speaker: "instructor",
+    dialogue: "",
+    context: "Review latest attempt",
+    slow: false,
+  });
+  f.capture();
+  f.release();
+  await vi.waitFor(() => expect(f.base.nativeTexts).toHaveLength(1));
+  const attempt = JSON.parse(f.base.context!.state!).latestAttempt;
+  const { reference, ...expected } = before;
+  expect(attempt).toEqual(expected);
+  expect(attempt).not.toHaveProperty("reference");
+  expect(record).toEqual(before);
+  expect(record.reference).toEqual(reference);
+  expect(JSON.stringify(f.director.observe.mock.calls)).not.toContain(
+    "patternMatched",
+  );
 });

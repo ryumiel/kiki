@@ -132,6 +132,16 @@ pending or unavailable evidence explicitly. The latest private attempt retains
 its transcript, frozen stage and reference observations across help turns.
 Bounded context projection removes duplicate history before evidence; any
 remaining omission is explicit and cannot be presented as an assessed result.
+General public context updates omit the private attempt record. Briefing handoffs
+also omit assessment records, earlier conversation text and playback text; they
+provide the current request and measured delivery state. Conversational Instructor
+handoffs retain the latest attempt transcript, availability and semantic feedback
+for relevant requested review, while excluding raw lexical reference checks.
+Those checks remain private advisory input to assessment and scenario direction.
+Briefing instructions require both holding-short position and runway and exclude assessment
+status commentary. Speech remains naturally generated without text filtering.
+Earlier requested reviews remain in the persistent session history; this context
+boundary does not erase that history.
 
 The [deterministic evaluator](src/conversation/training-drill.ts) supplies private
 advisory pattern findings from the shared transcript to both semantic roles.
