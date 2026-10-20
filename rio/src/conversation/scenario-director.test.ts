@@ -114,6 +114,11 @@ it.each([
   "unknown",
   {},
   { phase: "startup", scene: { stage: "initial", pending: "brief" } },
+  {
+    phase: "unknown",
+    finalTranscript: { text: "unchanged", unclear: false },
+    scene: { stage: "readback", pending: null },
+  },
   { phase: "released", scene: [] },
   { phase: "released", scene: { stage: "initial" } },
   { phase: "released", scene: { stage: "unknown", pending: null } },
@@ -493,5 +498,110 @@ it.each([
         },
   );
   expect(sent.sceneProtocol.currentTransmission).toBeNull();
+  expect(context).toEqual(before);
+});
+
+it.each([
+  "speculative",
+  "released",
+])("moves only the selected current transcript after all context in phase %s", async (phase) => {
+  const f = fixture(instructorDirection);
+  const selected =
+    phase === "speculative" ? "provisionalTranscript" : "finalTranscript";
+  const current = {
+    text: "  Gunfighter one-one. Runway three-one left, cleared to takeoff. Heading zero four zero. Departure three six zero point two.  ",
+    unclear: false,
+  };
+  const context = {
+    phase,
+    turn: { operationId: "ordered-turn", utteranceId: 8, authorityEpoch: 8 },
+    [selected]: current,
+    scene: {
+      stage: "readback",
+      pending: null,
+      recentConversation: [
+        {
+          role: "pilot",
+          text: "Repeat the briefing:",
+          delivery: "submitted",
+        },
+        {
+          role: "rio",
+          text: "Full heard briefing. Give a complete readback.",
+          delivery: "measured_complete",
+        },
+      ],
+      playback: {
+        text: "Full heard briefing. Give a complete readback.",
+        status: "complete",
+      },
+    },
+    reference: {
+      advisory: true,
+      checks: [{ item: "Takeoff", patternMatched: false }],
+    },
+  };
+  const before = structuredClone(context);
+  const signal = new AbortController().signal;
+  await f.director.act(context, signal);
+  const calls = vi.mocked(f.provider.requestText).mock.calls;
+  expect(calls).toHaveLength(1);
+  const wire = JSON.parse(calls[0][0]);
+  const { sceneProtocol, ...originalData } = wire;
+  expect(originalData).toEqual(context);
+  expect(sceneProtocol).toEqual({
+    pendingDelivery: null,
+    promptByAction: {
+      brief: "brief",
+      instructor: null,
+      clearance: "clearance",
+      clarify: null,
+      complete: null,
+    },
+    currentTransmission: "readback",
+    transmissionScope: "one_current_turn",
+    retryUnit: "readback",
+  });
+  expect(Object.keys(wire)).toEqual([
+    ...Object.keys(context).filter((key) => key !== selected),
+    "sceneProtocol",
+    selected,
+  ]);
+  expect(wire[selected]).toEqual(current);
+  expect(context).toEqual(before);
+  expect(context[selected]).toBe(current);
+  expect(calls[0][1]).toBe(signal);
+  expect(calls[0][2]).toBe("radio_scene");
+  expect(calls[0][3]?.isolated).toBe(true);
+  expect(timingLog.mock.calls.at(-1)![0]).toMatchObject({
+    phase,
+    ...context.turn,
+  });
+});
+
+it.each([
+  { phase: "speculative" },
+  { phase: "released" },
+  { phase: "released", finalTranscript: null },
+  { phase: "speculative", provisionalTranscript: [] },
+  {
+    phase: "released",
+    finalTranscript: { text: "existing malformed context" },
+  },
+  {
+    phase: "released",
+    finalTranscript: { text: "selected", unclear: false },
+    provisionalTranscript: { text: "other key retained", unclear: true },
+  },
+])("preserves baseline passthrough values without adding envelope validation: %j", async (context) => {
+  const f = fixture(instructorDirection);
+  const before = structuredClone(context);
+  await expect(
+    f.director.act(context, new AbortController().signal),
+  ).resolves.toEqual(instructorDirection);
+  expect(f.provider.requestText).toHaveBeenCalledTimes(1);
+  expect(
+    JSON.parse(vi.mocked(f.provider.requestText).mock.calls[0][0]),
+  ).toEqual(context);
   expect(context).toEqual(before);
 });

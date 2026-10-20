@@ -115,7 +115,10 @@ corrections, noise and real microphones before deployment; synthetic samples
 alone do not establish microphone accuracy.
 
 The Director receives fixed lesson context at startup and current scene, pending
-prompt and measured dialogue each turn. Its request also identifies the existing
+prompt and measured dialogue each turn. The request places the current transcript
+after scene history and advisory evidence so the newest transmission is the last
+input presented to the Director; all context values and confirmation labels are
+preserved. Its request also identifies the existing
 action-to-prompt delivery mapping and complete current-transmission retry unit.
 These are lifecycle and lesson facts, not an inferred learner intent or assessment;
 the Director still chooses the action and wording. Only measured delivery of a

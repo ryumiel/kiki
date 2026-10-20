@@ -199,6 +199,22 @@ function withSceneProtocol(context: unknown): unknown {
     },
   };
 }
+/** Preserve all context values while giving the current words final position. */
+function currentTranscriptLast(context: unknown): unknown {
+  if (!context || typeof context !== "object" || Array.isArray(context))
+    return context;
+  const value = context as Record<string, unknown>;
+  if (value.phase !== "speculative" && value.phase !== "released")
+    return context;
+  const selected =
+    value.phase === "speculative" ? "provisionalTranscript" : "finalTranscript";
+  if (!Object.hasOwn(value, selected)) return context;
+  return Object.fromEntries([
+    ...Object.entries(value).filter(([key]) => key !== selected),
+    [selected, value[selected]],
+  ]);
+}
+
 export interface TrainingSceneDirector {
   onHealth?(callback: (ready: boolean) => void): void;
   connect(): Promise<void>;
@@ -301,7 +317,9 @@ With scene.stage=initial and no pending prompt, evaluate only the current initia
     try {
       let text: string;
       try {
-        const input = JSON.stringify(withSceneProtocol(context));
+        const input = JSON.stringify(
+          currentTranscriptLast(withSceneProtocol(context)),
+        );
         inputBytes = Buffer.byteLength(input);
         // Correlation uses the same serialized request as the provider; never log
         // learner text, generated dialogue, context, or arbitrary object fields.
