@@ -27,6 +27,10 @@ use tokio::sync::oneshot;
 #[path = "client_transport_offline_peer_driver.rs"]
 mod client_transport_offline_peer_driver;
 
+#[cfg(all(test, target_os = "macos"))]
+#[path = "client_transport_live_training_driver.rs"]
+mod client_transport_live_training_driver;
+
 const TICK: Duration = Duration::from_millis(10);
 const SILENCE: Duration = Duration::from_secs(5);
 const MEDIA_LIMIT: usize = 384 * 1024;
@@ -164,7 +168,7 @@ struct Output {
 struct Upload {
     utterance: i32,
     frames: VecDeque<Vec<i16>>,
-    count: u64,
+    count: Option<u64>,
     next: u64,
 }
 
@@ -208,6 +212,21 @@ struct Worker {
     next_attach: Instant,
     last_progress: Instant,
     held_since: Option<Instant>,
+    #[cfg(all(test, target_os = "macos"))]
+    live_metrics: LiveMetrics,
+}
+
+#[cfg(all(test, target_os = "macos"))]
+#[derive(Default)]
+struct LiveMetrics {
+    released: Option<Instant>,
+    first_pcm_ms: Option<f64>,
+    first_non_silent_sample: Option<u64>,
+    first_non_silent_played_ms: Option<f64>,
+    completed: bool,
+    played: u64,
+    queued_while_held: u64,
+    output_id: Option<i32>,
 }
 
 impl Worker {
@@ -260,6 +279,8 @@ impl Worker {
             next_attach: now,
             last_progress: now,
             held_since: None,
+            #[cfg(all(test, target_os = "macos"))]
+            live_metrics: LiveMetrics::default(),
         }
     }
     fn run(&mut self) {
@@ -347,7 +368,17 @@ impl Worker {
                 let _ = reply.send(json!({
                     "capturing": self.media.as_ref().is_some_and(DeviceMedia::is_capturing),
                     "output_active": self.output.is_some(),
-                    "played_samples": self.output.as_ref().map_or(0, |output| output.played)
+                    "played_samples": self.output.as_ref().map_or(0, |output| output.played),
+                    "live": {
+                        "first_pcm_ms": self.live_metrics.first_pcm_ms,
+                        "first_non_silent_sample": self.live_metrics.first_non_silent_sample,
+                        "first_non_silent_played_ms": self.live_metrics.first_non_silent_played_ms,
+                        "completed": self.live_metrics.completed,
+                        "played": self.live_metrics.played,
+                        "queued_while_held": self.live_metrics.queued_while_held,
+                        "output_id": self.live_metrics.output_id,
+                        "qualification": "actual CPAL/CoreAudio accounted cursor, observed at 50 ms polling; not acoustic onset"
+                    }
                 }));
             }
             #[cfg(all(test, target_os = "macos"))]
@@ -912,10 +943,24 @@ impl Worker {
                     if self.media.as_mut().is_some_and(|m| {
                         #[cfg(test)]
                         if self.snapshot.lock().selected_input.as_deref() == Some("fixture mic") {
-                            return m.admit_test(&op, &utterance.to_string(), 24_000, 1).is_ok();
+                            let rate = match std::env::var("KIKI_TEST_CAPTURE_RATE").as_deref() {
+                                Ok("48000") => 48_000,
+                                _ => 24_000,
+                            };
+                            return m.admit_test(&op, &utterance.to_string(), rate, 1).is_ok();
                         }
                         m.admit(&op, &utterance.to_string()).is_ok()
                     }) {
+                        #[cfg(all(test, target_os = "macos"))]
+                        {
+                            self.live_metrics = LiveMetrics::default();
+                        }
+                        self.upload = Some(Upload {
+                            utterance,
+                            frames: VecDeque::new(),
+                            count: None,
+                            next: 0,
+                        });
                         self.held_since = Some(Instant::now());
                         self.snapshot.lock().ptt_pressed = true;
                     } else {
@@ -994,6 +1039,21 @@ impl Worker {
             self.media = Some(DeviceMedia::test_idle());
             let _ = self.issue("media_ready", json!({"ready":true}), None);
             return;
+        }
+        #[cfg(all(test, target_os = "macos"))]
+        if input.as_deref() == Some("fixture mic") {
+            if let Some(output) = output.as_deref() {
+                match DeviceMedia::test_idle_with_output(output) {
+                    Ok(media) => {
+                        self.media = Some(media);
+                        let _ = self.issue("media_ready", json!({"ready":true}), None);
+                    }
+                    Err(error) => {
+                        self.snapshot.lock().recovery = format!("Device media unavailable: {error}")
+                    }
+                }
+                return;
+            }
         }
         match (input, output) {
             (Some(input), Some(output)) => match DeviceMedia::ready(&input, &output) {
@@ -1085,6 +1145,19 @@ impl Worker {
             self.output_fault("output sequence failed");
             return;
         }
+        #[cfg(all(test, target_os = "macos"))]
+        if let Some(released) = self.live_metrics.released {
+            self.live_metrics.output_id = Some(id);
+            if self.live_metrics.first_pcm_ms.is_none() {
+                self.live_metrics.first_pcm_ms = Some(released.elapsed().as_secs_f64() * 1000.0);
+            }
+            if self.live_metrics.first_non_silent_sample.is_none() {
+                self.live_metrics.first_non_silent_sample = pcm
+                    .iter()
+                    .position(|sample| i32::from(*sample).abs() >= 128)
+                    .map(|index| start + index as u64);
+            }
+        }
         if let Some(output) = &mut self.output {
             output.count += pcm.len() as u64;
         }
@@ -1149,6 +1222,22 @@ impl Worker {
                     return;
                 }
                 let done = progress.complete && output.done && progress.cursor == output.count;
+                #[cfg(all(test, target_os = "macos"))]
+                {
+                    self.live_metrics.played = progress.cursor;
+                    self.live_metrics.completed = done;
+                    if self.live_metrics.first_non_silent_played_ms.is_none()
+                        && self
+                            .live_metrics
+                            .first_non_silent_sample
+                            .is_some_and(|index| progress.cursor > index)
+                    {
+                        self.live_metrics.first_non_silent_played_ms = self
+                            .live_metrics
+                            .released
+                            .map(|released| released.elapsed().as_secs_f64() * 1000.0);
+                    }
+                }
                 let send = progress.cursor > output.played
                     || done
                     || output.last_report.elapsed() >= Duration::from_millis(100);
@@ -1225,6 +1314,14 @@ impl Worker {
         Ok((Some(output.id), cursor))
     }
     fn release(&mut self) {
+        #[cfg(all(test, target_os = "macos"))]
+        {
+            self.live_metrics = LiveMetrics {
+                released: Some(Instant::now()),
+                queued_while_held: self.live_metrics.queued_while_held,
+                ..LiveMetrics::default()
+            };
+        }
         let Some(utterance) = self.pressed.take() else {
             return;
         };
@@ -1245,12 +1342,14 @@ impl Worker {
         };
         match final_audio {
             Some(audio) => {
-                self.upload = Some(Upload {
+                let upload = self.upload.get_or_insert_with(|| Upload {
                     utterance,
-                    frames: audio.frames.into(),
-                    count: audio.final_samples,
+                    frames: VecDeque::new(),
+                    count: None,
                     next: 0,
                 });
+                upload.frames.extend(audio.frames);
+                upload.count = Some(audio.final_samples);
             }
             None => {
                 self.pressed = Some(utterance);
@@ -1259,6 +1358,28 @@ impl Worker {
         }
     }
     fn pump_upload(&mut self) {
+        if let (Some(utterance), Some(operation)) = (self.pressed, self.operation.clone()) {
+            match self
+                .media
+                .as_mut()
+                .map(|media| media.drain_input(&operation, &utterance.to_string()))
+            {
+                Some(Ok(frames)) => {
+                    if let Some(upload) = self.upload.as_mut() {
+                        // Bound the second handoff as well as the capture worker queue.
+                        if upload.frames.len() + frames.len() > 64 {
+                            self.abort_input("capture upload capacity exhausted");
+                            return;
+                        }
+                        upload.frames.extend(frames);
+                    }
+                }
+                _ => {
+                    self.abort_input("capture streaming failed");
+                    return;
+                }
+            }
+        }
         for _ in 0..32 {
             if self.urgent_end.load(Ordering::Acquire) {
                 return;
@@ -1294,6 +1415,10 @@ impl Worker {
             let next = upload.next;
             let value = json!({"type":"input_audio","operation_id":operation,"utterance_id":upload.utterance,"start_sample":next,"pcm_base64":STANDARD.encode(bytes)});
             if self.queue(value, true).is_ok() {
+                #[cfg(all(test, target_os = "macos"))]
+                if self.pressed.is_some() {
+                    self.live_metrics.queued_while_held += 1;
+                }
                 if let Some(upload) = self.upload.as_mut() {
                     upload.next += frame_len as u64;
                     upload.frames.pop_front();
@@ -1301,7 +1426,10 @@ impl Worker {
             }
             return;
         }
-        let (utterance, count, next) = (upload.utterance, upload.count, upload.next);
+        let Some(count) = upload.count else {
+            return;
+        };
+        let (utterance, next) = (upload.utterance, upload.next);
         if count != next {
             self.abort_input("capture count mismatch");
             return;
@@ -2386,10 +2514,9 @@ mod tests {
         transport
             .send(Command::InjectSamples(vec![0.25; 967]))
             .unwrap();
-        let (release_tx, release_rx) = oneshot::channel();
-        transport.send(Command::Ptt(false, release_tx)).unwrap();
-        assert!(!release_rx.blocking_recv().unwrap().unwrap().ptt_pressed);
-        for (start, samples) in [(0, 480), (480, 480), (960, 7)] {
+        // Receiving both full frames while PTT is still held proves actual
+        // socket streaming, rather than just ordering audio before release.
+        for (start, samples) in [(0, 480), (480, 480)] {
             let frame = read(&mut reader, "input_audio");
             assert_eq!(frame["start_sample"], start);
             assert_eq!(
@@ -2399,11 +2526,110 @@ mod tests {
                     .len(),
                 samples * 2
             );
+            assert_eq!(
+                STANDARD
+                    .decode(frame["pcm_base64"].as_str().unwrap())
+                    .unwrap(),
+                [8192i16.to_le_bytes(); 480].concat()
+            );
         }
+        assert!(state.lock().ptt_pressed);
+        let (release_tx, release_rx) = oneshot::channel();
+        transport.send(Command::Ptt(false, release_tx)).unwrap();
+        assert!(!release_rx.blocking_recv().unwrap().unwrap().ptt_pressed);
+        let tail = read(&mut reader, "input_audio");
+        assert_eq!(tail["start_sample"], 960);
+        let bytes = STANDARD
+            .decode(tail["pcm_base64"].as_str().unwrap())
+            .unwrap();
+        assert_eq!(bytes, [8192i16.to_le_bytes(); 7].concat());
         let release = read(&mut reader, "ptt_release");
         assert_eq!(release["final_samples"], 967);
         assert_eq!(release["utterance_id"], press["utterance_id"]);
         transport.stop();
+    }
+
+    #[test]
+    fn held_upload_backpressure_aborts_without_release_or_successor_audio() {
+        let _media_guard = crate::native_media::TEST_MEDIA_LOCK.lock();
+        let (_tx, rx) = mpsc::sync_channel(1);
+        let (_end_tx, end_rx) = mpsc::sync_channel(1);
+        let state = snapshot(Path::new("/private/tmp/unused.sock"));
+        let mut worker = Worker::new(
+            PathBuf::new(),
+            state,
+            rx,
+            end_rx,
+            Arc::new(AtomicBool::new(false)),
+            Arc::new(AtomicBool::new(false)),
+        );
+        let mut media = DeviceMedia::test_idle();
+        media.new_operation(OP).unwrap();
+        media.admit_test(OP, "1", 24_000, 1).unwrap();
+        worker.media = Some(media);
+        worker.operation = Some(OP.into());
+        worker.pressed = Some(1);
+        worker.upload = Some(Upload {
+            utterance: 1,
+            frames: vec![vec![1; 480]; 64].into(),
+            count: None,
+            next: 0,
+        });
+        // Saturate the socket's bounded pending media. Capture must fail
+        // explicitly when its next handoff cannot fit; never commit a gap.
+        let audio = json!({"type":"input_audio","operation_id":OP,"utterance_id":1,
+            "start_sample":0,"pcm_base64":STANDARD.encode([0u8; 960])});
+        while worker.queue(audio.clone(), true).is_ok() {}
+        worker.pump_upload();
+        assert_eq!(worker.upload.as_ref().unwrap().frames.len(), 64);
+        worker
+            .media
+            .as_ref()
+            .unwrap()
+            .test_capture_samples(&[0.25; 480]);
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while worker.pressed.is_some() && Instant::now() < deadline {
+            worker.pump_upload();
+            thread::sleep(Duration::from_millis(1));
+        }
+        assert!(worker.pressed.is_none());
+        assert!(worker.upload.is_none());
+        assert!(worker.writer.iter().all(|line| !line.media));
+        assert!(worker
+            .pending
+            .values()
+            .all(|pending| pending.kind != "ptt_release"));
+        assert!(worker
+            .pending
+            .values()
+            .any(|pending| pending.kind == "input_abort"));
+        // A later utterance has a new capture owner and no prior pending frames.
+        let successor = "1123456789abcdef0123456789abcdef";
+        worker
+            .media
+            .as_mut()
+            .unwrap()
+            .new_operation(successor)
+            .unwrap();
+        worker
+            .media
+            .as_mut()
+            .unwrap()
+            .admit_test(successor, "2", 24_000, 1)
+            .unwrap();
+        worker
+            .media
+            .as_ref()
+            .unwrap()
+            .test_capture_samples(&[0.5; 7]);
+        let final_audio = worker
+            .media
+            .as_mut()
+            .unwrap()
+            .release(successor, "2")
+            .unwrap();
+        assert_eq!(final_audio.final_samples, 7);
+        assert_eq!(final_audio.frames, vec![vec![16384; 7]]);
     }
 
     #[test]

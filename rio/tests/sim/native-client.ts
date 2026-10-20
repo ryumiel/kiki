@@ -1032,11 +1032,12 @@ async function generalJourney(workerBinary: string) {
       true,
       "unreleased speech remains locally owned",
     );
-    assert.equal(
-      provider.nativeInput.length,
-      0,
-      "client uploads only on release",
+    await until(
+      () => provider.nativeInput.length === 1,
+      "client streams a complete frame while PTT remains held",
     );
+    assert.equal(provider.nativeInput[0].length, 960);
+    assert.equal(provider.nativeCommits, 3, "held audio cannot commit");
     provider.fail();
     await until(
       async () => !(await snapshot()).operation_active,
@@ -1076,11 +1077,12 @@ async function generalJourney(workerBinary: string) {
       true,
       "unreleased speech remains locally owned",
     );
-    assert.equal(
-      provider.nativeInput.length,
-      0,
-      "client uploads only on release",
+    await until(
+      () => provider.nativeInput.length === 1,
+      "client streams a complete frame while PTT remains held",
     );
+    assert.equal(provider.nativeInput[0].length, 960);
+    assert.equal(provider.nativeCommits, 3, "held audio cannot commit");
     client.send({ op: "input_fault" });
     await client.event("input_fault");
     await until(
@@ -1140,11 +1142,12 @@ async function generalJourney(workerBinary: string) {
       true,
       "unreleased speech remains locally owned",
     );
-    assert.equal(
-      provider.nativeInput.length,
-      0,
-      "client uploads only on release",
+    await until(
+      () => provider.nativeInput.length === 1,
+      "client streams a complete frame while PTT remains held",
     );
+    assert.equal(provider.nativeInput[0].length, 960);
+    assert.equal(provider.nativeCommits, 3, "held audio cannot commit");
     assert.equal((await snapshot()).operation_active, true);
     const lostOperation = session.nativeOperationId();
     assert(lostOperation, "Rio loss targets the active Session operation");

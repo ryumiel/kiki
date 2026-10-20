@@ -288,10 +288,16 @@ The desktop device component enumerates selected CPAL device IDs and usable
 formats without opening an input stream at Ready. Only a successful utterance
 admission starts its input stream. The audio callback transfers at most 8,192
 raw samples per chunk through a preallocated 16-packet SPSC ring. A worker mixes
-channels, resamples to the profile's 24 kHz PCM16 mono and emits full frames plus
-one final tail. Release stops the input stream, joins and drains the worker,
-then returns the exact contiguous sample count. Callback loss, conversion failure
-or the profile input cap aborts the utterance without a successful partial count.
+channels and resamples to the profile's 24 kHz PCM16 mono. Complete frames pass
+through a bounded converted-frame queue to the socket worker while PTT is held.
+The converter retains its resampling history across drains. Release stops the
+input stream, joins and drains the worker, and emits one final tail. The socket
+worker sends the release command with the exact contiguous sample count only
+after queueing all preceding audio in wire order. Callback loss, conversion
+failure, queue overflow or the profile input cap aborts the utterance without a
+successful partial count. Streaming input does not authorize provisional output:
+Training still requires final transcript confirmation and its existing turn and
+playback admission checks.
 Selected-input CoreAudio alive, rate and input-stream configuration changes
 invalidate the capture through a process-lifetime revision listener. The worker
 checks that revision within 50 ms; release also checks the selected UID and
@@ -515,10 +521,19 @@ Implementation tests belong beside the production boundary they exercise:
 The desktop worker's Unix-socket tests exercise its production encoder,
 decoder, command queue and attachment loop against a local fixture server.
 They cover trust rejection before connection, hello and media readiness before
-Start, admitted capture and exact release, pending-press empty release, queued
-deadline, and End under saturated media. The device suite checks callback
-handoff, measured drain, interruption and cleanup faults without opening a
-physical device.
+Start, complete audio frames received while PTT remains held, exact release,
+pending-press empty release, queued deadline, and End under saturated media.
+The device suite checks byte parity between incremental and whole-utterance
+conversion across sample rates, bounded handoff overflow, measured drain,
+interruption and cleanup faults without opening a physical device.
+
+The explicitly invoked, ignored
+[live desktop driver](../../crates/kiki-desktop/src/client_transport_live_training_driver.rs)
+uses paced synthetic input through the capture callback and converter, and a
+selected real CPAL output device. It does not open a physical microphone. Its
+device-accounted first non-silent playback observation includes progress polling
+delay; it is not acoustic onset or the first useful spoken instruction. Report
+that scope separately from fixture playback and physical microphone journeys.
 
 Shared fixtures establish message compatibility between consumers. Integration
 qualification exercises those consumers together; it must not substitute a
