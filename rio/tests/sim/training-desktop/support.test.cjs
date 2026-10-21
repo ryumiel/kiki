@@ -438,3 +438,26 @@ test("canonical native run root passes actual macOS gateway startup without clou
   );
   assert(output.includes("NATIVE_ENDPOINT_READY"));
 });
+
+test("overlength canonical socket path rejects and removes only its new private root", () => {
+  const fs = require("node:fs"),
+    os = require("node:os"),
+    path = require("node:path"),
+    { createNativeRunRoot } = require("./support.cjs");
+  const fixture = fs.mkdtempSync(path.join(os.tmpdir(), "overlength-root-"));
+  try {
+    const base = path.join(fixture, "x".repeat(110));
+    fs.mkdirSync(base);
+    fs.writeFileSync(path.join(base, "retained"), "unchanged");
+    assert.throws(() => createNativeRunRoot(base), {
+      message: "SHORT_CANONICAL_TEMP_DIRECTORY_REQUIRED",
+    });
+    assert.deepEqual(fs.readdirSync(base), ["retained"]);
+    assert.equal(
+      fs.readFileSync(path.join(base, "retained"), "utf8"),
+      "unchanged",
+    );
+  } finally {
+    fs.rmSync(fixture, { recursive: true, force: true });
+  }
+});
