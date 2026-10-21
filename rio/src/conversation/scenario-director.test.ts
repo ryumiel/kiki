@@ -783,3 +783,28 @@ it("keeps factual briefing eligibility separate from current request intent", ()
     "Eligibility never turns help, review, or information into a delivery request",
   );
 });
+
+it("preserves holding-short relational meaning without requiring a literal preposition", async () => {
+  const f = fixture(instructorDirection);
+  const context = {
+    phase: "released",
+    scene: { stage: "initial", pending: null },
+    finalTranscript: {
+      text: "Navy Fallon Tower, Gunfighter One One, holding short Runway Three One Left, ready to depart.",
+      unclear: false,
+    },
+  };
+  await f.director.act(context, new AbortController().signal);
+  const sent = JSON.parse(vi.mocked(f.provider.requestText).mock.calls[0][0]);
+  expect(sent.finalTranscript).toEqual(context.finalTranscript);
+  const instructions = f.configure.mock.calls[0][0].instructions as string;
+  expect(instructions).toContain(
+    "The lesson's starting position is holding short OF Runway Three One Left: outside the runway, before entering it",
+  );
+  expect(instructions).toContain(
+    "Never describe this starting position as on the runway or invent a taxiway, intersection, or named holding point",
+  );
+  expect(instructions).toContain(
+    "Judge the relational meaning of holding short, not the presence of a literal preposition",
+  );
+});

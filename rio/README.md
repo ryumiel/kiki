@@ -156,7 +156,11 @@ handoffs retain the latest attempt transcript, availability and semantic feedbac
 for relevant requested review, while excluding raw lexical reference checks.
 Those checks remain private advisory input to assessment and scenario direction.
 Briefing instructions require both holding-short position and runway and exclude assessment
-status commentary. Speech remains naturally generated without text filtering.
+status commentary. Director and Instructor instructions preserve the starting
+position as holding short of the assigned runway, outside it before entry,
+without inventing taxiway or holding-point details. Equivalent learner wording
+does not require a literal preposition. Speech remains naturally generated
+without text filtering.
 Earlier requested reviews remain in the persistent session history; this context
 boundary does not erase that history.
 

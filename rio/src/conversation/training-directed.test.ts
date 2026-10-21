@@ -2795,3 +2795,25 @@ it.each([
     "A requested example or demonstration may describe that later radio task conditionally",
   );
 });
+
+it("grounds the Instructor briefing position outside the named runway without inventing a separate location", async () => {
+  const f = await fixture();
+  f.setText("Begin the drill.");
+  f.capture();
+  f.release();
+  await vi.waitFor(() => expect(f.base.nativeTexts).toHaveLength(1));
+  const context = JSON.parse(f.base.context!.state!);
+  expect(context.direction.action).toBe("brief");
+  expect(context.scene).toMatchObject({ stage: "initial", pending: "brief" });
+  const instructions = f.base.configuration!.instructions;
+  expect(instructions).toContain(
+    "Holding short OF Runway Three One Left is the supplied position: outside the runway, before entering it",
+  );
+  expect(instructions).toContain(
+    "Do not describe the starting position as on the runway, and do not invent a taxiway, intersection, or named holding point",
+  );
+  expect(instructions).toContain(
+    "Position and runway are one relational fact, not two separate locations to invent",
+  );
+  expect(instructions).toContain("Speak naturally and concisely");
+});
