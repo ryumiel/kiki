@@ -644,8 +644,9 @@ export class ConversationSession {
       return false;
     }
     if (!input.samples) {
-      clearTimeout(input.timer);
-      op.input = null;
+      // Preparation may own a transcription turn even before the first frame.
+      // Retire it before another press; empty input still has no abort event.
+      void this.abortNativeInput(op, null);
       return false;
     }
     const authorityEpoch = op.authorityEpoch;
@@ -689,7 +690,7 @@ export class ConversationSession {
   }
   private abortNativeInput(
     op: NativeOperation,
-    reason: string,
+    reason: string | null,
   ): Promise<boolean> {
     const input = op.input;
     if (!input) return op.inputRetirement ?? Promise.resolve(true);
@@ -721,9 +722,10 @@ export class ConversationSession {
     } catch {
       settleDiscard(false);
     }
-    this.observe(() =>
-      this.observer.nativeInputAborted?.(op.id, input.id, reason),
-    );
+    if (reason !== null)
+      this.observe(() =>
+        this.observer.nativeInputAborted?.(op.id, input.id, reason),
+      );
     return boundedDiscard;
   }
   nativeResponse(id: string, responseId: string): boolean {
