@@ -1399,7 +1399,6 @@ export class DirectorTrainingProvider implements ConversationProvider {
     this.instructor.configure({
       ...config,
       textOnly: false,
-      interpretationOnly: false,
       reasoningEffort: "minimal",
       initialResponse: { kind: "speech" },
       tools: [],

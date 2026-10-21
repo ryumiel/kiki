@@ -67,6 +67,11 @@ Attach the Mac client, Start silently, then use PTT to request the brief. The
 [Fallon card](../docs/specs/radio-training-fallon-departure.md) supplies prompts.
 The card is read locally; no sibling checkout or download is needed.
 
+Live and deterministic Training both use the same directed adapter and scene
+lifecycle. The deterministic composition injects explicit transcript, Director,
+assessment and audio fixtures for offline tests; it does not establish model
+quality or physical usability.
+
 The [Training adapter](src/conversation/training-directed.ts) coordinates three
 roles:
 

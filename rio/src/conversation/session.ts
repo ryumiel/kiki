@@ -1173,40 +1173,6 @@ export class ConversationSession {
       !op.input &&
       !op.inputAborting &&
       !op.reconciling;
-    if (
-      this.mode === "training" &&
-      op.native.handleTrainingTool &&
-      (proposal.name === "training_turn" ||
-        proposal.name === "training_reference" ||
-        proposal.name === "training_progress")
-    ) {
-      op.pendingDeliveries++;
-      return new Promise<ProviderToolResult | null>((resolve) => {
-        let delivered = false;
-        const finish = (value: ProviderToolResult | null) => {
-          if (delivered) return;
-          delivered = true;
-          this.pending.delete(cancel);
-          op.pendingDeliveries--;
-          if (value?.continueResponse && authorized())
-            op.entitlement = "continuation";
-          this.finishNativeResponse(op);
-          resolve(value);
-        };
-        const cancel = () => finish(null);
-        this.pending.add(cancel);
-        void Promise.resolve()
-          .then(async () => {
-            if (!authorized()) return null;
-            const result = await op.native.handleTrainingTool!(proposal);
-            return authorized() ? result : null;
-          })
-          .then(finish, () => {
-            finish(null);
-            void this.endNative(op.id, "TRAINING_TOOL_FAILED");
-          });
-      });
-    }
     const validated =
       this.mode !== "dcs"
         ? { reason: "TOOLS_DISABLED" }

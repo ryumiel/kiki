@@ -59,7 +59,6 @@ type Event =
       audio: readonly AudioIdentity[];
       completed: boolean;
     }
-  | { type: "private-removed"; target: Target; audio: AudioIdentity }
   | { type: "evidence"; target: Target; audio: AudioIdentity }
   | { type: "complete"; effect: RetirementEffect; now: number }
   | {
@@ -198,19 +197,6 @@ export function progressRetirement(
         receipts: state.receipts,
       };
       break;
-    case "private-removed": {
-      requireTarget(event.target);
-      if (
-        state.phase !== "completed" ||
-        !state.terminal ||
-        state.terminal.length !== 1 ||
-        !sameAudio(state.terminal[0], event.audio) ||
-        state.effect
-      )
-        fail();
-      next = { ...state, terminal: [], known: null, delivered: 0 };
-      break;
-    }
     case "reserve": {
       requireTarget(event.target);
       if (state.phase !== "generating" && state.phase !== "completed") fail();
