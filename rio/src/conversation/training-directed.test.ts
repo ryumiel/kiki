@@ -2735,3 +2735,63 @@ it.each([
   expect(scene.stage).toBe(stage);
   expect(Reflect.get(f.provider, "latestAssessment")).toBe(record);
 });
+
+it.each([
+  ["initial", "brief"],
+  ["readback", "brief"],
+  ["initial", "clearance"],
+  ["readback", "clearance"],
+  ["initial", null],
+  ["readback", null],
+  ["complete", null],
+] as const)("retains pending-delivery precedence for an Instructor review in %s/%s", async (stage, pending) => {
+  const f = await fixture();
+  const scene = Reflect.get(f.provider, "scene");
+  scene.stage = stage;
+  scene.pending = pending;
+  f.setText("Review my latest attempt.");
+  f.setDirection({
+    action: "instructor",
+    speaker: "instructor",
+    context: "Answer the current review request without delivering a prompt.",
+    dialogue: "",
+    slow: false,
+  });
+  f.capture();
+  f.release();
+  await vi.waitFor(() => expect(f.base.nativeTexts).toHaveLength(1));
+  const state = JSON.parse(f.base.context!.state!);
+  expect(state.scene).toMatchObject({ stage, pending });
+  expect(state.current).toEqual({
+    text: "Review my latest attempt.",
+    unclear: false,
+  });
+  expect(state.direction.action).toBe("instructor");
+  expect(state.latestAttempt).toEqual({ status: "none" });
+  expect(f.base.nativeTexts).toEqual(["Review my latest attempt."]);
+  expect(f.voice.synthesize).not.toHaveBeenCalled();
+  expect(scene.stage).toBe(stage);
+  expect(scene.pending).toBe(pending);
+  const instructions = f.base.configuration!.instructions;
+  expect(instructions).toContain(
+    "For action instructor, scene.pending takes precedence over scene.stage when suggesting the immediate next step",
+  );
+  expect(instructions).toContain(
+    "pending=brief means first request and fully hear the complete briefing, even at readback stage",
+  );
+  expect(instructions).toContain(
+    "pending=clearance means first fully hear the complete clearance, even at readback stage",
+  );
+  expect(instructions).toContain(
+    "Only when pending=null may the stage-based radio task be the immediate next step",
+  );
+  expect(instructions).toContain(
+    "Answer the current review or help request naturally without automatically delivering a briefing or clearance",
+  );
+  expect(instructions).toContain(
+    "A pending replay does not erase a prior accepted scene event, but the currently pending replay still must be fully heard before the next initial-call or readback attempt",
+  );
+  expect(instructions).toContain(
+    "A requested example or demonstration may describe that later radio task conditionally",
+  );
+});
