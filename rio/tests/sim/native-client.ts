@@ -16,11 +16,9 @@ import type { ClientSnapshot } from "../../../desktop/src/contracts/ClientSnapsh
 import { CONTRACT_VERSION } from "../../src/contracts/index";
 import { DeterministicProvider } from "../../src/conversation/deterministic";
 import { ConversationSession } from "../../src/conversation/session";
-import {
-  evaluateTraining,
-  LESSON,
-} from "../../src/conversation/training-drill";
-import { PersistentTrainingProvider } from "../../src/conversation/training-realtime";
+import { LESSON } from "../../src/conversation/training-drill";
+import { createDeterministicTrainingFixture } from "../../src/conversation/training-fixture";
+import type { SceneDirection } from "../../src/conversation/training-scene";
 import { RioCoordinator } from "../../src/coordinator/coordinator";
 import {
   buildStateContextPrompt,
@@ -518,32 +516,8 @@ async function generalProductionStartup(
 
 async function trainingJourney(workerBinary: string) {
   const privateRoot = mkdtempSync("/private/tmp/kiki-training-");
-  const underlying = new DeterministicProvider(true);
-  const provider = new PersistentTrainingProvider(
-    underlying,
-    {
-      connect: async () => {},
-      disconnect: async () => {},
-      direct: async (input) => {
-        const c = input as {
-          acceptedDecision?: { action: string };
-          prompt?: string;
-        };
-        return c.acceptedDecision?.action === "clearance"
-          ? {
-              speaker: "tower",
-              context: "Fallon role context",
-              dialogue: c.prompt || LESSON.clearance,
-            }
-          : {
-              speaker: "instructor",
-              context: "Fallon instructor context",
-              dialogue: "",
-            };
-      },
-    },
-    { synthesize: async () => Buffer.alloc(1920) },
-  );
+  const fixture = createDeterministicTrainingFixture();
+  const { provider, instructor: underlying } = fixture;
   let gateway!: NativeGateway;
   let worker: Peer | undefined;
   let dispatches = 0;
@@ -591,8 +565,24 @@ async function trainingJourney(workerBinary: string) {
     assert.equal(ready.core_applicable, false);
     client.send({ op: "start" });
     assert.equal((await client.event("start")).snapshot.operation_active, true);
+    assert.equal(
+      underlying.nativeCommits,
+      0,
+      "Start must not request Instructor speech",
+    );
+    assert.equal(
+      fixture.committedTurns,
+      0,
+      "Start must not commit a learner turn",
+    );
     let committed = 0;
-    const turn = async (text: string, expected: string) => {
+    const turn = async (
+      text: string,
+      expected: string,
+      direction: SceneDirection,
+      spoken = expected,
+    ) => {
+      fixture.setTurn(text, direction);
       client.send({ op: "press" });
       assert.equal((await client.event("press")).snapshot.ptt_pressed, true);
       client.send({ op: "samples", count: 967 });
@@ -601,91 +591,42 @@ async function trainingJourney(workerBinary: string) {
       await client.event("release");
       committed++;
       await until(
-        () => underlying.nativeCommits === committed,
-        "Training commit",
+        () => fixture.committedTurns === committed,
+        "Training shared transcript commit",
       );
-      const turnId = underlying.lastNativeTurn!;
-      const context = JSON.parse(underlying.context!.state!).training;
-      const tool = async (
-        name: string,
-        args: Record<string, unknown>,
-        suffix: string,
-      ) => {
-        const response = `training-${committed}-${suffix}`;
-        assert.equal(
-          underlying.emitNativeResponse(turnId.operationId, response),
-          true,
+      const turnId = fixture.currentTurn;
+      assert.ok(turnId);
+      if (direction.speaker === "instructor") {
+        await until(
+          () =>
+            underlying.lastNativeTurn?.operationId === turnId.operationId &&
+            underlying.lastNativeTurn?.utteranceId === turnId.utteranceId &&
+            underlying.lastNativeTurn?.authorityEpoch === turnId.authorityEpoch,
+          "Director-authorized Instructor speech",
         );
-        const result = await underlying.proposeNative({
-          operationId: turnId.operationId,
-          responseId: response,
-          callId: response,
-          name,
-          arguments: {
-            utteranceId: turnId.utteranceId,
-            authorityEpoch: turnId.authorityEpoch,
-            ...args,
-          },
-        });
-        assert.equal(
-          underlying.emitNativeGenerationDone(turnId.operationId, response),
-          true,
-        );
-        assert.ok(result);
-        return JSON.parse(result.output);
-      };
-      let spoken = expected;
-      let roleAudio = false;
-      if (!/review/.test(text)) {
-        const prompt = context.pending;
-        let action = prompt || "coach";
-        const assessment = prompt ? "conversation" : "attempt";
-        if (
-          !prompt &&
-          evaluateTraining(
-            text,
-            context.stage === "initial" ? "initial" : "readback",
-            false,
-          ).findings.every((f) => f.state === "matched")
-        )
-          action = context.stage === "initial" ? "clearance" : "complete";
-        const accepted = await tool(
-          "training_turn",
-          {
-            transcript: text,
-            unclear: false,
-            action,
-            assessment,
-            text: expected,
-            slow: false,
-            reason: "Offline simulated model decision",
-          },
-          "decision",
-        );
-        assert.equal(accepted.accepted, true);
-        roleAudio = accepted.direction?.speaker === "tower";
-        spoken = accepted.prompt || expected;
-      } else {
-        await tool(
-          "training_turn",
-          {
-            transcript: text,
-            unclear: false,
-            action: "coach",
-            assessment: "conversation",
-            text: expected,
-            slow: false,
-            reason: "Offline review",
-          },
-          "decision",
-        );
-      }
-      if (!roleAudio) {
+        assert.equal(underlying.nativeTexts.at(-1), text);
         const response = `training-${committed}-voice`;
         assert.equal(
           underlying.emitNativeResponse(turnId.operationId, response),
           true,
         );
+        for (const name of [
+          "training_turn",
+          "training_progress",
+          "intent_request",
+        ]) {
+          assert.equal(
+            await underlying.proposeNative({
+              operationId: turnId.operationId,
+              responseId: response,
+              callId: `${response}-${name}`,
+              name,
+              arguments: { intent: "COMMS.TANKER_REQUEST_REFUEL" },
+            }),
+            null,
+            "obsolete Training and DCS tools must remain disabled",
+          );
+        }
         underlying.emitNativeTranscript(
           turnId.operationId,
           response,
@@ -700,7 +641,7 @@ async function trainingJourney(workerBinary: string) {
             response,
             0,
             0,
-            Buffer.alloc(1920),
+            Buffer.alloc(1920, 1),
           ),
           true,
         );
@@ -732,19 +673,59 @@ async function trainingJourney(workerBinary: string) {
       }, "measured Training playback");
       await sleep(30);
     };
-    await turn("Begin the drill", "You are Gunfighter");
-    await turn(LESSON.initial, "Wind three zero zero");
+    const instructorDirection = (
+      action: "brief" | "instructor",
+    ): SceneDirection => ({
+      action,
+      speaker: "instructor",
+      context: "Offline fixture direction",
+      dialogue: "",
+      slow: false,
+    });
+    const towerDirection = (
+      action: "clearance" | "clarify" | "complete",
+      dialogue: string,
+    ): SceneDirection => ({
+      action,
+      speaker: "tower",
+      context: "",
+      dialogue,
+      slow: false,
+    });
+    await turn(
+      "Begin the drill",
+      "You are Gunfighter",
+      instructorDirection("brief"),
+      LESSON.brief,
+    );
+    await turn(
+      LESSON.initial,
+      "Wind three zero zero",
+      towerDirection("clearance", LESSON.clearance),
+    );
     await turn(
       LESSON.readback.replace("heading zero four zero", ""),
       "Heading missing",
+      towerDirection(
+        "clarify",
+        "Heading missing. Say heading zero four zero and repeat the complete readback.",
+      ),
     );
-    await turn(LESSON.readback, "Readback correct. Drill complete.");
-    await turn("review", "Heading matched");
+    await turn(
+      LESSON.readback,
+      "Readback correct. Drill complete.",
+      towerDirection("complete", "Readback correct. Drill complete."),
+    );
+    await turn("review", "Heading matched", instructorDirection("instructor"));
     client.send({ op: "end" });
     await client.event("end");
     client.send({ op: "start" });
     assert.equal((await client.event("start")).snapshot.operation_active, true);
-    await turn("review", "No attempt evaluated yet.");
+    await turn(
+      "review",
+      "No attempt evaluated yet.",
+      instructorDirection("instructor"),
+    );
     assert.equal(dispatches, 0);
     client.send({ op: "quit" });
     await client.event("quit");

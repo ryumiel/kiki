@@ -14,7 +14,7 @@ import type { ConversationProvider } from "./provider";
 import { MlxRoleVoiceProvider } from "./role-voice";
 import { RadioScenarioDirector } from "./scenario-director";
 import { DirectorTrainingProvider } from "./training-directed";
-import { PersistentTrainingProvider } from "./training-realtime";
+import { createDeterministicTrainingFixture } from "./training-fixture";
 
 /** Selection is immutable for the process; changes require a new session/restart. */
 export function configuredProvider(
@@ -22,13 +22,13 @@ export function configuredProvider(
 ): ConversationProvider | null {
   const selection = composition.provider;
   if (selection === "deterministic" || selection === "openai") {
+    if (selection === "deterministic" && composition.mode === "training")
+      return createDeterministicTrainingFixture().provider;
     const provider =
       selection === "deterministic"
         ? new DeterministicProvider(composition.source === "native_client")
         : new OpenAIProvider(process.env.RIO_CODEX_AUTH_PATH ?? "");
     if (composition.mode !== "training") return provider;
-    if (selection === "deterministic")
-      return new PersistentTrainingProvider(provider);
     const authPath = process.env.RIO_CODEX_AUTH_PATH ?? "";
     return new DirectorTrainingProvider(
       provider,
