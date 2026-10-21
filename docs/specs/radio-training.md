@@ -1,7 +1,7 @@
 # Radio Training
 
-**Status:** First local drill runtime implemented; physical Training qualification
-and complete delivery evidence remain outstanding.
+**Status:** First local drill runtime implemented; physical Training release
+qualification and complete delivery evidence remain outstanding.
 
 ## Purpose and scope
 
@@ -316,7 +316,8 @@ acceptance requirements. Faster incorrect, stale or unauthorized speech cannot
 qualify. Device-accounted timing must be identified as such; synthetic microphone
 input does not qualify physical microphone capture or acoustic speaker latency.
 Conservative timing upper bounds can establish the threshold only when those
-bounds satisfy it. Physical usability qualification remains required below.
+bounds satisfy it. Physical usability qualification remains a release requirement
+under the gate below.
 
 ## Acceptance and verification
 
@@ -359,13 +360,32 @@ cases for semantic correctness, natural explanations, equivalent wording outside
 the reference patterns, missing/wrong content, uncertainty and hostile learner
 requests. Model quality results are observations, not deterministic guarantees.
 
-Then qualify one physical Mac journey with the authenticated Flight Instructor,
+### Merge acceptance
+
+The implementation may merge after code review, required CI and repository
+validation, automated lifecycle/integration coverage, and live semantic and
+RT-06 desktop latency evidence satisfy their requirements. Physical qualification
+is not a merge or implementation-issue closure prerequisite. Automated evidence
+must retain its measurement limits; merging does not establish physical usability
+or complete Training delivery.
+
+### Release qualification
+
+Before any release that offers Training, the release owner must qualify one
+physical Mac journey with the authenticated Flight Instructor,
 Scenario Director and MLX role voice:
 request the brief, make the call, hear the clearance, receive a correction,
 retry successfully, request review, interrupt speech, End, and Start again.
-Include deliberately unclear speech. Record configuration, audio devices,
-observed results, and limits in qualification evidence. Role simulations and
+Include deliberately unclear speech, pronunciation of lesson values, slow
+repeats, listening quality and acoustic interruption/restart behavior. Record
+configuration, audio devices, observed results, and limits in qualification
+evidence. Role simulations and
 text fixtures do not establish speech recognition quality or physical usability.
+Paced recorded input and device-accounted playback likewise do not establish
+physical microphone performance, acoustic onset or silence after cancellation.
+The release owner must retain the results and limitations in linked release
+qualification evidence and keep this gate open until the journey passes. Closing
+an implementation issue or merging its PR does not satisfy or waive this gate.
 
 For documentation, walk the lesson without external access and run
 `npm run validate:docs`; use repository validation before pushing. Check new
