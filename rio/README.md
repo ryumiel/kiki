@@ -126,6 +126,9 @@ after scene history and advisory evidence so the newest transmission is the last
 input presented to the Director; all context values and confirmation labels are
 preserved. Its request also identifies the existing
 action-to-prompt delivery mapping and complete current-transmission retry unit.
+Private scene metadata also states whether Host rules permit briefing delivery,
+the stage it preserves, and the radio task following full briefing playback.
+Eligibility alone does not select the learner’s intent or override review/help.
 These are lifecycle and lesson facts, not an inferred learner intent or assessment;
 the Director still chooses the action and wording. Only measured delivery of a
 `brief` action satisfies a pending briefing; conversational Instructor delivery

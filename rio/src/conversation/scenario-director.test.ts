@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { afterEach, expect, it, vi } from "vitest";
 import type { OpenAIProvider } from "./openai";
 import { RadioScenarioDirector } from "./scenario-director";
+import { TrainingScene } from "./training-scene";
 
 const timingLog = vi.hoisted(() => vi.fn());
 vi.mock("../logging", () => ({ createLogger: () => ({ debug: timingLog }) }));
@@ -50,6 +51,12 @@ it.each([
         clearance: "clearance",
         clarify: null,
         complete: null,
+      },
+      briefingDelivery: {
+        eligible: pending !== "clearance",
+        preservesStage: "initial",
+        taskAfterFullBriefingPlayback:
+          pending === "clearance" ? null : "initial_call",
       },
       currentTransmission: null,
       transmissionScope: "one_current_turn",
@@ -559,6 +566,11 @@ it.each([
       clarify: null,
       complete: null,
     },
+    briefingDelivery: {
+      eligible: true,
+      preservesStage: "readback",
+      taskAfterFullBriefingPlayback: "readback",
+    },
     currentTransmission: "readback",
     transmissionScope: "one_current_turn",
     retryUnit: "readback",
@@ -669,5 +681,105 @@ it("puts useful tower content after the callsign while retaining every fixed cle
   );
   expect(instructions).toContain(
     "make the first substantive words the acceptance or completion",
+  );
+});
+
+it.each(
+  (["initial", "readback", "complete"] as const).flatMap((stage) =>
+    ([null, "brief", "clearance"] as const).flatMap((pending) =>
+      (["speculative", "released"] as const).map((phase) => ({
+        stage,
+        pending,
+        phase,
+      })),
+    ),
+  ),
+)("describes briefing lifecycle eligibility from host state only: $stage/$pending/$phase", async ({
+  stage,
+  pending,
+  phase,
+}) => {
+  const scene = new TrainingScene();
+  scene.stage = stage;
+  scene.pending = pending;
+  const before = scene.context();
+  const f = fixture(instructorDirection);
+  const context = {
+    phase,
+    scene: before,
+    [phase === "released" ? "finalTranscript" : "provisionalTranscript"]: {
+      text: "Repeat the briefing:",
+      unclear: false,
+    },
+  };
+  const original = structuredClone(context);
+  await expect(
+    f.director.act(context, new AbortController().signal),
+  ).resolves.toEqual(instructorDirection);
+  const sent = JSON.parse(vi.mocked(f.provider.requestText).mock.calls[0][0]);
+  const metadata = sent.sceneProtocol.briefingDelivery;
+  expect(metadata).toEqual({
+    eligible: stage !== "complete" && pending !== "clearance",
+    preservesStage: stage,
+    taskAfterFullBriefingPlayback:
+      stage === "complete" || pending === "clearance"
+        ? null
+        : stage === "initial"
+          ? "initial_call"
+          : "readback",
+  });
+  const direction = {
+    action: "brief" as const,
+    speaker: "instructor" as const,
+    context: "Repeat current-stage briefing.",
+    dialogue: "",
+    slow: false,
+  };
+  if (metadata.eligible) {
+    expect(scene.accept(direction, false)).toBe("brief");
+    expect(scene.stage).toBe(stage);
+    expect(scene.pending).toBe("brief");
+    scene.heard("brief", "A fully heard briefing.");
+    expect(scene.stage).toBe(metadata.preservesStage);
+    expect(scene.pending).toBe(null);
+  } else {
+    expect(() => scene.accept(direction, false)).toThrow("SCENE_BRIEF_INVALID");
+    expect(scene.context()).toEqual(before);
+  }
+  expect(context).toEqual(original);
+  expect(sent.sceneProtocol).not.toHaveProperty("action");
+});
+
+it.each([
+  { scene: { stage: "unknown", pending: null } },
+  { scene: { stage: "readback", pending: "unknown" } },
+  { scene: { stage: "readback" } },
+  { scene: null },
+])("leaves unknown scene input unchanged without adding eligibility: %j", async (extra) => {
+  const f = fixture(instructorDirection);
+  const context = {
+    phase: "released",
+    ...extra,
+    finalTranscript: { text: "Repeat the briefing.", unclear: false },
+  };
+  const before = structuredClone(context);
+  await f.director.act(context, new AbortController().signal);
+  const sent = JSON.parse(vi.mocked(f.provider.requestText).mock.calls[0][0]);
+  expect(sent).toEqual(before);
+  expect(sent).not.toHaveProperty("sceneProtocol");
+  expect(context).toEqual(before);
+});
+
+it("keeps factual briefing eligibility separate from current request intent", () => {
+  const f = fixture(instructorDirection);
+  const instructions = f.configure.mock.calls[0][0].instructions as string;
+  expect(instructions).toContain(
+    "sceneProtocol.briefingDelivery reports host lifecycle eligibility only, never current learner intent",
+  );
+  expect(instructions).toContain(
+    "A readback-stage task does not forbid an eligible explicit briefing replay",
+  );
+  expect(instructions).toContain(
+    "Eligibility never turns help, review, or information into a delivery request",
   );
 });
