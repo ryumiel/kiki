@@ -170,3 +170,47 @@ test("review envelopes bind stable completed cohort evidence and unique run iden
   );
   assert.throws(() => bindReviews(events, [review, review]));
 });
+
+test("acceptance requires one matching after-cleanup freeze attestation; archival statistics remain descriptive", () => {
+  const { freezeEvidence } = require("./analyze.cjs");
+  const declaration = {
+    metric: "runPlan",
+    runId: "run",
+    sourceHead: "head",
+    frozenManifestSHA256: "freeze",
+    configSHA256: "config",
+  };
+  const proof = {
+    ...declaration,
+    metric: "terminalFreezeAttestation",
+    status: "passed",
+    afterCleanup: true,
+  };
+  assert.equal(freezeEvidence([declaration, proof]).qualified, true);
+  assert.equal(freezeEvidence([declaration]).qualified, false);
+  assert.equal(freezeEvidence([declaration, proof, proof]).qualified, false);
+  for (const field of [
+    "runId",
+    "sourceHead",
+    "frozenManifestSHA256",
+    "configSHA256",
+    "status",
+    "afterCleanup",
+  ]) {
+    assert.equal(
+      freezeEvidence([declaration, { ...proof, [field]: "changed" }]).qualified,
+      false,
+    );
+  }
+  const old = analyze(
+    [
+      { metric: "runPlan", stage: "acceptance", cohorts: 5 },
+      { metric: "fatal" },
+      { metric: "directorTraceCoverage", events: 0 },
+    ],
+    [],
+  );
+  assert.equal(old.freezeEvidence.qualified, false);
+  assert.equal(old.firstSoundLatencyOnlyTargetMet, false);
+  assert.equal(old.radioFirstSound.declared, 120);
+});

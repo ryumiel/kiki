@@ -242,6 +242,17 @@ function loadRunConfig(env) {
     runDir,
     output: env.KIKI_TEST_OUTPUT_ID,
     manifestPath: path.join(runDir, "frozen-artifacts.json"),
+    behavior: Object.fromEntries(
+      [
+        "RIO_CONVERSATION_MODE",
+        "RIO_CLOUD_SOURCE",
+        "RIO_PROVIDER",
+        "RIO_ROLE_VOICE_URL",
+        "RIO_ROLE_VOICE_MODEL",
+        "RIO_ROLE_VOICE",
+        "RIO_TRAINING_TRANSCRIPTION_DELAY",
+      ].map((key) => [key, env[key] ?? null]),
+    ),
   };
 }
 function sourceState() {
@@ -269,6 +280,7 @@ function createFrozenManifest(config) {
       "crates/kiki-desktop/src",
       "Cargo.lock",
       "rio/package-lock.json",
+      ...liveDependencies,
     ],
     { cwd: repositoryRoot, encoding: "utf8" },
   )
@@ -295,7 +307,8 @@ function createFrozenManifest(config) {
     workload.recordings,
   );
   const manifest = {
-    version: 1,
+    version: 2,
+    configSHA256: configDigest(config),
     sourceHead: head,
     plan: config.plan,
     files,
@@ -315,12 +328,17 @@ function createFrozenManifest(config) {
 }
 function verifyRunFreeze(config) {
   const manifest = JSON.parse(fs.readFileSync(config.manifestPath));
+  verifyFrozenInputs(manifest, config, repositoryRoot, sourceState());
+  return manifest;
+}
+function verifyFrozenInputs(manifest, config, root, head) {
+  verifyFreezeShape(manifest, config);
   if (
-    manifest.sourceHead !== sourceState() ||
+    manifest.sourceHead !== head ||
     JSON.stringify(manifest.plan) !== JSON.stringify(config.plan)
   )
     throw Error("CURRENT_REVIEWED_SOURCE_AND_POPULATION_REQUIRED");
-  verifyArtifactManifest(manifest, repositoryRoot);
+  verifyArtifactManifest(manifest, root);
   if (
     manifest.recordingsSHA256 !== sha(fs.readFileSync(config.recordingsPath)) ||
     manifest.desktopBinarySHA256 !== sha(fs.readFileSync(config.binary))
@@ -401,3 +419,73 @@ async function cleanupOwned(tasks, emit, timeoutMs = 6000) {
 module.exports.claimRun = claimRun;
 module.exports.watchOwnedWorker = watchOwnedWorker;
 module.exports.cleanupOwned = cleanupOwned;
+
+const liveDependencies = ["docs/specs/radio-training-fallon-departure.md"];
+function configDigest(config) {
+  return sha(
+    JSON.stringify(
+      Object.fromEntries(
+        [
+          "plan",
+          "recordingsPath",
+          "binary",
+          "authPath",
+          "runDir",
+          "output",
+          "behavior",
+        ].map((key) => [key, config[key] ?? null]),
+      ),
+    ),
+  );
+}
+function verifyFreezeShape(manifest, config) {
+  if (manifest.version !== 2) throw Error("CURRENT_FREEZE_VERSION_REQUIRED");
+  for (const file of liveDependencies)
+    if (typeof manifest.files?.[file] !== "string")
+      throw Error("LIVE_LESSON_DEPENDENCY_REQUIRED");
+  if (manifest.configSHA256 !== configDigest(config))
+    throw Error("FROZEN_CONFIGURATION_CHANGED");
+  return true;
+}
+function freezeSnapshot(config) {
+  const manifest = verifyRunFreeze(config);
+  return {
+    sourceHead: manifest.sourceHead,
+    frozenManifestSHA256: sha(fs.readFileSync(config.manifestPath)),
+    configSHA256: manifest.configSHA256,
+  };
+}
+function terminalFreezeAttestation(
+  config,
+  verify = () => freezeSnapshot(loadRunConfig(process.env)),
+) {
+  const record = {
+    metric: "terminalFreezeAttestation",
+    runId: config.runId,
+    ...config.admission,
+    afterCleanup: true,
+    scope: "admission_and_after_cleanup_snapshots_not_continuous",
+    status: "failed",
+  };
+  try {
+    const current = verify();
+    if (
+      !config.admission ||
+      ["sourceHead", "frozenManifestSHA256", "configSHA256"].some(
+        (key) =>
+          !config.admission[key] || current[key] !== config.admission[key],
+      )
+    )
+      throw Error("FREEZE_SNAPSHOT_CHANGED");
+    record.status = "passed";
+  } catch {
+    record.code = "TERMINAL_FREEZE_VERIFICATION_FAILED";
+  }
+  return record;
+}
+module.exports.configDigest = configDigest;
+module.exports.verifyFreezeShape = verifyFreezeShape;
+module.exports.freezeSnapshot = freezeSnapshot;
+module.exports.terminalFreezeAttestation = terminalFreezeAttestation;
+
+module.exports.verifyFrozenInputs = verifyFrozenInputs;

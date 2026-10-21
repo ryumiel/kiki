@@ -68,7 +68,7 @@ Training extends the v2 mode enum without changing media framing or profile
 version. Existing v2 clients reject its unknown mode before device/media admission;
 updated clients retain DCS/General v2 interoperability. Update both peers to use
 Training. Its [behavior spec](../specs/radio-training.md) owns the drill and timing.
-Rio's [Training adapter](../../rio/src/conversation/training-realtime.ts) uses
+Rio's [Training adapter](../../rio/src/conversation/training-directed.ts) uses
 provider-owned identities for Flight Instructor output and Host-local identities
 for Role Voice Provider output, with the existing native playback lifecycle.
 The Scenario Director provides startup/per-turn context and role dialogue; private

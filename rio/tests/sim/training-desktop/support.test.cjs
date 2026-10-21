@@ -258,3 +258,129 @@ test("bounded teardown attempts later owners and contains reporting failures", a
   assert.equal(failures, 2);
   assert.deepEqual(calls, ["gateway", "session", "coverage"]);
 });
+
+test("freeze requires the live lesson card and configuration binding", () => {
+  const { verifyFreezeShape, configDigest } = require("./support.cjs");
+  const card = "docs/specs/radio-training-fallon-departure.md";
+  const config = { plan: { cohorts: 5 }, output: "device", behavior: {} };
+  const manifest = {
+    version: 2,
+    files: { [card]: "hash" },
+    configSHA256: configDigest(config),
+  };
+  assert.equal(verifyFreezeShape(manifest, config), true);
+  assert.throws(() => verifyFreezeShape({ ...manifest, files: {} }, config), {
+    message: "LIVE_LESSON_DEPENDENCY_REQUIRED",
+  });
+  assert.throws(
+    () => verifyFreezeShape(manifest, { ...config, output: "other" }),
+    { message: "FROZEN_CONFIGURATION_CHANGED" },
+  );
+  assert.throws(() => verifyFreezeShape({ ...manifest, version: 1 }, config));
+});
+test("terminal attestation binds the admitted freeze and contains verification failures", () => {
+  const { terminalFreezeAttestation } = require("./support.cjs");
+  const admission = {
+    sourceHead: "head",
+    frozenManifestSHA256: "freeze",
+    configSHA256: "config",
+  };
+  const config = { runId: "run", admission };
+  const good = terminalFreezeAttestation(config, () => ({ ...admission }));
+  assert.equal(good.status, "passed");
+  assert.equal(good.afterCleanup, true);
+  for (const field of Object.keys(admission)) {
+    assert.equal(
+      terminalFreezeAttestation(config, () => ({
+        ...admission,
+        [field]: "changed",
+      })).status,
+      "failed",
+    );
+  }
+  const failed = terminalFreezeAttestation(config, () => {
+    throw Error("secret raw failure");
+  });
+  assert.equal(failed.status, "failed");
+  assert(!JSON.stringify(failed).includes("secret"));
+});
+
+test("terminal verifier detects live card, external input, head and config drift", () => {
+  const fs = require("node:fs"),
+    path = require("node:path"),
+    os = require("node:os");
+  const { verifyFrozenInputs, configDigest, sha } = require("./support.cjs");
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "freeze-proof-"));
+  try {
+    const card = "docs/specs/radio-training-fallon-departure.md";
+    fs.mkdirSync(path.dirname(path.join(root, card)), { recursive: true });
+    fs.writeFileSync(path.join(root, card), "lesson");
+    const config = {
+      plan: { cohorts: 5 },
+      binary: path.join(root, "binary"),
+      recordingsPath: path.join(root, "recordings"),
+    };
+    fs.writeFileSync(config.binary, "binary");
+    fs.writeFileSync(config.recordingsPath, "recordings");
+    const manifest = {
+      version: 2,
+      sourceHead: "head",
+      plan: config.plan,
+      configSHA256: configDigest(config),
+      files: { [card]: sha(Buffer.from("lesson")) },
+      desktopBinarySHA256: sha(Buffer.from("binary")),
+      recordingsSHA256: sha(Buffer.from("recordings")),
+    };
+    assert.equal(verifyFrozenInputs(manifest, config, root, "head"), manifest);
+    for (const file of [
+      path.join(root, card),
+      config.binary,
+      config.recordingsPath,
+    ]) {
+      const original = fs.readFileSync(file);
+      fs.writeFileSync(file, "changed");
+      assert.throws(() => verifyFrozenInputs(manifest, config, root, "head"));
+      fs.writeFileSync(file, original);
+    }
+    assert.throws(() => verifyFrozenInputs(manifest, config, root, "other"));
+    assert.throws(() =>
+      verifyFrozenInputs(
+        manifest,
+        { ...config, behavior: { RIO_ROLE_VOICE: "other" } },
+        root,
+        "head",
+      ),
+    );
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("freeze binds the requested transcription delay behavior", () => {
+  const {
+      loadRunConfig,
+      configDigest,
+      repositoryRoot,
+    } = require("./support.cjs"),
+    path = require("node:path");
+  const env = {
+    KIKI_TEST_TRAINING_STAGE: "acceptance",
+    KIKI_TEST_COHORTS: "5",
+    KIKI_TEST_RECORDINGS_PATH: "/recordings",
+    KIKI_TEST_DESKTOP_BINARY: "/binary",
+    RIO_CODEX_AUTH_PATH: "/explicit-auth-path",
+    KIKI_TEST_RUN_DIR: path.join(
+      repositoryRoot,
+      ".ephemeral",
+      "configuration-test",
+    ),
+    KIKI_TEST_OUTPUT_ID: "device",
+    RIO_TRAINING_TRANSCRIPTION_DELAY: "low",
+  };
+  assert.notEqual(
+    configDigest(loadRunConfig(env)),
+    configDigest(
+      loadRunConfig({ ...env, RIO_TRAINING_TRANSCRIPTION_DELAY: "minimal" }),
+    ),
+  );
+});

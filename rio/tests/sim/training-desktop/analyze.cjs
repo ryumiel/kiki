@@ -276,9 +276,33 @@ function auditTrace(events) {
     observations,
   };
 }
+function freezeEvidence(events) {
+  const declarations = events.filter((e) => e.metric === "runPlan"),
+    proofs = events.filter((e) => e.metric === "terminalFreezeAttestation"),
+    declaration = declarations[0],
+    proof = proofs[0];
+  const qualified =
+    declarations.length === 1 &&
+    proofs.length === 1 &&
+    proof.status === "passed" &&
+    proof.afterCleanup === true &&
+    ["runId", "sourceHead", "frozenManifestSHA256", "configSHA256"].every(
+      (key) =>
+        typeof declaration[key] === "string" &&
+        declaration[key].length > 0 &&
+        proof[key] === declaration[key],
+    );
+  return {
+    qualified,
+    proof: proof ?? null,
+    qualification:
+      "Admission and after-cleanup snapshots only; immutable source custody is required throughout the run. Missing or mismatched proof permits descriptive statistics only.",
+  };
+}
 function analyze(events, reviews) {
   const declaration = events.find((e) => e.metric === "runPlan");
   if (!declaration) throw Error("DECLARED_RUN_PLAN_REQUIRED");
+  const freeze = freezeEvidence(events);
   const plan = fixedPlan(declaration.stage, declaration.cohorts),
     summary = events.find((e) => e.metric === "cohortSummary");
   if (!summary && !events.some((e) => e.metric === "fatal"))
@@ -456,7 +480,12 @@ function analyze(events, reviews) {
       plan.normalRadio,
     ),
     firstSoundLatencyOnlyTargetMet:
-      populationComplete && firstSound.complete && firstSound.p95Ms <= 2500,
+      freeze.qualified &&
+      populationComplete &&
+      firstSound.complete &&
+      firstSound.p95Ms <= 2500,
+    freezeEvidence: freeze,
+    descriptiveOnly: !freeze.qualified,
     semantics,
     parity,
     selectedRadio,
@@ -464,6 +493,7 @@ function analyze(events, reviews) {
     rawCohortSummary: summary ?? null,
     fatalEvents: events.filter((e) => e.metric === "fatal"),
     overallAcceptance:
+      freeze.qualified &&
       plan.stage === "acceptance" &&
       populationComplete &&
       semantics.normal.pass === 39 * plan.cohorts &&
@@ -555,4 +585,11 @@ function main() {
   );
 }
 if (require.main === module) main();
-module.exports = { blind, analyze, auditTrace, parseLog, bindReviews };
+module.exports = {
+  blind,
+  analyze,
+  auditTrace,
+  parseLog,
+  bindReviews,
+  freezeEvidence,
+};

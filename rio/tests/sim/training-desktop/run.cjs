@@ -114,6 +114,8 @@ async function run(config) {
       metric: "runPlan",
       ...runPlan,
       runId: config.runId,
+      sourceHead: config.admission.sourceHead,
+      configSHA256: config.admission.configSHA256,
       frozenManifestSHA256,
       qualification:
         "Frozen operator-reviewed desktop training workload. Prior runs remain separate retained evidence. No semantic fail-fast, retry or selective reroll.",
@@ -686,6 +688,9 @@ async function run(config) {
           ...directorTrace.coverage(),
         });
       emit({ metric: "retainedErrors", stderr });
+      const attestation = support.terminalFreezeAttestation(config);
+      if (attestation.status !== "passed") process.exitCode = 1;
+      emit(attestation);
     });
 }
 const support = require("./support.cjs");
@@ -708,6 +713,7 @@ async function main() {
   if (process.env.KIKI_TEST_LIVE_APPROVED !== "1")
     throw Error("REVIEWED_OPERATOR_OPT_IN_REQUIRED");
   const reviewed = support.verifyRunFreeze(config);
+  config.admission = support.freezeSnapshot(config);
   config.runId = support.claimRun(config, reviewed).runId;
   await run(config);
 }

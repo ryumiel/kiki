@@ -16,11 +16,12 @@ registration or connectivity does not itself grant an Activity execution rights.
 
 General and Radio Training do not require Core or DCS and cannot dispatch DCS
 actions. Training owns the fixed scenario and lifecycle. Its Scenario Director
-provides startup and per-turn context, coordinates speakers, and generates role
-dialogue through a text model. The Flight Instructor retains a persistent Realtime
-speech-to-speech session and chooses semantic learning assessments and progression.
-Deterministic grading is private advisory evidence. The Director cannot independently
-pass a learner or complete the drill. Rio accepts identified structured decisions
+provides startup and per-turn context, coordinates speakers, generates role
+dialogue through a text model, and chooses scenario actions and progression.
+The Flight Instructor provides private semantic assessment and natural requested
+coaching through Realtime. Instructor assessment and deterministic grading remain
+private advisory evidence and do not gate the Director's decisions. Rio accepts
+the Director's identified structured actions, including drill completion,
 subject to stage and measured-playback prerequisites; arbitrary dialogue cannot
 mutate state or replace fixed lesson facts.
 

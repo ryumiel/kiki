@@ -158,8 +158,10 @@ abandoned on loss of a required dialogue/media connection and starts fresh
 after explicit recovery. Private assessment failure marks evidence unavailable
 without blocking tower behavior. Native and remote clients each use the single supported
 version of their respective protocol; mismatches fail without old-peer fallback.
-The training spec defines the first drill; its runtime support and required
-interface changes remain future work. Remote wire design remains to be specified. The [platform roadmap](../roadmap/pluggable-platform-architecture.md)
+The training spec defines the first drill, implemented through the directed
+adapter and native client. Runtime support does not establish completion of its
+live, desktop, or physical qualification. Remote wire design remains to be specified.
+The [platform roadmap](../roadmap/pluggable-platform-architecture.md)
 owns sequencing; the earlier plugin RFC does not define this accepted transition.
 
 ## Strict Boundaries

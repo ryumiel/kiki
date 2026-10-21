@@ -102,7 +102,8 @@ node rio/tests/sim/training-desktop/run.cjs freeze
 
 The freeze requires clean committed source and creates an immutable manifest in a
 new run directory under `.ephemeral/`. It binds the source commit, runtime/support
-files, fixed population, external recordings and desktop executable. Review the
+files, the live Fallon lesson card, fixed population, behavior configuration,
+external recordings and desktop executable. Review the
 manifest and current-source test/branch-review evidence before enabling the live
 step. The explicit operator opt-in is the prelive gate; the runner does not
 fabricate approval from an older diagnostic journey.
@@ -125,6 +126,16 @@ An immutable start marker prevents rerunning a frozen attempt, including one
 that failed preflight. The no-clobber redirection above preserves existing logs.
 Raw logs, transcripts, manifests and review artifacts are harness-owned private
 run evidence and stay untracked.
+
+After all owned resources are cleaned up, the runner rechecks the committed
+source, frozen files, lesson card, configuration, recordings and executable. It
+emits a run-bound `terminalFreezeAttestation`; verification failure makes the
+run exit unsuccessfully. Analysis requires one matching successful attestation
+before any acceptance eligibility. Missing or mismatched evidence, including
+older logs, permits descriptive statistics only. These admission and terminal
+snapshots do not detect a transient edit followed by restoration. Keep source,
+configuration and external inputs immutable throughout the run; do not edit or
+build while it runs. No continuous mutation detection is claimed.
 
 ### Review and interpretation
 
