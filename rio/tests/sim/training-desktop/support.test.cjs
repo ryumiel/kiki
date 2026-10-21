@@ -384,3 +384,57 @@ test("freeze binds the requested transcription delay behavior", () => {
     ),
   );
 });
+
+test("native run root resolves symlink ancestors and stays private and socket-bounded", () => {
+  const fs = require("node:fs"),
+    os = require("node:os"),
+    path = require("node:path");
+  const { createNativeRunRoot } = require("./support.cjs");
+  const fixture = fs.mkdtempSync(
+    path.join(
+      process.platform === "darwin" ? "/private/tmp" : os.tmpdir(),
+      "root-test-",
+    ),
+  );
+  let root;
+  try {
+    fs.mkdirSync(path.join(fixture, "real"));
+    fs.symlinkSync(path.join(fixture, "real"), path.join(fixture, "alias"));
+    root = createNativeRunRoot(path.join(fixture, "alias"));
+    assert.equal(root, fs.realpathSync(root));
+    assert.equal(fs.statSync(root).mode & 0o777, 0o700);
+    assert(
+      Buffer.byteLength(path.join(root, "runtime/rio-client/control.sock")) <=
+        103,
+    );
+  } finally {
+    if (root) fs.rmSync(root, { recursive: true, force: true });
+    fs.rmSync(fixture, { recursive: true, force: true });
+  }
+});
+
+test("canonical native run root passes actual macOS gateway startup without cloud or voice", {
+  skip: process.platform !== "darwin",
+}, () => {
+  const { execFileSync } = require("node:child_process"),
+    { repositoryRoot } = require("./support.cjs");
+  const script = `
+    const fs=require('node:fs');
+    const {createNativeRunRoot}=require('./rio/tests/sim/training-desktop/support.cjs');
+    const {NativeGateway}=require('./rio/src/transport/native-gateway');
+    const root=createNativeRunRoot();
+    const gateway=new NativeGateway(root,{endNative:async()=>{}},null,()=>false,'training');
+    (async()=>{try{await gateway.listen();console.log('NATIVE_ENDPOINT_READY');}finally{await gateway.close();fs.rmSync(root,{recursive:true,force:true});}})().catch(()=>{process.exitCode=1;});
+  `;
+  const output = execFileSync(
+    process.execPath,
+    ["-r", "./rio/node_modules/ts-node/register", "-e", script],
+    {
+      cwd: repositoryRoot,
+      env: { ...process.env, TS_NODE_PROJECT: "rio/tsconfig.json" },
+      encoding: "utf8",
+      timeout: 10000,
+    },
+  );
+  assert(output.includes("NATIVE_ENDPOINT_READY"));
+});

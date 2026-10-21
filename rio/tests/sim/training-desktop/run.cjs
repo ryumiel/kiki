@@ -2,8 +2,7 @@
 // Explicit runner: production composition/provider, session, gateway, Rust worker,
 // callback/ring/resampler and physical CPAL playback. Never virtual-drain audio.
 const fs = require("node:fs"),
-  path = require("node:path"),
-  os = require("node:os");
+  path = require("node:path");
 const { spawn } = require("node:child_process");
 const crypto = require("node:crypto");
 function safeFailure(error) {
@@ -72,7 +71,8 @@ async function run(config) {
     session,
     gateway,
     worker,
-    held = null;
+    held = null,
+    phase = "local_setup";
   const emit = (x) =>
     console.log(JSON.stringify({ elapsedMs: performance.now() - epoch, ...x }));
   const results = [],
@@ -120,8 +120,7 @@ async function run(config) {
       qualification:
         "Frozen operator-reviewed desktop training workload. Prior runs remain separate retained evidence. No semantic fail-fast, retry or selective reroll.",
     });
-    const root = fs.mkdtempSync(path.join(os.tmpdir(), "kiki-training-"));
-    fs.chmodSync(root, 0o700);
+    const root = support.createNativeRunRoot();
     const pcmRoot = fs.mkdtempSync(path.join(config.runDir, "pcm-"));
     fs.chmodSync(pcmRoot, 0o700);
     const provider = configuredProvider(composition);
@@ -134,11 +133,6 @@ async function run(config) {
       provider,
     );
     const { LESSON } = require("../../../src/conversation/training-drill");
-    await require("./support.cjs").preflightRoleVoice(
-      provider.voice,
-      LESSON,
-      emit,
-    );
     const voice = provider.voice,
       synthesize = voice.synthesize.bind(voice);
     voice.synthesize = async (text, slow, signal) => {
@@ -352,7 +346,15 @@ async function run(config) {
       () => false,
       "training",
     );
+    phase = "local_endpoint";
     await gateway.listen();
+    phase = "role_voice_preflight";
+    await require("./support.cjs").preflightRoleVoice(
+      provider.voice,
+      LESSON,
+      emit,
+    );
+    phase = "desktop_startup";
     emit({
       metric: "declaredPopulation",
       cohorts: repeats,
@@ -432,6 +434,7 @@ async function run(config) {
       }
     });
     await event("ready");
+    phase = "journey";
     for (let cohort = 1; cohort <= repeats; cohort++)
       for (let s = 0; s < manifest.sessions.length; s++) {
         send({ op: "start" });
@@ -647,7 +650,18 @@ async function run(config) {
     .catch((error) => {
       emit({
         metric: "fatal",
-        reason: safeFailure(error),
+        reason:
+          safeFailure(error) === "TRAINING_DESKTOP_RUN_FAILED" &&
+          phase === "local_endpoint"
+            ? "NATIVE_ENDPOINT_STARTUP_FAILED"
+            : safeFailure(error),
+        phase,
+        action:
+          phase === "local_endpoint" || phase === "local_setup"
+            ? "Use a short canonical private temporary directory; native endpoint ancestry, permissions and ACL checks must pass."
+            : phase === "role_voice_preflight"
+              ? "Check the configured local MLX role voice service before starting another reviewed attempt."
+              : "Check the retained desktop and component diagnostics before starting another reviewed attempt.",
         observedCases: results.length,
         populationComplete: false,
         p95Qualified: false,

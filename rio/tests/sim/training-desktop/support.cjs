@@ -489,3 +489,21 @@ module.exports.freezeSnapshot = freezeSnapshot;
 module.exports.terminalFreezeAttestation = terminalFreezeAttestation;
 
 module.exports.verifyFrozenInputs = verifyFrozenInputs;
+
+function createNativeRunRoot(base = require("node:os").tmpdir()) {
+  const root = fs.mkdtempSync(path.join(fs.realpathSync(base), "kt-"));
+  try {
+    fs.chmodSync(root, 0o700);
+    const profile = require("../../../../contracts/native-client-v2.json");
+    if (
+      Buffer.byteLength(path.join(root, profile.socket_relative_path), "utf8") >
+      profile.max_socket_path_bytes
+    )
+      throw Error("SHORT_CANONICAL_TEMP_DIRECTORY_REQUIRED");
+    return root;
+  } catch (error) {
+    fs.rmdirSync(root);
+    throw error;
+  }
+}
+module.exports.createNativeRunRoot = createNativeRunRoot;

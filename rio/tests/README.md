@@ -121,7 +121,12 @@ KIKI_TEST_LIVE_APPROVED=1 TS_NODE_PROJECT=rio/tsconfig.json \
 The runner retains every declared turn and semantic mismatch, completing all 205
 cases unless a runtime failure prevents continuation. It does not selectively
 reroll, restart services, or stop early for a wording failure. Production
-cancellation recovery remains unchanged. Never overwrite an old run directory.
+cancellation recovery remains unchanged. Local endpoint startup is checked before
+MLX synthesis or cloud connections. The runner resolves its temporary directory
+to a canonical path, uses a short private directory name and retains the native
+endpoint ancestry, permissions, ACL and socket-length checks. Startup failures
+include a sanitized phase and an action without exposing raw errors. Never
+overwrite an old run directory.
 An immutable start marker prevents rerunning a frozen attempt, including one
 that failed preflight. The no-clobber redirection above preserves existing logs.
 Raw logs, transcripts, manifests and review artifacts are harness-owned private
