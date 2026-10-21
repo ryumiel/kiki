@@ -6,10 +6,7 @@ import {
   trainingAdvisoryEvidence,
 } from "./training-drill";
 
-function fixture(result: {
-  summary: string;
-  result: "correct" | "needs_practice" | "conversation" | "unclear";
-}) {
+function fixture(result: unknown) {
   const configure = vi.fn();
   const requestText = vi.fn(
     async (_text: string, _signal: AbortSignal, _tool: string) =>
@@ -263,4 +260,21 @@ it.each([
   expect(instructions).not.toContain(
     "missing, wrong, negated or conflicting meaning",
   );
+});
+
+it.each([
+  { result: ["correct"] },
+  { result: ["needs_practice"] },
+  { result: ["unclear"] },
+  { result: ["conversation"] },
+  { result: null },
+  { result: 1 },
+  { result: true },
+  { result: {} },
+  { result: "unsupported" },
+])("rejects malformed assessment result $result", async ({ result }) => {
+  const f = fixture({ summary: "Private evidence", result });
+  await expect(
+    f.assessor.assess({}, new AbortController().signal),
+  ).rejects.toThrow("ASSESSMENT_INVALID");
 });

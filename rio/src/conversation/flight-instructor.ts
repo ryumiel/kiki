@@ -76,8 +76,9 @@ export class RealtimeFlightInstructorAssessment
       Object.keys(v).length !== 2 ||
       typeof v.summary !== "string" ||
       v.summary.length > 600 ||
+      typeof v.result !== "string" ||
       !["correct", "needs_practice", "unclear", "conversation"].includes(
-        String(v.result),
+        v.result,
       )
     )
       throw new Error("ASSESSMENT_INVALID");
