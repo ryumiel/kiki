@@ -298,6 +298,154 @@ it("publishes tower audio without a private assessment response or native Instru
     "Advisory disagrees",
   );
 });
+it("suppresses unsolicited Instructor media and Core tools while the Director owns a tower turn", async () => {
+  const f = await fixture();
+  await f.brief();
+  const direction = deferred<SceneDirection>();
+  f.director.act.mockReturnValueOnce(direction.promise);
+  f.setText(LESSON.initial);
+  f.capture();
+  f.release();
+  await vi.waitFor(() => expect(f.director.act).toHaveBeenCalledTimes(2));
+  const publicAudio = f.audio.mock.calls.length;
+  const publicTranscripts = f.transcript.mock.calls.length;
+  const publicOutputs = f.done.mock.calls.length;
+  expect(f.base.emitNativeResponse(f.op, "unsolicited-instructor")).toBe(false);
+  expect(
+    f.base.emitNativeTranscript(
+      f.op,
+      "unsolicited-instructor",
+      "rio",
+      "PRIVATE_ASSESSMENT_AND_UNAUTHORIZED_CLEARANCE",
+      true,
+    ),
+  ).toBe(false);
+  expect(
+    f.base.emitNativeAudio(
+      f.op,
+      "unsolicited-instructor",
+      "unsolicited-item",
+      0,
+      0,
+      Buffer.alloc(960, 7),
+    ),
+  ).toBe(false);
+  expect(
+    await f.base.proposeNative({
+      operationId: f.op,
+      responseId: "unsolicited-instructor",
+      callId: "core-action",
+      name: "execute_comm",
+      arguments: { intent: "COMMS.ATC_TOWER_REQUEST_TAKEOFF" },
+    }),
+  ).toBeNull();
+  expect(f.audio).toHaveBeenCalledTimes(publicAudio);
+  expect(f.transcript).toHaveBeenCalledTimes(publicTranscripts);
+  expect(f.done).toHaveBeenCalledTimes(publicOutputs);
+  expect(f.dispatch).not.toHaveBeenCalled();
+  expect(Reflect.get(f.provider, "scene").context()).toMatchObject({
+    stage: "initial",
+    pending: null,
+  });
+  direction.resolve(clearance);
+  await vi.waitFor(() => expect(f.done).toHaveBeenCalledTimes(2));
+  expect(f.dispatch).not.toHaveBeenCalled();
+  expect(f.base.nativeTexts).toHaveLength(1);
+});
+it("matching reference patterns and a correct private assessment cannot override Director clarification", async () => {
+  const f = await fixture();
+  await f.brief();
+  f.setText(LESSON.initial);
+  f.assessor.assess.mockResolvedValue({
+    summary: "Private assessment accepts the initial call",
+    result: "correct",
+  });
+  const clarification = "Say again your complete initial call.";
+  f.setDirection({
+    action: "clarify",
+    speaker: "tower",
+    context: "",
+    dialogue: clarification,
+    slow: false,
+  });
+  f.capture();
+  f.release();
+  await vi.waitFor(() => expect(f.done).toHaveBeenCalledTimes(2));
+  const request = f.director.act.mock.calls[1][0] as {
+    reference: { checks: { patternMatched: boolean }[] };
+  };
+  expect(request.reference.checks).toHaveLength(4);
+  expect(request.reference.checks.every((check) => check.patternMatched)).toBe(
+    true,
+  );
+  expect(Reflect.get(f.provider, "latestAssessment")).toMatchObject({
+    status: "available",
+    value: { result: "correct" },
+  });
+  expect(
+    f.session.nativePlayback(f.op, f.done.mock.calls[1][1], 480, "complete"),
+  ).toBe(true);
+  expect(Reflect.get(f.provider, "scene").context()).toMatchObject({
+    stage: "initial",
+    pending: null,
+    playback: { text: clarification, status: "complete" },
+  });
+  expect(f.base.nativeTexts).toHaveLength(1);
+});
+it("reference misses and private disagreement cannot veto Director completion after measured playback", async () => {
+  const f = await fixture();
+  await f.brief();
+  f.setText(LESSON.initial);
+  f.setDirection(clearance);
+  f.capture();
+  f.release();
+  await vi.waitFor(() => expect(f.done).toHaveBeenCalledTimes(2));
+  expect(
+    f.session.nativePlayback(f.op, f.done.mock.calls[1][1], 480, "complete"),
+  ).toBe(true);
+  f.setText(
+    "Gunfighter One One, Runway Three One Left, cleared for takeoff, fly zero four zero, Departure three six zero point two.",
+  );
+  f.assessor.assess.mockResolvedValue({
+    summary: "Private assessment requests further practice",
+    result: "needs_practice",
+  });
+  const completion = "Gunfighter One One, readback correct. Drill complete.";
+  f.setDirection({
+    action: "complete",
+    speaker: "tower",
+    context: "",
+    dialogue: completion,
+    slow: false,
+  });
+  f.capture();
+  f.release();
+  await vi.waitFor(() => expect(f.done).toHaveBeenCalledTimes(3));
+  const request = f.director.act.mock.calls[2][0] as {
+    scene: { stage: string; pending: string | null };
+    reference: { checks: { item: string; patternMatched: boolean }[] };
+  };
+  expect(request.scene).toMatchObject({ stage: "readback", pending: null });
+  expect(request.reference.checks).toContainEqual(
+    expect.objectContaining({ item: "Heading", patternMatched: false }),
+  );
+  expect(Reflect.get(f.provider, "latestAssessment")).toMatchObject({
+    status: "available",
+    value: { result: "needs_practice" },
+  });
+  expect(Reflect.get(f.provider, "scene").context()).toMatchObject({
+    stage: "readback",
+    pending: null,
+  });
+  expect(
+    f.session.nativePlayback(f.op, f.done.mock.calls[2][1], 480, "complete"),
+  ).toBe(true);
+  expect(Reflect.get(f.provider, "scene").context()).toMatchObject({
+    stage: "complete",
+    pending: null,
+    playback: { text: completion, status: "complete" },
+  });
+});
 it("private setup and assessment failures do not block or disconnect tower", async () => {
   const f = await fixture();
   await f.brief();
@@ -544,9 +692,8 @@ it("local role interruption reconciles only local history and preserves pending 
     playback: { status: "interrupted", playedSamples: 240 },
   });
 });
-it("selects independent scene orchestration only for OpenAI Training", async () => {
+it("selects the same scene orchestration for live and deterministic Training", async () => {
   const { configuredProvider } = await import("./config");
-  const { PersistentTrainingProvider } = await import("./training-realtime");
   expect(
     configuredProvider({
       mode: "training",
@@ -560,7 +707,7 @@ it("selects independent scene orchestration only for OpenAI Training", async () 
       source: "native_client",
       provider: "deterministic",
     }),
-  ).toBeInstanceOf(PersistentTrainingProvider);
+  ).toBeInstanceOf(DirectorTrainingProvider);
   expect(
     configuredProvider({
       mode: "general",
