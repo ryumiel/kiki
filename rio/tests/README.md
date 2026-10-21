@@ -75,7 +75,7 @@ freshly generated TTS is not a replacement for those exact bytes. Missing,
 changed, additional or noncanonical recordings fail admission before cloud
 connections. Preserve the external archive with the run evidence.
 
-Build the current desktop test binary with `cargo test -p kiki-desktop --lib
+Build the current desktop test binary with `cargo test -p kiki-desktop --bin kiki-desktop
 --no-run`, then use the exact executable path emitted by Cargo. Select an actual
 output device supported by that binary. A working configured local MLX Audio
 service/model/voice is required; the production provider synthesizes the exact
