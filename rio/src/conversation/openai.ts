@@ -189,7 +189,6 @@ type Connection = {
   toolOutputs: Array<{ callId: string; output: string }>;
   toolOutputBytes: number;
   continuationEarned: boolean;
-  continuationDirective: ProviderResponseDirective | null;
   continuationSent: boolean;
   generationAccepted: boolean;
   retiredResponseId: string | null;
@@ -420,7 +419,6 @@ export class OpenAIProvider
       toolOutputs: [],
       toolOutputBytes: 0,
       continuationEarned: false,
-      continuationDirective: null,
       continuationSent: false,
       generationAccepted: false,
       retiredResponseId: null,
@@ -876,7 +874,6 @@ export class OpenAIProvider
       conn.toolOutputs = [];
       conn.toolOutputBytes = 0;
       conn.continuationEarned = false;
-      conn.continuationDirective = null;
       conn.continuationSent = false;
       conn.generationAccepted = false;
       conn.retiredResponseId = null;
@@ -1046,16 +1043,6 @@ export class OpenAIProvider
               output: result.output,
             });
             conn.toolOutputBytes += Buffer.byteLength(result.output);
-            if (result.nextResponse) {
-              if (
-                conn.continuationDirective &&
-                JSON.stringify(conn.continuationDirective) !==
-                  JSON.stringify(result.nextResponse)
-              )
-                throw failure();
-              this.responseOptions(result.nextResponse);
-              conn.continuationDirective = result.nextResponse;
-            }
             conn.continuationEarned ||= result.continueResponse;
             this.flushToolResults(conn, currentResponse);
           } catch {
@@ -1292,18 +1279,8 @@ export class OpenAIProvider
     schedule();
   }
   private responseOptions(directive: ProviderResponseDirective) {
-    if (directive.kind === "speech")
-      return { output_modalities: ["audio"], tool_choice: "none" };
-    if (
-      directive.kind !== "tool" ||
-      !safeId(directive.name) ||
-      !this.config?.tools.some((tool) => tool.name === directive.name)
-    )
-      throw failure();
-    return {
-      output_modalities: ["text"],
-      tool_choice: { type: "function", name: directive.name },
-    };
+    if (directive.kind !== "speech") throw failure();
+    return { output_modalities: ["audio"], tool_choice: "none" };
   }
   private flushToolResults(conn: Connection, responseId: string): void {
     if (
@@ -1336,9 +1313,6 @@ export class OpenAIProvider
       if (conn.continuationEarned)
         this.send(conn, {
           type: "response.create",
-          ...(conn.continuationDirective
-            ? { response: this.responseOptions(conn.continuationDirective) }
-            : {}),
         });
       conn.responseId = null;
     } catch {

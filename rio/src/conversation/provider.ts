@@ -1,8 +1,6 @@
 import type { PttChannelContext } from "../transport/audio-ws";
 
-export type ProviderResponseDirective =
-  | { kind: "tool"; name: string }
-  | { kind: "speech" };
+export type ProviderResponseDirective = { kind: "speech" };
 
 export interface ProviderSessionConfig {
   instructions: string;
@@ -113,7 +111,6 @@ export interface NativeConversationProvider {
 export interface ProviderToolResult {
   output: string;
   continueResponse: boolean;
-  nextResponse?: ProviderResponseDirective;
 }
 export interface PcmTransport {
   append(audioBase64: string): void;
