@@ -1,5 +1,4 @@
 import type { PttChannelContext } from "../transport/audio-ws";
-import type { TrainingCoach } from "./training-coach";
 
 export type ProviderResponseDirective =
   | { kind: "tool"; name: string }
@@ -7,7 +6,6 @@ export type ProviderResponseDirective =
 
 export interface ProviderSessionConfig {
   instructions: string;
-  interpretationOnly?: boolean;
   textOnly?: boolean;
   reasoningEffort?: "minimal" | "low";
   initialResponse?: ProviderResponseDirective;
@@ -64,17 +62,10 @@ export interface NativeTurnIdentity {
   utteranceId: number;
   authorityEpoch: number;
 }
-export interface NativeInterpretation extends NativeTurnIdentity {
-  text: string;
-  unclear: boolean;
-}
 /** Optional identified native-operation adapter; legacy adapters do not implement it. */
 export interface NativeConversationProvider {
   responseHistory?: "provider" | "local";
   setupTimeoutMs?: number;
-  handleTrainingTool?(
-    proposal: NativeToolProposal,
-  ): Promise<ProviderToolResult | null>;
   bindNativeOperation(operationId: string): void;
   notifyNativeResponseRetired(operationId: string, responseId: string): void;
   prepareNativeTurn?(turn: NativeTurnIdentity): void;
@@ -82,20 +73,9 @@ export interface NativeConversationProvider {
   commitNativeInput(turn?: NativeTurnIdentity): void;
   /** Shared final transcript input for a speech-only native response. */
   commitNativeText?(turn: NativeTurnIdentity, text: string): void;
-  onNativeInterpretation?(
-    callback: (event: NativeInterpretation) => void,
-  ): void;
-  coachNativeTraining?: TrainingCoach;
-  renderNativeSpeech?(
-    text: string,
-    slow: boolean,
-    signal: AbortSignal,
-  ): Promise<Buffer>;
   completeNativeDelivery?(operationId: string, responseId: string): void;
   interruptNativePending?(): void;
   cancelNativePendingTurn?(): boolean | Promise<boolean>;
-  cancelNativePrivateResponse?(responseId: string): Promise<void>;
-  removeNativePrivateItems?(items: string[]): Promise<void>;
   discardNativeInput(): Promise<void> | void;
   /** Synchronously fence operation work before End waits for response retirement. */
   retireNativeOperation?(): void;
@@ -133,8 +113,6 @@ export interface NativeConversationProvider {
 export interface ProviderToolResult {
   output: string;
   continueResponse: boolean;
-  /** Host emits the continuation audio instead of asking the provider to speak. */
-  externalResponse?: boolean;
   nextResponse?: ProviderResponseDirective;
 }
 export interface PcmTransport {
