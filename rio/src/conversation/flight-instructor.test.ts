@@ -172,3 +172,27 @@ it("preserves supplied uncertainty even when readable fragments suggest a reques
     instructions.indexOf("Only when the supplied final transcript is clear"),
   );
 });
+
+it("distinguishes affirmative clear-to-takeoff readbacks from questions and negation", async () => {
+  const text =
+    "Gunfighter one one, runway three one left, clear to takeoff, heading zero four zero, departure three six zero point two.";
+  const context = {
+    phase: "released",
+    finalTranscript: { text, unclear: false },
+    scene: { stage: "readback", pending: null },
+    reference: trainingAdvisoryEvidence(text, "readback"),
+  };
+  const f = fixture({
+    summary: "All five substantive readback facts are affirmatively supplied.",
+    result: "correct",
+  });
+  await f.assessor.assess(context, new AbortController().signal);
+  expect(JSON.parse(f.requestText.mock.calls[0][0])).toEqual(context);
+  const instructions = f.configure.mock.calls[0][0].instructions as string;
+  expect(instructions).toContain(
+    "clear to takeoff, clear to take off, and clear for takeoff also express the same takeoff authorization",
+  );
+  expect(instructions).toContain(
+    "A question asking whether takeoff is authorized, a negated authorization, or conflicting unretracted authorization is not an affirmative readback",
+  );
+});

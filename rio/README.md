@@ -131,7 +131,8 @@ the Director still chooses the action and wording. Only measured delivery of a
 `brief` action satisfies a pending briefing; conversational Instructor delivery
 does not. Director instructions distinguish briefing delivery requests from
 informational questions and use host pending state rather than recent dialogue
-to determine whether the briefing was heard. Repeating a briefing preserves
+to determine whether the briefing was heard. A pending briefing does not turn a
+review request into a delivery request. Repeating a briefing preserves
 the host stage and its next radio task. At release, matching speculative work
 can be reused while the private Instructor assesses the final transcript.
 Without a reusable candidate, final Director generation and assessment run
@@ -140,7 +141,8 @@ not wait for an assessment, tool result or private response retirement before
 local tower playback. A delayed, rejected or disagreeing private assessment
 cannot undo the scenario response. It belongs only to its frozen attempt;
 late results cannot replace a newer assessment. Requested review identifies
-pending or unavailable evidence explicitly. The latest private attempt retains
+pending or unavailable evidence explicitly, independently of established tower
+acceptance and measured scenario progress. The latest private attempt retains
 its transcript, frozen stage and reference observations across help turns.
 Bounded context projection removes duplicate history before evidence; any
 remaining omission is explicit and cannot be presented as an assessed result.
@@ -164,7 +166,11 @@ wrong values still require correction. Pattern matches neither award nor veto
 scenario transitions or learning assessments. The Director proposes scene actions; the Host validates
 turn authority, stage and measured prompt prerequisites. The Instructor supplies
 learning feedback without controlling the tower's response. Ordinary radio
-exchanges contain role dialogue, not grading checklists.
+exchanges contain role dialogue, not grading checklists. Director instructions
+place the operative clearance or concrete retry immediately after the callsign,
+retaining every lesson fact in the complete response. Completion starts with
+acceptance. This is intended to reduce spoken lead-in without rewriting generated text,
+changing phrase boundaries, or relaxing complete measured playback requirements.
 
 Private assessment requests text only and has no public media callbacks.
 Instructor speech is requested only when the Director routes the current turn

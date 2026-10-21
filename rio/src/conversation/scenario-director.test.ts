@@ -608,7 +608,7 @@ it.each([
 });
 
 // Configuration identity only: actual model-output suppression requires measurement.
-it("ends the unchanged semantic prompt with one tool-only output contract", () => {
+it("preserves the original semantic prompt and ends bounded clarifications with the tool-only contract", () => {
   const f = fixture(instructorDirection);
   const instructions = f.configure.mock.calls[0][0].instructions as string;
   const suffix =
@@ -616,9 +616,58 @@ it("ends the unchanged semantic prompt with one tool-only output contract", () =
     "Your entire response must consist of exactly one radio_scene function call. Do not create separate assistant message items or text output before, alongside, or after that call, including empty assistant messages. Do not emit acknowledgements, commentary, progress narration, or preambles outside the function arguments. Keep the existing natural role dialogue and current Instructor handoff context in the dialogue and context tool fields; do not move preambles into those fields.";
   expect(instructions.endsWith(suffix)).toBe(true);
   expect(instructions.split(suffix)).toHaveLength(2);
-  const semanticBody = instructions.slice(0, -suffix.length);
+  const semanticBody = instructions.split(
+    "\n\nCurrent-request and useful-speech clarification:",
+  )[0];
   // Frozen original production instructions, including the complete lesson/policy.
   expect(createHash("sha256").update(semanticBody).digest("hex")).toBe(
     "5da34a021c26f4797b33b700ba9fccda29612b5f36fc41a95eb481917e15c517",
+  );
+});
+
+it("keeps review after help distinct from an unheard briefing delivery request", async () => {
+  const f = fixture(instructorDirection);
+  const context = {
+    phase: "released",
+    scene: {
+      stage: "initial",
+      pending: "brief",
+      recentConversation: [
+        { role: "rio", text: "A readback repeats a controller instruction." },
+      ],
+      playback: { status: "complete", text: "Prior help answer." },
+    },
+    finalTranscript: { text: "Review my latest attempt.", unclear: false },
+  };
+  await f.director.act(context, new AbortController().signal);
+  const sent = JSON.parse(vi.mocked(f.provider.requestText).mock.calls[0][0]);
+  expect(sent.scene).toEqual(context.scene);
+  expect(sent.finalTranscript).toEqual(context.finalTranscript);
+  const instructions = f.configure.mock.calls[0][0].instructions as string;
+  expect(instructions).toContain(
+    "A pending delivery never converts a review, help, or information request into a delivery request",
+  );
+  expect(instructions).toContain(
+    "choose instructor, even if no radio attempt exists and earlier help was just answered",
+  );
+});
+
+it("puts useful tower content after the callsign while retaining every fixed clearance fact", () => {
+  const f = fixture(instructorDirection);
+  const instructions = f.configure.mock.calls[0][0].instructions as string;
+  expect(instructions).toContain(
+    "place the operative Runway Three One Left takeoff clearance immediately after the callsign",
+  );
+  expect(instructions).toContain(
+    "retain Navy Fallon Tower identity, wind three zero zero at eight knots, heading zero four zero after departure, and contact Departure on three six zero point two after departure in that same complete response",
+  );
+  expect(instructions).toContain(
+    "put the concrete correction or request for a complete current-stage retry immediately after the callsign",
+  );
+  expect(instructions).toContain(
+    "preserve the full-transmission retry requirement and do not demand an isolated field",
+  );
+  expect(instructions).toContain(
+    "make the first substantive words the acceptance or completion",
   );
 });

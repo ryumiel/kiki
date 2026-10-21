@@ -2671,3 +2671,67 @@ it("reports a changed live Director prefix as unsafe response without blaming ML
   ).toBe(false);
   full.resolve(clearance);
 });
+
+it.each([
+  ["readback", "initial", LESSON.initial],
+  [
+    "readback",
+    "readback",
+    "Gunfighter One One, not cleared for takeoff, heading zero five zero.",
+  ],
+  ["complete", "readback", LESSON.readback],
+] as const)("keeps established %s progression separate from unavailable %s review", async (stage, attemptStage, text) => {
+  const f = await fixture();
+  const scene = Reflect.get(f.provider, "scene");
+  scene.stage = stage;
+  scene.pending = null;
+  const record = {
+    turn: { operationId: f.op, utteranceId: 17, authorityEpoch: 1 },
+    status: "unavailable",
+    stage: attemptStage,
+    finalTranscript: {
+      text,
+      unclear: false,
+    },
+    reference: { advisory: true, checks: [] },
+  };
+  Reflect.set(f.provider, "latestAssessment", record);
+  f.setText("Review my latest attempt.");
+  f.setDirection({
+    action: "instructor",
+    speaker: "instructor",
+    context: "Review the latest attempt.",
+    dialogue: "",
+    slow: false,
+  });
+  f.capture();
+  f.release();
+  await vi.waitFor(() => expect(f.base.nativeTexts).toHaveLength(1));
+  const state = JSON.parse(f.base.context!.state!);
+  expect(state.scene).toMatchObject({ stage, pending: null });
+  expect(state.latestAttempt).toMatchObject({
+    status: "unavailable",
+    turn: record.turn,
+    finalTranscript: record.finalTranscript,
+  });
+  expect(state.latestAttempt.value).toBeUndefined();
+  expect(state.latestAttempt.reference).toBeUndefined();
+  const instructions = f.base.configuration!.instructions;
+  expect(instructions).toContain(
+    "Never say acceptance cannot be confirmed solely because private feedback is missing",
+  );
+  expect(instructions).toContain(
+    "never promise a canceled or unavailable evaluation will arrive later",
+  );
+  expect(instructions).toContain(
+    "When scene.stage=initial, do not infer acceptance merely from an attempted or interrupted clearance",
+  );
+  expect(instructions).toContain(
+    "readback proves acceptance of a prior initial call, never acceptance of a later incorrect or unassessed readback",
+  );
+  expect(instructions).toContain(
+    "Complete proves acceptance of a prior readback, never correctness of newer post-completion speech",
+  );
+  expect(scene.stage).toBe(stage);
+  expect(Reflect.get(f.provider, "latestAssessment")).toBe(record);
+});
