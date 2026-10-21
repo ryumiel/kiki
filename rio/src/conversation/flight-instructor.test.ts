@@ -196,3 +196,71 @@ it("distinguishes affirmative clear-to-takeoff readbacks from questions and nega
     "A question asking whether takeoff is authorized, a negated authorization, or conflicting unretracted authorization is not an affirmative readback",
   );
 });
+
+it.each([
+  {
+    heading: "heading zero four zero, heading zero five zero",
+    result: "unclear" as const,
+    summary:
+      "Two unretracted heading values leave the intended heading unresolved; clarify without a learner-error verdict.",
+  },
+  {
+    heading: "heading zero four zero, heading zero five zero",
+    takeoff: "not cleared for takeoff",
+    result: "unclear" as const,
+    summary:
+      "Unresolved heading conflict takes precedence over the negated authorization; clarify without a learner-error verdict.",
+  },
+  {
+    heading: "heading zero five zero, correction, heading zero four zero",
+    result: "correct" as const,
+    summary:
+      "The explicit correction replaces the earlier heading and all current readback facts are supplied.",
+  },
+  {
+    heading: "heading zero five zero",
+    result: "needs_practice" as const,
+    summary:
+      "The one unambiguous heading value is wrong; the expected heading is zero four zero.",
+  },
+])("preserves semantic uncertainty and substantive errors independently of ASR clarity: $heading", async ({
+  heading,
+  takeoff = "cleared for takeoff",
+  result,
+  summary,
+}) => {
+  const text = `Gunfighter One One, Runway Three One Left, ${takeoff}, ${heading}, Departure three six zero point two.`;
+  const context = {
+    phase: "released",
+    scene: { stage: "readback", pending: null },
+    finalTranscript: { text, unclear: false },
+    reference: trainingAdvisoryEvidence(text, "readback"),
+  };
+  const f = fixture({ summary, result });
+  const signal = new AbortController().signal;
+  await expect(f.assessor.assess(context, signal)).resolves.toEqual({
+    summary,
+    result,
+  });
+  expect(f.requestText).toHaveBeenCalledExactlyOnceWith(
+    JSON.stringify(context),
+    signal,
+    "private_assessment",
+  );
+  const instructions = f.configure.mock.calls[0][0].instructions as string;
+  expect(instructions).toContain(
+    "return result unclear with a concise clarification summary, not needs_practice or a learner-error verdict, even when finalTranscript.unclear=false",
+  );
+  expect(instructions).toContain(
+    "An explicit within-turn correction replaces the earlier value and removes that conflict",
+  );
+  expect(instructions).toContain(
+    "Only when no unresolved conflicting values remain, assess a single unambiguous wrong value or clearly negated required authorization as needs_practice",
+  );
+  expect(instructions).toContain(
+    "return unclear even if another item has a wrong value or negated authorization",
+  );
+  expect(instructions).not.toContain(
+    "missing, wrong, negated or conflicting meaning",
+  );
+});
