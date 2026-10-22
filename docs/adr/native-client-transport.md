@@ -46,7 +46,7 @@ maintaining old decoders or negotiation machinery.
 
 The [native-client schema](../../contracts/native-client.schema.json) and
 [v2 profile](../../contracts/native-client-v2.json) implement mode reporting and
-single-version admission. The [IPC owner](../ipc/native-client.md#general-mode-contract-design)
+single-version admission. The [IPC owner](../ipc/native-client.md#conversation-mode-reporting)
 defines attachment mode custody and loss behavior.
 [Rio composition](../../rio/architecture.md#minimal-native-composition) owns
 startup selection and provider integration; production defaults to DCS and

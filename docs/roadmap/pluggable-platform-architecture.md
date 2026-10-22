@@ -23,8 +23,8 @@ Core. General now has separate Core-free Rio composition, authoritative native
 mode reporting and client readiness, with reproducible actual-peer software
 qualification and a separately observed real microphone and audible-playback
 journey. The scoped Mac-local General outcome is qualified; local Radio Training
-is the next delivery. The first Training drill is specified; implementation,
-required interface approval, and physical qualification remain ahead, followed by remote iOS design
+is the next delivery. The first Training drill has a local runtime and actual-peer fixtures;
+physical qualification and complete delivery evidence remain ahead, followed by remote iOS design
 and qualification. The
 [boundary decision](../adr/activity-capability-and-client-boundaries.md) is
 accepted direction; it does not claim the target architecture already ships.
@@ -66,8 +66,8 @@ execution and generalized remote capability hosting.
   must be updated together.
 - Core-free General must retain DCS validation and unknown/no-replay regressions.
 - Offline tests cannot establish physical Mac microphone/playback usability.
-- Training still needs approved interface changes, reliable turn-bound evidence
-  and Host-authorized feedback, implementation, and physical qualification against
+- Training turn-bound interpretation, Host-authorized local feedback and actual-peer
+  fixtures need complete live-service and physical qualification evidence against
   its specified acceptance scenarios.
 - LAN connection setup, remote media/protocol design, and physical iOS
   qualification remain open; public-network hardening is excluded.

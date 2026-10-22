@@ -309,3 +309,27 @@ it("a provider readiness failure closes its native endpoint", async () => {
   expect(close).toHaveBeenCalledTimes(1);
   expect(await failed.propose(proposal())).toBeNull();
 });
+
+it("a throwing operation retirement hook cannot skip End cleanup or allow fresh attachment", async () => {
+  const provider = new DeterministicProvider(true);
+  if (!provider.native) throw new Error("missing native fixture");
+  provider.native.retireNativeOperation = () => {
+    throw new Error("injected retirement failure");
+  };
+  const disconnect = vi.spyOn(provider, "disconnect");
+  const ended = vi.fn();
+  const session = new ConversationSession(
+    { sendToolRequest: vi.fn() },
+    { nativeOperationEnded: ended },
+  );
+  sessions.push(session);
+  const op = await session.startNative(provider, true);
+  expect(op).toBeTruthy();
+  await expect(session.endNative(op)).resolves.toBe(true);
+  expect(disconnect).toHaveBeenCalled();
+  expect(session.nativeOperationId()).toBeNull();
+  expect(ended).toHaveBeenCalledWith(op, "OPERATION_ENDED");
+  expect(
+    await session.startNative(new DeterministicProvider(true), true),
+  ).toBeNull();
+});

@@ -1,7 +1,12 @@
 import type { PttChannelContext } from "../transport/audio-ws";
 
+export type ProviderResponseDirective = { kind: "speech" };
+
 export interface ProviderSessionConfig {
   instructions: string;
+  textOnly?: boolean;
+  reasoningEffort?: "minimal" | "low";
+  initialResponse?: ProviderResponseDirective;
   tools: ReadonlyArray<{
     type: "function";
     name: string;
@@ -50,13 +55,28 @@ export interface NativeTranscriptEvent {
   text: string;
   final: boolean;
 }
+export interface NativeTurnIdentity {
+  operationId: string;
+  utteranceId: number;
+  authorityEpoch: number;
+}
 /** Optional identified native-operation adapter; legacy adapters do not implement it. */
 export interface NativeConversationProvider {
+  responseHistory?: "provider" | "local";
+  setupTimeoutMs?: number;
   bindNativeOperation(operationId: string): void;
   notifyNativeResponseRetired(operationId: string, responseId: string): void;
+  prepareNativeTurn?(turn: NativeTurnIdentity): void;
   appendNativeInput(audio: Buffer): void;
-  commitNativeInput(): void;
+  commitNativeInput(turn?: NativeTurnIdentity): void;
+  /** Shared final transcript input for a speech-only native response. */
+  commitNativeText?(turn: NativeTurnIdentity, text: string): void;
+  completeNativeDelivery?(operationId: string, responseId: string): void;
+  interruptNativePending?(): void;
+  cancelNativePendingTurn?(): boolean | Promise<boolean>;
   discardNativeInput(): Promise<void> | void;
+  /** Synchronously fence operation work before End waits for response retirement. */
+  retireNativeOperation?(): void;
   cancelNativeResponse(responseId: string): Promise<void> | void;
   reconcileNativeHistory(
     itemId: string,

@@ -209,7 +209,7 @@ export class ConversationSession {
     const deadline = new Promise<never>((_, reject) => {
       const timer = setTimeout(
         () => reject(new Error("NATIVE_SETUP_TIMEOUT")),
-        10_000,
+        Math.min(60_000, Math.max(10_000, adapter.setupTimeoutMs ?? 10_000)),
       );
       this.nativeSetupTimer = timer;
     });
@@ -222,10 +222,10 @@ export class ConversationSession {
         }
         provider.configure({
           instructions:
-            this.mode === "general"
+            this.mode !== "dcs"
               ? GENERAL_CONVERSATION_INSTRUCTIONS
               : CONVERSATION_INSTRUCTIONS,
-          tools: this.mode === "general" ? [] : CONVERSATION_TOOLS,
+          tools: this.mode !== "dcs" ? [] : CONVERSATION_TOOLS,
           profile: INITIAL_AIRBRIDGE_PROFILE,
         });
         adapter.onNativeToolProposal((proposal) =>
@@ -396,6 +396,12 @@ export class ConversationSession {
     }
     if (operationId !== null && operationId !== op.id) return false;
     this.nativeOperation = null;
+    let operationRetired = true;
+    try {
+      op.native.retireNativeOperation?.();
+    } catch {
+      operationRetired = false;
+    }
     const epoch = ++this.nativeEpoch;
     this.nativeRetiring = true;
     this.clearPendingResponse(op);
@@ -403,8 +409,8 @@ export class ConversationSession {
     const inputRetirement = this.abortNativeInput(op, reason);
     const responseRetirement = this.retireNativeResponse(op, reason);
     const retirement = within(
-      Promise.all([inputRetirement, responseRetirement]).then((confirmed) =>
-        confirmed.every(Boolean),
+      Promise.all([inputRetirement, responseRetirement]).then(
+        (confirmed) => operationRetired && confirmed.every(Boolean),
       ),
       5_000,
       false,
@@ -493,6 +499,36 @@ export class ConversationSession {
     playedSamples = 0,
   ): boolean {
     const op = this.currentNative(id);
+    if (op?.ready && !op.responseId && op.entitlement && !op.inputAborting) {
+      let cancellation: boolean | Promise<boolean> | undefined;
+      try {
+        cancellation = op.native.cancelNativePendingTurn?.();
+      } catch {
+        void this.endNative(id, "INPUT_DISCARD_FAILED");
+        return false;
+      }
+      if (cancellation) {
+        op.committed = false;
+        op.entitlement = null;
+        op.authorityEpoch++;
+        this.clearPendingResponse(op);
+        if (typeof cancellation !== "boolean") {
+          op.inputAborting = true;
+          const retirement = within(
+            Promise.resolve(cancellation).then(Boolean, () => false),
+            5000,
+            false,
+          );
+          op.inputRetirement = retirement;
+          void retirement.then((confirmed) => {
+            if (this.currentNative(op.id) !== op) return;
+            if (!confirmed) void this.endNative(op.id, "INPUT_DISCARD_FAILED");
+            else op.inputAborting = false;
+          });
+          return false;
+        }
+      }
+    }
     if (
       !op ||
       !op.ready ||
@@ -519,6 +555,19 @@ export class ConversationSession {
       void this.endNative(id, "INVALID_PLAYBACK");
       return false;
     }
+    if (
+      this.mode === "training" &&
+      op.native.responseHistory !== "provider" &&
+      op.responseId &&
+      !op.output
+    ) {
+      // Local interpretation/synthesis has no provider-history retirement.
+      op.native.interruptNativePending?.();
+      op.responseId = null;
+      if (op.responseTimer) clearTimeout(op.responseTimer);
+      op.responseTimer = null;
+      this.clearPendingResponse(op);
+    }
     if (op.responseId) {
       void this.retireNativeResponse(op, "INTERRUPTED");
       return false;
@@ -532,6 +581,16 @@ export class ConversationSession {
       20_000,
     );
     op.input = { id: utteranceId, samples: 0, timer };
+    try {
+      op.native.prepareNativeTurn?.({
+        operationId: op.id,
+        utteranceId,
+        authorityEpoch: op.authorityEpoch,
+      });
+    } catch {
+      void this.endNative(id, "INPUT_PREPARATION_FAILED");
+      return false;
+    }
     return true;
   }
   nativeInput(
@@ -585,8 +644,9 @@ export class ConversationSession {
       return false;
     }
     if (!input.samples) {
-      clearTimeout(input.timer);
-      op.input = null;
+      // Preparation may own a transcription turn even before the first frame.
+      // Retire it before another press; empty input still has no abort event.
+      void this.abortNativeInput(op, null);
       return false;
     }
     const authorityEpoch = op.authorityEpoch;
@@ -608,7 +668,11 @@ export class ConversationSession {
       clearTimeout(input.timer);
       op.input = null;
       this.grantPendingResponse(op, "initial");
-      op.native.commitNativeInput();
+      op.native.commitNativeInput({
+        operationId: op.id,
+        utteranceId,
+        authorityEpoch,
+      });
       return true;
     } catch {
       op.committed = false;
@@ -626,7 +690,7 @@ export class ConversationSession {
   }
   private abortNativeInput(
     op: NativeOperation,
-    reason: string,
+    reason: string | null,
   ): Promise<boolean> {
     const input = op.input;
     if (!input) return op.inputRetirement ?? Promise.resolve(true);
@@ -658,9 +722,10 @@ export class ConversationSession {
     } catch {
       settleDiscard(false);
     }
-    this.observe(() =>
-      this.observer.nativeInputAborted?.(op.id, input.id, reason),
-    );
+    if (reason !== null)
+      this.observe(() =>
+        this.observer.nativeInputAborted?.(op.id, input.id, reason),
+      );
     return boundedDiscard;
   }
   nativeResponse(id: string, responseId: string): boolean {
@@ -802,7 +867,7 @@ export class ConversationSession {
           event.speaker === "rio" ? "kiki" : "pilot",
           event.final,
         );
-      return true;
+      return this.currentNative(op.id) === op;
     } catch {
       void this.endNative(op.id, "TRANSCRIPT_REJECTED");
       return false;
@@ -963,6 +1028,7 @@ export class ConversationSession {
         samples: output.samples,
       };
       op.output = null;
+      op.native.completeNativeDelivery?.(op.id, output.responseId);
       this.finishNativeResponse(op);
       return true;
     }
@@ -1108,7 +1174,7 @@ export class ConversationSession {
       !op.inputAborting &&
       !op.reconciling;
     const validated =
-      this.mode === "general"
+      this.mode !== "dcs"
         ? { reason: "TOOLS_DISABLED" }
         : validateProposal(proposal);
     if ("reason" in validated) {
@@ -1261,10 +1327,10 @@ export class ConversationSession {
     provider: ConversationProvider,
     config: ProviderSessionConfig = {
       instructions:
-        this.mode === "general"
+        this.mode !== "dcs"
           ? GENERAL_CONVERSATION_INSTRUCTIONS
           : CONVERSATION_INSTRUCTIONS,
-      tools: this.mode === "general" ? [] : CONVERSATION_TOOLS,
+      tools: this.mode !== "dcs" ? [] : CONVERSATION_TOOLS,
     },
   ): Promise<void> {
     if (
@@ -1321,7 +1387,7 @@ export class ConversationSession {
           return null;
         }
         this.calls.add(proposal.callId);
-        if (this.mode === "general")
+        if (this.mode !== "dcs")
           return {
             output: JSON.stringify({
               success: false,

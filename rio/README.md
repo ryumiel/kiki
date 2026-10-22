@@ -58,6 +58,259 @@ as General recovery. Retired speech is not replayed. General component tests do
 not establish desktop presentation or physical microphone/playback qualification;
 the [General specification](../docs/specs/general-voice-chat.md) owns those limits.
 
+## Local Fallon Training
+
+Select `RIO_CONVERSATION_MODE=training` with the same explicit native-client,
+OpenAI, data-directory and authorized credential-source settings shown above.
+Attach the Mac client, Start silently, then use PTT to request the brief. The
+[Training spec](../docs/specs/radio-training.md) owns behavior; the checked-in
+[Fallon card](../docs/specs/radio-training-fallon-departure.md) supplies prompts.
+The card is read locally; no sibling checkout or download is needed.
+
+Live Training and controlled offline tests use the same directed adapter and
+scene lifecycle. Offline tests inject explicit transcript, Director, assessment
+and audio fixtures; they do not establish model quality or physical usability.
+Production startup rejects `RIO_PROVIDER=deterministic` with Training because
+that process has no fixture controls. Use `RIO_PROVIDER=openai` for live Training.
+
+The [Training adapter](src/conversation/training-directed.ts) coordinates three
+roles:
+
+- [Scenario Director](src/conversation/scenario-director.ts): a persistent
+  text model session that controls tower behavior, scenario transitions and
+  speaker routing using the finalized shared transcript and current scene.
+- [Flight Instructor](src/conversation/flight-instructor.ts): private semantic
+  assessment and requested natural coaching. A private text session evaluates
+  attempts independently; a separate persistent Realtime session provides Marin
+  speech for briefings, help and review. Private work never occupies the public
+  voice slot.
+- [Role Voice Provider](src/conversation/role-voice.ts): local MLX Audio synthesis
+  for the Director's tower dialogue, with a separate stable voice.
+
+[Shared transcription](src/conversation/live-transcription.ts) sends accepted
+microphone frames to a dedicated live transcription session during PTT. Partial
+text is provisional. Stable, complete-looking partials can start bounded private
+Director work and phrase synthesis during capture. Only released, finalized matching input and
+a complete validated tower routing header authorize first-phrase playback;
+the remaining Director response can arrive while that phrase plays. Revised input discards the
+candidate and uses a fresh final request. At most one candidate runs while PTT
+is held and a second can use a new transcript update with terminal punctuation
+or an existing complete-looking ending during finalization. At release, the
+latest complete-looking partial may also replace an existing candidate whose
+normalized words differ, even if that correction arrived while PTT was held.
+The replacement waits for any in-flight candidate to settle and uses the same
+reserved second slot. Unpunctuated readiness and frequency endings can therefore
+start private work before the final transcript arrives. This is only an
+eligibility hint: the same 50 ms stability wait, bounded request budget and
+final-match admission still apply. Release alone does not start a first
+candidate or repeat a candidate with matching words.
+Requests run serially. A mismatching final transcript cancels obsolete work and
+recovers its connection before the final retry; it does not wait for the obsolete
+response timeout. Speculation still increases cloud and local inference work.
+Speculative responses use isolated
+input and never become conversation history. All cloud connections use the explicitly authorized credential source.
+End closes sessions and invalidates pending work; Start begins fresh.
+
+The live transcriber defaults to the `low` delay setting. Its Rio-local
+`RIO_TRAINING_TRANSCRIPTION_DELAY` option accepts `low` or `minimal` and is captured
+when the provider is constructed; unsupported explicit values fail configuration.
+See [the implementation](src/conversation/live-transcription.ts) for configuration
+and request construction. Both session creation and update use the requested mode.
+Timing logs identify the requested mode, not a server-confirmed effective setting;
+the service may omit it from the session acknowledgement. `minimal` is an opt-in
+latency experiment with a possible transcription-quality tradeoff. Changing the
+mode does not change the model, context prompt, manual commit, final-transcript
+reconciliation or cancellation gates. Evaluate names, numbers, negation,
+corrections, noise and real microphones before deployment; synthetic samples
+alone do not establish microphone accuracy.
+
+The Director receives fixed lesson context at startup and current scene, pending
+prompt and measured dialogue each turn. Its instructions request only the existing
+function call, with role dialogue and handoff context in their designated fields,
+to avoid unused assistant preambles. The request places the current transcript
+after scene history and advisory evidence so the newest transmission is the last
+input presented to the Director; all context values and confirmation labels are
+preserved. Its request also identifies the existing
+action-to-prompt delivery mapping and complete current-transmission retry unit.
+Private scene metadata also states whether Host rules permit briefing delivery,
+the stage it preserves, and the radio task following full briefing playback.
+Eligibility alone does not select the learner’s intent or override review/help.
+These are lifecycle and lesson facts, not an inferred learner intent or assessment;
+the Director still chooses the action and wording. Only measured delivery of a
+`brief` action satisfies a pending briefing; conversational Instructor delivery
+does not. Director instructions distinguish briefing delivery requests from
+informational questions and use host pending state rather than recent dialogue
+to determine whether the briefing was heard. A pending briefing does not turn a
+review request into a delivery request. Repeating a briefing preserves
+the host stage and its next radio task. At release, matching speculative work
+can be reused while the private Instructor assesses the final transcript.
+Without a reusable candidate, final Director generation and assessment run
+concurrently. The Director need
+not wait for an assessment, tool result or private response retirement before
+local tower playback. A delayed, rejected or disagreeing private assessment
+cannot undo the scenario response. It belongs only to its frozen attempt;
+late results cannot replace a newer assessment. Requested review identifies
+pending or unavailable evidence explicitly, independently of established tower
+acceptance and measured scenario progress. The latest private attempt retains
+its transcript, frozen stage and reference observations across help turns.
+Bounded context projection removes duplicate history before evidence; any
+remaining omission is explicit and cannot be presented as an assessed result.
+General public context updates omit the private attempt record. Briefing handoffs
+also omit assessment records, earlier conversation text and playback text; they
+provide the current request and measured delivery state. Conversational Instructor
+handoffs retain the latest attempt transcript, availability and semantic feedback
+for relevant requested review, while excluding raw lexical reference checks.
+Those checks remain private advisory input to assessment and scenario direction.
+Briefing instructions require both holding-short position and runway and exclude assessment
+status commentary. Director and Instructor instructions preserve the starting
+position as holding short of the assigned runway, outside it before entry,
+without inventing taxiway or holding-point details. Equivalent learner wording
+does not require a literal preposition. Speech remains naturally generated
+without text filtering.
+Earlier requested reviews remain in the persistent session history; this context
+boundary does not erase that history.
+
+The [deterministic evaluator](src/conversation/training-drill.ts) supplies private
+advisory pattern findings from the shared transcript to both semantic roles.
+Both receive the same structured lesson acceptance policy. Recognition remains
+probabilistic. Both semantic roles judge current spoken meaning independently
+of transcript spacing and lexical matches; substantive omissions, negation and
+wrong values still require correction. Pattern matches neither award nor veto
+scenario transitions or learning assessments. The Director proposes scene actions; the Host validates
+turn authority, stage and measured prompt prerequisites. The Instructor supplies
+learning feedback without controlling the tower's response. Ordinary radio
+exchanges contain role dialogue, not grading checklists. Director instructions
+place the operative clearance or concrete retry immediately after the callsign,
+retaining every lesson fact in the complete response. Completion starts with
+acceptance. This is intended to reduce spoken lead-in without rewriting generated text,
+changing phrase boundaries, or relaxing complete measured playback requirements.
+
+Private assessment requests text only and has no public media callbacks.
+Instructor speech is requested only when the Director routes the current turn
+to the Instructor. Tower speech always uses MLX. Neither private grading nor
+provisional transcript deltas authorize public audio. The fully generated
+Director response must preserve the admitted action, speed and dialogue prefix.
+Contradiction or failure after early playback ends the drill; it cannot retract
+already heard audio. Final generation totals require complete validated output.
+
+Only one speaker plays at a time. Instructor speech uses provider identities;
+MLX speech uses Host-local identities and native measured playback. Local role
+items are never sent to OpenAI for truncation. Interrupted prompts remain pending;
+only complete playback marks a prompt heard or commits drill completion. PTT and End cancel pending Director,
+synthesis and playback work, and stale results cannot restore it. Missing or
+invalid MLX output fails visibly without substituting an Instructor voice.
+Interrupting unfinished Director work waits for connection recovery before
+another capture can start. Tower PCM uses a [monotonic sample clock](src/conversation/pcm-pacer.ts)
+rather than adding a relative delay after every packet; cancellation fences every send.
+
+### MLX role voice setup
+
+Run the Role Voice Provider on the same Apple Silicon Mac. The lesson remains
+checked in; MLX model and English language assets require an initial download.
+Use an isolated Python environment. The following package combination supports
+the default Kokoro voice:
+
+```bash
+uv venv --python 3.11 /tmp/kiki-mlx-env
+uv pip install --python /tmp/kiki-mlx-env/bin/python 'mlx-audio[server]==0.5.9' 'misaki[en]==0.9.4'
+VIRTUAL_ENV=/tmp/kiki-mlx-env /tmp/kiki-mlx-env/bin/python -m spacy download en_core_web_sm
+VIRTUAL_ENV=/tmp/kiki-mlx-env /tmp/kiki-mlx-env/bin/python -m mlx_audio.server --host 127.0.0.1 --port 21003
+```
+
+Keep that process running while using Training. Install language assets before
+starting the server; a failed automatic language download can leave a synthesis
+request unfinished. Warm the model before the first drill to avoid download and
+model-load latency:
+
+```bash
+curl --fail --max-time 180 http://127.0.0.1:21003/v1/audio/speech \
+  -H 'Content-Type: application/json' \
+  -d '{"model":"mlx-community/Kokoro-82M-bf16","voice":"am_adam","input":"Navy Fallon Tower.","response_format":"wav"}' \
+  -o /tmp/kiki-role-voice-check.wav
+```
+
+Before a live latency qualification, require successful synthesis and valid,
+non-silent decoded PCM from the configured Role Voice Provider. Cloud startup
+readiness alone does not establish local voice availability: the Instructor can
+deliver a briefing while the local MLX service is stopped. Keep the service
+running for the entire cohort and retain failed attempts in the evidence.
+
+Training failure guidance identifies the Role Voice Provider, Flight Instructor,
+Scenario Director or transcription service when the source is known. The first
+required-service failure survives cleanup so subsequent cancellation cannot
+replace it. Rio diagnostics include the service and stage without raw provider
+messages, credentials or learner text. Check local synthesis for a Role Voice
+Provider failure; check the named cloud service's configuration and connectivity
+for a cloud failure, then explicitly Start again. Private-assessment failures
+leave tower responses available and are reported separately as advisory.
+
+| Variable | Default | Meaning |
+| --- | --- | --- |
+| `RIO_ROLE_VOICE_URL` | `http://127.0.0.1:21003` | Local MLX Audio server base URL; redirects and non-loopback endpoints are rejected. |
+| `RIO_ROLE_VOICE_MODEL` | `mlx-community/Kokoro-82M-bf16` | MLX TTS model identifier. |
+| `RIO_ROLE_VOICE` | `am_adam` | Stable tower voice, distinct from the Instructor's Marin voice. |
+
+The adapter requests WAV and requires mono 24 kHz signed 16-bit PCM; a different
+model must satisfy that format. The
+[private phrase queue](src/conversation/role-audio-prefetch.ts) feeds decoded
+Director dialogue prefixes to bounded sequential MLX requests. Each WAV phrase
+is validated before paced native playback. The first phrase can end at a
+comma, semicolon or colon after at least 12 characters, allowing short callsigns
+to synthesize before the remaining sentence. Later phrase thresholds and
+numeric-punctuation protection remain in force. The adapter removes at most 300 ms
+of contiguous initial near-zero padding, retaining 40 ms before the first sample
+above amplitude 8 (signed 16-bit PCM). Entirely silent buffers and internal pauses
+are unchanged. This is conservative padding removal, not speech detection;
+quiet speech and prosody still require listening qualification. Remaining phrases
+can synthesize while earlier audio plays. This is incremental phrase synthesis, not a streaming
+MLX HTTP response. Sample offsets stay contiguous across phrases; generation
+and output totals are published only after the full response finishes. MLX is the
+Mac backend, not a Windows deployment solution. Failure to start the local server
+or preload assets cannot silently select another speech backend.
+
+The Role Voice Provider keeps an in-memory least-recently-used cache of completed,
+validated, trimmed PCM. Keys preserve exact text and speed; endpoint, model and
+voice are immutable for each provider instance. The cache holds at most 64 entries
+and 8 MiB of accounted PCM/key bytes. It returns independent buffers, never shares
+in-flight requests, and does not reuse or insert results for aborted calls. The
+cache survives drill restarts on the same provider but is not persisted to disk.
+Cache hits still pass the same turn, finalized-transcript and playback admission
+checks as newly synthesized audio; the cache never selects dialogue or progression.
+Connection setup makes one best-effort private synthesis request for the exact
+callsign prefix from the lesson clearance at normal speed. This warms the same
+cache without delaying readiness or producing playback. The request has a
+two-second timeout and is cancelled when startup is retired. Generated dialogue
+must still match the cached text and speed exactly.
+
+For latency diagnosis, enable `LOG_LEVEL=debug`. The `rio:live-transcription`
+message `Live transcription turn timing` records one metadata-only summary per
+settled turn: append/enqueue/local-send completion, partial arrival, commit enqueue
+and acknowledgement, final arrival, settlement, counts, and terminal outcome.
+Times are monotonic offsets from turn begin; missing stages are null. Append is
+Rio receiving PCM, not microphone hardware capture. WebSocket enqueue and send
+callbacks do not measure server receipt. Final arrival and settlement remain
+separate when commit acknowledgement arrives later. `rio:training-directed`
+records actual Director dispatch relative to release and the latest partial,
+including local scheduling delay. `rio:role-voice` reports exact cache hits/misses,
+synthesis duration and cache size; miss sizes describe the cache before insertion.
+[Candidate diagnostics](src/conversation/training-directed.ts) explain scheduling
+eligibility and compare provisional candidates with the final transcript using
+metadata only. Eligibility does not imply a candidate will match the final words;
+these diagnostics do not change scheduling, admission or cancellation rules.
+[Provider request timing](src/conversation/openai.ts) and
+[Director scene timing](src/conversation/scenario-director.ts) distinguish the
+server response event, first argument delta, usable routing header and
+first nonempty dialogue text. This separates response startup from incremental header
+assembly; server events do not establish server compute time or network transit.
+These timing messages contain no transcript, audio, credentials or cache keys.
+Physical speaker onset and network transit time require separate measurements.
+
+Entirely zero PCM is unusable input and cannot become a graded attempt. Physical
+listening and recognition qualification remain separate from automated tests and
+synthetic role simulations. Model decisions, generated dialogue, and TTS
+pronunciation require live evaluation; successful media delivery alone does not
+prove their semantic accuracy.
+
 ## Supported DCS conversation tools
 
 `execute_comm` is shared by every DCS adapter. Its enum is selected from canonical generated
@@ -187,7 +440,7 @@ owns the distinct real microphone/playback requirement.
 
 | Evidence command | Boundary checked |
 | --- | --- |
-| `npm --prefix rio run test:offline-native -- --general-only` | Production Rust/Rio General without Core: startup with zero Core connection attempts, authoritative mode and readiness, PTT, measured fixture output/interruption, End/fresh Start, stale fencing, tool rejection, provider/media/Rio failure and explicit recovery without input replay. No microphone or speaker is activated. |
+| `npm --prefix rio run test:offline-native -- --general-only` | Production Rust/Rio General and Training without Core: startup with zero Core connection attempts, authoritative mode and readiness, PTT, measured fixture output/interruption, End/fresh Start, stale fencing, tool rejection, provider/media/Rio failure and explicit recovery without input replay. Training adds a fixture brief/call/correction/retry/review and fresh drill journey. No microphone or speaker is activated. |
 | `npm --prefix rio run test:offline-native` | Actual Rust/Rio/Core attach, Ready, Start, contiguous 967-sample PTT, recorded Core action, separate Rio/Core rejection, observed outcome, media-pressure End, fresh Start, pending-Start cancellation and 10-second setup timeout; production Rio native mode admits the Rust client with no legacy PCM listener or Core audio connection despite inherited audio settings, and external Rio/Core survive client quit. |
 | `npm --prefix rio test -- src/transport/native-client.test.ts src/transport/native-gateway.test.ts src/conversation/native-session.test.ts src/transport/native-writer.test.ts src/transport/native-endpoint.test.ts src/transport/native-source.test.ts src/transport/audio-ws.test.ts` | Owner cases for partial/oversize frames, noncontiguous input, silent peers, bounded queues, output bursts, unseen-output interruption, closure before/after dispatch, correlation loss, retention/expiry, restart loss and stale callbacks. Production startup rejects unsupported selector pairs before allocation; coordinator tests verify retained audio and control-only sockets. |
 | `npm --prefix rio run test:simulation` | Separate Rio/Core process faults, authenticated simulation and no replay. |
@@ -249,7 +502,7 @@ remains available on other platforms.
 An invalid selection fails startup rather than silently changing provider/source.
 Use the same absolute Kiki data directory in the desktop and Rio. The
 [client IPC owner](../docs/ipc/native-client.md) specifies the socket, permissions
-and limits. Operator startup of Rio is sufficient for General; DCS separately uses Core. No daemon
+and limits. Operator startup of Rio is sufficient for General/Training; DCS separately uses Core. No daemon
 installer, automatic supervisor or new port allocation is required.
 
 ### Personal-route credential recipe

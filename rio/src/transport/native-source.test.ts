@@ -76,7 +76,7 @@ it.each([
   ["native_client", "grok", "dcs"],
   ["other", "grok", "dcs"],
   ["legacy", "other", "dcs"],
-  ["native_client", "openai", "training"],
+  ["native_client", "openai", "TRAINING"],
   ["native_client", "openai", ""],
   ["legacy", "deterministic", "general"],
 ])(
@@ -269,7 +269,7 @@ it("defaults mode to DCS and requires explicit supported General composition", (
     expect(
       selectServiceComposition("native_client", provider, "general"),
     ).toEqual({ source: "native_client", provider, mode: "general" });
-  for (const mode of ["", "training", "GENERAL"])
+  for (const mode of ["", "TRAINING", "GENERAL"])
     expect(() =>
       selectServiceComposition("native_client", "openai", mode),
     ).toThrow(/RIO_CONVERSATION_MODE/);
@@ -425,3 +425,16 @@ net.Socket.prototype.connect = function(...args) {
   },
   15000,
 );
+
+it("requires explicit native Training with authenticated interpretation selection", () => {
+  for (const provider of ["openai", "deterministic"])
+    expect(
+      selectServiceComposition("native_client", provider, "training"),
+    ).toEqual({ source: "native_client", provider, mode: "training" });
+  expect(() =>
+    selectServiceComposition("legacy", "openai", "training"),
+  ).toThrow();
+  expect(() =>
+    selectServiceComposition(undefined, undefined, "training"),
+  ).toThrow();
+});

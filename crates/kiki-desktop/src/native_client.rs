@@ -43,7 +43,7 @@ mod tests {
 
     #[test]
     fn dedicated_handshake_and_mode_consistency() {
-        for mode in ["dcs", "general"] {
+        for mode in ["dcs", "general", "training"] {
             let hello = json!({"type":"hello_reply","request_id":1,"version":2,"result":"ok","mode":mode,"reason":"version_accepted"});
             assert!(encode(Direction::Server, &hello).is_ok());
             let status = json!({"type":"status","mode":mode,"provider":"unavailable","core":if mode == "dcs" { "unavailable" } else { "not_applicable" },"operation_id":null,"input_active":false,"output_active":false,"reason":"connected"});

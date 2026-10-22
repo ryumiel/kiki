@@ -244,7 +244,7 @@ The [local client protocol](../docs/ipc/native-client.md),
 Production defaults to DCS and supports explicitly selected native General.
 Dedicated v2 hello admission binds Rio mode before devices or operations; status
 retains that mode and Core applicability. See the
-[IPC owner](../docs/ipc/native-client.md#general-mode-contract-design) for mismatch,
+[IPC owner](../docs/ipc/native-client.md#conversation-mode-reporting) for mismatch,
 loss and reconnect semantics. The
 [desktop client](../desktop/README.md#rio-client-mode) presents Rio's authoritative
 mode, applicable Core-action readiness and explicit recovery. Desktop protocol

@@ -97,6 +97,7 @@ describe("deployment composition", () => {
 
   it.each([
     ["general", false, false, "not applicable"],
+    ["training", false, false, "not applicable"],
     ["dcs", true, false, "unavailable"],
     ["dcs", true, true, "ready"],
   ] as const)("presents %s from Rio with applicable Core feedback", async (mode, applicable, coreReady, label) => {
@@ -118,7 +119,7 @@ describe("deployment composition", () => {
     render(<App />);
     expect(
       await screen.findByText(
-        `Conversation mode: ${mode === "general" ? "General" : "DCS"}`,
+        `Conversation mode: ${mode === "training" ? "Training" : mode === "general" ? "General" : "DCS"}`,
       ),
     ).toBeDefined();
     expect(screen.getByText(`Core actions: ${label}`)).toBeDefined();

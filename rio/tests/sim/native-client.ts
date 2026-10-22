@@ -16,6 +16,9 @@ import type { ClientSnapshot } from "../../../desktop/src/contracts/ClientSnapsh
 import { CONTRACT_VERSION } from "../../src/contracts/index";
 import { DeterministicProvider } from "../../src/conversation/deterministic";
 import { ConversationSession } from "../../src/conversation/session";
+import { LESSON } from "../../src/conversation/training-drill";
+import { createDeterministicTrainingFixture } from "../../src/conversation/training-fixture";
+import type { SceneDirection } from "../../src/conversation/training-scene";
 import { RioCoordinator } from "../../src/coordinator/coordinator";
 import {
   buildStateContextPrompt,
@@ -389,7 +392,10 @@ async function productionSourceRace(
     throw new AggregateError(cleanupFailures, "source race cleanup failed");
 }
 
-async function generalProductionStartup(workerBinary: string) {
+async function generalProductionStartup(
+  workerBinary: string,
+  mode: "general" | "training" = "general",
+) {
   // These TCP counters supply no Core protocol, state or simulator behavior.
   // Any control, HTTP or audio connection is a General composition failure.
   const attempted = { connections: 0 };
@@ -409,7 +415,7 @@ async function generalProductionStartup(workerBinary: string) {
     ["-r", "ts-node/register", "src/index.ts"],
     {
       KIKI_DATA_DIR: sourceRoot,
-      RIO_CONVERSATION_MODE: "general",
+      RIO_CONVERSATION_MODE: mode,
       RIO_CLOUD_SOURCE: "native_client",
       RIO_PROVIDER: "deterministic",
       CORE_WS_URL: `ws://127.0.0.1:${corePort}`,
@@ -424,56 +430,86 @@ async function generalProductionStartup(workerBinary: string) {
   let testError: unknown;
   const cleanupFailures: unknown[] = [];
   try {
-    await until(() => existsSync(endpoint), "production General endpoint");
-    await assertSocketRefused(`ws://127.0.0.1:${audioPort}`);
-    client = new Peer(
-      workerBinary,
-      [
-        "--ignored",
-        "--exact",
-        "client_transport::client_transport_offline_peer_driver::offline_native_peer_driver",
-        "--nocapture",
-      ],
-      {
-        KIKI_DATA_DIR: sourceRoot,
-        KIKI_NATIVE_ENDPOINT: endpoint,
-      },
-    );
-    const ready = (await client.event("ready")).snapshot;
-    assert.equal(ready.conversation_mode, "general");
-    assert.equal(ready.core_applicable, false);
-    assert.equal(ready.core_ready, false);
-    client.send({ op: "start" });
-    const started = (await client.event("start")).snapshot;
-    assert.equal(started.operation_active, true);
-    assert.equal(started.provider_ready, true);
-    client.send({ op: "press" });
-    await client.event("press");
-    client.send({ op: "samples", count: 967 });
-    await client.event("samples");
-    client.send({ op: "release" });
-    await client.event("release");
-    client.send({ op: "end" });
-    assert.equal((await client.event("end")).snapshot.operation_active, false);
-    client.send({ op: "start" });
-    assert.equal((await client.event("start")).snapshot.operation_active, true);
-    client.send({ op: "end" });
-    await client.event("end");
-    client.send({ op: "quit" });
-    await client.event("quit");
-    await within(childExit(client.child), "General client quit", 3000);
-    assert.equal(client.child.exitCode, 0);
-    await sleep(1100);
-    assert.equal(rio.child.exitCode, null, "external Rio survives client quit");
-    assert.equal(
-      attempted.connections,
-      0,
-      "General made no Core connection/authentication/reconnect attempt",
-    );
-    await assertSocketRefused(`ws://127.0.0.1:${audioPort}`);
-    console.log(
-      "PASS production General startup with no Core token/process, zero Core control/state/audio attempts and no legacy PCM listener; Rio survives client quit",
-    );
+    if (mode === "training") {
+      await within(
+        childExit(rio.child),
+        "unsupported Training startup exit",
+        15000,
+      );
+      assert.equal(rio.child.exitCode, 1);
+      assert.ok(rio.diagnostic.includes("TRAINING_DETERMINISTIC_UNSUPPORTED"));
+      assert.equal(attempted.connections, 0);
+      assert.equal(
+        existsSync(endpoint),
+        false,
+        "failed startup removes its endpoint",
+      );
+      await assertSocketRefused(`ws://127.0.0.1:${audioPort}`);
+      console.log(
+        "PASS deterministic Training startup rejects unavailable fixture controls before accepting a session",
+      );
+    } else {
+      await until(() => existsSync(endpoint), "production General endpoint");
+      await assertSocketRefused(`ws://127.0.0.1:${audioPort}`);
+      client = new Peer(
+        workerBinary,
+        [
+          "--ignored",
+          "--exact",
+          "client_transport::client_transport_offline_peer_driver::offline_native_peer_driver",
+          "--nocapture",
+        ],
+        {
+          KIKI_DATA_DIR: sourceRoot,
+          KIKI_NATIVE_ENDPOINT: endpoint,
+        },
+      );
+      const ready = (await client.event("ready")).snapshot;
+      assert.equal(ready.conversation_mode, mode);
+      assert.equal(ready.core_applicable, false);
+      assert.equal(ready.core_ready, false);
+      client.send({ op: "start" });
+      const started = (await client.event("start")).snapshot;
+      assert.equal(started.operation_active, true);
+      assert.equal(started.provider_ready, true);
+      client.send({ op: "press" });
+      await client.event("press");
+      client.send({ op: "samples", count: 967 });
+      await client.event("samples");
+      client.send({ op: "release" });
+      await client.event("release");
+      client.send({ op: "end" });
+      assert.equal(
+        (await client.event("end")).snapshot.operation_active,
+        false,
+      );
+      client.send({ op: "start" });
+      assert.equal(
+        (await client.event("start")).snapshot.operation_active,
+        true,
+      );
+      client.send({ op: "end" });
+      await client.event("end");
+      client.send({ op: "quit" });
+      await client.event("quit");
+      await within(childExit(client.child), "General client quit", 3000);
+      assert.equal(client.child.exitCode, 0);
+      await sleep(1100);
+      assert.equal(
+        rio.child.exitCode,
+        null,
+        "external Rio survives client quit",
+      );
+      assert.equal(
+        attempted.connections,
+        0,
+        "General made no Core connection/authentication/reconnect attempt",
+      );
+      await assertSocketRefused(`ws://127.0.0.1:${audioPort}`);
+      console.log(
+        "PASS production General startup with no Core token/process, zero Core control/state/audio attempts and no legacy PCM listener; Rio survives client quit",
+      );
+    }
   } catch (error) {
     testError = error;
   } finally {
@@ -506,6 +542,240 @@ async function generalProductionStartup(workerBinary: string) {
       [...(testError ? [testError] : []), ...cleanupFailures],
       "General startup or cleanup failed",
     );
+}
+
+async function trainingJourney(workerBinary: string) {
+  const privateRoot = mkdtempSync("/private/tmp/kiki-training-");
+  const fixture = createDeterministicTrainingFixture();
+  const { provider, instructor: underlying } = fixture;
+  let gateway!: NativeGateway;
+  let worker: Peer | undefined;
+  let dispatches = 0;
+  const session = new ConversationSession(
+    {
+      sendToolRequest: async () => {
+        dispatches++;
+        throw new Error("Training attempted dispatch");
+      },
+    },
+    {
+      nativeTranscript: (...args) => gateway.nativeTranscript(...args),
+      nativeAudio: (...args) => gateway.nativeAudio(...args),
+      nativeOutputDone: (...args) => gateway.nativeOutputDone(...args),
+      nativeInputAborted: (...args) => gateway.nativeInputAborted(...args),
+      nativeOutputAborted: (...args) => gateway.nativeOutputAborted(...args),
+      nativeOperationEnded: (...args) => gateway.nativeOperationEnded(...args),
+      health: () => gateway.refreshStatus("provider_changed"),
+    },
+    10_000,
+    "training",
+  );
+  gateway = new NativeGateway(
+    privateRoot,
+    session,
+    provider,
+    () => true,
+    "training",
+  );
+  try {
+    await gateway.listen();
+    worker = new Peer(
+      workerBinary,
+      [
+        "--ignored",
+        "--exact",
+        "client_transport::client_transport_offline_peer_driver::offline_native_peer_driver",
+        "--nocapture",
+      ],
+      { KIKI_NATIVE_ENDPOINT: gateway.path, KIKI_DATA_DIR: privateRoot },
+    );
+    const client = worker;
+    const ready = (await client.event("ready")).snapshot;
+    assert.equal(ready.conversation_mode, "training");
+    assert.equal(ready.core_applicable, false);
+    client.send({ op: "start" });
+    assert.equal((await client.event("start")).snapshot.operation_active, true);
+    assert.equal(
+      underlying.nativeCommits,
+      0,
+      "Start must not request Instructor speech",
+    );
+    assert.equal(
+      fixture.committedTurns,
+      0,
+      "Start must not commit a learner turn",
+    );
+    let committed = 0;
+    const turn = async (
+      text: string,
+      expected: string,
+      direction: SceneDirection,
+      spoken = expected,
+    ) => {
+      fixture.setTurn(text, direction);
+      client.send({ op: "press" });
+      assert.equal((await client.event("press")).snapshot.ptt_pressed, true);
+      client.send({ op: "samples", count: 967 });
+      await client.event("samples");
+      client.send({ op: "release" });
+      await client.event("release");
+      committed++;
+      await until(
+        () => fixture.committedTurns === committed,
+        "Training shared transcript commit",
+      );
+      const turnId = fixture.currentTurn;
+      assert.ok(turnId);
+      if (direction.speaker === "instructor") {
+        await until(
+          () =>
+            underlying.lastNativeTurn?.operationId === turnId.operationId &&
+            underlying.lastNativeTurn?.utteranceId === turnId.utteranceId &&
+            underlying.lastNativeTurn?.authorityEpoch === turnId.authorityEpoch,
+          "Director-authorized Instructor speech",
+        );
+        assert.equal(underlying.nativeTexts.at(-1), text);
+        const response = `training-${committed}-voice`;
+        assert.equal(
+          underlying.emitNativeResponse(turnId.operationId, response),
+          true,
+        );
+        for (const name of [
+          "training_turn",
+          "training_progress",
+          "intent_request",
+        ]) {
+          assert.equal(
+            await underlying.proposeNative({
+              operationId: turnId.operationId,
+              responseId: response,
+              callId: `${response}-${name}`,
+              name,
+              arguments: { intent: "COMMS.TANKER_REQUEST_REFUEL" },
+            }),
+            null,
+            "obsolete Training and DCS tools must remain disabled",
+          );
+        }
+        underlying.emitNativeTranscript(
+          turnId.operationId,
+          response,
+          "rio",
+          spoken,
+          true,
+        );
+        assert.equal(
+          underlying.emitNativeAudio(
+            turnId.operationId,
+            response,
+            response,
+            0,
+            0,
+            Buffer.alloc(1920, 1),
+          ),
+          true,
+        );
+        assert.equal(
+          underlying.emitNativeGenerationDone(turnId.operationId, response, {
+            itemId: response,
+            contentIndex: 0,
+            finalSamples: 960,
+          }),
+          true,
+        );
+        assert.equal(
+          underlying.emitNativeOutputDone(turnId.operationId, response, 960),
+          true,
+        );
+      }
+      await until(async () => {
+        client.send({ op: "snapshot" });
+        return (await client.event("snapshot")).snapshot.transcript.some(
+          (line) => line.includes(expected),
+        );
+      }, "approved Training transcript");
+      await sleep(50);
+      client.send({ op: "drain", frames: 1920 });
+      await client.event("drain");
+      await until(async () => {
+        client.send({ op: "media" });
+        return (await client.event("media")).media?.output_active === false;
+      }, "measured Training playback");
+      await sleep(30);
+    };
+    const instructorDirection = (
+      action: "brief" | "instructor",
+    ): SceneDirection => ({
+      action,
+      speaker: "instructor",
+      context: "Offline fixture direction",
+      dialogue: "",
+      slow: false,
+    });
+    const towerDirection = (
+      action: "clearance" | "clarify" | "complete",
+      dialogue: string,
+    ): SceneDirection => ({
+      action,
+      speaker: "tower",
+      context: "",
+      dialogue,
+      slow: false,
+    });
+    await turn(
+      "Begin the drill",
+      "You are Gunfighter",
+      instructorDirection("brief"),
+      LESSON.brief,
+    );
+    await turn(
+      LESSON.initial,
+      "Wind three zero zero",
+      towerDirection("clearance", LESSON.clearance),
+    );
+    await turn(
+      LESSON.readback.replace("heading zero four zero", ""),
+      "Heading missing",
+      towerDirection(
+        "clarify",
+        "Heading missing. Say heading zero four zero and repeat the complete readback.",
+      ),
+    );
+    await turn(
+      LESSON.readback,
+      "Readback correct. Drill complete.",
+      towerDirection("complete", "Readback correct. Drill complete."),
+    );
+    await turn("review", "Heading matched", instructorDirection("instructor"));
+    client.send({ op: "end" });
+    await client.event("end");
+    client.send({ op: "start" });
+    assert.equal((await client.event("start")).snapshot.operation_active, true);
+    await turn(
+      "review",
+      "No attempt evaluated yet.",
+      instructorDirection("instructor"),
+    );
+    assert.equal(dispatches, 0);
+    client.send({ op: "quit" });
+    await client.event("quit");
+    await within(childExit(client.child), "Training client quit", 3000);
+    console.log(
+      "PASS Training actual Rust/Rio peers: mode, Core isolation, silent Start, PTT brief/call/correction/retry/review, measured fixture playback, End/fresh Start (no physical audio)",
+    );
+  } finally {
+    if (worker && worker.child.exitCode === null) worker.child.kill("SIGKILL");
+    if (worker)
+      await within(
+        childExit(worker.child),
+        "Training peer cleanup",
+        3000,
+        false,
+      );
+    await gateway.close();
+    await session.close();
+    rmSync(privateRoot, { recursive: true, force: true });
+  }
 }
 
 async function generalJourney(workerBinary: string) {
@@ -773,11 +1043,12 @@ async function generalJourney(workerBinary: string) {
       true,
       "unreleased speech remains locally owned",
     );
-    assert.equal(
-      provider.nativeInput.length,
-      0,
-      "client uploads only on release",
+    await until(
+      () => provider.nativeInput.length === 1,
+      "client streams a complete frame while PTT remains held",
     );
+    assert.equal(provider.nativeInput[0].length, 960);
+    assert.equal(provider.nativeCommits, 3, "held audio cannot commit");
     provider.fail();
     await until(
       async () => !(await snapshot()).operation_active,
@@ -817,11 +1088,12 @@ async function generalJourney(workerBinary: string) {
       true,
       "unreleased speech remains locally owned",
     );
-    assert.equal(
-      provider.nativeInput.length,
-      0,
-      "client uploads only on release",
+    await until(
+      () => provider.nativeInput.length === 1,
+      "client streams a complete frame while PTT remains held",
     );
+    assert.equal(provider.nativeInput[0].length, 960);
+    assert.equal(provider.nativeCommits, 3, "held audio cannot commit");
     client.send({ op: "input_fault" });
     await client.event("input_fault");
     await until(
@@ -881,11 +1153,12 @@ async function generalJourney(workerBinary: string) {
       true,
       "unreleased speech remains locally owned",
     );
-    assert.equal(
-      provider.nativeInput.length,
-      0,
-      "client uploads only on release",
+    await until(
+      () => provider.nativeInput.length === 1,
+      "client streams a complete frame while PTT remains held",
     );
+    assert.equal(provider.nativeInput[0].length, 960);
+    assert.equal(provider.nativeCommits, 3, "held audio cannot commit");
     assert.equal((await snapshot()).operation_active, true);
     const lostOperation = session.nativeOperationId();
     assert(lostOperation, "Rio loss targets the active Session operation");
@@ -1019,6 +1292,8 @@ async function main() {
     "kiki-desktop",
   );
   await generalProductionStartup(workerBinary);
+  await generalProductionStartup(workerBinary, "training");
+  await trainingJourney(workerBinary);
   await generalJourney(workerBinary);
   if (process.argv.includes("--general-only")) return;
   const coreBinary = builtBinary(

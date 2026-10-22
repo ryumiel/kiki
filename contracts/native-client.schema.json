@@ -346,7 +346,7 @@
               "enum": ["ok", "invalid", "busy"]
             },
             "mode": {
-              "enum": ["dcs", "general"]
+              "enum": ["dcs", "general", "training"]
             },
             "reason": {
               "type": "string",
@@ -454,7 +454,7 @@
               "format": "kiki-safe-text"
             },
             "mode": {
-              "enum": ["dcs", "general"]
+              "enum": ["dcs", "general", "training"]
             }
           },
           "required": [

@@ -8,7 +8,7 @@ export type ClientSnapshot = {
   input_ready: boolean;
   output_ready: boolean;
   core_ready: boolean;
-  conversation_mode: "dcs" | "general" | null;
+  conversation_mode: "dcs" | "general" | "training" | null;
   core_applicable: boolean | null;
   operation_active: boolean;
   operation_generation: number;

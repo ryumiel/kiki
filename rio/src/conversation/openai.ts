@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import type { ClientRequest, IncomingMessage, RequestOptions } from "node:http";
 import https from "node:https";
 import WebSocket from "ws";
+import { createLogger } from "../logging";
 import { readAccessToken } from "./openai-credentials";
 import {
   type AudioIdentity,
@@ -18,11 +19,15 @@ import type {
   NativeConversationProvider,
   NativeToolProposal,
   NativeTranscriptEvent,
+  NativeTurnIdentity,
   ProviderContext,
+  ProviderResponseDirective,
   ProviderSessionConfig,
   ProviderToolProposal,
   ProviderToolResult,
 } from "./provider";
+
+const textTimingLog = createLogger("rio:openai");
 
 const MINT_URL = "https://api.openai.com/v1/realtime/client_secrets";
 const MODEL = "gpt-realtime-2.1";
@@ -48,6 +53,10 @@ const fixedConfig = (config: ProviderSessionConfig) => ({
   model: MODEL,
   instructions: config.instructions,
   tools: config.tools,
+  ...(config.reasoningEffort
+    ? { reasoning: { effort: config.reasoningEffort } }
+    : {}),
+  ...(config.textOnly ? { output_modalities: ["text"] } : {}),
   audio: {
     input: {
       format: { type: "audio/pcm", rate: 24000 },
@@ -68,6 +77,12 @@ function effectiveMatches(
     actual.instructions !== expected.instructions ||
     !Array.isArray(actual.tools) ||
     JSON.stringify(actual.tools) !== JSON.stringify(expected.tools)
+  )
+    return false;
+  if (
+    expected.reasoning &&
+    (!record(actual.reasoning) ||
+      actual.reasoning.effort !== expected.reasoning.effort)
   )
     return false;
   const audio = actual.audio;
@@ -210,6 +225,135 @@ export class OpenAIProvider
     interruption: "cancel-response",
   } as const;
   private config: ProviderSessionConfig | null = null;
+  private textRequest: {
+    connection: Connection;
+    tool?: string;
+    response: string | null;
+    isolated: boolean;
+    arguments: string;
+    argumentItem: string | null;
+    onArguments?: (text: string) => void;
+    resolve: (text: string) => void;
+    reject: (error: Error) => void;
+    cleanup: () => void;
+    timing: {
+      requestId: string;
+      started: number;
+      enqueue: number | null;
+      created: number | null;
+      firstArguments: number | null;
+      inputBytes: number;
+      instructionsBytes: number;
+      toolsBytes: number;
+      correlation: Record<string, string | number>;
+      outcome: "failure" | "cancelled" | "timeout";
+    };
+  } | null = null;
+  /** Bounded text request; isolated input keeps speculative results out of history. */
+  requestText(
+    text: string,
+    signal: AbortSignal,
+    tool?: string,
+    options?: { isolated?: boolean; onArguments?: (text: string) => void },
+  ): Promise<string> {
+    const conn = this.active;
+    if (
+      !conn?.ready ||
+      !this.config?.textOnly ||
+      this.textRequest ||
+      signal.aborted ||
+      text.length > 16000
+    )
+      return Promise.reject(failure());
+    return new Promise((resolve, reject) => {
+      const timing = {
+        requestId: randomUUID(),
+        started: performance.now(),
+        enqueue: null as number | null,
+        created: null as number | null,
+        firstArguments: null as number | null,
+        inputBytes: Buffer.byteLength(text),
+        instructionsBytes: Buffer.byteLength(this.config!.instructions),
+        toolsBytes: Buffer.byteLength(JSON.stringify(this.config!.tools)),
+        correlation: {} as Record<string, string | number>,
+        outcome: "failure" as "failure" | "cancelled" | "timeout",
+      };
+      // Only explicitly allowlisted identity fields are observable. Input and
+      // configuration contents, output arguments and credentials stay private.
+      try {
+        const context: unknown = JSON.parse(text);
+        if (record(context)) {
+          if (
+            ["speculative", "released", "startup", "turn", "decision"].includes(
+              String(context.phase),
+            )
+          )
+            timing.correlation.phase = String(context.phase);
+          if (record(context.turn)) {
+            if (safeId(context.turn.operationId))
+              timing.correlation.operationId = context.turn.operationId;
+            for (const key of ["utteranceId", "authorityEpoch"])
+              if (
+                typeof context.turn[key] === "number" &&
+                Number.isSafeInteger(context.turn[key])
+              )
+                timing.correlation[key] = context.turn[key] as number;
+          }
+        }
+      } catch {
+        /* Non-JSON text requests remain supported. */
+      }
+      const abort = () => {
+        timing.outcome = "cancelled";
+        this.fail(conn);
+      };
+      const timer = setTimeout(() => {
+        timing.outcome = "timeout";
+        this.fail(conn);
+      }, 30000);
+      this.textRequest = {
+        connection: conn,
+        tool,
+        response: null,
+        isolated: options?.isolated === true,
+        arguments: "",
+        argumentItem: null,
+        onArguments: options?.onArguments,
+        timing,
+        resolve,
+        reject,
+        cleanup: () => {
+          clearTimeout(timer);
+          signal.removeEventListener("abort", abort);
+        },
+      };
+      signal.addEventListener("abort", abort, { once: true });
+      try {
+        const input = {
+          type: "message",
+          role: "user",
+          content: [{ type: "input_text", text }],
+        };
+        if (!options?.isolated)
+          this.send(conn, { type: "conversation.item.create", item: input });
+        timing.enqueue = performance.now();
+        this.send(conn, {
+          type: "response.create",
+          response: {
+            output_modalities: ["text"],
+            ...(options?.isolated
+              ? { conversation: "none", input: [input] }
+              : {}),
+            max_output_tokens: 1800,
+            ...(tool ? { tool_choice: { type: "function", name: tool } } : {}),
+          },
+        });
+      } catch {
+        this.fail(conn);
+      }
+    });
+  }
+
   private active: Connection | null = null;
   private connecting: Promise<void> | null = null;
   private state = "idle";
@@ -244,6 +388,12 @@ export class OpenAIProvider
       config.profile.voice !== "marin" ||
       config.profile.language !== "en" ||
       config.profile.turnMode !== "ptt"
+    )
+      throw failure();
+    if (
+      config.reasoningEffort !== undefined &&
+      config.reasoningEffort !== "minimal" &&
+      config.reasoningEffort !== "low"
     )
       throw failure();
     this.config = config;
@@ -497,7 +647,7 @@ export class OpenAIProvider
         this.ack(conn, "setup");
         return;
       }
-      if (!conn.ready || !conn.bound) return;
+      if (!conn.ready || (!conn.bound && !this.config?.textOnly)) return;
       this.event(conn, event);
     } catch {
       this.fail(conn);
@@ -621,6 +771,87 @@ export class OpenAIProvider
   }
   private event(conn: Connection, event: Message): void {
     const type = event.type;
+    if (this.config?.textOnly) {
+      const pending = this.textRequest;
+      if (type === "response.created") {
+        if (!pending || !record(event.response) || !safeId(event.response.id))
+          throw failure();
+        pending.response = event.response.id;
+        pending.timing.created ??= performance.now();
+      } else if (
+        type === "response.function_call_arguments.delta" &&
+        pending?.onArguments
+      ) {
+        if (
+          !pending.tool ||
+          !pending.response ||
+          event.response_id !== pending.response ||
+          !safeId(event.item_id) ||
+          typeof event.delta !== "string" ||
+          (pending.argumentItem !== null &&
+            pending.argumentItem !== event.item_id) ||
+          pending.arguments.length + event.delta.length > 16000
+        )
+          throw failure();
+        pending.timing.firstArguments ??= performance.now();
+        pending.argumentItem = event.item_id;
+        pending.arguments += event.delta;
+        pending.onArguments(pending.arguments);
+      } else if (type === "response.done") {
+        if (
+          !pending ||
+          !record(event.response) ||
+          event.response.id !== pending.response ||
+          event.response.status !== "completed" ||
+          !Array.isArray(event.response.output)
+        )
+          throw failure();
+        const calls = event.response.output.filter(
+          (item: unknown) => record(item) && item.type === "function_call",
+        );
+        const text = pending.tool
+          ? calls.length === 1 &&
+            calls[0].name === pending.tool &&
+            typeof calls[0].arguments === "string"
+            ? calls[0].arguments
+            : ""
+          : event.response.output
+              .flatMap((item: unknown) =>
+                record(item) && Array.isArray(item.content) ? item.content : [],
+              )
+              .filter(
+                (c: unknown) =>
+                  record(c) &&
+                  (c.type === "output_text" || c.type === "text") &&
+                  typeof c.text === "string",
+              )
+              .map((c: { text: string }) => c.text)
+              .join("");
+        if (!text || text.length > 16000) throw failure();
+        if (
+          pending.onArguments &&
+          pending.arguments &&
+          (!text.startsWith(pending.arguments) ||
+            (pending.argumentItem !== null &&
+              calls[0]?.id !== pending.argumentItem))
+        )
+          throw failure();
+        if (pending.tool && !pending.isolated)
+          this.send(conn, {
+            type: "conversation.item.create",
+            item: {
+              type: "function_call_output",
+              call_id: calls[0].call_id,
+              output: "Direction received; await next scenario update.",
+            },
+          });
+        this.textRequest = null;
+        pending.cleanup();
+        this.logTextTiming(pending, "success");
+        pending.resolve(text);
+      } else if (type === "error") throw failure();
+      return;
+    }
     if (type === "input_audio_buffer.cleared") {
       this.ack(conn, "clear");
       return;
@@ -1047,6 +1278,10 @@ export class OpenAIProvider
     };
     schedule();
   }
+  private responseOptions(directive: ProviderResponseDirective) {
+    if (directive.kind !== "speech") throw failure();
+    return { output_modalities: ["audio"], tool_choice: "none" };
+  }
   private flushToolResults(conn: Connection, responseId: string): void {
     if (
       !conn.alive ||
@@ -1075,13 +1310,61 @@ export class OpenAIProvider
       }
       conn.toolOutputs = [];
       conn.toolOutputBytes = 0;
-      if (conn.continuationEarned) this.send(conn, { type: "response.create" });
+      if (conn.continuationEarned)
+        this.send(conn, {
+          type: "response.create",
+        });
       conn.responseId = null;
     } catch {
       this.fail(conn);
     }
   }
+  private logTextTiming(
+    pending: NonNullable<OpenAIProvider["textRequest"]>,
+    outcome: "success" | "failure" | "cancelled" | "timeout",
+  ): void {
+    const t = pending.timing;
+    const settled = performance.now();
+    const afterEnqueue = (value: number | null) =>
+      value === null || t.enqueue === null ? null : value - t.enqueue;
+    try {
+      textTimingLog.debug(
+        {
+          ...t.correlation,
+          requestId: t.requestId,
+          tool: pending.tool ?? null,
+          isolated: pending.isolated,
+          startedAtMonotonicMs: t.started,
+          enqueueAtMonotonicMs: t.enqueue,
+          settledAtMonotonicMs: settled,
+          enqueueAfterStartMs:
+            t.enqueue === null ? null : t.enqueue - t.started,
+          responseCreatedAfterEnqueueMs: afterEnqueue(t.created),
+          firstArgumentsAfterEnqueueMs: afterEnqueue(t.firstArguments),
+          firstArgumentsAfterCreatedMs:
+            t.created === null || t.firstArguments === null
+              ? null
+              : t.firstArguments - t.created,
+          settledAfterEnqueueMs: afterEnqueue(settled),
+          inputBytes: t.inputBytes,
+          instructionsBytes: t.instructionsBytes,
+          toolsBytes: t.toolsBytes,
+          outcome,
+        },
+        "Text request timing",
+      );
+    } catch {
+      /* Observability never changes transport or cancellation. */
+    }
+  }
   private fail(conn: Connection): void {
+    if (this.textRequest?.connection === conn) {
+      const pending = this.textRequest;
+      this.textRequest = null;
+      pending.cleanup();
+      this.logTextTiming(pending, pending.timing.outcome);
+      pending.reject(failure());
+    }
     if (!conn.alive) return;
     conn.alive = false;
     conn.ready = false;
@@ -1145,7 +1428,7 @@ export class OpenAIProvider
     const conn = this.active;
     if (!conn) return;
     conn.context = context;
-    if (!conn.ready || !conn.bound) return;
+    if (!conn.ready || (!conn.bound && !this.config?.textOnly)) return;
     const text = JSON.stringify({
       channel: context.channel,
       state: context.state ?? null,
@@ -1180,13 +1463,53 @@ export class OpenAIProvider
       conn.staged += audio.length;
     }
   }
+  commitNativeText(turn: NativeTurnIdentity, text: string): void {
+    const conn = this.active;
+    if (
+      !conn?.ready ||
+      conn.bound !== turn.operationId ||
+      conn.awaitingClear ||
+      retiring(conn.retirement) ||
+      conn.staged ||
+      this.config?.textOnly ||
+      !Number.isSafeInteger(turn.utteranceId) ||
+      turn.utteranceId < 1 ||
+      !Number.isSafeInteger(turn.authorityEpoch) ||
+      turn.authorityEpoch < 1 ||
+      typeof text !== "string" ||
+      text.length > 4096
+    )
+      throw failure();
+    this.send(conn, {
+      type: "conversation.item.create",
+      item: {
+        type: "message",
+        role: "user",
+        content: [
+          {
+            type: "input_text",
+            text: text || "[Current PTT contained no usable speech]",
+          },
+        ],
+      },
+    });
+    this.send(conn, {
+      type: "response.create",
+      response: this.responseOptions({ kind: "speech" }),
+    });
+  }
   commitNativeInput(): void {
     const conn = this.active;
     if (!conn?.ready || !conn.bound || conn.awaitingClear) throw failure();
     if (!conn.staged) return;
     conn.staged = 0;
     this.send(conn, { type: "input_audio_buffer.commit" });
-    this.send(conn, { type: "response.create" });
+    this.send(conn, {
+      type: "response.create",
+      ...(this.config?.initialResponse
+        ? { response: this.responseOptions(this.config.initialResponse) }
+        : {}),
+    });
   }
   async discardNativeInput(): Promise<void> {
     const conn = this.active;

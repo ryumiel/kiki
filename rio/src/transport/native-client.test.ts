@@ -37,7 +37,7 @@ describe("native client wire codec", () => {
   }
 
   it("accepts dedicated v2 handshake and mode-consistent statuses", () => {
-    for (const mode of ["dcs", "general"]) {
+    for (const mode of ["dcs", "general", "training"]) {
       const hello = {
         type: "hello_reply",
         request_id: 1,

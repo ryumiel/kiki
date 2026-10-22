@@ -575,7 +575,7 @@ export type NativeServerMessage =
       request_id: number;
       version: number;
       result: "ok" | "invalid" | "busy";
-      mode: "dcs" | "general";
+      mode: "dcs" | "general" | "training";
       reason: string;
     }
   | {
@@ -612,6 +612,16 @@ export type NativeServerMessage =
           output_active: boolean;
           reason: string;
           mode: "general";
+        }
+      | {
+          type: "status";
+          provider: "unavailable" | "connecting" | "ready";
+          core: "not_applicable";
+          operation_id: string | null;
+          input_active: boolean;
+          output_active: boolean;
+          reason: string;
+          mode: "training";
         }
     )
   | {

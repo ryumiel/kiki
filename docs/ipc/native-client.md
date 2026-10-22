@@ -36,25 +36,25 @@ clear/cancel/truncate acknowledgement deadlines. The gateway's scheduling and
 queue budgets are below; live provider and physical media paths must qualify against
 these budgets. Do not add a separate lifecycle model or policy-validation service.
 
-## General mode contract design
+## Conversation mode reporting
 
 The [native transport decision](../adr/native-client-transport.md) requires one
 supported version shared by Rio and the client. The schema/profile implement v2
 mode reporting for the [General requirements](../specs/general-voice-chat.md#gv-01--explicit-general-configuration).
 The [Rio composition](../../rio/src/transport/native-source.ts) selects DCS by
-default and supports explicit General startup. The
+default and supports explicit General or Training startup. The
 [desktop client](../../desktop/README.md#rio-client-mode) projects the accepted
-mode, marks General Core actions not applicable, and preserves explicit voice
+mode, marks General/Training Core actions not applicable, and preserves explicit voice
 recovery. Protocol peer fixtures establish this client behavior; joined General
 integration and physical qualification remain separate.
 
 Rio alone selects mode. A successful dedicated `hello_reply` binds that mode to
 the attachment before service authorization or device preparation. Each status
 must carry the same mode. The schema rejects missing/unknown mode and inconsistent
-Core applicability: DCS reports ready/unavailable; General reports not_applicable.
+Core applicability: DCS reports ready/unavailable; General/Training report not_applicable.
 A changed valid mode ends the attachment. Loss clears known mode, applicability
 and media authority; reconnect begins unknown and requires a fresh handshake.
-Do not infer General from absent Core or a local label. Core action readiness
+Do not infer General or Training from absent Core or a local label. Core action readiness
 remains independent of DCS voice Start.
 
 Update both peers together. Version equality precedes primary or busy admission.
@@ -63,6 +63,21 @@ resources. The client requires a correlated dedicated `hello_reply` with matchin
 profile version and valid mode; an ordinary reply cannot complete hello. Invalid
 wire or incompatible handshake closes with guidance to update both peers. No
 old-version support, negotiation, or fallback decoder is provided.
+
+Training extends the v2 mode enum without changing media framing or profile
+version. Existing v2 clients reject its unknown mode before device/media admission;
+updated clients retain DCS/General v2 interoperability. Update both peers to use
+Training. Its [behavior spec](../specs/radio-training.md) owns the drill and timing.
+Rio's [Training adapter](../../rio/src/conversation/training-directed.ts) uses
+provider-owned identities for Flight Instructor output and Host-local identities
+for Role Voice Provider output, with the existing native playback lifecycle.
+The Scenario Director provides startup/per-turn context and role dialogue; private
+routing and grading are withheld from public speech and transcripts. One speaker
+plays at a time. Measured client completion, not generation/tool completion, marks
+a prompt heard. PTT cancels pending Director/synthesis work and active speech.
+Provider history truncation applies only to Instructor output; local role items
+are reconciled in Host state and never sent as provider item IDs. End/loss discards
+both model conversations and pending role output.
 
 ## Local connection and trust
 
@@ -273,10 +288,16 @@ The desktop device component enumerates selected CPAL device IDs and usable
 formats without opening an input stream at Ready. Only a successful utterance
 admission starts its input stream. The audio callback transfers at most 8,192
 raw samples per chunk through a preallocated 16-packet SPSC ring. A worker mixes
-channels, resamples to the profile's 24 kHz PCM16 mono and emits full frames plus
-one final tail. Release stops the input stream, joins and drains the worker,
-then returns the exact contiguous sample count. Callback loss, conversion failure
-or the profile input cap aborts the utterance without a successful partial count.
+channels and resamples to the profile's 24 kHz PCM16 mono. Complete frames pass
+through a bounded converted-frame queue to the socket worker while PTT is held.
+The converter retains its resampling history across drains. Release stops the
+input stream, joins and drains the worker, and emits one final tail. The socket
+worker sends the release command with the exact contiguous sample count only
+after queueing all preceding audio in wire order. Callback loss, conversion
+failure, queue overflow or the profile input cap aborts the utterance without a
+successful partial count. Streaming input does not authorize provisional output:
+Training still requires final transcript confirmation and its existing turn and
+playback admission checks.
 Selected-input CoreAudio alive, rate and input-stream configuration changes
 invalidate the capture through a process-lifetime revision listener. The worker
 checks that revision within 50 ms; release also checks the selected UID and
@@ -306,6 +327,14 @@ readiness and requires a fresh device owner.
 Rounding and a complete-range rule can delay progress, never advance it beyond
 measured delivery. A matching final count completes only after all pending audio
 and measured ranges drain; empty output can complete at zero.
+
+The output callback counts missing device frames after startup admission and
+before the final count is published. Startup reserve and final tail silence are
+excluded. Control threads report cumulative starvation events and frames with
+the device rate; the callback never formats or logs telemetry. These local
+diagnostics do not change wire playback acknowledgements or prove acoustic
+quality. A continuous cursor can still include audible gaps, so latency tests
+must inspect starvation separately from successful completion.
 
 The device component checks progress and current CoreAudio accounting every
 50 ms while output is active, and exposes the latest measured result to its
@@ -492,10 +521,19 @@ Implementation tests belong beside the production boundary they exercise:
 The desktop worker's Unix-socket tests exercise its production encoder,
 decoder, command queue and attachment loop against a local fixture server.
 They cover trust rejection before connection, hello and media readiness before
-Start, admitted capture and exact release, pending-press empty release, queued
-deadline, and End under saturated media. The device suite checks callback
-handoff, measured drain, interruption and cleanup faults without opening a
-physical device.
+Start, complete audio frames received while PTT remains held, exact release,
+pending-press empty release, queued deadline, and End under saturated media.
+The device suite checks byte parity between incremental and whole-utterance
+conversion across sample rates, bounded handoff overflow, measured drain,
+interruption and cleanup faults without opening a physical device.
+
+The explicitly invoked, ignored
+[live desktop driver](../../crates/kiki-desktop/src/client_transport_live_training_driver.rs)
+uses paced synthetic input through the capture callback and converter, and a
+selected real CPAL output device. It does not open a physical microphone. Its
+device-accounted first non-silent playback observation includes progress polling
+delay; it is not acoustic onset or the first useful spoken instruction. Report
+that scope separately from fixture playback and physical microphone journeys.
 
 Shared fixtures establish message compatibility between consumers. Integration
 qualification exercises those consumers together; it must not substitute a

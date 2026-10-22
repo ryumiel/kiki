@@ -1,4 +1,4 @@
-export type ConversationMode = "dcs" | "general";
+export type ConversationMode = "dcs" | "general" | "training";
 export type CloudSource = "legacy" | "native_client";
 export type ProviderSelection = "grok" | "openai" | "deterministic";
 export interface ServiceComposition {
@@ -24,7 +24,7 @@ export function selectServiceComposition(
   const source = sourceValue ?? "legacy";
   const provider = providerValue ?? "grok";
   if (
-    (mode === "dcs" || mode === "general") &&
+    (mode === "dcs" || mode === "general" || mode === "training") &&
     ((mode === "dcs" &&
       source === "legacy" &&
       (provider === "grok" || provider === "deterministic")) ||
@@ -33,6 +33,6 @@ export function selectServiceComposition(
   )
     return { mode, source, provider };
   throw new Error(
-    `Unsupported Rio composition RIO_CONVERSATION_MODE=${mode} RIO_CLOUD_SOURCE=${source} RIO_PROVIDER=${provider}. Supported routes: legacy + grok (default), legacy + deterministic, native_client + openai, native_client + deterministic. DCS is the default mode; General requires RIO_CONVERSATION_MODE=general and an explicit native route. Set both source/provider selectors explicitly for native service.`,
+    `Unsupported Rio composition RIO_CONVERSATION_MODE=${mode} RIO_CLOUD_SOURCE=${source} RIO_PROVIDER=${provider}. Supported routes: legacy + grok (default), legacy + deterministic, native_client + openai, native_client + deterministic. DCS is the default mode; General/Training require RIO_CONVERSATION_MODE=general/training and an explicit native route. Set both source/provider selectors explicitly for native service.`,
   );
 }

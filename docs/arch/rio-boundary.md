@@ -32,13 +32,14 @@ the only cockpit authority.
 This matrix describes implemented compositions. The
 [process composition source](../../rio/src/transport/native-source.ts) owns the
 complete selector set and accepted combinations. Omitted mode preserves DCS;
-General requires explicit selection and the native source.
+General and Training require explicit selection and the native source.
 
 | Composition | Selectors | Rio resources | Retained consumers |
 |-------------|-----------|---------------|--------------------|
 | Local runtime / legacy service | `RIO_CLOUD_SOURCE=legacy` (default), `RIO_PROVIDER=grok` (default) or `deterministic` | PCM listener/output and Core control/state/audio | Local-runtime desktop, Grok and Windows local speech |
 | DCS native client / service | `RIO_CLOUD_SOURCE=native_client`, `RIO_PROVIDER=openai` or `deterministic` | Private local gateway and Core control/state; no legacy PCM listener/output or Core audio socket | Rust/Tauri client; deterministic native adapter for offline verification |
 | General native client / service | `RIO_CONVERSATION_MODE=general`, `RIO_CLOUD_SOURCE=native_client`, `RIO_PROVIDER=openai` or `deterministic` | Private local gateway, neutral policy, no tools or Core resources/token access | Same-Mac client and deterministic component fixtures; physical General qualification remains separate |
+| Training native client / service | `RIO_CONVERSATION_MODE=training`, `RIO_CLOUD_SOURCE=native_client`, `RIO_PROVIDER=openai` or test-only `deterministic` | Private gateway, Scenario Director context and role dialogue, persistent Realtime Flight Instructor, private advisory grading, and MLX-backed Role Voice Provider; no Core resources/token access | Same-Mac client; actual-peer fixtures and physical qualification have separate evidence |
 | Offline text/tool simulation | Explicit simulation CLI | Core control/state; no client media listener | Device-free deterministic simulation |
 
 Mode, source and provider names and combinations are validated before provider construction,
@@ -47,7 +48,7 @@ fail startup explicitly with supported-route guidance; no fallback selects anoth
 provider or composition. Missing Grok credentials retain local-only availability.
 Native mode ignores inherited `AUDIO_WS_PORT` and `CORE_AUDIO_WS_URL`, including
 handshake discovery and reconnect. Local-runtime and Windows support are retained
-compositions, not temporary migration paths. Both native modes use the accepted v2 contract.
+compositions, not temporary migration paths. All native modes use the accepted v2 contract.
 
 ```mermaid
 flowchart LR
@@ -58,7 +59,7 @@ flowchart LR
     C <--> W[Windows local speech and VR]
 ```
 
-The diagram shows DCS native composition ownership; General omits the Core hop. The first client hop is the
+The diagram shows DCS native composition ownership; General/Training omit the Core hop; Training arbitrates Flight Instructor and Role Voice Provider output through native playback. The first client hop is the
 [private same-Mac protocol](../ipc/native-client.md); the provider hop is direct
 WebSocket from Node/TypeScript Rio. Native WebRTC remains a future alternative
 when evidence requires it, not a worker implementation prerequisite. The Rust
@@ -124,12 +125,43 @@ execution. The first [training scope](../specs/radio-training.md) reuses selecte
 content through a minimal local integration; a registry is not required first.
 The initial [iOS scope](../specs/remote-client-voice-session.md) is LAN-only, with
 wider VPN/Tailscale connectivity managed by the user. The Host owns training
-state and evaluation; clients carry voice/control without training-state
-synchronization. The first drill is abandoned on connection loss and starts fresh
-after explicit recovery. Native and remote clients each use the single supported
+state. The Scenario Director controls tower behavior and scenario transitions
+from the finalized shared transcript. The Flight Instructor assesses privately
+in parallel and provides requested natural coaching; advisory reference checks
+never gate tower output. Both semantic roles receive shared lesson acceptance
+policy and private reference observations. The Role Voice Provider supplies
+local MLX role speech.
+
+A dedicated live transcription session receives microphone frames during PTT.
+Provisional text is associated with its capture. The Director may generate private
+candidates from stable, complete-looking partials during PTT using isolated response
+context, with dialogue prefixes feeding bounded local phrase synthesis. Release, matching finalized input and
+a complete validated tower routing header gate early phrase publication. The
+Director may continue generating while the first phrase plays. Final action and
+prefix consistency remain required before successful generation or delivery
+completion. Contradiction after playback begins ends the drill; mismatches
+before admission cancel the obsolete request and prepared audio. Scoped
+cancellation recovers the Director connection before replacement work;
+interruption recovery completes before another capture is admitted. Provisional input cannot authorize
+public audio, heard history or progression. The Director's text session and the
+Instructor's private assessment session can work concurrently. Public Instructor
+speech uses a separate persistent Realtime voice session so private assessment
+cannot occupy or delay the tower's playback entitlement. Director and Instructor
+use minimal reasoning where configured, without a cloud latency guarantee.
+
+The Host separates scenario state, private learning evidence and measured
+playback. It validates Director actions and allows only one current public
+speaker. Canceling capture, replacing a turn or ending the operation revokes
+late transcript, assessment, dialogue and synthesis effects. Clients carry
+voice/control without owning training-state synchronization. The first drill is
+abandoned on loss of a required dialogue/media connection and starts fresh
+after explicit recovery. Private assessment failure marks evidence unavailable
+without blocking tower behavior. Native and remote clients each use the single supported
 version of their respective protocol; mismatches fail without old-peer fallback.
-The training spec defines the first drill; its runtime support and required
-interface changes remain future work. Remote wire design remains to be specified. The [platform roadmap](../roadmap/pluggable-platform-architecture.md)
+The training spec defines the first drill, implemented through the directed
+adapter and native client. Runtime support does not establish completion of its
+live, desktop, or physical qualification. Remote wire design remains to be specified.
+The [platform roadmap](../roadmap/pluggable-platform-architecture.md)
 owns sequencing; the earlier plugin RFC does not define this accepted transition.
 
 ## Strict Boundaries

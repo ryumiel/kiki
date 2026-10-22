@@ -32,6 +32,7 @@ static TEST_CAPTURE_EMPTY_HOOK: Mutex<Option<CaptureEmptyHook>> = Mutex::new(Non
 
 const WIRE_RATE: u64 = 24_000;
 const FRAME: usize = 480;
+const CAPTURE_FRAME_CAP: usize = 64;
 const INPUT_CAP: u64 = 480_000;
 const OUTPUT_CAP: u64 = 48_000;
 const DEVICE_SAMPLE_CAP: usize = 768_000;
@@ -598,6 +599,7 @@ fn capture_worker(
     revision: u64,
     rate: u32,
     channels: usize,
+    output: Arc<Mutex<VecDeque<Vec<i16>>>>,
 ) -> Result<FinalAudio, MediaError> {
     let mut conversion = CaptureConversion::new(rate, channels)?;
     loop {
@@ -626,6 +628,13 @@ fn capture_worker(
             failed.store(true, Ordering::Release);
             return Err(error);
         }
+        // Keep conversion history in this worker; publish only completed wire frames.
+        let mut frames = output.lock();
+        if frames.len() + conversion.frames.len() > CAPTURE_FRAME_CAP {
+            failed.store(true, Ordering::Release);
+            return Err(MediaError::Overflow);
+        }
+        frames.extend(conversion.frames.drain(..));
     }
     if failed.load(Ordering::Acquire) {
         return Err(MediaError::Loss);
@@ -645,6 +654,7 @@ pub(crate) struct CaptureSession {
     #[cfg(test)]
     test_callback: CaptureCallback,
     worker: Option<JoinHandle<Result<FinalAudio, MediaError>>>,
+    frames: Arc<Mutex<VecDeque<Vec<i16>>>>,
     failed: Arc<AtomicBool>,
     revision: u64,
     #[cfg(target_os = "macos")]
@@ -668,6 +678,8 @@ impl CaptureSession {
         let worker_failed = Arc::clone(&failed);
         let worker_closing = Arc::clone(&closing);
         let revision = timing::input_revision();
+        let frames = Arc::new(Mutex::new(VecDeque::new()));
+        let worker_frames = Arc::clone(&frames);
         let worker = thread::Builder::new()
             .name("kiki-client-capture".into())
             .spawn(move || {
@@ -678,6 +690,7 @@ impl CaptureSession {
                     revision,
                     rate,
                     channels,
+                    worker_frames,
                 );
                 match &result {
                     Ok(_) => log::info!("native media phase=capture_worker_result category=none outcome=complete"),
@@ -702,6 +715,7 @@ impl CaptureSession {
                 #[cfg(test)]
                 test_callback: callback.clone(),
                 worker: Some(worker),
+                frames,
                 failed,
                 revision,
                 #[cfg(target_os = "macos")]
@@ -829,7 +843,25 @@ impl CaptureSession {
         if self.failed.load(Ordering::Acquire) {
             return Err(MediaError::Loss);
         }
-        joined
+        let mut audio = joined?;
+        // Closing publishes at most CAPTURE_FRAME_CAP completed frames plus
+        // the converter's final frame/tail; no producer blocks on the consumer.
+        let mut frames: Vec<_> = self.frames.lock().drain(..).collect();
+        frames.append(&mut audio.frames);
+        audio.frames = frames;
+        Ok(audio)
+    }
+    fn drain(&mut self, operation: &str, utterance: &str) -> Result<Vec<Vec<i16>>, MediaError> {
+        if operation != self.operation || utterance != self.utterance {
+            return Err(MediaError::Identity);
+        }
+        if self.failed.load(Ordering::Acquire) {
+            return Err(MediaError::Loss);
+        }
+        if timing::input_revision() != self.revision || self.revision == u64::MAX {
+            return Err(MediaError::Device);
+        }
+        Ok(self.frames.lock().drain(..).collect())
     }
     fn abort(&mut self) -> bool {
         let lost = self.failed.load(Ordering::Acquire) || timing::input_revision() != self.revision;
@@ -978,8 +1010,29 @@ struct OutputRings {
     busy: AtomicBool,
     admitted: AtomicBool,
     final_published: AtomicBool,
+    // Callback-only increments; formatting/logging stays on control threads.
+    starvation_frames: AtomicU64,
+    starvation_events: AtomicU64,
+    reported_starvation_events: AtomicU64,
     samples: UnsafeCell<HeapCons<f32>>,
     deliveries: UnsafeCell<HeapProd<Delivery>>,
+}
+impl OutputRings {
+    fn report_starvation(&self, rate: u32) {
+        let events = self.starvation_events.load(Ordering::Acquire);
+        let reported = self.reported_starvation_events.load(Ordering::Acquire);
+        if events > reported
+            && self
+                .reported_starvation_events
+                .compare_exchange(reported, events, Ordering::AcqRel, Ordering::Acquire)
+                .is_ok()
+        {
+            log::info!(
+                "native media phase=playback_starvation category=pre_final device_rate={} events={} frames={}",
+                rate, events, self.starvation_frames.load(Ordering::Acquire)
+            );
+        }
+    }
 }
 // CPAL normally serializes stream callbacks. A reentrant call fails closed
 // before accessing either SPSC end, so the UnsafeCells remain single-owner.
@@ -1113,6 +1166,17 @@ impl PlaybackCallback {
             if timing::output_revision() != self.route_revision {
                 mark_callback_error(&self.faulted, &self.fault_code, MediaError::Device);
             }
+        } else {
+            // Held startup and final tail silence are not starvation. Count
+            // device frames only for a still-current, healthy callback buffer.
+            // Formatting/logging stays outside this callback.
+            let missing = buffer.len() / channels - frames;
+            if missing > 0 && !self.rings.final_published.load(Ordering::Acquire) {
+                self.rings
+                    .starvation_frames
+                    .fetch_add(missing as u64, Ordering::Release);
+                self.rings.starvation_events.fetch_add(1, Ordering::Release);
+            }
         }
         self.rings.busy.store(false, Ordering::Release);
     }
@@ -1150,6 +1214,9 @@ fn output_rings() -> (
             busy: AtomicBool::new(false),
             admitted: AtomicBool::new(false),
             final_published: AtomicBool::new(false),
+            starvation_frames: AtomicU64::new(0),
+            starvation_events: AtomicU64::new(0),
+            reported_starvation_events: AtomicU64::new(0),
             samples: UnsafeCell::new(sample_consumer),
             deliveries: UnsafeCell::new(delivery_producer),
         }),
@@ -1311,6 +1378,7 @@ impl PlaybackSession {
             let deliveries = Arc::clone(&session.deliveries);
             let metadata_slots = Arc::clone(&session.metadata_slots);
             let rate = config.sample_rate;
+            let callback_rings = Arc::clone(&session.callback_rings);
             let route = Arc::clone(&session.route);
             session.monitor = Some(
                 thread::Builder::new()
@@ -1334,6 +1402,7 @@ impl PlaybackSession {
                                     Ok(ClockReading { now, sample, accounting })
                                 },
                             );
+                            callback_rings.report_starvation(rate);
                             if let Err(error) = result {
                                 log::info!("native media phase=playback_monitor_result category={error:?} outcome=failed");
                                 faulted.store(true, Ordering::Release);
@@ -1509,6 +1578,8 @@ impl PlaybackSession {
         )
     }
     fn poll(&mut self) -> Result<Progress, MediaError> {
+        self.callback_rings
+            .report_starvation(self.queue.lock().rate);
         self.ensure_callback_healthy()?;
         if self.faulted.load(Ordering::Acquire) {
             return Err(self
@@ -1592,6 +1663,8 @@ impl PlaybackSession {
             "native media phase=playback_teardown_listener_remove category=device outcome={}",
             if remove_failed { "failed" } else { "complete" }
         );
+        self.callback_rings
+            .report_starvation(self.queue.lock().rate);
         self.cleanup_fault |= pause_failed || join_failed || remove_failed;
         if remove_failed || route_failed {
             Some(MediaError::Device)
@@ -1689,6 +1762,20 @@ impl DeviceMedia {
         media.operation.clear();
         media.ended = true;
         media
+    }
+    #[cfg(all(test, target_os = "macos"))]
+    pub(crate) fn test_idle_with_output(output_id: &str) -> Result<Self, MediaError> {
+        let output = find_device(output_id, false)?;
+        let config = output
+            .default_output_config()
+            .map_err(|_| MediaError::Device)?;
+        timing::properties(
+            &output.id().map_err(|_| MediaError::Device)?.1,
+            config.sample_rate(),
+        )?;
+        let mut media = Self::test_idle();
+        media.output_id = output_id.into();
+        Ok(media)
     }
     pub(crate) fn is_capturing(&self) -> bool {
         self.input.is_some()
@@ -1794,6 +1881,17 @@ impl DeviceMedia {
             .expect("test capture admitted")
             .failed
             .store(true, Ordering::Release);
+    }
+    #[cfg(target_os = "macos")]
+    pub(crate) fn drain_input(
+        &mut self,
+        operation: &str,
+        utterance: &str,
+    ) -> Result<Vec<Vec<i16>>, MediaError> {
+        self.input
+            .as_mut()
+            .ok_or(MediaError::Identity)?
+            .drain(operation, utterance)
     }
     pub(crate) fn release(
         &mut self,
@@ -2623,6 +2721,83 @@ mod tests {
     }
 
     #[test]
+    fn streaming_capture_matches_whole_conversion_across_device_rates() {
+        let _media_guard = TEST_MEDIA_LOCK.lock();
+        for (rate, channels) in [
+            (8_000, 1),
+            (24_000, 1),
+            (44_100, 2),
+            (48_000, 2),
+            (96_000, 3),
+            (384_000, 2),
+        ] {
+            let samples: Vec<f32> = (0..10003 * channels)
+                .map(|index| ((index * 73 % 2001) as f32 - 1000.0) / 1000.0)
+                .collect();
+            let mut reference = CaptureConversion::new(rate, channels).unwrap();
+            reference.push_interleaved(&samples).unwrap();
+            let reference = reference.finish().unwrap();
+            let mut capture =
+                CaptureSession::test_admitted("op", "utterance", rate, channels).unwrap();
+            let mut streamed = Vec::new();
+            for chunk in samples.chunks(211 * channels) {
+                capture.callback().on_samples(chunk);
+                // Synchronize publication without assuming worker scheduling.
+                let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+                while capture.frames.lock().is_empty()
+                    && !capture.failed.load(Ordering::Acquire)
+                    && std::time::Instant::now() < deadline
+                {
+                    // Short chunks can legitimately produce no complete frame.
+                    if chunk.len() / channels < 480 * rate as usize / 24_000 {
+                        break;
+                    }
+                    thread::sleep(std::time::Duration::from_millis(1));
+                }
+                streamed.extend(capture.drain("op", "utterance").unwrap());
+                thread::sleep(std::time::Duration::from_millis(1));
+            }
+            assert!(!streamed.is_empty(), "no held frames at rate={rate}");
+            let final_audio = capture.release("op", "utterance").unwrap();
+            streamed.extend(final_audio.frames);
+            assert_eq!(final_audio.final_samples, reference.final_samples);
+            assert_eq!(
+                streamed, reference.frames,
+                "rate={rate}, channels={channels}"
+            );
+        }
+    }
+
+    #[test]
+    fn streaming_handoff_overflow_fails_without_committing_and_successor_is_clean() {
+        let _media_guard = TEST_MEDIA_LOCK.lock();
+        let mut capture = CaptureSession::test_admitted("op", "old", 24_000, 1).unwrap();
+        for index in 0..=CAPTURE_FRAME_CAP {
+            capture.callback().on_samples(&[0.1; FRAME]);
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+            while !capture.failed.load(Ordering::Acquire)
+                && capture.frames.lock().len() < CAPTURE_FRAME_CAP.min(index + 1)
+                && std::time::Instant::now() < deadline
+            {
+                thread::sleep(std::time::Duration::from_millis(1));
+            }
+            if capture.failed.load(Ordering::Acquire) {
+                break;
+            }
+        }
+        assert!(capture.release("op", "old").is_err());
+        let mut successor = CaptureSession::test_admitted("op", "new", 24_000, 1).unwrap();
+        assert_eq!(
+            successor.drain("op", "old").err(),
+            Some(MediaError::Identity)
+        );
+        successor.callback().on_samples(&[0.25; 7]);
+        let audio = successor.release("op", "new").unwrap();
+        assert_eq!(audio.final_samples, 7);
+        assert_eq!(audio.frames, vec![vec![8192; 7]]);
+    }
+
+    #[test]
     fn release_drains_packet_published_after_worker_observes_empty() {
         let _media_guard = TEST_MEDIA_LOCK.lock();
         let (observed_tx, observed_rx) = std::sync::mpsc::sync_channel(1);
@@ -3147,6 +3322,79 @@ mod tests {
         callback.render(&mut buffer, 1, 1_000_000_000);
         assert_eq!(buffer, [0.0; 512]);
         assert!(session.deliveries.lock().is_empty());
+    }
+
+    #[test]
+    fn starvation_counts_only_admitted_pre_final_device_frames() {
+        let _media_guard = TEST_MEDIA_LOCK.lock();
+        let mut session = PlaybackSession::test_started(OP, "1", 48_000).unwrap();
+        let callback = session.callback_for_test();
+        callback.render(&mut [0.0; 1024], 2, 1_000_000_000);
+        assert_eq!(
+            session
+                .callback_rings
+                .starvation_events
+                .load(Ordering::Acquire),
+            0
+        );
+        session.queue(OP, "1", 0, &[11; FRAME]).unwrap();
+        session.queue(OP, "1", FRAME as u64, &[11; FRAME]).unwrap();
+        callback.render(&mut [0.0; 1024], 2, 1_010_000_000);
+        assert_eq!(
+            session
+                .callback_rings
+                .starvation_events
+                .load(Ordering::Acquire),
+            0
+        );
+        callback.render(&mut [0.0; 2048], 2, 1_030_000_000);
+        callback.render(&mut [0.0; 1024], 2, 1_050_000_000);
+        assert_eq!(
+            session
+                .callback_rings
+                .starvation_frames
+                .load(Ordering::Acquire),
+            128
+        );
+        assert_eq!(
+            session
+                .callback_rings
+                .starvation_events
+                .load(Ordering::Acquire),
+            1
+        );
+        callback.render(&mut [0.0; 1024], 2, 1_070_000_000);
+        assert_eq!(
+            session
+                .callback_rings
+                .starvation_frames
+                .load(Ordering::Acquire),
+            640
+        );
+        assert_eq!(
+            session
+                .callback_rings
+                .starvation_events
+                .load(Ordering::Acquire),
+            2
+        );
+        session.done(OP, "1", (FRAME * 2) as u64).unwrap();
+        callback.render(&mut [0.0; 1024], 2, 1_090_000_000);
+        assert_eq!(
+            session
+                .callback_rings
+                .starvation_frames
+                .load(Ordering::Acquire),
+            640
+        );
+        session.callback_rings.report_starvation(48_000);
+        assert_eq!(
+            session
+                .callback_rings
+                .reported_starvation_events
+                .load(Ordering::Acquire),
+            2
+        );
     }
 
     #[test]

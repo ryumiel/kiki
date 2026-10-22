@@ -749,7 +749,7 @@ it("does not grant response authority to held, empty or discarded input", async 
   expect(provider.emitNativeResponse(op, "held")).toBe(false);
   expect(session.nativeRelease(op, 1, 0)).toBe(false);
   expect(provider.emitNativeResponse(op, "empty")).toBe(false);
-  expect(session.nativePress(op, 2)).toBe(true);
+  await vi.waitFor(() => expect(session.nativePress(op, 2)).toBe(true));
   expect(session.nativeInput(op, 2, 0, Buffer.alloc(960))).toBe(true);
   expect(session.nativeRelease(op, 2, 479)).toBe(false);
   expect(provider.emitNativeResponse(op, "discarding")).toBe(false);
@@ -1185,7 +1185,7 @@ it("rejects stale identified abort without touching a newer utterance", async ()
   const op = await start(session, provider);
   expect(session.nativePress(op, 3)).toBe(true);
   expect(session.nativeRelease(op, 3, 0)).toBe(false);
-  expect(session.nativePress(op, 4)).toBe(true);
+  await vi.waitFor(() => expect(session.nativePress(op, 4)).toBe(true));
   expect(session.nativeInput(op, 4, 0, Buffer.alloc(2))).toBe(true);
   expect(session.nativeAbortInput(op, 3)).toBe(false);
   expect(session.nativeAbortInput("0".repeat(32), 4)).toBe(false);
@@ -1325,7 +1325,9 @@ it("does not report abort for exact completed output or empty input", async () =
   const op = await start(session, provider);
   expect(session.nativePress(op, 1)).toBe(true);
   expect(session.nativeRelease(op, 1, 0)).toBe(false);
-  commit(session, op, 2);
+  await vi.waitFor(() => expect(session.nativePress(op, 2)).toBe(true));
+  expect(session.nativeInput(op, 2, 0, Buffer.alloc(960))).toBe(true);
+  expect(session.nativeRelease(op, 2, 480)).toBe(true);
   expect(provider.emitNativeResponse(op, "response")).toBe(true);
   expect(
     provider.emitNativeAudio(op, "response", "item", 0, 0, Buffer.alloc(2)),
@@ -2547,4 +2549,87 @@ it("keeps late exact cleanup confirmation quarantined after End's existing deadl
   finish();
   await vi.advanceTimersByTimeAsync(0);
   expect(await session.startNative(provider, true)).toBeNull();
+});
+
+it("retires a prepared empty turn before reusing the native operation", async () => {
+  const { provider, session } = fixture();
+  const native = provider.native!;
+  let prepared:
+    | Parameters<NonNullable<typeof native.prepareNativeTurn>>[0]
+    | null = null;
+  native.prepareNativeTurn = vi.fn((turn) => {
+    if (prepared) throw new Error("EXISTING_TRANSCRIPTION_TURN");
+    prepared = turn;
+  });
+  let finishDiscard!: () => void;
+  const discard = vi.spyOn(native, "discardNativeInput").mockImplementation(
+    () =>
+      new Promise<void>((resolve) => {
+        finishDiscard = () => {
+          prepared = null;
+          resolve();
+        };
+      }),
+  );
+  const op = await start(session, provider);
+  expect(session.nativePress(op, 1)).toBe(true);
+  const first = prepared!;
+  expect(session.nativeRelease(op, 1, 0)).toBe(false);
+  expect(provider.nativeCommits).toBe(0);
+  expect(provider.emitNativeResponse(op, "empty-late")).toBe(false);
+  expect(session.nativePress(op, 2)).toBe(false);
+  expect(session.nativeOperationId()).toBe(op);
+  expect(native.prepareNativeTurn).toHaveBeenCalledTimes(1);
+  expect(discard).toHaveBeenCalledOnce();
+  finishDiscard();
+  await vi.waitFor(() => expect(session.nativePress(op, 2)).toBe(true));
+  expect(session.nativeOperationId()).toBe(op);
+  expect(prepared).toMatchObject({ operationId: op, utteranceId: 2 });
+  expect(prepared!.authorityEpoch).toBeGreaterThan(first.authorityEpoch);
+  expect(session.nativeInput(op, 2, 0, Buffer.alloc(960))).toBe(true);
+  expect(session.nativeRelease(op, 2, 480)).toBe(true);
+  expect(provider.nativeCommits).toBe(1);
+  expect(provider.emitNativeResponse(op, "next-valid")).toBe(true);
+});
+
+it.each([
+  "reject",
+  "timeout",
+] as const)("ends empty-input retirement safely on discard %s", async (outcome) => {
+  vi.useFakeTimers();
+  const { provider, session } = fixture();
+  vi.spyOn(provider.native!, "discardNativeInput").mockImplementation(() =>
+    outcome === "reject"
+      ? Promise.reject(new Error("discard failed"))
+      : new Promise<void>(() => {}),
+  );
+  const op = await start(session, provider);
+  expect(session.nativePress(op, 1)).toBe(true);
+  expect(session.nativeRelease(op, 1, 0)).toBe(false);
+  expect(session.nativePress(op, 2)).toBe(false);
+  await vi.advanceTimersByTimeAsync(outcome === "timeout" ? 5001 : 0);
+  expect(session.nativeOperationId()).toBeNull();
+  expect(provider.nativeCommits).toBe(0);
+  expect(provider.emitNativeResponse(op, "empty-late")).toBe(false);
+});
+
+it("keeps empty-input retirement owned while End waits for discard", async () => {
+  const { provider, session } = fixture();
+  let finishDiscard!: () => void;
+  vi.spyOn(provider.native!, "discardNativeInput").mockReturnValue(
+    new Promise<void>((resolve) => {
+      finishDiscard = resolve;
+    }),
+  );
+  const op = await start(session, provider);
+  expect(session.nativePress(op, 1)).toBe(true);
+  expect(session.nativeRelease(op, 1, 0)).toBe(false);
+  const ended = session.endNative(op);
+  expect(session.nativeOperationId()).toBeNull();
+  expect(await session.startNative(provider, true)).toBeNull();
+  finishDiscard();
+  await ended;
+  await vi.waitFor(() => expect(provider.getStatus().state).toBe("idle"));
+  expect(session.nativePress(op, 2)).toBe(false);
+  expect(provider.emitNativeResponse(op, "ended-empty")).toBe(false);
 });
