@@ -390,14 +390,6 @@ export function ClientView({
                 {error}
               </p>
             )}
-            <div className="client-modal-controls">
-              <IonButton fill="outline" disabled={!client} onClick={end}>
-                End
-              </IonButton>
-              <IonButton onClick={() => setSettings(false)}>
-                Return to conversation
-              </IonButton>
-            </div>
           </IonFooter>
         </IonModal>
       </IonPage>

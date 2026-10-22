@@ -214,12 +214,6 @@
   border: 1px solid #52677b;
   border-radius: 6px;
 }
-.client-modal-controls {
-  display: flex;
-  justify-content: space-between;
-  gap: 8px;
-  padding: 8px 16px calc(8px + env(safe-area-inset-bottom, 0px));
-}
 .client-transcript::part(scroll):focus-visible {
   outline: 2px solid var(--ion-color-primary);
   outline-offset: -3px;

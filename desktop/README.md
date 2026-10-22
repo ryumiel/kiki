@@ -56,7 +56,8 @@ Client mode uses Ionic React for a bounded conversation screen. Start/End and
 hold-to-talk remain below the independently scrolling transcript; mode, session
 status and recovery stay above it. Settings contains device selection, endpoint,
 readiness details, deployment configuration and DCS observed-action feedback.
-End and recovery remain available in the settings modal. Device selection is
+Done closes Settings; recovery information remains visible in its footer.
+Session controls stay on the conversation screen. Device selection is
 disabled during an operation or pending deployment restart.
 
 Pilot messages align right; Rio/Tower messages align left. Instructor messages
