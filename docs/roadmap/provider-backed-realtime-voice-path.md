@@ -57,10 +57,11 @@ When this roadmap item closes:
 
 ## Technical Enablers
 
-The [platform roadmap](pluggable-platform-architecture.md) now owns the next
-voice delivery: General, local military/naval Radio Training, then remote iOS
-access. The following order applies within remaining DCS/provider qualification;
-it is not a prerequisite for General:
+The [platform roadmap](pluggable-platform-architecture.md) identifies Mac-local
+General and the first local naval Radio Training drill as qualified. Remote iOS
+client access is the next voice delivery. The following order applies within
+remaining DCS/provider qualification; it does not reopen the completed local
+General or Training deliveries:
 
 1. Qualify Mac Rio/client with Windows Core/DCS over protected existing control/state
    surfaces, including external Rio ownership, resync and truthful real DCS execution
