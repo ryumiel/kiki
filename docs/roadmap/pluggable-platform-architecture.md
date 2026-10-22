@@ -22,17 +22,18 @@ The existing same-Mac native voice path has scoped qualification with simulated
 Core. General now has separate Core-free Rio composition, authoritative native
 mode reporting and client readiness, with reproducible actual-peer software
 qualification and a separately observed real microphone and audible-playback
-journey. The scoped Mac-local General outcome is qualified; local Radio Training
-is the next delivery. The first Training drill has a local runtime and actual-peer fixtures;
-physical qualification and complete delivery evidence remain ahead, followed by remote iOS design
-and qualification. The
+journey. Mac-local General and the first local Fallon Training drill are qualified.
+The [Training release qualification](../specs/radio-training.md#release-qualification)
+links the completed physical journey and implementation evidence. Remote iOS
+design and qualification are next; native conversation UI improvements remain
+separate follow-through in [#353](https://github.com/ryumiel/kiki/issues/353). The
 [boundary decision](../adr/activity-capability-and-client-boundaries.md) is
 accepted direction; it does not claim the target architecture already ships.
 
 ## Pilot-Visible Outcomes
 
 - A Mac user can converse with Kiki without Core or DCS.
-- An F-14-oriented learner can later practice military/naval aviation radio
+- An F-14-oriented learner can practice the first military/naval aviation radio
   exchanges locally without a running simulator.
 - An iOS client can later use a Host's voice experience without hosting Rio,
   provider credentials, or capability execution.
@@ -45,11 +46,11 @@ using the existing Mac client and Rio lifecycle. Its composition separation and
 single-version mode reporting do not require Activity switching, a capability
 registry, external-action tools, or remote transport.
 
-Local Radio Training follows General qualification. Its
+Local Radio Training builds on General qualification. Its
 [owning spec](../specs/radio-training.md) selects one approved exercise from
 `fighter-radio-comm-training-docs` and defines content ownership, bounded
-feedback, drill lifetime, and acceptance. Implement and qualify that direct local
-drill using the existing voice path. Neither a generalized registry nor live
+feedback, drill lifetime, and acceptance. The delivered drill uses the existing
+voice path. Neither a generalized registry nor live
 Activity switching is required for the first training delivery.
 
 Remote iOS access then extends the local voice experience over a user-managed
@@ -66,13 +67,13 @@ execution and generalized remote capability hosting.
   must be updated together.
 - Core-free General must retain DCS validation and unknown/no-replay regressions.
 - Offline tests cannot establish physical Mac microphone/playback usability.
-- Training turn-bound interpretation, Host-authorized local feedback and actual-peer
-  fixtures need complete live-service and physical qualification evidence against
-  its specified acceptance scenarios.
+- Training changes must preserve the qualified interpretation, advisory grading,
+  playback, and cancellation behavior; new scenarios need their own acceptance evidence.
 - LAN connection setup, remote media/protocol design, and physical iOS
   qualification remain open; public-network hardening is excluded.
 
-These later decisions do not block slicing the specified General delivery.
+These remaining decisions govern remote access and follow-through; they do not
+reopen completed local General or Training qualification.
 
 ## Dependencies
 
