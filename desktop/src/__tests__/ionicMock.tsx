@@ -37,10 +37,17 @@ export const IonButton = ({
 export const IonModal = ({
   isOpen,
   children,
+  "aria-label": label,
 }: {
   isOpen: boolean;
   children: ReactNode;
-}) => (isOpen ? <section role="dialog">{children}</section> : null);
+  "aria-label"?: string;
+}) =>
+  isOpen ? (
+    <section role="dialog" aria-label={label}>
+      {children}
+    </section>
+  ) : null;
 export const IonContent = forwardRef<
   unknown,
   Props & { scrollEvents?: boolean; onIonScroll?: () => void }
@@ -85,8 +92,14 @@ export const IonSelect = ({
 export const IonSelectOption = ({
   children,
   value,
+  disabled,
 }: {
   children: ReactNode;
   value: string;
-}) => <option value={value}>{children}</option>;
+  disabled?: boolean;
+}) => (
+  <option value={value} disabled={disabled}>
+    {children}
+  </option>
+);
 export const setupIonicReact = () => {};

@@ -58,6 +58,7 @@ pub struct ClientSnapshot {
     pub selected_output: Option<String>,
     pub available_inputs: Vec<String>,
     pub available_outputs: Vec<String>,
+    pub device_names: std::collections::BTreeMap<String, String>,
     #[ts(inline)]
     pub transcript: Vec<TranscriptEntry>,
     pub observed_actions: Vec<String>,
@@ -95,6 +96,7 @@ impl ClientState {
         state
     }
     fn with_inventory(endpoint: String, inputs: Vec<String>, outputs: Vec<String>) -> Self {
+        let device_names = crate::native_media::device_names(&inputs, &outputs);
         let selected_input = inputs.first().cloned();
         let selected_output = outputs.first().cloned();
         let recovery = if cfg!(target_os = "macos") {
@@ -120,6 +122,7 @@ impl ClientState {
                 selected_output,
                 available_inputs: inputs,
                 available_outputs: outputs,
+                device_names,
                 transcript: vec![],
                 observed_actions: vec![],
                 recovery: recovery.into(),

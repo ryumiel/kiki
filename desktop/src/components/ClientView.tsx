@@ -273,6 +273,7 @@ export function ClientView({
         </IonFooter>
         <IonModal
           className="client-shell client-settings"
+          aria-label="Conversation settings"
           isOpen={settings}
           onDidDismiss={() => setSettings(false)}
         >
@@ -313,20 +314,30 @@ export function ClientView({
                         void run(() => selectClientDevice(kind, e.detail.value))
                       }
                     >
-                      <IonSelectOption value="">Unavailable</IonSelectOption>
+                      <IonSelectOption value="" disabled>
+                        Unavailable
+                      </IonSelectOption>
                       {client?.[
                         kind === "input"
                           ? "available_inputs"
                           : "available_outputs"
                       ].map((name) => (
                         <IonSelectOption key={name} value={name}>
-                          {name}
+                          {client.device_names?.[name] || name}
                         </IonSelectOption>
                       ))}
                     </IonSelect>
                   </IonItem>
                 ))}
               </IonList>
+              {restartRequired ? (
+                <p>Restart Kiki to change audio devices.</p>
+              ) : client?.operation_active ? (
+                <p>
+                  End the session on the conversation screen to change audio
+                  devices.
+                </p>
+              ) : null}
               <p>Endpoint: {client?.endpoint ?? "Loading…"}</p>
               <p>
                 Rio service: {client?.service_ready ? "ready" : "unavailable"}

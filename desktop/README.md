@@ -57,7 +57,9 @@ hold-to-talk remain below the independently scrolling transcript; mode, session
 status and recovery stay above it. Settings contains device selection, endpoint,
 readiness details, deployment configuration and DCS observed-action feedback.
 Done closes Settings; recovery information remains visible in its footer.
-Session controls stay on the conversation screen. Device selection is
+Session controls stay on the conversation screen. Device labels use system-provided
+names while selections retain stable IDs; unavailable names fall back to IDs.
+Device selection is
 disabled during an operation or pending deployment restart.
 
 Pilot messages align right; Rio/Tower messages align left. Instructor messages

@@ -377,6 +377,10 @@ This optional field extends v2 without changing its media profile. Deploy update
 Rio and desktop peers together: older strict clients reject role-bearing
 transcripts. There is no negotiation or fallback decoder.
 
+The Rust client snapshot includes a display-only `device_names` map from admitted
+audio device IDs to system-provided names. Selection commands still use the IDs;
+a missing name falls back to the ID and does not change readiness.
+
 The Rust client snapshot projects admitted messages as structured entries with
 resolved role, text and a worker-lifetime opaque ID. IDs distinguish identical
 text and remain stable while retained; they are presentation anchors, not

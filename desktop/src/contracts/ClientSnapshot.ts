@@ -17,6 +17,7 @@ export type ClientSnapshot = {
   selected_output: string | null;
   available_inputs: Array<string>;
   available_outputs: Array<string>;
+  device_names: { [key in string]?: string };
   transcript: Array<{
     id: string;
     role: "pilot" | "rio" | "tower" | "instructor";

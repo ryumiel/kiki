@@ -50,6 +50,7 @@ const client = {
   selected_output: null,
   available_inputs: [],
   available_outputs: [],
+  device_names: {},
   transcript: [],
   observed_actions: [],
   recovery:
@@ -548,4 +549,47 @@ describe("deployment composition", () => {
       ),
     ).toBe(true);
   });
+});
+
+it.each([
+  [
+    true,
+    false,
+    "End the session on the conversation screen to change audio devices.",
+  ],
+  [false, true, "Restart Kiki to change audio devices."],
+  [false, false, null],
+])("names Settings and explains device availability (%s, %s)", async (active, restart, hint) => {
+  invoke.mockImplementation(async (command: string) => {
+    if (command === "get_bootstrap")
+      return { ...bootstrap, restart_required: restart };
+    if (command === "get_client_snapshot")
+      return {
+        ...client,
+        operation_active: active,
+        selected_input: "coreaudio:BuiltInMicrophoneDevice",
+        selected_output: "coreaudio:BuiltInSpeakerDevice",
+        available_inputs: ["coreaudio:BuiltInMicrophoneDevice"],
+        available_outputs: ["coreaudio:BuiltInSpeakerDevice"],
+        device_names: {
+          "coreaudio:BuiltInMicrophoneDevice": "MacBook Air Microphone",
+          "coreaudio:BuiltInSpeakerDevice": "MacBook Air Speakers",
+        },
+      };
+    throw new Error(`unexpected command: ${command}`);
+  });
+  render(<App />);
+  fireEvent.click(await screen.findByRole("button", { name: "Settings" }));
+  expect(
+    screen.getByRole("dialog", { name: "Conversation settings" }),
+  ).toBeDefined();
+  if (hint) expect(screen.getByText(hint)).toBeDefined();
+  expect(screen.getByLabelText("Input device").hasAttribute("disabled")).toBe(
+    active || restart,
+  );
+  for (const option of screen.getAllByRole("option", { name: "Unavailable" })) {
+    expect(option.hasAttribute("disabled")).toBe(true);
+  }
+  fireEvent.click(screen.getByRole("button", { name: "Done" }));
+  expect(screen.queryByRole("dialog")).toBeNull();
 });

@@ -946,6 +946,35 @@ fn find_device(id: &str, input: bool) -> Result<cpal::Device, MediaError> {
 }
 
 /// Enumeration reads capabilities and stable IDs; it never builds a stream.
+/// Display-only metadata for admitted inventory IDs; command values remain IDs.
+pub(crate) fn device_names(
+    inputs: &[String],
+    outputs: &[String],
+) -> std::collections::BTreeMap<String, String> {
+    #[cfg(target_os = "macos")]
+    {
+        inputs
+            .iter()
+            .map(|id| (id, true))
+            .chain(outputs.iter().map(|id| (id, false)))
+            .filter_map(|(id, input)| {
+                let device = find_device(id, input).ok()?;
+                let description = device.description().ok()?;
+                let name = description.name().trim();
+                if name.is_empty() {
+                    return None;
+                }
+                Some((id.clone(), name.chars().take(256).collect()))
+            })
+            .collect()
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = (inputs, outputs);
+        std::collections::BTreeMap::new()
+    }
+}
+
 pub(crate) fn available_devices(input: bool) -> Vec<String> {
     #[cfg(target_os = "macos")]
     {
