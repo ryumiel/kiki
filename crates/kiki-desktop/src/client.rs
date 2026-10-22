@@ -20,6 +20,24 @@ pub enum ConversationMode {
     Training,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, TS)]
+#[serde(rename_all = "lowercase")]
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub enum TranscriptRole {
+    Pilot,
+    Rio,
+    Tower,
+    Instructor,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, TS)]
+pub struct TranscriptEntry {
+    pub id: String,
+    #[ts(inline)]
+    pub role: TranscriptRole,
+    pub text: String,
+}
+
 #[derive(Clone, Debug, Serialize, TS)]
 #[ts(export, export_to = "../../../desktop/src/contracts/")]
 pub struct ClientSnapshot {
@@ -40,7 +58,8 @@ pub struct ClientSnapshot {
     pub selected_output: Option<String>,
     pub available_inputs: Vec<String>,
     pub available_outputs: Vec<String>,
-    pub transcript: Vec<String>,
+    #[ts(inline)]
+    pub transcript: Vec<TranscriptEntry>,
     pub observed_actions: Vec<String>,
     pub recovery: String,
     pub restart_required: bool,
@@ -294,7 +313,11 @@ impl ClientState {
             s.available_outputs = vec!["fixture speaker".into()];
             s.selected_input = Some("fixture mic".into());
             s.selected_output = Some("fixture speaker".into());
-            s.transcript = vec!["fixture transcript".into()];
+            s.transcript = vec![TranscriptEntry {
+                id: "1".into(),
+                role: TranscriptRole::Rio,
+                text: "fixture transcript".into(),
+            }];
             s.observed_actions = vec!["fixture observation".into()];
             s.recovery = "In-process test fixture; no live service or media".into();
         }
@@ -427,7 +450,7 @@ mod tests {
         assert!(state.ptt(true).is_err());
         let first = state.start().unwrap();
         assert!(!first.core_ready);
-        assert_eq!(first.transcript, ["fixture transcript"]);
+        assert_eq!(first.transcript[0].text, "fixture transcript");
         assert!(!first.ptt_pressed);
         assert_eq!(
             state.start().unwrap().operation_generation,

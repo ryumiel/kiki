@@ -1,0 +1,277 @@
+.client-shell {
+  --ion-font-family:
+    Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  --ion-background-color: #111a26;
+  --ion-text-color: #e5edf5;
+  --ion-toolbar-background: #172230;
+  --ion-toolbar-color: #e5edf5;
+  --ion-item-background: #172230;
+  --ion-color-primary: #82b9ec;
+  --ion-color-primary-rgb: 130, 185, 236;
+  --ion-color-primary-contrast: #102134;
+  --ion-color-primary-shade: #72a3d0;
+  --ion-color-primary-tint: #8fc0ee;
+  font-family: var(--ion-font-family);
+  color: var(--ion-text-color);
+  background: var(--ion-background-color);
+}
+.client-shell ion-toolbar {
+  --background: #172230;
+  --color: #e5edf5;
+}
+.client-shell ion-content {
+  --background: #111a26;
+}
+.client-shell ion-header,
+.client-shell ion-footer {
+  box-shadow: none;
+}
+.client-shell ion-button {
+  letter-spacing: 0;
+  text-transform: none;
+  font-weight: 600;
+}
+.client-shell ion-title {
+  font-weight: 650;
+}
+.client-status {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 0 20px 12px;
+  background: #172230;
+  font-size: 12px;
+  color: #acbdce;
+}
+.client-status ion-badge {
+  --background: #273b50;
+  --color: #bad8f1;
+  font-weight: 500;
+  padding: 5px 9px;
+}
+.client-recovery {
+  padding: 8px 20px;
+  font-size: 12px;
+  line-height: 1.5;
+  color: #bdcddd;
+  background: #172230;
+  overflow-wrap: anywhere;
+  max-height: 20vh;
+  overflow-y: auto;
+}
+.client-error {
+  margin: 0;
+  padding: 8px 20px;
+  color: #ffb8a8;
+  background: #302725;
+  overflow-wrap: anywhere;
+  max-height: 15vh;
+  overflow-y: auto;
+}
+.client-transcript {
+  flex: 1;
+  min-height: 0;
+}
+.client-messages {
+  max-width: 720px;
+  margin: auto;
+  padding: 24px;
+  display: flex;
+  flex-direction: column;
+  gap: 20px;
+}
+.client-message {
+  max-width: 82%;
+  align-self: flex-start;
+  padding: 14px 17px;
+  border-radius: 14px;
+  background: #1c2939;
+  border: 1px solid #ffffff07;
+}
+.client-speaker {
+  font-size: 11px;
+  font-weight: 650;
+  letter-spacing: 0.02em;
+  color: #a9c7df;
+}
+.client-message p {
+  font-size: 14px;
+  margin: 7px 0 0;
+  line-height: 1.6;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.client-message-pilot {
+  align-self: flex-end;
+  background: #243c53;
+  border-color: #85b8e018;
+  border-bottom-right-radius: 4px;
+}
+.client-message-pilot .client-speaker {
+  color: #b8dafa;
+}
+.client-message-tower,
+.client-message-rio {
+  border-bottom-left-radius: 4px;
+}
+.client-message-instructor {
+  background: transparent;
+  border: 0;
+  border-left: 2px solid #6e8d89;
+  border-radius: 0;
+  padding: 3px 14px;
+  max-width: 88%;
+  color: #aebebf;
+}
+.client-message-instructor .client-speaker {
+  color: #a1bdb5;
+}
+.client-message-instructor p {
+  font-size: 13px;
+}
+.client-empty {
+  color: #acbdce;
+}
+.client-shell ion-footer {
+  background: #172230;
+  border-top: 1px solid #ffffff0c;
+}
+.client-controls {
+  max-width: 768px;
+  margin: auto;
+  padding: 12px 20px calc(10px + env(safe-area-inset-bottom, 0px));
+}
+.client-session-controls {
+  display: flex;
+  align-items: stretch;
+  gap: 8px;
+}
+.client-session-controls ion-button {
+  min-height: 46px;
+  margin: 0;
+  --border-radius: 10px;
+}
+.client-session-controls ion-button[fill="outline"] {
+  --border-color: #52677b;
+  --color: #b9c9d8;
+  --border-width: 1px;
+  font-size: 13px;
+}
+.client-ptt {
+  flex: 1;
+  touch-action: none;
+  user-select: none;
+  font-size: 14px;
+}
+.client-transmitting {
+  --background: #a9dfc6;
+  --color: #10291f;
+  --background-activated: #98ccb4;
+  box-shadow: 0 0 0 3px #a9dfc630;
+  border-radius: 10px;
+}
+.client-control-hint {
+  text-align: center;
+  color: #91a5b9;
+  font-size: 11px;
+  padding-top: 9px;
+  min-height: 14px;
+}
+.client-latest {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-wrap: wrap;
+  gap: 4px;
+  background: #172230;
+  font-size: 12px;
+  color: #acbdce;
+  padding: 0 8px;
+}
+.client-settings {
+  --width: 540px;
+  --height: 80%;
+}
+.client-settings-body {
+  padding: 16px;
+  font-size: 14px;
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+}
+.client-settings-body h2 {
+  font-size: 16px;
+}
+.client-settings-body pre {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.client-settings-body select {
+  max-width: 100%;
+  background: #243c53;
+  color: #e5edf5;
+  padding: 8px;
+  border: 1px solid #52677b;
+  border-radius: 6px;
+}
+.client-modal-controls {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 16px calc(8px + env(safe-area-inset-bottom, 0px));
+}
+.client-transcript::part(scroll):focus-visible {
+  outline: 2px solid var(--ion-color-primary);
+  outline-offset: -3px;
+}
+.client-sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+  border: 0;
+}
+@media (max-width: 540px) {
+  .client-messages {
+    padding: 20px 16px;
+    gap: 18px;
+  }
+  .client-message {
+    max-width: 88%;
+    padding: 12px 14px;
+  }
+  .client-message-instructor {
+    padding: 3px 12px;
+  }
+  .client-status {
+    padding: 0 16px 12px;
+  }
+  .client-controls {
+    padding-left: 12px;
+    padding-right: 12px;
+  }
+  .client-session-controls {
+    gap: 5px;
+  }
+  .client-session-controls ion-button[fill="outline"] {
+    font-size: 12px;
+    --padding-start: 10px;
+    --padding-end: 10px;
+  }
+  .client-ptt {
+    font-size: 13px;
+  }
+  .client-settings {
+    --width: 100%;
+    --height: 100%;
+  }
+}
+
+.client-title {
+  margin: 0;
+  font: inherit;
+}

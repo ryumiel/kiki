@@ -117,6 +117,7 @@ export interface ConversationObserver {
     speaker: "pilot" | "rio",
     text: string,
     final: boolean,
+    role?: NativeTranscriptEvent["role"],
   ) => void;
   nativeAudio?: (
     operationId: string,
@@ -845,12 +846,15 @@ export class ConversationSession {
     )
       return false;
     try {
+      if (event.role !== undefined && this.mode !== "training")
+        throw new Error("TRANSCRIPT_ROLE_REJECTED");
       if (typeof event.text !== "string" || event.text.length > 8192)
         throw new Error("TRANSCRIPT_TOO_LONG");
       encodeNativeClient("server", {
         type: "transcript",
         operation_id: op.id,
         speaker: event.speaker,
+        ...(event.role !== undefined ? { role: event.role } : {}),
         text: event.text,
         final: event.final,
       });
@@ -860,6 +864,7 @@ export class ConversationSession {
           event.speaker,
           event.text,
           event.final,
+          event.role,
         );
       else
         this.observer.transcript?.(

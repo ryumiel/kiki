@@ -1,6 +1,6 @@
 //! One attachment and its device owner. The UI only exchanges bounded commands
 //! and snapshots with this worker; no provider or service process lives here.
-use crate::client::{ClientSnapshot, ConversationMode};
+use crate::client::{ClientSnapshot, ConversationMode, TranscriptEntry, TranscriptRole};
 use crate::error::{DesktopCommandError, DesktopErrorCode};
 use crate::native_client::{self, Decoder, Direction};
 use crate::native_media::{DeviceMedia, FinalAudio};
@@ -192,6 +192,7 @@ struct Worker {
     end_completed: bool,
     next_request: i32,
     next_utterance: i32,
+    next_transcript: u64,
     operation: Option<String>,
     ended_operation: Option<String>,
     press_pending: Option<i32>,
@@ -262,6 +263,7 @@ impl Worker {
             end_completed: false,
             next_request: 0,
             next_utterance: 0,
+            next_transcript: 0,
             operation: None,
             ended_operation: None,
             press_pending: None,
@@ -747,24 +749,37 @@ impl Worker {
                 }
             }
             "transcript" => {
-                if value["operation_id"].as_str() == self.operation.as_deref() {
-                    let mut s = self.snapshot.lock();
-                    let text = value["text"]
-                        .as_str()
-                        .unwrap_or_default()
-                        .chars()
-                        .take(4090)
-                        .collect::<String>();
-                    s.transcript.push(
-                        format!(
-                            "{}: {}",
-                            value["speaker"].as_str().unwrap_or_default(),
-                            text
-                        )
-                        .chars()
-                        .take(4096)
-                        .collect(),
+                if value.get("role").is_some() && self.mode != Some(ConversationMode::Training) {
+                    self.disconnect(
+                        "Rio sent an incompatible transcript role. Update both Rio and the client",
                     );
+                    return;
+                }
+                if self.operation.is_some()
+                    && value["operation_id"].as_str() == self.operation.as_deref()
+                {
+                    let Some(id) = self.next_transcript.checked_add(1) else {
+                        self.disconnect("Transcript identity exhausted; restart Kiki");
+                        return;
+                    };
+                    self.next_transcript = id;
+                    let role = match value["role"].as_str() {
+                        Some("tower") => TranscriptRole::Tower,
+                        Some("instructor") => TranscriptRole::Instructor,
+                        _ if value["speaker"] == "pilot" => TranscriptRole::Pilot,
+                        _ => TranscriptRole::Rio,
+                    };
+                    let mut s = self.snapshot.lock();
+                    s.transcript.push(TranscriptEntry {
+                        id: id.to_string(),
+                        role,
+                        text: value["text"]
+                            .as_str()
+                            .unwrap_or_default()
+                            .chars()
+                            .take(4090)
+                            .collect(),
+                    });
                     if s.transcript.len() > 128 {
                         s.transcript.remove(0);
                     }
@@ -2187,6 +2202,94 @@ mod tests {
             Some(ConversationMode::General)
         );
         transport.stop();
+    }
+
+    #[test]
+    fn transcript_roles_and_identity_survive_bounded_rotation() {
+        let (_tx, rx) = mpsc::sync_channel(1);
+        let (_end_tx, end_rx) = mpsc::sync_channel(1);
+        let state = snapshot(Path::new("/private/tmp/unused.sock"));
+        let mut worker = Worker::new(
+            PathBuf::new(),
+            Arc::clone(&state),
+            rx,
+            end_rx,
+            Arc::new(AtomicBool::new(false)),
+            Arc::new(AtomicBool::new(false)),
+        );
+        worker.hello = true;
+        worker.mode = Some(ConversationMode::Training);
+        worker.operation = Some(OP.into());
+        for role in [None, Some("tower"), Some("instructor")] {
+            let mut message = json!({"type":"transcript","operation_id":OP,"speaker":"rio","text":"Repeated","final":true});
+            if let Some(role) = role {
+                message["role"] = role.into();
+            }
+            native_client::encode(Direction::Server, &message).unwrap();
+            worker.receive(message);
+        }
+        assert_eq!(
+            state
+                .lock()
+                .transcript
+                .iter()
+                .map(|e| e.role)
+                .collect::<Vec<_>>(),
+            [
+                TranscriptRole::Rio,
+                TranscriptRole::Tower,
+                TranscriptRole::Instructor
+            ]
+        );
+        let anchor = state.lock().transcript[2].clone();
+        for _ in 0..127 {
+            worker.receive(json!({"type":"transcript","operation_id":OP,"speaker":"pilot","text":"Repeated","final":false}));
+        }
+        let snapshot = state.lock();
+        assert_eq!(snapshot.transcript.len(), 128);
+        assert_eq!(snapshot.transcript[0], anchor);
+        assert_eq!(
+            snapshot
+                .transcript
+                .iter()
+                .map(|e| &e.id)
+                .collect::<HashSet<_>>()
+                .len(),
+            128
+        );
+        assert_eq!(snapshot.transcript[127].role, TranscriptRole::Pilot);
+        drop(snapshot);
+        let last_id = worker.next_transcript;
+        worker.disconnect("fixture reset");
+        assert!(state.lock().transcript.is_empty());
+        assert_eq!(worker.next_transcript, last_id);
+    }
+
+    #[test]
+    fn refined_transcript_role_rejects_non_training_attachment() {
+        for mode in [ConversationMode::General, ConversationMode::Dcs] {
+            let (_tx, rx) = mpsc::sync_channel(1);
+            let (_end_tx, end_rx) = mpsc::sync_channel(1);
+            let state = snapshot(Path::new("/private/tmp/unused.sock"));
+            let mut worker = Worker::new(
+                PathBuf::new(),
+                Arc::clone(&state),
+                rx,
+                end_rx,
+                Arc::new(AtomicBool::new(false)),
+                Arc::new(AtomicBool::new(false)),
+            );
+            worker.hello = true;
+            worker.mode = Some(mode);
+            worker.operation = Some(OP.into());
+            worker.receive(json!({"type":"transcript","operation_id":OP,"speaker":"rio","role":"tower","text":"Rejected","final":true}));
+            assert!(state.lock().transcript.is_empty());
+            assert!(state
+                .lock()
+                .recovery
+                .contains("incompatible transcript role"));
+            assert!(worker.operation.is_none());
+        }
     }
 
     #[test]

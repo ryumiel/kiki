@@ -646,6 +646,9 @@
             "speaker": {
               "enum": ["pilot", "rio"]
             },
+            "role": {
+              "enum": ["tower", "instructor"]
+            },
             "text": {
               "type": "string",
               "maxLength": 4096
@@ -655,7 +658,13 @@
             }
           },
           "required": ["type", "operation_id", "speaker", "text", "final"],
-          "additionalProperties": false
+          "additionalProperties": false,
+          "allOf": [
+            {
+              "if": { "properties": { "role": {} }, "required": ["role"] },
+              "then": { "properties": { "speaker": { "const": "rio" } } }
+            }
+          ]
         },
         {
           "type": "object",

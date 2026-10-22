@@ -1,3 +1,23 @@
+import {
+  IonApp,
+  IonBadge,
+  IonButton,
+  IonButtons,
+  IonContent,
+  IonFooter,
+  IonHeader,
+  IonItem,
+  IonList,
+  IonModal,
+  IonPage,
+  IonSelect,
+  IonSelectOption,
+  IonTitle,
+  IonToolbar,
+  setupIonicReact,
+} from "@ionic/react";
+import "@ionic/react/css/core.css";
+import "./ClientView.css";
 import { useEffect, useRef, useState } from "react";
 import {
   type BootstrapSnapshot,
@@ -8,7 +28,10 @@ import {
   selectClientDevice,
   startClient,
 } from "../core/deploymentApi";
+import { ClientTranscript } from "./ClientTranscript";
 import { DeploymentSettings } from "./DeploymentSettings";
+
+setupIonicReact();
 
 export function ClientView({
   bootstrap,
@@ -18,6 +41,8 @@ export function ClientView({
   onBootstrap: (next: BootstrapSnapshot) => void;
 }) {
   const [client, setClient] = useState<ClientSnapshot | null>(null);
+  const [settings, setSettings] = useState(false);
+  const [pressing, setPressing] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const refreshId = useRef(0);
   const refreshBusy = useRef(false);
@@ -55,10 +80,12 @@ export function ClientView({
     const release = () => {
       if (held.current) {
         held.current = false;
+        setPressing(false);
         void clientPtt(false).catch(() => {});
       }
     };
     window.addEventListener("blur", release);
+    document.addEventListener("visibilitychange", release);
     return () => {
       active = false;
       mounted.current = false;
@@ -66,6 +93,7 @@ export function ClientView({
       commandId.current++;
       window.clearInterval(timer);
       window.removeEventListener("blur", release);
+      document.removeEventListener("visibilitychange", release);
       release();
     };
   }, []);
@@ -81,6 +109,8 @@ export function ClientView({
     } catch (e) {
       if (mounted.current && current === commandId.current) {
         stateEpoch.current++;
+        held.current = false;
+        setPressing(false);
         setError(String(e));
       }
     }
@@ -88,6 +118,7 @@ export function ClientView({
   function ptt(pressed: boolean) {
     if (held.current === pressed) return;
     held.current = pressed;
+    setPressing(pressed);
     void run(() => clientPtt(pressed));
   }
   const mode =
@@ -101,169 +132,275 @@ export function ClientView({
       : null;
   const restartRequired =
     bootstrap.restart_required || client?.restart_required;
+  const canStart =
+    !!client &&
+    !!mode &&
+    !restartRequired &&
+    client.service_ready &&
+    client.authorized &&
+    client.input_ready &&
+    client.output_ready;
+  const canTalk =
+    canStart && !!client?.operation_active && client.provider_ready;
+  const transmitting = canTalk && !!client?.ptt_pressed;
+  const requesting = canTalk && pressing && !transmitting;
+  useEffect(() => {
+    if (!canTalk && held.current) {
+      held.current = false;
+      setPressing(false);
+      void clientPtt(false).catch(() => {});
+    }
+  }, [canTalk]);
+  const status = restartRequired
+    ? "Restart required"
+    : !client?.service_ready
+      ? "Disconnected"
+      : !client.authorized
+        ? "Authorization unavailable"
+        : !client.input_ready || !client.output_ready
+          ? "Check devices"
+          : transmitting
+            ? "Transmitting"
+            : client.operation_active
+              ? client.provider_ready
+                ? "Session active"
+                : "Provider unavailable"
+              : "Ready to start";
+  const modeLabel =
+    mode === "training"
+      ? "Training"
+      : mode === "general"
+        ? "General"
+        : mode === "dcs"
+          ? "DCS"
+          : "Unknown";
+  const recovery = (
+    <div className="client-recovery" role="status">
+      {client?.recovery ?? "Checking client state…"}
+      {restartRequired && (
+        <span> Restart Kiki to apply the saved deployment mode.</span>
+      )}
+    </div>
+  );
+  const end = () => {
+    ptt(false);
+    void run(endClient);
+  };
   return (
-    <main className="tab-content client-view">
-      <h1>Rio client</h1>
-      <DeploymentSettings bootstrap={bootstrap} onChange={onBootstrap} />
-      <p>Endpoint: {client?.endpoint ?? "Loading…"}</p>
-      <p>
-        Conversation mode:{" "}
-        {mode === "training"
-          ? "Training"
-          : mode === "general"
-            ? "General"
-            : mode === "dcs"
-              ? "DCS"
-              : "Unknown — connect to a compatible Rio service"}
-      </p>
-      <p>
-        Rio service: {client?.service_ready ? "ready" : "unavailable"}
-        {"; "}
-        authorization: {client?.authorized ? "authorized" : "unavailable"}
-      </p>
-      <p>
-        Operation: {client?.operation_active ? "active" : "idle"}; provider:{" "}
-        {client?.provider_ready
-          ? "ready"
-          : client?.operation_active
-            ? "unavailable"
-            : "not started"}
-      </p>
-      <p>
-        Input device: {client?.input_ready ? "ready" : "unavailable"}; output
-        device: {client?.output_ready ? "ready" : "unavailable"}
-      </p>
-      <p>
-        Core actions:{" "}
-        {mode === "general" || mode === "training"
-          ? "not applicable"
-          : mode === "dcs"
-            ? client?.core_ready
-              ? "ready"
-              : "unavailable"
-            : "unknown"}
-      </p>
-      <p>{client?.recovery ?? "Checking client state…"}</p>
-      <div>
-        <button
-          type="button"
-          disabled={
-            !client ||
-            !mode ||
-            restartRequired ||
-            !client.service_ready ||
-            !client.authorized ||
-            !client.input_ready ||
-            !client.output_ready
-          }
-          onClick={() => void run(startClient)}
-        >
-          Start
-        </button>
-        <button
-          type="button"
-          disabled={!client}
-          onClick={() => {
-            ptt(false);
-            void run(endClient);
-          }}
-        >
-          End
-        </button>
-        <button
-          type="button"
-          disabled={
-            !client?.operation_active ||
-            !mode ||
-            restartRequired ||
-            !client.provider_ready ||
-            !client.input_ready ||
-            !client.output_ready
-          }
-          onPointerDown={() => ptt(true)}
-          onPointerUp={() => ptt(false)}
-          onPointerCancel={() => ptt(false)}
-          onPointerLeave={() => ptt(false)}
-          onBlur={() => ptt(false)}
-          onKeyDown={(e) => {
-            if (e.key === " " || e.key === "Enter") ptt(true);
-          }}
-          onKeyUp={(e) => {
-            if (e.key === " " || e.key === "Enter") ptt(false);
-          }}
-        >
-          PTT
-        </button>
-      </div>
-      <label>
-        Input device{" "}
-        <select
-          disabled={!client?.available_inputs.length || client.operation_active}
-          value={client?.selected_input ?? ""}
-          onChange={(e) =>
-            void run(() => selectClientDevice("input", e.target.value))
-          }
-        >
-          <option value="">Unavailable</option>
-          {client?.available_inputs.map((name) => (
-            <option key={name}>{name}</option>
-          ))}
-        </select>
-      </label>
-      <label>
-        Output device{" "}
-        <select
-          disabled={
-            !client?.available_outputs.length || client.operation_active
-          }
-          value={client?.selected_output ?? ""}
-          onChange={(e) =>
-            void run(() => selectClientDevice("output", e.target.value))
-          }
-        >
-          <option value="">Unavailable</option>
-          {client?.available_outputs.map((name) => (
-            <option key={name}>{name}</option>
-          ))}
-        </select>
-      </label>
-      <section>
-        <h2>Transcript</h2>
-        {client?.transcript.length ? (
-          <pre>{client.transcript.join("\n")}</pre>
-        ) : (
-          <p>No transcript</p>
-        )}
-      </section>
-      {mode === "training" ? (
-        <p>
-          Fallon departure training. Start, then hold PTT and say “Begin the
-          drill”. Request help or review at any time; End discards the drill. No
-          Core or DCS actions.
-        </p>
-      ) : mode === "general" ? (
-        <p>
-          General conversation has no action tools and does not require Core or
-          DCS.
-        </p>
-      ) : mode === "dcs" ? (
-        <section>
-          <h2>Observed actions</h2>
-          {client?.observed_actions.length ? (
-            <pre>{client.observed_actions.join("\n")}</pre>
-          ) : (
-            <p>
-              No observed actions; Core readiness is independent of voice
-              readiness.
+    <IonApp className="client-shell">
+      <IonPage>
+        <IonHeader>
+          <IonToolbar>
+            <IonTitle>
+              <h1 className="client-title">Rio client</h1>
+            </IonTitle>
+            <IonButtons slot="end">
+              <IonButton
+                onClick={() => {
+                  ptt(false);
+                  setSettings(true);
+                }}
+              >
+                Settings
+              </IonButton>
+            </IonButtons>
+          </IonToolbar>
+          <div className="client-status">
+            <IonBadge aria-label={`Conversation mode: ${modeLabel}`}>
+              {modeLabel}
+            </IonBadge>
+            <span>{status}</span>
+          </div>
+          {recovery}
+          {error && (
+            <p className="client-error" role="alert">
+              {error}
             </p>
           )}
-        </section>
-      ) : null}
-      <p>
-        Core and Rio runtime controls, patching, local capture, VR and intent
-        testing are unavailable in Rio client mode.
-      </p>
-      {error && <p role="alert">{error}</p>}
-    </main>
+        </IonHeader>
+        <ClientTranscript entries={client?.transcript ?? []} />
+        <IonFooter>
+          <div className="client-controls">
+            <div className="client-session-controls">
+              <IonButton
+                fill="outline"
+                disabled={!canStart || !!client?.operation_active}
+                onClick={() => void run(startClient)}
+              >
+                Start
+              </IonButton>
+              <IonButton fill="outline" disabled={!client} onClick={end}>
+                End
+              </IonButton>
+              <IonButton
+                className={`client-ptt ${transmitting ? "client-transmitting" : ""}`}
+                aria-label="PTT"
+                aria-pressed={transmitting}
+                disabled={!canTalk}
+                onPointerDown={() => ptt(true)}
+                onPointerUp={() => ptt(false)}
+                onPointerCancel={() => ptt(false)}
+                onPointerLeave={() => ptt(false)}
+                onBlur={() => ptt(false)}
+                onKeyDown={(e) => {
+                  if (e.key === " " || e.key === "Enter") {
+                    e.preventDefault();
+                    ptt(true);
+                  }
+                }}
+                onKeyUp={(e) => {
+                  if (e.key === " " || e.key === "Enter") {
+                    e.preventDefault();
+                    ptt(false);
+                  }
+                }}
+              >
+                {transmitting
+                  ? "Transmitting…"
+                  : requesting
+                    ? "Requesting…"
+                    : "Hold to talk"}
+              </IonButton>
+            </div>
+            <div className="client-control-hint">
+              {transmitting
+                ? "Release to stop transmitting"
+                : canTalk
+                  ? "Hold the button while speaking"
+                  : "Start a session to use push-to-talk"}
+            </div>
+          </div>
+        </IonFooter>
+        <IonModal
+          className="client-shell client-settings"
+          isOpen={settings}
+          onDidDismiss={() => setSettings(false)}
+        >
+          <IonHeader>
+            <IonToolbar>
+              <IonTitle>Conversation settings</IonTitle>
+              <IonButtons slot="end">
+                <IonButton onClick={() => setSettings(false)}>Done</IonButton>
+              </IonButtons>
+            </IonToolbar>
+          </IonHeader>
+          <IonContent>
+            <div className="client-settings-body">
+              <IonList>
+                {(["input", "output"] as const).map((kind) => (
+                  <IonItem key={kind}>
+                    <IonSelect
+                      label={`${kind === "input" ? "Input" : "Output"} device`}
+                      interface="popover"
+                      disabled={
+                        !client ||
+                        !client[
+                          kind === "input"
+                            ? "available_inputs"
+                            : "available_outputs"
+                        ].length ||
+                        client.operation_active ||
+                        !!restartRequired
+                      }
+                      value={
+                        client?.[
+                          kind === "input"
+                            ? "selected_input"
+                            : "selected_output"
+                        ] ?? ""
+                      }
+                      onIonChange={(e) =>
+                        void run(() => selectClientDevice(kind, e.detail.value))
+                      }
+                    >
+                      <IonSelectOption value="">Unavailable</IonSelectOption>
+                      {client?.[
+                        kind === "input"
+                          ? "available_inputs"
+                          : "available_outputs"
+                      ].map((name) => (
+                        <IonSelectOption key={name} value={name}>
+                          {name}
+                        </IonSelectOption>
+                      ))}
+                    </IonSelect>
+                  </IonItem>
+                ))}
+              </IonList>
+              <p>Endpoint: {client?.endpoint ?? "Loading…"}</p>
+              <p>
+                Rio service: {client?.service_ready ? "ready" : "unavailable"}
+                {"; "}
+                authorization:{" "}
+                {client?.authorized ? "authorized" : "unavailable"}
+              </p>
+              <p>
+                Provider:{" "}
+                {client?.provider_ready
+                  ? "ready"
+                  : client?.operation_active
+                    ? "unavailable"
+                    : "not started"}
+              </p>
+              <p>
+                Core actions:{" "}
+                {mode === "general" || mode === "training"
+                  ? "not applicable"
+                  : mode === "dcs"
+                    ? client?.core_ready
+                      ? "ready"
+                      : "unavailable"
+                    : "unknown"}
+              </p>
+              {mode === "training" ? (
+                <p>
+                  Fallon departure training. Start, then hold PTT and say “Begin
+                  the drill”. Request help or review at any time; End discards
+                  the drill. No Core or DCS actions.
+                </p>
+              ) : mode === "general" ? (
+                <p>
+                  General conversation has no action tools and does not require
+                  Core or DCS.
+                </p>
+              ) : mode === "dcs" ? (
+                <section>
+                  <h2>Observed actions</h2>
+                  <pre>
+                    {client?.observed_actions.length
+                      ? client.observed_actions.join("\n")
+                      : "No observed actions; Core readiness is independent of voice readiness."}
+                  </pre>
+                </section>
+              ) : null}
+              <DeploymentSettings
+                bootstrap={bootstrap}
+                onChange={onBootstrap}
+              />
+              <p>
+                Core and Rio runtime controls, patching, local capture, VR and
+                intent testing are unavailable in Rio client mode.
+              </p>
+            </div>
+          </IonContent>
+          <IonFooter>
+            {recovery}
+            {error && (
+              <p className="client-error" role="alert">
+                {error}
+              </p>
+            )}
+            <div className="client-modal-controls">
+              <IonButton fill="outline" disabled={!client} onClick={end}>
+                End
+              </IonButton>
+              <IonButton onClick={() => setSettings(false)}>
+                Return to conversation
+              </IonButton>
+            </div>
+          </IonFooter>
+        </IonModal>
+      </IonPage>
+    </IonApp>
   );
 }

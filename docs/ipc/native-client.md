@@ -364,8 +364,25 @@ The provider adapter must test realistic output bursts, blocked playback and
 interruption through its actual path. The desktop device tests cover bounded
 capture, output queues and conservative measured progress without claiming
 physical playback qualification.
-Transcript text is bounded display
-content, not execution evidence or durable history.
+Transcript text is bounded display content, not execution evidence or durable
+history. The schema permits an optional Training display role on Rio speech.
+The Training adapter supplies Tower attribution for Role Voice Provider output
+and Instructor attribution for Flight Instructor output, including forwarded
+provider transcripts. Pilot events omit it. Session admission and the desktop
+require Training mode for a present role; invalid role data follows the existing
+invalid-event path before projection. An absent role remains valid and displays
+the generic speaker. Display attribution never grants turn or audio authority.
+
+This optional field extends v2 without changing its media profile. Deploy updated
+Rio and desktop peers together: older strict clients reject role-bearing
+transcripts. There is no negotiation or fallback decoder.
+
+The Rust client snapshot projects admitted messages as structured entries with
+resolved role, text and a worker-lifetime opaque ID. IDs distinguish identical
+text and remain stable while retained; they are presentation anchors, not
+provider identities. The buffer retains 128 entries in arrival order, including
+partial and final events independently. Disconnect clears it. The desktop owns
+scrolling and presentation as described in the [client guide](../../desktop/README.md#rio-client-mode).
 
 ## Required schema formats
 

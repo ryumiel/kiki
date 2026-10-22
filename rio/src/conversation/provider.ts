@@ -52,6 +52,7 @@ export interface NativeTranscriptEvent {
   operationId: string;
   responseId: string | null;
   speaker: "pilot" | "rio";
+  role?: "tower" | "instructor";
   text: string;
   final: boolean;
 }

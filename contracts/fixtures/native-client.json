@@ -1035,5 +1035,70 @@
       "request_id": 1,
       "version": 3
     }
+  },
+  {
+    "name": "transcript display role tower",
+    "direction": "server",
+    "valid": true,
+    "message": {
+      "type": "transcript",
+      "operation_id": "0123456789abcdef0123456789abcdef",
+      "speaker": "rio",
+      "text": "Cleared for takeoff.",
+      "final": true,
+      "role": "tower"
+    }
+  },
+  {
+    "name": "transcript display role instructor",
+    "direction": "server",
+    "valid": true,
+    "message": {
+      "type": "transcript",
+      "operation_id": "0123456789abcdef0123456789abcdef",
+      "speaker": "rio",
+      "text": "Cleared for takeoff.",
+      "final": true,
+      "role": "instructor"
+    }
+  },
+  {
+    "name": "transcript display role unknown",
+    "direction": "server",
+    "valid": false,
+    "message": {
+      "type": "transcript",
+      "operation_id": "0123456789abcdef0123456789abcdef",
+      "speaker": "rio",
+      "text": "Cleared for takeoff.",
+      "final": true,
+      "role": "unknown"
+    }
+  },
+  {
+    "name": "transcript display role null",
+    "direction": "server",
+    "valid": false,
+    "message": {
+      "type": "transcript",
+      "operation_id": "0123456789abcdef0123456789abcdef",
+      "speaker": "rio",
+      "text": "Cleared for takeoff.",
+      "final": true,
+      "role": null
+    }
+  },
+  {
+    "name": "transcript display role pilot role",
+    "direction": "server",
+    "valid": false,
+    "message": {
+      "type": "transcript",
+      "operation_id": "0123456789abcdef0123456789abcdef",
+      "speaker": "pilot",
+      "text": "Cleared for takeoff.",
+      "final": true,
+      "role": "tower"
+    }
   }
 ]

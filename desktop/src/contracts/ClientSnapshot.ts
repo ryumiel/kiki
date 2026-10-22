@@ -17,7 +17,11 @@ export type ClientSnapshot = {
   selected_output: string | null;
   available_inputs: Array<string>;
   available_outputs: Array<string>;
-  transcript: Array<string>;
+  transcript: Array<{
+    id: string;
+    role: "pilot" | "rio" | "tower" | "instructor";
+    text: string;
+  }>;
   observed_actions: Array<string>;
   recovery: string;
   restart_required: boolean;

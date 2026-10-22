@@ -52,8 +52,8 @@ const conversation = new ConversationSession(
     },
   },
   {
-    nativeTranscript: (id, speaker, text, final) =>
-      gateway?.nativeTranscript(id, speaker, text, final),
+    nativeTranscript: (id, speaker, text, final, role) =>
+      gateway?.nativeTranscript(id, speaker, text, final, role),
     nativeAudio: (id, outputId, start, pcm) =>
       gateway?.nativeAudio(id, outputId, start, pcm) ?? false,
     nativeOutputDone: (id, outputId, finalSamples) =>

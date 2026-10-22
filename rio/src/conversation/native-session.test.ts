@@ -2277,7 +2277,13 @@ it("bounds identified provider transcripts before observer delivery", async () =
   expect(provider.emitNativeTranscript(op, null, "pilot", "Texaco", true)).toBe(
     true,
   );
-  expect(nativeTranscript).toHaveBeenCalledWith(op, "pilot", "Texaco", true);
+  expect(nativeTranscript).toHaveBeenCalledWith(
+    op,
+    "pilot",
+    "Texaco",
+    true,
+    undefined,
+  );
   commit(session, op);
   provider.emitNativeResponse(op, "response-one");
   expect(
@@ -2632,4 +2638,56 @@ it("keeps empty-input retirement owned while End waits for discard", async () =>
   await vi.waitFor(() => expect(provider.getStatus().state).toBe("idle"));
   expect(session.nativePress(op, 2)).toBe(false);
   expect(provider.emitNativeResponse(op, "ended-empty")).toBe(false);
+});
+
+it.each([
+  "training",
+  "general",
+  "dcs",
+] as const)("admits refined roles only for bound Training (%s)", async (mode) => {
+  const provider = new DeterministicProvider(true);
+  const nativeTranscript = vi.fn();
+  const session = new ConversationSession(
+    { sendToolRequest: vi.fn() },
+    { nativeTranscript },
+    10000,
+    mode,
+  );
+  sessions.push(session);
+  const op = await start(session, provider);
+  commit(session, op);
+  expect(provider.emitNativeResponse(op, "response-role")).toBe(true);
+  expect(
+    provider.emitNativeTranscript(
+      op,
+      "response-role",
+      "rio",
+      "Cleared",
+      true,
+      "tower",
+    ),
+  ).toBe(mode === "training");
+  if (mode === "training") {
+    expect(nativeTranscript).toHaveBeenCalledWith(
+      op,
+      "rio",
+      "Cleared",
+      true,
+      "tower",
+    );
+    expect(
+      provider.emitNativeTranscript(
+        "stale",
+        "response-role",
+        "rio",
+        "Stale",
+        true,
+        "instructor",
+      ),
+    ).toBe(false);
+    expect(nativeTranscript).toHaveBeenCalledTimes(1);
+  } else {
+    expect(nativeTranscript).not.toHaveBeenCalled();
+    expect(session.nativeOperationId()).toBeNull();
+  }
 });
