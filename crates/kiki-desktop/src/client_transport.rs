@@ -193,6 +193,7 @@ struct Worker {
     next_request: i32,
     next_utterance: i32,
     next_transcript: u64,
+    pending_transcript: Option<(TranscriptRole, String)>,
     operation: Option<String>,
     ended_operation: Option<String>,
     press_pending: Option<i32>,
@@ -264,6 +265,7 @@ impl Worker {
             next_request: 0,
             next_utterance: 0,
             next_transcript: 0,
+            pending_transcript: None,
             operation: None,
             ended_operation: None,
             press_pending: None,
@@ -508,6 +510,7 @@ impl Worker {
                     return;
                 };
                 self.next_utterance = utterance;
+                self.pending_transcript = None;
                 match self.issue("ptt_press", json!({"operation_id":operation,"utterance_id":utterance,"interrupted_output_id":interrupted,"played_samples":played}), Some(reply)) {
                     Ok(id) => self.press_pending = Some(id), Err(_) => self.desired_hold = false,
                 }
@@ -758,31 +761,50 @@ impl Worker {
                 if self.operation.is_some()
                     && value["operation_id"].as_str() == self.operation.as_deref()
                 {
-                    let Some(id) = self.next_transcript.checked_add(1) else {
-                        self.disconnect("Transcript identity exhausted; restart Kiki");
-                        return;
-                    };
-                    self.next_transcript = id;
                     let role = match value["role"].as_str() {
                         Some("tower") => TranscriptRole::Tower,
                         Some("instructor") => TranscriptRole::Instructor,
                         _ if value["speaker"] == "pilot" => TranscriptRole::Pilot,
                         _ => TranscriptRole::Rio,
                     };
+                    let text: String = value["text"]
+                        .as_str()
+                        .unwrap_or_default()
+                        .chars()
+                        .take(4090)
+                        .collect();
                     let mut s = self.snapshot.lock();
-                    s.transcript.push(TranscriptEntry {
-                        id: id.to_string(),
-                        role,
-                        text: value["text"]
-                            .as_str()
-                            .unwrap_or_default()
-                            .chars()
-                            .take(4090)
-                            .collect(),
-                    });
-                    if s.transcript.len() > 128 {
-                        s.transcript.remove(0);
-                    }
+                    let existing = self
+                        .pending_transcript
+                        .as_ref()
+                        .filter(|(pending_role, _)| *pending_role == role)
+                        .and_then(|(_, id)| s.transcript.iter().position(|entry| &entry.id == id));
+                    let id = if let Some(index) = existing {
+                        s.transcript[index].text = text;
+                        s.transcript[index].id.clone()
+                    } else {
+                        let Some(id) = self.next_transcript.checked_add(1) else {
+                            drop(s);
+                            self.disconnect("Transcript identity exhausted; restart Kiki");
+                            return;
+                        };
+                        self.next_transcript = id;
+                        let id = id.to_string();
+                        s.transcript.push(TranscriptEntry {
+                            id: id.clone(),
+                            role,
+                            text,
+                        });
+                        if s.transcript.len() > 128 {
+                            s.transcript.remove(0);
+                        }
+                        id
+                    };
+                    self.pending_transcript = if value["final"] == true {
+                        None
+                    } else {
+                        Some((role, id))
+                    };
                 }
             }
             "outcome" => self.outcomes(std::slice::from_ref(&value["record"])),
@@ -1482,6 +1504,7 @@ impl Worker {
         }
     }
     fn abort_input(&mut self, reason: &str) {
+        self.pending_transcript = None;
         let utterance = self
             .pressed
             .take()
@@ -1527,6 +1550,7 @@ impl Worker {
                 snapshot.recovery = "Device cleanup failed; restart Kiki".into();
             }
         }
+        self.pending_transcript = None;
         self.desired_hold = false;
         self.press_pending = None;
         self.pressed = None;
@@ -2205,6 +2229,42 @@ mod tests {
     }
 
     #[test]
+    fn transcript_partials_replace_one_stable_message_until_final() {
+        let (_tx, rx) = mpsc::sync_channel(1);
+        let (_end_tx, end_rx) = mpsc::sync_channel(1);
+        let state = snapshot(Path::new("/private/tmp/unused.sock"));
+        let mut worker = Worker::new(
+            PathBuf::new(),
+            Arc::clone(&state),
+            rx,
+            end_rx,
+            Arc::new(AtomicBool::new(false)),
+            Arc::new(AtomicBool::new(false)),
+        );
+        worker.hello = true;
+        worker.mode = Some(ConversationMode::Training);
+        worker.operation = Some(OP.into());
+        for text in ["Gun", "Gunfighter", "Gunfighter One One"] {
+            worker.receive(json!({"type":"transcript","operation_id":OP,"speaker":"rio","role":"instructor","text":text,"final":false}));
+            assert_eq!(state.lock().transcript.len(), 1);
+            assert_eq!(state.lock().transcript[0].id, "1");
+            assert_eq!(state.lock().transcript[0].text, text);
+        }
+        worker.receive(json!({"type":"transcript","operation_id":OP,"speaker":"rio","role":"instructor","text":"Gunfighter One One.","final":true}));
+        assert_eq!(state.lock().transcript.len(), 1);
+        assert_eq!(state.lock().transcript[0].id, "1");
+        worker.receive(json!({"type":"transcript","operation_id":OP,"speaker":"rio","role":"instructor","text":"Gunfighter One One.","final":true}));
+        assert_eq!(state.lock().transcript.len(), 2);
+        assert_eq!(state.lock().transcript[1].id, "2");
+        worker.receive(json!({"type":"transcript","operation_id":OP,"speaker":"pilot","text":"Ready", "final":false}));
+        worker.abort_input("test retirement");
+        worker.receive(json!({"type":"transcript","operation_id":OP,"speaker":"pilot","text":"New turn", "final":false}));
+        assert_eq!(state.lock().transcript.len(), 4);
+        worker.disconnect("test disconnect");
+        assert!(worker.pending_transcript.is_none());
+    }
+
+    #[test]
     fn transcript_roles_and_identity_survive_bounded_rotation() {
         let (_tx, rx) = mpsc::sync_channel(1);
         let (_end_tx, end_rx) = mpsc::sync_channel(1);
@@ -2243,7 +2303,7 @@ mod tests {
         );
         let anchor = state.lock().transcript[2].clone();
         for _ in 0..127 {
-            worker.receive(json!({"type":"transcript","operation_id":OP,"speaker":"pilot","text":"Repeated","final":false}));
+            worker.receive(json!({"type":"transcript","operation_id":OP,"speaker":"pilot","text":"Repeated","final":true}));
         }
         let snapshot = state.lock();
         assert_eq!(snapshot.transcript.len(), 128);

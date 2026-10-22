@@ -159,3 +159,21 @@ it("does not restore on unchanged polls and lets keyboard reach both retained en
   expect(f.top).toBe(12500);
   expect(screen.queryByRole("button", { name: "Jump to latest" })).toBeNull();
 });
+
+it("keeps the history anchor while the latest utterance grows in place", async () => {
+  const f = await fixture();
+  f.scroll(500);
+  const before = f.top;
+  for (const text of ["Gun", "Gunfighter", "Gunfighter One One."]) {
+    const next = entries();
+    next[127].text = text;
+    f.update(next);
+    expect(f.top).toBe(before);
+    expect(screen.getByRole("button", { name: "Jump to latest" })).toBeTruthy();
+  }
+  f.update([
+    ...entries(),
+    { id: "128", role: "tower", text: "Cleared for takeoff" },
+  ]);
+  expect(f.top).toBe(before);
+});

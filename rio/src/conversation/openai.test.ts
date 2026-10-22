@@ -4127,3 +4127,60 @@ it("keeps the real credential reader outside the transport fixture suite", async
     );
   }
 });
+
+it("normalizes response transcript deltas into cumulative messages", () => {
+  const provider = new OpenAIProvider("unused-offline-fixture");
+  const transcript = vi.fn((_event: unknown) => true);
+  provider.onNativeTranscript(transcript);
+  const conn = {
+    bound: "op",
+    responseId: "r1",
+    transcriptText: "",
+    retirement: {},
+  };
+  const deliver = (event: object) =>
+    Reflect.get(provider, "event").call(provider, conn, event);
+  deliver({
+    type: "response.output_audio_transcript.delta",
+    response_id: "r1",
+    delta: "Gun",
+  });
+  deliver({
+    type: "response.output_audio_transcript.delta",
+    response_id: "r1",
+    delta: "fighter One One",
+  });
+  deliver({
+    type: "response.output_audio_transcript.delta",
+    response_id: "retired",
+    delta: "Wrong",
+  });
+  deliver({
+    type: "response.output_audio_transcript.done",
+    response_id: "r1",
+    transcript: "Gunfighter One One.",
+  });
+  expect(transcript.mock.calls.map(([event]) => event)).toEqual([
+    {
+      operationId: "op",
+      responseId: "r1",
+      speaker: "rio",
+      text: "Gun",
+      final: false,
+    },
+    {
+      operationId: "op",
+      responseId: "r1",
+      speaker: "rio",
+      text: "Gunfighter One One",
+      final: false,
+    },
+    {
+      operationId: "op",
+      responseId: "r1",
+      speaker: "rio",
+      text: "Gunfighter One One.",
+      final: true,
+    },
+  ]);
+});

@@ -380,8 +380,11 @@ transcripts. There is no negotiation or fallback decoder.
 The Rust client snapshot projects admitted messages as structured entries with
 resolved role, text and a worker-lifetime opaque ID. IDs distinguish identical
 text and remain stable while retained; they are presentation anchors, not
-provider identities. The buffer retains 128 entries in arrival order, including
-partial and final events independently. Disconnect clears it. The desktop owns
+provider identities. Transcript text is cumulative; provider deltas are normalized
+before forwarding. Partial events update the current same-role entry in place,
+and the final event completes that entry. A role change, new PTT turn or operation
+retirement ends that update sequence. Identical completed utterances remain separate
+messages. The buffer retains 128 messages in arrival order. Disconnect clears it. The desktop owns
 scrolling and presentation as described in the [client guide](../../desktop/README.md#rio-client-mode).
 
 ## Required schema formats

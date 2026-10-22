@@ -62,6 +62,8 @@ disabled during an operation or pending deployment restart.
 Pilot messages align right; Rio/Tower messages align left. Instructor messages
 use a quieter inset treatment. Labels come from admitted transcript metadata,
 never dialogue inference; missing Training role information displays Rio.
+Each utterance occupies one message: streaming text updates that message in place,
+and the final transcript replaces its provisional text.
 Text wraps, including long words. Focus the transcript to use arrow keys,
 Page Up/Down and Home/End. New messages follow when within 60 pixels of the
 bottom. Reading earlier messages pauses following; **Jump to latest** resumes it.
