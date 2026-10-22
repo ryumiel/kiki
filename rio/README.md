@@ -67,10 +67,11 @@ Attach the Mac client, Start silently, then use PTT to request the brief. The
 [Fallon card](../docs/specs/radio-training-fallon-departure.md) supplies prompts.
 The card is read locally; no sibling checkout or download is needed.
 
-Live and deterministic Training both use the same directed adapter and scene
-lifecycle. The deterministic composition injects explicit transcript, Director,
-assessment and audio fixtures for offline tests; it does not establish model
-quality or physical usability.
+Live Training and controlled offline tests use the same directed adapter and
+scene lifecycle. Offline tests inject explicit transcript, Director, assessment
+and audio fixtures; they do not establish model quality or physical usability.
+Production startup rejects `RIO_PROVIDER=deterministic` with Training because
+that process has no fixture controls. Use `RIO_PROVIDER=openai` for live Training.
 
 The [Training adapter](src/conversation/training-directed.ts) coordinates three
 roles:

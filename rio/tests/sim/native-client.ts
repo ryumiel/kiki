@@ -430,56 +430,86 @@ async function generalProductionStartup(
   let testError: unknown;
   const cleanupFailures: unknown[] = [];
   try {
-    await until(() => existsSync(endpoint), "production General endpoint");
-    await assertSocketRefused(`ws://127.0.0.1:${audioPort}`);
-    client = new Peer(
-      workerBinary,
-      [
-        "--ignored",
-        "--exact",
-        "client_transport::client_transport_offline_peer_driver::offline_native_peer_driver",
-        "--nocapture",
-      ],
-      {
-        KIKI_DATA_DIR: sourceRoot,
-        KIKI_NATIVE_ENDPOINT: endpoint,
-      },
-    );
-    const ready = (await client.event("ready")).snapshot;
-    assert.equal(ready.conversation_mode, mode);
-    assert.equal(ready.core_applicable, false);
-    assert.equal(ready.core_ready, false);
-    client.send({ op: "start" });
-    const started = (await client.event("start")).snapshot;
-    assert.equal(started.operation_active, true);
-    assert.equal(started.provider_ready, true);
-    client.send({ op: "press" });
-    await client.event("press");
-    client.send({ op: "samples", count: 967 });
-    await client.event("samples");
-    client.send({ op: "release" });
-    await client.event("release");
-    client.send({ op: "end" });
-    assert.equal((await client.event("end")).snapshot.operation_active, false);
-    client.send({ op: "start" });
-    assert.equal((await client.event("start")).snapshot.operation_active, true);
-    client.send({ op: "end" });
-    await client.event("end");
-    client.send({ op: "quit" });
-    await client.event("quit");
-    await within(childExit(client.child), "General client quit", 3000);
-    assert.equal(client.child.exitCode, 0);
-    await sleep(1100);
-    assert.equal(rio.child.exitCode, null, "external Rio survives client quit");
-    assert.equal(
-      attempted.connections,
-      0,
-      "General made no Core connection/authentication/reconnect attempt",
-    );
-    await assertSocketRefused(`ws://127.0.0.1:${audioPort}`);
-    console.log(
-      "PASS production General startup with no Core token/process, zero Core control/state/audio attempts and no legacy PCM listener; Rio survives client quit",
-    );
+    if (mode === "training") {
+      await within(
+        childExit(rio.child),
+        "unsupported Training startup exit",
+        15000,
+      );
+      assert.equal(rio.child.exitCode, 1);
+      assert.ok(rio.diagnostic.includes("TRAINING_DETERMINISTIC_UNSUPPORTED"));
+      assert.equal(attempted.connections, 0);
+      assert.equal(
+        existsSync(endpoint),
+        false,
+        "failed startup removes its endpoint",
+      );
+      await assertSocketRefused(`ws://127.0.0.1:${audioPort}`);
+      console.log(
+        "PASS deterministic Training startup rejects unavailable fixture controls before accepting a session",
+      );
+    } else {
+      await until(() => existsSync(endpoint), "production General endpoint");
+      await assertSocketRefused(`ws://127.0.0.1:${audioPort}`);
+      client = new Peer(
+        workerBinary,
+        [
+          "--ignored",
+          "--exact",
+          "client_transport::client_transport_offline_peer_driver::offline_native_peer_driver",
+          "--nocapture",
+        ],
+        {
+          KIKI_DATA_DIR: sourceRoot,
+          KIKI_NATIVE_ENDPOINT: endpoint,
+        },
+      );
+      const ready = (await client.event("ready")).snapshot;
+      assert.equal(ready.conversation_mode, mode);
+      assert.equal(ready.core_applicable, false);
+      assert.equal(ready.core_ready, false);
+      client.send({ op: "start" });
+      const started = (await client.event("start")).snapshot;
+      assert.equal(started.operation_active, true);
+      assert.equal(started.provider_ready, true);
+      client.send({ op: "press" });
+      await client.event("press");
+      client.send({ op: "samples", count: 967 });
+      await client.event("samples");
+      client.send({ op: "release" });
+      await client.event("release");
+      client.send({ op: "end" });
+      assert.equal(
+        (await client.event("end")).snapshot.operation_active,
+        false,
+      );
+      client.send({ op: "start" });
+      assert.equal(
+        (await client.event("start")).snapshot.operation_active,
+        true,
+      );
+      client.send({ op: "end" });
+      await client.event("end");
+      client.send({ op: "quit" });
+      await client.event("quit");
+      await within(childExit(client.child), "General client quit", 3000);
+      assert.equal(client.child.exitCode, 0);
+      await sleep(1100);
+      assert.equal(
+        rio.child.exitCode,
+        null,
+        "external Rio survives client quit",
+      );
+      assert.equal(
+        attempted.connections,
+        0,
+        "General made no Core connection/authentication/reconnect attempt",
+      );
+      await assertSocketRefused(`ws://127.0.0.1:${audioPort}`);
+      console.log(
+        "PASS production General startup with no Core token/process, zero Core control/state/audio attempts and no legacy PCM listener; Rio survives client quit",
+      );
+    }
   } catch (error) {
     testError = error;
   } finally {

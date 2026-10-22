@@ -692,7 +692,7 @@ it("local role interruption reconciles only local history and preserves pending 
     playback: { status: "interrupted", playedSamples: 240 },
   });
 });
-it("selects the same scene orchestration for live and deterministic Training", async () => {
+it("selects live Training and rejects unconfigured deterministic startup", async () => {
   const { configuredProvider } = await import("./config");
   expect(
     configuredProvider({
@@ -701,13 +701,13 @@ it("selects the same scene orchestration for live and deterministic Training", a
       provider: "openai",
     }),
   ).toBeInstanceOf(DirectorTrainingProvider);
-  expect(
+  expect(() =>
     configuredProvider({
       mode: "training",
       source: "native_client",
       provider: "deterministic",
     }),
-  ).toBeInstanceOf(DirectorTrainingProvider);
+  ).toThrow("TRAINING_DETERMINISTIC_UNSUPPORTED");
   expect(
     configuredProvider({
       mode: "general",
