@@ -3,12 +3,13 @@ import { chmod, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { createServer, request as httpRequest } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import WebSocket, { WebSocketServer } from "ws";
 import { CONTRACT_VERSION } from "../contracts/index";
 import { RioCoordinator } from "../coordinator/coordinator";
 import { configuredProvider } from "./config";
 import { OpenAIProvider } from "./openai";
+import * as credentials from "./openai-credentials";
 import {
   GENERAL_CONVERSATION_INSTRUCTIONS,
   INITIAL_AIRBRIDGE_PROFILE,
@@ -3334,408 +3335,363 @@ onDarwin(
   },
 );
 
-it.each([
-  "minimal",
-  "low",
-] as const)("explicitly requests and verifies opt-in %s reasoning effort", async (reasoningEffort) => {
-  const f = await fixture();
-  cleanup.push(() => f.provider.disconnect());
-  f.provider.configure({
-    instructions: "test instructions",
-    tools: CONVERSATION_TOOLS,
-    profile: INITIAL_AIRBRIDGE_PROFILE,
-    reasoningEffort,
+describe("OpenAI transport with fixture credentials", () => {
+  beforeEach(() => {
+    // Keep transport and cancellation coverage portable while the real reader
+    // enforces Darwin ACL checks in the integration and credential tests.
+    vi.spyOn(credentials, "readAccessToken").mockResolvedValue("fake-access");
   });
-  const connecting = f.provider.connect();
-  await vi.waitFor(() =>
-    expect(f.received[0]).toMatchObject({
-      type: "session.update",
-      session: { reasoning: { effort: reasoningEffort } },
-    }),
-  );
-  f.send({
-    type: "session.updated",
-    session: (f.received[0] as { session: object }).session,
+  afterEach(() => {
+    vi.mocked(credentials.readAccessToken).mockRestore();
   });
-  await connecting;
-  expect(f.provider.getStatus().state).toBe("connected");
-});
-it.each([
-  undefined,
-  { effort: "medium" },
-  { effort: "minimal" },
-  null,
-])("rejects missing or mismatched requested reasoning acknowledgement %j", async (reasoning) => {
-  const f = await fixture();
-  cleanup.push(() => f.provider.disconnect());
-  f.provider.configure({
-    instructions: "test instructions",
-    tools: CONVERSATION_TOOLS,
-    profile: INITIAL_AIRBRIDGE_PROFILE,
-    reasoningEffort: "low",
-  });
-  const connected = f.provider.connect().then(
-    () => true,
-    () => false,
-  );
-  await vi.waitFor(() =>
-    expect(f.received[0]).toMatchObject({ type: "session.update" }),
-  );
-  f.send({
-    type: "session.updated",
-    session: { ...(f.received[0] as { session: object }).session, reasoning },
-  });
-  expect(await connected).toBe(false);
-  expect(f.provider.getStatus().state).not.toBe("connected");
-});
-it("keeps reasoning unspecified by default and rejects unsupported explicit values", async () => {
-  const f = await fixture();
-  cleanup.push(() => f.provider.disconnect());
-  expect(() =>
+
+  it.each([
+    "minimal",
+    "low",
+  ] as const)("explicitly requests and verifies opt-in %s reasoning effort", async (reasoningEffort) => {
+    const f = await fixture();
+    cleanup.push(() => f.provider.disconnect());
     f.provider.configure({
-      instructions: "test",
-      tools: [],
+      instructions: "test instructions",
+      tools: CONVERSATION_TOOLS,
       profile: INITIAL_AIRBRIDGE_PROFILE,
-      reasoningEffort: "high" as "low",
-    }),
-  ).toThrow("OPENAI_SETUP_FAILED");
-  const connecting = f.provider.connect();
-  await vi.waitFor(() =>
-    expect(f.received[0]).toMatchObject({ type: "session.update" }),
-  );
-  expect((f.received[0] as { session: object }).session).not.toHaveProperty(
-    "reasoning",
-  );
-  f.send({
-    type: "session.updated",
-    session: {
-      ...(f.received[0] as { session: object }).session,
-      reasoning: { effort: "medium" },
-    },
-  });
-  await connecting;
-  expect(f.provider.getStatus().state).toBe("connected");
-});
-
-it("fences replacement input and shared speech until clear acknowledgement", async () => {
-  const f = await fixture();
-  cleanup.push(() => f.provider.disconnect());
-  const connected = f.provider.connect();
-  await vi.waitFor(() => expect(f.received).toHaveLength(1));
-  f.send({
-    type: "session.updated",
-    session: (f.received[0] as { session: object }).session,
-  });
-  await connected;
-  f.provider.bindNativeOperation("op-clear");
-  f.provider.appendNativeInput(Buffer.alloc(960, 3));
-  const clearing = f.provider.discardNativeInput();
-  const turn = { operationId: "op-clear", utteranceId: 2, authorityEpoch: 2 };
-  expect(() => f.provider.appendNativeInput(Buffer.alloc(960, 7))).toThrow();
-  expect(() => f.provider.commitNativeInput()).toThrow();
-  expect(() => f.provider.commitNativeText(turn, "Review my call")).toThrow();
-  await vi.waitFor(() => expect(f.received).toHaveLength(3));
-  expect(f.received[1]).toMatchObject({
-    type: "input_audio_buffer.append",
-    audio: Buffer.alloc(960, 3).toString("base64"),
-  });
-  expect(f.received[2]).toEqual({ type: "input_audio_buffer.clear" });
-  f.send({ type: "input_audio_buffer.cleared" });
-  await clearing;
-  f.provider.commitNativeText(turn, "Review my call");
-  await vi.waitFor(() => expect(f.received).toHaveLength(5));
-  expect(f.received[3]).toMatchObject({
-    type: "conversation.item.create",
-    item: { content: [{ type: "input_text", text: "Review my call" }] },
-  });
-  expect(f.received[4]).toMatchObject({ type: "response.create" });
-  expect(
-    f.received.some(
-      (event) =>
-        (event as { type: string }).type === "input_audio_buffer.commit",
-    ),
-  ).toBe(false);
-});
-
-it("uses released shared text for speech without staging or committing native audio", async () => {
-  const f = await fixture();
-  cleanup.push(() => f.provider.disconnect());
-  f.provider.configure({
-    profile: INITIAL_AIRBRIDGE_PROFILE,
-    instructions: "Speak only authorized Instructor dialogue",
-    tools: [],
-    reasoningEffort: "minimal",
-  });
-  const connected = f.provider.connect();
-  await vi.waitFor(() => expect(f.received).toHaveLength(1));
-  f.send({
-    type: "session.updated",
-    session: (f.received[0] as { session: object }).session,
-  });
-  await connected;
-  f.provider.bindNativeOperation("op-shared");
-  f.provider.commitNativeText(
-    { operationId: "op-shared", utteranceId: 1, authorityEpoch: 1 },
-    "Why is heading required?",
-  );
-  await vi.waitFor(() => expect(f.received).toHaveLength(3));
-  expect(f.received[1]).toMatchObject({
-    type: "conversation.item.create",
-    item: {
-      role: "user",
-      content: [{ type: "input_text", text: "Why is heading required?" }],
-    },
-  });
-  expect(f.received[2]).toMatchObject({
-    type: "response.create",
-    response: { output_modalities: ["audio"], tool_choice: "none" },
-  });
-  expect(
-    f.received.some((e) =>
-      (e as { type: string }).type.startsWith("input_audio_buffer."),
-    ),
-  ).toBe(false);
-  expect(() =>
-    f.provider.commitNativeText(
-      { operationId: "stale", utteranceId: 2, authorityEpoch: 2 },
-      "bad",
-    ),
-  ).toThrow();
-});
-
-it("shares bounded provisional context with an unbound text-only Director without inference", async () => {
-  const { RadioScenarioDirector } = await import("./scenario-director");
-  const f = await fixture();
-  const director = new RadioScenarioDirector(f.provider);
-  cleanup.push(() => director.disconnect());
-  const connected = director.connect();
-  await vi.waitFor(() => expect(f.received).toHaveLength(1));
-  f.send({
-    type: "session.updated",
-    session: (f.received[0] as { session: object }).session,
-  });
-  await connected;
-  director.observe({
-    phase: "capture",
-    provisional: true,
-    text: "Navy Fallon",
-  });
-  await vi.waitFor(() => expect(f.received).toHaveLength(2));
-  expect(f.received[1]).toMatchObject({
-    type: "conversation.item.create",
-    item: { role: "system" },
-  });
-  expect(
-    f.received.some((e) => (e as { type: string }).type === "response.create"),
-  ).toBe(false);
-  const pending = director.act(
-    {
-      phase: "released",
-      finalTranscript: { text: "Navy Fallon Tower", unclear: false },
-    },
-    new AbortController().signal,
-  );
-  await vi.waitFor(() => expect(f.received).toHaveLength(3));
-  expect(f.received[2]).toMatchObject({
-    type: "response.create",
-    response: {
-      conversation: "none",
-      input: [{ type: "message", role: "user" }],
-      output_modalities: ["text"],
-      tool_choice: { type: "function", name: "radio_scene" },
-    },
-  });
-  f.send({ type: "response.created", response: { id: "scene-1" } });
-  f.send({
-    type: "response.done",
-    response: {
-      id: "scene-1",
-      status: "completed",
-      output: [
-        {
-          type: "function_call",
-          name: "radio_scene",
-          call_id: "scene-call",
-          arguments: JSON.stringify({
-            action: "clarify",
-            speaker: "tower",
-            context: "",
-            dialogue: "Say again your complete call.",
-            slow: false,
-          }),
-        },
-      ],
-    },
-  });
-  await expect(pending).resolves.toMatchObject({
-    action: "clarify",
-    speaker: "tower",
-  });
-});
-
-it("Director required health reports unexpected loss and never reconnects from act", async () => {
-  const { RadioScenarioDirector } = await import("./scenario-director");
-  const f = await fixture();
-  const director = new RadioScenarioDirector(f.provider);
-  cleanup.push(() => director.disconnect());
-  const health = vi.fn();
-  director.onHealth(health);
-  const connected = director.connect();
-  await vi.waitFor(() => expect(f.received).toHaveLength(1));
-  f.send({
-    type: "session.updated",
-    session: (f.received[0] as { session: object }).session,
-  });
-  await connected;
-  expect(health).toHaveBeenLastCalledWith(true);
-  await f.provider.disconnect();
-  expect(health).toHaveBeenLastCalledWith(false);
-  await expect(
-    director.act({ phase: "released" }, new AbortController().signal),
-  ).rejects.toThrow("DIRECTOR_UNAVAILABLE");
-  expect(f.requests).toHaveLength(1);
-});
-it("intentional Director turn cancellation retires its text session without reporting required loss", async () => {
-  const { RadioScenarioDirector } = await import("./scenario-director");
-  const f = await fixture();
-  const director = new RadioScenarioDirector(f.provider);
-  cleanup.push(() => director.disconnect());
-  const health = vi.fn();
-  director.onHealth(health);
-  const connected = director.connect();
-  await vi.waitFor(() => expect(f.received).toHaveLength(1));
-  f.send({
-    type: "session.updated",
-    session: (f.received[0] as { session: object }).session,
-  });
-  await connected;
-  const controller = new AbortController();
-  const request = director.act({ phase: "released" }, controller.signal);
-  const rejected = expect(request).rejects.toThrow();
-  await vi.waitFor(() => expect(f.received).toHaveLength(2));
-  controller.abort();
-  await rejected;
-  expect(health.mock.calls).toEqual([[true]]);
-  const reconnect = director.connect();
-  await vi.waitFor(() => expect(f.received).toHaveLength(3));
-  f.sockets[1].send(
-    JSON.stringify({
-      type: "session.updated",
-      session: (f.received[2] as { session: object }).session,
-    }),
-  );
-  await reconnect;
-  expect(health.mock.calls).toEqual([[true], [true]]);
-});
-
-it("streams isolated Director arguments before completion without persisting speculative history", async () => {
-  const { RadioScenarioDirector } = await import("./scenario-director");
-  const f = await fixture();
-  const director = new RadioScenarioDirector(f.provider);
-  cleanup.push(() => director.disconnect());
-  const connected = director.connect();
-  await vi.waitFor(() => expect(f.received).toHaveLength(1));
-  f.send({
-    type: "session.updated",
-    session: (f.received[0] as { session: object }).session,
-  });
-  await connected;
-  const prefix = vi.fn();
-  const pending = director.act(
-    {
-      phase: "speculative",
-      provisionalTranscript: { text: "Navy Fallon Tower" },
-    },
-    new AbortController().signal,
-    prefix,
-  );
-  await vi.waitFor(() => expect(f.received).toHaveLength(2));
-  expect(f.received[1]).toMatchObject({
-    type: "response.create",
-    response: { conversation: "none", input: [{ role: "user" }] },
-  });
-  f.send({ type: "response.created", response: { id: "spec-1" } });
-  const args = JSON.stringify({
-    action: "clarify",
-    speaker: "tower",
-    slow: false,
-    context: "",
-    dialogue: "Say again. Full call please.",
-  });
-  const split = args.indexOf(" Full");
-  for (const delta of [args.slice(0, split), args.slice(split)]) {
-    f.send({
-      type: "response.function_call_arguments.delta",
-      response_id: "spec-1",
-      item_id: "item-spec",
-      delta,
+      reasoningEffort,
     });
-  }
-  await vi.waitFor(() =>
-    expect(prefix).toHaveBeenLastCalledWith(
-      "Say again. Full call please.",
-      false,
-      "clarify",
-    ),
-  );
-  expect(prefix.mock.calls[0]).toEqual(["Say again.", false, "clarify"]);
-  f.send({
-    type: "response.done",
-    response: {
-      id: "spec-1",
-      status: "completed",
-      output: [
-        {
-          id: "item-spec",
-          type: "function_call",
-          name: "radio_scene",
-          call_id: "call-spec",
-          arguments: args,
-        },
-      ],
-    },
+    const connecting = f.provider.connect();
+    await vi.waitFor(() =>
+      expect(f.received[0]).toMatchObject({
+        type: "session.update",
+        session: { reasoning: { effort: reasoningEffort } },
+      }),
+    );
+    f.send({
+      type: "session.updated",
+      session: (f.received[0] as { session: object }).session,
+    });
+    await connecting;
+    expect(f.provider.getStatus().state).toBe("connected");
   });
-  await expect(pending).resolves.toMatchObject({ action: "clarify" });
-  expect(f.received).toHaveLength(2);
-});
+  it.each([
+    undefined,
+    { effort: "medium" },
+    { effort: "minimal" },
+    null,
+  ])("rejects missing or mismatched requested reasoning acknowledgement %j", async (reasoning) => {
+    const f = await fixture();
+    cleanup.push(() => f.provider.disconnect());
+    f.provider.configure({
+      instructions: "test instructions",
+      tools: CONVERSATION_TOOLS,
+      profile: INITIAL_AIRBRIDGE_PROFILE,
+      reasoningEffort: "low",
+    });
+    const connected = f.provider.connect().then(
+      () => true,
+      () => false,
+    );
+    await vi.waitFor(() =>
+      expect(f.received[0]).toMatchObject({ type: "session.update" }),
+    );
+    f.send({
+      type: "session.updated",
+      session: { ...(f.received[0] as { session: object }).session, reasoning },
+    });
+    expect(await connected).toBe(false);
+    expect(f.provider.getStatus().state).not.toBe("connected");
+  });
+  it("keeps reasoning unspecified by default and rejects unsupported explicit values", async () => {
+    const f = await fixture();
+    cleanup.push(() => f.provider.disconnect());
+    expect(() =>
+      f.provider.configure({
+        instructions: "test",
+        tools: [],
+        profile: INITIAL_AIRBRIDGE_PROFILE,
+        reasoningEffort: "high" as "low",
+      }),
+    ).toThrow("OPENAI_SETUP_FAILED");
+    const connecting = f.provider.connect();
+    await vi.waitFor(() =>
+      expect(f.received[0]).toMatchObject({ type: "session.update" }),
+    );
+    expect((f.received[0] as { session: object }).session).not.toHaveProperty(
+      "reasoning",
+    );
+    f.send({
+      type: "session.updated",
+      session: {
+        ...(f.received[0] as { session: object }).session,
+        reasoning: { effort: "medium" },
+      },
+    });
+    await connecting;
+    expect(f.provider.getStatus().state).toBe("connected");
+  });
 
-it.each([
-  "foreign-response",
-  "changed-final",
-])("rejects %s streamed Director arguments", async (kind) => {
-  const { RadioScenarioDirector } = await import("./scenario-director");
-  const f = await fixture();
-  const director = new RadioScenarioDirector(f.provider);
-  cleanup.push(() => director.disconnect());
-  const connected = director.connect();
-  await vi.waitFor(() => expect(f.received).toHaveLength(1));
-  f.send({
-    type: "session.updated",
-    session: (f.received[0] as { session: object }).session,
+  it("fences replacement input and shared speech until clear acknowledgement", async () => {
+    const f = await fixture();
+    cleanup.push(() => f.provider.disconnect());
+    const connected = f.provider.connect();
+    await vi.waitFor(() => expect(f.received).toHaveLength(1));
+    f.send({
+      type: "session.updated",
+      session: (f.received[0] as { session: object }).session,
+    });
+    await connected;
+    f.provider.bindNativeOperation("op-clear");
+    f.provider.appendNativeInput(Buffer.alloc(960, 3));
+    const clearing = f.provider.discardNativeInput();
+    const turn = { operationId: "op-clear", utteranceId: 2, authorityEpoch: 2 };
+    expect(() => f.provider.appendNativeInput(Buffer.alloc(960, 7))).toThrow();
+    expect(() => f.provider.commitNativeInput()).toThrow();
+    expect(() => f.provider.commitNativeText(turn, "Review my call")).toThrow();
+    await vi.waitFor(() => expect(f.received).toHaveLength(3));
+    expect(f.received[1]).toMatchObject({
+      type: "input_audio_buffer.append",
+      audio: Buffer.alloc(960, 3).toString("base64"),
+    });
+    expect(f.received[2]).toEqual({ type: "input_audio_buffer.clear" });
+    f.send({ type: "input_audio_buffer.cleared" });
+    await clearing;
+    f.provider.commitNativeText(turn, "Review my call");
+    await vi.waitFor(() => expect(f.received).toHaveLength(5));
+    expect(f.received[3]).toMatchObject({
+      type: "conversation.item.create",
+      item: { content: [{ type: "input_text", text: "Review my call" }] },
+    });
+    expect(f.received[4]).toMatchObject({ type: "response.create" });
+    expect(
+      f.received.some(
+        (event) =>
+          (event as { type: string }).type === "input_audio_buffer.commit",
+      ),
+    ).toBe(false);
   });
-  await connected;
-  const pending = director.act(
-    { phase: "speculative" },
-    new AbortController().signal,
-    () => {},
-  );
-  const rejected = expect(pending).rejects.toThrow();
-  await vi.waitFor(() => expect(f.received).toHaveLength(2));
-  f.send({ type: "response.created", response: { id: "spec-1" } });
-  const args = JSON.stringify({
-    action: "clarify",
-    speaker: "tower",
-    slow: false,
-    context: "",
-    dialogue: "Say again.",
+
+  it("uses released shared text for speech without staging or committing native audio", async () => {
+    const f = await fixture();
+    cleanup.push(() => f.provider.disconnect());
+    f.provider.configure({
+      profile: INITIAL_AIRBRIDGE_PROFILE,
+      instructions: "Speak only authorized Instructor dialogue",
+      tools: [],
+      reasoningEffort: "minimal",
+    });
+    const connected = f.provider.connect();
+    await vi.waitFor(() => expect(f.received).toHaveLength(1));
+    f.send({
+      type: "session.updated",
+      session: (f.received[0] as { session: object }).session,
+    });
+    await connected;
+    f.provider.bindNativeOperation("op-shared");
+    f.provider.commitNativeText(
+      { operationId: "op-shared", utteranceId: 1, authorityEpoch: 1 },
+      "Why is heading required?",
+    );
+    await vi.waitFor(() => expect(f.received).toHaveLength(3));
+    expect(f.received[1]).toMatchObject({
+      type: "conversation.item.create",
+      item: {
+        role: "user",
+        content: [{ type: "input_text", text: "Why is heading required?" }],
+      },
+    });
+    expect(f.received[2]).toMatchObject({
+      type: "response.create",
+      response: { output_modalities: ["audio"], tool_choice: "none" },
+    });
+    expect(
+      f.received.some((e) =>
+        (e as { type: string }).type.startsWith("input_audio_buffer."),
+      ),
+    ).toBe(false);
+    expect(() =>
+      f.provider.commitNativeText(
+        { operationId: "stale", utteranceId: 2, authorityEpoch: 2 },
+        "bad",
+      ),
+    ).toThrow();
   });
-  f.send({
-    type: "response.function_call_arguments.delta",
-    response_id: kind === "foreign-response" ? "other" : "spec-1",
-    item_id: "item-spec",
-    delta: args,
+
+  it("shares bounded provisional context with an unbound text-only Director without inference", async () => {
+    const { RadioScenarioDirector } = await import("./scenario-director");
+    const f = await fixture();
+    const director = new RadioScenarioDirector(f.provider);
+    cleanup.push(() => director.disconnect());
+    const connected = director.connect();
+    await vi.waitFor(() => expect(f.received).toHaveLength(1));
+    f.send({
+      type: "session.updated",
+      session: (f.received[0] as { session: object }).session,
+    });
+    await connected;
+    director.observe({
+      phase: "capture",
+      provisional: true,
+      text: "Navy Fallon",
+    });
+    await vi.waitFor(() => expect(f.received).toHaveLength(2));
+    expect(f.received[1]).toMatchObject({
+      type: "conversation.item.create",
+      item: { role: "system" },
+    });
+    expect(
+      f.received.some(
+        (e) => (e as { type: string }).type === "response.create",
+      ),
+    ).toBe(false);
+    const pending = director.act(
+      {
+        phase: "released",
+        finalTranscript: { text: "Navy Fallon Tower", unclear: false },
+      },
+      new AbortController().signal,
+    );
+    await vi.waitFor(() => expect(f.received).toHaveLength(3));
+    expect(f.received[2]).toMatchObject({
+      type: "response.create",
+      response: {
+        conversation: "none",
+        input: [{ type: "message", role: "user" }],
+        output_modalities: ["text"],
+        tool_choice: { type: "function", name: "radio_scene" },
+      },
+    });
+    f.send({ type: "response.created", response: { id: "scene-1" } });
+    f.send({
+      type: "response.done",
+      response: {
+        id: "scene-1",
+        status: "completed",
+        output: [
+          {
+            type: "function_call",
+            name: "radio_scene",
+            call_id: "scene-call",
+            arguments: JSON.stringify({
+              action: "clarify",
+              speaker: "tower",
+              context: "",
+              dialogue: "Say again your complete call.",
+              slow: false,
+            }),
+          },
+        ],
+      },
+    });
+    await expect(pending).resolves.toMatchObject({
+      action: "clarify",
+      speaker: "tower",
+    });
   });
-  if (kind === "changed-final")
+
+  it("Director required health reports unexpected loss and never reconnects from act", async () => {
+    const { RadioScenarioDirector } = await import("./scenario-director");
+    const f = await fixture();
+    const director = new RadioScenarioDirector(f.provider);
+    cleanup.push(() => director.disconnect());
+    const health = vi.fn();
+    director.onHealth(health);
+    const connected = director.connect();
+    await vi.waitFor(() => expect(f.received).toHaveLength(1));
+    f.send({
+      type: "session.updated",
+      session: (f.received[0] as { session: object }).session,
+    });
+    await connected;
+    expect(health).toHaveBeenLastCalledWith(true);
+    await f.provider.disconnect();
+    expect(health).toHaveBeenLastCalledWith(false);
+    await expect(
+      director.act({ phase: "released" }, new AbortController().signal),
+    ).rejects.toThrow("DIRECTOR_UNAVAILABLE");
+    expect(f.requests).toHaveLength(1);
+  });
+  it("intentional Director turn cancellation retires its text session without reporting required loss", async () => {
+    const { RadioScenarioDirector } = await import("./scenario-director");
+    const f = await fixture();
+    const director = new RadioScenarioDirector(f.provider);
+    cleanup.push(() => director.disconnect());
+    const health = vi.fn();
+    director.onHealth(health);
+    const connected = director.connect();
+    await vi.waitFor(() => expect(f.received).toHaveLength(1));
+    f.send({
+      type: "session.updated",
+      session: (f.received[0] as { session: object }).session,
+    });
+    await connected;
+    const controller = new AbortController();
+    const request = director.act({ phase: "released" }, controller.signal);
+    const rejected = expect(request).rejects.toThrow();
+    await vi.waitFor(() => expect(f.received).toHaveLength(2));
+    controller.abort();
+    await rejected;
+    expect(health.mock.calls).toEqual([[true]]);
+    const reconnect = director.connect();
+    await vi.waitFor(() => expect(f.received).toHaveLength(3));
+    f.sockets[1].send(
+      JSON.stringify({
+        type: "session.updated",
+        session: (f.received[2] as { session: object }).session,
+      }),
+    );
+    await reconnect;
+    expect(health.mock.calls).toEqual([[true], [true]]);
+  });
+
+  it("streams isolated Director arguments before completion without persisting speculative history", async () => {
+    const { RadioScenarioDirector } = await import("./scenario-director");
+    const f = await fixture();
+    const director = new RadioScenarioDirector(f.provider);
+    cleanup.push(() => director.disconnect());
+    const connected = director.connect();
+    await vi.waitFor(() => expect(f.received).toHaveLength(1));
+    f.send({
+      type: "session.updated",
+      session: (f.received[0] as { session: object }).session,
+    });
+    await connected;
+    const prefix = vi.fn();
+    const pending = director.act(
+      {
+        phase: "speculative",
+        provisionalTranscript: { text: "Navy Fallon Tower" },
+      },
+      new AbortController().signal,
+      prefix,
+    );
+    await vi.waitFor(() => expect(f.received).toHaveLength(2));
+    expect(f.received[1]).toMatchObject({
+      type: "response.create",
+      response: { conversation: "none", input: [{ role: "user" }] },
+    });
+    f.send({ type: "response.created", response: { id: "spec-1" } });
+    const args = JSON.stringify({
+      action: "clarify",
+      speaker: "tower",
+      slow: false,
+      context: "",
+      dialogue: "Say again. Full call please.",
+    });
+    const split = args.indexOf(" Full");
+    for (const delta of [args.slice(0, split), args.slice(split)]) {
+      f.send({
+        type: "response.function_call_arguments.delta",
+        response_id: "spec-1",
+        item_id: "item-spec",
+        delta,
+      });
+    }
+    await vi.waitFor(() =>
+      expect(prefix).toHaveBeenLastCalledWith(
+        "Say again. Full call please.",
+        false,
+        "clarify",
+      ),
+    );
+    expect(prefix.mock.calls[0]).toEqual(["Say again.", false, "clarify"]);
     f.send({
       type: "response.done",
       response: {
@@ -3747,353 +3703,427 @@ it.each([
             type: "function_call",
             name: "radio_scene",
             call_id: "call-spec",
-            arguments: args.replace("Say again.", "Proceed."),
+            arguments: args,
           },
         ],
       },
     });
-  await rejected;
-});
+    await expect(pending).resolves.toMatchObject({ action: "clarify" });
+    expect(f.received).toHaveLength(2);
+  });
 
-// Uses the actual Director requestText cancellation and WebSocket retirement.
-async function recoveringTrainingFixture() {
-  const { DeterministicProvider } = await import("./deterministic");
-  const { DirectorTrainingProvider } = await import("./training-directed");
-  const { RadioScenarioDirector } = await import("./scenario-director");
-  const f = await fixture();
-  const base = new DeterministicProvider(true);
-  let text = LESSON.initial;
-  let partial: (text: string) => void = () => {};
-  const director = new RadioScenarioDirector(f.provider);
-  const provider = new DirectorTrainingProvider(
-    base,
-    director,
-    {
-      synthesize: async () => Buffer.alloc(960, 2),
-    },
-    {
-      connect: async () => {},
-      disconnect: async () => {},
-      begin: (_turn, callback) => {
-        partial = callback;
-      },
-      append: () => {},
-      discard: async () => {},
-      commit: async () => ({ text, unclear: false }),
-    },
-    {
-      connect: async () => {},
-      disconnect: async () => {},
-      observe: () => {},
-      assess: async () => ({ summary: "private", result: "conversation" }),
-    },
-  );
-  const audio = vi.fn(
-    (_op: string, _output: number, _start: number, _pcm: Buffer) => true,
-  );
-  const done = vi.fn();
-  const session = new ConversationSession(
-    { sendToolRequest: vi.fn() },
-    {
-      nativeAudio: audio,
-      nativeOutputDone: done,
-    },
-    10000,
-    "training",
-  );
-  cleanup.push(() => session.close());
-  const started = session.startNative(provider, true);
-  await vi.waitFor(() =>
-    expect(f.received[0]).toMatchObject({ type: "session.update" }),
-  );
-  f.send({
-    type: "session.updated",
-    session: (f.received[0] as { session: object }).session,
-  });
-  const op = (await started)!;
-  Reflect.get(provider, "scene").heard("brief", LESSON.brief);
-  const press = (utterance: number) => {
-    expect(session.nativePress(op, utterance)).toBe(true);
-    expect(session.nativeInput(op, utterance, 0, Buffer.alloc(960, 1))).toBe(
-      true,
+  it.each([
+    "foreign-response",
+    "changed-final",
+  ])("rejects %s streamed Director arguments", async (kind) => {
+    const { RadioScenarioDirector } = await import("./scenario-director");
+    const f = await fixture();
+    const director = new RadioScenarioDirector(f.provider);
+    cleanup.push(() => director.disconnect());
+    const connected = director.connect();
+    await vi.waitFor(() => expect(f.received).toHaveLength(1));
+    f.send({
+      type: "session.updated",
+      session: (f.received[0] as { session: object }).session,
+    });
+    await connected;
+    const pending = director.act(
+      { phase: "speculative" },
+      new AbortController().signal,
+      () => {},
     );
-  };
-  const ackReconnect = async () => {
-    await vi.waitFor(() => expect(f.sockets).toHaveLength(2));
+    const rejected = expect(pending).rejects.toThrow();
+    await vi.waitFor(() => expect(f.received).toHaveLength(2));
+    f.send({ type: "response.created", response: { id: "spec-1" } });
+    const args = JSON.stringify({
+      action: "clarify",
+      speaker: "tower",
+      slow: false,
+      context: "",
+      dialogue: "Say again.",
+    });
+    f.send({
+      type: "response.function_call_arguments.delta",
+      response_id: kind === "foreign-response" ? "other" : "spec-1",
+      item_id: "item-spec",
+      delta: args,
+    });
+    if (kind === "changed-final")
+      f.send({
+        type: "response.done",
+        response: {
+          id: "spec-1",
+          status: "completed",
+          output: [
+            {
+              id: "item-spec",
+              type: "function_call",
+              name: "radio_scene",
+              call_id: "call-spec",
+              arguments: args.replace("Say again.", "Proceed."),
+            },
+          ],
+        },
+      });
+    await rejected;
+  });
+
+  // Uses the actual Director requestText cancellation and WebSocket retirement.
+  async function recoveringTrainingFixture() {
+    const { DeterministicProvider } = await import("./deterministic");
+    const { DirectorTrainingProvider } = await import("./training-directed");
+    const { RadioScenarioDirector } = await import("./scenario-director");
+    const f = await fixture();
+    const base = new DeterministicProvider(true);
+    let text = LESSON.initial;
+    let partial: (text: string) => void = () => {};
+    const director = new RadioScenarioDirector(f.provider);
+    const provider = new DirectorTrainingProvider(
+      base,
+      director,
+      {
+        synthesize: async () => Buffer.alloc(960, 2),
+      },
+      {
+        connect: async () => {},
+        disconnect: async () => {},
+        begin: (_turn, callback) => {
+          partial = callback;
+        },
+        append: () => {},
+        discard: async () => {},
+        commit: async () => ({ text, unclear: false }),
+      },
+      {
+        connect: async () => {},
+        disconnect: async () => {},
+        observe: () => {},
+        assess: async () => ({ summary: "private", result: "conversation" }),
+      },
+    );
+    const audio = vi.fn(
+      (_op: string, _output: number, _start: number, _pcm: Buffer) => true,
+    );
+    const done = vi.fn();
+    const session = new ConversationSession(
+      { sendToolRequest: vi.fn() },
+      {
+        nativeAudio: audio,
+        nativeOutputDone: done,
+      },
+      10000,
+      "training",
+    );
+    cleanup.push(() => session.close());
+    const started = session.startNative(provider, true);
     await vi.waitFor(() =>
-      expect(
-        f.received.filter((e: any) => e.type === "session.update"),
-      ).toHaveLength(2),
+      expect(f.received[0]).toMatchObject({ type: "session.update" }),
     );
-    const update = f.received
-      .filter((e: any) => e.type === "session.update")
-      .at(-1) as { session: object };
-    f.sockets[1].send(
-      JSON.stringify({ type: "session.updated", session: update.session }),
-    );
-  };
-  const requests = () =>
-    f.received.filter((e: any) => e.type === "response.create");
-  return {
-    ...f,
-    provider,
-    session,
-    op,
-    audio,
-    done,
-    press,
-    ackReconnect,
-    requests,
-    setText: (value: string) => {
-      text = value;
-    },
-    partial: (value: string) => partial(value),
-  };
-}
-it("early tower interruption recovers the real Director transport before same-session retry", async () => {
-  const f = await recoveringTrainingFixture();
-  f.press(1);
-  expect(f.session.nativeRelease(f.op, 1, 480)).toBe(true);
-  await vi.waitFor(() => expect(f.requests()).toHaveLength(1));
-  f.send({ type: "response.created", response: { id: "early-clearance" } });
-  f.send({
-    type: "response.function_call_arguments.delta",
-    response_id: "early-clearance",
-    item_id: "early-item",
-    delta:
-      '{"action":"clearance","speaker":"tower","slow":false,"context":"","dialogue":"Gunfighter One One, ',
-  });
-  await vi.waitFor(() => expect(f.audio).toHaveBeenCalledTimes(1));
-  expect(f.session.nativePress(f.op, 2, f.audio.mock.calls[0][1], 240)).toBe(
-    false,
-  );
-  await vi.waitFor(() => expect(f.sockets).toHaveLength(2));
-  expect(f.session.nativeOperationId()).toBe(f.op);
-  expect(f.session.nativePress(f.op, 2)).toBe(false);
-  await f.ackReconnect();
-  await vi.waitFor(() => expect(f.session.nativePress(f.op, 2)).toBe(true));
-  expect(f.session.nativeInput(f.op, 2, 0, Buffer.alloc(960, 1))).toBe(true);
-  expect(f.session.nativeRelease(f.op, 2, 480)).toBe(true);
-  await vi.waitFor(() => expect(f.requests()).toHaveLength(2));
-  const response = {
-    action: "clearance",
-    speaker: "tower",
-    slow: false,
-    context: "",
-    dialogue: LESSON.clearance,
-  };
-  f.sockets[1].send(
-    JSON.stringify({ type: "response.created", response: { id: "retry" } }),
-  );
-  f.sockets[1].send(
-    JSON.stringify({
-      type: "response.done",
-      response: {
-        id: "retry",
-        status: "completed",
-        output: [
-          {
-            type: "function_call",
-            name: "radio_scene",
-            call_id: "retry-call",
-            arguments: JSON.stringify(response),
-          },
-        ],
+    f.send({
+      type: "session.updated",
+      session: (f.received[0] as { session: object }).session,
+    });
+    const op = (await started)!;
+    Reflect.get(provider, "scene").heard("brief", LESSON.brief);
+    const press = (utterance: number) => {
+      expect(session.nativePress(op, utterance)).toBe(true);
+      expect(session.nativeInput(op, utterance, 0, Buffer.alloc(960, 1))).toBe(
+        true,
+      );
+    };
+    const ackReconnect = async () => {
+      await vi.waitFor(() => expect(f.sockets).toHaveLength(2));
+      await vi.waitFor(() =>
+        expect(
+          f.received.filter((e: any) => e.type === "session.update"),
+        ).toHaveLength(2),
+      );
+      const update = f.received
+        .filter((e: any) => e.type === "session.update")
+        .at(-1) as { session: object };
+      f.sockets[1].send(
+        JSON.stringify({ type: "session.updated", session: update.session }),
+      );
+    };
+    const requests = () =>
+      f.received.filter((e: any) => e.type === "response.create");
+    return {
+      ...f,
+      provider,
+      session,
+      op,
+      audio,
+      done,
+      press,
+      ackReconnect,
+      requests,
+      setText: (value: string) => {
+        text = value;
       },
-    }),
-  );
-  await vi.waitFor(() => expect(f.done).toHaveBeenCalledTimes(1));
-  expect(f.session.nativeOperationId()).toBe(f.op);
-  expect(Reflect.get(f.provider, "scene").context()).toMatchObject({
-    stage: "initial",
-    pending: "clearance",
-  });
-});
-it("stalled obsolete request is retired without its terminal response before final Director inference", async () => {
-  const f = await recoveringTrainingFixture();
-  f.press(1);
-  f.partial(LESSON.initial);
-  await vi.waitFor(() => expect(f.requests()).toHaveLength(1));
-  f.setText("Navy Fallon Tower Hornet One One ready for departure");
-  expect(f.session.nativeRelease(f.op, 1, 480)).toBe(true);
-  await vi.waitFor(() => expect(f.sockets).toHaveLength(2));
-  expect(f.requests()).toHaveLength(1);
-  await f.ackReconnect();
-  await vi.waitFor(() => expect(f.requests()).toHaveLength(2));
-  expect(f.session.nativeOperationId()).toBe(f.op);
-  const final = f.requests()[1] as any;
-  expect(JSON.stringify(final.response.input)).toContain("Hornet");
-});
-it("End during real Director recovery cannot revive a retired operation", async () => {
-  const f = await recoveringTrainingFixture();
-  f.press(1);
-  f.partial(LESSON.initial);
-  await vi.waitFor(() => expect(f.requests()).toHaveLength(1));
-  f.setText("Another final call requesting tower clearance");
-  expect(f.session.nativeRelease(f.op, 1, 480)).toBe(true);
-  await vi.waitFor(() => expect(f.sockets).toHaveLength(2));
-  await f.session.endNative(f.op);
-  expect(f.session.nativeOperationId()).toBeNull();
-  expect(f.provider.getStatus().state).toBe("idle");
-  expect(f.requests()).toHaveLength(1);
-  expect(f.audio).not.toHaveBeenCalled();
-});
-it.each([
-  false,
-  true,
-])("End during early tower%s skips or cancels recovery without latching retirement", async (alreadyRecovering) => {
-  const f = await recoveringTrainingFixture();
-  f.press(1);
-  expect(f.session.nativeRelease(f.op, 1, 480)).toBe(true);
-  await vi.waitFor(() => expect(f.requests()).toHaveLength(1));
-  f.send({ type: "response.created", response: { id: "end-early" } });
-  f.send({
-    type: "response.function_call_arguments.delta",
-    response_id: "end-early",
-    item_id: "end-item",
-    delta:
-      '{"action":"clearance","speaker":"tower","slow":false,"context":"","dialogue":"Gunfighter One One, ',
-  });
-  await vi.waitFor(() => expect(f.audio).toHaveBeenCalledTimes(1));
-  if (alreadyRecovering) {
+      partial: (value: string) => partial(value),
+    };
+  }
+  it("early tower interruption recovers the real Director transport before same-session retry", async () => {
+    const f = await recoveringTrainingFixture();
+    f.press(1);
+    expect(f.session.nativeRelease(f.op, 1, 480)).toBe(true);
+    await vi.waitFor(() => expect(f.requests()).toHaveLength(1));
+    f.send({ type: "response.created", response: { id: "early-clearance" } });
+    f.send({
+      type: "response.function_call_arguments.delta",
+      response_id: "early-clearance",
+      item_id: "early-item",
+      delta:
+        '{"action":"clearance","speaker":"tower","slow":false,"context":"","dialogue":"Gunfighter One One, ',
+    });
+    await vi.waitFor(() => expect(f.audio).toHaveBeenCalledTimes(1));
     expect(f.session.nativePress(f.op, 2, f.audio.mock.calls[0][1], 240)).toBe(
       false,
     );
     await vi.waitFor(() => expect(f.sockets).toHaveLength(2));
-    // Deliberately never acknowledge session.updated for recovery.
-  }
-  await f.session.endNative(f.op);
-  await vi.waitFor(() =>
-    expect(Reflect.get(f.session, "nativeRetiring")).toBe(false),
-  );
-  expect(f.session.nativeOperationId()).toBeNull();
-  expect(f.sockets).toHaveLength(alreadyRecovering ? 2 : 1);
-  expect(f.audio).toHaveBeenCalledTimes(1);
-  const oldCount = f.sockets.length;
-  const restarted = f.session.startNative(f.provider, true);
-  await vi.waitFor(() => expect(f.sockets).toHaveLength(oldCount + 1));
-  const updateCount = oldCount + 1;
-  await vi.waitFor(() =>
-    expect(
-      f.received.filter((e: any) => e.type === "session.update"),
-    ).toHaveLength(updateCount),
-  );
-  const update = f.received
-    .filter((e: any) => e.type === "session.update")
-    .at(-1) as { session: object };
-  f.sockets
-    .at(-1)!
-    .send(JSON.stringify({ type: "session.updated", session: update.session }));
-  expect(await restarted).toBeTruthy();
-});
+    expect(f.session.nativeOperationId()).toBe(f.op);
+    expect(f.session.nativePress(f.op, 2)).toBe(false);
+    await f.ackReconnect();
+    await vi.waitFor(() => expect(f.session.nativePress(f.op, 2)).toBe(true));
+    expect(f.session.nativeInput(f.op, 2, 0, Buffer.alloc(960, 1))).toBe(true);
+    expect(f.session.nativeRelease(f.op, 2, 480)).toBe(true);
+    await vi.waitFor(() => expect(f.requests()).toHaveLength(2));
+    const response = {
+      action: "clearance",
+      speaker: "tower",
+      slow: false,
+      context: "",
+      dialogue: LESSON.clearance,
+    };
+    f.sockets[1].send(
+      JSON.stringify({ type: "response.created", response: { id: "retry" } }),
+    );
+    f.sockets[1].send(
+      JSON.stringify({
+        type: "response.done",
+        response: {
+          id: "retry",
+          status: "completed",
+          output: [
+            {
+              type: "function_call",
+              name: "radio_scene",
+              call_id: "retry-call",
+              arguments: JSON.stringify(response),
+            },
+          ],
+        },
+      }),
+    );
+    await vi.waitFor(() => expect(f.done).toHaveBeenCalledTimes(1));
+    expect(f.session.nativeOperationId()).toBe(f.op);
+    expect(Reflect.get(f.provider, "scene").context()).toMatchObject({
+      stage: "initial",
+      pending: "clearance",
+    });
+  });
+  it("stalled obsolete request is retired without its terminal response before final Director inference", async () => {
+    const f = await recoveringTrainingFixture();
+    f.press(1);
+    f.partial(LESSON.initial);
+    await vi.waitFor(() => expect(f.requests()).toHaveLength(1));
+    f.setText("Navy Fallon Tower Hornet One One ready for departure");
+    expect(f.session.nativeRelease(f.op, 1, 480)).toBe(true);
+    await vi.waitFor(() => expect(f.sockets).toHaveLength(2));
+    expect(f.requests()).toHaveLength(1);
+    await f.ackReconnect();
+    await vi.waitFor(() => expect(f.requests()).toHaveLength(2));
+    expect(f.session.nativeOperationId()).toBe(f.op);
+    const final = f.requests()[1] as any;
+    expect(JSON.stringify(final.response.input)).toContain("Hornet");
+  });
+  it("End during real Director recovery cannot revive a retired operation", async () => {
+    const f = await recoveringTrainingFixture();
+    f.press(1);
+    f.partial(LESSON.initial);
+    await vi.waitFor(() => expect(f.requests()).toHaveLength(1));
+    f.setText("Another final call requesting tower clearance");
+    expect(f.session.nativeRelease(f.op, 1, 480)).toBe(true);
+    await vi.waitFor(() => expect(f.sockets).toHaveLength(2));
+    await f.session.endNative(f.op);
+    expect(f.session.nativeOperationId()).toBeNull();
+    expect(f.provider.getStatus().state).toBe("idle");
+    expect(f.requests()).toHaveLength(1);
+    expect(f.audio).not.toHaveBeenCalled();
+  });
+  it.each([
+    false,
+    true,
+  ])("End during early tower%s skips or cancels recovery without latching retirement", async (alreadyRecovering) => {
+    const f = await recoveringTrainingFixture();
+    f.press(1);
+    expect(f.session.nativeRelease(f.op, 1, 480)).toBe(true);
+    await vi.waitFor(() => expect(f.requests()).toHaveLength(1));
+    f.send({ type: "response.created", response: { id: "end-early" } });
+    f.send({
+      type: "response.function_call_arguments.delta",
+      response_id: "end-early",
+      item_id: "end-item",
+      delta:
+        '{"action":"clearance","speaker":"tower","slow":false,"context":"","dialogue":"Gunfighter One One, ',
+    });
+    await vi.waitFor(() => expect(f.audio).toHaveBeenCalledTimes(1));
+    if (alreadyRecovering) {
+      expect(
+        f.session.nativePress(f.op, 2, f.audio.mock.calls[0][1], 240),
+      ).toBe(false);
+      await vi.waitFor(() => expect(f.sockets).toHaveLength(2));
+      // Deliberately never acknowledge session.updated for recovery.
+    }
+    await f.session.endNative(f.op);
+    await vi.waitFor(() =>
+      expect(Reflect.get(f.session, "nativeRetiring")).toBe(false),
+    );
+    expect(f.session.nativeOperationId()).toBeNull();
+    expect(f.sockets).toHaveLength(alreadyRecovering ? 2 : 1);
+    expect(f.audio).toHaveBeenCalledTimes(1);
+    const oldCount = f.sockets.length;
+    const restarted = f.session.startNative(f.provider, true);
+    await vi.waitFor(() => expect(f.sockets).toHaveLength(oldCount + 1));
+    const updateCount = oldCount + 1;
+    await vi.waitFor(() =>
+      expect(
+        f.received.filter((e: any) => e.type === "session.update"),
+      ).toHaveLength(updateCount),
+    );
+    const update = f.received
+      .filter((e: any) => e.type === "session.update")
+      .at(-1) as { session: object };
+    f.sockets
+      .at(-1)!
+      .send(
+        JSON.stringify({ type: "session.updated", session: update.session }),
+      );
+    expect(await restarted).toBeTruthy();
+  });
 
-it.each([
-  "success",
-  "cancelled",
-  "logger-throws",
-])("records private monotonic text timing for %s without changing settlement", async (kind) => {
-  const f = await fixture();
-  f.provider.configure({
-    profile: INITIAL_AIRBRIDGE_PROFILE,
-    textOnly: true,
-    instructions: "PRIVATE-INSTRUCTIONS-é",
-    tools: [],
-  });
-  cleanup.push(() => f.provider.disconnect());
-  const connected = f.provider.connect();
-  await vi.waitFor(() => expect(f.received).toHaveLength(1));
-  f.send({
-    type: "session.updated",
-    session: (f.received[0] as { session: object }).session,
-  });
-  await connected;
-  const controller = new AbortController();
-  const input = JSON.stringify({
-    phase: "released",
-    turn: {
+  it.each([
+    "success",
+    "cancelled",
+    "logger-throws",
+  ])("records private monotonic text timing for %s without changing settlement", async (kind) => {
+    const f = await fixture();
+    f.provider.configure({
+      profile: INITIAL_AIRBRIDGE_PROFILE,
+      textOnly: true,
+      instructions: "PRIVATE-INSTRUCTIONS-é",
+      tools: [],
+    });
+    cleanup.push(() => f.provider.disconnect());
+    const connected = f.provider.connect();
+    await vi.waitFor(() => expect(f.received).toHaveLength(1));
+    f.send({
+      type: "session.updated",
+      session: (f.received[0] as { session: object }).session,
+    });
+    await connected;
+    const controller = new AbortController();
+    const input = JSON.stringify({
+      phase: "released",
+      turn: {
+        operationId: "op-timing",
+        utteranceId: 4,
+        authorityEpoch: 2,
+        ignored: "PRIVATE-TURN",
+      },
+      finalTranscript: { text: "PRIVATE-TRANSCRIPT-é" },
+    });
+    if (kind === "logger-throws")
+      timingLog.mockImplementation(() => {
+        throw new Error("LOGGER");
+      });
+    const onArguments = vi.fn();
+    const pending = f.provider.requestText(
+      input,
+      controller.signal,
+      "radio_scene",
+      { isolated: true, onArguments },
+    );
+    const rejection =
+      kind === "cancelled"
+        ? expect(pending).rejects.toThrow("OPENAI_SETUP_FAILED")
+        : undefined;
+    await vi.waitFor(() => expect(f.received).toHaveLength(2));
+    f.send({ type: "response.created", response: { id: "timing-response" } });
+    f.send({
+      type: "response.function_call_arguments.delta",
+      response_id: "timing-response",
+      item_id: "timing-item",
+      delta: '{"private":"OUTPUT"}',
+    });
+    // Wait for the first validated streamed delta before cancelling or settling.
+    await vi.waitFor(() => expect(onArguments).toHaveBeenCalledOnce());
+    if (kind === "cancelled") {
+      controller.abort();
+      await rejection;
+    } else {
+      f.send({
+        type: "response.done",
+        response: {
+          id: "timing-response",
+          status: "completed",
+          output: [
+            {
+              id: "timing-item",
+              type: "function_call",
+              name: "radio_scene",
+              call_id: "timing-call",
+              arguments: '{"private":"OUTPUT"}',
+            },
+          ],
+        },
+      });
+      await expect(pending).resolves.toBe('{"private":"OUTPUT"}');
+    }
+    const calls = timingLog.mock.calls.filter(
+      (call) => call[1] === "Text request timing",
+    );
+    expect(calls).toHaveLength(1);
+    const metadata = calls[0][0];
+    expect(metadata).toMatchObject({
       operationId: "op-timing",
       utteranceId: 4,
       authorityEpoch: 2,
-      ignored: "PRIVATE-TURN",
-    },
-    finalTranscript: { text: "PRIVATE-TRANSCRIPT-é" },
-  });
-  if (kind === "logger-throws")
-    timingLog.mockImplementation(() => {
-      throw new Error("LOGGER");
+      phase: "released",
+      isolated: true,
+      tool: "radio_scene",
+      inputBytes: Buffer.byteLength(input),
+      instructionsBytes: Buffer.byteLength("PRIVATE-INSTRUCTIONS-é"),
+      toolsBytes: 2,
+      outcome: kind === "cancelled" ? "cancelled" : "success",
     });
-  const onArguments = vi.fn();
-  const pending = f.provider.requestText(
-    input,
-    controller.signal,
-    "radio_scene",
-    { isolated: true, onArguments },
-  );
-  const rejection =
-    kind === "cancelled"
-      ? expect(pending).rejects.toThrow("OPENAI_SETUP_FAILED")
-      : undefined;
-  await vi.waitFor(() => expect(f.received).toHaveLength(2));
-  f.send({ type: "response.created", response: { id: "timing-response" } });
-  f.send({
-    type: "response.function_call_arguments.delta",
-    response_id: "timing-response",
-    item_id: "timing-item",
-    delta: '{"private":"OUTPUT"}',
+    expect(metadata.requestId).toEqual(expect.any(String));
+    expect(metadata.enqueueAtMonotonicMs).toBeGreaterThanOrEqual(
+      metadata.startedAtMonotonicMs,
+    );
+    expect(metadata.responseCreatedAfterEnqueueMs).toBeGreaterThanOrEqual(0);
+    expect(metadata.firstArgumentsAfterEnqueueMs).toBeGreaterThanOrEqual(
+      metadata.responseCreatedAfterEnqueueMs,
+    );
+    expect(metadata.settledAfterEnqueueMs).toBeGreaterThanOrEqual(
+      metadata.firstArgumentsAfterEnqueueMs,
+    );
+    expect(JSON.stringify(metadata)).not.toMatch(
+      /PRIVATE|OUTPUT|fake-access|fake-ephemeral/,
+    );
   });
-  // Wait for the first validated streamed delta before cancelling or settling.
-  await vi.waitFor(() => expect(onArguments).toHaveBeenCalledOnce());
-  if (kind === "cancelled") {
-    controller.abort();
-    await rejection;
+});
+
+it("keeps the real credential reader outside the transport fixture suite", async () => {
+  expect(vi.isMockFunction(credentials.readAccessToken)).toBe(false);
+  const f = await fixture();
+  if (process.platform === "darwin") {
+    await expect(credentials.readAccessToken(f.path)).resolves.toBe(
+      "fake-access",
+    );
   } else {
-    f.send({
-      type: "response.done",
-      response: {
-        id: "timing-response",
-        status: "completed",
-        output: [
-          {
-            id: "timing-item",
-            type: "function_call",
-            name: "radio_scene",
-            call_id: "timing-call",
-            arguments: '{"private":"OUTPUT"}',
-          },
-        ],
-      },
-    });
-    await expect(pending).resolves.toBe('{"private":"OUTPUT"}');
+    await expect(credentials.readAccessToken(f.path)).rejects.toThrow(
+      "OPENAI_SOURCE_UNSAFE",
+    );
   }
-  const calls = timingLog.mock.calls.filter(
-    (call) => call[1] === "Text request timing",
-  );
-  expect(calls).toHaveLength(1);
-  const metadata = calls[0][0];
-  expect(metadata).toMatchObject({
-    operationId: "op-timing",
-    utteranceId: 4,
-    authorityEpoch: 2,
-    phase: "released",
-    isolated: true,
-    tool: "radio_scene",
-    inputBytes: Buffer.byteLength(input),
-    instructionsBytes: Buffer.byteLength("PRIVATE-INSTRUCTIONS-é"),
-    toolsBytes: 2,
-    outcome: kind === "cancelled" ? "cancelled" : "success",
-  });
-  expect(metadata.requestId).toEqual(expect.any(String));
-  expect(metadata.enqueueAtMonotonicMs).toBeGreaterThanOrEqual(
-    metadata.startedAtMonotonicMs,
-  );
-  expect(metadata.responseCreatedAfterEnqueueMs).toBeGreaterThanOrEqual(0);
-  expect(metadata.firstArgumentsAfterEnqueueMs).toBeGreaterThanOrEqual(
-    metadata.responseCreatedAfterEnqueueMs,
-  );
-  expect(metadata.settledAfterEnqueueMs).toBeGreaterThanOrEqual(
-    metadata.firstArgumentsAfterEnqueueMs,
-  );
-  expect(JSON.stringify(metadata)).not.toMatch(
-    /PRIVATE|OUTPUT|fake-access|fake-ephemeral/,
-  );
 });
