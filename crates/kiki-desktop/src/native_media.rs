@@ -1882,6 +1882,7 @@ impl DeviceMedia {
             .failed
             .store(true, Ordering::Release);
     }
+    #[cfg(target_os = "macos")]
     pub(crate) fn drain_input(
         &mut self,
         operation: &str,
