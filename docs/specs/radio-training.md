@@ -1,7 +1,6 @@
 # Radio Training
 
-**Status:** First local drill runtime implemented; physical Training release
-qualification and complete delivery evidence remain outstanding.
+**Status:** First local Fallon drill delivered; physical Training qualification complete.
 
 ## Purpose and scope
 
@@ -370,6 +369,14 @@ must retain its measurement limits; merging does not establish physical usabilit
 or complete Training delivery.
 
 ### Release qualification
+
+**Result: passed.** The release owner completed the required physical Mac journey.
+GitHub [physical qualification evidence](https://github.com/ryumiel/kiki/issues/351#issuecomment-6331023186)
+records the configuration and accepted observations;
+[implementation and automated/live evidence](https://github.com/ryumiel/kiki/pull/352)
+cover the accompanying runtime requirements. The native-client UI follow-through
+is tracked separately in [#353](https://github.com/ryumiel/kiki/issues/353) and does
+not reopen this qualification gate.
 
 Before any release that offers Training, the release owner must qualify one
 physical Mac journey with the authenticated Flight Instructor,
