@@ -1,6 +1,6 @@
 //! Desktop projection of the bounded native Rio attachment.
 #[cfg(target_os = "macos")]
-use crate::client_transport::{ClientTransport, Command};
+use crate::client_transport::{ClientTransport, Command, Endpoint};
 use crate::error::{DesktopCommandError, DesktopErrorCode};
 use parking_lot::Mutex;
 use serde::Serialize;
@@ -82,17 +82,32 @@ impl ClientState {
     }
     #[cfg(target_os = "macos")]
     pub fn attached(endpoint: String) -> Self {
-        let mut state = Self::unavailable(endpoint.clone());
+        Self::attached_configured(
+            endpoint,
+            std::env::var_os("KIKI_RIO_CLIENT_ENDPOINT").as_deref(),
+        )
+    }
+    #[cfg(target_os = "macos")]
+    fn attached_configured(endpoint: String, configured: Option<&std::ffi::OsStr>) -> Self {
+        let selected = Endpoint::select(PathBuf::from(&endpoint), configured);
+        let selected = match selected {
+            Ok(selected) => selected,
+            Err(reason) => {
+                // Invalid configuration must not enumerate or prepare audio devices.
+                let state =
+                    Self::with_inventory("Invalid KIKI_RIO_CLIENT_ENDPOINT".into(), vec![], vec![]);
+                state.inner.lock().recovery = reason;
+                return state;
+            }
+        };
+        let mut state = Self::unavailable(selected.label());
         {
             let mut snapshot = state.inner.lock();
-            snapshot.recovery = "Checking the private Rio endpoint".into();
+            snapshot.recovery = "Checking the configured Rio endpoint".into();
             snapshot.input_ready = false;
             snapshot.output_ready = false;
         }
-        state.transport = Some(ClientTransport::spawn(
-            PathBuf::from(endpoint),
-            Arc::clone(&state.inner),
-        ));
+        state.transport = Some(ClientTransport::spawn(selected, Arc::clone(&state.inner)));
         state
     }
     fn with_inventory(endpoint: String, inputs: Vec<String>, outputs: Vec<String>) -> Self {
@@ -400,6 +415,29 @@ pub fn command_allowed(command: &str, has_client: bool) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn malformed_endpoint_has_no_worker_device_inventory_or_socket_traffic() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let invalid = format!("tcp://{}/", listener.local_addr().unwrap());
+        let state = ClientState::attached_configured(
+            "/unused/private.sock".into(),
+            Some(std::ffi::OsStr::new(&invalid)),
+        );
+        assert!(state.transport.is_none());
+        let snapshot = state.snapshot();
+        assert!(snapshot.available_inputs.is_empty());
+        assert!(snapshot.available_outputs.is_empty());
+        assert!(snapshot.recovery.contains("KIKI_RIO_CLIENT_ENDPOINT"));
+        assert!(state.start().is_err());
+        assert_eq!(snapshot.endpoint, "Invalid KIKI_RIO_CLIENT_ENDPOINT");
+        assert_eq!(
+            listener.accept().unwrap_err().kind(),
+            std::io::ErrorKind::WouldBlock
+        );
+    }
+
     #[test]
     fn general_uses_bound_mode_without_core_and_unknown_mode_denies_controls() {
         let state = ClientState::ready_fixture("remote".into(), false);
