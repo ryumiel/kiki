@@ -61,29 +61,194 @@ describe.each(["unix", "tcp"] as const)("%s gateway", (transport) => {
       await session.close();
       rmSync(root, { recursive: true, force: true });
     });
-    const socket = net.connect({ ...connection(gateway), allowHalfOpen });
-    const messages: any[] = [];
-    let partial = "";
-    socket.on("data", (bytes) => {
-      partial += bytes.toString();
-      while (partial.includes("\n")) {
-        const index = partial.indexOf("\n");
-        messages.push(JSON.parse(partial.slice(0, index)));
-        partial = partial.slice(index + 1);
-      }
-    });
-    cleanup.push(async () => {
-      socket.destroy();
-    });
-    const send = (value: unknown) => socket.write(`${JSON.stringify(value)}\n`);
-    const until = async (predicate: () => boolean) => {
-      for (let i = 0; i < 100; i++) {
-        if (predicate()) return;
-        await new Promise((resolve) => setTimeout(resolve, 5));
-      }
-      throw new Error(`no matching reply: ${JSON.stringify(messages)}`);
-    };
-    return { gateway, provider, session, socket, messages, send, until };
+    function peer() {
+      const socket = net.connect({ ...connection(gateway), allowHalfOpen });
+      const messages: any[] = [];
+      let partial = "";
+      socket.on("data", (bytes) => {
+        partial += bytes.toString();
+        while (partial.includes("\n")) {
+          const index = partial.indexOf("\n");
+          messages.push(JSON.parse(partial.slice(0, index)));
+          partial = partial.slice(index + 1);
+        }
+      });
+      cleanup.push(async () => {
+        socket.destroy();
+      });
+      const send = (value: unknown) =>
+        socket.write(`${JSON.stringify(value)}\n`);
+      const until = async (predicate: () => boolean) => {
+        for (let i = 0; i < 100; i++) {
+          if (predicate()) return;
+          await new Promise((resolve) => setTimeout(resolve, 5));
+        }
+        throw new Error(`no matching reply: ${JSON.stringify(messages)}`);
+      };
+      return { socket, messages, send, until };
+    }
+    return { gateway, provider, session, ...peer(), reconnect: peer };
+  }
+
+  for (const fault of ["malformed JSON", "oversized line"] as const) {
+    itMac(
+      `${fault} closes the active peer and permits fresh admission`,
+      async () => {
+        const f = await fixture();
+        f.send({ type: "hello", request_id: 1, version: 2 });
+        f.send({ type: "media_ready", request_id: 2, ready: true });
+        f.send({ type: "start", request_id: 3 });
+        await f.until(() =>
+          f.messages.some((m) => m.request_id === 3 && m.result === "ok"),
+        );
+        const { limits } = require("../../../contracts/native-client-v2.json");
+        f.socket.on("error", () => {});
+        f.socket.write(
+          fault === "malformed JSON"
+            ? "{broken}\n"
+            : " ".repeat(limits.max_line_bytes + 1),
+        );
+        await f.until(
+          () => f.socket.destroyed && f.session.nativeOperationId() === null,
+        );
+        expect(f.provider.nativeCommits).toBe(0);
+        const fresh = f.reconnect();
+        fresh.send({ type: "hello", request_id: 1, version: 2 });
+        await fresh.until(() =>
+          fresh.messages.some((m) => m.type === "hello_reply"),
+        );
+        expect(
+          fresh.messages.find((m) => m.type === "hello_reply").result,
+        ).toBe("ok");
+        fresh.send({ type: "media_ready", request_id: 2, ready: true });
+        fresh.send({ type: "start", request_id: 3 });
+        await fresh.until(() =>
+          fresh.messages.some((m) => m.request_id === 3 && m.result === "ok"),
+        );
+        expect(f.session.nativeOperationId()).toBeTruthy();
+      },
+    );
+  }
+
+  for (const staleCommand of ["input_audio", "ptt_release"] as const) {
+    itMac(
+      `old-operation ${staleCommand} after reconnect never commits or revives retired authority`,
+      async () => {
+        const f = await fixture();
+        f.send({ type: "hello", request_id: 1, version: 2 });
+        f.send({ type: "media_ready", request_id: 2, ready: true });
+        f.send({ type: "start", request_id: 3 });
+        await f.until(() =>
+          f.messages.some((m) => m.request_id === 3 && m.result === "ok"),
+        );
+        const oldOperation = f.session.nativeOperationId();
+        const oldAudio = {
+          type: "input_audio",
+          operation_id: oldOperation,
+          utterance_id: 1,
+          start_sample: 0,
+          pcm_base64: Buffer.alloc(960, 9).toString("base64"),
+        };
+        f.send({
+          type: "ptt_press",
+          request_id: 4,
+          operation_id: oldOperation,
+          utterance_id: 1,
+          interrupted_output_id: null,
+          played_samples: 0,
+        });
+        await f.until(() =>
+          f.messages.some((m) => m.request_id === 4 && m.result === "ok"),
+        );
+        f.send(oldAudio);
+        f.send({ type: "outcomes", request_id: 5, operation_id: oldOperation });
+        await f.until(() => f.messages.some((m) => m.request_id === 5));
+        expect(f.provider.nativeInput).toHaveLength(1);
+        f.socket.destroy();
+        await f.until(() => f.session.nativeOperationId() === null);
+        const fresh = f.reconnect();
+        fresh.send({ type: "hello", request_id: 1, version: 2 });
+        fresh.send({ type: "media_ready", request_id: 2, ready: true });
+        fresh.send({ type: "start", request_id: 3 });
+        await fresh.until(() =>
+          fresh.messages.some((m) => m.request_id === 3 && m.result === "ok"),
+        );
+        const operation = f.session.nativeOperationId();
+        expect(operation).not.toBe(oldOperation);
+        fresh.send({
+          type: "ptt_press",
+          request_id: 4,
+          operation_id: operation,
+          utterance_id: 1,
+          interrupted_output_id: null,
+          played_samples: 0,
+        });
+        await fresh.until(() =>
+          fresh.messages.some((m) => m.request_id === 4 && m.result === "ok"),
+        );
+        fresh.send(
+          staleCommand === "input_audio"
+            ? oldAudio
+            : {
+                type: staleCommand,
+                request_id: 5,
+                operation_id: oldOperation,
+                utterance_id: 1,
+                final_samples: 480,
+              },
+        );
+        if (staleCommand === "input_audio") {
+          fresh.socket.on("error", () => {});
+          await fresh.until(
+            () =>
+              fresh.socket.destroyed && f.session.nativeOperationId() === null,
+          );
+          expect(f.provider.nativeInput).toHaveLength(0);
+          expect(f.provider.nativeCommits).toBe(0);
+          expect(
+            f.provider.emitNativeResponse(oldOperation ?? "", "stale-response"),
+          ).toBe(false);
+          return;
+        }
+        if (staleCommand === "ptt_release") {
+          await fresh.until(() =>
+            fresh.messages.some((m) => m.request_id === 5),
+          );
+          expect(fresh.messages.find((m) => m.request_id === 5).result).toBe(
+            "invalid",
+          );
+        }
+        fresh.send({
+          type: "outcomes",
+          request_id: 6,
+          operation_id: operation,
+        });
+        await fresh.until(() => fresh.messages.some((m) => m.request_id === 6));
+        expect(f.provider.nativeInput).toHaveLength(0);
+        expect(f.provider.nativeCommits).toBe(0);
+        expect(f.session.nativeOperationId()).toBe(operation);
+        fresh.send({
+          type: "input_audio",
+          operation_id: operation,
+          utterance_id: 1,
+          start_sample: 0,
+          pcm_base64: Buffer.alloc(960, 3).toString("base64"),
+        });
+        fresh.send({
+          type: "ptt_release",
+          request_id: 7,
+          operation_id: operation,
+          utterance_id: 1,
+          final_samples: 480,
+        });
+        await fresh.until(() => fresh.messages.some((m) => m.request_id === 7));
+        expect(fresh.messages.find((m) => m.request_id === 7).result).toBe(
+          "ok",
+        );
+        expect(f.provider.nativeCommits).toBe(1);
+        expect(f.session.nativeOperationId()).toBe(operation);
+      },
+    );
   }
 
   itMac(

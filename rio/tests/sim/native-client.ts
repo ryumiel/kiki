@@ -822,6 +822,11 @@ async function trainingJourney(workerBinary: string) {
     client.send({ op: "quit" });
     await client.event("quit");
     await within(childExit(client.child), "Training client quit", 3000);
+    assert.equal(
+      client.child.exitCode,
+      0,
+      "Training Rust peer must exit cleanly",
+    );
     console.log(
       "PASS Training actual Rust/Rio peers: mode, Core isolation, silent Start, PTT brief/call/correction/retry/review, measured fixture playback, End/fresh Start (no physical audio)",
     );
