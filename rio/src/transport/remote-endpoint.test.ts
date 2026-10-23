@@ -1,4 +1,5 @@
 import { spawnSync } from "node:child_process";
+import { once } from "node:events";
 import {
   existsSync,
   mkdirSync,
@@ -7,12 +8,17 @@ import {
   rmSync,
   writeFileSync,
 } from "node:fs";
+import * as net from "node:net";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { expect, it } from "vitest";
 import { ConversationSession } from "../conversation/session";
 import { NativeGateway } from "./native-gateway";
-import { selectClientEndpoint, validateRemoteAddress } from "./remote-endpoint";
+import {
+  listenRemoteEndpoint,
+  selectClientEndpoint,
+  validateRemoteAddress,
+} from "./remote-endpoint";
 
 it("keeps Unix as the default and selects explicit loopback TCP", () => {
   expect(selectClientEndpoint("native_client", {})).toEqual({
@@ -195,5 +201,29 @@ it("TCP preserves an existing Unix endpoint and refuses concurrent or occupied b
     await session.close();
     expect(readFileSync(unix, "utf8")).toBe("owned by another process");
     rmSync(root, { recursive: true, force: true });
+  }
+});
+
+it("binds and connects through an accepted IPv4-mapped IPv6 loopback address", async () => {
+  const config = selectClientEndpoint("native_client", {
+    RIO_CLIENT_TRANSPORT: "tcp",
+    RIO_REMOTE_LISTEN: "[::ffff:127.0.0.1]:7202",
+  });
+  if (config.transport !== "tcp") throw new Error("TCP selection missing");
+  const listening = listenRemoteEndpoint({ ...config, port: 0 }, (socket) =>
+    socket.end("mapped-loopback"),
+  );
+  await expect(listening).resolves.toHaveProperty("address");
+  const endpoint = await listening;
+  const socket = net.connect({
+    host: config.host,
+    port: endpoint.address.port,
+  });
+  try {
+    const [bytes] = await once(socket, "data");
+    expect(bytes.toString()).toBe("mapped-loopback");
+  } finally {
+    socket.destroy();
+    await endpoint.close();
   }
 });

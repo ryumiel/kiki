@@ -100,13 +100,10 @@ export async function listenRemoteEndpoint(
   const server = net.createServer(onConnection);
   await new Promise<void>((resolve, reject) => {
     server.once("error", reject);
-    server.listen(
-      { host: config.host, port: config.port, ipv6Only: true },
-      () => {
-        server.off("error", reject);
-        resolve();
-      },
-    );
+    server.listen({ host: config.host, port: config.port }, () => {
+      server.off("error", reject);
+      resolve();
+    });
   });
   const address = server.address() as net.AddressInfo;
   let closed = false;
