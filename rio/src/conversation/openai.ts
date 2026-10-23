@@ -1150,7 +1150,7 @@ export class OpenAIProvider
         const final = type.endsWith("done");
         const text = (event.delta ?? event.transcript) as string;
         conn.transcriptText = final ? text : conn.transcriptText + text;
-        if (conn.transcriptText.length > 4096) throw failure();
+        if ([...conn.transcriptText].length > 4096) throw failure();
         this.nativeTranscript({
           operationId: conn.bound!,
           responseId: conn.responseId,
