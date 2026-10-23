@@ -1,7 +1,8 @@
 # Remote Client Voice Session
 
-**Status:** Accepted LAN-only scope; connection procedure, wire contract, and
-platform behavior still need bounded design before implementation slicing.
+**Status:** Accepted Mac-first protocol development and LAN-only iOS scope;
+connection procedure, wire contract, and platform behavior still need bounded
+design before implementation slicing.
 
 ## Purpose and scope
 
@@ -51,10 +52,39 @@ Remote client design can proceed against General voice chat. A real training
 journey is a final qualification input, not a prerequisite for client transport
 design or a reason to introduce a remote training-state system.
 
+## Qualification boundaries
+
+The remote path must first be verified on one Mac through separate client and
+Host processes using the intended remote transport over loopback. Verification
+must exercise the actual gateway and Rio session engine; direct calls or the
+existing private native socket do not establish remote-protocol conformance.
+The Mac peer and later iOS client use the same remote contract and connection
+checks. iOS foreground and interruption constraints inform that contract before
+implementation.
+
+- **Mac protocol conformance:** deterministic peers cover connection and version
+  rejection, Start/PTT/End, control/media ordering, playback accounting,
+  interruption, competing-client busy outcomes, malformed/oversized input,
+  bounded queues and slow consumers, and connection loss during capture or
+  playback. Reconnect obtains fresh authority and rejects stale/replayed input.
+- **Mac voice verification:** real microphone capture and audible playback use
+  the remote path for General and one already-qualified Host-owned drill.
+  Disconnect abandons the drill; explicit Start begins a fresh drill. Existing
+  native-path qualification does not substitute for this evidence.
+- **Physical iOS qualification:** a real Mac Host and iOS device over LAN must
+  qualify General and that Host-owned drill, device permissions and audio
+  interruptions, foreground loss, network loss, and explicit fresh-drill
+  restart. Loopback and simulator evidence cannot satisfy this final gate.
+
+These are required evidence categories, not claims of completed verification.
+Transport, limits, and executable scenarios remain outputs of the remote design.
+
 ## Design outputs and verification
 
 The remaining design work defines a minimal connection procedure, initial iOS
-foreground interaction/audio behavior, and a single-version remote protocol. Exact
+foreground interaction/audio behavior, and a single-version remote protocol as
+one coherent design. Connection, lifecycle, and wire decisions must be checked
+together for consistency before implementation slicing. Exact
 wire fields and transport choices belong in the future remote IPC/contract owner.
 Client and Host must use the same supported remote protocol version; reject
 mismatches explicitly before operation admission. No backward compatibility,
@@ -65,7 +95,8 @@ Acceptance examples must cover connection, Start/PTT/playback, interruption,
 End, unavailable Host, version mismatch, and disconnect followed by explicit
 recovery. Include one Host-owned training drill and fresh-drill recovery after
 connection loss, without a client-side training replica. Define
-what requires an offline peer test and what requires a physical Mac/iOS test.
+what requires Mac protocol conformance, Mac voice verification, simulator tests,
+and physical Mac/iOS qualification as defined above.
 No new implementation or remote security/physical qualification is claimed here.
 
 The [remote-client deployment ADR](../adr/remote-client-deployment.md) owns the

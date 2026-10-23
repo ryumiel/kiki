@@ -161,6 +161,13 @@ version of their respective protocol; mismatches fail without old-peer fallback.
 The training spec defines the first drill, implemented through the directed
 adapter and native client. Runtime support does not establish completion of its
 live, desktop, or physical qualification. Remote wire design remains to be specified.
+The intended first remote implementation runs a separate Mac test client over
+loopback to the real remote gateway and existing Rio session engine. The later
+iOS client uses that same remote contract over LAN. The private native socket
+remains a distinct transport; its existing qualification does not qualify the
+remote path. The [remote deployment decision](../adr/remote-client-deployment.md)
+owns this boundary and the [remote spec](../specs/remote-client-voice-session.md#qualification-boundaries)
+owns Mac and physical iOS verification requirements.
 The [platform roadmap](../roadmap/pluggable-platform-architecture.md)
 owns sequencing; the earlier plugin RFC does not define this accepted transition.
 

@@ -25,7 +25,8 @@ qualification and a separately observed real microphone and audible-playback
 journey. Mac-local General and the first local Fallon Training drill are qualified.
 The [Training release qualification](../specs/radio-training.md#release-qualification)
 links the completed physical journey and implementation evidence. Remote iOS
-design and qualification are next; native conversation UI improvements remain
+design, Mac-first protocol implementation, and physical iOS qualification are
+next; native conversation UI improvements remain
 separate follow-through in [#353](https://github.com/ryumiel/kiki/issues/353). The
 [boundary decision](../adr/activity-capability-and-client-boundaries.md) is
 accepted direction; it does not claim the target architecture already ships.
@@ -61,6 +62,27 @@ needed for the existing voice lifecycle; no device-management or remote-training
 state platform is required. Client networking remains separate from remote DCS
 execution and generalized remote capability hosting.
 
+## Remote delivery sequence
+
+1. Accept one coherent remote-client design covering minimal connection setup,
+   shared lifecycle, iOS platform behavior, and the single-version wire protocol.
+2. Implement the remote gateway and a separate deterministic Mac client against
+   the existing Rio session engine over loopback using the intended transport.
+3. Verify real Mac microphone/playback through that remote path, first for
+   General and then one already-qualified Host-owned Training drill.
+4. Implement the iOS client against the proven remote contract.
+5. Qualify a physical Mac/iOS pair over LAN, including connection loss and
+   explicit fresh-drill restart, before declaring remote delivery complete.
+
+The [remote spec](../specs/remote-client-voice-session.md#qualification-boundaries)
+owns the acceptance evidence for each verification stage. Concrete implementation
+issues follow accepted design and readiness review. Connection, lifecycle, and
+wire decisions form one design outcome. Verification stages are acceptance gates,
+not an instruction to create one issue per stage; later splits require an
+independently useful completion boundary or concrete delivery constraint.
+Completing design or Mac
+verification alone does not close the remote iOS delivery.
+
 ## Key Risks / Unknowns
 
 - Native mode reporting uses one supported protocol version; mismatched peers
@@ -91,6 +113,8 @@ reopen completed local General or Training qualification.
   Core absent and preserved DCS regression behavior.
 - Local military/naval Radio Training satisfies an accepted behavior spec and
   qualifies an explicit scenario without Core or DCS.
+- The remote protocol passes Mac conformance and real-voice verification through
+  its actual gateway before iOS implementation.
 - Remote iOS client access satisfies its accepted contract and behavior spec,
   including physical General conversation, one Host-owned training drill, and
   fresh-drill recovery after connection loss; no training synchronization is required.

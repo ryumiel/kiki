@@ -218,7 +218,8 @@ dependency is identified.
 ## Delivery Sequencing
 
 Mac-local General voice chat and the first local naval Radio Training drill are
-qualified. Remote iOS client access is the next delivery, as owned by the
+qualified. Remote client protocol design and implementation on one Mac precede
+iOS implementation and final physical Host/iOS qualification, as owned by the
 [platform roadmap](pluggable-platform-architecture.md). Native conversation UI
 improvements remain separate follow-through in
 [#353](https://github.com/ryumiel/kiki/issues/353). Existing DCS, safety, foundation,
@@ -246,7 +247,8 @@ No speculative plugin namespace migration is a prerequisite.
 independent Rust/Tauri client journey on one Mac with simulated Core are shipped,
 including scoped physical qualification. DCS-free General also has its separate
 scoped same-Mac qualification, and the first local Training drill is qualified.
-Remote iOS client access is next under the platform roadmap.
+Remote client access proceeds through Mac-first protocol verification and then
+iOS implementation and physical qualification under the platform roadmap.
 Protected Mac Rio/Kiki desktop with Windows
 Core/DCS, explicit external Rio ownership, sustained use, device recovery, and
 platform parity remain DCS follow-through rather than prerequisites for General. Airbridge changes are not a delivery dependency. See the
