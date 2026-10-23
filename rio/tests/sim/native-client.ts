@@ -1346,6 +1346,14 @@ async function generalJourney(workerBinary: string) {
     );
     client.send({ op: "end" });
     await client.event("end");
+    client.send({ op: "quit" });
+    await client.event("quit");
+    await within(childExit(client.child), "General journey client quit", 3000);
+    assert.equal(
+      client.child.exitCode,
+      0,
+      "General Rust peer must exit cleanly",
+    );
     console.log(
       "PASS Core-free General actual Rust/Rio gateway/session: mode, PTT, fixture playback, interruption, End/fresh Start, stale fencing, provider/media/Rio loss and explicit recovery without replay (no physical audio)",
     );

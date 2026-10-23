@@ -186,6 +186,18 @@ describe.each(["unix", "tcp"] as const)("%s gateway", (transport) => {
         await fresh.until(() =>
           fresh.messages.some((m) => m.request_id === 4 && m.result === "ok"),
         );
+        const freshPcm = Buffer.alloc(960, 3);
+        if (staleCommand === "ptt_release") {
+          fresh.send({
+            type: "input_audio",
+            operation_id: operation,
+            utterance_id: 1,
+            start_sample: 0,
+            pcm_base64: freshPcm.toString("base64"),
+          });
+          await fresh.until(() => f.provider.nativeInput.length === 1);
+          expect(f.provider.nativeInput).toEqual([freshPcm]);
+        }
         fresh.send(
           staleCommand === "input_audio"
             ? oldAudio
@@ -224,16 +236,9 @@ describe.each(["unix", "tcp"] as const)("%s gateway", (transport) => {
           operation_id: operation,
         });
         await fresh.until(() => fresh.messages.some((m) => m.request_id === 6));
-        expect(f.provider.nativeInput).toHaveLength(0);
+        expect(f.provider.nativeInput).toEqual([freshPcm]);
         expect(f.provider.nativeCommits).toBe(0);
         expect(f.session.nativeOperationId()).toBe(operation);
-        fresh.send({
-          type: "input_audio",
-          operation_id: operation,
-          utterance_id: 1,
-          start_sample: 0,
-          pcm_base64: Buffer.alloc(960, 3).toString("base64"),
-        });
         fresh.send({
           type: "ptt_release",
           request_id: 7,
