@@ -207,21 +207,28 @@ dependency is identified.
   Radio Training for the F-14 audience, then remote iOS client access.
 - **Delivered:** [General voice chat](../specs/general-voice-chat.md) and the first
   local [Radio Training](../specs/radio-training.md#release-qualification) drill,
-  including completed physical Mac voice qualification without Core/DCS.
-- **Next delivery:** Reuse native-client v2 through a network adapter on one Mac,
-  then deliver iOS client access over a user-managed LAN.
+  including completed physical Mac voice qualification without Core/DCS. The Mac
+  TCP adapter reuses native-client v2, with deterministic conformance and scoped
+  acoustic General/Training voice and fresh-drill recovery evidence recorded in
+  the [remote client guide](../ipc/remote-client.md#verification-and-qualification).
+- **Next delivery:** Implement the iOS client over a user-managed LAN and complete
+  physical Host/iOS qualification under the
+  [remote voice spec](../specs/remote-client-voice-session.md#qualification-boundaries).
 - **Roadmap doc:** [pluggable-platform-architecture.md](pluggable-platform-architecture.md)
 - **Decision:** [Activity and Capability Authorization](../adr/activity-capability-and-client-boundaries.md)
 - **Delivery approach:** iOS is LAN-only; users manage wider VPN/Tailscale access.
-  Network binding and access evolve with the first Mac implementation; neither a
-  framework nor public-network hardening is a prerequisite for local Training.
+  The [remote client guide](../ipc/remote-client.md) owns implemented TCP binding
+  and plaintext access assumptions; public-network hardening remains outside scope.
 
 ## Delivery Sequencing
 
 Mac-local General voice chat and the first local naval Radio Training drill are
-qualified. Native-protocol reuse and network adapter implementation on one Mac precede
-iOS implementation and final physical Host/iOS qualification, as owned by the
-[platform roadmap](pluggable-platform-architecture.md). Native conversation UI
+qualified. The Mac TCP adapter, deterministic protocol conformance and scoped
+acoustic voice/recovery verification are completed; the
+[remote client guide](../ipc/remote-client.md#verification-and-qualification) owns
+that evidence. iOS implementation and final physical Host/iOS LAN qualification
+remain next under the [remote voice spec](../specs/remote-client-voice-session.md)
+and [platform roadmap](pluggable-platform-architecture.md). Native conversation UI
 improvements remain separate follow-through in
 [#353](https://github.com/ryumiel/kiki/issues/353). Existing DCS, safety, foundation,
 and release work remains follow-through unless a concrete dependency is identified.
@@ -248,8 +255,8 @@ No speculative plugin namespace migration is a prerequisite.
 independent Rust/Tauri client journey on one Mac with simulated Core are shipped,
 including scoped physical qualification. DCS-free General also has its separate
 scoped same-Mac qualification, and the first local Training drill is qualified.
-Remote client access proceeds through Mac-first protocol verification and then
-iOS implementation and physical qualification under the platform roadmap.
+The Mac remote TCP baseline is verified as described above; iOS implementation
+and physical LAN qualification remain pending under the platform roadmap.
 Protected Mac Rio/Kiki desktop with Windows
 Core/DCS, explicit external Rio ownership, sustained use, device recovery, and
 platform parity remain DCS follow-through rather than prerequisites for General. Airbridge changes are not a delivery dependency. See the
