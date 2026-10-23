@@ -34,6 +34,13 @@ feeds the existing Rio session engine. This is the same remote contract that
 iOS will consume, not a second temporary protocol or network exposure of the
 private native socket. Physical Host/iOS qualification remains the final gate.
 
+Design and implement the minimum remote protocol together with the Mac gateway,
+client, contract artifacts, and tests in one coherent delivery. A complete
+standalone protocol specification is not a prerequisite. Resolve transport,
+access assumptions, and any architectural choices explicitly before implementing
+the affected part, and keep the authoritative contract and documentation aligned
+with each implemented exchange. Existing repository approval rules still apply.
+
 ## Rationale
 
 Keeping iOS client-only reuses the qualified Host experience and avoids
@@ -44,9 +51,14 @@ burden to the concrete paired-client use case.
 
 A single-Mac first implementation isolates protocol and lifecycle failures from
 iOS device integration while preserving the intended process boundary. iOS
-foreground and interruption requirements still inform the initial design.
+foreground and interruption requirements still inform the evolving contract.
+Exercising real peers while defining exchanges exposes unnecessary protocol
+features and missing lifecycle behavior early.
 
 ## Rejected alternatives
+
+- Complete and land a standalone protocol design before Mac implementation:
+  delays feedback from working peers without improving the bounded first outcome.
 
 - Require an iOS implementation before exercising the remote protocol: couples
   wire and lifecycle debugging to device integration unnecessarily.

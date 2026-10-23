@@ -1,8 +1,8 @@
 # Remote Client Voice Session
 
-**Status:** Accepted Mac-first protocol development and LAN-only iOS scope;
-connection procedure, wire contract, and platform behavior still need bounded
-design before implementation slicing.
+**Status:** Accepted joint design and implementation of a minimal Mac remote
+voice path, followed by LAN-only iOS delivery. Remote implementation and
+qualification remain pending.
 
 ## Purpose and scope
 
@@ -59,8 +59,8 @@ Host processes using the intended remote transport over loopback. Verification
 must exercise the actual gateway and Rio session engine; direct calls or the
 existing private native socket do not establish remote-protocol conformance.
 The Mac peer and later iOS client use the same remote contract and connection
-checks. iOS foreground and interruption constraints inform that contract before
-implementation.
+checks. iOS foreground and interruption constraints inform the evolving contract;
+resolve constraints affecting an exchange before implementing that exchange.
 
 - **Mac protocol conformance:** deterministic peers cover connection and version
   rejection, Start/PTT/End, control/media ordering, playback accounting,
@@ -77,15 +77,24 @@ implementation.
   restart. Loopback and simulator evidence cannot satisfy this final gate.
 
 These are required evidence categories, not claims of completed verification.
-Transport, limits, and executable scenarios remain outputs of the remote design.
+Transport, limits, and executable scenarios are developed with the Mac path.
 
-## Design outputs and verification
+## Minimal Mac delivery and verification
 
-The remaining design work defines a minimal connection procedure, initial iOS
-foreground interaction/audio behavior, and a single-version remote protocol as
-one coherent design. Connection, lifecycle, and wire decisions must be checked
-together for consistency before implementation slicing. Exact
-wire fields and transport choices belong in the future remote IPC/contract owner.
+The first implementation delivers a separate Mac client and the real Rio gateway
+with connection/version checks, authoritative mode, Start/PTT/End, bidirectional
+audio, playback acknowledgement, interruption, and fresh-authority recovery.
+Define the minimum connection procedure, wire exchanges, and finite resource
+limits alongside their codecs, consumers, and tests. Contract artifacts and the
+remote IPC documentation must describe the implemented path in the same change;
+a design document alone does not satisfy this delivery.
+
+Connection, lifecycle, and wire choices are resolved together. Document transport
+and access assumptions before implementing affected behavior; unresolved
+architecture or access-policy choices are explicit decisions, not silent runtime
+defaults. A separate design-only issue or fully completed wire specification is
+not required. Exact wire fields and transport choices belong in the remote
+IPC/contract owner, to be created with this implementation.
 Client and Host must use the same supported remote protocol version; reject
 mismatches explicitly before operation admission. No backward compatibility,
 version negotiation, or old-peer fallback is required. Do not silently expose

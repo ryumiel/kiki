@@ -160,7 +160,9 @@ without blocking tower behavior. Native and remote clients each use the single s
 version of their respective protocol; mismatches fail without old-peer fallback.
 The training spec defines the first drill, implemented through the directed
 adapter and native client. Runtime support does not establish completion of its
-live, desktop, or physical qualification. Remote wire design remains to be specified.
+live, desktop, or physical qualification. The minimal remote contract is defined
+and implemented alongside the Mac gateway/client and tests; this intended path
+is not yet implemented or qualified.
 The intended first remote implementation runs a separate Mac test client over
 loopback to the real remote gateway and existing Rio session engine. The later
 iOS client uses that same remote contract over LAN. The private native socket
