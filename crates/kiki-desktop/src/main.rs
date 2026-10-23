@@ -20,6 +20,13 @@ mod native_media {
     pub(crate) fn available_devices(_: bool) -> Vec<String> {
         Vec::new()
     }
+
+    pub(crate) fn device_names(
+        _: &[String],
+        _: &[String],
+    ) -> std::collections::BTreeMap<String, String> {
+        std::collections::BTreeMap::new()
+    }
 }
 mod overlay_bridge;
 mod platform;

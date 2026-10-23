@@ -1,6 +1,6 @@
 //! One attachment and its device owner. The UI only exchanges bounded commands
 //! and snapshots with this worker; no provider or service process lives here.
-use crate::client::{ClientSnapshot, ConversationMode};
+use crate::client::{ClientSnapshot, ConversationMode, TranscriptEntry, TranscriptRole};
 use crate::error::{DesktopCommandError, DesktopErrorCode};
 use crate::native_client::{self, Decoder, Direction};
 use crate::native_media::{DeviceMedia, FinalAudio};
@@ -192,6 +192,8 @@ struct Worker {
     end_completed: bool,
     next_request: i32,
     next_utterance: i32,
+    next_transcript: u64,
+    pending_transcript: Option<(TranscriptRole, String)>,
     operation: Option<String>,
     ended_operation: Option<String>,
     press_pending: Option<i32>,
@@ -262,6 +264,8 @@ impl Worker {
             end_completed: false,
             next_request: 0,
             next_utterance: 0,
+            next_transcript: 0,
+            pending_transcript: None,
             operation: None,
             ended_operation: None,
             press_pending: None,
@@ -747,27 +751,54 @@ impl Worker {
                 }
             }
             "transcript" => {
-                if value["operation_id"].as_str() == self.operation.as_deref() {
-                    let mut s = self.snapshot.lock();
-                    let text = value["text"]
-                        .as_str()
-                        .unwrap_or_default()
-                        .chars()
-                        .take(4090)
-                        .collect::<String>();
-                    s.transcript.push(
-                        format!(
-                            "{}: {}",
-                            value["speaker"].as_str().unwrap_or_default(),
-                            text
-                        )
-                        .chars()
-                        .take(4096)
-                        .collect(),
+                if value.get("role").is_some() && self.mode != Some(ConversationMode::Training) {
+                    self.disconnect(
+                        "Rio sent an incompatible transcript role. Update both Rio and the client",
                     );
-                    if s.transcript.len() > 128 {
-                        s.transcript.remove(0);
-                    }
+                    return;
+                }
+                if self.operation.is_some()
+                    && value["operation_id"].as_str() == self.operation.as_deref()
+                {
+                    let role = match value["role"].as_str() {
+                        Some("tower") => TranscriptRole::Tower,
+                        Some("instructor") => TranscriptRole::Instructor,
+                        _ if value["speaker"] == "pilot" => TranscriptRole::Pilot,
+                        _ => TranscriptRole::Rio,
+                    };
+                    let text = value["text"].as_str().unwrap_or_default().to_owned();
+                    let mut s = self.snapshot.lock();
+                    let existing = self
+                        .pending_transcript
+                        .as_ref()
+                        .filter(|(pending_role, _)| *pending_role == role)
+                        .and_then(|(_, id)| s.transcript.iter().position(|entry| &entry.id == id));
+                    let id = if let Some(index) = existing {
+                        s.transcript[index].text = text;
+                        s.transcript[index].id.clone()
+                    } else {
+                        let Some(id) = self.next_transcript.checked_add(1) else {
+                            drop(s);
+                            self.disconnect("Transcript identity exhausted; restart Kiki");
+                            return;
+                        };
+                        self.next_transcript = id;
+                        let id = id.to_string();
+                        s.transcript.push(TranscriptEntry {
+                            id: id.clone(),
+                            role,
+                            text,
+                        });
+                        if s.transcript.len() > 128 {
+                            s.transcript.remove(0);
+                        }
+                        id
+                    };
+                    self.pending_transcript = if value["final"] == true {
+                        None
+                    } else {
+                        Some((role, id))
+                    };
                 }
             }
             "outcome" => self.outcomes(std::slice::from_ref(&value["record"])),
@@ -941,6 +972,7 @@ impl Worker {
                 return;
             }
             if result == "ok" && operation.as_deref() == self.operation.as_deref() {
+                self.pending_transcript = None;
                 let utterance = self.next_utterance;
                 self.pressed = Some(utterance);
                 if self.desired_hold {
@@ -1467,6 +1499,7 @@ impl Worker {
         }
     }
     fn abort_input(&mut self, reason: &str) {
+        self.pending_transcript = None;
         let utterance = self
             .pressed
             .take()
@@ -1512,6 +1545,7 @@ impl Worker {
                 snapshot.recovery = "Device cleanup failed; restart Kiki".into();
             }
         }
+        self.pending_transcript = None;
         self.desired_hold = false;
         self.press_pending = None;
         self.pressed = None;
@@ -1859,6 +1893,7 @@ mod tests {
             selected_output: Some("fixture speaker".into()),
             available_inputs: vec!["fixture mic".into()],
             available_outputs: vec!["fixture speaker".into()],
+            device_names: Default::default(),
             transcript: vec![],
             observed_actions: vec![],
             recovery: String::new(),
@@ -2187,6 +2222,325 @@ mod tests {
             Some(ConversationMode::General)
         );
         transport.stop();
+    }
+
+    fn transcript_worker() -> (Worker, BufReader<UnixStream>) {
+        let (_tx, rx) = mpsc::sync_channel(1);
+        let (_end_tx, end_rx) = mpsc::sync_channel(1);
+        let state = snapshot(Path::new("/private/tmp/unused.sock"));
+        let mut worker = Worker::new(
+            PathBuf::new(),
+            state,
+            rx,
+            end_rx,
+            Arc::new(AtomicBool::new(false)),
+            Arc::new(AtomicBool::new(false)),
+        );
+        let (socket, peer) = UnixStream::pair().unwrap();
+        socket.set_nonblocking(true).unwrap();
+        peer.set_read_timeout(Some(Duration::from_secs(1))).unwrap();
+        worker.socket = Some(socket);
+        worker.decoder = Some(Decoder::new(Direction::Server).unwrap());
+        worker.hello = true;
+        worker.mode = Some(ConversationMode::Training);
+        worker.media = Some(DeviceMedia::test_idle());
+        worker.ready_sent = true;
+        let start = worker.issue("start", json!({}), None).unwrap();
+        let mut peer = BufReader::new(peer);
+        send(
+            &mut peer,
+            json!({"type":"reply","request_id":start,"result":"ok",
+            "operation_id":OP,"reason":"operation_started"}),
+        );
+        worker.read();
+        assert!(worker.snapshot.lock().operation_active);
+        (worker, peer)
+    }
+
+    fn receive_instructor(worker: &mut Worker, peer: &mut BufReader<UnixStream>, text: &str) {
+        send(
+            peer,
+            json!({"type":"transcript","operation_id":OP,"speaker":"rio",
+            "role":"instructor","text":text,"final":false}),
+        );
+        worker.read();
+    }
+
+    #[test]
+    fn queued_press_preserves_pending_transcript_identity() {
+        let _media_guard = crate::native_media::TEST_MEDIA_LOCK.lock();
+        let (mut worker, mut peer) = transcript_worker();
+        receive_instructor(&mut worker, &mut peer, "Earlier");
+        let original = worker.snapshot.lock().transcript[0].id.clone();
+        let (tx, _rx) = oneshot::channel();
+        worker.command(Command::Ptt(true, tx));
+        assert!(worker.press_pending.is_some());
+        receive_instructor(&mut worker, &mut peer, "Earlier response");
+        let snapshot = worker.snapshot.lock();
+        assert_eq!(snapshot.transcript.len(), 1);
+        assert_eq!(snapshot.transcript[0].id, original);
+        assert_eq!(snapshot.transcript[0].text, "Earlier response");
+    }
+
+    #[test]
+    fn denied_press_preserves_pending_transcript_identity() {
+        let _media_guard = crate::native_media::TEST_MEDIA_LOCK.lock();
+        let (mut worker, mut peer) = transcript_worker();
+        receive_instructor(&mut worker, &mut peer, "Earlier");
+        let original = worker.snapshot.lock().transcript[0].id.clone();
+        let (tx, rx) = oneshot::channel();
+        worker.command(Command::Ptt(true, tx));
+        let request = worker.press_pending.unwrap();
+        send(
+            &mut peer,
+            json!({"type":"reply","request_id":request,"result":"busy",
+            "operation_id":OP,"reason":"input_busy"}),
+        );
+        worker.read();
+        assert!(rx.blocking_recv().unwrap().is_err());
+        receive_instructor(&mut worker, &mut peer, "Earlier response");
+        let snapshot = worker.snapshot.lock();
+        assert_eq!(snapshot.transcript.len(), 1);
+        assert_eq!(snapshot.transcript[0].id, original);
+        assert_eq!(snapshot.transcript[0].text, "Earlier response");
+    }
+
+    #[test]
+    fn admitted_press_starts_next_transcript_group_even_after_early_release() {
+        let _media_guard = crate::native_media::TEST_MEDIA_LOCK.lock();
+        for early_release in [false, true] {
+            let (mut worker, mut peer) = transcript_worker();
+            receive_instructor(&mut worker, &mut peer, "Earlier");
+            let original = worker.snapshot.lock().transcript[0].id.clone();
+            let (tx, rx) = oneshot::channel();
+            worker.command(Command::Ptt(true, tx));
+            let request = worker.press_pending.unwrap();
+            if early_release {
+                let (tx, rx) = oneshot::channel();
+                worker.command(Command::Ptt(false, tx));
+                assert!(!rx.blocking_recv().unwrap().unwrap().ptt_pressed);
+            }
+            send(
+                &mut peer,
+                json!({"type":"reply","request_id":request,"result":"ok",
+                "operation_id":OP,"reason":"input_admitted"}),
+            );
+            worker.read();
+            assert_eq!(
+                rx.blocking_recv().unwrap().unwrap().ptt_pressed,
+                !early_release
+            );
+            assert_eq!(
+                worker.media.as_ref().unwrap().is_capturing(),
+                !early_release
+            );
+            assert!(worker.pending_transcript.is_none());
+            if early_release {
+                worker.pump_one_upload();
+                assert!(worker
+                    .pending
+                    .values()
+                    .any(|p| p.kind == "ptt_release" && p.empty_release));
+            }
+            receive_instructor(&mut worker, &mut peer, "Next response");
+            assert_eq!(worker.snapshot.lock().transcript.len(), 2);
+            assert_ne!(worker.snapshot.lock().transcript[1].id, original);
+            worker.abort_input("test retirement");
+            assert!(worker.pending_transcript.is_none());
+            assert!(!worker.media.as_ref().unwrap().is_capturing());
+            worker.disconnect("test disconnect");
+            assert!(worker.snapshot.lock().transcript.is_empty());
+        }
+    }
+
+    #[test]
+    fn successful_press_reply_for_wrong_operation_disconnects() {
+        let _media_guard = crate::native_media::TEST_MEDIA_LOCK.lock();
+        let (mut worker, mut peer) = transcript_worker();
+        receive_instructor(&mut worker, &mut peer, "Earlier");
+        let (tx, rx) = oneshot::channel();
+        worker.command(Command::Ptt(true, tx));
+        let request = worker.press_pending.unwrap();
+        send(
+            &mut peer,
+            json!({"type":"reply","request_id":request,"result":"ok",
+            "operation_id":"1123456789abcdef0123456789abcdef","reason":"input_admitted"}),
+        );
+        worker.read();
+        assert!(rx.blocking_recv().unwrap().is_err());
+        assert!(worker.socket.is_none());
+        assert!(worker.operation.is_none());
+        assert!(worker.press_pending.is_none());
+        assert!(worker.pending_transcript.is_none());
+        assert!(!worker.media.as_ref().is_some_and(DeviceMedia::is_capturing));
+        let snapshot = worker.snapshot.lock();
+        assert!(!snapshot.operation_active);
+        assert!(!snapshot.ptt_pressed);
+        assert!(snapshot.transcript.is_empty());
+        assert!(snapshot
+            .recovery
+            .contains("press reply had the wrong operation"));
+    }
+
+    #[test]
+    fn oversized_transcript_is_rejected_before_snapshot_admission() {
+        let _media_guard = crate::native_media::TEST_MEDIA_LOCK.lock();
+        let (mut worker, mut peer) = transcript_worker();
+        let text = format!("{}끝🛫TAIL", "a".repeat(4097 - 6));
+        assert_eq!(text.chars().count(), 4097);
+        let value = json!({"type":"transcript","operation_id":OP,"speaker":"rio",
+            "role":"instructor","text":text,"final":false});
+        // Bypass the validating sender to exercise the untrusted receive boundary.
+        let mut bytes = serde_json::to_vec(&value).unwrap();
+        bytes.push(b'\n');
+        peer.get_mut().write_all(&bytes).unwrap();
+        worker.read();
+        assert!(worker.socket.is_none());
+        assert_eq!(worker.next_transcript, 0, "invalid text reached projection");
+        assert!(worker.pending_transcript.is_none());
+        let snapshot = worker.snapshot.lock();
+        assert!(snapshot.transcript.is_empty());
+        assert!(snapshot
+            .recovery
+            .contains("incompatible native client frame"));
+    }
+
+    #[test]
+    fn validated_transcript_preserves_full_text_at_schema_limit() {
+        let _media_guard = crate::native_media::TEST_MEDIA_LOCK.lock();
+        let (mut worker, mut peer) = transcript_worker();
+        for length in 4091..=4096 {
+            let text = format!("{}끝🛫TAIL", "a".repeat(length - 6));
+            assert_eq!(text.chars().count(), length);
+            receive_instructor(&mut worker, &mut peer, &text);
+            let snapshot = worker.snapshot.lock();
+            assert_eq!(snapshot.transcript.len(), 1);
+            assert_eq!(snapshot.transcript[0].text, text);
+        }
+    }
+
+    #[test]
+    fn transcript_partials_replace_one_stable_message_until_final() {
+        let (_tx, rx) = mpsc::sync_channel(1);
+        let (_end_tx, end_rx) = mpsc::sync_channel(1);
+        let state = snapshot(Path::new("/private/tmp/unused.sock"));
+        let mut worker = Worker::new(
+            PathBuf::new(),
+            Arc::clone(&state),
+            rx,
+            end_rx,
+            Arc::new(AtomicBool::new(false)),
+            Arc::new(AtomicBool::new(false)),
+        );
+        worker.hello = true;
+        worker.mode = Some(ConversationMode::Training);
+        worker.operation = Some(OP.into());
+        for text in ["Gun", "Gunfighter", "Gunfighter One One"] {
+            worker.receive(json!({"type":"transcript","operation_id":OP,"speaker":"rio","role":"instructor","text":text,"final":false}));
+            assert_eq!(state.lock().transcript.len(), 1);
+            assert_eq!(state.lock().transcript[0].id, "1");
+            assert_eq!(state.lock().transcript[0].text, text);
+        }
+        worker.receive(json!({"type":"transcript","operation_id":OP,"speaker":"rio","role":"instructor","text":"Gunfighter One One.","final":true}));
+        assert_eq!(state.lock().transcript.len(), 1);
+        assert_eq!(state.lock().transcript[0].id, "1");
+        worker.receive(json!({"type":"transcript","operation_id":OP,"speaker":"rio","role":"instructor","text":"Gunfighter One One.","final":true}));
+        assert_eq!(state.lock().transcript.len(), 2);
+        assert_eq!(state.lock().transcript[1].id, "2");
+        worker.receive(json!({"type":"transcript","operation_id":OP,"speaker":"pilot","text":"Ready", "final":false}));
+        worker.abort_input("test retirement");
+        worker.receive(json!({"type":"transcript","operation_id":OP,"speaker":"pilot","text":"New turn", "final":false}));
+        assert_eq!(state.lock().transcript.len(), 4);
+        worker.disconnect("test disconnect");
+        assert!(worker.pending_transcript.is_none());
+    }
+
+    #[test]
+    fn transcript_roles_and_identity_survive_bounded_rotation() {
+        let (_tx, rx) = mpsc::sync_channel(1);
+        let (_end_tx, end_rx) = mpsc::sync_channel(1);
+        let state = snapshot(Path::new("/private/tmp/unused.sock"));
+        let mut worker = Worker::new(
+            PathBuf::new(),
+            Arc::clone(&state),
+            rx,
+            end_rx,
+            Arc::new(AtomicBool::new(false)),
+            Arc::new(AtomicBool::new(false)),
+        );
+        worker.hello = true;
+        worker.mode = Some(ConversationMode::Training);
+        worker.operation = Some(OP.into());
+        for role in [None, Some("tower"), Some("instructor")] {
+            let mut message = json!({"type":"transcript","operation_id":OP,"speaker":"rio","text":"Repeated","final":true});
+            if let Some(role) = role {
+                message["role"] = role.into();
+            }
+            native_client::encode(Direction::Server, &message).unwrap();
+            worker.receive(message);
+        }
+        assert_eq!(
+            state
+                .lock()
+                .transcript
+                .iter()
+                .map(|e| e.role)
+                .collect::<Vec<_>>(),
+            [
+                TranscriptRole::Rio,
+                TranscriptRole::Tower,
+                TranscriptRole::Instructor
+            ]
+        );
+        let anchor = state.lock().transcript[2].clone();
+        for _ in 0..127 {
+            worker.receive(json!({"type":"transcript","operation_id":OP,"speaker":"pilot","text":"Repeated","final":true}));
+        }
+        let snapshot = state.lock();
+        assert_eq!(snapshot.transcript.len(), 128);
+        assert_eq!(snapshot.transcript[0], anchor);
+        assert_eq!(
+            snapshot
+                .transcript
+                .iter()
+                .map(|e| &e.id)
+                .collect::<HashSet<_>>()
+                .len(),
+            128
+        );
+        assert_eq!(snapshot.transcript[127].role, TranscriptRole::Pilot);
+        drop(snapshot);
+        let last_id = worker.next_transcript;
+        worker.disconnect("fixture reset");
+        assert!(state.lock().transcript.is_empty());
+        assert_eq!(worker.next_transcript, last_id);
+    }
+
+    #[test]
+    fn refined_transcript_role_rejects_non_training_attachment() {
+        for mode in [ConversationMode::General, ConversationMode::Dcs] {
+            let (_tx, rx) = mpsc::sync_channel(1);
+            let (_end_tx, end_rx) = mpsc::sync_channel(1);
+            let state = snapshot(Path::new("/private/tmp/unused.sock"));
+            let mut worker = Worker::new(
+                PathBuf::new(),
+                Arc::clone(&state),
+                rx,
+                end_rx,
+                Arc::new(AtomicBool::new(false)),
+                Arc::new(AtomicBool::new(false)),
+            );
+            worker.hello = true;
+            worker.mode = Some(mode);
+            worker.operation = Some(OP.into());
+            worker.receive(json!({"type":"transcript","operation_id":OP,"speaker":"rio","role":"tower","text":"Rejected","final":true}));
+            assert!(state.lock().transcript.is_empty());
+            assert!(state
+                .lock()
+                .recovery
+                .contains("incompatible transcript role"));
+            assert!(worker.operation.is_none());
+        }
     }
 
     #[test]

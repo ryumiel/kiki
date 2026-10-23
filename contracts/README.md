@@ -12,7 +12,8 @@ Authoritative artifact: the Rust type. Types with `#[derive(TS)]` are exported b
 
 Desktop deployment and fixture presentation types are code-originated:
 `crates/kiki-desktop/src/bootstrap.rs` owns `DeploymentMode` and
-`BootstrapSnapshot`; `crates/kiki-desktop/src/client.rs` owns `ClientSnapshot`.
+`BootstrapSnapshot`; `crates/kiki-desktop/src/client.rs` owns `ClientSnapshot`, including its inline `TranscriptEntry` and
+`TranscriptRole` types.
 Their generated TypeScript mirrors live in `desktop/src/contracts/`. These are
 Tauri UI DTOs, separate from native-client protocol messages.
 
@@ -36,7 +37,9 @@ wire values are independent of application and package versions.
 `checklist-action.schema.json` owns the strict action object for checklist tool requests. `tool-request.schema.json` conditionally applies it to canonical `CHK.*` and legacy `CHECKLIST.*` envelopes; checklist content remains owned by `checklists.json`.
 
 `native-client.schema.json` owns the implemented v2 local desktop–Rio JSON messages,
-including DCS, General and Training mode reporting. Training extends the enum;
+including DCS, General and Training mode reporting and optional Training
+transcript display roles. Role-bearing transcripts require updated peers; strict
+older clients reject the additional property. Training extends the enum;
 older clients reject it before media, while the fixed v2 media profile is retained.
 `native-client-v2.json` owns its supported version, fixed transport/audio profile
 and wire limits. Directional `NativeClientMessage` and `NativeServerMessage` types

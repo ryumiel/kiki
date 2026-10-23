@@ -52,8 +52,34 @@ Do not implement hot composition swapping. Until restart, the current mode remai
 visible and in force. Missing configuration keeps existing local-runtime behavior;
 invalid mode/configuration fails visibly without starting another composition.
 
-Client mode opens a window with Start/End, gated PTT, device ID selection,
-Rio/provider/Core readiness, transcript and observed-action feedback. Local-only
+Client mode uses Ionic React for a bounded conversation screen. Start/End and
+hold-to-talk remain below the independently scrolling transcript; mode, session
+status and recovery stay above it. Settings contains device selection, endpoint,
+readiness details, deployment configuration and DCS observed-action feedback.
+Done closes Settings; recovery information remains visible in its footer.
+Session controls stay on the conversation screen. Device labels use system-provided
+names while selections retain stable IDs; unavailable names fall back to IDs.
+Device selection is
+disabled during an operation or pending deployment restart.
+
+Pilot messages align right; Rio/Tower messages align left. Instructor messages
+use a quieter inset treatment. Labels come from admitted transcript metadata,
+never dialogue inference; missing Training role information displays Rio.
+Each utterance occupies one message: streaming text updates that message in place,
+and the final transcript replaces its provisional text.
+Text wraps, including long words. Focus the transcript to use arrow keys,
+Page Up/Down and Home/End. New messages follow when within 60 pixels of the
+bottom. Reading earlier messages pauses following; **Jump to latest** resumes it.
+The live buffer retains at most 128 entries. When an entry being read expires,
+the view moves to the earliest retained entry and explains the retention limit.
+Disconnect clears the buffer; Start/End do not independently clear it.
+
+The layout verification target is 800×600 desktop pixels, with responsive
+390×700 phone composition. This does not impose a native minimum window size or
+qualify iOS transport/audio. Client theme overrides are scoped to the client surface; existing runtime views
+keep their presentation.
+
+Local-only
 commands are rejected by Tauri before runtime State lookup. The window displays
 the private socket path and refreshed service, provider, device and Core
 readiness. Start is available when Rio has authorized a compatible mode and the

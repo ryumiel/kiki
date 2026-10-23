@@ -214,6 +214,7 @@ export class NativeGateway {
     speaker: "pilot" | "rio",
     text: string,
     final: boolean,
+    role?: "tower" | "instructor",
   ): void {
     const a = this.attachment;
     if (a && !a.revoked && this.session.nativeOperationId() === operationId)
@@ -221,6 +222,7 @@ export class NativeGateway {
         type: "transcript",
         operation_id: operationId,
         speaker,
+        ...(role !== undefined ? { role } : {}),
         text,
         final,
       });

@@ -9,6 +9,15 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import App from "../App";
 import type { ClientSnapshot } from "../core/deploymentApi";
 
+vi.mock("@ionic/react", () => import("./ionicMock"));
+vi.stubGlobal(
+  "ResizeObserver",
+  class {
+    observe() {}
+    disconnect() {}
+  },
+);
+
 const invoke = vi.hoisted(() => vi.fn());
 vi.mock("@tauri-apps/api/core", () => ({ invoke }));
 
@@ -41,6 +50,7 @@ const client = {
   selected_output: null,
   available_inputs: [],
   available_outputs: [],
+  device_names: {},
   transcript: [],
   observed_actions: [],
   recovery:
@@ -118,10 +128,11 @@ describe("deployment composition", () => {
     });
     render(<App />);
     expect(
-      await screen.findByText(
+      await screen.findByLabelText(
         `Conversation mode: ${mode === "training" ? "Training" : mode === "general" ? "General" : "DCS"}`,
       ),
     ).toBeDefined();
+    fireEvent.click(screen.getByRole("button", { name: "Settings" }));
     expect(screen.getByText(`Core actions: ${label}`)).toBeDefined();
     expect(
       screen.getByRole("button", { name: "Start" }).hasAttribute("disabled"),
@@ -169,7 +180,8 @@ describe("deployment composition", () => {
     });
     render(<App />);
     expect(await screen.findByText(/Update both Rio/)).toBeDefined();
-    expect(screen.getByText(/Conversation mode: Unknown/)).toBeDefined();
+    expect(screen.getByLabelText(/Conversation mode: Unknown/)).toBeDefined();
+    fireEvent.click(screen.getByRole("button", { name: "Settings" }));
     expect(screen.getByText("Core actions: unknown")).toBeDefined();
     for (const name of ["Start", "PTT"])
       expect(
@@ -291,7 +303,7 @@ describe("deployment composition", () => {
       throw new Error(`unexpected command: ${command}`);
     });
     render(<App />);
-    await screen.findByText("Conversation mode: General");
+    await screen.findByLabelText("Conversation mode: General");
     for (const name of ["Start", "PTT"])
       expect(
         screen.getByRole("button", { name }).hasAttribute("disabled"),
@@ -309,12 +321,13 @@ describe("deployment composition", () => {
     });
     render(<App />);
     expect(
-      await screen.findByText("Rio client", { selector: "h1" }),
+      await screen.findByRole("heading", { name: "Rio client" }),
     ).toBeDefined();
     expect(await screen.findByText(/Rio unavailable/)).toBeDefined();
     expect(
       screen.getByRole("button", { name: "Start" }).hasAttribute("disabled"),
     ).toBe(true);
+    fireEvent.click(screen.getByRole("button", { name: "Settings" }));
     expect(screen.getByText(/Core and Rio runtime controls/)).toBeDefined();
     expect(invoke.mock.calls.map(([name]) => name)).toEqual([
       "get_bootstrap",
@@ -346,13 +359,16 @@ describe("deployment composition", () => {
       throw new Error(`unexpected command: ${command}`);
     });
     render(<App />);
+    fireEvent.click(await screen.findByRole("button", { name: "Settings" }));
     fireEvent.change(await screen.findByLabelText("Mode after restart"), {
       target: { value: "local_runtime" },
     });
     await waitFor(() =>
-      expect(screen.getByText(/Restart Kiki to apply/)).toBeDefined(),
+      expect(
+        screen.getAllByText(/Restart Kiki to apply/).length,
+      ).toBeGreaterThan(0),
     );
-    expect(screen.getByText("Rio client", { selector: "h1" })).toBeDefined();
+    expect(screen.getByRole("heading", { name: "Rio client" })).toBeDefined();
     expect(invoke.mock.calls.map(([name]) => name)).toEqual([
       "get_bootstrap",
       "get_client_snapshot",
@@ -453,7 +469,7 @@ describe("deployment composition", () => {
     ptt.focus();
     fireEvent.keyDown(ptt, { key: " " });
     fireEvent.keyDown(ptt, { key: "Tab" });
-    const selector = screen.getByLabelText("Mode after restart");
+    const selector = screen.getByRole("button", { name: "Settings" });
     selector.focus();
     expect(document.activeElement).toBe(selector);
     fireEvent.keyUp(selector, { key: " " });
@@ -464,6 +480,42 @@ describe("deployment composition", () => {
           .map(([, args]) => args),
       ).toEqual([{ pressed: true }, { pressed: false }]),
     );
+  });
+
+  it("does not report transmission before PTT admission and clears a rejected request", async () => {
+    let rejectPress: (reason: Error) => void = () => {};
+    const active = {
+      ...client,
+      service_ready: true,
+      authorized: true,
+      provider_ready: true,
+      input_ready: true,
+      output_ready: true,
+      operation_active: true,
+      conversation_mode: "training",
+      core_applicable: false,
+    };
+    invoke.mockImplementation((command: string) => {
+      if (command === "get_bootstrap") return Promise.resolve(bootstrap);
+      if (command === "get_client_snapshot") return Promise.resolve(active);
+      if (command === "client_ptt")
+        return new Promise((_resolve, reject) => {
+          rejectPress = reject;
+        });
+      throw new Error(`unexpected command: ${command}`);
+    });
+    render(<App />);
+    const ptt = await screen.findByRole("button", { name: "PTT" });
+    await waitFor(() => expect(ptt.hasAttribute("disabled")).toBe(false));
+    fireEvent.pointerDown(ptt);
+    expect(screen.getByText("Requesting…")).toBeDefined();
+    expect(ptt.getAttribute("aria-pressed")).toBe("false");
+    rejectPress(new Error("PTT admission rejected"));
+    expect(await screen.findByRole("alert")).toHaveProperty(
+      "textContent",
+      "PTT admission rejected",
+    );
+    expect(screen.getByText("Hold to talk")).toBeDefined();
   });
 
   it("refreshes an observed attachment fault without a local runtime call", async () => {
@@ -497,4 +549,47 @@ describe("deployment composition", () => {
       ),
     ).toBe(true);
   });
+});
+
+it.each([
+  [
+    true,
+    false,
+    "End the session on the conversation screen to change audio devices.",
+  ],
+  [false, true, "Restart Kiki to change audio devices."],
+  [false, false, null],
+])("names Settings and explains device availability (%s, %s)", async (active, restart, hint) => {
+  invoke.mockImplementation(async (command: string) => {
+    if (command === "get_bootstrap")
+      return { ...bootstrap, restart_required: restart };
+    if (command === "get_client_snapshot")
+      return {
+        ...client,
+        operation_active: active,
+        selected_input: "coreaudio:BuiltInMicrophoneDevice",
+        selected_output: "coreaudio:BuiltInSpeakerDevice",
+        available_inputs: ["coreaudio:BuiltInMicrophoneDevice"],
+        available_outputs: ["coreaudio:BuiltInSpeakerDevice"],
+        device_names: {
+          "coreaudio:BuiltInMicrophoneDevice": "MacBook Air Microphone",
+          "coreaudio:BuiltInSpeakerDevice": "MacBook Air Speakers",
+        },
+      };
+    throw new Error(`unexpected command: ${command}`);
+  });
+  render(<App />);
+  fireEvent.click(await screen.findByRole("button", { name: "Settings" }));
+  expect(
+    screen.getByRole("dialog", { name: "Conversation settings" }),
+  ).toBeDefined();
+  if (hint) expect(screen.getByText(hint)).toBeDefined();
+  expect(screen.getByLabelText("Input device").hasAttribute("disabled")).toBe(
+    active || restart,
+  );
+  for (const option of screen.getAllByRole("option", { name: "Unavailable" })) {
+    expect(option.hasAttribute("disabled")).toBe(true);
+  }
+  fireEvent.click(screen.getByRole("button", { name: "Done" }));
+  expect(screen.queryByRole("dialog")).toBeNull();
 });

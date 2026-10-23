@@ -183,6 +183,7 @@ type Connection = {
   pending: Map<string, Pending>;
   output: Output | null;
   responseId: string | null;
+  transcriptText: string;
   retirement: RetirementState;
   retirementTimer: ReturnType<typeof setTimeout> | null;
   pendingTools: number;
@@ -413,6 +414,7 @@ export class OpenAIProvider
       pending: new Map(),
       output: null,
       responseId: null,
+      transcriptText: "",
       retirement: createRetirement(randomUUID()),
       retirementTimer: null,
       pendingTools: 0,
@@ -866,6 +868,7 @@ export class OpenAIProvider
       )
         throw failure();
       conn.responseId = response.id;
+      conn.transcriptText = "";
       this.progress(conn, {
         type: "start",
         target: this.retirementTarget(conn, response.id),
@@ -1143,14 +1146,19 @@ export class OpenAIProvider
       if (
         responseId === conn.responseId &&
         typeof (event.delta ?? event.transcript) === "string"
-      )
+      ) {
+        const final = type.endsWith("done");
+        const text = (event.delta ?? event.transcript) as string;
+        conn.transcriptText = final ? text : conn.transcriptText + text;
+        if ([...conn.transcriptText].length > 4096) throw failure();
         this.nativeTranscript({
           operationId: conn.bound!,
           responseId: conn.responseId,
           speaker: "rio",
-          text: (event.delta ?? event.transcript) as string,
-          final: type.endsWith("done"),
+          text: conn.transcriptText,
+          final,
         });
+      }
     }
   }
   private confirmGeneration(conn: Connection): void {

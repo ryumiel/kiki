@@ -50,6 +50,7 @@ fn offline_native_peer_driver() {
         selected_output: Some("fixture speaker".into()),
         available_inputs: vec!["fixture mic".into()],
         available_outputs: vec!["fixture speaker".into()],
+        device_names: Default::default(),
         transcript: vec![],
         observed_actions: vec![],
         recovery: String::new(),

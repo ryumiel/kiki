@@ -121,6 +121,7 @@ export class DeterministicProvider implements ConversationProvider {
     speaker: "pilot" | "rio",
     text: string,
     final: boolean,
+    role?: NativeTranscriptEvent["role"],
   ) {
     return this.nativeTranscript({
       operationId,
@@ -128,6 +129,7 @@ export class DeterministicProvider implements ConversationProvider {
       speaker,
       text,
       final,
+      ...(role !== undefined ? { role } : {}),
     });
   }
   onNativeResponse(

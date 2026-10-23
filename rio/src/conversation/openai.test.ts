@@ -10,6 +10,7 @@ import { RioCoordinator } from "../coordinator/coordinator";
 import { configuredProvider } from "./config";
 import { OpenAIProvider } from "./openai";
 import * as credentials from "./openai-credentials";
+import { createRetirement } from "./openai-retirement";
 import {
   GENERAL_CONVERSATION_INSTRUCTIONS,
   INITIAL_AIRBRIDGE_PROFILE,
@@ -4126,4 +4127,163 @@ it("keeps the real credential reader outside the transport fixture suite", async
       "OPENAI_SOURCE_UNSAFE",
     );
   }
+});
+
+it("normalizes response transcript deltas and resets for the next response", () => {
+  const provider = new OpenAIProvider("unused-offline-fixture");
+  const transcript = vi.fn((_event: unknown) => true);
+  provider.onNativeTranscript(transcript);
+  provider.onNativeResponse(() => true);
+  const conn = {
+    bound: "op",
+    responseId: "r1",
+    transcriptText: "",
+    retirement: createRetirement("attachment"),
+    calls: new Set<string>(),
+  };
+  const deliver = (event: object) =>
+    Reflect.get(provider, "event").call(provider, conn, event);
+  deliver({
+    type: "response.output_audio_transcript.delta",
+    response_id: "r1",
+    delta: "Gun",
+  });
+  deliver({
+    type: "response.output_audio_transcript.delta",
+    response_id: "r1",
+    delta: "fighter One One",
+  });
+  deliver({
+    type: "response.output_audio_transcript.delta",
+    response_id: "retired",
+    delta: "Wrong",
+  });
+  deliver({
+    type: "response.output_audio_transcript.done",
+    response_id: "r1",
+    transcript: "Gunfighter One One.",
+  });
+  deliver({ type: "response.created", response: { id: "r2" } });
+  deliver({
+    type: "response.output_audio_transcript.delta",
+    response_id: "r1",
+    delta: "Stale",
+  });
+  deliver({
+    type: "response.output_audio_transcript.delta",
+    response_id: "r2",
+    delta: "Next response",
+  });
+  expect(transcript.mock.calls.map(([event]) => event)).toEqual([
+    {
+      operationId: "op",
+      responseId: "r1",
+      speaker: "rio",
+      text: "Gun",
+      final: false,
+    },
+    {
+      operationId: "op",
+      responseId: "r1",
+      speaker: "rio",
+      text: "Gunfighter One One",
+      final: false,
+    },
+    {
+      operationId: "op",
+      responseId: "r1",
+      speaker: "rio",
+      text: "Gunfighter One One.",
+      final: true,
+    },
+    {
+      operationId: "op",
+      responseId: "r2",
+      speaker: "rio",
+      text: "Next response",
+      final: false,
+    },
+  ]);
+});
+
+it.each([
+  false,
+  true,
+])("accepts 4096 supplementary-plane code points in a transcript (final=%s)", (final) => {
+  const provider = new OpenAIProvider("unused-offline-fixture");
+  const transcript = vi.fn((_event: unknown) => true);
+  provider.onNativeTranscript(transcript);
+  const conn = {
+    bound: "op",
+    responseId: "r1",
+    transcriptText: "",
+    retirement: {},
+  };
+  const deliver = (event: object) =>
+    Reflect.get(provider, "event").call(provider, conn, event);
+  const first = final ? "Draft" : "😀".repeat(2048);
+  deliver({
+    type: "response.output_audio_transcript.delta",
+    response_id: "r1",
+    delta: first,
+  });
+  deliver({
+    type: final
+      ? "response.output_audio_transcript.done"
+      : "response.output_audio_transcript.delta",
+    response_id: "r1",
+    ...(final
+      ? { transcript: "😀".repeat(4096) }
+      : { delta: "😀".repeat(2048) }),
+  });
+  expect(transcript.mock.calls.map(([event]) => event)).toEqual([
+    {
+      operationId: "op",
+      responseId: "r1",
+      speaker: "rio",
+      text: first,
+      final: false,
+    },
+    {
+      operationId: "op",
+      responseId: "r1",
+      speaker: "rio",
+      text: "😀".repeat(4096),
+      final,
+    },
+  ]);
+});
+
+it.each([
+  false,
+  true,
+])("rejects 4097 supplementary-plane code points before emission (final=%s)", (final) => {
+  const provider = new OpenAIProvider("unused-offline-fixture");
+  const transcript = vi.fn((_event: unknown) => true);
+  provider.onNativeTranscript(transcript);
+  const conn = {
+    bound: "op",
+    responseId: "r1",
+    transcriptText: "",
+    retirement: {},
+  };
+  const deliver = (event: object) =>
+    Reflect.get(provider, "event").call(provider, conn, event);
+  deliver({
+    type: "response.output_audio_transcript.delta",
+    response_id: "r1",
+    delta: final ? "Draft" : "😀".repeat(2048),
+  });
+  expect(() =>
+    deliver({
+      type: final
+        ? "response.output_audio_transcript.done"
+        : "response.output_audio_transcript.delta",
+      response_id: "r1",
+      ...(final
+        ? { transcript: "😀".repeat(4097) }
+        : { delta: "😀".repeat(2049) }),
+    }),
+  ).toThrow("OPENAI_SETUP_FAILED");
+  expect(transcript).toHaveBeenCalledTimes(1);
 });

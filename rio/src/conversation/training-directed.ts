@@ -373,7 +373,7 @@ export class DirectorTrainingProvider implements ConversationProvider {
             return false;
           if (event.final && this.delivery?.response === event.responseId)
             this.delivery.text = event.text;
-          return callback(event);
+          return callback({ ...event, role: "instructor" });
         });
       },
       onNativeAudio: (callback) => {
@@ -1014,6 +1014,7 @@ export class DirectorTrainingProvider implements ConversationProvider {
           operationId: turn.identity.operationId,
           responseId: response,
           speaker: "rio",
+          role: "tower",
           text: spoken,
           final: false,
         }) ||
@@ -1033,6 +1034,7 @@ export class DirectorTrainingProvider implements ConversationProvider {
         operationId: turn.identity.operationId,
         responseId: response,
         speaker: "rio",
+        role: "tower",
         text: direction.dialogue,
         final: true,
       }) ||
@@ -1279,6 +1281,7 @@ export class DirectorTrainingProvider implements ConversationProvider {
         operationId: turn.identity.operationId,
         responseId: response,
         speaker: "rio",
+        role: "tower",
         text: direction.dialogue,
         final: true,
       }) ||

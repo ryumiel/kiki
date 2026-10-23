@@ -82,6 +82,7 @@ fn live_desktop_training_driver() {
         selected_output: Some(output.clone()),
         available_inputs: vec!["fixture mic".into()],
         available_outputs: outputs,
+        device_names: Default::default(),
         transcript: vec![],
         observed_actions: vec![],
         recovery: String::new(),

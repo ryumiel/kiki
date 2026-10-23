@@ -653,6 +653,7 @@ export type NativeServerMessage =
       type: "transcript";
       operation_id: string;
       speaker: "pilot" | "rio";
+      role?: "tower" | "instructor";
       text: string;
       final: boolean;
     }

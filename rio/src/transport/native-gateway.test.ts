@@ -22,6 +22,7 @@ async function fixture(
   const session = new ConversationSession(
     { sendToolRequest: vi.fn() },
     {
+      nativeTranscript: (...args) => gateway.nativeTranscript(...args),
       nativeAudio: (...args) => gateway.nativeAudio(...args),
       nativeOutputDone: (...args) => gateway.nativeOutputDone(...args),
       nativeOutputAborted: (...args) => gateway.nativeOutputAborted(...args),
@@ -1528,5 +1529,40 @@ itMac.each(["training", "general", "dcs"] as const)(
       f.gateway.refreshStatus("provider_unavailable");
       await f.until(() => f.messages.at(-1)?.reason === "provider_unavailable");
     }
+  },
+);
+
+itMac(
+  "forwards admitted Training roles through the private socket",
+  async () => {
+    const f = await fixture(false, "training");
+    f.send({ type: "hello", request_id: 1, version: 2 });
+    await f.until(() => f.messages.some((m) => m.type === "status"));
+    f.send({ type: "media_ready", request_id: 2, ready: true });
+    f.send({ type: "start", request_id: 3 });
+    await f.until(() =>
+      f.messages.some((m) => m.type === "reply" && m.request_id === 3),
+    );
+    const op = f.session.nativeOperationId()!;
+    expect(f.session.nativePress(op, 1)).toBe(true);
+    expect(f.session.nativeInput(op, 1, 0, Buffer.alloc(960))).toBe(true);
+    expect(f.session.nativeRelease(op, 1, 480)).toBe(true);
+    expect(f.provider.emitNativeResponse(op, "role-response")).toBe(true);
+    expect(
+      f.provider.emitNativeTranscript(
+        op,
+        "role-response",
+        "rio",
+        "Cleared",
+        true,
+        "tower",
+      ),
+    ).toBe(true);
+    await f.until(() => f.messages.some((m) => m.type === "transcript"));
+    expect(f.messages.find((m) => m.type === "transcript")).toMatchObject({
+      speaker: "rio",
+      role: "tower",
+      text: "Cleared",
+    });
   },
 );

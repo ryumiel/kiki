@@ -364,8 +364,33 @@ The provider adapter must test realistic output bursts, blocked playback and
 interruption through its actual path. The desktop device tests cover bounded
 capture, output queues and conservative measured progress without claiming
 physical playback qualification.
-Transcript text is bounded display
-content, not execution evidence or durable history.
+Transcript text is bounded display content, not execution evidence or durable
+history. The schema permits an optional Training display role on Rio speech.
+The Training adapter supplies Tower attribution for Role Voice Provider output
+and Instructor attribution for Flight Instructor output, including forwarded
+provider transcripts. Pilot events omit it. Session admission and the desktop
+require Training mode for a present role; invalid role data follows the existing
+invalid-event path before projection. An absent role remains valid and displays
+the generic speaker. Display attribution never grants turn or audio authority.
+
+This optional field extends v2 without changing its media profile. Deploy updated
+Rio and desktop peers together: older strict clients reject role-bearing
+transcripts. There is no negotiation or fallback decoder.
+
+The Rust client snapshot includes a display-only `device_names` map from admitted
+audio device IDs to system-provided names. Selection commands still use the IDs;
+a missing name falls back to the ID and does not change readiness.
+
+The Rust client snapshot projects admitted messages as structured entries with
+resolved role, text and a worker-lifetime opaque ID. IDs distinguish identical
+text and remain stable while retained; they are presentation anchors, not
+provider identities. Transcript text is cumulative; provider deltas are normalized
+before forwarding. Partial events update the current same-role entry in place,
+and the final event completes that entry. A role change, matched successful PTT admission or operation
+retirement ends that update sequence. Queued and denied PTT presses preserve the
+pending message. Identical completed utterances remain separate
+messages. The buffer retains 128 messages in arrival order. Disconnect clears it. The desktop owns
+scrolling and presentation as described in the [client guide](../../desktop/README.md#rio-client-mode).
 
 ## Required schema formats
 

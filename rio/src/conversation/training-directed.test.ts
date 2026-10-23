@@ -248,6 +248,13 @@ it("streams capture to ASR, shares provisional context without requesting a resp
 it("publishes tower audio without a private assessment response or native Instructor response", async () => {
   const f = await fixture();
   await f.brief();
+  expect(f.transcript).toHaveBeenCalledWith(
+    f.op,
+    "rio",
+    LESSON.brief,
+    true,
+    "instructor",
+  );
   const assessment = deferred<PrivateAssessment>();
   f.assessor.assess.mockReturnValue(assessment.promise);
   f.setText(
@@ -258,6 +265,13 @@ it("publishes tower audio without a private assessment response or native Instru
   f.release();
   await vi.waitFor(() => expect(f.done).toHaveBeenCalledTimes(2));
   expect(f.base.nativeTexts).toHaveLength(1);
+  expect(f.transcript).toHaveBeenCalledWith(
+    f.op,
+    "rio",
+    LESSON.clearance,
+    true,
+    "tower",
+  );
   expect(f.voice.synthesize).toHaveBeenCalledWith(
     LESSON.clearance,
     false,
@@ -1404,6 +1418,7 @@ it("plays the validated first tower phrase while full Director direction is stal
   });
   await new Promise((resolve) => setTimeout(resolve, 30));
   const rio = f.transcript.mock.calls.filter((call) => call[1] === "rio");
+  expect(rio.at(-1)?.[4]).toBe("tower");
   expect(rio.at(-1)![2]).toBe("Gunfighter One One,");
   expect(rio.at(-1)![3]).toBe(false);
   full.resolve(clearance);

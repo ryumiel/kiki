@@ -691,7 +691,7 @@ async function trainingJourney(workerBinary: string) {
       await until(async () => {
         client.send({ op: "snapshot" });
         return (await client.event("snapshot")).snapshot.transcript.some(
-          (line) => line.includes(expected),
+          (line) => line.text.includes(expected),
         );
       }, "approved Training transcript");
       await sleep(50);
@@ -901,7 +901,7 @@ async function generalJourney(workerBinary: string) {
     await until(
       async () =>
         (await snapshot()).transcript.some((line) =>
-          line.includes("Hello there"),
+          line.text.includes("Hello there"),
         ),
       "General transcript",
     );
@@ -1026,7 +1026,7 @@ async function generalJourney(workerBinary: string) {
     await until(
       async () =>
         (await snapshot()).transcript.some((line) =>
-          line.includes("Fresh conversation"),
+          line.text.includes("Fresh conversation"),
         ),
       "fresh operation transcript",
     );
