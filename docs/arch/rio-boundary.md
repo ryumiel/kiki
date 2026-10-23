@@ -160,12 +160,14 @@ without blocking tower behavior. Native and remote clients each use the single s
 version of their respective protocol; mismatches fail without old-peer fallback.
 The training spec defines the first drill, implemented through the directed
 adapter and native client. Runtime support does not establish completion of its
-live, desktop, or physical qualification. The minimal remote contract is defined
-and implemented alongside the Mac gateway/client and tests; this intended path
+live, desktop, or physical qualification. The network adapter reuses the native-client v2 messages, codecs, and session
+lifecycle alongside the Mac gateway/client and tests; this intended path
 is not yet implemented or qualified.
 The intended first remote implementation runs a separate Mac test client over
 loopback to the real remote gateway and existing Rio session engine. The later
-iOS client uses that same remote contract over LAN. The private native socket
+iOS client uses that same application contract over LAN. Network binding and
+access rules are explicit additions; local socket permissions do not provide
+network authentication. The private native socket
 remains a distinct transport; its existing qualification does not qualify the
 remote path. The [remote deployment decision](../adr/remote-client-deployment.md)
 owns this boundary and the [remote spec](../specs/remote-client-voice-session.md#qualification-boundaries)

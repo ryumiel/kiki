@@ -23,10 +23,12 @@ of this delivery. Actual access assumptions and minimal connection behavior
 must be specified accurately, without claiming that LAN membership proves
 peer identity or protects traffic.
 
-Host and iOS client use one supported remote protocol version. Mismatched peers
+Reuse the existing native-client v2 application protocol for the network path:
+message schema, codecs, shared fixtures, and session lifecycle remain the
+starting point. Host and client use one supported application protocol version. Mismatched peers
 are rejected before operation admission with update guidance; no backward
-compatibility, negotiation, or fallback decoder is required. Exact wire fields
-and limits belong in the future remote IPC/contract owner.
+compatibility, negotiation, or fallback decoder is required. The [native-client contract](../ipc/native-client.md) retains message authority.
+Document network binding and access separately without duplicating that schema.
 
 The remote protocol is developed first on one Mac, with Rio and a separate
 client process using the intended remote transport over loopback. The gateway
@@ -34,9 +36,13 @@ feeds the existing Rio session engine. This is the same remote contract that
 iOS will consume, not a second temporary protocol or network exposure of the
 private native socket. Physical Host/iOS qualification remains the final gate.
 
-Design and implement the minimum remote protocol together with the Mac gateway,
+Design and implement the network transport adapter together with the Mac gateway,
 client, contract artifacts, and tests in one coherent delivery. A complete
-standalone protocol specification is not a prerequisite. Resolve transport,
+standalone protocol specification is not a prerequisite. Reuse the current
+message shapes and bounds unless concrete implementation or test evidence
+requires a change; any such change updates the shared authority and consumers.
+The current profile also contains Unix-socket-specific settings, so distinguish
+shared wire/audio limits from local endpoint rules when adding network binding. Resolve transport,
 access assumptions, and any architectural choices explicitly before implementing
 the affected part, and keep the authoritative contract and documentation aligned
 with each implemented exchange. Existing repository approval rules still apply.
@@ -57,6 +63,9 @@ features and missing lifecycle behavior early.
 
 ## Rejected alternatives
 
+- Define a second remote application protocol by default: duplicates existing
+  codecs, lifecycle behavior, and fixtures without a demonstrated need.
+
 - Complete and land a standalone protocol design before Mac implementation:
   delays feedback from working peers without improving the bounded first outcome.
 
@@ -75,7 +84,7 @@ features and missing lifecycle behavior early.
 ## Consequences
 
 Remote support is not implemented or qualified by this decision. Minimal setup,
-foreground media behavior, access assumptions, and the remote wire design remain
+foreground media behavior, access assumptions, and the network binding remain
 pending. The [remote-client spec](../specs/remote-client-voice-session.md) owns
 behavior and physical qualification, including a Host-owned drill and explicit
 fresh-drill recovery. The [Activity/Capability decision](activity-capability-and-client-boundaries.md)

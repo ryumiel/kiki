@@ -15,6 +15,21 @@ access from elsewhere arrange their own VPN or Tailscale connection. Kiki does
 not install, configure, manage, or qualify those tools, and does not provide
 public internet exposure, NAT traversal, relays, or a hosted service.
 
+## Protocol reuse
+
+Use the existing [native-client v2 contract](../ipc/native-client.md), codecs,
+shared fixtures, and session lifecycle as the application protocol for the
+network path. Implement a transport adapter and explicit connection/access
+rules, not a parallel message schema or session state machine. Retain existing
+message shapes and limits unless concrete implementation or test evidence shows
+a necessary change; update the shared authority and affected consumers together.
+
+Unix-socket paths, permissions, and macOS ACL checks are local transport rules.
+They do not authenticate a network peer. Separate those settings from shared
+wire/audio limits in the registered profile representation when implementing
+network binding; retain existing local behavior. A network-specific IPC guide
+owns only binding/access differences and links to the shared message authority.
+
 ## First-delivery boundaries
 
 Assume a user-managed trusted network. Public-network hardening and a general
@@ -84,8 +99,9 @@ Transport, limits, and executable scenarios are developed with the Mac path.
 The first implementation delivers a separate Mac client and the real Rio gateway
 with connection/version checks, authoritative mode, Start/PTT/End, bidirectional
 audio, playback acknowledgement, interruption, and fresh-authority recovery.
-Define the minimum connection procedure, wire exchanges, and finite resource
-limits alongside their codecs, consumers, and tests. Contract artifacts and the
+Reuse existing wire exchanges, codecs, and finite resource limits. Define the
+minimum network connection procedure and implement its transport adapter with
+consumer and actual-peer tests. Contract artifacts and the
 remote IPC documentation must describe the implemented path in the same change;
 a design document alone does not satisfy this delivery.
 
@@ -93,12 +109,13 @@ Connection, lifecycle, and wire choices are resolved together. Document transpor
 and access assumptions before implementing affected behavior; unresolved
 architecture or access-policy choices are explicit decisions, not silent runtime
 defaults. A separate design-only issue or fully completed wire specification is
-not required. Exact wire fields and transport choices belong in the remote
-IPC/contract owner, to be created with this implementation.
+not required. Existing message authority remains with the native-client contract;
+document the network transport and access differences alongside implementation.
 Client and Host must use the same supported remote protocol version; reject
 mismatches explicitly before operation admission. No backward compatibility,
 version negotiation, or old-peer fallback is required. Do not silently expose
-the private Unix socket protocol over the network.
+the private Unix socket endpoint or assume its filesystem trust applies to
+network connections.
 
 Acceptance examples must cover connection, Start/PTT/playback, interruption,
 End, unavailable Host, version mismatch, and disconnect followed by explicit

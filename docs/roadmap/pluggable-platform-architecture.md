@@ -58,15 +58,16 @@ Activity switching is required for the first training delivery.
 Remote iOS access then extends the local voice experience over a user-managed
 LAN. The [remote-client scope](../specs/remote-client-voice-session.md) excludes
 public-network hardening and product-managed VPN/Tailscale access. Users arrange
-wider reachability themselves. Design and implement the smallest connection/media protocol
-needed for the existing voice lifecycle; no device-management or remote-training
+wider reachability themselves. Reuse the native-client v2 application protocol and implement the minimum
+network binding/access behavior for the existing voice lifecycle; no device-management or remote-training
 state platform is required. Client networking remains separate from remote DCS
 execution and generalized remote capability hosting.
 
 ## Remote delivery sequence
 
-1. Design and implement the minimal remote gateway and separate Mac client
-   together against the existing Rio session engine over loopback. Keep the
+1. Reuse the native-client v2 schema, codecs, fixtures, and lifecycle while
+   implementing a network adapter and separate Mac client against Rio over
+   loopback. Define network connection/access rules with that implementation. Keep the
    authoritative contract, IPC docs, codecs, and tests aligned as exchanges evolve.
 2. Verify protocol failures and real Mac microphone/playback through that path,
    first for General and then one already-qualified Host-owned Training drill.
