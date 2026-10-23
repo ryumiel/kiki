@@ -1,4 +1,4 @@
-import type { Socket } from "node:net";
+import type { AddressInfo, Socket } from "node:net";
 import type { NativeClientMessage } from "../contracts/generated-types";
 import type { ConversationProvider } from "../conversation/provider";
 import type { ConversationSession } from "../conversation/session";
@@ -9,6 +9,11 @@ import {
   nativeEndpointPath,
 } from "./native-endpoint";
 import { NativeWriter } from "./native-writer";
+import {
+  type ClientEndpoint,
+  listenRemoteEndpoint,
+  type RemoteEndpoint,
+} from "./remote-endpoint";
 
 const nativeProfile: { version: number; limits: { outcome_capacity: number } } =
   require("../../../contracts/native-client-v2.json");
@@ -40,12 +45,13 @@ type Attachment = {
   heartbeat: ReturnType<typeof setInterval>;
 };
 
-/** One local attachment; ConversationSession remains the lifecycle authority. */
+/** One selected transport attachment; ConversationSession remains the lifecycle authority. */
 export class NativeGateway {
-  private endpoint: NativeEndpoint | null = null;
+  private endpoint: NativeEndpoint | RemoteEndpoint | null = null;
   private attachment: Attachment | null = null;
   private readonly rejectedSockets = new Set<Socket>();
   private closing = false;
+  private starting = false;
 
   constructor(
     private readonly root: string,
@@ -53,10 +59,21 @@ export class NativeGateway {
     private provider: ConversationProvider | null,
     private readonly coreReady: () => boolean,
     private readonly mode: "dcs" | "general" | "training",
+    private readonly binding: ClientEndpoint = { transport: "unix" },
   ) {}
 
   get path(): string {
-    return this.endpoint?.path ?? nativeEndpointPath(this.root);
+    if (this.binding.transport !== "unix")
+      throw new Error("TCP gateway has no Unix path");
+    return this.endpoint && "path" in this.endpoint
+      ? this.endpoint.path
+      : nativeEndpointPath(this.root);
+  }
+
+  get address(): AddressInfo | null {
+    return this.endpoint && "address" in this.endpoint
+      ? this.endpoint.address
+      : null;
   }
 
   setProvider(provider: ConversationProvider | null): void {
@@ -67,11 +84,26 @@ export class NativeGateway {
   }
 
   async listen(): Promise<void> {
-    if (this.endpoint || this.closing)
+    if (this.endpoint || this.starting || this.closing)
       throw new Error("native gateway already started");
-    this.endpoint = await listenNativeEndpoint(this.root, (socket) =>
-      this.accept(socket),
-    );
+    this.starting = true;
+    try {
+      const endpoint =
+        this.binding.transport === "tcp"
+          ? await listenRemoteEndpoint(this.binding, (socket) =>
+              this.accept(socket),
+            )
+          : await listenNativeEndpoint(this.root, (socket) =>
+              this.accept(socket),
+            );
+      if (this.closing) {
+        await endpoint.close();
+        throw new Error("native gateway closed during startup");
+      }
+      this.endpoint = endpoint;
+    } finally {
+      this.starting = false;
+    }
   }
 
   async close(): Promise<void> {
@@ -319,7 +351,12 @@ export class NativeGateway {
       this.rejectBusy(socket);
       return;
     }
-    socket.setNoDelay(true);
+    try {
+      socket.setNoDelay(true);
+    } catch {
+      socket.destroy();
+      return;
+    }
     const a = {} as Attachment;
     a.socket = socket;
     a.hello = false;
