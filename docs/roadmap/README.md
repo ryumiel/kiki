@@ -208,17 +208,18 @@ dependency is identified.
 - **Delivered:** [General voice chat](../specs/general-voice-chat.md) and the first
   local [Radio Training](../specs/radio-training.md#release-qualification) drill,
   including completed physical Mac voice qualification without Core/DCS.
-- **Next delivery:** Remote iOS client access over a user-managed LAN.
+- **Next delivery:** Reuse native-client v2 through a network adapter on one Mac,
+  then deliver iOS client access over a user-managed LAN.
 - **Roadmap doc:** [pluggable-platform-architecture.md](pluggable-platform-architecture.md)
 - **Decision:** [Activity and Capability Authorization](../adr/activity-capability-and-client-boundaries.md)
-- **Later design:** iOS is LAN-only; users manage wider VPN/Tailscale access.
-  Remote client behavior and transport still need detailed design; neither a
+- **Delivery approach:** iOS is LAN-only; users manage wider VPN/Tailscale access.
+  Network binding and access evolve with the first Mac implementation; neither a
   framework nor public-network hardening is a prerequisite for local Training.
 
 ## Delivery Sequencing
 
 Mac-local General voice chat and the first local naval Radio Training drill are
-qualified. Remote client protocol design and implementation on one Mac precede
+qualified. Native-protocol reuse and network adapter implementation on one Mac precede
 iOS implementation and final physical Host/iOS qualification, as owned by the
 [platform roadmap](pluggable-platform-architecture.md). Native conversation UI
 improvements remain separate follow-through in

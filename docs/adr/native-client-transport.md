@@ -67,5 +67,7 @@ worker socket tests provide software evidence. The
 records offline actual-peer integration and a passed scoped same-Mac journey
 using built-in devices and simulated Core. Broader physical qualification,
 Windows/DCS and network operation, headset/echo handling and acoustic timing
-remain unqualified. Windows or remote clients require their own transport
-decision before implementation.
+remain unqualified. Windows or remote clients require explicit transport decisions before the
+affected implementation. The [remote deployment decision](remote-client-deployment.md)
+reuses the v2 application protocol with a network adapter and explicit access
+rules; it does not carry Unix-socket filesystem trust onto the network.

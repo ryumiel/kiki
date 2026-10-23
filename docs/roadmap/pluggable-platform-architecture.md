@@ -25,7 +25,8 @@ qualification and a separately observed real microphone and audible-playback
 journey. Mac-local General and the first local Fallon Training drill are qualified.
 The [Training release qualification](../specs/radio-training.md#release-qualification)
 links the completed physical journey and implementation evidence. Remote iOS
-design, Mac-first protocol implementation, and physical iOS qualification are
+access begins with joint minimal protocol design and implementation on one Mac;
+iOS implementation and physical qualification are
 next; native conversation UI improvements remain
 separate follow-through in [#353](https://github.com/ryumiel/kiki/issues/353). The
 [boundary decision](../adr/activity-capability-and-client-boundaries.md) is
@@ -57,31 +58,31 @@ Activity switching is required for the first training delivery.
 Remote iOS access then extends the local voice experience over a user-managed
 LAN. The [remote-client scope](../specs/remote-client-voice-session.md) excludes
 public-network hardening and product-managed VPN/Tailscale access. Users arrange
-wider reachability themselves. Design the smallest connection/media protocol
-needed for the existing voice lifecycle; no device-management or remote-training
+wider reachability themselves. Reuse the native-client v2 application protocol and implement the minimum
+network binding/access behavior for the existing voice lifecycle; no device-management or remote-training
 state platform is required. Client networking remains separate from remote DCS
 execution and generalized remote capability hosting.
 
 ## Remote delivery sequence
 
-1. Accept one coherent remote-client design covering minimal connection setup,
-   shared lifecycle, iOS platform behavior, and the single-version wire protocol.
-2. Implement the remote gateway and a separate deterministic Mac client against
-   the existing Rio session engine over loopback using the intended transport.
-3. Verify real Mac microphone/playback through that remote path, first for
-   General and then one already-qualified Host-owned Training drill.
-4. Implement the iOS client against the proven remote contract.
-5. Qualify a physical Mac/iOS pair over LAN, including connection loss and
+1. Reuse the native-client v2 schema, codecs, fixtures, and lifecycle while
+   implementing a network adapter and separate Mac client against Rio over
+   loopback. Define network connection/access rules with that implementation. Keep the
+   authoritative contract, IPC docs, codecs, and tests aligned as exchanges evolve.
+2. Verify protocol failures and real Mac microphone/playback through that path,
+   first for General and then one already-qualified Host-owned Training drill.
+3. Implement the iOS client against the proven remote contract.
+4. Qualify a physical Mac/iOS pair over LAN, including connection loss and
    explicit fresh-drill restart, before declaring remote delivery complete.
 
 The [remote spec](../specs/remote-client-voice-session.md#qualification-boundaries)
-owns the acceptance evidence for each verification stage. Concrete implementation
-issues follow accepted design and readiness review. Connection, lifecycle, and
-wire decisions form one design outcome. Verification stages are acceptance gates,
-not an instruction to create one issue per stage; later splits require an
-independently useful completion boundary or concrete delivery constraint.
-Completing design or Mac
-verification alone does not close the remote iOS delivery.
+owns the required evidence. The first coherent outcome is a working, verified
+Mac remote voice path, not a separately completed design document. Resolve
+architectural and access-policy choices before implementing the affected part;
+a complete standalone wire specification is not an entry gate. Verification
+stages are acceptance gates, not automatic issue boundaries. Split later work
+only for an independently useful completion boundary or concrete delivery
+constraint. Mac verification alone does not close the remote iOS delivery.
 
 ## Key Risks / Unknowns
 
