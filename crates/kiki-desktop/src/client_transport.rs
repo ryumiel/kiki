@@ -2354,6 +2354,58 @@ mod tests {
     }
 
     #[test]
+    fn successful_press_reply_for_wrong_operation_disconnects() {
+        let _media_guard = crate::native_media::TEST_MEDIA_LOCK.lock();
+        let (mut worker, mut peer) = transcript_worker();
+        receive_instructor(&mut worker, &mut peer, "Earlier");
+        let (tx, rx) = oneshot::channel();
+        worker.command(Command::Ptt(true, tx));
+        let request = worker.press_pending.unwrap();
+        send(
+            &mut peer,
+            json!({"type":"reply","request_id":request,"result":"ok",
+            "operation_id":"1123456789abcdef0123456789abcdef","reason":"input_admitted"}),
+        );
+        worker.read();
+        assert!(rx.blocking_recv().unwrap().is_err());
+        assert!(worker.socket.is_none());
+        assert!(worker.operation.is_none());
+        assert!(worker.press_pending.is_none());
+        assert!(worker.pending_transcript.is_none());
+        assert!(!worker.media.as_ref().is_some_and(DeviceMedia::is_capturing));
+        let snapshot = worker.snapshot.lock();
+        assert!(!snapshot.operation_active);
+        assert!(!snapshot.ptt_pressed);
+        assert!(snapshot.transcript.is_empty());
+        assert!(snapshot
+            .recovery
+            .contains("press reply had the wrong operation"));
+    }
+
+    #[test]
+    fn oversized_transcript_is_rejected_before_snapshot_admission() {
+        let _media_guard = crate::native_media::TEST_MEDIA_LOCK.lock();
+        let (mut worker, mut peer) = transcript_worker();
+        let text = format!("{}끝🛫TAIL", "a".repeat(4097 - 6));
+        assert_eq!(text.chars().count(), 4097);
+        let value = json!({"type":"transcript","operation_id":OP,"speaker":"rio",
+            "role":"instructor","text":text,"final":false});
+        // Bypass the validating sender to exercise the untrusted receive boundary.
+        let mut bytes = serde_json::to_vec(&value).unwrap();
+        bytes.push(b'\n');
+        peer.get_mut().write_all(&bytes).unwrap();
+        worker.read();
+        assert!(worker.socket.is_none());
+        assert_eq!(worker.next_transcript, 0, "invalid text reached projection");
+        assert!(worker.pending_transcript.is_none());
+        let snapshot = worker.snapshot.lock();
+        assert!(snapshot.transcript.is_empty());
+        assert!(snapshot
+            .recovery
+            .contains("incompatible native client frame"));
+    }
+
+    #[test]
     fn validated_transcript_preserves_full_text_at_schema_limit() {
         let _media_guard = crate::native_media::TEST_MEDIA_LOCK.lock();
         let (mut worker, mut peer) = transcript_worker();
