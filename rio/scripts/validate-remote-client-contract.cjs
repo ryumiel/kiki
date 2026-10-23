@@ -17,8 +17,13 @@ function validateRemoteClientContract() {
   assert.equal(shared.audio.encoding, "pcm_s16le");
   assert.equal(shared.audio.channels, 1);
   assert.equal(shared.audio.sample_rate_hz, 24000);
-  for (const value of [shared.audio.max_frame_samples, ...Object.values(shared.limits)])
+  for (const value of [
+    shared.audio.max_frame_samples,
+    ...Object.values(shared.limits),
+  ])
     assert(Number.isSafeInteger(value) && value > 0);
-  console.log("Remote-client binding validation passed (shared native-client v2).");
+  console.log(
+    "Remote-client binding validation passed (shared native-client v2).",
+  );
 }
 module.exports = { validateRemoteClientContract };
