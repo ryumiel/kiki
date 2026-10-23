@@ -27,13 +27,17 @@ audible playback qualification.
 
 The [Rio deployment matrix](../docs/arch/rio-boundary.md#deployment-and-resource-matrix)
 distinguishes retained local-runtime/Grok media from the independent native service.
-Client mode uses the private gateway and never requires legacy PCM or Core audio.
+Client mode uses the shared gateway and never requires legacy PCM or Core audio.
+The [remote guide](../docs/ipc/remote-client.md) owns optional TCP destination
+configuration, Mac invocation, plaintext trust and its separate acoustic
+qualification record. The default remains private Unix.
 
 The existing Rust/Tauri desktop is Kiki's first native Rio client under
 [ADR-021](../docs/adr/conversation-provider-and-core-simulation.md). The
 independent composition reads `desktop-client.json` before local Core port
-checks and `RuntimeWiring`. Its Rust worker attaches to the private Rio socket,
-checks local trust and protocol version, then drives admitted PTT capture and
+checks and `RuntimeWiring`. Its Rust worker attaches to the selected Unix/TCP
+endpoint, applies Unix trust checks only for Unix, checks protocol version,
+then drives admitted PTT capture and
 measured playback through the bounded CPAL device owner.
 
 The Rust client layer owns device selection, microphone permission/capture, PTT,
@@ -81,7 +85,7 @@ keep their presentation.
 
 Local-only
 commands are rejected by Tauri before runtime State lookup. The window displays
-the private socket path and refreshed service, provider, device and Core
+the selected endpoint and refreshed service, provider, device and Core
 readiness. Start is available when Rio has authorized a compatible mode and the
 service and devices are ready, even
 before provider readiness; Rio's Start reply grants the operation. End/quit

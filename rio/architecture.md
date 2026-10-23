@@ -234,7 +234,10 @@ a local Core/runtime or competing Rio supervisor. Its composition is owned by
 ### Minimal native composition
 
 Keep one Node/TypeScript service. `index.ts` composes the existing conversation,
-provider and Core clients with one local native-client endpoint. Use ordinary
+provider and Core clients with one selected Unix or TCP client endpoint. The
+[remote guide](../docs/ipc/remote-client.md) owns TCP setup/access; both listeners
+feed the same gateway/session and are never active together in one Rio process.
+Use ordinary
 modules and explicit cleanup; do not introduce a plugin framework, service mesh,
 actor framework or generalized session registry for one controller.
 
@@ -250,7 +253,9 @@ loss and reconnect semantics. The
 mode, applicable Core-action readiness and explicit recovery. Desktop protocol
 peer fixtures establish this consumer behavior; joined General integration and
 physical qualification remain separate.
-A private Unix socket carries ordered JSON control and short base64 PCM frames.
+A private Unix socket or explicitly selected plaintext TCP stream carries the
+same ordered JSON control and short base64 PCM frames. Unix trust does not apply
+to TCP; the configured destination is not authenticated.
 The connection is the input/output owner. Fixed protocol/audio version replaces
 generic capability negotiation. Bounded queues with reserved control handling
 replace separate media tickets and socket-pair management. Legacy ingress stays

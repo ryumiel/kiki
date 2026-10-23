@@ -503,6 +503,13 @@ sudo apt install libasound2-dev pkg-config
 
 ## Development
 
+### Remote Mac client
+
+Use the [remote client guide](ipc/remote-client.md#run-on-one-mac) for a separate
+Tauri client and Rio Host over TCP, device setup and explicit Start/PTT/End.
+It records plaintext loopback/LAN access assumptions and completed Mac versus
+pending physical iOS/LAN qualification. Unix remains the default.
+
 ### Running Tests
 
 Run these commands from the repository root:
@@ -519,6 +526,9 @@ npm --prefix rio test
 
 # Apple Silicon offline native-client integration (builds test peers)
 npm --prefix rio run test:offline-native
+
+# Same actual peers over TCP loopback, using fixture media
+npm --prefix rio run test:offline-remote
 
 # Codegen regression tests for the ts-rs import injector and enum version owners
 npm run test:codegen

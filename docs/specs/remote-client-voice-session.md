@@ -1,8 +1,9 @@
 # Remote Client Voice Session
 
 **Status:** Accepted joint design and implementation of a minimal Mac remote
-voice path, followed by LAN-only iOS delivery. Remote implementation and
-qualification remain pending.
+voice path, followed by LAN-only iOS delivery. The Mac TCP adapter, deterministic
+conformance and scoped real-device loopback voice verification are completed.
+iOS implementation and physical LAN qualification remain pending.
 
 ## Purpose and scope
 
@@ -25,9 +26,9 @@ message shapes and limits unless concrete implementation or test evidence shows
 a necessary change; update the shared authority and affected consumers together.
 
 Unix-socket paths, permissions, and macOS ACL checks are local transport rules.
-They do not authenticate a network peer. Separate those settings from shared
-wire/audio limits in the registered profile representation when implementing
-network binding; retain existing local behavior. A network-specific IPC guide
+They do not authenticate a network peer. The registered
+[remote binding metadata](../../contracts/remote-client-v2.json) references shared
+wire/audio limits while retaining existing Unix settings and behavior. A network-specific IPC guide
 owns only binding/access differences and links to the shared message authority.
 
 ## First-delivery boundaries
@@ -91,8 +92,16 @@ resolve constraints affecting an exchange before implementing that exchange.
   interruptions, foreground loss, network loss, and explicit fresh-drill
   restart. Loopback and simulator evidence cannot satisfy this final gate.
 
-These are required evidence categories, not claims of completed verification.
-Transport, limits, and executable scenarios are developed with the Mac path.
+The [remote IPC guide](../ipc/remote-client.md#verification-and-qualification)
+records completed deterministic conformance and the 2026-10-24 MacBook Air
+acoustic General/Fallon/recovery observations separately. Synthesized pilot
+stimulus used physical microphone/speakers; it was not a human pilot test.
+Physical iOS/LAN qualification remains pending, including microphone and local
+network permission denial, route changes, OS interruptions, foreground/background
+and lock transitions. Stop media and attempt End while runnable on foreground
+loss; returning foreground or restoring permission/route requires explicit
+recovery and Start. The guide links the official Apple integration constraints
+and owns the reproducible setup and remaining physical test procedure.
 
 ## Minimal Mac delivery and verification
 
@@ -123,7 +132,11 @@ recovery. Include one Host-owned training drill and fresh-drill recovery after
 connection loss, without a client-side training replica. Define
 what requires Mac protocol conformance, Mac voice verification, simulator tests,
 and physical Mac/iOS qualification as defined above.
-No new implementation or remote security/physical qualification is claimed here.
+The implemented transport is plaintext TCP with no authentication or encryption;
+a configured destination is not an authenticated Host. One selected listener
+feeds the existing single-owner session. See the
+[remote guide](../ipc/remote-client.md) for access rules, runnable exchanges,
+rejection evidence and qualification limits.
 
 The [remote-client deployment ADR](../adr/remote-client-deployment.md) owns the
 client-only and network-scope decisions. The [platform roadmap](../roadmap/pluggable-platform-architecture.md)
