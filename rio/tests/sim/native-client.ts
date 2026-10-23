@@ -25,8 +25,28 @@ import {
   CoreStateClient,
 } from "../../src/core/state-client";
 import { NativeGateway } from "../../src/transport/native-gateway";
+import type { ClientEndpoint } from "../../src/transport/remote-endpoint";
 
 const root = path.resolve(__dirname, "../../..");
+const tcp = process.argv.includes("--tcp");
+const binding = (port = 0): ClientEndpoint =>
+  tcp
+    ? { transport: "tcp", host: "127.0.0.1", port, allowLan: false }
+    : { transport: "unix" };
+function workerEnvironment(gateway: NativeGateway, privateRoot: string) {
+  const address = gateway.address;
+  if (tcp) assert(address, "TCP qualification must use a real TCP listener");
+  return {
+    KIKI_NATIVE_ENDPOINT: path.join(
+      privateRoot,
+      "runtime/rio-client/control.sock",
+    ),
+    KIKI_DATA_DIR: privateRoot,
+    ...(address
+      ? { KIKI_RIO_CLIENT_ENDPOINT: `tcp://127.0.0.1:${address.port}` }
+      : {}),
+  };
+}
 const token = "kiki-native-offline-fixture-token";
 const cancellation = new AbortController();
 const sleep = (ms: number) =>
@@ -137,12 +157,15 @@ class Peer {
   private partial = "";
   diagnostic = "";
   private spawnError: Error | null = null;
+  private readonly expectedEndpoint: string | undefined;
   constructor(
     command: string,
     args: string[],
     env: NodeJS.ProcessEnv,
     cwd = root,
   ) {
+    this.expectedEndpoint =
+      env.KIKI_RIO_CLIENT_ENDPOINT ?? env.KIKI_NATIVE_ENDPOINT;
     this.child = spawn(command, args, {
       cwd,
       env: { PATH: process.env.PATH, RUST_LOG: "info", ...env },
@@ -194,7 +217,12 @@ class Peer {
       const found = this.events.findIndex(
         (event) => event.event === name && predicate(event),
       );
-      if (found >= 0) return this.events.splice(found, 1)[0];
+      if (found >= 0) {
+        const event = this.events.splice(found, 1)[0];
+        if (name === "ready" && this.expectedEndpoint)
+          assert.equal(event.snapshot.endpoint, this.expectedEndpoint);
+        return event;
+      }
       if (
         this.spawnError ||
         this.child.exitCode !== null ||
@@ -272,10 +300,21 @@ async function productionSourceRace(
   const coreAudioUrl = `ws://127.0.0.1:${(coreAudio.address() as net.AddressInfo).port}`;
   const sourceRoot = mkdtempSync("/private/tmp/kiki-source-");
   const endpoint = path.join(sourceRoot, "runtime/rio-client/control.sock");
+  const remotePort = tcp ? await port() : undefined;
+  const rioEndpointEnv = tcp
+    ? {
+        RIO_CLIENT_TRANSPORT: "tcp",
+        RIO_REMOTE_LISTEN: `127.0.0.1:${remotePort}`,
+      }
+    : {};
+  const clientEndpointEnv = tcp
+    ? { KIKI_RIO_CLIENT_ENDPOINT: `tcp://127.0.0.1:${remotePort}` }
+    : {};
   const rio = new Peer(
     process.execPath,
     ["-r", "ts-node/register", "src/index.ts"],
     {
+      ...rioEndpointEnv,
       KIKI_DATA_DIR: sourceRoot,
       KIKI_IPC_TOKEN: token,
       RIO_CLOUD_SOURCE: "native_client",
@@ -292,7 +331,10 @@ async function productionSourceRace(
   const cleanupFailures: unknown[] = [];
   try {
     await until(
-      () => existsSync(endpoint),
+      () =>
+        tcp
+          ? rio.diagnostic.includes("Native client listener ready")
+          : existsSync(endpoint),
       `production native endpoint: ${rio.diagnostic}`,
     );
     await assertSocketRefused(`ws://127.0.0.1:${audioPort}/?token=${token}`);
@@ -305,6 +347,7 @@ async function productionSourceRace(
         "--nocapture",
       ],
       {
+        ...clientEndpointEnv,
         KIKI_NATIVE_ENDPOINT: endpoint,
         KIKI_DATA_DIR: sourceRoot,
       },
@@ -410,10 +453,21 @@ async function generalProductionStartup(
   const audioPort = await port();
   const sourceRoot = mkdtempSync("/private/tmp/kiki-general-source-");
   const endpoint = path.join(sourceRoot, "runtime/rio-client/control.sock");
+  const remotePort = tcp ? await port() : undefined;
+  const rioEndpointEnv = tcp
+    ? {
+        RIO_CLIENT_TRANSPORT: "tcp",
+        RIO_REMOTE_LISTEN: `127.0.0.1:${remotePort}`,
+      }
+    : {};
+  const clientEndpointEnv = tcp
+    ? { KIKI_RIO_CLIENT_ENDPOINT: `tcp://127.0.0.1:${remotePort}` }
+    : {};
   const rio = new Peer(
     process.execPath,
     ["-r", "ts-node/register", "src/index.ts"],
     {
+      ...rioEndpointEnv,
       KIKI_DATA_DIR: sourceRoot,
       RIO_CONVERSATION_MODE: mode,
       RIO_CLOUD_SOURCE: "native_client",
@@ -449,7 +503,13 @@ async function generalProductionStartup(
         "PASS deterministic Training startup rejects unavailable fixture controls before accepting a session",
       );
     } else {
-      await until(() => existsSync(endpoint), "production General endpoint");
+      await until(
+        () =>
+          tcp
+            ? rio.diagnostic.includes("Native client listener ready")
+            : existsSync(endpoint),
+        "production General endpoint",
+      );
       await assertSocketRefused(`ws://127.0.0.1:${audioPort}`);
       client = new Peer(
         workerBinary,
@@ -460,6 +520,7 @@ async function generalProductionStartup(
           "--nocapture",
         ],
         {
+          ...clientEndpointEnv,
           KIKI_DATA_DIR: sourceRoot,
           KIKI_NATIVE_ENDPOINT: endpoint,
         },
@@ -576,6 +637,7 @@ async function trainingJourney(workerBinary: string) {
     provider,
     () => true,
     "training",
+    binding(),
   );
   try {
     await gateway.listen();
@@ -587,7 +649,7 @@ async function trainingJourney(workerBinary: string) {
         "client_transport::client_transport_offline_peer_driver::offline_native_peer_driver",
         "--nocapture",
       ],
-      { KIKI_NATIVE_ENDPOINT: gateway.path, KIKI_DATA_DIR: privateRoot },
+      workerEnvironment(gateway, privateRoot),
     );
     const client = worker;
     const ready = (await client.event("ready")).snapshot;
@@ -826,6 +888,7 @@ async function generalJourney(workerBinary: string) {
       provider,
       () => false,
       "general",
+      binding(),
     );
     await gateway.listen();
     worker = new Peer(
@@ -836,10 +899,7 @@ async function generalJourney(workerBinary: string) {
         "client_transport::client_transport_offline_peer_driver::offline_native_peer_driver",
         "--nocapture",
       ],
-      {
-        KIKI_NATIVE_ENDPOINT: gateway.path,
-        KIKI_DATA_DIR: privateRoot,
-      },
+      workerEnvironment(gateway, privateRoot),
     );
     let client = worker;
     const snapshot = async () => {
@@ -1131,10 +1191,7 @@ async function generalJourney(workerBinary: string) {
         "client_transport::client_transport_offline_peer_driver::offline_native_peer_driver",
         "--nocapture",
       ],
-      {
-        KIKI_NATIVE_ENDPOINT: gateway.path,
-        KIKI_DATA_DIR: privateRoot,
-      },
+      workerEnvironment(gateway, privateRoot),
     );
     client = worker;
     assert.equal(
@@ -1162,6 +1219,7 @@ async function generalJourney(workerBinary: string) {
     assert.equal((await snapshot()).operation_active, true);
     const lostOperation = session.nativeOperationId();
     assert(lostOperation, "Rio loss targets the active Session operation");
+    const reconnectPort = gateway.address?.port;
     await gateway.close();
     gateway = undefined;
     assert.equal(
@@ -1189,6 +1247,7 @@ async function generalJourney(workerBinary: string) {
       provider,
       () => false,
       "general",
+      binding(reconnectPort),
     );
     await gateway.listen();
     await until(
@@ -1236,6 +1295,50 @@ async function generalJourney(workerBinary: string) {
     assert.equal(provider.nativeInput.length, 0);
     assert.equal(provider.nativeCommits, 3, "lost operation replays no speech");
     assert.equal(dispatches, 0);
+    // Only a new committed turn may authorize this response after reconnect.
+    client.send({ op: "press" });
+    await client.event("press");
+    client.send({ op: "samples", count: 480 });
+    await client.event("samples");
+    client.send({ op: "release" });
+    await client.event("release");
+    await until(
+      () => provider.nativeCommits === 4,
+      "fresh playback turn commit",
+    );
+    assert.equal(
+      provider.emitNativeResponse(recoveredOperation, "lost-playback"),
+      true,
+    );
+    assert.equal(
+      provider.emitNativeAudio(
+        recoveredOperation,
+        "lost-playback",
+        "lost-playback-item",
+        0,
+        0,
+        Buffer.alloc(4000),
+      ),
+      true,
+    );
+    await until(
+      async () => (await media()).output_active,
+      "playback active before transport loss",
+    );
+    await gateway.close();
+    gateway = undefined;
+    await until(
+      async () => !(await snapshot()).authorized,
+      "transport loss during playback clears authority",
+    );
+    assert.equal((await media()).output_active, false);
+    assert.equal((await snapshot()).operation_active, false);
+    assert.equal(session.nativeOperationId(), null);
+    assert.equal(
+      provider.emitNativeResponse(recoveredOperation, "late-playback"),
+      false,
+      "lost playback cannot recover its old authority",
+    );
     client.send({ op: "end" });
     await client.event("end");
     console.log(
@@ -1279,6 +1382,9 @@ async function main() {
     throw new Error(
       "full native-client qualification requires Apple Silicon macOS",
     );
+  console.log(
+    `Qualifying actual Rust/Rio peers over ${tcp ? "TCP loopback" : "private Unix"} (fixture audio only)`,
+  );
   const workerBinary = builtBinary(
     [
       "test",
@@ -1381,6 +1487,7 @@ async function main() {
       provider,
       () => coreCoordinator.isReady() && coreState.isSynchronized(),
       "dcs",
+      binding(),
     );
     await gateway.listen();
     worker = new Peer(
@@ -1391,10 +1498,7 @@ async function main() {
         "client_transport::client_transport_offline_peer_driver::offline_native_peer_driver",
         "--nocapture",
       ],
-      {
-        KIKI_NATIVE_ENDPOINT: gateway.path,
-        KIKI_DATA_DIR: privateRoot,
-      },
+      workerEnvironment(gateway, privateRoot),
     );
     const ready = await worker.event("ready");
     assert.equal(ready.snapshot.operation_active, false);
