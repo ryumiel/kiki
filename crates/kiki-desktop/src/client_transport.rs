@@ -510,7 +510,6 @@ impl Worker {
                     return;
                 };
                 self.next_utterance = utterance;
-                self.pending_transcript = None;
                 match self.issue("ptt_press", json!({"operation_id":operation,"utterance_id":utterance,"interrupted_output_id":interrupted,"played_samples":played}), Some(reply)) {
                     Ok(id) => self.press_pending = Some(id), Err(_) => self.desired_hold = false,
                 }
@@ -767,12 +766,7 @@ impl Worker {
                         _ if value["speaker"] == "pilot" => TranscriptRole::Pilot,
                         _ => TranscriptRole::Rio,
                     };
-                    let text: String = value["text"]
-                        .as_str()
-                        .unwrap_or_default()
-                        .chars()
-                        .take(4090)
-                        .collect();
+                    let text = value["text"].as_str().unwrap_or_default().to_owned();
                     let mut s = self.snapshot.lock();
                     let existing = self
                         .pending_transcript
@@ -978,6 +972,7 @@ impl Worker {
                 return;
             }
             if result == "ok" && operation.as_deref() == self.operation.as_deref() {
+                self.pending_transcript = None;
                 let utterance = self.next_utterance;
                 self.pressed = Some(utterance);
                 if self.desired_hold {
@@ -2227,6 +2222,149 @@ mod tests {
             Some(ConversationMode::General)
         );
         transport.stop();
+    }
+
+    fn transcript_worker() -> (Worker, BufReader<UnixStream>) {
+        let (_tx, rx) = mpsc::sync_channel(1);
+        let (_end_tx, end_rx) = mpsc::sync_channel(1);
+        let state = snapshot(Path::new("/private/tmp/unused.sock"));
+        let mut worker = Worker::new(
+            PathBuf::new(),
+            state,
+            rx,
+            end_rx,
+            Arc::new(AtomicBool::new(false)),
+            Arc::new(AtomicBool::new(false)),
+        );
+        let (socket, peer) = UnixStream::pair().unwrap();
+        socket.set_nonblocking(true).unwrap();
+        peer.set_read_timeout(Some(Duration::from_secs(1))).unwrap();
+        worker.socket = Some(socket);
+        worker.decoder = Some(Decoder::new(Direction::Server).unwrap());
+        worker.hello = true;
+        worker.mode = Some(ConversationMode::Training);
+        worker.media = Some(DeviceMedia::test_idle());
+        worker.ready_sent = true;
+        let start = worker.issue("start", json!({}), None).unwrap();
+        let mut peer = BufReader::new(peer);
+        send(
+            &mut peer,
+            json!({"type":"reply","request_id":start,"result":"ok",
+            "operation_id":OP,"reason":"operation_started"}),
+        );
+        worker.read();
+        assert!(worker.snapshot.lock().operation_active);
+        (worker, peer)
+    }
+
+    fn receive_instructor(worker: &mut Worker, peer: &mut BufReader<UnixStream>, text: &str) {
+        send(
+            peer,
+            json!({"type":"transcript","operation_id":OP,"speaker":"rio",
+            "role":"instructor","text":text,"final":false}),
+        );
+        worker.read();
+    }
+
+    #[test]
+    fn queued_press_preserves_pending_transcript_identity() {
+        let _media_guard = crate::native_media::TEST_MEDIA_LOCK.lock();
+        let (mut worker, mut peer) = transcript_worker();
+        receive_instructor(&mut worker, &mut peer, "Earlier");
+        let original = worker.snapshot.lock().transcript[0].id.clone();
+        let (tx, _rx) = oneshot::channel();
+        worker.command(Command::Ptt(true, tx));
+        assert!(worker.press_pending.is_some());
+        receive_instructor(&mut worker, &mut peer, "Earlier response");
+        let snapshot = worker.snapshot.lock();
+        assert_eq!(snapshot.transcript.len(), 1);
+        assert_eq!(snapshot.transcript[0].id, original);
+        assert_eq!(snapshot.transcript[0].text, "Earlier response");
+    }
+
+    #[test]
+    fn denied_press_preserves_pending_transcript_identity() {
+        let _media_guard = crate::native_media::TEST_MEDIA_LOCK.lock();
+        let (mut worker, mut peer) = transcript_worker();
+        receive_instructor(&mut worker, &mut peer, "Earlier");
+        let original = worker.snapshot.lock().transcript[0].id.clone();
+        let (tx, rx) = oneshot::channel();
+        worker.command(Command::Ptt(true, tx));
+        let request = worker.press_pending.unwrap();
+        send(
+            &mut peer,
+            json!({"type":"reply","request_id":request,"result":"busy",
+            "operation_id":OP,"reason":"input_busy"}),
+        );
+        worker.read();
+        assert!(rx.blocking_recv().unwrap().is_err());
+        receive_instructor(&mut worker, &mut peer, "Earlier response");
+        let snapshot = worker.snapshot.lock();
+        assert_eq!(snapshot.transcript.len(), 1);
+        assert_eq!(snapshot.transcript[0].id, original);
+        assert_eq!(snapshot.transcript[0].text, "Earlier response");
+    }
+
+    #[test]
+    fn admitted_press_starts_next_transcript_group_even_after_early_release() {
+        let _media_guard = crate::native_media::TEST_MEDIA_LOCK.lock();
+        for early_release in [false, true] {
+            let (mut worker, mut peer) = transcript_worker();
+            receive_instructor(&mut worker, &mut peer, "Earlier");
+            let original = worker.snapshot.lock().transcript[0].id.clone();
+            let (tx, rx) = oneshot::channel();
+            worker.command(Command::Ptt(true, tx));
+            let request = worker.press_pending.unwrap();
+            if early_release {
+                let (tx, rx) = oneshot::channel();
+                worker.command(Command::Ptt(false, tx));
+                assert!(!rx.blocking_recv().unwrap().unwrap().ptt_pressed);
+            }
+            send(
+                &mut peer,
+                json!({"type":"reply","request_id":request,"result":"ok",
+                "operation_id":OP,"reason":"input_admitted"}),
+            );
+            worker.read();
+            assert_eq!(
+                rx.blocking_recv().unwrap().unwrap().ptt_pressed,
+                !early_release
+            );
+            assert_eq!(
+                worker.media.as_ref().unwrap().is_capturing(),
+                !early_release
+            );
+            assert!(worker.pending_transcript.is_none());
+            if early_release {
+                worker.pump_one_upload();
+                assert!(worker
+                    .pending
+                    .values()
+                    .any(|p| p.kind == "ptt_release" && p.empty_release));
+            }
+            receive_instructor(&mut worker, &mut peer, "Next response");
+            assert_eq!(worker.snapshot.lock().transcript.len(), 2);
+            assert_ne!(worker.snapshot.lock().transcript[1].id, original);
+            worker.abort_input("test retirement");
+            assert!(worker.pending_transcript.is_none());
+            assert!(!worker.media.as_ref().unwrap().is_capturing());
+            worker.disconnect("test disconnect");
+            assert!(worker.snapshot.lock().transcript.is_empty());
+        }
+    }
+
+    #[test]
+    fn validated_transcript_preserves_full_text_at_schema_limit() {
+        let _media_guard = crate::native_media::TEST_MEDIA_LOCK.lock();
+        let (mut worker, mut peer) = transcript_worker();
+        for length in 4091..=4096 {
+            let text = format!("{}끝🛫TAIL", "a".repeat(length - 6));
+            assert_eq!(text.chars().count(), length);
+            receive_instructor(&mut worker, &mut peer, &text);
+            let snapshot = worker.snapshot.lock();
+            assert_eq!(snapshot.transcript.len(), 1);
+            assert_eq!(snapshot.transcript[0].text, text);
+        }
     }
 
     #[test]
