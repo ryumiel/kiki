@@ -28,6 +28,12 @@ are rejected before operation admission with update guidance; no backward
 compatibility, negotiation, or fallback decoder is required. Exact wire fields
 and limits belong in the future remote IPC/contract owner.
 
+The remote protocol is developed first on one Mac, with Rio and a separate
+client process using the intended remote transport over loopback. The gateway
+feeds the existing Rio session engine. This is the same remote contract that
+iOS will consume, not a second temporary protocol or network exposure of the
+private native socket. Physical Host/iOS qualification remains the final gate.
+
 ## Rationale
 
 Keeping iOS client-only reuses the qualified Host experience and avoids
@@ -36,8 +42,16 @@ network boundaries lets iOS proceed without a remote DCS runtime. A LAN scope
 and one supported protocol version limit the initial deployment and maintenance
 burden to the concrete paired-client use case.
 
+A single-Mac first implementation isolates protocol and lifecycle failures from
+iOS device integration while preserving the intended process boundary. iOS
+foreground and interruption requirements still inform the initial design.
+
 ## Rejected alternatives
 
+- Require an iOS implementation before exercising the remote protocol: couples
+  wire and lifecycle debugging to device integration unnecessarily.
+- Treat loopback success as remote delivery: it cannot establish physical iOS
+  audio behavior or real LAN recovery.
 - Put provider or capability execution on iOS: distributes credentials and
   authority instead of reusing the Host experience.
 - Require remote DCS transport before iOS: couples independent deployment needs.
