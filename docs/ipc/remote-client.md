@@ -47,6 +47,26 @@ the Unix socket. Both transports feed the same gateway/session and admit one
 owning client; a competing client receives busy without displacing that owner.
 Rio selects DCS, General or Training at startup. Client controls cannot change it.
 
+## iOS platform and audio configuration
+
+The existing Tauri client targets iOS 26.0 or later, built with Xcode 26.6
+and its selected iPhoneOS/iPhoneSimulator SDK. Missing SDK/compiler inputs
+are build errors. Its mobile entry allocates no desktop runtime services.
+Connect/Recover accepts a numeric TCP endpoint, saves configuration and creates
+a fresh idle attachment; it never issues Start. Invalid endpoints leave the
+current attachment untouched. Capture begins only after acknowledged PTT.
+Native input conversion retains history through release; playback advances only
+for contiguous AVAudioPlayerNode `dataPlayedBack` completions. Native lifecycle
+observers silence media before requesting urgent worker retirement. Foreground
+return and permission restoration do not restore old authority.
+
+The initial physical configuration is the built-in iPhone microphone and speaker
+with a Mac Rio Host on the same trusted LAN. Available build environment:
+Apple Silicon macOS 26.6.2 and Xcode 26.6. The paired iPhone18,3 reports iOS
+26.6.1 (23G83) but is currently unavailable; microphone, speaker, signing and
+physical LAN behavior remain unqualified. Simulator compilation is separate
+from physical qualification.
+
 ## Run on one Mac
 
 Use Apple Silicon macOS, the existing [setup prerequisites](../getting-started.md#prerequisites)

@@ -326,6 +326,7 @@ fn main() {
                 bootstrap::get_bootstrap,
                 bootstrap::save_deployment_mode,
                 client::get_client_snapshot,
+                client::client_connect,
                 client::client_start,
                 client::client_end,
                 client::client_ptt,
@@ -399,6 +400,7 @@ fn main() {
                 let client_only = matches!(
                     command,
                     "get_client_snapshot"
+                        | "client_connect"
                         | "client_start"
                         | "client_end"
                         | "client_ptt"

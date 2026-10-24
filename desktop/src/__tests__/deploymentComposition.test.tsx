@@ -59,6 +59,81 @@ const client = {
 };
 
 describe("deployment composition", () => {
+  it("connects a configured mobile Host idle and never starts on permission or recovery", async () => {
+    const idle = {
+      ...client,
+      endpoint: "tcp://192.0.2.1:7202",
+      service_ready: true,
+      authorized: true,
+      input_ready: true,
+      output_ready: true,
+      conversation_mode: "general",
+      core_applicable: false,
+    };
+    invoke.mockImplementation((command: string) => {
+      if (command === "get_bootstrap")
+        return Promise.resolve({
+          ...bootstrap,
+          config_path: "ios-client-only",
+        });
+      if (command === "get_client_snapshot") return Promise.resolve(client);
+      if (command === "client_connect") return Promise.resolve(idle);
+      throw new Error(`unexpected command: ${command}`);
+    });
+    render(<App />);
+    const endpoint = await screen.findByLabelText("Rio Host");
+    fireEvent.change(endpoint, { target: { value: idle.endpoint } });
+    fireEvent.click(screen.getByRole("button", { name: "Connect / Recover" }));
+    await waitFor(() =>
+      expect(invoke).toHaveBeenCalledWith("client_connect", {
+        endpoint: idle.endpoint,
+      }),
+    );
+    await waitFor(() =>
+      expect(
+        screen.getByRole("button", { name: "Start" }).hasAttribute("disabled"),
+      ).toBe(false),
+    );
+    expect(
+      screen.getByRole("button", { name: "PTT" }).hasAttribute("disabled"),
+    ).toBe(true);
+    expect(
+      invoke.mock.calls.some(
+        ([name]) => name === "client_start" || name === "client_ptt",
+      ),
+    ).toBe(false);
+    fireEvent.click(screen.getByRole("button", { name: "Settings" }));
+    expect(
+      screen.queryByRole("heading", { name: "Deployment mode" }),
+    ).toBeNull();
+  });
+
+  it("presents endpoint admission/storage errors and leaves Start unavailable", async () => {
+    invoke.mockImplementation((command: string) => {
+      if (command === "get_bootstrap") return Promise.resolve(bootstrap);
+      if (command === "get_client_snapshot") return Promise.resolve(client);
+      if (command === "client_connect")
+        return Promise.reject({
+          message: "Cannot save endpoint configuration",
+        });
+      throw new Error(`unexpected command: ${command}`);
+    });
+    render(<App />);
+    fireEvent.change(await screen.findByLabelText("Rio Host"), {
+      target: { value: "tcp://192.0.2.1:7202" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Connect / Recover" }));
+    expect((await screen.findByRole("alert")).textContent).toContain(
+      "Cannot save endpoint configuration",
+    );
+    expect(
+      screen.getByRole("button", { name: "Start" }).hasAttribute("disabled"),
+    ).toBe(true);
+    expect(invoke.mock.calls.some(([name]) => name === "client_start")).toBe(
+      false,
+    );
+  });
+
   it.each([
     [
       false,
@@ -583,6 +658,12 @@ it.each([
   expect(
     screen.getByRole("dialog", { name: "Conversation settings" }),
   ).toBeDefined();
+  await screen.findByRole("option", { name: "MacBook Air Microphone" });
+  expect(
+    screen
+      .getByRole("button", { name: "Connect / Recover" })
+      .hasAttribute("disabled"),
+  ).toBe(restart);
   if (hint) expect(screen.getByText(hint)).toBeDefined();
   expect(screen.getByLabelText("Input device").hasAttribute("disabled")).toBe(
     active || restart,

@@ -11,9 +11,11 @@ use std::collections::{HashMap, HashSet, VecDeque};
 #[cfg(target_os = "macos")]
 use std::fs;
 use std::io::{Read, Write};
-#[cfg(unix)]
+#[cfg(target_os = "macos")]
 use std::os::unix::fs::{FileTypeExt, MetadataExt};
-use std::path::{Path, PathBuf};
+use std::path::Path;
+#[cfg(target_os = "macos")]
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Arc};
 use std::thread;
@@ -47,7 +49,7 @@ pub(crate) enum Command {
     Ptt(bool, Reply),
     End(Option<Reply>),
     Select(String, String, Reply),
-    #[cfg(test)]
+    #[cfg(all(test, target_os = "macos"))]
     InjectSamples(Vec<f32>),
     #[cfg(all(test, target_os = "macos"))]
     InspectMedia(oneshot::Sender<Value>),
@@ -90,6 +92,13 @@ impl ClientTransport {
             snapshot: owner_snapshot,
         }
     }
+    #[cfg(all(test, target_os = "macos"))]
+    pub(crate) fn test_set_endpoint(&self, endpoint: &str) {
+        self.snapshot.lock().endpoint = endpoint.into();
+    }
+    pub(crate) fn snapshot(&self) -> ClientSnapshot {
+        self.snapshot.lock().clone()
+    }
     pub(crate) fn send(&self, command: Command) -> Result<(), DesktopCommandError> {
         let channel = if matches!(command, Command::End(_)) {
             &self.end_tx
@@ -106,6 +115,27 @@ impl ClientTransport {
     }
     pub(crate) fn mark_end(&self) {
         self.urgent_end.store(true, Ordering::Release);
+    }
+    #[cfg(not(target_os = "ios"))]
+    pub(crate) fn close_for_restart(&self) {
+        self.retire();
+        self.snapshot.lock().restart_required = true;
+    }
+    pub(crate) fn retire(&self) {
+        self.mark_end();
+        let (send, mut receive) = oneshot::channel();
+        let _ = self.send(Command::End(Some(send)));
+        let deadline = Instant::now() + Duration::from_millis(500);
+        while Instant::now() < deadline && !self.stopped.load(Ordering::Acquire) {
+            if !matches!(receive.try_recv(), Err(oneshot::error::TryRecvError::Empty)) {
+                break;
+            }
+            thread::sleep(TICK);
+        }
+        self.stop();
+    }
+    pub(crate) fn cleanup_complete(&self) -> bool {
+        self.join.lock().is_none()
     }
     pub(crate) fn stop(&self) {
         self.urgent_end.store(true, Ordering::Release);
@@ -295,6 +325,14 @@ impl Worker {
     }
     fn run(&mut self) {
         while !self.stopped.load(Ordering::Acquire) {
+            #[cfg(target_os = "ios")]
+            if self.media.as_ref().is_some_and(DeviceMedia::retired) {
+                self.command(Command::End(None));
+                self.write();
+                self.disconnect("iOS media or foreground authority retired; explicitly Connect / Recover, then Start");
+                break;
+            }
+
             if self.urgent_end.swap(false, Ordering::AcqRel) {
                 self.local_end();
                 self.end_fenced = true;
@@ -324,7 +362,11 @@ impl Worker {
             thread::sleep(TICK);
         }
         self.local_end();
-        self.disconnect("client stopped");
+        #[cfg(target_os = "ios")]
+        let reason = self.snapshot.lock().recovery.clone();
+        #[cfg(not(target_os = "ios"))]
+        let reason = "client stopped".to_string();
+        self.disconnect(&reason);
     }
     fn attach(&mut self) {
         self.next_attach = Instant::now() + Duration::from_secs(1);
@@ -349,13 +391,17 @@ impl Worker {
                     self.disconnect("cannot send hello");
                 }
             }
-            Err(reason) => self.snapshot.lock().recovery = reason,
+            Err(reason) => {
+                self.snapshot.lock().recovery = reason;
+                #[cfg(target_os = "ios")]
+                self.stopped.store(true, Ordering::Release);
+            }
         }
     }
     fn command(&mut self, command: Command) {
         match command {
             Command::Stop => self.stopped.store(true, Ordering::Release),
-            #[cfg(test)]
+            #[cfg(all(test, target_os = "macos"))]
             Command::InjectSamples(samples) => {
                 if let Some(media) = &self.media {
                     media.test_capture_samples(&samples);
@@ -969,7 +1015,7 @@ impl Worker {
                 if self.desired_hold {
                     let op = self.operation.clone().unwrap_or_default();
                     if self.media.as_mut().is_some_and(|m| {
-                        #[cfg(test)]
+                        #[cfg(all(test, target_os = "macos"))]
                         if self.snapshot.lock().selected_input.as_deref() == Some("fixture mic") {
                             let rate = match std::env::var("KIKI_TEST_CAPTURE_RATE").as_deref() {
                                 Ok("48000") => 48_000,
@@ -1062,7 +1108,7 @@ impl Worker {
             let s = self.snapshot.lock();
             (s.selected_input.clone(), s.selected_output.clone())
         };
-        #[cfg(test)]
+        #[cfg(all(test, target_os = "macos"))]
         if input.as_deref() == Some("fixture mic") && output.as_deref() == Some("fixture speaker") {
             self.media = Some(DeviceMedia::test_idle());
             let _ = self.issue("media_ready", json!({"ready":true}), None);
@@ -1090,7 +1136,11 @@ impl Worker {
                     let _ = self.issue("media_ready", json!({"ready":true}), None);
                 }
                 Err(error) => {
-                    self.snapshot.lock().recovery = format!("Device media unavailable: {error}");
+                    self.snapshot.lock().recovery = if cfg!(target_os = "ios") {
+                        format!("Device media unavailable: {error}. Allow Microphone in iOS Settings, return foreground with a usable audio route, then explicitly Connect / Recover and Start")
+                    } else {
+                        format!("Device media unavailable: {error}")
+                    };
                 }
             },
             _ => self.snapshot.lock().recovery = "Choose available input and output devices".into(),
@@ -1128,7 +1178,7 @@ impl Worker {
         if self.output.is_none() {
             if start != 0
                 || self.media.as_mut().is_none_or(|m| {
-                    #[cfg(test)]
+                    #[cfg(all(test, target_os = "macos"))]
                     if self.snapshot.lock().selected_output.as_deref() == Some("fixture speaker") {
                         return m
                             .begin_output_test(
@@ -1653,6 +1703,8 @@ impl Worker {
         }
     }
     fn disconnect(&mut self, reason: &str) {
+        #[cfg(target_os = "ios")]
+        self.stopped.store(true, Ordering::Release);
         // Revoke the public attachment projection before cleanup or socket loss.
         {
             let mut s = self.snapshot.lock();
@@ -2826,7 +2878,10 @@ mod tests {
         let state = snapshot(&path);
         let transport = ClientTransport::spawn(path, Arc::clone(&state));
         listener.set_nonblocking(true).unwrap();
-        thread::sleep(Duration::from_millis(100));
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while !state.lock().recovery.contains("unsafe") && Instant::now() < deadline {
+            thread::sleep(TICK);
+        }
         assert!(listener.accept().is_err());
         assert!(state.lock().recovery.contains("unsafe"));
         transport.stop();

@@ -1,11 +1,13 @@
+#[cfg(not(target_os = "ios"))]
 use std::io;
 
+#[cfg(not(target_os = "ios"))]
 use kiki_runtime::{RuntimeError, WiringError};
 use serde::Serialize;
 use ts_rs::TS;
 
 /// Private native-client device faults, mapped to operation abort and recovery.
-#[cfg(any(target_os = "macos", test))]
+#[cfg(any(target_os = "macos", target_os = "ios", test))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
 pub(crate) enum NativeMediaError {
     #[error("device identity or format is unavailable")]
@@ -32,6 +34,7 @@ pub(crate) enum NativeMediaError {
 #[ts(export)]
 #[ts(export_to = "../../../desktop/src/contracts/")]
 #[serde(rename_all = "snake_case")]
+#[cfg_attr(target_os = "ios", allow(dead_code))]
 pub enum DesktopErrorKind {
     Runtime,
     Validation,
@@ -131,6 +134,7 @@ pub struct DesktopCommandError {
     pub message: String,
 }
 
+#[cfg_attr(target_os = "ios", allow(dead_code))]
 impl DesktopCommandError {
     pub fn runtime(code: DesktopErrorCode, message: impl Into<String>) -> Self {
         Self {
@@ -174,18 +178,21 @@ impl DesktopCommandError {
     }
 }
 
+#[cfg(not(target_os = "ios"))]
 impl From<RuntimeError> for DesktopCommandError {
     fn from(error: RuntimeError) -> Self {
         Self::runtime(runtime_error_code(&error), error.to_string())
     }
 }
 
+#[cfg(not(target_os = "ios"))]
 impl From<kiki_runtime::SettingsError> for DesktopCommandError {
     fn from(error: kiki_runtime::SettingsError) -> Self {
         Self::runtime(settings_error_code(&error), error.to_string())
     }
 }
 
+#[cfg(not(target_os = "ios"))]
 impl From<WiringError> for DesktopCommandError {
     fn from(error: WiringError) -> Self {
         let code = wiring_error_code(&error);
@@ -202,6 +209,7 @@ impl From<WiringError> for DesktopCommandError {
     }
 }
 
+#[cfg(not(target_os = "ios"))]
 #[derive(Debug, thiserror::Error)]
 pub enum DesktopBootstrapError {
     #[error("{host}:{port} already in use. Is another instance running?")]
@@ -218,6 +226,7 @@ pub enum DesktopBootstrapError {
     Wiring(#[from] WiringError),
 }
 
+#[cfg(not(target_os = "ios"))]
 impl From<DesktopBootstrapError> for io::Error {
     fn from(error: DesktopBootstrapError) -> Self {
         match error {
@@ -236,6 +245,7 @@ impl From<DesktopBootstrapError> for io::Error {
     }
 }
 
+#[cfg(not(target_os = "ios"))]
 fn process_error_code(error: &kiki_runtime::ProcessError) -> DesktopErrorCode {
     use kiki_runtime::ProcessError;
     match error {
@@ -250,6 +260,7 @@ fn process_error_code(error: &kiki_runtime::ProcessError) -> DesktopErrorCode {
     }
 }
 
+#[cfg(not(target_os = "ios"))]
 fn audio_error_code(error: &kiki_runtime::AudioError) -> DesktopErrorCode {
     use kiki_runtime::AudioError;
     match error {
@@ -268,6 +279,7 @@ fn audio_error_code(error: &kiki_runtime::AudioError) -> DesktopErrorCode {
     }
 }
 
+#[cfg(not(target_os = "ios"))]
 fn settings_error_code(error: &kiki_runtime::SettingsError) -> DesktopErrorCode {
     use kiki_runtime::SettingsError;
     match error {
@@ -280,6 +292,7 @@ fn settings_error_code(error: &kiki_runtime::SettingsError) -> DesktopErrorCode 
     }
 }
 
+#[cfg(not(target_os = "ios"))]
 pub fn runtime_error_code(error: &RuntimeError) -> DesktopErrorCode {
     match error {
         RuntimeError::Process(e) => process_error_code(e),
@@ -291,6 +304,7 @@ pub fn runtime_error_code(error: &RuntimeError) -> DesktopErrorCode {
     }
 }
 
+#[cfg(not(target_os = "ios"))]
 pub fn wiring_error_code(error: &WiringError) -> DesktopErrorCode {
     match error {
         WiringError::Runtime(error) => runtime_error_code(error),
@@ -299,7 +313,7 @@ pub fn wiring_error_code(error: &WiringError) -> DesktopErrorCode {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(target_os = "ios")))]
 mod tests {
     use super::*;
     use kiki_runtime::{ProcessError, SettingsError};

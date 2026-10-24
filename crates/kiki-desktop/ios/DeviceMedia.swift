@@ -1,0 +1,496 @@
+import AVFoundation
+import UIKit
+
+// This signal carries a value token, never a pointer into Rust. Only lifecycle
+// observers call it; audio callbacks exchange bounded native-owned memory only.
+@_silgen_name("kiki_ios_media_retired")
+private func signalRetired(_ token: UInt64)
+
+private final class Range {
+    let end: UInt64
+    var completed = false
+    init(_ end: UInt64) { self.end = end }
+}
+
+private final class DeviceOwner {
+    let lock = NSLock()
+    let control = DispatchQueue(label: "com.kiki.ios-media-control")
+    let controlKey = DispatchSpecificKey<Bool>()
+    #if KIKI_MEDIA_TESTS
+    var beforeOutputStart: (() -> Void)?
+    #endif
+    var cleanupScheduled = false
+    var tapInstalled = false
+    let token: UInt64
+    let rate: Double
+    let frame: Int
+    let inputCap: Int
+    let outputCap: Int
+    let rangeCap: Int
+    var observers: [NSObjectProtocol] = []
+    var ready = false
+    var generation: UInt64 = 1
+    var inputEngine: AVAudioEngine?
+    var converter: AVAudioConverter?
+    var outputEngine: AVAudioEngine?
+    var player: AVAudioPlayerNode?
+    var capturing = false
+    var fault = false
+    var samples: [Int16] = []
+    var totalInput: UInt64 = 0
+    var ranges: [Range] = []
+    var queued: UInt64 = 0
+    var played: UInt64 = 0
+    var finalCount: UInt64?
+    var lastProgress = ProcessInfo.processInfo.systemUptime
+    let wireFormat: AVAudioFormat
+
+    init(token: UInt64, rate: UInt32, frame: UInt32, inputCap: UInt32,
+         outputCap: UInt32, rangeCap: UInt32) {
+        self.token = token
+        self.rate = Double(rate)
+        self.frame = Int(frame)
+        self.inputCap = Int(inputCap)
+        self.outputCap = Int(outputCap)
+        self.rangeCap = Int(rangeCap)
+        wireFormat = AVAudioFormat(commonFormat: .pcmFormatInt16, sampleRate: Double(rate),
+                                  channels: 1, interleaved: false)!
+        control.setSpecific(key: controlKey, value: true)
+    }
+    func prepare() {
+        // Always asynchronous to main: neither Rust nor a callback waits for it.
+        lock.lock()
+        let preparingGeneration = generation
+        lock.unlock()
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            self.lock.lock()
+            let current = !self.fault && self.generation == preparingGeneration
+            self.lock.unlock()
+            guard current else { return }
+            let names: [Notification.Name] = [
+                UIApplication.willResignActiveNotification,
+                UIApplication.didEnterBackgroundNotification,
+                UIScene.willDeactivateNotification,
+                AVAudioSession.interruptionNotification,
+                AVAudioSession.routeChangeNotification,
+                AVAudioSession.mediaServicesWereResetNotification,
+                .AVAudioEngineConfigurationChange
+            ]
+            self.observers = names.map { name in
+                NotificationCenter.default.addObserver(forName: name, object: nil, queue: nil) { [weak self] _ in
+                    guard let self else { return }
+                    // Initial session configuration can emit route notifications.
+                    // Only route/engine notifications before readiness are ignored.
+                    if name == AVAudioSession.routeChangeNotification || name == .AVAudioEngineConfigurationChange {
+                        self.lock.lock()
+                        let active = self.ready || self.fault
+                        self.lock.unlock()
+                        if !active { return }
+                    }
+                    self.retire()
+                    signalRetired(self.token)
+                }
+            }
+            guard UIApplication.shared.applicationState == .active else { return }
+            guard AVAudioApplication.shared.recordPermission == .granted else {
+                AVAudioApplication.requestRecordPermission { _ in
+                    // Permission completion alone grants no device/operation authority.
+                }
+                return
+            }
+            do {
+                let session = AVAudioSession.sharedInstance()
+                try session.setCategory(.playAndRecord, mode: .voiceChat,
+                                        options: [.defaultToSpeaker, .allowBluetoothHFP])
+                try session.setActive(true)
+                self.lock.lock()
+                self.ready = !self.fault && self.generation == preparingGeneration && session.isInputAvailable && !session.currentRoute.outputs.isEmpty
+                self.lock.unlock()
+            } catch { self.retire() }
+        }
+    }
+    func controlled<T>(_ work: () -> T) -> T {
+        if DispatchQueue.getSpecific(key: controlKey) == true { return work() }
+        return control.sync(execute: work)
+    }
+    func stopEngines() {
+        lock.lock()
+        let input = inputEngine
+        let output = outputEngine
+        let node = player
+        let removeTap = tapInstalled
+        tapInstalled = false
+        inputEngine = nil
+        outputEngine = nil
+        player = nil
+        converter = nil
+        samples.removeAll(keepingCapacity: false)
+        ranges.removeAll(keepingCapacity: false)
+        lock.unlock()
+        if removeTap { input?.inputNode.removeTap(onBus: 0) }
+        input?.stop()
+        node?.stop()
+        output?.stop()
+    }
+    func retire() {
+        lock.lock()
+        generation &+= 1 // Fence synchronously before any asynchronous cleanup.
+        ready = false
+        fault = true
+        capturing = false
+        let node = player
+        let schedule = !cleanupScheduled
+        cleanupScheduled = true
+        lock.unlock()
+        node?.stop() // Silence immediately; queued completions are already fenced.
+        // At most one cleanup block for this permanently retired owner. Never
+        // wait for main or synchronously stop an engine from its notification.
+        if schedule { control.async { [self] in stopEngines() } }
+    }
+    func beginCapture() -> Int32 { controlled { beginCaptureControlled() } }
+    func beginCaptureControlled() -> Int32 {
+        lock.lock()
+        guard ready && !fault && !capturing else { lock.unlock(); return -1 }
+        let current = generation
+        samples.removeAll(keepingCapacity: true)
+        totalInput = 0
+        let engine = AVAudioEngine()
+        let format = engine.inputNode.outputFormat(forBus: 0)
+        guard format.sampleRate > 0 && format.channelCount > 0,
+              let conversion = AVAudioConverter(from: format, to: wireFormat) else {
+            lock.unlock(); return -1
+        }
+        converter = conversion
+        inputEngine = engine
+        capturing = true
+        lock.unlock()
+        engine.inputNode.installTap(onBus: 0, bufferSize: 1024, format: format) { [weak self] buffer, _ in
+            guard let self else { return }
+            self.lock.lock()
+            defer { self.lock.unlock() }
+            guard self.ready && self.capturing && self.generation == current else { return }
+            // One retained converter keeps fractional/history state across callbacks.
+            if buffer.frameLength > 8192 || !self.convert(conversion, input: buffer, eof: false) {
+                self.fault = true
+                self.ready = false
+                self.generation &+= 1
+            }
+        }
+        lock.lock(); tapInstalled = true; lock.unlock()
+        do {
+            try engine.start()
+            lock.lock()
+            let valid = ready && !fault && generation == current
+            lock.unlock()
+            if !valid { engine.stop(); return -1 }
+            return 0
+        }
+        catch { retire(); return -1 }
+    }
+    // Called only under lock. Every conversion and retained sample allocation has
+    // a finite bound. No task or WebView/Rust call is created by the audio callback.
+    func convert(_ conversion: AVAudioConverter, input: AVAudioPCMBuffer?, eof: Bool) -> Bool {
+        var supplied = false
+        for _ in 0..<32 {
+            guard let result = AVAudioPCMBuffer(pcmFormat: wireFormat, frameCapacity: 8192) else { return false }
+            var error: NSError?
+            let status = conversion.convert(to: result, error: &error) { _, state in
+                if let input, !supplied {
+                    supplied = true
+                    state.pointee = .haveData
+                    return input
+                }
+                state.pointee = eof ? .endOfStream : .noDataNow
+                return nil
+            }
+            if error != nil || status == .error { return false }
+            let count = Int(result.frameLength)
+            guard count <= 8192, samples.count + count <= frame * 64,
+                  totalInput + UInt64(count) <= UInt64(inputCap) else { return false }
+            if count > 0 {
+                guard let data = result.int16ChannelData else { return false }
+                samples.append(contentsOf: UnsafeBufferPointer(start: data[0], count: count))
+                totalInput += UInt64(count)
+            }
+            if status == .endOfStream || status == .inputRanDry { return true }
+        }
+        return false
+    }
+    func stopCapture() -> Int32 { controlled { stopCaptureControlled() } }
+    func stopCaptureControlled() -> Int32 {
+        lock.lock()
+        capturing = false
+        let engine = inputEngine
+        inputEngine = nil
+        let removeTap = tapInstalled
+        tapInstalled = false
+        lock.unlock()
+        if removeTap { engine?.inputNode.removeTap(onBus: 0) }
+        engine?.stop() // Never hold the callback lock while stopping the engine.
+        lock.lock()
+        defer { lock.unlock() }
+        guard ready && !fault, let conversion = converter else { return -1 }
+        converter = nil
+        if !convert(conversion, input: nil, eof: true) { ready = false; fault = true; return -1 }
+        return 0
+    }
+    func beginOutput() -> Int32 { controlled { beginOutputControlled() } }
+    func beginOutputControlled() -> Int32 {
+        lock.lock()
+        guard ready && !fault && outputEngine == nil else { lock.unlock(); return -1 }
+        let engine = AVAudioEngine()
+        let node = AVAudioPlayerNode()
+        engine.attach(node)
+        let format = AVAudioFormat(standardFormatWithSampleRate: rate, channels: 1)!
+        engine.connect(node, to: engine.mainMixerNode, format: format)
+        outputEngine = engine
+        player = node
+        queued = 0
+        played = 0
+        ranges.removeAll(keepingCapacity: true)
+        finalCount = nil
+        lastProgress = ProcessInfo.processInfo.systemUptime
+        lock.unlock()
+        #if KIKI_MEDIA_TESTS
+        beforeOutputStart?()
+        #endif
+        do {
+            try engine.start()
+            lock.lock(); let valid = ready && !fault; lock.unlock()
+            guard valid else { engine.stop(); return -1 }
+            node.play()
+            return 0
+        }
+        catch { retire(); return -1 }
+    }
+    func enqueue(_ pcm: UnsafePointer<Int16>, count: Int, start: UInt64) -> Int32 {
+        lock.lock()
+        defer { lock.unlock() }
+        guard ready && !fault, let node = player, count > 0 && count <= frame,
+              start == queued && finalCount == nil,
+              queued - played + UInt64(count) <= UInt64(outputCap), ranges.count < rangeCap else { return -1 }
+        let format = AVAudioFormat(standardFormatWithSampleRate: rate, channels: 1)!
+        guard let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(count)),
+              let data = buffer.floatChannelData else { return -1 }
+        buffer.frameLength = AVAudioFrameCount(count)
+        for index in 0..<count { data[0][index] = Float(pcm[index]) / 32768 }
+        // Buffer is native owned; the borrowed Rust PCM is never retained.
+        if ranges.isEmpty { lastProgress = ProcessInfo.processInfo.systemUptime }
+        guard let range = appendRange(count: count, start: start) else { return -1 }
+        let current = generation
+        node.scheduleBuffer(buffer, completionCallbackType: .dataPlayedBack) { [weak self, weak range] _ in
+            guard let self, let range else { return }
+            self.complete(range, generation: current)
+        }
+        return 0
+    }
+    // Caller holds lock. Bounds are checked again at this ownership boundary.
+    func appendRange(count: Int, start: UInt64) -> Range? {
+        guard ready && !fault && count > 0 && count <= frame,
+              start == queued && finalCount == nil,
+              queued - played + UInt64(count) <= UInt64(outputCap), ranges.count < rangeCap else { return nil }
+        queued += UInt64(count)
+        let range = Range(queued)
+        ranges.append(range)
+        return range
+    }
+    func complete(_ range: Range, generation current: UInt64) {
+        lock.lock()
+        defer { lock.unlock() }
+        guard ready && !fault && current == generation else { return }
+        range.completed = true
+        while let first = ranges.first, first.completed {
+            played = first.end
+            ranges.removeFirst()
+            lastProgress = ProcessInfo.processInfo.systemUptime
+        }
+    }
+    func stopOutput() -> UInt64 { controlled { stopOutputControlled() } }
+    func stopOutputControlled() -> UInt64 {
+        lock.lock()
+        generation &+= 1
+        let cursor = played
+        let node = player
+        let engine = outputEngine
+        player = nil
+        outputEngine = nil
+        ranges.removeAll(keepingCapacity: false)
+        lock.unlock()
+        node?.stop()
+        engine?.stop()
+        return cursor
+    }
+    deinit {
+        for observer in observers { NotificationCenter.default.removeObserver(observer) }
+        // No async self capture during teardown. If the last reference is a
+        // queued cleanup, controlled executes directly on that queue.
+        controlled { stopEngines() }
+    }
+}
+
+private func owner(_ handle: UnsafeMutableRawPointer) -> DeviceOwner {
+    Unmanaged<DeviceOwner>.fromOpaque(handle).takeUnretainedValue()
+}
+@_cdecl("kiki_media_create")
+func create(_ token: UInt64, _ rate: UInt32, _ frame: UInt32, _ inputCap: UInt32,
+            _ outputCap: UInt32, _ rangeCap: UInt32) -> UnsafeMutableRawPointer {
+    let media = DeviceOwner(token: token, rate: rate, frame: frame, inputCap: inputCap,
+                            outputCap: outputCap, rangeCap: rangeCap)
+    media.prepare()
+    return Unmanaged.passRetained(media).toOpaque()
+}
+@_cdecl("kiki_media_destroy")
+func destroy(_ handle: UnsafeMutableRawPointer) { Unmanaged<DeviceOwner>.fromOpaque(handle).release() }
+@_cdecl("kiki_media_ready")
+func ready(_ handle: UnsafeMutableRawPointer) -> Int32 {
+    let media = owner(handle)
+    media.lock.lock(); defer { media.lock.unlock() }
+    return media.ready && !media.fault ? 1 : 0
+}
+@_cdecl("kiki_media_capture")
+func capture(_ handle: UnsafeMutableRawPointer, _ start: Int32) -> Int32 {
+    start == 1 ? owner(handle).beginCapture() : owner(handle).stopCapture()
+}
+@_cdecl("kiki_media_read")
+func read(_ handle: UnsafeMutableRawPointer, _ target: UnsafeMutablePointer<Int16>, _ capacity: UInt32) -> Int32 {
+    let media = owner(handle)
+    media.lock.lock(); defer { media.lock.unlock() }
+    guard media.ready && !media.fault && capacity <= media.frame else { return -1 }
+    let count = min(Int(capacity), media.samples.count)
+    for index in 0..<count { target[index] = media.samples[index] }
+    media.samples.removeFirst(count)
+    return Int32(count)
+}
+@_cdecl("kiki_media_total")
+func total(_ handle: UnsafeMutableRawPointer) -> UInt64 {
+    let media = owner(handle)
+    media.lock.lock(); defer { media.lock.unlock() }
+    return media.totalInput
+}
+@_cdecl("kiki_media_output")
+func output(_ handle: UnsafeMutableRawPointer) -> Int32 { owner(handle).beginOutput() }
+@_cdecl("kiki_media_queue")
+func queue(_ handle: UnsafeMutableRawPointer, _ pcm: UnsafePointer<Int16>, _ count: UInt32, _ start: UInt64) -> Int32 {
+    owner(handle).enqueue(pcm, count: Int(count), start: start)
+}
+@_cdecl("kiki_media_done")
+func done(_ handle: UnsafeMutableRawPointer, _ count: UInt64) -> Int32 {
+    let media = owner(handle)
+    media.lock.lock(); defer { media.lock.unlock() }
+    guard media.ready && !media.fault && count == media.queued && media.finalCount == nil else { return -1 }
+    media.finalCount = count
+    return 0
+}
+@_cdecl("kiki_media_progress")
+func progress(_ handle: UnsafeMutableRawPointer, _ cursor: UnsafeMutablePointer<UInt64>) -> Int32 {
+    let media = owner(handle)
+    media.lock.lock(); defer { media.lock.unlock() }
+    guard media.ready && !media.fault else { return -1 }
+    if !media.ranges.isEmpty && ProcessInfo.processInfo.systemUptime - media.lastProgress >= 2 {
+        media.ready = false; media.fault = true; media.generation &+= 1
+        return -1
+    }
+    cursor.pointee = media.played
+    return media.finalCount == media.played && media.ranges.isEmpty ? 1 : 0
+}
+@_cdecl("kiki_media_stop_output")
+func stopOutput(_ handle: UnsafeMutableRawPointer) -> UInt64 { owner(handle).stopOutput() }
+@_cdecl("kiki_media_end")
+func end(_ handle: UnsafeMutableRawPointer) {
+    let media = owner(handle)
+    media.controlled {
+        media.lock.lock()
+        media.generation &+= 1
+        media.capturing = false
+        media.lock.unlock()
+        media.stopEngines()
+    }
+}
+
+#if KIKI_MEDIA_TESTS
+// Executes production conversion, range admission, completion and native ABI
+// checks with deterministic PCM. No microphone or acoustic proof is implied.
+func runMediaTests() {
+    func make(_ cap: UInt32 = 480000, output: UInt32 = 48000, ranges: UInt32 = 256) -> DeviceOwner {
+        let value = DeviceOwner(token: 1, rate: 24000, frame: 480, inputCap: cap, outputCap: output, rangeCap: ranges)
+        value.ready = true
+        return value
+    }
+    func converted(_ chunks: [Int]) -> [Int16] {
+        let media = make()
+        let format = AVAudioFormat(standardFormatWithSampleRate: 44100, channels: 2)!
+        let converter = AVAudioConverter(from: format, to: media.wireFormat)!
+        var position = 0
+        for count in chunks {
+            let input = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(count))!
+            input.frameLength = AVAudioFrameCount(count)
+            for channel in 0..<2 { for index in 0..<count {
+                input.floatChannelData![channel][index] = Float(sin(Double(position + index) * 0.03)) * 0.2
+            } }
+            precondition(media.convert(converter, input: input, eof: false))
+            position += count
+        }
+        precondition(media.convert(converter, input: nil, eof: true))
+        precondition(media.totalInput == UInt64(media.samples.count))
+        return media.samples
+    }
+    let whole = converted([4410])
+    let streaming = converted([1001, 777, 1100, 1532])
+    precondition(!whole.isEmpty && whole == streaming, "converter history/tail differs")
+    let overflow = make(10)
+    let format = AVAudioFormat(standardFormatWithSampleRate: 24000, channels: 1)!
+    let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 480)!
+    buffer.frameLength = 480
+    buffer.floatChannelData![0].initialize(repeating: 0, count: 480)
+    precondition(!overflow.convert(AVAudioConverter(from: format, to: overflow.wireFormat)!, input: buffer, eof: false))
+    precondition(overflow.samples.isEmpty, "overflow partially admitted PCM")
+    let ledger = make(output: 960, ranges: 2)
+    let first = ledger.appendRange(count: 480, start: 0)!
+    let second = ledger.appendRange(count: 480, start: 480)!
+    precondition(ledger.appendRange(count: 1, start: 960) == nil, "queue overflow admitted")
+    precondition(ledger.appendRange(count: 1, start: 1) == nil, "discontinuity admitted")
+    ledger.complete(second, generation: ledger.generation)
+    precondition(ledger.played == 0, "noncontiguous completion advanced")
+    ledger.complete(first, generation: ledger.generation)
+    precondition(ledger.played == 960 && ledger.ranges.isEmpty)
+    let stale = ledger.appendRange(count: 480, start: 960)!
+    let oldGeneration = ledger.generation
+    precondition(ledger.stopOutput() == 960)
+    ledger.complete(stale, generation: oldGeneration)
+    precondition(ledger.played == 960 && ledger.ranges.isEmpty, "late stop completion advanced")
+    let rangeBound = make(ranges: 1)
+    _ = rangeBound.appendRange(count: 1, start: 0)!
+    precondition(rangeBound.appendRange(count: 1, start: 1) == nil)
+    let retired = make()
+    let range = retired.appendRange(count: 100, start: 0)!
+    let generation = retired.generation
+    retired.retire()
+    retired.complete(range, generation: generation)
+    precondition(!retired.ready && retired.played == 0)
+    let stalled = make()
+    _ = stalled.appendRange(count: 480, start: 0)!
+    stalled.lastProgress -= 3
+    let handle = Unmanaged.passUnretained(stalled).toOpaque()
+    var cursor: UInt64 = 99
+    precondition(progress(handle, &cursor) == -1 && cursor == 99 && !stalled.ready)
+    var pcm: Int16 = 0
+    precondition(read(handle, &pcm, 481) == -1)
+    let preparing = make()
+    let entered = DispatchSemaphore(value: 0)
+    let resume = DispatchSemaphore(value: 0)
+    let finished = DispatchSemaphore(value: 0)
+    preparing.beforeOutputStart = { entered.signal(); resume.wait() }
+    DispatchQueue.global().async {
+        precondition(preparing.beginOutput() == -1, "retired setup was admitted")
+        finished.signal()
+    }
+    precondition(entered.wait(timeout: .now() + 3) == .success)
+    preparing.retire() // Must not wait for the blocked control queue.
+    resume.signal()
+    precondition(finished.wait(timeout: .now() + 3) == .success)
+    preparing.controlled {} // Drain the single bounded cleanup.
+    precondition(!preparing.ready && preparing.player == nil && preparing.outputEngine == nil)
+    print("PASS: native setup-retirement race, no-progress deadline, converter continuity/tail, cumulative cap, bounded samples/ranges, ordered playback, late callback and retirement")
+}
+#endif

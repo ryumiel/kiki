@@ -1,0 +1,46 @@
+//! Mobile composition: no local Core, Rio supervisor, tray or provider services.
+#[cfg(target_os = "ios")]
+mod client;
+#[cfg(target_os = "ios")]
+mod client_transport;
+#[cfg(target_os = "ios")]
+mod error;
+#[cfg(target_os = "ios")]
+mod native_client;
+#[cfg(target_os = "ios")]
+#[path = "ios_media.rs"]
+mod native_media;
+
+#[cfg(target_os = "ios")]
+#[tauri::mobile_entry_point]
+pub fn run() {
+    tauri::Builder::default()
+        .setup(|app| {
+            use tauri::Manager;
+            let path = app.path().app_config_dir()?.join("rio-endpoint.txt");
+            let endpoint = std::fs::read_to_string(path).unwrap_or_default();
+            // Loading a saved destination never grants attachment or media authority.
+            app.manage(client::ClientState::unavailable(endpoint));
+            Ok(())
+        })
+        .invoke_handler(tauri::generate_handler![
+            get_bootstrap,
+            client::get_client_snapshot,
+            client::client_connect,
+            client::client_start,
+            client::client_ptt,
+            client::client_end,
+            client::client_select_device,
+        ])
+        .run(tauri::generate_context!())
+        .expect("cannot start Kiki iOS client");
+}
+
+#[cfg(target_os = "ios")]
+#[tauri::command]
+fn get_bootstrap() -> serde_json::Value {
+    serde_json::json!({
+        "current_mode":"rio_client", "pending_restart_mode":null,
+        "restart_required":false, "error":null, "config_path":"ios-client-only"
+    })
+}

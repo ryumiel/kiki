@@ -269,3 +269,20 @@
   margin: 0;
   font: inherit;
 }
+
+.client-connect {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem;
+  padding: 0.5rem 1rem;
+}
+.client-connect input {
+  min-width: 12rem;
+  flex: 1;
+  color: inherit;
+  background: var(--ion-background-color);
+  border: 1px solid var(--ion-color-medium);
+  border-radius: 6px;
+  padding: 0.7rem;
+}

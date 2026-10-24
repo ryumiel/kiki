@@ -1,10 +1,10 @@
 //! Desktop projection of the bounded native Rio attachment.
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "ios"))]
 use crate::client_transport::{ClientTransport, Command, Endpoint};
 use crate::error::{DesktopCommandError, DesktopErrorCode};
 use parking_lot::Mutex;
 use serde::Serialize;
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "ios"))]
 use std::path::PathBuf;
 use std::sync::Arc;
 use tauri::State;
@@ -68,8 +68,8 @@ pub struct ClientSnapshot {
 
 pub struct ClientState {
     inner: Arc<Mutex<ClientSnapshot>>,
-    #[cfg(target_os = "macos")]
-    transport: Option<ClientTransport>,
+    #[cfg(any(target_os = "macos", target_os = "ios"))]
+    transport: Mutex<Option<Arc<ClientTransport>>>,
 }
 
 impl ClientState {
@@ -100,21 +100,26 @@ impl ClientState {
                 return state;
             }
         };
-        let mut state = Self::unavailable(selected.label());
+        let state = Self::unavailable(selected.label());
         {
             let mut snapshot = state.inner.lock();
             snapshot.recovery = "Checking the configured Rio endpoint".into();
             snapshot.input_ready = false;
             snapshot.output_ready = false;
         }
-        state.transport = Some(ClientTransport::spawn(selected, Arc::clone(&state.inner)));
+        *state.transport.lock() = Some(Arc::new(ClientTransport::spawn(
+            selected,
+            Arc::clone(&state.inner),
+        )));
         state
     }
     fn with_inventory(endpoint: String, inputs: Vec<String>, outputs: Vec<String>) -> Self {
         let device_names = crate::native_media::device_names(&inputs, &outputs);
         let selected_input = inputs.first().cloned();
         let selected_output = outputs.first().cloned();
-        let recovery = if cfg!(target_os = "macos") {
+        let recovery = if cfg!(target_os = "ios") {
+            "Enter the numeric Rio Host address and Connect / Recover. Grant microphone and local network access, then explicitly Start."
+        } else if cfg!(target_os = "macos") {
             "Rio is unavailable. Start the separately configured native Rio service, then explicitly Start a new operation."
         } else {
             "Native client device media is unsupported on this platform. Use local-runtime mode."
@@ -125,8 +130,8 @@ impl ClientState {
                 service_ready: false,
                 authorized: false,
                 provider_ready: false,
-                input_ready: selected_input.is_some(),
-                output_ready: selected_output.is_some(),
+                input_ready: !cfg!(target_os = "ios") && selected_input.is_some(),
+                output_ready: !cfg!(target_os = "ios") && selected_output.is_some(),
                 core_ready: false,
                 conversation_mode: None,
                 core_applicable: None,
@@ -143,13 +148,69 @@ impl ClientState {
                 recovery: recovery.into(),
                 restart_required: false,
             })),
-            #[cfg(target_os = "macos")]
-            transport: None,
+            #[cfg(any(target_os = "macos", target_os = "ios"))]
+            transport: Mutex::new(None),
         }
     }
     pub fn snapshot(&self) -> ClientSnapshot {
+        #[cfg(any(target_os = "macos", target_os = "ios"))]
+        if let Some(transport) = self.transport.lock().as_ref() {
+            return transport.snapshot();
+        }
         self.inner.lock().clone()
     }
+    /// Validate before configuration or attachment changes. A replacement owns a
+    /// separate snapshot so an old worker can never publish into its successor.
+    #[cfg(any(target_os = "macos", target_os = "ios"))]
+    pub fn connect(
+        &self,
+        endpoint: &str,
+        path: &std::path::Path,
+    ) -> Result<ClientSnapshot, DesktopCommandError> {
+        let selected = Endpoint::select(PathBuf::new(), Some(std::ffi::OsStr::new(endpoint)))
+            .map_err(|message| denied(&message))?;
+        let mut owner = self.transport.lock();
+        let restart_required = owner.as_ref().map_or_else(
+            || self.inner.lock().restart_required,
+            |transport| transport.snapshot().restart_required,
+        );
+        if restart_required {
+            return Err(denied(
+                "Restart Kiki before reconnecting after a deployment change",
+            ));
+        }
+        let parent = path
+            .parent()
+            .ok_or_else(|| denied("Cannot resolve endpoint configuration directory"))?;
+        std::fs::create_dir_all(parent)
+            .map_err(|_| denied("Cannot create endpoint configuration directory"))?;
+        // Atomic replacement; a write/rename error leaves current authority intact.
+        let pending = path.with_extension("pending");
+        std::fs::write(&pending, selected.label())
+            .and_then(|()| std::fs::rename(&pending, path))
+            .map_err(|_| denied("Cannot save endpoint configuration; check application storage"))?;
+        if let Some(old) = owner.take() {
+            old.retire();
+            if !old.cleanup_complete() {
+                *owner = Some(old);
+                return Err(denied(
+                    "Previous client is still retiring; wait and Connect / Recover again",
+                ));
+            }
+        }
+        let fresh = Self::unavailable(selected.label());
+        {
+            let mut snapshot = fresh.inner.lock();
+            snapshot.input_ready = false;
+            snapshot.output_ready = false;
+            snapshot.recovery =
+                "Connecting; grant microphone and local network access if requested".into();
+        }
+        let snapshot = Arc::clone(&fresh.inner);
+        *owner = Some(Arc::new(ClientTransport::spawn(selected, snapshot)));
+        Ok(owner.as_ref().unwrap().snapshot())
+    }
+
     pub fn start(&self) -> Result<ClientSnapshot, DesktopCommandError> {
         let mut s = self.inner.lock();
         if s.restart_required {
@@ -161,12 +222,11 @@ impl ClientState {
         if !s.service_ready
             || !s.authorized
             || !mode_is_bound(&s)
-            || !s.provider_ready
             || !s.input_ready
             || !s.output_ready
         {
             return Err(denied(
-                "cannot start: Rio service, authorization, provider and devices must be ready",
+                "cannot start: Rio service, authorization and devices must be ready",
             ));
         }
         s.operation_generation += 1;
@@ -174,8 +234,8 @@ impl ClientState {
         Ok(s.clone())
     }
     pub fn end(&self) -> ClientSnapshot {
-        #[cfg(target_os = "macos")]
-        if let Some(transport) = &self.transport {
+        #[cfg(any(target_os = "macos", target_os = "ios"))]
+        if let Some(transport) = self.transport.lock().as_ref() {
             transport.end_now();
         }
         let mut s = self.inner.lock();
@@ -183,10 +243,11 @@ impl ClientState {
         s.ptt_pressed = false;
         s.clone()
     }
+    #[cfg(not(target_os = "ios"))]
     pub fn close_for_restart(&self) {
-        #[cfg(target_os = "macos")]
-        if let Some(transport) = &self.transport {
-            transport.stop();
+        #[cfg(any(target_os = "macos", target_os = "ios"))]
+        if let Some(transport) = self.transport.lock().as_ref() {
+            transport.close_for_restart();
         }
         let mut s = self.inner.lock();
         s.operation_active = false;
@@ -234,7 +295,7 @@ impl ClientState {
         }
         Ok(s.clone())
     }
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "ios"))]
     async fn dispatch(
         &self,
         command: impl FnOnce(
@@ -243,15 +304,16 @@ impl ClientState {
     ) -> Result<ClientSnapshot, DesktopCommandError> {
         let transport = self
             .transport
-            .as_ref()
+            .lock()
+            .clone()
             .ok_or_else(|| denied("client transport unavailable"))?;
         let (send, receive) = tokio::sync::oneshot::channel();
         transport.send(command(send))?;
         receive.await.map_err(|_| denied("client worker stopped"))?
     }
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "ios"))]
     pub async fn start_attached(&self) -> Result<ClientSnapshot, DesktopCommandError> {
-        if self.transport.is_none() {
+        if self.transport.lock().is_none() {
             return self.start();
         }
         if self.snapshot().restart_required {
@@ -259,17 +321,17 @@ impl ClientState {
         }
         self.dispatch(Command::Start).await
     }
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "ios"))]
     pub async fn end_attached(&self) -> Result<ClientSnapshot, DesktopCommandError> {
-        if self.transport.is_none() {
+        if self.transport.lock().is_none() {
             return Ok(self.end());
         }
-        self.transport.as_ref().unwrap().mark_end();
+        self.transport.lock().as_ref().unwrap().mark_end();
         self.dispatch(|reply| Command::End(Some(reply))).await
     }
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "ios"))]
     pub async fn ptt_attached(&self, pressed: bool) -> Result<ClientSnapshot, DesktopCommandError> {
-        if self.transport.is_none() {
+        if self.transport.lock().is_none() {
             return self.ptt(pressed);
         }
         if self.snapshot().restart_required {
@@ -277,13 +339,13 @@ impl ClientState {
         }
         self.dispatch(|reply| Command::Ptt(pressed, reply)).await
     }
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "ios"))]
     pub async fn select_attached(
         &self,
         kind: String,
         name: String,
     ) -> Result<ClientSnapshot, DesktopCommandError> {
-        if self.transport.is_none() {
+        if self.transport.lock().is_none() {
             return self.select_device(&kind, &name);
         }
         if name.len() > 256 || self.snapshot().restart_required {
@@ -294,19 +356,19 @@ impl ClientState {
         self.dispatch(|reply| Command::Select(kind, name, reply))
             .await
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(not(any(target_os = "macos", target_os = "ios")))]
     pub async fn start_attached(&self) -> Result<ClientSnapshot, DesktopCommandError> {
         self.start()
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(not(any(target_os = "macos", target_os = "ios")))]
     pub async fn end_attached(&self) -> Result<ClientSnapshot, DesktopCommandError> {
         Ok(self.end())
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(not(any(target_os = "macos", target_os = "ios")))]
     pub async fn ptt_attached(&self, pressed: bool) -> Result<ClientSnapshot, DesktopCommandError> {
         self.ptt(pressed)
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(not(any(target_os = "macos", target_os = "ios")))]
     pub async fn select_attached(
         &self,
         kind: String,
@@ -358,6 +420,7 @@ fn denied(message: &str) -> DesktopCommandError {
     DesktopCommandError::state(DesktopErrorCode::ClientUnavailable, message)
 }
 
+#[cfg(not(target_os = "ios"))]
 pub fn endpoint(root: &std::path::Path) -> String {
     root.join("runtime/rio-client/control.sock")
         .display()
@@ -368,6 +431,34 @@ pub fn endpoint(root: &std::path::Path) -> String {
 pub fn get_client_snapshot(state: State<'_, ClientState>) -> ClientSnapshot {
     state.snapshot()
 }
+#[cfg(any(target_os = "macos", target_os = "ios"))]
+#[tauri::command]
+pub async fn client_connect(
+    endpoint: String,
+    app: tauri::AppHandle,
+) -> Result<ClientSnapshot, DesktopCommandError> {
+    use tauri::Manager;
+    let path = app
+        .path()
+        .app_config_dir()
+        .map_err(|_| denied("Cannot resolve endpoint configuration"))?
+        .join("rio-endpoint.txt");
+    tauri::async_runtime::spawn_blocking(move || {
+        app.state::<ClientState>().connect(&endpoint, &path)
+    })
+    .await
+    .map_err(|_| denied("Endpoint setup failed"))?
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "ios")))]
+#[tauri::command]
+pub async fn client_connect(endpoint: String) -> Result<ClientSnapshot, DesktopCommandError> {
+    let _ = endpoint;
+    Err(denied(
+        "Native client transport is unavailable on this platform",
+    ))
+}
+
 #[tauri::command]
 pub async fn client_start(
     state: State<'_, ClientState>,
@@ -396,6 +487,7 @@ pub async fn client_select_device(
     state.select_attached(kind, name).await
 }
 
+#[cfg(not(target_os = "ios"))]
 pub fn command_allowed(command: &str, has_client: bool) -> bool {
     match command {
         "get_bootstrap"
@@ -404,6 +496,7 @@ pub fn command_allowed(command: &str, has_client: bool) -> bool {
         | "hide_window"
         | "log_frontend_error" => true,
         "get_client_snapshot"
+        | "client_connect"
         | "client_start"
         | "client_end"
         | "client_ptt"
@@ -415,7 +508,7 @@ pub fn command_allowed(command: &str, has_client: bool) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "ios"))]
     #[test]
     fn malformed_endpoint_has_no_worker_device_inventory_or_socket_traffic() {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
@@ -425,7 +518,7 @@ mod tests {
             "/unused/private.sock".into(),
             Some(std::ffi::OsStr::new(&invalid)),
         );
-        assert!(state.transport.is_none());
+        assert!(state.transport.lock().is_none());
         let snapshot = state.snapshot();
         assert!(snapshot.available_inputs.is_empty());
         assert!(snapshot.available_outputs.is_empty());
@@ -436,6 +529,121 @@ mod tests {
             listener.accept().unwrap_err().kind(),
             std::io::ErrorKind::WouldBlock
         );
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn connect_validates_before_storage_and_preserves_current_worker_on_failure() {
+        let state = ClientState::with_inventory("original".into(), vec![], vec![]);
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("endpoint.txt");
+        std::fs::write(&path, "original configuration").unwrap();
+        for invalid in [
+            "",
+            "tcp://localhost:7202",
+            "tcp://0.0.0.0:7202",
+            "tcp://[::]:7202",
+            "tcp://127.0.0.1:0",
+            "tcp://127.0.0.1:7202/",
+            "tcp://user@127.0.0.1:7202",
+            "/tmp/control.sock",
+        ] {
+            assert!(state.connect(invalid, &path).is_err());
+            assert_eq!(state.snapshot().endpoint, "original");
+            assert_eq!(
+                std::fs::read_to_string(&path).unwrap(),
+                "original configuration"
+            );
+            assert!(state.transport.lock().is_none());
+        }
+        let obstruction = root.path().join("file");
+        std::fs::write(&obstruction, "not a directory").unwrap();
+        assert!(state
+            .connect("tcp://127.0.0.1:7202", &obstruction.join("endpoint"))
+            .is_err());
+        assert!(state.transport.lock().is_none());
+        assert_eq!(state.snapshot().endpoint, "original");
+        state.inner.lock().restart_required = true;
+        assert!(state.connect("tcp://127.0.0.1:7202", &path).is_err());
+        assert_eq!(
+            std::fs::read_to_string(&path).unwrap(),
+            "original configuration"
+        );
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn connect_replaces_with_fresh_hello_and_fences_retired_snapshots_without_start() {
+        use std::io::{BufRead, BufReader, Write};
+        let root = tempfile::tempdir().unwrap();
+        let state = ClientState::with_inventory("original".into(), vec![], vec![]);
+        let mut peers = Vec::new();
+        let mut joins = Vec::new();
+        for _ in 0..2 {
+            let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            let endpoint = format!("tcp://{}", listener.local_addr().unwrap());
+            let (send, receive) = std::sync::mpsc::channel();
+            let peer = std::thread::spawn(move || {
+                let (mut socket, _) = listener.accept().unwrap();
+                socket
+                    .set_read_timeout(Some(std::time::Duration::from_secs(4)))
+                    .unwrap();
+                let mut reader = BufReader::new(socket.try_clone().unwrap());
+                let mut line = String::new();
+                reader.read_line(&mut line).unwrap();
+                let hello: serde_json::Value = serde_json::from_str(&line).unwrap();
+                assert_eq!(hello["type"], "hello");
+                assert_eq!(hello["version"], 2);
+                let reply = serde_json::json!({"type":"hello_reply", "request_id":hello["request_id"], "version":2, "result":"ok", "mode":"general", "reason":"version_accepted"});
+                writeln!(socket, "{reply}").unwrap();
+                send.send(()).unwrap();
+                loop {
+                    line.clear();
+                    match reader.read_line(&mut line) {
+                        Ok(0) | Err(_) => break,
+                        Ok(_) => {
+                            let value: serde_json::Value = serde_json::from_str(&line).unwrap();
+                            assert_ne!(value["type"], "start", "Connect started an operation");
+                            if value["type"] == "end" {
+                                let reply = serde_json::json!({"type":"reply", "request_id":value["request_id"], "result":"ok", "operation_id":null, "reason":"ended"});
+                                let _ = writeln!(socket, "{reply}");
+                            }
+                        }
+                    }
+                }
+            });
+            state
+                .connect(&endpoint, &root.path().join("endpoint.txt"))
+                .unwrap();
+            receive
+                .recv_timeout(std::time::Duration::from_secs(4))
+                .unwrap();
+            assert!(!state.snapshot().operation_active);
+            assert!(!state.snapshot().ptt_pressed);
+            assert_eq!(
+                std::fs::read_to_string(root.path().join("endpoint.txt")).unwrap(),
+                endpoint
+            );
+            if let Some(old) = peers.last() {
+                let old: &Arc<ClientTransport> = old;
+                old.test_set_endpoint("late old worker");
+                assert_eq!(state.snapshot().endpoint, endpoint);
+            }
+            peers.push(state.transport.lock().as_ref().unwrap().clone());
+            joins.push(peer);
+        }
+        state.transport.lock().as_ref().unwrap().retire();
+        for peer in joins {
+            peer.join().unwrap();
+        }
+    }
+
+    #[test]
+    fn explicit_start_does_not_require_provider_readiness() {
+        let state = ClientState::ready_fixture("remote".into(), false);
+        state.inner.lock().provider_ready = false;
+        assert!(state.start().unwrap().operation_active);
+        assert!(state.ptt(true).is_err());
     }
 
     #[test]
@@ -508,7 +716,7 @@ mod tests {
     }
     #[test]
     fn each_readiness_requirement_independently_denies_start_and_ptt() {
-        for missing in ["service", "authorization", "provider", "input", "output"] {
+        for missing in ["service", "authorization", "input", "output"] {
             let state = ClientState::ready_fixture("remote".into(), false);
             let clear_readiness = |s: &mut ClientSnapshot| match missing {
                 "service" => s.service_ready = false,
