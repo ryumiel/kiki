@@ -21,7 +21,7 @@ default = ["vosk-recognition"]
 vosk-recognition = ["kiki-runtime/vosk-recognition"]
 
 [dependencies]
-tauri = { version = "2.0", features = [] }
+tauri = { version = "=2.12.0", features = [] }
 serde = { workspace = true }
 serde_json = { workspace = true }
 tokio = { workspace = true, features = ["full"] }
@@ -32,7 +32,7 @@ thiserror = { workspace = true }
 ts-rs = "10"
 
 [target.'cfg(not(target_os = "ios"))'.dependencies]
-tauri = { version = "2.0", features = ["tray-icon"] }
+tauri = { version = "=2.12.0", features = ["tray-icon"] }
 tauri-plugin-opener = "2"
 chrono = { workspace = true, features = ["serde"] }
 cpal = "0.17"

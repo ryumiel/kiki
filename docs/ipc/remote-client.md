@@ -68,10 +68,15 @@ qualification result.
 
 Current preparation uses Apple Silicon macOS 26.6.2 (25G83) and Xcode 27.1
 (27A9275). The iPhone 17 (iPhone18,3), running iOS 27.0.1 (24A446), is connected
-with Developer Mode enabled, and the signed app is installed. Actual voice and
-LAN tests on this physical pair have not yet run; microphone, speaker and LAN
-behavior remain unqualified. Build, signing and installation evidence is separate
-from physical voice qualification.
+with Developer Mode enabled. The first signed Xcode 27 build installed, but its
+startup terminated with UIKit's no-scene-lifecycle SIGTRAP before any voice or LAN
+acceptance. The scene-compatible replacement launched and remained running on
+this physical pair. A device screenshot showed Rio client in Unknown/Disconnected
+state, an empty transcript and disabled Start/PTT, without automatic attachment.
+Only startup was exercised: Connect, permissions, voice and LAN acceptance have
+not begun. Microphone, speaker and LAN behavior remain unqualified; startup,
+build, signing and installation evidence is separate from physical voice
+qualification.
 
 ## iOS build, install and run
 
@@ -80,7 +85,16 @@ installed iOS 26+ Simulator runtime, XcodeGen and CocoaPods. Xcode 27 builds
 require the existing Swift bridge dependency's patched resolution in
 [Cargo.lock](../../Cargo.lock): it selects the cross-compilation target and
 SwiftPM output layout compatible with that toolchain. No manual SwiftPM SDK
-overrides are needed.
+overrides are needed. Use the coordinated Rust and frontend Tauri versions in
+[the crate manifest](../../crates/kiki-desktop/Cargo.toml), [Cargo.lock](../../Cargo.lock)
+and [the desktop package](../../desktop/package.json) together.
+
+The [iOS property list](../../crates/kiki-desktop/Info.ios.plist) adopts UIKit's
+scene lifecycle with multiple scenes disabled. The compatible Tao runtime
+provides its scene delegate for this single-scene configuration; enabling
+multiple windows is not a workaround. The existing native media owner observes
+scene deactivation as well as application resignation/background, so losing
+foreground authority still retires media and requires explicit recovery.
 
 When Xcode 27 SwiftPM internalizes `@_cdecl` exports, that dependency's export
 repair requires `llvm-objcopy` from the active Rust toolchain's `llvm-tools`
@@ -419,10 +433,11 @@ It does not qualify acoustic latency, echo handling or sustained use.
 ### Pending physical iOS and LAN gate
 
 The iOS implementation is present; final milestone qualification remains pending.
-The earlier Xcode and device-connection blocker has been resolved, and the signed
-app is installed on the physical pair recorded above. Qualification has resumed,
-but actual voice and LAN tests have not yet run; no physical voice result is
-claimed.
+The earlier build and device-connection blocker has been resolved. The first
+installed signed app failed during startup; the scene-compatible replacement
+passed the initial physical startup check recorded above. Qualification has
+resumed, but Connect, permission, voice and LAN acceptance have not yet run; no
+physical voice result is claimed.
 A physical Mac Host and iOS device must complete General and the same Host-owned Fallon
 drill over LAN, then demonstrate network loss abandoning the drill and explicit
 Start creating a fresh drill. Simulator and loopback results cannot replace it.
