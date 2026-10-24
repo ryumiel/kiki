@@ -115,6 +115,100 @@ final class ClientIdleUITests: XCTestCase {
         XCTAssertFalse(app.switches["PTT"].firstMatch.isEnabled)
     }
 
+    /// One app activation and operation: no runner restart between radio turns.
+    func testTrainingFallonContinuousJourney() throws {
+        continueAfterFailure = false
+        let endpoint = try configuredEndpoint()
+        let app = XCUIApplication(bundleIdentifier: "com.kiki.desktop")
+        app.activate()
+        try requireIdle(app)
+        try enterEndpointAndConnect(app, endpoint)
+        try settlePermissions(app, allowLAN: true, requireLANPrompt: false)
+        try waitUntil("Training idle readiness") {
+            app.staticTexts["Ready to start"].exists && app.staticTexts["Training"].exists
+        }
+        app.buttons["Start"].firstMatch.tap()
+        try waitUntil("explicit Training Start admitted") { app.staticTexts["Session active"].exists }
+        // Lesson facts: docs/specs/radio-training-fallon-departure.md.
+        // These are UI journey expectations, not a client-side grading policy.
+        try trainingTurn(app, phase: "FALLON_BEGIN", fragments: [
+            ["gunfighter one one", "gunfighter 11", "gunfighter eleven", "gunfighter 1 1"],
+            ["fallon"], ["holding short"], ["31 left", "31l", "three one left"],
+            ["ready for departure", "ready for takeoff"]
+        ])
+        try trainingTurn(app, phase: "FALLON_INITIAL_CALL", fragments: [
+            ["gunfighter one one", "gunfighter 11", "gunfighter eleven", "gunfighter 1 1"],
+            ["31 left", "31l", "three one left"],
+            ["cleared for takeoff", "cleared to take off"],
+            ["040", "zero four zero"], ["360.2", "three six zero point two"]
+        ])
+        try trainingTurn(app, phase: "FALLON_READBACK", fragments: [
+            ["readback correct", "read back correct"], ["drill complete", "drill is complete"]
+        ])
+        app.buttons["End"].firstMatch.tap()
+        try waitUntil("Training End returns idle") { app.staticTexts["Ready to start"].exists }
+        XCTAssertFalse(app.switches["PTT"].firstMatch.isEnabled)
+        print("KIKI_UI_PHASE FALLON_END_IDLE")
+    }
+
+    /// Simulator proof of fresh-entry selection; use only the deterministic Host.
+    func testFixtureFreshResponseProgression() throws {
+        continueAfterFailure = false
+        let app = XCUIApplication(bundleIdentifier: "com.kiki.desktop")
+        app.activate()
+        try requireIdle(app)
+        try enterEndpointAndConnect(app, try configuredEndpoint())
+        try settlePermissions(app, allowLAN: true, requireLANPrompt: false)
+        try waitUntil("General fixture readiness") { app.staticTexts["General"].exists && app.staticTexts["Ready to start"].exists }
+        app.buttons["Start"].firstMatch.tap()
+        try waitUntil("fixture Start admitted") { app.staticTexts["Session active"].exists }
+        for turn in 1...2 {
+            let before = responseEntryCount(app)
+            XCTAssertNil(freshResponse(app, after: before), "An old response must not satisfy a new turn")
+            try holdPTT(app, phase: "FRESH_FIXTURE_\(turn)", seconds: 1)
+            try waitForFreshResponse(app, after: before, fragments: [["deterministic fixture tone"]])
+            // Fixture media is exactly one second. This is settling time only;
+            // the Host's accepted complete ledger supplies completion evidence.
+            RunLoop.current.run(until: Date().addingTimeInterval(2))
+        }
+        app.buttons["End"].firstMatch.tap()
+        try waitUntil("fixture End idle") { app.staticTexts["Ready to start"].exists }
+    }
+
+    private let responseRoles: Set<String> = ["Rio", "Tower", "Instructor"]
+
+    private func responseEntryCount(_ app: XCUIApplication) -> Int {
+        app.staticTexts.allElementsBoundByIndex.filter { responseRoles.contains($0.label) }.count
+    }
+
+    private func freshResponse(_ app: XCUIApplication, after previousCount: Int) -> String? {
+        let labels = app.staticTexts.allElementsBoundByIndex.map { $0.label }
+        let entries = labels.indices.filter { responseRoles.contains(labels[$0]) }
+        guard entries.count > previousCount, let last = entries.last, last + 1 < labels.count else { return nil }
+        // ClientTranscript renders each role followed by its own paragraph. Never
+        // search the full historical transcript for a later turn's expected facts.
+        return labels[last + 1].lowercased().replacingOccurrences(of: "-", with: " ")
+    }
+
+    private func waitForFreshResponse(_ app: XCUIApplication, after previousCount: Int, fragments: [[String]]) throws {
+        try waitUntil("fresh response contains this turn's lesson facts", timeout: 90) {
+            guard let text = self.freshResponse(app, after: previousCount) else { return false }
+            return fragments.allSatisfy { alternatives in alternatives.contains { text.contains($0) } }
+        }
+        print("KIKI_UI_PHASE FRESH_RESPONSE_VISIBLE count=\(responseEntryCount(app))")
+    }
+
+    private func trainingTurn(_ app: XCUIApplication, phase: String, fragments: [[String]]) throws {
+        let previous = responseEntryCount(app)
+        try holdPTT(app, phase: phase, seconds: 19)
+        try waitForFreshResponse(app, after: previous, fragments: fragments)
+        print("KIKI_UI_PHASE \(phase)_LISTEN_WINDOW_BEGIN seconds=30")
+        // Root observes actual full audio/Host completion. Elapsed time and
+        // enabled PTT are not proof that clearance playback has completed.
+        RunLoop.current.run(until: Date().addingTimeInterval(30))
+        print("KIKI_UI_PHASE \(phase)_LISTEN_WINDOW_END")
+    }
+
     /// Diagnostic only: one explicit recovery, no permission reset or operation.
     func testExplicitIdleReadinessRecoveryOnce() throws {
         continueAfterFailure = false

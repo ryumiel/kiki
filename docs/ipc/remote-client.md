@@ -213,6 +213,20 @@ terminate the app; these are idle re-prompt/recovery checks, not active permissi
 revocation or seamless drill recovery. Alerts are distinguished by Kiki's exact
 purpose text; unknown alerts or choice labels fail rather than auto-approve.
 
+`testTrainingFallonContinuousJourney` uses one activation and one Training
+operation for spoken Begin, initial call and correct readback from the
+[Fallon lesson card](../specs/radio-training-fallon-departure.md), then explicit
+End. Each turn waits for an additional Rio/Tower/Instructor entry and checks
+that entry's own paragraph for the relevant lesson facts; a retained role label
+or earlier clearance cannot satisfy a new turn. After each response it provides
+a labeled 30-second listening observation window. This does not certify complete
+playback: the operator and Host media evidence must establish that the whole
+brief/clearance was heard before the next PTT. Root supplies actual speech after
+a fresh capture marker. `testFixtureFreshResponseProgression` checks fresh-entry
+selection over two real Simulator PTT turns against the deterministic Host only.
+These driver assertions do not replace Host-owned grading or fresh-drill-after-loss
+qualification, which remains a separate required physical gate.
+
 The General case uses a bounded 19-second public PTT press and a 30-second
 response/listening window before End. The hold stays below the shared 20-second
 sample capacity (480000 samples at 24000 Hz). `PTT_REQUESTED` cues observation only:
@@ -369,8 +383,9 @@ playback, and a complete LAN General/Fallon journey with fresh-drill recovery.
 Run those required physical cases once with their actual route/stimulus recorded.
 UI/endpoint/control regressions and the version/busy/order/bounds/deadline/stale
 protocol matrix stay in automated or Simulator checks. Idle bootstrap is setup,
-not voice acceptance. Continuous Fallon and remaining named lifecycle/loss driver
-methods are not yet supplied by this first runner increment.
+not voice acceptance. The continuous Fallon driver is supplied for explicit
+selection; named lifecycle/loss drivers and their required physical results
+remain pending.
 
 ### Deterministic production Rio gateway for iOS
 
@@ -678,10 +693,15 @@ passed the initial physical startup check recorded above. Qualification has
 resumed. The focused signed `880db7a` run recorded above passed physical idle
 readiness and LAN/microphone denial with explicit recovery; all three cases
 performed no Start or audio. Earlier endpoint/permission-driver failures remain
-historical observations, superseded for those focused cases. Actual iOS
-General/Fallon voice, route, interruption, lock/background/foreground and
-capture/playback loss acceptance remain pending; no physical iOS voice result
-or final delivery approval is claimed.
+historical observations, superseded for those focused cases. A later human-speech
+General turn on installed `91b9f78` (runtime unchanged at `824a504`) passed the
+selected UI/End case: the user said “Hello Kiki. Say exactly: violet harbor seven”,
+the production Host replied “violet harbor 7”, and the user confirmed the reply
+was audible. Local artifacts are `target/ios-phone-general-human-ui.log`,
+`target/ios-phone-general-human-summary.json` and the matching `.xcresult`.
+This establishes that observed human General input/output turn. Fallon, route,
+interruption, lock/background/foreground, capture/playback loss and fresh-drill
+acceptance remain pending; no final delivery approval is claimed.
 A physical Mac Host and iOS device must complete General and the same Host-owned Fallon
 drill over LAN, then demonstrate network loss abandoning the drill and explicit
 Start creating a fresh drill. Simulator and loopback results cannot replace it.
