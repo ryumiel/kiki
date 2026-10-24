@@ -65,6 +65,12 @@ private final class DeviceOwner {
         let line = "KIKI_MEDIA_PREPARE token=\(token) elapsed_ms=\(elapsed) \(phase)\n"
         try? FileHandle.standardOutput.write(contentsOf: Data(line.utf8))
     }
+    private func routeDiagnostic(_ route: AVAudioSessionRouteDescription?, prefix: String) -> String {
+        guard let route else { return "\(prefix)_present=false" }
+        let inputs = route.inputs.map { $0.portType.rawValue }.joined(separator: ",")
+        let outputs = route.outputs.map { $0.portType.rawValue }.joined(separator: ",")
+        return "\(prefix)_present=true \(prefix)_input_count=\(route.inputs.count) \(prefix)_output_count=\(route.outputs.count) \(prefix)_input_types=\(inputs) \(prefix)_output_types=\(outputs)"
+    }
     func prepare() {
         let began = ProcessInfo.processInfo.systemUptime
         preparationLog("phase=queued", since: began)
@@ -92,7 +98,7 @@ private final class DeviceOwner {
                 .AVAudioEngineConfigurationChange
             ]
             self.observers = names.map { name in
-                NotificationCenter.default.addObserver(forName: name, object: nil, queue: nil) { [weak self] _ in
+                NotificationCenter.default.addObserver(forName: name, object: nil, queue: nil) { [weak self] notification in
                     guard let self else { return }
                     // Initial session configuration can emit route notifications.
                     // Only route/engine notifications before readiness are ignored.
@@ -108,7 +114,14 @@ private final class DeviceOwner {
                     self.retire()
                     signalRetired(self.token)
                     if firstRetirement {
-                        self.preparationLog("phase=notification_retire reason=\(name.rawValue)", since: began)
+                        var context = ""
+                        if name == AVAudioSession.routeChangeNotification {
+                            let reason = (notification.userInfo?[AVAudioSessionRouteChangeReasonKey] as? NSNumber)?.stringValue ?? "missing"
+                            let previous = notification.userInfo?[AVAudioSessionRouteChangePreviousRouteKey] as? AVAudioSessionRouteDescription
+                            let session = AVAudioSession.sharedInstance()
+                            context = " route_reason=\(reason) \(self.routeDiagnostic(previous, prefix: "previous")) \(self.routeDiagnostic(session.currentRoute, prefix: "current")) category=\(session.category.rawValue) mode=\(session.mode.rawValue) input_available=\(session.isInputAvailable)"
+                        }
+                        self.preparationLog("phase=notification_retire reason=\(name.rawValue)\(context)", since: began)
                     }
                 }
             }

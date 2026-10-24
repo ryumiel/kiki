@@ -270,11 +270,30 @@ The subsequent physical once-only probe at `0d12f89` failed (one test); the
 app remained General / Check devices without Start, input or output. The attached
 app console contained only launch/wait lines and did not identify the native
 cause. Native preparation now writes bounded `KIKI_MEDIA_PREPARE` records to
-standard output, captured by public `devicectl ... process launch --console`.
-The earlier stderr build at `4bc5d83` did not produce records through either
-redirected or PTY console capture; its readiness probe still failed. Local CLI
-help explicitly promises stdout bridging. Diagnostic write errors are ignored
-so an unavailable console cannot turn an observation into a product failure.
+standard output. Tauri 2.12's iOS `StdoutRedirector` redirects both stdout and
+stderr into unified logging under subsystem `com.kiki.desktop`, category `app`;
+ordinary records do not reach `devicectl`/`simctl` direct console capture. Read
+Simulator records with the public command below. On the physical device, select
+the connected iPhone in Apple Console, filter `KIKI_MEDIA_PREPARE`, and enable
+Include Info Messages. Diagnostic write errors are ignored so an unavailable
+console cannot turn an observation into a product failure.
+
+```bash
+xcrun simctl spawn "$KIKI_UI_SIMULATOR" log show --last 5m --style compact \
+  --predicate 'subsystem == "com.kiki.desktop" AND eventMessage CONTAINS "KIKI_MEDIA_PREPARE"'
+```
+
+The earlier stderr build at `4bc5d83` and stdout build at `2fadee39` did not
+produce direct console records. Current `2fadee39` Simulator app/runner probes
+passed twice (one test each, 10.520 and 3.794 seconds); unified logs showed native
+readiness at 57 and 55 ms, with one built-in microphone and speaker. The physical
+USB probe at `2fadee39` failed (one test, 43.828 seconds): main entered active
+with microphone granted at 5 ms; readiness became true, then a route-change
+notification retired the owner at 321 ms. No external route change, Start or
+audio occurred. Its route-reason and previous route were not recorded, so a
+category/override cause is unproven. First-retirement diagnostics now include the
+public route-reason value, previous/current port types/counts, category/mode and
+input availability; notification retirement remains immediate and unchanged.
 Correlate the numeric owner token across Rust create/readiness result and Swift
 queued/main/session result, elapsed milliseconds, permission/foreground status,
 route port types/counts, retirement notification name, or NSError domain/code.
