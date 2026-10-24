@@ -312,9 +312,14 @@ private final class DeviceOwner {
         if ranges.isEmpty { lastProgress = ProcessInfo.processInfo.systemUptime }
         guard let range = appendRange(count: count, start: start) else { return -1 }
         let current = generation
-        node.scheduleBuffer(buffer, completionCallbackType: .dataPlayedBack) { [weak self, weak range] _ in
-            guard let self, let range else { return }
-            self.complete(range, generation: current)
+        node.scheduleBuffer(buffer, completionCallbackType: .dataPlayedBack) { [weak self, weak range] type in
+            // The SDK also invokes typed completions on stop. Query player state
+            // on the control queue, never from its completion callback thread.
+            // At most rangeCap scheduled buffers can have pending completions.
+            self?.control.async { [weak self, weak range] in
+                guard let self, let range else { return }
+                self.complete(range, generation: current, callbackType: type)
+            }
         }
         return 0
     }
@@ -328,10 +333,17 @@ private final class DeviceOwner {
         ranges.append(range)
         return range
     }
-    func complete(_ range: Range, generation current: UInt64) {
+    func complete(_ range: Range, generation current: UInt64,
+                  callbackType: AVAudioPlayerNodeCompletionCallbackType) {
         lock.lock()
         defer { lock.unlock() }
-        guard ready && !fault && current == generation else { return }
+        // Hardware configuration loss stops the engine before notifying observers.
+        // Cancellation may carry dataPlayedBack too; neither callback type nor
+        // an owner not yet retired is sufficient evidence of playback alone.
+        guard ready && !fault && current == generation,
+              callbackType == .dataPlayedBack,
+              let engine = outputEngine, engine.isRunning,
+              let node = player, node.isPlaying else { return }
         range.completed = true
         while let first = ranges.first, first.completed {
             played = first.end
@@ -445,12 +457,82 @@ func end(_ handle: UnsafeMutableRawPointer) {
 #if KIKI_MEDIA_TESTS
 // Executes production conversion, range admission, completion and native ABI
 // checks with deterministic PCM. No microphone or acoustic proof is implied.
+private func runningTestOutput(_ media: DeviceOwner) {
+    let engine = AVAudioEngine()
+    let node = AVAudioPlayerNode()
+    let format = AVAudioFormat(standardFormatWithSampleRate: media.rate, channels: 1)!
+    engine.attach(node)
+    engine.connect(node, to: engine.mainMixerNode, format: format)
+    try! engine.enableManualRenderingMode(.offline, format: format, maximumFrameCount: 480)
+    try! engine.start()
+    node.play()
+    media.outputEngine = engine
+    media.player = node
+}
 func runMediaTests() {
     func make(_ cap: UInt32 = 480000, output: UInt32 = 48000, ranges: UInt32 = 256) -> DeviceOwner {
         let value = DeviceOwner(token: 1, rate: 24000, frame: 480, inputCap: cap, outputCap: output, rangeCap: ranges)
         value.ready = true
         return value
     }
+    // Hardware reconfiguration stops the engine before its notification retires
+    // our owner. Exercise that ordering with real framework state, not ready=false.
+    let systemStopped = make()
+    runningTestOutput(systemStopped)
+    let unplayed = systemStopped.appendRange(count: 480, start: 0)!
+    let stoppedGeneration = systemStopped.generation
+    systemStopped.outputEngine!.stop()
+    precondition(systemStopped.ready && !systemStopped.fault)
+    systemStopped.complete(unplayed, generation: stoppedGeneration, callbackType: .dataPlayedBack)
+    precondition(systemStopped.played == 0 && !unplayed.completed,
+                 "system-stop completion before notification advanced unplayed output")
+    let cancelled = make()
+    precondition(cancelled.beginOutput() == 0)
+    let cancelledRange = cancelled.appendRange(count: 480, start: 0)!
+    let cancelledGeneration = cancelled.generation
+    let callbackFinished = DispatchSemaphore(value: 0)
+    let cancellationBuffer = AVAudioPCMBuffer(pcmFormat: cancelled.player!.outputFormat(forBus: 0), frameCapacity: 480)!
+    cancellationBuffer.frameLength = 480
+    cancellationBuffer.floatChannelData![0].initialize(repeating: 0, count: 480)
+    // Real framework cancellation can report the requested played-back type.
+    // Keep the engine running so the player-state guard is exercised separately.
+    cancelled.player!.scheduleBuffer(cancellationBuffer, completionCallbackType: .dataPlayedBack) { type in
+        cancelled.control.async {
+            precondition(type == .dataPlayedBack, "SDK cancellation callback type changed")
+            cancelled.complete(cancelledRange, generation: cancelledGeneration, callbackType: type)
+            callbackFinished.signal()
+        }
+    }
+    cancelled.player!.stop()
+    precondition(callbackFinished.wait(timeout: .now() + 3) == .success,
+                 "framework did not deliver stop completion")
+    precondition(cancelled.outputEngine!.isRunning && cancelled.ready && !cancelled.fault)
+    precondition(cancelled.played == 0 && !cancelledRange.completed,
+                 "player-stop callback before notification advanced unplayed output")
+    let live = make()
+    precondition(live.beginOutput() == 0)
+    let liveRange = live.appendRange(count: 480, start: 0)!
+    let liveGeneration = live.generation
+    let playedBack = DispatchSemaphore(value: 0)
+    live.player!.scheduleBuffer(cancellationBuffer, completionCallbackType: .dataPlayedBack) { type in
+        live.control.async {
+            live.complete(liveRange, generation: liveGeneration, callbackType: type)
+            playedBack.signal()
+        }
+    }
+    precondition(playedBack.wait(timeout: .now() + 3) == .success)
+    precondition(live.played == 480 && live.ranges.isEmpty,
+                 "framework live played-back completion failed to advance")
+    let mistyped = make()
+    runningTestOutput(mistyped)
+    let consumed = mistyped.appendRange(count: 480, start: 0)!
+    mistyped.complete(consumed, generation: mistyped.generation, callbackType: .dataConsumed)
+    mistyped.complete(consumed, generation: mistyped.generation, callbackType: .dataRendered)
+    precondition(mistyped.played == 0 && !consumed.completed,
+                 "non-played callback advanced output")
+    mistyped.complete(consumed, generation: mistyped.generation, callbackType: .dataPlayedBack)
+    precondition(mistyped.played == 480 && mistyped.ranges.isEmpty,
+                 "live played-back completion failed to advance")
     func converted(_ chunks: [Int]) -> [Int16] {
         let media = make()
         let format = AVAudioFormat(standardFormatWithSampleRate: 44100, channels: 2)!
@@ -480,19 +562,22 @@ func runMediaTests() {
     precondition(!overflow.convert(AVAudioConverter(from: format, to: overflow.wireFormat)!, input: buffer, eof: false))
     precondition(overflow.samples.isEmpty, "overflow partially admitted PCM")
     let ledger = make(output: 960, ranges: 2)
+    runningTestOutput(ledger)
     let first = ledger.appendRange(count: 480, start: 0)!
     let second = ledger.appendRange(count: 480, start: 480)!
     precondition(ledger.appendRange(count: 1, start: 960) == nil, "queue overflow admitted")
     precondition(ledger.appendRange(count: 1, start: 1) == nil, "discontinuity admitted")
-    ledger.complete(second, generation: ledger.generation)
+    ledger.complete(second, generation: ledger.generation, callbackType: .dataPlayedBack)
     precondition(ledger.played == 0, "noncontiguous completion advanced")
-    ledger.complete(first, generation: ledger.generation)
+    ledger.complete(first, generation: ledger.generation, callbackType: .dataPlayedBack)
     precondition(ledger.played == 960 && ledger.ranges.isEmpty)
     let stale = ledger.appendRange(count: 480, start: 960)!
     let oldGeneration = ledger.generation
     precondition(ledger.stopOutput() == 960)
-    ledger.complete(stale, generation: oldGeneration)
-    precondition(ledger.played == 960 && ledger.ranges.isEmpty, "late stop completion advanced")
+    runningTestOutput(ledger) // A live successor must not validate an old callback.
+    ledger.complete(stale, generation: oldGeneration, callbackType: .dataPlayedBack)
+    precondition(ledger.played == 960 && ledger.ranges.isEmpty && !stale.completed,
+                 "late stop completion advanced")
     let rangeBound = make(ranges: 1)
     _ = rangeBound.appendRange(count: 1, start: 0)!
     precondition(rangeBound.appendRange(count: 1, start: 1) == nil)
@@ -500,7 +585,7 @@ func runMediaTests() {
     let range = retired.appendRange(count: 100, start: 0)!
     let generation = retired.generation
     retired.retire()
-    retired.complete(range, generation: generation)
+    retired.complete(range, generation: generation, callbackType: .dataPlayedBack)
     precondition(!retired.ready && retired.played == 0)
     let stalled = make()
     _ = stalled.appendRange(count: 480, start: 0)!
@@ -525,7 +610,7 @@ func runMediaTests() {
     precondition(finished.wait(timeout: .now() + 3) == .success)
     preparing.controlled {} // Drain the single bounded cleanup.
     precondition(!preparing.ready && preparing.player == nil && preparing.outputEngine == nil)
-    print("PASS: native setup-retirement race, no-progress deadline, converter continuity/tail, cumulative cap, bounded samples/ranges, ordered playback, late callback and retirement")
+    print("PASS: system-stop/player-stop completion before notification, typed live completion, native setup-retirement race, no-progress deadline, converter continuity/tail, cumulative cap, bounded samples/ranges, ordered playback, late callback and retirement")
 }
 func runCaptureRegression(_ scenario: String) {
     let media = DeviceOwner(token: 2, rate: 24000, frame: 480, inputCap: 480000,
@@ -544,9 +629,10 @@ func runCaptureRegression(_ scenario: String) {
     precondition(media.ready && !media.samples.isEmpty)
     if scenario == "late" {
         let playbackGeneration = media.generation
+        runningTestOutput(media)
         let completedPlayback = media.appendRange(count: 10, start: 0)!
         precondition(media.stopCapture() == 0)
-        media.complete(completedPlayback, generation: playbackGeneration)
+        media.complete(completedPlayback, generation: playbackGeneration, callbackType: .dataPlayedBack)
         precondition(media.played == 10, "capture release invalidated accounted playback")
         media.samples.removeAll()
         media.totalInput = 0

@@ -302,7 +302,7 @@ Mac/iPhone LAN qualification:
 | Shared Rust client and production Rio | `npm --prefix rio run test:offline-remote` and retained `test:offline-native` | General/Training and separate simulated-Core DCS journeys pass. Actual TCP/Unix peers exercise committed input, fixture playback/interruption, End/fresh Start, stale fencing, setup timeout and media/provider/Rio loss. General/Training dispatch no DCS actions. Device/provider stimuli are deterministic. |
 | Gateway/session/codec/writer owners | Rio tests for `native-client`, `native-gateway`, `native-session`, `native-writer`, `remote-endpoint` and `tests/e2e/ios-host.test.ts` | 378 tests pass, including version/busy rejection, malformed/oversized lines, ordering, bounds, deadlines and fixture-host cleanup. The fixture Host companion uses a shared hello example and actual TCP; capture and partial-playback faults reject subsequent coalesced lines, normal playback allows a second PTT in the same operation, and temporary-root cleanup uses the platform directory. |
 | iOS Rust library | [Backend test procedure](../../crates/kiki-desktop/src/README.md#ios-client-and-native-media) | 17 tests pass on iPhone 17 Simulator/iOS 26.5, including the production codec's shared positive/negative fixtures, endpoint validation and explicit readiness. Three binding-export writers are filtered; repository codegen checks own generated mirrors. |
-| Native Swift media | Same backend procedure | Media harness and nine capture cases pass with synthetic AVAudio buffers. Converter tail, continuity/format/time validation, bounds, completion generations and retirement are checked; no physical microphone or audible output is certified. |
+| Native Swift media | Same backend procedure | Media harness and nine capture cases pass with synthetic AVAudio buffers. Converter tail, continuity/format/time validation, bounds, completion generations and retirement are checked. Real simulator player-stop callbacks before owner retirement are rejected even when typed `dataPlayedBack`; live played-back callbacks advance only while engine/player are running. No physical microphone or audible output is certified. |
 
 The iOS simulator build targets iOS 26.0 minimum using Xcode 26.6 and its iOS
 26.5 SDK on macOS 26.6.2 arm64. The initial installed app is disconnected with
@@ -318,6 +318,9 @@ admit later messages in a coalesced TCP chunk. The recorded runs remain historic
 observations; they do not qualify repeated turns or chunk-independent loss. The
 corrected Host is covered by the automated second-PTT and coalesced-message
 regressions above; the actual simulator app has not been rerun with that fix.
+The recorded app also predates the native stop-completion guard: historical
+playback observations do not qualify cancellation-before-notification accounting.
+That ordering is covered by the native harness above, separately from app runs.
 
 The packaged app at revision `edd4b5b` ran on iPhone 17 Simulator/iOS 26.5 with
 the MacBook Air's built-in microphone and speakers. It connected explicitly to
