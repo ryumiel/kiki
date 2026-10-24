@@ -636,7 +636,10 @@ func runMediaTests() {
     let previous = RouteIdentity(inputs: [], outputs: [.init(uid: "speaker", type: "Speaker", channels: 1)])
     let prepared = SessionFacts(route: RouteIdentity(inputs: [.init(uid: "mic", type: "MicrophoneBuiltIn", channels: 1)], outputs: previous.outputs),
         configuration: .desired, sampleRate: 48000, inputChannels: 1, outputChannels: 1, inputAvailable: true)
-    let initialFacts = SessionFacts(route: previous, configuration: .desired, sampleRate: 48000, inputChannels: 0, outputChannels: 1, inputAvailable: false)
+    let initialConfiguration = SessionConfiguration(category: AVAudioSession.Category.ambient.rawValue,
+        mode: AVAudioSession.Mode.default.rawValue, options: 0)
+    let initialFacts = SessionFacts(route: previous, configuration: initialConfiguration, sampleRate: 48000, inputChannels: 0, outputChannels: 1, inputAvailable: false)
+    precondition(initialFacts.configuration != .desired, "fixture must require production category setup")
     let expected = RouteChangeFacts(reason: AVAudioSession.RouteChangeReason.categoryChange.rawValue, previous: previous, current: prepared)
     let delayedSetup = make()
     delayedSetup.initialSetupRoute = InitialSetupRoute(generation: delayedSetup.generation, initial: initialFacts, prepared: prepared, pending: nil)
@@ -664,6 +667,9 @@ func runMediaTests() {
     transition.ready = false
     var beforeActivation = expected
     beforeActivation.current = initialFacts
+    // setCategory has completed, while activation has not yet added the input.
+    beforeActivation.current.configuration = .desired
+    precondition(beforeActivation.current != prepared, "transition must exercise the pre-activation comparison")
     routeEvent(transition, beforeActivation)
     precondition(transition.commitPreparation(prepared, generation: transition.generation), "owned pre-activation route could not complete")
     let invalidReasons: [UInt?] = [nil, 0, 1, 2, 4, 6, 7, 8, 99]

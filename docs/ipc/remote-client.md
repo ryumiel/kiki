@@ -259,9 +259,9 @@ after an observed LAN grant while Disconnected. The separately selected
 `testExplicitIdleReadinessRecoveryOnce` performs exactly one Connect from observed
 idle (including Check devices with Start/PTT disabled), requires Ready to start,
 and never resets permissions or starts an operation. Capture native console output
-with this probe to diagnose persistent readiness failure. A possible cold device
-setup delay is unproven; no production timeout or media behavior has been changed.
-The once-only probe passed against the current installed Simulator app and
+with this probe to diagnose readiness failure. At that head, a possible cold
+device setup delay was unproven and production behavior had not yet changed.
+The once-only probe passed against the then-installed Simulator app and
 loopback fixture Host (one test, 10.258 seconds); this establishes its UI action
 and readiness assertion, not physical recovery. Simulator and unsigned iPhone
 runner build-for-testing also passed.
@@ -330,8 +330,20 @@ Duplicate, missing/unknown or other route reasons, mismatched identity/format,
 engine, interruption, foreground and reset events still retire the owner.
 This corrects the observed self-setup category event, not a proved deadlock.
 Native regressions exercise the production notification consumer with deterministic
-route/configuration facts; fresh physical readiness and voice acceptance remain
-pending until the corrected app is installed and observed.
+route/configuration facts, including a distinct initial Ambient/Default session
+and a desired-category pre-activation notification.
+
+With signed app `880db7a` on iPhone 17/iOS 27.0.1 (24A446), the focused physical
+run passed all three selected tests: once-only readiness (6.306 seconds), LAN
+Deny/Allow with explicit post-grant Recover (17.702 seconds), and microphone
+Deny/Allow with explicit Recover (14.306 seconds). The saved `0d12f89` UI driver
+is byte-identical at `880db7a`. Both denials left Start/PTT disabled; restoration
+returned idle without autoStart, capture or output. Native configuration completed
+at 339/325 ms, the expected initial category event was consumed at 345/329 ms,
+and readiness completed at 347/331 ms on the built-in microphone/speaker route.
+These are readiness/privacy results, not physical voice qualification. Local
+artifacts are `target/ios-ui-phone-readiness-permissions-880db7a.log` and the
+matching `.xcresult`.
 
 Verification allocation has two reasons for physical work. Real routes,
 acoustics and Local Network privacy are not equivalently established in Simulator.
@@ -641,10 +653,13 @@ The iOS implementation is present; final milestone qualification remains pending
 The earlier build and device-connection blocker has been resolved. The first
 installed signed app failed during startup; the scene-compatible replacement
 passed the initial physical startup check recorded above. Qualification has
-resumed. Focused execution observed LAN denial and disabled capture, but the
-permission-driver run failed during endpoint editing, so permission recovery and
-microphone denial remain unverified. General/Fallon voice and complete LAN
-acceptance remain pending; no physical voice result is claimed.
+resumed. The focused signed `880db7a` run recorded above passed physical idle
+readiness and LAN/microphone denial with explicit recovery; all three cases
+performed no Start or audio. Earlier endpoint/permission-driver failures remain
+historical observations, superseded for those focused cases. Actual iOS
+General/Fallon voice, route, interruption, lock/background/foreground and
+capture/playback loss acceptance remain pending; no physical iOS voice result
+or final delivery approval is claimed.
 A physical Mac Host and iOS device must complete General and the same Host-owned Fallon
 drill over LAN, then demonstrate network loss abandoning the drill and explicit
 Start creating a fresh drill. Simulator and loopback results cannot replace it.
