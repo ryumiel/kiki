@@ -247,7 +247,24 @@ observed Disconnected with disabled Start/PTT (`LAN_DENIED_IDLE`), but its recov
 input duplicated the endpoint. A2 failed the same exact-value assertion before
 its microphone prompt. This is partial LAN-denial evidence and a driver defect,
 not successful permission recovery or a product permission failure. No General
-or audio journey ran, and the corrected helper has not yet been rerun on phone.
+or audio journey ran in that invocation.
+
+At `51a3ab8`, the physical retry retained the exact endpoint and reached both
+permission dialogs. Both denial halves left Start/PTT disabled. After LAN Allow,
+the app remained Disconnected; the next explicit Connect reached the microphone
+prompt. After microphone Allow and one explicit Recover, it remained Check devices
+with device identity/format guidance. Both named tests failed; neither permission
+recovery nor audio acceptance passed. The driver now permits one explicit Recover
+after an observed LAN grant while Disconnected. The separately selected
+`testExplicitIdleReadinessRecoveryOnce` performs exactly one Connect from observed
+idle (including Check devices with Start/PTT disabled), requires Ready to start,
+and never resets permissions or starts an operation. Capture native console output
+with this probe to diagnose persistent readiness failure. A possible cold device
+setup delay is unproven; no production timeout or media behavior has been changed.
+The once-only probe passed against the current installed Simulator app and
+loopback fixture Host (one test, 10.258 seconds); this establishes its UI action
+and readiness assertion, not physical recovery. Simulator and unsigned iPhone
+runner build-for-testing also passed.
 
 Verification allocation has two reasons for physical work. Real routes,
 acoustics and Local Network privacy are not equivalently established in Simulator.

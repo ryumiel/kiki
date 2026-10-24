@@ -115,6 +115,23 @@ final class ClientIdleUITests: XCTestCase {
         XCTAssertFalse(app.switches["PTT"].firstMatch.isEnabled)
     }
 
+    /// Diagnostic only: one explicit recovery, no permission reset or operation.
+    func testExplicitIdleReadinessRecoveryOnce() throws {
+        continueAfterFailure = false
+        let endpoint = try configuredEndpoint()
+        let app = XCUIApplication(bundleIdentifier: "com.kiki.desktop")
+        app.activate()
+        try requireIdle(app)
+        print("KIKI_UI_PHASE IDLE_RECOVERY_ONCE_BEGIN")
+        try enterEndpointAndConnect(app, endpoint)
+        try waitUntil("one explicit recovery reaches media readiness", timeout: 40) {
+            app.staticTexts["Ready to start"].exists
+        }
+        XCTAssertTrue(app.buttons["Start"].firstMatch.isEnabled)
+        XCTAssertFalse(app.switches["PTT"].firstMatch.isEnabled)
+        print("KIKI_UI_PHASE IDLE_RECOVERY_ONCE_READY")
+    }
+
     func testEndpointRetentionAndReplacement() throws {
         continueAfterFailure = false
         let endpoint = try configuredEndpoint()
@@ -146,9 +163,12 @@ final class ClientIdleUITests: XCTestCase {
 
     private func requireIdle(_ app: XCUIApplication) throws {
         try waitUntil("known idle client; active operations are never reset by setup") {
-            app.staticTexts["Disconnected"].exists || app.staticTexts["Ready to start"].exists
+            app.staticTexts["Disconnected"].exists || app.staticTexts["Ready to start"].exists || app.staticTexts["Check devices"].exists
         }
         XCTAssertFalse(app.switches["PTT"].firstMatch.isEnabled)
+        if app.staticTexts["Check devices"].exists {
+            XCTAssertFalse(app.buttons["Start"].firstMatch.isEnabled)
+        }
     }
 
     private func enterEndpointAndConnect(_ app: XCUIApplication, _ endpoint: String) throws {
@@ -182,6 +202,7 @@ final class ClientIdleUITests: XCTestCase {
         var answeredLAN = false
         var answeredMic = false
         var recoveredAfterMicGrant = false
+        var recoveredAfterLANGrant = false
         let deadline = Date().addingTimeInterval(40)
         while Date() < deadline {
             let alert = [system.alerts.firstMatch, app.alerts.firstMatch].first { $0.exists }
@@ -212,6 +233,11 @@ final class ClientIdleUITests: XCTestCase {
                 if allowLAN && allowMic && app.staticTexts["Ready to start"].exists { return }
                 if !allowLAN && app.staticTexts["Disconnected"].exists { return }
                 if !allowMic && app.staticTexts["Check devices"].exists { return }
+                if allowLAN && allowMic && answeredLAN && !recoveredAfterLANGrant && app.staticTexts["Disconnected"].exists {
+                    print("KIKI_UI_PHASE LAN_GRANTED_EXPLICIT_RECOVER")
+                    recoveredAfterLANGrant = true
+                    app.buttons["Connect / Recover"].firstMatch.tap()
+                }
                 if allowLAN && allowMic && answeredMic && !recoveredAfterMicGrant && app.staticTexts["Check devices"].exists {
                     print("KIKI_UI_PHASE MIC_GRANTED_EXPLICIT_RECOVER")
                     recoveredAfterMicGrant = true
