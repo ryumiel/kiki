@@ -162,7 +162,7 @@ system routes rather than desktop device selection. The app requests no
 background audio entitlement. Background/lock/route loss retires media; return
 foreground and use Connect/Recover and Start to create fresh authority.
 
-### Simulator with a deterministic production Rio gateway
+### Deterministic production Rio gateway for iOS
 
 For a credential-free General media/lifecycle check, start this test-owned Host:
 
@@ -180,6 +180,27 @@ counts, output admission, device-reported playback prefixes, aborts and operatio
 retirement; PCM and credentials are not logged. SIGINT/SIGTERM close only this
 Host and its private temporary directory. A second test invocation creates a
 separate endpoint; do not substitute or stop a user's Rio service.
+
+For a physical phone, opt into a selected LAN bind with `--lan` and the existing
+Rio endpoint settings. The Mac must own the numeric address and the selected
+port must be free. Set `FIXTURE_PORT` to the chosen unused nonzero port in your
+terminal. For example, if the Mac owns `192.168.100.152`:
+
+```bash
+RIO_REMOTE_LISTEN="192.168.100.152:${FIXTURE_PORT}" RIO_REMOTE_ALLOW_LAN=1 \
+  npm --prefix rio run test:ios-host -- --lan --lose-capture
+```
+
+Use `--lose-playback` for the playback-loss run, or omit the loss flag for a
+fresh normal fixture Host. The production endpoint selector validates the
+explicit address, port and LAN opt-in before allocating a root, provider or
+listener; DNS and wildcard binds remain rejected. `--lan` requires an explicit
+`RIO_REMOTE_LISTEN`, so it cannot accidentally select the production default
+port. Without `--lan`, inherited remote settings are ignored and the Host retains
+its ephemeral loopback default. The ready event prints the actual endpoint,
+including IPv6 brackets when applicable. Do not replace an existing Rio service
+or local voice provider; start each fixture run separately and stop only its
+owned listener.
 
 For loss at an observed media boundary rather than a wall-clock guess, choose
 one one-shot fault when starting a fresh test Host:
@@ -201,10 +222,12 @@ capture loss produced no commit/output and playback loss produced no accepted
 complete report. Launch a fresh normal Host and explicitly Recover/Start for
 fresh input; do not treat reconnection as resumed speech.
 
-This check can expose native capture/timestamp/playback failures through the
-actual iOS app and TCP gateway, but cannot establish physical iPhone acoustics,
-privacy prompts, LAN reachability or General/Fallon acceptance. The automated
-companion is `npm --prefix rio test -- tests/e2e/ios-host.test.ts`.
+Loopback runs cannot establish physical LAN reachability or phone privacy
+behavior. A run through an actual phone and LAN can establish the observed
+native-media and TCP-loss boundary, with its route and stimulus recorded, but
+the fixture provides no ASR, cloud dialogue or Fallon drill. Tone playback alone
+does not certify acoustics or complete physical General/Fallon acceptance. The
+automated companion is `npm --prefix rio test -- tests/e2e/ios-host.test.ts`.
 
 ## Run on one Mac
 
@@ -341,7 +364,7 @@ Mac/iPhone LAN qualification:
 | Layer | Reproducible check | Observed scope |
 | --- | --- | --- |
 | Shared Rust client and production Rio | `npm --prefix rio run test:offline-remote` and retained `test:offline-native` | General/Training and separate simulated-Core DCS journeys pass. Actual TCP/Unix peers exercise committed input, fixture playback/interruption, End/fresh Start, stale fencing, setup timeout and media/provider/Rio loss. General/Training dispatch no DCS actions. Device/provider stimuli are deterministic. |
-| Gateway/session/codec/writer owners | Rio tests for `native-client`, `native-gateway`, `native-session`, `native-writer`, `remote-endpoint` and `tests/e2e/ios-host.test.ts` | 378 tests pass, including version/busy rejection, malformed/oversized lines, ordering, bounds, deadlines and fixture-host cleanup. The fixture Host companion uses a shared hello example and actual TCP; capture and partial-playback faults reject subsequent coalesced lines, normal playback allows a second PTT in the same operation, and temporary-root cleanup uses the platform directory. |
+| Gateway/session/codec/writer owners | Rio tests for `native-client`, `native-gateway`, `native-session`, `native-writer`, `remote-endpoint` and `tests/e2e/ios-host.test.ts` | 384 tests pass, including version/busy rejection, malformed/oversized lines, ordering, bounds, deadlines and fixture-host cleanup. The fixture Host companion uses a shared hello example and actual TCP; capture and partial-playback faults reject subsequent coalesced lines, normal playback allows a second PTT in the same operation, and temporary-root cleanup uses the platform directory. |
 | iOS Rust library | [Backend test procedure](../../crates/kiki-desktop/src/README.md#ios-client-and-native-media) | 17 tests pass on iPhone 17 Simulator/iOS 26.5, including the production codec's shared positive/negative fixtures, endpoint validation and explicit readiness. Three binding-export writers are filtered; repository codegen checks own generated mirrors. |
 | Native Swift media | Same backend procedure | Media harness and nine capture cases pass with synthetic AVAudio buffers. Converter tail, continuity/format/time validation, bounds, completion generations and retirement are checked. Real simulator player-stop callbacks before owner retirement are rejected even when typed `dataPlayedBack`; live played-back callbacks advance only while engine/player are running. No physical microphone or audible output is certified. |
 

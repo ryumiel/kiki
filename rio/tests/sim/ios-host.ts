@@ -1,5 +1,5 @@
-/** Interactive simulator proof: production Rio TCP/session, fixture provider.
- * No speech recognition, cloud provider, Core, or physical-device qualification.
+/** Interactive iOS media proof: production Rio TCP/session, fixture provider.
+ * No speech recognition, cloud provider, Core, or General/Fallon qualification.
  */
 import assert from "node:assert/strict";
 import { mkdtempSync, rmSync } from "node:fs";
@@ -8,12 +8,28 @@ import { join } from "node:path";
 import { DeterministicProvider } from "../../src/conversation/deterministic";
 import { ConversationSession } from "../../src/conversation/session";
 import { NativeGateway } from "../../src/transport/native-gateway";
+import {
+  type ClientEndpoint,
+  selectClientEndpoint,
+} from "../../src/transport/remote-endpoint";
 
 type Observation = Record<string, unknown>;
 export async function startIOSHost(
   observe: (event: Observation) => void,
   fault?: "capture" | "playback",
+  remoteEnv?: NodeJS.ProcessEnv,
 ) {
+  // Only an explicit caller/CLI opt-in consumes remote settings. Validate before
+  // creating a temporary root, provider or listener, using the production owner.
+  if (remoteEnv && remoteEnv.RIO_REMOTE_LISTEN === undefined)
+    throw new Error("LAN fixture requires explicit RIO_REMOTE_LISTEN");
+  const binding: ClientEndpoint = remoteEnv
+    ? selectClientEndpoint("native_client", {
+        RIO_CLIENT_TRANSPORT: "tcp",
+        RIO_REMOTE_LISTEN: remoteEnv.RIO_REMOTE_LISTEN,
+        RIO_REMOTE_ALLOW_LAN: remoteEnv.RIO_REMOTE_ALLOW_LAN,
+      })
+    : { transport: "tcp", host: "127.0.0.1", port: 0, allowLan: false };
   const root = mkdtempSync(join(tmpdir(), "kiki-ios-host-"));
   const provider = new DeterministicProvider(true);
   let gateway!: NativeGateway;
@@ -114,7 +130,7 @@ export async function startIOSHost(
         turn.operationId,
         response,
         "rio",
-        "Deterministic simulator tone. No speech recognition or cloud provider.",
+        "Deterministic fixture tone. No speech recognition or cloud provider.",
         true,
       );
       const pcm = Buffer.alloc(48_000);
@@ -176,12 +192,14 @@ export async function startIOSHost(
       });
     return accepted;
   };
-  gateway = new NativeGateway(root, session, provider, () => false, "general", {
-    transport: "tcp",
-    host: "127.0.0.1",
-    port: 0,
-    allowLan: false,
-  });
+  gateway = new NativeGateway(
+    root,
+    session,
+    provider,
+    () => false,
+    "general",
+    binding,
+  );
   try {
     await gateway.listen();
   } catch (error) {
@@ -190,37 +208,42 @@ export async function startIOSHost(
     throw error;
   }
   const address = gateway.address;
-  assert(address, "simulator host requires its TCP listener");
+  assert(address, "fixture Host requires its TCP listener");
   return {
     port: address.port,
+    endpoint: `tcp://${address.family === "IPv6" ? `[${address.address}]` : address.address}:${address.port}`,
     close,
   };
 }
 
 if (require.main === module) {
   void (async () => {
-    const option = process.argv[2];
+    const flags = process.argv.slice(2);
     if (
-      process.argv.length > 3 ||
-      (option !== undefined &&
-        option !== "--lose-capture" &&
-        option !== "--lose-playback")
+      new Set(flags).size !== flags.length ||
+      flags.some(
+        (flag) =>
+          !["--lan", "--lose-capture", "--lose-playback"].includes(flag),
+      ) ||
+      (flags.includes("--lose-capture") && flags.includes("--lose-playback"))
     )
-      throw new Error("usage: test:ios-host [--lose-capture|--lose-playback]");
-    const fault =
-      option === "--lose-capture"
-        ? "capture"
-        : option === "--lose-playback"
-          ? "playback"
-          : undefined;
+      throw new Error(
+        "usage: test:ios-host [--lan] [--lose-capture|--lose-playback]",
+      );
+    const fault = flags.includes("--lose-capture")
+      ? "capture"
+      : flags.includes("--lose-playback")
+        ? "playback"
+        : undefined;
     const host = await startIOSHost(
       (event) => console.log(JSON.stringify(event)),
       fault,
+      flags.includes("--lan") ? process.env : undefined,
     );
     console.log(
       JSON.stringify({
         event: "ready",
-        endpoint: `tcp://127.0.0.1:${host.port}`,
+        endpoint: host.endpoint,
         mode: "general",
         fault: fault ?? null,
         stimulus:

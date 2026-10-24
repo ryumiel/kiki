@@ -246,3 +246,70 @@ it("uses the platform temporary directory and removes only its owned root", asyn
     rmSync(root, { recursive: true, force: true });
   }
 });
+
+it("keeps default loopback despite inherited LAN settings", async () => {
+  vi.stubEnv("RIO_REMOTE_LISTEN", "192.0.2.10:7203");
+  vi.stubEnv("RIO_REMOTE_ALLOW_LAN", "1");
+  let host: Awaited<ReturnType<typeof startIOSHost>> | undefined;
+  try {
+    host = await startIOSHost(() => {});
+    expect(host.endpoint).toBe(`tcp://127.0.0.1:${host.port}`);
+  } finally {
+    await host?.close();
+    vi.unstubAllEnvs();
+  }
+});
+
+it.each([
+  [{ RIO_REMOTE_LISTEN: "192.0.2.10:7203" }, /ALLOW_LAN/],
+  [
+    { RIO_REMOTE_LISTEN: "0.0.0.0:7203", RIO_REMOTE_ALLOW_LAN: "1" },
+    /wildcard/,
+  ],
+  [
+    { RIO_REMOTE_LISTEN: "localhost:7203", RIO_REMOTE_ALLOW_LAN: "1" },
+    /numeric/,
+  ],
+  [{ RIO_REMOTE_ALLOW_LAN: "1" }, /RIO_REMOTE_LISTEN/],
+] as const)("rejects explicit invalid bind before allocating resources: %j", async (env, reason) => {
+  const root = mkdtempSync(path.join(tmpdir(), "kiki-ios-bind-test-"));
+  let host: Awaited<ReturnType<typeof startIOSHost>> | undefined;
+  try {
+    for (const name of ["TMPDIR", "TMP", "TEMP"]) vi.stubEnv(name, root);
+    let failure: unknown;
+    try {
+      host = await startIOSHost(() => {}, undefined, env);
+    } catch (error) {
+      failure = error;
+    }
+    expect(String(failure)).toMatch(reason);
+    expect(readdirSync(root)).toEqual([]);
+  } finally {
+    await host?.close();
+    vi.unstubAllEnvs();
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+it("admits an explicitly configured numeric TCP endpoint and cleans up", async () => {
+  const probe = net.createServer();
+  await new Promise<void>((resolve) => probe.listen(0, "127.0.0.1", resolve));
+  const selected = (probe.address() as net.AddressInfo).port;
+  await new Promise<void>((resolve) => probe.close(() => resolve()));
+  const host = await startIOSHost(() => {}, undefined, {
+    RIO_REMOTE_LISTEN: `127.0.0.1:${selected}`,
+    RIO_REMOTE_ALLOW_LAN: "1",
+  });
+  const socket = net.connect({ host: "127.0.0.1", port: selected });
+  try {
+    expect(host.endpoint).toBe(`tcp://127.0.0.1:${selected}`);
+    expect(host.port).toBe(selected);
+    await new Promise<void>((resolve, reject) => {
+      socket.once("connect", resolve);
+      socket.once("error", reject);
+    });
+  } finally {
+    socket.destroy();
+    await host.close();
+  }
+});
