@@ -108,7 +108,10 @@ done
 
 The native harness covers converter continuity/tail, sample/range bounds,
 contiguous completion, stalled-output deadlines, setup/retirement races, invalid
-capture evidence and late callbacks. It does not establish actual microphone
+capture evidence and late callbacks. The production notification consumer is also
+checked with deterministic route facts for the single initial category-change
+exception, exact route/configuration/format matching, pending preparation and
+closure before media use or retirement. It does not establish actual microphone
 permission handling or certify output acoustics. Frontend tests under `desktop/` cover
 explicit endpoint recovery, control availability and pointer-held PTT release.
 

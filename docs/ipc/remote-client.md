@@ -308,7 +308,30 @@ two-second retirement wait and five-second silence boundary; it is not a device
 latency guarantee or permission-wait mechanism. All route, engine, interruption,
 foreground and generation retirement rules remain unchanged. A fresh physical
 probe must check the budget correction and obtain any delayed route reason;
-the earlier brief-ready/route-retirement failure remains unresolved.
+the earlier brief-ready/route-retirement failure remained unresolved at that head.
+A complete unchanged `3960dfc` physical comparison then reached native readiness
+at 321 ms, configured a usable built-in route at 324 ms, and retired at 326 ms on
+route reason 3 (`categoryChange`). The previous route had no input and one
+speaker; the current route had one built-in microphone and one speaker, with
+PlayAndRecord/VoiceChat active. No external route action, reset, Start or audio
+occurred. The readiness test still failed. An earlier incomplete capture and
+interrupted debugger attempt do not establish a native deadlock or watchdog exit.
+
+The native owner now avoids redundant category/mode/options setup and recognizes
+at most one expected category-change notification from its initial configuration.
+This exception is tied to the original generation, notification previous-route
+identity, desired configuration and exact prepared route/format. Hardware UIDs
+are compared privately, never logged. A pre-ready expected notification occupies
+one pending slot; it grants no readiness and is validated against the initial or
+completed hardware snapshot only after session setup completes. Session getters
+run outside the owner lock; readiness commit rechecks generation under lock.
+The exception closes before any capture/output attempt, End or retirement.
+Duplicate, missing/unknown or other route reasons, mismatched identity/format,
+engine, interruption, foreground and reset events still retire the owner.
+This corrects the observed self-setup category event, not a proved deadlock.
+Native regressions exercise the production notification consumer with deterministic
+route/configuration facts; fresh physical readiness and voice acceptance remain
+pending until the corrected app is installed and observed.
 
 Verification allocation has two reasons for physical work. Real routes,
 acoustics and Local Network privacy are not equivalently established in Simulator.
