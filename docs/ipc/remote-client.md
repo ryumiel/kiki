@@ -49,9 +49,9 @@ Rio selects DCS, General or Training at startup. Client controls cannot change i
 
 ## iOS platform and audio configuration
 
-The existing Tauri client targets iOS 26.0 or later, built with Xcode 26.6
-and its selected iPhoneOS/iPhoneSimulator SDK. Missing SDK/compiler inputs
-are build errors. Its mobile entry allocates no desktop runtime services.
+The existing Tauri client targets iOS 26.0 or later and builds with the selected
+Xcode iPhoneOS/iPhoneSimulator SDK. Missing SDK/compiler inputs are build errors.
+Its mobile entry allocates no desktop runtime services.
 Connect/Recover accepts a numeric TCP endpoint, saves configuration and creates
 a fresh idle attachment; it never issues Start. Invalid endpoints leave the
 current attachment untouched. Capture begins only after acknowledged PTT.
@@ -70,8 +70,11 @@ from physical qualification.
 ## iOS build, install and run
 
 Use a full Xcode installation selected by `xcode-select`, its iOS SDK and an
-installed iOS 26+ Simulator runtime, XcodeGen and CocoaPods. Repository, desktop
-and Rio npm dependencies and Rust targets `aarch64-apple-ios` and
+installed iOS 26+ Simulator runtime, XcodeGen and CocoaPods. Xcode 27 builds
+require the existing Swift bridge dependency's patched resolution in
+[Cargo.lock](../../Cargo.lock): it selects the cross-compilation target and
+SwiftPM output layout compatible with that toolchain. No manual SwiftPM SDK
+overrides are needed. Repository, desktop and Rio npm dependencies and Rust targets `aarch64-apple-ios` and
 `aarch64-apple-ios-sim` must already be installed. No new iOS plugin or provider
 credential belongs in the app. The Tauri-generated Apple project scaffolding is
 checked in under `crates/kiki-desktop/gen/apple`. From the repository root, build
