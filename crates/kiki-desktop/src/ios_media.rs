@@ -132,7 +132,9 @@ impl DeviceMedia {
         };
         // Preparation runs asynchronously on main. This wait is on the socket
         // worker, before hello media_ready, and never waits for permission UI.
-        let deadline = Instant::now() + Duration::from_millis(300);
+        // Real-device session setup exceeded 300 ms with a valid granted route.
+        // Keep this finite and below the worker's two-second retirement wait.
+        let deadline = Instant::now() + Duration::from_millis(1500);
         while !media.is_ready() && Instant::now() < deadline {
             std::thread::sleep(Duration::from_millis(10));
         }

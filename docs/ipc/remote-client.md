@@ -297,9 +297,18 @@ input availability; notification retirement remains immediate and unchanged.
 Correlate the numeric owner token across Rust create/readiness result and Swift
 queued/main/session result, elapsed milliseconds, permission/foreground status,
 route port types/counts, retirement notification name, or NSError domain/code.
-These records omit PCM, speech, route names and hardware identifiers. The existing
-300 ms readiness wait and lifecycle fences remain unchanged; collect a fresh
-physical probe before attributing failure to timing or changing media behavior.
+These records omit PCM, speech, route names and hardware identifiers.
+
+At `60c7305`, two physical once-only probes failed without Start or audio. Native
+preparation completed at 328 and 795 ms on a granted built-in route, after the
+300 ms Rust budget had invalidated the owner; neither produced a route reason.
+The finite preparation budget is now 1500 ms with the existing 10 ms polling,
+asynchronous main-thread setup and failure path. This remains below the worker's
+two-second retirement wait and five-second silence boundary; it is not a device
+latency guarantee or permission-wait mechanism. All route, engine, interruption,
+foreground and generation retirement rules remain unchanged. A fresh physical
+probe must check the budget correction and obtain any delayed route reason;
+the earlier brief-ready/route-retirement failure remains unresolved.
 
 Verification allocation has two reasons for physical work. Real routes,
 acoustics and Local Network privacy are not equivalently established in Simulator.
