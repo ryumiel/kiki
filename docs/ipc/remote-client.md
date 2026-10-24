@@ -60,12 +60,18 @@ for contiguous AVAudioPlayerNode `dataPlayedBack` completions. Native lifecycle
 observers silence media before requesting urgent worker retirement. Foreground
 return and permission restoration do not restore old authority.
 
-The initial physical configuration is the built-in iPhone microphone and speaker
-with a Mac Rio Host on the same trusted LAN. Available build environment:
-Apple Silicon macOS 26.6.2 and Xcode 26.6. The paired iPhone18,3 reports iOS
-26.6.1 (23G83) but is currently unavailable; microphone, speaker, signing and
-physical LAN behavior remain unqualified. Simulator compilation is separate
-from physical qualification.
+The initial physical qualification uses the built-in iPhone microphone and
+speaker with a Mac Rio Host on the same trusted LAN. Historical preparation used
+Apple Silicon macOS 26.6.2 and Xcode 26.6; the paired iPhone18,3 reported iOS
+26.6.1 (23G83) and was unavailable. That was a preparation blocker, not a physical
+qualification result.
+
+Current preparation uses Apple Silicon macOS 26.6.2 (25G83) and Xcode 27.1
+(27A9275). The iPhone 17 (iPhone18,3), running iOS 27.0.1 (24A446), is connected
+with Developer Mode enabled, and the signed app is installed. Actual voice and
+LAN tests on this physical pair have not yet run; microphone, speaker and LAN
+behavior remain unqualified. Build, signing and installation evidence is separate
+from physical voice qualification.
 
 ## iOS build, install and run
 
@@ -74,8 +80,26 @@ installed iOS 26+ Simulator runtime, XcodeGen and CocoaPods. Xcode 27 builds
 require the existing Swift bridge dependency's patched resolution in
 [Cargo.lock](../../Cargo.lock): it selects the cross-compilation target and
 SwiftPM output layout compatible with that toolchain. No manual SwiftPM SDK
-overrides are needed. Repository, desktop and Rio npm dependencies and Rust targets `aarch64-apple-ios` and
-`aarch64-apple-ios-sim` must already be installed. No new iOS plugin or provider
+overrides are needed.
+
+When Xcode 27 SwiftPM internalizes `@_cdecl` exports, that dependency's export
+repair requires `llvm-objcopy` from the active Rust toolchain's `llvm-tools`
+component. This can affect optimized builds. Install the component for the
+active toolchain before building a configuration that needs the repair:
+
+```bash
+rustup component add llvm-tools
+```
+
+If the build warns that `llvm-objcopy` is missing and exports remain internalized,
+resolve that prerequisite before relying on the resulting linkage. The observed
+signed Debug build under Xcode 27.1 passed without the component and emitted no
+internalization warning; that result does not establish the prerequisites for
+optimized builds. The [dependency build implementation](https://docs.rs/crate/swift-rs/1.0.8/source/src-rs/build.rs)
+owns export detection and repair.
+
+Repository, desktop and Rio npm dependencies and Rust targets
+`aarch64-apple-ios` and `aarch64-apple-ios-sim` must already be installed. No new iOS plugin or provider
 credential belongs in the app. The Tauri-generated Apple project scaffolding is
 checked in under `crates/kiki-desktop/gen/apple`. From the repository root, build
 the packaged simulator app:
@@ -395,8 +419,10 @@ It does not qualify acoustic latency, echo handling or sustained use.
 ### Pending physical iOS and LAN gate
 
 The iOS implementation is present; final milestone qualification remains pending.
-Physical testing is deferred until the operator updates Xcode and restores the
-paired iPhone connection; no signed-device artifact or physical result is claimed.
+The earlier Xcode and device-connection blocker has been resolved, and the signed
+app is installed on the physical pair recorded above. Qualification has resumed,
+but actual voice and LAN tests have not yet run; no physical voice result is
+claimed.
 A physical Mac Host and iOS device must complete General and the same Host-owned Fallon
 drill over LAN, then demonstrate network loss abandoning the drill and explicit
 Start creating a fresh drill. Simulator and loopback results cannot replace it.
