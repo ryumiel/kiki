@@ -308,6 +308,7 @@ private final class DeviceOwner {
     }
     func beginCapture() -> Int32 { controlled { beginCaptureControlled() } }
     func beginCaptureControlled() -> Int32 {
+        let began = ProcessInfo.processInfo.systemUptime
         lock.lock()
         initialSetupRoute = nil // Even failed media attempts close setup authority.
         guard ready && !fault && !capturing else { lock.unlock(); return -1 }
@@ -337,6 +338,9 @@ private final class DeviceOwner {
             let valid = ready && !fault && generation == lifecycle && captureEpoch == current
             lock.unlock()
             if !valid { engine.stop(); return -1 }
+            // Point-in-time observation after the wire-acknowledged native start.
+            // Later lifecycle retirement still wins; this grants no authority.
+            preparationLog("phase=capture_started capture_epoch=\(current) wall_unix_ms=\(Int64(Date().timeIntervalSince1970 * 1_000))", since: began)
             return 0
         }
         catch { retire(); return -1 }

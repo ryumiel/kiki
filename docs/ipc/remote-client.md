@@ -217,10 +217,25 @@ The General case uses a bounded 19-second public PTT press and a 30-second
 response/listening window before End. The hold stays below the shared 20-second
 sample capacity (480000 samples at 24000 Hz). `PTT_REQUESTED` cues observation only:
 synchronous XCTest press cannot observe UI admission during the hold. The
-operator must observe actual `Transmitting` on the read-only device view before
-playing acoustic stimulus. `PTT_RELEASED` and response-visible markers record
+operator must establish actual admission before playing acoustic stimulus. Native
+`phase=capture_started` records observe the successful, wire-acknowledged engine
+start and current-generation check, with owner token, capture epoch and Unix
+milliseconds. They grant no continuing authority; later retirement still wins.
+Use only a fresh marker for the current test. The controller can read its text
+from Apple Console and trigger preloaded corpus playback in the same public UI
+automation call, avoiding a model/image roundtrip. Record stimulus start/end and
+release timestamps to establish overlap; a requested press or stale marker must
+never trigger stimulus. `PTT_RELEASED` and response-visible markers record
 UI progress; neither transcript nor elapsed listening time proves completed or
 audible playback. Host/media records and acoustic evidence remain separate.
+
+An early physical General UI flow passed with a provider greeting but no controlled
+corpus. In the later 19-second attempt (`0c94c27` runner, `880db7a` app), the Mac
+corpus started at 22:59:52.970, after the test ended at 22:59:46.087. The earlier
+Transmitting screenshot was followed by a delayed model/tool roundtrip. This is a
+synchronization failure, not controlled ASR, acoustic playback or General voice
+qualification. The capture marker supports a time-correlated retry; it does not
+retroactively qualify either attempt.
 
 Initial runner observations on 2026-10-24 are scoped setup/software evidence.
 The first idle-only Simulator pass used the older installed app; the phone
