@@ -104,7 +104,7 @@ final class ClientIdleUITests: XCTestCase {
         XCTAssertTrue(start.isEnabled && start.isHittable)
         start.tap()
         try waitUntil("explicit Start admitted") { app.staticTexts["Session active"].exists }
-        try holdPTT(app, phase: "GENERAL", seconds: 14)
+        try holdPTT(app, phase: "GENERAL", seconds: 19)
         try waitUntil("Rio response transcript", timeout: 60) { app.staticTexts["Rio"].exists }
         print("KIKI_UI_PHASE GENERAL_RESPONSE_VISIBLE_LISTEN_WINDOW_BEGIN")
         // Observation time only. This neither observes nor proves playback completion.

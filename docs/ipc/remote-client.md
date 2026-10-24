@@ -213,8 +213,9 @@ terminate the app; these are idle re-prompt/recovery checks, not active permissi
 revocation or seamless drill recovery. Alerts are distinguished by Kiki's exact
 purpose text; unknown alerts or choice labels fail rather than auto-approve.
 
-The General case uses a bounded 14-second public PTT press and a 30-second
-response/listening window before End. `PTT_REQUESTED` cues observation only:
+The General case uses a bounded 19-second public PTT press and a 30-second
+response/listening window before End. The hold stays below the shared 20-second
+sample capacity (480000 samples at 24000 Hz). `PTT_REQUESTED` cues observation only:
 synchronous XCTest press cannot observe UI admission during the hold. The
 operator must observe actual `Transmitting` on the read-only device view before
 playing acoustic stimulus. `PTT_RELEASED` and response-visible markers record
