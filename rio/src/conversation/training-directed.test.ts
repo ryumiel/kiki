@@ -2072,18 +2072,34 @@ it("does not start warmup after startup has already been aborted", async () => {
 });
 
 it("bounds private startup synthesis with a two second cancellation signal", async () => {
-  const synthesis = deferred<Buffer>();
-  const f = await fixture(undefined, () => synthesis.promise);
-  const signal = f.warmupCalls[0][2];
-  expect(signal.aborted).toBe(false);
-  await vi.waitFor(() => expect(signal.aborted).toBe(true), {
-    timeout: 2500,
-    interval: 50,
+  vi.useFakeTimers();
+  // Node's native timeout uses an internal clock; bridge it to the fake clock.
+  const timeout = vi.spyOn(AbortSignal, "timeout").mockImplementation((ms) => {
+    const controller = new AbortController();
+    setTimeout(() => {
+      controller.abort(new DOMException("Deadline exceeded", "TimeoutError"));
+    }, ms);
+    return controller.signal;
   });
-  expect(f.provider.getStatus().state).not.toBe("idle");
-  expect(f.audio).not.toHaveBeenCalled();
-  expect(f.transcript).not.toHaveBeenCalled();
-  synthesis.reject(new Error("ROLE_VOICE_CANCELLED"));
+  try {
+    const synthesis = deferred<Buffer>();
+    const f = await fixture(undefined, () => synthesis.promise);
+    const signal = f.warmupCalls[0][2];
+    expect(timeout).toHaveBeenCalledWith(2000);
+    expect(signal.aborted).toBe(false);
+    await vi.advanceTimersByTimeAsync(1999);
+    expect(signal.aborted).toBe(false);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(signal.aborted).toBe(true);
+    expect(f.provider.getStatus().state).not.toBe("idle");
+    expect(f.audio).not.toHaveBeenCalled();
+    expect(f.transcript).not.toHaveBeenCalled();
+    synthesis.reject(new Error("ROLE_VOICE_CANCELLED"));
+    await Promise.resolve();
+  } finally {
+    timeout.mockRestore();
+    vi.useRealTimers();
+  }
 });
 
 it("keeps generic Instructor observations public while preserving private assessor context", async () => {
