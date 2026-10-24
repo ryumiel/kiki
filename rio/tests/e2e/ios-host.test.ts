@@ -90,12 +90,17 @@ it.each([
     });
     await until(() => messages.some((m) => m.request_id === 4));
     expect(messages.find((m) => m.request_id === 4)?.result).toBe("ok");
+    // Signed PCM boundaries plus zero: exact aggregate, without speech fixtures.
+    const signal = Buffer.alloc(960);
+    for (let i = 0; i < 480; i++)
+      signal.writeInt16LE([-32768, 0, 32767][i % 3], i * 2);
+    const sumSquares = 160 * (32768 ** 2 + 32767 ** 2);
     const input = {
       type: "input_audio",
       operation_id,
       utterance_id: 1,
       start_sample: 0,
-      pcm_base64: Buffer.alloc(960).toString("base64"),
+      pcm_base64: signal.toString("base64"),
     };
     const release = {
       type: "ptt_release",
@@ -112,7 +117,17 @@ it.each([
         observations.some((event) => event.event === "fault_closed"),
       );
       expect(observations).toContainEqual(
-        expect.objectContaining({ event: "fault_capture", samples: 480 }),
+        expect.objectContaining({
+          event: "fault_capture",
+          samples: 480,
+          energy: {
+            samples: 480,
+            peak: 32768,
+            nonzero_samples: 320,
+            sum_squares: sumSquares,
+            rms: Math.sqrt(sumSquares / 480),
+          },
+        }),
       );
       expect(
         observations.some(
@@ -121,13 +136,30 @@ it.each([
         ),
       ).toBe(false);
     } else {
-      send(release);
+      if (!fault)
+        send({
+          ...input,
+          start_sample: 480,
+          pcm_base64: Buffer.alloc(960).toString("base64"),
+        });
+      const firstSamples = fault ? 480 : 960;
+      send({ ...release, final_samples: firstSamples });
       await until(() => messages.some((m) => m.type === "output_done"));
       const done = messages.find((m) => m.type === "output_done");
       assert(done);
       expect(done.final_samples).toBe(24000);
       expect(observations).toContainEqual(
-        expect.objectContaining({ event: "commit", samples: 480 }),
+        expect.objectContaining({
+          event: "commit",
+          samples: firstSamples,
+          energy: {
+            samples: firstSamples,
+            peak: 32768,
+            nonzero_samples: 320,
+            sum_squares: sumSquares,
+            rms: Math.sqrt(sumSquares / firstSamples),
+          },
+        }),
       );
       expect(observations).toContainEqual(
         expect.objectContaining({
@@ -185,7 +217,11 @@ it.each([
         });
         await until(() => messages.some((m) => m.request_id === 6));
         expect(messages.find((m) => m.request_id === 6)?.result).toBe("ok");
-        send({ ...input, utterance_id: 2 });
+        send({
+          ...input,
+          utterance_id: 2,
+          pcm_base64: Buffer.alloc(960).toString("base64"),
+        });
         send({ ...release, request_id: 7, utterance_id: 2 });
         await until(() =>
           messages.some((m) => m.type === "output_done" && m.output_id === 2),
@@ -193,6 +229,18 @@ it.each([
         expect(
           observations.filter((event) => event.event === "commit"),
         ).toHaveLength(2);
+        expect(
+          observations.filter((event) => event.event === "commit")[1],
+        ).toMatchObject({
+          samples: 480,
+          energy: {
+            samples: 480,
+            peak: 0,
+            nonzero_samples: 0,
+            sum_squares: 0,
+            rms: 0,
+          },
+        });
         send({ ...report, output_id: 2 });
         await until(
           () =>
@@ -203,9 +251,83 @@ it.each([
                 event.accepted === true,
             ).length === 2,
         );
-        send({ type: "end", request_id: 8, operation_id });
+        // Explicit input retirement discards energy before the next utterance.
+        send({
+          type: "ptt_press",
+          request_id: 8,
+          operation_id,
+          utterance_id: 3,
+          interrupted_output_id: null,
+          played_samples: 0,
+        });
         await until(() => messages.some((m) => m.request_id === 8));
         expect(messages.find((m) => m.request_id === 8)?.result).toBe("ok");
+        send({ ...input, utterance_id: 3 });
+        send({
+          type: "input_abort",
+          request_id: 9,
+          operation_id,
+          utterance_id: 3,
+        });
+        await until(() => messages.some((m) => m.request_id === 9));
+        expect(messages.find((m) => m.request_id === 9)?.result).toBe("ok");
+        expect(observations).toContainEqual(
+          expect.objectContaining({
+            event: "input_discarded",
+            samples: 480,
+            energy: {
+              samples: 480,
+              peak: 32768,
+              nonzero_samples: 320,
+              sum_squares: sumSquares,
+              rms: Math.sqrt(sumSquares / 480),
+            },
+          }),
+        );
+        send({
+          type: "ptt_press",
+          request_id: 10,
+          operation_id,
+          utterance_id: 4,
+          interrupted_output_id: null,
+          played_samples: 0,
+        });
+        await until(() => messages.some((m) => m.request_id === 10));
+        expect(messages.find((m) => m.request_id === 10)?.result).toBe("ok");
+        send({
+          ...input,
+          utterance_id: 4,
+          pcm_base64: Buffer.alloc(960).toString("base64"),
+        });
+        send({ ...release, request_id: 11, utterance_id: 4 });
+        await until(() =>
+          messages.some((m) => m.type === "output_done" && m.output_id === 3),
+        );
+        expect(
+          observations.filter((event) => event.event === "commit")[2],
+        ).toMatchObject({
+          samples: 480,
+          energy: {
+            samples: 480,
+            peak: 0,
+            nonzero_samples: 0,
+            sum_squares: 0,
+            rms: 0,
+          },
+        });
+        send({ ...report, output_id: 3 });
+        await until(
+          () =>
+            observations.filter(
+              (event) =>
+                event.event === "playback" &&
+                event.state === "complete" &&
+                event.accepted === true,
+            ).length === 3,
+        );
+        send({ type: "end", request_id: 12, operation_id });
+        await until(() => messages.some((m) => m.request_id === 12));
+        expect(messages.find((m) => m.request_id === 12)?.result).toBe("ok");
       }
     }
   } finally {

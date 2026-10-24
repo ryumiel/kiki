@@ -387,7 +387,13 @@ Start and an actual PTT capture/release, it returns a fixture transcript and a
 one-second 440 Hz tone. It does not transcribe the microphone, call a provider,
 run Core or exercise Fallon dialogue. JSON observations report committed sample
 counts, output admission, device-reported playback prefixes, aborts and operation
-retirement; PCM and credentials are not logged. SIGINT/SIGTERM close only this
+retirement. `commit`, `fault_capture` and partial `input_discarded` observations
+include per-utterance `energy`: admitted sample count, absolute peak, nonzero
+sample count, sum of squares and RMS in signed PCM16 sample units. Aggregates
+reset after successful commit/discard and operation retirement; rejected frames
+do not contribute. They distinguish digital silence from nonzero signal, not
+intelligible speech or the acoustic source. No additional PCM is retained and
+PCM/credentials are not logged. SIGINT/SIGTERM close only this
 Host and its private temporary directory. A second test invocation creates a
 separate endpoint; do not substitute or stop a user's Rio service.
 

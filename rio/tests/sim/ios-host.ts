@@ -32,6 +32,21 @@ export async function startIOSHost(
     : { transport: "tcp", host: "127.0.0.1", port: 0, allowLan: false };
   const root = mkdtempSync(join(tmpdir(), "kiki-ios-host-"));
   const provider = new DeterministicProvider(true);
+  // Only aggregate admitted signed PCM16 samples; no additional PCM retention.
+  const emptyEnergy = () => ({
+    samples: 0,
+    peak: 0,
+    nonzero_samples: 0,
+    sum_squares: 0,
+  });
+  let energy = emptyEnergy();
+  const energySnapshot = () => ({
+    ...energy,
+    rms: energy.samples ? Math.sqrt(energy.sum_squares / energy.samples) : 0,
+  });
+  const resetEnergy = () => {
+    energy = emptyEnergy();
+  };
   let gateway!: NativeGateway;
   const session = new ConversationSession(
     {
@@ -60,6 +75,7 @@ export async function startIOSHost(
         gateway.nativeOutputAborted(...args);
       },
       nativeOperationEnded: (...args) => {
+        resetEnergy();
         observe({
           event: "operation_ended",
           operation: args[0],
@@ -106,11 +122,32 @@ export async function startIOSHost(
   const append = provider.appendNativeInput.bind(provider);
   provider.appendNativeInput = (audio) => {
     append(audio);
+    for (let offset = 0; offset < audio.length; offset += 2) {
+      const sample = audio.readInt16LE(offset);
+      energy.samples++;
+      energy.peak = Math.max(energy.peak, Math.abs(sample));
+      energy.nonzero_samples += Number(sample !== 0);
+      energy.sum_squares += sample * sample;
+    }
     if (fault === "capture")
       lose({
         event: "fault_capture",
         operation: session.nativeOperationId(),
         samples: audio.length / 2,
+        energy: energySnapshot(),
+      });
+  };
+  const discard = provider.discardNativeInput.bind(provider);
+  provider.discardNativeInput = () => {
+    const discarded = energySnapshot();
+    discard();
+    resetEnergy();
+    if (discarded.samples > 0)
+      observe({
+        event: "input_discarded",
+        operation: session.nativeOperationId(),
+        samples: discarded.samples,
+        energy: discarded,
       });
   };
   const commit = provider.commitNativeInput.bind(provider);
@@ -119,8 +156,15 @@ export async function startIOSHost(
       (sum, frame) => sum + frame.length / 2,
       0,
     );
+    const committed = energySnapshot();
     commit(turn);
-    observe({ event: "commit", operation: turn?.operationId, samples });
+    resetEnergy();
+    observe({
+      event: "commit",
+      operation: turn?.operationId,
+      samples,
+      energy: committed,
+    });
     if (!turn) return;
     // Run after the session has retired its input and recorded the committed turn.
     queueMicrotask(() => {
