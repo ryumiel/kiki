@@ -270,7 +270,11 @@ The subsequent physical once-only probe at `0d12f89` failed (one test); the
 app remained General / Check devices without Start, input or output. The attached
 app console contained only launch/wait lines and did not identify the native
 cause. Native preparation now writes bounded `KIKI_MEDIA_PREPARE` records to
-standard error, captured by public `devicectl ... process launch --console`.
+standard output, captured by public `devicectl ... process launch --console`.
+The earlier stderr build at `4bc5d83` did not produce records through either
+redirected or PTY console capture; its readiness probe still failed. Local CLI
+help explicitly promises stdout bridging. Diagnostic write errors are ignored
+so an unavailable console cannot turn an observation into a product failure.
 Correlate the numeric owner token across Rust create/readiness result and Swift
 queued/main/session result, elapsed milliseconds, permission/foreground status,
 route port types/counts, retirement notification name, or NSError domain/code.

@@ -63,7 +63,7 @@ private final class DeviceOwner {
     private func preparationLog(_ phase: String, since began: TimeInterval) {
         let elapsed = Int((ProcessInfo.processInfo.systemUptime - began) * 1_000)
         let line = "KIKI_MEDIA_PREPARE token=\(token) elapsed_ms=\(elapsed) \(phase)\n"
-        FileHandle.standardError.write(Data(line.utf8))
+        try? FileHandle.standardOutput.write(contentsOf: Data(line.utf8))
     }
     func prepare() {
         let began = ProcessInfo.processInfo.systemUptime
