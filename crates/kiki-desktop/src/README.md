@@ -112,6 +112,16 @@ capture evidence and late callbacks. It does not establish actual microphone
 permission handling or certify output acoustics. Frontend tests under `desktop/` cover
 explicit endpoint recovery, control availability and pointer-held PTT release.
 
+The native [XCUITest source](../ios/UITests/ClientIdleUITests.swift) drives the
+separately installed app through public accessibility. The standalone
+`KikiClientUITests` scheme owns only its runner; it does not rebuild or inject
+state into Kiki. Select a named test explicitly and supply endpoint/signing/device
+configuration outside source. The [remote guide](../../../docs/ipc/remote-client.md#native-xcuitest-driver)
+owns build/run commands, exact Simulator versus physical allocation, PTT stimulus
+markers and the remaining physical evidence gate. App and runner provenance must
+be recorded separately. No public XCTest lock button is available; lock/unlock
+requires operator coordination.
+
 ### Audio Management
 - `start_audio_capture(device_name: Option<String>)` — Begin microphone input
 - `stop_audio_capture()` — Stop capture

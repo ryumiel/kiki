@@ -89,3 +89,25 @@ targets:
         outputFiles:
           - $(SRCROOT)/Externals/x86_64/${CONFIGURATION}/libapp.a
           - $(SRCROOT)/Externals/arm64/${CONFIGURATION}/libapp.a
+  KikiClientUITests:
+    type: bundle.ui-testing
+    platform: iOS
+    sources:
+      - path: ../../ios/UITests
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.kiki.desktop.uitests
+        PRODUCT_NAME: KikiClientUITests
+        SWIFT_VERSION: "5.0"
+        GENERATE_INFOPLIST_FILE: true
+        CODE_SIGN_STYLE: Automatic
+        TEST_TARGET_NAME: ""
+
+schemes:
+  KikiClientUITests:
+    build:
+      targets:
+        KikiClientUITests: [test]
+    test:
+      config: debug
+      targets: [KikiClientUITests]

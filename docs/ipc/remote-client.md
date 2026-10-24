@@ -162,6 +162,90 @@ system routes rather than desktop device selection. The app requests no
 background audio entitlement. Background/lock/route loss retires media; return
 foreground and use Connect/Recover and Start to create fresh authority.
 
+### Native XCUITest driver
+
+The standalone `KikiClientUITests` scheme builds only the XCTest runner. It has
+no app target dependency, so it does not invoke Tauri's Rust build script or need
+a running Tauri CLI server. Install the intended Kiki app separately and record
+its source/build provenance; runner revision alone cannot identify that app.
+The runner uses `XCUIApplication(bundleIdentifier: "com.kiki.desktop")` and native
+accessibility: `Rio Host` text field, Connect/Recover/Start/End buttons, and the
+`PTT` switch exposed by WKWebView for the pressed-state control. No product
+commands, injected PCM or hidden app state are used.
+
+Set `KIKI_UI_DERIVED` to an ignored build directory (for example,
+`$PWD/target/ios-ui-simulator`). From the repository root, build the Simulator runner:
+
+```bash
+xcodebuild build-for-testing \
+  -project crates/kiki-desktop/gen/apple/kiki-desktop.xcodeproj \
+  -scheme KikiClientUITests -configuration debug \
+  -destination 'generic/platform=iOS Simulator' \
+  -derivedDataPath "$KIKI_UI_DERIVED" CODE_SIGNING_ALLOWED=NO
+rg --files --no-ignore "$KIKI_UI_DERIVED/Build/Products" -g '*.xctestrun'
+```
+
+Select the emitted `.xctestrun` as `KIKI_UI_XCTESTRUN`. For a physical runner, use
+`-destination 'generic/platform=iOS'` and external
+`DEVELOPMENT_TEAM="$KIKI_TEST_TEAM"` instead of disabling signing. Provisioning,
+installation and physical execution belong to the operator; no team or device
+identifier is committed. Run one explicitly selected case:
+
+```bash
+TEST_RUNNER_KIKI_UI_ENDPOINT="$KIKI_UI_ENDPOINT" \
+  xcodebuild test-without-building -xctestrun "$KIKI_UI_XCTESTRUN" \
+  -destination "$KIKI_UI_DESTINATION" -parallel-testing-enabled NO \
+  -only-testing:KikiClientUITests/ClientIdleUITests/testGeneralAudioTurn
+```
+
+Use `platform=iOS Simulator,id=...` or `platform=iOS,id=...` for the destination.
+`TEST_RUNNER_` forwards the endpoint to the runner, not the subject app. Missing
+endpoint explicitly skips connected cases; a zero-test result is not proof.
+Select `testInstalledClientIdleControls` for bootstrap only: it activates the
+installed app and checks disconnected controls without Connect, Start or capture.
+
+`testLocalNetworkDenialThenExplicitRecovery` and
+`testMicrophoneDenialThenExplicitRecovery` are selected physical permission cases.
+They reset only Kiki's corresponding public protected resource while idle,
+re-prompt, deny, assert disabled capture, then explicitly recover. Reset can
+terminate the app; these are idle re-prompt/recovery checks, not active permission
+revocation or seamless drill recovery. Alerts are distinguished by Kiki's exact
+purpose text; unknown alerts or choice labels fail rather than auto-approve.
+
+The General case uses a bounded 14-second public PTT press and a 30-second
+response/listening window before End. `PTT_REQUESTED` cues observation only:
+synchronous XCTest press cannot observe UI admission during the hold. The
+operator must observe actual `Transmitting` on the read-only device view before
+playing acoustic stimulus. `PTT_RELEASED` and response-visible markers record
+UI progress; neither transcript nor elapsed listening time proves completed or
+audible playback. Host/media records and acoustic evidence remain separate.
+
+Initial runner observations on 2026-10-24 are scoped setup/software evidence.
+The first idle-only Simulator pass used the older installed app; the phone
+bootstrap passed one idle case in 5.854 seconds against installed app `9dafcc0`
+on iPhone 17/iOS 27.0.1 (24A446), without tap, type, Connect or permission changes.
+A later Simulator run rebuilt and installed the current `5575bf0` source tree
+(including the `9dafcc0` runtime/Scene changes), then passed the named General
+fixture case once in 56.130 seconds. The production fixture Host committed
+333,600 native input samples, delivered the 24,000-sample tone with generation
+completion, accepted measured prefixes through complete, and observed End.
+This was Simulator microphone input and deterministic output, not cloud General
+conversation or physical iPhone acoustics. An earlier caret-based endpoint erase
+and an in-press predicate watcher failed; public keyboard Select All replaced the
+erase, and no unsupported `PTT_ACTIVE` claim remains. One zero-test invocation
+was excluded; only an actual executed named case is counted.
+
+Verification allocation has two reasons for physical work. Real routes,
+acoustics and Local Network privacy are not equivalently established in Simulator.
+The issue also expressly requires physical microphone permission denial/recovery,
+OS interruption, background/lock/foreground retirement, loss during capture and
+playback, and a complete LAN General/Fallon journey with fresh-drill recovery.
+Run those required physical cases once with their actual route/stimulus recorded.
+UI/endpoint/control regressions and the version/busy/order/bounds/deadline/stale
+protocol matrix stay in automated or Simulator checks. Idle bootstrap is setup,
+not voice acceptance. Continuous Fallon and remaining named lifecycle/loss driver
+methods are not yet supplied by this first runner increment.
+
 ### Deterministic production Rio gateway for iOS
 
 For a credential-free General media/lifecycle check, start this test-owned Host:

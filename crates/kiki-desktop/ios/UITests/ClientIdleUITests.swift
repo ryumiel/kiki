@@ -1,0 +1,216 @@
+import XCTest
+
+/// Public accessibility only: this runner controls the separately installed app.
+final class ClientIdleUITests: XCTestCase {
+    func testInstalledClientIdleControls() throws {
+        continueAfterFailure = false
+        let app = XCUIApplication(bundleIdentifier: "com.kiki.desktop")
+        XCTContext.runActivity(named: "KIKI_UI_PHASE idle-probe") { _ in
+            app.activate()
+            XCTAssertTrue(app.wait(for: .runningForeground, timeout: 30), "Installed Kiki did not reach foreground")
+            let endpoint = app.textFields["Rio Host"].firstMatch
+            XCTAssertTrue(endpoint.waitForExistence(timeout: 30), "Rio Host field unavailable: \(app.debugDescription)")
+            let connect = app.buttons["Connect / Recover"].firstMatch
+            let start = app.buttons["Start"].firstMatch
+            // WKWebView exposes the aria-pressed PTT control as a Switch.
+            let ptt = app.switches["PTT"].firstMatch
+            XCTAssertTrue(connect.waitForExistence(timeout: 5))
+            XCTAssertTrue(start.waitForExistence(timeout: 5))
+            XCTAssertTrue(ptt.waitForExistence(timeout: 5), "PTT control unavailable: \(app.debugDescription)")
+            XCTAssertTrue(endpoint.isEnabled)
+            XCTAssertTrue(connect.isEnabled)
+            XCTAssertFalse(start.isEnabled, "Idle probe requires a disconnected client; no operation is admitted")
+            XCTAssertFalse(ptt.isEnabled, "Idle probe must not capture or connect")
+            XCTAssertTrue(app.buttons["End"].firstMatch.exists)
+        }
+    }
+
+    func testLocalNetworkDenialThenExplicitRecovery() throws {
+        #if targetEnvironment(simulator)
+        throw XCTSkip("Local Network privacy acceptance requires a physical iPhone")
+        #else
+        continueAfterFailure = false
+        let endpoint = try configuredEndpoint()
+        let app = XCUIApplication(bundleIdentifier: "com.kiki.desktop")
+        app.activate()
+        try requireIdle(app)
+        // Public app-scoped reset can terminate Kiki; this is idle re-prompting,
+        // not proof of revocation during an active operation.
+        app.terminate()
+        app.resetAuthorizationStatus(for: .localNetwork)
+        app.activate()
+        try enterEndpointAndConnect(app, endpoint)
+        try settlePermissions(app, allowLAN: false, requireLANPrompt: true)
+        XCTAssertTrue(app.staticTexts["Disconnected"].exists)
+        XCTAssertFalse(app.buttons["Start"].firstMatch.isEnabled)
+        XCTAssertFalse(app.switches["PTT"].firstMatch.isEnabled)
+        print("KIKI_UI_PHASE LAN_DENIED_IDLE")
+
+        app.terminate()
+        app.resetAuthorizationStatus(for: .localNetwork)
+        app.activate()
+        try requireIdle(app)
+        try enterEndpointAndConnect(app, endpoint)
+        try settlePermissions(app, allowLAN: true, requireLANPrompt: true)
+        try waitUntil("explicit recovery reaches idle readiness") {
+            app.staticTexts["Ready to start"].exists
+        }
+        XCTAssertTrue(app.buttons["Start"].firstMatch.isEnabled)
+        XCTAssertFalse(app.switches["PTT"].firstMatch.isEnabled)
+        print("KIKI_UI_PHASE LAN_ALLOWED_EXPLICIT_RECOVERY_IDLE")
+        #endif
+    }
+
+    func testMicrophoneDenialThenExplicitRecovery() throws {
+        #if targetEnvironment(simulator)
+        throw XCTSkip("Issue-required physical microphone permission case; simulator equivalent is separate")
+        #else
+        continueAfterFailure = false
+        let endpoint = try configuredEndpoint()
+        let app = XCUIApplication(bundleIdentifier: "com.kiki.desktop")
+        app.activate()
+        try requireIdle(app)
+        app.terminate()
+        app.resetAuthorizationStatus(for: .microphone)
+        app.activate()
+        try enterEndpointAndConnect(app, endpoint)
+        try settlePermissions(app, allowLAN: true, requireLANPrompt: false, allowMic: false, requireMicPrompt: true)
+        XCTAssertFalse(app.buttons["Start"].firstMatch.isEnabled)
+        XCTAssertFalse(app.switches["PTT"].firstMatch.isEnabled)
+        print("KIKI_UI_PHASE MIC_DENIED_IDLE")
+        app.terminate()
+        app.resetAuthorizationStatus(for: .microphone)
+        app.activate()
+        try enterEndpointAndConnect(app, endpoint)
+        try settlePermissions(app, allowLAN: true, requireLANPrompt: false, allowMic: true, requireMicPrompt: true)
+        XCTAssertTrue(app.buttons["Start"].firstMatch.isEnabled)
+        XCTAssertFalse(app.switches["PTT"].firstMatch.isEnabled)
+        print("KIKI_UI_PHASE MIC_ALLOWED_EXPLICIT_RECOVERY_IDLE")
+        #endif
+    }
+
+    func testGeneralAudioTurn() throws {
+        continueAfterFailure = false
+        let endpoint = try configuredEndpoint()
+        let app = XCUIApplication(bundleIdentifier: "com.kiki.desktop")
+        app.activate()
+        try requireIdle(app)
+        try enterEndpointAndConnect(app, endpoint)
+        try settlePermissions(app, allowLAN: true, requireLANPrompt: false)
+        try waitUntil("General idle readiness") {
+            app.staticTexts["Ready to start"].exists && app.staticTexts["General"].exists
+        }
+        let start = app.buttons["Start"].firstMatch
+        XCTAssertTrue(start.isEnabled && start.isHittable)
+        start.tap()
+        try waitUntil("explicit Start admitted") { app.staticTexts["Session active"].exists }
+        try holdPTT(app, phase: "GENERAL", seconds: 14)
+        try waitUntil("Rio response transcript", timeout: 60) { app.staticTexts["Rio"].exists }
+        print("KIKI_UI_PHASE GENERAL_RESPONSE_VISIBLE_LISTEN_WINDOW_BEGIN")
+        // Observation time only. This neither observes nor proves playback completion.
+        RunLoop.current.run(until: Date().addingTimeInterval(30))
+        print("KIKI_UI_PHASE GENERAL_LISTEN_WINDOW_END")
+        app.buttons["End"].firstMatch.tap()
+        try waitUntil("End returns idle") { app.staticTexts["Ready to start"].exists }
+        XCTAssertFalse(app.switches["PTT"].firstMatch.isEnabled)
+    }
+
+    private func configuredEndpoint() throws -> String {
+        guard let endpoint = ProcessInfo.processInfo.environment["KIKI_UI_ENDPOINT"], !endpoint.isEmpty else {
+            throw XCTSkip("Set TEST_RUNNER_KIKI_UI_ENDPOINT for this explicitly selected connected case")
+        }
+        return endpoint
+    }
+
+    private func requireIdle(_ app: XCUIApplication) throws {
+        try waitUntil("known idle client; active operations are never reset by setup") {
+            app.staticTexts["Disconnected"].exists || app.staticTexts["Ready to start"].exists
+        }
+        XCTAssertFalse(app.switches["PTT"].firstMatch.isEnabled)
+    }
+
+    private func enterEndpointAndConnect(_ app: XCUIApplication, _ endpoint: String) throws {
+        let field = app.textFields["Rio Host"].firstMatch
+        XCTAssertTrue(field.waitForExistence(timeout: 15) && field.isHittable)
+        field.tap()
+        // Public keyboard Select All avoids assuming where a tap placed the caret.
+        field.typeKey("a", modifierFlags: .command)
+        field.typeText(XCUIKeyboardKey.delete.rawValue)
+        field.typeText(endpoint)
+        XCTAssertEqual(field.value as? String, endpoint, "Endpoint replacement did not select the entire old value")
+        let connect = app.buttons["Connect / Recover"].firstMatch
+        XCTAssertTrue(connect.isEnabled && connect.isHittable)
+        connect.tap()
+    }
+
+    private func settlePermissions(_ app: XCUIApplication, allowLAN: Bool, requireLANPrompt: Bool, allowMic: Bool = true, requireMicPrompt: Bool = false) throws {
+        let system = XCUIApplication(bundleIdentifier: "com.apple.springboard")
+        var answeredLAN = false
+        var answeredMic = false
+        var recoveredAfterMicGrant = false
+        let deadline = Date().addingTimeInterval(40)
+        while Date() < deadline {
+            let alert = [system.alerts.firstMatch, app.alerts.firstMatch].first { $0.exists }
+            if let alert {
+                let text = alert.staticTexts.allElementsBoundByIndex.map { $0.label }.joined(separator: " ")
+                let allow: Bool
+                let resource: String
+                if text.contains("Kiki connects to your configured Rio Host on your trusted local network.") {
+                    allow = allowLAN
+                    resource = "LAN"
+                    answeredLAN = true
+                } else if text.contains("Kiki captures your voice only while an admitted push-to-talk utterance is held.") {
+                    allow = allowMic
+                    resource = "MIC"
+                    answeredMic = true
+                } else {
+                    XCTFail("Unknown OS alert; no automatic approval: \(text)")
+                    throw FlowFailure.unexpectedState
+                }
+                let labels = allow ? ["Allow", "OK"] : ["Don’t Allow", "Don't Allow"]
+                guard let button = labels.map({ alert.buttons[$0].firstMatch }).first(where: { $0.exists && $0.isHittable }) else {
+                    XCTFail("Expected explicit permission choice missing: \(alert.debugDescription)")
+                    throw FlowFailure.unexpectedState
+                }
+                print("KIKI_UI_PHASE PERMISSION_\(resource)_\(allow ? "ALLOW" : "DENY")")
+                button.tap()
+            } else if (!requireLANPrompt || answeredLAN) && (!requireMicPrompt || answeredMic) && app.buttons["Connect / Recover"].firstMatch.exists {
+                if allowLAN && allowMic && app.staticTexts["Ready to start"].exists { return }
+                if !allowLAN && app.staticTexts["Disconnected"].exists { return }
+                if !allowMic && app.staticTexts["Check devices"].exists { return }
+                if allowLAN && allowMic && answeredMic && !recoveredAfterMicGrant && app.staticTexts["Check devices"].exists {
+                    print("KIKI_UI_PHASE MIC_GRANTED_EXPLICIT_RECOVER")
+                    recoveredAfterMicGrant = true
+                    app.buttons["Connect / Recover"].firstMatch.tap()
+                }
+            }
+            // State polling cadence, never evidence that a permission/action succeeded.
+            RunLoop.current.run(until: Date().addingTimeInterval(0.1))
+        }
+        XCTFail("Permission/setup did not reach its required observed state: \(app.debugDescription)")
+        throw FlowFailure.unexpectedState
+    }
+
+    private func holdPTT(_ app: XCUIApplication, phase: String, seconds: TimeInterval) throws {
+        let ptt = app.switches["PTT"].firstMatch
+        XCTAssertTrue(ptt.isEnabled && ptt.isHittable)
+        // This synchronous public gesture cannot poll UI while it is held.
+        // REQUESTED only cues the operator to inspect the read-only device view.
+        // External stimulus must wait for observed Transmitting, never this log.
+        print("KIKI_UI_PHASE \(phase)_PTT_REQUESTED hold_seconds=\(seconds)")
+        ptt.press(forDuration: seconds)
+        print("KIKI_UI_PHASE \(phase)_PTT_RELEASED")
+        try waitUntil("PTT released") { (ptt.value as? String) == "0" }
+    }
+
+    private func waitUntil(_ description: String, timeout: TimeInterval = 30, condition: @escaping () -> Bool) throws {
+        let state = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in condition() }, object: nil)
+        guard XCTWaiter.wait(for: [state], timeout: timeout) == .completed else {
+            XCTFail("Timed out: \(description)")
+            throw FlowFailure.unexpectedState
+        }
+    }
+
+    private enum FlowFailure: Error { case unexpectedState }
+
+}
