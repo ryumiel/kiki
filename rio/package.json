@@ -16,6 +16,7 @@
     "text-test": "npx tsx src/cli-text.ts",
     "simulation": "node -r ts-node/register src/cli-simulation.ts",
     "test:simulation": "node -r ts-node/register tests/sim/control-loop.ts",
+    "test:offline-remote": "node -r ts-node/register tests/sim/native-client.ts --tcp",
     "test:offline-native": "node -r ts-node/register tests/sim/native-client.ts"
   },
   "dependencies": {

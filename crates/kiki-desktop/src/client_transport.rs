@@ -12,10 +12,7 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use std::fs;
 use std::io::{Read, Write};
 #[cfg(unix)]
-use std::os::unix::{
-    fs::{FileTypeExt, MetadataExt},
-    net::UnixStream,
-};
+use std::os::unix::fs::{FileTypeExt, MetadataExt};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Arc};
@@ -30,6 +27,11 @@ mod client_transport_offline_peer_driver;
 #[cfg(all(test, target_os = "macos"))]
 #[path = "client_transport_live_training_driver.rs"]
 mod client_transport_live_training_driver;
+
+#[path = "client_endpoint.rs"]
+mod client_endpoint;
+use client_endpoint::ClientStream;
+pub(crate) use client_endpoint::Endpoint;
 
 const TICK: Duration = Duration::from_millis(10);
 const SILENCE: Duration = Duration::from_secs(5);
@@ -66,7 +68,8 @@ pub(crate) struct ClientTransport {
 }
 
 impl ClientTransport {
-    pub(crate) fn spawn(path: PathBuf, snapshot: Arc<Mutex<ClientSnapshot>>) -> Self {
+    pub(crate) fn spawn(path: impl Into<Endpoint>, snapshot: Arc<Mutex<ClientSnapshot>>) -> Self {
+        let path = path.into();
         let (tx, rx) = mpsc::sync_channel(32);
         let (end_tx, end_rx) = mpsc::sync_channel(1);
         let urgent_end = Arc::new(AtomicBool::new(false));
@@ -173,14 +176,14 @@ struct Upload {
 }
 
 struct Worker {
-    path: PathBuf,
+    endpoint: Endpoint,
     snapshot: Arc<Mutex<ClientSnapshot>>,
     rx: mpsc::Receiver<Command>,
     end_rx: mpsc::Receiver<Command>,
     urgent_end: Arc<AtomicBool>,
     stopped: Arc<AtomicBool>,
     #[cfg(unix)]
-    socket: Option<UnixStream>,
+    socket: Option<ClientStream>,
     decoder: Option<Decoder>,
     writer: VecDeque<Line>,
     media_bytes: usize,
@@ -236,7 +239,7 @@ struct LiveMetrics {
 
 impl Worker {
     fn new(
-        path: PathBuf,
+        path: impl Into<Endpoint>,
         snapshot: Arc<Mutex<ClientSnapshot>>,
         rx: mpsc::Receiver<Command>,
         end_rx: mpsc::Receiver<Command>,
@@ -245,7 +248,7 @@ impl Worker {
     ) -> Self {
         let now = Instant::now();
         Self {
-            path,
+            endpoint: path.into(),
             snapshot,
             rx,
             end_rx,
@@ -329,17 +332,8 @@ impl Worker {
             self.snapshot.lock().recovery = "Device cleanup or route failed; restart Kiki".into();
             return;
         }
-        if let Err(reason) = inspect_endpoint(&self.path) {
-            self.snapshot.lock().recovery = reason;
-            return;
-        }
-        #[cfg(unix)]
-        match UnixStream::connect(&self.path) {
+        match self.endpoint.connect() {
             Ok(socket) => {
-                if socket.set_nonblocking(true).is_err() {
-                    self.snapshot.lock().recovery = "cannot configure client socket".into();
-                    return;
-                }
                 self.socket = Some(socket);
                 self.decoder = Decoder::new(Direction::Server).ok();
                 self.last_received = Instant::now();
@@ -355,10 +349,7 @@ impl Worker {
                     self.disconnect("cannot send hello");
                 }
             }
-            Err(_) => {
-                self.snapshot.lock().recovery =
-                    "Rio is unavailable; start the separately configured native Rio service".into()
-            }
+            Err(reason) => self.snapshot.lock().recovery = reason,
         }
     }
     fn command(&mut self, command: Command) {
@@ -1871,7 +1862,7 @@ mod tests {
     use super::*;
     use std::io::{BufRead, BufReader};
     use std::os::unix::fs::PermissionsExt;
-    use std::os::unix::net::UnixListener;
+    use std::os::unix::net::{UnixListener, UnixStream};
 
     const OP: &str = "0123456789abcdef0123456789abcdef";
 
@@ -1919,7 +1910,7 @@ mod tests {
         fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
         (root, path, listener)
     }
-    fn read(reader: &mut BufReader<UnixStream>, expected: &str) -> Value {
+    fn read<S: Read>(reader: &mut BufReader<S>, expected: &str) -> Value {
         loop {
             let mut line = String::new();
             reader.read_line(&mut line).unwrap();
@@ -1931,7 +1922,7 @@ mod tests {
             assert_eq!(value["type"], "heartbeat");
         }
     }
-    fn send(reader: &mut BufReader<UnixStream>, value: Value) {
+    fn send<S: Write>(reader: &mut BufReader<S>, value: Value) {
         reader
             .get_mut()
             .write_all(&native_client::encode(Direction::Server, &value).unwrap())
@@ -1946,6 +1937,204 @@ mod tests {
             thread::sleep(TICK);
         }
         panic!("attachment was not ready: {}", state.lock().recovery);
+    }
+
+    #[test]
+    fn tcp_incompatible_version_never_prepares_media_and_explains_update() {
+        let _media_guard = crate::native_media::TEST_MEDIA_LOCK.lock();
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let state = snapshot(Path::new("tcp-fixture"));
+        let transport = ClientTransport::spawn(
+            Endpoint::Tcp(listener.local_addr().unwrap()),
+            Arc::clone(&state),
+        );
+        let (socket, _) = listener.accept().unwrap();
+        socket
+            .set_read_timeout(Some(Duration::from_secs(2)))
+            .unwrap();
+        let mut peer = BufReader::new(socket);
+        let hello = read(&mut peer, "hello");
+        send(
+            &mut peer,
+            json!({"type":"hello_reply","version":2,"mode":"general","request_id":hello["request_id"],"result":"invalid","reason":"unsupported_version"}),
+        );
+        let mut bytes = [0; 1];
+        assert_eq!(peer.read(&mut bytes).unwrap(), 0);
+        assert!(state
+            .lock()
+            .recovery
+            .contains("Update both Rio and the client"));
+        assert_eq!(state.lock().conversation_mode, None);
+        assert!(!state.lock().input_ready);
+        assert!(!state.lock().operation_active);
+        transport.stop();
+    }
+
+    #[test]
+    fn tcp_failed_connect_keeps_media_unallocated() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let endpoint = Endpoint::Tcp(listener.local_addr().unwrap());
+        drop(listener);
+        let (_tx, rx) = mpsc::sync_channel(1);
+        let (_end_tx, end_rx) = mpsc::sync_channel(1);
+        let state = snapshot(Path::new("tcp-fixture"));
+        let mut worker = Worker::new(
+            endpoint,
+            state.clone(),
+            rx,
+            end_rx,
+            Arc::new(AtomicBool::new(false)),
+            Arc::new(AtomicBool::new(false)),
+        );
+        worker.attach();
+        assert!(worker.socket.is_none());
+        assert!(worker.media.is_none());
+        assert!(worker.pending.is_empty());
+        assert!(!state.lock().service_ready);
+        assert!(state.lock().recovery.contains("KIKI_RIO_CLIENT_ENDPOINT"));
+    }
+
+    #[test]
+    fn tcp_worker_orders_hello_start_capture_release_playback_and_end() {
+        let _media_guard = crate::native_media::TEST_MEDIA_LOCK.lock();
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let state = snapshot(Path::new("tcp-fixture"));
+        let transport = ClientTransport::spawn(
+            Endpoint::Tcp(listener.local_addr().unwrap()),
+            Arc::clone(&state),
+        );
+        let (socket, _) = listener.accept().unwrap();
+        socket
+            .set_read_timeout(Some(Duration::from_secs(3)))
+            .unwrap();
+        let mut peer = BufReader::new(socket);
+        let hello = read(&mut peer, "hello");
+        assert_eq!(hello["version"], 2);
+        send(
+            &mut peer,
+            json!({"type":"hello_reply","version":2,"mode":"general","request_id":hello["request_id"],"result":"ok","reason":"version_accepted"}),
+        );
+        let ready = read(&mut peer, "media_ready");
+        assert_eq!(ready["ready"], true);
+        send(
+            &mut peer,
+            json!({"type":"reply","request_id":ready["request_id"],"result":"ok","operation_id":null,"reason":"media_updated"}),
+        );
+        wait_ready(&state);
+        assert!(!state.lock().operation_active);
+        let (tx, rx) = oneshot::channel();
+        transport.send(Command::Start(tx)).unwrap();
+        let start = read(&mut peer, "start");
+        send(
+            &mut peer,
+            json!({"type":"reply","request_id":start["request_id"],"result":"ok","operation_id":OP,"reason":"operation_started"}),
+        );
+        assert!(rx.blocking_recv().unwrap().unwrap().operation_active);
+        let (tx, rx) = oneshot::channel();
+        transport.send(Command::Ptt(true, tx)).unwrap();
+        let press = read(&mut peer, "ptt_press");
+        send(
+            &mut peer,
+            json!({"type":"reply","request_id":press["request_id"],"result":"ok","operation_id":OP,"reason":"input_admitted"}),
+        );
+        assert!(rx.blocking_recv().unwrap().unwrap().ptt_pressed);
+        transport
+            .send(Command::InjectSamples(vec![0.1; 960]))
+            .unwrap();
+        let audio = read(&mut peer, "input_audio");
+        assert_eq!(audio["start_sample"], 0);
+        assert_eq!(audio["utterance_id"], press["utterance_id"]);
+        let (tx, rx) = oneshot::channel();
+        transport.send(Command::Ptt(false, tx)).unwrap();
+        assert!(!rx.blocking_recv().unwrap().unwrap().ptt_pressed);
+        let mut total = STANDARD
+            .decode(audio["pcm_base64"].as_str().unwrap())
+            .unwrap()
+            .len()
+            / 2;
+        let release = loop {
+            let mut line = String::new();
+            peer.read_line(&mut line).unwrap();
+            let value: Value = serde_json::from_str(&line).unwrap();
+            match value["type"].as_str().unwrap() {
+                "input_audio" => {
+                    assert_eq!(value["start_sample"], total);
+                    total += STANDARD
+                        .decode(value["pcm_base64"].as_str().unwrap())
+                        .unwrap()
+                        .len()
+                        / 2;
+                }
+                "ptt_release" => break value,
+                "heartbeat" => {}
+                other => panic!("unexpected {other}"),
+            }
+        };
+        assert!(total > 0);
+        assert_eq!(release["final_samples"], total);
+        send(
+            &mut peer,
+            json!({"type":"reply","request_id":release["request_id"],"result":"ok","operation_id":OP,"reason":"input_committed"}),
+        );
+        send(
+            &mut peer,
+            json!({"type":"output_audio","operation_id":OP,"output_id":1,"start_sample":0,"pcm_base64":STANDARD.encode([0u8;960])}),
+        );
+        send(
+            &mut peer,
+            json!({"type":"output_done","operation_id":OP,"output_id":1,"final_samples":480}),
+        );
+        let output_deadline = Instant::now() + Duration::from_secs(2);
+        loop {
+            let (tx, mut rx) = oneshot::channel();
+            transport.send(Command::InspectMedia(tx)).unwrap();
+            let media = loop {
+                match rx.try_recv() {
+                    Ok(media) => break media,
+                    Err(oneshot::error::TryRecvError::Closed) => {
+                        panic!("media inspection channel closed")
+                    }
+                    Err(oneshot::error::TryRecvError::Empty) => {
+                        assert!(
+                            Instant::now() < output_deadline,
+                            "media inspection timed out"
+                        );
+                        thread::sleep(TICK);
+                    }
+                }
+            };
+            if media["output_active"] == true {
+                break;
+            }
+            assert!(
+                Instant::now() < output_deadline,
+                "TCP output was not admitted"
+            );
+            thread::sleep(TICK);
+        }
+        transport.send(Command::DrainOutput(960)).unwrap();
+        loop {
+            let playback = read(&mut peer, "playback");
+            if playback["state"] == "complete" {
+                assert_eq!(playback["played_samples"], 480);
+                break;
+            }
+        }
+        transport.end_now();
+        let end = read(&mut peer, "end");
+        send(
+            &mut peer,
+            json!({"type":"reply","request_id":end["request_id"],"result":"ok","operation_id":null,"reason":"operation_ended"}),
+        );
+        assert!(!state.lock().operation_active);
+        drop(peer);
+        let until = Instant::now() + Duration::from_secs(1);
+        while state.lock().service_ready && Instant::now() < until {
+            thread::sleep(TICK);
+        }
+        assert_eq!(state.lock().conversation_mode, None);
+        assert!(!state.lock().ptt_pressed);
+        transport.stop();
     }
 
     #[test]
@@ -2239,7 +2428,7 @@ mod tests {
         let (socket, peer) = UnixStream::pair().unwrap();
         socket.set_nonblocking(true).unwrap();
         peer.set_read_timeout(Some(Duration::from_secs(1))).unwrap();
-        worker.socket = Some(socket);
+        worker.socket = Some(socket.into());
         worker.decoder = Some(Decoder::new(Direction::Server).unwrap());
         worker.hello = true;
         worker.mode = Some(ConversationMode::Training);
@@ -3207,7 +3396,7 @@ mod tests {
         let (socket, peer) = UnixStream::pair().unwrap();
         socket.set_nonblocking(true).unwrap();
         peer.set_read_timeout(Some(Duration::from_secs(1))).unwrap();
-        worker.socket = Some(socket);
+        worker.socket = Some(socket.into());
         worker.decoder = Some(Decoder::new(Direction::Server).unwrap());
         worker.hello = true;
         worker.prepare_media();
@@ -3308,7 +3497,7 @@ mod tests {
         let (socket, peer) = UnixStream::pair().unwrap();
         socket.set_nonblocking(true).unwrap();
         peer.set_read_timeout(Some(Duration::from_secs(1))).unwrap();
-        worker.socket = Some(socket);
+        worker.socket = Some(socket.into());
         worker.decoder = Some(Decoder::new(Direction::Server).unwrap());
         worker.hello = true;
         worker.ready_sent = true;
@@ -3369,7 +3558,7 @@ mod tests {
         assert_eq!(worker.writer.front().unwrap().bytes, end_line);
 
         let (socket, peer) = UnixStream::pair().unwrap();
-        worker.socket = Some(socket);
+        worker.socket = Some(socket.into());
         peer.set_read_timeout(Some(Duration::from_secs(1))).unwrap();
         worker.write();
         let mut reader = BufReader::new(peer);
@@ -3400,7 +3589,7 @@ mod tests {
         let (socket, peer) = UnixStream::pair().unwrap();
         socket.set_nonblocking(true).unwrap();
         peer.set_read_timeout(Some(Duration::from_secs(1))).unwrap();
-        worker.socket = Some(socket);
+        worker.socket = Some(socket.into());
         worker.decoder = Some(Decoder::new(Direction::Server).unwrap());
         worker.hello = true;
         worker.operation = Some(OP.into());
@@ -3469,7 +3658,7 @@ mod tests {
         let (socket, peer) = UnixStream::pair().unwrap();
         socket.set_nonblocking(true).unwrap();
         peer.set_read_timeout(Some(Duration::from_secs(1))).unwrap();
-        worker.socket = Some(socket);
+        worker.socket = Some(socket.into());
         worker.decoder = Some(Decoder::new(Direction::Server).unwrap());
         worker.hello = true;
         worker.media = Some(DeviceMedia::test_idle());
@@ -3522,7 +3711,7 @@ mod tests {
         let (socket, peer) = UnixStream::pair().unwrap();
         socket.set_nonblocking(true).unwrap();
         peer.set_read_timeout(Some(Duration::from_secs(1))).unwrap();
-        worker.socket = Some(socket);
+        worker.socket = Some(socket.into());
         worker.decoder = Some(Decoder::new(Direction::Server).unwrap());
         worker.hello = true;
         worker.ended_operation = Some(OP.into());
@@ -3573,7 +3762,7 @@ mod tests {
         let (socket, peer) = UnixStream::pair().unwrap();
         socket.set_nonblocking(true).unwrap();
         peer.set_read_timeout(Some(Duration::from_secs(1))).unwrap();
-        worker.socket = Some(socket);
+        worker.socket = Some(socket.into());
         worker.decoder = Some(Decoder::new(Direction::Server).unwrap());
         worker.hello = true;
         let mut reader = BufReader::new(peer);
@@ -3648,7 +3837,7 @@ mod tests {
         let original = worker.writer.front().unwrap().bytes.clone();
         let (socket, peer) = UnixStream::pair().unwrap();
         peer.set_read_timeout(Some(Duration::from_secs(1))).unwrap();
-        worker.socket = Some(socket);
+        worker.socket = Some(socket.into());
         worker
             .socket
             .as_mut()
@@ -3685,7 +3874,7 @@ mod tests {
             Arc::new(AtomicBool::new(false)),
         );
         let (socket, peer) = UnixStream::pair().unwrap();
-        worker.socket = Some(socket);
+        worker.socket = Some(socket.into());
         peer.set_read_timeout(Some(Duration::from_secs(1))).unwrap();
         let mut reader = BufReader::new(peer);
         worker.hello = true;
@@ -3722,7 +3911,7 @@ mod tests {
             Arc::new(AtomicBool::new(false)),
         );
         let (socket, peer) = UnixStream::pair().unwrap();
-        worker.socket = Some(socket);
+        worker.socket = Some(socket.into());
         peer.set_read_timeout(Some(Duration::from_secs(1))).unwrap();
         let mut reader = BufReader::new(peer);
         worker.hello = true;
@@ -3766,7 +3955,7 @@ mod tests {
         );
         worker.decoder = Some(Decoder::new(Direction::Server).unwrap());
         let (socket, peer) = UnixStream::pair().unwrap();
-        worker.socket = Some(socket);
+        worker.socket = Some(socket.into());
         peer.set_read_timeout(Some(Duration::from_secs(1))).unwrap();
         let mut reader = BufReader::new(peer);
         worker.hello = true;
@@ -3835,7 +4024,7 @@ mod tests {
             worker.hello = true;
             worker.decoder = Some(Decoder::new(Direction::Server).unwrap());
             let (socket, peer) = UnixStream::pair().unwrap();
-            worker.socket = Some(socket);
+            worker.socket = Some(socket.into());
             peer.set_read_timeout(Some(Duration::from_secs(1))).unwrap();
             let mut reader = BufReader::new(peer);
             let fields = if kind == "outcomes" {

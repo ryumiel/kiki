@@ -36,13 +36,21 @@ wire values are independent of application and package versions.
 
 `checklist-action.schema.json` owns the strict action object for checklist tool requests. `tool-request.schema.json` conditionally applies it to canonical `CHK.*` and legacy `CHECKLIST.*` envelopes; checklist content remains owned by `checklists.json`.
 
-`native-client.schema.json` owns the implemented v2 local desktop–Rio JSON messages,
+`native-client.schema.json` owns the implemented shared v2 desktop–Rio JSON messages,
 including DCS, General and Training mode reporting and optional Training
 transcript display roles. Role-bearing transcripts require updated peers; strict
 older clients reject the additional property. Training extends the enum;
 older clients reject it before media, while the fixed v2 media profile is retained.
-`native-client-v2.json` owns its supported version, fixed transport/audio profile
-and wire limits. Directional `NativeClientMessage` and `NativeServerMessage` types
+`native-client-v2.json` owns its supported version, shared audio profile and wire
+limits, plus Unix-only transport/path settings. `remote-client-v2.json` is a
+consumer-facing data contract owning TCP binding defaults and explicit
+plaintext/operator-managed-network trust metadata. It references the shared
+profile without duplicating messages, version, audio or bounds. The
+[remote guide](../docs/ipc/remote-client.md) owns network setup and access.
+`rio/scripts/validate-remote-client-contract.cjs`, invoked by `validate:contracts`,
+checks the remote metadata and its shared-profile reference. No generated wire
+mirror changes for the TCP binding. Directional `NativeClientMessage` and
+`NativeServerMessage` types
 in Rio and desktop `generated-types.ts` are generated from the schema definitions
 by `scripts/codegen/generate-types.js`; codecs remain authoritative for runtime
 conditional validation.

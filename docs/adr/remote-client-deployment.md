@@ -28,7 +28,13 @@ message schema, codecs, shared fixtures, and session lifecycle remain the
 starting point. Host and client use one supported application protocol version. Mismatched peers
 are rejected before operation admission with update guidance; no backward
 compatibility, negotiation, or fallback decoder is required. The [native-client contract](../ipc/native-client.md) retains message authority.
-Document network binding and access separately without duplicating that schema.
+Use a TCP byte-stream adapter with unchanged v2 NDJSON and the existing gateway
+and session. Select one listener per Rio process, preserving single-owner
+admission. Default network binding is loopback; a specific trusted LAN address
+requires explicit opt-in. TCP has no authentication or encryption: destination
+configuration and version checks do not authenticate the Host, and Unix
+filesystem trust does not apply. The [remote IPC guide](../ipc/remote-client.md)
+owns binding and access procedure without duplicating message authority.
 
 The remote protocol is developed first on one Mac, with Rio and a separate
 client process using the intended remote transport over loopback. The gateway
@@ -36,16 +42,11 @@ feeds the existing Rio session engine. This is the same remote contract that
 iOS will consume, not a second temporary protocol or network exposure of the
 private native socket. Physical Host/iOS qualification remains the final gate.
 
-Design and implement the network transport adapter together with the Mac gateway,
-client, contract artifacts, and tests in one coherent delivery. A complete
-standalone protocol specification is not a prerequisite. Reuse the current
-message shapes and bounds unless concrete implementation or test evidence
-requires a change; any such change updates the shared authority and consumers.
-The current profile also contains Unix-socket-specific settings, so distinguish
-shared wire/audio limits from local endpoint rules when adding network binding. Resolve transport,
-access assumptions, and any architectural choices explicitly before implementing
-the affected part, and keep the authoritative contract and documentation aligned
-with each implemented exchange. Existing repository approval rules still apply.
+The Mac adapter, gateway, client, binding metadata and tests are delivered
+coherently against the shared message shapes and bounds. Network metadata
+references the shared profile; Unix endpoint rules remain local. Any later
+wire change must update the shared authority and affected consumers together.
+Existing repository approval rules still apply.
 
 ## Rationale
 
@@ -53,7 +54,8 @@ Keeping iOS client-only reuses the qualified Host experience and avoids
 distributing provider credentials or domain execution. Separating the two
 network boundaries lets iOS proceed without a remote DCS runtime. A LAN scope
 and one supported protocol version limit the initial deployment and maintenance
-burden to the concrete paired-client use case.
+burden to the concrete paired-client use case. TCP reuses the existing byte-stream
+codecs, bounded writer and Rust worker without introducing another framing layer.
 
 A single-Mac first implementation isolates protocol and lifecycle failures from
 iOS device integration while preserving the intended process boundary. iOS
@@ -63,6 +65,8 @@ features and missing lifecycle behavior early.
 
 ## Rejected alternatives
 
+- Add WebSocket framing for the first client hop: TCP already fits the existing
+  stream gateway and worker; no first-delivery requirement justifies another adapter.
 - Define a second remote application protocol by default: duplicates existing
   codecs, lifecycle behavior, and fixtures without a demonstrated need.
 
@@ -83,9 +87,11 @@ features and missing lifecycle behavior early.
 
 ## Consequences
 
-Remote support is not implemented or qualified by this decision. Minimal setup,
-foreground media behavior, access assumptions, and the network binding remain
-pending. The [remote-client spec](../specs/remote-client-voice-session.md) owns
+The Mac TCP adapter is implemented with deterministic conformance and scoped
+real-device loopback voice evidence in the
+[remote guide](../ipc/remote-client.md#verification-and-qualification). iOS delivery
+and physical LAN/permission/interruption/foreground qualification remain pending.
+The [remote-client spec](../specs/remote-client-voice-session.md) owns
 behavior and physical qualification, including a Host-owned drill and explicit
 fresh-drill recovery. The [Activity/Capability decision](activity-capability-and-client-boundaries.md)
 owns domain authorization and training truth; network connectivity grants no

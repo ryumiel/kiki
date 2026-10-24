@@ -281,19 +281,30 @@ it("defaults mode to DCS and requires explicit supported General composition", (
   ).toThrow(/RIO_CONVERSATION_MODE/);
 });
 
-it.skipIf(process.platform !== "darwin")(
-  "production General becomes ready with Core absent and forbids Core allocation/auth/connection",
-  async () => {
-    const root = mkdtempSync("/private/tmp/kiki-general-");
-    cleanup.push(() => rmSync(root, { recursive: true, force: true }));
-    const audit = path.join(root, "attempts.log");
-    writeFileSync(audit, "");
-    const guard = path.join(root, "guard.cjs");
-    // Instrument real module constructors/token access and TCP connection attempts.
-    // No Core fixture exists: attempting to allocate one fails the child immediately.
-    writeFileSync(
-      guard,
-      `
+for (const transport of ["unix", "tcp"] as const) {
+  it.skipIf(transport === "unix" && process.platform !== "darwin")(
+    `production ${transport} General becomes ready with Core absent and forbids Core allocation/auth/connection`,
+    async () => {
+      const reservation = net.createServer();
+      await new Promise<void>((resolve) =>
+        reservation.listen(0, "127.0.0.1", resolve),
+      );
+      const port = (reservation.address() as net.AddressInfo).port;
+      await new Promise<void>((resolve) => reservation.close(() => resolve()));
+      const root = mkdtempSync(
+        transport === "unix"
+          ? "/private/tmp/kiki-general-"
+          : path.join(tmpdir(), "kiki-general-"),
+      );
+      cleanup.push(() => rmSync(root, { recursive: true, force: true }));
+      const audit = path.join(root, "attempts.log");
+      writeFileSync(audit, "");
+      const guard = path.join(root, "guard.cjs");
+      // Instrument real module constructors/token access and TCP connection attempts.
+      // No Core fixture exists: attempting to allocate one fails the child immediately.
+      writeFileSync(
+        guard,
+        `
 const Module = require("node:module");
 const fs = require("node:fs");
 const original = Module._load;
@@ -313,118 +324,129 @@ net.Socket.prototype.connect = function(...args) {
   return connect.apply(this, args);
 };
 `,
-    );
-    const child = spawn(
-      process.execPath,
-      ["-r", "ts-node/register", "-r", guard, "src/index.ts"],
-      {
-        cwd: path.resolve(__dirname, "../.."),
-        env: {
-          ...process.env,
-          KIKI_DATA_DIR: root,
-          KIKI_IPC_TOKEN: "must-not-read",
-          RIO_CONVERSATION_MODE: "general",
-          RIO_CLOUD_SOURCE: "native_client",
-          RIO_PROVIDER: "deterministic",
-          CORE_WS_URL: "ws://127.0.0.1:1",
-          CORE_HTTP_URL: "http://127.0.0.1:1",
-          CORE_AUDIO_WS_URL: "ws://127.0.0.1:1",
-          AUDIO_WS_PORT: "invalid-unused",
+      );
+      const child = spawn(
+        process.execPath,
+        ["-r", "ts-node/register", "-r", guard, "src/index.ts"],
+        {
+          cwd: path.resolve(__dirname, "../.."),
+          env: {
+            ...process.env,
+            KIKI_DATA_DIR: root,
+            KIKI_IPC_TOKEN: "must-not-read",
+            RIO_CONVERSATION_MODE: "general",
+            RIO_CLOUD_SOURCE: "native_client",
+            RIO_PROVIDER: "deterministic",
+            RIO_CLIENT_TRANSPORT: transport,
+            ...(transport === "tcp"
+              ? { RIO_REMOTE_LISTEN: `127.0.0.1:${port}` }
+              : {}),
+            CORE_WS_URL: "ws://127.0.0.1:1",
+            CORE_HTTP_URL: "http://127.0.0.1:1",
+            CORE_AUDIO_WS_URL: "ws://127.0.0.1:1",
+            AUDIO_WS_PORT: "invalid-unused",
+          },
+          stdio: "pipe",
         },
-        stdio: "pipe",
-      },
-    );
-    let diagnostics = "";
-    child.stdout.on("data", (bytes) => {
-      diagnostics += bytes.toString();
-    });
-    child.stderr.on("data", (bytes) => {
-      diagnostics += bytes.toString();
-    });
-    cleanup.push(async () => {
-      if (child.exitCode === null && child.signalCode === null) {
-        const exit = once(child, "exit");
-        child.kill("SIGTERM");
-        await exit;
-      }
-    });
-    const endpoint = path.join(root, "runtime/rio-client/control.sock");
-    await vi.waitFor(
-      () => {
-        expect(child.exitCode, diagnostics).toBeNull();
-        expect(existsSync(endpoint), diagnostics).toBe(true);
-      },
-      { timeout: 10000 },
-    );
-    const attachment = net.createConnection(endpoint);
-    cleanup.push(() => attachment.destroy());
-    const messages: any[] = [];
-    let partial = "";
-    attachment.on("data", (bytes) => {
-      partial += bytes.toString();
-      while (partial.includes("\n")) {
-        const end = partial.indexOf("\n");
-        messages.push(JSON.parse(partial.slice(0, end)));
-        partial = partial.slice(end + 1);
-      }
-    });
-    await once(attachment, "connect");
-    const send = (value: object) =>
-      attachment.write(`${JSON.stringify(value)}\n`);
-    send({ type: "hello", version: 2, request_id: 1 });
-    send({ type: "media_ready", request_id: 2, ready: true });
-    send({ type: "start", request_id: 3 });
-    await vi.waitFor(() =>
-      expect(messages.find((m) => m.request_id === 3)).toMatchObject({
-        result: "ok",
-      }),
-    );
-    expect(messages[0]).toMatchObject({ mode: "general", version: 2 });
-    expect(
-      messages
-        .filter((m) => m.type === "status")
-        .every((m) => m.mode === "general" && m.core === "not_applicable"),
-    ).toBe(true);
-    const operation = messages.find((m) => m.request_id === 3).operation_id;
-    expect(
-      messages.some((m) => m.type === "status" && m.provider === "ready"),
-    ).toBe(true);
-    send({ type: "end", request_id: 4, operation_id: operation });
-    await vi.waitFor(() =>
-      expect(messages.find((m) => m.request_id === 4)).toMatchObject({
-        result: "ok",
-      }),
-    );
-    send({ type: "start", request_id: 5 });
-    await vi.waitFor(() =>
-      expect(messages.find((m) => m.request_id === 5)).toMatchObject({
-        result: "ok",
-      }),
-    );
-    expect(messages.find((m) => m.request_id === 5).operation_id).not.toBe(
-      operation,
-    );
-    send({
-      type: "end",
-      request_id: 6,
-      operation_id: messages.find((m) => m.request_id === 5).operation_id,
-    });
-    await vi.waitFor(() =>
-      expect(messages.find((m) => m.request_id === 6)).toMatchObject({
-        result: "ok",
-      }),
-    );
-    const exit = once(child, "exit");
-    child.kill("SIGTERM");
-    await exit;
-    expect(child.exitCode, diagnostics).toBe(0);
-    expect(readFileSync(audit, "utf8")).toBe("");
-    expect(diagnostics).not.toMatch(
-      /IPC token loaded|Core startup failed|Connected to core|Audio WS server listening/,
-    );
-  },
-  15000,
-);
+      );
+      let diagnostics = "";
+      child.stdout.on("data", (bytes) => {
+        diagnostics += bytes.toString();
+      });
+      child.stderr.on("data", (bytes) => {
+        diagnostics += bytes.toString();
+      });
+      cleanup.push(async () => {
+        if (child.exitCode === null && child.signalCode === null) {
+          const exit = once(child, "exit");
+          child.kill("SIGTERM");
+          await exit;
+        }
+      });
+      const endpoint = path.join(root, "runtime/rio-client/control.sock");
+      await vi.waitFor(
+        () => {
+          expect(child.exitCode, diagnostics).toBeNull();
+          if (transport === "unix")
+            expect(existsSync(endpoint), diagnostics).toBe(true);
+          else expect(diagnostics).toContain("Native client listener ready");
+        },
+        { timeout: 10000 },
+      );
+      const attachment =
+        transport === "tcp"
+          ? net.createConnection({ host: "127.0.0.1", port })
+          : net.createConnection(endpoint);
+      cleanup.push(() => attachment.destroy());
+      const messages: any[] = [];
+      let partial = "";
+      attachment.on("data", (bytes) => {
+        partial += bytes.toString();
+        while (partial.includes("\n")) {
+          const end = partial.indexOf("\n");
+          messages.push(JSON.parse(partial.slice(0, end)));
+          partial = partial.slice(end + 1);
+        }
+      });
+      await once(attachment, "connect");
+      const send = (value: object) =>
+        attachment.write(`${JSON.stringify(value)}\n`);
+      send({ type: "hello", version: 2, request_id: 1 });
+      send({ type: "media_ready", request_id: 2, ready: true });
+      send({ type: "start", request_id: 3 });
+      await vi.waitFor(() =>
+        expect(messages.find((m) => m.request_id === 3)).toMatchObject({
+          result: "ok",
+        }),
+      );
+      expect(messages[0]).toMatchObject({ mode: "general", version: 2 });
+      expect(
+        messages
+          .filter((m) => m.type === "status")
+          .every((m) => m.mode === "general" && m.core === "not_applicable"),
+      ).toBe(true);
+      const operation = messages.find((m) => m.request_id === 3).operation_id;
+      expect(
+        messages.some((m) => m.type === "status" && m.provider === "ready"),
+      ).toBe(true);
+      send({ type: "end", request_id: 4, operation_id: operation });
+      await vi.waitFor(() =>
+        expect(messages.find((m) => m.request_id === 4)).toMatchObject({
+          result: "ok",
+        }),
+      );
+      send({ type: "start", request_id: 5 });
+      await vi.waitFor(() =>
+        expect(messages.find((m) => m.request_id === 5)).toMatchObject({
+          result: "ok",
+        }),
+      );
+      expect(messages.find((m) => m.request_id === 5).operation_id).not.toBe(
+        operation,
+      );
+      send({
+        type: "end",
+        request_id: 6,
+        operation_id: messages.find((m) => m.request_id === 5).operation_id,
+      });
+      await vi.waitFor(() =>
+        expect(messages.find((m) => m.request_id === 6)).toMatchObject({
+          result: "ok",
+        }),
+      );
+      const exit = once(child, "exit");
+      child.kill("SIGTERM");
+      await exit;
+      expect(child.exitCode, diagnostics).toBe(0);
+      if (transport === "tcp") expect(existsSync(endpoint)).toBe(false);
+      expect(readFileSync(audit, "utf8")).toBe("");
+      expect(diagnostics).not.toMatch(
+        /IPC token loaded|Core startup failed|Connected to core|Audio WS server listening/,
+      );
+    },
+    15000,
+  );
+}
 
 it("requires explicit native Training with authenticated interpretation selection", () => {
   for (const provider of ["openai", "deterministic"])

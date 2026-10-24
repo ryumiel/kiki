@@ -37,9 +37,9 @@ General and Training require explicit selection and the native source.
 | Composition | Selectors | Rio resources | Retained consumers |
 |-------------|-----------|---------------|--------------------|
 | Local runtime / legacy service | `RIO_CLOUD_SOURCE=legacy` (default), `RIO_PROVIDER=grok` (default) or `deterministic` | PCM listener/output and Core control/state/audio | Local-runtime desktop, Grok and Windows local speech |
-| DCS native client / service | `RIO_CLOUD_SOURCE=native_client`, `RIO_PROVIDER=openai` or `deterministic` | Private local gateway and Core control/state; no legacy PCM listener/output or Core audio socket | Rust/Tauri client; deterministic native adapter for offline verification |
-| General native client / service | `RIO_CONVERSATION_MODE=general`, `RIO_CLOUD_SOURCE=native_client`, `RIO_PROVIDER=openai` or `deterministic` | Private local gateway, neutral policy, no tools or Core resources/token access | Same-Mac client and deterministic component fixtures; physical General qualification remains separate |
-| Training native client / service | `RIO_CONVERSATION_MODE=training`, `RIO_CLOUD_SOURCE=native_client`, `RIO_PROVIDER=openai` or test-only `deterministic` | Private gateway, Scenario Director context and role dialogue, persistent Realtime Flight Instructor, private advisory grading, and MLX-backed Role Voice Provider; no Core resources/token access | Same-Mac client; actual-peer fixtures and physical qualification have separate evidence |
+| DCS native client / service | `RIO_CLOUD_SOURCE=native_client`, `RIO_PROVIDER=openai` or `deterministic` | Selected Unix/TCP gateway and Core control/state; no legacy PCM listener/output or Core audio socket | Rust/Tauri client; deterministic native adapter for offline verification |
+| General native client / service | `RIO_CONVERSATION_MODE=general`, `RIO_CLOUD_SOURCE=native_client`, `RIO_PROVIDER=openai` or `deterministic` | Selected Unix/TCP gateway, neutral policy, no tools or Core resources/token access | Same-Mac client and deterministic component fixtures; physical General qualification remains separate |
+| Training native client / service | `RIO_CONVERSATION_MODE=training`, `RIO_CLOUD_SOURCE=native_client`, `RIO_PROVIDER=openai` or test-only `deterministic` | Selected Unix/TCP gateway, Scenario Director context and role dialogue, persistent Realtime Flight Instructor, private advisory grading, and MLX-backed Role Voice Provider; no Core resources/token access | Same-Mac client; actual-peer fixtures and physical qualification have separate evidence |
 | Offline text/tool simulation | Explicit simulation CLI | Core control/state; no client media listener | Device-free deterministic simulation |
 
 Mode, source and provider names and combinations are validated before provider construction,
@@ -59,8 +59,9 @@ flowchart LR
     C <--> W[Windows local speech and VR]
 ```
 
-The diagram shows DCS native composition ownership; General/Training omit the Core hop; Training arbitrates Flight Instructor and Role Voice Provider output through native playback. The first client hop is the
-[private same-Mac protocol](../ipc/native-client.md); the provider hop is direct
+The diagram shows DCS native composition ownership; General/Training omit the Core hop; Training arbitrates Flight Instructor and Role Voice Provider output through native playback. The first client hop carries the shared
+[native v2 protocol](../ipc/native-client.md) over private Unix or explicitly selected
+[TCP](../ipc/remote-client.md); the provider hop is direct
 WebSocket from Node/TypeScript Rio. Native WebRTC remains a future alternative
 when evidence requires it, not a worker implementation prerequisite. The Rust
 desktop owns physical devices and is not a provider worker.
@@ -86,9 +87,11 @@ Core preflight and RuntimeWiring; local-runtime mode retains its bootstrap.
 Deployment must select one Rio owner: local runtime supervision or an external
 service, never both. Simulation already omits supervision; an external-owner path
 for the ordinary runtime is future work. Client, Rio, provider and Core synchronization
-health remain separately observable. Client access uses the OS-owned private local
-socket; provider authentication and Core peer authorization remain separate.
-There is no network client listener in the local native protocol. Future cross-host Core links require
+health remain separately observable. Client access selects one private Unix or
+TCP listener for the same gateway/session. Unix uses filesystem trust; TCP is
+plaintext, unauthenticated and restricted by operator configuration to trusted
+loopback or explicit LAN opt-in. Provider authentication and Core peer
+authorization remain separate. Future cross-host Core links require
 explicit protection under the Core–Rio owner. Client contracts are registered in
 [the contract registry](../../contracts/README.md); native-worker protocol design
 is deferred until a demonstrated need selects that option.
@@ -156,15 +159,15 @@ late transcript, assessment, dialogue and synthesis effects. Clients carry
 voice/control without owning training-state synchronization. The first drill is
 abandoned on loss of a required dialogue/media connection and starts fresh
 after explicit recovery. Private assessment failure marks evidence unavailable
-without blocking tower behavior. Native and remote clients each use the single supported
-version of their respective protocol; mismatches fail without old-peer fallback.
+without blocking tower behavior. Native and remote clients use the same single supported
+v2 application protocol; mismatches fail without old-peer fallback.
 The training spec defines the first drill, implemented through the directed
 adapter and native client. Runtime support does not establish completion of its
 live, desktop, or physical qualification. The network adapter reuses the native-client v2 messages, codecs, and session
-lifecycle alongside the Mac gateway/client and tests; this intended path
-is not yet implemented or qualified.
-The intended first remote implementation runs a separate Mac test client over
-loopback to the real remote gateway and existing Rio session engine. The later
+lifecycle through the implemented Mac TCP adapter. Separate Mac client and Host
+processes have deterministic conformance and scoped physical loopback evidence;
+the [remote guide](../ipc/remote-client.md#verification-and-qualification) records
+completed and pending qualification. The later
 iOS client uses that same application contract over LAN. Network binding and
 access rules are explicit additions; local socket permissions do not provide
 network authentication. The private native socket

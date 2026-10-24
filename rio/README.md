@@ -30,6 +30,14 @@ Core endpoints default to command WS `7200` and state HTTP/SSE `7201`, configura
 `CORE_WS_URL` and `CORE_HTTP_URL`. Legacy service composition exposes PCM input on `8080`;
 the simulation CLI exposes no media endpoint.
 
+## TCP client transport
+
+The native source can select one TCP listener instead of Unix. Both use the same
+v2 gateway, session and single-owner lifecycle. See the
+[remote client guide](../docs/ipc/remote-client.md) for exact selectors, Mac
+invocation, plaintext trust assumptions, valid/rejected exchanges and completed
+Mac versus pending iOS/LAN qualification.
+
 ## General voice without Core
 
 The [process composition source](src/transport/native-source.ts) owns selectors
@@ -416,6 +424,8 @@ On Apple Silicon macOS, from the repository root:
 git lfs pull
 npm --prefix rio ci
 npm --prefix rio run test:offline-native
+# Same production peers over TCP loopback (runner adds --tcp)
+npm --prefix rio run test:offline-remote
 ```
 
 The [runner](tests/sim/native-client.ts) first builds the existing Rust client
@@ -487,6 +497,11 @@ arbitrary-network behavior and broader headset/echo or acoustic evidence remain
 unqualified; the linked spec owns those limits.
 
 ## Local native-client gateway
+
+Unix is the default. Explicit TCP selects the same gateway/session instead of
+creating another owner; network setup and access belong to the
+[remote guide](../docs/ipc/remote-client.md). The local filesystem rules below
+apply only to Unix.
 
 The [deployment matrix](../docs/arch/rio-boundary.md#deployment-and-resource-matrix)
 owns supported selector pairs and resources. Omitted selectors retain legacy/Grok.

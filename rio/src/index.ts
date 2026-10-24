@@ -10,13 +10,16 @@ import { startAudioServer } from "./transport/audio-ws";
 import { nativeEndpointPath } from "./transport/native-endpoint";
 import { NativeGateway } from "./transport/native-gateway";
 import { selectServiceComposition } from "./transport/native-source";
+import { selectClientEndpoint } from "./transport/remote-endpoint";
 import { loadIpcToken } from "./transport/token";
 
 const log = createLogger("rio:index");
 const composition = selectServiceComposition();
 const cloudSource = composition.source;
+const clientEndpoint = selectClientEndpoint(cloudSource);
 const nativePaths = cloudSource === "native_client" ? resolveAppPaths() : null;
-if (nativePaths) nativeEndpointPath(nativePaths.root);
+if (nativePaths && clientEndpoint.transport === "unix")
+  nativeEndpointPath(nativePaths.root);
 const ipcToken = composition.mode === "dcs" ? loadIpcToken() : null;
 const coordinator =
   composition.mode === "dcs"
@@ -115,6 +118,7 @@ if (nativePaths)
     null,
     () => !!(coordinator?.isReady() && stateClient?.isSynchronized()),
     composition.mode,
+    clientEndpoint,
   );
 
 // PCM is optional media transport; a native endpoint keeps its media locally.
@@ -216,6 +220,10 @@ void (async () => {
     await gateway.listen();
     provider = configuredProvider(composition);
     gateway.setProvider(provider);
+    log.info(
+      { transport: clientEndpoint.transport, address: gateway.address },
+      "Native client listener ready",
+    );
   }
   if (cloudSource === "legacy") audioServer = startLocalAudioServer();
   void coordinator

@@ -35,7 +35,11 @@ applicability through the registered TypeScript mirror. Mode is unknown before
 authorization and after loss. [ClientView](../../../desktop/src/components/ClientView.tsx)
 shows General Core actions as not applicable and preserves DCS action feedback;
 neither UI nor Rust local readiness consumers infer General from absent Core.
-The [socket worker](client_transport.rs) grants initial Start after matching
+The [socket worker](client_transport.rs) selects private Unix or explicit TCP
+through [client_endpoint.rs](client_endpoint.rs); the
+[remote guide](../../../docs/ipc/remote-client.md) owns configuration, trust and
+separate qualification. Both use the same bounded worker, codec and device owner.
+The worker grants initial Start after matching
 handshake and acknowledged device readiness, independently of Core and before
 provider operation readiness. Start and reattachment do not capture audio.
 

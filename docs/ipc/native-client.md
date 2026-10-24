@@ -13,13 +13,18 @@ with simulated Core passed. The [spec qualification record](../specs/native-clie
 owns that evidence and remaining physical, network and Windows/DCS limitations.
 Rio remains Node/TypeScript;
 Core retains cockpit validation and execution through the existing Core–Rio IPC.
-The private gateway currently supports macOS because startup requires a bounded
-macOS ACL inspection; other platforms fail startup in native mode. Legacy Rio
+The Unix endpoint currently supports macOS because startup requires a bounded
+macOS ACL inspection; other platforms fail startup for that endpoint. Legacy Rio
 source selection remains available on those platforms.
 
 [Message schema](../../contracts/native-client.schema.json) owns directional JSON
-shapes. [Profile](../../contracts/native-client-v2.json) owns fixed transport,
-audio and wire-size limits. [Behavior](../specs/native-client-voice-session.md)
+shapes. [Profile](../../contracts/native-client-v2.json) owns shared version, audio and
+wire-size limits, plus Unix-only transport/path settings. The schema, codecs,
+mode, lifecycle and bounds described here are shared by Unix and TCP; the local
+connection/trust section applies only to Unix. The
+[remote guide](remote-client.md) owns TCP binding, access, setup and its separate
+qualification record; local filesystem trust does not authenticate TCP peers.
+[Behavior](../specs/native-client-voice-session.md)
 owns pilot-visible requirements; [Rio architecture](../../rio/architecture.md)
 owns provider/tool responsibilities. The schema and codec tests establish wire
 compatibility; they do not establish runtime interaction behavior.

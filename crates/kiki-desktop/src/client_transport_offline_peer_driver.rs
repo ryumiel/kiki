@@ -33,8 +33,13 @@ fn offline_native_peer_driver() {
     let endpoint = std::env::var("KIKI_NATIVE_ENDPOINT").expect("explicit private endpoint");
     let path = PathBuf::from(&endpoint);
     assert!(path.is_absolute(), "endpoint must be absolute");
+    let selected = Endpoint::select(
+        path,
+        std::env::var_os("KIKI_RIO_CLIENT_ENDPOINT").as_deref(),
+    )
+    .expect("valid explicit test endpoint");
     let snapshot = Arc::new(Mutex::new(ClientSnapshot {
-        endpoint,
+        endpoint: selected.label(),
         service_ready: false,
         authorized: false,
         provider_ready: false,
@@ -56,7 +61,7 @@ fn offline_native_peer_driver() {
         recovery: String::new(),
         restart_required: false,
     }));
-    let worker = ClientTransport::spawn(path, Arc::clone(&snapshot));
+    let worker = ClientTransport::spawn(selected, Arc::clone(&snapshot));
     let deadline = Instant::now() + Duration::from_secs(7);
     while !snapshot.lock().recovery.contains("Start is available") {
         assert!(

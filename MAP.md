@@ -55,6 +55,7 @@
 - Where are protocol narratives indexed? → [docs/ipc/README.md](docs/ipc/README.md)
 - How do the Core and Rio communicate? → [docs/ipc/core-rio.md](docs/ipc/core-rio.md)
 - How does desktop-to-Rio audio streaming work? → [docs/ipc/desktop-rio-audio.md](docs/ipc/desktop-rio-audio.md)
+- How do I configure and verify the Rio TCP client? → [docs/ipc/remote-client.md](docs/ipc/remote-client.md)
 - How does the private Rio native-client socket work? → [docs/ipc/native-client.md](docs/ipc/native-client.md)
 - How does VR shared memory IPC work? → [docs/ipc/vr-overlay-shmem.md](docs/ipc/vr-overlay-shmem.md)
 - Where is the unified world-model contract? → [contracts/unified-state.schema.json](contracts/unified-state.schema.json)
