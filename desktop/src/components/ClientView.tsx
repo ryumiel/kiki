@@ -219,8 +219,9 @@ export function ClientView({
             className="client-connect"
             onSubmit={(event) => {
               event.preventDefault();
-              held.current = false;
-              setPressing(false);
+              // Settle the old utterance before Connect can fail while retaining
+              // that attachment. Do not erase the only release bookkeeping.
+              ptt(false);
               setConnecting(true);
               void run(() =>
                 connectClient(endpoint ?? client?.endpoint ?? ""),

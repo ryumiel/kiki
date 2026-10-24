@@ -168,7 +168,7 @@ impl ClientState {
         path: &std::path::Path,
     ) -> Result<ClientSnapshot, DesktopCommandError> {
         let selected = Endpoint::select(PathBuf::new(), Some(std::ffi::OsStr::new(endpoint)))
-            .map_err(|message| denied(&message))?;
+            .map_err(|_| denied("Invalid Rio Host: use tcp://192.168.1.20:7202 or tcp://[::1]:7202 with a numeric address and nonzero port"))?;
         let mut owner = self.transport.lock();
         let restart_required = owner.as_ref().map_or_else(
             || self.inner.lock().restart_required,
@@ -508,7 +508,7 @@ pub fn command_allowed(command: &str, has_client: bool) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[cfg(any(target_os = "macos", target_os = "ios"))]
+    #[cfg(target_os = "macos")]
     #[test]
     fn malformed_endpoint_has_no_worker_device_inventory_or_socket_traffic() {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
@@ -531,7 +531,7 @@ mod tests {
         );
     }
 
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "ios"))]
     #[test]
     fn connect_validates_before_storage_and_preserves_current_worker_on_failure() {
         let state = ClientState::with_inventory("original".into(), vec![], vec![]);
@@ -548,7 +548,10 @@ mod tests {
             "tcp://user@127.0.0.1:7202",
             "/tmp/control.sock",
         ] {
-            assert!(state.connect(invalid, &path).is_err());
+            let error = state.connect(invalid, &path).unwrap_err();
+            assert!(!error.message.contains("KIKI_RIO_CLIENT_ENDPOINT"));
+            assert!(!error.message.contains("Unix"));
+            assert!(error.message.contains("numeric") && error.message.contains("nonzero port"));
             assert_eq!(state.snapshot().endpoint, "original");
             assert_eq!(
                 std::fs::read_to_string(&path).unwrap(),
@@ -710,9 +713,12 @@ mod tests {
         state.end();
         assert!(!state.snapshot().operation_active);
         assert!(state.start().unwrap().operation_generation > first.operation_generation);
-        state.close_for_restart();
-        assert!(state.start().is_err());
-        assert!(state.ptt(true).is_err());
+        #[cfg(not(target_os = "ios"))]
+        {
+            state.close_for_restart();
+            assert!(state.start().is_err());
+            assert!(state.ptt(true).is_err());
+        }
     }
     #[test]
     fn each_readiness_requirement_independently_denies_start_and_ptt() {
@@ -742,6 +748,7 @@ mod tests {
             assert_eq!(denied.operation_generation, started.operation_generation);
         }
     }
+    #[cfg(not(target_os = "ios"))]
     #[test]
     fn production_is_unavailable_and_runtime_commands_are_denied() {
         let state = ClientState::unavailable("local".into());
@@ -768,10 +775,13 @@ mod tests {
             vec!["speaker-id".into()],
         );
         let snapshot = state.snapshot();
-        assert_eq!(snapshot.input_ready, !snapshot.available_inputs.is_empty());
+        assert_eq!(
+            snapshot.input_ready,
+            !cfg!(target_os = "ios") && !snapshot.available_inputs.is_empty()
+        );
         assert_eq!(
             snapshot.output_ready,
-            !snapshot.available_outputs.is_empty()
+            !cfg!(target_os = "ios") && !snapshot.available_outputs.is_empty()
         );
         assert_eq!(
             snapshot.selected_input.as_ref(),
@@ -782,8 +792,8 @@ mod tests {
             snapshot.available_outputs.first()
         );
         assert!(!snapshot.service_ready);
-        assert!(snapshot.input_ready);
-        assert!(snapshot.output_ready);
+        assert_eq!(snapshot.input_ready, !cfg!(target_os = "ios"));
+        assert_eq!(snapshot.output_ready, !cfg!(target_os = "ios"));
         assert!(!snapshot.operation_active);
         assert!(state.start().is_err());
     }

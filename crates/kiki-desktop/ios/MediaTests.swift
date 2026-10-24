@@ -3,5 +3,8 @@ import Foundation
 func retiredSignalForTest(_ token: UInt64) {}
 @main
 struct MediaTests {
-    static func main() { runMediaTests() }
+    static func main() {
+        if CommandLine.arguments.count > 1 { runCaptureRegression(CommandLine.arguments[1]) }
+        else { runMediaTests() }
+    }
 }

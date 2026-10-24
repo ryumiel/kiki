@@ -278,6 +278,7 @@
   padding: 0.5rem 1rem;
 }
 .client-connect input {
+  font-size: 16px;
   min-width: 12rem;
   flex: 1;
   color: inherit;

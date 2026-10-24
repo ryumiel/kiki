@@ -30,6 +30,8 @@ private final class DeviceOwner {
     var observers: [NSObjectProtocol] = []
     var ready = false
     var generation: UInt64 = 1
+    var captureEpoch: UInt64 = 1
+    var nextInputSample: AVAudioFramePosition?
     var inputEngine: AVAudioEngine?
     var converter: AVAudioConverter?
     var outputEngine: AVAudioEngine?
@@ -136,6 +138,7 @@ private final class DeviceOwner {
     func retire() {
         lock.lock()
         generation &+= 1 // Fence synchronously before any asynchronous cleanup.
+        captureEpoch &+= 1
         ready = false
         fault = true
         capturing = false
@@ -152,7 +155,10 @@ private final class DeviceOwner {
     func beginCaptureControlled() -> Int32 {
         lock.lock()
         guard ready && !fault && !capturing else { lock.unlock(); return -1 }
-        let current = generation
+        let lifecycle = generation
+        captureEpoch &+= 1
+        let current = captureEpoch
+        nextInputSample = nil
         samples.removeAll(keepingCapacity: true)
         totalInput = 0
         let engine = AVAudioEngine()
@@ -165,28 +171,52 @@ private final class DeviceOwner {
         inputEngine = engine
         capturing = true
         lock.unlock()
-        engine.inputNode.installTap(onBus: 0, bufferSize: 1024, format: format) { [weak self] buffer, _ in
-            guard let self else { return }
-            self.lock.lock()
-            defer { self.lock.unlock() }
-            guard self.ready && self.capturing && self.generation == current else { return }
-            // One retained converter keeps fractional/history state across callbacks.
-            if buffer.frameLength > 8192 || !self.convert(conversion, input: buffer, eof: false) {
-                self.fault = true
-                self.ready = false
-                self.generation &+= 1
-            }
+        engine.inputNode.installTap(onBus: 0, bufferSize: 1024, format: format) { [weak self] buffer, time in
+            self?.receiveCapture(buffer, time: time, conversion: conversion, epoch: current)
         }
         lock.lock(); tapInstalled = true; lock.unlock()
         do {
             try engine.start()
             lock.lock()
-            let valid = ready && !fault && generation == current
+            let valid = ready && !fault && generation == lifecycle && captureEpoch == current
             lock.unlock()
             if !valid { engine.stop(); return -1 }
             return 0
         }
         catch { retire(); return -1 }
+    }
+    @discardableResult
+    func receiveCapture(_ buffer: AVAudioPCMBuffer, time: AVAudioTime,
+                        conversion: AVAudioConverter, epoch: UInt64) -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        guard ready && capturing && captureEpoch == epoch else { return false }
+        guard time.isSampleTimeValid else { return failCapture() }
+        let count = AVAudioFramePosition(buffer.frameLength)
+        let (next, overflow) = time.sampleTime.addingReportingOverflow(count)
+        // A wire-contiguous stream must also have continuous device evidence.
+        // Never turn a missing/overlapping callback into committed partial speech.
+        let continuous = time.sampleRate.isFinite
+            && time.sampleRate > 0 && time.sampleRate == conversion.inputFormat.sampleRate
+            && buffer.format.isEqual(conversion.inputFormat)
+            && count > 0 && count <= 8192 && buffer.frameLength <= buffer.frameCapacity
+            && !overflow && (nextInputSample == nil || nextInputSample == time.sampleTime)
+        // One retained converter keeps fractional/history state across callbacks.
+        if !continuous || !convert(conversion, input: buffer, eof: false) {
+            return failCapture()
+        }
+        nextInputSample = next
+        return true
+    }
+    // Caller holds the device lock; the worker observes revoked readiness and
+    // aborts the utterance instead of sending a successful partial release.
+    func failCapture() -> Bool {
+        fault = true
+        ready = false
+        generation &+= 1
+        captureEpoch &+= 1
+        capturing = false
+        return false
     }
     // Called only under lock. Every conversion and retained sample allocation has
     // a finite bound. No task or WebView/Rust call is created by the audio callback.
@@ -220,6 +250,9 @@ private final class DeviceOwner {
     func stopCapture() -> Int32 { controlled { stopCaptureControlled() } }
     func stopCaptureControlled() -> Int32 {
         lock.lock()
+        // Fence the tap before removeTap/stop; playback has its own generation.
+        captureEpoch &+= 1
+        nextInputSample = nil
         capturing = false
         let engine = inputEngine
         inputEngine = nil
@@ -402,6 +435,7 @@ func end(_ handle: UnsafeMutableRawPointer) {
     media.controlled {
         media.lock.lock()
         media.generation &+= 1
+        media.captureEpoch &+= 1
         media.capturing = false
         media.lock.unlock()
         media.stopEngines()
@@ -493,4 +527,72 @@ func runMediaTests() {
     precondition(!preparing.ready && preparing.player == nil && preparing.outputEngine == nil)
     print("PASS: native setup-retirement race, no-progress deadline, converter continuity/tail, cumulative cap, bounded samples/ranges, ordered playback, late callback and retirement")
 }
+func runCaptureRegression(_ scenario: String) {
+    let media = DeviceOwner(token: 2, rate: 24000, frame: 480, inputCap: 480000,
+                            outputCap: 48000, rangeCap: 256)
+    media.ready = true
+    media.capturing = true
+    let format = AVAudioFormat(standardFormatWithSampleRate: 44100, channels: 1)!
+    let conversion = AVAudioConverter(from: format, to: media.wireFormat)!
+    media.converter = conversion
+    var input = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 1001)!
+    input.frameLength = 1001
+    input.floatChannelData![0].initialize(repeating: 0.2, count: 1001)
+    let epoch = media.captureEpoch
+    media.receiveCapture(input, time: AVAudioTime(sampleTime: 0, atRate: 44100),
+                         conversion: conversion, epoch: epoch)
+    precondition(media.ready && !media.samples.isEmpty)
+    if scenario == "late" {
+        let playbackGeneration = media.generation
+        let completedPlayback = media.appendRange(count: 10, start: 0)!
+        precondition(media.stopCapture() == 0)
+        media.complete(completedPlayback, generation: playbackGeneration)
+        precondition(media.played == 10, "capture release invalidated accounted playback")
+        media.samples.removeAll()
+        media.totalInput = 0
+        let successor = AVAudioConverter(from: format, to: media.wireFormat)!
+        media.converter = successor
+        media.capturing = true
+        let accepted = media.receiveCapture(input, time: AVAudioTime(sampleTime: 1001, atRate: 44100),
+                                            conversion: conversion, epoch: epoch)
+        precondition(!accepted && media.ready && media.totalInput == 0 && media.samples.isEmpty,
+                     "retired capture callback was accepted by successor")
+        precondition(media.generation == playbackGeneration,
+                     "capture release invalidated unrelated playback")
+        precondition(media.receiveCapture(input, time: AVAudioTime(sampleTime: 0, atRate: 44100),
+                                         conversion: successor, epoch: media.captureEpoch))
+        precondition(media.totalInput > 0, "fresh capture could not admit new speech")
+    } else {
+        let next: AVAudioTime
+        switch scenario {
+        case "gap": next = AVAudioTime(sampleTime: 1002, atRate: 44100)
+        case "overlap": next = AVAudioTime(sampleTime: 1000, atRate: 44100)
+        case "timestamp": next = AVAudioTime(hostTime: 1)
+        case "rate": next = AVAudioTime(sampleTime: 1001, atRate: 48000)
+        case "frames": input.frameLength = 0; next = AVAudioTime(sampleTime: 1001, atRate: 44100)
+        case "format":
+            input = AVAudioPCMBuffer(pcmFormat: AVAudioFormat(standardFormatWithSampleRate: 44100, channels: 2)!, frameCapacity: 1001)!
+            input.frameLength = 1001
+            next = AVAudioTime(sampleTime: 1001, atRate: 44100)
+        case "capacity":
+            input = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 8193)!
+            input.frameLength = 8193
+            next = AVAudioTime(sampleTime: 1001, atRate: 44100)
+        default: next = AVAudioTime(sampleTime: 1001, atRate: 44100)
+        }
+        let previous = media.totalInput
+        media.receiveCapture(input, time: next, conversion: conversion, epoch: epoch)
+        if scenario == "positive" {
+            precondition(media.ready && media.totalInput > previous)
+            precondition(media.stopCapture() == 0)
+            precondition(media.totalInput == UInt64(media.samples.count))
+        } else {
+            precondition(!media.ready && media.fault && media.totalInput == previous,
+                         "unusable capture continuity evidence was appended")
+            precondition(media.stopCapture() == -1, "partial capture was committed")
+        }
+    }
+    print("PASS: capture regression \(scenario)")
+}
+
 #endif

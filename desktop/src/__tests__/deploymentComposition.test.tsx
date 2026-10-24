@@ -108,6 +108,56 @@ describe("deployment composition", () => {
     ).toBeNull();
   });
 
+  it("settles held PTT when Connect fails without replacing the attachment", async () => {
+    let active = {
+      ...client,
+      service_ready: true,
+      authorized: true,
+      provider_ready: true,
+      input_ready: true,
+      output_ready: true,
+      conversation_mode: "general",
+      core_applicable: false,
+      operation_active: true,
+    };
+    invoke.mockImplementation(
+      (command: string, args?: { pressed?: boolean }) => {
+        if (command === "get_bootstrap") return Promise.resolve(bootstrap);
+        if (command === "get_client_snapshot") return Promise.resolve(active);
+        if (command === "client_ptt") {
+          active = { ...active, ptt_pressed: args?.pressed ?? false };
+          return Promise.resolve(active);
+        }
+        if (command === "client_connect")
+          return Promise.reject({ message: "Invalid Rio Host" });
+        throw new Error(`unexpected command: ${command}`);
+      },
+    );
+    render(<App />);
+    const ptt = await screen.findByRole("button", { name: "PTT" });
+    await waitFor(() => expect(ptt.hasAttribute("disabled")).toBe(false));
+    fireEvent.pointerDown(ptt);
+    await waitFor(() => expect(ptt.getAttribute("aria-pressed")).toBe("true"));
+    const endpoint = screen.getByLabelText("Rio Host");
+    fireEvent.change(endpoint, { target: { value: "tcp://localhost:7202" } });
+    const form = endpoint.closest("form");
+    if (!form) throw new Error("Missing Rio Host form");
+    fireEvent.submit(form);
+    expect(await screen.findByRole("alert")).toHaveProperty(
+      "textContent",
+      "Invalid Rio Host",
+    );
+    fireEvent.pointerUp(ptt);
+    await waitFor(() =>
+      expect(
+        invoke.mock.calls
+          .filter(([name]) => name === "client_ptt")
+          .map(([, args]) => args?.pressed),
+      ).toEqual([true, false]),
+    );
+    expect(active.ptt_pressed).toBe(false);
+  });
+
   it("presents endpoint admission/storage errors and leaves Start unavailable", async () => {
     invoke.mockImplementation((command: string) => {
       if (command === "get_bootstrap") return Promise.resolve(bootstrap);
