@@ -115,6 +115,28 @@ final class ClientIdleUITests: XCTestCase {
         XCTAssertFalse(app.switches["PTT"].firstMatch.isEnabled)
     }
 
+    func testEndpointRetentionAndReplacement() throws {
+        continueAfterFailure = false
+        let endpoint = try configuredEndpoint()
+        let app = XCUIApplication(bundleIdentifier: "com.kiki.desktop")
+        app.activate()
+        try requireIdle(app)
+        try enterEndpointAndConnect(app, endpoint)
+        try settlePermissions(app, allowLAN: true, requireLANPrompt: false)
+        let field = app.textFields["Rio Host"].firstMatch
+        field.tap() // Caret placement must not matter when the value is retained.
+        try enterEndpointAndConnect(app, endpoint)
+        try settlePermissions(app, allowLAN: true, requireLANPrompt: false)
+        XCTAssertEqual(field.value as? String, endpoint)
+        field.tap()
+        field.typeText("x") // Deliberately require replacement; never submit this value.
+        XCTAssertNotEqual(field.value as? String, endpoint)
+        try enterEndpointAndConnect(app, endpoint)
+        try settlePermissions(app, allowLAN: true, requireLANPrompt: false)
+        XCTAssertEqual(field.value as? String, endpoint)
+        XCTAssertFalse(app.switches["PTT"].firstMatch.isEnabled)
+    }
+
     private func configuredEndpoint() throws -> String {
         guard let endpoint = ProcessInfo.processInfo.environment["KIKI_UI_ENDPOINT"], !endpoint.isEmpty else {
             throw XCTSkip("Set TEST_RUNNER_KIKI_UI_ENDPOINT for this explicitly selected connected case")
@@ -132,12 +154,24 @@ final class ClientIdleUITests: XCTestCase {
     private func enterEndpointAndConnect(_ app: XCUIApplication, _ endpoint: String) throws {
         let field = app.textFields["Rio Host"].firstMatch
         XCTAssertTrue(field.waitForExistence(timeout: 15) && field.isHittable)
-        field.tap()
-        // Public keyboard Select All avoids assuming where a tap placed the caret.
-        field.typeKey("a", modifierFlags: .command)
-        field.typeText(XCUIKeyboardKey.delete.rawValue)
-        field.typeText(endpoint)
-        XCTAssertEqual(field.value as? String, endpoint, "Endpoint replacement did not select the entire old value")
+        if (field.value as? String) == endpoint {
+            print("KIKI_UI_PHASE ENDPOINT_RETAINED")
+        } else {
+            field.tap()
+            let current = field.value as? String ?? ""
+            if !current.isEmpty && current != field.placeholderValue {
+                field.press(forDuration: 1.1)
+                let selectAll = [app.menuItems["Select All"].firstMatch, app.buttons["Select All"].firstMatch]
+                try waitUntil("public Select All edit menu") { selectAll.contains { $0.exists && $0.isHittable } }
+                guard let choice = selectAll.first(where: { $0.exists && $0.isHittable }) else {
+                    throw FlowFailure.unexpectedState
+                }
+                choice.tap()
+                field.typeText(XCUIKeyboardKey.delete.rawValue)
+            }
+            field.typeText(endpoint)
+        }
+        XCTAssertEqual(field.value as? String, endpoint, "Endpoint helper must retain or replace the entire value")
         let connect = app.buttons["Connect / Recover"].firstMatch
         XCTAssertTrue(connect.isEnabled && connect.isHittable)
         connect.tap()

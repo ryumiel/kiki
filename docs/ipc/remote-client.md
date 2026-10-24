@@ -73,8 +73,9 @@ startup terminated with UIKit's no-scene-lifecycle SIGTRAP before any voice or L
 acceptance. The scene-compatible replacement launched and remained running on
 this physical pair. A device screenshot showed Rio client in Unknown/Disconnected
 state, an empty transcript and disabled Start/PTT, without automatic attachment.
-Only startup was exercised: Connect, permissions, voice and LAN acceptance have
-not begun. Microphone, speaker and LAN behavior remain unqualified; startup,
+At that preparation checkpoint only startup was exercised. Subsequent focused
+permission-driver observations are recorded below; complete microphone, speaker
+and LAN acceptance remain unqualified. Startup,
 build, signing and installation evidence is separate from physical voice
 qualification.
 
@@ -231,9 +232,22 @@ fixture case once in 56.130 seconds. The production fixture Host committed
 completion, accepted measured prefixes through complete, and observed End.
 This was Simulator microphone input and deterministic output, not cloud General
 conversation or physical iPhone acoustics. An earlier caret-based endpoint erase
-and an in-press predicate watcher failed; public keyboard Select All replaced the
-erase, and no unsupported `PTT_ACTIVE` claim remains. One zero-test invocation
+and an in-press predicate watcher failed. Command-A replacement passed in
+Simulator but did not select text on the physical phone; it is no longer used.
+The helper now retains an exact existing endpoint, types a fresh empty field,
+or uses the observed public Select All edit menu for replacement, then asserts
+the exact resulting value. The selected Simulator retention/replacement case
+passed once in 14.143 seconds, including repeated recovery without editing and
+replacement of a deliberately altered value. No unsupported `PTT_ACTIVE` claim remains. One zero-test invocation
 was excluded; only an actual executed named case is counted.
+
+Focused physical permission execution at `82465b9` ran two named cases and
+failed both on endpoint editing. A1 did specifically deny the LAN alert and
+observed Disconnected with disabled Start/PTT (`LAN_DENIED_IDLE`), but its recovery
+input duplicated the endpoint. A2 failed the same exact-value assertion before
+its microphone prompt. This is partial LAN-denial evidence and a driver defect,
+not successful permission recovery or a product permission failure. No General
+or audio journey ran, and the corrected helper has not yet been rerun on phone.
 
 Verification allocation has two reasons for physical work. Real routes,
 acoustics and Local Network privacy are not equivalently established in Simulator.
@@ -543,8 +557,10 @@ The iOS implementation is present; final milestone qualification remains pending
 The earlier build and device-connection blocker has been resolved. The first
 installed signed app failed during startup; the scene-compatible replacement
 passed the initial physical startup check recorded above. Qualification has
-resumed, but Connect, permission, voice and LAN acceptance have not yet run; no
-physical voice result is claimed.
+resumed. Focused execution observed LAN denial and disabled capture, but the
+permission-driver run failed during endpoint editing, so permission recovery and
+microphone denial remain unverified. General/Fallon voice and complete LAN
+acceptance remain pending; no physical voice result is claimed.
 A physical Mac Host and iOS device must complete General and the same Host-owned Fallon
 drill over LAN, then demonstrate network loss abandoning the drill and explicit
 Start creating a fresh drill. Simulator and loopback results cannot replace it.
