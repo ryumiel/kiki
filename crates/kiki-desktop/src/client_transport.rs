@@ -2084,7 +2084,34 @@ mod tests {
             &mut peer,
             json!({"type":"output_done","operation_id":OP,"output_id":1,"final_samples":480}),
         );
-        thread::sleep(TICK * 3);
+        let output_deadline = Instant::now() + Duration::from_secs(2);
+        loop {
+            let (tx, mut rx) = oneshot::channel();
+            transport.send(Command::InspectMedia(tx)).unwrap();
+            let media = loop {
+                match rx.try_recv() {
+                    Ok(media) => break media,
+                    Err(oneshot::error::TryRecvError::Closed) => {
+                        panic!("media inspection channel closed")
+                    }
+                    Err(oneshot::error::TryRecvError::Empty) => {
+                        assert!(
+                            Instant::now() < output_deadline,
+                            "media inspection timed out"
+                        );
+                        thread::sleep(TICK);
+                    }
+                }
+            };
+            if media["output_active"] == true {
+                break;
+            }
+            assert!(
+                Instant::now() < output_deadline,
+                "TCP output was not admitted"
+            );
+            thread::sleep(TICK);
+        }
         transport.send(Command::DrainOutput(960)).unwrap();
         loop {
             let playback = read(&mut peer, "playback");
