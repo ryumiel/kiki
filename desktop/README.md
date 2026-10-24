@@ -13,6 +13,21 @@ Lightweight VR-ready native desktop application for Kiki. It handles audio captu
 - Shared runtime services for desktop and headless live under `crates/kiki-runtime/`.
 - Desktop-to-Rio audio transport is documented in [docs/ipc/desktop-rio-audio.md](../docs/ipc/desktop-rio-audio.md).
 
+## iOS client
+
+The same React/Ionic client view and Rust worker run in the iOS 26+ Tauri app.
+The [mobile entry](../crates/kiki-desktop/src/lib.rs) creates client commands only,
+without a local runtime, tray, Rio process or provider credentials. Swift owns
+system microphone/output routes; endpoint entry uses explicit Connect/Recover.
+Launch, foreground return and restored permission remain idle until explicit
+recovery and Start. Only a valid numeric TCP destination is saved.
+
+The [remote guide](../docs/ipc/remote-client.md#ios-build-install-and-run) owns
+prerequisites, generated Xcode project setup, build/install/run commands and
+separate software, simulator and physical qualification. The
+[backend module](../crates/kiki-desktop/src/README.md#ios-client-and-native-media)
+explains the Rust/Swift ownership and focused test commands.
+
 ## Rio client mode
 
 The client displays the conversation mode bound by Rio through the

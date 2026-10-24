@@ -17,10 +17,16 @@ The system follows a **domain crates + runtime wrappers** architecture with a se
 
 1. **Domain and API crates** (`kiki-core`, `kiki-dcs`, `kiki-speech`, `kiki-api`) - Authoritative local logic, telemetry/domain adapters, speech grammars, unified state shaping, and contract-bound HTTP/SSE surfaces.
 2. **Platform runtime** (`crates/kiki-runtime/`) - Long-lived supervisor for audio, PTT, speech wiring, DCS/VAICOM ingest, overlay broadcast bootstrap, settings, and bridge services. Compiles without Tauri. Used by both desktop and headless wrappers.
-3. **Wrappers and operator entry points** (`kiki-desktop`, `kiki-headless`, `kiki-tools`) - Tauri desktop shell, headless runtime host, and CLI/ops tools.
+3. **Wrappers and operator entry points** (`kiki-desktop`, `kiki-headless`, `kiki-tools`) - Tauri desktop shell, client-only iOS entry, headless runtime host, and CLI/ops tools.
 4. **Rio** (`rio/`) - Node/TypeScript service handling voice-agent orchestration, AI fallback, and Core IPC.
 
 On Windows, `kiki-runtime` bootstraps a typed overlay broadcast, the desktop app subscribes to it, and `kiki-vr` provides a Send+Sync `VrOverlayHandle` that renders overlay payloads on a dedicated thread. `kiki-vr` translates `kiki-core` overlay contracts into atlas updates via `kiki-vr-compositor` and publishes them to named shared memory for the OpenXR API layer (`openxr-layer/`).
+
+The iOS entry in `kiki-desktop` initializes only Rio client commands and shared
+presentation. The Rust worker connects to the Host over TCP; native Swift owns
+iOS permissions and foreground audio. Rio retains providers and Training state;
+Core remains a Host-side DCS boundary. See the [Rio boundary](rio-boundary.md)
+and [remote setup and qualification](../ipc/remote-client.md).
 
 ### Crate Roles & Responsibilities
 
@@ -33,7 +39,7 @@ Selected crates with cross-module architectural significance:
 | `kiki-dcs` | DCS-BIOS, DCS Lua, and VAICOM domain adapters and protocol types | `kiki-core` |
 | `kiki-speech` | Speech actor, grammars, recipient resolution, recognizer orchestration | `kiki-core` |
 | `kiki-runtime` | Runtime supervisor: ingest tasks, audio, PTT, bridge, settings, overlay bootstrap | `kiki-core`, `kiki-dcs`, `kiki-speech`, `kiki-api`, `kiki-vr` (Windows) |
-| `kiki-desktop` (Tauri) | Desktop GUI shell and platform commands over the shared runtime | `kiki-runtime`, `kiki-core`, `kiki-api`, `kiki-dcs`, `kiki-speech`, `kiki-vr` (Windows) |
+| `kiki-desktop` (Tauri) | Desktop runtime shell; client-only iOS library entry | Desktop: `kiki-runtime`, `kiki-core`, `kiki-api`, `kiki-dcs`, `kiki-speech`, `kiki-vr` (Windows); iOS: Tauri and shared client codec/worker |
 | `kiki-headless` | Headless binary — full runtime without desktop UI | `kiki-runtime`, `kiki-core` |
 | `kiki-vr` | VR overlay handle, bridge, settings, profiles | `kiki-core`, `kiki-vr-compositor` |
 | `kiki-vr-compositor` | Atlas rendering, zone layout, shared memory | None |

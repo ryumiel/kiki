@@ -3,7 +3,8 @@
 **Status:** Accepted joint design and implementation of a minimal Mac remote
 voice path, followed by LAN-only iOS delivery. The Mac TCP adapter, deterministic
 conformance and scoped real-device loopback voice verification are completed.
-iOS implementation and physical LAN qualification remain pending.
+The iOS 26+ Tauri client is implemented; physical iOS/LAN qualification remains
+pending. Simulator and software conformance do not satisfy that gate.
 
 ## Purpose and scope
 
@@ -74,7 +75,7 @@ The remote path must first be verified on one Mac through separate client and
 Host processes using the intended remote transport over loopback. Verification
 must exercise the actual gateway and Rio session engine; direct calls or the
 existing private native socket do not establish remote-protocol conformance.
-The Mac peer and later iOS client use the same remote contract and connection
+The Mac peer and iOS client use the same remote contract and connection
 checks. iOS foreground and interruption constraints inform the evolving contract;
 resolve constraints affecting an exchange before implementing that exchange.
 

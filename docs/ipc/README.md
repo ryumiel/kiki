@@ -11,7 +11,7 @@ Use these docs for behavior, sequencing, and integration guidance.
 
 ## Sub-modules
 
-- [Remote client](remote-client.md) — TCP binding/access, Mac run/test procedure and qualification boundaries using shared native v2.
+- [Remote client](remote-client.md) — TCP binding/access, Mac/iOS build/run/test procedure and qualification boundaries using shared native v2.
 - [Local native client](native-client.md) — implemented same-Mac desktop–Rio v2 protocol and contract ownership.
 - [Core <-> Rio](core-rio.md): WebSocket command/control IPC with optional capability snapshots, plus related HTTP/SSE state-stream guidance.
 - [Desktop -> Rio Audio](desktop-rio-audio.md): PTT-gated audio streaming with channel context, session metadata, and fallback-audio handoff.

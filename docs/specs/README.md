@@ -18,7 +18,7 @@ For system architecture, see [../arch/overview.md](../arch/overview.md). For con
 
 - [radio-training.md](radio-training.md) — local drill behavior, evaluation, and lifecycle
 - [radio-training-fallon-departure.md](radio-training-fallon-departure.md) — self-contained Fallon lesson, model exchange, and readback checklist
-- [remote-client-voice-session.md](remote-client-voice-session.md) — LAN-only iOS scope and user-managed wider access
+- [remote-client-voice-session.md](remote-client-voice-session.md) — LAN-only iOS client behavior, physical qualification gates and user-managed wider access
 
 ## Notes
 

@@ -2,7 +2,7 @@
 
 ## Context
 
-A future iOS client needs access to the qualified Host voice experience without
+The iOS client needs access to the qualified Host voice experience without
 moving conversation or domain execution onto the phone. Client networking and
 remote DCS execution have different deployment needs and can evolve independently
 of Activity authorization.
@@ -99,8 +99,9 @@ features and missing lifecycle behavior early.
 
 The Mac TCP adapter is implemented with deterministic conformance and scoped
 real-device loopback voice evidence in the
-[remote guide](../ipc/remote-client.md#verification-and-qualification). iOS delivery
-and physical LAN/permission/interruption/foreground qualification remain pending.
+[remote guide](../ipc/remote-client.md#verification-and-qualification). The iOS
+26+ client implementation reuses that worker and protocol; physical
+LAN/permission/interruption/foreground qualification remains pending.
 The [remote-client spec](../specs/remote-client-voice-session.md) owns
 behavior and physical qualification, including a Host-owned drill and explicit
 fresh-drill recovery. The [Activity/Capability decision](activity-capability-and-client-boundaries.md)

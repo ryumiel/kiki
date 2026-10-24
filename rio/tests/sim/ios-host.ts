@@ -1,0 +1,242 @@
+/** Interactive simulator proof: production Rio TCP/session, fixture provider.
+ * No speech recognition, cloud provider, Core, or physical-device qualification.
+ */
+import assert from "node:assert/strict";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { DeterministicProvider } from "../../src/conversation/deterministic";
+import { ConversationSession } from "../../src/conversation/session";
+import { NativeGateway } from "../../src/transport/native-gateway";
+
+type Observation = Record<string, unknown>;
+export async function startIOSHost(
+  observe: (event: Observation) => void,
+  fault?: "capture" | "playback",
+) {
+  const root = mkdtempSync(join(tmpdir(), "kiki-ios-host-"));
+  const provider = new DeterministicProvider(true);
+  let gateway!: NativeGateway;
+  const session = new ConversationSession(
+    {
+      sendToolRequest: async () => {
+        throw new Error("General attempted DCS dispatch");
+      },
+    },
+    {
+      nativeTranscript: (...args) => gateway.nativeTranscript(...args),
+      nativeAudio: (...args) => gateway.nativeAudio(...args),
+      nativeOutputDone: (...args) => gateway.nativeOutputDone(...args),
+      nativeInputAborted: (...args) => {
+        observe({
+          event: "input_aborted",
+          operation: args[0],
+          reason: args[2],
+        });
+        gateway.nativeInputAborted(...args);
+      },
+      nativeOutputAborted: (...args) => {
+        observe({
+          event: "output_aborted",
+          operation: args[0],
+          reason: args[2],
+        });
+        gateway.nativeOutputAborted(...args);
+      },
+      nativeOperationEnded: (...args) => {
+        observe({
+          event: "operation_ended",
+          operation: args[0],
+          reason: args[1],
+        });
+        gateway.nativeOperationEnded(...args);
+      },
+      health: () => gateway.refreshStatus("provider_changed"),
+    },
+    10_000,
+    "general",
+  );
+  let closeWork: Promise<void> | undefined;
+  const close = () => {
+    closeWork ??= (async () => {
+      try {
+        await gateway.close();
+      } finally {
+        try {
+          await session.close();
+        } finally {
+          rmSync(root, { recursive: true, force: true });
+        }
+      }
+    })();
+    return closeWork;
+  };
+  let faultTriggered = false;
+  const lose = (event: Observation) => {
+    if (faultTriggered) return;
+    faultTriggered = true;
+    observe(event);
+    // Let the currently accepted session call finish before retiring its owner.
+    queueMicrotask(() => {
+      void close().then(
+        () => observe({ event: "fault_closed", fault }),
+        (error) => {
+          observe({ event: "fault_failed", fault, error: String(error) });
+          process.exitCode = 1;
+        },
+      );
+    });
+  };
+  const append = provider.appendNativeInput.bind(provider);
+  provider.appendNativeInput = (audio) => {
+    append(audio);
+    if (fault === "capture")
+      lose({
+        event: "fault_capture",
+        operation: session.nativeOperationId(),
+        samples: audio.length / 2,
+      });
+  };
+  const commit = provider.commitNativeInput.bind(provider);
+  provider.commitNativeInput = (turn) => {
+    const samples = provider.nativeInput.reduce(
+      (sum, frame) => sum + frame.length / 2,
+      0,
+    );
+    commit(turn);
+    observe({ event: "commit", operation: turn?.operationId, samples });
+    if (!turn) return;
+    // Run after the session has retired its input and recorded the committed turn.
+    queueMicrotask(() => {
+      const response = `simulator-${provider.nativeCommits}`;
+      if (!provider.emitNativeResponse(turn.operationId, response)) return;
+      provider.emitNativeTranscript(
+        turn.operationId,
+        response,
+        "rio",
+        "Deterministic simulator tone. No speech recognition or cloud provider.",
+        true,
+      );
+      const pcm = Buffer.alloc(48_000);
+      for (let i = 0; i < 24_000; i++)
+        pcm.writeInt16LE(
+          Math.round(3000 * Math.sin((2 * Math.PI * 440 * i) / 24_000)),
+          i * 2,
+        );
+      const admitted = provider.emitNativeAudio(
+        turn.operationId,
+        response,
+        response,
+        0,
+        0,
+        pcm,
+      );
+      const done = provider.emitNativeOutputDone(
+        turn.operationId,
+        response,
+        24_000,
+      );
+      observe({
+        event: "fixture_output",
+        operation: turn.operationId,
+        samples: 24_000,
+        admitted,
+        done,
+      });
+    });
+  };
+  const playback = session.nativePlayback.bind(session);
+  session.nativePlayback = (...args) => {
+    const accepted = playback(...args);
+    observe({
+      event: "playback",
+      operation: args[0],
+      output: args[1],
+      played_samples: args[2],
+      state: args[3],
+      accepted,
+    });
+    if (
+      fault === "playback" &&
+      accepted &&
+      args[3] === "playing" &&
+      args[2] > 0 &&
+      args[2] < 24_000
+    )
+      lose({
+        event: "fault_playback",
+        operation: args[0],
+        played_samples: args[2],
+      });
+    return accepted;
+  };
+  gateway = new NativeGateway(root, session, provider, () => false, "general", {
+    transport: "tcp",
+    host: "127.0.0.1",
+    port: 0,
+    allowLan: false,
+  });
+  try {
+    await gateway.listen();
+  } catch (error) {
+    await session.close();
+    rmSync(root, { recursive: true, force: true });
+    throw error;
+  }
+  const address = gateway.address;
+  assert(address, "simulator host requires its TCP listener");
+  return {
+    port: address.port,
+    close,
+  };
+}
+
+if (require.main === module) {
+  void (async () => {
+    const option = process.argv[2];
+    if (
+      process.argv.length > 3 ||
+      (option !== undefined &&
+        option !== "--lose-capture" &&
+        option !== "--lose-playback")
+    )
+      throw new Error("usage: test:ios-host [--lose-capture|--lose-playback]");
+    const fault =
+      option === "--lose-capture"
+        ? "capture"
+        : option === "--lose-playback"
+          ? "playback"
+          : undefined;
+    const host = await startIOSHost(
+      (event) => console.log(JSON.stringify(event)),
+      fault,
+    );
+    console.log(
+      JSON.stringify({
+        event: "ready",
+        endpoint: `tcp://127.0.0.1:${host.port}`,
+        mode: "general",
+        fault: fault ?? null,
+        stimulus:
+          "deterministic one-second tone after PTT commit; no ASR/cloud",
+      }),
+    );
+    let closing = false;
+    const close = () => {
+      if (closing) return;
+      closing = true;
+      void host.close().then(
+        () => console.log(JSON.stringify({ event: "closed" })),
+        (error) => {
+          console.error(error);
+          process.exitCode = 1;
+        },
+      );
+    };
+    process.once("SIGINT", close);
+    process.once("SIGTERM", close);
+  })().catch((error) => {
+    console.error(error);
+    process.exitCode = 1;
+  });
+}

@@ -122,7 +122,8 @@ composition remains available; no DCS implementation relocation is required.
 
 Radio Training later supplies a domain capability independent of Core; DCS uses
 an adapter around its existing authoritative backend. A minimal capability seam
-is justified by those consumers, not by hypothetical plugins. iOS later connects
+is justified by those consumers, not by hypothetical plugins. The iOS Tauri
+client connects
 as a client to Rio; client networking is separate from remote DCS/capability
 execution. The first [training scope](../specs/radio-training.md) reuses selected sibling
 content through a minimal local integration; a registry is not required first.
@@ -167,8 +168,10 @@ live, desktop, or physical qualification. The network adapter reuses the native-
 lifecycle through the implemented Mac TCP adapter. Separate Mac client and Host
 processes have deterministic conformance and scoped physical loopback evidence;
 the [remote guide](../ipc/remote-client.md#verification-and-qualification) records
-completed and pending qualification. The later
-iOS client uses that same application contract over LAN. Network binding and
+completed and pending qualification. The implemented iOS 26+ client uses that
+same application contract over TCP, with a client-only mobile entry and native
+Swift media behind the shared Rust worker. Physical iOS/LAN proof remains
+pending. Network binding and
 access rules are explicit additions; local socket permissions do not provide
 network authentication. The private native socket
 remains a distinct transport; its existing qualification does not qualify the

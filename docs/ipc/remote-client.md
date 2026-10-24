@@ -67,6 +67,102 @@ Apple Silicon macOS 26.6.2 and Xcode 26.6. The paired iPhone18,3 reports iOS
 physical LAN behavior remain unqualified. Simulator compilation is separate
 from physical qualification.
 
+## iOS build, install and run
+
+Use a full Xcode installation selected by `xcode-select`, its iOS SDK and an
+installed iOS 26+ Simulator runtime, XcodeGen and CocoaPods. Repository, desktop
+and Rio npm dependencies and Rust targets `aarch64-apple-ios` and
+`aarch64-apple-ios-sim` must already be installed. No new iOS plugin or provider
+credential belongs in the app. The Tauri-generated Apple project scaffolding is
+checked in under `crates/kiki-desktop/gen/apple`. From the repository root, build
+the packaged simulator app:
+
+```bash
+npm exec --prefix desktop -- tauri ios build --debug --target aarch64-sim --ci
+```
+
+The iOS configuration merges `crates/kiki-desktop/tauri.ios.conf.json`; the native
+bridge is compiled by `build.rs` using the selected Swift compiler. Generated
+project metadata under `crates/kiki-desktop/gen/apple` stays aligned with the
+checked-in configuration; its `build/` and `Externals/` outputs are ignored.
+Change media implementation in Swift under `ios/` and Rust under `src/`.
+If scaffolding must be recreated, use `npm exec --prefix desktop -- tauri ios init
+--skip-targets-install`, then review its tracked changes before building.
+
+With a chosen simulator booted, install the resulting app and launch it.
+Simulator capture also requires macOS microphone permission for Simulator or
+SimulatorTrampoline, independently of the simulated iOS app permission. Resolve
+that Host prompt before holding PTT; confirm Simulator I/O uses the intended Mac
+input/output routes and avoid overlapping native audio harness runs.
+
+Install and launch:
+
+```bash
+xcrun simctl install booted crates/kiki-desktop/gen/apple/build/arm64-sim/Kiki.app
+xcrun simctl launch booted com.kiki.desktop
+```
+
+For a physical device, enable Developer Mode, pair/trust the Mac and select a
+valid development team and provisioning identity in the generated Xcode project.
+Use `npm exec --prefix desktop -- tauri ios dev --open` to open that project,
+select the physical target, then build/run from Xcode. Signing and installation
+are operator prerequisites; simulator builds do not prove either. Packaged
+builds use bundled frontend assets and do not need a frontend dev server.
+
+Start Rio on the Mac using the General or Training command below. On the phone,
+enter `tcp://` plus the Mac's numeric LAN address and port, then Connect/Recover.
+The simulator can use the Mac's loopback endpoint. DNS, unspecified addresses,
+Unix paths, credentials and URL suffixes are rejected before replacement. A
+saved endpoint alone does not connect on launch. Confirm Rio's mode and device
+readiness, grant microphone/local-network permission when requested, explicitly
+Start, hold PTT while speaking, release and await playback; End returns idle.
+The first route is the system built-in microphone/speaker; iOS Settings presents
+system routes rather than desktop device selection. The app requests no
+background audio entitlement. Background/lock/route loss retires media; return
+foreground and use Connect/Recover and Start to create fresh authority.
+
+### Simulator with a deterministic production Rio gateway
+
+For a credential-free General media/lifecycle check, start this test-owned Host:
+
+```bash
+npm --prefix rio run test:ios-host
+```
+
+It prints an ephemeral `tcp://127.0.0.1:PORT`. Connect the installed simulator app
+to that exact endpoint. The Host uses production `NativeGateway` and
+`ConversationSession` with the existing deterministic provider. After explicit
+Start and an actual PTT capture/release, it returns a fixture transcript and a
+one-second 440 Hz tone. It does not transcribe the microphone, call a provider,
+run Core or exercise Fallon dialogue. JSON observations report committed sample
+counts, output admission, device-reported playback prefixes, aborts and operation
+retirement; PCM and credentials are not logged. SIGINT/SIGTERM close only this
+Host and its private temporary directory. A second test invocation creates a
+separate endpoint; do not substitute or stop a user's Rio service.
+
+For loss at an observed media boundary rather than a wall-clock guess, choose
+one one-shot fault when starting a fresh test Host:
+
+```bash
+npm --prefix rio run test:ios-host -- --lose-capture
+npm --prefix rio run test:ios-host -- --lose-playback
+```
+
+Run these separately. Capture loss closes this Host after its first validated
+input frame reaches the provider, logging `fault_capture` and its sample count.
+Playback loss closes it after the first accepted `playing` acknowledgement with
+a positive prefix below the 24,000-sample fixture total, logging `fault_playback`.
+Both retire the session, remove the temporary root and report `fault_closed`;
+the process then exits. A timer alone does not prove either boundary. Check that
+capture loss produced no commit/output and playback loss produced no accepted
+complete report. Launch a fresh normal Host and explicitly Recover/Start for
+fresh input; do not treat reconnection as resumed speech.
+
+This check can expose native capture/timestamp/playback failures through the
+actual iOS app and TCP gateway, but cannot establish physical iPhone acoustics,
+privacy prompts, LAN reachability or General/Fallon acceptance. The automated
+companion is `npm --prefix rio test -- tests/e2e/ios-host.test.ts`.
+
 ## Run on one Mac
 
 Use Apple Silicon macOS, the existing [setup prerequisites](../getting-started.md#prerequisites)
@@ -194,6 +290,74 @@ mode/readiness, Start/PTT/End, playback accounting, competition, malformed/overs
 input, stale identities, bounded loss/pressure and fresh recovery. Fixture media
 does not establish physical audio.
 
+### iOS software conformance, 2026-10-24
+
+These layers establish different boundaries; none substitutes for physical
+Mac/iPhone LAN qualification:
+
+| Layer | Reproducible check | Observed scope |
+| --- | --- | --- |
+| Shared Rust client and production Rio | `npm --prefix rio run test:offline-remote` and retained `test:offline-native` | General/Training and separate simulated-Core DCS journeys pass. Actual TCP/Unix peers exercise committed input, fixture playback/interruption, End/fresh Start, stale fencing, setup timeout and media/provider/Rio loss. General/Training dispatch no DCS actions. Device/provider stimuli are deterministic. |
+| Gateway/session/codec/writer owners | Rio tests for `native-client`, `native-gateway`, `native-session`, `native-writer`, `remote-endpoint` and `tests/e2e/ios-host.test.ts` | 376 tests pass, including version/busy rejection, malformed/oversized lines, ordering, bounds, deadlines and fixture-host cleanup. The fixture Host companion uses a shared hello example and actual TCP; capture and partial-playback faults close only its owned resources, and temporary-root cleanup uses the platform directory. |
+| iOS Rust library | [Backend test procedure](../../crates/kiki-desktop/src/README.md#ios-client-and-native-media) | 17 tests pass on iPhone 17 Simulator/iOS 26.5, including the production codec's shared positive/negative fixtures, endpoint validation and explicit readiness. Three binding-export writers are filtered; repository codegen checks own generated mirrors. |
+| Native Swift media | Same backend procedure | Media harness and nine capture cases pass with synthetic AVAudio buffers. Converter tail, continuity/format/time validation, bounds, completion generations and retirement are checked; no physical microphone or audible output is certified. |
+
+The iOS simulator build targets iOS 26.0 minimum using Xcode 26.6 and its iOS
+26.5 SDK on macOS 26.6.2 arm64. The initial installed app is disconnected with
+unknown mode and disabled Start/PTT. Explicit DNS input (`tcp://localhost:7202`)
+is rejected with numeric-address guidance. Those are UI observations, separate
+from automated codec and media tests.
+
+### Actual iOS simulator app, 2026-10-24
+
+The packaged app at revision `edd4b5b` ran on iPhone 17 Simulator/iOS 26.5 with
+the MacBook Air's built-in microphone and speakers. It connected explicitly to
+the deterministic test Host's ephemeral loopback TCP endpoint in General mode.
+The Host was the production gateway/session; only its provider response was a
+fixture. Computer automation held the actual app's PTT for 1.8 seconds; input
+came through the native AVAudioEngine tap, not injected PCM. Rio committed
+36,000 contiguous samples and admitted a 24,000-sample fixture tone. Device
+playback reports advanced monotonically from 1,440 to 24,000 samples, with the
+final complete report accepted. The app showed the fixture transcript and
+remained active. No ASR, cloud provider, physical iPhone, human pilot or acoustic
+listening certification was involved.
+
+An earlier microphone-denial attempt left Start/PTT disabled with Settings and
+recovery guidance, without a commit. Restoring the simulated iOS permission and
+returning foreground left the app disconnected until explicit Recover and Start.
+The first capture then aborted in Apple's RemoteIO initialization with an RPC
+timeout, before any input commit. Mac TCC logs showed a pending microphone prompt
+for SimulatorTrampoline from that exact app request, answered only after the
+abort. After the human granted that Host permission, a fresh explicit recovery
+and Start produced the successful native-media run above without a source change.
+The initial failure is a simulator setup limitation, not successful capture proof.
+
+Explicit End returned idle readiness with PTT disabled and ended the Host
+operation. Going Home ended another operation while the app process remained
+alive. Returning via the Springboard icon showed disconnected controls and an
+empty transcript; Recover restored idle General readiness without Start. The
+intermediate UI also showed generic "Device cleanup failed; restart Kiki"
+guidance, although explicit Recover succeeded; that wording does not establish
+a failed native cleanup.
+
+Separate one-shot test Hosts then closed TCP at confirmed media boundaries.
+Capture loss logged the first accepted 480-sample frame, input abort and operation
+retirement, without any commit. Playback loss followed a 40,800-sample input
+commit and fixture output; the first accepted 480-sample playing prefix triggered
+output abort and operation retirement, with no accepted complete report. Both
+Hosts exited cleanly and the app became disconnected with disabled controls and
+cleared transcript. These are deterministic Host-initiated TCP closes through the
+actual native-media path, not physical LAN packet-loss qualification. A prior
+timed shutdown did not prove overlap with capture and is excluded from this proof.
+
+A fresh normal test Host then required explicit Recover and Start. Idle readiness
+showed an empty transcript and disabled PTT with no automatic operation or replay.
+A new 1.8-second PTT committed 40,800 new samples, followed by the fixture tone;
+accepted playing prefixes progressed from 480 through 23,520 samples and completed
+at 24,000. End returned idle readiness and ended that distinct Host operation.
+All test-owned Hosts were stopped. This is fresh simulator authority/media proof;
+it does not qualify a physical Fallon drill or recovery of a physical LAN.
+
 ### Mac loopback qualification, 2026-10-24
 
 A production Rio Host and actual debug Tauri app used TCP `127.0.0.1:7202` on an
@@ -214,12 +378,15 @@ It does not qualify acoustic latency, echo handling or sustained use.
 
 ### Pending physical iOS and LAN gate
 
-The iOS implementation and final milestone qualification remain pending. A physical
-Mac Host and iOS device must complete General and the same Host-owned Fallon
+The iOS implementation is present; final milestone qualification remains pending.
+Physical testing is deferred until the operator updates Xcode and restores the
+paired iPhone connection; no signed-device artifact or physical result is claimed.
+A physical Mac Host and iOS device must complete General and the same Host-owned Fallon
 drill over LAN, then demonstrate network loss abandoning the drill and explicit
 Start creating a fresh drill. Simulator and loopback results cannot replace it.
 
-The future client must declare microphone purpose and handle permission denial
+The client declares microphone and local-network purposes in
+`crates/kiki-desktop/Info.ios.plist` and handles microphone permission denial
 using Apple's [record-permission API](https://developer.apple.com/documentation/avfaudio/avaudioapplication/requestrecordpermission(completionhandler:)).
 Qualify LAN permission denial/revocation on real hardware: Apple's
 [local network privacy guidance](https://developer.apple.com/documentation/technotes/tn3179-understanding-local-network-privacy)
@@ -237,3 +404,14 @@ must remain idle until explicit recovery and Start. This recovery policy is
 Kiki's requirement; Apple documentation supplies platform integration constraints.
 None of these physical iOS/LAN/permission/route/OS-interruption/lock scenarios is
 claimed complete by the Mac loopback record.
+
+A physical run must record Mac/device model and OS build, app revision, Host
+mode and numeric bind/destination, route, permission state, provider/voice setup,
+stimulus method, observed outcome and limitations. Begin with built-in iPhone
+microphone/speaker. Verify General and a complete Fallon initial call, clearance,
+correct readback and completion. Then exercise microphone and LAN denial/recovery,
+route change, OS interruption, background/lock/foreground and network loss during
+capture and playback. Confirm media stop, idle recovery and an explicitly fresh
+drill without prior clearance/evaluation. Preserve the Host when ending only the
+client; stop only test-owned processes. Until these observations exist, the
+physical gate, issue acceptance and milestone closeout remain incomplete.

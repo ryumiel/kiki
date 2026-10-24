@@ -2,10 +2,11 @@
 
 ## Purpose
 
-Tauri GUI entry point and desktop integration layer. This crate is the desktop
+Tauri GUI entry points and platform integration layer. On desktop this crate is the
 Tauri shell around `kiki-runtime`, `kiki-speech`, and `kiki-vr`: it owns app
 bootstrap, tray/window lifecycle, Tauri commands, and frontend event wiring,
-while the reusable runtime services live outside this crate.
+while the reusable runtime services live outside this crate. The iOS library entry
+provides only the remote Rio client; it excludes those desktop runtime services.
 
 Responsibilities:
 - Tauri window and system tray lifecycle
@@ -51,6 +52,65 @@ The [desktop module](../../../desktop/README.md#rio-client-mode) owns the operat
 run guidance. Production transport peer fixtures cover General/DCS controls and
 recovery; device fixtures and frontend tests establish software behavior only.
 Physical General qualification remains a separate scope.
+
+### iOS client and native media
+
+The [mobile library entry](lib.rs) initializes only client state and commands.
+Target-specific Cargo dependencies exclude desktop runtime/process/tray services.
+The shared [worker](client_transport.rs), [endpoint validator](client_endpoint.rs)
+and [codec](native_client.rs) retain protocol, identity, bounded FIFO, deadline
+and retirement authority. The [iOS device adapter](ios_media.rs) implements the
+same worker-facing media operations using the synchronous C ABI compiled from
+[DeviceMedia.swift](../ios/DeviceMedia.swift). Swift owns engines, converters,
+observers, native memory and bounded PCM/range queues; Rust never lends a pointer
+beyond a synchronous call. JavaScript receives snapshots, never microphone PCM.
+
+Capture keeps one converter through release and checks callback format, sample
+time continuity, capture epoch and capacity before admitting samples. Stop
+capture fences its epoch separately from output completion generations. Playback
+advances only a contiguous prefix of `dataPlayedBack` completions. Native route,
+interruption, foreground and engine loss silence media before signaling urgent
+worker retirement. Permission callbacks can update preparation only; no callback
+can Start or restore a retired operation. Connect/Recover replaces resources and
+attachment explicitly; only the validated endpoint is persisted.
+
+The [remote guide](../../../docs/ipc/remote-client.md#ios-build-install-and-run)
+owns build/install/run and recorded qualification. Focused tests, from repo root:
+
+```bash
+# Same production codec/worker on macOS; fixtures replace device/provider stimuli.
+cargo test -p kiki-desktop --bin kiki-desktop --no-default-features
+npm --prefix rio run test:offline-remote
+# iOS library tests (build, then run the emitted executable on a booted simulator).
+cargo test -p kiki-desktop --lib --target aarch64-apple-ios-sim --no-default-features --no-run
+```
+
+Run the emitted iOS test executable with `xcrun simctl spawn booted EXECUTABLE
+--skip export_bindings`; binding-export writers need a source working directory
+and are checked separately by repository codegen validation. These iOS tests
+consume shared positive/negative fixtures through the production codec and check
+client/endpoint readiness without claiming physical media. Native Swift tests
+exercise real AVAudioConverter and bounded capture/playback ledgers using
+synthetic buffers; build and run them without installing an app:
+
+```bash
+mkdir -p target
+xcrun --sdk iphonesimulator swiftc -D KIKI_MEDIA_TESTS \
+  -target arm64-apple-ios26.0-simulator \
+  -sdk "$(xcrun --sdk iphonesimulator --show-sdk-path)" \
+  crates/kiki-desktop/ios/DeviceMedia.swift crates/kiki-desktop/ios/MediaTests.swift \
+  -o target/kiki-ios-media-tests
+xcrun simctl spawn booted "$PWD/target/kiki-ios-media-tests"
+for scenario in positive gap overlap timestamp rate frames format capacity late; do
+  xcrun simctl spawn booted "$PWD/target/kiki-ios-media-tests" "$scenario"
+done
+```
+
+The native harness covers converter continuity/tail, sample/range bounds,
+contiguous completion, stalled-output deadlines, setup/retirement races, invalid
+capture evidence and late callbacks. It does not establish actual microphone
+permission handling or certify output acoustics. Frontend tests under `desktop/` cover
+explicit endpoint recovery, control availability and pointer-held PTT release.
 
 ### Audio Management
 - `start_audio_capture(device_name: Option<String>)` — Begin microphone input
