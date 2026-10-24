@@ -266,6 +266,18 @@ loopback fixture Host (one test, 10.258 seconds); this establishes its UI action
 and readiness assertion, not physical recovery. Simulator and unsigned iPhone
 runner build-for-testing also passed.
 
+The subsequent physical once-only probe at `0d12f89` failed (one test); the
+app remained General / Check devices without Start, input or output. The attached
+app console contained only launch/wait lines and did not identify the native
+cause. Native preparation now writes bounded `KIKI_MEDIA_PREPARE` records to
+standard error, captured by public `devicectl ... process launch --console`.
+Correlate the numeric owner token across Rust create/readiness result and Swift
+queued/main/session result, elapsed milliseconds, permission/foreground status,
+route port types/counts, retirement notification name, or NSError domain/code.
+These records omit PCM, speech, route names and hardware identifiers. The existing
+300 ms readiness wait and lifecycle fences remain unchanged; collect a fresh
+physical probe before attributing failure to timing or changing media behavior.
+
 Verification allocation has two reasons for physical work. Real routes,
 acoustics and Local Network privacy are not equivalently established in Simulator.
 The issue also expressly requires physical microphone permission denial/recovery,

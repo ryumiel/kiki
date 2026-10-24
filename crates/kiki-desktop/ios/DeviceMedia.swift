@@ -59,17 +59,29 @@ private final class DeviceOwner {
                                   channels: 1, interleaved: false)!
         control.setSpecific(key: controlKey, value: true)
     }
+    // Preparation diagnostics deliberately exclude PCM, route names and UIDs.
+    private func preparationLog(_ phase: String, since began: TimeInterval) {
+        let elapsed = Int((ProcessInfo.processInfo.systemUptime - began) * 1_000)
+        let line = "KIKI_MEDIA_PREPARE token=\(token) elapsed_ms=\(elapsed) \(phase)\n"
+        FileHandle.standardError.write(Data(line.utf8))
+    }
     func prepare() {
+        let began = ProcessInfo.processInfo.systemUptime
+        preparationLog("phase=queued", since: began)
         // Always asynchronous to main: neither Rust nor a callback waits for it.
         lock.lock()
         let preparingGeneration = generation
         lock.unlock()
         DispatchQueue.main.async { [weak self] in
             guard let self else { return }
+            self.preparationLog("phase=main_enter active=\(UIApplication.shared.applicationState == .active) permission=\(AVAudioApplication.shared.recordPermission.rawValue)", since: began)
             self.lock.lock()
             let current = !self.fault && self.generation == preparingGeneration
             self.lock.unlock()
-            guard current else { return }
+            guard current else {
+                self.preparationLog("result=retired_before_prepare", since: began)
+                return
+            }
             let names: [Notification.Name] = [
                 UIApplication.willResignActiveNotification,
                 UIApplication.didEnterBackgroundNotification,
@@ -90,12 +102,22 @@ private final class DeviceOwner {
                         self.lock.unlock()
                         if !active { return }
                     }
+                    self.lock.lock()
+                    let firstRetirement = !self.fault
+                    self.lock.unlock()
                     self.retire()
                     signalRetired(self.token)
+                    if firstRetirement {
+                        self.preparationLog("phase=notification_retire reason=\(name.rawValue)", since: began)
+                    }
                 }
             }
-            guard UIApplication.shared.applicationState == .active else { return }
+            guard UIApplication.shared.applicationState == .active else {
+                self.preparationLog("result=inactive", since: began)
+                return
+            }
             guard AVAudioApplication.shared.recordPermission == .granted else {
+                self.preparationLog("result=permission_unavailable", since: began)
                 AVAudioApplication.requestRecordPermission { _ in
                     // Permission completion alone grants no device/operation authority.
                 }
@@ -103,13 +125,23 @@ private final class DeviceOwner {
             }
             do {
                 let session = AVAudioSession.sharedInstance()
+                self.preparationLog("phase=set_category", since: began)
                 try session.setCategory(.playAndRecord, mode: .voiceChat,
                                         options: [.defaultToSpeaker, .allowBluetoothHFP])
+                self.preparationLog("phase=set_active", since: began)
                 try session.setActive(true)
                 self.lock.lock()
                 self.ready = !self.fault && self.generation == preparingGeneration && session.isInputAvailable && !session.currentRoute.outputs.isEmpty
+                let ready = self.ready
                 self.lock.unlock()
-            } catch { self.retire() }
+                let inputs = session.currentRoute.inputs.map { $0.portType.rawValue }.joined(separator: ",")
+                let outputs = session.currentRoute.outputs.map { $0.portType.rawValue }.joined(separator: ",")
+                self.preparationLog("result=session_configured ready=\(ready) input_available=\(session.isInputAvailable) input_count=\(session.currentRoute.inputs.count) output_count=\(session.currentRoute.outputs.count) input_types=\(inputs) output_types=\(outputs)", since: began)
+            } catch {
+                let failure = error as NSError
+                self.preparationLog("result=session_error domain=\(failure.domain) code=\(failure.code)", since: began)
+                self.retire()
+            }
         }
     }
     func controlled<T>(_ work: () -> T) -> T {

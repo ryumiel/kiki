@@ -81,6 +81,7 @@ unsafe impl Send for DeviceMedia {}
 impl DeviceMedia {
     pub(crate) fn ready(input: &str, output: &str) -> Result<Self, MediaError> {
         if input != "ios-input" || output != "ios-output" {
+            eprintln!("KIKI_MEDIA_PREPARE result=selected_device_rejected");
             return Err(MediaError::Device);
         }
         let profile: serde_json::Value =
@@ -99,8 +100,11 @@ impl DeviceMedia {
             return Err(MediaError::Device);
         }
         let token = NEXT_OWNER.fetch_add(1, Ordering::Relaxed);
+        let began = Instant::now();
+        eprintln!("KIKI_MEDIA_PREPARE token={token} phase=create");
         let owner = unsafe { kiki_media_create(token, rate, frame, cap, 48_000, 256) };
         if owner.is_null() {
+            eprintln!("KIKI_MEDIA_PREPARE token={token} result=create_failed");
             return Err(MediaError::Device);
         }
         let media = Self {
@@ -123,8 +127,16 @@ impl DeviceMedia {
             std::thread::sleep(Duration::from_millis(10));
         }
         if !media.is_ready() {
+            eprintln!(
+                "KIKI_MEDIA_PREPARE token={token} result=readiness_deadline elapsed_ms={}",
+                began.elapsed().as_millis()
+            );
             return Err(MediaError::Device);
         }
+        eprintln!(
+            "KIKI_MEDIA_PREPARE token={token} result=ready elapsed_ms={}",
+            began.elapsed().as_millis()
+        );
         Ok(media)
     }
     pub(crate) fn retired(&self) -> bool {
