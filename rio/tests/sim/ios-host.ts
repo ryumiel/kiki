@@ -76,16 +76,16 @@ export async function startIOSHost(
     if (faultTriggered) return;
     faultTriggered = true;
     observe(event);
-    // Let the currently accepted session call finish before retiring its owner.
-    queueMicrotask(() => {
-      void close().then(
-        () => observe({ event: "fault_closed", fault }),
-        (error) => {
-          observe({ event: "fault_failed", fault, error: String(error) });
-          process.exitCode = 1;
-        },
-      );
-    });
+    // close() enters gateway.close() synchronously: it revokes the attachment
+    // before Decoder.push can admit another line from this same TCP chunk.
+    // Session/provider disposal still settles asynchronously through closeWork.
+    void close().then(
+      () => observe({ event: "fault_closed", fault }),
+      (error) => {
+        observe({ event: "fault_failed", fault, error: String(error) });
+        process.exitCode = 1;
+      },
+    );
   };
   const append = provider.appendNativeInput.bind(provider);
   provider.appendNativeInput = (audio) => {
@@ -131,6 +131,11 @@ export async function startIOSHost(
         0,
         pcm,
       );
+      const generationDone = provider.emitNativeGenerationDone(
+        turn.operationId,
+        response,
+        { itemId: response, contentIndex: 0, finalSamples: 24_000 },
+      );
       const done = provider.emitNativeOutputDone(
         turn.operationId,
         response,
@@ -141,6 +146,7 @@ export async function startIOSHost(
         operation: turn.operationId,
         samples: 24_000,
         admitted,
+        generation_done: generationDone,
         done,
       });
     });

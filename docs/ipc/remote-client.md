@@ -152,7 +152,9 @@ Run these separately. Capture loss closes this Host after its first validated
 input frame reaches the provider, logging `fault_capture` and its sample count.
 Playback loss closes it after the first accepted `playing` acknowledgement with
 a positive prefix below the 24,000-sample fixture total, logging `fault_playback`.
-Both retire the session, remove the temporary root and report `fault_closed`;
+Both synchronously revoke admission before another line in the same TCP chunk
+can commit input or complete playback. They then retire the session, remove the
+temporary root and report `fault_closed`;
 the process then exits. A timer alone does not prove either boundary. Check that
 capture loss produced no commit/output and playback loss produced no accepted
 complete report. Launch a fresh normal Host and explicitly Recover/Start for
@@ -298,7 +300,7 @@ Mac/iPhone LAN qualification:
 | Layer | Reproducible check | Observed scope |
 | --- | --- | --- |
 | Shared Rust client and production Rio | `npm --prefix rio run test:offline-remote` and retained `test:offline-native` | General/Training and separate simulated-Core DCS journeys pass. Actual TCP/Unix peers exercise committed input, fixture playback/interruption, End/fresh Start, stale fencing, setup timeout and media/provider/Rio loss. General/Training dispatch no DCS actions. Device/provider stimuli are deterministic. |
-| Gateway/session/codec/writer owners | Rio tests for `native-client`, `native-gateway`, `native-session`, `native-writer`, `remote-endpoint` and `tests/e2e/ios-host.test.ts` | 376 tests pass, including version/busy rejection, malformed/oversized lines, ordering, bounds, deadlines and fixture-host cleanup. The fixture Host companion uses a shared hello example and actual TCP; capture and partial-playback faults close only its owned resources, and temporary-root cleanup uses the platform directory. |
+| Gateway/session/codec/writer owners | Rio tests for `native-client`, `native-gateway`, `native-session`, `native-writer`, `remote-endpoint` and `tests/e2e/ios-host.test.ts` | 378 tests pass, including version/busy rejection, malformed/oversized lines, ordering, bounds, deadlines and fixture-host cleanup. The fixture Host companion uses a shared hello example and actual TCP; capture and partial-playback faults reject subsequent coalesced lines, normal playback allows a second PTT in the same operation, and temporary-root cleanup uses the platform directory. |
 | iOS Rust library | [Backend test procedure](../../crates/kiki-desktop/src/README.md#ios-client-and-native-media) | 17 tests pass on iPhone 17 Simulator/iOS 26.5, including the production codec's shared positive/negative fixtures, endpoint validation and explicit readiness. Three binding-export writers are filtered; repository codegen checks own generated mirrors. |
 | Native Swift media | Same backend procedure | Media harness and nine capture cases pass with synthetic AVAudio buffers. Converter tail, continuity/format/time validation, bounds, completion generations and retirement are checked; no physical microphone or audible output is certified. |
 
@@ -308,7 +310,14 @@ unknown mode and disabled Start/PTT. Explicit DNS input (`tcp://localhost:7202`)
 is rejected with numeric-address guidance. Those are UI observations, separate
 from automated codec and media tests.
 
-### Actual iOS simulator app, 2026-10-24
+### Historical iOS simulator app, 2026-10-24 (pre-fix Host)
+
+These observations used the initial fixture Host at `e63f27cc`. Subsequent review
+found missing provider generation completion and deferred loss fencing that could
+admit later messages in a coalesced TCP chunk. The recorded runs remain historical
+observations; they do not qualify repeated turns or chunk-independent loss. The
+corrected Host is covered by the automated second-PTT and coalesced-message
+regressions above; the actual simulator app has not been rerun with that fix.
 
 The packaged app at revision `edd4b5b` ran on iPhone 17 Simulator/iOS 26.5 with
 the MacBook Air's built-in microphone and speakers. It connected explicitly to
@@ -355,8 +364,9 @@ showed an empty transcript and disabled PTT with no automatic operation or repla
 A new 1.8-second PTT committed 40,800 new samples, followed by the fixture tone;
 accepted playing prefixes progressed from 480 through 23,520 samples and completed
 at 24,000. End returned idle readiness and ended that distinct Host operation.
-All test-owned Hosts were stopped. This is fresh simulator authority/media proof;
-it does not qualify a physical Fallon drill or recovery of a physical LAN.
+All test-owned Hosts were stopped. This historical run observed a fresh simulator
+operation after explicit recovery; it does not establish corrected-Host multi-turn
+behavior or qualify a physical Fallon drill or recovery of a physical LAN.
 
 ### Mac loopback qualification, 2026-10-24
 

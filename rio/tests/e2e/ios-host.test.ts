@@ -7,10 +7,12 @@ import { expect, it, vi } from "vitest";
 import { startIOSHost } from "../sim/ios-host";
 
 it.each([
-  undefined,
-  "capture",
-  "playback",
-] as const)("simulator fixture host PTT/output and %s loss clean up", async (fault) => {
+  [undefined, false],
+  ["capture", false],
+  ["playback", false],
+  ["capture", true],
+  ["playback", true],
+] as const)("simulator fixture host fault=%s coalesced=%s cleans up", async (fault, coalesced) => {
   const observations: Record<string, unknown>[] = [];
   const host = await startIOSHost((event) => observations.push(event), fault);
   const socket = net.connect({ host: "127.0.0.1", port: host.port });
@@ -60,11 +62,21 @@ it.each([
         (fixture: { name: string }) => fixture.name === "client hello",
       ).message,
     );
+    await until(() =>
+      messages.some((m) => m.type === "hello_reply" && m.request_id === 1),
+    );
+    expect(
+      messages.find((m) => m.type === "hello_reply" && m.request_id === 1)
+        ?.result,
+    ).toBe("ok");
     send({ type: "media_ready", request_id: 2, ready: true });
+    await until(() => messages.some((m) => m.request_id === 2));
+    expect(messages.find((m) => m.request_id === 2)?.result).toBe("ok");
     send({ type: "start", request_id: 3 });
     await until(() => messages.some((m) => m.request_id === 3));
     const started = messages.find((m) => m.request_id === 3);
     assert(started);
+    expect(started.result).toBe("ok");
     const operation_id = started.operation_id;
     expect(operation_id).toBeTruthy();
     expect(messages.some((m) => m.type === "output_audio")).toBe(false);
@@ -77,13 +89,24 @@ it.each([
       played_samples: 0,
     });
     await until(() => messages.some((m) => m.request_id === 4));
-    send({
+    expect(messages.find((m) => m.request_id === 4)?.result).toBe("ok");
+    const input = {
       type: "input_audio",
       operation_id,
       utterance_id: 1,
       start_sample: 0,
       pcm_base64: Buffer.alloc(960).toString("base64"),
-    });
+    };
+    const release = {
+      type: "ptt_release",
+      request_id: 5,
+      operation_id,
+      utterance_id: 1,
+      final_samples: 480,
+    };
+    if (fault === "capture" && coalesced)
+      socket.write(`${JSON.stringify(input)}\n${JSON.stringify(release)}\n`);
+    else send(input);
     if (fault === "capture") {
       await until(() =>
         observations.some((event) => event.event === "fault_closed"),
@@ -98,13 +121,7 @@ it.each([
         ),
       ).toBe(false);
     } else {
-      send({
-        type: "ptt_release",
-        request_id: 5,
-        operation_id,
-        utterance_id: 1,
-        final_samples: 480,
-      });
+      send(release);
       await until(() => messages.some((m) => m.type === "output_done"));
       const done = messages.find((m) => m.type === "output_done");
       assert(done);
@@ -112,13 +129,26 @@ it.each([
       expect(observations).toContainEqual(
         expect.objectContaining({ event: "commit", samples: 480 }),
       );
-      send({
+      expect(observations).toContainEqual(
+        expect.objectContaining({
+          event: "fixture_output",
+          admitted: true,
+          generation_done: true,
+          done: true,
+        }),
+      );
+      const report = {
         type: "playback",
         operation_id,
         output_id: done.output_id,
         played_samples: fault === "playback" ? 480 : done.final_samples,
         state: fault === "playback" ? "playing" : "complete",
-      });
+      };
+      if (fault === "playback" && coalesced)
+        socket.write(
+          `${JSON.stringify(report)}\n${JSON.stringify({ ...report, played_samples: 24000, state: "complete" })}\n`,
+        );
+      else send(report);
       if (fault === "playback") {
         await until(() =>
           observations.some((event) => event.event === "fault_closed"),
@@ -144,9 +174,38 @@ it.each([
             played_samples: 24000,
           }),
         );
-        send({ type: "end", request_id: 6, operation_id });
+        // Exact playback must retire the response so the same operation can speak again.
+        send({
+          type: "ptt_press",
+          request_id: 6,
+          operation_id,
+          utterance_id: 2,
+          interrupted_output_id: null,
+          played_samples: 0,
+        });
         await until(() => messages.some((m) => m.request_id === 6));
         expect(messages.find((m) => m.request_id === 6)?.result).toBe("ok");
+        send({ ...input, utterance_id: 2 });
+        send({ ...release, request_id: 7, utterance_id: 2 });
+        await until(() =>
+          messages.some((m) => m.type === "output_done" && m.output_id === 2),
+        );
+        expect(
+          observations.filter((event) => event.event === "commit"),
+        ).toHaveLength(2);
+        send({ ...report, output_id: 2 });
+        await until(
+          () =>
+            observations.filter(
+              (event) =>
+                event.event === "playback" &&
+                event.state === "complete" &&
+                event.accepted === true,
+            ).length === 2,
+        );
+        send({ type: "end", request_id: 8, operation_id });
+        await until(() => messages.some((m) => m.request_id === 8));
+        expect(messages.find((m) => m.request_id === 8)?.result).toBe("ok");
       }
     }
   } finally {
