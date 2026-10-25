@@ -11,15 +11,18 @@ export function observeAudioStatus(
   let active = true;
   let sequence = -1;
   let events = 0;
+  let invalidEvent = false;
   let unlisten: (() => void) | undefined;
-  const accept = (value: AudioStatusSnapshot) => {
-    if (!active) return;
+  const accept = (value: AudioStatusSnapshot, initial = false) => {
+    if (!active || (initial && invalidEvent)) return;
     if (!value || !Number.isInteger(value.sequence) || value.sequence < 0) {
+      invalidEvent = true;
       failed();
       return;
     }
     if (value.sequence <= sequence) return;
     sequence = value.sequence;
+    invalidEvent = false;
     receive(value);
   };
   void listen<AudioStatusSnapshot>("audio-status-changed", (event) => {
@@ -34,7 +37,7 @@ export function observeAudioStatus(
       unlisten = stop;
       const before = events;
       void invokeCommand<AudioStatusSnapshot>("get_audio_status")
-        .then(accept)
+        .then((value) => accept(value, true))
         .catch(() => {
           if (active && events === before) failed();
         });

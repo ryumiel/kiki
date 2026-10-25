@@ -75,4 +75,21 @@ describe("passive audio observation", () => {
     await settle();
     expect(failed).toHaveBeenCalledOnce();
   });
+  it("does not restore an old initial reply after an invalid event", async () => {
+    const initial = deferred<AudioStatusSnapshot>();
+    mocks.listen.mockResolvedValue(vi.fn());
+    mocks.invoke.mockReturnValue(initial.promise);
+    const failed = vi.fn();
+    const receive = vi.fn();
+    const stop = observeAudioStatus(receive, failed);
+    await settle();
+    mocks.listen.mock.calls[0][1]({ payload: value(Number.NaN) });
+    initial.resolve(value(1));
+    await settle();
+    expect(failed).toHaveBeenCalledOnce();
+    expect(receive).not.toHaveBeenCalled();
+    mocks.listen.mock.calls[0][1]({ payload: value(2) });
+    expect(receive).toHaveBeenCalledWith(value(2));
+    stop();
+  });
 });
