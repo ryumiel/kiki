@@ -104,7 +104,7 @@ final class ClientIdleUITests: XCTestCase {
         XCTAssertTrue(start.isEnabled && start.isHittable)
         start.tap()
         try waitUntil("explicit Start admitted") { app.staticTexts["Session active"].exists }
-        let previous = responseEntryCount(app)
+        let previous = try responseEntryCount(app)
         try holdPTT(app, phase: "GENERAL", seconds: 19)
         let expected = ProcessInfo.processInfo.environment["KIKI_UI_EXPECTED_RESPONSE_FRAGMENT"]?
             .trimmingCharacters(in: .whitespacesAndNewlines).lowercased() ?? ""
@@ -166,7 +166,7 @@ final class ClientIdleUITests: XCTestCase {
         app.buttons["Start"].firstMatch.tap()
         try waitUntil("fixture Start admitted") { app.staticTexts["Session active"].exists }
         for turn in 1...2 {
-            let before = responseEntryCount(app)
+            let before = try responseEntryCount(app)
             XCTAssertNil(freshResponse(app, after: before), "An old response must not satisfy a new turn")
             try holdPTT(app, phase: "FRESH_FIXTURE_\(turn)", seconds: 1)
             try waitForFreshResponse(app, after: before, fragments: [["deterministic fixture tone"]])
@@ -195,8 +195,13 @@ final class ClientIdleUITests: XCTestCase {
         return snapshotStaticTextLabels(region)
     }
 
-    private func responseEntryCount(_ app: XCUIApplication) -> Int {
-        (transcriptLabels(app) ?? []).filter { responseRoles.contains($0) }.count
+    private func responseEntryCount(labels: [String]?) throws -> Int {
+        guard let labels else { throw FlowFailure.unexpectedState }
+        return labels.filter { responseRoles.contains($0) }.count
+    }
+
+    private func responseEntryCount(_ app: XCUIApplication) throws -> Int {
+        try responseEntryCount(labels: transcriptLabels(app))
     }
 
     private func freshResponse(labels: [String], after previousCount: Int) -> String? {
@@ -227,13 +232,32 @@ final class ClientIdleUITests: XCTestCase {
         XCTAssertFalse(app.switches["PTT"].firstMatch.isEnabled)
     }
 
-    func testFreshResponseObservationGuards() {
+    func testFreshResponseObservationGuards() throws {
         for labels in [[], ["Rio"], ["Rio", "  \n "], ["Rio", "Pilot"]] {
             XCTAssertNil(freshResponse(labels: labels, after: 0))
         }
         XCTAssertNil(freshResponse(labels: ["Rio", "old"], after: 1))
         XCTAssertNil(freshResponse(labels: ["Rio", "old", "Pilot", "spoken", "Rio"], after: 1))
         XCTAssertEqual(freshResponse(labels: ["Rio", "old", "Rio", " NEW\n BODY "], after: 1), "new body")
+        // A failed pre-PTT observation must stop the journey even if the next
+        // snapshot recovers with a retained response from the preceding turn.
+        let retained = ["Rio", "retained response"]
+        var stimulusRequested = false
+        do {
+            let baseline = try responseEntryCount(labels: nil)
+            stimulusRequested = true
+            XCTAssertNil(freshResponse(labels: retained, after: baseline), "Retained response qualified against an unavailable baseline")
+            XCTFail("Unavailable baseline did not stop the journey")
+        } catch FlowFailure.unexpectedState {
+            // The same thrown state stops production callers before holdPTT.
+        }
+        XCTAssertFalse(stimulusRequested, "Stimulus requested without an observed baseline")
+        let retainedBaseline = try responseEntryCount(labels: retained)
+        XCTAssertNil(freshResponse(labels: retained, after: retainedBaseline))
+        let emptyBaseline = try responseEntryCount(labels: [])
+        XCTAssertEqual(emptyBaseline, 0, "An observed empty transcript is a valid baseline")
+        XCTAssertNil(freshResponse(labels: [], after: emptyBaseline))
+        XCTAssertEqual(freshResponse(labels: ["Rio", "new response"], after: emptyBaseline), "new response")
     }
 
     private func waitForFreshResponse(_ app: XCUIApplication, after previousCount: Int, fragments: [[String]]) throws {
@@ -241,11 +265,11 @@ final class ClientIdleUITests: XCTestCase {
             guard let text = self.freshResponse(app, after: previousCount) else { return false }
             return fragments.allSatisfy { alternatives in alternatives.contains { text.contains($0) } }
         }
-        print("KIKI_UI_PHASE FRESH_RESPONSE_VISIBLE count=\(responseEntryCount(app))")
+        print("KIKI_UI_PHASE FRESH_RESPONSE_VISIBLE count=\(try responseEntryCount(app))")
     }
 
     private func trainingTurn(_ app: XCUIApplication, phase: String, fragments: [[String]]) throws {
-        let previous = responseEntryCount(app)
+        let previous = try responseEntryCount(app)
         try holdPTT(app, phase: phase, seconds: 19)
         try waitForFreshResponse(app, after: previous, fragments: fragments)
         print("KIKI_UI_PHASE \(phase)_LISTEN_WINDOW_BEGIN seconds=30")
@@ -371,7 +395,8 @@ final class ClientIdleUITests: XCTestCase {
         try waitUntil("no previous transcript or replay") {
             app.staticTexts["No transcript. Start a session to begin a conversation."].exists
         }
-        XCTAssertEqual(responseEntryCount(app), 0)
+        let observedCount = try responseEntryCount(app)
+        XCTAssertEqual(observedCount, 0)
     }
 
     private func requireRetiredAndEmpty(_ app: XCUIApplication) throws {

@@ -235,7 +235,10 @@ operation for spoken Begin, initial call and correct readback from the
 [Fallon lesson card](../specs/radio-training-fallon-departure.md), then explicit
 End. Each turn waits for an additional Rio/Tower/Instructor entry and checks
 that entry's own paragraph for the relevant lesson facts; a retained role label
-or earlier clearance cannot satisfy a new turn. After each response it provides
+or earlier clearance cannot satisfy a new turn. Before PTT, the driver requires
+an observed immutable response-count baseline. An unavailable snapshot fails the
+journey rather than becoming an empty transcript; an observed empty transcript
+remains a valid zero baseline. After each response it provides
 a labeled 30-second listening observation window. This does not certify complete
 playback: the operator and Host media evidence must establish that the whole
 brief/clearance was heard before the next PTT. Root supplies actual speech after
