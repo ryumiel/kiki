@@ -66,6 +66,14 @@ private struct InitialSetupRoute {
     var pending: RouteChangeFacts?
 }
 
+// One value snapshot only while this owner synchronously enables its new VPIO.
+private struct VoiceProcessingSetup {
+    let generation: UInt64
+    let initial: SessionFacts
+    var pending: RouteChangeFacts?
+}
+private typealias VoiceProcessingConfiguration = (_ enable: () throws -> Void) throws -> Void
+
 // Passive app-lifetime observation. This path never creates an engine/node,
 // activates a session, asks permission, installs a tap or plays audio.
 @_silgen_name("kiki_ios_audio_status")
@@ -479,15 +487,16 @@ private final class VoiceGraph {
     var syntheticMuted = true
     var rejectMute = false
     var syntheticTapPresent = false
+    var startForTest: (() throws -> Void)?
     #endif
-    init(rate: Double, stage: (String) -> Void = { _ in }) throws {
+    init(rate: Double, stage: (String) -> Void = { _ in }, configure: VoiceProcessingConfiguration = { try $0() }) throws {
         engine = AVAudioEngine()
         node = AVAudioPlayerNode()
         stage("input_node_begin")
         let input = engine.inputNode
         stage("enable_vp_begin")
         observedInput = input
-        try input.setVoiceProcessingEnabled(true) // Engine is still stopped.
+        try configure { try input.setVoiceProcessingEnabled(true) } // Engine is still stopped.
         stage("enable_vp_complete")
         inputFormat = input.outputFormat(forBus: 0)
         stage("format_captured rate=\(inputFormat.sampleRate) channels=\(inputFormat.channelCount)")
@@ -507,13 +516,13 @@ private final class VoiceGraph {
         stage("graph_connected")
     }
     #if KIKI_MEDIA_TESTS
-    init(syntheticRate rate: Double) {
+    init(syntheticRate rate: Double, inputRate: Double = 44100) {
         syntheticIO = true
         observedInput = nil
         observedOutput = nil
         engine = AVAudioEngine()
         node = AVAudioPlayerNode()
-        inputFormat = AVAudioFormat(standardFormatWithSampleRate: 44100, channels: 1)!
+        inputFormat = AVAudioFormat(standardFormatWithSampleRate: inputRate, channels: 1)!
         engine.attach(node)
         engine.connect(node, to: engine.mainMixerNode,
                        format: AVAudioFormat(standardFormatWithSampleRate: rate, channels: 1)!)
@@ -531,6 +540,9 @@ private final class VoiceGraph {
         return engine.inputNode.isVoiceProcessingInputMuted == muted
     }
     func startMuted(stage: (String) -> Void = { _ in }) throws {
+        #if KIKI_MEDIA_TESTS
+        if let startForTest { try startForTest(); return }
+        #endif
         stage("engine_prepare_begin")
         engine.prepare()
         stage("engine_prepared")
@@ -606,7 +618,8 @@ private final class DeviceOwner {
     let controlKey = DispatchSpecificKey<Bool>()
     #if KIKI_MEDIA_TESTS
     var beforeOutputStart: (() -> Void)?
-    var graphForTest: (() throws -> VoiceGraph)?
+    var graphForTest: ((VoiceProcessingConfiguration) throws -> VoiceGraph)?
+    var sessionFactsForTest: (() -> SessionFacts)?
     var retirementObserverForTest: AudioStatusObserver?
     var beforeRetirementStopForTest: (() -> Void)?
     var beforeRetirementObservationForTest: (() -> Void)?
@@ -622,6 +635,7 @@ private final class DeviceOwner {
     let rangeCap: Int
     var observers: [NSObjectProtocol] = []
     var initialSetupRoute: InitialSetupRoute?
+    var voiceProcessingSetup: VoiceProcessingSetup?
     var ready = false
     var generation: UInt64 = 1
     var captureEpoch: UInt64 = 1
@@ -677,6 +691,17 @@ private final class DeviceOwner {
     // Shared by the actual notification observer and the native regression harness.
     func consumeNotification(_ name: Notification.Name, route: RouteChangeFacts?, began: TimeInterval, routeReason: UInt? = nil, engine: AVAudioEngine? = nil) {
         lock.lock()
+        if !fault, name == AVAudioSession.routeChangeNotification, let route,
+           route.reason == AVAudioSession.RouteChangeReason.routeConfigurationChange.rawValue,
+           var setup = voiceProcessingSetup, setup.generation == generation,
+           setup.pending == nil, route.previous == setup.initial.route,
+           route.current == setup.initial, setup.initial.configuration == .desired {
+            setup.pending = route
+            voiceProcessingSetup = setup
+            lock.unlock()
+            preparationLog("phase=vp_setup_route_pending", since: began)
+            return // No readiness/media authority is granted by this callback.
+        }
         if !fault, name == AVAudioSession.routeChangeNotification, let route,
            var setup = initialSetupRoute, setup.generation == generation,
            route.reason == AVAudioSession.RouteChangeReason.categoryChange.rawValue,
@@ -772,10 +797,13 @@ private final class DeviceOwner {
                     guard let self else { return }
                     let reason = (notification.userInfo?[AVAudioSessionRouteChangeReasonKey] as? NSNumber)?.uintValue
                     self.lock.lock()
-                    let candidate = !self.fault && self.initialSetupRoute?.generation == self.generation
+                    let categoryCandidate = !self.fault && self.initialSetupRoute?.generation == self.generation
+                    let vpCandidate = !self.fault && self.voiceProcessingSetup?.generation == self.generation
                     self.lock.unlock()
                     let route: RouteChangeFacts?
-                    if name == AVAudioSession.routeChangeNotification && candidate && reason == AVAudioSession.RouteChangeReason.categoryChange.rawValue {
+                    if name == AVAudioSession.routeChangeNotification &&
+                        ((categoryCandidate && reason == AVAudioSession.RouteChangeReason.categoryChange.rawValue) ||
+                         (vpCandidate && reason == AVAudioSession.RouteChangeReason.routeConfigurationChange.rawValue)) {
                         let previous = notification.userInfo?[AVAudioSessionRouteChangePreviousRouteKey] as? AVAudioSessionRouteDescription
                         route = RouteChangeFacts(reason: reason,
                             previous: previous.map(RouteIdentity.init), current: SessionFacts.capture(AVAudioSession.sharedInstance()))
@@ -878,6 +906,41 @@ private final class DeviceOwner {
             input?.stop(); node?.stop(); output?.stop()
         }
     }
+    private func setupSessionFacts() -> SessionFacts {
+        #if KIKI_MEDIA_TESTS
+        if let sessionFactsForTest { return sessionFactsForTest() }
+        #endif
+        return SessionFacts.capture(AVAudioSession.sharedInstance())
+    }
+    // No timer/grace period: arm immediately before the owned setter and close
+    // synchronously after it, before engine prepare/start, tap or playback.
+    private func configureVoiceProcessing(generation expected: UInt64, enable: () throws -> Void) throws {
+        let initial = setupSessionFacts() // Foreign getters outside owner lock.
+        lock.lock()
+        let current = ready && !fault && generation == expected && graph == nil &&
+            inputEngine == nil && outputEngine == nil && !capturing && voiceProcessingSetup == nil
+        if current { voiceProcessingSetup = VoiceProcessingSetup(generation: expected, initial: initial) }
+        lock.unlock()
+        guard current else { throw NSError(domain: "KikiVoiceProcessing", code: 5) }
+        do { try enable() }
+        catch {
+            lock.lock(); voiceProcessingSetup = nil; lock.unlock()
+            throw error
+        }
+        lock.lock()
+        let setup = voiceProcessingSetup
+        voiceProcessingSetup = nil // Close before any post-setter foreign getter.
+        lock.unlock()
+        let final = setupSessionFacts()
+        lock.lock()
+        let valid = ready && !fault && generation == expected && setup?.generation == expected &&
+            initial.configuration == .desired && initial.inputAvailable && !initial.route.outputs.isEmpty &&
+            final == initial && (setup?.pending == nil ||
+                (setup?.pending?.previous == initial.route && setup?.pending?.current == final))
+        lock.unlock()
+        preparationLog("phase=vp_setup_closed valid=\(valid) route_event=\(setup?.pending != nil) identity_equal=\(initial.route == final.route) configuration_equal=\(initial.configuration == final.configuration) initial_rate=\(initial.sampleRate) final_rate=\(final.sampleRate) initial_input_channels=\(initial.inputChannels) final_input_channels=\(final.inputChannels) initial_output_channels=\(initial.outputChannels) final_output_channels=\(final.outputChannels)", since: ProcessInfo.processInfo.systemUptime)
+        guard valid else { retire(); throw NSError(domain: "KikiVoiceProcessing", code: 5) }
+    }
     // Control queue only. Foreign AV calls stay outside the callback lock;
     // publication rechecks the owner lifetime after potentially blocking setup.
     func admittedGraph(generation expected: UInt64) throws -> VoiceGraph? {
@@ -888,13 +951,20 @@ private final class DeviceOwner {
         let began = ProcessInfo.processInfo.systemUptime
         let stage: (String) -> Void = { [self] detail in preparationLog("phase=graph_stage stage=\(detail)", since: began) }
         stage("create_begin generation=\(expected)")
+        let configure: VoiceProcessingConfiguration = { [self] enable in
+            try configureVoiceProcessing(generation: expected, enable: enable)
+        }
         let created: VoiceGraph
         #if KIKI_MEDIA_TESTS
-        if let graphForTest { created = try graphForTest() }
-        else { created = try VoiceGraph(rate: rate, stage: stage) }
+        if let graphForTest { created = try graphForTest(configure) }
+        else { created = try VoiceGraph(rate: rate, stage: stage, configure: configure) }
         #else
-        created = try VoiceGraph(rate: rate, stage: stage)
+        created = try VoiceGraph(rate: rate, stage: stage, configure: configure)
         #endif
+        lock.lock()
+        let mayStart = ready && !fault && generation == expected
+        lock.unlock()
+        guard mayStart else { created.stop(removeTap: false); return nil }
         do { try created.startMuted(stage: stage) }
         catch {
             preparationLog("phase=vp_capability_failed \(created.diagnostic())", since: ProcessInfo.processInfo.systemUptime)
@@ -923,6 +993,7 @@ private final class DeviceOwner {
     func retire(cause: String? = nil, since began: TimeInterval? = nil) {
         lock.lock()
         initialSetupRoute = nil
+        voiceProcessingSetup = nil
         generation &+= 1 // Fence synchronously before any asynchronous cleanup.
         captureEpoch &+= 1
         ready = false
@@ -1305,16 +1376,15 @@ func stopOutput(_ handle: UnsafeMutableRawPointer) -> UInt64 { owner(handle).sto
 @_cdecl("kiki_media_end")
 func end(_ handle: UnsafeMutableRawPointer) {
     let media = owner(handle)
-    media.controlled {
-        media.lock.lock()
-        media.initialSetupRoute = nil
-        media.generation &+= 1
-        media.captureEpoch &+= 1
-        media.capturing = false
-        media.inputMuted = true
-        media.lock.unlock()
-        media.stopEngines()
-    }
+    media.lock.lock()
+    media.initialSetupRoute = nil
+    media.voiceProcessingSetup = nil
+    media.generation &+= 1
+    media.captureEpoch &+= 1
+    media.capturing = false
+    media.inputMuted = true
+    media.lock.unlock()
+    media.controlled { media.stopEngines() }
 }
 
 #if KIKI_MEDIA_TESTS
@@ -1336,7 +1406,7 @@ func runMediaTests() {
     func make(_ cap: UInt32 = 480000, output: UInt32 = 48000, ranges: UInt32 = 256) -> DeviceOwner {
         let value = DeviceOwner(token: 1, rate: 24000, frame: 480, inputCap: cap, outputCap: output, rangeCap: ranges)
         value.ready = true
-        value.graphForTest = { VoiceGraph(syntheticRate: 24000) }
+        value.graphForTest = { _ in VoiceGraph(syntheticRate: 24000) }
         return value
     }
     let previous = RouteIdentity(inputs: [], outputs: [.init(uid: "speaker", type: "Speaker", channels: 1)])
@@ -1952,11 +2022,135 @@ func runAudioStatusTests() {
 
 // Production owner paths with an explicit native-IO double. No native DSP or
 // microphone/acoustic success is implied by these lifecycle assertions.
+func runRevokedGraphStartRegression() {
+    let media = DeviceOwner(token: 911, rate: 24000, frame: 480, inputCap: 480000, outputCap: 48000, rangeCap: 256)
+    media.ready = true
+    var started = false
+    media.graphForTest = { _ in
+        let graph = VoiceGraph(syntheticRate: 24000)
+        graph.startForTest = { started = true }
+        media.consumeNotification(.AVAudioEngineConfigurationChange, route: nil, began: ProcessInfo.processInfo.systemUptime)
+        return graph
+    }
+    let admitted = media.controlled { try? media.admittedGraph(generation: media.generation) }
+    precondition(admitted == nil && media.fault)
+    precondition(!started, "known retired owner still started its first IO graph")
+    media.controlled {}
+    media.graphForTest = nil
+    print("PASS: known retired graph cannot start; synthetic starter only, no IO")
+}
+
+func runEndDuringGraphSetupRegression() {
+    let media = DeviceOwner(token: 912, rate: 24000, frame: 480, inputCap: 480000, outputCap: 48000, rangeCap: 256)
+    media.ready = true
+    let entered = DispatchSemaphore(value: 0)
+    let release = DispatchSemaphore(value: 0)
+    let returned = DispatchSemaphore(value: 0)
+    let ended = DispatchSemaphore(value: 0)
+    media.graphForTest = { _ in
+        entered.signal(); release.wait()
+        throw NSError(domain: "TestStopsBeforeIO", code: 1)
+    }
+    DispatchQueue.global().async {
+        _ = media.controlled { try? media.admittedGraph(generation: 1) }
+        returned.signal()
+    }
+    precondition(entered.wait(timeout: .now() + 3) == .success)
+    DispatchQueue.global().async { end(Unmanaged.passUnretained(media).toOpaque()); ended.signal() }
+    let deadline = ProcessInfo.processInfo.systemUptime + 1
+    var revoked = false
+    while ProcessInfo.processInfo.systemUptime < deadline {
+        media.lock.lock(); revoked = media.generation != 1; media.lock.unlock()
+        if revoked { break }
+        Thread.sleep(forTimeInterval: 0.001)
+    }
+    release.signal()
+    precondition(returned.wait(timeout: .now() + 3) == .success)
+    precondition(ended.wait(timeout: .now() + 3) == .success)
+    precondition(revoked, "End waited for foreign graph setup before revoking admission")
+    precondition(media.graph == nil && !media.tapInstalled && media.samples.isEmpty)
+    print("PASS: actual End revokes setup before waiting for control cleanup; no IO")
+}
+
+func runVoiceSetupNotificationRegression() {
+    let route = RouteIdentity(inputs: [.init(uid: "test-input", type: "MicrophoneBuiltIn", channels: 1)],
+                              outputs: [.init(uid: "test-output", type: "Speaker", channels: 2)])
+    let facts = SessionFacts(route: route, configuration: .desired, sampleRate: 48000,
+                             inputChannels: 1, outputChannels: 2, inputAvailable: true)
+    let reason = AVAudioSession.RouteChangeReason.routeConfigurationChange.rawValue
+    let invalid = ["previous", "identity", "configuration", "rate", "channels", "missing", "duplicate", "foreign_reason", "engine", "interruption", "background", "reset", "end", "late", "final_change", "getter_retirement", "late_final_read"]
+    for scenario in ["valid", "no_event"] + invalid {
+        let media = DeviceOwner(token: 910, rate: 24000, frame: 480, inputCap: 480000, outputCap: 48000, rangeCap: 256)
+        media.ready = true
+        var reads = 0
+        var started = false
+        media.sessionFactsForTest = {
+            reads += 1
+            var snapshot = facts
+            if reads > 1 && scenario == "final_change" { snapshot.inputChannels += 1 }
+            if reads > 1 && scenario == "getter_retirement" { media.retire() }
+            if reads > 1 && scenario == "late_final_read" {
+                media.consumeNotification(AVAudioSession.routeChangeNotification,
+                    route: RouteChangeFacts(reason: reason, previous: route, current: facts),
+                    began: ProcessInfo.processInfo.systemUptime)
+            }
+            return snapshot
+        }
+        media.graphForTest = { configure in
+            try configure {
+                var event = RouteChangeFacts(reason: reason, previous: route, current: facts)
+                switch scenario {
+                case "previous": event.previous = nil
+                case "identity": event.current.route.inputs[0] = .init(uid: "other-input", type: "MicrophoneBuiltIn", channels: 1)
+                case "configuration": event.current.configuration.mode = AVAudioSession.Mode.default.rawValue
+                case "rate": event.current.sampleRate = 44100
+                case "channels": event.current.inputChannels += 1
+                case "foreign_reason": event.reason = AVAudioSession.RouteChangeReason.newDeviceAvailable.rawValue
+                default: break
+                }
+                let name: Notification.Name
+                switch scenario {
+                case "engine": name = .AVAudioEngineConfigurationChange
+                case "interruption": name = AVAudioSession.interruptionNotification
+                case "background": name = UIApplication.didEnterBackgroundNotification
+                case "reset": name = AVAudioSession.mediaServicesWereResetNotification
+                default: name = AVAudioSession.routeChangeNotification
+                }
+                if scenario == "end" { end(Unmanaged.passUnretained(media).toOpaque()) }
+                else if scenario != "no_event" && scenario != "late" {
+                    media.consumeNotification(name, route: scenario == "missing" ? nil : event, began: ProcessInfo.processInfo.systemUptime)
+                    if scenario == "duplicate" { media.consumeNotification(name, route: event, began: ProcessInfo.processInfo.systemUptime) }
+                }
+            }
+            let graph = VoiceGraph(syntheticRate: 24000, inputRate: facts.sampleRate)
+            graph.startForTest = {
+                precondition(media.voiceProcessingSetup == nil, "setup exception survived engine start")
+                started = true
+                if scenario == "late" {
+                    media.consumeNotification(AVAudioSession.routeChangeNotification,
+                        route: RouteChangeFacts(reason: reason, previous: route, current: facts), began: ProcessInfo.processInfo.systemUptime)
+                }
+            }
+            return graph
+        }
+        let admitted = media.controlled { try? media.admittedGraph(generation: media.generation) }
+        let valid = scenario == "valid" || scenario == "no_event"
+        precondition((admitted != nil) == valid, "VPIO setup admission mismatch: \(scenario)")
+        precondition(started == (valid || scenario == "late"), "revoked setup started IO: \(scenario)")
+        precondition(media.voiceProcessingSetup == nil)
+        precondition(!media.tapInstalled && media.samples.isEmpty && media.totalInput == 0)
+        media.retire(); media.controlled {}
+        media.graphForTest = nil
+        media.sessionFactsForTest = nil
+    }
+    print("PASS: actual owner VPIO-enable orchestration, stable one-event/no-event setup, 17 invalid lifecycle/identity/format families, closed-before-start; synthetic starter, no IO")
+}
+
 func runSharedGraphRegression() {
     func make() -> DeviceOwner {
         let media = DeviceOwner(token: 901, rate: 24000, frame: 480, inputCap: 480000, outputCap: 48000, rangeCap: 256)
         media.ready = true
-        media.graphForTest = { VoiceGraph(syntheticRate: 24000) }
+        media.graphForTest = { _ in VoiceGraph(syntheticRate: 24000) }
         return media
     }
     let media = make()
@@ -2018,7 +2212,7 @@ func runSharedGraphRegression() {
         let unavailable = make()
         let invalid = VoiceGraph(syntheticRate: 24000)
         invalid.rejectMute = true
-        unavailable.graphForTest = { invalid }
+        unavailable.graphForTest = { _ in invalid }
         let result = demand == "capture" ? unavailable.beginCapture() : unavailable.beginOutput()
         precondition(result == -1, "unverified mute admitted \(demand)")
         unavailable.controlled {}
@@ -2075,7 +2269,7 @@ func runNativeVoiceProcessingAdmission() {
     var notifications: [AVAudioEngine] = []
     var notificationCount = 0
     var configured: VoiceGraph?
-    media.graphForTest = {
+    media.graphForTest = { _ in
         let actual = try VoiceGraph(rate: 24000) // Actual graph, not synthetic IO.
         configured = actual
         return actual

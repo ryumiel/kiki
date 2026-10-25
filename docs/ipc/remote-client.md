@@ -465,9 +465,34 @@ formats and owner-generation rejection. Notification retirement is logged after
 synchronous media revocation but before foreign node cleanup can block.
 `engine_source=unpublished_or_other_graph` does not establish which engine caused
 an event. No notification exemption or format adoption follows from these logs.
-The physical first-PTT failure at `1f38130` remains unclassified until a fresh
-normal-app silent run captures its failing stage; readiness-only and standalone
-VP probe success do not establish first-media success.
+The original `1f38130` first-PTT failure did not establish a native cause.
+At the `3bbb8e8f` diagnostic checkpoint, a silent normal-app sharing-off trial
+recorded a route-configuration-change notification (reason 8) during VP enabling:
+the owner retired, although engine start, native mute and format checks later
+succeeded. Sharing-on trials separately recorded engine-start error 2003329396
+(`com.apple.coreaudio.avfaudio`), with or without that route event. Those are two
+observed conditions, not one established cause. Readiness-only and standalone
+VP probe success do not establish normal-app first-media success.
+
+The owner now scopes one pending route8 snapshot to its own synchronous VP-enable
+call on a newly created graph. The callback grants no readiness. Before engine
+prepare/start it requires exact initial/previous/current/final route identity,
+desired category/mode/options, input availability, sample rate and channel counts.
+It closes the scope immediately after the setter, without a timer or retry;
+missing/duplicate/foreign/late events, changed facts, other lifecycle events and
+End remain fail-closed. No changed channel shape is silently adopted. A known
+revoked owner cannot proceed to engine start. End revokes generation and this
+scope before waiting for serialized foreign cleanup. `vp_setup_closed` reports
+comparison facts without port names/UIDs; fresh device verification remains
+required, and a conservative fact mismatch remains an unavailable-media result.
+
+[Apple's Device Hub guide](https://developer.apple.com/documentation/xcode/interacting-with-your-app-in-device-hub)
+explicitly documents camera/microphone access conflicts while interacting with a
+physical device in Device Hub. An active sharing view therefore cannot establish
+reliable iPhone microphone qualification. This constraint does not mean every
+2003329396 error is caused by sharing, nor authorize a capture bypass. The requested
+sharing-on acoustic gate remains blocked pending an approved test arrangement;
+no current silent run is an acoustic or provider qualification.
 
 The command channel reports a full bounded queue separately from a disconnected
 worker. End on a finished worker joins its completed cleanup and returns a safe
@@ -533,7 +558,8 @@ from `input_muted_application`; it is not hardware-off or a promise that no
 microphone privacy indicator appears while an admitted output uses the graph.
 No muted-speech listener or pre-roll is installed. Existing route/engine,
 interruption and foreground retirement remain fail-closed, including setup
-notifications outside the existing exact initial-category exception.
+notifications outside the exact initial-category exception and the synchronous,
+exact-fact VP-enable scope described above.
 
 Successful capture/output diagnostics include `vp_input_enabled`,
 `vp_output_enabled`, `vp_input_muted` and `vp_agc_enabled`. Apple documents AGC as
@@ -559,7 +585,8 @@ nodes enabled, native input mute true and AGC enabled true. It used no synthetic
 IO double, input tap or acoustic trial. It did not exercise the normal
 Tauri/Rust/Rio voice path or establish the cause of earlier silence.
 
-While audio testing is on hold, keep screen sharing off. After installing the
+While acoustic testing is on hold, keep Device Hub physical screen interaction
+off for microphone-capable native diagnostics. After installing the
 diagnostic build, clear/filter Apple Console for `KIKI_MEDIA_PREPARE` and perform
 only explicit Connect/Recover (or `testExplicitIdleReadinessRecoveryOnce`): no
 Start, PTT, stimulus or playback. Correlate the fresh owner token/wall timestamp

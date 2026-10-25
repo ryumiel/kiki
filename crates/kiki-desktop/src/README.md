@@ -146,6 +146,14 @@ exception, exact route/configuration/format matching, pending preparation and
 closure before media use or retirement. It does not establish actual microphone
 permission handling or certify output acoustics. Shared-graph owner tests use a
 compile-time-only synthetic IO double and are explicitly not native DSP evidence.
+The metadata-only `vp-setup-notifications`, `vp-revoked-start` and
+`vp-end-during-setup` modes exercise actual owner setup/notification/End
+orchestration with a synthetic starter and stopped graph. They perform no native
+IO, tap or PCM retention: they prove bounded setup admission/fencing, not DSP or
+physical capability. The setup scope accepts only one exact stable route8 during
+the owned VP-enable call and closes before engine start; all other notifications
+retain retirement. The remote guide owns the Device Hub microphone constraint
+and remaining physical comparison.
 The optional `voice-processing`, `voice-processing-active` and
 `native-vp-admission` capability cases require a microphone-declared Simulator
 bundle with granted permission; do not classify bare executable permission

@@ -6,7 +6,10 @@ func retiredSignalForTest(_ token: UInt64) {}
 @main
 struct MediaTests {
     static func main() {
-        if CommandLine.arguments.dropFirst().first == "audio-status-retirement-gap" { runAudioStatusRetirementTests(beforeObservation: true) }
+        if CommandLine.arguments.dropFirst().first == "vp-revoked-start" { runRevokedGraphStartRegression() }
+        else if CommandLine.arguments.dropFirst().first == "vp-end-during-setup" { runEndDuringGraphSetupRegression() }
+        else if CommandLine.arguments.dropFirst().first == "vp-setup-notifications" { runVoiceSetupNotificationRegression() }
+        else if CommandLine.arguments.dropFirst().first == "audio-status-retirement-gap" { runAudioStatusRetirementTests(beforeObservation: true) }
         else if CommandLine.arguments.dropFirst().first == "audio-status-retirement" { runAudioStatusRetirementTests() }
         else if CommandLine.arguments.dropFirst().first == "audio-status-commit" { runAudioStatusCommitTests() }
         else if CommandLine.arguments.dropFirst().first == "audio-status-commit-encoded" { runAudioStatusCommitTests(afterEncoding: true) }
