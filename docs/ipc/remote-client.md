@@ -210,8 +210,13 @@ snapshot. Its two-second deadline reports Unavailable without changing media
 policy/readiness or retrying blocked reads. Old-arm/lifetime ticks are fenced by
 source identity and the current due time. Publication eligibility is rechecked
 after metadata collection and encoding, immediately before forwarding; the
-ingress lock is released before the callback. Later invalidation is a subsequent
-observation. Old owner/revision work is discarded, and paused/error observations
+pure captured owner generation/fault state and ingress eligibility share the
+final commit point under owner-then-ingress locking. No foreign getter or
+callback runs under those locks; both are released before delivery. This also
+rejects a revoked owner paused between unlock and observer notification. Later
+invalidation is a subsequent observation. Retirement signals observation
+invalidation immediately after its media generation/fault commit and owner-lock release, before foreign stop/cleanup
+can block. Old owner/revision work is discarded, and paused/error observations
 clear values. Stop removes notification/KVO sources,
 cancels the timer and rejects already delivered callbacks from the old lifetime.
 
@@ -226,8 +231,12 @@ substitutes and captures actual encoded callback publications. It checks blocked
 burst ingress, latest/sticky facts, detach/retirement fences, timer reuse/late ticks,
 timeout/late-completion recovery and source cleanup. Commit-race cases inject
 detach, retirement, interruption and stop during system metadata reads and after
-encoding, and check callback reentry without a held eligibility lock. These are deterministic
-orchestration checks, not actual OS/KVO delivery or physical DSP qualification.
+encoding, and check callback reentry without a held eligibility lock. An actual
+retirement-path case holds both the foreign-stop boundary and the pre-notification
+interval after owner unlock, rejects the previously captured current snapshot
+while held, then checks one cleanup and fresh retired metadata. Callback reentry
+uses actual retirement to exercise release of both owner and ingress locks.
+These are deterministic orchestration checks, not actual OS/KVO delivery or physical DSP qualification.
 The optional `testAudioStatusIdleObservationAndForegroundResync` driver opens the panel on a
 fresh disconnected app and checks returned panel state after foreground with
 Start/PTT disabled; execute it only against the matching packaged app. Retained

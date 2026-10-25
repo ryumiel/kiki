@@ -384,7 +384,8 @@ private final class AudioStatusObserver {
                     self.requestOnMain()
                     return
                 }
-                self.publish(facts, revision: revision)
+                self.publish(facts.fields, revision: revision,
+                             capturedOwner: (owner, facts.generation, facts.retired))
             }
         }
     }
@@ -406,7 +407,23 @@ private final class AudioStatusObserver {
         facts["output_volume"] = outputVolume.isFinite ? outputVolume : nil
         return facts
     }
-    private func publish(_ engine: [String: Any], revision: UInt32) {
+    private func publicationCommitAllowed(revision: UInt32, current: Bool,
+        capturedOwner: (owner: DeviceOwner, generation: UInt64, retired: Bool)?) -> Bool {
+        guard started && fence.revision == revision else { return false }
+        if current, let capturedOwner {
+            guard media === capturedOwner.owner else { return false }
+            // Pure owner state and ingress eligibility share the commit point.
+            // Lock order is owner -> ingress; ingress never acquires owner locks.
+            capturedOwner.owner.lock.lock()
+            defer { capturedOwner.owner.lock.unlock() }
+            guard capturedOwner.owner.generation == capturedOwner.generation,
+                  capturedOwner.owner.fault == capturedOwner.retired else { return false }
+            return publicationAllowed(clearing: false)
+        }
+        return publicationAllowed(clearing: !current)
+    }
+    private func publish(_ engine: [String: Any], revision: UInt32,
+        capturedOwner: (owner: DeviceOwner, generation: UInt64, retired: Bool)? = nil) {
         let current = engine["status"] as? String == "current"
         guard started && fence.revision == revision && publicationAllowed(clearing: !current) else { return }
         var value: [String: Any] = ["sequence": revision, "status": engine["status"] ?? "unavailable"]
@@ -429,7 +446,7 @@ private final class AudioStatusObserver {
             // Final commit point, after every foreign getter and encoding step.
             // The eligibility lock is released before delivery: callbacks may
             // reenter ingress, and later invalidation is a subsequent observation.
-            guard started && fence.revision == revision && publicationAllowed(clearing: !current) else { return }
+            guard publicationCommitAllowed(revision: revision, current: current, capturedOwner: capturedOwner) else { return }
             forwardAudioStatus(base, UInt32(data.count))
         }
     }
@@ -576,6 +593,10 @@ private final class DeviceOwner {
     #if KIKI_MEDIA_TESTS
     var beforeOutputStart: (() -> Void)?
     var graphForTest: (() throws -> VoiceGraph)?
+    var retirementObserverForTest: AudioStatusObserver?
+    var beforeRetirementStopForTest: (() -> Void)?
+    var beforeRetirementObservationForTest: (() -> Void)?
+    var retirementCleanupForTest: ((@escaping () -> Void) -> Void)?
     #endif
     var cleanupScheduled = false
     var tapInstalled = false
@@ -792,14 +813,14 @@ private final class DeviceOwner {
         if DispatchQueue.getSpecific(key: controlKey) == true { return work() }
         return control.sync(execute: work)
     }
-    func observedEngineFacts() -> [String: Any] {
+    func observedEngineFacts() -> (fields: [String: Any], generation: UInt64, retired: Bool) {
         lock.lock()
         let retired = fault
         let expected = generation
         let active = graph
         lock.unlock()
-        if retired { return ["status": "current", "engine": "retired"] }
-        guard let active else { return ["status": "current", "engine": "uninitialized"] }
+        if retired { return (["status": "current", "engine": "retired"], expected, retired) }
+        guard let active else { return (["status": "current", "engine": "uninitialized"], expected, retired) }
         var facts: [String: Any] = ["status": "current", "engine": "initialized", "engine_running": active.engine.isRunning]
         if let input = active.observedInput, let output = active.observedOutput {
             facts["input_voice_processing"] = input.isVoiceProcessingEnabled
@@ -812,7 +833,7 @@ private final class DeviceOwner {
         lock.lock()
         let current = !fault && generation == expected && graph === active
         lock.unlock()
-        return current ? facts : ["status": "current", "engine": "retired"]
+        return (current ? facts : ["status": "current", "engine": "retired"], expected, retired)
     }
     func stopEngines() {
         defer { AudioStatusObserver.shared.changed() }
@@ -865,8 +886,13 @@ private final class DeviceOwner {
         guard valid else { created.stop(removeTap: false); return nil }
         return created
     }
+    private func retirementObservationChanged() {
+        #if KIKI_MEDIA_TESTS
+        if let retirementObserverForTest { retirementObserverForTest.changed(); return }
+        #endif
+        AudioStatusObserver.shared.changed()
+    }
     func retire() {
-        defer { AudioStatusObserver.shared.changed() }
         lock.lock()
         initialSetupRoute = nil
         generation &+= 1 // Fence synchronously before any asynchronous cleanup.
@@ -879,10 +905,24 @@ private final class DeviceOwner {
         let schedule = !cleanupScheduled
         cleanupScheduled = true
         lock.unlock()
+        #if KIKI_MEDIA_TESTS
+        beforeRetirementObservationForTest?()
+        #endif
+        // Commit observation invalidation with media revocation, before any
+        // foreign stop/cleanup can block. Never hold the owner lock in ingress.
+        retirementObservationChanged()
+        #if KIKI_MEDIA_TESTS
+        beforeRetirementStopForTest?()
+        #endif
         node?.stop() // Silence immediately; queued completions are already fenced.
         // At most one cleanup block for this permanently retired owner. Never
         // wait for main or synchronously stop an engine from its notification.
-        if schedule { control.async { [self] in stopEngines() } }
+        if schedule {
+            #if KIKI_MEDIA_TESTS
+            if let retirementCleanupForTest { retirementCleanupForTest { [self] in stopEngines() }; return }
+            #endif
+            control.async { [self] in stopEngines() }
+        }
     }
     func beginCapture() -> Int32 { controlled { beginCaptureControlled() } }
     func beginCaptureControlled() -> Int32 {
@@ -1591,10 +1631,65 @@ private final class AudioStatusObserverHarness {
     }
 }
 
+func runAudioStatusRetirementTests(beforeObservation: Bool = false) {
+    let h = AudioStatusObserverHarness()
+    let owner = DeviceOwner(token: 995, rate: 24000, frame: 480, inputCap: 480000, outputCap: 48000, rangeCap: 256)
+    owner.ready = true
+    owner.retirementObserverForTest = h.observer
+    var cleanup: [() -> Void] = []
+    owner.retirementCleanupForTest = { cleanup.append($0) }
+    h.observer.attach(owner); h.drainMain(); h.readOwner(); h.drainMain()
+    h.observer.changed(); h.drainMain(); h.readOwner() // Old facts captured, completion pending.
+    let generation = owner.generation
+    let enteredStop = DispatchSemaphore(value: 0)
+    let releaseStop = DispatchSemaphore(value: 0)
+    let returned = DispatchSemaphore(value: 0)
+    let hold: () -> Void = { enteredStop.signal(); releaseStop.wait() }
+    if beforeObservation { owner.beforeRetirementObservationForTest = hold }
+    else { owner.beforeRetirementStopForTest = hold }
+    DispatchQueue.global().async {
+        owner.retire() // Actual producer, not a surrogate fault + changed pair.
+        returned.signal()
+    }
+    precondition(enteredStop.wait(timeout: .now() + 3) == .success)
+    owner.lock.lock()
+    let revoked = owner.fault && !owner.ready && !owner.capturing && owner.generation != generation
+    owner.lock.unlock()
+    let mark = h.values.count
+    h.drainMain() // Attempt to publish the previously captured CURRENT during cleanup.
+    let publishedOldCurrent = h.values.dropFirst(mark).contains { $0["status"] as? String == "current" }
+    let cleanupStillHeld = returned.wait(timeout: .now()) == .timedOut
+    releaseStop.signal()
+    precondition(returned.wait(timeout: .now() + 3) == .success)
+    precondition(revoked && cleanupStillHeld, "retirement did not revoke media before the held foreign stop")
+    precondition(!publishedOldCurrent, "actual retire forwarded captured CURRENT at held \(beforeObservation ? "pre-signal" : "foreign-stop") boundary")
+    precondition(cleanup.count == 1)
+    owner.beforeRetirementStopForTest = nil
+    owner.beforeRetirementObservationForTest = nil
+    owner.retire()
+    precondition(cleanup.count == 1, "retirement scheduled more than one cleanup")
+    cleanup.removeFirst()()
+    owner.retirementCleanupForTest = nil
+    h.drainMain()
+    var reads = 0
+    while !h.owners.isEmpty {
+        reads += 1
+        precondition(reads <= 3)
+        h.readOwner(); h.drainMain()
+    }
+    precondition(h.values.last?["engine"] as? String == "retired")
+    precondition(owner.graph == nil && !owner.tapInstalled && owner.converter == nil && owner.samples.isEmpty)
+    h.finish()
+    owner.retirementObserverForTest = nil
+    print("PASS: actual retire at held \(beforeObservation ? "pre-signal" : "foreign-stop") boundary; revoked generation denies old CURRENT, one cleanup, retired recovery; no audio")
+}
+
 func runAudioStatusCommitTests(afterEncoding: Bool = false) {
     for action in ["detach", "retire", "interruption", "stop"] {
         let h = AudioStatusObserverHarness()
         let owner = DeviceOwner(token: 994, rate: 24000, frame: 480, inputCap: 480000, outputCap: 48000, rangeCap: 256)
+        owner.retirementObserverForTest = h.observer
+        owner.retirementCleanupForTest = { $0() }
         h.observer.attach(owner); h.drainMain(); h.readOwner(); h.drainMain()
         h.observer.changed(); h.drainMain(); h.readOwner()
         var invalidatedAt: Int?
@@ -1602,7 +1697,7 @@ func runAudioStatusCommitTests(afterEncoding: Bool = false) {
             invalidatedAt = h.values.count
             switch action {
             case "detach": h.observer.detach(token: owner.token)
-            case "retire": owner.fault = true; h.observer.changed()
+            case "retire": owner.retire()
             case "interruption": h.notification?(AVAudioSession.interruptionNotification, AVAudioSession.InterruptionType.began.rawValue)
             default: h.observer.stop()
             }
@@ -1627,21 +1722,29 @@ func runAudioStatusCommitTests(afterEncoding: Bool = false) {
         h.finish()
     }
     if !afterEncoding {
-        // The final eligibility lock must be released before the ABI receiver:
+        // Both final eligibility locks must be released before the ABI receiver:
         // delivery is allowed to synchronously invalidate observation itself.
         let h = AudioStatusObserverHarness()
+        let receiverOwner = DeviceOwner(token: 996, rate: 24000, frame: 480, inputCap: 480000, outputCap: 48000, rangeCap: 256)
+        receiverOwner.retirementObserverForTest = h.observer
+        receiverOwner.retirementCleanupForTest = { $0() }
+        h.observer.attach(receiverOwner); h.drainMain(); h.readOwner(); h.drainMain()
         let receive = audioStatusSinkForTest
         var stopped = false
         audioStatusSinkForTest = { value in
             receive?(value)
-            if !stopped { stopped = true; h.observer.stop() }
+            if !stopped {
+                stopped = true
+                receiverOwner.retire() // Must be able to acquire the owner lock too.
+                h.observer.stop()
+            }
         }
-        h.observer.changed(); h.drainMain()
+        h.observer.changed(); h.drainMain(); h.readOwner(); h.drainMain()
         precondition(stopped && h.registrations == 0 && h.main.isEmpty)
         h.finish()
     }
     print("PASS: final publication commit after \(afterEncoding ? "encoding" : "system read"), detach/retire/interruption/stop invalidation; no audio")
-    if !afterEncoding { print("PASS: synchronous callback invalidation without a held eligibility lock; no audio") }
+    if !afterEncoding { print("PASS: synchronous actual retirement callback with owner/ingress locks released; no audio") }
 }
 
 func runAudioStatusObserverTests() {
@@ -1799,13 +1902,13 @@ func runAudioStatusTests() {
     precondition(decoded["known_false"] as? Bool == false && decoded["unknown"] == nil)
     let media = DeviceOwner(token: 990, rate: 24000, frame: 480, inputCap: 480000, outputCap: 48000, rangeCap: 256)
     let initial = media.controlled { media.observedEngineFacts() }
-    precondition(initial["engine"] as? String == "uninitialized")
-    precondition(initial["engine_running"] == nil && initial["input_muted"] == nil)
+    precondition(initial.fields["engine"] as? String == "uninitialized")
+    precondition(initial.fields["engine_running"] == nil && initial.fields["input_muted"] == nil)
     precondition(media.graph == nil && media.inputEngine == nil && media.outputEngine == nil)
     precondition(!media.tapInstalled && media.converter == nil && media.samples.isEmpty)
     media.fault = true
     let retired = media.controlled { media.observedEngineFacts() }
-    precondition(retired["engine"] as? String == "retired" && retired["input_voice_processing"] == nil)
+    precondition(retired.fields["engine"] as? String == "retired" && retired.fields["input_voice_processing"] == nil)
     var fence = AudioObservationFence()
     let old = fence.advance(owner: 1)
     let current = fence.advance(owner: 2)

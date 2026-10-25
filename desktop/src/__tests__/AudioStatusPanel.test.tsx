@@ -35,7 +35,7 @@ afterEach(() => {
   observe.mockReset();
   vi.restoreAllMocks();
 });
-it("shows unknown native state before initialization and clears paused/error truth", () => {
+it("shows unknown native state and defensively clears malformed paused data/errors", () => {
   observe.mockReturnValue(vi.fn());
   render(<AudioStatusPanel />);
   fireEvent.click(screen.getByText("Audio status"));
@@ -52,6 +52,8 @@ it("shows unknown native state before initialization and clears paused/error tru
     }),
   );
   expect(screen.getByText("No")).toBeTruthy();
+  // Deliberately malformed defensive case: the backend clears noncurrent
+  // metadata. Retaining prior CURRENT fields here must not make UI render them.
   act(() =>
     observe.mock.calls[0][0]({ ...value, sequence: 3, status: "paused" }),
   );

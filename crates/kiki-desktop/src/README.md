@@ -94,10 +94,13 @@ Metadata-only native proof can run the existing compiled harness with the
 `audio-status` argument for scalar/fact checks, or `audio-status-observer` for
 the production observer's asynchronous orchestration. `audio-status-commit` and
 `audio-status-commit-encoded` inject invalidation during system reads and after
-encoding to check the final publication fence and callback reentry. The latter substitutes only
-SDK scheduling/registration and read-only system metadata, and captures its actual
-serialized publications. It covers blocked ingress bursts, owner/lifetime fences,
-one reusable timer, late deadlines/completions and source cleanup. Both modes
+encoding to check the final publication fence and callback reentry.
+`audio-status-retirement` holds the actual retirement producer at the foreign-stop
+boundary; `audio-status-retirement-gap` holds it after owner unlock but before
+the observer signal. Both check captured-generation rejection and one cleanup.
+The orchestration modes substitute only SDK scheduling/registration and read-only
+system metadata, and capture actual serialized publications. It covers blocked ingress bursts, owner/lifetime fences,
+one reusable timer, late deadlines/completions and source cleanup. All metadata modes
 construct no engine, start no session and perform no input/output. While voice
 testing is prohibited, do not run the default media, shared-graph or native capability cases merely to check this panel.
 
