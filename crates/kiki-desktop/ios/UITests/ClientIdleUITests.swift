@@ -209,6 +209,133 @@ final class ClientIdleUITests: XCTestCase {
         print("KIKI_UI_PHASE \(phase)_LISTEN_WINDOW_END")
     }
 
+    func testFixtureCaptureLossThenExplicitRecovery() throws {
+        try fixtureLossThenRecovery(phase: "CAPTURE_LOSS")
+    }
+
+    func testFixturePlaybackLossThenExplicitRecovery() throws {
+        try fixtureLossThenRecovery(phase: "PLAYBACK_LOSS")
+    }
+
+    private func fixtureLossThenRecovery(phase: String) throws {
+        continueAfterFailure = false
+        let endpoint = try configuredEndpoint()
+        guard let recovery = ProcessInfo.processInfo.environment["KIKI_UI_RECOVERY_ENDPOINT"], !recovery.isEmpty else {
+            throw XCTSkip("Set TEST_RUNNER_KIKI_UI_RECOVERY_ENDPOINT to a separately prestarted General fixture")
+        }
+        let app = XCUIApplication(bundleIdentifier: "com.kiki.desktop")
+        app.activate()
+        try connectGeneralIdle(app, endpoint: endpoint)
+        try startGeneral(app)
+        // Host fault modes fence at the first admitted input frame or partial
+        // playback acknowledgement. No timed Host restart or acoustic input needed.
+        try holdPTT(app, phase: phase, seconds: 1)
+        try requireRetiredAndEmpty(app)
+        print("KIKI_UI_PHASE \(phase)_RETIRED")
+        try connectGeneralIdle(app, endpoint: recovery)
+        try requireEmptyTranscript(app)
+        XCTAssertFalse(app.switches["PTT"].firstMatch.isEnabled)
+        print("KIKI_UI_PHASE \(phase)_EXPLICIT_RECOVERY_IDLE")
+        try startGeneral(app)
+        try requireEmptyTranscript(app)
+        app.buttons["End"].firstMatch.tap()
+        try waitUntil("fresh fixture operation End returns idle") { app.staticTexts["Ready to start"].exists }
+        XCTAssertFalse(app.switches["PTT"].firstMatch.isEnabled)
+        print("KIKI_UI_PHASE \(phase)_FRESH_START_END_IDLE")
+    }
+
+    /// Operator actions are explicitly selected; this test cannot certify the
+    /// physical route, lock or OS interruption from a UI retirement alone.
+    func testOperatorMediaRetirementThenExplicitRecovery() throws {
+        #if targetEnvironment(simulator)
+        throw XCTSkip("Selected physical hardware/operator journey; fixture UI retirement is tested separately")
+        #else
+        continueAfterFailure = false
+        let endpoint = try configuredEndpoint()
+        guard let action = ProcessInfo.processInfo.environment["KIKI_UI_OPERATOR_ACTION"], !action.isEmpty else {
+            throw XCTSkip("Set TEST_RUNNER_KIKI_UI_OPERATOR_ACTION to headset, lock or interruption")
+        }
+        guard ["headset", "lock", "interruption"].contains(action) else {
+            XCTFail("Unknown operator action; no hardware action inferred")
+            throw FlowFailure.unexpectedState
+        }
+        let app = XCUIApplication(bundleIdentifier: "com.kiki.desktop")
+        app.activate()
+        try connectGeneralIdle(app, endpoint: endpoint)
+        try startGeneral(app)
+        let phase = "OPERATOR_\(action.uppercased())"
+        let ptt = app.switches["PTT"].firstMatch
+        XCTAssertTrue(ptt.isEnabled && ptt.isHittable)
+        print("KIKI_UI_PHASE \(phase)_PTT_REQUESTED hold_seconds=19")
+        // The operator acts only after a fresh native capture_started marker.
+        // Main-actor press is synchronous: never poll UIKit on a background task.
+        ptt.press(forDuration: 19)
+        print("KIKI_UI_PHASE \(phase)_GESTURE_RETURNED")
+        // Do not query the PTT switch while locked/backgrounded or covered by Siri.
+        if action == "lock" {
+            try waitUntil("operator keeps app backgrounded until observed", timeout: 20) {
+                app.state == .runningBackground || app.state == .runningBackgroundSuspended
+            }
+            print("KIKI_UI_PHASE OPERATOR_LOCK_BACKGROUND_OBSERVED_UNLOCK_AND_OPEN")
+        } else {
+            print("KIKI_UI_PHASE \(phase)_RESTORE_WINDOW_BEGIN seconds=30")
+            // Observation window only: headset detach / real interruption dismissal
+            // remains operator evidence, not an assertion based on elapsed time.
+            RunLoop.current.run(until: Date().addingTimeInterval(30))
+            print("KIKI_UI_PHASE \(phase)_RESTORE_WINDOW_END")
+        }
+        try waitUntil("operator returns existing app to usable foreground", timeout: 90) {
+            app.state == .runningForeground && app.buttons["Connect / Recover"].firstMatch.isHittable
+        }
+        try requireRetiredAndEmpty(app)
+        print("KIKI_UI_PHASE \(phase)_RETIRED_FOREGROUND")
+        try connectGeneralIdle(app, endpoint: endpoint)
+        try requireEmptyTranscript(app)
+        XCTAssertFalse(app.switches["PTT"].firstMatch.isEnabled)
+        try startGeneral(app)
+        try requireEmptyTranscript(app)
+        app.buttons["End"].firstMatch.tap()
+        try waitUntil("operator recovery End returns idle") { app.staticTexts["Ready to start"].exists }
+        XCTAssertFalse(app.switches["PTT"].firstMatch.isEnabled)
+        print("KIKI_UI_PHASE \(phase)_EXPLICIT_RECOVERY_START_END_IDLE")
+        #endif
+    }
+
+    private func connectGeneralIdle(_ app: XCUIApplication, endpoint: String) throws {
+        try requireIdle(app)
+        try enterEndpointAndConnect(app, endpoint)
+        try settlePermissions(app, allowLAN: true, requireLANPrompt: false)
+        try waitUntil("General idle readiness after explicit Connect") {
+            app.staticTexts["General"].exists && app.staticTexts["Ready to start"].exists
+        }
+        XCTAssertTrue(app.buttons["Start"].firstMatch.isEnabled)
+        XCTAssertFalse(app.switches["PTT"].firstMatch.isEnabled)
+    }
+
+    private func startGeneral(_ app: XCUIApplication) throws {
+        XCTAssertTrue(app.buttons["Start"].firstMatch.isEnabled)
+        XCTAssertFalse(app.switches["PTT"].firstMatch.isEnabled)
+        app.buttons["Start"].firstMatch.tap()
+        try waitUntil("explicit General Start admitted") {
+            app.staticTexts["Session active"].exists && app.switches["PTT"].firstMatch.isEnabled
+        }
+    }
+
+    private func requireEmptyTranscript(_ app: XCUIApplication) throws {
+        try waitUntil("no previous transcript or replay") {
+            app.staticTexts["No transcript. Start a session to begin a conversation."].exists
+        }
+        XCTAssertEqual(responseEntryCount(app), 0)
+    }
+
+    private func requireRetiredAndEmpty(_ app: XCUIApplication) throws {
+        try waitUntil("retired attachment is disconnected with media controls disabled") {
+            app.staticTexts["Disconnected"].exists &&
+                !app.buttons["Start"].firstMatch.isEnabled && !app.switches["PTT"].firstMatch.isEnabled
+        }
+        try requireEmptyTranscript(app)
+    }
+
     /// Diagnostic only: one explicit recovery, no permission reset or operation.
     func testExplicitIdleReadinessRecoveryOnce() throws {
         continueAfterFailure = false

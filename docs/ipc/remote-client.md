@@ -66,16 +66,19 @@ Apple Silicon macOS 26.6.2 and Xcode 26.6; the paired iPhone18,3 reported iOS
 26.6.1 (23G83) and was unavailable. That was a preparation blocker, not a physical
 qualification result.
 
-Current preparation uses Apple Silicon macOS 26.6.2 (25G83) and Xcode 27.1
-(27A9275). The iPhone 17 (iPhone18,3), running iOS 27.0.1 (24A446), is connected
+Qualification uses Apple Silicon macOS 26.6.2 (25G83) and Xcode 27.1
+(27A9275). The original iPhone 17 (iPhone18,3) pair ran iOS 27.0.1 (24A446)
 with Developer Mode enabled. The first signed Xcode 27 build installed, but its
 startup terminated with UIKit's no-scene-lifecycle SIGTRAP before any voice or LAN
 acceptance. The scene-compatible replacement launched and remained running on
 this physical pair. A device screenshot showed Rio client in Unknown/Disconnected
 state, an empty transcript and disabled Start/PTT, without automatic attachment.
 At that preparation checkpoint only startup was exercised. Subsequent focused
-permission-driver observations are recorded below; complete microphone, speaker
-and LAN acceptance remain unqualified. Startup,
+permission and human General results are recorded below; the complete physical
+acceptance matrix remains open. A replacement iPhone 12 mini (iPhone13,1) on
+that same iOS build is now selected and verified wired with Developer Mode.
+Installation and qualification on that replacement remain pending at this
+checkpoint; the iPhone 17 results do not qualify it. Startup,
 build, signing and installation evidence is separate from physical voice
 qualification.
 
@@ -89,6 +92,9 @@ SwiftPM output layout compatible with that toolchain. No manual SwiftPM SDK
 overrides are needed. Use the coordinated Rust and frontend Tauri versions in
 [the crate manifest](../../crates/kiki-desktop/Cargo.toml), [Cargo.lock](../../Cargo.lock)
 and [the desktop package](../../desktop/package.json) together.
+For physical installation, accept the applicable Developer Program terms and
+ensure the selected device is included in the provisioning profile. Signing or
+installation alone is not functional qualification.
 
 The [iOS property list](../../crates/kiki-desktop/Info.ios.plist) adopts UIKit's
 scene lifecycle with multiple scenes disabled. The compatible Tao runtime
@@ -226,6 +232,40 @@ a fresh capture marker. `testFixtureFreshResponseProgression` checks fresh-entry
 selection over two real Simulator PTT turns against the deterministic Host only.
 These driver assertions do not replace Host-owned grading or fresh-drill-after-loss
 qualification, which remains a separate required physical gate.
+
+`testFixtureCaptureLossThenExplicitRecovery` and
+`testFixturePlaybackLossThenExplicitRecovery` use the corresponding deterministic
+Host fault mode below. Supply the fault Host as `TEST_RUNNER_KIKI_UI_ENDPOINT`
+and a separately prestarted normal General fixture as
+`TEST_RUNNER_KIKI_UI_RECOVERY_ENDPOINT`. Each case uses a one-second real PTT,
+requires Disconnected/disabled Start+PTT and an empty transcript, then explicitly
+Connects to the recovery fixture, verifies idle, explicitly Starts and Ends.
+Confirm the Host's accepted-frame/partial-playback fault records and new operation
+identity separately. This proves General client retirement/recovery; it cannot
+establish abandonment of an actual Training drill or a fresh briefing after loss.
+Against the retained `91b9f78` Simulator app, each named case passed once:
+capture loss in 56.265 seconds at 480 admitted input samples, and playback loss
+in 39.226 seconds at an accepted 1440/24000-sample partial prefix. Both reached
+empty disconnected state and explicit idle recovery/Start/End on a separate
+owned fixture. These are Simulator client/gateway results, not physical loss proof.
+
+`testOperatorMediaRetirementThenExplicitRecovery` is physical-only and requires
+`TEST_RUNNER_KIKI_UI_OPERATOR_ACTION` equal to `headset`, `lock` or `interruption`.
+Use a normal General fixture endpoint. Act only after a fresh native capture
+marker during the 19-second hold. For headset, attach during capture and detach
+in the labeled 30-second restore window. Record the actual route pair externally;
+elapsed time is not hardware evidence. For lock, keep the phone locked/backgrounded
+until `OPERATOR_LOCK_BACKGROUND_OBSERVED_UNLOCK_AND_OPEN`, then unlock and reopen
+the existing app. The driver does not activate the app while locked or query its
+PTT switch in background. For interruption, invoke a genuine OS interruption
+manually (for example Siri) during capture and dismiss it in the restore window.
+The root must observe `AVAudioSessionInterruptionNotification`; a scene resignation
+or UI retirement alone does not pass the interruption gate. No synthetic
+notification or private hardware button is used. Failure of the public gesture
+under lock/interruption is a failed driver run, not a hardware acceptance result.
+The common foreground tail requires disconnected/empty/disabled state and explicit
+Connect, Start and End. Hardware actions, audibility and native/Host retirement
+records remain separately required evidence.
 
 The General case uses a bounded 19-second public PTT press and a 30-second
 response/listening window before End. The hold stays below the shared 20-second
@@ -384,8 +424,9 @@ Run those required physical cases once with their actual route/stimulus recorded
 UI/endpoint/control regressions and the version/busy/order/bounds/deadline/stale
 protocol matrix stay in automated or Simulator checks. Idle bootstrap is setup,
 not voice acceptance. The continuous Fallon driver is supplied for explicit
-selection; named lifecycle/loss drivers and their required physical results
-remain pending.
+selection, together with fixture-loss and operator-retirement drivers. Their
+required physical results, actual Training drill loss and fresh briefing remain
+pending.
 
 ### Deterministic production Rio gateway for iOS
 
@@ -694,14 +735,24 @@ resumed. The focused signed `880db7a` run recorded above passed physical idle
 readiness and LAN/microphone denial with explicit recovery; all three cases
 performed no Start or audio. Earlier endpoint/permission-driver failures remain
 historical observations, superseded for those focused cases. A later human-speech
-General turn on installed `91b9f78` (runtime unchanged at `824a504`) passed the
-selected UI/End case: the user said “Hello Kiki. Say exactly: violet harbor seven”,
+General turn on 25 October on the iPhone 17/iOS 27.0.1 pair, installed `91b9f78`
+(runtime unchanged at `824a504`), passed the selected UI/End case over the
+numeric TCP LAN to the production General/OpenAI Host: the user said “Hello Kiki. Say exactly: violet harbor seven”,
 the production Host replied “violet harbor 7”, and the user confirmed the reply
-was audible. Local artifacts are `target/ios-phone-general-human-ui.log`,
-`target/ios-phone-general-human-summary.json` and the matching `.xcresult`.
-This establishes that observed human General input/output turn. Fallon, route,
-interruption, lock/background/foreground, capture/playback loss and fresh-drill
-acceptance remain pending; no final delivery approval is claimed.
+was audible. This establishes that observed human General input/output turn.
+Synthesized Mac stimuli produced nonzero fixture energy but did not establish
+intelligible input in those trials; no gain defect was demonstrated.
+
+On the same original phone, a later pre-Start category-change event caused safe
+idle retirement; explicit Recover then reached Training. This is not evidence
+that all setup-notification cases are resolved. The Fallon attempt reached a
+fresh brief, but the user's full initial call produced empty Pilot text and Tower
+clarification. No clearance, readback or completion was established. Training
+transcription remains under investigation without a demonstrated native gain or
+PCM-transformation defect. Fallon, route, interruption, lock/background/foreground,
+capture/playback loss and fresh-drill acceptance remain pending. The replacement
+iPhone 12 mini has no transferred General pass; no final delivery approval is
+claimed.
 A physical Mac Host and iOS device must complete General and the same Host-owned Fallon
 drill over LAN, then demonstrate network loss abandoning the drill and explicit
 Start creating a fresh drill. Simulator and loopback results cannot replace it.
