@@ -6,7 +6,9 @@ func retiredSignalForTest(_ token: UInt64) {}
 @main
 struct MediaTests {
     static func main() {
-        if CommandLine.arguments.dropFirst().first == "audio-status-observer" { runAudioStatusObserverTests() }
+        if CommandLine.arguments.dropFirst().first == "audio-status-commit" { runAudioStatusCommitTests() }
+        else if CommandLine.arguments.dropFirst().first == "audio-status-commit-encoded" { runAudioStatusCommitTests(afterEncoding: true) }
+        else if CommandLine.arguments.dropFirst().first == "audio-status-observer" { runAudioStatusObserverTests() }
         else if CommandLine.arguments.dropFirst().first == "audio-status" { runAudioStatusTests() }
         else if CommandLine.arguments.dropFirst().first == "native-vp-admission" { runNativeVoiceProcessingAdmission() }
         else if CommandLine.arguments.dropFirst().first == "shared-graph" { runSharedGraphRegression() }

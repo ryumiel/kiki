@@ -208,8 +208,11 @@ Only one owner snapshot is in flight. One observer-owned deadline timer is
 rearmed/disarmed across reads instead of retaining one cancelled timeout item per
 snapshot. Its two-second deadline reports Unavailable without changing media
 policy/readiness or retrying blocked reads. Old-arm/lifetime ticks are fenced by
-source identity and the current due time. Old owner/revision work is discarded,
-and paused/error observations clear values. Stop removes notification/KVO sources,
+source identity and the current due time. Publication eligibility is rechecked
+after metadata collection and encoding, immediately before forwarding; the
+ingress lock is released before the callback. Later invalidation is a subsequent
+observation. Old owner/revision work is discarded, and paused/error observations
+clear values. Stop removes notification/KVO sources,
 cancels the timer and rejects already delivered callbacks from the old lifetime.
 
 The panel subscribes before reading the initial cache, rejects older initial
@@ -221,7 +224,9 @@ cleanup without starting audio. The native observer mode drives the production
 orchestration with compile-time-only scheduling, registration and system-metadata
 substitutes and captures actual encoded callback publications. It checks blocked
 burst ingress, latest/sticky facts, detach/retirement fences, timer reuse/late ticks,
-timeout/late-completion recovery and source cleanup. These are deterministic
+timeout/late-completion recovery and source cleanup. Commit-race cases inject
+detach, retirement, interruption and stop during system metadata reads and after
+encoding, and check callback reentry without a held eligibility lock. These are deterministic
 orchestration checks, not actual OS/KVO delivery or physical DSP qualification.
 The optional `testAudioStatusIdleObservationAndForegroundResync` driver opens the panel on a
 fresh disconnected app and checks returned panel state after foreground with

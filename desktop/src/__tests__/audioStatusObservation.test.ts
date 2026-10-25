@@ -14,8 +14,23 @@ const deferred = <T>() => {
   });
   return { promise, resolve, reject };
 };
-const value = (sequence: number) =>
-  ({ sequence, status: "current" }) as AudioStatusSnapshot;
+const value = (sequence: number): AudioStatusSnapshot => ({
+  sequence,
+  status: "current",
+  observed_at_ms: 1000,
+  session: "not_requested",
+  input_routes: [],
+  output_routes: ["Speaker"],
+  output_volume: 0.5,
+  category: "AVAudioSessionCategorySoloAmbient",
+  mode: "AVAudioSessionModeDefault",
+  engine: "uninitialized",
+  engine_running: null,
+  input_voice_processing: null,
+  output_voice_processing: null,
+  input_muted: null,
+  agc_enabled: null,
+});
 const settle = async () => {
   for (let i = 0; i < 5; i++) await Promise.resolve();
 };

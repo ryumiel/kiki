@@ -92,6 +92,7 @@ private final class AudioStatusObserver {
     var nowForTest: (() -> TimeInterval)?
     var foregroundForTest: (() -> Bool)?
     var systemForTest: (() -> [String: Any]?)?
+    var afterEncodingForTest: (() -> Void)?
     var sourcesForTest: ((@escaping (Notification.Name, UInt?) -> Void, @escaping () -> Void) -> (() -> Void))?
     #endif
 
@@ -420,8 +421,16 @@ private final class AudioStatusObserver {
         let encoded = try? JSONSerialization.data(withJSONObject: value)
         let data = encoded.flatMap { $0.count <= 16_384 ? $0 : nil }
             ?? Data("{\"sequence\":\(revision),\"status\":\"unavailable\"}".utf8)
+        #if KIKI_MEDIA_TESTS
+        afterEncodingForTest?()
+        #endif
         data.withUnsafeBytes { bytes in
-            if let base = bytes.bindMemory(to: UInt8.self).baseAddress { forwardAudioStatus(base, UInt32(data.count)) }
+            guard let base = bytes.bindMemory(to: UInt8.self).baseAddress else { return }
+            // Final commit point, after every foreign getter and encoding step.
+            // The eligibility lock is released before delivery: callbacks may
+            // reenter ingress, and later invalidation is a subsequent observation.
+            guard started && fence.revision == revision && publicationAllowed(clearing: !current) else { return }
+            forwardAudioStatus(base, UInt32(data.count))
         }
     }
 }
@@ -1533,12 +1542,16 @@ private final class AudioStatusObserverHarness {
     var clock: TimeInterval = 0
     var outputVolume = 0.5
     var systemUnavailable = false
+    var duringSystemRead: (() -> Void)?
     init() {
         observer.mainForTest = { [unowned self] in main.append($0) }
         observer.ownerForTest = { [unowned self] _, work in owners.append(work) }
         observer.nowForTest = { [unowned self] in clock }
         observer.foregroundForTest = { true }
         observer.systemForTest = { [unowned self] in
+            let invalidation = duringSystemRead
+            duringSystemRead = nil
+            invalidation?()
             if systemUnavailable { return nil }
             return ["observed_at_ms": 1000 + clock, "input_routes": [], "output_routes": ["Speaker"], "output_volume": outputVolume, "category": "SoloAmbient", "mode": "Default"]
         }
@@ -1576,6 +1589,59 @@ private final class AudioStatusObserverHarness {
         precondition(zip(revisions, revisions.dropFirst()).allSatisfy { $0 < $1 }, "encoded observer revisions are not strictly increasing")
         audioStatusSinkForTest = nil
     }
+}
+
+func runAudioStatusCommitTests(afterEncoding: Bool = false) {
+    for action in ["detach", "retire", "interruption", "stop"] {
+        let h = AudioStatusObserverHarness()
+        let owner = DeviceOwner(token: 994, rate: 24000, frame: 480, inputCap: 480000, outputCap: 48000, rangeCap: 256)
+        h.observer.attach(owner); h.drainMain(); h.readOwner(); h.drainMain()
+        h.observer.changed(); h.drainMain(); h.readOwner()
+        var invalidatedAt: Int?
+        let invalidate: () -> Void = {
+            invalidatedAt = h.values.count
+            switch action {
+            case "detach": h.observer.detach(token: owner.token)
+            case "retire": owner.fault = true; h.observer.changed()
+            case "interruption": h.notification?(AVAudioSession.interruptionNotification, AVAudioSession.InterruptionType.began.rawValue)
+            default: h.observer.stop()
+            }
+        }
+        if afterEncoding {
+            h.observer.afterEncodingForTest = {
+                h.observer.afterEncodingForTest = nil
+                invalidate()
+            }
+        } else { h.duringSystemRead = invalidate }
+        h.drainMain()
+        guard let mark = invalidatedAt else { preconditionFailure("commit seam was not exercised") }
+        precondition(h.values.count == mark || h.values[mark]["status"] as? String != "current",
+                     "stale CURRENT forwarded after \(action) during \(afterEncoding ? "encoding" : "system read")")
+        if !h.owners.isEmpty { h.readOwner(); h.drainMain() }
+        switch action {
+        case "retire": precondition(h.values.last?["engine"] as? String == "retired")
+        case "interruption": precondition(h.values.last?["session"] as? String == "interrupted")
+        case "detach": precondition(h.values.last?["engine"] as? String == "uninitialized")
+        default: precondition(h.registrations == 0)
+        }
+        h.finish()
+    }
+    if !afterEncoding {
+        // The final eligibility lock must be released before the ABI receiver:
+        // delivery is allowed to synchronously invalidate observation itself.
+        let h = AudioStatusObserverHarness()
+        let receive = audioStatusSinkForTest
+        var stopped = false
+        audioStatusSinkForTest = { value in
+            receive?(value)
+            if !stopped { stopped = true; h.observer.stop() }
+        }
+        h.observer.changed(); h.drainMain()
+        precondition(stopped && h.registrations == 0 && h.main.isEmpty)
+        h.finish()
+    }
+    print("PASS: final publication commit after \(afterEncoding ? "encoding" : "system read"), detach/retire/interruption/stop invalidation; no audio")
+    if !afterEncoding { print("PASS: synchronous callback invalidation without a held eligibility lock; no audio") }
 }
 
 func runAudioStatusObserverTests() {

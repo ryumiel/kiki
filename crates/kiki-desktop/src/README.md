@@ -92,7 +92,9 @@ field caveats, observation lifecycle and qualification limits.
 
 Metadata-only native proof can run the existing compiled harness with the
 `audio-status` argument for scalar/fact checks, or `audio-status-observer` for
-the production observer's asynchronous orchestration. The latter substitutes only
+the production observer's asynchronous orchestration. `audio-status-commit` and
+`audio-status-commit-encoded` inject invalidation during system reads and after
+encoding to check the final publication fence and callback reentry. The latter substitutes only
 SDK scheduling/registration and read-only system metadata, and captures its actual
 serialized publications. It covers blocked ingress bursts, owner/lifetime fences,
 one reusable timer, late deadlines/completions and source cleanup. Both modes
