@@ -118,6 +118,17 @@ private final class DeviceOwner {
         let line = "KIKI_MEDIA_PREPARE token=\(token) elapsed_ms=\(elapsed) \(phase)\n"
         try? FileHandle.standardOutput.write(contentsOf: Data(line.utf8))
     }
+    // Read-only, bounded observations. Called only outside the owner lock, never
+    // from a real-time callback, and never creates nodes or activates a session.
+    private func sessionDiagnostic() -> String {
+        let session = AVAudioSession.sharedInstance()
+        let route = session.currentRoute
+        let inputs = route.inputs.map { $0.portType.rawValue }.joined(separator: ",")
+        let outputs = route.outputs.map { $0.portType.rawValue }.joined(separator: ",")
+        let gainValid = session.isInputGainSettable
+        let outputMuteValid = session.category != .playAndRecord || session.mode == .default
+        return "wall_unix_ms=\(Int64(Date().timeIntervalSince1970 * 1_000)) category=\(session.category.rawValue) mode=\(session.mode.rawValue) options=\(session.categoryOptions.rawValue) sample_rate=\(session.sampleRate) input_channels=\(session.inputNumberOfChannels) output_channels=\(session.outputNumberOfChannels) input_count=\(route.inputs.count) output_count=\(route.outputs.count) input_types=\(inputs) output_types=\(outputs) output_volume_raw=\(session.outputVolume) output_muted_raw=\(session.isOutputMuted) output_muted_valid=\(outputMuteValid) input_muted_application=\(AVAudioApplication.shared.isInputMuted) input_gain_raw=\(session.inputGain) input_gain_valid=\(gainValid) other_audio_playing=\(session.isOtherAudioPlaying) secondary_silence_hint=\(session.secondaryAudioShouldBeSilencedHint)"
+    }
     // Shared by the actual notification observer and the native regression harness.
     func consumeNotification(_ name: Notification.Name, route: RouteChangeFacts?, began: TimeInterval, routeReason: UInt? = nil) {
         lock.lock()
@@ -259,6 +270,7 @@ private final class DeviceOwner {
                 let prepared = SessionFacts.capture(session)
                 let ready = self.commitPreparation(prepared, generation: preparingGeneration)
                 self.preparationLog("result=session_configured ready=\(ready) input_available=\(prepared.inputAvailable) \(prepared.route.diagnostic("current"))", since: began)
+                self.preparationLog("phase=session_observation stage=prepare \(self.sessionDiagnostic())", since: began)
             } catch {
                 let failure = error as NSError
                 self.preparationLog("result=session_error domain=\(failure.domain) code=\(failure.code)", since: began)
@@ -430,6 +442,7 @@ private final class DeviceOwner {
     }
     func beginOutput() -> Int32 { controlled { beginOutputControlled() } }
     func beginOutputControlled() -> Int32 {
+        let began = ProcessInfo.processInfo.systemUptime
         lock.lock()
         initialSetupRoute = nil
         guard ready && !fault && outputEngine == nil else { lock.unlock(); return -1 }
@@ -454,6 +467,7 @@ private final class DeviceOwner {
             lock.lock(); let valid = ready && !fault; lock.unlock()
             guard valid else { engine.stop(); return -1 }
             node.play()
+            preparationLog("phase=session_observation stage=output_start \(sessionDiagnostic()) engine_running=\(engine.isRunning) player_playing=\(node.isPlaying) player_volume=\(node.volume) mixer_volume=\(engine.mainMixerNode.outputVolume)", since: began)
             return 0
         }
         catch { retire(); return -1 }

@@ -393,6 +393,32 @@ queued/main/session result, elapsed milliseconds, permission/foreground status,
 route port types/counts, retirement notification name, or NSError domain/code.
 These records omit PCM, speech, route names and hardware identifiers.
 
+`phase=session_observation` adds a read-only snapshot at explicit preparation and
+at an already successful output graph start. It reports current port types/counts,
+category/mode/options, hardware format, output-volume scalar, application input
+mute, input gain and other-audio hints. Output-start also reports existing player
+and mixer volumes and running flags; it creates no diagnostic node or activation.
+All getters and writes run outside owner locks and real-time callbacks.
+`output_muted_raw` is paired with `output_muted_valid`: the SDK supports this
+mute API for PlayAndRecord only in Default mode, so a false raw value under the
+current VoiceChat mode is not proof of an unmuted audible path. Similarly,
+`input_gain_raw` is valid only when `input_gain_valid` is true. Application input
+mute can zero input samples; it does not report the physical hardware mute state.
+Neither port type, volume scalar, graph start nor device-reported completion
+proves acoustic audibility. The source's VoiceChat configuration without an
+explicit VoiceProcessing enable is a candidate to investigate, not a proven cause;
+this diagnostic increment changes no mode, route, gain or processing behavior.
+
+While audio testing is on hold, keep screen sharing off. After installing the
+diagnostic build, clear/filter Apple Console for `KIKI_MEDIA_PREPARE` and perform
+only explicit Connect/Recover (or `testExplicitIdleReadinessRecoveryOnce`): no
+Start, PTT, stimulus or playback. Correlate the fresh owner token/wall timestamp
+and `stage=prepare` values with the current phone's output/volume report.
+`stage=output_start` is passive instrumentation for a later authorized output;
+do not trigger audio merely to collect it during the hold. Historical route
+records and screen-sharing/non-sharing energy differences do not establish the
+current route/volume or a causal gain defect.
+
 At `60c7305`, two physical once-only probes failed without Start or audio. Native
 preparation completed at 328 and 795 ms on a granted built-in route, after the
 300 ms Rust budget had invalidated the owner; neither produced a route reason.
