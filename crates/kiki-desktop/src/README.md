@@ -82,6 +82,19 @@ output; cancellation does not stop admitted input. The idle graph stops when bot
 uses end. Native mute is not hardware-off. The remote guide records actual DSP
 capability failures separately from synthetic native-owner lifecycle coverage.
 
+[Passive audio observation](audio_status.rs) owns the local `AudioStatusSnapshot`
+DTO, `get_audio_status` command and `audio-status-changed` event. Swift observes
+system metadata and current owned-graph flags without creating/starting media;
+the [panel](../../../desktop/src/components/AudioStatusPanel.tsx) subscribes before
+its initial read and discards stale work. Non-iOS builds report unsupported.
+The [remote guide](../../../docs/ipc/remote-client.md#passive-audio-status) owns
+field caveats, observation lifecycle and qualification limits.
+
+Metadata-only native proof can run the existing compiled harness with the
+`audio-status` argument. It constructs no engine, starts no session and performs
+no input/output. While voice testing is prohibited, do not run the default media,
+shared-graph or native capability cases merely to check this panel.
+
 The [remote guide](../../../docs/ipc/remote-client.md#ios-build-install-and-run)
 owns build/install/run and recorded qualification. Focused tests, from repo root:
 

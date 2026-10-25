@@ -2,6 +2,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod audio;
+mod audio_status;
 mod bootstrap;
 mod bridge;
 mod client;
@@ -326,6 +327,7 @@ fn main() {
                 bootstrap::get_bootstrap,
                 bootstrap::save_deployment_mode,
                 client::get_client_snapshot,
+                audio_status::get_audio_status,
                 client::client_connect,
                 client::client_start,
                 client::client_end,
@@ -400,6 +402,7 @@ fn main() {
                 let client_only = matches!(
                     command,
                     "get_client_snapshot"
+                        | "get_audio_status"
                         | "client_connect"
                         | "client_start"
                         | "client_end"

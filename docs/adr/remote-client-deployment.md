@@ -66,6 +66,12 @@ failure stops media without a fallback; Simulator logic coverage does not qualif
 physical DSP or audibility. The remote guide owns the precise lifecycle and
 observed capability limits.
 
+The normal client also exposes passive local audio metadata through a Rust-owned
+UI DTO and change events. Observation has no media or network authority and
+creates no session activation, graph or tap. Missing, paused and retired values
+remain explicit rather than becoming false hardware claims. Rio wire contracts
+are unchanged; the remote guide owns observation caveats.
+
 ## Rationale
 
 Keeping iOS client-only reuses the qualified Host experience and avoids

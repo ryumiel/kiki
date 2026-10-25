@@ -25,6 +25,32 @@ final class ClientIdleUITests: XCTestCase {
         }
     }
 
+    /// Passive normal-app observation only: no Connect, permissions or media.
+    func testAudioStatusIdleObservationAndForegroundResync() throws {
+        continueAfterFailure = false
+        let app = XCUIApplication(bundleIdentifier: "com.kiki.desktop")
+        app.activate()
+        try requireIdle(app)
+        XCTAssertTrue(app.staticTexts["Disconnected"].exists, "Passive panel probe requires a disconnected app")
+        let toggle = app.descendants(matching: .any).matching(NSPredicate(format: "label == %@", "Audio status")).firstMatch
+        XCTAssertTrue(toggle.waitForExistence(timeout: 30) && toggle.isHittable)
+        toggle.tap()
+        try waitUntil("passive current audio observation") {
+            app.staticTexts["Observing"].exists && app.staticTexts["Uninitialized"].exists
+        }
+        XCTAssertFalse(app.buttons["Start"].firstMatch.isEnabled)
+        XCTAssertFalse(app.switches["PTT"].firstMatch.isEnabled)
+        XCUIDevice.shared.press(.home)
+        XCTAssertTrue(app.wait(for: .runningBackground, timeout: 10))
+        app.activate()
+        XCTAssertTrue(app.wait(for: .runningForeground, timeout: 30))
+        try waitUntil("foreground audio observation resynchronized") {
+            app.staticTexts["Observing"].exists && app.staticTexts["Uninitialized"].exists
+        }
+        XCTAssertFalse(app.buttons["Start"].firstMatch.isEnabled)
+        XCTAssertFalse(app.switches["PTT"].firstMatch.isEnabled)
+    }
+
     func testLocalNetworkDenialThenExplicitRecovery() throws {
         #if targetEnvironment(simulator)
         throw XCTSkip("Local Network privacy acceptance requires a physical iPhone")

@@ -496,6 +496,7 @@ pub fn command_allowed(command: &str, has_client: bool) -> bool {
         | "hide_window"
         | "log_frontend_error" => true,
         "get_client_snapshot"
+        | "get_audio_status"
         | "client_connect"
         | "client_start"
         | "client_end"

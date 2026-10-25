@@ -21,6 +21,9 @@ without a local runtime, tray, Rio process or provider credentials. Swift owns
 system microphone/output routes; endpoint entry uses explicit Connect/Recover.
 Launch, foreground return and restored permission remain idle until explicit
 recovery and Start. Only a valid numeric TCP destination is saved.
+The collapsible Audio status panel updates passive native metadata automatically,
+including before Connect. It does not start audio; unknown/uninitialized values
+remain explicit. See [status caveats](../docs/ipc/remote-client.md#passive-audio-status).
 
 The [remote guide](../docs/ipc/remote-client.md#ios-build-install-and-run) owns
 prerequisites, generated Xcode project setup, build/install/run commands and

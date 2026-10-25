@@ -287,3 +287,29 @@
   border-radius: 6px;
   padding: 0.7rem;
 }
+
+.client-audio-status {
+  margin: 4px 20px 10px;
+  font-size: 12px;
+  max-height: 32vh;
+  overflow-y: auto;
+  border-top: 1px solid #31465c;
+  padding-top: 8px;
+}
+.client-audio-status summary {
+  cursor: pointer;
+  font-weight: 600;
+}
+.client-audio-status dl {
+  display: grid;
+  grid-template-columns: minmax(110px, 1fr) minmax(0, 1.5fr);
+  gap: 5px 12px;
+}
+.client-audio-status dd {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+.client-audio-note {
+  color: #acbdce;
+  font-size: 11px;
+}

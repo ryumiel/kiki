@@ -1,7 +1,5 @@
 import AVFoundation
-#if KIKI_MEDIA_TESTS
 import AudioToolbox
-#endif
 import UIKit
 
 // This signal carries a value token, never a pointer into Rust. Only lifecycle
@@ -67,6 +65,196 @@ private struct InitialSetupRoute {
     var pending: RouteChangeFacts?
 }
 
+// Passive app-lifetime observation. This path never creates an engine/node,
+// activates a session, asks permission, installs a tap or plays audio.
+@_silgen_name("kiki_ios_audio_status")
+private func forwardAudioStatus(_ bytes: UnsafePointer<UInt8>, _ length: UInt32)
+
+private struct AudioObservationFence {
+    var revision: UInt32 = 0
+    var owner: UInt64?
+    mutating func advance(owner: UInt64?) -> UInt32 {
+        self.owner = owner
+        revision = revision == UInt32.max ? revision : revision + 1
+        return revision
+    }
+    func matches(_ revision: UInt32, owner: UInt64?) -> Bool {
+        self.revision == revision && self.owner == owner
+    }
+}
+
+private final class AudioStatusObserver {
+    static let shared = AudioStatusObserver()
+    private var started = false
+    private var queued = false
+    private var inFlight = false
+    private var inFlightRevision: UInt32?
+    private var deadline: DispatchWorkItem?
+    private var foreground = false
+    private var session = "not_requested"
+    private var fence = AudioObservationFence()
+    private weak var media: DeviceOwner?
+    private var tokens: [NSObjectProtocol] = []
+    private var volume: NSKeyValueObservation?
+
+    func start() {
+        DispatchQueue.main.async { [self] in
+            guard !started else { return }
+            started = true
+            foreground = UIApplication.shared.applicationState == .active
+            let names: [Notification.Name] = [UIApplication.didBecomeActiveNotification,
+                UIApplication.willResignActiveNotification, UIApplication.didEnterBackgroundNotification,
+                UIScene.didActivateNotification, UIScene.willDeactivateNotification,
+                AVAudioSession.routeChangeNotification, AVAudioSession.interruptionNotification,
+                AVAudioSession.mediaServicesWereResetNotification, .AVAudioEngineConfigurationChange]
+            for name in names {
+                tokens.append(NotificationCenter.default.addObserver(forName: name, object: nil, queue: nil) { [weak self] note in
+                    // Route/engine notifications may arrive on secondary threads.
+                    let interruption = (note.userInfo?[AVAudioSessionInterruptionTypeKey] as? NSNumber)?.uintValue
+                    DispatchQueue.main.async { [weak self] in
+                        guard let self, self.started else { return }
+                        if name == UIApplication.willResignActiveNotification || name == UIApplication.didEnterBackgroundNotification || name == UIScene.willDeactivateNotification { self.foreground = false }
+                        if name == UIApplication.didBecomeActiveNotification || name == UIScene.didActivateNotification { self.foreground = UIApplication.shared.applicationState == .active }
+                        if name == AVAudioSession.interruptionNotification {
+                            self.session = interruption == AVAudioSession.InterruptionType.began.rawValue ? "interrupted" : "unknown"
+                        }
+                        if name == AVAudioSession.mediaServicesWereResetNotification { self.session = "unknown" }
+                        self.requestOnMain()
+                    }
+                })
+            }
+            volume = AVAudioSession.sharedInstance().observe(\.outputVolume, options: [.new]) { [weak self] _, _ in self?.changed() }
+            requestOnMain()
+        }
+    }
+    func stop() {
+        DispatchQueue.main.async { [self] in
+            started = false
+            deadline?.cancel()
+            deadline = nil
+            _ = fence.advance(owner: nil)
+            media = nil
+            for token in tokens { NotificationCenter.default.removeObserver(token) }
+            tokens.removeAll()
+            volume?.invalidate()
+            volume = nil
+        }
+    }
+    func attach(_ owner: DeviceOwner) {
+        DispatchQueue.main.async { [self, weak owner] in
+            guard let owner else { return }
+            media = owner
+            _ = fence.advance(owner: owner.token)
+            requestOnMain()
+        }
+    }
+    func detach(token: UInt64) {
+        DispatchQueue.main.async { [self] in
+            guard fence.owner == token else { return }
+            media = nil
+            _ = fence.advance(owner: nil)
+            requestOnMain()
+        }
+    }
+    func activated() {
+        DispatchQueue.main.async { [self] in session = "active_requested"; requestOnMain() }
+    }
+    func changed() { DispatchQueue.main.async { [self] in requestOnMain() } }
+    private func requestOnMain() {
+        guard started else { return }
+        _ = fence.advance(owner: media?.token)
+        if fence.revision == UInt32.max { publish(["status": "unavailable"], revision: fence.revision); return }
+        if !foreground { publish(["status": "paused"], revision: fence.revision); return }
+        guard !queued && !inFlight else { return }
+        queued = true
+        DispatchQueue.main.async { [self] in refresh() }
+    }
+    private func refresh() {
+        queued = false
+        guard started else { return }
+        let revision = fence.revision
+        guard foreground else { publish(["status": "paused"], revision: revision); return }
+        guard let owner = media else {
+            publish(["status": "current", "engine": "uninitialized"], revision: revision)
+            return
+        }
+        inFlight = true
+        inFlightRevision = revision
+        let timeout = DispatchWorkItem { [weak self] in
+            guard let self, self.started, self.inFlight, self.inFlightRevision == revision else { return }
+            let current = self.fence.advance(owner: self.media?.token)
+            self.publish(["status": "unavailable"], revision: current)
+        }
+        deadline = timeout
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2, execute: timeout)
+        // One in-flight snapshot only, even if the media queue is busy. Dirty
+        // revisions coalesce and stale work cannot publish previous-owner truth.
+        owner.control.async { [weak self, weak owner] in
+            let facts = owner?.observedEngineFacts()
+            DispatchQueue.main.async { [weak self, weak owner] in
+                guard let self else { return }
+                self.deadline?.cancel()
+                self.deadline = nil
+                self.inFlight = false
+                self.inFlightRevision = nil
+                guard self.started else { return }
+                guard let owner, let facts, self.media === owner,
+                      self.fence.matches(revision, owner: owner.token) else {
+                    self.requestOnMain()
+                    return
+                }
+                self.publish(facts, revision: revision)
+            }
+        }
+    }
+    private func publish(_ engine: [String: Any], revision: UInt32) {
+        guard started && fence.revision == revision else { return }
+        let current = engine["status"] as? String == "current"
+        var value: [String: Any] = ["sequence": revision, "status": engine["status"] ?? "unavailable"]
+        let fields = ["observed_at_ms", "session", "input_routes", "output_routes", "output_volume", "category", "mode", "engine", "engine_running", "input_voice_processing", "output_voice_processing", "input_muted", "agc_enabled"]
+        for field in fields { value[field] = NSNull() }
+        if current {
+            let audio = AVAudioSession.sharedInstance() // Read-only system reports, even before Connect.
+            let route = audio.currentRoute
+            let inputs = route.inputs.map { $0.portType.rawValue }
+            let outputs = route.outputs.map { $0.portType.rawValue }
+            let category = audio.category.rawValue
+            let mode = audio.mode.rawValue
+            let outputVolume = audio.outputVolume
+            guard inputs.count <= 8 && outputs.count <= 8,
+                  (inputs + outputs + [category, mode]).allSatisfy({ !$0.isEmpty && $0.utf8.count <= 128 }) else {
+                publish(["status": "unavailable"], revision: revision)
+                return
+            }
+            value["observed_at_ms"] = Date().timeIntervalSince1970 * 1000
+            value["session"] = session
+            value["input_routes"] = inputs
+            value["output_routes"] = outputs
+            value["output_volume"] = outputVolume.isFinite ? outputVolume : nil
+            value["category"] = category
+            value["mode"] = mode
+            for (key, field) in engine where key != "status" { value[key] = field }
+        }
+        let encoded = try? JSONSerialization.data(withJSONObject: value)
+        let data = encoded.flatMap { $0.count <= 16_384 ? $0 : nil }
+            ?? Data("{\"sequence\":\(revision),\"status\":\"unavailable\"}".utf8)
+        data.withUnsafeBytes { bytes in
+            if let base = bytes.bindMemory(to: UInt8.self).baseAddress { forwardAudioStatus(base, UInt32(data.count)) }
+        }
+    }
+}
+@_cdecl("kiki_audio_status_start")
+func startAudioStatus() { AudioStatusObserver.shared.start() }
+@_cdecl("kiki_audio_status_stop")
+func stopAudioStatus() { AudioStatusObserver.shared.stop() }
+
+// A successful status alone is insufficient: some Simulator units leave the
+// output scalar unwritten. Unknown must not become a fabricated false flag.
+private func observedNativeBool(status: OSStatus, value: UInt32, bytes: UInt32) -> Bool? {
+    guard status == noErr, bytes == UInt32(MemoryLayout<UInt32>.size), value <= 1 else { return nil }
+    return value == 1
+}
+
 // One lazy IO graph owns both Voice Processing nodes. No input-to-output
 // connection or muted-speech listener is installed. Construct only after media
 // admission; preparation/Connect never creates an engine.
@@ -74,6 +262,8 @@ private final class VoiceGraph {
     let engine: AVAudioEngine
     let node: AVAudioPlayerNode
     let inputFormat: AVAudioFormat
+    let observedInput: AVAudioInputNode?
+    let observedOutput: AVAudioOutputNode?
     #if KIKI_MEDIA_TESTS
     // Explicit synthetic IO double: exercises owner lifecycle, NOT native DSP.
     var syntheticIO = false
@@ -85,12 +275,15 @@ private final class VoiceGraph {
         engine = AVAudioEngine()
         node = AVAudioPlayerNode()
         let input = engine.inputNode
+        observedInput = input
         try input.setVoiceProcessingEnabled(true) // Engine is still stopped.
         inputFormat = input.outputFormat(forBus: 0)
         guard input.isVoiceProcessingEnabled && engine.outputNode.isVoiceProcessingEnabled,
               inputFormat.sampleRate > 0 && inputFormat.channelCount > 0 else {
             throw NSError(domain: "KikiVoiceProcessing", code: 1)
         }
+        // Retain the node only after the unchanged VP setup/format guard.
+        observedOutput = engine.outputNode
         engine.attach(node)
         engine.connect(node, to: engine.mainMixerNode,
                        format: AVAudioFormat(standardFormatWithSampleRate: rate, channels: 1)!)
@@ -102,6 +295,8 @@ private final class VoiceGraph {
     #if KIKI_MEDIA_TESTS
     init(syntheticRate rate: Double) {
         syntheticIO = true
+        observedInput = nil
+        observedOutput = nil
         engine = AVAudioEngine()
         node = AVAudioPlayerNode()
         inputFormat = AVAudioFormat(standardFormatWithSampleRate: 44100, channels: 1)!
@@ -156,6 +351,16 @@ private final class VoiceGraph {
         }
         #endif
         engine.inputNode.removeTap(onBus: 0)
+    }
+    func observedFlag(_ property: AudioUnitPropertyID) -> Bool? {
+        // Public SDK refined audioUnit getter on an already retained IO node.
+        guard let unit = observedInput?.__audioUnit else { return nil }
+        var value = UInt32.max
+        var bytes = UInt32(MemoryLayout<UInt32>.size)
+        // SDK: both VoiceIO flags are UInt32 in Global scope, whose sole
+        // element is 0. Read only the unit retained by this admitted graph.
+        let status = AudioUnitGetProperty(unit, property, kAudioUnitScope_Global, 0, &value, &bytes)
+        return observedNativeBool(status: status, value: value, bytes: bytes)
     }
     func diagnostic() -> String {
         #if KIKI_MEDIA_TESTS
@@ -303,6 +508,7 @@ private final class DeviceOwner {
         if !ready { initialSetupRoute = nil }
         let result = ready
         lock.unlock()
+        AudioStatusObserver.shared.changed()
         return result
     }
     func prepare() {
@@ -377,6 +583,7 @@ private final class DeviceOwner {
                 }
                 self.preparationLog("phase=set_active", since: began)
                 try session.setActive(true)
+                AudioStatusObserver.shared.activated()
                 // All foreign session/route getters precede our lock. Committing
                 // the value snapshot rechecks the lifetime generation under lock.
                 let prepared = SessionFacts.capture(session)
@@ -394,7 +601,30 @@ private final class DeviceOwner {
         if DispatchQueue.getSpecific(key: controlKey) == true { return work() }
         return control.sync(execute: work)
     }
+    func observedEngineFacts() -> [String: Any] {
+        lock.lock()
+        let retired = fault
+        let expected = generation
+        let active = graph
+        lock.unlock()
+        if retired { return ["status": "current", "engine": "retired"] }
+        guard let active else { return ["status": "current", "engine": "uninitialized"] }
+        var facts: [String: Any] = ["status": "current", "engine": "initialized", "engine_running": active.engine.isRunning]
+        if let input = active.observedInput, let output = active.observedOutput {
+            facts["input_voice_processing"] = input.isVoiceProcessingEnabled
+            facts["output_voice_processing"] = output.isVoiceProcessingEnabled
+            if input.isVoiceProcessingEnabled {
+                facts["input_muted"] = active.observedFlag(kAUVoiceIOProperty_MuteOutput)
+                facts["agc_enabled"] = active.observedFlag(kAUVoiceIOProperty_VoiceProcessingEnableAGC)
+            }
+        }
+        lock.lock()
+        let current = !fault && generation == expected && graph === active
+        lock.unlock()
+        return current ? facts : ["status": "current", "engine": "retired"]
+    }
     func stopEngines() {
+        defer { AudioStatusObserver.shared.changed() }
         lock.lock()
         let current = graph
         let input = inputEngine
@@ -445,6 +675,7 @@ private final class DeviceOwner {
         return created
     }
     func retire() {
+        defer { AudioStatusObserver.shared.changed() }
         lock.lock()
         initialSetupRoute = nil
         generation &+= 1 // Fence synchronously before any asynchronous cleanup.
@@ -464,6 +695,7 @@ private final class DeviceOwner {
     }
     func beginCapture() -> Int32 { controlled { beginCaptureControlled() } }
     func beginCaptureControlled() -> Int32 {
+        defer { AudioStatusObserver.shared.changed() }
         let began = ProcessInfo.processInfo.systemUptime
         lock.lock()
         initialSetupRoute = nil // Even failed media attempts close setup authority.
@@ -542,6 +774,8 @@ private final class DeviceOwner {
         captureEpoch &+= 1
         capturing = false
         inputMuted = true
+        // The worker observes revoked readiness and its cleanup publishes status;
+        // the real-time callback itself creates no observation task or IPC.
         return false
     }
     // Called only under lock. Every conversion and retained sample allocation has
@@ -575,6 +809,7 @@ private final class DeviceOwner {
     }
     func stopCapture() -> Int32 { controlled { stopCaptureControlled() } }
     func stopCaptureControlled() -> Int32 {
+        defer { AudioStatusObserver.shared.changed() }
         lock.lock()
         // Fence app ingress before touching native mute/tap. EOF below flushes
         // only the converter history already admitted before this fence.
@@ -607,6 +842,7 @@ private final class DeviceOwner {
     }
     func beginOutput() -> Int32 { controlled { beginOutputControlled() } }
     func beginOutputControlled() -> Int32 {
+        defer { AudioStatusObserver.shared.changed() }
         let began = ProcessInfo.processInfo.systemUptime
         lock.lock()
         initialSetupRoute = nil
@@ -706,6 +942,7 @@ private final class DeviceOwner {
     }
     func stopOutput() -> UInt64 { controlled { stopOutputControlled() } }
     func stopOutputControlled() -> UInt64 {
+        defer { AudioStatusObserver.shared.changed() }
         lock.lock()
         generation &+= 1 // Output callbacks have a separate fence from capture.
         let cursor = played
@@ -739,11 +976,15 @@ func create(_ token: UInt64, _ rate: UInt32, _ frame: UInt32, _ inputCap: UInt32
             _ outputCap: UInt32, _ rangeCap: UInt32) -> UnsafeMutableRawPointer {
     let media = DeviceOwner(token: token, rate: rate, frame: frame, inputCap: inputCap,
                             outputCap: outputCap, rangeCap: rangeCap)
+    AudioStatusObserver.shared.attach(media)
     media.prepare()
     return Unmanaged.passRetained(media).toOpaque()
 }
 @_cdecl("kiki_media_destroy")
-func destroy(_ handle: UnsafeMutableRawPointer) { Unmanaged<DeviceOwner>.fromOpaque(handle).release() }
+func destroy(_ handle: UnsafeMutableRawPointer) {
+    AudioStatusObserver.shared.detach(token: owner(handle).token)
+    Unmanaged<DeviceOwner>.fromOpaque(handle).release()
+}
 @_cdecl("kiki_media_ready")
 func ready(_ handle: UnsafeMutableRawPointer) -> Int32 {
     let media = owner(handle)
@@ -791,6 +1032,7 @@ func progress(_ handle: UnsafeMutableRawPointer, _ cursor: UnsafeMutablePointer<
     guard media.ready && !media.fault else { return -1 }
     if !media.ranges.isEmpty && ProcessInfo.processInfo.systemUptime - media.lastProgress >= 2 {
         media.ready = false; media.fault = true; media.generation &+= 1
+        AudioStatusObserver.shared.changed()
         return -1
     }
     cursor.pointee = media.played
@@ -1083,6 +1325,37 @@ func runMediaTests() {
 }
 // Production owner paths with an explicit native-IO double. No native DSP or
 // microphone/acoustic success is implied by these lifecycle assertions.
+func runAudioStatusTests() {
+    precondition(observedNativeBool(status: noErr, value: 0, bytes: 4) == false)
+    precondition(observedNativeBool(status: noErr, value: 1, bytes: 4) == true)
+    precondition(observedNativeBool(status: noErr, value: UInt32.max, bytes: 4) == nil)
+    precondition(observedNativeBool(status: -66631, value: 0, bytes: 4) == nil)
+    precondition(observedNativeBool(status: noErr, value: 0, bytes: 0) == nil)
+    var encodedFlags: [String: Any] = [:]
+    encodedFlags["known_false"] = observedNativeBool(status: noErr, value: 0, bytes: 4)
+    encodedFlags["unknown"] = observedNativeBool(status: noErr, value: UInt32.max, bytes: 4)
+    let encoded = try! JSONSerialization.data(withJSONObject: encodedFlags)
+    let decoded = try! JSONSerialization.jsonObject(with: encoded) as! [String: Any]
+    precondition(decoded["known_false"] as? Bool == false && decoded["unknown"] == nil)
+    let media = DeviceOwner(token: 990, rate: 24000, frame: 480, inputCap: 480000, outputCap: 48000, rangeCap: 256)
+    let initial = media.controlled { media.observedEngineFacts() }
+    precondition(initial["engine"] as? String == "uninitialized")
+    precondition(initial["engine_running"] == nil && initial["input_muted"] == nil)
+    precondition(media.graph == nil && media.inputEngine == nil && media.outputEngine == nil)
+    precondition(!media.tapInstalled && media.converter == nil && media.samples.isEmpty)
+    media.fault = true
+    let retired = media.controlled { media.observedEngineFacts() }
+    precondition(retired["engine"] as? String == "retired" && retired["input_voice_processing"] == nil)
+    var fence = AudioObservationFence()
+    let old = fence.advance(owner: 1)
+    let current = fence.advance(owner: 2)
+    precondition(!fence.matches(old, owner: 1) && !fence.matches(current, owner: 1))
+    precondition(fence.matches(current, owner: 2))
+    _ = fence.advance(owner: nil)
+    precondition(!fence.matches(current, owner: 2))
+    print("PASS: passive uninitialized/retired metadata, no graph/tap/converter/PCM, stale-owner/revision and detach fences (no audio)")
+}
+
 func runSharedGraphRegression() {
     func make() -> DeviceOwner {
         let media = DeviceOwner(token: 901, rate: 24000, frame: 480, inputCap: 480000, outputCap: 48000, rangeCap: 256)

@@ -29,6 +29,7 @@ import {
   selectClientDevice,
   startClient,
 } from "../core/deploymentApi";
+import { AudioStatusPanel } from "./AudioStatusPanel";
 import { ClientTranscript } from "./ClientTranscript";
 import { DeploymentSettings } from "./DeploymentSettings";
 
@@ -246,6 +247,7 @@ export function ClientView({
             </IonButton>
           </form>
           {recovery}
+          <AudioStatusPanel />
           {error && (
             <p className="client-error" role="alert">
               {error}
@@ -432,6 +434,7 @@ export function ClientView({
           </IonContent>
           <IonFooter>
             {recovery}
+            <AudioStatusPanel />
             {error && (
               <p className="client-error" role="alert">
                 {error}

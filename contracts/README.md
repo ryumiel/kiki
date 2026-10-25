@@ -13,7 +13,9 @@ Authoritative artifact: the Rust type. Types with `#[derive(TS)]` are exported b
 Desktop deployment and fixture presentation types are code-originated:
 `crates/kiki-desktop/src/bootstrap.rs` owns `DeploymentMode` and
 `BootstrapSnapshot`; `crates/kiki-desktop/src/client.rs` owns `ClientSnapshot`, including its inline `TranscriptEntry` and
-`TranscriptRole` types.
+`TranscriptRole` types. `crates/kiki-desktop/src/audio_status.rs` owns
+`AudioStatusSnapshot` and its inline observation enums for passive local iOS
+audio metadata; it is not a Rio wire message or media authorization.
 Their generated TypeScript mirrors live in `desktop/src/contracts/`. These are
 Tauri UI DTOs, separate from native-client protocol messages.
 
