@@ -77,8 +77,10 @@ At that preparation checkpoint only startup was exercised. Subsequent focused
 permission and human General results are recorded below; the complete physical
 acceptance matrix remains open. A replacement iPhone 12 mini (iPhone13,1) on
 that same iOS build is now selected and verified wired with Developer Mode.
-Installation and qualification on that replacement remain pending at this
-checkpoint; the iPhone 17 results do not qualify it. Startup,
+The signed `953bda91` app is installed on that replacement; its focused idle and
+microphone denial/recovery checks passed, while LAN observation and General
+response evidence require the driver corrections below. The iPhone 17 results
+do not qualify the replacement. Startup,
 build, signing and installation evidence is separate from physical voice
 qualification.
 
@@ -218,6 +220,15 @@ re-prompt, deny, assert disabled capture, then explicitly recover. Reset can
 terminate the app; these are idle re-prompt/recovery checks, not active permission
 revocation or seamless drill recovery. Alerts are distinguished by Kiki's exact
 purpose text; unknown alerts or choice labels fail rather than auto-approve.
+The helper reads dialog text from one immutable XCTest snapshot per application,
+accepts alert/sheet presentation, and scopes the tap query to that same exact
+resource purpose. A live indexed-text read failed during an iPhone 12 mini LAN
+dialog transition; that run established no LAN result and was a driver observation
+failure. The subsequent resource-scoped snapshot correction still requires a
+physical permission rerun; changing presentation must not approve another resource. The preceding
+replacement-phone batch passed idle controls (7.344 seconds) and microphone
+denial/recovery (16.670 seconds); its LAN case failed during indexed text
+observation (12.854 seconds), not during a confirmed app permission decision.
 
 `testTrainingFallonContinuousJourney` uses one activation and one Training
 operation for spoken Begin, initial call and correct readback from the
@@ -266,6 +277,19 @@ under lock/interruption is a failed driver run, not a hardware acceptance result
 The common foreground tail requires disconnected/empty/disabled state and explicit
 Connect, Start and End. Hardware actions, audibility and native/Host retirement
 records remain separately required evidence.
+
+General now requires a fresh, nonempty response paragraph within 90 seconds,
+read from an immutable transcript-region snapshot. An empty Rio placeholder or
+retained earlier response does not satisfy the turn. Optionally set
+`TEST_RUNNER_KIKI_UI_EXPECTED_RESPONSE_FRAGMENT` to a case-insensitive fragment
+of the explicitly supplied test corpus, such as `violet harbor`; this accepts
+both numeric and spoken-number renderings without requiring an exact sentence.
+For a controlled physical phrase run, set the fragment and independently confirm
+the audible reply; a body-only UI pass is not semantic or acoustic qualification.
+An iPhone 12 mini controls/End case passed while no audible response was confirmed
+and its Rio body was empty. That run is not a General voice qualification; the
+stricter driver and actual physical response still require a rerun. No volume,
+gain or provider cause follows from the placeholder observation.
 
 The General case uses a bounded 19-second public PTT press and a 30-second
 response/listening window before End. The hold stays below the shared 20-second

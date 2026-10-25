@@ -104,8 +104,11 @@ final class ClientIdleUITests: XCTestCase {
         XCTAssertTrue(start.isEnabled && start.isHittable)
         start.tap()
         try waitUntil("explicit Start admitted") { app.staticTexts["Session active"].exists }
+        let previous = responseEntryCount(app)
         try holdPTT(app, phase: "GENERAL", seconds: 19)
-        try waitUntil("Rio response transcript", timeout: 60) { app.staticTexts["Rio"].exists }
+        let expected = ProcessInfo.processInfo.environment["KIKI_UI_EXPECTED_RESPONSE_FRAGMENT"]?
+            .trimmingCharacters(in: .whitespacesAndNewlines).lowercased() ?? ""
+        try waitForFreshResponse(app, after: previous, fragments: expected.isEmpty ? [] : [[expected]])
         print("KIKI_UI_PHASE GENERAL_RESPONSE_VISIBLE_LISTEN_WINDOW_BEGIN")
         // Observation time only. This neither observes nor proves playback completion.
         RunLoop.current.run(until: Date().addingTimeInterval(30))
@@ -177,17 +180,60 @@ final class ClientIdleUITests: XCTestCase {
 
     private let responseRoles: Set<String> = ["Rio", "Tower", "Instructor"]
 
+    private func namedSnapshot(_ name: String, in node: XCUIElementSnapshot) -> XCUIElementSnapshot? {
+        // WKAccessibility exposes this named region with its role suffix.
+        if node.label == name || node.label == "\(name), region" { return node }
+        for child in node.children {
+            if let match = namedSnapshot(name, in: child) { return match }
+        }
+        return nil
+    }
+
+    private func transcriptLabels(_ app: XCUIApplication) -> [String]? {
+        guard let snapshot = try? app.snapshot(),
+              let region = namedSnapshot("Conversation transcript", in: snapshot) else { return nil }
+        return snapshotStaticTextLabels(region)
+    }
+
     private func responseEntryCount(_ app: XCUIApplication) -> Int {
-        app.staticTexts.allElementsBoundByIndex.filter { responseRoles.contains($0.label) }.count
+        (transcriptLabels(app) ?? []).filter { responseRoles.contains($0) }.count
+    }
+
+    private func freshResponse(labels: [String], after previousCount: Int) -> String? {
+        let entries = labels.indices.filter { responseRoles.contains(labels[$0]) }
+        guard entries.count > previousCount, let last = entries.last, last + 1 < labels.count else { return nil }
+        let body = labels[last + 1].trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !body.isEmpty && !responseRoles.contains(body) && body != "Pilot" else { return nil }
+        return body.lowercased().replacingOccurrences(of: "-", with: " ")
+            .replacingOccurrences(of: "\\s+", with: " ", options: .regularExpression)
     }
 
     private func freshResponse(_ app: XCUIApplication, after previousCount: Int) -> String? {
-        let labels = app.staticTexts.allElementsBoundByIndex.map { $0.label }
-        let entries = labels.indices.filter { responseRoles.contains(labels[$0]) }
-        guard entries.count > previousCount, let last = entries.last, last + 1 < labels.count else { return nil }
-        // ClientTranscript renders each role followed by its own paragraph. Never
-        // search the full historical transcript for a later turn's expected facts.
-        return labels[last + 1].lowercased().replacingOccurrences(of: "-", with: " ")
+        guard let labels = transcriptLabels(app) else { return nil }
+        // Only immutable labels within the transcript region are eligible. An
+        // empty latest role cannot bind a footer or a historical response body.
+        return freshResponse(labels: labels, after: previousCount)
+    }
+
+    func testPermissionSnapshotIdleObservation() throws {
+        continueAfterFailure = false
+        let app = XCUIApplication(bundleIdentifier: "com.kiki.desktop")
+        app.activate()
+        try requireIdle(app)
+        try enterEndpointAndConnect(app, try configuredEndpoint())
+        try settlePermissions(app, allowLAN: true, requireLANPrompt: false)
+        XCTAssertNotNil(transcriptLabels(app), "Immutable transcript region must be observable")
+        XCTAssertNil(freshResponse(app, after: 0), "Idle empty transcript must not count as a response")
+        XCTAssertFalse(app.switches["PTT"].firstMatch.isEnabled)
+    }
+
+    func testFreshResponseObservationGuards() {
+        for labels in [[], ["Rio"], ["Rio", "  \n "], ["Rio", "Pilot"]] {
+            XCTAssertNil(freshResponse(labels: labels, after: 0))
+        }
+        XCTAssertNil(freshResponse(labels: ["Rio", "old"], after: 1))
+        XCTAssertNil(freshResponse(labels: ["Rio", "old", "Pilot", "spoken", "Rio"], after: 1))
+        XCTAssertEqual(freshResponse(labels: ["Rio", "old", "Rio", " NEW\n BODY "], after: 1), "new body")
     }
 
     private func waitForFreshResponse(_ app: XCUIApplication, after previousCount: Int, fragments: [[String]]) throws {
@@ -418,6 +464,19 @@ final class ClientIdleUITests: XCTestCase {
         connect.tap()
     }
 
+    // Snapshot children are immutable attributes, not live indexed XCUIElements.
+    private func firstPermissionDialog(_ node: XCUIElementSnapshot) -> XCUIElementSnapshot? {
+        for child in node.children {
+            if let dialog = firstPermissionDialog(child) { return dialog }
+        }
+        return node.elementType == .alert || node.elementType == .sheet ? node : nil
+    }
+
+    private func snapshotStaticTextLabels(_ node: XCUIElementSnapshot) -> [String] {
+        let own = node.elementType == .staticText ? [node.label] : []
+        return own + node.children.flatMap { snapshotStaticTextLabels($0) }
+    }
+
     private func settlePermissions(_ app: XCUIApplication, allowLAN: Bool, requireLANPrompt: Bool, allowMic: Bool = true, requireMicPrompt: Bool = false) throws {
         let system = XCUIApplication(bundleIdentifier: "com.apple.springboard")
         var answeredLAN = false
@@ -426,23 +485,41 @@ final class ClientIdleUITests: XCTestCase {
         var recoveredAfterLANGrant = false
         let deadline = Date().addingTimeInterval(40)
         while Date() < deadline {
-            let alert = [system.alerts.firstMatch, app.alerts.firstMatch].first { $0.exists }
-            if let alert {
-                let text = alert.staticTexts.allElementsBoundByIndex.map { $0.label }.joined(separator: " ")
+            var observation: (owner: XCUIApplication, dialog: XCUIElementSnapshot)?
+            for owner in [system, app] {
+                if let snapshot = try? owner.snapshot(), let dialog = firstPermissionDialog(snapshot) {
+                    observation = (owner, dialog)
+                    break
+                }
+            }
+            if let observation {
+                let text = snapshotStaticTextLabels(observation.dialog).joined(separator: " ")
+                let lanPurpose = "Kiki connects to your configured Rio Host on your trusted local network."
+                let micPurpose = "Kiki captures your voice only while an admitted push-to-talk utterance is held."
+                let isLAN = text.contains(lanPurpose)
+                let isMic = text.contains(micPurpose)
                 let allow: Bool
                 let resource: String
-                if text.contains("Kiki connects to your configured Rio Host on your trusted local network.") {
+                let purpose: String
+                if isLAN && !isMic {
                     allow = allowLAN
                     resource = "LAN"
+                    purpose = lanPurpose
                     answeredLAN = true
-                } else if text.contains("Kiki captures your voice only while an admitted push-to-talk utterance is held.") {
+                } else if isMic && !isLAN {
                     allow = allowMic
                     resource = "MIC"
+                    purpose = micPurpose
                     answeredMic = true
                 } else {
                     XCTFail("Unknown OS alert; no automatic approval: \(text)")
                     throw FlowFailure.unexpectedState
                 }
+                // Keep the resource purpose in the live tap query. A transition
+                // to another permission cannot rebind the same Allow label.
+                let kinds = NSPredicate(format: "elementType IN %@", [Int(XCUIElement.ElementType.alert.rawValue), Int(XCUIElement.ElementType.sheet.rawValue)])
+                let knownPurpose = NSPredicate(format: "elementType == %ld AND label CONTAINS %@", Int(XCUIElement.ElementType.staticText.rawValue), purpose)
+                let alert = observation.owner.descendants(matching: .any).matching(kinds).containing(knownPurpose).firstMatch
                 let labels = allow ? ["Allow", "OK"] : ["Don’t Allow", "Don't Allow"]
                 guard let button = labels.map({ alert.buttons[$0].firstMatch }).first(where: { $0.exists && $0.isHittable }) else {
                     XCTFail("Expected explicit permission choice missing: \(alert.debugDescription)")
