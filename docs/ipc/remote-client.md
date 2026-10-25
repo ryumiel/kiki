@@ -280,6 +280,15 @@ TEST_RUNNER_KIKI_UI_ENDPOINT="$KIKI_UI_ENDPOINT" \
   -only-testing:KikiClientUITests/ClientIdleUITests/testGeneralAudioTurn
 ```
 
+For an explicitly authorized silent first-media diagnostic, select
+`testSilentFirstPTTEndAndExplicitRecovery` instead. It uses a two-second public
+PTT hold without an acoustic stimulus or response expectation, releases and Ends,
+then backgrounds/foregrounds the app, Ends the retired attachment and explicitly
+Connects back to idle without Start/replay. A UI pass alone is not native DSP or
+capture evidence: pair it with fresh same-owner `capture_started` and
+`capture_release_muted` native records, and inspect the failing graph stage if
+absent. The child build check compiles this driver without executing it.
+
 Use `platform=iOS Simulator,id=...` or `platform=iOS,id=...` for the destination.
 `TEST_RUNNER_` forwards the endpoint to the runner, not the subject app. Missing
 endpoint explicitly skips connected cases; a zero-test result is not proof.
@@ -439,14 +448,33 @@ runner build-for-testing also passed.
 The subsequent physical once-only probe at `0d12f89` failed (one test); the
 app remained General / Check devices without Start, input or output. The attached
 app console contained only launch/wait lines and did not identify the native
-cause. Native preparation now writes bounded `KIKI_MEDIA_PREPARE` records to
-standard output. Tauri 2.12's iOS `StdoutRedirector` redirects both stdout and
-stderr into unified logging under subsystem `com.kiki.desktop`, category `app`;
-ordinary records do not reach `devicectl`/`simctl` direct console capture. Read
-Simulator records with the public command below. On the physical device, select
-the connected iPhone in Apple Console, filter `KIKI_MEDIA_PREPARE`, and enable
-Include Info Messages. Diagnostic write errors are ignored so an unavailable
-console cannot turn an observation into a product failure.
+cause. Native preparation and first-media stages now emit bounded
+`KIKI_MEDIA_PREPARE` unified-log records directly under subsystem
+`com.kiki.desktop`, category `native-media`. Earlier stdout diagnostics passed
+through Tauri 2.12's chunked `StdoutRedirector` (category `app`), which could
+aggregate causal events; neither stdout nor stderr reaches ordinary
+`devicectl`/`simctl` console capture. Read Simulator records with the public
+command below. On the physical device, select the connected iPhone in Apple
+Console and filter `KIKI_MEDIA_PREPARE`. Stage events use notice level; include
+Info Messages when inspecting older builds. Observation adds no media admission,
+session activation, tap, PCM retention or network activity.
+
+First-media records distinguish IO-node acquisition, VP enablement, graph
+connection, prepare/start, native mute verification, actual versus expected
+formats and owner-generation rejection. Notification retirement is logged after
+synchronous media revocation but before foreign node cleanup can block.
+`engine_source=unpublished_or_other_graph` does not establish which engine caused
+an event. No notification exemption or format adoption follows from these logs.
+The physical first-PTT failure at `1f38130` remains unclassified until a fresh
+normal-app silent run captures its failing stage; readiness-only and standalone
+VP probe success do not establish first-media success.
+
+The command channel reports a full bounded queue separately from a disconnected
+worker. End on a finished worker joins its completed cleanup and returns a safe
+idle snapshot; a stop flag alone is not completion. Explicit Connect/Recover
+retains its existing bounded retirement check before replacing the worker. These
+software checks do not establish the native cause or a successful physical
+recovery/acoustic trial.
 
 ```bash
 xcrun simctl spawn "$KIKI_UI_SIMULATOR" log show --last 5m --style compact \
@@ -454,7 +482,7 @@ xcrun simctl spawn "$KIKI_UI_SIMULATOR" log show --last 5m --style compact \
 ```
 
 The earlier stderr build at `4bc5d83` and stdout build at `2fadee39` did not
-produce direct console records. Current `2fadee39` Simulator app/runner probes
+produce direct console records. The `2fadee39` Simulator app/runner probes
 passed twice (one test each, 10.520 and 3.794 seconds); unified logs showed native
 readiness at 57 and 55 ms, with one built-in microphone and speaker. The physical
 USB probe at `2fadee39` failed (one test, 43.828 seconds): main entered active

@@ -323,11 +323,28 @@ impl ClientState {
     }
     #[cfg(any(target_os = "macos", target_os = "ios"))]
     pub async fn end_attached(&self) -> Result<ClientSnapshot, DesktopCommandError> {
-        if self.transport.lock().is_none() {
+        let Some(transport) = self.transport.lock().clone() else {
             return Ok(self.end());
+        };
+        transport.mark_end();
+        if let Some(ended) = transport.end_finished() {
+            return Ok(ended);
         }
-        self.transport.lock().as_ref().unwrap().mark_end();
-        self.dispatch(|reply| Command::End(Some(reply))).await
+        let (send, receive) = tokio::sync::oneshot::channel();
+        let result = match transport.send(Command::End(Some(send))) {
+            Ok(()) => receive.await.unwrap_or_else(|_| {
+                Err(denied(
+                    "Native client worker stopped; explicitly Connect / Recover, then Start",
+                ))
+            }),
+            Err(error) => Err(error),
+        };
+        // Shutdown may finish between the first check and command delivery.
+        // Never project completion while a worker still owns native cleanup.
+        match result {
+            Err(error) => transport.end_finished().map(Ok).unwrap_or(Err(error)),
+            Ok(ended) => Ok(ended),
+        }
     }
     #[cfg(any(target_os = "macos", target_os = "ios"))]
     pub async fn ptt_attached(&self, pressed: bool) -> Result<ClientSnapshot, DesktopCommandError> {
@@ -640,6 +657,37 @@ mod tests {
         for peer in joins {
             peer.join().unwrap();
         }
+    }
+
+    #[cfg(any(target_os = "macos", target_os = "ios"))]
+    #[tokio::test]
+    async fn end_after_actual_worker_exit_is_idempotent_and_reaps_before_recovery() {
+        let state = ClientState::ready_fixture("retired".into(), false);
+        state.inner.lock().operation_active = true;
+        state.inner.lock().ptt_pressed = true;
+        let transport = Arc::new(ClientTransport::finished_for_test(state.inner.clone()));
+        *state.transport.lock() = Some(transport.clone());
+        assert!(!transport.cleanup_complete()); // Finished, but still owned/unjoined.
+        let (reply, _) = tokio::sync::oneshot::channel();
+        let unavailable = transport.send(Command::Start(reply)).unwrap_err();
+        assert_eq!(unavailable.code, DesktopErrorCode::ClientUnavailable);
+        assert!(
+            unavailable.message.contains("worker stopped"),
+            "{}",
+            unavailable.message
+        );
+        for _ in 0..2 {
+            let ended = state
+                .end_attached()
+                .await
+                .expect("End on a finished worker must be safe");
+            assert!(!ended.operation_active && !ended.ptt_pressed);
+            assert!(!ended.service_ready && !ended.input_ready && !ended.output_ready);
+        }
+        assert!(
+            transport.cleanup_complete(),
+            "finished worker was not reaped for explicit recovery"
+        );
     }
 
     #[test]

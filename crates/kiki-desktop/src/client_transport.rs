@@ -92,6 +92,39 @@ impl ClientTransport {
             snapshot: owner_snapshot,
         }
     }
+    #[cfg(test)]
+    pub(crate) fn finished_for_test(snapshot: Arc<Mutex<ClientSnapshot>>) -> Self {
+        // Run the actual worker shutdown path without connecting or creating media.
+        let (tx, rx) = mpsc::sync_channel(32);
+        let (end_tx, end_rx) = mpsc::sync_channel(1);
+        let urgent_end = Arc::new(AtomicBool::new(false));
+        let stopped = Arc::new(AtomicBool::new(true));
+        let end = urgent_end.clone();
+        let stop = stopped.clone();
+        let state = snapshot.clone();
+        let endpoint = Endpoint::select(
+            Default::default(),
+            Some(std::ffi::OsStr::new("tcp://127.0.0.1:1")),
+        )
+        .unwrap();
+        let join = thread::spawn(move || Worker::new(endpoint, state, rx, end_rx, end, stop).run());
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while !join.is_finished() {
+            assert!(
+                Instant::now() < deadline,
+                "test worker shutdown exceeded bound"
+            );
+            thread::yield_now();
+        }
+        Self {
+            tx,
+            end_tx,
+            urgent_end,
+            stopped,
+            join: Mutex::new(Some(join)),
+            snapshot,
+        }
+    }
     #[cfg(all(test, target_os = "macos"))]
     pub(crate) fn test_set_endpoint(&self, endpoint: &str) {
         self.snapshot.lock().endpoint = endpoint.into();
@@ -105,9 +138,35 @@ impl ClientTransport {
         } else {
             &self.tx
         };
-        channel
-            .try_send(command)
-            .map_err(|_| unavailable("client command queue is full"))
+        channel.try_send(command).map_err(|error| match error {
+            mpsc::TrySendError::Full(_) => unavailable("client command queue is full"),
+            mpsc::TrySendError::Disconnected(_) => unavailable(
+                "Native client worker stopped; explicitly Connect / Recover, then Start",
+            ),
+        })
+    }
+    pub(crate) fn end_finished(&self) -> Option<ClientSnapshot> {
+        // A stop request is not cleanup completion. Reap only a finished handle;
+        // joining then confirms all native ownership was dropped before recovery.
+        if self
+            .join
+            .lock()
+            .as_ref()
+            .is_some_and(|join| !join.is_finished())
+        {
+            return None;
+        }
+        self.stop();
+        let mut snapshot = self.snapshot.lock();
+        snapshot.operation_active = false;
+        snapshot.ptt_pressed = false;
+        snapshot.service_ready = false;
+        snapshot.authorized = false;
+        snapshot.provider_ready = false;
+        snapshot.core_ready = false;
+        snapshot.input_ready = false;
+        snapshot.output_ready = false;
+        Some(snapshot.clone())
     }
     pub(crate) fn end_now(&self) {
         self.urgent_end.store(true, Ordering::Release);
@@ -1943,6 +2002,56 @@ mod tests {
             restart_required: false,
         }))
     }
+    #[test]
+    fn stop_flag_does_not_authorize_finished_cleanup() {
+        let (tx, _rx) = mpsc::sync_channel(1);
+        let (end_tx, _end_rx) = mpsc::sync_channel(1);
+        let (release, held) = mpsc::channel();
+        let join = thread::spawn(move || held.recv().unwrap());
+        let transport = ClientTransport {
+            tx,
+            end_tx,
+            urgent_end: Arc::new(AtomicBool::new(false)),
+            stopped: Arc::new(AtomicBool::new(true)),
+            join: Mutex::new(Some(join)),
+            snapshot: snapshot(Path::new("unused-test-endpoint")),
+        };
+        assert!(
+            transport.end_finished().is_none(),
+            "stop flag bypassed unfinished cleanup"
+        );
+        assert!(!transport.cleanup_complete());
+        release.send(()).unwrap();
+        let until = Instant::now() + Duration::from_secs(3);
+        while transport.end_finished().is_none() {
+            assert!(Instant::now() < until);
+            thread::yield_now();
+        }
+        assert!(transport.cleanup_complete());
+    }
+
+    #[test]
+    fn command_capacity_is_distinct_from_disconnected_worker() {
+        let (tx, rx) = mpsc::sync_channel(1);
+        let (end_tx, _end_rx) = mpsc::sync_channel(1);
+        let transport = ClientTransport {
+            tx,
+            end_tx,
+            urgent_end: Arc::new(AtomicBool::new(false)),
+            stopped: Arc::new(AtomicBool::new(false)),
+            join: Mutex::new(None),
+            snapshot: snapshot(Path::new("unused-test-endpoint")),
+        };
+        let start = || Command::Start(oneshot::channel().0);
+        transport.send(start()).unwrap();
+        let full = transport.send(start()).unwrap_err();
+        assert_eq!(full.message, "client command queue is full");
+        drop(rx);
+        let disconnected = transport.send(start()).unwrap_err();
+        assert!(disconnected.message.contains("worker stopped"));
+        assert_eq!(full.code, disconnected.code); // Existing public error contract.
+    }
+
     fn endpoint() -> (tempfile::TempDir, PathBuf, UnixListener) {
         let root = tempfile::Builder::new()
             .prefix("kiki-nc-")

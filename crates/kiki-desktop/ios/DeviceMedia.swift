@@ -1,6 +1,7 @@
 import AVFoundation
 import AudioToolbox
 import UIKit
+import OSLog
 
 // This signal carries a value token, never a pointer into Rust. Only lifecycle
 // observers call it; audio callbacks exchange bounded native-owned memory only.
@@ -479,13 +480,17 @@ private final class VoiceGraph {
     var rejectMute = false
     var syntheticTapPresent = false
     #endif
-    init(rate: Double) throws {
+    init(rate: Double, stage: (String) -> Void = { _ in }) throws {
         engine = AVAudioEngine()
         node = AVAudioPlayerNode()
+        stage("input_node_begin")
         let input = engine.inputNode
+        stage("enable_vp_begin")
         observedInput = input
         try input.setVoiceProcessingEnabled(true) // Engine is still stopped.
+        stage("enable_vp_complete")
         inputFormat = input.outputFormat(forBus: 0)
+        stage("format_captured rate=\(inputFormat.sampleRate) channels=\(inputFormat.channelCount)")
         guard input.isVoiceProcessingEnabled && engine.outputNode.isVoiceProcessingEnabled,
               inputFormat.sampleRate > 0 && inputFormat.channelCount > 0 else {
             throw NSError(domain: "KikiVoiceProcessing", code: 1)
@@ -499,6 +504,7 @@ private final class VoiceGraph {
         guard engine.outputNode.inputFormat(forBus: 0).isEqual(inputFormat) else {
             throw NSError(domain: "KikiVoiceProcessing", code: 2)
         }
+        stage("graph_connected")
     }
     #if KIKI_MEDIA_TESTS
     init(syntheticRate rate: Double) {
@@ -524,12 +530,16 @@ private final class VoiceGraph {
         engine.inputNode.isVoiceProcessingInputMuted = muted
         return engine.inputNode.isVoiceProcessingInputMuted == muted
     }
-    func startMuted() throws {
+    func startMuted(stage: (String) -> Void = { _ in }) throws {
+        stage("engine_prepare_begin")
         engine.prepare()
+        stage("engine_prepared")
         // Some devices initialize the AU only on start. Ask before start as
         // well, then require verified native mute before tap installation/play.
-        _ = setMuted(true)
+        let beforeStartMuted = setMuted(true)
+        stage("engine_start_begin muted_before_start=\(beforeStartMuted)")
         try engine.start()
+        stage("engine_started")
         guard setMuted(true) else {
             engine.stop()
             throw NSError(domain: "KikiVoiceProcessing", code: 3)
@@ -537,9 +547,13 @@ private final class VoiceGraph {
         #if KIKI_MEDIA_TESTS
         if syntheticIO { return }
         #endif
+        stage("native_mute_verified")
+        let liveInput = engine.inputNode.outputFormat(forBus: 0)
+        let liveOutput = engine.outputNode.inputFormat(forBus: 0)
+        stage("format_validate expected_rate=\(inputFormat.sampleRate) expected_channels=\(inputFormat.channelCount) input_rate=\(liveInput.sampleRate) input_channels=\(liveInput.channelCount) output_rate=\(liveOutput.sampleRate) output_channels=\(liveOutput.channelCount)")
         guard engine.inputNode.isVoiceProcessingEnabled && engine.outputNode.isVoiceProcessingEnabled,
-              engine.inputNode.outputFormat(forBus: 0).isEqual(inputFormat),
-              engine.outputNode.inputFormat(forBus: 0).isEqual(inputFormat) else {
+              liveInput.isEqual(inputFormat),
+              liveOutput.isEqual(inputFormat) else {
             engine.stop()
             throw NSError(domain: "KikiVoiceProcessing", code: 4)
         }
@@ -641,11 +655,13 @@ private final class DeviceOwner {
                                   channels: 1, interleaved: false)!
         control.setSpecific(key: controlKey, value: true)
     }
-    // Preparation diagnostics deliberately exclude PCM, route names and UIDs.
+    private static let diagnosticLogger = Logger(subsystem: "com.kiki.desktop", category: "native-media")
+    // One bounded unified-log event per stage, outside realtime callbacks. Do
+    // not route through Tauri's chunked stdout redirector. No PCM/names/UIDs.
     private func preparationLog(_ phase: String, since began: TimeInterval) {
         let elapsed = Int((ProcessInfo.processInfo.systemUptime - began) * 1_000)
-        let line = "KIKI_MEDIA_PREPARE token=\(token) elapsed_ms=\(elapsed) \(phase)\n"
-        try? FileHandle.standardOutput.write(contentsOf: Data(line.utf8))
+        let line = "KIKI_MEDIA_PREPARE token=\(token) elapsed_ms=\(elapsed) \(phase)"
+        Self.diagnosticLogger.notice("\(line, privacy: .public)")
     }
     // Read-only, bounded observations. Called only outside the owner lock, never
     // from a real-time callback, and never creates nodes or activates a session.
@@ -659,7 +675,7 @@ private final class DeviceOwner {
         return "wall_unix_ms=\(Int64(Date().timeIntervalSince1970 * 1_000)) category=\(session.category.rawValue) mode=\(session.mode.rawValue) options=\(session.categoryOptions.rawValue) sample_rate=\(session.sampleRate) input_channels=\(session.inputNumberOfChannels) output_channels=\(session.outputNumberOfChannels) input_count=\(route.inputs.count) output_count=\(route.outputs.count) input_types=\(inputs) output_types=\(outputs) output_volume_raw=\(session.outputVolume) output_muted_raw=\(session.isOutputMuted) output_muted_valid=\(outputMuteValid) input_muted_application=\(AVAudioApplication.shared.isInputMuted) input_gain_raw=\(session.inputGain) input_gain_valid=\(gainValid) other_audio_playing=\(session.isOtherAudioPlaying) secondary_silence_hint=\(session.secondaryAudioShouldBeSilencedHint)"
     }
     // Shared by the actual notification observer and the native regression harness.
-    func consumeNotification(_ name: Notification.Name, route: RouteChangeFacts?, began: TimeInterval, routeReason: UInt? = nil) {
+    func consumeNotification(_ name: Notification.Name, route: RouteChangeFacts?, began: TimeInterval, routeReason: UInt? = nil, engine: AVAudioEngine? = nil) {
         lock.lock()
         if !fault, name == AVAudioSession.routeChangeNotification, let route,
            var setup = initialSetupRoute, setup.generation == generation,
@@ -680,17 +696,19 @@ private final class DeviceOwner {
             }
         }
         let firstRetirement = !fault
+        let engineSource = engine.map { graph?.engine === $0 ? "current_graph" : "unpublished_or_other_graph" } ?? "missing"
         lock.unlock()
-        retire()
-        signalRetired(token)
+        var cause: String?
         if firstRetirement {
             var context = name == AVAudioSession.routeChangeNotification
                 ? " route_reason=\((routeReason ?? route?.reason).map(String.init) ?? "missing")" : ""
             if let route {
                 context = " route_reason=\(route.reason.map(String.init) ?? "missing") previous_present=\(route.previous != nil) \(route.previous?.diagnostic("previous") ?? "") \(route.current.route.diagnostic("current")) category=\(route.current.configuration.category) mode=\(route.current.configuration.mode) input_available=\(route.current.inputAvailable)"
             }
-            preparationLog("phase=notification_retire reason=\(name.rawValue)\(context)", since: began)
+            cause = "phase=notification_retire reason=\(name.rawValue) engine_source=\(engineSource)\(context)"
         }
+        retire(cause: cause, since: began)
+        signalRetired(token)
     }
     @discardableResult
     func commitPreparation(_ facts: SessionFacts, generation expectedGeneration: UInt64) -> Bool {
@@ -763,7 +781,7 @@ private final class DeviceOwner {
                             previous: previous.map(RouteIdentity.init), current: SessionFacts.capture(AVAudioSession.sharedInstance()))
                     } else { route = nil }
                     // Noncandidate notifications fence before any foreign route getters.
-                    self.consumeNotification(name, route: route, began: began, routeReason: reason)
+                    self.consumeNotification(name, route: route, began: began, routeReason: reason, engine: notification.object as? AVAudioEngine)
                 }
             }
             guard UIApplication.shared.applicationState == .active else {
@@ -867,23 +885,33 @@ private final class DeviceOwner {
         let existing = graph
         lock.unlock()
         if let existing { return existing }
+        let began = ProcessInfo.processInfo.systemUptime
+        let stage: (String) -> Void = { [self] detail in preparationLog("phase=graph_stage stage=\(detail)", since: began) }
+        stage("create_begin generation=\(expected)")
         let created: VoiceGraph
         #if KIKI_MEDIA_TESTS
         if let graphForTest { created = try graphForTest() }
-        else { created = try VoiceGraph(rate: rate) }
+        else { created = try VoiceGraph(rate: rate, stage: stage) }
         #else
-        created = try VoiceGraph(rate: rate)
+        created = try VoiceGraph(rate: rate, stage: stage)
         #endif
-        do { try created.startMuted() }
+        do { try created.startMuted(stage: stage) }
         catch {
             preparationLog("phase=vp_capability_failed \(created.diagnostic())", since: ProcessInfo.processInfo.systemUptime)
             created.stop(removeTap: false); throw error
         }
         lock.lock()
         let valid = ready && !fault && generation == expected
+        let actualGeneration = generation
+        let ownerReady = ready
+        let ownerFault = fault
         if valid { graph = created }
         lock.unlock()
-        guard valid else { created.stop(removeTap: false); return nil }
+        guard valid else {
+            stage("owner_revoked_before_graph_commit actual_generation=\(actualGeneration) ready=\(ownerReady) fault=\(ownerFault)")
+            created.stop(removeTap: false); return nil
+        }
+        stage("graph_committed")
         return created
     }
     private func retirementObservationChanged() {
@@ -892,7 +920,7 @@ private final class DeviceOwner {
         #endif
         AudioStatusObserver.shared.changed()
     }
-    func retire() {
+    func retire(cause: String? = nil, since began: TimeInterval? = nil) {
         lock.lock()
         initialSetupRoute = nil
         generation &+= 1 // Fence synchronously before any asynchronous cleanup.
@@ -911,6 +939,7 @@ private final class DeviceOwner {
         // Commit observation invalidation with media revocation, before any
         // foreign stop/cleanup can block. Never hold the owner lock in ingress.
         retirementObservationChanged()
+        if let cause { preparationLog(cause, since: began ?? ProcessInfo.processInfo.systemUptime) }
         #if KIKI_MEDIA_TESTS
         beforeRetirementStopForTest?()
         #endif
@@ -1058,9 +1087,11 @@ private final class DeviceOwner {
         lock.unlock()
         let muted = active?.setMuted(true) ?? true
         guard muted else {
+            preparationLog("phase=capture_release_mute_failed", since: ProcessInfo.processInfo.systemUptime)
             active?.stop(removeTap: removeTap)
             retire(); return -1
         }
+        preparationLog("phase=capture_release_muted tap_present=\(removeTap)", since: ProcessInfo.processInfo.systemUptime)
         if removeTap { active?.removeTap() }
         if idle { active?.stop(removeTap: false) }
         if active == nil { engine?.stop() }

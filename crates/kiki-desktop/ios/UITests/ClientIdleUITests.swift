@@ -115,6 +115,42 @@ final class ClientIdleUITests: XCTestCase {
         #endif
     }
 
+    /// Root-selected silent diagnostic, not an acoustic/provider qualification.
+    /// Pair with fresh native capture_started/release records for actual admission.
+    func testSilentFirstPTTEndAndExplicitRecovery() throws {
+        continueAfterFailure = false
+        let endpoint = try configuredEndpoint()
+        let app = XCUIApplication(bundleIdentifier: "com.kiki.desktop")
+        app.activate()
+        try connectGeneralIdle(app, endpoint: endpoint)
+        try startGeneral(app)
+        try holdPTT(app, phase: "SILENT_FIRST", seconds: 2)
+        try waitUntil("silent release keeps operation usable") {
+            app.staticTexts["Session active"].exists && app.switches["PTT"].firstMatch.isEnabled
+        }
+        app.buttons["End"].firstMatch.tap()
+        try waitUntil("silent End returns idle") { app.staticTexts["Ready to start"].exists }
+        XCTAssertFalse(app.switches["PTT"].firstMatch.isEnabled)
+        // Retire the attachment with a genuine lifecycle transition, without
+        // another media attempt. Foreground return grants no automatic recovery.
+        XCUIDevice.shared.press(.home)
+        XCTAssertTrue(app.wait(for: .runningBackground, timeout: 10))
+        app.activate()
+        XCTAssertTrue(app.wait(for: .runningForeground, timeout: 30))
+        try waitUntil("foreground requires explicit recovery") { app.staticTexts["Disconnected"].exists }
+        XCTAssertFalse(app.buttons["Start"].firstMatch.isEnabled)
+        XCTAssertFalse(app.switches["PTT"].firstMatch.isEnabled)
+        app.buttons["End"].firstMatch.tap()
+        try waitUntil("End after retired worker remains safe idle") {
+            app.staticTexts["Disconnected"].exists && !app.switches["PTT"].firstMatch.isEnabled
+        }
+        XCTAssertFalse(app.staticTexts["client command queue is full"].exists)
+        try connectGeneralIdle(app, endpoint: endpoint)
+        XCTAssertFalse(app.switches["PTT"].firstMatch.isEnabled)
+        XCTAssertTrue(app.buttons["Start"].firstMatch.isEnabled)
+        print("KIKI_UI_PHASE SILENT_END_RETIRED_WORKER_RECOVER_IDLE")
+    }
+
     func testGeneralAudioTurn() throws {
         continueAfterFailure = false
         let endpoint = try configuredEndpoint()
