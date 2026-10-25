@@ -85,89 +85,280 @@ private struct AudioObservationFence {
 
 private final class AudioStatusObserver {
     static let shared = AudioStatusObserver()
+    #if KIKI_MEDIA_TESTS
+    var mainForTest: ((@escaping () -> Void) -> Void)?
+    var ownerForTest: ((DeviceOwner, @escaping () -> Void) -> Void)?
+    var deadlineForTest: ((@escaping () -> Void) -> (arm: (TimeInterval?) -> Void, cancel: () -> Void))?
+    var nowForTest: (() -> TimeInterval)?
+    var foregroundForTest: (() -> Bool)?
+    var systemForTest: (() -> [String: Any]?)?
+    var sourcesForTest: ((@escaping (Notification.Name, UInt?) -> Void, @escaping () -> Void) -> (() -> Void))?
+    #endif
+
+    // Producer-side reduction: one queued drain, constant-size latest facts.
+    // Never hold this lock across dispatch, foreign getters, or publication.
+    private let ingress = NSLock()
+    private var drainScheduled = false
+    private var desiredStarted = false
+    private weak var desiredMedia: DeviceOwner?
+    private var desiredToken: UInt64?
+    private var sourceEpoch: UInt64 = 0
+    private var resetSources = false
+    private var pendingForeground: Bool?
+    private var pendingSession: String?
+    private var pendingInvalidation = false
+
+    // Remaining state belongs to the main queue.
     private var started = false
     private var queued = false
     private var inFlight = false
-    private var inFlightRevision: UInt32?
-    private var deadline: DispatchWorkItem?
     private var foreground = false
     private var session = "not_requested"
     private var fence = AudioObservationFence()
     private weak var media: DeviceOwner?
-    private var tokens: [NSObjectProtocol] = []
-    private var volume: NSKeyValueObservation?
+    private var sourceCleanup: (() -> Void)?
+    private var armDeadlineSource: ((TimeInterval?) -> Void)?
+    private var cancelDeadlineSource: (() -> Void)?
+    private var deadlineIdentity: UInt64 = 0
+    private var deadlineDue: TimeInterval?
 
+    private func mainAsync(_ work: @escaping () -> Void) {
+        #if KIKI_MEDIA_TESTS
+        if let mainForTest { mainForTest(work); return }
+        #endif
+        DispatchQueue.main.async { work() }
+    }
+    private func ownerAsync(_ owner: DeviceOwner, _ work: @escaping () -> Void) {
+        #if KIKI_MEDIA_TESTS
+        if let ownerForTest { ownerForTest(owner, work); return }
+        #endif
+        owner.control.async { work() }
+    }
+    private func foregroundNow() -> Bool {
+        #if KIKI_MEDIA_TESTS
+        if let foregroundForTest { return foregroundForTest() }
+        #endif
+        return UIApplication.shared.applicationState == .active
+    }
+    private func now() -> TimeInterval {
+        #if KIKI_MEDIA_TESTS
+        if let nowForTest { return nowForTest() }
+        #endif
+        return ProcessInfo.processInfo.systemUptime
+    }
+    // Caller holds ingress. Only the first producer allocates a main closure.
+    private func needsDrain() -> Bool {
+        guard !drainScheduled else { return false }
+        drainScheduled = true
+        return true
+    }
+    private func scheduleDrain(_ schedule: Bool) {
+        if schedule { mainAsync { [self] in drainIngress() } }
+    }
+    private func publicationAllowed(clearing: Bool) -> Bool {
+        ingress.lock()
+        defer { ingress.unlock() }
+        return desiredStarted && (clearing || !drainScheduled)
+    }
     func start() {
-        DispatchQueue.main.async { [self] in
-            guard !started else { return }
-            started = true
-            foreground = UIApplication.shared.applicationState == .active
-            let names: [Notification.Name] = [UIApplication.didBecomeActiveNotification,
-                UIApplication.willResignActiveNotification, UIApplication.didEnterBackgroundNotification,
-                UIScene.didActivateNotification, UIScene.willDeactivateNotification,
-                AVAudioSession.routeChangeNotification, AVAudioSession.interruptionNotification,
-                AVAudioSession.mediaServicesWereResetNotification, .AVAudioEngineConfigurationChange]
-            for name in names {
-                tokens.append(NotificationCenter.default.addObserver(forName: name, object: nil, queue: nil) { [weak self] note in
-                    // Route/engine notifications may arrive on secondary threads.
-                    let interruption = (note.userInfo?[AVAudioSessionInterruptionTypeKey] as? NSNumber)?.uintValue
-                    DispatchQueue.main.async { [weak self] in
-                        guard let self, self.started else { return }
-                        if name == UIApplication.willResignActiveNotification || name == UIApplication.didEnterBackgroundNotification || name == UIScene.willDeactivateNotification { self.foreground = false }
-                        if name == UIApplication.didBecomeActiveNotification || name == UIScene.didActivateNotification { self.foreground = UIApplication.shared.applicationState == .active }
-                        if name == AVAudioSession.interruptionNotification {
-                            self.session = interruption == AVAudioSession.InterruptionType.began.rawValue ? "interrupted" : "unknown"
-                        }
-                        if name == AVAudioSession.mediaServicesWereResetNotification { self.session = "unknown" }
-                        self.requestOnMain()
-                    }
-                })
-            }
-            volume = AVAudioSession.sharedInstance().observe(\.outputVolume, options: [.new]) { [weak self] _, _ in self?.changed() }
-            requestOnMain()
-        }
+        ingress.lock()
+        guard !desiredStarted else { ingress.unlock(); return }
+        desiredStarted = true
+        sourceEpoch &+= 1
+        let schedule = needsDrain()
+        ingress.unlock()
+        scheduleDrain(schedule)
     }
     func stop() {
-        DispatchQueue.main.async { [self] in
-            started = false
-            deadline?.cancel()
-            deadline = nil
-            _ = fence.advance(owner: nil)
-            media = nil
-            for token in tokens { NotificationCenter.default.removeObserver(token) }
-            tokens.removeAll()
-            volume?.invalidate()
-            volume = nil
-        }
+        ingress.lock()
+        desiredStarted = false
+        sourceEpoch &+= 1 // Reject already delivered callbacks before main drains.
+        resetSources = true
+        desiredMedia = nil
+        desiredToken = nil
+        pendingForeground = nil // A new lifetime resynchronizes current app state.
+        pendingSession = "unknown"
+        pendingInvalidation = true
+        let schedule = needsDrain()
+        ingress.unlock()
+        scheduleDrain(schedule)
     }
     func attach(_ owner: DeviceOwner) {
-        DispatchQueue.main.async { [self, weak owner] in
-            guard let owner else { return }
-            media = owner
-            _ = fence.advance(owner: owner.token)
-            requestOnMain()
-        }
+        ingress.lock()
+        desiredMedia = owner
+        desiredToken = owner.token
+        pendingInvalidation = true
+        let schedule = desiredStarted && needsDrain()
+        ingress.unlock()
+        scheduleDrain(schedule)
     }
     func detach(token: UInt64) {
-        DispatchQueue.main.async { [self] in
-            guard fence.owner == token else { return }
-            media = nil
-            _ = fence.advance(owner: nil)
-            requestOnMain()
-        }
+        ingress.lock()
+        guard desiredToken == token else { ingress.unlock(); return }
+        desiredMedia = nil
+        desiredToken = nil
+        pendingInvalidation = true
+        let schedule = desiredStarted && needsDrain()
+        ingress.unlock()
+        scheduleDrain(schedule)
     }
     func activated() {
-        DispatchQueue.main.async { [self] in session = "active_requested"; requestOnMain() }
+        ingress.lock()
+        pendingSession = "active_requested"
+        let schedule = desiredStarted && needsDrain()
+        ingress.unlock()
+        scheduleDrain(schedule)
     }
-    func changed() { DispatchQueue.main.async { [self] in requestOnMain() } }
-    private func requestOnMain() {
+    func changed() {
+        ingress.lock()
+        guard desiredStarted else { ingress.unlock(); return }
+        let schedule = needsDrain()
+        ingress.unlock()
+        scheduleDrain(schedule)
+    }
+    private func sourceChanged(epoch: UInt64) {
+        ingress.lock()
+        guard desiredStarted && sourceEpoch == epoch else { ingress.unlock(); return }
+        let schedule = needsDrain()
+        ingress.unlock()
+        scheduleDrain(schedule)
+    }
+    private func receiveNotification(_ name: Notification.Name, _ interruption: UInt?, epoch: UInt64) {
+        ingress.lock()
+        guard desiredStarted && sourceEpoch == epoch else { ingress.unlock(); return }
+        if name == UIApplication.willResignActiveNotification || name == UIApplication.didEnterBackgroundNotification || name == UIScene.willDeactivateNotification {
+            pendingForeground = false
+            pendingInvalidation = true
+        }
+        if name == UIApplication.didBecomeActiveNotification || name == UIScene.didActivateNotification { pendingForeground = true }
+        if name == AVAudioSession.interruptionNotification {
+            pendingSession = interruption == AVAudioSession.InterruptionType.began.rawValue ? "interrupted" : "unknown"
+            pendingInvalidation = true
+        }
+        if name == AVAudioSession.mediaServicesWereResetNotification {
+            pendingSession = "unknown"
+            pendingInvalidation = true
+        }
+        if name == AVAudioSession.routeChangeNotification || name == .AVAudioEngineConfigurationChange { pendingInvalidation = true }
+        let schedule = needsDrain()
+        ingress.unlock()
+        scheduleDrain(schedule)
+    }
+    private func drainIngress() {
+        ingress.lock()
+        let shouldStart = desiredStarted
+        let reset = resetSources
+        let owner = desiredMedia
+        let epoch = sourceEpoch
+        let nextForeground = pendingForeground
+        let nextSession = pendingSession
+        let invalidate = pendingInvalidation
+        resetSources = false
+        pendingForeground = nil
+        pendingSession = nil
+        pendingInvalidation = false
+        drainScheduled = false
+        ingress.unlock()
+        if reset || !shouldStart { stopOnMain() }
+        guard shouldStart else { return }
+        if !started {
+            started = true
+            foreground = foregroundNow()
+            installSources(epoch: epoch)
+        }
+        let changedOwner = fence.owner != owner?.token
+        media = owner
+        if let nextForeground { foreground = nextForeground && foregroundNow() }
+        if let nextSession { session = nextSession }
+        requestOnMain(invalidate: invalidate || changedOwner)
+    }
+    private func installSources(epoch: UInt64) {
+        let notification: (Notification.Name, UInt?) -> Void = { [weak self] name, value in self?.receiveNotification(name, value, epoch: epoch) }
+        let volumeChanged: () -> Void = { [weak self] in self?.sourceChanged(epoch: epoch) }
+        #if KIKI_MEDIA_TESTS
+        if let sourcesForTest { sourceCleanup = sourcesForTest(notification, volumeChanged); return }
+        #endif
+        let names: [Notification.Name] = [UIApplication.didBecomeActiveNotification,
+            UIApplication.willResignActiveNotification, UIApplication.didEnterBackgroundNotification,
+            UIScene.didActivateNotification, UIScene.willDeactivateNotification,
+            AVAudioSession.routeChangeNotification, AVAudioSession.interruptionNotification,
+            AVAudioSession.mediaServicesWereResetNotification, .AVAudioEngineConfigurationChange]
+        let tokens = names.map { name in
+            NotificationCenter.default.addObserver(forName: name, object: nil, queue: nil) { note in
+                notification(name, (note.userInfo?[AVAudioSessionInterruptionTypeKey] as? NSNumber)?.uintValue)
+            }
+        }
+        let volume = AVAudioSession.sharedInstance().observe(\.outputVolume, options: [.new]) { _, _ in volumeChanged() }
+        sourceCleanup = {
+            for token in tokens { NotificationCenter.default.removeObserver(token) }
+            volume.invalidate()
+        }
+    }
+    private func stopOnMain() {
+        started = false
+        sourceCleanup?()
+        sourceCleanup = nil
+        cancelDeadlineSource?()
+        armDeadlineSource = nil
+        cancelDeadlineSource = nil
+        deadlineDue = nil
+        deadlineIdentity &+= 1
+        _ = fence.advance(owner: nil)
+        media = nil
+        // A pending owner read still occupies its single slot until completion.
+    }
+    private func requestOnMain(invalidate: Bool = false) {
         guard started else { return }
         _ = fence.advance(owner: media?.token)
         if fence.revision == UInt32.max { publish(["status": "unavailable"], revision: fence.revision); return }
         if !foreground { publish(["status": "paused"], revision: fence.revision); return }
+        if invalidate {
+            publish(["status": "starting"], revision: fence.revision)
+            _ = fence.advance(owner: media?.token)
+        }
         guard !queued && !inFlight else { return }
         queued = true
-        DispatchQueue.main.async { [self] in refresh() }
+        mainAsync { [self] in refresh() }
+    }
+    private func armDeadline() {
+        if armDeadlineSource == nil {
+            deadlineIdentity &+= 1
+            let identity = deadlineIdentity
+            let fired: () -> Void = { [weak self] in self?.deadlineFired(identity: identity) }
+            #if KIKI_MEDIA_TESTS
+            if let deadlineForTest {
+                let source = deadlineForTest(fired)
+                armDeadlineSource = source.arm
+                cancelDeadlineSource = source.cancel
+            } else { installDeadlineSource(fired) }
+            #else
+            installDeadlineSource(fired)
+            #endif
+        }
+        deadlineDue = now() + 2
+        armDeadlineSource?(2)
+    }
+    private func installDeadlineSource(_ fired: @escaping () -> Void) {
+        let timer = DispatchSource.makeTimerSource(queue: .main)
+        timer.setEventHandler(handler: fired)
+        timer.schedule(deadline: .distantFuture)
+        timer.resume()
+        armDeadlineSource = { delay in
+            timer.schedule(deadline: delay.map { .now() + $0 } ?? .distantFuture)
+        }
+        cancelDeadlineSource = { timer.cancel() }
+    }
+    private func disarmDeadline() {
+        deadlineDue = nil
+        armDeadlineSource?(nil)
+    }
+    private func deadlineFired(identity: UInt64) {
+        // A queued tick from an earlier arm must not time out a newer read early.
+        guard started && inFlight && identity == deadlineIdentity,
+              let due = deadlineDue, now() >= due else { return }
+        disarmDeadline()
+        let current = fence.advance(owner: media?.token)
+        publish(["status": "unavailable"], revision: current)
     }
     private func refresh() {
         queued = false
@@ -179,24 +370,13 @@ private final class AudioStatusObserver {
             return
         }
         inFlight = true
-        inFlightRevision = revision
-        let timeout = DispatchWorkItem { [weak self] in
-            guard let self, self.started, self.inFlight, self.inFlightRevision == revision else { return }
-            let current = self.fence.advance(owner: self.media?.token)
-            self.publish(["status": "unavailable"], revision: current)
-        }
-        deadline = timeout
-        DispatchQueue.main.asyncAfter(deadline: .now() + 2, execute: timeout)
-        // One in-flight snapshot only, even if the media queue is busy. Dirty
-        // revisions coalesce and stale work cannot publish previous-owner truth.
-        owner.control.async { [weak self, weak owner] in
+        armDeadline()
+        ownerAsync(owner) { [weak self, weak owner] in
             let facts = owner?.observedEngineFacts()
-            DispatchQueue.main.async { [weak self, weak owner] in
+            self?.mainAsync { [weak self, weak owner] in
                 guard let self else { return }
-                self.deadline?.cancel()
-                self.deadline = nil
+                self.disarmDeadline()
                 self.inFlight = false
-                self.inFlightRevision = nil
                 guard self.started else { return }
                 guard let owner, let facts, self.media === owner,
                       self.fence.matches(revision, owner: owner.token) else {
@@ -207,32 +387,34 @@ private final class AudioStatusObserver {
             }
         }
     }
+    private func systemFacts() -> [String: Any]? {
+        #if KIKI_MEDIA_TESTS
+        if let systemForTest { return systemForTest() }
+        #endif
+        let audio = AVAudioSession.sharedInstance()
+        let route = audio.currentRoute
+        let inputs = route.inputs.map { $0.portType.rawValue }
+        let outputs = route.outputs.map { $0.portType.rawValue }
+        let category = audio.category.rawValue
+        let mode = audio.mode.rawValue
+        let outputVolume = audio.outputVolume
+        guard inputs.count <= 8 && outputs.count <= 8,
+              (inputs + outputs + [category, mode]).allSatisfy({ !$0.isEmpty && $0.utf8.count <= 128 }) else { return nil }
+        var facts: [String: Any] = ["observed_at_ms": Date().timeIntervalSince1970 * 1000,
+            "input_routes": inputs, "output_routes": outputs, "category": category, "mode": mode]
+        facts["output_volume"] = outputVolume.isFinite ? outputVolume : nil
+        return facts
+    }
     private func publish(_ engine: [String: Any], revision: UInt32) {
-        guard started && fence.revision == revision else { return }
         let current = engine["status"] as? String == "current"
+        guard started && fence.revision == revision && publicationAllowed(clearing: !current) else { return }
         var value: [String: Any] = ["sequence": revision, "status": engine["status"] ?? "unavailable"]
         let fields = ["observed_at_ms", "session", "input_routes", "output_routes", "output_volume", "category", "mode", "engine", "engine_running", "input_voice_processing", "output_voice_processing", "input_muted", "agc_enabled"]
         for field in fields { value[field] = NSNull() }
         if current {
-            let audio = AVAudioSession.sharedInstance() // Read-only system reports, even before Connect.
-            let route = audio.currentRoute
-            let inputs = route.inputs.map { $0.portType.rawValue }
-            let outputs = route.outputs.map { $0.portType.rawValue }
-            let category = audio.category.rawValue
-            let mode = audio.mode.rawValue
-            let outputVolume = audio.outputVolume
-            guard inputs.count <= 8 && outputs.count <= 8,
-                  (inputs + outputs + [category, mode]).allSatisfy({ !$0.isEmpty && $0.utf8.count <= 128 }) else {
-                publish(["status": "unavailable"], revision: revision)
-                return
-            }
-            value["observed_at_ms"] = Date().timeIntervalSince1970 * 1000
+            guard let facts = systemFacts() else { publish(["status": "unavailable"], revision: revision); return }
             value["session"] = session
-            value["input_routes"] = inputs
-            value["output_routes"] = outputs
-            value["output_volume"] = outputVolume.isFinite ? outputVolume : nil
-            value["category"] = category
-            value["mode"] = mode
+            for (key, field) in facts { value[key] = field }
             for (key, field) in engine where key != "status" { value[key] = field }
         }
         let encoded = try? JSONSerialization.data(withJSONObject: value)
@@ -1323,8 +1505,220 @@ func runMediaTests() {
     precondition(!preparing.ready && preparing.player == nil && preparing.outputEngine == nil)
     print("PASS: system-stop/player-stop completion before notification, typed live completion, native setup-retirement race, no-progress deadline, converter continuity/tail, cumulative cap, bounded samples/ranges, ordered playback, late callback and retirement")
 }
-// Production owner paths with an explicit native-IO double. No native DSP or
-// microphone/acoustic success is implied by these lifecycle assertions.
+private var audioStatusSinkForTest: (([String: Any]) -> Void)?
+func captureAudioStatusForTest(_ bytes: UnsafePointer<UInt8>, _ length: UInt32) {
+    precondition(length <= 16_384)
+    let data = Data(bytes: bytes, count: Int(length))
+    let value = try! JSONSerialization.jsonObject(with: data) as! [String: Any]
+    audioStatusSinkForTest?(value)
+}
+
+// Manual queues and metadata sources substitute only SDK scheduling/registration.
+// All ingress reduction, snapshot orchestration and encoded publications are real.
+private final class AudioStatusObserverHarness {
+    final class Timer {
+        let fired: () -> Void
+        var due: TimeInterval?
+        var cancelled = false
+        init(_ fired: @escaping () -> Void) { self.fired = fired }
+    }
+    let observer = AudioStatusObserver()
+    var main: [() -> Void] = []
+    var owners: [() -> Void] = []
+    var timers: [Timer] = []
+    var values: [[String: Any]] = []
+    var notification: ((Notification.Name, UInt?) -> Void)?
+    var volumeChanged: (() -> Void)?
+    var registrations = 0
+    var clock: TimeInterval = 0
+    var outputVolume = 0.5
+    var systemUnavailable = false
+    init() {
+        observer.mainForTest = { [unowned self] in main.append($0) }
+        observer.ownerForTest = { [unowned self] _, work in owners.append(work) }
+        observer.nowForTest = { [unowned self] in clock }
+        observer.foregroundForTest = { true }
+        observer.systemForTest = { [unowned self] in
+            if systemUnavailable { return nil }
+            return ["observed_at_ms": 1000 + clock, "input_routes": [], "output_routes": ["Speaker"], "output_volume": outputVolume, "category": "SoloAmbient", "mode": "Default"]
+        }
+        observer.sourcesForTest = { [unowned self] note, volume in
+            notification = note
+            volumeChanged = volume
+            registrations += 2 // Notification source and KVO source.
+            return { [weak self] in self?.registrations -= 2 }
+        }
+        observer.deadlineForTest = { [unowned self] fired in
+            let timer = Timer(fired)
+            timers.append(timer)
+            return (arm: { [unowned self] delay in timer.due = delay.map { clock + $0 } },
+                    cancel: { timer.cancelled = true; timer.due = nil })
+        }
+        audioStatusSinkForTest = { [weak self] in self?.values.append($0) }
+        observer.start()
+        drainMain()
+        precondition(values.last?["engine"] as? String == "uninitialized")
+    }
+    func drainMain() {
+        var count = 0
+        while !main.isEmpty {
+            count += 1
+            precondition(count <= 100, "observer scheduled an unbounded main retry loop")
+            main.removeFirst()()
+        }
+    }
+    func readOwner() { precondition(owners.count == 1); owners.removeFirst()() }
+    func finish() {
+        observer.stop()
+        drainMain()
+        precondition(registrations == 0 && timers.allSatisfy { $0.cancelled })
+        let revisions = values.map { ($0["sequence"] as! NSNumber).uint32Value }
+        precondition(zip(revisions, revisions.dropFirst()).allSatisfy { $0 < $1 }, "encoded observer revisions are not strictly increasing")
+        audioStatusSinkForTest = nil
+    }
+}
+
+func runAudioStatusObserverTests() {
+    // A blocked main consumer retains one ingress drain, not one block/event.
+    do {
+        let h = AudioStatusObserverHarness()
+        let before = h.values.count
+        for index in 0..<1000 {
+            h.outputVolume = Double(index) / 1000
+            h.observer.changed()
+            h.volumeChanged?()
+        }
+        precondition(h.main.count == 1, "blocked main retained one task per burst event instead of one ingress drain")
+        precondition(h.values.count == before)
+        h.drainMain()
+        precondition(h.values.last?["output_volume"] as? Double == 0.999)
+        // A return-to-active event cannot erase an earlier critical invalidation.
+        let mark = h.values.count
+        h.notification?(UIApplication.willResignActiveNotification, nil)
+        h.notification?(AVAudioSession.interruptionNotification, AVAudioSession.InterruptionType.began.rawValue)
+        h.notification?(AVAudioSession.mediaServicesWereResetNotification, nil)
+        h.notification?(UIApplication.didBecomeActiveNotification, nil)
+        precondition(h.main.count == 1)
+        h.drainMain()
+        precondition(h.values[mark]["status"] as? String == "starting")
+        precondition(h.values[mark]["engine"] is NSNull)
+        precondition(h.values.last?["session"] as? String == "unknown")
+        h.notification?(UIApplication.didEnterBackgroundNotification, nil)
+        h.drainMain()
+        precondition(h.values.last?["status"] as? String == "paused")
+        h.notification?(UIApplication.didBecomeActiveNotification, nil)
+        h.drainMain()
+        h.systemUnavailable = true
+        h.volumeChanged?(); h.drainMain()
+        precondition(h.values.last?["status"] as? String == "unavailable")
+        precondition(h.values.last?["output_volume"] is NSNull)
+        h.systemUnavailable = false
+        h.volumeChanged?(); h.drainMain()
+        precondition(h.values.last?["status"] as? String == "current")
+        let oldVolume = h.volumeChanged!
+        h.notification?(UIApplication.willResignActiveNotification, nil)
+        h.observer.stop(); h.observer.start() // One blocked-consumer lifetime change.
+        h.drainMain()
+        precondition(h.registrations == 2 && h.values.last?["status"] as? String == "current")
+        oldVolume()
+        precondition(h.main.isEmpty, "old-lifetime KVO callback entered the new observer")
+        h.finish()
+    }
+    print("PASS: actual observer blocked ingress burst, latest facts, sticky lifecycle/reset invalidation and metadata failure recovery")
+
+    do {
+        let h = AudioStatusObserverHarness()
+        let old = DeviceOwner(token: 991, rate: 24000, frame: 480, inputCap: 480000, outputCap: 48000, rangeCap: 256)
+        let next = DeviceOwner(token: 992, rate: 24000, frame: 480, inputCap: 480000, outputCap: 48000, rangeCap: 256)
+        h.observer.attach(old); h.drainMain()
+        old.fault = true
+        h.readOwner() // Captured retired old-owner facts; completion is pending.
+        h.observer.attach(next)
+        h.observer.detach(token: old.token) // Must not erase the pending new owner.
+        let mark = h.values.count
+        h.drainMain()
+        precondition(h.owners.count == 1)
+        precondition(!h.values.dropFirst(mark).contains { $0["engine"] as? String == "retired" })
+        h.readOwner(); h.drainMain()
+        precondition(h.values.last?["engine"] as? String == "uninitialized")
+        h.observer.changed(); h.drainMain(); h.readOwner()
+        next.fault = true
+        h.observer.changed() // Completion is ahead of this drain in the main queue.
+        let retiredMark = h.values.count
+        h.drainMain()
+        precondition(h.values.count == retiredMark, "pending retirement allowed captured prior facts to publish")
+        h.readOwner(); h.drainMain()
+        precondition(h.values.last?["engine"] as? String == "retired")
+        h.observer.changed(); h.drainMain(); h.readOwner()
+        h.observer.detach(token: next.token)
+        let detachedMark = h.values.count
+        h.drainMain()
+        precondition(!h.values.dropFirst(detachedMark).contains { $0["engine"] as? String == "retired" })
+        precondition(h.values.last?["engine"] as? String == "uninitialized")
+        h.finish()
+    }
+    print("PASS: pending snapshots cannot publish detached, superseded or retired owner facts")
+
+    do {
+        let h = AudioStatusObserverHarness()
+        let owner = DeviceOwner(token: 993, rate: 24000, frame: 480, inputCap: 480000, outputCap: 48000, rangeCap: 256)
+        h.observer.attach(owner); h.drainMain()
+        let timer = h.timers[0]
+        precondition(timer.due == 2)
+        h.readOwner(); h.drainMain()
+        precondition(timer.due == nil)
+        // Rapid successful reads rearm one source, not N cancelled deadline jobs.
+        for _ in 0..<100 {
+            h.observer.changed(); h.drainMain(); h.readOwner(); h.drainMain()
+        }
+        precondition(h.timers.count == 1, "successful snapshots accumulated deadline sources")
+        h.clock = 1
+        h.observer.changed(); h.drainMain()
+        precondition(timer.due == 3)
+        let mark = h.values.count
+        h.clock = 2; timer.fired() // A queued tick from the earlier arm.
+        precondition(h.values.count == mark, "old timer tick expired the new read early")
+        h.volumeChanged?() // Dirty ingress must not swallow timeout invalidation.
+        h.clock = 3; timer.fired()
+        precondition(h.values.last?["status"] as? String == "unavailable")
+        precondition(h.values.last?["engine"] is NSNull)
+        precondition(h.owners.count == 1 && timer.due == nil)
+        h.drainMain()
+        h.readOwner(); h.drainMain() // Late completion is stale and requests current facts.
+        precondition(h.owners.count == 1 && h.timers.count == 1)
+        h.readOwner(); h.drainMain()
+        precondition(h.values.last?["status"] as? String == "current")
+        // Stop while owner work is pending; SDK cleanup and late work are fenced.
+        h.observer.changed(); h.drainMain()
+        let staleNotification = h.notification!
+        let staleVolume = h.volumeChanged!
+        h.observer.stop()
+        for _ in 0..<1000 { staleVolume(); staleNotification(UIApplication.didBecomeActiveNotification, nil) }
+        precondition(h.main.count == 1)
+        h.drainMain()
+        precondition(h.registrations == 0 && timer.cancelled)
+        let stoppedMark = h.values.count
+        staleVolume(); timer.fired()
+        precondition(h.main.isEmpty && h.values.count == stoppedMark)
+        h.readOwner(); h.drainMain()
+        precondition(h.values.count == stoppedMark)
+        // New lifetime: an old cancelled source's already queued callback is inert.
+        h.observer.start(); h.observer.attach(owner); h.drainMain()
+        precondition(h.registrations == 2 && h.timers.count == 2)
+        let restartedMark = h.values.count
+        h.clock = 100; timer.fired(); staleVolume()
+        precondition(h.main.isEmpty && h.values.count == restartedMark)
+        h.timers.last!.fired()
+        precondition(h.values.last?["status"] as? String == "unavailable")
+        h.readOwner(); h.drainMain()
+        h.readOwner(); h.drainMain()
+        precondition(h.values.last?["status"] as? String == "current")
+        precondition(owner.graph == nil && !owner.tapInstalled && owner.converter == nil && owner.samples.isEmpty)
+        h.finish()
+    }
+    print("PASS: one reusable deadline, old-arm/lifetime tick fences, timeout/late completion recovery and notification/KVO cleanup; no audio")
+}
+
 func runAudioStatusTests() {
     precondition(observedNativeBool(status: noErr, value: 0, bytes: 4) == false)
     precondition(observedNativeBool(status: noErr, value: 1, bytes: 4) == true)
@@ -1356,6 +1750,8 @@ func runAudioStatusTests() {
     print("PASS: passive uninitialized/retired metadata, no graph/tap/converter/PCM, stale-owner/revision and detach fences (no audio)")
 }
 
+// Production owner paths with an explicit native-IO double. No native DSP or
+// microphone/acoustic success is implied by these lifecycle assertions.
 func runSharedGraphRegression() {
     func make() -> DeviceOwner {
         let media = DeviceOwner(token: 901, rate: 24000, frame: 480, inputCap: 480000, outputCap: 48000, rangeCap: 256)

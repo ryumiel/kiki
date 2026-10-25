@@ -1,12 +1,13 @@
 import Foundation
 @_cdecl("kiki_ios_audio_status")
-func audioStatusForTest(_ bytes: UnsafePointer<UInt8>, _ length: UInt32) {}
+func audioStatusForTest(_ bytes: UnsafePointer<UInt8>, _ length: UInt32) { captureAudioStatusForTest(bytes, length) }
 @_cdecl("kiki_ios_media_retired")
 func retiredSignalForTest(_ token: UInt64) {}
 @main
 struct MediaTests {
     static func main() {
-        if CommandLine.arguments.dropFirst().first == "audio-status" { runAudioStatusTests() }
+        if CommandLine.arguments.dropFirst().first == "audio-status-observer" { runAudioStatusObserverTests() }
+        else if CommandLine.arguments.dropFirst().first == "audio-status" { runAudioStatusTests() }
         else if CommandLine.arguments.dropFirst().first == "native-vp-admission" { runNativeVoiceProcessingAdmission() }
         else if CommandLine.arguments.dropFirst().first == "shared-graph" { runSharedGraphRegression() }
         else if CommandLine.arguments.dropFirst().first == "ingress-gates" { runIngressGateRegression() }

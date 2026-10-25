@@ -201,19 +201,29 @@ or a media readiness/admission signal. The app-lifetime Swift observer collects
 an initial snapshot, observes output-volume KVO plus route, lifecycle,
 interruption, reset and engine notifications, and receives app-owned transitions.
 Foreign getters run outside owner locks on main/owner serialization, using only
-nodes already retained by an admitted graph. One in-flight owner snapshot and
-coalesced revisions bound queued observation work. A two-second observation
-queue deadline reports Unavailable; it changes no media policy or readiness.
-Old owner/revision work is discarded, and paused/error observations clear values.
-Native observers/KVO are removed at app exit.
+nodes already retained by an admitted graph. Before main dispatch, a small lock
+reduces ingress into one queued drain with constant-size latest owner/lifecycle
+facts; critical invalidation survives a burst even if its final state is active.
+Only one owner snapshot is in flight. One observer-owned deadline timer is
+rearmed/disarmed across reads instead of retaining one cancelled timeout item per
+snapshot. Its two-second deadline reports Unavailable without changing media
+policy/readiness or retrying blocked reads. Old-arm/lifetime ticks are fenced by
+source identity and the current due time. Old owner/revision work is discarded,
+and paused/error observations clear values. Stop removes notification/KVO sources,
+cancels the timer and rejects already delivered callbacks from the old lifetime.
 
 The panel subscribes before reading the initial cache, rejects older initial
 replies/events, clears data while hidden or unavailable, resubscribes on
 foreground/focus and disposes listeners on unmount. The displayed observation
 time changes with snapshots, not a per-second audio poll. Pure native/Rust/UI
 checks cover uninitialized state, bounded decoding, retirement, ordering and
-cleanup without starting audio. The optional
-`testAudioStatusIdleObservationAndForegroundResync` driver opens the panel on a
+cleanup without starting audio. The native observer mode drives the production
+orchestration with compile-time-only scheduling, registration and system-metadata
+substitutes and captures actual encoded callback publications. It checks blocked
+burst ingress, latest/sticky facts, detach/retirement fences, timer reuse/late ticks,
+timeout/late-completion recovery and source cleanup. These are deterministic
+orchestration checks, not actual OS/KVO delivery or physical DSP qualification.
+The optional `testAudioStatusIdleObservationAndForegroundResync` driver opens the panel on a
 fresh disconnected app and checks returned panel state after foreground with
 Start/PTT disabled; execute it only against the matching packaged app. Retained
 labels alone do not prove a fresh native emission; separate JS tests establish

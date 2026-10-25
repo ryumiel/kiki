@@ -91,9 +91,13 @@ The [remote guide](../../../docs/ipc/remote-client.md#passive-audio-status) owns
 field caveats, observation lifecycle and qualification limits.
 
 Metadata-only native proof can run the existing compiled harness with the
-`audio-status` argument. It constructs no engine, starts no session and performs
-no input/output. While voice testing is prohibited, do not run the default media,
-shared-graph or native capability cases merely to check this panel.
+`audio-status` argument for scalar/fact checks, or `audio-status-observer` for
+the production observer's asynchronous orchestration. The latter substitutes only
+SDK scheduling/registration and read-only system metadata, and captures its actual
+serialized publications. It covers blocked ingress bursts, owner/lifetime fences,
+one reusable timer, late deadlines/completions and source cleanup. Both modes
+construct no engine, start no session and perform no input/output. While voice
+testing is prohibited, do not run the default media, shared-graph or native capability cases merely to check this panel.
 
 The [remote guide](../../../docs/ipc/remote-client.md#ios-build-install-and-run)
 owns build/install/run and recorded qualification. Focused tests, from repo root:
