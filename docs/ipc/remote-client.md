@@ -405,9 +405,50 @@ current VoiceChat mode is not proof of an unmuted audible path. Similarly,
 `input_gain_raw` is valid only when `input_gain_valid` is true. Application input
 mute can zero input samples; it does not report the physical hardware mute state.
 Neither port type, volume scalar, graph start nor device-reported completion
-proves acoustic audibility. The source's VoiceChat configuration without an
-explicit VoiceProcessing enable is a candidate to investigate, not a proven cause;
-this diagnostic increment changes no mode, route, gain or processing behavior.
+proves acoustic audibility. The earlier VoiceChat configuration used separate
+engines without explicitly enabling Voice Processing; it did not establish the
+cause of the physical input/output observations.
+
+The native media owner now enables Voice Processing on one lazy shared engine,
+with both IO nodes enabled and matching hardware IO formats. There is no input
+to output monitoring connection. Connect/Recover prepares only session permission
+and route readiness: it does not allocate/start this engine, install a tap, retain
+PCM or certify DSP capability. The first admitted native-media request prepares
+and starts the graph with native VP input mute requested. Mute readback must be
+verified before any input tap or player start; failure stops the graph, revokes
+readiness and reports unavailable media. There is no non-VP fallback.
+
+During output-only use the input stays natively muted and has no app tap.
+Only acknowledged PTT may install the input tap and unmute; app ingress additionally
+checks its current capture epoch and unmuted admission fence before conversion
+or retention. Release fences ingress and mutes before removing the tap and
+flushing previously admitted converter history. Capture release preserves pending
+output; output cancellation preserves admitted capture. End/retirement fences
+both, and the engine stops when neither use needs it. Native VP mute differs
+from `input_muted_application`; it is not hardware-off or a promise that no
+microphone privacy indicator appears while an admitted output uses the graph.
+No muted-speech listener or pre-roll is installed. Existing route/engine,
+interruption and foreground retirement remain fail-closed, including setup
+notifications outside the existing exact initial-category exception.
+
+Successful capture/output diagnostics include `vp_input_enabled`,
+`vp_output_enabled`, `vp_input_muted` and `vp_agc_enabled`. Apple documents AGC as
+enabled by default with VP; a flag alone does not establish acoustic processing
+quality. A native capability failure records `vp_capability_failed` and then
+`vp_graph_failed`, without PCM, names or hardware identifiers.
+
+On 2026-10-25, permission-correct, microphone-declared harness bundles on iPhone 17
+Simulator/iOS 26.5 and iPhone 18 Pro Simulator/iOS 27.0 exposed a VoiceIO component
+and input/output EnableIO=1. Both VP-enabled flags were true, but native mute
+remained false. Underlying public mute reads returned success without writing the
+sentinel value; AGC reads returned -66631. The active-input probe counted one
+metadata-only callback (4800 frames) and retained no PCM. Both graphs stopped;
+these are capability failures, not DSP passes. The production first-media path
+is separately checked to fail closed before tap/play/PCM on the tested Simulator.
+Native owner tests use an explicitly labeled, compile-time-only synthetic IO
+double for shared-graph lifecycle, ingress and playback bookkeeping. It is absent
+from production builds and cannot qualify real VP mute, AEC, NS, AGC or acoustics.
+Physical VP and the remaining physical acceptance cases are still pending.
 
 While audio testing is on hold, keep screen sharing off. After installing the
 diagnostic build, clear/filter Apple Console for `KIKI_MEDIA_PREPARE` and perform

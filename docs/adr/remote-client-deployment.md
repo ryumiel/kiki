@@ -58,6 +58,14 @@ The selected Xcode Swift compiler builds the bridge without a plugin dependency.
 Foreground loss retires media immediately; explicit Connect/Recover is required
 to establish fresh idle readiness.
 
+Admitted iOS media uses one lazy shared AVAudioEngine with Voice Processing
+under the VoiceChat session mode. Connect does not start an engine or collect
+input. Output-only use keeps native VP input muted with no app tap; acknowledged
+PTT alone admits a tap and unmute. Mute is not hardware-off. Native capability
+failure stops media without a fallback; Simulator logic coverage does not qualify
+physical DSP or audibility. The remote guide owns the precise lifecycle and
+observed capability limits.
+
 ## Rationale
 
 Keeping iOS client-only reuses the qualified Host experience and avoids

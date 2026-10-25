@@ -4,7 +4,12 @@ func retiredSignalForTest(_ token: UInt64) {}
 @main
 struct MediaTests {
     static func main() {
-        if CommandLine.arguments.count > 1 { runCaptureRegression(CommandLine.arguments[1]) }
+        if CommandLine.arguments.dropFirst().first == "native-vp-admission" { runNativeVoiceProcessingAdmission() }
+        else if CommandLine.arguments.dropFirst().first == "shared-graph" { runSharedGraphRegression() }
+        else if CommandLine.arguments.dropFirst().first == "ingress-gates" { runIngressGateRegression() }
+        else if CommandLine.arguments.dropFirst().first == "voice-processing" { runVoiceProcessingCapability() }
+        else if CommandLine.arguments.dropFirst().first == "voice-processing-active" { runVoiceProcessingCapability(activeInput: true) }
+        else if CommandLine.arguments.count > 1 { runCaptureRegression(CommandLine.arguments[1]) }
         else { runMediaTests() }
     }
 }

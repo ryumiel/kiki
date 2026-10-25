@@ -74,6 +74,14 @@ worker retirement. Permission callbacks can update preparation only; no callback
 can Start or restore a retired operation. Connect/Recover replaces resources and
 attachment explicitly; only the validated endpoint is persisted.
 
+Admitted iOS media shares one lazy Voice Processing engine. Connect starts no
+engine and installs no input tap. Native input mute must be verified before
+player/tap use; output-only use remains muted/tap-free, and acknowledged PTT alone
+opens ingress. Release mutes before removing the tap, without stopping pending
+output; cancellation does not stop admitted input. The idle graph stops when both
+uses end. Native mute is not hardware-off. The remote guide records actual DSP
+capability failures separately from synthetic native-owner lifecycle coverage.
+
 The [remote guide](../../../docs/ipc/remote-client.md#ios-build-install-and-run)
 owns build/install/run and recorded qualification. Focused tests, from repo root:
 
@@ -101,6 +109,8 @@ xcrun --sdk iphonesimulator swiftc -D KIKI_MEDIA_TESTS \
   crates/kiki-desktop/ios/DeviceMedia.swift crates/kiki-desktop/ios/MediaTests.swift \
   -o target/kiki-ios-media-tests
 xcrun simctl spawn booted "$PWD/target/kiki-ios-media-tests"
+xcrun simctl spawn booted "$PWD/target/kiki-ios-media-tests" ingress-gates
+xcrun simctl spawn booted "$PWD/target/kiki-ios-media-tests" shared-graph
 for scenario in positive gap overlap timestamp rate frames format capacity late; do
   xcrun simctl spawn booted "$PWD/target/kiki-ios-media-tests" "$scenario"
 done
@@ -112,7 +122,13 @@ capture evidence and late callbacks. The production notification consumer is als
 checked with deterministic route facts for the single initial category-change
 exception, exact route/configuration/format matching, pending preparation and
 closure before media use or retirement. It does not establish actual microphone
-permission handling or certify output acoustics. Frontend tests under `desktop/` cover
+permission handling or certify output acoustics. Shared-graph owner tests use a
+compile-time-only synthetic IO double and are explicitly not native DSP evidence.
+The optional `voice-processing`, `voice-processing-active` and
+`native-vp-admission` capability cases require a microphone-declared Simulator
+bundle with granted permission; do not classify bare executable permission
+failure as DSP failure. The active probe counts callback metadata only. The
+remote guide records the tested runtime limits and fail-closed result. Frontend tests under `desktop/` cover
 explicit endpoint recovery, control availability and pointer-held PTT release.
 
 The native [XCUITest source](../ios/UITests/ClientIdleUITests.swift) drives the

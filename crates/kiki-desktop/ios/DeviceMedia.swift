@@ -1,4 +1,7 @@
 import AVFoundation
+#if KIKI_MEDIA_TESTS
+import AudioToolbox
+#endif
 import UIKit
 
 // This signal carries a value token, never a pointer into Rust. Only lifecycle
@@ -64,12 +67,119 @@ private struct InitialSetupRoute {
     var pending: RouteChangeFacts?
 }
 
+// One lazy IO graph owns both Voice Processing nodes. No input-to-output
+// connection or muted-speech listener is installed. Construct only after media
+// admission; preparation/Connect never creates an engine.
+private final class VoiceGraph {
+    let engine: AVAudioEngine
+    let node: AVAudioPlayerNode
+    let inputFormat: AVAudioFormat
+    #if KIKI_MEDIA_TESTS
+    // Explicit synthetic IO double: exercises owner lifecycle, NOT native DSP.
+    var syntheticIO = false
+    var syntheticMuted = true
+    var rejectMute = false
+    var syntheticTapPresent = false
+    #endif
+    init(rate: Double) throws {
+        engine = AVAudioEngine()
+        node = AVAudioPlayerNode()
+        let input = engine.inputNode
+        try input.setVoiceProcessingEnabled(true) // Engine is still stopped.
+        inputFormat = input.outputFormat(forBus: 0)
+        guard input.isVoiceProcessingEnabled && engine.outputNode.isVoiceProcessingEnabled,
+              inputFormat.sampleRate > 0 && inputFormat.channelCount > 0 else {
+            throw NSError(domain: "KikiVoiceProcessing", code: 1)
+        }
+        engine.attach(node)
+        engine.connect(node, to: engine.mainMixerNode,
+                       format: AVAudioFormat(standardFormatWithSampleRate: rate, channels: 1)!)
+        engine.connect(engine.mainMixerNode, to: engine.outputNode, format: inputFormat)
+        guard engine.outputNode.inputFormat(forBus: 0).isEqual(inputFormat) else {
+            throw NSError(domain: "KikiVoiceProcessing", code: 2)
+        }
+    }
+    #if KIKI_MEDIA_TESTS
+    init(syntheticRate rate: Double) {
+        syntheticIO = true
+        engine = AVAudioEngine()
+        node = AVAudioPlayerNode()
+        inputFormat = AVAudioFormat(standardFormatWithSampleRate: 44100, channels: 1)!
+        engine.attach(node)
+        engine.connect(node, to: engine.mainMixerNode,
+                       format: AVAudioFormat(standardFormatWithSampleRate: rate, channels: 1)!)
+    }
+    #endif
+    func setMuted(_ muted: Bool) -> Bool {
+        #if KIKI_MEDIA_TESTS
+        if syntheticIO {
+            if rejectMute { return false }
+            syntheticMuted = muted
+            return true
+        }
+        #endif
+        engine.inputNode.isVoiceProcessingInputMuted = muted
+        return engine.inputNode.isVoiceProcessingInputMuted == muted
+    }
+    func startMuted() throws {
+        engine.prepare()
+        // Some devices initialize the AU only on start. Ask before start as
+        // well, then require verified native mute before tap installation/play.
+        _ = setMuted(true)
+        try engine.start()
+        guard setMuted(true) else {
+            engine.stop()
+            throw NSError(domain: "KikiVoiceProcessing", code: 3)
+        }
+        #if KIKI_MEDIA_TESTS
+        if syntheticIO { return }
+        #endif
+        guard engine.inputNode.isVoiceProcessingEnabled && engine.outputNode.isVoiceProcessingEnabled,
+              engine.inputNode.outputFormat(forBus: 0).isEqual(inputFormat),
+              engine.outputNode.inputFormat(forBus: 0).isEqual(inputFormat) else {
+            engine.stop()
+            throw NSError(domain: "KikiVoiceProcessing", code: 4)
+        }
+    }
+    func installTap(_ callback: @escaping AVAudioNodeTapBlock) {
+        #if KIKI_MEDIA_TESTS
+        if syntheticIO { syntheticTapPresent = true; return }
+        #endif
+        engine.inputNode.installTap(onBus: 0, bufferSize: 1024, format: inputFormat, block: callback)
+    }
+    func removeTap() {
+        #if KIKI_MEDIA_TESTS
+        if syntheticIO {
+            precondition(syntheticMuted || !engine.isRunning, "tap removed before native mute or fail-closed stop")
+            syntheticTapPresent = false
+            return
+        }
+        #endif
+        engine.inputNode.removeTap(onBus: 0)
+    }
+    func diagnostic() -> String {
+        #if KIKI_MEDIA_TESTS
+        if syntheticIO { return "vp_evidence=synthetic_io_double native_dsp_verified=false" }
+        #endif
+        return "vp_input_enabled=\(engine.inputNode.isVoiceProcessingEnabled) vp_output_enabled=\(engine.outputNode.isVoiceProcessingEnabled) vp_input_muted=\(engine.inputNode.isVoiceProcessingInputMuted) vp_agc_enabled=\(engine.inputNode.isVoiceProcessingAGCEnabled)"
+    }
+    func stop(removeTap: Bool) {
+        // If native mute cannot be established, hardware stop is the fallback
+        // cleanup action, never an unmuted output/capture fallback.
+        if !setMuted(true) { engine.stop() }
+        if removeTap { self.removeTap() }
+        node.stop()
+        engine.stop()
+    }
+}
+
 private final class DeviceOwner {
     let lock = NSLock()
     let control = DispatchQueue(label: "com.kiki.ios-media-control")
     let controlKey = DispatchSpecificKey<Bool>()
     #if KIKI_MEDIA_TESTS
     var beforeOutputStart: (() -> Void)?
+    var graphForTest: (() throws -> VoiceGraph)?
     #endif
     var cleanupScheduled = false
     var tapInstalled = false
@@ -85,11 +195,13 @@ private final class DeviceOwner {
     var generation: UInt64 = 1
     var captureEpoch: UInt64 = 1
     var nextInputSample: AVAudioFramePosition?
+    var graph: VoiceGraph?
     var inputEngine: AVAudioEngine?
     var converter: AVAudioConverter?
     var outputEngine: AVAudioEngine?
     var player: AVAudioPlayerNode?
     var capturing = false
+    var inputMuted = true
     var fault = false
     var samples: [Int16] = []
     var totalInput: UInt64 = 0
@@ -284,11 +396,14 @@ private final class DeviceOwner {
     }
     func stopEngines() {
         lock.lock()
+        let current = graph
         let input = inputEngine
         let output = outputEngine
         let node = player
         let removeTap = tapInstalled
+        inputMuted = true
         tapInstalled = false
+        graph = nil
         inputEngine = nil
         outputEngine = nil
         player = nil
@@ -296,10 +411,38 @@ private final class DeviceOwner {
         samples.removeAll(keepingCapacity: false)
         ranges.removeAll(keepingCapacity: false)
         lock.unlock()
-        if removeTap { input?.inputNode.removeTap(onBus: 0) }
-        input?.stop()
-        node?.stop()
-        output?.stop()
+        if let current { current.stop(removeTap: removeTap) }
+        else {
+            // Existing deterministic ledger tests may own a standalone renderer.
+            if removeTap { input?.inputNode.removeTap(onBus: 0) }
+            input?.stop(); node?.stop(); output?.stop()
+        }
+    }
+    // Control queue only. Foreign AV calls stay outside the callback lock;
+    // publication rechecks the owner lifetime after potentially blocking setup.
+    func admittedGraph(generation expected: UInt64) throws -> VoiceGraph? {
+        lock.lock()
+        let existing = graph
+        lock.unlock()
+        if let existing { return existing }
+        let created: VoiceGraph
+        #if KIKI_MEDIA_TESTS
+        if let graphForTest { created = try graphForTest() }
+        else { created = try VoiceGraph(rate: rate) }
+        #else
+        created = try VoiceGraph(rate: rate)
+        #endif
+        do { try created.startMuted() }
+        catch {
+            preparationLog("phase=vp_capability_failed \(created.diagnostic())", since: ProcessInfo.processInfo.systemUptime)
+            created.stop(removeTap: false); throw error
+        }
+        lock.lock()
+        let valid = ready && !fault && generation == expected
+        if valid { graph = created }
+        lock.unlock()
+        guard valid else { created.stop(removeTap: false); return nil }
+        return created
     }
     func retire() {
         lock.lock()
@@ -309,6 +452,7 @@ private final class DeviceOwner {
         ready = false
         fault = true
         capturing = false
+        inputMuted = true
         let node = player
         let schedule = !cleanupScheduled
         cleanupScheduled = true
@@ -327,42 +471,51 @@ private final class DeviceOwner {
         let lifecycle = generation
         captureEpoch &+= 1
         let current = captureEpoch
+        inputMuted = true
         nextInputSample = nil
         samples.removeAll(keepingCapacity: true)
         totalInput = 0
-        let engine = AVAudioEngine()
-        let format = engine.inputNode.outputFormat(forBus: 0)
-        guard format.sampleRate > 0 && format.channelCount > 0,
-              let conversion = AVAudioConverter(from: format, to: wireFormat) else {
-            lock.unlock(); return -1
-        }
-        converter = conversion
-        inputEngine = engine
-        capturing = true
         lock.unlock()
-        engine.inputNode.installTap(onBus: 0, bufferSize: 1024, format: format) { [weak self] buffer, time in
-            self?.receiveCapture(buffer, time: time, conversion: conversion, epoch: current)
-        }
-        lock.lock(); tapInstalled = true; lock.unlock()
         do {
-            try engine.start()
+            guard let active = try admittedGraph(generation: lifecycle), active.setMuted(true),
+                  let conversion = AVAudioConverter(from: active.inputFormat, to: wireFormat) else {
+                retire(); return -1
+            }
             lock.lock()
             let valid = ready && !fault && generation == lifecycle && captureEpoch == current
+            if valid {
+                converter = conversion
+                inputEngine = active.engine
+                capturing = true
+            }
             lock.unlock()
-            if !valid { engine.stop(); return -1 }
-            // Point-in-time observation after the wire-acknowledged native start.
-            // Later lifecycle retirement still wins; this grants no authority.
-            preparationLog("phase=capture_started capture_epoch=\(current) wall_unix_ms=\(Int64(Date().timeIntervalSince1970 * 1_000))", since: began)
+            guard valid else { return -1 }
+            active.installTap { [weak self] buffer, time in
+                self?.receiveCapture(buffer, time: time, conversion: conversion, epoch: current)
+            }
+            lock.lock(); tapInstalled = true; lock.unlock()
+            // The tap exists only in this acknowledged capture window. Its
+            // ingress fence remains closed until native unmute succeeds.
+            guard active.setMuted(false) else { retire(); return -1 }
+            lock.lock()
+            let admitted = ready && !fault && generation == lifecycle && captureEpoch == current
+            if admitted { inputMuted = false }
+            lock.unlock()
+            guard admitted else { _ = active.setMuted(true); return -1 }
+            preparationLog("phase=capture_started capture_epoch=\(current) wall_unix_ms=\(Int64(Date().timeIntervalSince1970 * 1_000)) \(active.diagnostic())", since: began)
             return 0
+        } catch {
+            let error = error as NSError
+            preparationLog("phase=vp_graph_failed domain=\(error.domain) code=\(error.code)", since: began)
+            retire(); return -1
         }
-        catch { retire(); return -1 }
     }
     @discardableResult
     func receiveCapture(_ buffer: AVAudioPCMBuffer, time: AVAudioTime,
                         conversion: AVAudioConverter, epoch: UInt64) -> Bool {
         lock.lock()
         defer { lock.unlock() }
-        guard ready && capturing && captureEpoch == epoch else { return false }
+        guard ready && !fault && capturing && !inputMuted && captureEpoch == epoch else { return false }
         guard time.isSampleTimeValid else { return failCapture() }
         let count = AVAudioFramePosition(buffer.frameLength)
         let (next, overflow) = time.sampleTime.addingReportingOverflow(count)
@@ -388,6 +541,7 @@ private final class DeviceOwner {
         generation &+= 1
         captureEpoch &+= 1
         capturing = false
+        inputMuted = true
         return false
     }
     // Called only under lock. Every conversion and retained sample allocation has
@@ -422,17 +576,28 @@ private final class DeviceOwner {
     func stopCapture() -> Int32 { controlled { stopCaptureControlled() } }
     func stopCaptureControlled() -> Int32 {
         lock.lock()
-        // Fence the tap before removeTap/stop; playback has its own generation.
+        // Fence app ingress before touching native mute/tap. EOF below flushes
+        // only the converter history already admitted before this fence.
         captureEpoch &+= 1
         nextInputSample = nil
         capturing = false
+        inputMuted = true
+        let active = graph
         let engine = inputEngine
         inputEngine = nil
         let removeTap = tapInstalled
         tapInstalled = false
+        let idle = outputEngine == nil
+        if idle { graph = nil }
         lock.unlock()
-        if removeTap { engine?.inputNode.removeTap(onBus: 0) }
-        engine?.stop() // Never hold the callback lock while stopping the engine.
+        let muted = active?.setMuted(true) ?? true
+        guard muted else {
+            active?.stop(removeTap: removeTap)
+            retire(); return -1
+        }
+        if removeTap { active?.removeTap() }
+        if idle { active?.stop(removeTap: false) }
+        if active == nil { engine?.stop() }
         lock.lock()
         defer { lock.unlock() }
         guard ready && !fault, let conversion = converter else { return -1 }
@@ -446,31 +611,44 @@ private final class DeviceOwner {
         lock.lock()
         initialSetupRoute = nil
         guard ready && !fault && outputEngine == nil else { lock.unlock(); return -1 }
-        let engine = AVAudioEngine()
-        let node = AVAudioPlayerNode()
-        engine.attach(node)
-        let format = AVAudioFormat(standardFormatWithSampleRate: rate, channels: 1)!
-        engine.connect(node, to: engine.mainMixerNode, format: format)
-        outputEngine = engine
-        player = node
-        queued = 0
-        played = 0
-        ranges.removeAll(keepingCapacity: true)
-        finalCount = nil
-        lastProgress = ProcessInfo.processInfo.systemUptime
+        let lifecycle = generation
         lock.unlock()
-        #if KIKI_MEDIA_TESTS
-        beforeOutputStart?()
-        #endif
         do {
-            try engine.start()
-            lock.lock(); let valid = ready && !fault; lock.unlock()
-            guard valid else { engine.stop(); return -1 }
-            node.play()
-            preparationLog("phase=session_observation stage=output_start \(sessionDiagnostic()) engine_running=\(engine.isRunning) player_playing=\(node.isPlaying) player_volume=\(node.volume) mixer_volume=\(engine.mainMixerNode.outputVolume)", since: began)
+            guard let active = try admittedGraph(generation: lifecycle) else { return -1 }
+            lock.lock()
+            let captureActive = capturing && !inputMuted
+            lock.unlock()
+            // Output-only use never installs a tap or opens app ingress. A
+            // simultaneous acknowledged capture owns its existing unmute.
+            guard captureActive || active.setMuted(true) else { retire(); return -1 }
+            lock.lock()
+            let valid = ready && !fault && generation == lifecycle
+            if valid {
+                outputEngine = active.engine
+                player = active.node
+                queued = 0
+                played = 0
+                ranges.removeAll(keepingCapacity: true)
+                finalCount = nil
+                lastProgress = ProcessInfo.processInfo.systemUptime
+            }
+            lock.unlock()
+            guard valid else { return -1 }
+            #if KIKI_MEDIA_TESTS
+            beforeOutputStart?()
+            #endif
+            lock.lock(); let current = ready && !fault && generation == lifecycle; lock.unlock()
+            guard current else { return -1 }
+            active.node.play()
+            lock.lock(); let playingCurrent = ready && !fault && generation == lifecycle; lock.unlock()
+            guard playingCurrent else { active.node.stop(); return -1 }
+            preparationLog("phase=session_observation stage=output_start \(sessionDiagnostic()) \(active.diagnostic()) engine_running=\(active.engine.isRunning) player_playing=\(active.node.isPlaying) player_volume=\(active.node.volume) mixer_volume=\(active.engine.mainMixerNode.outputVolume)", since: began)
             return 0
+        } catch {
+            let error = error as NSError
+            preparationLog("phase=vp_graph_failed domain=\(error.domain) code=\(error.code)", since: began)
+            retire(); return -1
         }
-        catch { retire(); return -1 }
     }
     func enqueue(_ pcm: UnsafePointer<Int16>, count: Int, start: UInt64) -> Int32 {
         lock.lock()
@@ -529,16 +707,20 @@ private final class DeviceOwner {
     func stopOutput() -> UInt64 { controlled { stopOutputControlled() } }
     func stopOutputControlled() -> UInt64 {
         lock.lock()
-        generation &+= 1
+        generation &+= 1 // Output callbacks have a separate fence from capture.
         let cursor = played
         let node = player
         let engine = outputEngine
+        let active = graph
+        let idle = !capturing
         player = nil
         outputEngine = nil
+        if idle { graph = nil; inputMuted = true }
         ranges.removeAll(keepingCapacity: false)
         lock.unlock()
         node?.stop()
-        engine?.stop()
+        if idle { active?.stop(removeTap: false) }
+        if active == nil { engine?.stop() }
         return cursor
     }
     deinit {
@@ -625,6 +807,7 @@ func end(_ handle: UnsafeMutableRawPointer) {
         media.generation &+= 1
         media.captureEpoch &+= 1
         media.capturing = false
+        media.inputMuted = true
         media.lock.unlock()
         media.stopEngines()
     }
@@ -649,6 +832,7 @@ func runMediaTests() {
     func make(_ cap: UInt32 = 480000, output: UInt32 = 48000, ranges: UInt32 = 256) -> DeviceOwner {
         let value = DeviceOwner(token: 1, rate: 24000, frame: 480, inputCap: cap, outputCap: output, rangeCap: ranges)
         value.ready = true
+        value.graphForTest = { VoiceGraph(syntheticRate: 24000) }
         return value
     }
     let previous = RouteIdentity(inputs: [], outputs: [.init(uid: "speaker", type: "Speaker", channels: 1)])
@@ -897,11 +1081,268 @@ func runMediaTests() {
     precondition(!preparing.ready && preparing.player == nil && preparing.outputEngine == nil)
     print("PASS: system-stop/player-stop completion before notification, typed live completion, native setup-retirement race, no-progress deadline, converter continuity/tail, cumulative cap, bounded samples/ranges, ordered playback, late callback and retirement")
 }
+// Production owner paths with an explicit native-IO double. No native DSP or
+// microphone/acoustic success is implied by these lifecycle assertions.
+func runSharedGraphRegression() {
+    func make() -> DeviceOwner {
+        let media = DeviceOwner(token: 901, rate: 24000, frame: 480, inputCap: 480000, outputCap: 48000, rangeCap: 256)
+        media.ready = true
+        media.graphForTest = { VoiceGraph(syntheticRate: 24000) }
+        return media
+    }
+    let media = make()
+    precondition(media.graph == nil && media.inputEngine == nil && media.outputEngine == nil && !media.tapInstalled)
+    precondition(media.beginOutput() == 0)
+    let shared = media.graph!
+    precondition(shared.syntheticMuted && media.inputMuted && !media.capturing && !media.tapInstalled)
+    precondition(media.samples.isEmpty && media.totalInput == 0 && media.inputEngine == nil)
+    precondition(media.beginCapture() == 0)
+    precondition(media.graph === shared && media.inputEngine === media.outputEngine,
+                 "input and output did not share the same graph")
+    precondition(!shared.syntheticMuted && !media.inputMuted && media.tapInstalled)
+    let format = shared.inputFormat
+    let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 1001)!
+    buffer.frameLength = 1001
+    buffer.floatChannelData![0].initialize(repeating: 0.2, count: 1001)
+    let epoch = media.captureEpoch
+    let conversion = media.converter!
+    precondition(media.receiveCapture(buffer, time: AVAudioTime(sampleTime: 0, atRate: format.sampleRate), conversion: conversion, epoch: epoch))
+    precondition(media.totalInput > 0)
+    let oldRange = media.appendRange(count: 100, start: 0)!
+    let outputGeneration = media.generation
+    precondition(media.stopOutput() == 0)
+    precondition(media.graph === shared && shared.engine.isRunning && media.capturing && !shared.syntheticMuted,
+                 "output cancellation stopped admitted input")
+    precondition(media.receiveCapture(buffer, time: AVAudioTime(sampleTime: 1001, atRate: format.sampleRate), conversion: conversion, epoch: epoch))
+    precondition(media.beginOutput() == 0 && media.graph === shared && !shared.syntheticMuted)
+    media.complete(oldRange, generation: outputGeneration, callbackType: .dataPlayedBack)
+    precondition(media.played == 0 && !oldRange.completed, "cancelled completion reached successor")
+    let range = media.appendRange(count: 100, start: 0)!
+    let liveGeneration = media.generation
+    precondition(media.stopCapture() == 0)
+    precondition(media.graph === shared && shared.engine.isRunning && shared.node.isPlaying,
+                 "capture release stopped pending output")
+    precondition(shared.syntheticMuted && media.inputMuted && !shared.syntheticTapPresent && !media.tapInstalled)
+    let releasedTotal = media.totalInput
+    precondition(!media.receiveCapture(buffer, time: AVAudioTime(sampleTime: 2002, atRate: format.sampleRate), conversion: conversion, epoch: epoch))
+    precondition(media.totalInput == releasedTotal)
+    media.complete(range, generation: liveGeneration, callbackType: .dataPlayedBack)
+    precondition(media.played == 100 && media.ranges.isEmpty)
+    precondition(media.stopOutput() == 100)
+    precondition(media.graph == nil && !shared.engine.isRunning, "unused graph kept hardware running")
+    precondition(media.beginCapture() == 0 && media.graph !== shared)
+    let successor = media.graph!
+    end(Unmanaged.passUnretained(media).toOpaque())
+    precondition(media.inputMuted && successor.syntheticMuted && !successor.syntheticTapPresent && !successor.engine.isRunning)
+    precondition(media.graph == nil && !media.capturing && !media.tapInstalled)
+
+    let releaseFailure = make()
+    precondition(releaseFailure.beginCapture() == 0 && releaseFailure.beginOutput() == 0)
+    let failing = releaseFailure.graph!
+    failing.rejectMute = true
+    precondition(releaseFailure.stopCapture() == -1, "failed native release mute committed input")
+    releaseFailure.controlled {}
+    precondition(releaseFailure.fault && !releaseFailure.ready && releaseFailure.inputMuted)
+    precondition(!failing.engine.isRunning && !failing.syntheticTapPresent && releaseFailure.graph == nil)
+
+    for demand in ["capture", "output"] {
+        let unavailable = make()
+        let invalid = VoiceGraph(syntheticRate: 24000)
+        invalid.rejectMute = true
+        unavailable.graphForTest = { invalid }
+        let result = demand == "capture" ? unavailable.beginCapture() : unavailable.beginOutput()
+        precondition(result == -1, "unverified mute admitted \(demand)")
+        unavailable.controlled {}
+        precondition(unavailable.fault && !unavailable.ready && unavailable.player == nil && !unavailable.tapInstalled)
+        precondition(!invalid.engine.isRunning && unavailable.samples.isEmpty && unavailable.totalInput == 0)
+    }
+    for notification in [AVAudioSession.routeChangeNotification, AVAudioSession.interruptionNotification,
+                         .AVAudioEngineConfigurationChange, UIApplication.didEnterBackgroundNotification] {
+        let retiring = make()
+        precondition(retiring.beginCapture() == 0 && retiring.beginOutput() == 0)
+        let graph = retiring.graph!
+        retiring.consumeNotification(notification, route: nil, began: ProcessInfo.processInfo.systemUptime)
+        retiring.controlled {}
+        precondition(retiring.fault && !retiring.ready && retiring.inputMuted && !retiring.capturing)
+        precondition(graph.syntheticMuted && !graph.syntheticTapPresent && !graph.engine.isRunning)
+        precondition(retiring.graph == nil && retiring.player == nil && retiring.samples.isEmpty)
+    }
+    print("PASS: synthetic-IO shared graph, output-only mute/no tap, acknowledged ingress, independent cancellation/release, End, stale completions and unavailable-native-mute fail closed (NOT native DSP proof)")
+}
+
+func runIngressGateRegression() {
+    let media = DeviceOwner(token: 900, rate: 24000, frame: 480, inputCap: 480000, outputCap: 48000, rangeCap: 256)
+    media.ready = true
+    let format = AVAudioFormat(standardFormatWithSampleRate: 48000, channels: 1)!
+    let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 480)!
+    buffer.frameLength = 480
+    buffer.floatChannelData![0].initialize(repeating: 0.2, count: 480)
+    let conversion = AVAudioConverter(from: format, to: media.wireFormat)!
+    let epoch = media.captureEpoch
+    precondition(!media.receiveCapture(buffer, time: AVAudioTime(sampleTime: 0, atRate: 48000), conversion: conversion, epoch: epoch))
+    precondition(media.samples.isEmpty && media.totalInput == 0, "pre-admission ingress retained PCM")
+    media.capturing = true
+    precondition(!media.receiveCapture(buffer, time: AVAudioTime(sampleTime: 0, atRate: 48000), conversion: conversion, epoch: epoch), "muted ingress was admitted")
+    precondition(media.samples.isEmpty && media.totalInput == 0, "muted ingress retained PCM")
+    media.inputMuted = false
+    precondition(media.receiveCapture(buffer, time: AVAudioTime(sampleTime: 0, atRate: 48000), conversion: conversion, epoch: epoch))
+    precondition(media.totalInput > 0, "fresh acknowledged input was excluded")
+    let admitted = media.totalInput
+    media.inputMuted = true
+    precondition(!media.receiveCapture(buffer, time: AVAudioTime(sampleTime: 480, atRate: 48000), conversion: conversion, epoch: epoch))
+    precondition(media.totalInput == admitted)
+    print("PASS: pre-admission/muted ingress excluded; fresh unmuted acknowledged ingress admitted")
+}
+
+func runNativeVoiceProcessingAdmission() {
+    precondition(AVAudioApplication.shared.recordPermission == .granted)
+    precondition(Bundle.main.object(forInfoDictionaryKey: "NSMicrophoneUsageDescription") != nil)
+    let session = AVAudioSession.sharedInstance()
+    try! session.setCategory(.playAndRecord, mode: .voiceChat, options: [.defaultToSpeaker, .allowBluetoothHFP])
+    try! session.setActive(true)
+    let media = DeviceOwner(token: 902, rate: 24000, frame: 480, inputCap: 480000, outputCap: 48000, rangeCap: 256)
+    media.ready = true
+    let notificationLock = NSLock()
+    var notifications: [AVAudioEngine] = []
+    var notificationCount = 0
+    var configured: VoiceGraph?
+    media.graphForTest = {
+        let actual = try VoiceGraph(rate: 24000) // Actual graph, not synthetic IO.
+        configured = actual
+        return actual
+    }
+    let observer = NotificationCenter.default.addObserver(forName: .AVAudioEngineConfigurationChange,
+        object: nil, queue: nil) { notification in
+        notificationLock.lock()
+        notificationCount += 1
+        if notifications.count < 8, let engine = notification.object as? AVAudioEngine { notifications.append(engine) }
+        notificationLock.unlock()
+        // Same fail-closed consumer as the application's global engine observer.
+        media.consumeNotification(.AVAudioEngineConfigurationChange, route: nil, began: ProcessInfo.processInfo.systemUptime)
+    }
+    defer { NotificationCenter.default.removeObserver(observer) }
+    let result = media.beginOutput() // Actual production graph, NO IO double.
+    notificationLock.lock()
+    let total = notificationCount
+    let owned = notifications.filter { $0 === configured?.engine }.count
+    notificationLock.unlock()
+    print("NATIVE_VP_ADMISSION configuration_notifications=\(total) owned_configuration_notifications=\(owned) identity_capacity=8")
+    if result == 0 {
+        precondition(media.graph!.engine.inputNode.isVoiceProcessingInputMuted)
+        precondition(!media.tapInstalled && media.samples.isEmpty && media.totalInput == 0)
+        _ = media.stopOutput()
+        print("NATIVE_VP_ADMISSION supported=true mute_verified=true no_input_tap=true")
+    } else {
+        media.controlled {}
+        precondition(media.fault && !media.ready && media.graph == nil && media.player == nil)
+        precondition(!media.tapInstalled && media.samples.isEmpty && media.totalInput == 0)
+        print("NATIVE_VP_ADMISSION supported=false fail_closed=true no_tap_play_or_pcm=true")
+    }
+}
+
+func runVoiceProcessingCapability(activeInput: Bool = false) {
+    print("VP_CAPABILITY permission=\(AVAudioApplication.shared.recordPermission.rawValue) usage_declared=\(Bundle.main.object(forInfoDictionaryKey: "NSMicrophoneUsageDescription") != nil)")
+    fflush(stdout)
+    guard AVAudioApplication.shared.recordPermission == .granted,
+          Bundle.main.object(forInfoDictionaryKey: "NSMicrophoneUsageDescription") != nil else {
+        fatalError("Probe permission/usage preconditions unmet; no DSP verdict")
+    }
+    let session = AVAudioSession.sharedInstance()
+    do {
+        try session.setCategory(.playAndRecord, mode: .voiceChat, options: [.defaultToSpeaker, .allowBluetoothHFP])
+        try session.setActive(true)
+    } catch {
+        let error = error as NSError
+        fputs("VP_CAPABILITY session_error domain=\(error.domain) code=\(error.code)\n", stderr)
+        fatalError("VP session preparation failed")
+    }
+    let engine = AVAudioEngine()
+    let input = engine.inputNode
+    let output = engine.outputNode
+    var probeTapInstalled = false
+    do {
+        try input.setVoiceProcessingEnabled(true)
+        engine.connect(engine.mainMixerNode, to: output, format: input.outputFormat(forBus: 0))
+        let callbackLock = NSLock()
+        var callbacks = 0
+        var frames: UInt64 = 0
+        if activeInput {
+            // Explicit test-admitted window: count metadata only, never read PCM.
+            input.installTap(onBus: 0, bufferSize: 480, format: input.outputFormat(forBus: 0)) { buffer, _ in
+                callbackLock.lock()
+                callbacks += 1
+                frames += UInt64(buffer.frameLength)
+                callbackLock.unlock()
+            }
+            probeTapInstalled = true
+        }
+        engine.prepare()
+        input.isVoiceProcessingInputMuted = true
+        print("VP_CAPABILITY prepared=true input=\(input.isVoiceProcessingEnabled) output=\(output.isVoiceProcessingEnabled) muted=\(input.isVoiceProcessingInputMuted) input_format=\(input.outputFormat(forBus: 0).sampleRate)/\(input.outputFormat(forBus: 0).channelCount) output_format=\(output.inputFormat(forBus: 0).sampleRate)/\(output.inputFormat(forBus: 0).channelCount)")
+        fflush(stdout)
+        guard input.isVoiceProcessingEnabled && output.isVoiceProcessingEnabled else { engine.stop(); fatalError("VP activation unavailable; no fallback") }
+        // The optional explicitly admitted test tap counts metadata only.
+        // No PCM retention or muted-speech listener; output is synthetic silence.
+        try engine.start()
+        input.isVoiceProcessingInputMuted = true
+        input.isVoiceProcessingAGCEnabled = true
+        Thread.sleep(forTimeInterval: 0.2)
+        if let unit = input.__audioUnit {
+            let component = AudioComponentInstanceGetComponent(unit)
+            var description = AudioComponentDescription()
+            let componentStatus = AudioComponentGetDescription(component, &description)
+            print("VP_CAPABILITY component_status=\(componentStatus) subtype=\(description.componentSubType) is_voice_io=\(description.componentSubType == kAudioUnitSubType_VoiceProcessingIO)")
+            for (name, id, scope, element) in [
+                ("input_io", kAudioOutputUnitProperty_EnableIO, kAudioUnitScope_Input, UInt32(1)),
+                ("output_io", kAudioOutputUnitProperty_EnableIO, kAudioUnitScope_Output, UInt32(0)),
+                ("mute0", kAUVoiceIOProperty_MuteOutput, kAudioUnitScope_Global, UInt32(0)),
+                ("mute1", kAUVoiceIOProperty_MuteOutput, kAudioUnitScope_Global, UInt32(1)),
+                ("agc0", kAUVoiceIOProperty_VoiceProcessingEnableAGC, kAudioUnitScope_Global, UInt32(0)),
+                ("agc1", kAUVoiceIOProperty_VoiceProcessingEnableAGC, kAudioUnitScope_Global, UInt32(1))
+            ] {
+                var value: UInt32 = 999
+                var size = UInt32(MemoryLayout<UInt32>.size)
+                let status = AudioUnitGetProperty(unit, id, scope, element, &value, &size)
+                print("VP_CAPABILITY property=\(name) status=\(status) value=\(value) size=\(size)")
+            }
+            for element: UInt32 in [0, 1] {
+                var desired: UInt32 = 1
+                let setStatus = AudioUnitSetProperty(unit, kAUVoiceIOProperty_MuteOutput, kAudioUnitScope_Global, element, &desired, UInt32(MemoryLayout<UInt32>.size))
+                var value: UInt32 = 999
+                var size = UInt32(MemoryLayout<UInt32>.size)
+                let getStatus = AudioUnitGetProperty(unit, kAUVoiceIOProperty_MuteOutput, kAudioUnitScope_Global, element, &value, &size)
+                print("VP_CAPABILITY direct_mute_element=\(element) set_status=\(setStatus) get_status=\(getStatus) value=\(value)")
+            }
+        } else { print("VP_CAPABILITY underlying_audio_unit=absent") }
+        callbackLock.lock()
+        let observedCallbacks = callbacks
+        let observedFrames = frames
+        callbackLock.unlock()
+        print("VP_CAPABILITY active_input_test=\(activeInput) callbacks=\(observedCallbacks) frames=\(observedFrames)")
+        print("VP_CAPABILITY running=\(engine.isRunning) input=\(input.isVoiceProcessingEnabled) output=\(output.isVoiceProcessingEnabled) agc=\(input.isVoiceProcessingAGCEnabled) muted=\(input.isVoiceProcessingInputMuted)")
+        fflush(stdout)
+        let verifiedMute = input.isVoiceProcessingInputMuted
+        if probeTapInstalled { input.removeTap(onBus: 0); probeTapInstalled = false }
+        engine.stop()
+        guard verifiedMute else { fatalError("Native VP mute readback not established in this graph; no fallback") }
+        print("VP_CAPABILITY stopped=\(!engine.isRunning)")
+        fflush(stdout)
+    } catch {
+        if probeTapInstalled { input.removeTap(onBus: 0) }
+        engine.stop()
+        let error = error as NSError
+        print("VP_CAPABILITY unsupported domain=\(error.domain) code=\(error.code)")
+        fflush(stdout)
+        fatalError("Voice Processing capability failed; no fallback")
+    }
+}
+
 func runCaptureRegression(_ scenario: String) {
     let media = DeviceOwner(token: 2, rate: 24000, frame: 480, inputCap: 480000,
                             outputCap: 48000, rangeCap: 256)
     media.ready = true
     media.capturing = true
+    media.inputMuted = false
     let format = AVAudioFormat(standardFormatWithSampleRate: 44100, channels: 1)!
     let conversion = AVAudioConverter(from: format, to: media.wireFormat)!
     media.converter = conversion
@@ -924,6 +1365,7 @@ func runCaptureRegression(_ scenario: String) {
         let successor = AVAudioConverter(from: format, to: media.wireFormat)!
         media.converter = successor
         media.capturing = true
+        media.inputMuted = false
         let accepted = media.receiveCapture(input, time: AVAudioTime(sampleTime: 1001, atRate: 44100),
                                             conversion: conversion, epoch: epoch)
         precondition(!accepted && media.ready && media.totalInput == 0 && media.samples.isEmpty,
