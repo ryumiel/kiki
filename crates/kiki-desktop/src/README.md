@@ -150,9 +150,10 @@ The metadata-only `vp-setup-notifications`, `vp-revoked-start` and
 `vp-end-during-setup` modes exercise actual owner setup/notification/End
 orchestration with a synthetic starter and stopped graph. They perform no native
 IO, tap or PCM retention: they prove bounded setup admission/fencing, not DSP or
-physical capability. The setup scope accepts only one exact stable route8 during
-the owned VP-enable call and closes before engine start; all other notifications
-retain retirement. The remote guide owns the Device Hub microphone constraint
+physical capability. The setup scope accepts one setter-scoped route8 with exact
+settled facts: only raw input channels may change on the same physical input,
+while output/configuration/rate and processed formats stay guarded. It closes
+before engine start; all other notifications retain retirement. The remote guide owns the Device Hub microphone constraint
 and remaining physical comparison.
 The optional `voice-processing`, `voice-processing-active` and
 `native-vp-admission` capability cases require a microphone-declared Simulator

@@ -499,7 +499,10 @@ impl Worker {
                 }
             }
             Command::End(reply) => {
-                self.local_end();
+                if !self.local_end() {
+                    self.snapshot.lock().recovery =
+                        "Device media unavailable; explicitly Connect / Recover, then Start".into();
+                }
                 self.end_fenced = true;
                 self.end_completed = false;
                 if self.end_in_flight {
@@ -1633,16 +1636,17 @@ impl Worker {
         self.snapshot.lock().recovery = reason.into();
         self.revoke_readiness();
     }
-    fn local_end(&mut self) {
+    fn local_end(&mut self) -> bool {
         self.readiness_request = None;
+        let mut media_available = true;
         if let Some(media) = self.media.as_mut() {
             media.end();
-            if !media.is_ready() {
+            media_available = media.is_ready();
+            if !media_available {
                 self.ready_sent = false;
                 let mut snapshot = self.snapshot.lock();
                 snapshot.input_ready = false;
                 snapshot.output_ready = false;
-                snapshot.recovery = "Device cleanup failed; restart Kiki".into();
             }
         }
         self.pending_transcript = None;
@@ -1691,6 +1695,9 @@ impl Worker {
         s.operation_active = false;
         s.ptt_pressed = false;
         s.provider_ready = false;
+        // Readiness loss includes intentional lifecycle retirement. It does not
+        // diagnose failed cleanup or replace the caller's causal disconnect.
+        media_available
     }
     fn revoke_readiness(&mut self) {
         self.ready_sent = false;
@@ -3645,6 +3652,32 @@ mod tests {
     }
 
     #[test]
+    fn retired_media_keeps_causal_disconnect_reason_through_final_end() {
+        let _media_guard = crate::native_media::TEST_MEDIA_LOCK.lock();
+        let (_tx, rx) = mpsc::sync_channel(1);
+        let (_end_tx, end_rx) = mpsc::sync_channel(1);
+        let state = snapshot(Path::new("unused-test-endpoint"));
+        let mut worker = Worker::new(
+            PathBuf::new(),
+            state.clone(),
+            rx,
+            end_rx,
+            Arc::new(AtomicBool::new(false)),
+            Arc::new(AtomicBool::new(false)),
+        );
+        let mut media = DeviceMedia::test_ready();
+        media.admit_test(OP, "1", 24_000, 1).unwrap();
+        media.test_fail_input(); // Readiness loss, not a failed cleanup.
+        worker.media = Some(media);
+        let cause =
+            "iOS media or foreground authority retired; explicitly Connect / Recover, then Start";
+        worker.disconnect(cause);
+        worker.local_end(); // Same final shutdown call as Worker::run after retirement.
+        assert_eq!(state.lock().recovery, cause);
+        assert!(!state.lock().input_ready && !state.lock().output_ready);
+    }
+
+    #[test]
     fn end_does_not_renew_readiness_after_device_cleanup_failure() {
         let _media_guard = crate::native_media::TEST_MEDIA_LOCK.lock();
         let (_tx, rx) = mpsc::sync_channel(1);
@@ -3673,6 +3706,10 @@ mod tests {
         worker.media = Some(media);
         let mut reader = BufReader::new(peer);
         worker.command(Command::End(None));
+        assert_eq!(
+            state.lock().recovery,
+            "Device media unavailable; explicitly Connect / Recover, then Start"
+        );
         assert!(!worker.media.as_ref().unwrap().is_ready());
         worker.write();
         let end = read(&mut reader, "end");

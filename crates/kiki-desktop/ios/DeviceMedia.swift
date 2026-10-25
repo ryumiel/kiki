@@ -28,6 +28,15 @@ private struct RouteIdentity: Equatable {
         outputs = route.outputs.map { Port(uid: $0.uid, type: $0.portType.rawValue, channels: $0.channels?.count ?? 0) }
     }
     init(inputs: [Port], outputs: [Port]) { self.inputs = inputs; self.outputs = outputs }
+    // VPIO can expose another raw input shape on the same physical port.
+    // UID/type/cardinality remain strict; never log those private UID values.
+    func hasSameInputHardware(as other: RouteIdentity) -> Bool {
+        !inputs.isEmpty && inputs.count == other.inputs.count &&
+            zip(inputs, other.inputs).allSatisfy { current, initial in
+                !current.uid.isEmpty && !current.type.isEmpty &&
+                    current.uid == initial.uid && current.type == initial.type
+            }
+    }
     func diagnostic(_ prefix: String) -> String {
         "\(prefix)_input_count=\(inputs.count) \(prefix)_output_count=\(outputs.count) \(prefix)_input_types=\(inputs.map { $0.type }.joined(separator: ",")) \(prefix)_output_types=\(outputs.map { $0.type }.joined(separator: ","))"
     }
@@ -47,6 +56,20 @@ private struct SessionFacts: Equatable {
     var inputChannels: Int
     var outputChannels: Int
     var inputAvailable: Bool
+    // This predicate applies only inside the owned VPIO setter, never after
+    // admission. Only raw INPUT channels may change; processed IO is separately
+    // checked by VoiceGraph and remains the converter's input format.
+    func matchesVoiceProcessingSetup(from initial: SessionFacts) -> Bool {
+        configuration == .desired && configuration == initial.configuration &&
+            inputAvailable && initial.inputAvailable &&
+            sampleRate.isFinite && sampleRate > 0 && sampleRate == initial.sampleRate &&
+            outputChannels > 0 && outputChannels == initial.outputChannels &&
+            !route.outputs.isEmpty && route.outputs == initial.route.outputs &&
+            route.outputs.allSatisfy { !$0.uid.isEmpty && !$0.type.isEmpty && $0.channels > 0 } &&
+            route.hasSameInputHardware(as: initial.route) &&
+            inputChannels > 0 && initial.inputChannels > 0 &&
+            route.inputs.allSatisfy { $0.channels > 0 } && initial.route.inputs.allSatisfy { $0.channels > 0 }
+    }
     static func capture(_ session: AVAudioSession) -> SessionFacts {
         SessionFacts(route: RouteIdentity(session.currentRoute),
             configuration: SessionConfiguration(category: session.category.rawValue, mode: session.mode.rawValue, options: session.categoryOptions.rawValue),
@@ -691,11 +714,12 @@ private final class DeviceOwner {
     // Shared by the actual notification observer and the native regression harness.
     func consumeNotification(_ name: Notification.Name, route: RouteChangeFacts?, began: TimeInterval, routeReason: UInt? = nil, engine: AVAudioEngine? = nil) {
         lock.lock()
+        let vpInitial = voiceProcessingSetup?.initial
         if !fault, name == AVAudioSession.routeChangeNotification, let route,
            route.reason == AVAudioSession.RouteChangeReason.routeConfigurationChange.rawValue,
            var setup = voiceProcessingSetup, setup.generation == generation,
            setup.pending == nil, route.previous == setup.initial.route,
-           route.current == setup.initial, setup.initial.configuration == .desired {
+           route.current.matchesVoiceProcessingSetup(from: setup.initial) {
             setup.pending = route
             voiceProcessingSetup = setup
             lock.unlock()
@@ -729,6 +753,9 @@ private final class DeviceOwner {
                 ? " route_reason=\((routeReason ?? route?.reason).map(String.init) ?? "missing")" : ""
             if let route {
                 context = " route_reason=\(route.reason.map(String.init) ?? "missing") previous_present=\(route.previous != nil) \(route.previous?.diagnostic("previous") ?? "") \(route.current.route.diagnostic("current")) category=\(route.current.configuration.category) mode=\(route.current.configuration.mode) input_available=\(route.current.inputAvailable)"
+            }
+            if let initial = vpInitial, let route {
+                context += " vp_previous_equal=\(route.previous == initial.route) vp_current_input_hardware_equal=\(route.current.route.hasSameInputHardware(as: initial.route)) vp_current_output_route_equal=\(route.current.route.outputs == initial.route.outputs)"
             }
             cause = "phase=notification_retire reason=\(name.rawValue) engine_source=\(engineSource)\(context)"
         }
@@ -934,11 +961,11 @@ private final class DeviceOwner {
         let final = setupSessionFacts()
         lock.lock()
         let valid = ready && !fault && generation == expected && setup?.generation == expected &&
-            initial.configuration == .desired && initial.inputAvailable && !initial.route.outputs.isEmpty &&
-            final == initial && (setup?.pending == nil ||
+            final.matchesVoiceProcessingSetup(from: initial) &&
+            ((setup?.pending == nil && final == initial) ||
                 (setup?.pending?.previous == initial.route && setup?.pending?.current == final))
         lock.unlock()
-        preparationLog("phase=vp_setup_closed valid=\(valid) route_event=\(setup?.pending != nil) identity_equal=\(initial.route == final.route) configuration_equal=\(initial.configuration == final.configuration) initial_rate=\(initial.sampleRate) final_rate=\(final.sampleRate) initial_input_channels=\(initial.inputChannels) final_input_channels=\(final.inputChannels) initial_output_channels=\(initial.outputChannels) final_output_channels=\(final.outputChannels)", since: ProcessInfo.processInfo.systemUptime)
+        preparationLog("phase=vp_setup_closed valid=\(valid) route_event=\(setup?.pending != nil) identity_equal=\(initial.route == final.route) input_hardware_equal=\(final.route.hasSameInputHardware(as: initial.route)) output_route_equal=\(initial.route.outputs == final.route.outputs) pending_final_equal=\(setup?.pending?.current == final) configuration_equal=\(initial.configuration == final.configuration) initial_rate=\(initial.sampleRate) final_rate=\(final.sampleRate) initial_input_channels=\(initial.inputChannels) final_input_channels=\(final.inputChannels) initial_output_channels=\(initial.outputChannels) final_output_channels=\(final.outputChannels)", since: ProcessInfo.processInfo.systemUptime)
         guard valid else { retire(); throw NSError(domain: "KikiVoiceProcessing", code: 5) }
     }
     // Control queue only. Foreign AV calls stay outside the callback lock;
@@ -2078,15 +2105,34 @@ func runVoiceSetupNotificationRegression() {
     let facts = SessionFacts(route: route, configuration: .desired, sampleRate: 48000,
                              inputChannels: 1, outputChannels: 2, inputAvailable: true)
     let reason = AVAudioSession.RouteChangeReason.routeConfigurationChange.rawValue
-    let invalid = ["previous", "identity", "configuration", "rate", "channels", "missing", "duplicate", "foreign_reason", "engine", "interruption", "background", "reset", "end", "late", "final_change", "getter_retirement", "late_final_read"]
-    for scenario in ["valid", "no_event"] + invalid {
+    let validCases = ["valid", "no_event", "owned_raw_shape", "owned_raw_shape_other"]
+    let invalid = ["previous", "identity", "empty_uid", "input_type", "cardinality", "output_route", "output_channels", "unavailable", "zero_input_channels", "unknown_input_shape", "configuration", "rate", "current_final_shape_mismatch", "missing", "missing_event_shape", "duplicate", "foreign_reason", "unknown_reason", "engine", "interruption", "background", "reset", "end", "late", "final_change", "getter_retirement", "late_final_read"]
+    for scenario in validCases + invalid {
+        var settled = facts
+        switch scenario {
+        case "owned_raw_shape", "owned_raw_shape_other", "missing_event_shape":
+            let rawChannels = scenario == "owned_raw_shape_other" ? 2 : 4
+            settled.inputChannels = rawChannels
+            settled.route.inputs[0] = .init(uid: "test-input", type: "MicrophoneBuiltIn", channels: rawChannels)
+        case "identity", "empty_uid": settled.route.inputs[0] = .init(uid: scenario == "empty_uid" ? "" : "other-input", type: "MicrophoneBuiltIn", channels: 1)
+        case "input_type": settled.route.inputs[0] = .init(uid: "test-input", type: "BluetoothHFP", channels: 1)
+        case "cardinality": settled.route.inputs.append(.init(uid: "additional-input", type: "MicrophoneBuiltIn", channels: 1))
+        case "output_route": settled.route.outputs[0] = .init(uid: "other-output", type: "Speaker", channels: 2)
+        case "output_channels": settled.outputChannels += 1
+        case "unavailable": settled.inputAvailable = false
+        case "zero_input_channels": settled.inputChannels = 0
+        case "unknown_input_shape": settled.route.inputs[0] = .init(uid: "test-input", type: "MicrophoneBuiltIn", channels: 0)
+        case "configuration": settled.configuration.mode = AVAudioSession.Mode.default.rawValue
+        case "rate": settled.sampleRate = 44100
+        default: break
+        }
         let media = DeviceOwner(token: 910, rate: 24000, frame: 480, inputCap: 480000, outputCap: 48000, rangeCap: 256)
         media.ready = true
         var reads = 0
         var started = false
         media.sessionFactsForTest = {
             reads += 1
-            var snapshot = facts
+            var snapshot = reads == 1 ? facts : settled
             if reads > 1 && scenario == "final_change" { snapshot.inputChannels += 1 }
             if reads > 1 && scenario == "getter_retirement" { media.retire() }
             if reads > 1 && scenario == "late_final_read" {
@@ -2098,14 +2144,12 @@ func runVoiceSetupNotificationRegression() {
         }
         media.graphForTest = { configure in
             try configure {
-                var event = RouteChangeFacts(reason: reason, previous: route, current: facts)
+                var event = RouteChangeFacts(reason: reason, previous: route, current: settled)
                 switch scenario {
                 case "previous": event.previous = nil
-                case "identity": event.current.route.inputs[0] = .init(uid: "other-input", type: "MicrophoneBuiltIn", channels: 1)
-                case "configuration": event.current.configuration.mode = AVAudioSession.Mode.default.rawValue
-                case "rate": event.current.sampleRate = 44100
-                case "channels": event.current.inputChannels += 1
+                case "current_final_shape_mismatch": event.current.inputChannels += 1
                 case "foreign_reason": event.reason = AVAudioSession.RouteChangeReason.newDeviceAvailable.rawValue
+                case "unknown_reason": event.reason = nil
                 default: break
                 }
                 let name: Notification.Name
@@ -2117,14 +2161,18 @@ func runVoiceSetupNotificationRegression() {
                 default: name = AVAudioSession.routeChangeNotification
                 }
                 if scenario == "end" { end(Unmanaged.passUnretained(media).toOpaque()) }
-                else if scenario != "no_event" && scenario != "late" {
+                else if !["no_event", "late", "missing_event_shape"].contains(scenario) {
                     media.consumeNotification(name, route: scenario == "missing" ? nil : event, began: ProcessInfo.processInfo.systemUptime)
                     if scenario == "duplicate" { media.consumeNotification(name, route: event, began: ProcessInfo.processInfo.systemUptime) }
                 }
             }
+            // Processed input stays mono even when raw hardware exposes more
+            // channels. No raw-shape value is substituted into the converter.
             let graph = VoiceGraph(syntheticRate: 24000, inputRate: facts.sampleRate)
+            let processedChannels = graph.inputFormat.channelCount
             graph.startForTest = {
                 precondition(media.voiceProcessingSetup == nil, "setup exception survived engine start")
+                precondition(processedChannels == 1)
                 started = true
                 if scenario == "late" {
                     media.consumeNotification(AVAudioSession.routeChangeNotification,
@@ -2134,7 +2182,7 @@ func runVoiceSetupNotificationRegression() {
             return graph
         }
         let admitted = media.controlled { try? media.admittedGraph(generation: media.generation) }
-        let valid = scenario == "valid" || scenario == "no_event"
+        let valid = validCases.contains(scenario)
         precondition((admitted != nil) == valid, "VPIO setup admission mismatch: \(scenario)")
         precondition(started == (valid || scenario == "late"), "revoked setup started IO: \(scenario)")
         precondition(media.voiceProcessingSetup == nil)
@@ -2142,8 +2190,9 @@ func runVoiceSetupNotificationRegression() {
         media.retire(); media.controlled {}
         media.graphForTest = nil
         media.sessionFactsForTest = nil
+        admitted?.startForTest = nil
     }
-    print("PASS: actual owner VPIO-enable orchestration, stable one-event/no-event setup, 17 invalid lifecycle/identity/format families, closed-before-start; synthetic starter, no IO")
+    print("PASS: actual owner VPIO-enable orchestration, four valid stable/raw-shape families, \(invalid.count) invalid hardware/output/format/lifecycle families, closed-before-start; synthetic starter, no IO")
 }
 
 func runSharedGraphRegression() {

@@ -474,30 +474,50 @@ succeeded. Sharing-on trials separately recorded engine-start error 2003329396
 observed conditions, not one established cause. Readiness-only and standalone
 VP probe success do not establish normal-app first-media success.
 
-The owner now scopes one pending route8 snapshot to its own synchronous VP-enable
-call on a newly created graph. The callback grants no readiness. Before engine
-prepare/start it requires exact initial/previous/current/final route identity,
-desired category/mode/options, input availability, sample rate and channel counts.
-It closes the scope immediately after the setter, without a timer or retry;
-missing/duplicate/foreign/late events, changed facts, other lifecycle events and
-End remain fail-closed. No changed channel shape is silently adopted. A known
-revoked owner cannot proceed to engine start. End revokes generation and this
-scope before waiting for serialized foreign cleanup. `vp_setup_closed` reports
-comparison facts without port names/UIDs; fresh device verification remains
-required, and a conservative fact mismatch remains an unavailable-media result.
+The subsequent `ede04606` silent sharing-off trial exposed an overly strict
+comparison: session raw input channels changed from 1 to 4 during VPIO enablement,
+while category/mode, sample rate and output channel count stayed unchanged. The
+old route comparison included port channel counts and could not independently
+establish whether physical UIDs matched; it rejected the transition before start.
+
+The owner scopes one pending route8 snapshot to its own synchronous VP-enable
+call on a newly created graph. The callback grants no readiness. Input physical
+identity (nonempty UID/type and cardinality) stays strict and private. Only raw
+input-channel shape may settle differently, with positive known channel counts,
+unchanged desired category/mode/options, input availability, sample rate and
+complete output identity/shape. The pending previous route must exactly match
+the initial snapshot, and pending current facts must exactly match settled final
+facts. Without a pending event, all final facts must remain unchanged. Processed
+engine IO-format/capability checks and the mono 24 kHz converter path are unchanged;
+raw hardware channel counts are never substituted into that path.
+
+The scope closes immediately after the setter, without a timer or retry, before
+post-setter getters or engine start. Missing/duplicate/foreign/late events,
+unknown UIDs, mismatched settled facts, output/rate changes, other lifecycle
+events and End remain fail-closed. A known revoked owner cannot proceed to engine
+start. End revokes generation and this scope before waiting for serialized
+foreign cleanup. `vp_setup_closed` reports separate input-hardware/output-route
+and pending/final equality booleans without names/UIDs. Physical verification
+remains required; synthetic raw-shape acceptance is not native DSP success.
 
 [Apple's Device Hub guide](https://developer.apple.com/documentation/xcode/interacting-with-your-app-in-device-hub)
 explicitly documents camera/microphone access conflicts while interacting with a
 physical device in Device Hub. An active sharing view therefore cannot establish
 reliable iPhone microphone qualification. This constraint does not mean every
-2003329396 error is caused by sharing, nor authorize a capture bypass. The requested
-sharing-on acoustic gate remains blocked pending an approved test arrangement;
-no current silent run is an acoustic or provider qualification.
+2003329396 error is caused by sharing, nor authorize a capture bypass. The operator
+has approved sharing off during acoustic trials, with sharing on only before and
+afterward for status inspection. Silent native validation and fresh qualification
+still precede those trials; no current silent run is an acoustic or provider
+qualification.
 
 The command channel reports a full bounded queue separately from a disconnected
 worker. End on a finished worker joins its completed cleanup and returns a safe
 idle snapshot; a stop flag alone is not completion. Explicit Connect/Recover
-retains its existing bounded retirement check before replacing the worker. These
+retains its existing bounded retirement check before replacing the worker.
+Readiness loss alone is not evidence of cleanup failure: final local End preserves
+the causal disconnect reason. Explicit End with unavailable media reports
+"Device media unavailable; explicitly Connect / Recover, then Start" while
+retaining readiness/Start fences and unfinished/failed cleanup checks. These
 software checks do not establish the native cause or a successful physical
 recovery/acoustic trial.
 
