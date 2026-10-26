@@ -2259,6 +2259,32 @@ func runVoiceSetupNotificationRegression() {
     print("PASS: actual owner VPIO-enable orchestration, four valid stable/raw-shape families, \(invalid.count) invalid hardware/output/format/lifecycle families, closed-before-start; synthetic starter, no IO")
 }
 
+#if KIKI_RUST_FINALIZATION_TESTS
+@_silgen_name("kiki_ios_test_finalize_output")
+private func rustFinalizeOutputForTest(_ owner: UnsafeMutableRawPointer, _ scenario: UInt32) -> Int32
+func runRustFinalizationRegression() {
+    for scenario: UInt32 in [0, 1, 2] {
+        let media = DeviceOwner(token: 940 + UInt64(scenario), rate: 24000, frame: 480, inputCap: 480000, outputCap: 48000, rangeCap: 256)
+        media.ready = true
+        media.graphForTest = { _ in VoiceGraph(syntheticRate: 24000, inputRate: 48000) }
+        precondition(media.beginOutput() == 0)
+        let graph = media.graph!
+        let range = media.appendRange(count: 100, start: 0)!
+        media.finalCount = 100
+        media.complete(range, generation: media.generation, callbackType: .dataPlayedBack)
+        precondition(media.played == 100 && media.ranges.isEmpty)
+        graph.rejectMute = scenario != 1
+        // Rust Drop releases this retained handle after its real finalizer call.
+        let result = rustFinalizeOutputForTest(Unmanaged.passRetained(media).toOpaque(), scenario)
+        precondition(result == 1, "Rust/native finalization admitted failed cleanup or lost normal/interrupt result: \(scenario)")
+        media.controlled {}
+        precondition(media.graph == nil && !graph.running && !graph.playing)
+        media.graphForTest = nil
+    }
+    print("PASS: real Rust finish_output/native C ABI rejects mute-failed normal completion, accepts successful cleanup, preserves interrupted cursor; synthetic IO only")
+}
+#endif
+
 func runActivationPreparationRegression() {
     let route = RouteIdentity(inputs: [.init(uid: "test-input", type: "MicrophoneBuiltIn", channels: 1)],
                               outputs: [.init(uid: "test-output", type: "Speaker", channels: 2)])

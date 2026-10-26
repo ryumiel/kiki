@@ -676,13 +676,19 @@ mod tests {
             "{}",
             unavailable.message
         );
-        for _ in 0..2 {
+        let cause = transport.snapshot().recovery;
+        assert!(!cause.is_empty());
+        for attempt in 0..2 {
             let ended = state
                 .end_attached()
                 .await
                 .expect("End on a finished worker must be safe");
             assert!(!ended.operation_active && !ended.ptt_pressed);
             assert!(!ended.service_ready && !ended.input_ready && !ended.output_ready);
+            assert_eq!(
+                ended.recovery, cause,
+                "End attempt {attempt} erased the causal reason"
+            );
         }
         assert!(
             transport.cleanup_complete(),

@@ -215,7 +215,7 @@ impl ClientTransport {
             if owner.take().is_some_and(|join| join.join().is_err()) {
                 self.snapshot.lock().recovery = "Native client worker cleanup failed".into();
             }
-        } else {
+        } else if owner.is_some() {
             self.snapshot.lock().recovery = "Native client worker is still cleaning up".into();
         }
     }
@@ -2034,6 +2034,28 @@ mod tests {
             assert!(Instant::now() < until);
             thread::yield_now();
         }
+        assert!(transport.cleanup_complete());
+    }
+
+    #[test]
+    fn panicked_worker_cleanup_failure_survives_repeated_end() {
+        let state = snapshot(Path::new("unused-test-endpoint"));
+        let transport = ClientTransport::finished_for_test(state);
+        transport.stop(); // Reap the actual normal worker before the failure fixture.
+        let join = thread::spawn(|| panic!("controlled worker join failure"));
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while !join.is_finished() {
+            assert!(Instant::now() < deadline);
+            thread::yield_now();
+        }
+        *transport.join.lock() = Some(join);
+        let ended = transport
+            .end_finished()
+            .expect("failed worker must have finished cleanup");
+        assert_eq!(ended.recovery, "Native client worker cleanup failed");
+        assert!(!ended.input_ready && !ended.output_ready && !ended.operation_active);
+        let again = transport.end_finished().unwrap();
+        assert_eq!(again.recovery, ended.recovery);
         assert!(transport.cleanup_complete());
     }
 

@@ -1,11 +1,18 @@
 import Foundation
 @_cdecl("kiki_ios_audio_status")
 func audioStatusForTest(_ bytes: UnsafePointer<UInt8>, _ length: UInt32) { captureAudioStatusForTest(bytes, length) }
+#if !KIKI_RUST_FINALIZATION_TESTS
 @_cdecl("kiki_ios_media_retired")
 func retiredSignalForTest(_ token: UInt64) {}
+#endif
 @main
 struct MediaTests {
     static func main() {
+        #if KIKI_RUST_FINALIZATION_TESTS
+        if CommandLine.arguments.dropFirst().first == "rust-finalization" { runRustFinalizationRegression(); return }
+        #else
+        if CommandLine.arguments.dropFirst().first == "rust-finalization" { fatalError("rust-finalization requires the documented Rust-linked test build") }
+        #endif
         if CommandLine.arguments.dropFirst().first == "activation-preparation" { runActivationPreparationRegression() }
         else if CommandLine.arguments.dropFirst().first == "warm-output-graph" { runWarmOutputGraphRegression() }
         else if CommandLine.arguments.dropFirst().first == "warm-operation-graph" { runWarmOperationGraphRegression() }

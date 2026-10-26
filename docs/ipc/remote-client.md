@@ -518,7 +518,10 @@ qualification.
 
 The command channel reports a full bounded queue separately from a disconnected
 worker. End on a finished worker joins its completed cleanup and returns a safe
-idle snapshot; a stop flag alone is not completion. Explicit Connect/Recover
+idle snapshot; a stop flag alone is not completion. Repeating End after the
+handle has already been reaped preserves its causal recovery reason. Unfinished
+handles still report pending cleanup, and a panicked join retains its failure
+rather than becoming a false "still cleaning up" result. Explicit Connect/Recover
 retains its existing bounded retirement check before replacing the worker.
 Readiness loss alone is not evidence of cleanup failure: final local End preserves
 the causal disconnect reason. Explicit End with unavailable media reports
@@ -609,6 +612,16 @@ Connect/Recover before a fresh Start. No End-specific route8 exemption or automa
 resume is added. The silent driver observes closure, then validates final idle
 readiness through its explicit recovery path rather than assuming stable Ready
 immediately after End.
+
+Normal iOS output finalization rechecks native readiness after stopping the
+identified output. Measured drain alone cannot authorize `complete` when that
+cleanup retires native authority. The existing worker treats finalization error
+as output failure; interruption still returns only the conservative measured
+cursor even when readiness is lost. The source-owned `rust-finalization` native
+harness case crosses the real Rust adapter/Swift C ABI with a synthetic renderer
+and verifies failed cleanup, successful completion and interruption separately;
+see the [module test commands](../../crates/kiki-desktop/src/README.md#ios-client-and-native-media).
+It performs no native IO and does not qualify physical playback.
 
 Successful capture/output diagnostics include `vp_input_enabled`,
 `vp_output_enabled`, `vp_input_muted` and `vp_agc_enabled`. Apple documents AGC as

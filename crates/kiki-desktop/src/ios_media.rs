@@ -337,8 +337,13 @@ impl DeviceMedia {
         if !self.progress()?.complete {
             return Err(MediaError::Sequence);
         }
+        // SAFETY: this worker exclusively owns the retained native handle;
+        // stop_output is synchronous and retains no Rust pointer or buffer.
         unsafe {
             kiki_media_stop_output(self.owner);
+        }
+        if !self.is_ready() {
+            return Err(MediaError::Device);
         }
         self.retired_outputs.insert(output.into());
         self.output = None;
@@ -375,4 +380,57 @@ impl Drop for DeviceMedia {
             kiki_media_destroy(self.owner);
         }
     }
+}
+
+// Called only by the existing native regression harness linked with --cfg test.
+// It exercises real Rust finalization against the actual Swift C ABI. Swift owns
+// the synthetic completed-output fixture; production has no test entry point.
+/// # Safety
+/// `owner` is an exclusively driven, retained Swift test fixture. This call
+/// consumes that retained handle through DeviceMedia::drop, even on failure.
+#[cfg(test)]
+#[no_mangle]
+pub unsafe extern "C" fn kiki_ios_test_finalize_output(owner: *mut c_void, scenario: u32) -> i32 {
+    const OP: &str = "0123456789abcdef0123456789abcdef";
+    // SAFETY: the Swift harness transfers one passRetained handle, serializes
+    // fixture access, and does not release it. This DeviceMedia owns its single
+    // End/destroy on Drop; all native calls borrow it only synchronously.
+    let mut media = DeviceMedia {
+        owner,
+        token: 940 + u64::from(scenario),
+        frame: 480,
+        operation: Some(OP.into()),
+        capture: None,
+        output: Some("1".into()),
+        retired_inputs: HashSet::new(),
+        retired_outputs: HashSet::new(),
+        queued: 100,
+        played: 0,
+        final_count: Some(100),
+    };
+    let correct = media.is_ready()
+        && if scenario == 2 {
+            media.interrupt(OP, "1").is_ok_and(|cursor| cursor == 100)
+                && !media.is_ready()
+                && media.output.is_none()
+                && media.retired_outputs.contains("1")
+        } else {
+            let result = media.finish_output(OP, "1");
+            let measured_drain = media.played == 100;
+            if scenario == 0 {
+                measured_drain
+                    && matches!(result, Err(MediaError::Device))
+                    && !media.is_ready()
+                    && media.output.as_deref() == Some("1")
+                    && !media.retired_outputs.contains("1")
+            } else {
+                measured_drain
+                    && result.is_ok()
+                    && media.is_ready()
+                    && media.output.is_none()
+                    && media.retired_outputs.contains("1")
+            }
+        };
+    // Drop crosses the same native End/destroy boundary and releases the fixture.
+    i32::from(correct)
 }

@@ -166,6 +166,51 @@ state replaces SDK prepare/start/play; these modes emit no audio and collect no
 hardware input. The single graph lives until End/retirement after first admitted
 media; it never starts at Connect/Ready. The remote guide cites NC-05/NC-07 for
 local End stop and explicit fresh-authority recovery after native teardown.
+The `rust-finalization` case additionally crosses the real Rust adapter/native
+C ABI. It rejects completion after cleanup retires readiness, accepts normal
+successful cleanup and preserves conservative interruption cursors. Essential
+cases live in `ios_media.rs` and `DeviceMedia.swift`; the ignored wrapper below
+only includes those source owners. It adds no production FFI, build flag or
+dependency. First build the iOS Rust test dependencies with the command above,
+then compile/link the existing harness (from repository root):
+
+```bash
+KIKI_FINALIZATION_PROOF="${CARGO_TARGET_DIR:-$PWD/target}/ios-finalization-proof"
+python3 - <<'PY'
+import json, os, subprocess
+from pathlib import Path
+root = Path.cwd()
+target = Path(os.environ.get("CARGO_TARGET_DIR", "target")).resolve()
+proof = target / "ios-finalization-proof"
+proof.mkdir(exist_ok=True)
+wrapper = proof / "wrapper.rs"
+wrapper.write_text("".join(
+    f"#[path = {json.dumps(str(root / 'crates/kiki-desktop/src' / file), ensure_ascii=False)}] mod {module};\n"
+    for file, module in [("error.rs", "error"), ("ios_media.rs", "native_media")]
+))
+deps = target / "aarch64-apple-ios-sim/debug/deps"
+args = ["rustc", "--edition=2021", "--crate-type=staticlib",
+        "--target", "aarch64-apple-ios-sim", "--cfg", "test",
+        "--crate-name", "kiki_media_finalization_proof", str(wrapper),
+        "-L", f"dependency={deps}", "-L", f"dependency={target / 'debug/deps'}"]
+for crate in ["serde", "serde_json", "thiserror", "ts_rs"]:
+    artifact = max(deps.glob(f"lib{crate}-*.rlib"), key=lambda p: p.stat().st_mtime)
+    args += ["--extern", f"{crate}={artifact}"]
+subprocess.run(args + ["-o", str(proof / "libkiki_media_finalization_proof.a")], check=True)
+PY
+xcrun --sdk iphonesimulator swiftc -D KIKI_MEDIA_TESTS \
+  -D KIKI_RUST_FINALIZATION_TESTS -target arm64-apple-ios26.0-simulator \
+  -sdk "$(xcrun --sdk iphonesimulator --show-sdk-path)" \
+  crates/kiki-desktop/ios/DeviceMedia.swift crates/kiki-desktop/ios/MediaTests.swift \
+  "$KIKI_FINALIZATION_PROOF/libkiki_media_finalization_proof.a" \
+  -o "$KIKI_FINALIZATION_PROOF/finalization-tests"
+xcrun simctl spawn booted "$KIKI_FINALIZATION_PROOF/finalization-tests" rust-finalization
+```
+
+This is synthetic completion evidence, not actual DSP/acoustic playback. The
+standalone include may warn about unused unrelated adapter surfaces; normal
+Cargo/Clippy checks remain separate. No default media/capability cases are needed.
+
 The optional `voice-processing`, `voice-processing-active` and
 `native-vp-admission` capability cases require a microphone-declared Simulator
 bundle with granted permission; do not classify bare executable permission
