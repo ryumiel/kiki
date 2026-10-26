@@ -58,21 +58,14 @@ The selected Xcode Swift compiler builds the bridge without a plugin dependency.
 Foreground loss retires media immediately; explicit Connect/Recover is required
 to establish fresh idle readiness.
 
-Admitted iOS media uses one lazy shared AVAudioEngine with Voice Processing
-under the VoiceChat session mode. Connect does not start an engine or collect
-input. Output-only use keeps native VP input muted with no app tap; acknowledged
-PTT alone admits a tap and unmute. After first admitted media, one warmed graph
-remains native-muted and tap-free between turns until End/retirement stops it.
-Mute is not hardware-off. Native capability
-failure stops media without a fallback; Simulator logic coverage does not qualify
-physical DSP or audibility. The remote guide owns the precise lifecycle and
-observed capability limits.
-
-The normal client also exposes passive local audio metadata through a Rust-owned
-UI DTO and change events. Observation has no media or network authority and
-creates no session activation, graph or tap. Missing, paused and retired values
-remain explicit rather than becoming false hardware claims. Rio wire contracts
-are unchanged; the remote guide owns observation caveats.
+Native audio uses Apple's Voice Processing in voice-chat mode. The client
+exposes passive audio status without granting media or network authority. The
+[native implementation](../../crates/kiki-desktop/ios/DeviceMedia.swift) owns the
+engine lifecycle and observation mechanics; the
+[module documentation](../../crates/kiki-desktop/src/README.md#ios-client-and-native-media)
+explains its ownership boundary, and the
+[remote guide](../ipc/remote-client.md#passive-audio-status) explains user-visible
+limits. These local observations do not alter Rio wire contracts.
 
 ## Rationale
 
@@ -116,8 +109,9 @@ features and missing lifecycle behavior early.
 The Mac TCP adapter is implemented with deterministic conformance and scoped
 real-device loopback voice evidence in the
 [remote guide](../ipc/remote-client.md#verification-and-qualification). The iOS
-26+ client implementation reuses that worker and protocol; physical
-LAN/permission/interruption/foreground qualification remains pending.
+26+ client implementation reuses that worker and protocol. The guide records
+observed physical results and the deferred route qualification; full delivery
+qualification remains incomplete.
 The [remote-client spec](../specs/remote-client-voice-session.md) owns
 behavior and physical qualification, including a Host-owned drill and explicit
 fresh-drill recovery. The [Activity/Capability decision](activity-capability-and-client-boundaries.md)

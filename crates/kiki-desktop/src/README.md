@@ -80,7 +80,8 @@ player/tap use; output-only use remains muted/tap-free, and acknowledged PTT alo
 opens ingress. Release mutes before removing the tap, without stopping pending
 output; cancellation does not stop admitted input. After first admitted media,
 the muted, tap-free idle graph stays warm until End or retirement. Native mute is
-not hardware-off. The remote guide records actual DSP capability failures separately from synthetic native-owner lifecycle coverage.
+not hardware-off. The remote guide distinguishes observed capability limits
+from synthetic lifecycle coverage.
 
 [Passive audio observation](audio_status.rs) owns the local `AudioStatusSnapshot`
 DTO, `get_audio_status` command and `audio-status-changed` event. Swift observes
@@ -90,19 +91,11 @@ its initial read and discards stale work. Non-iOS builds report unsupported.
 The [remote guide](../../../docs/ipc/remote-client.md#passive-audio-status) owns
 field caveats, observation lifecycle and qualification limits.
 
-Metadata-only native proof can run the existing compiled harness with the
-`audio-status` argument for scalar/fact checks, or `audio-status-observer` for
-the production observer's asynchronous orchestration. `audio-status-commit` and
-`audio-status-commit-encoded` inject invalidation during system reads and after
-encoding to check the final publication fence and callback reentry.
-`audio-status-retirement` holds the actual retirement producer at the foreign-stop
-boundary; `audio-status-retirement-gap` holds it after owner unlock but before
-the observer signal. Both check captured-generation rejection and one cleanup.
-The orchestration modes substitute only SDK scheduling/registration and read-only
-system metadata, and capture actual serialized publications. It covers blocked ingress bursts, owner/lifetime fences,
-one reusable timer, late deadlines/completions and source cleanup. All metadata modes
-construct no engine, start no session and perform no input/output. While voice
-testing is prohibited, do not run the default media, shared-graph or native capability cases merely to check this panel.
+The [native test entry point](../ios/MediaTests.swift) owns available selectors;
+[DeviceMedia.swift](../ios/DeviceMedia.swift) owns their assertions. Choose a
+metadata-only case when inspecting observation without audio IO. Synthetic
+owner tests and actual SDK capability probes establish different things; neither
+is physical acoustic qualification.
 
 The [remote guide](../../../docs/ipc/remote-client.md#ios-build-install-and-run)
 owns build/install/run and recorded qualification. Focused tests, from repo root:
@@ -142,34 +135,10 @@ for scenario in positive gap overlap timestamp rate frames format capacity late;
 done
 ```
 
-The native harness covers converter continuity/tail, sample/range bounds,
-contiguous completion, stalled-output deadlines, setup/retirement races, invalid
-capture evidence and late callbacks. The production notification consumer is also
-checked with deterministic route facts for the single initial category-change
-exception, exact route/configuration/format matching, pending preparation and
-closure before media use or retirement. It does not establish actual microphone
-permission handling or certify output acoustics. Shared-graph owner tests use a
-compile-time-only synthetic IO double and are explicitly not native DSP evidence.
-The no-IO `activation-preparation` mode exercises the actual preparation arming,
-commit and notification consumer for initial category setup and activation-only
-Recover. It verifies one attempt/event per owner, pending/delayed exact facts,
-failure/stale/media/End fences and fresh-owner readiness without session activation.
-The metadata-only `vp-setup-notifications`, `vp-revoked-start` and
-`vp-end-during-setup` modes exercise actual owner setup/notification/End
-orchestration with a synthetic starter and stopped graph. They perform no native
-IO, tap or PCM retention: they prove bounded setup admission/fencing, not DSP or
-physical capability. The setup scope accepts one setter-scoped route8 with exact
-settled facts: only raw input channels may change on the same physical input,
-while output/configuration/rate and processed formats stay guarded. It closes
-before engine start; all other notifications retain retirement. The remote guide owns the Device Hub microphone constraint
-and remaining physical comparison.
-`warm-operation-graph`, `warm-output-graph` and `shared-graph` exercise repeated
-admission/release, muted/tap-free operation gaps, output cursors/cancellation and
-End/fault cleanup with the explicit synthetic IO double. Its running/player
-state replaces SDK prepare/start/play; these modes emit no audio and collect no
-hardware input. The single graph lives until End/retirement after first admitted
-media; it never starts at Connect/Ready. The remote guide cites NC-05/NC-07 for
-local End stop and explicit fresh-authority recovery after native teardown.
+The commands above are representative examples. Consult the linked test entry
+point and source for the complete selector set and asserted invariants. Synthetic
+shared-graph fixtures do not qualify native DSP or permission behavior.
+
 The `rust-finalization` case additionally crosses the real Rust adapter/native
 C ABI. It rejects completion after cleanup retires readiness, accepts normal
 successful cleanup and preserves conservative interruption cursors. Essential
@@ -219,8 +188,8 @@ The optional `voice-processing`, `voice-processing-active` and
 `native-vp-admission` capability cases require a microphone-declared Simulator
 bundle with granted permission; do not classify bare executable permission
 failure as DSP failure. The active probe counts callback metadata only. The
-remote guide records the tested runtime limits and fail-closed result. Frontend tests under `desktop/` cover
-explicit endpoint recovery, control availability and pointer-held PTT release.
+remote guide records the tested runtime limits. The [frontend tests](../../../desktop/src/__tests__)
+own UI regression coverage.
 
 The native [XCUITest source](../ios/UITests/ClientIdleUITests.swift) drives the
 separately installed app through public accessibility. The standalone

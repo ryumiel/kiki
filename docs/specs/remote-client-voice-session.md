@@ -93,24 +93,16 @@ resolve constraints affecting an exchange before implementing that exchange.
   interruptions, foreground loss, network loss, and explicit fresh-drill
   restart. Loopback and simulator evidence cannot satisfy this final gate.
 
+Stop media and attempt End while runnable on foreground loss. Returning
+foreground or restoring permission, route or connectivity requires explicit
+recovery and Start. Qualification must distinguish observed scene retirement
+from a dedicated audio-session interruption callback and must not claim either
+without evidence.
+
 The [remote IPC guide](../ipc/remote-client.md#verification-and-qualification)
-records completed deterministic conformance and the 2026-10-24 MacBook Air
-acoustic General/Fallon/recovery observations separately. Synthesized pilot
-stimulus used physical microphone/speakers; it was not a human pilot test.
-The guide also records the current physical iPhone 12 mini General and continuous
-Fallon acoustic passes, silent Home/foreground recovery, idle microphone/local
-network denial with explicit recovery, and controlled TCP closes during capture
-and playback. A real Training Host crash/restart also yielded an explicitly
-fresh initial briefing. Subsequent self-paced lock and Siri checks established
-scene retirement and stopped native media without automatic resumption, followed
-by explicit idle recovery. Lock occurred after input release; Siri supplied no
-dedicated audio-interruption callback evidence; its earlier scene fence stopped
-media. Physical qualification remains incomplete because headset route
-qualification is deferred. Stop media and
-attempt End while runnable on foreground loss; returning foreground or restoring
-permission/route requires explicit
-recovery and Start. The guide links the official Apple integration constraints
-and owns the reproducible setup and remaining physical test procedure.
+owns reproducible setup and the qualification summary. Recorded successes do
+not waive uncompleted acceptance cases; the physical gate remains incomplete
+while required route qualification is deferred.
 
 ## Minimal Mac delivery and verification
 
