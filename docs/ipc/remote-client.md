@@ -739,7 +739,8 @@ protocol matrix stay in automated or Simulator checks. Idle bootstrap is setup,
 not voice acceptance. The continuous Fallon driver is supplied for explicit
 selection, together with fixture-loss and operator-retirement drivers. The current
 physical record below supplies the continuous Fallon result. Controlled physical TCP loss and fresh-drill recovery are recorded below;
-operator route/interruption/lock cases remain separate gates.
+operator route and dedicated audio-interruption callback coverage remain
+separate gates; the current record includes scoped lock/Siri scene retirement.
 
 ### Deterministic production Rio gateway for iOS
 
@@ -1144,17 +1145,30 @@ accepted first frames and terminal acknowledgements; it did not inject PCM or
 replace the provider/session policy. These were synthesized acoustic stimuli,
 not human pilot input.
 
-Headset route qualification is unavailable because the operator cannot currently
-use earphones. Live lock and Siri/OS interruption were not qualified. A setup
-retirement before an operator cue and a later lock window that expired before
-the action establish no lock result. Manual repeated PTT against the no-reply
-silent fixture also establishes neither a production microphone failure nor a
-General repeat-turn pass. Normal General/OpenAI was restored afterward, with
-explicit idle readiness verified without Start or capture. The silent
-Home/foreground pass does not qualify interruption during active speech.
-Controlled TCP-close results do not establish Wi-Fi blackhole or dynamic
-packet-loss behavior. The physical gate, issue acceptance and milestone closeout
-therefore remain incomplete.
+Subsequent self-paced lock and Siri checks used the same signed native app,
+normal General/OpenAI Host, Device Hub interaction off and no spoken stimulus.
+The operator confirmed each action and reopened Kiki. Both runs admitted an
+actual first 480-sample native frame before scene retirement and recorded the
+engine stopped afterward. For lock, release muted input before scene deactivation;
+this qualifies retirement of the warmed graph, not an unmuted microphone at the
+exact scene transition. For Siri, capture began with both VP nodes/AGC enabled
+and native input unmuted, then `UISceneWillDeactivateNotification` retired media.
+No dedicated AVAudioSession interruption callback was observed. The recorded
+scene-retirement-to-engine-stop intervals were approximately 29 ms for lock and
+79 ms for Siri; these observations are not latency guarantees.
+
+Both post-return inspections showed Disconnected/Unknown, an empty transcript
+and disabled Start/PTT without automatic resumption. A subsequent explicit
+idle-recovery test returned Ready with an empty transcript without Start or
+capture. Earlier pre-cue and expired-window lock attempts remain excluded, as
+does manual repeated PTT against the no-reply fixture; those observations prove
+neither a production microphone failure nor a General repeat-turn pass.
+
+Headset route qualification is explicitly deferred. Siri-triggered scene
+retirement does not establish dedicated audio-interruption callback handling on
+physical hardware. Controlled TCP-close results do not establish Wi-Fi blackhole
+or dynamic packet-loss behavior. The physical gate, issue acceptance and
+milestone closeout remain incomplete.
 
 The client declares microphone and local-network purposes in
 `crates/kiki-desktop/Info.ios.plist` and handles microphone permission denial

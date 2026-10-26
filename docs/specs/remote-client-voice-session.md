@@ -101,8 +101,12 @@ The guide also records the current physical iPhone 12 mini General and continuou
 Fallon acoustic passes, silent Home/foreground recovery, idle microphone/local
 network denial with explicit recovery, and controlled TCP closes during capture
 and playback. A real Training Host crash/restart also yielded an explicitly
-fresh initial briefing. Physical qualification remains incomplete: route changes,
-OS interruptions and lock still require their own evidence. Stop media and
+fresh initial briefing. Subsequent self-paced lock and Siri checks established
+scene retirement and stopped native media without automatic resumption, followed
+by explicit idle recovery. Lock occurred after input release; Siri supplied no
+dedicated audio-interruption callback evidence. Physical qualification remains
+incomplete: headset route qualification is deferred and dedicated OS audio
+interruption callback handling remains unqualified. Stop media and
 attempt End while runnable on foreground loss; returning foreground or restoring
 permission/route requires explicit
 recovery and Start. The guide links the official Apple integration constraints
