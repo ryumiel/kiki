@@ -8,6 +8,8 @@ mod client_transport;
 #[cfg(target_os = "ios")]
 mod error;
 #[cfg(target_os = "ios")]
+mod media_policy;
+#[cfg(target_os = "ios")]
 mod native_client;
 #[cfg(target_os = "ios")]
 #[path = "ios_media.rs"]

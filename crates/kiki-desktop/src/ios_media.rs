@@ -1,6 +1,10 @@
 //! iOS device owner. Rust owns identities; Swift owns engines and copied PCM.
 use crate::error::NativeMediaError as MediaError;
-use std::collections::HashSet;
+use crate::media_policy::{
+    CaptureFrames, CapturePolicy, CompletionRanges, OperationPolicy, PlaybackPolicy, FRAME,
+    INPUT_CAP, OUTPUT_CAP, RETIRED_CAP, WIRE_RATE,
+};
+pub(crate) use crate::media_policy::{FinalAudio, Progress};
 use std::ffi::c_void;
 use std::io::Write;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -23,12 +27,10 @@ extern "C" {
     fn kiki_media_ready(owner: *mut c_void) -> i32;
     fn kiki_media_capture(owner: *mut c_void, start: i32) -> i32;
     fn kiki_media_read(owner: *mut c_void, pcm: *mut i16, capacity: u32) -> i32;
-    fn kiki_media_total(owner: *mut c_void) -> u64;
     fn kiki_media_output(owner: *mut c_void) -> i32;
     fn kiki_media_queue(owner: *mut c_void, pcm: *const i16, count: u32, start: u64) -> i32;
-    fn kiki_media_done(owner: *mut c_void, count: u64) -> i32;
-    fn kiki_media_progress(owner: *mut c_void, cursor: *mut u64) -> i32;
-    fn kiki_media_stop_output(owner: *mut c_void) -> u64;
+    fn kiki_media_event(owner: *mut c_void, start: *mut u64, end: *mut u64) -> i32;
+    fn kiki_media_stop_output(owner: *mut c_void) -> i32;
     fn kiki_media_end(owner: *mut c_void);
 }
 
@@ -54,27 +56,21 @@ pub(crate) fn device_names(
         )
         .collect()
 }
-pub(crate) struct FinalAudio {
-    pub frames: Vec<Vec<i16>>,
-    pub final_samples: u64,
+struct Capture {
+    policy: CapturePolicy,
+    wire: CaptureFrames,
 }
-pub(crate) struct Progress {
-    pub cursor: u64,
-    pub complete: bool,
+struct Output {
+    policy: PlaybackPolicy,
+    ranges: CompletionRanges,
+    clock: Instant,
 }
-
 pub(crate) struct DeviceMedia {
     owner: *mut c_void,
     token: u64,
-    frame: usize,
-    operation: Option<String>,
-    capture: Option<String>,
-    output: Option<String>,
-    retired_inputs: HashSet<String>,
-    retired_outputs: HashSet<String>,
-    queued: u64,
-    played: u64,
-    final_count: Option<u64>,
+    policy: OperationPolicy,
+    capture: Option<Capture>,
+    output: Option<Output>,
 }
 // SAFETY: the worker exclusively owns this retained handle and may move it
 // between threads without concurrent Rust access. Swift serializes native state
@@ -89,21 +85,6 @@ impl DeviceMedia {
             );
             return Err(MediaError::Device);
         }
-        let profile: serde_json::Value =
-            serde_json::from_str(include_str!("../../../contracts/native-client-v2.json"))
-                .map_err(|_| MediaError::Device)?;
-        let number = |value: &serde_json::Value| {
-            value
-                .as_u64()
-                .and_then(|n| u32::try_from(n).ok())
-                .ok_or(MediaError::Device)
-        };
-        let rate = number(&profile["audio"]["sample_rate_hz"])?;
-        let frame = number(&profile["audio"]["max_frame_samples"])?;
-        let cap = number(&profile["limits"]["max_utterance_samples"])?;
-        if rate == 0 || frame == 0 || cap == 0 {
-            return Err(MediaError::Device);
-        }
         let token = NEXT_OWNER.fetch_add(1, Ordering::Relaxed);
         let began = Instant::now();
         let _ = writeln!(
@@ -112,7 +93,16 @@ impl DeviceMedia {
         );
         // SAFETY: validated scalar limits cross a synchronous constructor; Swift
         // returns a retained owner or null and receives no borrowed Rust pointer.
-        let owner = unsafe { kiki_media_create(token, rate, frame, cap, 48_000, 256) };
+        let owner = unsafe {
+            kiki_media_create(
+                token,
+                WIRE_RATE as u32,
+                FRAME as u32,
+                INPUT_CAP as u32,
+                OUTPUT_CAP as u32,
+                RETIRED_CAP as u32,
+            )
+        };
         if owner.is_null() {
             let _ = writeln!(
                 std::io::stdout(),
@@ -123,15 +113,9 @@ impl DeviceMedia {
         let media = Self {
             owner,
             token,
-            frame: frame as usize,
-            operation: None,
+            policy: OperationPolicy::ready(),
             capture: None,
             output: None,
-            retired_inputs: HashSet::new(),
-            retired_outputs: HashSet::new(),
-            queued: 0,
-            played: 0,
-            final_count: None,
         };
         // Preparation runs asynchronously on main. This wait is on the socket
         // worker, before hello media_ready, and never waits for permission UI.
@@ -162,7 +146,9 @@ impl DeviceMedia {
     pub(crate) fn is_ready(&self) -> bool {
         // SAFETY: self owns the retained handle until Drop; Swift synchronizes
         // readiness reads with callbacks, and this call retains no Rust pointer.
-        unsafe { kiki_media_ready(self.owner) == 1 }
+        self.policy.ready
+            && RETIRED_OWNER.load(Ordering::Acquire) != self.token
+            && unsafe { kiki_media_ready(self.owner) == 1 }
     }
     pub(crate) fn is_capturing(&self) -> bool {
         self.capture.is_some()
@@ -171,43 +157,60 @@ impl DeviceMedia {
         if !self.is_ready() {
             return Err(MediaError::Device);
         }
-        if self.operation.as_deref() != Some(operation) {
+        if self.policy.ended || self.policy.operation != operation {
             return Err(MediaError::Identity);
         }
         Ok(())
+    }
+    fn revoke<T>(&mut self, error: MediaError) -> Result<T, MediaError> {
+        self.policy.ready = false;
+        // SAFETY: the sole owner synchronously fences/silences native resources.
+        unsafe {
+            kiki_media_end(self.owner);
+        }
+        Err(error)
     }
     pub(crate) fn new_operation(&mut self, operation: &str) -> Result<(), MediaError> {
         if !self.is_ready() {
             return Err(MediaError::Device);
         }
-        if self.operation.is_some()
-            || operation.len() != 32
-            || !operation
-                .bytes()
-                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
-        {
-            return Err(MediaError::Identity);
-        }
-        self.operation = Some(operation.into());
-        self.retired_inputs.clear();
-        self.retired_outputs.clear();
-        Ok(())
+        self.policy
+            .new_operation(operation, self.capture.is_some() || self.output.is_some())
     }
     pub(crate) fn admit(&mut self, operation: &str, utterance: &str) -> Result<(), MediaError> {
         self.check(operation)?;
-        if self.capture.is_some()
-            || !valid_id(utterance)
-            || self.retired_inputs.contains(utterance)
-            || self.retired_inputs.len() >= 256
-        {
-            return Err(MediaError::Identity);
-        }
-        // SAFETY: this worker owns the live retained handle; Swift serializes
-        // capture admission and borrows it only for this synchronous call.
+        self.policy
+            .admit_capture(operation, utterance, self.capture.is_some())?;
+        let policy = CapturePolicy::new(operation, utterance)?;
+        // SAFETY: exclusively owned live handle; no borrowed context escapes.
         if unsafe { kiki_media_capture(self.owner, 1) } != 0 {
-            return Err(MediaError::Stream);
+            return self.revoke(MediaError::Stream);
         }
-        self.capture = Some(utterance.into());
+        self.capture = Some(Capture {
+            policy,
+            wire: CaptureFrames::new(),
+        });
+        Ok(())
+    }
+    fn read_samples(&mut self) -> Result<(), MediaError> {
+        for _ in 0..64 {
+            let mut pcm = [0; FRAME];
+            // SAFETY: Swift copies at most capacity samples synchronously and
+            // retains neither this stack pointer nor any Rust callback context.
+            let count = unsafe { kiki_media_read(self.owner, pcm.as_mut_ptr(), FRAME as u32) };
+            if count < 0 || count as usize > FRAME {
+                return self.revoke(MediaError::Loss);
+            }
+            if count == 0 {
+                break;
+            }
+            let capture = self.capture.as_mut().ok_or(MediaError::Identity)?;
+            for sample in &pcm[..count as usize] {
+                if let Err(error) = capture.wire.push(*sample) {
+                    return self.revoke(error);
+                }
+            }
+        }
         Ok(())
     }
     pub(crate) fn drain_input(
@@ -216,28 +219,15 @@ impl DeviceMedia {
         utterance: &str,
     ) -> Result<Vec<Vec<i16>>, MediaError> {
         self.check(operation)?;
-        if self.capture.as_deref() != Some(utterance) {
-            return Err(MediaError::Identity);
-        }
-        self.read_frames()
-    }
-    fn read_frames(&mut self) -> Result<Vec<Vec<i16>>, MediaError> {
-        let mut frames = Vec::new();
-        for _ in 0..64 {
-            let mut pcm = vec![0; self.frame];
-            // SAFETY: the owned handle is live and pcm provides frame writable
-            // samples; Swift bounds its write by capacity and retains no pointer.
-            let count = unsafe { kiki_media_read(self.owner, pcm.as_mut_ptr(), self.frame as u32) };
-            if count < 0 || count as usize > self.frame {
-                return Err(MediaError::Loss);
-            }
-            if count == 0 {
-                return Ok(frames);
-            }
-            pcm.truncate(count as usize);
-            frames.push(pcm);
-        }
-        // A full bounded drain is valid; the native queue itself never exceeds 64 frames.
+        self.capture
+            .as_ref()
+            .ok_or(MediaError::Identity)?
+            .policy
+            .check(operation, utterance)?;
+        self.read_samples()?;
+        let capture = self.capture.as_mut().ok_or(MediaError::Identity)?;
+        let frames = std::mem::take(&mut capture.wire.frames);
+        capture.policy.account(&frames, None)?;
         Ok(frames)
     }
     pub(crate) fn release(
@@ -246,50 +236,48 @@ impl DeviceMedia {
         utterance: &str,
     ) -> Result<FinalAudio, MediaError> {
         self.check(operation)?;
-        if self.capture.as_deref() != Some(utterance) {
-            return Err(MediaError::Identity);
-        }
-        self.retired_inputs.insert(utterance.into());
-        self.capture = None;
-        // SAFETY: this worker owns the retained handle through synchronous
-        // capture release; Swift serializes callbacks and retains no Rust state.
+        self.capture
+            .as_ref()
+            .ok_or(MediaError::Identity)?
+            .policy
+            .check(operation, utterance)?;
+        self.policy.retire_capture(utterance);
+        // SAFETY: release closes native ingress before mute/tap removal and EOF.
         if unsafe { kiki_media_capture(self.owner, 0) } != 0 {
-            return Err(MediaError::Loss);
+            return self.revoke(MediaError::Loss);
         }
-        let frames = self.read_frames()?;
-        Ok(FinalAudio {
-            frames,
-            // SAFETY: the retained handle remains owned by self; Swift locks
-            // its scalar counter read and borrows no Rust memory.
-            final_samples: unsafe { kiki_media_total(self.owner) },
-        })
+        self.read_samples()?;
+        let mut capture = self.capture.take().ok_or(MediaError::Identity)?;
+        let audio = capture.wire.finish();
+        capture
+            .policy
+            .account(&audio.frames, Some(audio.final_samples))?;
+        Ok(audio)
     }
     pub(crate) fn begin_output(&mut self, operation: &str, output: &str) -> Result<(), MediaError> {
         self.check(operation)?;
-        if self.output.is_some()
-            || !valid_id(output)
-            || self.retired_outputs.contains(output)
-            || self.retired_outputs.len() >= 256
-        {
-            return Err(MediaError::Identity);
-        }
-        // SAFETY: self exclusively owns the retained handle; synchronous Swift
-        // output admission serializes native state and retains no Rust pointer.
+        self.policy
+            .admit_output(operation, output, self.is_ready(), self.output.is_some())?;
+        let policy = PlaybackPolicy::new(operation, output)?;
+        // SAFETY: scalar admission borrows only this exclusively retained handle.
         if unsafe { kiki_media_output(self.owner) } != 0 {
-            return Err(MediaError::Stream);
+            return self.revoke(MediaError::Stream);
         }
-        self.output = Some(output.into());
-        self.queued = 0;
-        self.played = 0;
-        self.final_count = None;
+        self.output = Some(Output {
+            policy,
+            ranges: CompletionRanges::new(),
+            clock: Instant::now(),
+        });
         Ok(())
     }
     fn check_output(&self, operation: &str, output: &str) -> Result<(), MediaError> {
         self.check(operation)?;
-        if self.output.as_deref() != Some(output) || self.retired_outputs.contains(output) {
-            return Err(MediaError::Retired);
-        }
-        Ok(())
+        self.policy.check_output(output)?;
+        self.output
+            .as_ref()
+            .ok_or(MediaError::Retired)?
+            .policy
+            .check(operation, output)
     }
     pub(crate) fn queue_output(
         &mut self,
@@ -299,19 +287,26 @@ impl DeviceMedia {
         pcm: &[i16],
     ) -> Result<(), MediaError> {
         self.check_output(operation, output)?;
-        if pcm.is_empty()
-            || pcm.len() > self.frame
-            || start != self.queued
-            || self.final_count.is_some()
-        {
-            return Err(MediaError::Sequence);
-        }
-        // SAFETY: pcm is readable for its checked count throughout this call;
-        // Swift copies samples before returning and self owns the live handle.
+        let current = self.output.as_mut().ok_or(MediaError::Retired)?;
+        let admission = current
+            .policy
+            .validate_queue(operation, output, start, pcm.len())
+            .and_then(|end| current.ranges.admit(start, end).map(|()| end));
+        let end = match admission {
+            Ok(end) => end,
+            Err(error) => return self.revoke(error),
+        };
+        // SAFETY: checked readable PCM is copied by Swift before returning.
         if unsafe { kiki_media_queue(self.owner, pcm.as_ptr(), pcm.len() as u32, start) } != 0 {
-            return Err(MediaError::Overflow);
+            return self.revoke(MediaError::Overflow);
         }
-        self.queued += pcm.len() as u64;
+        let current = self.output.as_mut().unwrap();
+        let was_empty = current.policy.received == current.policy.rendered;
+        current.policy.commit_queue(end);
+        if was_empty {
+            current.policy.wait_started_ns =
+                Some(current.clock.elapsed().as_nanos().min(u64::MAX as u128) as u64);
+        }
         Ok(())
     }
     pub(crate) fn done_output(
@@ -321,33 +316,48 @@ impl DeviceMedia {
         count: u64,
     ) -> Result<(), MediaError> {
         self.check_output(operation, output)?;
-        if count != self.queued
-            || self.final_count.is_some()
-            // SAFETY: self owns the retained handle through this synchronous
-            // scalar update; Swift serializes it with native callbacks.
-            || unsafe { kiki_media_done(self.owner, count) } != 0
+        if let Err(error) = self
+            .output
+            .as_mut()
+            .unwrap()
+            .policy
+            .done(operation, output, count)
         {
-            return Err(MediaError::Sequence);
+            return self.revoke(error);
         }
-        self.final_count = Some(count);
         Ok(())
     }
     pub(crate) fn progress(&mut self) -> Result<Progress, MediaError> {
-        let mut cursor = 0;
-        // SAFETY: self owns the retained handle and cursor is writable for this
-        // synchronous call; Swift neither retains nor asynchronously writes it.
-        let result = unsafe { kiki_media_progress(self.owner, &mut cursor) };
-        if result < 0 {
-            return Err(MediaError::NoProgress);
+        let current = self.output.as_mut().ok_or(MediaError::Retired)?;
+        let mut cursor = current.policy.rendered;
+        let mut lost = false;
+        for _ in 0..RETIRED_CAP {
+            let (mut start, mut end) = (0, 0);
+            // SAFETY: native evidence is copied into writable scalars during
+            // this synchronous call. Callbacks retain native ranges only.
+            match unsafe { kiki_media_event(self.owner, &mut start, &mut end) } {
+                0 => break,
+                1 => match current.ranges.complete(start, end) {
+                    Ok(value) => cursor = value,
+                    Err(error) => return self.revoke(error),
+                },
+                _ => {
+                    lost = true;
+                    break;
+                }
+            }
         }
-        if cursor < self.played || cursor > self.queued {
-            return Err(MediaError::Timing);
-        }
-        self.played = cursor;
-        Ok(Progress {
+        let now = current.clock.elapsed().as_nanos().min(u64::MAX as u128) as u64;
+        match current.policy.observe(
+            &self.policy.operation,
+            &current.policy.output.clone(),
+            now,
             cursor,
-            complete: result == 1 && self.final_count == Some(cursor),
-        })
+        ) {
+            Ok(_) if lost => self.revoke(MediaError::Loss),
+            Ok(progress) => Ok(progress),
+            Err(error) => self.revoke(error),
+        }
     }
     pub(crate) fn finish_output(
         &mut self,
@@ -355,49 +365,53 @@ impl DeviceMedia {
         output: &str,
     ) -> Result<(), MediaError> {
         self.check_output(operation, output)?;
-        if !self.progress()?.complete {
-            return Err(MediaError::Sequence);
-        }
-        // SAFETY: this worker exclusively owns the retained native handle;
-        // stop_output is synchronous and retains no Rust pointer or buffer.
-        unsafe {
-            kiki_media_stop_output(self.owner);
-        }
-        if !self.is_ready() {
-            return Err(MediaError::Device);
-        }
-        self.retired_outputs.insert(output.into());
-        self.output = None;
-        Ok(())
+        self.progress()?.require_complete()?;
+        // SAFETY: stop fences callbacks before synchronous native cleanup. Its
+        // result is explicit; readiness alone cannot turn failed cleanup success.
+        let stopped = unsafe { kiki_media_stop_output(self.owner) } == 0;
+        let cleaned = stopped && self.is_ready();
+        self.output
+            .take()
+            .unwrap()
+            .policy
+            .retire(operation, output)?;
+        self.policy.complete_output(output, cleaned)
     }
     pub(crate) fn interrupt(&mut self, operation: &str, output: &str) -> Result<u64, MediaError> {
-        // Retirement may already have revoked readiness; return only the last
-        // measured prefix, never queued samples, and keep identity checks.
-        if self.operation.as_deref() != Some(operation) || self.output.as_deref() != Some(output) {
-            return Err(MediaError::Identity);
+        self.policy.check_retirement(output)?;
+        let current = self.output.as_ref().ok_or(MediaError::Retired)?;
+        current.policy.check_identity(operation, output)?;
+        // Drain qualified evidence before fencing, even if readiness was lost.
+        // Failure keeps only the previously confirmed conservative prefix.
+        let _ = self.progress();
+        // SAFETY: the sole retained owner fences native playback synchronously.
+        let stopped = unsafe { kiki_media_stop_output(self.owner) } == 0;
+        let cursor = self
+            .output
+            .take()
+            .unwrap()
+            .policy
+            .retire(operation, output)?;
+        self.policy.retire_output(output);
+        if !stopped {
+            self.policy.ready = false;
         }
-        // SAFETY: self owns the retained handle even after readiness retirement;
-        // Swift synchronously fences/stops output and retains no Rust pointer.
-        let cursor = unsafe { kiki_media_stop_output(self.owner) }.min(self.queued);
-        self.retired_outputs.insert(output.into());
-        self.output = None;
         Ok(cursor)
     }
     pub(crate) fn end(&mut self) {
-        // SAFETY: self still owns the retained handle; Swift serializes this
-        // repeatable synchronous cleanup and retains no Rust pointer.
+        let ready = self.is_ready();
+        // SAFETY: repeatable native End fences pending callbacks; Drop alone
+        // releases the unique retained handle after this call.
         unsafe {
             kiki_media_end(self.owner);
         }
         self.capture = None;
         self.output = None;
-        self.operation = None;
+        self.policy.ended = true;
+        self.policy.ready = ready && self.is_ready();
     }
 }
-fn valid_id(id: &str) -> bool {
-    id.parse::<i32>()
-        .is_ok_and(|n| n > 0 && n.to_string() == id)
-}
+
 impl Drop for DeviceMedia {
     fn drop(&mut self) {
         self.end();
@@ -422,42 +436,96 @@ pub unsafe extern "C" fn kiki_ios_test_finalize_output(owner: *mut c_void, scena
     // SAFETY: the Swift harness transfers one passRetained handle, serializes
     // fixture access, and does not release it. This DeviceMedia owns its single
     // End/destroy on Drop; all native calls borrow it only synchronously.
+    let mut policy = OperationPolicy::ready();
+    policy.new_operation(OP, false).unwrap();
+    if scenario == 7 {
+        // Swift supplies converted PCM through the actual bounded read ABI.
+        let mut media = DeviceMedia {
+            owner,
+            token: 947,
+            policy,
+            capture: Some(Capture {
+                policy: CapturePolicy::new(OP, "1").unwrap(),
+                wire: CaptureFrames::new(),
+            }),
+            output: None,
+        };
+        let frames = media.drain_input(OP, "1").unwrap();
+        let audio = media.release(OP, "1").unwrap();
+        let correct = frames.iter().map(Vec::len).collect::<Vec<_>>() == [480, 480]
+            && audio.frames.iter().map(Vec::len).collect::<Vec<_>>() == [7]
+            && audio.final_samples == 967
+            && media.admit(OP, "1") == Err(MediaError::Identity)
+            && media.admit(OP, "2").is_ok()
+            && media.release(OP, "2").unwrap().final_samples == 0;
+        media.end();
+        let next = "1123456789abcdef0123456789abcdef";
+        return i32::from(
+            correct
+                && media.new_operation(next).is_ok()
+                && media.admit(next, "1").is_ok()
+                && media.release(next, "1").unwrap().final_samples == 0,
+        );
+    }
+    let mut playback = PlaybackPolicy::new(OP, "1").unwrap();
+    let end = playback.validate_queue(OP, "1", 0, 100).unwrap();
+    playback.commit_queue(end);
+    if scenario != 3 {
+        playback.done(OP, "1", 100).unwrap();
+    }
+    if scenario == 4 {
+        playback.wait_started_ns = Some(0);
+    }
+    let mut ranges = CompletionRanges::new();
+    ranges.admit(0, 100).unwrap();
     let mut media = DeviceMedia {
         owner,
         token: 940 + u64::from(scenario),
-        frame: 480,
-        operation: Some(OP.into()),
+        policy,
         capture: None,
-        output: Some("1".into()),
-        retired_inputs: HashSet::new(),
-        retired_outputs: HashSet::new(),
-        queued: 100,
-        played: 0,
-        final_count: Some(100),
+        output: Some(Output {
+            policy: playback,
+            ranges,
+            clock: Instant::now()
+                - if scenario == 4 {
+                    Duration::from_secs(3)
+                } else {
+                    Duration::ZERO
+                },
+        }),
     };
     let correct = media.is_ready()
-        && if scenario == 2 {
-            media.interrupt(OP, "1").is_ok_and(|cursor| cursor == 100)
-                && !media.is_ready()
-                && media.output.is_none()
-                && media.retired_outputs.contains("1")
-        } else {
-            let result = media.finish_output(OP, "1");
-            let measured_drain = media.played == 100;
-            if scenario == 0 {
-                measured_drain
-                    && matches!(result, Err(MediaError::Device))
+        && match scenario {
+            2 => {
+                media.interrupt(OP, "1") == Ok(100)
                     && !media.is_ready()
-                    && media.output.as_deref() == Some("1")
-                    && !media.retired_outputs.contains("1")
-            } else {
-                measured_drain
-                    && result.is_ok()
-                    && media.is_ready()
                     && media.output.is_none()
-                    && media.retired_outputs.contains("1")
+                    && media.policy.check_output("1") == Err(MediaError::Retired)
+            }
+            3 => {
+                media.finish_output(OP, "1") == Err(MediaError::Sequence)
+                    && media
+                        .output
+                        .as_ref()
+                        .is_some_and(|output| output.policy.rendered == 100)
+                    && media.is_ready()
+            }
+            4 => media.progress() == Err(MediaError::NoProgress) && !media.is_ready(),
+            5 => media.progress() == Err(MediaError::Timing) && !media.is_ready(),
+            6 => {
+                media.queue_output(OP, "1", 1, &[0]) == Err(MediaError::Sequence)
+                    && !media.is_ready()
+            }
+            _ => {
+                let result = media.finish_output(OP, "1");
+                let retired = media.output.is_none()
+                    && media.policy.check_output("1") == Err(MediaError::Retired);
+                if scenario == 0 {
+                    result == Err(MediaError::Stream) && !media.is_ready() && retired
+                } else {
+                    result.is_ok() && media.is_ready() && retired
+                }
             }
         };
-    // Drop crosses the same native End/destroy boundary and releases the fixture.
     i32::from(correct)
 }

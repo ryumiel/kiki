@@ -108,6 +108,9 @@ the packaged simulator app:
 npm exec --prefix desktop -- tauri ios build --debug --target aarch64-sim --ci
 ```
 
+For unsigned Simulator compilation/linking, append `--no-sign`. That build does
+not establish signing or installation qualification.
+
 The iOS configuration merges `crates/kiki-desktop/tauri.ios.conf.json`; the native
 bridge is compiled by `build.rs` using the selected Swift compiler. Generated
 project metadata under `crates/kiki-desktop/gen/apple` stays aligned with the
@@ -433,6 +436,10 @@ Keep evidence types separate:
 - Simulator app tests exercise the UI and integration path. Host microphone
   permission is separate from the simulated app's permission.
 - Physical qualification requires the actual phone, LAN and audio routes.
+
+Common-media refactoring is validated with software tests and silent Simulator
+output. The physical observations below describe the earlier device trials;
+they do not requalify the refactored media implementation.
 
 The tested iOS 26.5 and 27.0 Simulator runtimes did not provide usable native
 Voice Processing mute/AGC readbacks. Treat capability failure as unavailable

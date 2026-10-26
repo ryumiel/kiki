@@ -53,7 +53,12 @@ worker in `kiki-desktop`. Its mobile library entry initializes client commands
 only; desktop runtime, tray, provider and Core services are excluded by target
 dependencies. The minimum deployment target is iOS 26.0. Native AVAudioSession,
 AVAudioEngine and AVAudioConverter media cross a synchronous bounded C ABI;
-Swift owns native memory and Rust retains wire/session identity authority.
+Swift owns native memory, conversion, callback qualification and immediate
+silencing. The iOS and macOS adapters share one
+[Rust media policy](../../crates/kiki-desktop/src/media_policy.rs) for admission,
+framing, logical counts, playback completion, deadlines and finalization. This
+keeps lifecycle decisions consistent while each backend retains its native
+capacity, generation and ownership guards.
 The selected Xcode Swift compiler builds the bridge without a plugin dependency.
 Foreground loss retires media immediately; explicit Connect/Recover is required
 to establish fresh idle readiness.

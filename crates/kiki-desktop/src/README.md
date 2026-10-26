@@ -60,10 +60,15 @@ Target-specific Cargo dependencies exclude desktop runtime/process/tray services
 The shared [worker](client_transport.rs), [endpoint validator](client_endpoint.rs)
 and [codec](native_client.rs) retain protocol, identity, bounded FIFO, deadline
 and retirement authority. The [iOS device adapter](ios_media.rs) implements the
-same worker-facing media operations using the synchronous C ABI compiled from
-[DeviceMedia.swift](../ios/DeviceMedia.swift). Swift owns engines, converters,
-observers, native memory and bounded PCM/range queues; Rust never lends a pointer
-beyond a synchronous call. JavaScript receives snapshots, never microphone PCM.
+same worker-facing media operations as macOS. Both adapters use
+[media_policy.rs](media_policy.rs) for operation/use admission, converted-PCM
+framing and counts, playback accounting, deadlines and finalization. The iOS
+adapter drains bounded generation-qualified native events through the synchronous
+C ABI compiled from [DeviceMedia.swift](../ios/DeviceMedia.swift), then reconciles
+the contiguous completion prefix in Rust. Swift owns engines, converters,
+observers, native memory and independent PCM/event retention bounds; Rust never
+lends a pointer beyond a synchronous call. JavaScript receives snapshots, never
+microphone PCM.
 
 Capture keeps one converter through release and checks callback format, sample
 time continuity, capture epoch and capacity before admitting samples. Stop
@@ -141,8 +146,11 @@ shared-graph fixtures do not qualify native DSP or permission behavior.
 
 The `rust-finalization` case additionally crosses the real Rust adapter/native
 C ABI. It rejects completion after cleanup retires readiness, accepts normal
-successful cleanup and preserves conservative interruption cursors. Essential
-cases live in `ios_media.rs` and `DeviceMedia.swift`; the ignored wrapper below
+successful cleanup and preserves conservative interruption cursors. Missing final
+counts, stalled output, malformed evidence and noncontiguous framing are rejected
+by the same production Rust policy. Converted-input fixtures also check exact
+partial release, repeated PTT and fresh-operation recovery through that ABI.
+Essential cases live in `ios_media.rs` and `DeviceMedia.swift`; the ignored wrapper below
 only includes those source owners. It adds no production FFI, build flag or
 dependency. First build the iOS Rust test dependencies with the command above,
 then compile/link the existing harness (from repository root):
@@ -159,7 +167,7 @@ proof.mkdir(exist_ok=True)
 wrapper = proof / "wrapper.rs"
 wrapper.write_text("".join(
     f"#[path = {json.dumps(str(root / 'crates/kiki-desktop/src' / file), ensure_ascii=False)}] mod {module};\n"
-    for file, module in [("error.rs", "error"), ("ios_media.rs", "native_media")]
+    for file, module in [("error.rs", "error"), ("media_policy.rs", "media_policy"), ("ios_media.rs", "native_media")]
 ))
 deps = target / "aarch64-apple-ios-sim/debug/deps"
 args = ["rustc", "--edition=2021", "--crate-type=staticlib",
@@ -286,7 +294,9 @@ requires operator coordination.
 - **`bootstrap.rs`** — strict `desktop-client.json` reader and restart-based mode persistence before local runtime construction.
 - **`client.rs`** — existing snapshot shape, Tauri commands and deployment command allowlist.
 - **`client_transport.rs`** — private attachment worker: endpoint trust, hello, command deadlines, bounded writer, media admission, lifecycle and outcome projection.
+- **`media_policy.rs`** — shared Rust admission, framing, accounting and finalization policy for the platform media owners.
 - **`native_media.rs`** — CPAL device owner for admitted capture and conservatively measured playback.
+- **`ios_media.rs`** — Rust adapter for the synchronous Swift media boundary and qualified completion events.
 - **`bridge.rs`** — re-export shim for `kiki_runtime::bridge::stream`.
 - **`ptt.rs`** — re-export shim for `kiki_runtime::ptt`.
 - **`supervisor.rs`** — re-export shim for `kiki_runtime::supervisor`.

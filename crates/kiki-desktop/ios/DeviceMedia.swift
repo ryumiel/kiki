@@ -9,9 +9,10 @@ import OSLog
 private func signalRetired(_ token: UInt64)
 
 private final class Range {
+    let start: UInt64
     let end: UInt64
     var completed = false
-    init(_ end: UInt64) { self.end = end }
+    init(start: UInt64, end: UInt64) { self.start = start; self.end = end }
 }
 
 // Hardware identities are compared in memory only; diagnostics use port types.
@@ -713,9 +714,11 @@ private final class DeviceOwner {
     var totalInput: UInt64 = 0
     var ranges: [Range] = []
     var queued: UInt64 = 0
-    var played: UInt64 = 0
-    var finalCount: UInt64?
-    var lastProgress = ProcessInfo.processInfo.systemUptime
+    // Native retention bounds are independent of Rust polling and logical prefix.
+    var retainedSamples: UInt64 { ranges.reduce(0) { $0 + $1.end - $1.start } }
+    #if KIKI_MEDIA_TESTS
+    var evidenced: UInt64 { ranges.filter { $0.completed }.reduce(0) { $0 + $1.end - $1.start } }
+    #endif
     let wireFormat: AVAudioFormat
 
     init(token: UInt64, rate: UInt32, frame: UInt32, inputCap: UInt32,
@@ -976,7 +979,8 @@ private final class DeviceOwner {
         player = nil
         converter = nil
         samples.removeAll(keepingCapacity: false)
-        ranges.removeAll(keepingCapacity: false)
+        if fault { ranges.removeAll { !$0.completed } }
+        else { ranges.removeAll(keepingCapacity: false) }
         lock.unlock()
         if let current {
             current.stop(removeTap: removeTap)
@@ -1279,10 +1283,7 @@ private final class DeviceOwner {
                 outputEngine = active.engine
                 player = active.node
                 queued = 0
-                played = 0
                 ranges.removeAll(keepingCapacity: true)
-                finalCount = nil
-                lastProgress = ProcessInfo.processInfo.systemUptime
             }
             lock.unlock()
             guard valid else { return -1 }
@@ -1306,15 +1307,14 @@ private final class DeviceOwner {
         lock.lock()
         defer { lock.unlock() }
         guard ready && !fault, let node = player, count > 0 && count <= frame,
-              start == queued && finalCount == nil,
-              queued - played + UInt64(count) <= UInt64(outputCap), ranges.count < rangeCap else { return -1 }
+              start == queued,
+              retainedSamples + UInt64(count) <= UInt64(outputCap), ranges.count < rangeCap else { return -1 }
         let format = AVAudioFormat(standardFormatWithSampleRate: rate, channels: 1)!
         guard let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(count)),
               let data = buffer.floatChannelData else { return -1 }
         buffer.frameLength = AVAudioFrameCount(count)
         for index in 0..<count { data[0][index] = Float(pcm[index]) / 32768 }
         // Buffer is native owned; the borrowed Rust PCM is never retained.
-        if ranges.isEmpty { lastProgress = ProcessInfo.processInfo.systemUptime }
         guard let range = appendRange(count: count, start: start) else { return -1 }
         let current = generation
         node.scheduleBuffer(buffer, completionCallbackType: .dataPlayedBack) { [weak self, weak range] type in
@@ -1331,10 +1331,10 @@ private final class DeviceOwner {
     // Caller holds lock. Bounds are checked again at this ownership boundary.
     func appendRange(count: Int, start: UInt64) -> Range? {
         guard ready && !fault && count > 0 && count <= frame,
-              start == queued && finalCount == nil,
-              queued - played + UInt64(count) <= UInt64(outputCap), ranges.count < rangeCap else { return nil }
+              start == queued,
+              retainedSamples + UInt64(count) <= UInt64(outputCap), ranges.count < rangeCap else { return nil }
         queued += UInt64(count)
-        let range = Range(queued)
+        let range = Range(start: start, end: queued)
         ranges.append(range)
         return range
     }
@@ -1353,19 +1353,27 @@ private final class DeviceOwner {
         } else {
             guard engine.isRunning && node.isPlaying else { return }
         }
+        // A completion is an individual qualified event, not a played prefix.
+        // Retain it until the Rust worker drains it; duplicates consume no space.
+        guard ranges.contains(where: { $0 === range }) else { return }
         range.completed = true
-        while let first = ranges.first, first.completed {
-            played = first.end
-            ranges.removeFirst()
-            lastProgress = ProcessInfo.processInfo.systemUptime
-        }
     }
-    func stopOutput() -> UInt64 { controlled { stopOutputControlled() } }
-    func stopOutputControlled() -> UInt64 {
+    func takeEvent(_ start: UnsafeMutablePointer<UInt64>, _ end: UnsafeMutablePointer<UInt64>) -> Int32 {
+        lock.lock(); defer { lock.unlock() }
+        // Already qualified evidence remains conservative after retirement.
+        if let index = ranges.firstIndex(where: { $0.completed }) {
+            let range = ranges.remove(at: index)
+            start.pointee = range.start
+            end.pointee = range.end
+            return 1
+        }
+        return ready && !fault ? 0 : -1
+    }
+    func stopOutput() -> Int32 { controlled { stopOutputControlled() } }
+    func stopOutputControlled() -> Int32 {
         defer { AudioStatusObserver.shared.changed() }
         lock.lock()
         generation &+= 1 // Output callbacks have a separate fence from capture.
-        let cursor = played
         let node = player
         let engine = outputEngine
         let active = graph
@@ -1380,9 +1388,10 @@ private final class DeviceOwner {
             if !captureActive && !active.setMuted(true) {
                 retire()
                 active.stop(removeTap: false)
+                return -1
             }
         } else { node?.stop(); engine?.stop() }
-        return cursor
+        return 0
     }
     deinit {
         for observer in observers { NotificationCenter.default.removeObserver(observer) }
@@ -1429,41 +1438,18 @@ func read(_ handle: UnsafeMutableRawPointer, _ target: UnsafeMutablePointer<Int1
     media.samples.removeFirst(count)
     return Int32(count)
 }
-@_cdecl("kiki_media_total")
-func total(_ handle: UnsafeMutableRawPointer) -> UInt64 {
-    let media = owner(handle)
-    media.lock.lock(); defer { media.lock.unlock() }
-    return media.totalInput
-}
 @_cdecl("kiki_media_output")
 func output(_ handle: UnsafeMutableRawPointer) -> Int32 { owner(handle).beginOutput() }
 @_cdecl("kiki_media_queue")
 func queue(_ handle: UnsafeMutableRawPointer, _ pcm: UnsafePointer<Int16>, _ count: UInt32, _ start: UInt64) -> Int32 {
     owner(handle).enqueue(pcm, count: Int(count), start: start)
 }
-@_cdecl("kiki_media_done")
-func done(_ handle: UnsafeMutableRawPointer, _ count: UInt64) -> Int32 {
-    let media = owner(handle)
-    media.lock.lock(); defer { media.lock.unlock() }
-    guard media.ready && !media.fault && count == media.queued && media.finalCount == nil else { return -1 }
-    media.finalCount = count
-    return 0
-}
-@_cdecl("kiki_media_progress")
-func progress(_ handle: UnsafeMutableRawPointer, _ cursor: UnsafeMutablePointer<UInt64>) -> Int32 {
-    let media = owner(handle)
-    media.lock.lock(); defer { media.lock.unlock() }
-    guard media.ready && !media.fault else { return -1 }
-    if !media.ranges.isEmpty && ProcessInfo.processInfo.systemUptime - media.lastProgress >= 2 {
-        media.ready = false; media.fault = true; media.generation &+= 1
-        AudioStatusObserver.shared.changed()
-        return -1
-    }
-    cursor.pointee = media.played
-    return media.finalCount == media.played && media.ranges.isEmpty ? 1 : 0
+@_cdecl("kiki_media_event")
+func event(_ handle: UnsafeMutableRawPointer, _ start: UnsafeMutablePointer<UInt64>, _ end: UnsafeMutablePointer<UInt64>) -> Int32 {
+    owner(handle).takeEvent(start, end)
 }
 @_cdecl("kiki_media_stop_output")
-func stopOutput(_ handle: UnsafeMutableRawPointer) -> UInt64 { owner(handle).stopOutput() }
+func stopOutput(_ handle: UnsafeMutableRawPointer) -> Int32 { owner(handle).stopOutput() }
 @_cdecl("kiki_media_end")
 func end(_ handle: UnsafeMutableRawPointer) {
     let media = owner(handle)
@@ -1622,7 +1608,7 @@ func runMediaTests() {
     systemStopped.outputEngine!.stop()
     precondition(systemStopped.ready && !systemStopped.fault)
     systemStopped.complete(unplayed, generation: stoppedGeneration, callbackType: .dataPlayedBack)
-    precondition(systemStopped.played == 0 && !unplayed.completed,
+    precondition(systemStopped.evidenced == 0 && !unplayed.completed,
                  "system-stop completion before notification advanced unplayed output")
     let cancelled = make()
     runningTestOutput(cancelled, offline: false)
@@ -1647,7 +1633,7 @@ func runMediaTests() {
     precondition(callbackFinished.wait(timeout: .now() + 3) == .success,
                  "framework did not deliver stop completion")
     precondition(cancelled.outputEngine!.isRunning && cancelled.ready && !cancelled.fault)
-    precondition(cancelled.played == 0 && !cancelledRange.completed,
+    precondition(cancelled.evidenced == 0 && !cancelledRange.completed,
                  "player-stop callback before notification advanced unplayed output")
     let live = make()
     runningTestOutput(live, offline: false)
@@ -1665,17 +1651,17 @@ func runMediaTests() {
     }
     precondition(playedBack.wait(timeout: .now() + 3) == .success,
                  "framework did not deliver live played-back completion")
-    precondition(live.played == 480 && live.ranges.isEmpty,
+    precondition(live.evidenced == 480 && live.ranges.allSatisfy { $0.completed },
                  "framework live played-back completion failed to advance")
     let mistyped = make()
     runningTestOutput(mistyped)
     let consumed = mistyped.appendRange(count: 480, start: 0)!
     mistyped.complete(consumed, generation: mistyped.generation, callbackType: .dataConsumed)
     mistyped.complete(consumed, generation: mistyped.generation, callbackType: .dataRendered)
-    precondition(mistyped.played == 0 && !consumed.completed,
+    precondition(mistyped.evidenced == 0 && !consumed.completed,
                  "non-played callback advanced output")
     mistyped.complete(consumed, generation: mistyped.generation, callbackType: .dataPlayedBack)
-    precondition(mistyped.played == 480 && mistyped.ranges.isEmpty,
+    precondition(mistyped.evidenced == 480 && mistyped.ranges.allSatisfy { $0.completed },
                  "live played-back completion failed to advance")
     func converted(_ chunks: [Int]) -> [Int16] {
         let media = make()
@@ -1712,15 +1698,18 @@ func runMediaTests() {
     precondition(ledger.appendRange(count: 1, start: 960) == nil, "queue overflow admitted")
     precondition(ledger.appendRange(count: 1, start: 1) == nil, "discontinuity admitted")
     ledger.complete(second, generation: ledger.generation, callbackType: .dataPlayedBack)
-    precondition(ledger.played == 0, "noncontiguous completion advanced")
+    precondition(ledger.evidenced == 480 && !first.completed && second.completed, "reordered evidence lost")
     ledger.complete(first, generation: ledger.generation, callbackType: .dataPlayedBack)
-    precondition(ledger.played == 960 && ledger.ranges.isEmpty)
+    precondition(ledger.evidenced == 960 && ledger.ranges.allSatisfy { $0.completed })
+    var eventStart: UInt64 = 0, eventEnd: UInt64 = 0
+    precondition(ledger.takeEvent(&eventStart, &eventEnd) == 1 && eventStart == 0 && eventEnd == 480)
+    precondition(ledger.takeEvent(&eventStart, &eventEnd) == 1 && eventStart == 480 && eventEnd == 960)
     let stale = ledger.appendRange(count: 480, start: 960)!
     let oldGeneration = ledger.generation
-    precondition(ledger.stopOutput() == 960)
+    precondition(ledger.stopOutput() == 0)
     runningTestOutput(ledger) // A live successor must not validate an old callback.
     ledger.complete(stale, generation: oldGeneration, callbackType: .dataPlayedBack)
-    precondition(ledger.played == 960 && ledger.ranges.isEmpty && !stale.completed,
+    precondition(ledger.evidenced == 0 && ledger.ranges.isEmpty && !stale.completed,
                  "late stop completion advanced")
     let rangeBound = make(ranges: 1)
     _ = rangeBound.appendRange(count: 1, start: 0)!
@@ -1730,13 +1719,12 @@ func runMediaTests() {
     let generation = retired.generation
     retired.retire()
     retired.complete(range, generation: generation, callbackType: .dataPlayedBack)
-    precondition(!retired.ready && retired.played == 0)
+    precondition(!retired.ready && retired.evidenced == 0)
     let stalled = make()
     _ = stalled.appendRange(count: 480, start: 0)!
-    stalled.lastProgress -= 3
     let handle = Unmanaged.passUnretained(stalled).toOpaque()
-    var cursor: UInt64 = 99
-    precondition(progress(handle, &cursor) == -1 && cursor == 99 && !stalled.ready)
+    var start: UInt64 = 99, end: UInt64 = 99
+    precondition(event(handle, &start, &end) == 0 && start == 99 && end == 99)
     var pcm: Int16 = 0
     precondition(read(handle, &pcm, 481) == -1)
     let preparing = make()
@@ -1754,7 +1742,7 @@ func runMediaTests() {
     precondition(finished.wait(timeout: .now() + 3) == .success)
     preparing.controlled {} // Drain the single bounded cleanup.
     precondition(!preparing.ready && preparing.player == nil && preparing.outputEngine == nil)
-    print("PASS: system-stop/player-stop completion before notification, typed live completion, native setup-retirement race, no-progress deadline, converter continuity/tail, cumulative cap, bounded samples/ranges, ordered playback, late callback and retirement")
+    print("PASS: system-stop/player-stop completion before notification, typed live completion, native setup-retirement race, converter continuity/tail, cumulative cap, bounded samples/ranges, bounded qualified events, late callback and retirement")
 }
 private var audioStatusSinkForTest: (([String: Any]) -> Void)?
 func captureAudioStatusForTest(_ bytes: UnsafePointer<UInt8>, _ length: UInt32) {
@@ -2273,17 +2261,15 @@ func runVoiceSetupNotificationRegression() {
 @_silgen_name("kiki_ios_test_finalize_output")
 private func rustFinalizeOutputForTest(_ owner: UnsafeMutableRawPointer, _ scenario: UInt32) -> Int32
 func runRustFinalizationRegression() {
-    for scenario: UInt32 in [0, 1, 2] {
+    for scenario: UInt32 in [0, 1, 2, 3, 4, 5, 6] {
         let media = DeviceOwner(token: 940 + UInt64(scenario), rate: 24000, frame: 480, inputCap: 480000, outputCap: 48000, rangeCap: 256)
         media.ready = true
         media.graphForTest = { _ in VoiceGraph(syntheticRate: 24000, inputRate: 48000) }
         precondition(media.beginOutput() == 0)
         let graph = media.graph!
-        let range = media.appendRange(count: 100, start: 0)!
-        media.finalCount = 100
-        media.complete(range, generation: media.generation, callbackType: .dataPlayedBack)
-        precondition(media.played == 100 && media.ranges.isEmpty)
-        graph.rejectMute = scenario != 1
+        let range = media.appendRange(count: scenario == 5 ? 101 : 100, start: 0)!
+        if scenario != 4 { media.complete(range, generation: media.generation, callbackType: .dataPlayedBack) }
+        graph.rejectMute = scenario == 0 || scenario == 2
         // Rust Drop releases this retained handle after its real finalizer call.
         let result = rustFinalizeOutputForTest(Unmanaged.passRetained(media).toOpaque(), scenario)
         precondition(result == 1, "Rust/native finalization admitted failed cleanup or lost normal/interrupt result: \(scenario)")
@@ -2291,7 +2277,19 @@ func runRustFinalizationRegression() {
         precondition(media.graph == nil && !graph.running && !graph.playing)
         media.graphForTest = nil
     }
-    print("PASS: real Rust finish_output/native C ABI rejects mute-failed normal completion, accepts successful cleanup, preserves interrupted cursor; synthetic IO only")
+    let capture = DeviceOwner(token: 947, rate: 24000, frame: 480, inputCap: 480000, outputCap: 48000, rangeCap: 256)
+    capture.ready = true
+    capture.graphForTest = { _ in VoiceGraph(syntheticRate: 24000, inputRate: 48000) }
+    precondition(capture.beginCapture() == 0)
+    // Converted-input fixture only; real conversion/EOF is covered separately.
+    capture.samples = Array(repeating: 1, count: 967)
+    capture.totalInput = 967
+    precondition(rustFinalizeOutputForTest(Unmanaged.passRetained(capture).toOpaque(), 7) == 1,
+                 "Rust/native capture lost exact framing/release or fresh-use recovery")
+    capture.controlled {}
+    precondition(capture.graph == nil && capture.samples.isEmpty && capture.converter == nil)
+    capture.graphForTest = nil
+    print("PASS: real Rust finish_output/native C ABI rejects mute-failed normal completion, accepts successful cleanup, preserves interrupted cursor and rejects missing final count, stalled output, invalid evidence and framing; exact capture release/repeated PTT/fresh operation; synthetic IO only")
 }
 #endif
 
@@ -2397,7 +2395,7 @@ func runWarmOutputGraphRegression() {
     precondition(failure.beginOutput() == 0)
     let invalid = failure.graph!
     invalid.rejectMute = true
-    precondition(failure.stopOutput() == 0)
+    precondition(failure.stopOutput() == -1)
     failure.controlled {}
     precondition(failure.fault && !failure.ready && failure.graph == nil && !invalid.running,
                  "output-stop mute failure retained native authority")
@@ -2438,13 +2436,13 @@ func runWarmOperationGraphRegression() {
     let oldGeneration = media.generation
     let range = media.appendRange(count: 100, start: 0)!
     media.complete(range, generation: oldGeneration, callbackType: .dataConsumed)
-    precondition(media.played == 0)
+    precondition(media.evidenced == 0)
     media.complete(range, generation: oldGeneration, callbackType: .dataPlayedBack)
-    precondition(media.stopOutput() == 100)
+    precondition(media.stopOutput() == 0)
     precondition(media.graph === graph && graph.running && !graph.playing && graph.syntheticMuted)
     precondition(media.beginOutput() == 0 && media.graph === graph)
     media.complete(range, generation: oldGeneration, callbackType: .dataPlayedBack)
-    precondition(media.played == 0, "old output completion reached successor")
+    precondition(media.evidenced == 0, "old output completion reached successor")
     precondition(media.beginCapture() == 0)
     _ = media.stopOutput()
     precondition(media.capturing && graph.running && !graph.syntheticMuted && graph.syntheticTapPresent)
@@ -2453,7 +2451,7 @@ func runWarmOperationGraphRegression() {
     precondition(media.graph == nil && !graph.running && !graph.playing && graph.syntheticMuted && !graph.syntheticTapPresent)
     precondition(media.samples.isEmpty && media.ranges.isEmpty && media.converter == nil)
     media.complete(range, generation: oldGeneration, callbackType: .dataPlayedBack)
-    precondition(media.played == 0)
+    precondition(media.evidenced == 0)
     // A genuine post-teardown event still retires authority, without an End exception.
     media.consumeNotification(AVAudioSession.routeChangeNotification, route: nil,
         began: ProcessInfo.processInfo.systemUptime, routeReason: AVAudioSession.RouteChangeReason.routeConfigurationChange.rawValue)
@@ -2510,7 +2508,7 @@ func runSharedGraphRegression() {
     precondition(media.receiveCapture(buffer, time: AVAudioTime(sampleTime: 1001, atRate: format.sampleRate), conversion: conversion, epoch: epoch))
     precondition(media.beginOutput() == 0 && media.graph === shared && !shared.syntheticMuted)
     media.complete(oldRange, generation: outputGeneration, callbackType: .dataPlayedBack)
-    precondition(media.played == 0 && !oldRange.completed, "cancelled completion reached successor")
+    precondition(media.evidenced == 0 && !oldRange.completed, "cancelled completion reached successor")
     let range = media.appendRange(count: 100, start: 0)!
     let liveGeneration = media.generation
     precondition(media.stopCapture() == 0)
@@ -2521,8 +2519,8 @@ func runSharedGraphRegression() {
     precondition(!media.receiveCapture(buffer, time: AVAudioTime(sampleTime: 2002, atRate: format.sampleRate), conversion: conversion, epoch: epoch))
     precondition(media.totalInput == releasedTotal)
     media.complete(range, generation: liveGeneration, callbackType: .dataPlayedBack)
-    precondition(media.played == 100 && media.ranges.isEmpty)
-    precondition(media.stopOutput() == 100)
+    precondition(media.evidenced == 100 && media.ranges.allSatisfy { $0.completed })
+    precondition(media.stopOutput() == 0)
     precondition(media.graph === shared && shared.running && shared.syntheticMuted,
                  "operation lost warmed muted graph after output completion")
     precondition(media.beginCapture() == 0 && media.graph === shared)
@@ -2754,7 +2752,7 @@ func runCaptureRegression(_ scenario: String) {
         let completedPlayback = media.appendRange(count: 10, start: 0)!
         precondition(media.stopCapture() == 0)
         media.complete(completedPlayback, generation: playbackGeneration, callbackType: .dataPlayedBack)
-        precondition(media.played == 10, "capture release invalidated accounted playback")
+        precondition(media.evidenced == 10, "capture release invalidated accounted playback")
         media.samples.removeAll()
         media.totalInput = 0
         let successor = AVAudioConverter(from: format, to: media.wireFormat)!

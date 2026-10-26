@@ -238,6 +238,48 @@ impl CaptureFrames {
     }
 }
 
+/// Bounded reconciliation of individually qualified native buffer completions.
+/// Native owners retain generation fences; only the worker advances this prefix.
+#[cfg(any(target_os = "ios", test))]
+pub(crate) struct CompletionRanges {
+    pending: std::collections::VecDeque<(u64, u64, bool)>,
+    cursor: u64,
+}
+#[cfg(any(target_os = "ios", test))]
+impl CompletionRanges {
+    pub fn new() -> Self {
+        Self {
+            pending: std::collections::VecDeque::new(),
+            cursor: 0,
+        }
+    }
+    pub fn admit(&mut self, start: u64, end: u64) -> Result<(), MediaError> {
+        if self.pending.len() >= RETIRED_CAP {
+            return Err(MediaError::Overflow);
+        }
+        if start != self.pending.back().map_or(self.cursor, |range| range.1) || end <= start {
+            return Err(MediaError::Sequence);
+        }
+        self.pending.push_back((start, end, false));
+        Ok(())
+    }
+    pub fn complete(&mut self, start: u64, end: u64) -> Result<u64, MediaError> {
+        if end <= self.cursor {
+            return Ok(self.cursor);
+        }
+        let range = self
+            .pending
+            .iter_mut()
+            .find(|range| range.0 == start && range.1 == end)
+            .ok_or(MediaError::Timing)?;
+        range.2 = true;
+        while self.pending.front().is_some_and(|range| range.2) {
+            self.cursor = self.pending.pop_front().unwrap().1;
+        }
+        Ok(self.cursor)
+    }
+}
+
 /// One output use. Only qualified, current backend evidence may advance rendered.
 pub(crate) struct PlaybackPolicy {
     pub operation: String,
@@ -381,6 +423,24 @@ mod tests {
         let end = policy.validate_queue(OP, "1", start, length)?;
         policy.commit_queue(end);
         Ok(())
+    }
+
+    #[test]
+    fn qualified_ranges_reconcile_only_contiguous_prefix_and_ignore_duplicates() {
+        let mut ranges = CompletionRanges::new();
+        ranges.admit(0, 480).unwrap();
+        ranges.admit(480, 960).unwrap();
+        assert_eq!(ranges.complete(480, 960), Ok(0));
+        assert_eq!(ranges.complete(480, 960), Ok(0));
+        assert_eq!(ranges.complete(0, 480), Ok(960));
+        assert_eq!(ranges.complete(0, 480), Ok(960));
+        assert_eq!(ranges.complete(960, 961), Err(MediaError::Timing));
+        // Retained ranges stay bounded even when later native callbacks complete.
+        let mut ranges = CompletionRanges::new();
+        for index in 0..RETIRED_CAP as u64 {
+            ranges.admit(index, index + 1).unwrap();
+        }
+        assert_eq!(ranges.admit(256, 257), Err(MediaError::Overflow));
     }
 
     #[test]
