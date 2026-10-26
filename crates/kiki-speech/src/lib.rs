@@ -235,11 +235,6 @@ impl fmt::Display for RecognitionOutcome {
 ///
 /// # Thread Safety
 /// Implementations must be `Send + 'static` to work across async boundaries.
-// async_trait adds must_use to methods whose boxed futures are already must_use.
-#[expect(
-    clippy::double_must_use,
-    reason = "async_trait generates redundant must_use attributes on boxed futures"
-)]
 #[async_trait]
 pub trait RecognizerBackend: Send + Sync + 'static {
     /// Start a new recognition session.
