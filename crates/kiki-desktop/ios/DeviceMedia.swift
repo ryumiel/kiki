@@ -11,7 +11,8 @@ private func signalRetired(_ token: UInt64)
 private final class Range {
     let start: UInt64
     let end: UInt64
-    var completed = false
+    var completedAt: UInt64?
+    var completed: Bool { completedAt != nil }
     init(start: UInt64, end: UInt64) { self.start = start; self.end = end }
 }
 
@@ -1340,6 +1341,7 @@ private final class DeviceOwner {
     }
     func complete(_ range: Range, generation current: UInt64,
                   callbackType: AVAudioPlayerNodeCompletionCallbackType) {
+        let observedAt = mediaNow()
         lock.lock()
         defer { lock.unlock() }
         // Hardware configuration loss stops the engine before notifying observers.
@@ -1355,16 +1357,17 @@ private final class DeviceOwner {
         }
         // A completion is an individual qualified event, not a played prefix.
         // Retain it until the Rust worker drains it; duplicates consume no space.
-        guard ranges.contains(where: { $0 === range }) else { return }
-        range.completed = true
+        guard ranges.contains(where: { $0 === range }), !range.completed else { return }
+        range.completedAt = observedAt
     }
-    func takeEvent(_ start: UnsafeMutablePointer<UInt64>, _ end: UnsafeMutablePointer<UInt64>) -> Int32 {
+    func takeEvent(_ start: UnsafeMutablePointer<UInt64>, _ end: UnsafeMutablePointer<UInt64>, _ completedAt: UnsafeMutablePointer<UInt64>) -> Int32 {
         lock.lock(); defer { lock.unlock() }
         // Already qualified evidence remains conservative after retirement.
         if let index = ranges.firstIndex(where: { $0.completed }) {
             let range = ranges.remove(at: index)
             start.pointee = range.start
             end.pointee = range.end
+            completedAt.pointee = range.completedAt!
             return 1
         }
         return ready && !fault ? 0 : -1
@@ -1445,9 +1448,12 @@ func queue(_ handle: UnsafeMutableRawPointer, _ pcm: UnsafePointer<Int16>, _ cou
     owner(handle).enqueue(pcm, count: Int(count), start: start)
 }
 @_cdecl("kiki_media_event")
-func event(_ handle: UnsafeMutableRawPointer, _ start: UnsafeMutablePointer<UInt64>, _ end: UnsafeMutablePointer<UInt64>) -> Int32 {
-    owner(handle).takeEvent(start, end)
+func event(_ handle: UnsafeMutableRawPointer, _ start: UnsafeMutablePointer<UInt64>, _ end: UnsafeMutablePointer<UInt64>, _ completedAt: UnsafeMutablePointer<UInt64>) -> Int32 {
+    owner(handle).takeEvent(start, end, completedAt)
 }
+// The Rust worker uses this same clock for queue admission and delayed polling.
+@_cdecl("kiki_media_now")
+func mediaNow() -> UInt64 { DispatchTime.now().uptimeNanoseconds }
 @_cdecl("kiki_media_stop_output")
 func stopOutput(_ handle: UnsafeMutableRawPointer) -> Int32 { owner(handle).stopOutput() }
 @_cdecl("kiki_media_end")
@@ -1699,11 +1705,15 @@ func runMediaTests() {
     precondition(ledger.appendRange(count: 1, start: 1) == nil, "discontinuity admitted")
     ledger.complete(second, generation: ledger.generation, callbackType: .dataPlayedBack)
     precondition(ledger.evidenced == 480 && !first.completed && second.completed, "reordered evidence lost")
+    let qualifiedSecond = second.completedAt!
+    ledger.complete(second, generation: ledger.generation, callbackType: .dataPlayedBack)
+    precondition(second.completedAt == qualifiedSecond, "duplicate refreshed completion time")
     ledger.complete(first, generation: ledger.generation, callbackType: .dataPlayedBack)
     precondition(ledger.evidenced == 960 && ledger.ranges.allSatisfy { $0.completed })
-    var eventStart: UInt64 = 0, eventEnd: UInt64 = 0
-    precondition(ledger.takeEvent(&eventStart, &eventEnd) == 1 && eventStart == 0 && eventEnd == 480)
-    precondition(ledger.takeEvent(&eventStart, &eventEnd) == 1 && eventStart == 480 && eventEnd == 960)
+    var eventStart: UInt64 = 0, eventEnd: UInt64 = 0, eventTime: UInt64 = 0
+    precondition(ledger.takeEvent(&eventStart, &eventEnd, &eventTime) == 1 && eventStart == 0 && eventEnd == 480 && eventTime == first.completedAt!)
+    precondition(ledger.takeEvent(&eventStart, &eventEnd, &eventTime) == 1 && eventStart == 480 && eventEnd == 960 && eventTime == qualifiedSecond)
+    precondition(eventTime <= mediaNow(), "completion and polling clocks differ")
     let stale = ledger.appendRange(count: 480, start: 960)!
     let oldGeneration = ledger.generation
     precondition(ledger.stopOutput() == 0)
@@ -1723,8 +1733,8 @@ func runMediaTests() {
     let stalled = make()
     _ = stalled.appendRange(count: 480, start: 0)!
     let handle = Unmanaged.passUnretained(stalled).toOpaque()
-    var start: UInt64 = 99, end: UInt64 = 99
-    precondition(event(handle, &start, &end) == 0 && start == 99 && end == 99)
+    var start: UInt64 = 99, end: UInt64 = 99, completedAt: UInt64 = 99
+    precondition(event(handle, &start, &end, &completedAt) == 0 && start == 99 && end == 99 && completedAt == 99)
     var pcm: Int16 = 0
     precondition(read(handle, &pcm, 481) == -1)
     let preparing = make()
@@ -2261,7 +2271,7 @@ func runVoiceSetupNotificationRegression() {
 @_silgen_name("kiki_ios_test_finalize_output")
 private func rustFinalizeOutputForTest(_ owner: UnsafeMutableRawPointer, _ scenario: UInt32) -> Int32
 func runRustFinalizationRegression() {
-    for scenario: UInt32 in [0, 1, 2, 3, 4, 5, 6] {
+    for scenario: UInt32 in [0, 1, 2, 3, 4, 5, 6, 8] {
         let media = DeviceOwner(token: 940 + UInt64(scenario), rate: 24000, frame: 480, inputCap: 480000, outputCap: 48000, rangeCap: 256)
         media.ready = true
         media.graphForTest = { _ in VoiceGraph(syntheticRate: 24000, inputRate: 48000) }
@@ -2269,6 +2279,11 @@ func runRustFinalizationRegression() {
         let graph = media.graph!
         let range = media.appendRange(count: scenario == 5 ? 101 : 100, start: 0)!
         if scenario != 4 { media.complete(range, generation: media.generation, callbackType: .dataPlayedBack) }
+        if scenario == 8 {
+            _ = media.appendRange(count: 100, start: 100)!
+            // Native qualification predates a delayed worker poll; queued suffix stalls.
+            Thread.sleep(forTimeInterval: 2.1)
+        }
         graph.rejectMute = scenario == 0 || scenario == 2
         // Rust Drop releases this retained handle after its real finalizer call.
         let result = rustFinalizeOutputForTest(Unmanaged.passRetained(media).toOpaque(), scenario)
@@ -2289,7 +2304,7 @@ func runRustFinalizationRegression() {
     capture.controlled {}
     precondition(capture.graph == nil && capture.samples.isEmpty && capture.converter == nil)
     capture.graphForTest = nil
-    print("PASS: real Rust finish_output/native C ABI rejects mute-failed normal completion, accepts successful cleanup, preserves interrupted cursor and rejects missing final count, stalled output, invalid evidence and framing; exact capture release/repeated PTT/fresh operation; synthetic IO only")
+    print("PASS: real Rust finish_output/native C ABI rejects mute-failed normal completion, accepts successful cleanup, preserves interrupted cursor and rejects missing final count, stalled output, invalid evidence and framing; delayed polls retain original completion time; exact capture release/repeated PTT/fresh operation; synthetic IO only")
 }
 #endif
 

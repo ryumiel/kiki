@@ -29,7 +29,13 @@ extern "C" {
     fn kiki_media_read(owner: *mut c_void, pcm: *mut i16, capacity: u32) -> i32;
     fn kiki_media_output(owner: *mut c_void) -> i32;
     fn kiki_media_queue(owner: *mut c_void, pcm: *const i16, count: u32, start: u64) -> i32;
-    fn kiki_media_event(owner: *mut c_void, start: *mut u64, end: *mut u64) -> i32;
+    fn kiki_media_event(
+        owner: *mut c_void,
+        start: *mut u64,
+        end: *mut u64,
+        completed_at_ns: *mut u64,
+    ) -> i32;
+    fn kiki_media_now() -> u64;
     fn kiki_media_stop_output(owner: *mut c_void) -> i32;
     fn kiki_media_end(owner: *mut c_void);
 }
@@ -63,7 +69,6 @@ struct Capture {
 struct Output {
     policy: PlaybackPolicy,
     ranges: CompletionRanges,
-    clock: Instant,
 }
 pub(crate) struct DeviceMedia {
     owner: *mut c_void,
@@ -266,7 +271,6 @@ impl DeviceMedia {
         self.output = Some(Output {
             policy,
             ranges: CompletionRanges::new(),
-            clock: Instant::now(),
         });
         Ok(())
     }
@@ -296,6 +300,9 @@ impl DeviceMedia {
             Ok(end) => end,
             Err(error) => return self.revoke(error),
         };
+        // SAFETY: the native monotonic clock returns a scalar in the same domain
+        // as qualified completion events, without retaining a pointer.
+        let queued_at_ns = unsafe { kiki_media_now() };
         // SAFETY: checked readable PCM is copied by Swift before returning.
         if unsafe { kiki_media_queue(self.owner, pcm.as_ptr(), pcm.len() as u32, start) } != 0 {
             return self.revoke(MediaError::Overflow);
@@ -304,8 +311,7 @@ impl DeviceMedia {
         let was_empty = current.policy.received == current.policy.rendered;
         current.policy.commit_queue(end);
         if was_empty {
-            current.policy.wait_started_ns =
-                Some(current.clock.elapsed().as_nanos().min(u64::MAX as u128) as u64);
+            current.policy.wait_started_ns = Some(queued_at_ns);
         }
         Ok(())
     }
@@ -330,15 +336,19 @@ impl DeviceMedia {
     pub(crate) fn progress(&mut self) -> Result<Progress, MediaError> {
         let current = self.output.as_mut().ok_or(MediaError::Retired)?;
         let mut cursor = current.policy.rendered;
+        let mut completed_at_ns = None;
         let mut lost = false;
         for _ in 0..RETIRED_CAP {
-            let (mut start, mut end) = (0, 0);
+            let (mut start, mut end, mut completed) = (0, 0, 0);
             // SAFETY: native evidence is copied into writable scalars during
             // this synchronous call. Callbacks retain native ranges only.
-            match unsafe { kiki_media_event(self.owner, &mut start, &mut end) } {
+            match unsafe { kiki_media_event(self.owner, &mut start, &mut end, &mut completed) } {
                 0 => break,
-                1 => match current.ranges.complete(start, end) {
-                    Ok(value) => cursor = value,
+                1 => match current.ranges.complete(start, end, completed) {
+                    Ok((value, timestamp)) => {
+                        cursor = value;
+                        completed_at_ns = timestamp;
+                    }
                     Err(error) => return self.revoke(error),
                 },
                 _ => {
@@ -347,12 +357,14 @@ impl DeviceMedia {
                 }
             }
         }
-        let now = current.clock.elapsed().as_nanos().min(u64::MAX as u128) as u64;
-        match current.policy.observe(
+        // SAFETY: scalar native time shares the event timestamp's clock/units.
+        let now = unsafe { kiki_media_now() };
+        match current.policy.observe_qualified(
             &self.policy.operation,
             &current.policy.output.clone(),
             now,
             cursor,
+            completed_at_ns,
         ) {
             Ok(_) if lost => self.revoke(MediaError::Loss),
             Ok(progress) => Ok(progress),
@@ -470,14 +482,24 @@ pub unsafe extern "C" fn kiki_ios_test_finalize_output(owner: *mut c_void, scena
     let mut playback = PlaybackPolicy::new(OP, "1").unwrap();
     let end = playback.validate_queue(OP, "1", 0, 100).unwrap();
     playback.commit_queue(end);
-    if scenario != 3 {
-        playback.done(OP, "1", 100).unwrap();
+    if scenario == 8 {
+        let end = playback.validate_queue(OP, "1", 100, 100).unwrap();
+        playback.commit_queue(end);
+    }
+    if scenario != 3 && scenario != 6 {
+        playback
+            .done(OP, "1", if scenario == 8 { 200 } else { 100 })
+            .unwrap();
     }
     if scenario == 4 {
-        playback.wait_started_ns = Some(0);
+        // SAFETY: the fixture uses the production native monotonic clock.
+        playback.wait_started_ns = Some(unsafe { kiki_media_now() }.saturating_sub(3_000_000_000));
     }
     let mut ranges = CompletionRanges::new();
     ranges.admit(0, 100).unwrap();
+    if scenario == 8 {
+        ranges.admit(100, 200).unwrap();
+    }
     let mut media = DeviceMedia {
         owner,
         token: 940 + u64::from(scenario),
@@ -486,12 +508,6 @@ pub unsafe extern "C" fn kiki_ios_test_finalize_output(owner: *mut c_void, scena
         output: Some(Output {
             policy: playback,
             ranges,
-            clock: Instant::now()
-                - if scenario == 4 {
-                    Duration::from_secs(3)
-                } else {
-                    Duration::ZERO
-                },
         }),
     };
     let correct = media.is_ready()
@@ -511,6 +527,11 @@ pub unsafe extern "C" fn kiki_ios_test_finalize_output(owner: *mut c_void, scena
                     && media.is_ready()
             }
             4 => media.progress() == Err(MediaError::NoProgress) && !media.is_ready(),
+            8 => {
+                media.progress() == Err(MediaError::NoProgress)
+                    && media.output.as_ref().unwrap().policy.rendered == 100
+                    && !media.is_ready()
+            }
             5 => media.progress() == Err(MediaError::Timing) && !media.is_ready(),
             6 => {
                 media.queue_output(OP, "1", 1, &[0]) == Err(MediaError::Sequence)

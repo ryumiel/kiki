@@ -242,8 +242,9 @@ impl CaptureFrames {
 /// Native owners retain generation fences; only the worker advances this prefix.
 #[cfg(any(target_os = "ios", test))]
 pub(crate) struct CompletionRanges {
-    pending: std::collections::VecDeque<(u64, u64, bool)>,
+    pending: std::collections::VecDeque<(u64, u64, Option<u64>)>,
     cursor: u64,
+    completed_at_ns: Option<u64>,
 }
 #[cfg(any(target_os = "ios", test))]
 impl CompletionRanges {
@@ -251,6 +252,7 @@ impl CompletionRanges {
         Self {
             pending: std::collections::VecDeque::new(),
             cursor: 0,
+            completed_at_ns: None,
         }
     }
     pub fn admit(&mut self, start: u64, end: u64) -> Result<(), MediaError> {
@@ -260,23 +262,33 @@ impl CompletionRanges {
         if start != self.pending.back().map_or(self.cursor, |range| range.1) || end <= start {
             return Err(MediaError::Sequence);
         }
-        self.pending.push_back((start, end, false));
+        self.pending.push_back((start, end, None));
         Ok(())
     }
-    pub fn complete(&mut self, start: u64, end: u64) -> Result<u64, MediaError> {
+    pub fn complete(
+        &mut self,
+        start: u64,
+        end: u64,
+        completed_at_ns: u64,
+    ) -> Result<(u64, Option<u64>), MediaError> {
         if end <= self.cursor {
-            return Ok(self.cursor);
+            return Ok((self.cursor, self.completed_at_ns));
         }
         let range = self
             .pending
             .iter_mut()
             .find(|range| range.0 == start && range.1 == end)
             .ok_or(MediaError::Timing)?;
-        range.2 = true;
-        while self.pending.front().is_some_and(|range| range.2) {
-            self.cursor = self.pending.pop_front().unwrap().1;
+        // Repeated evidence cannot refresh the original qualification time.
+        range.2.get_or_insert(completed_at_ns);
+        while self.pending.front().is_some_and(|range| range.2.is_some()) {
+            let (_, end, completed) = self.pending.pop_front().unwrap();
+            self.cursor = end;
+            // Reordered callbacks advance only when the gap closes. The prefix
+            // became contiguous at the latest qualifying callback in that prefix.
+            self.completed_at_ns = Some(self.completed_at_ns.unwrap_or(0).max(completed.unwrap()));
         }
-        Ok(self.cursor)
+        Ok((self.cursor, self.completed_at_ns))
     }
 }
 
@@ -369,12 +381,25 @@ impl PlaybackPolicy {
         self.final_count = Some(count);
         Ok(())
     }
+    #[cfg(any(not(target_os = "ios"), test))]
     pub fn observe(
         &mut self,
         operation: &str,
         output: &str,
         now_ns: u64,
         cursor: u64,
+    ) -> Result<Progress, MediaError> {
+        self.observe_qualified(operation, output, now_ns, cursor, Some(now_ns))
+    }
+    /// Poll time and native completion time share one monotonic clock domain.
+    /// Delayed delivery must not turn old playback evidence into new progress.
+    pub fn observe_qualified(
+        &mut self,
+        operation: &str,
+        output: &str,
+        now_ns: u64,
+        cursor: u64,
+        completed_at_ns: Option<u64>,
     ) -> Result<Progress, MediaError> {
         self.check(operation, output)?;
         if self.last_evidence_ns.is_some_and(|last| now_ns < last)
@@ -383,10 +408,19 @@ impl PlaybackPolicy {
         {
             return self.fail(MediaError::Timing);
         }
-        self.last_evidence_ns = Some(now_ns);
         if cursor > self.rendered {
-            self.last_progress_ns = Some(now_ns);
+            let Some(completed) = completed_at_ns else {
+                return self.fail(MediaError::Timing);
+            };
+            if completed > now_ns
+                || self.last_progress_ns.is_some_and(|last| completed < last)
+                || self.wait_started_ns.is_some_and(|start| completed < start)
+            {
+                return self.fail(MediaError::Timing);
+            }
+            self.last_progress_ns = Some(completed);
         }
+        self.last_evidence_ns = Some(now_ns);
         self.rendered = cursor;
         if self.received > self.rendered {
             let base = self
@@ -430,17 +464,55 @@ mod tests {
         let mut ranges = CompletionRanges::new();
         ranges.admit(0, 480).unwrap();
         ranges.admit(480, 960).unwrap();
-        assert_eq!(ranges.complete(480, 960), Ok(0));
-        assert_eq!(ranges.complete(480, 960), Ok(0));
-        assert_eq!(ranges.complete(0, 480), Ok(960));
-        assert_eq!(ranges.complete(0, 480), Ok(960));
-        assert_eq!(ranges.complete(960, 961), Err(MediaError::Timing));
+        assert_eq!(ranges.complete(480, 960, 20), Ok((0, None)));
+        assert_eq!(ranges.complete(480, 960, 30), Ok((0, None)));
+        assert_eq!(ranges.complete(0, 480, 10), Ok((960, Some(20))));
+        assert_eq!(ranges.complete(0, 480, 40), Ok((960, Some(20))));
+        assert_eq!(ranges.complete(960, 961, 50), Err(MediaError::Timing));
         // Retained ranges stay bounded even when later native callbacks complete.
         let mut ranges = CompletionRanges::new();
         for index in 0..RETIRED_CAP as u64 {
             ranges.admit(index, index + 1).unwrap();
         }
         assert_eq!(ranges.admit(256, 257), Err(MediaError::Overflow));
+    }
+
+    #[test]
+    fn delayed_qualified_prefix_does_not_extend_stalled_suffix_deadline() {
+        let mut policy = PlaybackPolicy::new(OP, "1").unwrap();
+        queue(&mut policy, 0, 100).unwrap();
+        queue(&mut policy, 100, 100).unwrap();
+        policy.wait_started_ns = Some(0);
+        assert_eq!(
+            policy.observe_qualified(OP, "1", 3_000_000_000, 100, Some(20_000_000)),
+            Err(MediaError::NoProgress)
+        );
+        assert_eq!(policy.rendered, 100);
+        assert_eq!(policy.last_progress_ns, Some(20_000_000));
+    }
+
+    #[test]
+    fn qualified_prefix_rejects_missing_future_and_regressed_completion_time() {
+        for completion in [None, Some(101), Some(9)] {
+            let mut policy = PlaybackPolicy::new(OP, "1").unwrap();
+            queue(&mut policy, 0, 100).unwrap();
+            policy.wait_started_ns = Some(10);
+            assert_eq!(
+                policy.observe_qualified(OP, "1", 100, 50, completion),
+                Err(MediaError::Timing)
+            );
+            assert_eq!(policy.rendered, 0);
+        }
+        let mut policy = PlaybackPolicy::new(OP, "1").unwrap();
+        queue(&mut policy, 0, 100).unwrap();
+        policy
+            .observe_qualified(OP, "1", 100, 50, Some(50))
+            .unwrap();
+        assert_eq!(
+            policy.observe_qualified(OP, "1", 110, 100, Some(49)),
+            Err(MediaError::Timing)
+        );
+        assert_eq!(policy.rendered, 50);
     }
 
     #[test]
