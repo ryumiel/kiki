@@ -104,9 +104,9 @@ and playback. A real Training Host crash/restart also yielded an explicitly
 fresh initial briefing. Subsequent self-paced lock and Siri checks established
 scene retirement and stopped native media without automatic resumption, followed
 by explicit idle recovery. Lock occurred after input release; Siri supplied no
-dedicated audio-interruption callback evidence. Physical qualification remains
-incomplete: headset route qualification is deferred and dedicated OS audio
-interruption callback handling remains unqualified. Stop media and
+dedicated audio-interruption callback evidence; its earlier scene fence stopped
+media. Physical qualification remains incomplete because headset route
+qualification is deferred. Stop media and
 attempt End while runnable on foreground loss; returning foreground or restoring
 permission/route requires explicit
 recovery and Start. The guide links the official Apple integration constraints

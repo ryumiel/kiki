@@ -739,8 +739,8 @@ protocol matrix stay in automated or Simulator checks. Idle bootstrap is setup,
 not voice acceptance. The continuous Fallon driver is supplied for explicit
 selection, together with fixture-loss and operator-retirement drivers. The current
 physical record below supplies the continuous Fallon result. Controlled physical TCP loss and fresh-drill recovery are recorded below;
-operator route and dedicated audio-interruption callback coverage remain
-separate gates; the current record includes scoped lock/Siri scene retirement.
+operator route qualification remains deferred. The current record includes lock
+and Siri interruption retirement through the scene fence.
 
 ### Deterministic production Rio gateway for iOS
 
