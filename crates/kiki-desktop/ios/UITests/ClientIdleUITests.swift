@@ -214,6 +214,66 @@ final class ClientIdleUITests: XCTestCase {
         print("KIKI_UI_PHASE FALLON_END_IDLE")
     }
 
+    /// Parent closes/restarts only its real Training Host after accepted clearance
+    /// playback completion. UI/time alone cannot establish that loss boundary.
+    func testTrainingFallonLossThenFreshBriefing() throws {
+        continueAfterFailure = false
+        let endpoint = try configuredEndpoint()
+        let app = XCUIApplication(bundleIdentifier: "com.kiki.desktop")
+        app.activate()
+        try requireIdle(app)
+        try enterEndpointAndConnect(app, endpoint)
+        try settlePermissions(app, allowLAN: true, requireLANPrompt: false)
+        try waitUntil("Training idle readiness") {
+            app.staticTexts["Ready to start"].exists && app.staticTexts["Training"].exists
+        }
+        try requireEmptyTranscript(app)
+        app.buttons["Start"].firstMatch.tap()
+        try waitUntil("explicit Training Start admitted") { app.staticTexts["Session active"].exists }
+        // Lesson facts: docs/specs/radio-training-fallon-departure.md.
+        // The same initial brief must appear again after a fresh operation.
+        let briefing = [
+            ["gunfighter one one", "gunfighter 11", "gunfighter eleven", "gunfighter 1 1"],
+            ["fallon"], ["holding short"], ["31 left", "31l", "three one left"],
+            ["ready for departure", "ready for takeoff"]
+        ]
+        try trainingTurn(app, phase: "FALLON_LOSS_BEGIN", fragments: briefing)
+        try trainingTurn(app, phase: "FALLON_LOSS_INITIAL_CALL", fragments: [
+            ["gunfighter one one", "gunfighter 11", "gunfighter eleven", "gunfighter 1 1"],
+            ["31 left", "31l", "three one left"],
+            ["cleared for takeoff", "cleared to take off"],
+            ["040", "zero four zero"], ["360.2", "three six zero point two"]
+        ])
+        // Parent observes the actual accepted native completion before closing
+        // the Host TCP connection, then restarts Training at this same endpoint.
+        print("KIKI_UI_PHASE FALLON_LOSS_AWAIT_HOST_CLOSE")
+        try requireRetiredAndEmpty(app)
+        print("KIKI_UI_PHASE FALLON_LOSS_RETIRED_EMPTY")
+        try enterEndpointAndConnect(app, endpoint)
+        try settlePermissions(app, allowLAN: true, requireLANPrompt: false)
+        try waitUntil("fresh Training idle readiness after explicit Recover") {
+            app.staticTexts["Ready to start"].exists && app.staticTexts["Training"].exists
+        }
+        try requireEmptyTranscript(app)
+        XCTAssertTrue(app.buttons["Start"].firstMatch.isEnabled)
+        XCTAssertFalse(app.switches["PTT"].firstMatch.isEnabled)
+        print("KIKI_UI_PHASE FALLON_LOSS_EXPLICIT_RECOVERY_IDLE")
+        app.buttons["Start"].firstMatch.tap()
+        try waitUntil("explicit fresh Training Start admitted") { app.staticTexts["Session active"].exists }
+        try requireEmptyTranscript(app)
+        try trainingTurn(app, phase: "FALLON_LOSS_FRESH_BEGIN", fragments: briefing)
+        guard let fresh = freshResponse(app, after: 0) else {
+            XCTFail("Fresh briefing missing after explicit recovery and Start")
+            throw FlowFailure.unexpectedState
+        }
+        for priorResult in ["readback correct", "read back correct", "drill complete", "drill is complete"] {
+            XCTAssertFalse(fresh.contains(priorResult), "Fresh briefing must not resume the prior evaluation")
+        }
+        try endAndRequireIdleClosure(app)
+        XCTAssertFalse(app.switches["PTT"].firstMatch.isEnabled)
+        print("KIKI_UI_PHASE FALLON_LOSS_FRESH_BRIEF_END_IDLE")
+    }
+
     /// Simulator proof of fresh-entry selection; use only the deterministic Host.
     func testFixtureFreshResponseProgression() throws {
         continueAfterFailure = false
@@ -358,7 +418,9 @@ final class ClientIdleUITests: XCTestCase {
         try startGeneral(app)
         // Host fault modes fence at the first admitted input frame or partial
         // playback acknowledgement. No timed Host restart or acoustic input needed.
-        try holdPTT(app, phase: phase, seconds: 1)
+        // Cold physical VP graph setup can exceed one second; allow native PCM
+        // admission before release so the Host can trigger the selected fault.
+        try holdPTT(app, phase: phase, seconds: 3)
         try requireRetiredAndEmpty(app)
         print("KIKI_UI_PHASE \(phase)_RETIRED")
         try connectGeneralIdle(app, endpoint: recovery)

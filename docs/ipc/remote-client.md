@@ -77,11 +77,11 @@ At that preparation checkpoint only startup was exercised. Subsequent focused
 permission and human General results are recorded below; the complete physical
 acceptance matrix remains open. A replacement iPhone 12 mini (iPhone13,1) on
 that same iOS build is now selected and verified wired with Developer Mode.
-The signed `953bda91` app is installed on that replacement; its focused idle and
-microphone denial/recovery checks passed, while LAN observation and General
-response evidence require the driver corrections below. The iPhone 17 results
-do not qualify the replacement. Startup,
-build, signing and installation evidence is separate from physical voice
+The replacement now has its own signed `3b117cb2` General, continuous Fallon,
+silent lifecycle and idle permission results in the
+[current physical record](#current-physical-ios-record-2026-10-26). These do not
+transfer results from the iPhone 17 or complete the remaining physical matrix.
+Startup, build, signing and installation evidence is separate from physical voice
 qualification.
 
 ## iOS build, install and run
@@ -312,11 +312,10 @@ The helper reads dialog text from one immutable XCTest snapshot per application,
 accepts alert/sheet presentation, and scopes the tap query to that same exact
 resource purpose. A live indexed-text read failed during an iPhone 12 mini LAN
 dialog transition; that run established no LAN result and was a driver observation
-failure. The subsequent resource-scoped snapshot correction still requires a
-physical permission rerun; changing presentation must not approve another resource. The preceding
-replacement-phone batch passed idle controls (7.344 seconds) and microphone
-denial/recovery (16.670 seconds); its LAN case failed during indexed text
-observation (12.854 seconds), not during a confirmed app permission decision.
+failure. Changing presentation must not approve another resource. The corrected
+driver subsequently passed both selected physical denial/recovery cases on the current
+mini build; see the [current physical record](#current-physical-ios-record-2026-10-26).
+The earlier LAN observation failure does not establish an app permission defect.
 
 `testTrainingFallonContinuousJourney` uses one activation and one Training
 operation for spoken Begin, initial call and correct readback from the
@@ -335,12 +334,24 @@ selection over two real Simulator PTT turns against the deterministic Host only.
 These driver assertions do not replace Host-owned grading or fresh-drill-after-loss
 qualification, which remains a separate required physical gate.
 
+`testTrainingFallonLossThenFreshBriefing` uses the same endpoint and public
+controls with real Training. After a fresh brief and clearance, the operator
+closes only the owned Rio Host connection after independently observing accepted
+native clearance playback completion, then restarts Training at the same endpoint
+within the existing listening window. The test requires Disconnected with empty
+transcript and disabled controls, explicit idle Recover, explicit Start and a new
+Begin yielding the initial briefing without prior completion/evaluation. The
+operator supplies acoustic stimuli only after accepted input; UI/time alone
+cannot certify playback completion or the connection-loss boundary.
+
 `testFixtureCaptureLossThenExplicitRecovery` and
 `testFixturePlaybackLossThenExplicitRecovery` use the corresponding deterministic
 Host fault mode below. Supply the fault Host as `TEST_RUNNER_KIKI_UI_ENDPOINT`
 and a separately prestarted normal General fixture as
-`TEST_RUNNER_KIKI_UI_RECOVERY_ENDPOINT`. Each case uses a one-second real PTT,
-requires Disconnected/disabled Start+PTT and an empty transcript, then explicitly
+`TEST_RUNNER_KIKI_UI_RECOVERY_ENDPOINT`. Each case uses a three-second real PTT
+to allow cold physical VP setup before PCM admission. The original one-second
+hold ended before Host input on the mini and triggered no fault; that failed
+attempt establishes no loss result. Each case requires Disconnected/disabled Start+PTT and an empty transcript, then explicitly
 Connects to the recovery fixture, verifies idle, explicitly Starts and Ends.
 Confirm the Host's accepted-frame/partial-playback fault records and new operation
 identity separately. This proves General client retirement/recovery; it cannot
@@ -378,8 +389,9 @@ both numeric and spoken-number renderings without requiring an exact sentence.
 For a controlled physical phrase run, set the fragment and independently confirm
 the audible reply; a body-only UI pass is not semantic or acoustic qualification.
 An iPhone 12 mini controls/End case passed while no audible response was confirmed
-and its Rio body was empty. That run is not a General voice qualification; the
-stricter driver and actual physical response still require a rerun. No volume,
+and its Rio body was empty. That historical run is not a General voice
+qualification; the [current physical record](#current-physical-ios-record-2026-10-26) supplies a fresh
+response and independently confirmed audible reply. No volume,
 gain or provider cause follows from the placeholder observation.
 
 The General case uses a bounded 19-second public PTT press and a 30-second
@@ -512,9 +524,8 @@ physical device in Device Hub. An active sharing view therefore cannot establish
 reliable iPhone microphone qualification. This constraint does not mean every
 2003329396 error is caused by sharing, nor authorize a capture bypass. The operator
 has approved sharing off during acoustic trials, with sharing on only before and
-afterward for status inspection. Silent native validation and fresh qualification
-still precede those trials; no current silent run is an acoustic or provider
-qualification.
+afterward for status inspection. The current physical record below separates
+silent lifecycle validation from acoustic/provider qualification. Silent runs alone establish no audible result.
 
 The command channel reports a full bounded queue separately from a disconnected
 worker. End on a finished worker joins its completed cleanup and returns a safe
@@ -598,8 +609,8 @@ A physical silent `624478fa` run verified same input hardware, the owned raw
 1-to-4 channel transition, native VP/mute/AGC, processed 48 kHz mono format and
 19,200 committed input samples. It then retired after release tore down the idle
 graph and emitted route8; no response or sound was generated. Keeping the warmed
-graph removes that between-turn teardown, without exempting route events. Fresh
-physical release/output/End verification remains pending. `graph_stopped` reports
+graph removes that between-turn teardown, without exempting route events. The
+current physical record below supplies subsequent release/output/End observations on `3b117cb2`. `graph_stopped` reports
 the retained engine's actual running flag after cleanup; it proves neither
 hardware microphone shutdown nor audibility.
 
@@ -640,23 +651,19 @@ is separately checked to fail closed before tap/play/PCM on the tested Simulator
 Native owner tests use an explicitly labeled, compile-time-only synthetic IO
 double for shared-graph lifecycle, ingress and playback bookkeeping. It is absent
 from production builds and cannot qualify real VP mute, AEC, NS, AGC or acoustics.
-Physical end-to-end VP/acoustics and the remaining physical acceptance cases
-are still pending. A separate metadata-only native-component probe on iPhone 12
-mini/iOS 27.0.1, using production native source at `7ef66c7`, observed both VP
+Current built-in-route VP/acoustic observations are recorded below; they do not
+qualify DSP quality or the remaining physical acceptance cases. A separate
+metadata-only native-component probe on iPhone 12 mini/iOS 27.0.1, using production native source at `7ef66c7`, observed both VP
 nodes enabled, native input mute true and AGC enabled true. It used no synthetic
 IO double, input tap or acoustic trial. It did not exercise the normal
 Tauri/Rust/Rio voice path or establish the cause of earlier silence.
 
-While acoustic testing is on hold, keep Device Hub physical screen interaction
-off for microphone-capable native diagnostics. After installing the
-diagnostic build, clear/filter Apple Console for `KIKI_MEDIA_PREPARE` and perform
-only explicit Connect/Recover (or `testExplicitIdleReadinessRecoveryOnce`): no
-Start, PTT, stimulus or playback. Correlate the fresh owner token/wall timestamp
-and `stage=prepare` values with the current phone's output/volume report.
-`stage=output_start` is passive instrumentation for a later authorized output;
-do not trigger audio merely to collect it during the hold. Historical route
-records and screen-sharing/non-sharing energy differences do not establish the
-current route/volume or a causal gain defect.
+For microphone-capable native diagnostics, keep Device Hub physical screen
+interaction off. Filter Apple Console for `KIKI_MEDIA_PREPARE` and correlate the
+fresh owner token/timestamp with the selected test and current route.
+`stage=output_start` is passive instrumentation, not a reason to initiate audio.
+Historical route records and sharing/non-sharing energy differences do not
+establish a current route/volume or causal gain defect.
 
 At `60c7305`, two physical once-only probes failed without Start or audio. Native
 preparation completed at 328 and 795 ms on a granted built-in route, after the
@@ -706,7 +713,8 @@ excluded its owned `setActive(true)` categoryChange at 160 ms. Arming now covers
 that owned first activation with the same exact before/previous/current/prepared
 facts and generation checks. `initial_setup_armed` identifies whether category
 rewriting is required; rejected events report equality booleans without UIDs.
-Fresh normal-app silent recovery remains the physical gate, not a claimed pass.
+The current physical record below supplies the subsequent normal-app silent
+recovery result at `3b117cb2`.
 
 With signed app `880db7a` on iPhone 17/iOS 27.0.1 (24A446), the focused physical
 run passed all three selected tests: once-only readiness (6.306 seconds), LAN
@@ -729,9 +737,9 @@ Run those required physical cases once with their actual route/stimulus recorded
 UI/endpoint/control regressions and the version/busy/order/bounds/deadline/stale
 protocol matrix stay in automated or Simulator checks. Idle bootstrap is setup,
 not voice acceptance. The continuous Fallon driver is supplied for explicit
-selection, together with fixture-loss and operator-retirement drivers. Their
-required physical results, actual Training drill loss and fresh briefing remain
-pending.
+selection, together with fixture-loss and operator-retirement drivers. The current
+physical record below supplies the continuous Fallon result. Controlled physical TCP loss and fresh-drill recovery are recorded below;
+operator route/interruption/lock cases remain separate gates.
 
 ### Deterministic production Rio gateway for iOS
 
@@ -1055,14 +1063,97 @@ idle retirement; explicit Recover then reached Training. This is not evidence
 that all setup-notification cases are resolved. The Fallon attempt reached a
 fresh brief, but the user's full initial call produced empty Pilot text and Tower
 clarification. No clearance, readback or completion was established. Training
-transcription remains under investigation without a demonstrated native gain or
-PCM-transformation defect. Fallon, route, interruption, lock/background/foreground,
-capture/playback loss and fresh-drill acceptance remain pending. The replacement
-iPhone 12 mini has no transferred General pass; no final delivery approval is
-claimed.
-A physical Mac Host and iOS device must complete General and the same Host-owned Fallon
-drill over LAN, then demonstrate network loss abandoning the drill and explicit
-Start creating a fresh drill. Simulator and loopback results cannot replace it.
+transcription was unresolved at that checkpoint, without a demonstrated native
+gain or PCM-transformation defect. Those historical results do not qualify the
+replacement phone. Its own current General/Fallon and selected lifecycle/privacy
+observations follow; no final delivery approval is claimed.
+
+### Current physical iOS record, 2026-10-26
+
+The signed app at `3b117cb2` ran on iPhone 12 mini (iPhone13,1), iOS 27.0.1
+(24A446), with a MacBook Air (Apple Silicon), macOS 26.6.2 (25G83), and Xcode
+27.1 (27A9275). The minimum supported iOS remains 26.0. The phone used its built-in
+microphone/speaker over direct numeric TCP on the same trusted LAN. The Mac ran
+production `NativeGateway`/`ConversationSession` with OpenAI; provider services
+and credentials remained on the Mac, with no Core allocated for General/Training.
+The acoustic, silent and privacy runs used the standalone UI runner from
+`6bb25e2e`, whose test source was verified identical to `3b117cb2`. The subsequent
+fixture-loss runs extended only the fixture PTT hold to three seconds. The real
+Training restart used the new selector described above. The signed app was
+unchanged throughout.
+
+- **General:** `testGeneralAudioTurn` passed with one fresh response containing
+  the controlled fragment `cobalt meadow`. Mac Samantha speech at rate 145
+  entered only through the phone microphone, after the first accepted native
+  input frame. Native output completed 56,400 samples; the operator independently
+  confirmed the phone audibly said “cobalt meadow eight two”.
+- **Fallon:** `testTrainingFallonContinuousJourney` passed three acoustic turns
+  in one operation without restarting the app. Each Mac-spoken stimulus followed
+  fresh accepted native input and the previous output's accepted completion.
+  Fresh response checks covered the briefing, clearance, correct readback and
+  drill completion against the [lesson owner](../specs/radio-training-fallon-departure.md).
+  Native output completed 351,600, 389,770 and 73,746 samples; the operator
+  confirmed all three phone replies audible. Training used OpenAI with the
+  existing local MLX Kokoro `am_adam` role voice. End closed the operation and
+  disabled PTT; a subsequent teardown route event required explicit Recover.
+- **Silent lifecycle:** `testSilentFirstPTTEndAndExplicitRecovery` passed using
+  actual native capture and a silent fixture provider without ASR/cloud/reply.
+  Release kept the operation active and native input muted; End recorded the
+  engine stopped. Home/foreground left Disconnected, End safely handled the
+  finished worker, and explicit Recover returned Ready with an empty transcript.
+- **Idle privacy:** once-only readiness and both LAN/microphone denial with
+  explicit recovery passed on this phone. These public resource reset/re-prompt
+  cases used no Start or audio and do not establish active permission revocation.
+- **Controlled TCP loss:** both fixture-loss cases passed on the actual phone/LAN
+  with the three-second driver. Capture loss closed at the first admitted
+  480-sample input frame, then discarded/aborted it without commit/output.
+  Playback loss closed after an accepted 960-sample prefix of a 24,000-sample
+  fixture output; the old output was aborted, never reported complete. Each
+  normal fixture rebound the same endpoint; explicit Recover returned empty idle,
+  followed by fresh Start/End. These are controlled Host closes with deterministic
+  media, not Wi-Fi/packet loss, ASR or actual Training drill recovery.
+- **Fresh Training after Host loss:** `testTrainingFallonLossThenFreshBriefing`
+  passed against real Training/OpenAI. After native clearance output completed,
+  the operator terminated only the owned Rio Host and restarted it at the same
+  endpoint. The client retired empty with Start/PTT disabled; explicit Recover
+  returned empty Training idle. Explicit Start and acoustic Begin then produced
+  one fresh initial briefing, without prior readback/completion, before End.
+  The new briefing completed 361,200 native output samples. Each acoustic input
+  followed fresh admitted PCM. This state-recovery trial adds no independent
+  subjective audibility or Mac-recording claim and establishes Host-crash TCP
+  closure, not Wi-Fi/blackhole behavior.
+
+Both VP nodes and AGC reported enabled; only admitted PTT unmuted native input,
+release muted each turn, and Fallon used the same warmed graph across its three
+turns. These observations do not quantify AEC, noise suppression, gain quality or
+latency. The setup route exception retained exact physical identity and settled
+facts for the owned raw-input channel transition; no general route or End
+exemption was used.
+
+Device Hub physical screen interaction was off throughout both acoustic trials
+and on only for idle inspection before/after. This is Apple's Device Hub access
+conflict, distinct from consumer iPhone Mirroring. Mac speaker volume was 56.25%,
+Mac microphone gain 44.31%, and the phone's observed VoiceChat output volume was
+0.7. The Mac speaker was muted after each stimulus so the audible reply could be
+attributed to the phone. The General Mac microphone recording had low energy
+and a shorter actual duration than requested; no automated intelligibility claim
+is made for either trial. Audibility rests on the operator's explicit
+confirmation. Metadata-only Host observation called the original input/playback handlers unchanged and recorded
+accepted first frames and terminal acknowledgements; it did not inject PCM or
+replace the provider/session policy. These were synthesized acoustic stimuli,
+not human pilot input.
+
+Headset route qualification is unavailable because the operator cannot currently
+use earphones. Live lock and Siri/OS interruption were not qualified. A setup
+retirement before an operator cue and a later lock window that expired before
+the action establish no lock result. Manual repeated PTT against the no-reply
+silent fixture also establishes neither a production microphone failure nor a
+General repeat-turn pass. Normal General/OpenAI was restored afterward, with
+explicit idle readiness verified without Start or capture. The silent
+Home/foreground pass does not qualify interruption during active speech.
+Controlled TCP-close results do not establish Wi-Fi blackhole or dynamic
+packet-loss behavior. The physical gate, issue acceptance and milestone closeout
+therefore remain incomplete.
 
 The client declares microphone and local-network purposes in
 `crates/kiki-desktop/Info.ios.plist` and handles microphone permission denial

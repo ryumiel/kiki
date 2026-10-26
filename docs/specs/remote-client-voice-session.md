@@ -97,10 +97,14 @@ The [remote IPC guide](../ipc/remote-client.md#verification-and-qualification)
 records completed deterministic conformance and the 2026-10-24 MacBook Air
 acoustic General/Fallon/recovery observations separately. Synthesized pilot
 stimulus used physical microphone/speakers; it was not a human pilot test.
-Physical iOS/LAN qualification remains pending, including microphone and local
-network permission denial, route changes, OS interruptions, foreground/background
-and lock transitions. Stop media and attempt End while runnable on foreground
-loss; returning foreground or restoring permission/route requires explicit
+The guide also records the current physical iPhone 12 mini General and continuous
+Fallon acoustic passes, silent Home/foreground recovery, idle microphone/local
+network denial with explicit recovery, and controlled TCP closes during capture
+and playback. A real Training Host crash/restart also yielded an explicitly
+fresh initial briefing. Physical qualification remains incomplete: route changes,
+OS interruptions and lock still require their own evidence. Stop media and
+attempt End while runnable on foreground loss; returning foreground or restoring
+permission/route requires explicit
 recovery and Start. The guide links the official Apple integration constraints
 and owns the reproducible setup and remaining physical test procedure.
 
