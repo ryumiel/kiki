@@ -1134,7 +1134,8 @@ Device Hub physical screen interaction was off throughout both acoustic trials
 and on only for idle inspection before/after. This is Apple's Device Hub access
 conflict, distinct from consumer iPhone Mirroring. Mac speaker volume was 56.25%,
 Mac microphone gain 44.31%, and the phone's observed VoiceChat output volume was
-0.7. The Mac speaker was muted after each stimulus so the audible reply could be
+0.7 for General and 1.0 for all three Fallon replies. The Mac speaker was muted
+after each stimulus so the audible reply could be
 attributed to the phone. The General Mac microphone recording had low energy
 and a shorter actual duration than requested; no automated intelligibility claim
 is made for either trial. Audibility rests on the operator's explicit
