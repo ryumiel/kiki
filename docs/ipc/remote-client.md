@@ -437,9 +437,9 @@ Keep evidence types separate:
   permission is separate from the simulated app's permission.
 - Physical qualification requires the actual phone, LAN and audio routes.
 
-Common-media refactoring is validated with software tests and silent Simulator
-output. The physical observations below describe the earlier device trials;
-they do not requalify the refactored media implementation.
+Common-media refactoring is covered by software tests, silent Simulator output
+and a physical Bluetooth disconnect/recovery trial. The General and Training
+acoustic observations below were not repeated after that refactoring.
 
 The tested iOS 26.5 and 27.0 Simulator runtimes did not provide usable native
 Voice Processing mute/AGC readbacks. Treat capability failure as unavailable
@@ -484,7 +484,7 @@ remained on the Host.
 | Training Host restart | Loss abandoned the drill; explicit Recover, Start and Begin produced a fresh briefing | No resumed prior clearance or evaluation |
 | Lock | The warmed graph stopped and return remained disconnected until explicit recovery | Input release preceded scene deactivation |
 | Siri | Scene resignation stopped admitted capture; return did not resume it | No dedicated audio-session interruption callback was observed |
-| Headset route change | Deferred | Physical qualification remains incomplete |
+| Bluetooth route change | HFP capture retired on headset disconnect, discarded pending input, and stopped the graph; explicit Recover admitted fresh built-in capture, playback and End | One headset disconnect; no headset speech-quality, insertion-during-capture or playback-route-loss certification |
 
 Device Hub interaction was off during acoustic trials. The Mac speaker was
 muted after each stimulus to distinguish the phone's reply, and the operator
@@ -510,5 +510,9 @@ manually. Confirm media stop, idle recovery and fresh authority; never interpret
 restored connectivity as permission to resume old speech or drill progress.
 Preserve the Host when ending only the client and stop only test-owned processes.
 
-Headset qualification is deferred. Keep the physical gate, issue acceptance and
-milestone closeout incomplete until the remaining required evidence is available.
+The scoped physical LAN qualification is complete. Bluetooth verification used
+the same phone and Mac with the production TCP gateway/session and a deterministic
+provider, without speech recognition. Voice Processing was enabled on both routes;
+AGC was observed off on Bluetooth HFP and on for the built-in route. This establishes
+route-loss retirement and explicit recovery, not headset acoustic quality or
+broader device coverage. Keep wider qualification separate from this baseline.

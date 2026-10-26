@@ -60,7 +60,7 @@ const client = {
 
 describe("deployment composition", () => {
   it("connects a configured mobile Host idle and never starts on permission or recovery", async () => {
-    const idle = {
+    const idle: ClientSnapshot = {
       ...client,
       endpoint: "tcp://192.0.2.1:7202",
       service_ready: true,
@@ -70,14 +70,18 @@ describe("deployment composition", () => {
       conversation_mode: "general",
       core_applicable: false,
     };
+    let snapshot: ClientSnapshot = client;
     invoke.mockImplementation((command: string) => {
       if (command === "get_bootstrap")
         return Promise.resolve({
           ...bootstrap,
           config_path: "ios-client-only",
         });
-      if (command === "get_client_snapshot") return Promise.resolve(client);
-      if (command === "client_connect") return Promise.resolve(idle);
+      if (command === "get_client_snapshot") return Promise.resolve(snapshot);
+      if (command === "client_connect") {
+        snapshot = idle;
+        return Promise.resolve(snapshot);
+      }
       throw new Error(`unexpected command: ${command}`);
     });
     render(<App />);
@@ -94,6 +98,19 @@ describe("deployment composition", () => {
         screen.getByRole("button", { name: "Start" }).hasAttribute("disabled"),
       ).toBe(false),
     );
+    // The worker retains the new attachment for subsequent status polls.
+    const pollsAfterConnect = invoke.mock.calls.filter(
+      ([name]) => name === "get_client_snapshot",
+    ).length;
+    await waitFor(() =>
+      expect(
+        invoke.mock.calls.filter(([name]) => name === "get_client_snapshot")
+          .length,
+      ).toBeGreaterThan(pollsAfterConnect),
+    );
+    expect(
+      screen.getByRole("button", { name: "Start" }).hasAttribute("disabled"),
+    ).toBe(false);
     expect(
       screen.getByRole("button", { name: "PTT" }).hasAttribute("disabled"),
     ).toBe(true);

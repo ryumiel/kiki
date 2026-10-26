@@ -168,10 +168,10 @@ live, desktop, or physical qualification. The network adapter reuses the native-
 lifecycle through the implemented Mac TCP adapter. Separate Mac client and Host
 processes have deterministic conformance and scoped physical loopback evidence;
 the [remote guide](../ipc/remote-client.md#verification-and-qualification) records
-completed and pending qualification. The implemented iOS 26+ client uses that
+qualification and its limits. The implemented iOS 26+ client uses that
 same application contract over TCP, with a client-only mobile entry and native
-Swift media behind the shared Rust worker. Physical iOS/LAN proof remains
-pending. Network binding and
+Swift media behind the shared Rust worker. The remote guide records scoped
+physical iOS/LAN qualification. Network binding and
 access rules are explicit additions; local socket permissions do not provide
 network authentication. The private native socket
 remains a distinct transport; its existing qualification does not qualify the

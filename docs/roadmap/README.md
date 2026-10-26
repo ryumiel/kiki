@@ -202,36 +202,29 @@ dependency is identified.
 
 ### Activity and Capability Platform
 
-- **Status:** `Active`
-- **Outcome:** Mac-local General conversation, followed by local military/naval
-  Radio Training for the F-14 audience, then remote iOS client access.
-- **Delivered:** [General voice chat](../specs/general-voice-chat.md) and the first
-  local [Radio Training](../specs/radio-training.md#release-qualification) drill,
-  including completed physical Mac voice qualification without Core/DCS. The Mac
-  TCP adapter reuses native-client v2, with deterministic conformance and scoped
-  acoustic General/Training voice and fresh-drill recovery evidence recorded in
-  the [remote client guide](../ipc/remote-client.md#verification-and-qualification).
-- **Next delivery:** Implement the iOS client over a user-managed LAN and complete
-  physical Host/iOS qualification under the
-  [remote voice spec](../specs/remote-client-voice-session.md#qualification-boundaries).
+- **Status:** `Complete`
+- **Outcome:** Mac-local General conversation, local military/naval Radio Training
+  for the F-14 audience, and foreground iOS client access over a trusted LAN.
+- **Owning docs:** [General voice chat](../specs/general-voice-chat.md),
+  [Radio Training](../specs/radio-training.md#release-qualification),
+  [remote voice](../specs/remote-client-voice-session.md), and the
+  [remote client qualification](../ipc/remote-client.md#verification-and-qualification).
+- **Closeout:** The accepted delivery outcomes are qualified within the recorded
+  device, route and network limits. Wider headset coverage, sustained-use and
+  public-network hardening are not part of this baseline.
 - **Roadmap doc:** [pluggable-platform-architecture.md](pluggable-platform-architecture.md)
 - **Decision:** [Activity and Capability Authorization](../adr/activity-capability-and-client-boundaries.md)
-- **Delivery approach:** iOS is LAN-only; users manage wider VPN/Tailscale access.
-  The [remote client guide](../ipc/remote-client.md) owns implemented TCP binding
-  and plaintext access assumptions; public-network hardening remains outside scope.
 
 ## Delivery Sequencing
 
-Mac-local General voice chat and the first local naval Radio Training drill are
-qualified. The Mac TCP adapter, deterministic protocol conformance and scoped
-acoustic voice/recovery verification are completed; the
-[remote client guide](../ipc/remote-client.md#verification-and-qualification) owns
-that evidence. iOS implementation and final physical Host/iOS LAN qualification
-remain next under the [remote voice spec](../specs/remote-client-voice-session.md)
-and [platform roadmap](pluggable-platform-architecture.md). Native conversation UI
-improvements remain separate follow-through in
-[#353](https://github.com/ryumiel/kiki/issues/353). Existing DCS, safety, foundation,
-and release work remains follow-through unless a concrete dependency is identified.
+Mac-local General, the first local naval Radio Training drill, and foreground
+iOS access over a trusted LAN are qualified. The shared TCP path includes Mac
+protocol conformance, physical voice journeys, and explicit recovery; the
+[remote client guide](../ipc/remote-client.md#verification-and-qualification)
+owns the configuration and limits. This completes the General → Training → remote
+iOS sequence. Native conversation UI improvements remain separate follow-through
+in [#353](https://github.com/ryumiel/kiki/issues/353). Existing DCS, safety,
+foundation and release work remain separate outcomes.
 
 **Safety and cleanup.** The delivered baseline includes speech confidence gating,
 Rio connection recovery, and defensive runtime input checks. Desktop and Rio dependency
@@ -255,8 +248,7 @@ No speculative plugin namespace migration is a prerequisite.
 independent Rust/Tauri client journey on one Mac with simulated Core are shipped,
 including scoped physical qualification. DCS-free General also has its separate
 scoped same-Mac qualification, and the first local Training drill is qualified.
-The Mac remote TCP baseline is verified as described above; iOS implementation
-and physical LAN qualification remain pending under the platform roadmap.
+The Mac remote TCP and scoped iOS LAN baselines are qualified as described above.
 Protected Mac Rio/Kiki desktop with Windows
 Core/DCS, explicit external Rio ownership, sustained use, device recovery, and
 platform parity remain DCS follow-through rather than prerequisites for General. Airbridge changes are not a delivery dependency. See the

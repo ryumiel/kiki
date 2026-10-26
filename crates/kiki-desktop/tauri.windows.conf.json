@@ -1,4 +1,9 @@
 {
+  "build": {
+    "windows": {
+      "staticVCRuntime": false
+    }
+  },
   "bundle": {
     "active": true,
     "targets": ["nsis"]

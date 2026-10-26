@@ -115,8 +115,7 @@ The Mac TCP adapter is implemented with deterministic conformance and scoped
 real-device loopback voice evidence in the
 [remote guide](../ipc/remote-client.md#verification-and-qualification). The iOS
 26+ client implementation reuses that worker and protocol. The guide records
-observed physical results and the deferred route qualification; full delivery
-qualification remains incomplete.
+scoped physical LAN and Bluetooth route-recovery results with their limits.
 The [remote-client spec](../specs/remote-client-voice-session.md) owns
 behavior and physical qualification, including a Host-owned drill and explicit
 fresh-drill recovery. The [Activity/Capability decision](activity-capability-and-client-boundaries.md)

@@ -3,8 +3,10 @@
 **Status:** Accepted joint design and implementation of a minimal Mac remote
 voice path, followed by LAN-only iOS delivery. The Mac TCP adapter, deterministic
 conformance and scoped real-device loopback voice verification are completed.
-The iOS 26+ Tauri client is implemented; physical iOS/LAN qualification remains
-pending. Simulator and software conformance do not satisfy that gate.
+The iOS 26+ Tauri client and scoped physical iOS/LAN qualification are complete.
+The [remote guide](../ipc/remote-client.md#physical-ios-qualification-summary)
+records the tested configuration and limits. Simulator and software conformance
+do not substitute for physical evidence.
 
 ## Purpose and scope
 
@@ -101,8 +103,7 @@ without evidence.
 
 The [remote IPC guide](../ipc/remote-client.md#verification-and-qualification)
 owns reproducible setup and the qualification summary. Recorded successes do
-not waive uncompleted acceptance cases; the physical gate remains incomplete
-while required route qualification is deferred.
+not waive uncompleted acceptance cases or qualify additional devices and routes.
 
 ## Minimal Mac delivery and verification
 
