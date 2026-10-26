@@ -1481,13 +1481,17 @@ func end(_ handle: UnsafeMutableRawPointer) {
 #if KIKI_MEDIA_TESTS
 // Executes production conversion, range admission, completion and native ABI
 // checks with deterministic PCM. No microphone or acoustic proof is implied.
-private func runningTestOutput(_ media: DeviceOwner) {
+// Offline rendering supplies real engine/player state for ledger guards. SDK
+// completion delivery uses realtime output only; neither fixture opens input.
+private func runningTestOutput(_ media: DeviceOwner, offline: Bool = true) {
     let engine = AVAudioEngine()
     let node = AVAudioPlayerNode()
     let format = AVAudioFormat(standardFormatWithSampleRate: media.rate, channels: 1)!
     engine.attach(node)
     engine.connect(node, to: engine.mainMixerNode, format: format)
-    try! engine.enableManualRenderingMode(.offline, format: format, maximumFrameCount: 480)
+    if offline {
+        try! engine.enableManualRenderingMode(.offline, format: format, maximumFrameCount: 480)
+    }
     try! engine.start()
     node.play()
     media.outputEngine = engine
@@ -1621,7 +1625,9 @@ func runMediaTests() {
     precondition(systemStopped.played == 0 && !unplayed.completed,
                  "system-stop completion before notification advanced unplayed output")
     let cancelled = make()
-    precondition(cancelled.beginOutput() == 0)
+    runningTestOutput(cancelled, offline: false)
+    defer { cancelled.stopEngines() }
+    precondition(cancelled.graph == nil && cancelled.outputEngine!.isRunning && cancelled.player!.isPlaying)
     let cancelledRange = cancelled.appendRange(count: 480, start: 0)!
     let cancelledGeneration = cancelled.generation
     let callbackFinished = DispatchSemaphore(value: 0)
@@ -1644,17 +1650,21 @@ func runMediaTests() {
     precondition(cancelled.played == 0 && !cancelledRange.completed,
                  "player-stop callback before notification advanced unplayed output")
     let live = make()
-    precondition(live.beginOutput() == 0)
+    runningTestOutput(live, offline: false)
+    defer { live.stopEngines() }
+    precondition(live.graph == nil && live.outputEngine!.isRunning && live.player!.isPlaying)
     let liveRange = live.appendRange(count: 480, start: 0)!
     let liveGeneration = live.generation
     let playedBack = DispatchSemaphore(value: 0)
     live.player!.scheduleBuffer(cancellationBuffer, completionCallbackType: .dataPlayedBack) { type in
         live.control.async {
+            precondition(type == .dataPlayedBack, "SDK live callback type changed")
             live.complete(liveRange, generation: liveGeneration, callbackType: type)
             playedBack.signal()
         }
     }
-    precondition(playedBack.wait(timeout: .now() + 3) == .success)
+    precondition(playedBack.wait(timeout: .now() + 3) == .success,
+                 "framework did not deliver live played-back completion")
     precondition(live.played == 480 && live.ranges.isEmpty,
                  "framework live played-back completion failed to advance")
     let mistyped = make()

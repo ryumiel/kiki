@@ -78,9 +78,9 @@ Admitted iOS media shares one lazy Voice Processing engine. Connect starts no
 engine and installs no input tap. Native input mute must be verified before
 player/tap use; output-only use remains muted/tap-free, and acknowledged PTT alone
 opens ingress. Release mutes before removing the tap, without stopping pending
-output; cancellation does not stop admitted input. The idle graph stops when both
-uses end. Native mute is not hardware-off. The remote guide records actual DSP
-capability failures separately from synthetic native-owner lifecycle coverage.
+output; cancellation does not stop admitted input. After first admitted media,
+the muted, tap-free idle graph stays warm until End or retirement. Native mute is
+not hardware-off. The remote guide records actual DSP capability failures separately from synthetic native-owner lifecycle coverage.
 
 [Passive audio observation](audio_status.rs) owns the local `AudioStatusSnapshot`
 DTO, `get_audio_status` command and `audio-status-changed` event. Swift observes
@@ -121,7 +121,11 @@ and are checked separately by repository codegen validation. These iOS tests
 consume shared positive/negative fixtures through the production codec and check
 client/endpoint readiness without claiming physical media. Native Swift tests
 exercise real AVAudioConverter and bounded capture/playback ledgers using
-synthetic buffers; build and run them without installing an app:
+synthetic buffers. The default harness also starts a real output-only SDK engine
+for cancellation and live played-back callbacks using silent PCM; it opens no
+microphone and requires a booted Simulator with working audio output. Ledger
+guard tests use real engines in offline manual-rendering mode. Build and run
+them without installing an app:
 
 ```bash
 mkdir -p target

@@ -372,10 +372,12 @@ until `OPERATOR_LOCK_BACKGROUND_OBSERVED_UNLOCK_AND_OPEN`, then unlock and reope
 the existing app. The driver does not activate the app while locked or query its
 PTT switch in background. For interruption, invoke a genuine OS interruption
 manually (for example Siri) during capture and dismiss it in the restore window.
-The root must observe `AVAudioSessionInterruptionNotification`; a scene resignation
-or UI retirement alone does not pass the interruption gate. No synthetic
-notification or private hardware button is used. Failure of the public gesture
-under lock/interruption is a failed driver run, not a hardware acceptance result.
+Record the actual native retirement source. Siri-triggered scene resignation
+can establish retirement through the scene fence; it does not establish dedicated
+`AVAudioSessionInterruptionNotification` callback handling when that callback is
+absent. No synthetic notification or private hardware button is used. Failure of
+the public gesture under lock/interruption is a failed driver run, not a hardware
+acceptance result.
 The common foreground tail requires disconnected/empty/disabled state and explicit
 Connect, Start and End. Hardware actions, audibility and native/Host retirement
 records remain separately required evidence.

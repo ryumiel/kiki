@@ -169,6 +169,8 @@ pub fn install(app: &tauri::AppHandle) {
     use tauri::Manager;
     app.manage(parking_lot::Mutex::new(ObservationCache::new()));
     if APP.set(app.clone()).is_ok() {
+        // SAFETY: APP retains the application for callbacks before observation
+        // starts; Swift serializes observer lifecycle and retains no Rust pointer.
         unsafe {
             kiki_audio_status_start();
         }
@@ -176,6 +178,8 @@ pub fn install(app: &tauri::AppHandle) {
 }
 #[cfg(target_os = "ios")]
 pub fn stop() {
+    // SAFETY: Swift serializes and fences observer shutdown; this argument-free
+    // call borrows no Rust state, and APP remains alive for in-flight callbacks.
     unsafe {
         kiki_audio_status_stop();
     }
@@ -196,6 +200,8 @@ pub unsafe extern "C" fn kiki_ios_audio_status(bytes: *const u8, length: u32) {
     let data = if bytes.is_null() || length > 16_384 {
         &[][..]
     } else {
+        // SAFETY: the caller guarantees readable bytes for this synchronous
+        // callback; the checked, bounded slice is consumed without retention.
         unsafe { std::slice::from_raw_parts(bytes, length as usize) }
     };
     let cache = app.state::<parking_lot::Mutex<ObservationCache>>();
