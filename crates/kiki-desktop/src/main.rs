@@ -2,6 +2,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod audio;
+mod audio_status;
 mod bootstrap;
 mod bridge;
 mod client;
@@ -11,6 +12,8 @@ mod commands;
 mod env_config;
 mod error;
 mod events;
+#[cfg(any(target_os = "macos", test))]
+mod media_policy;
 #[cfg(any(target_os = "macos", test))]
 mod native_client;
 #[cfg(any(target_os = "macos", test))]
@@ -326,6 +329,8 @@ fn main() {
                 bootstrap::get_bootstrap,
                 bootstrap::save_deployment_mode,
                 client::get_client_snapshot,
+                audio_status::get_audio_status,
+                client::client_connect,
                 client::client_start,
                 client::client_end,
                 client::client_ptt,
@@ -399,6 +404,8 @@ fn main() {
                 let client_only = matches!(
                     command,
                     "get_client_snapshot"
+                        | "get_audio_status"
+                        | "client_connect"
                         | "client_start"
                         | "client_end"
                         | "client_ptt"

@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+<key>NSMicrophoneUsageDescription</key><string>Kiki captures your voice only while an admitted push-to-talk utterance is held.</string>
+<key>NSLocalNetworkUsageDescription</key><string>Kiki connects to your configured Rio Host on your trusted local network.</string>
+<key>UIBackgroundModes</key><array/>
+<key>UIApplicationSceneManifest</key>
+<dict>
+<key>UIApplicationSupportsMultipleScenes</key><false/>
+</dict>
+</dict></plist>

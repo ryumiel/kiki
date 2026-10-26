@@ -2,7 +2,7 @@
 
 ## Context
 
-A future iOS client needs access to the qualified Host voice experience without
+The iOS client needs access to the qualified Host voice experience without
 moving conversation or domain execution onto the phone. Client networking and
 remote DCS execution have different deployment needs and can evolve independently
 of Activity authorization.
@@ -48,6 +48,30 @@ references the shared profile; Unix endpoint rules remain local. Any later
 wire change must update the shared authority and affected consumers together.
 Existing repository approval rules still apply.
 
+The iOS client reuses the existing Tauri React/Ionic presentation and Rust
+worker in `kiki-desktop`. Its mobile library entry initializes client commands
+only; desktop runtime, tray, provider and Core services are excluded by target
+dependencies. The minimum deployment target is iOS 26.0. Native AVAudioSession,
+AVAudioEngine and AVAudioConverter media cross a synchronous bounded C ABI;
+Swift owns native memory, conversion, callback qualification and immediate
+silencing. The iOS and macOS adapters share one
+[Rust media policy](../../crates/kiki-desktop/src/media_policy.rs) for admission,
+framing, logical counts, playback completion, deadlines and finalization. This
+keeps lifecycle decisions consistent while each backend retains its native
+capacity, generation and ownership guards.
+The selected Xcode Swift compiler builds the bridge without a plugin dependency.
+Foreground loss retires media immediately; explicit Connect/Recover is required
+to establish fresh idle readiness.
+
+Native audio uses Apple's Voice Processing in voice-chat mode. The client
+exposes passive audio status without granting media or network authority. The
+[native implementation](../../crates/kiki-desktop/ios/DeviceMedia.swift) owns the
+engine lifecycle and observation mechanics; the
+[module documentation](../../crates/kiki-desktop/src/README.md#ios-client-and-native-media)
+explains its ownership boundary, and the
+[remote guide](../ipc/remote-client.md#passive-audio-status) explains user-visible
+limits. These local observations do not alter Rio wire contracts.
+
 ## Rationale
 
 Keeping iOS client-only reuses the qualified Host experience and avoids
@@ -89,8 +113,9 @@ features and missing lifecycle behavior early.
 
 The Mac TCP adapter is implemented with deterministic conformance and scoped
 real-device loopback voice evidence in the
-[remote guide](../ipc/remote-client.md#verification-and-qualification). iOS delivery
-and physical LAN/permission/interruption/foreground qualification remain pending.
+[remote guide](../ipc/remote-client.md#verification-and-qualification). The iOS
+26+ client implementation reuses that worker and protocol. The guide records
+scoped physical LAN and Bluetooth route-recovery results with their limits.
 The [remote-client spec](../specs/remote-client-voice-session.md) owns
 behavior and physical qualification, including a Host-owned drill and explicit
 fresh-drill recovery. The [Activity/Capability decision](activity-capability-and-client-boundaries.md)

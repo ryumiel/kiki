@@ -78,14 +78,18 @@ async function createLaunchResources(): Promise<LaunchResources> {
 }
 
 async function startTauriDev(resources: LaunchResources): Promise<TauriLaunch> {
-  // Run from repo root (parent of desktop/) so cargo finds the Tauri workspace
+  // Use the project's pinned CLI, while keeping workspace discovery at the root.
   const repoRoot = resolve(process.cwd(), "..");
+  const cliPath = join(
+    repoRoot,
+    "desktop/node_modules/@tauri-apps/cli/tauri.js",
+  );
   const stdoutLog = await open(resources.stdoutLogPath, "w");
 
   try {
     const stderrLog = await open(resources.stderrLogPath, "w");
     try {
-      const tauriProcess = spawn("cmd.exe", ["/c", "cargo tauri dev"], {
+      const tauriProcess = spawn(process.execPath, [cliPath, "dev"], {
         cwd: repoRoot,
         stdio: ["ignore", stdoutLog.fd, stderrLog.fd],
         windowsHide: true,

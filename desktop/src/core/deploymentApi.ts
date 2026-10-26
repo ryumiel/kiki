@@ -16,3 +16,6 @@ export const clientPtt = (pressed: boolean) =>
   invokeCommand<ClientSnapshot>("client_ptt", { pressed });
 export const selectClientDevice = (kind: "input" | "output", name: string) =>
   invokeCommand<ClientSnapshot>("client_select_device", { kind, name });
+
+export const connectClient = (endpoint: string) =>
+  invokeCommand<ClientSnapshot>("client_connect", { endpoint });

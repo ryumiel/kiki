@@ -23,11 +23,13 @@ import {
   type BootstrapSnapshot,
   type ClientSnapshot,
   clientPtt,
+  connectClient,
   endClient,
   getClientSnapshot,
   selectClientDevice,
   startClient,
 } from "../core/deploymentApi";
+import { AudioStatusPanel } from "./AudioStatusPanel";
 import { ClientTranscript } from "./ClientTranscript";
 import { DeploymentSettings } from "./DeploymentSettings";
 
@@ -41,6 +43,8 @@ export function ClientView({
   onBootstrap: (next: BootstrapSnapshot) => void;
 }) {
   const [client, setClient] = useState<ClientSnapshot | null>(null);
+  const [endpoint, setEndpoint] = useState<string | null>(null);
+  const [connecting, setConnecting] = useState(false);
   const [settings, setSettings] = useState(false);
   const [pressing, setPressing] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -135,6 +139,7 @@ export function ClientView({
   const canStart =
     !!client &&
     !!mode &&
+    !connecting &&
     !restartRequired &&
     client.service_ready &&
     client.authorized &&
@@ -211,7 +216,38 @@ export function ClientView({
             </IonBadge>
             <span>{status}</span>
           </div>
+          <form
+            className="client-connect"
+            onSubmit={(event) => {
+              event.preventDefault();
+              // Settle the old utterance before Connect can fail while retaining
+              // that attachment. Do not erase the only release bookkeeping.
+              ptt(false);
+              setConnecting(true);
+              void run(() =>
+                connectClient(endpoint ?? client?.endpoint ?? ""),
+              ).finally(() => setConnecting(false));
+            }}
+          >
+            <label htmlFor="rio-endpoint">Rio Host</label>
+            <input
+              id="rio-endpoint"
+              type="text"
+              inputMode="url"
+              autoCapitalize="none"
+              autoCorrect="off"
+              spellCheck={false}
+              maxLength={256}
+              placeholder="tcp://192.168.1.20:7202"
+              value={endpoint ?? client?.endpoint ?? ""}
+              onChange={(event) => setEndpoint(event.target.value)}
+            />
+            <IonButton type="submit" disabled={connecting || !!restartRequired}>
+              {connecting ? "Connecting…" : "Connect / Recover"}
+            </IonButton>
+          </form>
           {recovery}
+          <AudioStatusPanel />
           {error && (
             <p className="client-error" role="alert">
               {error}
@@ -384,10 +420,12 @@ export function ClientView({
                   </pre>
                 </section>
               ) : null}
-              <DeploymentSettings
-                bootstrap={bootstrap}
-                onChange={onBootstrap}
-              />
+              {bootstrap.config_path !== "ios-client-only" && (
+                <DeploymentSettings
+                  bootstrap={bootstrap}
+                  onChange={onBootstrap}
+                />
+              )}
               <p>
                 Core and Rio runtime controls, patching, local capture, VR and
                 intent testing are unavailable in Rio client mode.
@@ -396,6 +434,7 @@ export function ClientView({
           </IonContent>
           <IonFooter>
             {recovery}
+            <AudioStatusPanel />
             {error && (
               <p className="client-error" role="alert">
                 {error}

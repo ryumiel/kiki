@@ -11,9 +11,11 @@ use std::collections::{HashMap, HashSet, VecDeque};
 #[cfg(target_os = "macos")]
 use std::fs;
 use std::io::{Read, Write};
-#[cfg(unix)]
+#[cfg(target_os = "macos")]
 use std::os::unix::fs::{FileTypeExt, MetadataExt};
-use std::path::{Path, PathBuf};
+use std::path::Path;
+#[cfg(target_os = "macos")]
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Arc};
 use std::thread;
@@ -47,7 +49,7 @@ pub(crate) enum Command {
     Ptt(bool, Reply),
     End(Option<Reply>),
     Select(String, String, Reply),
-    #[cfg(test)]
+    #[cfg(all(test, target_os = "macos"))]
     InjectSamples(Vec<f32>),
     #[cfg(all(test, target_os = "macos"))]
     InspectMedia(oneshot::Sender<Value>),
@@ -90,15 +92,81 @@ impl ClientTransport {
             snapshot: owner_snapshot,
         }
     }
+    #[cfg(test)]
+    pub(crate) fn finished_for_test(snapshot: Arc<Mutex<ClientSnapshot>>) -> Self {
+        // Run the actual worker shutdown path without connecting or creating media.
+        let (tx, rx) = mpsc::sync_channel(32);
+        let (end_tx, end_rx) = mpsc::sync_channel(1);
+        let urgent_end = Arc::new(AtomicBool::new(false));
+        let stopped = Arc::new(AtomicBool::new(true));
+        let end = urgent_end.clone();
+        let stop = stopped.clone();
+        let state = snapshot.clone();
+        let endpoint = Endpoint::select(
+            Default::default(),
+            Some(std::ffi::OsStr::new("tcp://127.0.0.1:1")),
+        )
+        .unwrap();
+        let join = thread::spawn(move || Worker::new(endpoint, state, rx, end_rx, end, stop).run());
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while !join.is_finished() {
+            assert!(
+                Instant::now() < deadline,
+                "test worker shutdown exceeded bound"
+            );
+            thread::yield_now();
+        }
+        Self {
+            tx,
+            end_tx,
+            urgent_end,
+            stopped,
+            join: Mutex::new(Some(join)),
+            snapshot,
+        }
+    }
+    #[cfg(all(test, target_os = "macos"))]
+    pub(crate) fn test_set_endpoint(&self, endpoint: &str) {
+        self.snapshot.lock().endpoint = endpoint.into();
+    }
+    pub(crate) fn snapshot(&self) -> ClientSnapshot {
+        self.snapshot.lock().clone()
+    }
     pub(crate) fn send(&self, command: Command) -> Result<(), DesktopCommandError> {
         let channel = if matches!(command, Command::End(_)) {
             &self.end_tx
         } else {
             &self.tx
         };
-        channel
-            .try_send(command)
-            .map_err(|_| unavailable("client command queue is full"))
+        channel.try_send(command).map_err(|error| match error {
+            mpsc::TrySendError::Full(_) => unavailable("client command queue is full"),
+            mpsc::TrySendError::Disconnected(_) => unavailable(
+                "Native client worker stopped; explicitly Connect / Recover, then Start",
+            ),
+        })
+    }
+    pub(crate) fn end_finished(&self) -> Option<ClientSnapshot> {
+        // A stop request is not cleanup completion. Reap only a finished handle;
+        // joining then confirms all native ownership was dropped before recovery.
+        if self
+            .join
+            .lock()
+            .as_ref()
+            .is_some_and(|join| !join.is_finished())
+        {
+            return None;
+        }
+        self.stop();
+        let mut snapshot = self.snapshot.lock();
+        snapshot.operation_active = false;
+        snapshot.ptt_pressed = false;
+        snapshot.service_ready = false;
+        snapshot.authorized = false;
+        snapshot.provider_ready = false;
+        snapshot.core_ready = false;
+        snapshot.input_ready = false;
+        snapshot.output_ready = false;
+        Some(snapshot.clone())
     }
     pub(crate) fn end_now(&self) {
         self.urgent_end.store(true, Ordering::Release);
@@ -106,6 +174,27 @@ impl ClientTransport {
     }
     pub(crate) fn mark_end(&self) {
         self.urgent_end.store(true, Ordering::Release);
+    }
+    #[cfg(not(target_os = "ios"))]
+    pub(crate) fn close_for_restart(&self) {
+        self.retire();
+        self.snapshot.lock().restart_required = true;
+    }
+    pub(crate) fn retire(&self) {
+        self.mark_end();
+        let (send, mut receive) = oneshot::channel();
+        let _ = self.send(Command::End(Some(send)));
+        let deadline = Instant::now() + Duration::from_millis(500);
+        while Instant::now() < deadline && !self.stopped.load(Ordering::Acquire) {
+            if !matches!(receive.try_recv(), Err(oneshot::error::TryRecvError::Empty)) {
+                break;
+            }
+            thread::sleep(TICK);
+        }
+        self.stop();
+    }
+    pub(crate) fn cleanup_complete(&self) -> bool {
+        self.join.lock().is_none()
     }
     pub(crate) fn stop(&self) {
         self.urgent_end.store(true, Ordering::Release);
@@ -126,7 +215,7 @@ impl ClientTransport {
             if owner.take().is_some_and(|join| join.join().is_err()) {
                 self.snapshot.lock().recovery = "Native client worker cleanup failed".into();
             }
-        } else {
+        } else if owner.is_some() {
             self.snapshot.lock().recovery = "Native client worker is still cleaning up".into();
         }
     }
@@ -295,6 +384,14 @@ impl Worker {
     }
     fn run(&mut self) {
         while !self.stopped.load(Ordering::Acquire) {
+            #[cfg(target_os = "ios")]
+            if self.media.as_ref().is_some_and(DeviceMedia::retired) {
+                self.command(Command::End(None));
+                self.write();
+                self.disconnect("iOS media or foreground authority retired; explicitly Connect / Recover, then Start");
+                break;
+            }
+
             if self.urgent_end.swap(false, Ordering::AcqRel) {
                 self.local_end();
                 self.end_fenced = true;
@@ -324,7 +421,11 @@ impl Worker {
             thread::sleep(TICK);
         }
         self.local_end();
-        self.disconnect("client stopped");
+        #[cfg(target_os = "ios")]
+        let reason = self.snapshot.lock().recovery.clone();
+        #[cfg(not(target_os = "ios"))]
+        let reason = "client stopped".to_string();
+        self.disconnect(&reason);
     }
     fn attach(&mut self) {
         self.next_attach = Instant::now() + Duration::from_secs(1);
@@ -349,13 +450,17 @@ impl Worker {
                     self.disconnect("cannot send hello");
                 }
             }
-            Err(reason) => self.snapshot.lock().recovery = reason,
+            Err(reason) => {
+                self.snapshot.lock().recovery = reason;
+                #[cfg(target_os = "ios")]
+                self.stopped.store(true, Ordering::Release);
+            }
         }
     }
     fn command(&mut self, command: Command) {
         match command {
             Command::Stop => self.stopped.store(true, Ordering::Release),
-            #[cfg(test)]
+            #[cfg(all(test, target_os = "macos"))]
             Command::InjectSamples(samples) => {
                 if let Some(media) = &self.media {
                     media.test_capture_samples(&samples);
@@ -394,7 +499,10 @@ impl Worker {
                 }
             }
             Command::End(reply) => {
-                self.local_end();
+                if !self.local_end() {
+                    self.snapshot.lock().recovery =
+                        "Device media unavailable; explicitly Connect / Recover, then Start".into();
+                }
                 self.end_fenced = true;
                 self.end_completed = false;
                 if self.end_in_flight {
@@ -969,7 +1077,7 @@ impl Worker {
                 if self.desired_hold {
                     let op = self.operation.clone().unwrap_or_default();
                     if self.media.as_mut().is_some_and(|m| {
-                        #[cfg(test)]
+                        #[cfg(all(test, target_os = "macos"))]
                         if self.snapshot.lock().selected_input.as_deref() == Some("fixture mic") {
                             let rate = match std::env::var("KIKI_TEST_CAPTURE_RATE").as_deref() {
                                 Ok("48000") => 48_000,
@@ -1062,7 +1170,7 @@ impl Worker {
             let s = self.snapshot.lock();
             (s.selected_input.clone(), s.selected_output.clone())
         };
-        #[cfg(test)]
+        #[cfg(all(test, target_os = "macos"))]
         if input.as_deref() == Some("fixture mic") && output.as_deref() == Some("fixture speaker") {
             self.media = Some(DeviceMedia::test_idle());
             let _ = self.issue("media_ready", json!({"ready":true}), None);
@@ -1090,7 +1198,11 @@ impl Worker {
                     let _ = self.issue("media_ready", json!({"ready":true}), None);
                 }
                 Err(error) => {
-                    self.snapshot.lock().recovery = format!("Device media unavailable: {error}");
+                    self.snapshot.lock().recovery = if cfg!(target_os = "ios") {
+                        format!("Device media unavailable: {error}. Allow Microphone in iOS Settings, return foreground with a usable audio route, then explicitly Connect / Recover and Start")
+                    } else {
+                        format!("Device media unavailable: {error}")
+                    };
                 }
             },
             _ => self.snapshot.lock().recovery = "Choose available input and output devices".into(),
@@ -1128,7 +1240,7 @@ impl Worker {
         if self.output.is_none() {
             if start != 0
                 || self.media.as_mut().is_none_or(|m| {
-                    #[cfg(test)]
+                    #[cfg(all(test, target_os = "macos"))]
                     if self.snapshot.lock().selected_output.as_deref() == Some("fixture speaker") {
                         return m
                             .begin_output_test(
@@ -1524,16 +1636,17 @@ impl Worker {
         self.snapshot.lock().recovery = reason.into();
         self.revoke_readiness();
     }
-    fn local_end(&mut self) {
+    fn local_end(&mut self) -> bool {
         self.readiness_request = None;
+        let mut media_available = true;
         if let Some(media) = self.media.as_mut() {
             media.end();
-            if !media.is_ready() {
+            media_available = media.is_ready();
+            if !media_available {
                 self.ready_sent = false;
                 let mut snapshot = self.snapshot.lock();
                 snapshot.input_ready = false;
                 snapshot.output_ready = false;
-                snapshot.recovery = "Device cleanup failed; restart Kiki".into();
             }
         }
         self.pending_transcript = None;
@@ -1582,6 +1695,9 @@ impl Worker {
         s.operation_active = false;
         s.ptt_pressed = false;
         s.provider_ready = false;
+        // Readiness loss includes intentional lifecycle retirement. It does not
+        // diagnose failed cleanup or replace the caller's causal disconnect.
+        media_available
     }
     fn revoke_readiness(&mut self) {
         self.ready_sent = false;
@@ -1653,6 +1769,8 @@ impl Worker {
         }
     }
     fn disconnect(&mut self, reason: &str) {
+        #[cfg(target_os = "ios")]
+        self.stopped.store(true, Ordering::Release);
         // Revoke the public attachment projection before cleanup or socket loss.
         {
             let mut s = self.snapshot.lock();
@@ -1891,6 +2009,78 @@ mod tests {
             restart_required: false,
         }))
     }
+    #[test]
+    fn stop_flag_does_not_authorize_finished_cleanup() {
+        let (tx, _rx) = mpsc::sync_channel(1);
+        let (end_tx, _end_rx) = mpsc::sync_channel(1);
+        let (release, held) = mpsc::channel();
+        let join = thread::spawn(move || held.recv().unwrap());
+        let transport = ClientTransport {
+            tx,
+            end_tx,
+            urgent_end: Arc::new(AtomicBool::new(false)),
+            stopped: Arc::new(AtomicBool::new(true)),
+            join: Mutex::new(Some(join)),
+            snapshot: snapshot(Path::new("unused-test-endpoint")),
+        };
+        assert!(
+            transport.end_finished().is_none(),
+            "stop flag bypassed unfinished cleanup"
+        );
+        assert!(!transport.cleanup_complete());
+        release.send(()).unwrap();
+        let until = Instant::now() + Duration::from_secs(3);
+        while transport.end_finished().is_none() {
+            assert!(Instant::now() < until);
+            thread::yield_now();
+        }
+        assert!(transport.cleanup_complete());
+    }
+
+    #[test]
+    fn panicked_worker_cleanup_failure_survives_repeated_end() {
+        let state = snapshot(Path::new("unused-test-endpoint"));
+        let transport = ClientTransport::finished_for_test(state);
+        transport.stop(); // Reap the actual normal worker before the failure fixture.
+        let join = thread::spawn(|| panic!("controlled worker join failure"));
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while !join.is_finished() {
+            assert!(Instant::now() < deadline);
+            thread::yield_now();
+        }
+        *transport.join.lock() = Some(join);
+        let ended = transport
+            .end_finished()
+            .expect("failed worker must have finished cleanup");
+        assert_eq!(ended.recovery, "Native client worker cleanup failed");
+        assert!(!ended.input_ready && !ended.output_ready && !ended.operation_active);
+        let again = transport.end_finished().unwrap();
+        assert_eq!(again.recovery, ended.recovery);
+        assert!(transport.cleanup_complete());
+    }
+
+    #[test]
+    fn command_capacity_is_distinct_from_disconnected_worker() {
+        let (tx, rx) = mpsc::sync_channel(1);
+        let (end_tx, _end_rx) = mpsc::sync_channel(1);
+        let transport = ClientTransport {
+            tx,
+            end_tx,
+            urgent_end: Arc::new(AtomicBool::new(false)),
+            stopped: Arc::new(AtomicBool::new(false)),
+            join: Mutex::new(None),
+            snapshot: snapshot(Path::new("unused-test-endpoint")),
+        };
+        let start = || Command::Start(oneshot::channel().0);
+        transport.send(start()).unwrap();
+        let full = transport.send(start()).unwrap_err();
+        assert_eq!(full.message, "client command queue is full");
+        drop(rx);
+        let disconnected = transport.send(start()).unwrap_err();
+        assert!(disconnected.message.contains("worker stopped"));
+        assert_eq!(full.code, disconnected.code); // Existing public error contract.
+    }
+
     fn endpoint() -> (tempfile::TempDir, PathBuf, UnixListener) {
         let root = tempfile::Builder::new()
             .prefix("kiki-nc-")
@@ -2826,7 +3016,10 @@ mod tests {
         let state = snapshot(&path);
         let transport = ClientTransport::spawn(path, Arc::clone(&state));
         listener.set_nonblocking(true).unwrap();
-        thread::sleep(Duration::from_millis(100));
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while !state.lock().recovery.contains("unsafe") && Instant::now() < deadline {
+            thread::sleep(TICK);
+        }
         assert!(listener.accept().is_err());
         assert!(state.lock().recovery.contains("unsafe"));
         transport.stop();
@@ -3481,6 +3674,32 @@ mod tests {
     }
 
     #[test]
+    fn retired_media_keeps_causal_disconnect_reason_through_final_end() {
+        let _media_guard = crate::native_media::TEST_MEDIA_LOCK.lock();
+        let (_tx, rx) = mpsc::sync_channel(1);
+        let (_end_tx, end_rx) = mpsc::sync_channel(1);
+        let state = snapshot(Path::new("unused-test-endpoint"));
+        let mut worker = Worker::new(
+            PathBuf::new(),
+            state.clone(),
+            rx,
+            end_rx,
+            Arc::new(AtomicBool::new(false)),
+            Arc::new(AtomicBool::new(false)),
+        );
+        let mut media = DeviceMedia::test_ready();
+        media.admit_test(OP, "1", 24_000, 1).unwrap();
+        media.test_fail_input(); // Readiness loss, not a failed cleanup.
+        worker.media = Some(media);
+        let cause =
+            "iOS media or foreground authority retired; explicitly Connect / Recover, then Start";
+        worker.disconnect(cause);
+        worker.local_end(); // Same final shutdown call as Worker::run after retirement.
+        assert_eq!(state.lock().recovery, cause);
+        assert!(!state.lock().input_ready && !state.lock().output_ready);
+    }
+
+    #[test]
     fn end_does_not_renew_readiness_after_device_cleanup_failure() {
         let _media_guard = crate::native_media::TEST_MEDIA_LOCK.lock();
         let (_tx, rx) = mpsc::sync_channel(1);
@@ -3509,6 +3728,10 @@ mod tests {
         worker.media = Some(media);
         let mut reader = BufReader::new(peer);
         worker.command(Command::End(None));
+        assert_eq!(
+            state.lock().recovery,
+            "Device media unavailable; explicitly Connect / Recover, then Start"
+        );
         assert!(!worker.media.as_ref().unwrap().is_ready());
         worker.write();
         let end = read(&mut reader, "end");

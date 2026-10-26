@@ -5,6 +5,10 @@ description = "A Tauri App"
 authors = ["you"]
 edition = "2021"
 
+[lib]
+name = "kiki_desktop_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
 [[bin]]
 name = "kiki-desktop"
 path = "src/main.rs"
@@ -17,21 +21,25 @@ default = ["vosk-recognition"]
 vosk-recognition = ["kiki-runtime/vosk-recognition"]
 
 [dependencies]
-tauri = { version = "2.0", features = ["tray-icon"] }
-tauri-plugin-opener = "2"
+tauri = { version = "=2.12.0", features = [] }
 serde = { workspace = true }
 serde_json = { workspace = true }
-chrono = { workspace = true, features = ["serde"] }
 tokio = { workspace = true, features = ["full"] }
-cpal = "0.17"
-ringbuf = "0.5.2"
 base64 = "0.21"
-tokio-tungstenite = "0.21"
-futures-util = { workspace = true }
-uuid = { workspace = true }
 parking_lot = { workspace = true }
 log = { workspace = true }
 thiserror = { workspace = true }
+ts-rs = "10"
+
+[target.'cfg(not(target_os = "ios"))'.dependencies]
+tauri = { version = "=2.12.0", features = ["tray-icon"] }
+tauri-plugin-opener = "2"
+chrono = { workspace = true, features = ["serde"] }
+cpal = "0.17"
+ringbuf = "0.5.2"
+tokio-tungstenite = "0.21"
+futures-util = { workspace = true }
+uuid = { workspace = true }
 rubato = "0.14"
 opusic-c = "1.5"
 ogg = "0.9"
@@ -39,7 +47,6 @@ kiki-core = { path = "../kiki-core" }
 kiki-runtime = { path = "../kiki-runtime" }
 kiki-tools = { path = "../kiki-tools" }
 kiki-vr = { path = "../kiki-vr" }
-ts-rs = "10"
 
 [target.'cfg(windows)'.dependencies]
 windows = { version = "0.58", features = [

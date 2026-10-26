@@ -2,10 +2,11 @@
 
 ## Purpose
 
-Tauri GUI entry point and desktop integration layer. This crate is the desktop
+Tauri GUI entry points and platform integration layer. On desktop this crate is the
 Tauri shell around `kiki-runtime`, `kiki-speech`, and `kiki-vr`: it owns app
 bootstrap, tray/window lifecycle, Tauri commands, and frontend event wiring,
-while the reusable runtime services live outside this crate.
+while the reusable runtime services live outside this crate. The iOS library entry
+provides only the remote Rio client; it excludes those desktop runtime services.
 
 Responsibilities:
 - Tauri window and system tray lifecycle
@@ -51,6 +52,162 @@ The [desktop module](../../../desktop/README.md#rio-client-mode) owns the operat
 run guidance. Production transport peer fixtures cover General/DCS controls and
 recovery; device fixtures and frontend tests establish software behavior only.
 Physical General qualification remains a separate scope.
+
+### iOS client and native media
+
+The [mobile library entry](lib.rs) initializes only client state and commands.
+Target-specific Cargo dependencies exclude desktop runtime/process/tray services.
+The shared [worker](client_transport.rs), [endpoint validator](client_endpoint.rs)
+and [codec](native_client.rs) retain protocol, identity, bounded FIFO, deadline
+and retirement authority. The [iOS device adapter](ios_media.rs) implements the
+same worker-facing media operations as macOS. Both adapters use
+[media_policy.rs](media_policy.rs) for operation/use admission, converted-PCM
+framing and counts, playback accounting, deadlines and finalization. The iOS
+adapter drains bounded generation-qualified native events through the synchronous
+C ABI compiled from [DeviceMedia.swift](../ios/DeviceMedia.swift), then reconciles
+the contiguous completion prefix in Rust. Swift owns engines, converters,
+observers, native memory and independent PCM/event retention bounds; Rust never
+lends a pointer beyond a synchronous call. JavaScript receives snapshots, never
+microphone PCM.
+
+Capture keeps one converter through release and checks callback format, sample
+time continuity, capture epoch and capacity before admitting samples. Stop
+capture fences its epoch separately from output completion generations. Playback
+advances only a contiguous prefix of `dataPlayedBack` completions. Native route,
+interruption, foreground and engine loss silence media before signaling urgent
+worker retirement. Permission callbacks can update preparation only; no callback
+can Start or restore a retired operation. Connect/Recover replaces resources and
+attachment explicitly; only the validated endpoint is persisted.
+
+Admitted iOS media shares one lazy Voice Processing engine. Connect starts no
+engine and installs no input tap. Native input mute must be verified before
+player/tap use; output-only use remains muted/tap-free, and acknowledged PTT alone
+opens ingress. Release mutes before removing the tap, without stopping pending
+output; cancellation does not stop admitted input. After first admitted media,
+the muted, tap-free idle graph stays warm until End or retirement. Native mute is
+not hardware-off. The remote guide distinguishes observed capability limits
+from synthetic lifecycle coverage.
+
+[Passive audio observation](audio_status.rs) owns the local `AudioStatusSnapshot`
+DTO, `get_audio_status` command and `audio-status-changed` event. Swift observes
+system metadata and current owned-graph flags without creating/starting media;
+the [panel](../../../desktop/src/components/AudioStatusPanel.tsx) subscribes before
+its initial read and discards stale work. Non-iOS builds report unsupported.
+The [remote guide](../../../docs/ipc/remote-client.md#passive-audio-status) owns
+field caveats, observation lifecycle and qualification limits.
+
+The [native test entry point](../ios/MediaTests.swift) owns available selectors;
+[DeviceMedia.swift](../ios/DeviceMedia.swift) owns their assertions. Choose a
+metadata-only case when inspecting observation without audio IO. Synthetic
+owner tests and actual SDK capability probes establish different things; neither
+is physical acoustic qualification.
+
+The [remote guide](../../../docs/ipc/remote-client.md#ios-build-install-and-run)
+owns build/install/run and recorded qualification. Focused tests, from repo root:
+
+```bash
+# Same production codec/worker on macOS; fixtures replace device/provider stimuli.
+cargo test -p kiki-desktop --bin kiki-desktop --no-default-features
+npm --prefix rio run test:offline-remote
+# iOS library tests (build, then run the emitted executable on a booted simulator).
+cargo test -p kiki-desktop --lib --target aarch64-apple-ios-sim --no-default-features --no-run
+```
+
+Run the emitted iOS test executable with `xcrun simctl spawn booted EXECUTABLE
+--skip export_bindings`; binding-export writers need a source working directory
+and are checked separately by repository codegen validation. These iOS tests
+consume shared positive/negative fixtures through the production codec and check
+client/endpoint readiness without claiming physical media. Native Swift tests
+exercise real AVAudioConverter and bounded capture/playback ledgers using
+synthetic buffers. The default harness also starts a real output-only SDK engine
+for cancellation and live played-back callbacks using silent PCM; it opens no
+microphone and requires a booted Simulator with working audio output. Ledger
+guard tests use real engines in offline manual-rendering mode. Build and run
+them without installing an app:
+
+```bash
+mkdir -p target
+xcrun --sdk iphonesimulator swiftc -D KIKI_MEDIA_TESTS \
+  -target arm64-apple-ios26.0-simulator \
+  -sdk "$(xcrun --sdk iphonesimulator --show-sdk-path)" \
+  crates/kiki-desktop/ios/DeviceMedia.swift crates/kiki-desktop/ios/MediaTests.swift \
+  -o target/kiki-ios-media-tests
+xcrun simctl spawn booted "$PWD/target/kiki-ios-media-tests"
+xcrun simctl spawn booted "$PWD/target/kiki-ios-media-tests" ingress-gates
+xcrun simctl spawn booted "$PWD/target/kiki-ios-media-tests" shared-graph
+for scenario in positive gap overlap timestamp rate frames format capacity late; do
+  xcrun simctl spawn booted "$PWD/target/kiki-ios-media-tests" "$scenario"
+done
+```
+
+The commands above are representative examples. Consult the linked test entry
+point and source for the complete selector set and asserted invariants. Synthetic
+shared-graph fixtures do not qualify native DSP or permission behavior.
+
+The `rust-finalization` case additionally crosses the real Rust adapter/native
+C ABI. It rejects completion after cleanup retires readiness, accepts normal
+successful cleanup and preserves conservative interruption cursors. Missing final
+counts, stalled output, malformed evidence and noncontiguous framing are rejected
+by the same production Rust policy. Converted-input fixtures also check exact
+partial release, repeated PTT and fresh-operation recovery through that ABI.
+Essential cases live in `ios_media.rs` and `DeviceMedia.swift`; the ignored wrapper below
+only includes those source owners. It adds no production FFI, build flag or
+dependency. First build the iOS Rust test dependencies with the command above,
+then compile/link the existing harness (from repository root):
+
+```bash
+KIKI_FINALIZATION_PROOF="${CARGO_TARGET_DIR:-$PWD/target}/ios-finalization-proof"
+python3 - <<'PY'
+import json, os, subprocess
+from pathlib import Path
+root = Path.cwd()
+target = Path(os.environ.get("CARGO_TARGET_DIR", "target")).resolve()
+proof = target / "ios-finalization-proof"
+proof.mkdir(exist_ok=True)
+wrapper = proof / "wrapper.rs"
+wrapper.write_text("".join(
+    f"#[path = {json.dumps(str(root / 'crates/kiki-desktop/src' / file), ensure_ascii=False)}] mod {module};\n"
+    for file, module in [("error.rs", "error"), ("media_policy.rs", "media_policy"), ("ios_media.rs", "native_media")]
+))
+deps = target / "aarch64-apple-ios-sim/debug/deps"
+args = ["rustc", "--edition=2021", "--crate-type=staticlib",
+        "--target", "aarch64-apple-ios-sim", "--cfg", "test",
+        "--crate-name", "kiki_media_finalization_proof", str(wrapper),
+        "-L", f"dependency={deps}", "-L", f"dependency={target / 'debug/deps'}"]
+for crate in ["serde", "serde_json", "thiserror", "ts_rs"]:
+    artifact = max(deps.glob(f"lib{crate}-*.rlib"), key=lambda p: p.stat().st_mtime)
+    args += ["--extern", f"{crate}={artifact}"]
+subprocess.run(args + ["-o", str(proof / "libkiki_media_finalization_proof.a")], check=True)
+PY
+xcrun --sdk iphonesimulator swiftc -D KIKI_MEDIA_TESTS \
+  -D KIKI_RUST_FINALIZATION_TESTS -target arm64-apple-ios26.0-simulator \
+  -sdk "$(xcrun --sdk iphonesimulator --show-sdk-path)" \
+  crates/kiki-desktop/ios/DeviceMedia.swift crates/kiki-desktop/ios/MediaTests.swift \
+  "$KIKI_FINALIZATION_PROOF/libkiki_media_finalization_proof.a" \
+  -o "$KIKI_FINALIZATION_PROOF/finalization-tests"
+xcrun simctl spawn booted "$KIKI_FINALIZATION_PROOF/finalization-tests" rust-finalization
+```
+
+This is synthetic completion evidence, not actual DSP/acoustic playback. The
+standalone include may warn about unused unrelated adapter surfaces; normal
+Cargo/Clippy checks remain separate. No default media/capability cases are needed.
+
+The optional `voice-processing`, `voice-processing-active` and
+`native-vp-admission` capability cases require a microphone-declared Simulator
+bundle with granted permission; do not classify bare executable permission
+failure as DSP failure. The active probe counts callback metadata only. The
+remote guide records the tested runtime limits. The [frontend tests](../../../desktop/src/__tests__)
+own UI regression coverage.
+
+The native [XCUITest source](../ios/UITests/ClientIdleUITests.swift) drives the
+separately installed app through public accessibility. The standalone
+`KikiClientUITests` scheme owns only its runner; it does not rebuild or inject
+state into Kiki. Select a named test explicitly and supply endpoint/signing/device
+configuration outside source. The [remote guide](../../../docs/ipc/remote-client.md#native-xcuitest-driver)
+owns build/run commands, exact Simulator versus physical allocation, PTT stimulus
+markers and the remaining physical evidence gate. App and runner provenance must
+be recorded separately. No public XCTest lock button is available; lock/unlock
+requires operator coordination.
 
 ### Audio Management
 - `start_audio_capture(device_name: Option<String>)` — Begin microphone input
@@ -137,7 +294,9 @@ Physical General qualification remains a separate scope.
 - **`bootstrap.rs`** — strict `desktop-client.json` reader and restart-based mode persistence before local runtime construction.
 - **`client.rs`** — existing snapshot shape, Tauri commands and deployment command allowlist.
 - **`client_transport.rs`** — private attachment worker: endpoint trust, hello, command deadlines, bounded writer, media admission, lifecycle and outcome projection.
+- **`media_policy.rs`** — shared Rust admission, framing, accounting and finalization policy for the platform media owners.
 - **`native_media.rs`** — CPAL device owner for admitted capture and conservatively measured playback.
+- **`ios_media.rs`** — Rust adapter for the synchronous Swift media boundary and qualified completion events.
 - **`bridge.rs`** — re-export shim for `kiki_runtime::bridge::stream`.
 - **`ptt.rs`** — re-export shim for `kiki_runtime::ptt`.
 - **`supervisor.rs`** — re-export shim for `kiki_runtime::supervisor`.

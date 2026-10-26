@@ -1,0 +1,7 @@
+{
+  "app": { "windows": [{ "title": "Kiki", "visible": true }] },
+  "bundle": {
+    "iOS": { "minimumSystemVersion": "26.0", "infoPlist": "Info.ios.plist" },
+    "resources": []
+  }
+}

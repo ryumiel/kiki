@@ -507,8 +507,8 @@ sudo apt install libasound2-dev pkg-config
 
 Use the [remote client guide](ipc/remote-client.md#run-on-one-mac) for a separate
 Tauri client and Rio Host over TCP, device setup and explicit Start/PTT/End.
-It records plaintext loopback/LAN access assumptions and completed Mac versus
-pending physical iOS/LAN qualification. Unix remains the default.
+It records plaintext loopback/LAN access assumptions and scoped Mac and physical
+iOS/LAN qualification with their limits. Unix remains the default.
 
 ### Running Tests
 

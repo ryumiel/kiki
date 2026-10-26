@@ -2,7 +2,7 @@
 
 ## Scope and authority
 
-The Mac Rust/Tauri client can attach to Rio over a TCP byte stream carrying the
+The macOS and iOS Rust/Tauri clients can attach to Rio over a TCP byte stream carrying the
 unchanged native-client v2 NDJSON protocol. This guide owns network setup and
 access. The [message schema](../../contracts/native-client.schema.json) owns
 messages; the [shared profile](../../contracts/native-client-v2.json) owns version,
@@ -46,6 +46,249 @@ Select exactly one listener per Rio process. TCP does not also expose or modify
 the Unix socket. Both transports feed the same gateway/session and admit one
 owning client; a competing client receives busy without displacing that owner.
 Rio selects DCS, General or Training at startup. Client controls cannot change it.
+
+## iOS platform and audio configuration
+
+The existing Tauri client targets iOS 26.0 or later and builds with the selected
+Xcode iPhoneOS/iPhoneSimulator SDK. Missing SDK/compiler inputs are build errors.
+Its mobile entry allocates no desktop runtime services.
+Connect/Recover accepts a numeric TCP endpoint, saves configuration and creates
+a fresh idle attachment; it never issues Start. Invalid endpoints leave the
+current attachment untouched. Capture begins only after acknowledged PTT.
+Foreground loss stops media. Returning foreground and restoring permission do
+not resume the old session; use explicit recovery and Start. The
+[native media owner](../../crates/kiki-desktop/ios/DeviceMedia.swift) implements
+capture, playback and lifecycle handling.
+
+The [qualification summary](#physical-ios-qualification-summary) records the
+observed device configuration and remaining limits. Build, signing and
+installation are prerequisites, not evidence of working voice input/output.
+
+## iOS build, install and run
+
+Use a full Xcode installation selected by `xcode-select`, its iOS SDK and an
+installed iOS 26+ Simulator runtime, XcodeGen and CocoaPods. Xcode 27 builds
+require the existing Swift bridge dependency's patched resolution in
+[Cargo.lock](../../Cargo.lock): it selects the cross-compilation target and
+SwiftPM output layout compatible with that toolchain. No manual SwiftPM SDK
+overrides are needed. Use the coordinated Rust and frontend Tauri versions in
+[the crate manifest](../../crates/kiki-desktop/Cargo.toml), [Cargo.lock](../../Cargo.lock)
+and [the desktop package](../../desktop/package.json) together.
+For physical installation, accept the applicable Developer Program terms and
+ensure the selected device is included in the provisioning profile. Signing or
+installation alone is not functional qualification.
+
+The [iOS property list](../../crates/kiki-desktop/Info.ios.plist) adopts UIKit's
+scene lifecycle with multiple scenes disabled. The compatible Tao runtime
+provides its scene delegate for this single-scene configuration; enabling
+multiple windows is not a workaround. The existing native media owner observes
+scene deactivation as well as application resignation/background, so losing
+foreground authority still retires media and requires explicit recovery.
+
+When Xcode 27 SwiftPM internalizes `@_cdecl` exports, that dependency's export
+repair requires `llvm-objcopy` from the active Rust toolchain's `llvm-tools`
+component. This can affect optimized builds. Install the component for the
+active toolchain before building a configuration that needs the repair:
+
+```bash
+rustup component add llvm-tools
+```
+
+If the build warns that `llvm-objcopy` is missing and exports remain internalized,
+resolve that prerequisite before relying on the resulting linkage. The [dependency build implementation](https://docs.rs/crate/swift-rs/1.0.8/source/src-rs/build.rs)
+owns export detection and repair.
+
+Repository, desktop and Rio npm dependencies and Rust targets
+`aarch64-apple-ios` and `aarch64-apple-ios-sim` must already be installed. No new iOS plugin or provider
+credential belongs in the app. The Tauri-generated Apple project scaffolding is
+checked in under `crates/kiki-desktop/gen/apple`. From the repository root, build
+the packaged simulator app:
+
+```bash
+npm exec --prefix desktop -- tauri ios build --debug --target aarch64-sim --ci
+```
+
+For unsigned Simulator compilation/linking, append `--no-sign`. That build does
+not establish signing or installation qualification.
+
+The iOS configuration merges `crates/kiki-desktop/tauri.ios.conf.json`; the native
+bridge is compiled by `build.rs` using the selected Swift compiler. Generated
+project metadata under `crates/kiki-desktop/gen/apple` stays aligned with the
+checked-in configuration; its `build/` and `Externals/` outputs are ignored.
+Change media implementation in Swift under `ios/` and Rust under `src/`.
+If scaffolding must be recreated, use `npm exec --prefix desktop -- tauri ios init
+--skip-targets-install`, then review its tracked changes before building.
+
+With a chosen simulator booted, install the resulting app and launch it.
+Simulator capture also requires macOS microphone permission for Simulator or
+SimulatorTrampoline, independently of the simulated iOS app permission. Resolve
+that Host prompt before holding PTT; confirm Simulator I/O uses the intended Mac
+input/output routes and avoid overlapping native audio harness runs.
+
+Install and launch:
+
+```bash
+xcrun simctl install booted crates/kiki-desktop/gen/apple/build/arm64-sim/Kiki.app
+xcrun simctl launch booted com.kiki.desktop
+```
+
+For a physical device, enable Developer Mode, pair/trust the Mac and select a
+valid development team and provisioning identity in the generated Xcode project.
+Use `npm exec --prefix desktop -- tauri ios dev --open` to open that project,
+select the physical target, then build/run from Xcode. Signing and installation
+are operator prerequisites; simulator builds do not prove either. Packaged
+builds use bundled frontend assets and do not need a frontend dev server.
+
+Start Rio on the Mac using the General or Training command below. On the phone,
+enter `tcp://` plus the Mac's numeric LAN address and port, then Connect/Recover.
+The simulator can use the Mac's loopback endpoint. DNS, unspecified addresses,
+Unix paths, credentials and URL suffixes are rejected before replacement. A
+saved endpoint alone does not connect on launch. Confirm Rio's mode and device
+readiness, grant microphone/local-network permission when requested, explicitly
+Start, hold PTT while speaking, release and await playback; End returns idle.
+The first route is the system built-in microphone/speaker; iOS Settings presents
+system routes rather than desktop device selection. The app requests no
+background audio entitlement. Background/lock/route loss retires media; return
+foreground and use Connect/Recover and Start to create fresh authority.
+
+### Passive audio status
+
+Expand **Audio status** in the normal Rio client to see the latest native
+metadata. It updates automatically even while collapsed. It has no refresh,
+route-selection or audio-test control. Opening it does not Connect, activate an
+audio session, ask permission, create an engine/node, install a tap, retain PCM,
+play output or contact Rio/providers. Desktop and other non-iOS builds report
+that this observation is unsupported.
+
+Routes are the system-reported port types, without device names or hardware IDs.
+They may describe limited/inactive-session state. **Not activated by Kiki** means
+Kiki has made no activation request; **Active requested** records its last
+successful request, not independent proof the system session remains active.
+Interruption/reset changes that observation to Interrupted/Unknown. Category,
+mode and output volume are current system reports, not acoustic audibility proof.
+Before an owned graph exists, Engine is Uninitialized and running/VP/mute/AGC
+values are Unknown. Native mute/AGC reads also remain Unknown if the retained
+unit does not return a successful, correctly sized 0/1 scalar. Retired owners
+expose no prior graph flags. VP input mute is
+distinct from application input mute and is not hardware-off; uplink AGC enabled
+is a processing-state flag, not measured gain or recognition quality.
+
+The [Rust audio-status type](../../crates/kiki-desktop/src/audio_status.rs)
+and [frontend observation code](../../desktop/src/core/audioStatusObservation.ts)
+own the local command/event shape and subscription behavior. The
+[native implementation](../../crates/kiki-desktop/ios/DeviceMedia.swift) owns
+collection, scheduling and stale-observation rejection. These observations are
+not Rio wire messages or media admission signals. See the
+[module tests](../../crates/kiki-desktop/src/README.md#ios-client-and-native-media)
+for software checks; displayed metadata alone does not qualify physical audio.
+
+### Native XCUITest driver
+
+The standalone `KikiClientUITests` scheme builds only the XCTest runner. It has
+no app target dependency, so it does not invoke Tauri's Rust build script or need
+a running Tauri CLI server. Install the intended Kiki app separately and record
+its source/build provenance; runner revision alone cannot identify that app.
+The runner uses `XCUIApplication(bundleIdentifier: "com.kiki.desktop")` and native
+accessibility: `Rio Host` text field, Connect/Recover/Start/End buttons, and the
+`PTT` switch exposed by WKWebView for the pressed-state control. No product
+commands, injected PCM or hidden app state are used.
+
+Set `KIKI_UI_DERIVED` to an ignored build directory (for example,
+`$PWD/target/ios-ui-simulator`). From the repository root, build the Simulator runner:
+
+```bash
+xcodebuild build-for-testing \
+  -project crates/kiki-desktop/gen/apple/kiki-desktop.xcodeproj \
+  -scheme KikiClientUITests -configuration debug \
+  -destination 'generic/platform=iOS Simulator' \
+  -derivedDataPath "$KIKI_UI_DERIVED" CODE_SIGNING_ALLOWED=NO
+rg --files --no-ignore "$KIKI_UI_DERIVED/Build/Products" -g '*.xctestrun'
+```
+
+Select the emitted `.xctestrun` as `KIKI_UI_XCTESTRUN`. For a physical runner, use
+`-destination 'generic/platform=iOS'` and external
+`DEVELOPMENT_TEAM="$KIKI_TEST_TEAM"` instead of disabling signing. Provisioning,
+installation and physical execution belong to the operator; no team or device
+identifier is committed. Run one explicitly selected case:
+
+```bash
+TEST_RUNNER_KIKI_UI_ENDPOINT="$KIKI_UI_ENDPOINT" \
+  xcodebuild test-without-building -xctestrun "$KIKI_UI_XCTESTRUN" \
+  -destination "$KIKI_UI_DESTINATION" -parallel-testing-enabled NO \
+  -only-testing:KikiClientUITests/ClientIdleUITests/testGeneralAudioTurn
+```
+
+The command above is one representative case. The complete test selectors,
+environment inputs and assertions live in
+[ClientIdleUITests.swift](../../crates/kiki-desktop/ios/UITests/ClientIdleUITests.swift).
+Use `platform=iOS Simulator,id=...` or `platform=iOS,id=...` for the destination.
+`TEST_RUNNER_` forwards configuration to the runner, not the subject app. Select
+one case deliberately: permission cases reset Kiki's protected resource, and
+connected cases can start capture/playback. A skipped or zero-test invocation
+establishes no result.
+
+For physical acoustic tests, keep Device Hub screen interaction off during
+capture. [Apple documents the camera/microphone access conflict](https://developer.apple.com/documentation/xcode/interacting-with-your-app-in-device-hub).
+Inspect status before or after the trial instead. Simulator tests can check UI,
+protocol and synthetic media behavior; they cannot establish the physical
+phone's route, acoustics or Local Network privacy behavior.
+
+The requested PTT gesture is not proof that capture was admitted. Correlate a
+fresh native `capture_started` marker with the current run before supplying
+speech, and record its overlap with release. A new transcript and a playback
+completion record still require separate listening confirmation for audibility.
+Training checks use the [Fallon lesson](../specs/radio-training-fallon-departure.md)
+and require a fresh response for each turn; they do not replace Host-owned grading.
+
+Read native diagnostics in Apple Console by selecting the connected phone and
+filtering `KIKI_MEDIA_PREPARE`. For a Simulator, set `KIKI_UI_SIMULATOR` to its ID:
+
+```bash
+xcrun simctl spawn "$KIKI_UI_SIMULATOR" log show --last 5m --style compact \
+  --predicate 'subsystem == "com.kiki.desktop" AND eventMessage CONTAINS "KIKI_MEDIA_PREPARE"'
+```
+
+The [native source](../../crates/kiki-desktop/ios/DeviceMedia.swift) defines the
+records. Correlate owner and capture identity rather than treating a historical
+marker as current readiness. Logs omit speech and PCM. Route, volume, mute and
+graph flags distinguish reported state; they do not measure intelligibility,
+DSP quality or acoustic audibility.
+
+### Deterministic production Rio gateway for iOS
+
+For a credential-free General media/lifecycle check, start this test-owned Host:
+
+```bash
+npm --prefix rio run test:ios-host
+```
+
+The [fixture Host implementation](../../rio/tests/sim/ios-host.ts) owns its
+options, observations and cleanup; its
+[automated companion](../../rio/tests/e2e/ios-host.test.ts) owns the assertions.
+It prints an ephemeral loopback TCP endpoint for the Simulator and uses the
+production gateway/session with a deterministic provider. It returns fixture
+text and a tone, not speech recognition or a real General/Fallon conversation.
+Input-energy observations distinguish digital silence from nonzero signal,
+not intelligibility or acoustic source identity.
+
+For an actual phone, select a free port and a numeric LAN address owned by the
+Mac. For example, with `FIXTURE_PORT` set to an unused nonzero port:
+
+```bash
+RIO_REMOTE_LISTEN="192.168.1.20:${FIXTURE_PORT}" RIO_REMOTE_ALLOW_LAN=1 \
+  npm --prefix rio run test:ios-host -- --lan --lose-capture
+```
+
+This is a representative invocation; the source linked above defines all
+options. The explicit LAN opt-in prevents inherited settings from exposing a
+loopback fixture accidentally. Use a separate test-owned listener, never replace
+a user's Rio service, and stop only processes started for the test.
+
+For a controlled loss check, require the Host's media-boundary observation and
+client retirement, then start a fresh normal fixture and explicitly Recover/Start.
+A timed process shutdown alone does not establish overlap with capture/playback.
+Actual-phone fixture runs can establish the observed LAN and native-media
+boundary, but not cloud dialogue, Training recovery or arbitrary Wi-Fi failures.
 
 ## Run on one Mac
 
@@ -174,6 +417,36 @@ mode/readiness, Start/PTT/End, playback accounting, competition, malformed/overs
 input, stale identities, bounded loss/pressure and fresh recovery. Fixture media
 does not establish physical audio.
 
+### iOS software verification
+
+The [backend test procedure](../../crates/kiki-desktop/src/README.md#ios-client-and-native-media)
+owns native build/run commands. The
+[Rio package scripts](../../rio/package.json) and
+[actual-peer runner](../../rio/tests/sim/native-client.ts) define the automated
+TCP/Unix checks. Consult those tests for the current cases and assertions rather
+than treating a recorded test count as coverage.
+
+Keep evidence types separate:
+
+- Shared codec and gateway tests exercise the production protocol with fixture
+  device/provider stimuli.
+- Native harness tests cover software media behavior; synthetic graph tests do
+  not establish actual Voice Processing capability. SDK callback tests use a
+  real output engine but do not certify acoustics.
+- Simulator app tests exercise the UI and integration path. Host microphone
+  permission is separate from the simulated app's permission.
+- Physical qualification requires the actual phone, LAN and audio routes.
+
+Common-media refactoring is covered by software tests, silent Simulator output
+and a physical Bluetooth disconnect/recovery trial. The General and Training
+acoustic observations below were not repeated after that refactoring.
+
+The tested iOS 26.5 and 27.0 Simulator runtimes did not provide usable native
+Voice Processing mute/AGC readbacks. Treat capability failure as unavailable
+media, not a reason to bypass the production guard. A microphone-declared bundle
+and permission are prerequisites for capability probes; a bare executable's
+permission failure is not a DSP diagnosis.
+
 ### Mac loopback qualification, 2026-10-24
 
 A production Rio Host and actual debug Tauri app used TCP `127.0.0.1:7202` on an
@@ -192,28 +465,54 @@ explicit Start then produced a fresh initial briefing. End returned idle.
 This evidence is separate from the older Unix journey and deterministic fixtures.
 It does not qualify acoustic latency, echo handling or sustained use.
 
-### Pending physical iOS and LAN gate
+### Physical iOS qualification summary
 
-The iOS implementation and final milestone qualification remain pending. A physical
-Mac Host and iOS device must complete General and the same Host-owned Fallon
-drill over LAN, then demonstrate network loss abandoning the drill and explicit
-Start creating a fresh drill. Simulator and loopback results cannot replace it.
+The recorded configuration used an iPhone 12 mini (iPhone13,1), iOS 27.0.1
+(24A446), and an Apple Silicon MacBook Air with macOS 26.6.2 (25G83) and Xcode
+27.1 (27A9275). The phone used its built-in microphone and speaker on the same
+trusted LAN as the production Rio Host. General used OpenAI; Training used
+OpenAI with local MLX Kokoro role voice. Provider credentials and Training state
+remained on the Host.
 
-The future client must declare microphone purpose and handle permission denial
-using Apple's [record-permission API](https://developer.apple.com/documentation/avfaudio/avaudioapplication/requestrecordpermission(completionhandler:)).
-Qualify LAN permission denial/revocation on real hardware: Apple's
-[local network privacy guidance](https://developer.apple.com/documentation/technotes/tn3179-understanding-local-network-privacy)
-explains that initial background access cannot prompt and simulator behavior does
-not qualify physical privacy handling. Denial must leave capture and Start unavailable
-with actionable recovery; permission restoration alone cannot start an operation.
+| Scenario | Observed result | Limit |
+| --- | --- | --- |
+| General | A Mac-spoken phrase entered through the phone microphone; a fresh reply was independently heard from the phone | Synthesized acoustic stimulus, not human pilot input or an intelligibility benchmark |
+| Continuous Fallon | Briefing, clearance and correct-readback completion were heard across three turns in one operation | One built-in-route configuration; no DSP-quality or latency certification |
+| Silent lifecycle | Release muted input; End stopped the graph; Home/foreground retired the attachment; explicit Recover returned empty idle | No audible response was required |
+| Idle microphone/LAN privacy | Denial disabled admission; explicit recovery after restoration returned idle | Resource reset/re-prompt, not active permission revocation |
+| Controlled TCP loss | Capture and partial playback loss retired media without stale completion; explicit recovery started fresh authority | Deterministic Host close, not Wi-Fi blackhole or dynamic packet loss |
+| Training Host restart | Loss abandoned the drill; explicit Recover, Start and Begin produced a fresh briefing | No resumed prior clearance or evaluation |
+| Lock | The warmed graph stopped and return remained disconnected until explicit recovery | Input release preceded scene deactivation |
+| Siri | Scene resignation stopped admitted capture; return did not resume it | No dedicated audio-session interruption callback was observed |
+| Bluetooth route change | HFP capture retired on headset disconnect, discarded pending input, and stopped the graph; explicit Recover admitted fresh built-in capture, playback and End | One headset disconnect; no headset speech-quality, insertion-during-capture or playback-route-loss certification |
 
-Qualify [audio route changes](https://developer.apple.com/documentation/avfaudio/responding-to-audio-route-changes),
-[audio interruptions](https://developer.apple.com/documentation/avfaudio/handling-audio-interruptions),
-and [foreground resignation](https://developer.apple.com/documentation/uikit/uiscenedelegate/scenewillresignactive(_:)),
-including background and lock. Kiki's foreground-only policy requires stopping
-media and attempting graceful End while runnable; Host deadlines cover undelivered
-cleanup. Returning foreground, restoring a route or permission, and reconnecting
-must remain idle until explicit recovery and Start. This recovery policy is
-Kiki's requirement; Apple documentation supplies platform integration constraints.
-None of these physical iOS/LAN/permission/route/OS-interruption/lock scenarios is
-claimed complete by the Mac loopback record.
+Device Hub interaction was off during acoustic trials. The Mac speaker was
+muted after each stimulus to distinguish the phone's reply, and the operator
+confirmed audibility. Native completion, volume readings and low-energy Mac
+recordings were not substituted for that confirmation. Detailed run evidence
+belongs with [the implementation PR](https://github.com/ryumiel/kiki/pull/360),
+not a commit-by-commit history in this guide.
+
+### Physical qualification procedure
+
+The [remote-client specification](../specs/remote-client-voice-session.md#qualification-boundaries)
+defines acceptance. Record the paired device/OS versions, app and runner build
+identity separately, Host/provider configuration, numeric LAN endpoints, route,
+permission state, stimulus method, outcome and limitations in the qualification
+report. Build identity establishes what was tested; it does not replace tests.
+
+Use Apple's guidance for [Local Network privacy](https://developer.apple.com/documentation/technotes/tn3179-understanding-local-network-privacy),
+[audio route changes](https://developer.apple.com/documentation/avfaudio/responding-to-audio-route-changes),
+[audio interruptions](https://developer.apple.com/documentation/avfaudio/handling-audio-interruptions)
+and [foreground resignation](https://developer.apple.com/documentation/uikit/uiscenedelegate/scenewillresignactive(_:)).
+Select the corresponding public-UI test or perform the required physical action
+manually. Confirm media stop, idle recovery and fresh authority; never interpret
+restored connectivity as permission to resume old speech or drill progress.
+Preserve the Host when ending only the client and stop only test-owned processes.
+
+The scoped physical LAN qualification is complete. Bluetooth verification used
+the same phone and Mac with the production TCP gateway/session and a deterministic
+provider, without speech recognition. Voice Processing was enabled on both routes;
+AGC was observed off on Bluetooth HFP and on for the built-in route. This establishes
+route-loss retirement and explicit recovery, not headset acoustic quality or
+broader device coverage. Keep wider qualification separate from this baseline.

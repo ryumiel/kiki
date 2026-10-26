@@ -3,7 +3,10 @@
 **Status:** Accepted joint design and implementation of a minimal Mac remote
 voice path, followed by LAN-only iOS delivery. The Mac TCP adapter, deterministic
 conformance and scoped real-device loopback voice verification are completed.
-iOS implementation and physical LAN qualification remain pending.
+The iOS 26+ Tauri client and scoped physical iOS/LAN qualification are complete.
+The [remote guide](../ipc/remote-client.md#physical-ios-qualification-summary)
+records the tested configuration and limits. Simulator and software conformance
+do not substitute for physical evidence.
 
 ## Purpose and scope
 
@@ -74,7 +77,7 @@ The remote path must first be verified on one Mac through separate client and
 Host processes using the intended remote transport over loopback. Verification
 must exercise the actual gateway and Rio session engine; direct calls or the
 existing private native socket do not establish remote-protocol conformance.
-The Mac peer and later iOS client use the same remote contract and connection
+The Mac peer and iOS client use the same remote contract and connection
 checks. iOS foreground and interruption constraints inform the evolving contract;
 resolve constraints affecting an exchange before implementing that exchange.
 
@@ -92,16 +95,15 @@ resolve constraints affecting an exchange before implementing that exchange.
   interruptions, foreground loss, network loss, and explicit fresh-drill
   restart. Loopback and simulator evidence cannot satisfy this final gate.
 
+Stop media and attempt End while runnable on foreground loss. Returning
+foreground or restoring permission, route or connectivity requires explicit
+recovery and Start. Qualification must distinguish observed scene retirement
+from a dedicated audio-session interruption callback and must not claim either
+without evidence.
+
 The [remote IPC guide](../ipc/remote-client.md#verification-and-qualification)
-records completed deterministic conformance and the 2026-10-24 MacBook Air
-acoustic General/Fallon/recovery observations separately. Synthesized pilot
-stimulus used physical microphone/speakers; it was not a human pilot test.
-Physical iOS/LAN qualification remains pending, including microphone and local
-network permission denial, route changes, OS interruptions, foreground/background
-and lock transitions. Stop media and attempt End while runnable on foreground
-loss; returning foreground or restoring permission/route requires explicit
-recovery and Start. The guide links the official Apple integration constraints
-and owns the reproducible setup and remaining physical test procedure.
+owns reproducible setup and the qualification summary. Recorded successes do
+not waive uncompleted acceptance cases or qualify additional devices and routes.
 
 ## Minimal Mac delivery and verification
 

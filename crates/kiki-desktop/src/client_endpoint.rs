@@ -21,7 +21,7 @@ impl Endpoint {
         let value = configured.to_str().ok_or_else(invalid)?;
         let address = value.strip_prefix("tcp://").ok_or_else(invalid)?;
         let address: std::net::SocketAddr = address.parse().map_err(|_| invalid())?;
-        if address.port() == 0 {
+        if value.len() > 256 || address.port() == 0 || address.ip().is_unspecified() {
             return Err(invalid());
         }
         Ok(Self::Tcp(address))
@@ -45,7 +45,7 @@ impl Endpoint {
             }
             Self::Tcp(address) => {
                 let socket = std::net::TcpStream::connect_timeout(address, std::time::Duration::from_secs(5))
-                    .map_err(|_| format!("Rio is unavailable at tcp://{address}; check KIKI_RIO_CLIENT_ENDPOINT and the separately configured Rio TCP listener"))?;
+                    .map_err(|_| format!("Rio is unavailable at tcp://{address}; check the numeric Host endpoint (KIKI_RIO_CLIENT_ENDPOINT on desktop), Rio TCP listener and iOS Settings Local Network permission; explicitly Connect / Recover after restoring access"))?;
                 socket
                     .set_nodelay(true)
                     .map_err(|_| "Cannot configure Rio TCP socket".to_string())?;
@@ -139,6 +139,8 @@ mod tests {
             "tcp://localhost:7202",
             "tcp://127.0.0.1",
             "tcp://127.0.0.1:0",
+            "tcp://0.0.0.0:7202",
+            "tcp://[::]:7202",
             "tcp://127.0.0.1:7202/",
             "tcp://127.0.0.1:7202?x",
             "tcp://user@127.0.0.1:7202",
