@@ -510,6 +510,8 @@ private final class VoiceGraph {
     var syntheticMuted = true
     var rejectMute = false
     var syntheticTapPresent = false
+    var syntheticRunning = false
+    var syntheticPlaying = false
     var startForTest: (() throws -> Void)?
     #endif
     init(rate: Double, stage: (String) -> Void = { _ in }, configure: VoiceProcessingConfiguration = { try $0() }) throws {
@@ -551,6 +553,36 @@ private final class VoiceGraph {
                        format: AVAudioFormat(standardFormatWithSampleRate: rate, channels: 1)!)
     }
     #endif
+    var running: Bool {
+        #if KIKI_MEDIA_TESTS
+        if syntheticIO { return syntheticRunning }
+        #endif
+        return engine.isRunning
+    }
+    var playing: Bool {
+        #if KIKI_MEDIA_TESTS
+        if syntheticIO { return syntheticPlaying }
+        #endif
+        return node.isPlaying
+    }
+    func play() {
+        #if KIKI_MEDIA_TESTS
+        if syntheticIO { precondition(syntheticRunning); syntheticPlaying = true; return }
+        #endif
+        node.play()
+    }
+    func stopPlayback() {
+        #if KIKI_MEDIA_TESTS
+        if syntheticIO { syntheticPlaying = false; return }
+        #endif
+        node.stop()
+    }
+    private func stopEngine() {
+        #if KIKI_MEDIA_TESTS
+        if syntheticIO { syntheticRunning = false; return }
+        #endif
+        engine.stop()
+    }
     func setMuted(_ muted: Bool) -> Bool {
         #if KIKI_MEDIA_TESTS
         if syntheticIO {
@@ -565,6 +597,11 @@ private final class VoiceGraph {
     func startMuted(stage: (String) -> Void = { _ in }) throws {
         #if KIKI_MEDIA_TESTS
         if let startForTest { try startForTest(); return }
+        if syntheticIO {
+            guard setMuted(true) else { throw NSError(domain: "KikiVoiceProcessing", code: 3) }
+            syntheticRunning = true
+            return // No SDK engine prepare/start or native IO in the double.
+        }
         #endif
         stage("engine_prepare_begin")
         engine.prepare()
@@ -576,7 +613,7 @@ private final class VoiceGraph {
         try engine.start()
         stage("engine_started")
         guard setMuted(true) else {
-            engine.stop()
+            stopEngine()
             throw NSError(domain: "KikiVoiceProcessing", code: 3)
         }
         #if KIKI_MEDIA_TESTS
@@ -589,7 +626,7 @@ private final class VoiceGraph {
         guard engine.inputNode.isVoiceProcessingEnabled && engine.outputNode.isVoiceProcessingEnabled,
               liveInput.isEqual(inputFormat),
               liveOutput.isEqual(inputFormat) else {
-            engine.stop()
+            stopEngine()
             throw NSError(domain: "KikiVoiceProcessing", code: 4)
         }
     }
@@ -602,7 +639,7 @@ private final class VoiceGraph {
     func removeTap() {
         #if KIKI_MEDIA_TESTS
         if syntheticIO {
-            precondition(syntheticMuted || !engine.isRunning, "tap removed before native mute or fail-closed stop")
+            precondition(syntheticMuted || !running, "tap removed before native mute or fail-closed stop")
             syntheticTapPresent = false
             return
         }
@@ -628,10 +665,10 @@ private final class VoiceGraph {
     func stop(removeTap: Bool) {
         // If native mute cannot be established, hardware stop is the fallback
         // cleanup action, never an unmuted output/capture fallback.
-        if !setMuted(true) { engine.stop() }
+        if !setMuted(true) { stopEngine() }
         if removeTap { self.removeTap() }
-        node.stop()
-        engine.stop()
+        stopPlayback()
+        stopEngine()
     }
 }
 
@@ -926,8 +963,10 @@ private final class DeviceOwner {
         samples.removeAll(keepingCapacity: false)
         ranges.removeAll(keepingCapacity: false)
         lock.unlock()
-        if let current { current.stop(removeTap: removeTap) }
-        else {
+        if let current {
+            current.stop(removeTap: removeTap)
+            preparationLog("phase=graph_stopped engine_running=\(current.running)", since: ProcessInfo.processInfo.systemUptime)
+        } else {
             // Existing deterministic ledger tests may own a standalone renderer.
             if removeTap { input?.inputNode.removeTap(onBus: 0) }
             input?.stop(); node?.stop(); output?.stop()
@@ -974,7 +1013,10 @@ private final class DeviceOwner {
         lock.lock()
         let existing = graph
         lock.unlock()
-        if let existing { return existing }
+        if let existing {
+            guard existing.running else { retire(); return nil }
+            return existing // Never restart a stopped graph under old authority.
+        }
         let began = ProcessInfo.processInfo.systemUptime
         let stage: (String) -> Void = { [self] detail in preparationLog("phase=graph_stage stage=\(detail)", since: began) }
         stage("create_begin generation=\(expected)")
@@ -1180,8 +1222,8 @@ private final class DeviceOwner {
         inputEngine = nil
         let removeTap = tapInstalled
         tapInstalled = false
-        let idle = outputEngine == nil
-        if idle { graph = nil }
+        // Keep the single graph warm for this operation. Native mute plus no
+        // tap/ingress is distinct from stopping hardware; End/retirement stops it.
         lock.unlock()
         let muted = active?.setMuted(true) ?? true
         guard muted else {
@@ -1191,7 +1233,6 @@ private final class DeviceOwner {
         }
         preparationLog("phase=capture_release_muted tap_present=\(removeTap)", since: ProcessInfo.processInfo.systemUptime)
         if removeTap { active?.removeTap() }
-        if idle { active?.stop(removeTap: false) }
         if active == nil { engine?.stop() }
         lock.lock()
         defer { lock.unlock() }
@@ -1235,10 +1276,10 @@ private final class DeviceOwner {
             #endif
             lock.lock(); let current = ready && !fault && generation == lifecycle; lock.unlock()
             guard current else { return -1 }
-            active.node.play()
+            active.play()
             lock.lock(); let playingCurrent = ready && !fault && generation == lifecycle; lock.unlock()
-            guard playingCurrent else { active.node.stop(); return -1 }
-            preparationLog("phase=session_observation stage=output_start \(sessionDiagnostic()) \(active.diagnostic()) engine_running=\(active.engine.isRunning) player_playing=\(active.node.isPlaying) player_volume=\(active.node.volume) mixer_volume=\(active.engine.mainMixerNode.outputVolume)", since: began)
+            guard playingCurrent else { active.stopPlayback(); return -1 }
+            preparationLog("phase=session_observation stage=output_start \(sessionDiagnostic()) \(active.diagnostic()) engine_running=\(active.running) player_playing=\(active.playing) player_volume=\(active.node.volume) mixer_volume=\(active.engine.mainMixerNode.outputVolume)", since: began)
             return 0
         } catch {
             let error = error as NSError
@@ -1291,8 +1332,12 @@ private final class DeviceOwner {
         // an owner not yet retired is sufficient evidence of playback alone.
         guard ready && !fault && current == generation,
               callbackType == .dataPlayedBack,
-              let engine = outputEngine, engine.isRunning,
-              let node = player, node.isPlaying else { return }
+              let engine = outputEngine, let node = player else { return }
+        if let active = graph {
+            guard active.engine === engine && active.node === node && active.running && active.playing else { return }
+        } else {
+            guard engine.isRunning && node.isPlaying else { return }
+        }
         range.completed = true
         while let first = ranges.first, first.completed {
             played = first.end
@@ -1309,15 +1354,19 @@ private final class DeviceOwner {
         let node = player
         let engine = outputEngine
         let active = graph
-        let idle = !capturing
+        let captureActive = capturing
         player = nil
         outputEngine = nil
-        if idle { graph = nil; inputMuted = true }
+        if !captureActive { inputMuted = true }
         ranges.removeAll(keepingCapacity: false)
         lock.unlock()
-        node?.stop()
-        if idle { active?.stop(removeTap: false) }
-        if active == nil { engine?.stop() }
+        if let active {
+            active.stopPlayback()
+            if !captureActive && !active.setMuted(true) {
+                retire()
+                active.stop(removeTap: false)
+            }
+        } else { node?.stop(); engine?.stop() }
         return cursor
     }
     deinit {
@@ -2195,6 +2244,103 @@ func runVoiceSetupNotificationRegression() {
     print("PASS: actual owner VPIO-enable orchestration, four valid stable/raw-shape families, \(invalid.count) invalid hardware/output/format/lifecycle families, closed-before-start; synthetic starter, no IO")
 }
 
+func runWarmOutputGraphRegression() {
+    let media = DeviceOwner(token: 921, rate: 24000, frame: 480, inputCap: 480000, outputCap: 48000, rangeCap: 256)
+    media.ready = true
+    media.graphForTest = { _ in VoiceGraph(syntheticRate: 24000, inputRate: 48000) }
+    precondition(media.beginOutput() == 0)
+    let graph = media.graph!
+    _ = media.stopOutput()
+    precondition(media.graph === graph && graph.running && graph.syntheticMuted,
+                 "normal output stop discarded the operation's warmed VPIO graph")
+    end(Unmanaged.passUnretained(media).toOpaque())
+    media.graphForTest = nil
+    let failure = DeviceOwner(token: 924, rate: 24000, frame: 480, inputCap: 480000, outputCap: 48000, rangeCap: 256)
+    failure.ready = true
+    failure.graphForTest = { _ in VoiceGraph(syntheticRate: 24000, inputRate: 48000) }
+    precondition(failure.beginOutput() == 0)
+    let invalid = failure.graph!
+    invalid.rejectMute = true
+    precondition(failure.stopOutput() == 0)
+    failure.controlled {}
+    precondition(failure.fault && !failure.ready && failure.graph == nil && !invalid.running,
+                 "output-stop mute failure retained native authority")
+    failure.graphForTest = nil
+    print("PASS: output stop retains warm muted graph, native-mute failure revokes/stops; synthetic IO only")
+}
+
+func runWarmOperationGraphRegression() {
+    func make(_ token: UInt64) -> DeviceOwner {
+        let media = DeviceOwner(token: token, rate: 24000, frame: 480, inputCap: 480000, outputCap: 48000, rangeCap: 256)
+        media.ready = true
+        media.graphForTest = { _ in VoiceGraph(syntheticRate: 24000, inputRate: 48000) }
+        return media
+    }
+    let media = make(920)
+    precondition(media.graph == nil && !media.tapInstalled)
+    precondition(media.beginCapture() == 0)
+    let graph = media.graph!
+    let epoch = media.captureEpoch
+    let conversion = media.converter!
+    let buffer = AVAudioPCMBuffer(pcmFormat: graph.inputFormat, frameCapacity: 480)!
+    buffer.frameLength = 480
+    buffer.floatChannelData![0].initialize(repeating: 0.2, count: 480)
+    precondition(media.receiveCapture(buffer, time: AVAudioTime(sampleTime: 0, atRate: 48000), conversion: conversion, epoch: epoch))
+    precondition(media.stopCapture() == 0)
+    precondition(media.graph === graph && graph.running && graph.syntheticMuted,
+                 "PTT release discarded the operation's warmed muted VPIO graph")
+    precondition(!graph.syntheticTapPresent && !media.capturing && media.converter == nil)
+    let committed = media.totalInput
+    precondition(committed > 0)
+    precondition(!media.receiveCapture(buffer, time: AVAudioTime(sampleTime: 480, atRate: 48000), conversion: conversion, epoch: epoch))
+    precondition(media.totalInput == committed)
+    precondition(media.beginCapture() == 0 && media.graph === graph)
+    precondition(media.totalInput == 0 && media.samples.isEmpty, "successor replayed committed input")
+    precondition(!media.receiveCapture(buffer, time: AVAudioTime(sampleTime: 480, atRate: 48000), conversion: conversion, epoch: epoch))
+    precondition(media.stopCapture() == 0)
+    precondition(media.beginOutput() == 0 && media.graph === graph && graph.syntheticMuted && !graph.syntheticTapPresent)
+    let oldGeneration = media.generation
+    let range = media.appendRange(count: 100, start: 0)!
+    media.complete(range, generation: oldGeneration, callbackType: .dataConsumed)
+    precondition(media.played == 0)
+    media.complete(range, generation: oldGeneration, callbackType: .dataPlayedBack)
+    precondition(media.stopOutput() == 100)
+    precondition(media.graph === graph && graph.running && !graph.playing && graph.syntheticMuted)
+    precondition(media.beginOutput() == 0 && media.graph === graph)
+    media.complete(range, generation: oldGeneration, callbackType: .dataPlayedBack)
+    precondition(media.played == 0, "old output completion reached successor")
+    precondition(media.beginCapture() == 0)
+    _ = media.stopOutput()
+    precondition(media.capturing && graph.running && !graph.syntheticMuted && graph.syntheticTapPresent)
+    precondition(media.stopCapture() == 0 && graph.syntheticMuted && graph.running)
+    end(Unmanaged.passUnretained(media).toOpaque())
+    precondition(media.graph == nil && !graph.running && !graph.playing && graph.syntheticMuted && !graph.syntheticTapPresent)
+    precondition(media.samples.isEmpty && media.ranges.isEmpty && media.converter == nil)
+    media.complete(range, generation: oldGeneration, callbackType: .dataPlayedBack)
+    precondition(media.played == 0)
+    // A genuine post-teardown event still retires authority, without an End exception.
+    media.consumeNotification(AVAudioSession.routeChangeNotification, route: nil,
+        began: ProcessInfo.processInfo.systemUptime, routeReason: AVAudioSession.RouteChangeReason.routeConfigurationChange.rawValue)
+    precondition(media.fault && !media.ready && media.beginCapture() == -1)
+    media.controlled {}
+    for name in [AVAudioSession.routeChangeNotification, .AVAudioEngineConfigurationChange,
+                 AVAudioSession.interruptionNotification, UIApplication.didEnterBackgroundNotification,
+                 AVAudioSession.mediaServicesWereResetNotification] {
+        let faulted = make(922)
+        precondition(faulted.beginCapture() == 0 && faulted.stopCapture() == 0)
+        let warm = faulted.graph!
+        faulted.consumeNotification(name, route: nil, began: ProcessInfo.processInfo.systemUptime)
+        faulted.controlled {}
+        precondition(faulted.fault && !faulted.ready && faulted.graph == nil && !warm.running && warm.syntheticMuted)
+    }
+    let stopped = make(923)
+    precondition(stopped.beginCapture() == 0 && stopped.stopCapture() == 0)
+    stopped.graph!.syntheticRunning = false // Hardware stopped before notification delivery.
+    precondition(stopped.beginCapture() == -1 && stopped.fault)
+    stopped.controlled {}
+    print("PASS: operation-warm graph across repeated PTT/output, native-mute/no-tap gap, exact EOF/epoch/cursor fences, independent cancellation, actual End/fault cleanup; synthetic IO only")
+}
+
 func runSharedGraphRegression() {
     func make() -> DeviceOwner {
         let media = DeviceOwner(token: 901, rate: 24000, frame: 480, inputCap: 480000, outputCap: 48000, rangeCap: 256)
@@ -2223,7 +2369,7 @@ func runSharedGraphRegression() {
     let oldRange = media.appendRange(count: 100, start: 0)!
     let outputGeneration = media.generation
     precondition(media.stopOutput() == 0)
-    precondition(media.graph === shared && shared.engine.isRunning && media.capturing && !shared.syntheticMuted,
+    precondition(media.graph === shared && shared.running && media.capturing && !shared.syntheticMuted,
                  "output cancellation stopped admitted input")
     precondition(media.receiveCapture(buffer, time: AVAudioTime(sampleTime: 1001, atRate: format.sampleRate), conversion: conversion, epoch: epoch))
     precondition(media.beginOutput() == 0 && media.graph === shared && !shared.syntheticMuted)
@@ -2232,7 +2378,7 @@ func runSharedGraphRegression() {
     let range = media.appendRange(count: 100, start: 0)!
     let liveGeneration = media.generation
     precondition(media.stopCapture() == 0)
-    precondition(media.graph === shared && shared.engine.isRunning && shared.node.isPlaying,
+    precondition(media.graph === shared && shared.running && shared.playing,
                  "capture release stopped pending output")
     precondition(shared.syntheticMuted && media.inputMuted && !shared.syntheticTapPresent && !media.tapInstalled)
     let releasedTotal = media.totalInput
@@ -2241,11 +2387,12 @@ func runSharedGraphRegression() {
     media.complete(range, generation: liveGeneration, callbackType: .dataPlayedBack)
     precondition(media.played == 100 && media.ranges.isEmpty)
     precondition(media.stopOutput() == 100)
-    precondition(media.graph == nil && !shared.engine.isRunning, "unused graph kept hardware running")
-    precondition(media.beginCapture() == 0 && media.graph !== shared)
+    precondition(media.graph === shared && shared.running && shared.syntheticMuted,
+                 "operation lost warmed muted graph after output completion")
+    precondition(media.beginCapture() == 0 && media.graph === shared)
     let successor = media.graph!
     end(Unmanaged.passUnretained(media).toOpaque())
-    precondition(media.inputMuted && successor.syntheticMuted && !successor.syntheticTapPresent && !successor.engine.isRunning)
+    precondition(media.inputMuted && successor.syntheticMuted && !successor.syntheticTapPresent && !successor.running)
     precondition(media.graph == nil && !media.capturing && !media.tapInstalled)
 
     let releaseFailure = make()
@@ -2255,7 +2402,7 @@ func runSharedGraphRegression() {
     precondition(releaseFailure.stopCapture() == -1, "failed native release mute committed input")
     releaseFailure.controlled {}
     precondition(releaseFailure.fault && !releaseFailure.ready && releaseFailure.inputMuted)
-    precondition(!failing.engine.isRunning && !failing.syntheticTapPresent && releaseFailure.graph == nil)
+    precondition(!failing.running && !failing.syntheticTapPresent && releaseFailure.graph == nil)
 
     for demand in ["capture", "output"] {
         let unavailable = make()
@@ -2266,7 +2413,7 @@ func runSharedGraphRegression() {
         precondition(result == -1, "unverified mute admitted \(demand)")
         unavailable.controlled {}
         precondition(unavailable.fault && !unavailable.ready && unavailable.player == nil && !unavailable.tapInstalled)
-        precondition(!invalid.engine.isRunning && unavailable.samples.isEmpty && unavailable.totalInput == 0)
+        precondition(!invalid.running && unavailable.samples.isEmpty && unavailable.totalInput == 0)
     }
     for notification in [AVAudioSession.routeChangeNotification, AVAudioSession.interruptionNotification,
                          .AVAudioEngineConfigurationChange, UIApplication.didEnterBackgroundNotification] {
@@ -2276,7 +2423,7 @@ func runSharedGraphRegression() {
         retiring.consumeNotification(notification, route: nil, began: ProcessInfo.processInfo.systemUptime)
         retiring.controlled {}
         precondition(retiring.fault && !retiring.ready && retiring.inputMuted && !retiring.capturing)
-        precondition(graph.syntheticMuted && !graph.syntheticTapPresent && !graph.engine.isRunning)
+        precondition(graph.syntheticMuted && !graph.syntheticTapPresent && !graph.running)
         precondition(retiring.graph == nil && retiring.player == nil && retiring.samples.isEmpty)
     }
     print("PASS: synthetic-IO shared graph, output-only mute/no tap, acknowledged ingress, independent cancellation/release, End, stale completions and unavailable-native-mute fail closed (NOT native DSP proof)")

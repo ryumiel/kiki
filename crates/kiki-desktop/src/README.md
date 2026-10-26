@@ -155,6 +155,13 @@ settled facts: only raw input channels may change on the same physical input,
 while output/configuration/rate and processed formats stay guarded. It closes
 before engine start; all other notifications retain retirement. The remote guide owns the Device Hub microphone constraint
 and remaining physical comparison.
+`warm-operation-graph`, `warm-output-graph` and `shared-graph` exercise repeated
+admission/release, muted/tap-free operation gaps, output cursors/cancellation and
+End/fault cleanup with the explicit synthetic IO double. Its running/player
+state replaces SDK prepare/start/play; these modes emit no audio and collect no
+hardware input. The single graph lives until End/retirement after first admitted
+media; it never starts at Connect/Ready. The remote guide cites NC-05/NC-07 for
+local End stop and explicit fresh-authority recovery after native teardown.
 The optional `voice-processing`, `voice-processing-active` and
 `native-vp-admission` capability cases require a microphone-declared Simulator
 bundle with granted permission; do not classify bare executable permission

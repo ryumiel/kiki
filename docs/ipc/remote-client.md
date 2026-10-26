@@ -284,7 +284,9 @@ For an explicitly authorized silent first-media diagnostic, select
 `testSilentFirstPTTEndAndExplicitRecovery` instead. It uses a two-second public
 PTT hold without an acoustic stimulus or response expectation, releases and Ends,
 then backgrounds/foregrounds the app, Ends the retired attachment and explicitly
-Connects back to idle without Start/replay. A UI pass alone is not native DSP or
+Connects back to idle without Start/replay. End must close the operation and
+disable PTT; a transient Ready label is not stable-readiness proof. Final Ready
+and an empty transcript are required only after explicit fresh Recover. A UI pass alone is not native DSP or
 capture evidence: pair it with fresh same-owner `capture_started` and
 `capture_release_muted` native records, and inspect the failing graph stage if
 absent. The child build check compiles this driver without executing it.
@@ -572,14 +574,37 @@ Only acknowledged PTT may install the input tap and unmute; app ingress addition
 checks its current capture epoch and unmuted admission fence before conversion
 or retention. Release fences ingress and mutes before removing the tap and
 flushing previously admitted converter history. Capture release preserves pending
-output; output cancellation preserves admitted capture. End/retirement fences
-both, and the engine stops when neither use needs it. Native VP mute differs
-from `input_muted_application`; it is not hardware-off or a promise that no
-microphone privacy indicator appears while an admitted output uses the graph.
+output; output cancellation preserves admitted capture. After the first admitted
+media, the operation retains one warmed graph across input release and normal
+output completion. Between PTT windows native input stays muted, with no app tap,
+callback retention, conversion or upload. No engine starts at Connect/Ready.
+End/retirement fences both directions, clears retained media and stops the graph.
+Native VP mute differs from `input_muted_application`; it is not hardware-off or
+a promise that no microphone privacy indicator appears while the operation's
+warmed engine is running, including the muted interval between turns.
 No muted-speech listener or pre-roll is installed. Existing route/engine,
 interruption and foreground retirement remain fail-closed, including setup
 notifications outside the exact initial-category exception and the synchronous,
 exact-fact VP-enable scope described above.
+
+A physical silent `624478fa` run verified same input hardware, the owned raw
+1-to-4 channel transition, native VP/mute/AGC, processed 48 kHz mono format and
+19,200 committed input samples. It then retired after release tore down the idle
+graph and emitted route8; no response or sound was generated. Keeping the warmed
+graph removes that between-turn teardown, without exempting route events. Fresh
+physical release/output/End verification remains pending. `graph_stopped` reports
+the retained engine's actual running flag after cleanup; it proves neither
+hardware microphone shutdown nor audibility.
+
+[NC-05](../specs/native-client-voice-session.md#nc-05--end-and-bounded-loss-detection)
+requires local media stop at End; [NC-07](../specs/native-client-voice-session.md#nc-07--reconnect-and-finite-resources)
+requires fresh operation authority without process surgery. End does not promise
+that iOS route authority survives native teardown. A genuine post-teardown event
+still retires the owner; show disabled controls and require explicit idle
+Connect/Recover before a fresh Start. No End-specific route8 exemption or automatic
+resume is added. The silent driver observes closure, then validates final idle
+readiness through its explicit recovery path rather than assuming stable Ready
+immediately after End.
 
 Successful capture/output diagnostics include `vp_input_enabled`,
 `vp_output_enabled`, `vp_input_muted` and `vp_agc_enabled`. Apple documents AGC as

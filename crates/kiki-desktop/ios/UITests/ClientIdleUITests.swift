@@ -129,7 +129,12 @@ final class ClientIdleUITests: XCTestCase {
             app.staticTexts["Session active"].exists && app.switches["PTT"].firstMatch.isEnabled
         }
         app.buttons["End"].firstMatch.tap()
-        try waitUntil("silent End returns idle") { app.staticTexts["Ready to start"].exists }
+        // NC-05 proves local stop, not stable Ready after native teardown.
+        // A real post-teardown route event can require explicit fresh Recover.
+        try waitUntil("silent End stops the operation and disables PTT") {
+            !app.staticTexts["Session active"].exists && !app.switches["PTT"].firstMatch.isEnabled &&
+                (app.staticTexts["Ready to start"].exists || app.staticTexts["Disconnected"].exists)
+        }
         XCTAssertFalse(app.switches["PTT"].firstMatch.isEnabled)
         // Retire the attachment with a genuine lifecycle transition, without
         // another media attempt. Foreground return grants no automatic recovery.
@@ -148,6 +153,7 @@ final class ClientIdleUITests: XCTestCase {
         try connectGeneralIdle(app, endpoint: endpoint)
         XCTAssertFalse(app.switches["PTT"].firstMatch.isEnabled)
         XCTAssertTrue(app.buttons["Start"].firstMatch.isEnabled)
+        try requireEmptyTranscript(app)
         print("KIKI_UI_PHASE SILENT_END_RETIRED_WORKER_RECOVER_IDLE")
     }
 
