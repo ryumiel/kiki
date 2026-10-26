@@ -128,13 +128,7 @@ final class ClientIdleUITests: XCTestCase {
         try waitUntil("silent release keeps operation usable") {
             app.staticTexts["Session active"].exists && app.switches["PTT"].firstMatch.isEnabled
         }
-        app.buttons["End"].firstMatch.tap()
-        // NC-05 proves local stop, not stable Ready after native teardown.
-        // A real post-teardown route event can require explicit fresh Recover.
-        try waitUntil("silent End stops the operation and disables PTT") {
-            !app.staticTexts["Session active"].exists && !app.switches["PTT"].firstMatch.isEnabled &&
-                (app.staticTexts["Ready to start"].exists || app.staticTexts["Disconnected"].exists)
-        }
+        try endAndRequireIdleClosure(app)
         XCTAssertFalse(app.switches["PTT"].firstMatch.isEnabled)
         // Retire the attachment with a genuine lifecycle transition, without
         // another media attempt. Foreground return grants no automatic recovery.
@@ -181,8 +175,7 @@ final class ClientIdleUITests: XCTestCase {
         // Observation time only. This neither observes nor proves playback completion.
         RunLoop.current.run(until: Date().addingTimeInterval(30))
         print("KIKI_UI_PHASE GENERAL_LISTEN_WINDOW_END")
-        app.buttons["End"].firstMatch.tap()
-        try waitUntil("End returns idle") { app.staticTexts["Ready to start"].exists }
+        try endAndRequireIdleClosure(app)
         XCTAssertFalse(app.switches["PTT"].firstMatch.isEnabled)
     }
 
@@ -216,8 +209,7 @@ final class ClientIdleUITests: XCTestCase {
         try trainingTurn(app, phase: "FALLON_READBACK", fragments: [
             ["readback correct", "read back correct"], ["drill complete", "drill is complete"]
         ])
-        app.buttons["End"].firstMatch.tap()
-        try waitUntil("Training End returns idle") { app.staticTexts["Ready to start"].exists }
+        try endAndRequireIdleClosure(app)
         XCTAssertFalse(app.switches["PTT"].firstMatch.isEnabled)
         print("KIKI_UI_PHASE FALLON_END_IDLE")
     }
@@ -242,8 +234,7 @@ final class ClientIdleUITests: XCTestCase {
             // the Host's accepted complete ledger supplies completion evidence.
             RunLoop.current.run(until: Date().addingTimeInterval(2))
         }
-        app.buttons["End"].firstMatch.tap()
-        try waitUntil("fixture End idle") { app.staticTexts["Ready to start"].exists }
+        try endAndRequireIdleClosure(app)
     }
 
     private let responseRoles: Set<String> = ["Rio", "Tower", "Instructor"]
@@ -376,8 +367,7 @@ final class ClientIdleUITests: XCTestCase {
         print("KIKI_UI_PHASE \(phase)_EXPLICIT_RECOVERY_IDLE")
         try startGeneral(app)
         try requireEmptyTranscript(app)
-        app.buttons["End"].firstMatch.tap()
-        try waitUntil("fresh fixture operation End returns idle") { app.staticTexts["Ready to start"].exists }
+        try endAndRequireIdleClosure(app)
         XCTAssertFalse(app.switches["PTT"].firstMatch.isEnabled)
         print("KIKI_UI_PHASE \(phase)_FRESH_START_END_IDLE")
     }
@@ -432,11 +422,23 @@ final class ClientIdleUITests: XCTestCase {
         XCTAssertFalse(app.switches["PTT"].firstMatch.isEnabled)
         try startGeneral(app)
         try requireEmptyTranscript(app)
-        app.buttons["End"].firstMatch.tap()
-        try waitUntil("operator recovery End returns idle") { app.staticTexts["Ready to start"].exists }
+        try endAndRequireIdleClosure(app)
         XCTAssertFalse(app.switches["PTT"].firstMatch.isEnabled)
         print("KIKI_UI_PHASE \(phase)_EXPLICIT_RECOVERY_START_END_IDLE")
         #endif
+    }
+
+    /// NC-05 local closure, not a promise that iOS readiness survives teardown.
+    /// Connected cases explicitly Connect before their next Start; no auto-resume.
+    private func endAndRequireIdleClosure(_ app: XCUIApplication) throws {
+        app.buttons["End"].firstMatch.tap()
+        try waitUntil("End closes operation and disables PTT") {
+            !app.staticTexts["Session active"].exists && !app.switches["PTT"].firstMatch.isEnabled &&
+                (app.staticTexts["Ready to start"].exists || app.staticTexts["Disconnected"].exists)
+        }
+        XCTAssertFalse(app.switches["PTT"].firstMatch.isEnabled)
+        if app.staticTexts["Disconnected"].exists { XCTAssertFalse(app.buttons["Start"].firstMatch.isEnabled) }
+        print("KIKI_UI_PHASE END_LOCAL_CLOSURE_IDLE")
     }
 
     private func connectGeneralIdle(_ app: XCUIApplication, endpoint: String) throws {

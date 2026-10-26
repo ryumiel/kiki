@@ -6,7 +6,8 @@ func retiredSignalForTest(_ token: UInt64) {}
 @main
 struct MediaTests {
     static func main() {
-        if CommandLine.arguments.dropFirst().first == "warm-output-graph" { runWarmOutputGraphRegression() }
+        if CommandLine.arguments.dropFirst().first == "activation-preparation" { runActivationPreparationRegression() }
+        else if CommandLine.arguments.dropFirst().first == "warm-output-graph" { runWarmOutputGraphRegression() }
         else if CommandLine.arguments.dropFirst().first == "warm-operation-graph" { runWarmOperationGraphRegression() }
         else if CommandLine.arguments.dropFirst().first == "vp-revoked-start" { runRevokedGraphStartRegression() }
         else if CommandLine.arguments.dropFirst().first == "vp-end-during-setup" { runEndDuringGraphSetupRegression() }

@@ -286,7 +286,11 @@ PTT hold without an acoustic stimulus or response expectation, releases and Ends
 then backgrounds/foregrounds the app, Ends the retired attachment and explicitly
 Connects back to idle without Start/replay. End must close the operation and
 disable PTT; a transient Ready label is not stable-readiness proof. Final Ready
-and an empty transcript are required only after explicit fresh Recover. A UI pass alone is not native DSP or
+and an empty transcript are required only after explicit fresh Recover. All
+connected physical selectors, including General and continuous Fallon, use the
+same End-closure check: no active operation, disabled PTT, and idle Ready or
+Disconnected. This does not weaken fresh-response/lesson checks or grant stable
+readiness; the next operation still requires explicit Connect/Recover and Start. A UI pass alone is not native DSP or
 capture evidence: pair it with fresh same-owner `capture_started` and
 `capture_release_muted` native records, and inspect the failing graph stage if
 absent. The child build check compiles this driver without executing it.
@@ -659,21 +663,37 @@ PlayAndRecord/VoiceChat active. No external route action, reset, Start or audio
 occurred. The readiness test still failed. An earlier incomplete capture and
 interrupted debugger attempt do not establish a native deadlock or watchdog exit.
 
-The native owner now avoids redundant category/mode/options setup and recognizes
-at most one expected category-change notification from its initial configuration.
+The native owner avoids redundant category/mode/options setup and recognizes
+at most one expected category-change notification from its first explicit
+preparation, including owned activation when configuration already matches.
 This exception is tied to the original generation, notification previous-route
 identity, desired configuration and exact prepared route/format. Hardware UIDs
 are compared privately, never logged. A pre-ready expected notification occupies
 one pending slot; it grants no readiness and is validated against the initial or
 completed hardware snapshot only after session setup completes. Session getters
 run outside the owner lock; readiness commit rechecks generation under lock.
-The exception closes before any capture/output attempt, End or retirement.
+The single-use preparation budget is never rearmed on the same owner, even if
+preparation fails. Explicit Recover constructs a fresh owner. The exception
+closes before any capture/output attempt, End or retirement.
 Duplicate, missing/unknown or other route reasons, mismatched identity/format,
 engine, interruption, foreground and reset events still retire the owner.
 This corrects the observed self-setup category event, not a proved deadlock.
 Native regressions exercise the production notification consumer with deterministic
 route/configuration facts, including a distinct initial Ambient/Default session
-and a desired-category pre-activation notification.
+and a desired-category pre-activation notification. The no-IO
+`activation-preparation` mode exercises production arming, pending/delayed commit,
+exact fact rejection, single-use failure, media attempts and End/stale closure;
+it does not call session activation or certify physical recovery.
+
+A silent `d8656d1d` normal-app run kept the operation active after capture/release,
+committed 19,200 samples without a reply, and stopped the app engine at explicit
+End before the genuine teardown route event. The subsequent fresh Recover failed:
+configuration was already PlayAndRecord/VoiceChat, so the old arming condition
+excluded its owned `setActive(true)` categoryChange at 160 ms. Arming now covers
+that owned first activation with the same exact before/previous/current/prepared
+facts and generation checks. `initial_setup_armed` identifies whether category
+rewriting is required; rejected events report equality booleans without UIDs.
+Fresh normal-app silent recovery remains the physical gate, not a claimed pass.
 
 With signed app `880db7a` on iPhone 17/iOS 27.0.1 (24A446), the focused physical
 run passed all three selected tests: once-only readiness (6.306 seconds), LAN

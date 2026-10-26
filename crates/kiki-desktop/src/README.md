@@ -146,6 +146,10 @@ exception, exact route/configuration/format matching, pending preparation and
 closure before media use or retirement. It does not establish actual microphone
 permission handling or certify output acoustics. Shared-graph owner tests use a
 compile-time-only synthetic IO double and are explicitly not native DSP evidence.
+The no-IO `activation-preparation` mode exercises the actual preparation arming,
+commit and notification consumer for initial category setup and activation-only
+Recover. It verifies one attempt/event per owner, pending/delayed exact facts,
+failure/stale/media/End fences and fresh-owner readiness without session activation.
 The metadata-only `vp-setup-notifications`, `vp-revoked-start` and
 `vp-end-during-setup` modes exercise actual owner setup/notification/End
 orchestration with a synthetic starter and stopped graph. They perform no native
