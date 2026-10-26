@@ -13,6 +13,8 @@ mod env_config;
 mod error;
 mod events;
 #[cfg(any(target_os = "macos", test))]
+mod media_policy;
+#[cfg(any(target_os = "macos", test))]
 mod native_client;
 #[cfg(any(target_os = "macos", test))]
 mod native_media;
