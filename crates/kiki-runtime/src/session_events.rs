@@ -260,6 +260,32 @@ impl ActionOutcomeCompletedPayload {
     }
 }
 
+#[derive(Serialize, Clone, Debug)]
+pub struct ActionOutcomeQueuedPayload {
+    pub kind: &'static str,
+    pub observed_at: String,
+    pub trace_id: String,
+    pub intent_id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub session_id: Option<String>,
+}
+
+impl ActionOutcomeQueuedPayload {
+    pub fn new(
+        trace_id: impl Into<String>,
+        session_id: Option<String>,
+        intent_id: impl Into<String>,
+    ) -> Self {
+        Self {
+            kind: "tool_queued",
+            observed_at: utc_now_rfc3339(),
+            trace_id: trace_id.into(),
+            intent_id: intent_id.into(),
+            session_id,
+        }
+    }
+}
+
 #[derive(Clone, Debug)]
 enum PendingActionOutcome {
     Dispatched {
@@ -268,6 +294,9 @@ enum PendingActionOutcome {
     Blocked {
         intent_id: String,
         blocked_reason: String,
+    },
+    Queued {
+        intent_id: String,
     },
     Completed {
         intent_id: String,
@@ -405,6 +434,16 @@ impl SessionEventCoordinator {
             });
     }
 
+    pub fn queue_action_queued(&self, trace_id: &str, intent_id: &str) {
+        self.pending_action_outcomes
+            .lock()
+            .entry(trace_id.to_string())
+            .or_default()
+            .push(PendingActionOutcome::Queued {
+                intent_id: intent_id.to_string(),
+            });
+    }
+
     pub fn queue_action_completed(&self, trace_id: &str, intent_id: &str) {
         self.pending_action_outcomes
             .lock()
@@ -450,6 +489,17 @@ impl SessionEventCoordinator {
                             session_id.clone(),
                             intent_id,
                             blocked_reason,
+                        ))
+                        .unwrap(),
+                    );
+                }
+                PendingActionOutcome::Queued { intent_id } => {
+                    self.sink.emit_ux_event(
+                        ACTION_OUTCOME_CHANNEL,
+                        serde_json::to_value(ActionOutcomeQueuedPayload::new(
+                            trace_id,
+                            session_id.clone(),
+                            intent_id,
                         ))
                         .unwrap(),
                     );

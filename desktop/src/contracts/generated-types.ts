@@ -662,7 +662,7 @@ export type NativeServerMessage =
       record: {
         trace_id: string;
         operation_id: string;
-        result: "executed" | "rejected" | "unknown";
+        result: "queued" | "executed" | "rejected" | "unknown";
         reason: string;
         intent_id: string;
       };
@@ -681,14 +681,14 @@ export type NativeServerMessage =
             {
               trace_id: string;
               operation_id: string;
-              result: "executed" | "rejected" | "unknown";
+              result: "queued" | "executed" | "rejected" | "unknown";
               reason: string;
               intent_id: string;
             },
             ...{
               trace_id: string;
               operation_id: string;
-              result: "executed" | "rejected" | "unknown";
+              result: "queued" | "executed" | "rejected" | "unknown";
               reason: string;
               intent_id: string;
             }[],

@@ -17,7 +17,7 @@ use std::time::{Duration, Instant};
 use tokio::sync::{broadcast, mpsc, RwLock};
 use tokio::task::JoinHandle;
 
-use log::{debug, info, warn};
+use log::{info, warn};
 
 use crate::session_events::SessionEventCoordinator;
 use crate::tool_bridge::ToolBridge;
@@ -471,6 +471,7 @@ impl CoreRuntime {
                         return response.clone();
                     }
                     return ToolResponse {
+                        outcome: Some(kiki_core::contracts::ToolOutcome::Blocked),
                         executed: false,
                         blocked_reason: Some("INTENT_UNKNOWN".into()),
                         suggestions: Some(vec!["SIMULATION: conflicting duplicate trace".into()]),
@@ -480,6 +481,7 @@ impl CoreRuntime {
             }
             if sim.results.len() >= 1024 {
                 return ToolResponse {
+                    outcome: Some(kiki_core::contracts::ToolOutcome::Blocked),
                     version: request.version,
                     executed: false,
                     blocked_reason: Some("NOT_IMPLEMENTED".into()),
@@ -523,6 +525,7 @@ impl CoreRuntime {
         // simulation intents before that side-effecting boundary is reached.
         let mut response = if self.simulation.is_some() && !intent.starts_with("COMMS.") {
             ToolResponse {
+                outcome: None,
                 version: request.version,
                 executed: false,
                 blocked_reason: Some("NOT_IMPLEMENTED".into()),
@@ -547,9 +550,6 @@ impl CoreRuntime {
             if response.executed {
                 sim.apply(&mut response, &intent);
             }
-            if let Some(trace) = response.trace_id.clone() {
-                sim.results.insert(trace, (fingerprint, response.clone()));
-            }
         } else if response.executed {
             if intent.starts_with("COMMS.") {
                 // Match ToolBridge's explicit-recipient interpretation; absent,
@@ -562,12 +562,7 @@ impl CoreRuntime {
                 let cmd = kiki_dcs::dcs_lua::commands::DcsCommandBuilder::comm_send_intent(
                     &intent, recipient,
                 );
-                if let kiki_dcs::dcs_lua::protocol::DcsCommand::CommSend { id, .. } = &cmd {
-                    debug!("Enqueued command {}", id);
-                }
-                if self.command_tx.try_send(cmd).is_err() {
-                    warn!("Dropped: Command Queue Full");
-                }
+                self.admit_command(cmd, &mut response);
             } else if intent.starts_with("JESTER.") {
                 let mut sequence_override: Option<Vec<u8>> = None;
 
@@ -609,9 +604,7 @@ impl CoreRuntime {
                             intent_id: Some(intent.clone()),
                         },
                     };
-                    if self.command_tx.try_send(cmd).is_err() {
-                        warn!("Dropped: Jester Command Queue Full");
-                    }
+                    self.admit_command(cmd, &mut response);
                 } else {
                     response.executed = false;
                     response.blocked_reason = Some("NOT_IMPLEMENTED".to_string());
@@ -623,9 +616,27 @@ impl CoreRuntime {
             }
         }
 
+        if response.outcome.is_none() {
+            response.outcome = Some(if response.executed {
+                kiki_core::contracts::ToolOutcome::Executed
+            } else {
+                kiki_core::contracts::ToolOutcome::Blocked
+            });
+        }
+        if let (Some(sim), Some(trace)) = (&mut self.simulation, response.trace_id.clone()) {
+            sim.results.insert(trace, (fingerprint, response.clone()));
+        }
+        let queued = matches!(
+            response.outcome,
+            Some(kiki_core::contracts::ToolOutcome::Queued)
+        );
         if is_checklist {
             // Checklist feedback is emitted by the engine operation so the
             // existing VR consumer receives its native checklist payload.
+        } else if queued {
+            self.overlay.render_card(
+                OverlayCard::queued("Agent", &intent).with_trace_id(trace_id.as_deref()),
+            );
         } else if response.executed {
             self.overlay.render_card(
                 OverlayCard::executed("Agent", &intent).with_trace_id(trace_id.as_deref()),
@@ -640,7 +651,11 @@ impl CoreRuntime {
             if let (Some(coordinator), Some(trace_id)) =
                 (session_event_coordinator.as_ref(), trace_id.as_deref())
             {
-                coordinator.queue_action_completed(trace_id, &intent);
+                if queued {
+                    coordinator.queue_action_queued(trace_id, &intent);
+                } else {
+                    coordinator.queue_action_completed(trace_id, &intent);
+                }
                 if !coordinator.has_voice_correlation(trace_id) {
                     coordinator.flush_action_outcomes(trace_id);
                 }
@@ -659,11 +674,37 @@ impl CoreRuntime {
         self.logger.record_tool(kiki_core::logging::ToolLog {
             intent: &intent,
             executed: response.executed,
+            outcome: response.outcome.clone(),
             blocked_reason: response.blocked_reason.as_deref(),
             trace_id: trace_id.as_deref(),
         });
 
         response
+    }
+
+    /// Admission is the only synchronous fact available for queued DCS commands.
+    fn admit_command(
+        &self,
+        cmd: kiki_dcs::dcs_lua::protocol::DcsCommand,
+        response: &mut ToolResponse,
+    ) {
+        use kiki_core::contracts::ToolOutcome;
+        use tokio::sync::mpsc::error::TrySendError;
+        match self.command_tx.try_send(cmd) {
+            Ok(()) => {
+                response.outcome = Some(ToolOutcome::Queued);
+            }
+            Err(error) => {
+                let reason = match error {
+                    TrySendError::Full(_) => "COMMAND_QUEUE_FULL",
+                    TrySendError::Closed(_) => "COMMAND_QUEUE_CLOSED",
+                };
+                response.executed = false;
+                response.outcome = Some(ToolOutcome::Blocked);
+                response.blocked_reason = Some(reason.to_string());
+                warn!("Command admission rejected: {}", reason);
+            }
+        }
     }
 
     fn execute_checklist_action(
@@ -848,6 +889,7 @@ impl CoreRuntime {
         trace_id: Option<&str>,
     ) -> ToolResponse {
         ToolResponse {
+            outcome: None,
             version: version.to_string(),
             executed,
             blocked_reason: (!executed).then(|| reason.to_string()),

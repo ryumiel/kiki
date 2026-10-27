@@ -100,6 +100,8 @@ mod tests {
         let event = SessionEvent::now(SessionEventKind::ToolExecuted {
             intent: "COMMS.FOO".to_string(),
             executed: true,
+            outcome: None,
+            blocked_reason: None,
             trace_id: Some("abc123".to_string()),
         });
         log.append(&event).unwrap();

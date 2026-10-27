@@ -37,12 +37,19 @@ export class JesterHandler {
       },
     );
 
+    if (!response.executed)
+      return {
+        success: false,
+        message: `Jester command failed: ${response.blocked_reason || "Unknown error"}`,
+        intentId,
+      };
+    const queued = response.outcome === "queued";
     return {
       success: response.executed,
-      message: response.executed
-        ? "Jester command executed successfully"
-        : `Jester command failed: ${response.blocked_reason || "Unknown error"}`,
-      voiceFeedback: intent.voice_feedback,
+      message: queued
+        ? "Jester command queued"
+        : "Jester command executed successfully",
+      voiceFeedback: queued ? "Jester command queued" : intent.voice_feedback,
       intentId,
     };
   }

@@ -18,6 +18,8 @@ export const BLOCKED_REASONS = [
   "COOLDOWN_ACTIVE",
   "KILL_SWITCH_ENABLED",
   "NOT_IMPLEMENTED",
+  "COMMAND_QUEUE_FULL",
+  "COMMAND_QUEUE_CLOSED",
 ] as const;
 export type BlockedReason = (typeof BLOCKED_REASONS)[number];
 
@@ -308,6 +310,7 @@ export type ToolRequest = {
 export type ToolResponse = {
   version: string;
   executed: boolean;
+  outcome?: "queued" | "executed" | "blocked";
   blocked_reason?: BlockedReason | null;
   suggestions?: string[] | null;
   trace_id?: string;
@@ -327,7 +330,7 @@ export type CommsCardPayload = {
   kind: "comms_card";
   recipient: string;
   intent: Intent;
-  status: "executed" | "blocked";
+  status: "queued" | "executed" | "blocked";
   corrected_line?: string;
   blocked_reason?: BlockedReason;
   trace_id?: string;

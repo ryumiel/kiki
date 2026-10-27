@@ -11,7 +11,7 @@ pub const STREAM_SCHEMA_VERSION: &str = "1.0.0";
 pub const DELTA_SCHEMA_VERSION: &str = "1.0.0";
 pub const UNIFIED_STATE_VERSION: &str = "0.1.0";
 
-pub const BLOCKED_REASONS: [&str; 12] = [
+pub const BLOCKED_REASONS: [&str; 14] = [
     "INTENT_UNKNOWN",
     "RADIO_NOT_ACTIVE",
     "RADIO_NOT_TUNED",
@@ -24,6 +24,8 @@ pub const BLOCKED_REASONS: [&str; 12] = [
     "COOLDOWN_ACTIVE",
     "KILL_SWITCH_ENABLED",
     "NOT_IMPLEMENTED",
+    "COMMAND_QUEUE_FULL",
+    "COMMAND_QUEUE_CLOSED",
 ];
 
 pub const COMMS_INTENTS: [&str; 225] = [
@@ -260,6 +262,14 @@ pub const CHECKLIST_INTENTS: [&str; 4] =
 pub const SYSTEM_INTENTS: [&str; 2] = ["SYS.RESET_SEAT_POSITION", "SYS.TOGGLE_PERF_OVERLAY"];
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ToolOutcome {
+    Queued,
+    Executed,
+    Blocked,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ToolRequest {
     pub version: String,
     pub intent: String,
@@ -271,6 +281,8 @@ pub struct ToolRequest {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ToolResponse {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub outcome: Option<ToolOutcome>,
     pub version: String,
     pub executed: bool,
     pub blocked_reason: Option<String>,
@@ -310,6 +322,7 @@ pub enum OverlayPayload {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum OverlayStatus {
+    Queued,
     Executed,
     Blocked,
 }

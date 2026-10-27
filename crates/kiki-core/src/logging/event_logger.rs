@@ -46,6 +46,8 @@ impl EventLogger {
         // Extract fields before format_tool_log consumes `log`
         let intent = log.intent.to_string();
         let executed = log.executed;
+        let outcome = log.outcome.clone();
+        let blocked_reason = log.blocked_reason.map(str::to_string);
         let trace_id = log.trace_id.map(|s| s.to_string());
 
         let payload = events::format_tool_log(log);
@@ -55,6 +57,8 @@ impl EventLogger {
             let event = SessionEvent::now(SessionEventKind::ToolExecuted {
                 intent,
                 executed,
+                outcome,
+                blocked_reason,
                 trace_id,
             });
             if let Err(e) = session_log.append(&event) {
@@ -96,6 +100,7 @@ mod tests {
         logger.record_tool(ToolLog {
             intent: "TEST.INTENT",
             executed: true,
+            outcome: None,
             blocked_reason: None,
             trace_id: None,
         });
@@ -112,6 +117,7 @@ mod tests {
         logger.record_tool(ToolLog {
             intent: "COMMS.FOO",
             executed: true,
+            outcome: None,
             blocked_reason: None,
             trace_id: Some("trace-abc"),
         });

@@ -13,6 +13,168 @@ const TAXI_INTENT: &str = "COMMS.ATC_REQUEST_TAXI_TO_RUNWAY";
 const DEADLINE: Duration = Duration::from_secs(2);
 const OBSERVATION: Duration = Duration::from_millis(400);
 
+/// Queue admission tests deliberately hold the receiver instead of racing a worker.
+#[test]
+fn queue_admission_reports_full_closed_and_explicit_recovery() {
+    use crate::session_events::SessionEventCoordinator;
+    use crate::ux_events::CollectingEventSink;
+    use kiki_dcs::dcs_lua::protocol::DcsCommand;
+
+    for intent in [TAXI_INTENT, "JESTER.RADAR_TWS"] {
+        let f = fixture();
+        let mut world = WorldModel::default();
+        world.update_from_telemetry(&f.bios);
+        world.update_from_lua(&f.lua);
+        world.update_from_vaicom(&kiki_dcs::vaicom::vaicom_state_to_snapshot(&f.vaicom));
+        world.set_active_tx(ActiveTx::Radio(0));
+        let mut ctx = world.validation_context();
+        if intent.starts_with("JESTER.") {
+            ctx.active_radio_is_intercom = true;
+        }
+        let (tx, mut rx) = mpsc::channel(1);
+        let (overlay_tx, mut overlay_rx) = broadcast::channel(16);
+        let dir = tempfile::tempdir().unwrap();
+        let mut runtime =
+            CoreRuntime::new(tx, true, overlay_tx, Some(dir.path().into()), None, None);
+        let sink = Arc::new(CollectingEventSink::new());
+        let coordinator = Arc::new(SessionEventCoordinator::new(sink.clone()));
+        runtime.set_session_event_coordinator(Some(coordinator.clone()));
+        let request = |trace: &str| ToolRequest {
+            version: "1".into(),
+            intent: intent.into(),
+            payload: Some(serde_json::json!({"recipient":"Bravo Tower", "sequence":[1,2]})),
+            context_id: "parked-queue".into(),
+            trace_id: Some(trace.into()),
+            timestamp: None,
+        };
+        let mut expected = Vec::new();
+        for (trace, reason, buffered) in [
+            ("accepted", None, false),
+            ("full", Some("COMMAND_QUEUE_FULL"), true),
+            ("recovered", None, false),
+            ("closed", Some("COMMAND_QUEUE_CLOSED"), false),
+        ] {
+            if trace == "recovered" {
+                let command = rx.try_recv().unwrap();
+                match command {
+                    DcsCommand::CommSend { payload, .. } => {
+                        assert_eq!(payload.recipient.as_deref(), Some("Bravo Tower"));
+                        assert_eq!(payload.intent_id.as_deref(), Some(intent));
+                    }
+                    DcsCommand::JesterCommand { payload, .. } => {
+                        assert_eq!(payload.intent_id.as_deref(), Some(intent));
+                        assert_eq!(payload.sequence, vec![1, 2]);
+                    }
+                    _ => panic!("unexpected command"),
+                }
+                assert!(
+                    rx.try_recv().is_err(),
+                    "rejected request must not be replayed"
+                );
+            }
+            if trace == "closed" {
+                rx.try_recv().expect("exactly one recovery command");
+                assert!(rx.try_recv().is_err());
+                rx.close();
+            }
+            if buffered {
+                coordinator.register_voice_trace(trace, "voice-session");
+            }
+            let response = runtime.process_tool_request(&ctx, request(trace));
+            let outcome = if reason.is_some() {
+                "blocked"
+            } else {
+                "queued"
+            };
+            assert_eq!(response.executed, reason.is_none());
+            assert_eq!(response.blocked_reason.as_deref(), reason);
+            assert_eq!(response.trace_id.as_deref(), Some(trace));
+            assert_eq!(serde_json::to_value(&response).unwrap()["outcome"], outcome);
+            let overlay = serde_json::to_value(overlay_rx.try_recv().unwrap()).unwrap();
+            assert_eq!(overlay["status"], outcome);
+            assert_eq!(overlay["trace_id"], trace);
+            assert_eq!(overlay["blocked_reason"].as_str(), reason);
+            if buffered {
+                assert!(!sink.events().iter().any(|(_, p)| p["trace_id"] == trace));
+                coordinator.flush_action_outcomes(trace);
+            }
+            let events: Vec<_> = sink
+                .events()
+                .into_iter()
+                .filter(|(_, p)| p["trace_id"] == trace)
+                .collect();
+            assert_eq!(events.len(), 2);
+            assert_eq!(events[0].1["kind"], "tool_dispatched");
+            assert_eq!(
+                events[1].1["kind"],
+                if reason.is_some() {
+                    "tool_blocked"
+                } else {
+                    "tool_queued"
+                }
+            );
+            assert_eq!(events[1].1["intent_id"], intent);
+            if buffered {
+                assert_eq!(events[1].1["session_id"], "voice-session");
+            }
+            assert_eq!(events[1].1["blocked_reason"].as_str(), reason);
+            expected.push((trace, outcome, reason));
+        }
+        // Dropping the receiver is also reported as closed, independent of capacity.
+        drop(rx);
+        let response = runtime.process_tool_request(&ctx, request("dropped"));
+        assert_eq!(
+            response.blocked_reason.as_deref(),
+            Some("COMMAND_QUEUE_CLOSED")
+        );
+        expected.push(("dropped", "blocked", Some("COMMAND_QUEUE_CLOSED")));
+        let path = std::fs::read_dir(dir.path())
+            .unwrap()
+            .next()
+            .unwrap()
+            .unwrap()
+            .path();
+        let content = std::fs::read_to_string(path).unwrap();
+        let logs: Vec<serde_json::Value> = content
+            .lines()
+            .map(|l| serde_json::from_str(l).unwrap())
+            .collect();
+        assert_eq!(logs.len(), expected.len());
+        for (log, (trace, outcome, reason)) in logs.iter().zip(expected) {
+            assert_eq!(log["trace_id"], trace);
+            assert_eq!(log["outcome"], outcome);
+            assert_eq!(log["blocked_reason"].as_str(), reason);
+            assert_eq!(log["executed"], reason.is_none());
+        }
+    }
+}
+
+#[test]
+fn validation_rejection_does_not_enter_command_queue() {
+    for intent in [TAXI_INTENT, "JESTER.RADAR_TWS"] {
+        let (tx, mut rx) = mpsc::channel(1);
+        let (overlay_tx, _) = broadcast::channel(4);
+        let mut runtime = CoreRuntime::new(tx, true, overlay_tx, None, None, None);
+        let response = runtime.process_tool_request(
+            &WorldModel::default().validation_context(),
+            ToolRequest {
+                version: "1".into(),
+                intent: intent.into(),
+                payload: None,
+                context_id: "invalid".into(),
+                trace_id: Some("invalid".into()),
+                timestamp: None,
+            },
+        );
+        assert!(!response.executed);
+        assert_eq!(
+            serde_json::to_value(response).unwrap()["outcome"],
+            "blocked"
+        );
+        assert!(rx.try_recv().is_err());
+    }
+}
+
 #[derive(serde::Deserialize)]
 struct ParkedFixture {
     vaicom: VaicomState,

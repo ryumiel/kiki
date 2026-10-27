@@ -91,7 +91,16 @@ export interface ToolCompletedEvent extends EventEnvelope {
   session_id?: string | null;
 }
 
+/** Accepted by the command queue; transport/simulator execution is unconfirmed. */
+export interface ToolQueuedEvent extends EventEnvelope {
+  kind: "tool_queued";
+  trace_id: string;
+  intent_id: string;
+  session_id?: string | null;
+}
+
 export type ActionOutcomeEvent =
+  | ToolQueuedEvent
   | ToolDispatchedEvent
   | ToolBlockedEvent
   | ToolCompletedEvent;
@@ -209,6 +218,7 @@ export function isActionOutcomeEvent(
 
   switch (value.kind) {
     case "tool_dispatched":
+    case "tool_queued":
     case "tool_completed":
       return (
         typeof value.observed_at === "string" &&

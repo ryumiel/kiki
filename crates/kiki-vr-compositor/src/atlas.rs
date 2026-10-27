@@ -367,7 +367,7 @@ fn severity_color(severity: Severity, config: &StyleConfig) -> [f32; 4] {
 
 fn status_color(status: CommsStatus, config: &StyleConfig) -> [f32; 4] {
     match status {
-        CommsStatus::Executed => config.text_executed,
+        CommsStatus::Queued | CommsStatus::Executed => config.text_executed,
         CommsStatus::Blocked => config.text_blocked,
     }
 }
@@ -791,6 +791,7 @@ mod windows_impl {
 
                 let recipient_brush = ctx.solid_brush(config.text_primary)?;
                 let status_text = match status {
+                    CommsStatus::Queued => "QUEUED",
                     CommsStatus::Executed => "SENT",
                     CommsStatus::Blocked => "BLOCKED",
                 };
@@ -1223,7 +1224,7 @@ mod windows_impl {
 
     fn status_color_cfg(status: CommsStatus, config: &StyleConfig) -> [f32; 4] {
         match status {
-            CommsStatus::Executed => config.text_executed,
+            CommsStatus::Queued | CommsStatus::Executed => config.text_executed,
             CommsStatus::Blocked => config.text_blocked,
         }
     }

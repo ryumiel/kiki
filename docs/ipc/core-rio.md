@@ -66,7 +66,24 @@ Checklist requests use a named `CHK.*` intent (legacy `CHECKLIST.*` is normalize
 - `context_id: "cli"`: Bypass path used by the Core CLI; skips most gating checks for debugging.
 
 **Blocked Reasons:**
-If execution fails due to gating, the `tool_response` will include a `blocked_reason` code. See [Blocked Reasons](../../contracts/blocked-reasons.json) for the full list of canonical codes.
+COMMS and Jester responses describe synchronous queue admission. An explicit
+`outcome: "queued"` means the command entered the queue; it does not confirm
+transport delivery or execution in DCS. The legacy `executed` boolean remains
+true for admitted commands and synchronous completions. Consumers use `outcome`
+to distinguish them. Synchronous system/checklist actions return `executed`;
+rejections return `blocked` with `executed: false`. The optional field allows
+older responses to retain their legacy interpretation. Simulation keeps its
+existing synthetic completion semantics and does not enter the real queue.
+
+A full queue returns `COMMAND_QUEUE_FULL`; a closed consumer returns
+`COMMAND_QUEUE_CLOSED`. Both are immediate rejection with no retry or replay.
+After recovery, a new explicit request is required. Queued admission emits a
+`queued` overlay and `tool_queued` action outcome; rejection emits blocked
+feedback. Neither emits a completed event. Persisted tool records retain their
+legacy `ToolExecuted` kind but carry `outcome` and `blocked_reason` so history
+does not promote admission to completion.
+
+If execution fails due to gating or queue admission, the `tool_response` will include a `blocked_reason` code. See [Blocked Reasons](../../contracts/blocked-reasons.json) for the full list of canonical codes.
 Catalog-backed intents can also be blocked by Core-owned flight phase validation. When an intent definition declares `allowed_phases`, Core evaluates that allow-list after the existing input, radio, recipient, and ground gates. If the current WorldModel phase is confident enough to enforce and is outside the allow-list, Core returns `PHASE_BLOCKED`. Low-confidence phase data, stale DCS Lua source state, and missing or non-finite IAS in the latest DCS Lua update fail open for this gate; grammar selection and Rio request generation remain unchanged.
 
 **Example:**
@@ -93,6 +110,7 @@ Catalog-backed intents can also be blocked by Core-owned flight phase validation
   "payload": {
     "version": "0.1.0",
     "executed": true,
+    "outcome": "queued",
     "trace_id": "550e8400-e29b-41d4-a716-446655440000",
     "timestamp": "2026-02-05T12:00:01.000Z"
   }

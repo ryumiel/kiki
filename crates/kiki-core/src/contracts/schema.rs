@@ -159,6 +159,18 @@ mod tests {
     // -- Positive: validate_response (raw JSON) --
 
     #[test]
+    fn response_admission_outcomes_validate() {
+        for outcome in ["queued", "executed", "blocked"] {
+            assert!(VALIDATOR.validate_response(&json!({"version":CONTRACT_VERSION,"executed":outcome != "blocked","outcome":outcome})).is_ok());
+        }
+        assert!(VALIDATOR
+            .validate_response(
+                &json!({"version":CONTRACT_VERSION,"executed":true,"outcome":"sent"})
+            )
+            .is_err());
+    }
+
+    #[test]
     fn test_valid_response_minimal() {
         let v = &*VALIDATOR;
         let payload = json!({
@@ -332,6 +344,7 @@ mod tests {
     fn test_tool_response_struct_minimal() {
         let v = &*VALIDATOR;
         let resp = ToolResponse {
+            outcome: None,
             version: CONTRACT_VERSION.into(),
             executed: true,
             blocked_reason: None,
@@ -346,6 +359,7 @@ mod tests {
     fn test_tool_response_struct_full() {
         let v = &*VALIDATOR;
         let resp = ToolResponse {
+            outcome: None,
             version: CONTRACT_VERSION.into(),
             executed: false,
             blocked_reason: Some("RADIO_NOT_ACTIVE".into()),

@@ -506,6 +506,7 @@ mod tests {
             timestamp: None,
         };
         let tool_response = ToolResponse {
+            outcome: None,
             version: CONTRACT_VERSION.to_string(),
             executed: true,
             blocked_reason: None,

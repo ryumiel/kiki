@@ -43,7 +43,7 @@
         },
         "status": {
           "type": "string",
-          "enum": ["executed", "blocked"]
+          "enum": ["executed", "blocked", "queued"]
         },
         "corrected_line": {
           "type": "string"

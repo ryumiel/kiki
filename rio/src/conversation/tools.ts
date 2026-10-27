@@ -4,7 +4,10 @@ import {
   COMMS_INTENTS,
   type Intent,
 } from "../contracts/index";
-import type { RioCoordinator } from "../coordinator/coordinator";
+import type {
+  InternalToolResponse,
+  RioCoordinator,
+} from "../coordinator/coordinator";
 import type { ProviderToolProposal } from "./provider";
 
 // Intent identifiers come from generated canonical sources. The audited COMMS
@@ -24,7 +27,7 @@ export const CONVERSATION_TOOLS = [
     type: "function" as const,
     name: "execute_comm",
     description:
-      "Request a supported communication. Core validates and executes it; only executed=true confirms completion.",
+      "Request a supported communication. Core validates and queues it. A queued outcome confirms admission only, not execution.",
     parameters: {
       type: "object" as const,
       additionalProperties: false,
@@ -80,6 +83,12 @@ export function validateProposal(
   return { intent, args };
 }
 
+/** Preserve Core admission semantics for both conversation transports. */
+export function toolOutcome(response: InternalToolResponse) {
+  if (response.outcome === "blocked") return "rejected";
+  return response.outcome ?? (response.executed ? "executed" : "rejected");
+}
+
 export async function dispatchProposal(
   core: ToolDispatcher,
   proposal: ProviderToolProposal,
@@ -95,7 +104,7 @@ export async function dispatchProposal(
   const response = await core.sendToolRequest(validated.intent, validated.args);
   return JSON.stringify({
     success: response.executed,
-    outcome: response.executed ? "executed" : (response.outcome ?? "rejected"),
+    outcome: toolOutcome(response),
     reason: response.blocked_reason,
     trace_id: response.trace_id,
     suggestions: response.suggestions,

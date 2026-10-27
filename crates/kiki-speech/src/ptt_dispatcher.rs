@@ -143,7 +143,7 @@ impl PttDispatcher {
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[must_use]
 pub enum DispatchOutcome {
-    /// Tool request was successfully dispatched and executed.
+    /// Tool request was admitted or synchronously completed; not a DCS receipt.
     Dispatched { intent_id: String },
     /// Recognition matched an intent but execution was blocked (e.g. validation
     /// rejected the request). Carries the intent and the blocking reason.
@@ -231,6 +231,7 @@ mod tests {
         ) -> ToolResponse {
             *self.last_request.lock().unwrap() = Some(request);
             ToolResponse {
+                outcome: None,
                 version: CONTRACT_VERSION.to_string(),
                 executed: true,
                 blocked_reason: None,
